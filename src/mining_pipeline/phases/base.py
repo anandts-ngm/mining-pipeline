@@ -515,8 +515,8 @@ class Phase:
         return f"<Phase {self.id} {self.name!r} mode={self.mode}>"
 
 
-#: The layer name a phase project gives the drone terrain model. Phase 11 finds the terrain
-#: Phase 10 used by this name, and QGIS drapes its 3D view on the layer it names.
+#: The layer name a phase project gives the drone terrain model; QGIS drapes its 3D view on the
+#: layer it names.
 DRONE_DTM_LAYER = "Drone DTM"
 
 

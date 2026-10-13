@@ -30,7 +30,6 @@ from mining_pipeline.core.magnetics import constraints as constraint_models
 from mining_pipeline.core.magnetics import euler as euler_depths
 from mining_pipeline.core.magnetics import sections as model_sections
 from mining_pipeline.core.magnetics.contracts import (
-    TARGET_COVERAGE_FIELDS,
     CampaignResult,
     CampaignSettings,
     CampaignStage,
@@ -962,13 +961,6 @@ def _normalize_campaign(inputs, output_dir, cache_root, data_prefix, converter_p
     return exports, normalized, manifest
 
 
-def _configured_export_cache(config, source_root: Path) -> Path:
-    # Source and converter hashes identify each cached export, so the folder only groups them.
-    return (
-        (config.project_root or config.runs_root) / "cache" / "magarrow_exports" / source_root.name
-    )
-
-
 def attach_configured_phase10_magnetics(
     ctx,
     root: Path,
@@ -1404,83 +1396,6 @@ def _process_ground_only_campaign(
         observation_count=len(observations),
         production_line_count=len(lines),
     )
-
-
-def attach_configured_phase11_campaign(
-    ctx,
-    root: Path,
-    boundary,
-    targets,
-    phase_result,
-    sources: list[dict[str, str]],
-    notes: list[str],
-    gaps: list[str],
-) -> CampaignResult | None:
-    source_roots = ctx.config.phase11_magnetic_roots
-    if not source_roots:
-        return None
-    for source_root in source_roots:
-        if not source_root.is_dir():
-            raise MagneticCampaignError(
-                f"configured Phase 11 magnetic source is absent: {source_root}"
-            )
-    from mining_pipeline.core.magnetics.processing import resolve_registered_support
-
-    _registered_boundary, dem_path = resolve_registered_support(ctx.config, ctx.register)
-    cache_root = _configured_export_cache(ctx.config, source_roots[0])
-    campaign = process_campaign(
-        source_root=source_roots,
-        output_dir=Path(root) / "02_Geophysics" / "01_Magnetic_Campaign",
-        cache_root=cache_root,
-        project_name=ctx.config.project.name,
-        data_prefix=ctx.config.data_prefix,
-        target_epsg=ctx.config.target_epsg,
-        boundary=boundary,
-        dem_path=dem_path,
-        run_id=ctx.run_id,
-        targets=targets,
-        atlas_context=magnetic_maps.resolve_atlas_context_for_config(ctx.config, ctx.register),
-        # This project is a published deliverable; it must reference only files that travel with it.
-        link_external_context=False,
-        ip_station_options=ctx.config.ip_survey.station_options(),
-    )
-    phase_result.outputs.extend(campaign.outputs)
-    airborne = bool(campaign.metrics.get("airborne_source_files", 0))
-    sources.extend(
-        {
-            "source_phase": "11-external",
-            "source_file": path.name,
-            "role": (
-                "UAV magnetic acquisition and correction input"
-                if airborne
-                else "ground magnetic acquisition and correction input"
-            ),
-        }
-        for path in campaign.source_files
-    )
-    notes.append(
-        f"magnetic campaign: {campaign.production_line_count} production lines and "
-        f"{campaign.observation_count_10hz} retained observations; {campaign.status.value}."
-    )
-    gaps.extend(campaign.gaps)
-    return campaign
-
-
-def apply_readiness_coverage(readiness, campaign: CampaignResult | None):
-    """Attach magnetic footprint evidence without asserting general work completion."""
-    if campaign is None or readiness is None or readiness.empty:
-        return readiness
-    result = readiness.copy()
-    for field in TARGET_COVERAGE_FIELDS:
-        result[f"magnetic_{field}"] = result["target_id"].map(
-            lambda target_id, field=field: campaign.target_coverage_evidence.get(
-                str(target_id), {}
-            ).get(field)
-        )
-    result["magnetic_interpreted_coverage"] = result["target_id"].map(
-        lambda target_id: campaign.target_coverage.get(str(target_id))
-    )
-    return result
 
 
 def _target_coverage_evidence(
@@ -2078,9 +1993,7 @@ def _delivered_support(source_root, output_dir, *, data_prefix, target_epsg, sta
 
 
 def _write_model_sections(output_dir, prefix, epsg, ip_support, count):
-    from mining_pipeline.core.interpretation.magnetic_followup import load_parts
-
-    parts = load_parts(output_dir)
+    parts = bodies.load_parts(output_dir)
     section_lines = model_sections.plan_sections(
         parts, ip_support.lines if ip_support is not None else None, count=count
     )
@@ -2226,15 +2139,9 @@ def derive_campaign_results(
     from mining_pipeline.core.spatial import vector_io
 
     directory = Path(directory)
-    manifests = sorted(directory.glob("*_Phase11_Magnetic_Campaign_Manifest_v01.json"))
-    if not manifests:
-        raise MagneticCampaignError(f"no Phase 11 campaign manifest under {directory}")
-    manifest_path = manifests[0]
-    prefix = manifest_path.name.removesuffix("_Phase11_Magnetic_Campaign_Manifest_v01.json")
+    prefix, gpkg = _campaign_package(directory)
+    manifest_path = directory / f"{prefix}_Phase11_Magnetic_Campaign_Manifest_v01.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    gpkg = directory / f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg"
-    if not gpkg.is_file():
-        raise MagneticCampaignError(f"campaign GeoPackage is missing: {gpkg}")
     coverage = gpd.read_file(gpkg, layer="survey_coverage")
 
     grids: dict[str, np.ndarray] = {}
@@ -2304,9 +2211,6 @@ def derive_campaign_results(
     )
     slices = tuple(sorted(directory.glob("inversion/**/*_Depth_*m_v01.tif")))
     body_records = bodies.load_bodies(directory / "inversion")
-    from mining_pipeline.products import magnetic_followup
-
-    followup = magnetic_followup.load_proposal(directory, prefix)
     ip_support = ip_survey.load_ip_support(directory, prefix)
     delivered = delivered_vectors.load_delivered_vectors(directory, prefix)
     historical = historical_workings.load_historical_workings(directory, prefix)
@@ -2394,13 +2298,11 @@ def derive_campaign_results(
     sidecar.write_text(
         json.dumps(
             {
-                "format_version": "1.1.0",
+                "format_version": "1.2.0",
                 "source_manifest": manifest_path.name,
                 "grids": sorted(grids),
                 "inversion_slices": [path.name for path in slices],
                 "inversion_bodies": len(body_records),
-                "followup_trenches": int(len(followup.trenches)) if followup is not None else 0,
-                "followup_scout_holes": int(len(followup.collars)) if followup is not None else 0,
                 "ip_lines": ip_support.line_count if ip_support is not None else 0,
                 "delivered_vector_layers": len(delivered.layers) if delivered is not None else 0,
                 "euler_solutions": int(len(euler_frame)) if euler_frame is not None else 0,
@@ -2425,6 +2327,17 @@ def derive_campaign_results(
         encoding="utf-8",
     )
     return (gpkg, csv_path, sidecar)
+
+
+def _campaign_package(directory: Path) -> tuple[str, Path]:
+    manifests = sorted(Path(directory).glob("*_Phase11_Magnetic_Campaign_Manifest_v01.json"))
+    if not manifests:
+        raise MagneticCampaignError(f"no Phase 11 campaign manifest under {directory}")
+    prefix = manifests[0].name.removesuffix("_Phase11_Magnetic_Campaign_Manifest_v01.json")
+    gpkg = Path(directory) / f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg"
+    if not gpkg.is_file():
+        raise MagneticCampaignError(f"campaign GeoPackage is missing: {gpkg}")
+    return prefix, gpkg
 
 
 def _same_transform(reference, candidate, shape, grids) -> bool:

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from typing import Any, cast
 
 from mining_pipeline.core.drilling import historical_workings
 from mining_pipeline.engine.workflows import magnetics
@@ -40,24 +39,21 @@ def test_campaign_retains_every_registered_root_identity_and_missing_source(tmp_
     assert "input 72 missing" in state.gaps
 
 
-def test_registered_followup_consumes_configured_historical_identity_and_records(
-    project, monkeypatch
-):
+def _registered_report(root, epsg):
+    """One digitised historical well in a registered report GeoPackage, with its selection."""
+
     import geopandas as gpd
-    from shapely.geometry import Point, box
+    from shapely.geometry import Point
 
     from mining_pipeline.core.datasets.fingerprints import sha256_file
-    from mining_pipeline.engine.workflows.operations import resolve_operation
-    from mining_pipeline.phases.base import RunContext
 
-    cfg, register, work = project
-    historical_root = work / "registered" / "previous-work"
+    historical_root = root / "registered" / "previous-work"
     historical_root.mkdir(parents=True)
     original = historical_root / "3694_report.gpkg"
     gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"SAMPLE_ID": ["C01"], "Depth": ["74.0"], "Year": [1982], "report": [3694]},
         geometry=[Point(314000, 5096000)],
-        crs=cfg.target_epsg,
+        crs=epsg,
     ).to_file(original, layer="3694_wells", driver="GPKG")
     digest = sha256_file(original)
     selected = historical_workings.ConfiguredHistoricalSources(
@@ -73,33 +69,18 @@ def test_registered_followup_consumes_configured_historical_identity_and_records
         ),
         ("input 72 missing",),
     )
+    return original, digest, selected
+
+
+def test_registered_historical_sources_are_bound_to_the_magnetic_campaign(project, monkeypatch):
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from mining_pipeline.engine.workflows.operations import resolve_operation
+
+    cfg, register, work = project
+    original, _digest, selected = _registered_report(work, cfg.target_epsg)
     monkeypatch.setattr(historical_workings, "configured_historical_sources", lambda _: selected)
-    campaign = work / "sealed-campaign"
-    campaign.mkdir()
-    (campaign / "Test_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text(
-        json.dumps(
-            {
-                "status": "PROVISIONAL_NON_SCORING",
-                "settings": {},
-            }
-        )
-    )
-    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "anomaly_id": ["AN-001"],
-            "rank": [1],
-            "footprint_m": [300.0],
-            "residual_tmi_nt": [300.0],
-            "strength": ["high"],
-        },
-        geometry=[Point(314050, 5096050)],
-        crs=cfg.target_epsg,
-    ).to_file(
-        campaign / "Test_Phase11_Magnetic_Campaign_Data_v01.gpkg",
-        layer="magnetic_anomaly_picks",
-        driver="GPKG",
-    )
-    before = {path: sha256_file(path) for path in campaign.iterdir()}
     boundary = work / "boundary.gpkg"
     gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         geometry=[box(313500, 5095500, 314500, 5096500)],
@@ -107,19 +88,30 @@ def test_registered_followup_consumes_configured_historical_identity_and_records
     ).to_file(boundary, layer="licence", driver="GPKG")
     invocation = work / "operation.json"
     invocation.write_text(
-        json.dumps(
-            {
-                "inputs": {"campaign": str(campaign), "boundary": str(boundary), "dem": None},
-                "parameters": {"settings": {"max_holes": 4, "dip_deg": -60}},
-            }
-        )
+        json.dumps({"inputs": {"boundary": str(boundary), "dem": None, "source_roots": []}})
     )
-    operation = resolve_operation("magnetics.followup", invocation)
+    operation = resolve_operation("magnetics.process", invocation)
     operation.bind_context(cfg, register)
+    assert operation.historical_sources is selected
     assert original in {item.path for item in operation.input_candidates()}
-    ctx = RunContext(cfg, register, "historical-followup", run_isolated=True, active_phase_id="11")
-    result = operation.run(ctx)
-    output = ctx.phase_dir("11") / "scientific"
+
+
+def test_campaign_records_configured_historical_identity_and_gaps(tmp_path):
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.core.magnetics import bodies
+
+    original, digest, selected = _registered_report(tmp_path, 32649)
+    output = tmp_path / "campaign"
+    state = SimpleNamespace(metrics={}, gaps=[])
+    magnetics._historical_support(
+        (),
+        output,
+        data_prefix="Test",
+        target_epsg=32649,
+        terrain_of=bodies.terrain_sampler(None, epsg=32649, fallback_elevation=float("nan")),
+        state=state,
+        historical_source_selection=selected,
+    )
     support = historical_workings.load_historical_workings(output, "Test")
     assert support is not None and len(support.collars) == 1
     collar = support.collars.iloc[0]
@@ -129,7 +121,6 @@ def test_registered_followup_consumes_configured_historical_identity_and_records
     manifest = json.loads(support.manifest.read_text())
     assert any(row.get("input_record") == {"no": 71} for row in manifest["sources"])
     assert "input 72 missing" in manifest["notes"]
-    assert cast(dict[str, Any], result.facts["result"])["settings"]["max_holes"] == 4
-    assert operation.qaqc(ctx).passed
-    assert {path: sha256_file(path) for path in campaign.iterdir()} == before
+    assert state.metrics["historical_collars"] == 1
+    assert "input 72 missing" in state.gaps
     assert sha256_file(original) == digest

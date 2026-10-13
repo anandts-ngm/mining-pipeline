@@ -1,11 +1,8 @@
-"""Consistent geological map legends, interactive overlays and stratigraphic report pages."""
+"""Consistent geological map legends and QGIS layers for the satellite geological mapping."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-
-import pandas as pd
 
 from mining_pipeline.core.geology.geology_legend import ALTERATION, LITHOLOGY, MINERALIZATION
 from mining_pipeline.core.output_profile import OutputProfile
@@ -128,30 +125,4 @@ def qgis_layers(package, frames, epsg):
             )
         )
     qgis_project.write_geopackage_styles(package, styles)
-    return layers
-
-
-def interactive_layers(frames):
-    layers = []
-    # Background first, so structures and observations stay clickable above filled domains.
-    for key, (name, geometry, colour) in reversed(LAYER_STYLES.items()):
-        frame = frames.get(key)
-        if frame is None or frame.empty:
-            continue
-        serial = frame.copy()
-        serial.geometry = serial.geometry.simplify(10, preserve_topology=True)
-        for column in serial.columns:
-            if pd.api.types.is_datetime64_any_dtype(serial[column]):
-                serial[column] = serial[column].astype(str)
-        layers.append(
-            {
-                "id": key,
-                "name": name,
-                "geometry": geometry,
-                "colour": colour,
-                "visible": key != "aster_lithology",
-                "unified": key in UNIFIED_LAYERS,
-                "features": json.loads(serial.to_json(drop_id=True))["features"],
-            }
-        )
     return layers

@@ -22,7 +22,6 @@ MODULES = (
     "phase08_orientation_geochem",
     "phase09_soil_grid",
     "phase10_integration",
-    "phase11_followup",
     "phase99_deliverables",
 )
 

@@ -47,7 +47,6 @@ def test_six_public_commands_and_registered_scientific_capabilities():
     assert pxrf["native_spec_required"] is True
     assert {
         "magnetics.process",
-        "magnetics.followup",
         "ip.process",
         "ip.report",
         "pxrf.process",
@@ -57,9 +56,11 @@ def test_six_public_commands_and_registered_scientific_capabilities():
     } <= operations
     retired = {
         "drilling.plan",
+        "ip.plan",
         "magnetics.inversions",
         "magnetics.bodies",
         "magnetics.diagnostic",
+        "magnetics.followup",
         "pxrf.refresh",
     }
     assert not retired & operations

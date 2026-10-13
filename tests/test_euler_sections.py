@@ -413,17 +413,16 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
             "depth_to_top_m": [60.0],
         }
     )
-    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+    historical = [
         {
-            "drill_hole_id": ["MSC-01"],
-            "rl_m": [1_000.0],
-            "azimuth_deg": [0.0],
-            "dip_deg": [-60.0],
-            "planned_depth_m": [200.0],
-        },
-        geometry=[Point(684_400.0, 5_450_200.0)],
-        crs=f"EPSG:{EPSG}",
-    )
+            "drill_hole_id": "H-01",
+            "geometry": Point(684_400.0, 5_450_200.0),
+            "rl_m": 1_000.0,
+            "azimuth_deg": 0.0,
+            "dip_deg": -90.0,
+            "planned_depth_m": 200.0,
+        }
+    ]
     boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         geometry=[Point(684_400.0, 5_450_300.0).buffer(600.0)], crs=f"EPSG:{EPSG}"
     )
@@ -452,20 +451,21 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
             transform=transform,
             residuals=residuals,
             terrain_of=terrain,
-            collars=collars,
             boundary=boundary,
             field_nt=FIELD[0],
             cutoff_percentile=25.0,
             core_depth_m=250.0,
             subtitle=subtitle,
             page_number=4 + index,
+            historical_collars=historical,
         )
         for index, line in enumerate(planned)
     ]
     assert len(pages) == 1 and written is not None and written.is_file()
     section = pages[0]
     assert "Model section S01: across the strike of regional-SUS-p97-1" in section.content
-    assert "MSC-01" in section.content  # the hole 100 m off the plane is projected onto it
+    assert "H-01" in section.content  # the hole 100 m off the plane is projected onto it
+    assert "proposed" not in section.content
     assert {"Sec0", "Doi0", "Loc"} <= set(section.images)
     assert "No second model for this scope." in section.content
     text = " ".join(re.findall(r"\(([^()]*)\) Tj", section.content))

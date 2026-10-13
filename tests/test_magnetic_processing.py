@@ -4,7 +4,6 @@ import json
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -13,7 +12,6 @@ from pyproj import Transformer
 
 from mining_pipeline.core.magnetics.acquisition import build_export_cache, discover_campaign
 from mining_pipeline.core.magnetics.contracts import (
-    CampaignResult,
     CampaignSettings,
     CampaignStage,
     CampaignStatus,
@@ -48,12 +46,9 @@ from mining_pipeline.engine.input_discovery import phase_input_candidates
 from mining_pipeline.engine.input_snapshot import InputStatus
 from mining_pipeline.engine.workflows.magnetics import (
     _inversion_execution_allowed,
-    apply_readiness_coverage,
     process_campaign,
 )
-from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase10_integration import Phase10Integration
-from mining_pipeline.phases.phase11_followup import Phase11Followup
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
@@ -409,55 +404,6 @@ def test_full_rate_cache_handles_event_commas_and_rebuilds_corruption(tmp_path, 
     assert calls == [10, 100, 1000, 10, 100, 1000]
 
 
-def test_phase11_discovers_native_base_compensation_and_navigation(project):
-    config, register, tmp_path = project
-    source = tmp_path / "magnetic"
-    paths = (
-        source / "survey" / "ACQU01.magdata",
-        source / "base" / "base.csv",
-        source / "base" / "backup.BAS",
-        source / "compensation" / "heading.csv",
-        source / "navigation" / "trajectory.parquet",
-        source / "survey" / "ACQU01_100Hz.csv",
-        source / "survey" / "notes.txt",
-    )
-    for path in paths:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(path.name.encode())
-    configured = config.model_copy(
-        update={"paths": config.paths.model_copy(update={"phase11_magnetic_source": source})}
-    )
-
-    candidates = phase_input_candidates(
-        configured,
-        register,
-        Phase11Followup(),
-        raw_index={},
-        dry_run=False,
-    )
-
-    consumed = {
-        candidate.path.name
-        for candidate in candidates
-        if candidate.path
-        and candidate.status is InputStatus.CONSUMED
-        and candidate.source_key == "phase11_magnetics"
-    }
-    assert consumed == {
-        "ACQU01.magdata",
-        "backup.BAS",
-        "base.csv",
-        "heading.csv",
-        "trajectory.parquet",
-    }
-    assert any(
-        candidate.path == config.register_path
-        and candidate.source_key == "phase11_historical_register"
-        and candidate.status is InputStatus.CONSUMED
-        for candidate in candidates
-    )
-
-
 def test_precision_navigation_requires_explicit_sensor_positions(tmp_path):
     import geopandas as gpd
     from shapely.geometry import LineString
@@ -533,26 +479,6 @@ def test_vendor_corrected_series_preserves_observation_order(tmp_path):
 
     assert supplied
     assert corrected["platform_corrected_nt"].tolist() == [102.0, 201.0]
-
-
-def test_magnetic_coverage_does_not_downgrade_other_acquired_geophysics():
-    readiness = pd.DataFrame(
-        {
-            "target_id": ["A", "B", "C"],
-            "geophysics_complete": ["PASS", "PENDING", "PENDING"],
-        }
-    )
-    campaign = cast(
-        CampaignResult,
-        SimpleNamespace(
-            target_coverage={"A": False, "B": True, "C": False}, target_coverage_evidence={}
-        ),
-    )
-
-    result = apply_readiness_coverage(readiness, campaign)
-
-    assert result["geophysics_complete"].tolist() == ["PASS", "PENDING", "PENDING"]
-    assert result["magnetic_interpreted_coverage"].tolist() == [False, True, False]
 
 
 def test_igrf14_matches_2026_nergui_undur_reference():
@@ -1171,170 +1097,6 @@ def _assert_target_coverage_delivery(result, *, production):
     stored = records.set_index("target_id").loc["T1"]
     for field, value in evidence.items():
         assert stored[field] == value
-    readiness = pd.DataFrame({"target_id": ["T1"], "geophysics_complete": ["PENDING"]})
-    enriched = apply_readiness_coverage(readiness, result)
-    assert enriched.loc[0, "geophysics_complete"] == "PENDING"
-    assert enriched.loc[0, "magnetic_coverage_fraction"] == 1.0
-
-
-@pytest.mark.parametrize("dedicated_ip_root", [False, True])
-def test_phase11_orchestration_attaches_campaign_and_keeps_qgis_portable(
-    project, monkeypatch, dedicated_ip_root
-):
-    import geopandas as gpd
-    from shapely.geometry import box
-
-    from mining_pipeline.products.qgis_project import read_qgz_layers
-
-    config, register, tmp_path = project
-    source = tmp_path / "phase11_campaign"
-    source.mkdir()
-    inverse = Transformer.from_crs(config.target_epsg, 4326, always_xy=True)
-    rows = []
-    for line_number, easting in enumerate((500_000.0, 500_040.0, 500_080.0), start=1):
-        for northing in np.linspace(5_500_000.0, 5_500_400.0, 41):
-            longitude, latitude = inverse.transform(easting, northing)
-            rows.append(
-                {
-                    "line_id": f"MAG-L{line_number:03d}",
-                    "block_id": "MAG-B01",
-                    "timestamp_utc": pd.Timestamp("2026-08-24T01:00:00Z")
-                    + pd.Timedelta(seconds=len(rows)),
-                    "latitude": latitude,
-                    "longitude": longitude,
-                    "mag_nt": 59_200.0
-                    + 30.0
-                    * np.exp(
-                        -((easting - 500_040.0) ** 2 + (northing - 5_500_200.0) ** 2) / 30_000.0
-                    ),
-                    "mag_valid": 1,
-                    "track_deg": 0.0,
-                    "speed_knots": 6.0,
-                    "gps_altitude_m": 1540.0,
-                }
-            )
-    pd.DataFrame(rows).to_csv(source / "survey.csv", index=False)
-    # IP may be delivered with the magnetic campaign or in its own configured source tree.
-    ip_folder = (tmp_path if dedicated_ip_root else source) / "IP"
-    ip_folder.mkdir()
-    pd.DataFrame(
-        {
-            "Station": [0.0, 50.0, 100.0, 150.0],
-            "X": [499_960.0, 500_010.0, 500_060.0, 500_110.0],
-            "Y": [5_500_200.0] * 4,
-            "Z": [1540.0] * 4,
-        }
-    ).to_excel(ip_folder / "SYN-L1_point.xlsx", index=False)
-    pd.DataFrame(
-        {
-            "X": [25.0, 75.0, 125.0, 75.0],
-            "Y": [1527.5, 1527.5, 1527.5, 1515.0],
-            "Resistivity": [120.0, 130.0, 110.0, 140.0],
-            "Conductivity": [0.008, 0.0077, 0.009, 0.007],
-            "I.P.": [3.0, 3.5, 2.5, 4.0],
-        }
-    ).to_excel(ip_folder / "SYN-L1_data.xlsx", index=False)
-    # A digitised historical anomaly map delivered as a GeoPackage beside the survey.
-    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"line_style_code": ["solid", "dashed"], "dZ_nT": [200.0, 100.0]},
-        geometry=[
-            box(500_000.0, 5_500_100.0, 500_060.0, 5_500_180.0),
-            box(500_020.0, 5_500_250.0, 500_070.0, 5_500_300.0),
-        ],
-        crs=f"EPSG:{config.target_epsg}",
-    ).to_file(source / "Old_anomaly_map.gpkg", layer="anomaly — final", driver="GPKG")
-    configured = config.model_copy(
-        update={
-            "ip_survey": config.ip_survey.model_copy(update={"source_crs": config.target_epsg}),
-            "paths": config.paths.model_copy(
-                update={
-                    "phase11_magnetic_source": source,
-                    "phase11_ip_source": ip_folder if dedicated_ip_root else None,
-                }
-            ),
-        }
-    )
-    ctx = RunContext(config=configured, register=register, run_id="phase11-magnetic-integration")
-    phase10 = ctx.phase_dir("10")
-    phase10.mkdir(parents=True, exist_ok=True)
-    boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"name": ["licence"]},
-        geometry=[box(499_900, 5_499_900, 500_200, 5_500_500)],
-        crs=f"EPSG:{config.target_epsg}",
-    )
-    targets = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "target_id": ["SYN-TGT-0001"],
-            "decision": ["GO"],
-            "final_rank": [1],
-            "mineralized_observations": [1],
-            "samples_inside": [1],
-            "assayed_samples_inside": [1],
-            "geology_score": [15.0],
-            "structure_score": [10.0],
-            "trench_candidate_inside": [False],
-        },
-        geometry=[box(499_950, 5_500_050, 500_130, 5_500_350)],
-        crs=boundary.crs,
-    )
-    targets.to_file(phase10 / "SYN_Final_Target_Polygons.gpkg", layer="final_target", driver="GPKG")
-    boundary.to_file(
-        phase10 / "SYN_Final_Integrated_Evidence.gpkg",
-        layer="license_boundary",
-        driver="GPKG",
-    )
-    monkeypatch.setattr(
-        "mining_pipeline.core.magnetics.processing.resolve_registered_support",
-        lambda _config, _register: (boundary, None),
-    )
-    phase = Phase11Followup()
-    phase.prepare(ctx)
-
-    result = phase.run(ctx)
-    gate = phase.gate(phase.qaqc(ctx), ctx)
-    project_path = next(
-        path for path in result.outputs if path.suffix == ".qgz" and "FollowUp" in path.name
-    )
-
-    assert gate.can_advance
-    assert phase._magnetic_campaign is not None
-    assert phase._magnetic_campaign.status is CampaignStatus.PROVISIONAL_NON_SCORING
-    assert any("Magnetic_Campaign_Manifest" in path.name for path in result.outputs)
-    assert phase._readiness is not None
-    assert phase._readiness["geophysics_complete"].tolist() == ["PENDING"]
-    assert phase._readiness["magnetic_coverage_fraction"].tolist() == [
-        phase._magnetic_campaign.target_coverage_evidence["SYN-TGT-0001"]["coverage_fraction"]
-    ]
-    readiness_path = next(
-        path for path in result.outputs if path.name.endswith("_Scout_Drill_Readiness.xlsx")
-    )
-    delivered_readiness = pd.read_excel(readiness_path, sheet_name="readiness_matrix")
-    assert delivered_readiness["geophysics_complete"].tolist() == ["PENDING"]
-    np.testing.assert_allclose(
-        delivered_readiness["magnetic_coverage_fraction"],
-        phase._readiness["magnetic_coverage_fraction"],
-    )
-    # The chain ends with the magnetics' own proposal, even when it proposes nothing.
-    assert phase._magnetic_proposal is not None
-    assert any(path.name.endswith("_Followup_Proposal_v01.json") for path in result.outputs)
-    assert any(note.startswith("magnetics-only proposal:") for note in phase._notes)
-    # The standalone IP source reaches Phase 11 without being a magnetic acquisition.
-    assert phase._ip_support is not None and phase._ip_support.line_count == 1
-    ip_packages = [p for p in result.outputs if p.name.endswith("_IP_Line_Support_v01.gpkg")]
-    assert len(ip_packages) == (1 if dedicated_ip_root else 2)
-    assert any("02_Acquired_IP" in str(p) for p in ip_packages)
-    assert any(note.startswith("IP line SYN-L1: 4 stations") for note in phase._notes)
-    assert phase._magnetic_campaign.metrics.get("ip_lines", 0) == (0 if dedicated_ip_root else 1)
-    # The delivered anomaly map rides along as a portable copy the project can list.
-    assert phase._magnetic_campaign.metrics.get("delivered_vector_features") == 2
-    assert any(p.name.endswith("_Delivered_Interpretation_v01.gpkg") for p in result.outputs)
-    projects = [path for path in result.outputs if path.suffix == ".qgz"]
-    assert project_path in projects and any("Magnetic_Interpretation" in p.name for p in projects)
-    for project in projects:
-        for layer in read_qgz_layers(project):
-            datasource = layer["datasource"].partition("|")[0]
-            resolved = (project.parent / datasource).resolve()
-            assert resolved.is_file(), f"{project.name} has an unresolvable layer: {datasource}"
 
 
 def test_simpeg_scalar_and_remanence_aware_inversions_run_on_synthetic_block(tmp_path):

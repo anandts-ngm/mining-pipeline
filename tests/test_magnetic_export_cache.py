@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from types import SimpleNamespace
 from typing import Any
 
 import geopandas
@@ -81,25 +80,12 @@ def test_cache_depends_on_bytes_not_mtime(tmp_path, conversion_inputs, changed):
 
 
 @pytest.mark.parametrize("changed", ["source", "converter"])
-def test_configured_campaign_reuses_its_native_conversion_cache(
+def test_campaign_reuses_its_native_conversion_cache(
     tmp_path, monkeypatch, conversion_inputs, changed
 ):
     sources, converter, calls = conversion_inputs
     boundary = gpd.GeoDataFrame(geometry=[box(400000, 5400000, 600000, 5600000)], crs=32646)
-    config = SimpleNamespace(
-        project_root=tmp_path / "project",
-        runs_root=tmp_path / "runs",
-        project=SimpleNamespace(name="Cache test", storage_slug="cache-test"),
-        data_prefix="Cache_Test",
-        target_epsg=32646,
-        phase11_magnetic_roots=tuple(source.parent for source in sources),
-        ip_survey=SimpleNamespace(station_options=lambda: {}),
-    )
-    ctx = SimpleNamespace(config=config, register=[], run_id="cache-test")
-    monkeypatch.setattr(processing, "resolve_registered_support", lambda *args: (boundary, None))
-    monkeypatch.setattr(
-        magnetics.magnetic_maps, "resolve_atlas_context_for_config", lambda *args: None
-    )
+    cache_root = tmp_path / "cache"
     exports = []
 
     class CacheComplete(Exception):
@@ -109,25 +95,33 @@ def test_configured_campaign_reuses_its_native_conversion_cache(
         exports[:] = acquisition.build_export_cache(
             inputs, cache_root, converter_path=converter, refresh=refresh
         )
-        # Exercise the real configured entrypoint up to the native conversion boundary.
+        # Exercise the real campaign entrypoint up to the native conversion boundary.
         # Subsequent survey processing does not decide whether cached exports are valid.
         raise CacheComplete
 
     monkeypatch.setattr(magnetics, "_normalize_campaign", normalize)
 
-    def phase11():
+    def campaign():
         with pytest.raises(CacheComplete):
-            magnetics.attach_configured_phase11_campaign(
-                ctx, tmp_path / "phase11", boundary, None, SimpleNamespace(outputs=[]), [], [], []
+            magnetics.process_campaign(
+                source_root=tuple(source.parent for source in sources),
+                output_dir=tmp_path / "campaign",
+                cache_root=cache_root,
+                project_name="Cache test",
+                data_prefix="Cache_Test",
+                target_epsg=32646,
+                boundary=boundary,
+                dem_path=None,
+                run_id="cache-test",
+                converter_path=converter,
             )
 
-    phase11()
+    campaign()
     assert len(calls) == 6
-    expected_root = config.project_root / "cache" / "magarrow_exports" / sources[0].parent.name
-    assert all(export.cache_dir.is_relative_to(expected_root) for export in exports)
+    assert all(export.cache_dir.is_relative_to(cache_root) for export in exports)
     first_exports = tuple(export.cache_dir for export in exports)
     calls.clear()
-    phase11()
+    campaign()
     assert not calls
     assert tuple(export.cache_dir for export in exports) == first_exports
 
@@ -135,6 +129,9 @@ def test_configured_campaign_reuses_its_native_conversion_cache(
     stat = path.stat()
     path.write_text("59100" if changed == "source" else "200")
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    phase11()
+    campaign()
     assert len(calls) == (3 if changed == "source" else 6)
     assert acquisition.read_export(exports[0].csv_10hz).mag_nt.iloc[0] == 59200
+    calls.clear()
+    campaign()
+    assert not calls

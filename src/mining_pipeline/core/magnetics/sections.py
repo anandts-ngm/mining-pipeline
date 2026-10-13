@@ -249,10 +249,10 @@ def write_sections(output_dir: Path, prefix: str, epsg: int, sections) -> Path |
 
 
 def project_hole(collar, line: SectionLine, *, max_offset_m: float = 150.0):
-    """A proposed hole projected into the section plane, or None when it lies too far off it.
+    """A drill hole projected into the section plane, or None when it lies too far off it.
 
-    ``collar`` is a row of the proposal's collar layer (geometry, rl_m, azimuth_deg, dip_deg,
-    planned_depth_m). Returns the along-line and elevation coordinates of collar and end.
+    ``collar`` is a hole record (geometry, rl_m, azimuth_deg, dip_deg, planned_depth_m). Returns
+    the along-line and elevation coordinates of collar and end.
     """
 
     geometry = collar.get("geometry")

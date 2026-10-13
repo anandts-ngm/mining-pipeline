@@ -94,31 +94,6 @@ def test_decisions_follow_the_methodology_conjuncts():
     assert ti.classify(24.9) == "D"
 
 
-def test_recommended_work_ladder():
-    go_row = pd.Series(
-        {
-            "decision": "GO",
-            "trench_candidate_inside": True,
-            "corridor_open_inside": True,
-            "alteration_score": 6.0,
-        }
-    )
-    kinds = ti.recommended_work(go_row)
-    assert kinds[0] == "TRENCH"
-    assert "IP_RESISTIVITY" in kinds and "SCOUT_DRILL_REVIEW" in kinds
-    no_go = pd.Series({"decision": "NO_GO"})
-    assert ti.recommended_work(no_go) == ("NO_GO",)
-    conditional = pd.Series(
-        {
-            "decision": "CONDITIONAL_GO",
-            "trench_candidate_inside": False,
-            "corridor_open_inside": False,
-            "alteration_score": 0.0,
-        }
-    )
-    assert "DETAILED_MAPPING" in ti.recommended_work(conditional)
-
-
 def test_assay_score_requires_a_real_standing():
     inside = gpd.GeoDataFrame({"geometry": [Point(0, 0)]})
     score, basis = ti.assay_score(inside)

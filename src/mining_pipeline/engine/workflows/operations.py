@@ -134,30 +134,6 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
             "terrain",
         }
     ),
-    "ip.plan": frozenset(
-        {
-            "boundary",
-            "epsg",
-            "focus_to_support_distance_m",
-            "gaps",
-            "geological_units",
-            "include_uncovered_bedrock_anomalies",
-            "include_uncovered_magnetic_anomalies",
-            "magnetic",
-            "metal_elements",
-            "notes",
-            "output_profile",
-            "planning_evidence",
-            "project",
-            "references",
-            "rock_sample_types",
-            "samples",
-            "settings",
-            "structural_trend",
-            "targets",
-            "terrain",
-        }
-    ),
     "interpretation.geological-mapping": frozenset(
         {
             "analysis_boundary",
@@ -483,7 +459,6 @@ class OperationPhase(Phase):
         if identifier in {
             "magnetics.normalize",
             "magnetics.process",
-            "magnetics.followup",
             "ip.process",
         }:
             roots = (
@@ -494,7 +469,6 @@ class OperationPhase(Phase):
             self.inputs.setdefault("source_roots", list(roots))
         if identifier in {
             "magnetics.process",
-            "magnetics.followup",
             "interpretation.sample-targets",
             "interpretation.scene",
         } and any(
@@ -518,7 +492,7 @@ class OperationPhase(Phase):
                 self.inputs.setdefault("dem", dem)
         if identifier == "terrain.previews":
             self.inputs.setdefault("sources", config.phase05_ortho_preview_sources)
-        if identifier in {"magnetics.process", "magnetics.followup"}:
+        if identifier == "magnetics.process":
             self.historical_sources = _module(
                 "core.drilling.historical_workings"
             ).configured_historical_sources(config)
@@ -573,16 +547,12 @@ class OperationPhase(Phase):
             campaign = _module("core.geochemistry.pxrf_campaign").load_spec(
                 native_path, input_root=self.path("input_root", optional=True)
             )
-        input_root = self.path("input_root", optional=True) or self.config.raw_root
-        work_root = self.path("work_root", optional=True) or self.config.runs_root.parent
 
         def resolve(value):
             if identifier == "pxrf.process":
                 return _module("core.geochemistry.pxrf_campaign.ingest").resolve(
                     campaign, Path(value)
                 )
-            if identifier == "ip.plan":
-                value = str(value).format(input=input_root, work=work_root)
             return _resolve(value, native_path.parent)
 
         if identifier == "drilling.calculate":
@@ -596,15 +566,12 @@ class OperationPhase(Phase):
             "terrain",
             "scene",
             "valid_mask",
-            "reuse_static_evidence",
-            "magnetic_grid",
             "metadata_path",
             "scientific_manifest",
             "dataset_manifest",
             "canonical_dataset",
             "magnetic_campaign_manifest",
             "ip_campaign_manifest",
-            "campaign_manifest",
         }
         found = []
 
@@ -620,17 +587,6 @@ class OperationPhase(Phase):
                     visit(item)
 
         visit(spec)
-        if identifier == "ip.plan":
-            cached = spec.get("planning_evidence", {}).get("reuse_static_evidence")
-            if cached:
-                path = resolve(cached)
-                record = cast(dict[str, Any], load_json(path))
-                found.extend(Path(source["path"]) for source in record["sources"])
-                for item in record["files"]:
-                    component = (path.parent.parent / item["path"]).resolve()
-                    if not component.is_relative_to(path.parent.parent):
-                        raise ValueError("static evidence artifact lies outside its delivery")
-                    found.append(component)
         return found
 
     def input_candidates(self) -> tuple[InputCandidate, ...]:
@@ -642,7 +598,7 @@ class OperationPhase(Phase):
             selected.append(("native_spec", self.source_spec))
         selected.extend(("native_source", path) for path in self._native_paths())
         for key, value in self.inputs.items():
-            if key in {"input_root", "work_root"}:
+            if key == "input_root":
                 continue
             if key == "supporting_records":
                 value = [record["path"] for record in value]
@@ -671,7 +627,7 @@ class OperationPhase(Phase):
                 )
                 if path is not None
             )
-        if self.operation.id in {"magnetics.process", "magnetics.followup"}:
+        if self.operation.id == "magnetics.process":
             selected.extend(
                 ("magnetic_context", path)
                 for path in _module("products.magnetic_maps").context_dependencies(
@@ -965,29 +921,6 @@ def _execute(operation, ctx, output):
         )
     if identifier == "magnetics.coverage":
         return function(operation.path("campaign"), operation.path("source_root"), output, **params)
-    if identifier == "magnetics.followup":
-        _clone(operation, operation.path("campaign"), output)
-        planning = _module("core.interpretation.magnetic_followup")
-        settings = dict(params.pop("settings", {}))
-        cell = planning.base_cell_m(output)
-        if cell:
-            settings.setdefault("surface_tolerance_m", cell)
-        proposal, _ = function(
-            output,
-            boundary=_boundary(operation),
-            epsg=cfg.target_epsg,
-            project_name=cfg.project.name,
-            dem_path=operation.path("dem", optional=True),
-            context=operation.magnetic_context(),
-            settings=planning.ProposalSettings(**settings),
-            source_root=tuple(operation.paths("source_roots")) or None,
-            previous_exploration_root=operation.path("historical_source_root", optional=True),
-            historical_source_selection=operation.historical_sources,
-            ip_station_options=params.pop("ip_station_options", cfg.ip_survey.station_options()),
-            ip_delivery=operation.path("ip_delivery", optional=True),
-            **params,
-        )
-        return proposal.summary()
     if identifier == "ip.process":
         previous = operation.path("previous_delivery", optional=True)
         if previous is not None:
@@ -1088,14 +1021,6 @@ def _execute(operation, ctx, output):
         return function(operation.source_spec, output, **params)
     if identifier == "interpretation.geological-mapping":
         return function(operation.source_spec, output, **params)
-    if identifier == "ip.plan":
-        return function(
-            operation.source_spec,
-            output,
-            input_root=operation.path("input_root", optional=True) or cfg.raw_root,
-            work_root=operation.path("work_root", optional=True) or cfg.runs_root.parent,
-            **params,
-        )
     if identifier == "drilling.depth":
         return function(
             operation.path("scene_path"),

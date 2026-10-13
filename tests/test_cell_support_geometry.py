@@ -199,7 +199,6 @@ def test_geological_section_preserves_native_unit_colours_and_vertical_extent(tm
         1,
         extent=(500000, 5500000, 500030, 5500020),
         terrain_of=lambda x, y: np.full_like(x, 920.0),
-        collars=None,
         historical_records=(),
     )
     image = page.images["Geo0"]

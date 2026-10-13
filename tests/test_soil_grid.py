@@ -148,39 +148,6 @@ def test_corridors_cluster_adjacent_anomalies_and_report_openness():
     assert not bool(flagged.iloc[0]["open_west"])
 
 
-def test_infill_recommends_the_next_tighter_design_for_open_corridors():
-    corridors = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        [
-            {
-                "corridor_id": "COR-01",
-                "element_suite": "Cu, As",
-                "max_class": "strong",
-                "sample_count": 6,
-                "open_north": False,
-                "open_south": False,
-                "open_east": True,
-                "open_west": False,
-                "geometry": Polygon([(0, 0), (1, 0), (1, 1), (0, 1)]),
-            },
-            {
-                "corridor_id": "COR-02",
-                "element_suite": "Pb",
-                "max_class": "moderate",
-                "sample_count": 6,
-                "open_north": False,
-                "open_south": False,
-                "open_east": False,
-                "open_west": False,
-                "geometry": Polygon([(5, 5), (6, 5), (6, 6), (5, 6)]),
-            },
-        ],
-        geometry="geometry",
-    )
-    plan = soil_grid.infill_recommendations(corridors, current_grid_type="target")
-    assert "infill" in plan.iloc[0]["recommendation"]
-    assert plan.iloc[1]["recommendation"] == "geological review before densifying"
-
-
 def test_updated_ranking_distinguishes_upgrade_hold_and_downgrade():
     prospects = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         [

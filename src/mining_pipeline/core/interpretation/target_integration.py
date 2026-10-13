@@ -386,30 +386,6 @@ def decision_condition(
     )
 
 
-def recommended_work(row: pd.Series) -> tuple[str, ...]:
-    """Work types a target's decision and evidence call for, per the methodology's ladder."""
-
-    decision = str(row.get("decision"))
-    kinds: list[str] = []
-    if decision == "NO_GO":
-        return ("NO_GO",)
-    if decision == "DATA_GAP":
-        return ("DATA_GAP_CLOSURE",)
-    if decision == "HOLD":
-        return ("DETAILED_MAPPING",)
-    if bool(row.get("trench_candidate_inside")):
-        kinds.append("TRENCH")
-    if bool(row.get("corridor_open_inside")):
-        kinds.append("INFILL_SOIL")
-    if decision == "GO":
-        kinds.extend(("IP_RESISTIVITY", "MAGNETICS"))
-        if kinds.count("TRENCH"):
-            kinds.append("SCOUT_DRILL_REVIEW")
-    if decision == "CONDITIONAL_GO" and not float(row.get("alteration_score", 0.0)):
-        kinds.append("DETAILED_MAPPING")
-    return tuple(dict.fromkeys(kinds)) or ("DETAILED_MAPPING",)
-
-
 def risk_rows(row: pd.Series) -> tuple[dict[str, str], ...]:
     """The target's residual risks, from what the evidence actually lacks."""
 

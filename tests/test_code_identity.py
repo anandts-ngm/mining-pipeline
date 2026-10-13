@@ -245,9 +245,16 @@ def test_numerical_dependencies_exclude_presentation_but_include_solvers():
 
 
 def test_scientific_cache_identity_is_independent_of_presentation(monkeypatch):
-    from mining_pipeline.core.ip.evidence_cache import numerical_identity
+    from mining_pipeline.core.datasets.environment_identity import computation_identity
 
-    identity_of = numerical_identity
+    def identity_of():
+        return computation_identity(
+            (
+                "mining_pipeline.core.remote_sensing.aster_spectral",
+                "mining_pipeline.core.remote_sensing.aster_geology",
+            )
+        )
+
     baseline = identity_of()
     ramp = (Path(__file__).parents[1] / "src/mining_pipeline/products/color_ramps.py").resolve()
     read_bytes = Path.read_bytes

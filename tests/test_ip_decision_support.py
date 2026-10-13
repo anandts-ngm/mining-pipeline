@@ -250,39 +250,6 @@ def _line(line_id: str, metadata: dict, *, easting: float, northing: float):
     )
 
 
-def test_followup_proposals_cite_only_decision_eligible_ip_zones():
-    import geopandas as gpd
-    from shapely.geometry import Point
-
-    from mining_pipeline.core.interpretation import magnetic_followup
-    from mining_pipeline.core.ip.contracts import IpInversionSupport
-
-    model = IpInversionSupport(
-        lines=(
-            _line(
-                "ZN-L8",
-                _metadata(dc="ITERATION_LIMIT", doi="failed"),
-                easting=600_020.0,
-                northing=5_000_000.0,
-            ),
-            _line("ZN-L9", _metadata(), easting=600_150.0, northing=5_000_000.0),
-        )
-    )
-    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"drill_hole_id": ["MSC-01"], "priority": [1]},
-        geometry=[Point(600_000.0, 5_000_000.0)],
-        crs=f"EPSG:{EPSG}",
-    )
-
-    tagged = magnetic_followup._with_nearest_ip_zone(collars, model)
-
-    assert tagged.iloc[0]["nearest_ip_zone"] == "ZN-L9-IP01"
-    assert tagged.iloc[0]["nearest_ip_zone_distance_m"] == pytest.approx(150.0)
-    notes = magnetic_followup._ip_support_notes(model)
-    assert len(notes) == 1 and notes[0].startswith("IP line ZN-L8 not used")
-    assert "DC fit ITERATION_LIMIT" in notes[0]
-
-
 def test_the_evidence_stack_counts_only_decision_eligible_ip_lines(tmp_path):
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
     from mining_pipeline.engine.workflows import evidence_stack

@@ -266,12 +266,7 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
     assert len(history["phi_d"]) == line.metadata["dc"]["iterations"] >= 1
 
 
-def test_sheets_project_layers_and_proposal_columns_read_the_inversion(inverted):
-    import geopandas as gpd
-    from shapely.geometry import Point
-
-    from mining_pipeline.core.interpretation import magnetic_followup
-    from mining_pipeline.core.ip.model_support import electrical_model_support
+def test_sheets_and_project_layers_read_the_inversion(inverted):
     from mining_pipeline.products import inversion_figures as qc
     from mining_pipeline.products import magnetics as magnetic_products
     from mining_pipeline.products import pdf_map
@@ -296,38 +291,6 @@ def test_sheets_project_layers_and_proposal_columns_read_the_inversion(inverted)
     assert all(layer.subset_string == "\"line_id\" = 'T1'" for layer in layers)
     assert all(layer.group == magnetic_products.IP_INVERSION_GROUP for layer in layers)
     assert magnetic_products._ip_inversion_qgis_layers(out / "p.qgz", out / "none", "x") == ()
-
-    zone = result.lines[0].zones.iloc[0]
-    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"drill_hole_id": ["MSC-01", "MSC-02"], "priority": [1, 2]},
-        geometry=[Point(zone["easting"] + 40.0, zone["northing"]), Point(650_000.0, 5_000_000.0)],
-        crs=f"EPSG:{EPSG}",
-    )
-    tagged = magnetic_followup._with_nearest_ip_zone(collars, result)
-    assert list(tagged.columns)[:5] == [
-        "drill_hole_id",
-        "nearest_ip_zone",
-        "nearest_ip_zone_distance_m",
-        "nearest_ip_zone_depth_m",
-        "nearest_ip_zone_mv_v",
-    ]
-    assert tagged.iloc[1]["nearest_ip_zone"] == ""
-    notes = magnetic_followup._ip_zone_notes(tagged, None)
-    # Ten iterations is a short fixture; whether it reaches the fit target decides whether its
-    # zone may be cited beside a collar. Both outcomes are checked against the line's own record.
-    if electrical_model_support(result.lines[0].metadata).eligible:
-        assert tagged.iloc[0]["nearest_ip_zone"] == zone["zone_id"] and tagged.iloc[0][
-            "nearest_ip_zone_distance_m"
-        ] == pytest.approx(40.0, abs=0.2)
-        assert len(notes) == 1 and notes[0].startswith(
-            "scout hole MSC-01: inverted chargeable zone"
-        )
-        assert magnetic_followup._ip_support_notes(result) == []
-    else:
-        assert tagged.iloc[0]["nearest_ip_zone"] == "" and notes == []
-        assert magnetic_followup._ip_support_notes(result)[0].startswith(
-            "IP line T1 not used for proposals"
-        )
 
 
 def test_chargeable_zones_group_contiguous_columns_inside_the_doi():

@@ -1,14 +1,10 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-from typing import cast
-
 import geopandas as gpd
-import pandas as pd
 import pytest
 from shapely.geometry import LineString, Point, Polygon, box
 
-from mining_pipeline.core.magnetics.contracts import CampaignResult, MagneticCampaignError
+from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.engine.workflows import magnetics
 
 
@@ -36,19 +32,11 @@ def _coverage(*geometries, crs="EPSG:32649"):
     ],
     ids=["disjoint", "point_touch", "edge_touch", "sliver", "half", "full"],
 )
-def test_geometric_overlap_never_certifies_general_geophysics_completion(footprint, fraction):
+def test_geometric_overlap_measures_positive_area_coverage(footprint, fraction):
     coverage = magnetics._covered(
         magnetics._target_coverage_evidence(_targets(), _coverage(footprint), True)
     )
-    readiness = pd.DataFrame({"target_id": ["T1"], "geophysics_complete": ["PENDING"]})
-    campaign = cast(
-        CampaignResult, SimpleNamespace(target_coverage=coverage, target_coverage_evidence={})
-    )
 
-    result = magnetics.apply_readiness_coverage(readiness, campaign)
-
-    assert result["geophysics_complete"].tolist() == ["PENDING"]
-    assert readiness["geophysics_complete"].tolist() == ["PENDING"]
     assert coverage == {"T1": fraction > 0}
     evidence = magnetics._target_coverage_evidence(_targets(), _coverage(footprint), True)["T1"]
     assert evidence["coverage_fraction"] == pytest.approx(fraction)
@@ -134,27 +122,3 @@ def test_target_hole_is_not_counted_in_the_denominator():
     assert evidence["target_area_m2"] == 750_000
     assert evidence["overlap_area_m2"] == 375_000
     assert evidence["coverage_fraction"] == 0.5
-
-
-def test_readiness_preserves_existing_completion_and_adds_separate_magnetic_evidence():
-    evidence = magnetics._target_coverage_evidence(
-        _targets(), _coverage(box(500_000, 5_500_000, 500_500, 5_501_000)), False
-    )
-    campaign = cast(
-        CampaignResult,
-        SimpleNamespace(target_coverage={"T1": False}, target_coverage_evidence=evidence),
-    )
-    readiness = pd.DataFrame(
-        {"target_id": ["T1", "unmeasured"], "geophysics_complete": ["PASS", "PENDING"]},
-        index=[7, 2],
-    )
-
-    result = magnetics.apply_readiness_coverage(readiness, campaign)
-
-    assert result["geophysics_complete"].tolist() == ["PASS", "PENDING"]
-    assert result.loc[7, "magnetic_coverage_fraction"] == 0.5
-    assert result.loc[7, "magnetic_processing_production"] is False
-    assert result.loc[7, "magnetic_interpreted_coverage"] is False
-    assert result.loc[7, "magnetic_area_crs"] == "EPSG:32649"
-    assert pd.isna(result.loc[2, "magnetic_coverage_fraction"])
-    assert "magnetic_coverage_fraction" not in readiness

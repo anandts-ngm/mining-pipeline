@@ -94,27 +94,6 @@ def test_a_block_without_a_doi_measurement_claims_nothing_about_it():
     assert "constrain" not in record["facts"]
 
 
-def test_a_proposed_hole_carries_the_constrained_share_of_what_it_targets():
-    """A collar listed without it invites the reader to assume the whole target was measured."""
-
-    from mining_pipeline.core.interpretation.magnetic_followup import _doi_of
-
-    assert _doi_of({"doi_constrained_fraction": 0.0956}) == 0.096
-    assert _doi_of({"doi_constrained_fraction": 0.85}) == 0.85
-    # An inversion run without a DOI pair reports nothing rather than a flattering default.
-    assert _doi_of({}) is None
-    assert _doi_of({"doi_constrained_fraction": None}) is None
-    assert _doi_of({"doi_constrained_fraction": float("nan")}) is None
-
-
-def test_the_collar_schema_carries_the_doi_column():
-    """The column has to exist in the contract, or the value is dropped on write."""
-
-    from mining_pipeline.core.interpretation.magnetic_followup import _COLLAR_COLUMNS
-
-    assert "target_doi_constrained_fraction" in _COLLAR_COLUMNS
-
-
 def test_a_body_measured_in_one_corner_is_not_reported_as_fully_constrained():
     """The reviewer's case, and the exact overstatement this function exists to prevent.
 

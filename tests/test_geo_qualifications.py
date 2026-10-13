@@ -1,4 +1,4 @@
-"""Scientific qualifications travel with the geological, planning and integration results."""
+"""Scientific qualifications travel with the geological and integration results."""
 
 from __future__ import annotations
 
@@ -202,63 +202,6 @@ def test_remote_support_score_contributes_nothing_even_for_legacy_support_classe
         score, status = target_integration.remote_support_score(frame)
         assert score == 0.0
         assert status == target_integration.REMOTE_SENSING_UNAVAILABLE
-
-
-# --------------------------------------------------------------------------------------------- #
-# IP survey plan
-# --------------------------------------------------------------------------------------------- #
-
-
-def test_ip_plan_records_depth_scale_acquisition_and_edge_limits(tmp_path):
-    from mining_pipeline.engine.workflows.ip_plan import execute
-
-    package = tmp_path / "evidence.gpkg"
-    _frame([{"geometry": box(448000, 5098000, 454000, 5104000)}]).to_file(package, layer="boundary")
-    _frame(
-        [{"target_id": "old", "rank": 1, "geometry": box(452500, 5099000, 454000, 5101000)}]
-    ).to_file(package, layer="targets")
-    _frame(
-        [
-            {
-                "sample_id": "S1",
-                "sample_type": "RockChip",
-                "anomalous_count": 1,
-                "Cu_anomalous": True,
-                "Cu_ppm": 1000,
-                "Au_ppm": 0.1,
-                "geometry": Point(453500, 5100000),
-            }
-        ]
-    ).to_file(package, layer="samples")
-    spec = {
-        "project": "Synthetic",
-        "epsg": EPSG,
-        "boundary": {"path": "{input}/evidence.gpkg"},
-        "targets": [{"path": "{input}/evidence.gpkg", "layer": "targets", "id_prefix": "OLD"}],
-        "samples": {"path": "{input}/evidence.gpkg", "layer": "samples"},
-        "metal_elements": ["Cu"],
-        "rock_sample_types": ["RockChip"],
-    }
-    path = tmp_path / "spec.json"
-    path.write_text(json.dumps(spec))
-    output = tmp_path / "delivery"
-
-    metadata = execute(path, output, input_root=tmp_path, work_root=tmp_path, render=False)
-
-    lines = pd.read_csv(output / "IP_Lines.csv")
-    assert metadata["boundary_limited_lines"] == sorted(
-        lines.loc[lines.boundary_limited, "line_id"]
-    )
-    assert metadata["boundary_limited_lines"], "the fixture target abuts the licence edge"
-    assert metadata["deep_aperture_limited_lines"] == sorted(
-        lines.loc[~lines.deep_aperture_at_target, "line_id"]
-    )
-    text = " ".join(metadata["qualifications"])
-    assert "Loke" in text and "not a depth of investigation" in text
-    assert "electrode XYZ" in text and "current" in text and "decay windows" in text
-    assert "do not extrapolate full depth beneath their edges" in text
-    recorded = json.loads((output / "IP_Plan.json").read_text(encoding="utf-8"))
-    assert recorded["qualifications"] == metadata["qualifications"]
 
 
 # --------------------------------------------------------------------------------------------- #

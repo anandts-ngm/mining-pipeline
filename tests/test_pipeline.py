@@ -217,12 +217,43 @@ def test_predecessor_mutation_during_phase_execution_is_detected(raw_archive, mo
 
 def test_registry_order_and_phase_selection():
     ids = [phase.id for phase in build_registry()]
-    assert ids == list(PHASE_DIRS)
+    assert ids == [phase_id for phase_id in PHASE_DIRS if phase_id != "11"]
     assert ids[0] == "00" and ids[-1] == "99"
     assert select_phase_ids(from_="00", to="01") == ["00", "01"]
     assert select_phase_ids(only=["01", "03"]) == ["01", "03"]
     # A trailing comma in --only yields an empty id; it must be dropped, NOT resolved to Phase 00.
     assert select_phase_ids(only=["02", ""]) == ["02"]
+
+
+def test_phase_11_runs_only_its_registered_operations():
+    from mining_pipeline.engine.phase_registry import (
+        PHASE_ORDER,
+        SCIENTIFIC_OPERATIONS,
+        PhaseImplementation,
+        phase_spec,
+    )
+
+    spec = phase_spec("11")
+    assert spec.implementation is PhaseImplementation.OPERATIONS and not spec.executable
+    # The id still owns run storage, predecessor selectors and delivery for its operations.
+    assert "11" in PHASE_ORDER
+    assert {item.id for item in SCIENTIFIC_OPERATIONS if item.phase_id == "11"} >= {
+        "drilling.calculate",
+        "magnetics.process",
+        "ip.process",
+    }
+    assert "magnetics.followup" not in {item.id for item in SCIENTIFIC_OPERATIONS}
+    assert select_phase_ids(from_="10", to="99") == ["10", "99"]
+    with pytest.raises(ValueError, match="--workflow"):
+        select_phase_ids(only=["11"])
+    with pytest.raises(ValueError, match="--workflow"):
+        select_phase_ids(only=["10", "11"])
+    with pytest.raises(ValueError, match="--workflow"):
+        select_phase_ids(from_="11", to="11")
+    with pytest.raises(ValueError, match="--workflow"):
+        build_registry(["11"])
+    with pytest.raises(ValueError, match="--workflow"):
+        spec.load_class()
 
 
 @pytest.mark.parametrize(
@@ -397,7 +428,7 @@ def test_dry_run_snapshots_inputs_and_writes_no_scientific_products(project):
     data = json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
     assert data["dry_run"] is True
     assert data["manifest_format_version"] == "4.0.0"
-    assert data["selected_phases"] == list(PHASE_DIRS)
+    assert data["selected_phases"] == [phase_id for phase_id in PHASE_DIRS if phase_id != "11"]
     assert data["phases"] == []
     assert [item["phase_id"] for item in data["input_snapshots"]] == data["selected_phases"]
     assert data["execution_environment"]["python_version"]

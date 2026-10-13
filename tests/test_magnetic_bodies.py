@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 
 import numpy as np
@@ -650,18 +651,20 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     target = records[0]
     stem = target["path"].stem
     part_number = int(target["parts"][0]["part"])
+    # A planned hole at 60 degrees towards 330, 240 m long, aimed at the body's first part.
+    plan = 240.0 * math.cos(math.radians(60.0))
     holes = [
         {
-            "id": "MSC-01",
-            "label": "MSC-01 240 m (proposed)",
-            "title": "MSC-01: proposed scout hole (magnetics only, for review)",
+            "id": "DH-01",
+            "label": "DH-01 240 m (planned)",
+            "title": "DH-01: planned hole",
             "e": BODY_CENTRE[0],
             "n": BODY_CENTRE[1],
             "z": GROUND,
             "depth_m": 240.0,
-            "e1": BODY_CENTRE[0] - 60.0,
-            "n1": BODY_CENTRE[1] + 103.9,
-            "z1": GROUND - 207.8,
+            "e1": BODY_CENTRE[0] + plan * math.sin(math.radians(330.0)),
+            "n1": BODY_CENTRE[1] + plan * math.cos(math.radians(330.0)),
+            "z1": GROUND - 240.0 * math.sin(math.radians(60.0)),
             "kind": "proposed",
             "azimuth_deg": 330.0,
             "dip_deg": -60.0,

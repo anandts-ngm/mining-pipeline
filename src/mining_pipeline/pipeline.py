@@ -63,6 +63,7 @@ from mining_pipeline.engine.input_snapshot import (
     build_input_snapshot,
 )
 from mining_pipeline.engine.phase_registry import (
+    EXECUTABLE_PHASES,
     PHASE_ORDER,
     build_registry,
     phase_spec,
@@ -114,7 +115,13 @@ def select_phase_ids(
         unknown = wanted - set(PHASE_ORDER)
         if unknown:
             raise SelectionError(f"Unknown phase id(s): {sorted(unknown)}")
-        return [phase_id for phase_id in PHASE_ORDER if phase_id in wanted]
+        operations_only = sorted(wanted - set(EXECUTABLE_PHASES))
+        if operations_only:
+            raise SelectionError(
+                f"Phase(s) {operations_only} run only their registered operations; "
+                "select one with --workflow"
+            )
+        return [phase_id for phase_id in EXECUTABLE_PHASES if phase_id in wanted]
 
     if from_ and from_.zfill(2) not in PHASE_ORDER:
         raise SelectionError(f"Unknown phase id: --from {from_}")
@@ -124,7 +131,15 @@ def select_phase_ids(
     end = PHASE_ORDER.index(to.zfill(2)) if to else len(PHASE_ORDER) - 1
     if start > end:
         raise SelectionError(f"--from {from_} comes after --to {to}")
-    return list(PHASE_ORDER[start : end + 1])
+    selected = [
+        phase_id for phase_id in PHASE_ORDER[start : end + 1] if phase_id in EXECUTABLE_PHASES
+    ]
+    if not selected:
+        raise SelectionError(
+            "the selected range holds only phases that run registered operations; "
+            "select one with --workflow"
+        )
+    return selected
 
 
 class MissingRawDataError(RuntimeError):
@@ -500,10 +515,11 @@ def _methodology_contract_identity(selected_phases: list[str]) -> str:
 
 
 def _code_identity(selected_phases: list[str]) -> str:
+    modules = (phase_spec(phase_id).module for phase_id in selected_phases)
     seeds = {
         "mining_pipeline.pipeline",
         "mining_pipeline.phases.base",
-        *(phase_spec(phase_id).module for phase_id in selected_phases),
+        *(module for module in modules if module is not None),
     }
     digest = scoped_code_digest(seeds)
     return f"{__version__}:{CODE_IDENTITY_ALGORITHM}:{digest}"

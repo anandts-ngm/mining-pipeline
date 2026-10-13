@@ -16,10 +16,11 @@ import base64
 import hashlib
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -31,6 +32,9 @@ from mining_pipeline.core.spatial.model_surfaces import (
     read_surface,
     surface_geometry,
 )
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 BODY_LEVELS: tuple[float, ...] = (90.0, 97.0)
 MAX_TRIANGLES = 40_000
@@ -1113,6 +1117,81 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
             if body["path"].is_file():
                 bodies.append(body)
     return bodies
+
+
+def load_parts(directory: Path) -> pd.DataFrame:
+    """Every inversion body part under ``directory/inversion`` with its body's PLY path."""
+
+    import fiona
+    import geopandas as gpd
+    import pandas as pd
+
+    frames = []
+    for package in sorted(Path(directory).glob("inversion/**/*_Inversion_Bodies_v01.gpkg")):
+        layers = set(fiona.listlayers(package))
+        if PARTS_LAYER not in layers or BODIES_LAYER not in layers:
+            continue
+        parts = pd.DataFrame(gpd.read_file(package, layer=PARTS_LAYER))
+        surfaces = pd.DataFrame(gpd.read_file(package, layer=BODIES_LAYER))
+        if parts.empty:
+            continue
+        metadata = scope_metadata(package.parent)
+        body_records = {str(record["body"]): record for record in _records(surfaces)}
+        states = [
+            body_model_support(metadata, str(record.get("quantity", ""))).fields()
+            if metadata
+            else ModelSupport.from_fields(
+                {**body_records.get(str(record["body"]), {}), **record}
+            ).fields()
+            for record in _records(parts)
+        ]
+        for key in ("fit_status", "doi_state", "decision_use", "decision_basis"):
+            parts[key] = [state[key] for state in states]
+        ply_by_body = {
+            str(record["body"]): str(package.parent / str(record.get("ply", "")))
+            for record in _records(surfaces)
+        }
+        parts = parts.drop(columns=[c for c in ("geometry",) if c in parts.columns])
+        if "level_kind" in parts.columns:
+            # Absolute-susceptibility shells are display levels, not the percentile bodies
+            # the sections are defined on.
+            parts = parts[parts["level_kind"].fillna("percentile") == "percentile"]
+        if parts.empty:
+            continue
+        parts["ply_path"] = parts["body"].map(ply_by_body)
+        if "doi_constrained_fraction" in surfaces.columns:
+            # A part inherits its body's constrained share, so a reader of the part can see how
+            # much of it the data actually resolved.
+            parts["doi_constrained_fraction"] = parts["body"].map(
+                {
+                    str(record["body"]): record.get("doi_constrained_fraction")
+                    for record in _records(surfaces)
+                }
+            )
+        parts["part_id"] = [_part_id(record) for record in _records(parts)]
+        frames.append(parts)
+    if not frames:
+        return pd.DataFrame()
+    return pd.concat(frames, ignore_index=True)
+
+
+def _records(frame) -> list[dict[Any, Any]]:
+    return list(frame.to_dict("records")) if len(frame) else []
+
+
+def _part_id(record: Mapping[Any, Any]) -> str:
+    scope = str(record.get("scope", "")).removeprefix("block_").replace("_", "-")
+    quantity = {"mvi_amplitude": "MVI", "susceptibility": "SUS"}.get(
+        str(record.get("quantity")), str(record.get("quantity"))
+    )
+    percentile = record.get("percentile")
+    if percentile is not None and math.isfinite(float(percentile)):
+        level = f"p{int(float(percentile))}"
+    else:
+        # An absolute-susceptibility shell: its level is in the body stem (…_si0p020_…).
+        match = re.search(r"_(si\d+p\d+)_", str(record.get("body", "")))
+        level = match.group(1) if match else "abs"
+    return f"{scope}-{quantity}-{level}-{int(record['part'])}"
 
 
 def terrain_grid(

@@ -2540,54 +2540,6 @@ def unit_grid_of(model: GeologicalModel):
     return loaded[0]["unit_index"], loaded[1], loaded[2]
 
 
-def scenario_unit_grids(model: GeologicalModel):
-    """``([(scenario id, grid (nz, ny, nx))], origin, cell)``; an empty list for a model built
-    without alternative-assumption scenarios."""
-
-    scenarios = model.manifest.get("scenarios") or []
-    loaded = _voxel_fields(model, [scenario["field"] for scenario in scenarios])
-    if loaded is None:
-        return None
-    grids, origin, cell = loaded
-    return [(s["id"], grids[s["field"]]) for s in scenarios if s["field"] in grids], origin, cell
-
-
-def scenario_lookup(model: GeologicalModel):
-    """``lookup(eastings, northings, elevations) -> list[list[UnitSpec | None]]``: the unit each
-    alternative-assumption model puts at every point, empty lists when there are no scenarios."""
-
-    loaded = scenario_unit_grids(model)
-    if loaded is None or not loaded[0]:
-        return lambda e, n, z: [[] for _ in np.atleast_1d(e)]
-    grids, origin, cell = loaded
-
-    def lookup(eastings, northings, elevations):
-        out = []
-        for x, y, z in zip(
-            np.atleast_1d(eastings),
-            np.atleast_1d(northings),
-            np.atleast_1d(elevations),
-            strict=True,
-        ):
-            units = []
-            for _id, grid in grids:
-                index = _unit_at(
-                    grid,
-                    (origin[0], None, origin[1], None, origin[2]),
-                    cell,
-                    float(x),
-                    float(y),
-                    float(z),
-                )
-                units.append(
-                    model.units[index] if index is not None and index < len(model.units) else None
-                )
-            out.append(units)
-        return out
-
-    return lookup
-
-
 def unit_lookup(model: GeologicalModel):
     """``lookup(eastings, northings, elevations) -> list[UnitSpec | None]`` from the voxel block."""
 

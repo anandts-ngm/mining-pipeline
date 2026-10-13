@@ -32,14 +32,6 @@ GRID_TYPES: dict[str, tuple[float, float]] = {
     "vein_detail": (25.0, 10.0),
 }
 
-#: The staged-refinement ladder: what a grid escalates to when an anomaly needs resolving.
-NEXT_GRID: dict[str, str] = {
-    "recon": "target",
-    "target": "infill",
-    "infill": "vein_detail",
-    "vein_detail": "vein_detail",
-}
-
 
 @dataclass(frozen=True)
 class ExecutedGrid:
@@ -465,77 +457,6 @@ def open_directions(
     frame["open_east"] = bounds["maxx"] >= east - edge_m
     frame["open_west"] = bounds["minx"] <= west + edge_m
     return frame
-
-
-def infill_recommendations(
-    corridors: gpd.GeoDataFrame, *, current_grid_type: str | None
-) -> pd.DataFrame:
-    """Staged infill per corridor, following the methodology's grid ladder.
-
-    Open-ended corridors and thin clusters recommend the next-tighter design; a closed corridor
-    already sampled by several stations recommends review instead of densification for its own
-    sake. An unknown executed grid remains unknown. The legacy recon starting point may support
-    a provisional design recommendation only as a separately recorded assumption.
-    """
-
-    import pandas as pd
-
-    observed_known = current_grid_type in GRID_TYPES
-    design_start = (
-        current_grid_type if current_grid_type is not None and observed_known else "recon"
-    )
-    tighter = NEXT_GRID[design_start]
-    rows = []
-    for row in corridors.itertuples():
-        open_any = any(
-            bool(getattr(row, direction, False))
-            for direction in ("open_north", "open_south", "open_east", "open_west")
-        )
-        if open_any or int(row.sample_count) < 4:  # ty: ignore[invalid-argument-type]
-            recommendation = f"infill at {tighter} ({GRID_TYPES[tighter][0]:.0f} x {GRID_TYPES[tighter][1]:.0f} m)"
-            reason = "anomaly open at coverage edge" if open_any else "defined by few stations"
-        else:
-            recommendation = "geological review before densifying"
-            reason = "closed, multi-station corridor: geometry is resolved at this spacing"
-        if not observed_known:
-            if open_any or int(row.sample_count) < 4:  # ty: ignore[invalid-argument-type]
-                recommendation = f"provisional {recommendation} (assumed recon start)"
-            else:
-                reason = "closed, multi-station corridor: review coverage before selecting a grid"
-            reason += "; observed grid unknown; recon is a design assumption, not an executed grid"
-        rows.append(
-            {
-                "corridor_id": row.corridor_id,
-                "element_suite": row.element_suite,
-                "max_class": row.max_class,
-                "sample_count": row.sample_count,
-                "current_grid": current_grid_type,
-                "observed_grid_state": "reconstructed" if observed_known else "unknown",
-                "design_start_grid": design_start,
-                "design_start_assumed": not observed_known,
-                "design_start_basis": "nearest methodology design reconstructed from executed stations"
-                if observed_known
-                else "conservative design assumption when observed grid cannot be classified",
-                "recommendation": recommendation,
-                "reason": reason,
-            }
-        )
-    return pd.DataFrame(
-        rows,
-        columns=[
-            "corridor_id",
-            "element_suite",
-            "max_class",
-            "sample_count",
-            "current_grid",
-            "observed_grid_state",
-            "design_start_grid",
-            "design_start_assumed",
-            "design_start_basis",
-            "recommendation",
-            "reason",
-        ],
-    )
 
 
 def updated_ranking(
