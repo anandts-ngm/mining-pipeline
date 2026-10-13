@@ -200,35 +200,3 @@ def test_invalid_inversion_controls_do_not_start_processing(
     result = _run(config, output, workflow, parameters)
     assert result.exit_code == 1, result.output
     assert reason in result.output
-
-
-@pytest.mark.parametrize(
-    "key,old,new",
-    [
-        ("removed_median_nt", 100.0, 200.0),
-        ("original_observation_sha256", "original", "different"),
-        ("source_row_to_observation", [0, 1, 1], [0, 0, 1]),
-        ("source_weights", [1.0, 0.5, 0.5], [1.0, 0.4, 0.6]),
-        ("field_metadata", {"north_reference": "grid"}, {"north_reference": "true"}),
-    ],
-)
-def test_magnetic_refresh_rejects_changed_original_response_identity(key, old, new):
-    import numpy as np
-
-    from mining_pipeline.engine.workflows.magnetic_refresh import equivalent_prepared
-
-    original = {
-        name: np.ones((3, 3)) if name in {"locations", "topography"} else np.ones(3)
-        for name in (
-            "locations",
-            "topography",
-            "observed",
-            "uncertainty",
-            "amplitude",
-            "inclination",
-            "declination",
-        )
-    }
-    original[key] = old
-    changed = {**original, key: new}
-    assert not equivalent_prepared(original, changed)

@@ -13,32 +13,36 @@ from mining_pipeline.engine.workflows.operations import resolve_operation
 from mining_pipeline.phases.base import RunContext
 
 
-def _campaign(work):
-    source = work / "sealed-campaign"
-    source.mkdir()
-    manifest = source / "Test_Magnetic_Campaign_Manifest_v01.json"
-    manifest.write_text(json.dumps({"source_roots": []}))
-    values = source / "scientific-values.bin"
-    values.write_bytes(b"frozen observations")
-    (source / "Delivery_Manifest.json").write_text(
+def _previous_run(work):
+    geology = work / "previous-targeting" / "02_geology"
+    geology.mkdir(parents=True)
+    ensemble = geology / "Geology_Ensemble.bin"
+    ensemble.write_bytes(b"frozen geological ensemble")
+    contacts = geology / "Logged_Contacts.csv"
+    contacts.write_text("hole_id,depth_m\nH1,12.5\n")
+    (geology / "Delivery_Manifest.json").write_text(
         json.dumps(
             {
                 "files": [
-                    {"path": values.name, "sha256": sha256_file(values)},
-                    {"path": manifest.name, "sha256": sha256_file(manifest)},
+                    {"path": ensemble.name, "sha256": sha256_file(ensemble)},
+                    {"path": contacts.name, "sha256": sha256_file(contacts)},
                 ]
             }
         )
     )
-    dem = work / "dem.tif"
-    dem.write_bytes(b"terrain")
-    return source, dem
+    return geology.parent
 
 
-def _inversions(cfg, register, work, source, dem):
+def _calculation(cfg, register, work, previous, monkeypatch, execute):
+    from mining_pipeline.engine.workflows import drill_targeting
+
+    monkeypatch.setattr(drill_targeting, "execute", execute)
+    (work / "design.json").write_text("{}")
     path = work / "operation.json"
-    path.write_text(json.dumps({"inputs": {"campaign": str(source), "dem": str(dem)}}))
-    operation = resolve_operation("magnetics.inversions", path)
+    path.write_text(
+        json.dumps({"source_spec": "design.json", "inputs": {"previous": str(previous)}})
+    )
+    operation = resolve_operation("drilling.calculate", path)
     operation.bind_context(cfg, register)
     return operation
 
@@ -51,13 +55,12 @@ def _decisions(report):
     return {item.item: item for item in report.items}
 
 
-def test_copied_campaign_alone_does_not_pass_as_operation_output(project, monkeypatch):
-    from mining_pipeline.engine.workflows import magnetic_refresh
-
+def test_copied_input_delivery_alone_does_not_pass_as_operation_output(project, monkeypatch):
     cfg, register, work = project
-    source, dem = _campaign(work)
-    monkeypatch.setattr(magnetic_refresh, "refresh", lambda campaign, **_kwargs: {"scopes": 0})
-    operation = _inversions(cfg, register, work, source, dem)
+    previous = _previous_run(work)
+    operation = _calculation(
+        cfg, register, work, previous, monkeypatch, lambda spec, output, **_kwargs: {}
+    )
     ctx = _context(cfg, register, operation)
     result = operation.run(ctx)
 
@@ -70,21 +73,18 @@ def test_copied_campaign_alone_does_not_pass_as_operation_output(project, monkey
 
 
 def test_operation_writes_pass_and_domain_qualifications_stay_pending(project, monkeypatch):
-    from mining_pipeline.engine.workflows import magnetic_refresh
-
     cfg, register, work = project
-    source, dem = _campaign(work)
+    previous = _previous_run(work)
 
-    def refresh(campaign, **_kwargs):
-        (campaign / "refreshed.json").write_text("{}")
+    def execute(spec, output, **_kwargs):
+        (output / "calculated.json").write_text("{}")
         return {
             "status": "PROVISIONAL_NON_SCORING",
             "fit_status": {"L1": {"dc": "FIT_TARGET_REACHED", "ip": "MISFIT_ABOVE_TARGET"}},
             "bodies": [{"target_id": "B01-01", "decision_use": "diagnostic_only"}],
         }
 
-    monkeypatch.setattr(magnetic_refresh, "refresh", refresh)
-    operation = _inversions(cfg, register, work, source, dem)
+    operation = _calculation(cfg, register, work, previous, monkeypatch, execute)
     ctx = _context(cfg, register, operation)
     result = operation.run(ctx)
 

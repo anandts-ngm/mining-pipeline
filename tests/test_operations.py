@@ -244,54 +244,49 @@ def test_scene_snapshots_include_external_native_and_verified_display_assets(pro
         operation.input_candidates()
 
 
-def test_inversion_refresh_writes_only_verified_campaign_copy(project, monkeypatch):
-    from mining_pipeline.engine.workflows import magnetic_refresh
+def test_geology_reuse_reads_only_a_verified_copy_of_the_previous_run(project, monkeypatch):
+    from mining_pipeline.engine.workflows import drill_targeting
 
     cfg, register, work = project
-    source = work / "sealed-campaign"
-    source.mkdir()
-    manifest = source / "Test_Magnetic_Campaign_Manifest_v01.json"
-    manifest.write_text(json.dumps({"source_roots": []}))
-    values = source / "scientific-values.bin"
-    values.write_bytes(b"frozen observations")
-    (source / "Delivery_Manifest.json").write_text(
-        json.dumps(
-            {
-                "files": [
-                    {"path": values.name, "sha256": sha256_file(values)},
-                    {"path": manifest.name, "sha256": sha256_file(manifest)},
-                ]
-            }
-        )
+    previous = work / "previous-targeting"
+    geology = previous / "02_geology"
+    geology.mkdir(parents=True)
+    ensemble = geology / "Geology_Ensemble.bin"
+    ensemble.write_bytes(b"frozen geological ensemble")
+    (geology / "Delivery_Manifest.json").write_text(
+        json.dumps({"files": [{"path": ensemble.name, "sha256": sha256_file(ensemble)}]})
     )
-    dem = work / "dem.tif"
-    dem.write_bytes(b"terrain")
-    before = {path.name: path.read_bytes() for path in source.iterdir()}
+    (previous / "Targeting_Run.json").write_text("{}")
+    native = work / "design.json"
+    native.write_text("{}")
+    before = {path: path.read_bytes() for path in previous.rglob("*") if path.is_file()}
 
-    def refresh(campaign, *, previous, dem, maximum_observations):
-        assert campaign != source and not campaign.is_relative_to(source)
-        assert (campaign / values.name).read_bytes() == b"frozen observations"
-        assert previous is None and maximum_observations == 371
-        assert dem.is_file()
-        (campaign / "refreshed.txt").write_text("qualified fit retained")
-        return {"reused_scopes": 1, "fit_status": "FIT_TARGET_REACHED"}
+    def execute(spec, output, *, reuse, seed):
+        assert reuse == ("geology",) and seed == 7
+        copied = output / "02_geology" / ensemble.name
+        assert copied != ensemble and copied.read_bytes() == b"frozen geological ensemble"
+        assert not (output / "Targeting_Run.json").exists()
+        (output / "Targeting_Run.json").write_text(json.dumps({"designs": 1}))
+        return {"designs": 1}
 
-    monkeypatch.setattr(magnetic_refresh, "refresh", refresh)
+    monkeypatch.setattr(drill_targeting, "execute", execute)
+    monkeypatch.setattr(drill_targeting, "source_paths", lambda spec, base: [])
     operation = _invocation(
         work,
-        "magnetics.inversions",
+        "drilling.calculate",
         {
-            "inputs": {"campaign": str(source), "dem": str(dem)},
-            "parameters": {"maximum_observations": 371},
+            "source_spec": native.name,
+            "inputs": {"previous": str(previous)},
+            "parameters": {"seed": 7},
         },
         cfg,
         register,
     )
-    assert values in {item.path for item in operation.input_candidates()}
+    assert ensemble in {item.path for item in operation.input_candidates()}
     result = operation.run(_context(cfg, register, operation))
-    assert result.facts["result"]["reused_scopes"] == 1
-    assert {path.name: path.read_bytes() for path in source.iterdir()} == before
-    values.write_bytes(b"externally changed observations")
+    assert result.facts["copied_input_files"] == 1
+    assert {path: path.read_bytes() for path in previous.rglob("*") if path.is_file()} == before
+    ensemble.write_bytes(b"externally changed ensemble")
     second = _context(cfg, register, operation)
     second.run_id = "checksum-failure"
     with pytest.raises(ValueError, match="checksum mismatch"):

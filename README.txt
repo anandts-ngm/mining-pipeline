@@ -125,8 +125,8 @@ relative to the invocation file. For example, pxrf-run.json may contain:
 The native campaign specification retains its own source schema and relative paths.
 The sealed run records both specifications, resolved sources, hashes and parameters.
 Use list to find operation IDs and COMMAND --help for lifecycle options.
-For campaign updates or numerical cache reuse, campaign and previous_delivery inputs
-point at the native phase directory: phases/NN/scientific in a run, or
+Inputs that name an earlier result (campaign, previous, previous_delivery and
+ip_delivery) point at the native phase directory: phases/NN/scientific in a run, or
 data/NN/scientific inside a portable export.
 
 Run a later phase against exact predecessors with repeated PHASE=RUN_ID selectors:

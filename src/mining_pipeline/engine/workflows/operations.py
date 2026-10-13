@@ -453,13 +453,6 @@ class OperationPhase(Phase):
                     "mining_pipeline.core.ip.campaign",
                 ),
                 "pxrf.process": ("mining_pipeline.products.pxrf",),
-                "pxrf.refresh": (
-                    "mining_pipeline.products.pxrf",
-                    "mining_pipeline.products.scene_update",
-                    "mining_pipeline.products.qgis_merge",
-                    "mining_pipeline.engine.publication.delivery_refresh",
-                ),
-                "magnetics.bodies": ("mining_pipeline.products.magnetic_scene",),
                 "interpretation.scene": ("mining_pipeline.products.magnetic_scene",),
                 "evidence.import-local-layer": (
                     "mining_pipeline.engine.storage.evidence_manifest",
@@ -491,7 +484,6 @@ class OperationPhase(Phase):
             "magnetics.normalize",
             "magnetics.process",
             "magnetics.diagnostic",
-            "magnetics.bodies",
             "magnetics.followup",
             "ip.process",
         }:
@@ -506,10 +498,8 @@ class OperationPhase(Phase):
         if identifier in {
             "magnetics.process",
             "magnetics.diagnostic",
-            "magnetics.bodies",
             "magnetics.followup",
             "interpretation.sample-targets",
-            "magnetics.inversions",
             "interpretation.scene",
         } and any(
             key in self.operation.input_keys and key not in self.inputs
@@ -532,7 +522,7 @@ class OperationPhase(Phase):
                 self.inputs.setdefault("dem", dem)
         if identifier == "terrain.previews":
             self.inputs.setdefault("sources", config.phase05_ortho_preview_sources)
-        if identifier in {"magnetics.process", "magnetics.bodies", "magnetics.followup"}:
+        if identifier in {"magnetics.process", "magnetics.followup"}:
             self.historical_sources = _module(
                 "core.drilling.historical_workings"
             ).configured_historical_sources(config)
@@ -583,7 +573,7 @@ class OperationPhase(Phase):
             raise ValueError("native scientific specification must contain an object")
         spec = cast(dict[str, Any], spec)
         campaign = None
-        if identifier in {"pxrf.process", "pxrf.refresh"}:
+        if identifier == "pxrf.process":
             campaign = _module("core.geochemistry.pxrf_campaign").load_spec(
                 native_path, input_root=self.path("input_root", optional=True)
             )
@@ -591,7 +581,7 @@ class OperationPhase(Phase):
         work_root = self.path("work_root", optional=True) or self.config.runs_root.parent
 
         def resolve(value):
-            if identifier in {"pxrf.process", "pxrf.refresh"}:
+            if identifier == "pxrf.process":
                 return _module("core.geochemistry.pxrf_campaign.ingest").resolve(
                     campaign, Path(value)
                 )
@@ -698,17 +688,6 @@ class OperationPhase(Phase):
                 ("historical_record", Path(record["path"]))
                 for record in self.historical_sources.records
                 if record.get("path")
-            )
-        if self.operation.id == "magnetics.inversions":
-            campaign = self.path("campaign")
-            manifests = list(campaign.glob("*_Magnetic_Campaign_Manifest_v01.json"))
-            if len(manifests) != 1:
-                raise ValueError("magnetic campaign requires exactly one campaign manifest")
-            selected.extend(
-                ("magnetic_constraint", path)
-                for path in _module("core.magnetics.constraints").discover_constraints(
-                    cast(dict[str, Any], load_json(manifests[0])).get("source_roots", ())
-                )
             )
         if self.operation.id == "interpretation.sample-targets" and not self.inputs.get(
             "ferric_support"
@@ -1001,33 +980,8 @@ def _execute(operation, ctx, output):
             ip_delivery=operation.path("ip_delivery", optional=True),
             **params,
         )
-    if identifier == "magnetics.inversions":
-        _clone(operation, operation.path("campaign"), output)
-        return function(
-            output,
-            previous=operation.path("previous", optional=True),
-            dem=operation.path("dem"),
-            **params,
-        )
     if identifier == "magnetics.coverage":
         return function(operation.path("campaign"), operation.path("source_root"), output, **params)
-    if identifier == "magnetics.bodies":
-        # The whole campaign is copied so the rebuilt bodies stay a complete campaign that
-        # magnetics.followup can consume; only files the rebuild rewrites count as outputs.
-        _clone(operation, operation.path("campaign"), output)
-        return function(
-            output,
-            epsg=cfg.target_epsg,
-            project_name=cfg.project.name,
-            run_id=ctx.run_id,
-            boundary=_boundary(operation),
-            dem_path=operation.path("dem", optional=True),
-            context=operation.magnetic_context(),
-            source_roots=tuple(operation.paths("source_roots")) or None,
-            historical_source_selection=operation.historical_sources,
-            ip_station_options=params.pop("ip_station_options", cfg.ip_survey.station_options()),
-            **params,
-        )
     if identifier == "magnetics.followup":
         _clone(operation, operation.path("campaign"), output)
         planning = _module("core.interpretation.magnetic_followup")
@@ -1141,68 +1095,6 @@ def _execute(operation, ctx, output):
         if params:
             raise ValueError("pXRF scientific options belong in its typed native source_spec")
         return _module("products.pxrf").write_delivery(function(spec), output)
-    if identifier == "pxrf.refresh":
-        if params:
-            raise ValueError("pXRF scientific options belong in its typed native source_spec")
-        refresh = _module("engine.publication.delivery_refresh")
-        products_module = _module("products.pxrf")
-        layout = _module("core.geochemistry.pxrf_campaign.contracts").RefreshSpec.model_validate(
-            load_json(operation.path("delivery_spec"))
-        )
-        base = operation.path("previous_delivery")
-        for relative in layout.scenes + layout.qgis_projects:
-            if not refresh.contained(base, relative).is_file():
-                raise ValueError(f"refresh target does not exist: {relative}")
-        if refresh.contained(base, layout.product_directory).exists():
-            raise ValueError("choose a new product directory for this refresh")
-        data = function(
-            module.load_spec(
-                operation.source_spec, input_root=operation.path("input_root", optional=True)
-            )
-        )
-        if data.spec.epsg != cfg.target_epsg:
-            raise ValueError("pXRF campaign and the project must use the same target CRS")
-        # The previous delivery is copied and only the copy is updated, so the delivery that
-        # earlier decisions were based on is never changed in place.
-        copied = _clone(operation, base, output)
-        products = refresh.contained(output, layout.product_directory)
-        details: dict[str, Any] = {
-            "pxrf": products_module.write_delivery(data, products),
-            "scenes": {},
-            "projects": {},
-        }
-        update_overlays = _module("products.scene_update").update_overlays
-        for relative in layout.scenes:
-            details["scenes"][relative.as_posix()] = update_overlays(
-                refresh.contained(output, relative),
-                products_module.scene_overlays(data),
-                epsg=data.spec.epsg,
-                replace_prefixes=layout.replace_overlay_prefixes,
-            )
-        add_group = _module("products.qgis_merge").add_group
-        for relative in layout.qgis_projects:
-            details["projects"][relative.as_posix()] = add_group(
-                refresh.contained(output, relative),
-                products / "pXRF_Field_Screening.qgz",
-                replace_groups=layout.replace_qgis_groups,
-            )
-        read_qgz_layers = _module("products.qgis_project").read_qgz_layers
-        root = output.resolve()
-        for project in output.rglob("*.qgz"):
-            for layer in read_qgz_layers(project):
-                source = Path(layer["datasource"].split("|")[0])
-                resolved = (project.parent / source).resolve()
-                if (
-                    source.is_absolute()
-                    or not resolved.is_relative_to(root)
-                    or not resolved.is_file()
-                ):
-                    raise ValueError(
-                        f"QGIS datasource is missing or outside delivery: {project.name}: {source}"
-                    )
-        details["copied_previous_files"] = len(copied)
-        details["previous_delivery"] = str(base)
-        return details
     if identifier == "drilling.calculate":
         previous = operation.path("previous", optional=True)
         if previous is not None:

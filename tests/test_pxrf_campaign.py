@@ -23,7 +23,7 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
     TableSource,
 )
 from mining_pipeline.phases.phase06_recon_pxrf import Phase06ReconPXRF
-from mining_pipeline.products.pxrf import scene_overlays, write_delivery
+from mining_pipeline.products.pxrf import write_delivery
 from tests.helpers.pxrf_campaign import export, spec_for
 
 
@@ -145,13 +145,9 @@ def test_products_keep_nondetects_and_all_qa_rows(tmp_path):
     )
     assert frame.loc["B", "Cu_raw"] == "<LOD"
     assert pd.isna(frame.loc["B", "Cu_ppm"])
+    assert frame.loc["B", "Au_raw"] == "<LOD"
+    assert pd.isna(frame.loc["B", "Au_ppm"])
     assert len(pd.read_csv(output / "pXRF_qa_readings.csv")) == 5
-    rings = scene_overlays(data)[0]["rings"]
-    item = next(r for r in rings if r["attributes"]["sample_id"] == "B")
-    assert item["attributes"]["Cu_raw"] == "<LOD"
-    assert item["attributes"]["Au_raw"] == "<LOD"
-    assert item["attributes"]["Au_ppm"] is None
-    json.dumps(scene_overlays(data), allow_nan=False)
     assert not (output / "pXRF_Report.pdf").exists()
     chemistry = json.loads((output / "pXRF_Geochemistry_Specs.json").read_text())[0]
     assert chemistry["elements"]["Cu"]["pxrf_raw"] == "Cu_raw"

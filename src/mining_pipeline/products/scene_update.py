@@ -1,12 +1,9 @@
-"""Update embedded scene data while retaining the existing page and inspection UI."""
+"""Rebase a scene's local asset links when it is rendered beside a different folder."""
 
 import copy
-import json
 import os
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
-
-from mining_pipeline.core.datasets.atomic import atomic_bytes
 
 
 def rebase_scene_links(scene: dict, source_parent: Path, output_parent: Path) -> dict:
@@ -61,34 +58,3 @@ def rebase_scene_links(scene: dict, source_parent: Path, output_parent: Path) ->
                     for part in asset.get("parts", [asset]):
                         rebase(part, "path")
     return result
-
-
-def update_overlays(
-    path: Path, overlays: list[dict], *, epsg: int, replace_prefixes: tuple[str, ...] = ()
-) -> dict:
-    from mining_pipeline.core.datasets.scene_transport import (
-        SceneDocument,
-        scene_asset_dependencies,
-    )
-
-    text = path.read_text(encoding="utf8")
-    document = SceneDocument(text)
-    scene = json.loads(text[document.start : document.end])
-    if int(scene["epsg"]) != epsg:
-        raise ValueError(f"scene and pXRF coordinate systems differ: {path}")
-    previous = scene.get("overlays", [])
-    scene["overlays"] = [
-        o
-        for o in previous
-        if o.get("source_family") != "pxrf_campaign"
-        and not any(o.get("name", "").startswith(p) for p in replace_prefixes)
-    ] + overlays
-    scene_asset_dependencies(scene, path.parent)
-    content = json.dumps(scene, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")
-    atomic_bytes(path, (text[: document.start] + content + text[document.end :]).encode("utf8"))
-    return {
-        "overlays_before": len(previous),
-        "overlays_after": len(scene["overlays"]),
-        "drillholes_preserved": len(scene.get("drillholes", [])),
-        "bodies_preserved": len(scene.get("bodies", [])),
-    }

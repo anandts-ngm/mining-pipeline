@@ -966,34 +966,6 @@ def residual_raster(directory: Path, prefix: str) -> Path | None:
     return None
 
 
-def raster_drape(path: Path) -> tuple[np.ndarray, tuple[float, float, float, float]]:
-    """A residual-field raster as a scene drape: RGBA, top-first, with its world extent."""
-
-    import rasterio
-
-    with rasterio.open(path) as dataset:
-        array = dataset.read(1, masked=True).astype(float).filled(np.nan)
-        extent = (
-            float(dataset.bounds.left),
-            float(dataset.bounds.bottom),
-            float(dataset.bounds.right),
-            float(dataset.bounds.top),
-        )
-    # residual_rgba expects the pipeline's south-first grid convention; a GeoTIFF is north-first.
-    return residual_rgba(np.flipud(array)), extent
-
-
-def field_drape_name(path: Path) -> str:
-    """What to call a residual-field drape, from which family the raster belongs to."""
-
-    name = Path(path).name.casefold()
-    if f"_{MERGED_TAG.casefold()}_residual_tmi" in name:
-        return "Merged residual field"
-    if "_ground_magnetic_residual_tmi" in name:
-        return "Residual field, ground walking survey only"
-    return "Residual field, UAV survey only"
-
-
 def residual_rgb(grid: np.ndarray) -> np.ndarray:
     """Top-first RGB rendering of a residual field with the atlas' symmetric diverging stretch."""
 

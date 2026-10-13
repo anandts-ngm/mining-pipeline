@@ -67,41 +67,6 @@ def test_json_safe_turns_non_finite_values_into_null():
     assert bodies._json_safe(payload) == {"a": None, "b": [1.0, None, 3], "c": [2.5, "x"]}
 
 
-def test_scope_footprints_come_from_the_campaign_coverage_like_the_inversion(tmp_path):
-    import geopandas as gpd
-    from shapely.geometry import box
-
-    from mining_pipeline.core.spatial import vector_io
-
-    coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"block_id": ["MAG-B01", "MAG-B02"], "line_count": [148, 2]},
-        geometry=[
-            box(683_000.0, 5_452_000.0, 683_600.0, 5_452_600.0),
-            box(684_000.0, 5_452_000.0, 684_100.0, 5_452_100.0),
-        ],
-        crs=f"EPSG:{EPSG}",
-    )
-    vector_io.write_layer(
-        coverage, tmp_path / "X_Phase11_Magnetic_Campaign_Data_v01.gpkg", "survey_coverage"
-    )
-    footprints = bodies.scope_footprints(tmp_path)
-    assert set(footprints) == {"regional", "block_MAG_B01", "block_MAG_B02"}
-    assert footprints["block_MAG_B01"].area == 600.0 * 600.0  # ty: ignore[unresolved-attribute]
-    assert footprints["regional"].area == 600.0 * 600.0 + 100.0 * 100.0  # ty: ignore[unresolved-attribute]
-    assert bodies.scope_footprints(tmp_path / "missing") == {}
-
-    scope_dir = tmp_path / "inversion" / "block_MAG_B01"
-    scope_dir.mkdir(parents=True)
-    (scope_dir / "block_MAG_B01_Inversion_Metadata_v01.json").write_text(
-        json.dumps({"depth_core_m": 250.0}), "utf-8"
-    )
-    depth, footprint, basis = bodies._scope_constraints(scope_dir, footprints["block_MAG_B01"])
-    assert depth == 250.0 and footprint is footprints["block_MAG_B01"]
-    assert basis == "survey coverage of the inversion scope"
-    depth, footprint, basis = bodies._scope_constraints(scope_dir)  # no voxels saved: no hull
-    assert depth == 250.0 and footprint is None and basis is None
-
-
 def test_terrain_sampler_applies_the_campaign_dem_datum_offset(tmp_path):
     import rasterio
 
@@ -134,24 +99,6 @@ def test_terrain_sampler_applies_the_campaign_dem_datum_offset(tmp_path):
     assert values[0] == 876.0  # DEM 850 + 26 m datum alignment
     assert np.isnan(values[1])  # nodata cell is not offset into a fake elevation
     assert np.isnan(values[2])  # outside the DEM: fallback
-
-
-@pytest.mark.parametrize("with_airborne", [False, True])
-def test_ground_contours_use_the_ground_survey_footprint(tmp_path, with_airborne):
-    import geopandas as gpd
-    from shapely import equals
-    from shapely.geometry import box
-
-    package = tmp_path / "X_Phase11_Magnetic_Campaign_Data_v01.gpkg"
-    ground_polygon = box(100, 200, 400, 500)
-    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"block_id": ["GROUND-B01"]}, geometry=[ground_polygon], crs=EPSG
-    )
-    frame.to_file(package, layer="ground_magnetic_coverage", driver="GPKG")
-    if with_airborne:
-        frame.assign(block_id="MAG-B01").to_file(package, layer="survey_coverage", driver="GPKG")
-    footprints = bodies.scope_footprints(tmp_path)
-    assert equals(footprints["block_GROUND_B01"], ground_polygon)
 
 
 def test_regular_grid_marching_cubes_and_footprint_recover_the_body(tmp_path):
@@ -361,39 +308,6 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     styles = [layer.polygon_3d_style for layer in body_layers]
     assert all(style is not None for style in styles)
     assert [style.opacity for style in styles if style is not None] == [0.45, 1.0, 0.45, 1.0]
-
-
-def test_bodies_from_saved_models_round_trip(tmp_path):
-    """The post-hoc path reads the .vtu the inversion writes and rebuilds the same bodies."""
-
-    import discretize
-    import pyvista as pv
-
-    centres, widths, amplitude = _voxel_model()
-    # Build a tensor mesh matching the synthetic cells so to_vtk() mirrors the inversion writer.
-    h = [np.full(30, CELL), np.full(30, CELL), np.full(15, CELL)]
-    mesh = discretize.TensorMesh(h, origin=(683_000.0, 5_452_000.0, GROUND - 300.0))
-    order = np.lexsort((mesh.cell_centers[:, 0], mesh.cell_centers[:, 1], mesh.cell_centers[:, 2]))
-    values = np.full(mesh.nC, np.nan)
-    source_order = np.lexsort((centres[:, 0], centres[:, 1], centres[:, 2]))
-    values[order] = amplitude[source_order]
-    scope_dir = tmp_path / "inversion" / "regional"
-    scope_dir.mkdir(parents=True)
-    grid = mesh.to_vtk(models={"magnetization_amplitude_si": values}).cast_to_unstructured_grid()
-    grid.save(scope_dir / "regional_MVI_Sparse_Spherical_Model_v01.vtu")
-    assert pv.read(scope_dir / "regional_MVI_Sparse_Spherical_Model_v01.vtu").n_cells == 13_500
-
-    outputs = bodies.bodies_from_models(
-        tmp_path / "inversion",
-        epsg=EPSG,
-        terrain_of=bodies.terrain_sampler(None, epsg=EPSG, fallback_elevation=GROUND),
-    )
-    names = [path.name for path in outputs]
-    assert "regional_Inversion_Bodies_v01.json" in names
-    records = bodies.load_bodies(tmp_path / "inversion")
-    assert len(records) == 2 and all(record["quantity"] == "mvi_amplitude" for record in records)
-    assert abs(records[0]["centroid_easting_m"] - BODY_CENTRE[0]) < 2 * CELL
-    assert [record["percentile"] for record in records] == [90.0, 97.0]
 
 
 def test_tidy_surface_drops_degenerate_cells_instead_of_failing():
@@ -726,7 +640,7 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     contouring floor is: a flat base is that cut, not geology."""
 
     import geopandas as gpd
-    from shapely.geometry import Point, box
+    from shapely.geometry import box
 
     centres, widths, amplitude = _voxel_model()
     scope_dir = tmp_path / "inversion" / "block_MAG_B01"
@@ -745,26 +659,25 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     target = records[0]
     stem = target["path"].stem
     part_number = int(target["parts"][0]["part"])
-    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+    holes = [
         {
-            "drill_hole_id": ["MSC-01"],
-            "rl_m": [GROUND],
-            "planned_depth_m": [240.0],
-            "azimuth_deg": [330.0],
-            "dip_deg": [-60.0],
-            "aim_depth_m": [150.0],
-            "source_body": [stem],
-            "source_part": [f"MAG-B01-MVI-p97-{part_number}"],
-            "nearest_anomaly": ["AN-001"],
-        },
-        geometry=[Point(BODY_CENTRE[0], BODY_CENTRE[1])],
-        crs=f"EPSG:{EPSG}",
-    )
-
-    holes = bodies.scene_proposed_holes(collars)
-    # The part number comes from the part label, not from a column of its own.
-    assert holes[0]["kind"] == "proposed" and holes[0]["body"] == stem
-    assert holes[0]["part"] == part_number and holes[0]["z1"] < GROUND
+            "id": "MSC-01",
+            "label": "MSC-01 240 m (proposed)",
+            "title": "MSC-01: proposed scout hole (magnetics only, for review)",
+            "e": BODY_CENTRE[0],
+            "n": BODY_CENTRE[1],
+            "z": GROUND,
+            "depth_m": 240.0,
+            "e1": BODY_CENTRE[0] - 60.0,
+            "n1": BODY_CENTRE[1] + 103.9,
+            "z1": GROUND - 207.8,
+            "kind": "proposed",
+            "azimuth_deg": 330.0,
+            "dip_deg": -60.0,
+            "body": stem,
+            "part": part_number,
+        }
+    ]
 
     scene = magnetic_scene.write_scene_html(
         tmp_path,

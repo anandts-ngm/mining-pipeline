@@ -384,32 +384,6 @@ def test_residual_rgba_makes_unsurveyed_ground_transparent():
     assert (np.delete(rgba[..., 3].ravel(), -3) == 255).all()
 
 
-def test_magnetic_drape_preserves_measured_zero_under_explicit_validity_mask(tmp_path):
-    import rasterio
-
-    path = tmp_path / "magnetic.tif"
-    values = np.array([[0.0, -50.0, 50.0, 0.0]], dtype="float32")
-    with rasterio.open(
-        path,
-        "w",
-        driver="GTiff",
-        width=4,
-        height=1,
-        count=1,
-        dtype="float32",
-        crs=32649,
-        transform=Affine(10, 0, 0, 0, -10, 10),
-        nodata=0,
-    ) as dataset:
-        dataset.write(values, 1)
-        dataset.write_mask(np.array([[255, 255, 255, 0]], dtype="uint8"))
-    image, extent = magnetic_maps.raster_drape(path)
-    assert extent == (0, 0, 40, 10)
-    np.testing.assert_array_equal(image[0, :, 3], [255, 255, 255, 0])
-    assert image[0, 1, 2] > image[0, 1, 0]
-    assert image[0, 2, 0] > image[0, 2, 2]
-
-
 def _write_context_raster(path, *, bands, values, epsg=EPSG):
     import rasterio
 
@@ -837,11 +811,7 @@ def test_merged_raster_is_skipped_by_the_grid_loader_but_leads_the_scene(tmp_pat
     assert magnetic_maps.residual_raster(tmp_path, prefix) == merged
     merged.unlink()
     assert magnetic_maps.residual_raster(tmp_path, prefix) == airborne
-    # Names tell the reader which survey a drape came from.
-    assert magnetic_maps.field_drape_name(merged) == "Merged residual field"
-    assert magnetic_maps.field_drape_name(airborne) == "Residual field, UAV survey only"
-    assert magnetic_maps.field_drape_name(ground) == "Residual field, ground walking survey only"
-    # And the family name used everywhere is a single constant.
+    # The family name used everywhere is a single constant.
     assert f"Magnetic_{magnetic_maps.MERGED_TAG}" == magnetic_maps.RASTER_FAMILIES[0]
 
 

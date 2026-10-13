@@ -102,7 +102,6 @@ def run_inversions(
     constraint_paths: Sequence[Path] = (),
     ground_observations=None,
     ground_coverage=None,
-    scope_names: Sequence[str] | None = None,
 ):
     """Invert every survey block: the flown ones from ``observations``, the walked ones from
     ``ground_observations``. Either may be absent; at least one block has to qualify."""
@@ -164,8 +163,6 @@ def run_inversions(
         else None
     )
     for scope, frame, depth, regional, scope_geometry in scopes:
-        if scope_names is not None and scope not in scope_names:
-            continue
         scope_dir = output_dir / scope
         scope_dir.mkdir(parents=True, exist_ok=True)
         prepared = _prepare(frame, settings)

@@ -101,24 +101,3 @@ def load_spec(path: Path, *, input_root: Path | None = None) -> CampaignSpec:
     root = input_root if input_root is not None else spec.input_root.expanduser()
     root = root.resolve() if root.is_absolute() else (path.parent / root).resolve()
     return spec.model_copy(update={"input_root": root})
-
-
-class RefreshSpec(Contract):
-    product_directory: Path = Path("pXRF_Campaign")
-    scenes: tuple[Path, ...] = ()
-    qgis_projects: tuple[Path, ...] = ()
-    replace_overlay_prefixes: tuple[str, ...] = ()
-    replace_qgis_groups: tuple[str, ...] = ("pXRF field screening",)
-
-    @model_validator(mode="after")
-    def validate_targets(self) -> Self:
-        for path in (self.product_directory, *self.scenes, *self.qgis_projects):
-            if path.is_absolute() or ".." in path.parts or path == Path("."):
-                raise ValueError("refresh paths must be relative and stay inside the delivery")
-        if any(not p.strip() for p in self.replace_overlay_prefixes + self.replace_qgis_groups):
-            raise ValueError("replacement selectors cannot be empty")
-        if len(set(self.scenes)) != len(self.scenes) or len(set(self.qgis_projects)) != len(
-            self.qgis_projects
-        ):
-            raise ValueError("refresh targets cannot repeat")
-        return self

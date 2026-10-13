@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 
@@ -13,58 +11,6 @@ from mining_pipeline.core.body_model_support import body_model_support
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.magnetics.numerical_inversion import _full_model, _terrain_values
 from mining_pipeline.core.output_profile import OutputProfile
-
-
-def rebuild_scope(directory, frame, geometry, settings, dem):
-    """Rebuild presentation products from immutable saved numerical cell models."""
-    import pyvista as pv
-
-    from mining_pipeline.core.magnetics.units import vector_products
-
-    metadata = json.loads(
-        next(directory.glob("*Inversion_Metadata*.json")).read_text(encoding="utf8")
-    )
-    scalar = pv.read(next(directory.glob("*Scalar*Model*.vtu")))
-    vector = pv.read(next(directory.glob("*MVI*Model*.vtu")))
-    if not isinstance(scalar, pv.UnstructuredGrid) or not isinstance(vector, pv.UnstructuredGrid):
-        raise ValueError("magnetic models must be unstructured volume meshes")
-    if not np.array_equal(scalar.points, vector.points) or not np.array_equal(
-        scalar.cells, vector.cells
-    ):
-        raise ValueError("scalar and vector model meshes differ")
-    cell = np.cbrt(np.asarray(scalar.compute_cell_sizes(length=False, area=False)["Volume"]))
-    mesh = SimpleNamespace(
-        nC=scalar.n_cells,
-        cell_centers=scalar.cell_centers().points,
-        h_gridded=np.repeat(cell[:, None], 3, axis=1),
-        nodes=scalar.points,
-        get_containing_cells=scalar.find_containing_cell,
-    )
-    active = np.isfinite(scalar["susceptibility_si"])
-    vectors = np.column_stack([vector[f"magnetization_{axis}_si"][active] for axis in "xyz"])
-    inducing = tuple(
-        metadata["inducing_field"][key]
-        for key in ("amplitude_nt", "inclination_deg", "declination_deg")
-    )
-    return _write_qgis_products(
-        mesh,
-        active,
-        scalar["susceptibility_si"][active],
-        scalar["sensitivity"][active],
-        vectors,
-        vector["sensitivity"][active],
-        frame,
-        geometry,
-        directory,
-        metadata["scope"],
-        metadata["depth_core_m"],
-        settings,
-        dem,
-        metadata,
-        mvi_products=vector_products(vectors, *inducing),
-        inducing_field=inducing,
-        doi_index=scalar["doi_index"][active] if "doi_index" in scalar.cell_data else None,
-    )
 
 
 def _write_qgis_products(
@@ -149,7 +95,8 @@ def _write_qgis_products(
 
         qualification_metadata = {**context, **(model_metadata or {})}
         if "campaign_status" in context:
-            # Current acquisition acceptance survives an independent numerical refresh.
+            # The campaign's current acceptance state wins over any status recorded with the
+            # numerical model.
             qualification_metadata["campaign_status"] = context["campaign_status"]
         widths = mesh.h_gridded[active]
         quantities = {"susceptibility": scalar_model}

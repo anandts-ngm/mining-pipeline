@@ -19,51 +19,6 @@ def sample_points(data: CampaignData):
     )
 
 
-def scene_overlays(data: CampaignData) -> list[dict]:
-    from mining_pipeline.core.magnetics.bodies import _json_safe
-    from mining_pipeline.products.target_scene import _marker_rings
-
-    points = sample_points(data)
-    fields = [
-        "sample_id",
-        "area",
-        "readings",
-        *[f"{e}_ppm" for e in data.spec.elements],
-        "anomalous_elements",
-        "instrument",
-        *[f"{e}_raw" for e in data.spec.elements],
-        "geometry",
-    ]
-    points = points[[field for field in fields if field in points.columns]]
-    for element in data.spec.elements:
-        if f"{element}_ppm" in points:
-            points[f"{element}_ppm"] = pd.to_numeric(points[f"{element}_ppm"])
-    overlays = []
-    for pop in data.spec.populations:
-        frame = points[data.samples.population == pop.id]
-        for kind, subset, colour in (
-            ("samples", frame, [0.95, 0.75, 0.1]),
-            ("anomalies", frame[frame.anomalous_elements != ""], [1.0, 0.35, 0.05]),
-        ):
-            key = f"pxrf_{pop.id}_{kind}"
-            overlays.append(
-                {
-                    "id": key,
-                    "source_family": "pxrf_campaign",
-                    "name": f"pXRF {pop.name} | {kind} ({len(subset)})",
-                    "title": f"{pop.name}: {kind}; element concentrations in ppm",
-                    "visible_default": kind == "samples",
-                    "classes": [
-                        {"key": key, "label": pop.name, "colour": colour, "count": len(subset)}
-                    ],
-                    "rings": _marker_rings(
-                        subset, key=key, label_column=None, title_column="sample_id"
-                    ),
-                }
-            )
-    return _json_safe(overlays)
-
-
 def geochemistry_specs(data: CampaignData, output: Path) -> list[dict]:
     return [
         {
