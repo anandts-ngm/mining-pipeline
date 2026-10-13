@@ -7,7 +7,7 @@ import json
 import os
 import shutil
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from csv import reader as csv_reader
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +16,7 @@ from typing import Any, cast
 from xml.etree import ElementTree as ET
 
 from mining_pipeline.config import ProjectConfig
-from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.datasets import paths, registers
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.run_artifacts import (
     RunOutputArtifact,
@@ -319,6 +319,75 @@ def run_gaps(manifest: RunManifest) -> list[str]:
     return gaps
 
 
+def _registered_raw_origins(
+    runs: Iterable[tuple[RunLayout, RunManifest]],
+) -> dict[str, list[dict[str, str]]] | None:
+    """Phase 00 register rows keyed by raw checksum, from every bound Phase 00 run.
+
+    ``None`` means no completed Phase 00 run in the producing closure sealed a register, which
+    is different from a register that lists no matching input.
+    """
+    origins: dict[str, list[dict[str, str]]] | None = None
+    for layout, manifest in runs:
+        outcome = next((item for item in manifest.phases if item.phase_id == "00"), None)
+        if outcome is None or outcome.status != "ok" or manifest.dry_run:
+            continue
+        for artifact in outcome.sealed_files:
+            if not artifact.path.endswith(registers.INVENTORY_FILENAME_SUFFIX):
+                continue
+            path = require_regular_file_under(
+                layout.run_dir, layout.run_dir / artifact.path, description="Phase 00 register"
+            )
+            if path.stat().st_size != artifact.size_bytes or sha256_file(path) != artifact.sha256:
+                raise DeliverablesError(f"sealed Phase 00 register changed: {artifact.path}")
+            origins = {} if origins is None else origins
+            for row in registers.read_inventory_xlsx(path):
+                if row["raw_path"] and row["checksum_sha256"]:
+                    origins.setdefault(row["checksum_sha256"], []).append(row)
+    return origins
+
+
+def _raw_lineage(sha256: str, origins: Mapping[str, list[dict[str, str]]] | None) -> dict[str, str]:
+    """The registered raw original of a delivered file's bytes, or why there is none."""
+    lineage = {"original_raw_path": "", "original_raw_sha256": "", "drive_file_id": ""}
+    if origins is None:
+        return {
+            **lineage,
+            "original_raw_reason": "No Phase 00 register is bound to the producing runs, so a "
+            "raw origin is not established.",
+        }
+    rows = origins.get(sha256, [])
+    # The same original can be listed by several bound Phase 00 runs; only distinct
+    # originals make the origin ambiguous.
+    originals = {os.path.normcase(os.path.normpath(row["raw_path"])): row for row in rows}
+    if not originals:
+        return {
+            **lineage,
+            "original_raw_reason": "Derived or unregistered: these bytes match no Phase 00 "
+            "register input, so the file has no single raw origin.",
+        }
+    if len(originals) > 1:
+        numbers = ", ".join(sorted({item["no"] for item in rows}))
+        return {
+            **lineage,
+            "original_raw_reason": f"These bytes match Phase 00 register inputs {numbers}, so "
+            "the file has no single raw origin.",
+        }
+    row = next(iter(originals.values()))
+    drive_ids = sorted({item.get("drive_file_id", "") for item in rows} - {""})
+    reason = ""
+    if not drive_ids:
+        reason = f"Phase 00 register input {row['no']} records no Drive file id."
+    elif len(drive_ids) > 1:
+        reason = f"Bound Phase 00 registers record different Drive file ids for input {row['no']}."
+    return {
+        "original_raw_path": row["raw_path"],
+        "original_raw_sha256": row["checksum_sha256"],
+        "drive_file_id": drive_ids[0] if len(drive_ids) == 1 else "",
+        "original_raw_reason": reason,
+    }
+
+
 def assemble_delivery(
     destination: Path,
     *,
@@ -352,6 +421,7 @@ def assemble_delivery(
     loaded = dict(manifests or {})
     record_locations: dict[str, str] = {}
     retired_reports: list[str] = []
+    closure: dict[str, tuple[RunLayout, RunManifest]] = {}
 
     def verified_manifest(layout: RunLayout) -> RunManifest:
         if layout.run_id not in loaded:
@@ -370,6 +440,7 @@ def assemble_delivery(
             # check re-verifies the whole closure from these frozen bytes.
             source_manifest = loaded.get(layout.run_id) or load_run_manifest(layout, verify=False)
             manifest_snapshots[relative] = snapshot
+            closure[layout.run_id] = (layout, source_manifest)
             for binding in source_manifest.source_phases:
                 capture_manifest(
                     RunLayout(layout.runs_root, binding.source_run_id),
@@ -458,6 +529,7 @@ def assemble_delivery(
                 selected.add(reference)
                 pending.append(reference)
     copied = {source: destination / admitted[source][2] for source in selected}
+    raw_origins = _registered_raw_origins(closure.values())
     records: list[dict[str, Any]] = []
     for relative, snapshot in sorted(manifest_snapshots.items()):
         atomic_bytes(destination / relative, snapshot)
@@ -507,6 +579,7 @@ def assemble_delivery(
                 "role": role,
                 "source_path": artifact.path,
                 "source_sha256": artifact.sha256,
+                **_raw_lineage(artifact.sha256, raw_origins),
                 "crs": crs_of(target),
             }
         )

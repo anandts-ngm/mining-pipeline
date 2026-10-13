@@ -34,7 +34,7 @@ class Phase00Archive(Phase):
     mode = "build"
     input_numbers = list(range(1, 80))
     required_products = (
-        RequiredProduct("Raw input inventory", "*Input_Master_Inventory.xlsx"),
+        RequiredProduct("Raw input inventory", f"*{registers.INVENTORY_FILENAME_SUFFIX}"),
         RequiredProduct("Raw data integrity log", "*_Raw_Data_Integrity_Log.xlsx"),
         RequiredProduct("SHA-256 checksum register", "SHA-256_Checksum_Register.csv"),
         RequiredProduct("Geospatial toolchain inventory", "*_Geospatial_Toolchain_Inventory.json"),
@@ -82,7 +82,9 @@ class Phase00Archive(Phase):
     def execute(self, ctx: RunContext, result: PhaseResult) -> None:
         archive_dir = ctx.phase_dir(self.id)
         reg_prefix = ctx.config.register_prefix
-        inv_path = archive_dir / f"{reg_prefix}_{len(ctx.register)}Input_Master_Inventory.xlsx"
+        inv_path = (
+            archive_dir / f"{reg_prefix}_{len(ctx.register)}{registers.INVENTORY_FILENAME_SUFFIX}"
+        )
         integ_path = archive_dir / f"{reg_prefix}_Raw_Data_Integrity_Log.xlsx"
         checksum_path = archive_dir / "SHA-256_Checksum_Register.csv"
         toolchain_path = archive_dir / f"{reg_prefix}_Geospatial_Toolchain_Inventory.json"

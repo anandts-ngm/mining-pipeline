@@ -101,10 +101,17 @@ def test_declared_native_keys_are_read_by_the_engine():
         assert not unread, (identifier, unread)
 
 
-def test_ip_shared_settings_reach_sections_and_volume(project, monkeypatch):
+def _declared_ip_settings(cfg, settings):
+    from mining_pipeline.config import IpSurveyConfig
+
+    return cfg.model_copy(update={"ip_survey": IpSurveyConfig(inversion_settings=settings)})
+
+
+def test_declared_ip_settings_reach_sections_and_volume(project, monkeypatch):
     from mining_pipeline.core.ip import campaign
 
     cfg, register, work = project
+    cfg = _declared_ip_settings(cfg, {"max_iterations": 7, "dc_relative_error": 0.04})
     seen = {}
 
     class Captured(Exception):
@@ -120,10 +127,7 @@ def test_ip_shared_settings_reach_sections_and_volume(project, monkeypatch):
         "ip.process",
         {
             "inputs": {"source_roots": []},
-            "parameters": {
-                "settings": {"max_iterations": 7, "dc_relative_error": 0.04},
-                "volume_settings": {"cell_fraction": 0.4, "max_iterations": 9},
-            },
+            "parameters": {"volume_settings": {"cell_fraction": 0.4, "max_iterations": 9}},
         },
         cfg,
         register,
@@ -134,12 +138,36 @@ def test_ip_shared_settings_reach_sections_and_volume(project, monkeypatch):
     assert seen["volume"].max_iterations == 9 and seen["volume"].dc_relative_error == 0.04
     assert seen["volume"].cell_fraction == 0.4
 
-    volume_only = _operation(
+
+@pytest.mark.parametrize(
+    "parameters",
+    [{"settings": {"max_iterations": 7}}, {"section_settings": {"max_iterations": 7}}],
+)
+def test_an_ip_invocation_cannot_redeclare_the_section_settings(project, monkeypatch, parameters):
+    from mining_pipeline.core.ip import campaign
+
+    cfg, register, work = project
+    monkeypatch.setattr(
+        campaign, "process", lambda *a, **k: pytest.fail("settings must be rejected first")
+    )
+    operation = _operation(
         work,
         "ip.process",
-        {"inputs": {"source_roots": []}, "parameters": {"settings": {"sensitivity_mode": "dense"}}},
+        {"inputs": {"source_roots": []}, "parameters": parameters},
         cfg,
         register,
     )
-    with pytest.raises(ValueError, match="volume_settings"):
-        volume_only.run(RunContext(cfg, register, "ip2", run_isolated=True, active_phase_id="11"))
+    with pytest.raises(ValueError, match=r"ip_survey\.inversion_settings"):
+        operation.run(RunContext(cfg, register, "ip", run_isolated=True, active_phase_id="11"))
+
+
+@pytest.mark.parametrize(
+    ("settings", "reason"),
+    [({"sensitivity_mode": "dense"}, "volume_settings"), ({"max_iterations": "many"}, "invalid")],
+)
+def test_declared_ip_settings_are_validated_when_the_configuration_loads(project, settings, reason):
+    from pydantic import ValidationError
+
+    cfg, _register, _work = project
+    with pytest.raises(ValidationError, match=reason):
+        _declared_ip_settings(cfg, settings)

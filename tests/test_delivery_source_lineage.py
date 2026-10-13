@@ -220,6 +220,84 @@ def test_delivery_records_exact_transitive_input_identity_without_new_observatio
     assert document["files"][0]["role"] == "execution_record"
 
 
+def test_delivered_files_name_their_registered_raw_original_or_why_there_is_none(project):
+    from mining_pipeline.core.datasets.registers import (
+        INVENTORY_FILENAME_SUFFIX,
+        write_inventory_xlsx,
+    )
+
+    config, _register, work = project
+    raw = work / "raw"
+    raw.mkdir()
+    assay, notes = raw / "rock_assay.csv", raw / "field_notes.txt"
+    assay.write_bytes(b"sample_id,cu_ppm\nR1,120\n")
+    notes.write_bytes(b"Trench T3 logged by the field geologist.\n")
+    inventory = work / f"Test_2{INVENTORY_FILENAME_SUFFIX}"
+    write_inventory_xlsx(
+        [
+            {
+                "no": 7,
+                "raw_path": str(assay),
+                "checksum_sha256": sha256_file(assay),
+                "drive_file_id": "drive-007",
+            },
+            {"no": 8, "raw_path": str(notes), "checksum_sha256": sha256_file(notes)},
+        ],
+        inventory,
+    )
+    _, _, _, raw_binding = _producer(
+        config,
+        "raw-run",
+        "00",
+        extra_files={
+            inventory.name: inventory.read_bytes(),
+            f"07_Geochem/{assay.name}": assay.read_bytes(),
+        },
+    )
+    payloads = {f"Products/{path.name}": path.read_bytes() for path in (assay, notes)}
+    root, artifacts, _, _ = _producer(
+        config, "integrated-run", "10", source_bindings=(raw_binding,), extra_files=payloads
+    )
+    destination = work / "portable"
+    assemble_delivery(
+        destination,
+        config=config,
+        run_id="delivery",
+        phase_sources={"10": (root, artifacts)},
+    )
+    rows = {row["path"]: row for row in verify_delivery(destination)["files"]}
+
+    traced = rows["data/10/Products/rock_assay.csv"]
+    assert traced["original_raw_path"] == str(assay)
+    assert traced["original_raw_sha256"] == sha256_file(assay) == traced["source_sha256"]
+    assert traced["drive_file_id"] == "drive-007"
+    assert traced["original_raw_reason"] == ""
+
+    unpinned = rows["data/10/Products/field_notes.txt"]
+    assert unpinned["original_raw_path"] == str(notes)
+    assert unpinned["drive_file_id"] == ""
+    assert "input 8 records no Drive file id" in unpinned["original_raw_reason"]
+
+    derived = rows["data/10/Products/Evidence_v01.gpkg"]
+    assert derived["original_raw_path"] == derived["original_raw_sha256"] == ""
+    assert derived["drive_file_id"] == ""
+    assert "no single raw origin" in derived["original_raw_reason"]
+
+    unbound_root, unbound_artifacts, _, _ = _producer(
+        config, "unbound-run", "10", extra_files=payloads
+    )
+    assemble_delivery(
+        work / "unbound",
+        config=config,
+        run_id="unbound",
+        phase_sources={"10": (unbound_root, unbound_artifacts)},
+    )
+    unbound = {row["path"]: row for row in verify_delivery(work / "unbound")["files"]}
+    row = unbound["data/10/Products/rock_assay.csv"]
+    assert row["original_raw_path"] == row["drive_file_id"] == ""
+    assert "No Phase 00 register is bound" in row["original_raw_reason"]
+
+
 @pytest.mark.parametrize("tamper", ["snapshot", "predecessor", "seal", "extra"])
 def test_delivery_rejects_corrupt_producer_authority(project, tamper):
     config, _register, work = project

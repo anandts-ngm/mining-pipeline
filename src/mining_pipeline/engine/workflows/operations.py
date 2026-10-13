@@ -153,6 +153,13 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
 #: completed sealed phase whose seal still verifies; elsewhere they are external deliveries.
 _RUN_FOLDER_INPUTS = frozenset({"campaign", "previous_delivery", "previous", "ip_delivery"})
 
+_IP_SECTION_SETTINGS_DECLARED = (
+    "IP inversion settings are declared once, in the project configuration's "
+    "ip_survey.inversion_settings, so ip.process and a magnetic campaign that inverts its IP "
+    "lines itself produce the same sections; move them there (values for the 3-D volume alone "
+    "belong in the ip.process volume_settings)"
+)
+
 
 def _module(name):
     return import_module("mining_pipeline." + name)
@@ -908,12 +915,17 @@ def _execute(operation, ctx, output):
         targets = operation.path("targets", optional=True)
         if targets:
             common["targets"] = import_module("geopandas").read_file(targets)
+        if "ip_section_settings" in params:
+            raise ValueError(_IP_SECTION_SETTINGS_DECLARED)
         return function(
             **common,
             atlas_context=operation.magnetic_context(),
             cache_root=cfg.runs_root.parent / "cache" / "magnetics",
             settings=contracts.CampaignSettings(**settings),
             ip_station_options=params.pop("ip_station_options", cfg.ip_survey.station_options()),
+            ip_section_settings=_module("core.ip.contracts").section_settings(
+                cfg.ip_survey.inversion_settings
+            ),
             previous_exploration_root=operation.path("historical_source_root", optional=True),
             historical_source_selection=operation.historical_sources,
             ip_delivery=operation.path("ip_delivery", optional=True),
@@ -928,22 +940,14 @@ def _execute(operation, ctx, output):
             # their original source/parameter identity in the previous sealed delivery.
             _clone(operation, previous / ".ip_cache", output / ".ip_cache")
         settings = _module("core.ip.contracts")
-        from dataclasses import fields
-
-        shared = dict(params.pop("settings", None) or {})
-        common = {item.name for item in fields(settings.InversionSettings)}
-        volume_only = sorted(set(shared) - common)
-        if volume_only:
-            raise ValueError(
-                f"shared IP settings must apply to both sections and volume; {volume_only} "
-                "belong in volume_settings"
-            )
+        if "settings" in params or params.get("section_settings"):
+            raise ValueError(_IP_SECTION_SETTINGS_DECLARED)
+        declared = dict(cfg.ip_survey.inversion_settings)
+        # An explicit null still disables that inversion. The volume starts from the declared
+        # common controls and may refine them, because no other workflow inverts the volume.
         section = params.pop("section_settings", {})
         volume = params.pop("volume_settings", {})
-        # Shared settings are the common inversion controls; a section- or volume-specific
-        # value overrides them, and an explicit null still disables that inversion.
-        section = None if section is None else {**shared, **section}
-        volume = None if volume is None else {**shared, **volume}
+        volume = None if volume is None else {**declared, **volume}
         if volume is not None and volume.get("sensitivity_directory") is not None:
             volume["sensitivity_directory"] = _resolve(
                 volume["sensitivity_directory"], operation.spec_path.parent
@@ -953,7 +957,7 @@ def _execute(operation, ctx, output):
             output,
             cfg=cfg,
             register=register,
-            section_settings=settings.InversionSettings(**section) if section is not None else None,
+            section_settings=settings.section_settings(declared) if section is not None else None,
             volume_settings=settings.Settings3D(**volume) if volume is not None else None,
             **params,
         )

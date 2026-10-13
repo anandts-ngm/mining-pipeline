@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mining_pipeline.config import IpSurveyConfig
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.ip import campaign, inversion
 from mining_pipeline.core.ip.inversion_2d import invert_line
@@ -77,6 +78,9 @@ def test_ip_operation_reuses_unchanged_lines_and_invalidates_affected_fits(
     monkeypatch.setattr(processing, "resolve_registered_support_paths", lambda *a: (None, None))
 
     def execute(run_id, *, previous=None):
+        declared = cfg.model_copy(
+            update={"ip_survey": IpSurveyConfig(inversion_settings=dict(settings))}
+        )
         inputs = {"source_roots": [str(roots)]}
         if previous is not None:
             # Operation run-folder inputs refuse unsealed staging folders inside the runs root, so
@@ -86,22 +90,19 @@ def test_ip_operation_reuses_unchanged_lines_and_invalidates_affected_fits(
             inputs["previous_delivery"] = str(delivered)
         invocation = work / f"{run_id}.json"
         invocation.write_text(
-            json.dumps(
-                {
-                    "inputs": inputs,
-                    "parameters": {"section_settings": settings, "volume_settings": None},
-                }
-            )
+            json.dumps({"inputs": inputs, "parameters": {"volume_settings": None}})
         )
         operation = resolve_operation("ip.process", invocation)
-        operation.bind_context(cfg, register)
+        operation.bind_context(declared, register)
         candidates = {item.path for item in operation.input_candidates()}
         assert source in candidates
         if previous is not None:
             assert {path.name for path in previous.rglob("*.npz")} <= {
                 path.name for path in candidates if path is not None
             }
-        ctx = RunContext(cfg, register, run_id, run_isolated=True, active_phase_id=operation.id)
+        ctx = RunContext(
+            declared, register, run_id, run_isolated=True, active_phase_id=operation.id
+        )
         result = operation.run(ctx)
         assert operation.qaqc(ctx).passed
         output = ctx.phase_dir(operation.id) / "scientific"

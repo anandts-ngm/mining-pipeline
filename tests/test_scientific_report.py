@@ -496,6 +496,79 @@ def test_depth_to_top_convention_is_stated_once_for_every_body(tmp_path):
     assert text.count("Depth to top: DEPTHMEANINGX") == 1
 
 
+def test_body_caveats_from_the_target_table_are_stated_once_as_bullets(tmp_path):
+    import json
+
+    import numpy as np
+
+    from mining_pipeline.core.interpretation import target_geometry as tg
+    from mining_pipeline.core.interpretation import target_table
+    from mining_pipeline.engine.workflows.operations import _result_facts
+
+    # Three separate one-cell peaks, each with a low tail that joins it at the loose level:
+    # tails of 20 and 12 cells make the body unresolved, a tail of 3 does not.
+    grid = np.full((5, 5, 24), np.nan)
+    for row, tail in ((0, 20), (2, 12), (4, 3)):
+        grid[2, row, :tail] = 0.5
+        grid[2, row, 0] = 1.0
+    bodies = tg.volume_targets(
+        grid,
+        origin=(1000.0, 2000.0, 0.0),
+        cell=10.0,
+        level=0.9,
+        quantity="susceptibility",
+        unit="SI",
+        source="Analytical connected-cell fixture",
+        level_basis="Independent constructed levels",
+        bracket=(0.1, 0.95),
+        min_cells=1,
+    )
+    unresolved = {
+        body.target_id: body.threshold_volume_ratio
+        for body in bodies
+        if body.threshold_extent_status == "unresolved"
+    }
+    resolved = [body.target_id for body in bodies if body.target_id not in unresolved]
+    assert set(unresolved.values()) == {12, 20} and len(resolved) == 1
+    assert all(body.depth_caveat == tg.MAGNETIC_DEPTH_CAVEAT for body in bodies)
+
+    output = tmp_path / "scientific"
+    output.mkdir()
+    document = output / "Test_Target_Geometry.json"
+    document.write_text(
+        json.dumps(
+            {
+                "magnetic_depth_caveat": tg.MAGNETIC_DEPTH_CAVEAT,
+                "bodies": [target_table.target_row(body) for body in bodies],
+            },
+            default=str,
+        ),
+        encoding="utf8",
+    )
+    facts = _result_facts(
+        "interpretation.target-table",
+        target_table.TargetTableResult(output, document, len(bodies), 0, 0, ()),
+        output,
+    )
+    path = report.write_run_report(
+        tmp_path / "report.pdf",
+        project_name="Example",
+        run_id="caveats",
+        epsg=32649,
+        phases=[],
+        artifacts=[],
+        facts=[{"title": "Phase 11: Target table", "result": facts}],
+    )
+    text = " ".join(_text(path).split())
+    assert text.count(f"- Depth: {tg.MAGNETIC_DEPTH_CAVEAT}") == 1
+    assert text.count("- Not separable at this threshold:") == 1
+    statement = text.split("- Not separable at this threshold:")[1].split("Across the")[0]
+    for target_id, ratio in unresolved.items():
+        assert f"{target_id} ({ratio:,.0f}x)" in statement
+    assert resolved[0] not in statement
+    assert tg.THRESHOLD_EXTENT_READING in text
+
+
 def test_summarised_row_tables_keep_qualifications_and_name_the_full_record(tmp_path):
     rows = [_qualified_row(f"T{index}", decision_use="eligible") for index in range(19)]
     rows.append(_qualified_row("DIAGX", decision_use="diagnostic_only", decision_basis="LOWDOI"))

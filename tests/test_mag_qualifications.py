@@ -208,6 +208,46 @@ def test_picks_say_they_have_no_depth_thickness_or_volume(tmp_path):
     assert "qualification" in empty.columns
 
 
+def _report_text(path, facts) -> str:
+    from pypdf import PdfReader
+
+    from mining_pipeline.products import scientific_report
+
+    scientific_report.write_run_report(
+        path,
+        project_name="Test",
+        run_id="caveats",
+        epsg=EPSG,
+        phases=[],
+        artifacts=[],
+        facts=facts,
+    )
+    text = "\n".join(page.extract_text() for page in PdfReader(path).pages)
+    # The base PDF font encodes an apostrophe as a right single quote, so text extraction
+    # returns it as one.
+    return " ".join(text.replace("’", "'").split())
+
+
+def test_the_campaign_pick_caveat_is_a_report_bullet_only_when_picks_exist(tmp_path):
+    grids, transform = _bump_grid()
+    boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=[box(500_000.0, 5_500_000.0, 500_600.0, 5_500_600.0)], crs=EPSG
+    )
+    picked = anomalies.pick_anomalies(grids, transform, boundary, epsg=EPSG)
+    flat = {"residual_tmi": np.zeros((5, 5))}
+    empty = anomalies.pick_anomalies(flat, transform, boundary, epsg=EPSG)
+    assert len(picked) and not len(empty)
+    for name, metrics, bullets in (
+        ("picked", anomalies.pick_summary(picked, grids), 1),
+        ("empty", anomalies.pick_summary(empty, flat), 0),
+    ):
+        text = _report_text(
+            tmp_path / f"{name}.pdf",
+            [{"title": "Phase 11: Magnetic campaign", "result": {"metrics": metrics}}],
+        )
+        assert text.count(f"- {anomalies.INTERPRETATION_CAVEAT}") == bullets
+
+
 def test_area_target_facts_carry_the_pick_caveat(tmp_path):
     from mining_pipeline.engine.workflows import target_reports
 
@@ -229,9 +269,52 @@ def test_area_target_facts_carry_the_pick_caveat(tmp_path):
         project_title="Test",
         licence_name="Licence",
     )
-    for record in json.loads(result.read_text(encoding="utf-8"))["areas"]:
+    document = json.loads(result.read_text(encoding="utf-8"))
+    for record in document["areas"]:
         assert record["anomaly_picks"]
         assert anomalies.INTERPRETATION_CAVEAT in record["qualifications"]
+    text = _report_text(
+        tmp_path / "report.pdf", [{"title": "Phase 11: Target facts", "result": document}]
+    )
+    assert text.count(f"- {anomalies.INTERPRETATION_CAVEAT}") == 1
+
+
+def test_the_merged_field_caveats_reach_the_report_from_the_operation_facts(tmp_path):
+    from mining_pipeline.engine.workflows.merged_field import write_merged_field_derivatives
+    from mining_pipeline.engine.workflows.operations import _result_facts
+    from mining_pipeline.products import magnetic_maps
+
+    settings = CampaignSettings(target_epsg=EPSG, grid_spacing_m=10.0)
+    area = box(499_990.0, 5_499_990.0, 500_560.0, 5_500_400.0)
+    merged = interpretation.build_merged_field(
+        _airborne_lines(), None, area, settings, nominal_spacing_m=40.0
+    )
+    campaign = tmp_path / "campaign"
+    campaign.mkdir()
+    magnetic_maps.write_merged_raster(campaign, "Test", EPSG, merged)
+    (campaign / "Test_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text(
+        json.dumps({"metrics": merged["metrics"]}), encoding="utf-8"
+    )
+    output = tmp_path / "scientific"
+    result = write_merged_field_derivatives(
+        campaign, output, data_prefix="Test", upward_heights_m=(25.0,)
+    )
+    note = merged["metrics"]["merged_inferred_note"]
+    assert "interpolated rather than measured" in note
+    recorded = json.loads(result.document.read_text(encoding="utf-8"))["qualifications"]
+    assert result.qualifications == tuple(recorded)
+    assert note in result.qualifications
+    text = _report_text(
+        tmp_path / "report.pdf",
+        [
+            {
+                "title": "Phase 11: Merged field",
+                "result": _result_facts("interpretation.merged-field", result, output),
+            }
+        ],
+    )
+    assert text.count(f"- {note}") == 1
+    assert text.count(f"- {interpretation.PREDICTION_SURFACE_CAVEAT}") == 1
 
 
 def test_a_body_states_what_its_depth_to_top_means():

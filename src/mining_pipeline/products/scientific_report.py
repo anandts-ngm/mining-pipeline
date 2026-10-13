@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.interpretation.target_geometry import THRESHOLD_EXTENT_READING
 from mining_pipeline.products import pdf_map
 
 
@@ -251,6 +252,23 @@ def _row_qualification(row: Mapping[str, Any]) -> str:
     return f"{_row_identifier(row)}: " + " ".join(parts)
 
 
+def _separability_statement(rows: Sequence[Mapping[str, Any]]) -> str | None:
+    """One statement naming every body that merges with its surroundings across the bracket."""
+    unresolved = [row for row in rows if row.get("threshold_extent_status") == "unresolved"]
+    if not unresolved:
+        return None
+    named = []
+    for row in unresolved:
+        ratio = _as_float(row.get("threshold_volume_ratio"))
+        span = f"{_number(ratio)}x" if math.isfinite(ratio) else "ratio unrecorded"
+        named.append(f"{_row_identifier(row)} ({span})")
+    return (
+        f"Not separable at this threshold: {', '.join(named)}. Across the bracketing levels each "
+        "listed body's volume spans the stated ratio, so at the looser level it merges with the "
+        f"ground around it. {THRESHOLD_EXTENT_READING}"
+    )
+
+
 def _model_support_statement(index: int, item: Mapping[str, Any]) -> str:
     return (
         f"Model qualification {index}: fit {_recorded(item.get('fit_status'))}; "
@@ -278,13 +296,21 @@ def _qualifications(
     for key in _QUALIFIED_ROWS:
         rows = _mapping_rows(value, key)
         lines.extend(_row_qualification(row) for row in rows)
-        # Depth to top is one convention shared by every body, so it is stated once per list.
-        lines.extend(
-            f"Depth to top: {meaning}"
-            for meaning in dict.fromkeys(
-                text for row in rows for text in _text_items(row.get("depth_to_top_meaning"))
+        # Depth to top and each method's depth caveat are shared by every body they apply to,
+        # so each distinct text is stated once per list rather than once per row.
+        for label, field_name in (
+            ("Depth to top", "depth_to_top_meaning"),
+            ("Depth", "depth_caveat"),
+        ):
+            lines.extend(
+                f"{label}: {text}"
+                for text in dict.fromkeys(
+                    text for row in rows for text in _text_items(row.get(field_name))
+                )
             )
-        )
+        separability = _separability_statement(rows)
+        if separability:
+            lines.append(separability)
         summary = value.get(key)
         if isinstance(summary, Mapping) and int(summary.get("omitted_rows") or 0) > 0:
             lines.append(
@@ -299,6 +325,8 @@ def _qualifications(
             for index, item in enumerate(recorded, 1)
             if isinstance(item, Mapping)
         )
+    if _as_float(value.get("anomaly_picks")) > 0:
+        lines.extend(_text_items(value.get("anomaly_pick_qualification")))
     lines.extend(f"Limitation: {item}" for item in _text_items(value.get("limitations")))
     lines.extend(_text_items(value.get("qualifications")))
     return [

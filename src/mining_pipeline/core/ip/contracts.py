@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -118,6 +119,27 @@ class InversionSettings:
 
     def __post_init__(self):
         _validate(self, self.dimension)
+
+
+def section_settings(declared: Mapping[str, Any]) -> InversionSettings:
+    """The 2.5-D section settings for the project's declared ``ip_survey.inversion_settings``.
+
+    Every path that inverts IP lines into sections resolves its settings here from that one
+    declaration, so ``ip.process`` and a magnetic campaign inverting the same readings produce
+    the same section models.
+    """
+
+    unknown = sorted(set(declared) - {item.name for item in fields(InversionSettings)})
+    if unknown:
+        raise ValueError(
+            f"unknown IP inversion settings {unknown}; values that apply only to the 3-D volume "
+            "belong in the ip.process volume_settings"
+        )
+    # JSON has no tuple, and a frozen dataclass compares a list and a tuple as different.
+    values: dict[str, Any] = {
+        key: tuple(value) if isinstance(value, list) else value for key, value in declared.items()
+    }
+    return InversionSettings(**values)
 
 
 @dataclass(frozen=True)

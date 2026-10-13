@@ -8,7 +8,7 @@ import re
 from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Literal, Self, cast
+from typing import Annotated, Any, Literal, Self, cast
 
 from pydantic import (
     BaseModel,
@@ -570,12 +570,30 @@ class VersioningConfig(BaseModel):
 
 
 class IpSurveyConfig(BaseModel):
-    """Declared coordinate reference for station tables without a file CRS."""
+    """Declared IP station references and the project's DC/IP inversion settings.
+
+    ``inversion_settings`` are the only source of 2.5-D section settings: ``ip.process`` and a
+    magnetic campaign that inverts its IP lines itself both read them, so one area's readings
+    cannot be inverted into two different section models. They are also the base of the
+    ``ip.process`` 3-D volume settings, which an invocation may refine.
+    """
 
     model_config = ConfigDict(extra="forbid")
     source_crs: str | int | None = None
     elevation_unit: Literal["m", "ft"] = "m"
     vertical_datum: str = "unknown"
+    inversion_settings: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("inversion_settings")
+    @classmethod
+    def _valid_inversion_settings(cls, value):
+        from mining_pipeline.core.ip.contracts import section_settings
+
+        try:
+            section_settings(value)
+        except TypeError as exc:
+            raise ValueError(f"invalid IP inversion settings: {exc}") from exc
+        return value
 
     def station_options(self) -> dict[str, object]:
         return {

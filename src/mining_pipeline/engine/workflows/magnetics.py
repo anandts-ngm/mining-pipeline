@@ -16,6 +16,7 @@ from mining_pipeline.core.geology import geological_model
 from mining_pipeline.core.interpretation import delivered_vectors, processed_geophysics
 from mining_pipeline.core.ip import survey as ip_survey
 from mining_pipeline.core.ip import workflow as ip_workflow
+from mining_pipeline.core.ip.contracts import InversionSettings, section_settings
 from mining_pipeline.core.magnetics import (
     acquisition,
     anomalies,
@@ -66,11 +67,13 @@ def process_campaign(
     historical_source_selection: historical_workings.ConfiguredHistoricalSources | None = None,
     ip_station_options: dict | None = None,
     ip_delivery: Path | None = None,
+    ip_section_settings: InversionSettings | None = None,
 ) -> CampaignResult:
     """Process a magnetic campaign into ``output_dir``.
 
     ``ip_delivery`` is a finished IP run whose 2.5-D sections the campaign reuses; without it the
-    delivered lines are inverted here on the campaign's terrain.
+    delivered lines are inverted here on the campaign's terrain with ``ip_section_settings``, the
+    project's declared section settings that ``ip.process`` uses too.
 
     ``link_external_context`` adds the registered imagery and geology to the QGIS project as
     layers pointing at the raw archive. That is right for a working project on this machine and
@@ -138,6 +141,7 @@ def process_campaign(
             dem_path=dem_path,
             link_external_context=link_external_context,
             ip_delivery=ip_delivery,
+            ip_section_settings=ip_section_settings,
         )
     exports, normalized, normalization_manifest = _normalize_campaign(
         inputs, output_dir, cache_root, data_prefix, converter_path, refresh_exports
@@ -451,6 +455,7 @@ def process_campaign(
         vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
         vertical_offset_basis=settings.dem_vertical_offset_basis,
         existing=ip_delivery,
+        settings=ip_section_settings,
     )
     geomodel = _geological_model_support(
         atlas_context,
@@ -1077,6 +1082,7 @@ def _process_ground_only_campaign(
     dem_path: Path | None = None,
     link_external_context: bool = True,
     ip_delivery: Path | None = None,
+    ip_section_settings: InversionSettings | None = None,
 ) -> CampaignResult:
     """Process a campaign that delivers only GSM-19W walking-magnetometer files.
 
@@ -1182,6 +1188,7 @@ def _process_ground_only_campaign(
         vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
         vertical_offset_basis=settings.dem_vertical_offset_basis,
         existing=ip_delivery,
+        settings=ip_section_settings,
     )
 
     inversion_outputs: tuple[Path, ...] = ()
@@ -1846,12 +1853,15 @@ def _ip_inversion_support(
     vertical_offset_m: float = 0.0,
     vertical_offset_basis: str = "",
     existing: Path | None = None,
+    settings: InversionSettings | None = None,
 ):
     """The DC/IP sections for the campaign: an existing inversion reused, or the lines inverted.
 
     ``existing`` is a finished IP delivery (an ``ip.process`` run) whose section collection is
     copied in unchanged, so the campaign reports the model that was actually accepted rather
-    than a second inversion of the same readings with other settings.
+    than a second inversion of the same readings with other settings. Without it the lines are
+    inverted with ``settings``, which the caller resolves from the same project declaration
+    ``ip.process`` uses.
     """
 
     if existing is not None:
@@ -1872,6 +1882,7 @@ def _ip_inversion_support(
             output_dir,
             data_prefix=data_prefix,
             target_epsg=target_epsg,
+            settings=settings if settings is not None else section_settings({}),
             terrain_of=terrain,
             terrain_source=terrain_source,
         )

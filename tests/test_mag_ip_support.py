@@ -14,6 +14,7 @@ from rasterio.transform import from_origin
 from shapely.geometry import LineString
 
 from mining_pipeline.core.ip import workflow as ip_workflow
+from mining_pipeline.core.ip.contracts import section_settings
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError, ProcessingState
 from mining_pipeline.engine.workflows import magnetics
 from tests.helpers.rasters import write_raster as _write_test_raster
@@ -152,8 +153,10 @@ def test_a_new_ip_inversion_uses_the_campaign_terrain_and_says_so(tmp_path, monk
     source = captured["terrain_source"]
     assert "terrain.tif" in source and "-12" in source and "station" in source
     assert state.metrics["ip_terrain_source"] == source
+    assert captured["settings"] == section_settings({})
 
     captured.clear()
+    declared = section_settings({"max_iterations": 5, "doi": False})
     magnetics._ip_inversion_support(
         SimpleNamespace(lines=pd.DataFrame({"line_id": ["L1"]})),
         tmp_path / "campaign",
@@ -161,6 +164,8 @@ def test_a_new_ip_inversion_uses_the_campaign_terrain_and_says_so(tmp_path, monk
         target_epsg=EPSG,
         state=ProcessingState(),
         dem_path=None,
+        settings=declared,
     )
     assert captured["terrain_of"] is None
     assert "station elevations" in captured["terrain_source"]
+    assert captured["settings"] is declared

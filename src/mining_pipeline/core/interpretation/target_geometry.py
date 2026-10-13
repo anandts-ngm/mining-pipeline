@@ -81,11 +81,16 @@ IP_LINE_REACH_SPACINGS = 3.0
 #: The reach when no electrode spacing is recorded: three spacings of a typical 50 m array.
 IP_LINE_REACH_FALLBACK_M = 150.0
 THRESHOLD_VOLUME_RATIO_LIMIT = 10.0
+#: How to read a body that is not separable at its threshold. Shared by each body's own warning
+#: and the report's single statement covering every such body, so the two cannot drift apart.
+THRESHOLD_EXTENT_READING = (
+    "Its centroid and peak are still where the model puts them; its extent, and therefore its "
+    "length, width, thickness and volume, should be read as unresolved rather than as a range."
+)
 THRESHOLD_EXTENT_WARNING = (
     "Not separable at this threshold. Across the bracketing levels this body's volume spans "
     "{ratio:,.0f}x, which means that at the looser level it merges with the ground around it. "
-    "Its centroid and peak are still where the model puts them; its extent, and therefore its "
-    "length, width, thickness and volume, should be read as unresolved rather than as a range."
+    + THRESHOLD_EXTENT_READING
 )
 
 

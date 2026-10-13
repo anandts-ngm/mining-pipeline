@@ -28,7 +28,7 @@ def configured_commands(project, monkeypatch):
     return work / "config/areas/buduunkhad.json", work
 
 
-def _run(config, work, workflow, parameters):
+def _run(config, work, workflow, parameters, *, run_id="inversion-controls"):
     inputs = {"source_roots": []}
     if workflow == "magnetics.process":
         inputs.update(boundary=str(work / "boundary.gpkg"), dem=None)
@@ -45,9 +45,80 @@ def _run(config, work, workflow, parameters):
             "--spec",
             str(spec),
             "--run-id",
-            "inversion-controls",
+            run_id,
         ],
     )
+
+
+def _magnetic_result(kwargs, output):
+    kwargs["output_dir"].mkdir(parents=True)
+    (kwargs["output_dir"] / "method.json").write_text('{"method":"Magnetic control routing"}')
+    return SimpleNamespace(
+        output_dir=output,
+        status=SimpleNamespace(value="PROVISIONAL_NON_SCORING"),
+        stage=SimpleNamespace(value="INVERSION_READY"),
+        production_line_count=4,
+        observation_count_10hz=100,
+        qgis_project=None,
+    )
+
+
+def test_ip_process_and_a_magnetic_campaign_invert_sections_with_one_declaration(
+    configured_commands, monkeypatch
+):
+    from mining_pipeline.core.ip import campaign
+    from mining_pipeline.core.ip.contracts import InversionSettings
+    from mining_pipeline.engine.workflows import magnetics
+    from mining_pipeline.products import ip
+
+    config, output = configured_commands
+    document = json.loads(config.read_text(encoding="utf8"))
+    document.setdefault("ip_survey", {})["inversion_settings"] = {
+        "max_iterations": 9,
+        "dc_relative_error": 0.04,
+        "sparse_ip": True,
+        "sparse_norms": [0.0, 2.0, 2.0],
+    }
+    config.write_text(json.dumps(document), encoding="utf8")
+    received = {}
+
+    def ip_process(*args, **kwargs):
+        received["ip.process"] = kwargs["section_settings"]
+        args[1].mkdir(parents=True)
+        (args[1] / "method.json").write_text('{"method":"IP control routing"}')
+        return SimpleNamespace(
+            support=None, sections=None, volume=None, dem_path=None, fit_status={}, outputs=()
+        )
+
+    def magnetic_process(**kwargs):
+        received["magnetics.process"] = kwargs["ip_section_settings"]
+        return _magnetic_result(kwargs, output)
+
+    monkeypatch.setattr(campaign, "process", ip_process)
+    monkeypatch.setattr(campaign, "write_run_inventory", lambda *a, **kw: None)
+    monkeypatch.setattr(ip, "write_delivery", lambda *a, **kw: ())
+    monkeypatch.setattr(magnetics, "process_campaign", magnetic_process)
+    for workflow, parameters in (
+        ("ip.process", {"volume_settings": None}),
+        ("magnetics.process", {}),
+    ):
+        result = _run(config, output, workflow, parameters, run_id=workflow.replace(".", "-"))
+        assert result.exit_code == 0, result.output
+    assert received["ip.process"] == received["magnetics.process"]
+    section = received["ip.process"]
+    assert section != InversionSettings()
+    assert section.max_iterations == 9 and section.dc_relative_error == 0.04
+    assert section.sparse_ip and section.sparse_norms == (0.0, 2.0, 2.0)
+
+    rejected = _run(
+        config,
+        output,
+        "magnetics.process",
+        {"ip_section_settings": {"max_iterations": 3}},
+        run_id="redeclared",
+    )
+    assert rejected.exit_code == 1
+    assert "ip_survey.inversion_settings" in rejected.output
 
 
 @pytest.mark.parametrize("sensitivity_directory", [".", "relative-scratch"])
@@ -112,16 +183,7 @@ def test_magnetic_controls_preserve_physical_settings(configured_commands, monke
 
     def process(**kwargs):
         received.update(kwargs)
-        kwargs["output_dir"].mkdir(parents=True)
-        (kwargs["output_dir"] / "method.json").write_text('{"method":"Magnetic control routing"}')
-        return SimpleNamespace(
-            output_dir=output,
-            status=SimpleNamespace(value="PROVISIONAL_NON_SCORING"),
-            stage=SimpleNamespace(value="INVERSION_READY"),
-            production_line_count=4,
-            observation_count_10hz=100,
-            qgis_project=None,
-        )
+        return _magnetic_result(kwargs, output)
 
     monkeypatch.setattr(magnetics, "process_campaign", process)
     result = _run(

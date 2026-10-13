@@ -41,6 +41,9 @@ class MergedFieldResult:
     grids: tuple[Path, ...]
     reduced_to_pole: bool
     overlap_median_difference_nt: float | None
+    #: The same statements the derivatives document records, carried on the result so the
+    #: operation's facts, and through them the run report, state them too.
+    qualifications: tuple[str, ...] = ()
 
 
 def _metric(metrics: dict, *names: str):
@@ -333,4 +336,5 @@ def write_merged_field_derivatives(
         grids=tuple(p for _n, p, _c in written),
         reduced_to_pole="reduced_to_pole" in products,
         overlap_median_difference_nt=float(overlap) if overlap is not None else None,
+        qualifications=tuple(qualifications),
     )
