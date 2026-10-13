@@ -23,7 +23,6 @@ from mining_pipeline.core.datasets.sealed_records import (
     Sha256,
     StrictRecord,
     load_record,
-    write_record,
 )
 from mining_pipeline.core.methodology import load_phase04_migration_contract
 
@@ -137,30 +136,6 @@ class Phase04Scorecard(SealedRecord, _Phase04ScorecardIdentity):
     identity_error = "Phase 04 scorecard identity is invalid"
 
     scorecard_id: Sha256
-
-
-def create_phase04_scorecard(
-    prospect_path: Path,
-    *,
-    prospect_layer: str,
-    reviewer: str,
-    reviewer_authorization_id: str,
-    reviewed_at: datetime,
-    scores: tuple[ProspectScore, ...],
-    limitations: tuple[str, ...],
-) -> Phase04Scorecard:
-    """Bind human geometry acceptance and score judgments to exact prospect bytes."""
-
-    return Phase04Scorecard.create(
-        prospect_source_sha256=sha256_file(Path(prospect_path)),
-        prospect_layer=prospect_layer,
-        reviewer=reviewer,
-        reviewer_authorization_id=reviewer_authorization_id,
-        reviewed_at=reviewed_at,
-        geometry_review_decision="accepted",
-        scores=tuple(sorted(scores, key=lambda item: item.prospect_id)),
-        limitations=tuple(sorted(set(limitations))),
-    )
 
 
 @dataclass(frozen=True)
@@ -359,14 +334,6 @@ def _class_for_score(score: int) -> Literal["A", "B", "C", "D"]:
 
 def _json_list(values: tuple[str, ...]) -> str:
     return json.dumps(values, ensure_ascii=False, separators=(",", ":"))
-
-
-def write_phase04_record(record: Phase04Scorecard, path: Path) -> Path:
-    return write_record(
-        record,
-        path,
-        immutable=Phase04AuthoritativeError("Phase 04 authority record already exists and differs"),
-    )
 
 
 def load_phase04_scorecard(path: Path) -> Phase04Scorecard:

@@ -19,6 +19,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
 )
 from mining_pipeline.core.remote_sensing import aster_spectral, aster_support
 from tests.helpers.aster import spectral_scene as _spectral_scene_fixture
+from tests.helpers.rasters import write_raster
 
 spectral_scene = _spectral_scene_fixture
 
@@ -57,8 +58,6 @@ def test_every_native_product_has_a_typed_hash_bound_contract(spectral_scene, tm
         assert contract.spatial.horizontal_unit == "m"
         assert contract.quality.decision_qualification == "diagnostic_only"
         assert contract.quantities[0].uncertainty.kind == "unrecorded"
-        with pytest.raises(ScientificPrerequisiteError):
-            contract.require_decision_support()
         for asset in contract.provenance.payloads:
             assert sha256_file(output / asset.path) == asset.sha256
         assert contract.provenance.source_id == sha256_file(source)
@@ -98,9 +97,12 @@ def test_linear_radiometry_and_display_and_tir_quantities_remain_distinct(spectr
         )
         for product in products
     }
-    radiance = contracts["ASTER_B2_Radiance.tif"].require_quantity(
-        "at_sensor_radiance", unit="W/m2/sr/um", calibrated=True
+    radiance = next(
+        quantity
+        for quantity in contracts["ASTER_B2_Radiance.tif"].quantities
+        if quantity.name == "at_sensor_radiance"
     )
+    assert radiance.unit == "W/m2/sr/um" and radiance.calibration_applied
     assert radiance.source_unit == "DN"
     assert radiance.calibration_scale == 5.0 and radiance.calibration_offset == -5.0
     assert (
@@ -112,13 +114,13 @@ def test_linear_radiometry_and_display_and_tir_quantities_remain_distinct(spectr
         == "unrecorded"
     )
     reflectance = contracts["ASTER_B2_TOA_Reflectance.tif"]
+    assert reflectance.quantities[0].name == "toa_reflectance"
     assert reflectance.quantities[0].unit == "1"
     assert reflectance.quantities[0].calibration_applied
     assert reflectance.quantities[0].source_unit == "DN"
     assert reflectance.quantities[0].calibration_scale == pytest.approx(
         5 * np.pi * 0.98328**2 / 1549
     )
-    reflectance.require_quantity("toa_reflectance", unit="1", calibrated=True)
     assert reflectance.provenance.parameters["product_metadata"]["formula"].startswith("rho_TOA=")
     tir = contracts["TIR_Quartz_Index.tif"]
     assert tir.spatial.native_resolution == (90.0, 90.0)
@@ -145,18 +147,9 @@ def test_corrected_tir_contract_preserves_original_band_locators_and_provider_ma
     source, geometry = spectral_scene
     surface = tmp_path / "emissivity.tif"
     mask = tmp_path / "provider_valid_mask.tif"
-    profile = {
-        "driver": "GTiff",
-        "height": 4,
-        "width": 4,
-        "dtype": "uint16",
-        "crs": "EPSG:32649",
-        "transform": from_origin(600030, 5100030, 90, 90),
-    }
-    with rasterio.open(surface, "w", **profile, count=5) as dataset:
-        dataset.write(np.full((5, 4, 4), 9000, dtype="uint16"))
-    with rasterio.open(mask, "w", **profile, count=1) as dataset:
-        dataset.write(np.ones((4, 4), dtype="uint16"), 1)
+    crs, transform = "EPSG:32649", from_origin(600030, 5100030, 90, 90)
+    write_raster(surface, np.full((5, 4, 4), 9000, dtype="uint16"), crs=crs, transform=transform)
+    write_raster(mask, np.ones((4, 4), dtype="uint16"), crs=crs, transform=transform)
     corrected = (
         {
             "product": "AST_05",
@@ -373,18 +366,12 @@ def test_geographic_surface_product_does_not_invent_metric_pixel_support(spectra
         *geometry.bounds
     )
     raster = tmp_path / "angular_surface.tif"
-    with rasterio.open(
+    write_raster(
         raster,
-        "w",
-        driver="GTiff",
-        width=24,
-        height=24,
-        count=3,
-        dtype="uint16",
+        np.full((3, 24, 24), 1500, dtype="uint16"),
         crs="EPSG:4326",
         transform=from_bounds(west, south, east, north, 24, 24),
-    ) as dataset:
-        dataset.write(np.full((3, 24, 24), 1500, dtype="uint16"))
+    )
     product = {
         "product": "AST_07XT",
         "version": "003",

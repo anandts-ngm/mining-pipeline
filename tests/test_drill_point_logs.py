@@ -3,16 +3,14 @@
 import copy
 import json
 import math
-import os
 import re
-import shutil
 from pathlib import Path
 
 import pytest
 
 from mining_pipeline.core.drilling.interval_logs import build_scene_logs
 from mining_pipeline.products.scene_browser import render_scene_html
-from tests.helpers.browser import browser_result, run_node
+from tests.helpers.browser import browser_result, require_browser, require_node, run_node
 
 
 def scene(points, **hole_changes):
@@ -182,9 +180,7 @@ def test_local_browser_payload_preserves_point_data_and_explicit_unlocated_geome
 
 
 def test_point_details_show_raw_lod_error_unknown_units_and_all_repeats(tmp_path):
-    node = shutil.which("node")
-    if node is None:
-        pytest.fail("Node is required to verify point-log detail contract")
+    node = require_node("point-log detail contract")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_drill_logs.js"
     run_node(
         node,
@@ -255,22 +251,7 @@ def test_open_geological_boundary_is_not_extended_to_end_of_hole():
 
 
 def test_browser_selects_actual_point_markers_and_keeps_local_unknowns_visible(tmp_path):
-    browser = next(
-        (
-            path
-            for path in (
-                "C:/Program Files/Google/Chrome/Application/chrome.exe",
-                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-                "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-            )
-            if Path(path).is_file()
-        ),
-        None,
-    )
-    if browser is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires a local Chromium browser for actual point picking")
-        pytest.skip("A local Chromium browser is required for actual point picking")
+    browser = require_browser("actual point picking")
     document = scene(
         [
             {

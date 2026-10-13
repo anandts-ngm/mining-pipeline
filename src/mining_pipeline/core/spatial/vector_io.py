@@ -538,24 +538,6 @@ def xlsx_points_with_provenance(
     )
 
 
-def xlsx_points_to_gdf(
-    path: Path,
-    source_epsg: int = 4326,
-    target_epsg: int = 32647,
-    *,
-    projected_epsg: int | None = None,
-):
-    """Return only the GeoDataFrame; projected coordinates still require explicit CRS input."""
-
-    result = xlsx_points_with_provenance(
-        path,
-        source_epsg=source_epsg,
-        target_epsg=target_epsg,
-        projected_epsg=projected_epsg,
-    )
-    return None if result is None else result.gdf
-
-
 def list_gpkg_layers(path: Path) -> list[str]:
     """Return the layer names present in a GeoPackage."""
     import fiona

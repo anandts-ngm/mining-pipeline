@@ -562,13 +562,6 @@ def _glyph_lines(text: str, *, width: float, size: float) -> list[str]:
     return lines or [""]
 
 
-def _wrapped(content: list[str], x: float, y: float, text: str, *, width: float, size: float):
-    for line in _glyph_lines(str(text), width=min(width, 804 - x), size=size):
-        content.append(pdf_map.pdf_text(x, y, line, size))
-        y -= size * 1.45
-    return y
-
-
 class PageFlow:
     """Keep text and rows above the footer, repeating headings on continuation pages."""
 

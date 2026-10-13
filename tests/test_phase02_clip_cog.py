@@ -12,6 +12,7 @@ from rasterio.transform import from_origin
 from mining_pipeline.core.spatial import crs as crs_mod
 from mining_pipeline.core.spatial import raster_writers
 from mining_pipeline.core.terrain import dem
+from tests.helpers.rasters import write_raster
 
 
 def _raster(
@@ -24,20 +25,14 @@ def _raster(
     dtype: str = "float32",
     nodata: float | None = -9999.0,
 ) -> Path:
-    data = np.fromfunction(lambda r, c: r + c, (size, size)).astype(dtype)
-    profile = {
-        "driver": "GTiff",
-        "height": size,
-        "width": size,
-        "count": 1,
-        "dtype": dtype,
-        "crs": f"EPSG:{epsg}",
-        "transform": from_origin(origin[0], origin[1], res, res),
-        "nodata": nodata,
-    }
-    with rasterio.open(path, "w", **profile) as ds:
-        ds.write(data, 1)
-    return path
+    return write_raster(
+        path,
+        np.fromfunction(lambda r, c: r + c, (size, size)),
+        dtype=dtype,
+        crs=f"EPSG:{epsg}",
+        transform=from_origin(origin[0], origin[1], res, res),
+        nodata=nodata,
+    )
 
 
 def _aoi(bounds: tuple[float, float, float, float], epsg: int):
@@ -184,21 +179,12 @@ def test_subset_cog_bands_keeps_named_bands(tmp_path):
     # A received composite with 5 bands subset to its first 3 -> a 3-band EPSG:32647 COG,
     # geotransform/CRS preserved and the kept bands' data unchanged (Phase 02 #2: the Sentinel
     # lithology stack ships extra reflectance bands beyond the 3 named ratios).
-    from rasterio.transform import from_origin
-
-    src = tmp_path / "stack.tif"
-    profile = {
-        "driver": "GTiff",
-        "height": 8,
-        "width": 8,
-        "count": 5,
-        "dtype": "float32",
-        "crs": "EPSG:32647",
-        "transform": from_origin(300000.0, 5100000.0, 10.0, 10.0),
-    }
-    with rasterio.open(src, "w", **profile) as ds:
-        for b in range(1, 6):
-            ds.write(np.full((8, 8), float(b), dtype="float32"), b)
+    src = write_raster(
+        tmp_path / "stack.tif",
+        np.stack([np.full((8, 8), float(b), dtype="float32") for b in range(1, 6)]),
+        crs="EPSG:32647",
+        transform=from_origin(300000.0, 5100000.0, 10.0, 10.0),
+    )
 
     raster_writers.subset_cog_bands(src, [1, 2, 3])
 

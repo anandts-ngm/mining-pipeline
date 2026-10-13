@@ -92,14 +92,6 @@ def find_executable(name: str, *, env_var: str | None = None) -> Path | None:
     return max(candidates, key=_natural_path_key).resolve() if candidates else None
 
 
-def sibling(executable: Path, name: str) -> Path | None:
-    for candidate_name in _EXECUTABLES[name]:
-        candidate = Path(executable).parent / candidate_name
-        if candidate.is_file():
-            return candidate.resolve()
-    return None
-
-
 def subprocess_environment(executable: Path) -> dict[str, str]:
     """Return an environment that exposes the executable's sibling libraries and CRS data."""
 

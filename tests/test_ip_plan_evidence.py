@@ -16,6 +16,7 @@ from mining_pipeline.core.remote_sensing.aster_spectral import (
     spectral_indices,
     toa_reflectance,
 )
+from tests.helpers.rasters import write_raster
 
 
 @pytest.mark.parametrize("with_alpha", [False, True])
@@ -27,26 +28,17 @@ def test_rgb_preview_reads_colour_bands_and_preserves_transparency(tmp_path, wit
     rgb = np.tile(np.array([30, 90, 150], dtype="uint8")[:, None, None], (1, 2, 3))
     alpha = np.array([[255, 128, 0], [255, 255, 255]], dtype="uint8")
     path = tmp_path / "preview.tif"
-    with rasterio.open(
+    write_raster(
         path,
-        "w",
-        driver="GTiff",
-        width=3,
-        height=2,
-        count=4 if with_alpha else 3,
-        dtype="uint8",
+        np.concatenate((rgb, alpha[np.newaxis])) if with_alpha else rgb,
         crs="EPSG:32649",
         transform=from_origin(500000, 5100000, 1, 1),
-    ) as ds:
-        ds.write(rgb, indexes=(1, 2, 3))
-        if with_alpha:
-            ds.write(alpha, 4)
-            ds.colorinterp = (
-                ColorInterp.red,
-                ColorInterp.green,
-                ColorInterp.blue,
-                ColorInterp.alpha,
-            )
+        colorinterp=(
+            (ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha)
+            if with_alpha
+            else None
+        ),
+    )
     image, bounds = raster_preview({"path": path, "kind": "rgb"})
     pixels = np.asarray(image)
     assert image.mode == "RGBA" and image.size == (3, 2)
@@ -184,19 +176,14 @@ def test_tilt_retains_holes_and_uses_upward_positive_sign(tmp_path):
     x = np.arange(n) * 10.0
     field = np.tile(np.cos(2 * np.pi * x / 400), (n, 1)).astype("float32")
     field[45:55, 60:70] = -9999
-    profile = {
-        "driver": "GTiff",
-        "width": n,
-        "height": n,
-        "count": 1,
-        "dtype": "float32",
-        "nodata": -9999,
-        "crs": "EPSG:32646",
-        "transform": from_origin(500000, 5100000, 10, 10),
-    }
     source, destination = tmp_path / "field.tif", tmp_path / "tilt.tif"
-    with rasterio.open(source, "w", **profile) as ds:
-        ds.write(field, 1)
+    write_raster(
+        source,
+        field,
+        crs="EPSG:32646",
+        transform=from_origin(500000, 5100000, 10, 10),
+        nodata=-9999,
+    )
     tilt_grid(source, destination)
     with rasterio.open(destination) as ds:
         a = ds.read(1, masked=True)

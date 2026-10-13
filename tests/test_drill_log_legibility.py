@@ -1,32 +1,13 @@
 """The original source fields must remain readable in a narrow scene sidebar."""
 
 import json
-import os
-from pathlib import Path
-
-import pytest
 
 from mining_pipeline.products.scene_browser import render_scene_html
-from tests.helpers.browser import browser_result
+from tests.helpers.browser import browser_result, require_browser
 
 
 def test_point_source_table_keeps_headers_and_first_record_visible_with_horizontal_scroll(tmp_path):
-    browser = next(
-        (
-            path
-            for path in (
-                "C:/Program Files/Google/Chrome/Application/chrome.exe",
-                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-                "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-            )
-            if Path(path).is_file()
-        ),
-        None,
-    )
-    if browser is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Chromium to validate source table legibility")
-        pytest.skip("A local Chromium browser is required for source table legibility")
+    browser = require_browser("source table legibility")
     source_notes = (
         "ProviderError1s is instrument precision; screeningbound3timeserror is not vendorLOD or full analytical uncertainty. "
         + "Original worksheet/cell context retained. " * 50

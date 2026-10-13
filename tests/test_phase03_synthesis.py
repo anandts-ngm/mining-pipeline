@@ -12,7 +12,7 @@ import openpyxl
 import pytest
 
 from mining_pipeline.core.datasets import paths
-from mining_pipeline.core.datasets.source_traceability import load_phase03_source_traceability
+from mining_pipeline.core.datasets.source_traceability import Phase03SourceTraceability
 from mining_pipeline.core.gates import GateStatus
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.core.spatial import vector_io
@@ -178,7 +178,7 @@ def test_phase03_real_run_binds_exact_phase00_source_set(raw_archive):
     _ctx_value, phase, result = _run_real(config, register)
     handover = paths.phase_dir(config.output_root, "03") / "12_Phase3_QAQC_and_Handover"
     record_path = next(handover.glob("*Phase3_Source_Traceability.json"))
-    record = load_phase03_source_traceability(record_path)
+    record = Phase03SourceTraceability.model_validate_json(record_path.read_text(encoding="utf-8"))
 
     assert record.traceability_id == phase._source_traceability.traceability_id
     assert tuple(item.input_no for item in record.records) == (

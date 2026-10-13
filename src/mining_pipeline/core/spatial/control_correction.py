@@ -67,12 +67,6 @@ class PlanarCorrection:
         centred = np.atleast_2d(np.asarray(points, dtype=float)) - np.asarray(self.origin)
         return _apply(np.asarray(self.parameters), centred, self.model) + np.asarray(self.origin)
 
-    @property
-    def translation_m(self) -> tuple[float, float]:
-        if self.model == "translation":
-            return (float(self.parameters[0]), float(self.parameters[1]))
-        return (float(self.parameters[2]), float(self.parameters[3]))
-
 
 def _pair(values) -> tuple[float, float]:
     return (float(values[0]), float(values[1]))

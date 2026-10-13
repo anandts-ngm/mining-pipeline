@@ -116,26 +116,6 @@ def test_no_phase_imports_another_phase() -> None:
     assert offenders == {}, f"a phase must not import another phase: {offenders}"
 
 
-def test_direct_docx_rendering_in_phases_only_ever_shrinks() -> None:
-    """Phases declare reports through ``products.report_docx``; they do not render by hand.
-
-    Ratchet: the remaining two exceptions predate the products layer; Phases 01 and 03 migrated.
-    Removing a name here is progress; adding one reintroduces the copy-paste this layer removed.
-    Phase 06 is the template for what the migration looks like.
-    """
-
-    allowed = {"phase04_prospect_ranking.py", "phase05_drone_lidar.py"}
-    offenders = {
-        path.name
-        for path in (SRC / "phases").glob("*.py")
-        if any(name == "docx" or name.startswith("docx.") for name in _imports(path))
-    }
-    assert offenders <= allowed, (
-        f"new direct docx rendering in phases: {sorted(offenders - allowed)}; "
-        "declare the report through mining_pipeline.products.report_docx instead"
-    )
-
-
 def test_phase_modules_stop_growing() -> None:
     """Per-module line budgets: current size plus slack, ratcheting down as modules are split.
 

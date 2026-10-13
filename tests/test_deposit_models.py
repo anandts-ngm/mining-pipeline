@@ -13,8 +13,10 @@ from mining_pipeline.core.datasets.evidence import (
     EvidenceRole,
     EvidenceSourceKind,
     ResolvedEvidence,
+    evidence_bindings,
 )
 from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.sealed_records import write_record
 from mining_pipeline.core.interpretation.deposit_models import (
     DEPOSIT_MODEL_SCORING_CRITERIA,
     CritiqueConclusion,
@@ -27,23 +29,9 @@ from mining_pipeline.core.interpretation.deposit_models import (
     EvidenceRelationship,
     Phase03ScienceError,
     ScientificReviewDecision,
-    create_deposit_model_assessment,
     load_deposit_model_assessment,
     load_supporting_record,
-    write_phase03_science_record,
 )
-
-
-class _Resolver:
-    def __init__(self, resolved: tuple[ResolvedEvidence, ...]) -> None:
-        self.resolved = resolved
-
-    def resolve_selected(
-        self,
-        manifest_ids: tuple[str, ...] | list[str],
-    ) -> tuple[ResolvedEvidence, ...]:
-        assert manifest_ids == ("a" * 64,)
-        return self.resolved
 
 
 def _resolved_evidence(tmp_path: Path) -> tuple[ResolvedEvidence, ...]:
@@ -156,21 +144,38 @@ def _criterion_scores(
     return tuple(scores)
 
 
-def _model_chain(tmp_path: Path, resolved: tuple[ResolvedEvidence, ...]):
-    assessment = create_deposit_model_assessment(
+def _assessment(
+    resolved: tuple[ResolvedEvidence, ...],
+    *,
+    evidence_groups: tuple[DepositModelEvidenceGroup, ...],
+    criterion_scores: tuple[DepositModelCriterionScore, ...],
+    missing_evidence: tuple[str, ...] = ("Field confirmation",),
+) -> DepositModelAssessment:
+    return DepositModelAssessment.create(
         phase03_run_id="phase03-run",
-        resolver=_Resolver(resolved),
-        evidence_manifest_ids=("a" * 64,),
         candidate_model="Porphyry Cu-Au",
-        evidence_groups=_groups(resolved),
-        missing_evidence=("Field confirmation",),
+        evidence_manifest_bindings=evidence_bindings(resolved),
+        evidence_groups=evidence_groups,
+        selected_evidence_ids=tuple(
+            sorted(evidence_id for group in evidence_groups for evidence_id in group.evidence_ids)
+        ),
+        missing_evidence=missing_evidence,
         confidence_basis="Multiple independent accepted evidence roles.",
         limitations=("Desktop interpretation is not proof of mineralization.",),
         recommended_validation=("Qualified field validation",),
+        criterion_scores=criterion_scores,
+        draft_score=sum(item.proposed_points for item in criterion_scores),
+    )
+
+
+def _model_chain(tmp_path: Path, resolved: tuple[ResolvedEvidence, ...]):
+    assessment = _assessment(
+        resolved,
+        evidence_groups=_groups(resolved),
         criterion_scores=_criterion_scores(resolved),
     )
     assessment_path = tmp_path / "assessment.json"
-    write_phase03_science_record(assessment, assessment_path)
+    write_record(assessment, assessment_path)
     critique = DepositModelCritique.create(
         assessment_id=assessment.assessment_id,
         assessment_file_sha256=sha256_file(assessment_path),
@@ -183,7 +188,7 @@ def _model_chain(tmp_path: Path, resolved: tuple[ResolvedEvidence, ...]):
         findings=("Field confirmation remains missing.",),
     )
     critique_path = tmp_path / "critique.json"
-    write_phase03_science_record(critique, critique_path)
+    write_record(critique, critique_path)
     review = DepositModelReview.create(
         assessment_id=assessment.assessment_id,
         assessment_file_sha256=sha256_file(assessment_path),
@@ -199,7 +204,7 @@ def _model_chain(tmp_path: Path, resolved: tuple[ResolvedEvidence, ...]):
         rationale="Accepted as a desktop exploration model with explicit limitations.",
     )
     review_path = tmp_path / "review.json"
-    write_phase03_science_record(review, review_path)
+    write_record(review, review_path)
     return assessment_path, critique_path, review_path
 
 
@@ -232,7 +237,7 @@ def test_legacy_deposit_model_assessment_remains_readable(tmp_path: Path) -> Non
     values["format_version"] = "1.0.0"
     legacy = DepositModelAssessment.create(**values)
     legacy_path = tmp_path / "legacy-assessment.json"
-    write_phase03_science_record(legacy, legacy_path)
+    write_record(legacy, legacy_path)
 
     loaded = load_deposit_model_assessment(legacy_path)
     assert loaded.format_version == "1.0.0"
@@ -264,32 +269,19 @@ def test_model_assessment_rejects_double_counted_evidence(tmp_path: Path) -> Non
     )
 
     with pytest.raises(ValueError, match="selected evidence"):
-        create_deposit_model_assessment(
-            phase03_run_id="phase03-run",
-            resolver=_Resolver(resolved),
-            evidence_manifest_ids=("a" * 64,),
-            candidate_model="Porphyry Cu-Au",
+        _assessment(
+            resolved,
             evidence_groups=groups,
-            missing_evidence=(),
-            confidence_basis="reviewed",
-            limitations=("support evidence only",),
-            recommended_validation=("field validation",),
             criterion_scores=_criterion_scores(resolved),
+            missing_evidence=(),
         )
 
 
 def test_model_assessment_requires_exact_eight_criterion_rubric(tmp_path: Path) -> None:
     resolved = _resolved_evidence(tmp_path)
     with pytest.raises(ValueError, match="exact eight-criterion rubric"):
-        create_deposit_model_assessment(
-            phase03_run_id="phase03-run",
-            resolver=_Resolver(resolved),
-            evidence_manifest_ids=("a" * 64,),
-            candidate_model="Porphyry Cu-Au",
+        _assessment(
+            resolved,
             evidence_groups=_groups(resolved),
-            missing_evidence=("Field confirmation",),
-            confidence_basis="reviewed",
-            limitations=("support evidence only",),
-            recommended_validation=("field validation",),
             criterion_scores=_criterion_scores(resolved)[:-1],
         )

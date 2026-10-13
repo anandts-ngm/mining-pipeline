@@ -6,16 +6,11 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal, NamedTuple, Protocol
+from typing import Literal, NamedTuple
 
 from pydantic import Field, model_validator
 
-from mining_pipeline.core.datasets.evidence import (
-    EvidenceManifestBinding,
-    EvidenceRole,
-    ResolvedEvidence,
-    evidence_bindings,
-)
+from mining_pipeline.core.datasets.evidence import EvidenceManifestBinding, EvidenceRole
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.datasets.run_records import SourcePhaseBinding, validate_run_id
 from mining_pipeline.core.datasets.sealed_records import (
@@ -24,7 +19,6 @@ from mining_pipeline.core.datasets.sealed_records import (
     Sha256,
     StrictRecord,
     load_record,
-    write_record,
 )
 
 DEPOSIT_MODEL_ASSESSMENT_FORMAT_VERSION = "1.1.0"
@@ -236,15 +230,6 @@ def deposit_model_total(scores: Sequence[DepositModelCriterionScore]) -> float:
 
 class Phase03ScienceError(RuntimeError):
     """A Phase 03 scientific record or one of its authorities cannot be trusted."""
-
-
-class EvidenceResolver(Protocol):
-    """Minimum authority-resolver interface needed to create a 03A assessment."""
-
-    def resolve_selected(
-        self,
-        manifest_ids: tuple[str, ...] | list[str],
-    ) -> tuple[ResolvedEvidence, ...]: ...
 
 
 class EvidenceRelationship(StrEnum):
@@ -550,70 +535,6 @@ class Phase03ScientificHandoff(SealedRecord, _Phase03ScientificHandoffIdentity):
     identity_error = "Phase 03 scientific handoff identity is invalid"
 
     handoff_id: Sha256
-
-
-def create_deposit_model_assessment(
-    *,
-    phase03_run_id: str,
-    resolver: EvidenceResolver,
-    evidence_manifest_ids: tuple[str, ...],
-    candidate_model: str,
-    evidence_groups: tuple[DepositModelEvidenceGroup, ...],
-    missing_evidence: tuple[str, ...],
-    confidence_basis: str,
-    limitations: tuple[str, ...],
-    recommended_validation: tuple[str, ...],
-    criterion_scores: tuple[DepositModelCriterionScore, ...],
-    draft_score: float | None = None,
-) -> DepositModelAssessment:
-    resolved = resolver.resolve_selected(evidence_manifest_ids)
-    selected_ids = tuple(
-        sorted(evidence_id for group in evidence_groups for evidence_id in group.evidence_ids)
-    )
-    by_id = {item.record.evidence_id: item for item in resolved}
-    if len(by_id) != len(resolved) or not set(selected_ids) <= set(by_id):
-        raise Phase03ScienceError("deposit-model evidence does not resolve exactly")
-    for evidence_id in selected_ids:
-        item = by_id[evidence_id]
-        item.verify_current_artifact()
-        if "03" not in item.record.eligible_phases:
-            raise Phase03ScienceError(
-                f"deposit-model evidence is not eligible for Phase 03: {evidence_id}"
-            )
-    effective_score = (
-        sum(item.proposed_points for item in criterion_scores)
-        if draft_score is None
-        else draft_score
-    )
-    return DepositModelAssessment.create(
-        phase03_run_id=phase03_run_id,
-        candidate_model=candidate_model,
-        evidence_manifest_bindings=evidence_bindings(resolved),
-        evidence_groups=tuple(sorted(evidence_groups, key=lambda item: item.group_id)),
-        selected_evidence_ids=selected_ids,
-        missing_evidence=tuple(sorted(set(missing_evidence))),
-        confidence_basis=confidence_basis,
-        limitations=tuple(sorted(set(limitations))),
-        recommended_validation=tuple(sorted(set(recommended_validation))),
-        criterion_scores=criterion_scores,
-        draft_score=effective_score,
-    )
-
-
-def write_phase03_science_record(
-    record: (
-        DepositModelAssessment
-        | DepositModelCritique
-        | DepositModelReview
-        | Phase03ScientificHandoff
-    ),
-    path: Path,
-) -> Path:
-    return write_record(
-        record,
-        path,
-        immutable=Phase03ScienceError("Phase 03 science record already exists and differs"),
-    )
 
 
 def load_deposit_model_assessment(path: Path) -> DepositModelAssessment:

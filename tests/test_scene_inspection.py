@@ -186,9 +186,8 @@ assert.equal(assays.sections[0].table.records[0].interval,'0–2 m');
 assert.equal(assays.sections[1].table.records[0].description,'granodiorite');
 assert.equal(assays.sections[2].table.records[0].cu_pct,0);
 assert.ok(SceneInspection.historicalDetails(null).rows[0][1].includes('No records'));
-SceneInspection.setTranslations({'Гранодиорит':'Granodiorite'});
-assert.equal(SceneInspection.translate('Гранодиорит'),'Granodiorite');
-assert.equal(SceneInspection.translate(0),'0');
+assert.equal(SceneInspection.value(0),'0');
+assert.equal(SceneInspection.value(null),'Unknown');
 """
     run_node(
         node, tmp_path, source.read_text(encoding="utf8") + checks, name="details.cjs", timeout=20
@@ -239,15 +238,14 @@ const geometric=SceneInspection.bodyDetails({name:'MVI'},32649,{strike_azimuth_d
 assert.ok(geometric.rows.some(([key])=>key==='Geometric long-axis bearing'));
 assert.ok(geometric.rows.some(([key,item])=>key==='centroid basis'&&item==='surface_vertex_mean'));
 assert.ok(!geometric.rows.some(([key])=>key==='Strike'));
-const concept=SceneInspection.drillDetails({id:'SCOUT-1',kind:'proposed',planning_mode:'conceptual_surface',e:500000,n:5100000,z:900,z1:800,depth_m:150,azimuth_deg:90,dip_deg:-60,qualification:{readiness:'HOLD',decision_use:'diagnostic_only'}},32649);
-assert.match(concept.subtitle,/HOLD/);
-assert.ok(concept.rows.some(([key,item])=>key==='Actual collar RL'&&item.includes('Unavailable')));
-assert.ok(!concept.rows.some(([key])=>key==='Target interval'));
-assert.ok(concept.sections.find(item=>item.title==='Collar details').rows.some(([key,item])=>key.includes('design scenario')&&item==='900 m'));
 """
-    script = tmp_path / "inspection.js"
-    script.write_text(source.read_text() + "\n" + checks, encoding="utf8")
-    subprocess.run([node, str(script)], check=True, capture_output=True, text=True)
+    run_node(
+        node,
+        tmp_path,
+        source.read_text(encoding="utf8") + "\n" + checks,
+        name="inspection.js",
+        timeout=20,
+    )
 
 
 def test_reuse_existing_scene_escapes_payload_and_embeds_inspector():
@@ -288,7 +286,7 @@ def test_transparent_shells_are_order_independent_and_preserve_opaque_depth(
 window.addEventListener('load',()=>setTimeout(()=>{
  const result={};
  try {
-  showGround=showFloor=showDepths=showStrikes=false;
+  showGround=showFloor=showDepths=showStrikes=false;bodyAlpha=.4;
   const pixels=()=>{draw();const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);return data;};
   const first=pixels();meshes.reverse();const reversed=pixels();
   let difference=0,painted=0;
@@ -442,7 +440,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   advanceFrame();
   const details=document.querySelector('#feature-inspector');
   const sidebar=document.querySelector('#panel'),overview=document.querySelector('#scene-overview');
-  check(document.querySelector('#hud').textContent.includes('Granodiorite')&&!document.querySelector('#hud').textContent.includes('Гранодиорит'),'English layer controls');
+  check(document.querySelector('#hud').textContent.includes('Granodiorite'),'geology layer controls');
   check(details.parentElement===sidebar,'reuse existing sidebar');
   check(document.querySelectorAll('#feature-inspector').length===1,'one detail view');
   check(details.hidden,'hovering a label must not show details');
@@ -469,7 +467,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const changed=project(0,0,10);check(inspector.pick(changed.x,changed.y)?.key==='hole:0','camera and exaggeration refresh picking');
   draw();check(gl.getError()===0,'GL state restored after picking');
   geoVisible[0]=true;draw();inspector.inspect('geology:0');
-  check(details.querySelector('h2').textContent==='Granodiorite','English geology details');
+  check(details.querySelector('h2').textContent==='Granodiorite','geology details');
   vexag=1;window.dispatchEvent(new KeyboardEvent('keydown',{key:'r'}));
   const dragView=(dx,dy,button=0)=>{
    const event=(name,x,y,kind)=>canvas.dispatchEvent(new window[kind](name,{bubbles:true,button,buttons:button===2?2:1,clientX:x,clientY:y,pointerId:1}));

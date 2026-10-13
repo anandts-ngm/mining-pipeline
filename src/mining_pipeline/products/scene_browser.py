@@ -153,9 +153,8 @@ __SCENE_ASSET_JS__
 const S=JSON.parse(document.getElementById('scene').textContent);
 const drillLogData=JSON.parse(document.getElementById('drill-log-data').textContent);
 const drillStyle=JSON.parse(document.getElementById('drillhole-style').textContent);
-SceneInspection.setTranslations(S.display_translations);
 const localHole=S.coordinate_mode==='local_hole';
-const ipOnly=S.method==='ip', integrated=S.method==='integrated';document.title=localHole?'Illustrative local hole log':integrated?'Integrated drill programme':(ipOnly?'DC/IP':'Magnetic')+' inversion 3-D scene';
+const ipOnly=S.method==='ip';document.title=localHole?'Illustrative local hole log':(ipOnly?'DC/IP':'Magnetic')+' inversion 3-D scene';
 const canvas=document.getElementById('c');const gl=canvas.getContext('webgl',{antialias:true,powerPreference:'high-performance'});
 let inspector=null,sceneRevision=0;
 if(!gl){document.getElementById('warn').hidden=false;document.getElementById('warn').textContent='WebGL is not available in this viewer.';return;}
@@ -171,7 +170,7 @@ const camera=SceneCamera.create(span);
 const cameraActions=[];
 for(const method of ['rotate','pan','zoom','reset']){const operation=camera[method];camera[method]=(...args)=>{if(method==='reset')cameraActions.length=0;else cameraActions.push([method,args]);return operation(...args);};}
 for(const [method,args] of restoredState?.cameraActions||[])if(['rotate','pan','zoom'].includes(method)&&Array.isArray(args)&&args.every(Number.isFinite))camera[method](...args);
-let vexag=1.0,surfaceAlpha=0.6,bodyAlpha=integrated?0.4:1.0;const visible={};
+let vexag=1.0,surfaceAlpha=0.6,bodyAlpha=1.0;const visible={};
 let showGround=true,showDepths=true,showStrikes=true,labelAll=false;
 function shown(p,i){if(!visible[p.body])return false;if(selected>=0)return selected===i;
  return labelAll||p.major;}
@@ -435,7 +434,7 @@ function draw(){if(contextLost||applyingRestoredState||gl.isContextLost())return
 function drawLabels(){const host=document.getElementById('labels');const out=[];
  function put(cls,text,pos,title,key){if(!pos||pos.x<-80||pos.y<-40||pos.x>viewW+80||pos.y>viewH+40)return;
   const safe=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-  out.push(`<div class="${cls}"${key?` data-inspect="${safe(key)}"`:''} style="left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px">${safe(SceneInspection.translate(text)).replace(/&amp;deg;/g,'&deg;')}</div>`);}
+  out.push(`<div class="${cls}"${key?` data-inspect="${safe(key)}"`:''} style="left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px">${safe(SceneInspection.value(text)).replace(/&amp;deg;/g,'&deg;')}</div>`);}
  if(showGround){
   gridE.forEach(x=>put('tick',(localHole?'X ':'E ')+x.toFixed(0),project(x,GEXT[1],GZ(x,GEXT[1]))));
   gridN.forEach(y=>put('tick',(localHole?'Y ':'N ')+y.toFixed(0),project(GEXT[0],y,GZ(GEXT[0],y))));
@@ -466,15 +465,12 @@ function vol(v){return v==null||!isFinite(v)?'-':Math.round(v).toLocaleString('e
 // A base within one base cell of the extraction floor was cut by it rather than by geology.
 function onFloor(v){return FLOOR_M>0&&v!=null&&isFinite(v)&&v>=FLOOR_M-30;}
 function escapeHTML(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-const conceptualSurface=(S.drillholes||[]).some(hole=>hole.planning_mode==='conceptual_surface');
 const hud=document.getElementById('hud');let html=`<h1>${escapeHTML(S.project)}</h1><div>${escapeHTML(S.status)}</div><div class="grpnote">Drag: rotate · Shift-drag: pan · Wheel: zoom<br>R: reset · H: panels · Click: inspect</div>`;
-let qualifications=`<div class="grpnote">${localHole?'Illustrative local hole log':integrated?'Drill programme':(ipOnly?'DC/IP':'Magnetic')+' inversion bodies'} · Run ${escapeHTML(S.run_id)}</div><div class="grpnote">Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels</div><div class="grpnote">Click a feature for details in the right sidebar. Esc returns to the overview.</div>`;
+let qualifications=`<div class="grpnote">${localHole?'Illustrative local hole log':(ipOnly?'DC/IP':'Magnetic')+' inversion bodies'} · Run ${escapeHTML(S.run_id)}</div><div class="grpnote">Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels</div><div class="grpnote">Click a feature for details in the right sidebar. Esc returns to the overview.</div>`;
 for(const note of S.scene_notes||[])qualifications+=`<div class="grpnote" data-scene-note>${escapeHTML(note)}</div>`;
-if(conceptualSurface)html+='<div id="scene-status-cue" class="grpnote"><b>HOLD · diagnostic design only</b><br>Actual RL / datum unknown · no subsurface forecast</div>';
-else if(S.bodies.some(body=>body.planning_excluded))html+='<div id="scene-status-cue" class="grpnote">Diagnostic models excluded from planning</div>';
+if(S.bodies.some(body=>body.planning_excluded))html+='<div id="scene-status-cue" class="grpnote">Diagnostic models excluded from planning</div>';
 if(localHole){html+='<div class="grpnote"><b>LOCAL metres · no geospatial alignment</b></div>';qualifications+=`<div class="grpnote"><b>LOCAL metres; no licence or model alignment.</b> ${escapeHTML(S.coordinate_basis)}<br>Point pXRF observations are not interval grades; logged lengths are not true widths. Path and display extent are assumptions or recorded log coverage, not an end-of-hole declaration.</div>`;}
 if(drillLogData.unlocated_hole_indices.length)html+=`<div class="grpnote">No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records: ${drillLogData.unlocated_hole_indices.map(i=>`<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes[i].id)}</button>`).join(' ')}</div>`;
-if(integrated){html+='<div class="grp"><a href="Drill_Programme.html" style="color:#8dd8ff">Collars and sections</a></div>';}
 html+=`<div class="row"><label>Vertical exaggeration <input id="vex" type="range" min="1" max="4" step="0.1" value="1"></label></div>`;
 html+=`<div class="row"><label>Image opacity <input id="alp" type="range" min="0" max="1" step="0.05" value="0.6"></label></div>`;
 html+=`<div class="row"><label>Body opacity <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
@@ -520,8 +516,6 @@ qualifications+=`<div class="grpnote">By default, labels show the largest ${LABE
 html+=`<details id="scene-qualifications"><summary>Qualifications and notes${S.scene_notes?.length?` (${S.scene_notes.length})`:''}</summary>${qualifications}</details>`;
 hud.innerHTML=html;
 const drillControl=document.createElement('div');hud.querySelector('h1').insertAdjacentElement('afterend',drillControl);drillLogs.controls(drillControl,()=>{if(inspector)inspector.setIntervals(drillLogs.picks);draw();});
-const hudText=document.createTreeWalker(hud,NodeFilter.SHOW_TEXT);
-while(hudText.nextNode()){const node=hudText.currentNode,original=node.textContent.trim();if(original)node.textContent=node.textContent.replace(original,SceneInspection.translate(original));}
 document.getElementById('vex').addEventListener('input',e=>{vexag=parseFloat(e.target.value);draw();});document.getElementById('alp').addEventListener('input',e=>{surfaceAlpha=parseFloat(e.target.value);draw();});
 document.getElementById('body-alpha').addEventListener('input',e=>{bodyAlpha=parseFloat(e.target.value);draw();});
 function updateSurfaceLegend(){
@@ -560,7 +554,6 @@ if(parts.length){
   const i=parseInt(tr.dataset.i,10);selected=selected===i?-1:i;
   panel.querySelectorAll('tbody tr').forEach(o=>o.classList.remove('sel'));
   if(selected>=0)tr.classList.add('sel');draw();if(inspector)inspector.inspect(`part:${i}`);}));
-}else if(integrated){panel.innerHTML='<h2>Proposed drill holes</h2><table><thead><tr><th>Hole</th><th>Stage</th><th>Easting</th><th>Northing</th><th>Azimuth</th><th>Dip</th><th>Length m</th></tr></thead><tbody>'+holes.map((o,i)=>o.kind==='proposed'?`<tr data-inspect="hole:${i}"><td>${escapeHTML(o.h.id)}</td><td>${escapeHTML(o.h.stage||'')}</td><td>${fmt(o.h.e)}</td><td>${fmt(o.h.n)}</td><td>${fmt(o.h.azimuth_deg)}</td><td>${fmt(o.h.dip_deg)}</td><td>${fmt(o.h.depth_m)}</td></tr>`:'').join('')+'</tbody></table>';
 }else{panel.hidden=true;}
 // One button clears both panels out of the way, for a screenshot or a closer look at the model.
 const hasPanel=true;let panelsOn=true;const toggle=document.getElementById('toggle');

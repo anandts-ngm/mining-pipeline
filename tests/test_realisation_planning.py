@@ -15,10 +15,9 @@ from mining_pipeline.core.interpretation.target_model import (
     target_regions,
 )
 from mining_pipeline.core.interpretation.volume_stack import (
+    BeliefLayer,
     VoxelGrid,
-    belief_from_presence,
     belief_from_values,
-    volume_layer,
 )
 
 GRID = VoxelGrid(origin=(0.0, 0.0, 0.0), cell=25.0, shape=(40, 40, 20))
@@ -42,11 +41,12 @@ def _model(count=64):
     geology = SourceModel(
         "geology",
         [
-            belief_from_presence(
-                volume_layer(f"host-{i}", body & below, below),
+            BeliefLayer(
+                f"host-{i}",
                 "geology",
-                reliability=0.6,
-                absence_reliability=0.1,
+                "volume",
+                np.where(body & below, 0.6, 0.0),
+                np.where(below & ~body, 0.1, 0.0),
             )
             for i, body in enumerate(intrusions)
         ],

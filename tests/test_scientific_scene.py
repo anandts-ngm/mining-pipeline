@@ -422,27 +422,20 @@ def test_processed_reference_retains_source_coordinates_and_cell_mapping(tmp_pat
 
 
 def test_display_terrain_preserves_dataset_mask_without_nodata_sentinel(tmp_path):
-    import rasterio
     from rasterio.transform import from_origin
 
     from mining_pipeline.products.target_scene import terrain_sampler
 
     path = tmp_path / "masked.tif"
-    with rasterio.open(
+    mask = np.full((10, 10), 255, dtype="uint8")
+    mask[4:6, 4:6] = 0
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
-        width=10,
-        height=10,
-        count=1,
-        dtype="float32",
+        np.full((10, 10), 150, dtype="float32"),
         crs="EPSG:32646",
         transform=from_origin(0, 100, 10, 10),
-    ) as dst:
-        dst.write(np.full((10, 10), 150, dtype="float32"), 1)
-        mask = np.full((10, 10), 255, dtype="uint8")
-        mask[4:6, 4:6] = 0
-        dst.write_mask(mask)
+        mask=mask,
+    )
     sample, _ = terrain_sampler(
         [("masked", path)], (0, 0, 100, 100), target_epsg=32646, max_side=10, fill_distance_m=0
     )
@@ -612,29 +605,28 @@ def test_scene_canonical_exclusion_overrides_body_eligibility_without_losing_sou
 
 @pytest.mark.parametrize("declared", [False, True])
 def test_display_terrain_source_unit_datum_and_calibration_are_not_invented(tmp_path, declared):
-    import rasterio
     from rasterio.transform import from_origin
 
     from mining_pipeline.products.target_scene import terrain_sampler
 
     path = tmp_path / "metadata.tif"
-    with rasterio.open(
+    declarations = (
+        {
+            "units": "m",
+            "scales": (0.5,),
+            "offsets": (100.0,),
+            "tags": {"vertical_datum": "local surveyed datum"},
+        }
+        if declared
+        else {}
+    )
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
-        width=4,
-        height=4,
-        count=1,
-        dtype="float32",
+        np.full((4, 4), 150, dtype="float32"),
         crs="EPSG:32646",
         transform=from_origin(0, 40, 10, 10),
-    ) as dst:
-        dst.write(np.full((4, 4), 150, dtype="float32"), 1)
-        if declared:
-            dst.set_band_unit(1, "m")
-            dst.scales = (0.5,)
-            dst.offsets = (100.0,)
-            dst.update_tags(vertical_datum="local surveyed datum")
+        **declarations,
+    )
     sampler, _ = terrain_sampler(
         [("metadata", path)], (0, 0, 40, 40), target_epsg=32646, max_side=4, fill_distance_m=0
     )
@@ -651,33 +643,26 @@ def test_display_terrain_source_unit_datum_and_calibration_are_not_invented(tmp_
 
 
 def test_display_terrain_applies_calibration_and_explicit_mask_over_nodata_zero(tmp_path):
-    import rasterio
     from rasterio.transform import from_origin
 
     from mining_pipeline.products.target_scene import terrain_sampler
 
     path = tmp_path / "physical.tif"
-    with rasterio.open(
+    values = np.full((4, 4), 150, dtype="float32")
+    values[0, 0] = 0
+    mask = np.full((4, 4), 255, dtype="uint8")
+    mask[3, 3] = 0
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
-        width=4,
-        height=4,
-        count=1,
-        dtype="float32",
+        values,
         crs="EPSG:32646",
         transform=from_origin(0, 40, 10, 10),
         nodata=0,
-    ) as dst:
-        values = np.full((4, 4), 150, dtype="float32")
-        values[0, 0] = 0
-        dst.write(values, 1)
-        mask = np.full((4, 4), 255, dtype="uint8")
-        mask[3, 3] = 0
-        dst.write_mask(mask)
-        dst.scales = (0.5,)
-        dst.offsets = (100.0,)
-        dst.set_band_unit(1, "m")
+        mask=mask,
+        scales=(0.5,),
+        offsets=(100.0,),
+        units="m",
+    )
     sample, _ = terrain_sampler(
         [("physical", path)], (0, 0, 40, 40), target_epsg=32646, max_side=4, fill_distance_m=0
     )
@@ -688,27 +673,20 @@ def test_display_terrain_applies_calibration_and_explicit_mask_over_nodata_zero(
 
 
 def test_display_terrain_retains_tag_declared_feet_and_converts_calibrated_height(tmp_path):
-    import rasterio
     from rasterio.transform import from_origin
 
     from mining_pipeline.products.target_scene import terrain_sampler
 
     path = tmp_path / "tagged.tif"
-    with rasterio.open(
+    _write_test_raster(
         path,
-        "w",
-        driver="GTiff",
-        width=4,
-        height=4,
-        count=1,
-        dtype="float32",
+        np.full((4, 4), 150, dtype="float32"),
         crs="EPSG:32646",
         transform=from_origin(0, 40, 10, 10),
-    ) as dst:
-        dst.write(np.full((4, 4), 150, dtype="float32"), 1)
-        dst.scales = (0.5,)
-        dst.offsets = (100.0,)
-        dst.update_tags(1, elevation_unit="ft", vertical_datum="surveyed test datum")
+        scales=(0.5,),
+        offsets=(100.0,),
+        band_tags={1: {"elevation_unit": "ft", "vertical_datum": "surveyed test datum"}},
+    )
     sampler, _ = terrain_sampler(
         [("tagged", path)], (0, 0, 40, 40), target_epsg=32646, max_side=4, fill_distance_m=0
     )

@@ -1,11 +1,10 @@
-"""Build VRT mosaics with relative sources and rebase them for portable delivery."""
+"""Build VRT mosaics with relative sources."""
 
 from __future__ import annotations
 
 import copy
 import math
 import os
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -27,10 +26,6 @@ class VrtResult:
     @property
     def gigapixels(self) -> float:
         return self.width * self.height / 1e9
-
-
-class VrtMosaicError(RuntimeError):
-    """A VRT cannot be made portable without losing a declared source."""
 
 
 def build_vrt_mosaic(sources: tuple[Path, ...], destination: Path) -> VrtResult | None:
@@ -159,49 +154,6 @@ def build_vrt_mosaic(sources: tuple[Path, ...], destination: Path) -> VrtResult 
         width=width,
         height=height,
     )
-
-
-def copy_vrt_rebased(
-    source: Path,
-    destination: Path,
-    *,
-    copied_sources: Mapping[Path, Path],
-    require_mapped_sources: bool = True,
-) -> Path:
-    """Copy a VRT while rebasing its sources onto their curated destinations."""
-
-    source = Path(source).resolve()
-    destination = Path(destination)
-    try:
-        root = ET.parse(source).getroot()
-    except (OSError, ET.ParseError) as exc:
-        raise VrtMosaicError(f"VRT cannot be parsed: {source}") from exc
-    references = list(root.iter("SourceFilename"))
-    if not references:
-        raise VrtMosaicError(f"VRT has no source files: {source}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    for reference in references:
-        raw = (reference.text or "").strip()
-        if not raw:
-            raise VrtMosaicError(f"VRT has an empty source filename: {source}")
-        original = Path(raw)
-        if reference.get("relativeToVRT") == "1":
-            original = source.parent / original
-        original = original.resolve()
-        target = copied_sources.get(original)
-        if target is None:
-            if require_mapped_sources:
-                raise VrtMosaicError(f"VRT source has no curated copy: {original}")
-            continue
-        try:
-            relative = os.path.relpath(Path(target).resolve(), destination.parent.resolve())
-        except ValueError as exc:
-            raise VrtMosaicError(f"VRT source cannot be made relative: {target}") from exc
-        reference.text = relative.replace("\\", "/")
-        reference.set("relativeToVRT", "1")
-    ET.indent(root)
-    destination.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=False))
-    return destination
 
 
 def _gdal_type(dtype: str) -> str:

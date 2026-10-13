@@ -13,12 +13,15 @@ from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.engine.workflows.boundary_validation import (
     BoundaryValidationError,
     BoundaryValidationRecord,
-    load_boundary_validation_record,
     verify_boundary_validation_files,
 )
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
+
+
+def _load(path) -> BoundaryValidationRecord:
+    return BoundaryValidationRecord.model_validate_json(path.read_text(encoding="utf-8"))
 
 
 def _run_boundary(raw_archive):
@@ -41,7 +44,7 @@ def _run_boundary(raw_archive):
 
 def test_boundary_record_binds_source_derivatives_and_measurements(raw_archive) -> None:
     config, _register, ctx, phase01_root, record_path = _run_boundary(raw_archive)
-    record = load_boundary_validation_record(record_path)
+    record = _load(record_path)
 
     assert record.format_version == "1.0.0"
     assert record.processing_run_id == ctx.run_id
@@ -71,7 +74,7 @@ def test_recomputed_boundary_validation_id_cannot_hide_measurement_inconsistency
     raw_archive,
 ) -> None:
     _config, _register, _ctx, _phase01_root, record_path = _run_boundary(raw_archive)
-    record = load_boundary_validation_record(record_path)
+    record = _load(record_path)
     value = record.model_dump(mode="python")
     value["deterministic_status"] = "failed"
     value["validation_id"] = sha256_value(
@@ -84,7 +87,7 @@ def test_recomputed_boundary_validation_id_cannot_hide_measurement_inconsistency
 
 def test_boundary_source_mutation_after_measurement_is_detected(raw_archive) -> None:
     config, _register, _ctx, phase01_root, record_path = _run_boundary(raw_archive)
-    record = load_boundary_validation_record(record_path)
+    record = _load(record_path)
     source = paths.phase_dir(config.output_root, "00") / record.source_artifact.path
     source.write_bytes(source.read_bytes() + b"changed")
 
@@ -98,7 +101,7 @@ def test_boundary_source_mutation_after_measurement_is_detected(raw_archive) -> 
 
 def test_boundary_derivative_mutation_after_measurement_is_detected(raw_archive) -> None:
     config, _register, _ctx, phase01_root, record_path = _run_boundary(raw_archive)
-    record = load_boundary_validation_record(record_path)
+    record = _load(record_path)
     derivative = phase01_root / record.buffer_derivative.path
     derivative.write_bytes(derivative.read_bytes() + b"changed")
 
@@ -128,14 +131,6 @@ def test_boundary_source_mutation_during_parse_is_detected(raw_archive, monkeypa
     monkeypatch.setattr(vector_io, "read_boundary_with_provenance", read_then_mutate)
     with pytest.raises(BoundaryValidationError, match="changed while it was being validated"):
         phase01.run(ctx)
-
-
-def test_boundary_record_rejects_duplicate_json_keys(tmp_path) -> None:
-    path = tmp_path / "record.json"
-    path.write_text('{"format_version":"1.0.0","format_version":"1.0.0"}', encoding="utf-8")
-
-    with pytest.raises(BoundaryValidationError, match="record is invalid"):
-        load_boundary_validation_record(path)
 
 
 def test_kmz_boundary_reader_rejects_ambiguous_and_unsafe_members(tmp_path) -> None:

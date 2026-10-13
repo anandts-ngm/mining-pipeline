@@ -18,7 +18,6 @@ from mining_pipeline.core.datasets.sealed_records import (
     SealedRecord,
     Sha256,
     StrictRecord,
-    load_record,
     write_record,
 )
 
@@ -165,13 +164,4 @@ def write_phase03_source_traceability(
         record,
         path,
         immutable=Phase03SourceTraceError("Phase 03 source-traceability record already differs"),
-    )
-
-
-def load_phase03_source_traceability(path: Path) -> Phase03SourceTraceability:
-    return load_record(
-        path,
-        Phase03SourceTraceability,
-        error=Phase03SourceTraceError,
-        message="Phase 03 source-traceability record is invalid",
     )

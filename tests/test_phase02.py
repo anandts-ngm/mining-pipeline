@@ -14,8 +14,8 @@ import rasterio
 from mining_pipeline.core.datasets import paths
 from mining_pipeline.core.gates import GateStatus
 from mining_pipeline.core.remote_sensing.aster_readiness import (
+    AsterReadinessRecord,
     AsterReadinessStatus,
-    load_aster_readiness_record,
 )
 from mining_pipeline.core.spatial import raster_writers
 from mining_pipeline.phases.base import RunContext
@@ -146,7 +146,7 @@ def test_phase02_unavailable_aster_keeps_supported_terrain_qualified(raw_archive
         / "06_QAQC"
         / f"{config.register_prefix}_ASTER_HDF_Readiness_Record.json"
     )
-    readiness = load_aster_readiness_record(readiness_path)
+    readiness = AsterReadinessRecord.model_validate_json(readiness_path.read_text(encoding="utf-8"))
     assert readiness.status is AsterReadinessStatus.UNAVAILABLE
     assert readiness.source_input_no == 73
     assert readiness.source.sha256
@@ -198,19 +198,12 @@ def test_phase02_sentinel_clip_margins_flagged_nodata(raw_archive):
     # overwrite the #74/#77 working copies with float32 rasters that declare NO nodata
     for no in (74, 77):
         rec = ctx.record_by_no(no)
-        wc = paths.phase_dir(config.output_root, "00") / rec.evidence_group / rec.filename
-        wc.parent.mkdir(parents=True, exist_ok=True)
-        profile = {
-            "driver": "GTiff",
-            "height": 24,
-            "width": 24,
-            "count": 1,
-            "dtype": "float32",
-            "crs": "EPSG:4326",
-            "transform": from_origin(96.35, 45.65, 0.01, 0.01),
-        }
-        with rasterio.open(wc, "w", **profile) as ds:
-            ds.write(np.zeros((24, 24), dtype="float32"), 1)
+        _write_test_raster(
+            paths.phase_dir(config.output_root, "00") / rec.evidence_group / rec.filename,
+            np.zeros((24, 24), dtype="float32"),
+            crs="EPSG:4326",
+            transform=from_origin(96.35, 45.65, 0.01, 0.01),
+        )
 
     phase = Phase02RemoteSensing()
     phase.prepare(ctx)

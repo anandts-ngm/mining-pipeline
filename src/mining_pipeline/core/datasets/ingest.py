@@ -6,9 +6,7 @@ Per ADR 0001 the canonical raw set is pinned by Drive file ID in
 
 - loads the manifest (``register filename -> ManifestEntry``),
 - resolves a register record by its exact archive-relative path when supplied, with strict
-  basename fallback for legacy registers,
-- applies a tiered copy/reference policy (small files copy; large rasters are
-  referenced) by manifest size, and
+  basename fallback for legacy registers, and
 - exposes provenance (Drive file ID / theme / size / status) for the inventory.
 
 Remote fetch for ``drive``/``gcs`` modes is an *injected* callable so no
@@ -26,9 +24,6 @@ from mining_pipeline.config import InputRecord
 from mining_pipeline.core.datasets import raw_guard
 from mining_pipeline.core.datasets.run_artifacts import canonical_relative_path
 
-#: Files at/above this size are *referenced* in place rather than copied.
-DEFAULT_SIZE_THRESHOLD_MB = 50.0
-
 
 @dataclass(frozen=True)
 class ManifestEntry:
@@ -41,10 +36,6 @@ class ManifestEntry:
     status: str
     no: int | None = None
     relative_path: str = ""
-
-    @property
-    def size_mb(self) -> float:
-        return round(self.size_bytes / (1024 * 1024), 4)
 
     @property
     def present_in_archive(self) -> bool:
@@ -97,7 +88,7 @@ Fetcher = Callable[[ManifestEntry, Path], Path]
 
 
 class RawSource:
-    """Resolve register records to local paths, with a tiered materialisation policy."""
+    """Resolve register records to local paths."""
 
     def __init__(
         self,
@@ -105,13 +96,11 @@ class RawSource:
         manifest: dict[str, ManifestEntry] | None = None,
         *,
         mode: str = "local",
-        size_threshold_mb: float = DEFAULT_SIZE_THRESHOLD_MB,
         fetcher: Fetcher | None = None,
     ) -> None:
         self.raw_root = Path(raw_root)
         self.manifest = manifest or {}
         self.mode = mode
-        self.size_threshold_mb = size_threshold_mb
         self.fetcher = fetcher
         self._index: dict[str, tuple[Path, ...]] | None = None
 
@@ -143,16 +132,6 @@ class RawSource:
 
     def entry(self, record: InputRecord) -> ManifestEntry | None:
         return self.manifest.get(record.filename)
-
-    def is_large(self, record: InputRecord) -> bool:
-        entry = self.entry(record)
-        return bool(entry and entry.size_mb >= self.size_threshold_mb)
-
-    def should_copy(self, record: InputRecord) -> bool:
-        """Copy small files + sidecars; reference large rasters in place."""
-        if record.is_sidecar:
-            return True
-        return not self.is_large(record)
 
     def provenance(self, record: InputRecord) -> dict[str, object]:
         """Inventory provenance columns for ``record``."""

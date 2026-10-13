@@ -48,7 +48,6 @@ from mining_pipeline.core.datasets.sealed_records import (
 from mining_pipeline.engine.storage.evidence_manifest import EvidenceAuthorityResolver
 from mining_pipeline.engine.storage.run_storage import generate_run_id
 
-LOCAL_INTAKE_FORMAT_VERSION = "1.0.0"
 LOCAL_INTAKE_FILENAME = "intake_authority.json"
 _SHAPEFILE_COMPONENTS = frozenset(
     {".shp", ".shx", ".dbf", ".prj", ".cpg", ".qix", ".sbn", ".sbx", ".shp.xml"}

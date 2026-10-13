@@ -17,15 +17,6 @@ def test_is_sidecar():
     assert not sidecars.is_sidecar("X.jpg")
 
 
-def test_parent_filename():
-    assert sidecars.parent_filename("X.tfw") == "X.tif"
-    assert sidecars.parent_filename("X.jgw") == "X.jpg"
-    assert sidecars.parent_filename("X.tif.aux.xml") == "X.tif"
-    assert sidecars.parent_filename("X.tif.ovr") == "X.tif"
-    # rpc/eph/txt have no extension-only rule -> None (looked up via the register)
-    assert sidecars.parent_filename("X.rpc") is None
-
-
 def test_find_sidecars(tmp_path):
     parent = tmp_path / "scene.tif"
     parent.write_bytes(b"raster")

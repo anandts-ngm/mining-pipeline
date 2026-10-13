@@ -19,8 +19,6 @@ from mining_pipeline.core.datasets.sealed_records import (
     Sha256,
     StrictRecord,
     capture_file_identity,
-    load_record,
-    verify_file_identity,
     write_record,
 )
 from mining_pipeline.strict_json import parse_json
@@ -40,13 +38,8 @@ BAND_SUBDATASETS: dict[str, tuple[str, str]] = {
     "B14": ("TIR_Swath", "ImageData14"),
 }
 
-ASTER_READINESS_FORMAT_VERSION = "1.1.0"
 ASTER_READINESS_COMPONENT = "buduunkhad.phase02.aster-readiness-v1"
 _ARTIFACT = "ASTER readiness artifact"
-
-
-class AsterReadinessError(RuntimeError):
-    """An ASTER readiness record or one of its bound files cannot be trusted."""
 
 
 class AsterReadinessStatus(StrEnum):
@@ -294,31 +287,6 @@ def validate_aster_readiness(
 
 def write_aster_readiness_record(record: AsterReadinessRecord, path: Path) -> Path:
     return write_record(record, path)
-
-
-def load_aster_readiness_record(path: Path) -> AsterReadinessRecord:
-    return load_record(
-        path,
-        AsterReadinessRecord,
-        error=AsterReadinessError,
-        message="ASTER readiness record is invalid",
-    )
-
-
-def verify_aster_readiness_files(
-    record: AsterReadinessRecord,
-    *,
-    source_phase_root: Path,
-    phase_root: Path,
-) -> None:
-    try:
-        for root, identity in (
-            (source_phase_root, record.source),
-            *((phase_root, output.artifact) for output in record.outputs),
-        ):
-            verify_file_identity(root, identity, description=_ARTIFACT, error=AsterReadinessError)
-    except (ArtifactSealError, OSError) as exc:
-        raise AsterReadinessError("ASTER readiness file identity is invalid") from exc
 
 
 def _gdalinfo_path(gdalwarp: Path | None) -> Path | None:

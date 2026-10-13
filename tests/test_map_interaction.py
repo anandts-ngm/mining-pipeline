@@ -1,17 +1,12 @@
 """Execute the embedded map controls, including feature drags and multipart paths."""
 
-import shutil
 from pathlib import Path
 
-import pytest
-
-from tests.helpers.browser import run_node
+from tests.helpers.browser import require_node, run_node
 
 
 def test_geometry_pan_click_and_unified_layer_interactions(tmp_path):
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("Node is needed to execute the offline map controls")
+    node = require_node("the offline map controls")
     source = Path(__file__).parents[1] / "src/mining_pipeline/products/map_interaction.js"
     checks = r"""
 const assert=require('node:assert/strict');

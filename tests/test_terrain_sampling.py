@@ -13,19 +13,9 @@ def test_terrain_matches_rasterio_and_preserves_masks_and_outside(tmp_path, cach
     values = np.arange(360 * 400, dtype="float32").reshape(360, 400)
     mask = np.full(values.shape, 255, "uint8")
     mask[150:160, 200:210] = 0
-    with rasterio.open(
-        path,
-        "w",
-        driver="GTiff",
-        count=1,
-        height=360,
-        width=400,
-        dtype="float32",
-        crs="EPSG:32649",
-        transform=from_origin(500000, 5100000, 10, 10),
-    ) as ds:
-        ds.write(values, 1)
-        ds.write_mask(mask)
+    _write_test_raster(
+        path, values, crs="EPSG:32649", transform=from_origin(500000, 5100000, 10, 10), mask=mask
+    )
     rng = np.random.default_rng(413)
     x = np.r_[rng.uniform(500000, 504000, 1000), 502055, 499995, np.nan]
     y = np.r_[rng.uniform(5096400, 5100000, 1000), 5098445, 5100005, 5100000]

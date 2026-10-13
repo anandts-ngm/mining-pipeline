@@ -15,6 +15,7 @@ from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
 from mining_pipeline.engine.workflows import magnetics as magnetic_workflow
 from mining_pipeline.products import magnetic_maps
+from tests.helpers.rasters import write_raster
 
 EPSG = 32649
 PREFIX = "Terrain_Test"
@@ -29,25 +30,18 @@ def test_scene_terrain_exposes_the_original_raster_contract_without_guessed_datu
     from pyproj import CRS, Transformer
 
     path = tmp_path / "source-terrain.tif"
-    with rasterio.open(
+    write_raster(
         path,
-        "w",
-        driver="GTiff",
-        width=2,
-        height=2,
-        count=1,
-        dtype="float32",
+        np.full((2, 2), 150, dtype="float32"),
         crs="EPSG:32648",
         transform=from_origin(500000, 5500020, 10, 10),
-    ) as dataset:
-        dataset.write(np.full((2, 2), 150, dtype="float32"), 1)
-        dataset.scales = (0.5,)
-        dataset.offsets = (100.0,)
-        dataset.write_mask(np.array([[255, 0], [255, 255]], dtype="uint8"))
-        dataset.update_tags(source_identity="literal terrain")
-        if declared:
-            dataset.set_band_unit(1, "ft")
-            dataset.update_tags(1, vertical_datum="local surveyed datum")
+        scales=(0.5,),
+        offsets=(100.0,),
+        mask=np.array([[255, 0], [255, 255]], dtype="uint8"),
+        tags={"source_identity": "literal terrain"},
+        units="ft" if declared else None,
+        band_tags={1: {"vertical_datum": "local surveyed datum"}} if declared else None,
+    )
     sampler = SceneRasterTerrain(path, epsg=EPSG, fallback=1234, offset=25)
     contract = json.loads(sampler.source_contract)
     assert CRS.from_wkt(contract["crs"]) == CRS.from_epsg(32648)
@@ -77,25 +71,22 @@ def test_scene_terrain_exposes_the_original_raster_contract_without_guessed_datu
 def campaign(tmp_path):
     transform = from_origin(500000, 5500210, 10, 10)
     rows, cols = np.mgrid[:21, :21]
-    profile = {
-        "driver": "GTiff",
-        "width": 21,
-        "height": 21,
-        "count": 1,
-        "dtype": "float32",
-        "crs": f"EPSG:{EPSG}",
-        "transform": transform,
-    }
+    crs = f"EPSG:{EPSG}"
     residual = np.exp(-((rows - 10) ** 2 + (cols - 10) ** 2) / 20).astype("float32")
     for name in ("residual_tmi", "analytic_signal"):
-        with rasterio.open(
-            tmp_path / f"{PREFIX}_Phase11_Magnetic_{name}_v01.tif", "w", **profile
-        ) as ds:
-            ds.write(residual, 1)
-    dem = tmp_path / "inclined-dem.tif"
-    with rasterio.open(dem, "w", **profile) as ds:
-        ds.write((1200 + 5 * cols + 15 * rows).astype("float32"), 1)
-        ds.set_band_unit(1, "m")
+        write_raster(
+            tmp_path / f"{PREFIX}_Phase11_Magnetic_{name}_v01.tif",
+            residual,
+            crs=crs,
+            transform=transform,
+        )
+    dem = write_raster(
+        tmp_path / "inclined-dem.tif",
+        (1200 + 5 * cols + 15 * rows).astype("float32"),
+        units="m",
+        crs=crs,
+        transform=transform,
+    )
     lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"line_id": ["L"], "block_id": ["B01"]},
         geometry=[LineString([(500005, 5500005), (500005, 5500205)])],

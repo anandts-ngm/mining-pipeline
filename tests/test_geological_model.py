@@ -237,7 +237,8 @@ def test_one_hole_pulls_the_cover_continuously_back_to_the_baseline():
 
     settings = gm.ModelSettings()
     units, polygons, summary, xx, yy, centre = _cover_case([(0.0, 0.0, 5.0)])
-    thickness = gm.cover_thickness_field(units, polygons, summary, xx, yy, settings)
+    cover = gm.cover_model(units, polygons, summary, settings)
+    thickness = cover.thickness_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
     row = thickness[xx.shape[0] // 2]
     radius = np.abs(xx[xx.shape[0] // 2] - centre[0])
     assert row[np.argmin(radius)] == pytest.approx(5.0)
@@ -253,7 +254,8 @@ def test_several_holes_are_each_honoured_without_going_negative():
     settings = gm.ModelSettings()
     pins = [(0.0, 0.0, 2.0), (120.0, 0.0, 20.0), (0.0, 150.0, 0.0), (-90.0, -60.0, 8.0)]
     units, polygons, summary, xx, yy, centre = _cover_case(pins)
-    thickness = gm.cover_thickness_field(units, polygons, summary, xx, yy, settings)
+    cover = gm.cover_model(units, polygons, summary, settings)
+    thickness = cover.thickness_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
     for dx, dy, logged in pins:
         iy = int(np.argmin(np.abs(yy[:, 0] - (centre[1] + dy))))
         ix = int(np.argmin(np.abs(xx[0] - (centre[0] + dx))))

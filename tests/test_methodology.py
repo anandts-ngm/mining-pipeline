@@ -87,16 +87,13 @@ def test_prospect_weights_and_class_bands_are_preserved():
         type(contract).model_validate(changed)
 
 
-def test_scoring_identity_binds_the_active_contract_and_retains_legacy_compatibility():
+def test_scoring_contract_retains_legacy_compatibility():
     contract = load_phase04_migration_contract()
-    assert (
-        contract.authority_sha256
-        == hashlib.sha256(methodology_resource_bytes("phase04_migration.json")).hexdigest()
-    )
+    current = hashlib.sha256(methodology_resource_bytes("phase04_migration.json")).hexdigest()
     assert contract.compatible_authority_sha256s == (
         "ea4493c405f8b27af8fd3e627d7004c3743c5e96137b8dd13eaa9ccdbdb7fa7c",
     )
-    assert contract.authority_sha256 not in contract.compatible_authority_sha256s
+    assert current not in contract.compatible_authority_sha256s
 
 
 def test_contract_loaders_do_not_depend_on_working_directory(tmp_path, monkeypatch):

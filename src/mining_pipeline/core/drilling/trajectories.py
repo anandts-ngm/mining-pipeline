@@ -145,23 +145,3 @@ def deviation_draws(azimuth_deg, dip_deg, length_m, model: DeviationModel, *, dr
     if float(dip_deg) >= 89.999:
         azimuth = azimuth - float(azimuth_deg) + rng.uniform(0.0, 360.0, (draws, 1))
     return md, np.mod(azimuth, 360.0), np.clip(dip, -90.0, 90.0)
-
-
-def collar_draws(easting, northing, sd_xy_m, *, draws, rng, alternatives=None):
-    """Horizontal collar positions: normal about the recorded point, or a weighted mixture.
-
-    ``alternatives`` is a sequence of ``(easting, northing, weight)`` for a hole whose sources
-    place it in more than one spot; each draw first picks a spot by weight, then adds the same
-    normal positional error. Nothing averages two conflicting positions into a third.
-    """
-
-    if alternatives:
-        spots = np.asarray([(a[0], a[1]) for a in alternatives], dtype=float)
-        weights = np.asarray([a[2] for a in alternatives], dtype=float)
-        if (weights < 0).any() or weights.sum() <= 0:
-            raise ValueError("alternative collar weights must be nonnegative with a positive sum")
-        chosen = rng.choice(len(spots), size=draws, p=weights / weights.sum())
-        centre = spots[chosen]
-    else:
-        centre = np.tile([float(easting), float(northing)], (draws, 1))
-    return centre + rng.normal(0.0, float(sd_xy_m), (draws, 2))

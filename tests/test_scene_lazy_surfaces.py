@@ -59,7 +59,6 @@ console.log('PASS');
 
 def _portfolio():
     scene = _scene()
-    scene["method"] = "integrated"
     scene["surfaces"] = [
         {
             "name": f"Source band {index}",

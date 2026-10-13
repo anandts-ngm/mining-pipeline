@@ -10,7 +10,7 @@ from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.scientific_contract import ScientificPrerequisiteError
 from mining_pipeline.core.methodology import load_phase02_processing_contract
 from mining_pipeline.core.spatial.raster_writers import read_elevation
-from mining_pipeline.core.spatial.sidecars import copy_bundle, find_sidecars, parent_filename
+from mining_pipeline.core.spatial.sidecars import copy_bundle, find_sidecars
 from mining_pipeline.core.terrain import dem, global_dem
 from tests.helpers.rasters import write_raster
 
@@ -135,7 +135,6 @@ def test_terrain_declarations_travel_with_source_and_canonical_rasters(tmp_path)
     global_dem.bind_terrain_product(source, output, profile=profile)
     assert global_dem.source_metadata_path(source) in find_sidecars(source)
     assert global_dem.contract_path(output) in find_sidecars(output)
-    assert parent_filename(global_dem.source_metadata_path(source)) == source.name
     bundle = copy_bundle(source, tmp_path / "snapshot")
     assert any(path.name.endswith("terrain-source.json") for path in bundle.sidecars)
 

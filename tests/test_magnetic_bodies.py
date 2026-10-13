@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
-import subprocess
 
 import numpy as np
 import pytest
@@ -13,6 +11,8 @@ from affine import Affine
 
 from mining_pipeline.core.magnetics import anomalies, bodies
 from mining_pipeline.products import magnetic_maps, magnetic_scene, qgis_project
+from tests.helpers.browser import require_node, run_node
+from tests.helpers.rasters import write_raster
 
 EPSG = 32649
 CELL = 20.0
@@ -103,24 +103,15 @@ def test_scope_footprints_come_from_the_campaign_coverage_like_the_inversion(tmp
 
 
 def test_terrain_sampler_applies_the_campaign_dem_datum_offset(tmp_path):
-    import rasterio
-
-    dem = tmp_path / "dem.tif"
-    with rasterio.open(
-        dem,
-        "w",
-        driver="GTiff",
-        width=4,
-        height=4,
-        count=1,
-        dtype="int16",
+    data = np.full((4, 4), 850, dtype="int16")
+    data[0, 0] = 32767
+    dem = write_raster(
+        tmp_path / "dem.tif",
+        data,
         crs=f"EPSG:{EPSG}",
         transform=Affine(100.0, 0.0, 683_000.0, 0.0, -100.0, 5_452_400.0),
         nodata=32767,
-    ) as dataset:
-        data = np.full((4, 4), 850, dtype="int16")
-        data[0, 0] = 32767
-        dataset.write(data, 1)
+    )
     (tmp_path / "X_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text(
         json.dumps({"settings": {"dem_vertical_offset_m": 26.0}, "metrics": {}}), "utf-8"
     )
@@ -817,14 +808,8 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
         r"<script(?![^>]*(?:src=|type=\"application/json\"))[^>]*>(.*?)</script>", html, re.S
     )
     assert len(scripts) == 1
-    node = shutil.which("node")
-    if node is not None:
-        script = tmp_path / "scene.js"
-        script.write_text(scripts[0], encoding="utf8")
-        result = subprocess.run(
-            [node, "--check", str(script)], capture_output=True, text=True, timeout=20
-        )
-        assert result.returncode == 0, result.stderr
+    node = require_node("scene script syntax check")
+    run_node(node, tmp_path, scripts[0], name="scene.js", syntax_only=True)
 
 
 def _scene_payload(path):

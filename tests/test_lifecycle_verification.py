@@ -25,6 +25,7 @@ from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.phases.base import Phase, PhaseResult
 from mining_pipeline.pipeline import run_pipeline
+from tests.helpers.runs import use_literal_phases
 
 
 class LiteralDeliverable(Phase):
@@ -45,18 +46,6 @@ class LiteralDeliverable(Phase):
         report = new_report(self.id, self.name)
         report.add("Literal fixture", "Independent known output.", decision=Decision.PASS)
         return report
-
-
-def _use_literal_phases(monkeypatch, *phases: Phase) -> None:
-    import mining_pipeline.pipeline as pipeline_module
-
-    original = pipeline_module.build_registry
-    replacements = {phase.id: phase for phase in phases}
-    monkeypatch.setattr(
-        pipeline_module,
-        "build_registry",
-        lambda ids: [replacements.get(phase.id, phase) for phase in original(ids)],
-    )
 
 
 def _count_seal_verifications(monkeypatch) -> Counter[tuple[str, str]]:
@@ -122,7 +111,7 @@ def test_bound_predecessor_verification_is_bounded_through_run_and_export(raw_ar
     config, register, _raw = raw_archive
     source = run_pipeline(config, register, only=["00", "01"])
     assert not source.error
-    _use_literal_phases(monkeypatch, LiteralDeliverable())
+    use_literal_phases(monkeypatch, LiteralDeliverable())
     counts = _count_seal_verifications(monkeypatch)
 
     dependent = run_pipeline(config, register, only=["99"], input_phase_runs={"01": source.run_id})
@@ -150,7 +139,7 @@ def test_drift_in_an_unbound_sibling_phase_does_not_hide_evidence(raw_archive):
 
     resolver = _resolver(config)
 
-    assert resolver.discover_eligible(["03"]) == (evidence.manifest_id,)
+    assert resolver.discover(["03"]).selected == (evidence.manifest_id,)
     assert [item.manifest_id for item in resolver.resolve_selected((evidence.manifest_id,))] == [
         evidence.manifest_id
     ]
@@ -200,4 +189,4 @@ def test_policy_error_in_one_catalogue_entry_does_not_abort_discovery(raw_archiv
 
     monkeypatch.setattr(manifest_module, "validate_execution_policy_binding", superseded_for_second)
 
-    assert _resolver(config).discover_eligible(["03"]) == (kept.manifest_id,)
+    assert _resolver(config).discover(["03"]).selected == (kept.manifest_id,)

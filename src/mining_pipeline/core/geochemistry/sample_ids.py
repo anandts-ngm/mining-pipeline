@@ -9,9 +9,7 @@ here once.
 
 The module normalises and parses; it never guesses. A stub is rejected rather than treated as a
 key - two records sharing ``BK26-`` are not the same sample - and two ids that differ by more
-than spelling stay unmatched. Where a genuine alias exists (a typo verified against the register
-by a person), the caller passes it in; shipping unverified aliases would silently rewrite the
-campaign's identifiers.
+than spelling stay distinct.
 """
 
 from __future__ import annotations
@@ -21,7 +19,6 @@ from dataclasses import dataclass
 
 __all__ = [
     "SampleId",
-    "match_status",
     "normalise",
     "parse",
 ]
@@ -84,21 +81,3 @@ def parse(raw: str) -> SampleId | None:
         subsample=int(matched["subsample"]) if matched["subsample"] else None,
         kind=matched["kind"],
     )
-
-
-def match_status(left: str, right: str, *, aliases: dict[str, str] | None = None) -> str:
-    """How two identifiers relate: ``exact``, ``normalised``, ``alias`` or ``unmatched``.
-
-    The gradation matters downstream: an exact match needs no note, a normalised one is a
-    spelling observation, an alias is a correction someone signed off, and unmatched is a real
-    join failure - never to be papered over by loosening this function.
-    """
-
-    if left == right:
-        return "exact"
-    a, b = normalise(left), normalise(right)
-    if a == b:
-        return "normalised"
-    if aliases and (aliases.get(a) == b or aliases.get(b) == a):
-        return "alias"
-    return "unmatched"

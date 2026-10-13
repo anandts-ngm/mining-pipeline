@@ -13,6 +13,7 @@ from affine import Affine
 from mining_pipeline.core.magnetics import anomalies
 from mining_pipeline.engine.workflows.magnetics import derive_campaign_results
 from mining_pipeline.products import magnetic_maps, pdf_map
+from tests.helpers.rasters import write_raster
 
 EPSG = 32647
 SPACING = 10.0
@@ -46,27 +47,10 @@ def _synthetic_grids() -> dict[str, np.ndarray]:
     return grids
 
 
-def _write_raster(path: Path, array: np.ndarray, transform, *, count: int = 1, nodata=-9999.0):
-    import rasterio
-
-    data = np.asarray(array, dtype="float32")
-    if data.ndim == 2:
-        data = data[None, ...]
-    with rasterio.open(
-        path,
-        "w",
-        driver="GTiff",
-        width=data.shape[2],
-        height=data.shape[1],
-        count=count,
-        dtype="float32",
-        crs=f"EPSG:{EPSG}",
-        transform=transform,
-        nodata=nodata,
-    ) as dataset:
-        for band in range(count):
-            dataset.write(data[band], band + 1)
-    return path
+def _write_raster(path: Path, array: np.ndarray, transform, *, nodata=-9999.0):
+    return write_raster(
+        path, array, dtype="float32", crs=f"EPSG:{EPSG}", transform=transform, nodata=nodata
+    )
 
 
 @pytest.fixture
@@ -114,7 +98,7 @@ def context_layers(tmp_path):
     dem_path = _write_raster(tmp_path / "Alos_Palsar_DEM_12.5m.tif", dem, wide)
     composite = np.stack([xx * 3.0, yy * 2.5, (xx + yy) * 1.5]).astype("float32")
     basemap_path = _write_raster(
-        tmp_path / "T49UFQ_20250527_True.tif", composite, wide, count=3, nodata=None
+        tmp_path / "T49UFQ_20250527_True.tif", composite, wide, nodata=None
     )
     ratio = 0.8 + 0.4 * np.exp(-((xx - 44) ** 2 + (yy - 60) ** 2) / 80.0)
     ratio_path = _write_raster(tmp_path / "Silica_B13_B12_LicenseOnly.tif", ratio, wide)
@@ -385,24 +369,16 @@ def test_residual_rgba_makes_unsurveyed_ground_transparent():
 
 
 def test_magnetic_drape_preserves_measured_zero_under_explicit_validity_mask(tmp_path):
-    import rasterio
-
     path = tmp_path / "magnetic.tif"
     values = np.array([[0.0, -50.0, 50.0, 0.0]], dtype="float32")
-    with rasterio.open(
+    write_raster(
         path,
-        "w",
-        driver="GTiff",
-        width=4,
-        height=1,
-        count=1,
-        dtype="float32",
+        values,
         crs=32649,
         transform=Affine(10, 0, 0, 0, -10, 10),
         nodata=0,
-    ) as dataset:
-        dataset.write(values, 1)
-        dataset.write_mask(np.array([[255, 255, 255, 0]], dtype="uint8"))
+        mask=np.array([[255, 255, 255, 0]], dtype="uint8"),
+    )
     image, extent = magnetic_maps.raster_drape(path)
     assert extent == (0, 0, 40, 10)
     np.testing.assert_array_equal(image[0, :, 3], [255, 255, 255, 0])
@@ -410,40 +386,28 @@ def test_magnetic_drape_preserves_measured_zero_under_explicit_validity_mask(tmp
     assert image[0, 2, 0] > image[0, 2, 2]
 
 
-def _write_context_raster(path, *, bands, values, epsg=EPSG):
-    import rasterio
-
-    height, width = values.shape[-2:]
-    with rasterio.open(
+def _write_context_raster(path, *, values, epsg=EPSG):
+    return write_raster(
         path,
-        "w",
-        driver="GTiff",
-        width=width,
-        height=height,
-        count=bands,
+        values,
         dtype="float32",
         crs=f"EPSG:{epsg}",
         transform=Affine(20.0, 0.0, 559_800.0, 0.0, -20.0, 4_946_200.0),
         nodata=-9999.0,
-    ) as dataset:
-        for band in range(bands):
-            dataset.write(np.asarray(values if bands == 1 else values[band], "float32"), band + 1)
-    return path
+    )
 
 
 def test_context_drapes_render_every_registered_image_on_one_extent(tmp_path):
     """The scene swaps drapes in place, so each must share the survey extent and pixel grid."""
 
     ramp = np.tile(np.linspace(0.0, 1.0, 40, dtype="float32"), (30, 1))
-    ratio = _write_context_raster(
-        tmp_path / "Clay_AlOH_B05_B06_LicenseOnly.tif", bands=1, values=ramp
-    )
+    ratio = _write_context_raster(tmp_path / "Clay_AlOH_B05_B06_LicenseOnly.tif", values=ramp)
     truecolour = _write_context_raster(
-        tmp_path / "T49UFQ_True.tif", bands=3, values=np.stack([ramp, ramp * 0.5, ramp * 0.2])
+        tmp_path / "T49UFQ_True.tif", values=np.stack([ramp, ramp * 0.5, ramp * 0.2])
     )
-    dem = _write_context_raster(tmp_path / "dem.tif", bands=1, values=ramp * 100.0 + 900.0)
+    dem = _write_context_raster(tmp_path / "dem.tif", values=ramp * 100.0 + 900.0)
     lithology = _write_context_raster(
-        tmp_path / "T49UFQ_Lith.tif", bands=3, values=np.stack([ramp * 0.2, ramp, ramp * 0.5])
+        tmp_path / "T49UFQ_Lith.tif", values=np.stack([ramp * 0.2, ramp, ramp * 0.5])
     )
     context = magnetic_maps.AtlasContext(
         dem=dem,
@@ -480,9 +444,9 @@ def test_context_qgis_layers_add_imagery_and_geology_without_stacking_them(tmp_p
     from mining_pipeline.products import magnetics as magnetic_products
 
     ramp = np.tile(np.linspace(0.0, 1.0, 20, dtype="float32"), (20, 1))
-    ratio = _write_context_raster(tmp_path / "Silica_B13_B12_LicenseOnly.tif", bands=1, values=ramp)
+    ratio = _write_context_raster(tmp_path / "Silica_B13_B12_LicenseOnly.tif", values=ramp)
     truecolour = _write_context_raster(
-        tmp_path / "T49UFQ_True.tif", bands=3, values=np.stack([ramp, ramp, ramp])
+        tmp_path / "T49UFQ_True.tif", values=np.stack([ramp, ramp, ramp])
     )
     faults = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"name": ["F1"]},
@@ -497,7 +461,7 @@ def test_context_qgis_layers_add_imagery_and_geology_without_stacking_them(tmp_p
     geology = tmp_path / "geology.gpkg"
     units.to_file(geology, layer="units", driver="GPKG")
     lithology = _write_context_raster(
-        tmp_path / "T49UFQ_Lith.tif", bands=3, values=np.stack([ramp, ramp, ramp])
+        tmp_path / "T49UFQ_Lith.tif", values=np.stack([ramp, ramp, ramp])
     )
     context = magnetic_maps.AtlasContext(
         basemap=truecolour,
@@ -564,9 +528,9 @@ def test_deliverable_projects_never_link_the_raw_archive(tmp_path):
     archive.mkdir()
     ramp = np.tile(np.linspace(0.0, 1.0, 20, dtype="float32"), (20, 1))
     truecolour = _write_context_raster(
-        archive / "T49UFQ_True.tif", bands=3, values=np.stack([ramp, ramp, ramp])
+        archive / "T49UFQ_True.tif", values=np.stack([ramp, ramp, ramp])
     )
-    dem = _write_context_raster(archive / "dem.tif", bands=1, values=ramp * 100.0 + 900.0)
+    dem = _write_context_raster(archive / "dem.tif", values=ramp * 100.0 + 900.0)
     context = magnetic_maps.AtlasContext(
         dem=dem, basemap=truecolour, basemap_title="Satellite composite"
     )
@@ -619,10 +583,10 @@ def test_composite_title_admits_when_the_drawn_bands_are_a_guess(tmp_path):
 
     ramp = np.tile(np.linspace(0.0, 1.0, 8, dtype="float32"), (8, 1))
     three = _write_context_raster(
-        tmp_path / "T49UFQ_20250527_True.tif", bands=3, values=np.stack([ramp] * 3)
+        tmp_path / "T49UFQ_20250527_True.tif", values=np.stack([ramp] * 3)
     )
     eight = _write_context_raster(
-        tmp_path / "T49UFQ_20250527_Lith.tif", bands=8, values=np.stack([ramp] * 8)
+        tmp_path / "T49UFQ_20250527_Lith.tif", values=np.stack([ramp] * 8)
     )
     assert magnetic_maps._composite_title("T49UFQ_20250527_True.tif", three) == (
         "Satellite composite T49UFQ_20250527_True"
@@ -642,7 +606,7 @@ def test_raster_to_frame_keeps_north_up_and_east_right(tmp_path):
     values = np.zeros((30, 40), dtype="float32")
     values[:15, :20] = 100.0  # north-west quadrant: row 0 is north, column 0 is west
     values[15:, 20:] = 50.0  # south-east quadrant, a different value
-    source = _write_context_raster(tmp_path / "corner.tif", bands=1, values=values)
+    source = _write_context_raster(tmp_path / "corner.tif", values=values)
     with rasterio.open(source) as dataset:
         west, south, east, north = dataset.bounds
     bounds = magnetic_maps._Bounds(west, south, east, north)
@@ -876,19 +840,13 @@ def test_composite_layers_get_a_finite_per_band_stretch_despite_undeclared_nan(t
     band = np.tile(np.linspace(0.02, 0.36, 40, dtype="float32"), (30, 1))
     band[:5, :] = np.nan  # outside the tile: undeclared no-data
     path = tmp_path / "T49UFQ_True.tif"
-    with rasterio.open(
+    write_raster(
         path,
-        "w",
-        driver="GTiff",
-        width=40,
-        height=30,
-        count=3,
+        np.stack([band * scale for scale in (1.0, 0.5, 0.25)]),
         dtype="float32",
         crs=f"EPSG:{EPSG}",
         transform=Affine(10.0, 0.0, 559_800.0, 0.0, -10.0, 4_946_200.0),
-    ) as dataset:
-        for index, scale in enumerate((1.0, 0.5, 0.25), start=1):
-            dataset.write(band * scale, index)
+    )
     with rasterio.open(path) as dataset:
         limits = [magnetic_products._band_limits(dataset, b) for b in (1, 2, 3)]
     for (low, high), scale in zip(limits, (1.0, 0.5, 0.25), strict=True):
@@ -1053,34 +1011,6 @@ def test_the_regional_plane_is_fitted_inside_each_block_not_across_the_gap_betwe
         field, TRANSFORM, _polygon(559_805.0, 4_944_805.0, 560_395.0, 4_946_195.0)
     )
     assert np.allclose(whole[np.isfinite(whole)], single[np.isfinite(single)], atol=1e-6)
-
-
-def test_only_magnetic_interpretation_is_drawn_over_a_magnetic_field():
-    """A licence-wide delivery brings twenty layers; nineteen of them bury the field."""
-
-    from mining_pipeline.core.interpretation import delivered_vectors
-
-    def layer(name, source_file):
-        return delivered_vectors.DeliveredLayer(
-            name=name, source_file=source_file, source_layer=name, frame=None
-        )
-
-    keep = layer("hesegUul_magnetic_anomaly_final_h", "HesegUul_magnetic_anomaly.gpkg")
-    assert delivered_vectors.is_magnetic_interpretation(keep)
-
-    for name, source in (
-        ("hesegUul_magnetic_anomaly_removed_rows_h", "HesegUul_magnetic_anomaly.gpkg"),
-        ("ip_anomaly_segments", "profile_2_30_integrated_targeting.gpkg"),
-        ("historical_geochem_near", "profile_2_30_integrated_targeting.gpkg"),
-        ("current_pxrf_near", "profile_2_30_integrated_targeting.gpkg"),
-        ("candidate_trenches", "profile_2_30_integrated_targeting.gpkg"),
-        ("profile_stations_20m", "profile_2_30_processed.gpkg"),
-        ("digitized_vertices", "profile_2_30_processed.gpkg"),
-        ("beresite_projected_points", "profile_2_30_historical_section_constraints.gpkg"),
-        ("structure_surface_intersections", "profile_2_30_historical_section_constraints.gpkg"),
-        ("current_field_geology", "profile_2_30_integrated_targeting.gpkg"),
-    ):
-        assert not delivered_vectors.is_magnetic_interpretation(layer(name, source)), name
 
 
 def test_one_anomaly_is_picked_once_not_once_per_shoulder(boundary):

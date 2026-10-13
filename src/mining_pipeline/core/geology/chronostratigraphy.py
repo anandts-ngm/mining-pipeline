@@ -310,10 +310,6 @@ class AgeReading:
     def interval_ma(self) -> tuple[float, float]:
         return (self.younger_ma, self.older_ma)
 
-    @property
-    def midpoint_ma(self) -> float:
-        return 0.5 * (self.younger_ma + self.older_ma)
-
 
 def _words(text: str) -> list[str]:
     return _WORD.findall(unicodedata.normalize("NFKC", str(text or "")).casefold())

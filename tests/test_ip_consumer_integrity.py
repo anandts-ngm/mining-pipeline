@@ -25,7 +25,7 @@ def test_ip_consumers_reject_changed_managed_collection(tmp_path, consumer):
 
     with pytest.raises(ValueError, match="member changed"):
         if consumer == "section_targets":
-            target_table._section_targets_for(output, "Test")
+            target_table._section_processing_for(output, "Test")
         elif consumer == "evidence":
             evidence_stack._ip_layers(
                 output, VoxelGrid((0, 0, 0), 1, (1, 1, 1)), data_prefix="Test"

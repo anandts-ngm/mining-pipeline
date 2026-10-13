@@ -42,6 +42,7 @@ from mining_pipeline.core.remote_sensing.spectral_contract import (
 from mining_pipeline.products.geological_mapping import interactive_layers
 from mining_pipeline.products.qgis_project import categorized_qml
 from mining_pipeline.products.scientific_report import write_run_report
+from tests.helpers.rasters import write_raster
 
 
 def frame(records):
@@ -186,16 +187,6 @@ def test_categorical_geological_renderer_and_interactive_attributes_are_preserve
 
 @pytest.fixture
 def mapping_rasters(tmp_path):
-    profile = {
-        "driver": "GTiff",
-        "width": 40,
-        "height": 40,
-        "count": 1,
-        "dtype": "float32",
-        "nodata": -9999,
-        "crs": "EPSG:32646",
-        "transform": from_origin(500000, 5100000, 90, 90),
-    }
     y, x = np.mgrid[:40, :40]
     fields = {
         "TIR_Quartz_Index": 1 + x / 40,
@@ -212,8 +203,13 @@ def mapping_rasters(tmp_path):
         source = tmp_path / f"{name}.tif"
         values = values.astype("float32")
         values[10:13, 10:13] = -9999
-        with rasterio.open(source, "w", **profile) as ds:
-            ds.write(values, 1)
+        write_raster(
+            source,
+            values,
+            crs="EPSG:32646",
+            transform=from_origin(500000, 5100000, 90, 90),
+            nodata=-9999,
+        )
         region = (
             "TIR"
             if name.startswith("TIR")

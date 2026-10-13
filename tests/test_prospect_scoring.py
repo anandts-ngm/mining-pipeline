@@ -20,19 +20,18 @@ from mining_pipeline.core.datasets.evidence import (
 )
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.run_records import SourcePhaseBinding
+from mining_pipeline.core.datasets.sealed_records import write_record
 from mining_pipeline.core.interpretation.deposit_models import (
     GeoreferenceAcceptanceBinding,
     Phase03ScientificHandoff,
     ScientificRecordBinding,
-    write_phase03_science_record,
 )
 from mining_pipeline.core.interpretation.prospect_scoring import (
     CriterionScore,
     Phase04AuthoritativeError,
+    Phase04Scorecard,
     ProspectScore,
-    create_phase04_scorecard,
     measure_and_rank_prospects,
-    write_phase04_record,
 )
 
 TARGET_EPSG = 32647
@@ -161,7 +160,7 @@ def _handoff(path: Path, evidence: tuple[ResolvedEvidence, ...]) -> Phase03Scien
         handed_off_at=datetime(2026, 7, 27, 8, 0, tzinfo=UTC),
         decision="accepted-for-phase04-input",
     )
-    write_phase03_science_record(handoff, path)
+    write_record(handoff, path)
     return handoff
 
 
@@ -235,17 +234,18 @@ def _ranking_inputs(tmp_path):
         geometry=[box(0, 0, 100, 100), box(110, 0, 210, 100)],
         crs=f"EPSG:{TARGET_EPSG}",
     ).to_file(prospects_path, layer="reviewed_prospects", driver="GPKG")
-    scorecard = create_phase04_scorecard(
-        prospects_path,
+    scorecard = Phase04Scorecard.create(
+        prospect_source_sha256=sha256_file(prospects_path),
         prospect_layer="reviewed_prospects",
         reviewer="Recorded Project Geologist",
         reviewer_authorization_id="recorded-source-authorization",
         reviewed_at=datetime(2026, 7, 27, 10, 0, tzinfo=UTC),
+        geometry_review_decision="accepted",
         scores=(_score("P-001", handoff, strong=True), _score("P-002", handoff, strong=False)),
         limitations=("Scores are attributed judgments over exact reviewed geometry.",),
     )
     scorecard_path = tmp_path / "scorecard.json"
-    write_phase04_record(scorecard, scorecard_path)
+    write_record(scorecard, scorecard_path)
     return {
         "prospect_path": prospects_path,
         "prospect_layer": "reviewed_prospects",

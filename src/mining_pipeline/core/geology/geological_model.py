@@ -536,7 +536,7 @@ def sample_contacts(units, polygons, terrain_of, settings: ModelSettings = Model
     """Contact points along every shared bedrock boundary, assigned to the younger unit's surface.
 
     The cover is not an implicit surface (it is a thickness layer, see
-    :func:`cover_thickness_field`), so a boundary with the cover gives the bedrock unit a soft
+    :class:`CoverModel`), so a boundary with the cover gives the bedrock unit a soft
     point only: under the cover that unit may well continue.
     """
 
@@ -635,6 +635,10 @@ def _lines(geometry):
 @dataclass(frozen=True)
 class CoverModel:
     """Cover thickness: an assumed taper under the mapped cover, corrected towards the logs.
+
+    Cover is a layer under the ground rather than its own implicit surface. A thin surficial
+    unit modelled as a surface, pinned at zero on high and low edges alike, comes out as a
+    smoothed terrain that puts cover on the hills and none in the valleys.
 
     The baseline is zero at the mapped cover edge and grows one metre per ``cover_taper`` metres
     inward up to ``cover_thickness_m``. Each logged hole contributes its residual (logged minus
@@ -861,20 +865,6 @@ def cover_model(cover_units, polygons, drill_summary, settings: ModelSettings = 
         }
         result = dataclasses.replace(result, issues=(*result.issues, issue))
     return result
-
-
-def cover_thickness_field(
-    cover_units, polygons, drill_summary, xx, yy, settings: ModelSettings = ModelSettings()
-):
-    """Cover thickness (m) on the model grid: a layer under the ground rather than a surface.
-
-    A thin surficial unit modelled as its own implicit surface, pinned at zero on high and low
-    edges alike, comes out as a smoothed terrain that puts cover on the hills and none in the
-    valleys; a thickness layer under the ground does not. See :class:`CoverModel`.
-    """
-
-    model = cover_model(cover_units, polygons, drill_summary, settings)
-    return model.thickness_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
 
 
 def thin_points(frame, per_unit: int, keep_sources=("historical log", LOGGED_CONTACT_SOURCE)):

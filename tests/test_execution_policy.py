@@ -14,7 +14,6 @@ from mining_pipeline.core.execution_policy import (
     ExecutionPolicyError,
     load_execution_authorizations,
     load_execution_policy,
-    phase_gate_subject,
     resolve_execution_policy,
     validate_authorizations_for_run,
     validate_execution_policy_binding,
@@ -27,7 +26,7 @@ def _authorization(**updates: object) -> ExecutionAuthorization:
         "actor": "pipeline-operator-test",
         "authorization_reference": "TEST-OPS-001",
         "reason": "Synthetic bounded operational exception.",
-        "subject": phase_gate_subject("01", "OPERATIONAL-EXCEPTION-01-HANDOFF-PACKAGE"),
+        "subject": "phase-gate:01:OPERATIONAL-EXCEPTION-01-HANDOFF-PACKAGE",
         "recorded_at": datetime(2026, 7, 24, tzinfo=UTC),
         "scope_phase_ids": ("01",),
         "validity": "until-expiry",
@@ -109,7 +108,7 @@ def test_operational_exception_cannot_claim_scientific_or_flight_scope() -> None
     for phase_id in ("03", "04", "05"):
         with pytest.raises(ValueError, match="non-overridable"):
             _authorization(
-                subject=phase_gate_subject(phase_id, f"OPERATIONAL-EXCEPTION-{phase_id}-SYNTHETIC"),
+                subject=f"phase-gate:{phase_id}:OPERATIONAL-EXCEPTION-{phase_id}-SYNTHETIC",
                 scope_phase_ids=(phase_id,),
             )
     with pytest.raises(ValueError, match="must expire"):

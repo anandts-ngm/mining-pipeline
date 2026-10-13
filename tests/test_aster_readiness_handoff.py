@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.core.remote_sensing import aster_readiness as readiness
+from tests.helpers.rasters import write_raster
 
 
 @pytest.fixture
@@ -33,19 +33,13 @@ def inspected_source(tmp_path, monkeypatch):
     monkeypatch.setattr(readiness, "_gdal_version", lambda _: "synthetic GDAL")
     monkeypatch.setattr(readiness, "_inspect_hdf", lambda *_: inspections)
     valid = output / "valid.tif"
-    with rasterio.open(
+    write_raster(
         valid,
-        "w",
-        driver="GTiff",
-        width=4,
-        height=4,
-        count=1,
-        dtype="float32",
+        np.ones((4, 4), dtype="float32"),
         crs="EPSG:32647",
         transform=from_origin(300000, 5100000, 30, 30),
         nodata=-9999,
-    ) as dataset:
-        dataset.write(np.ones((4, 4), dtype="float32"), 1)
+    )
     arguments = {
         "source_run_id": "raw",
         "processing_run_id": "processed",
@@ -99,6 +93,6 @@ def test_legacy_readiness_seal_remains_loadable(inspected_source, tmp_path):
     payload["readiness_id"] = sha256_value(original)
     path = tmp_path / "legacy-readiness.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
-    restored = readiness.load_aster_readiness_record(path)
+    restored = readiness.AsterReadinessRecord.model_validate_json(path.read_text(encoding="utf-8"))
     assert restored.status is readiness.AsterReadinessStatus.READY
     assert restored.format_version == "1.0.0"

@@ -307,37 +307,6 @@ class ScientificDatasetContract(ScientificDeclaration):
         ).encode("utf8")
         return hashlib.sha256(content).hexdigest()
 
-    def require_quantity(
-        self,
-        name: str,
-        *,
-        unit: str | None = None,
-        calibrated: bool = False,
-        uncertainty: bool = False,
-        uncertainty_kind: Literal[
-            "reported",
-            "standard_deviation",
-            "standard_error",
-            "absolute_bound",
-            "sensitivity_range",
-        ]
-        | None = None,
-    ) -> QuantityDeclaration:
-        quantity = next((item for item in self.quantities if item.name == name), None)
-        if quantity is None or quantity.unit is None:
-            raise ScientificPrerequisiteError(f"{name}: physical quantity/unit is unrecorded")
-        if unit is not None and quantity.unit != unit:
-            raise ScientificPrerequisiteError(
-                f"{name}: requires unit {unit!r}, got {quantity.unit!r}"
-            )
-        if calibrated and not quantity.calibration_applied:
-            raise ScientificPrerequisiteError(f"{name}: applied calibration is unrecorded")
-        if uncertainty and quantity.uncertainty.kind == "unrecorded":
-            raise ScientificPrerequisiteError(f"{name}: uncertainty is unrecorded")
-        if uncertainty_kind is not None and quantity.uncertainty.kind != uncertainty_kind:
-            raise ScientificPrerequisiteError(f"{name}: requires {uncertainty_kind} uncertainty")
-        return quantity
-
     def require_spatial(
         self, *, horizontal: bool = False, vertical: bool = False, support: bool = False
     ) -> SpatialDeclaration:
@@ -364,11 +333,6 @@ class ScientificDatasetContract(ScientificDeclaration):
         ):
             raise ScientificPrerequisiteError("measurement/model support is unrecorded or absent")
         return spatial
-
-    def require_decision_support(self) -> None:
-        if self.quality.decision_qualification != "eligible":
-            raise ScientificPrerequisiteError("dataset is not qualified for decision support")
-        self.require_spatial(support=True)
 
 
 def contract_from_normalized(

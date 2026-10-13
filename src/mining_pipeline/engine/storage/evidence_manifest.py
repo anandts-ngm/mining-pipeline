@@ -49,10 +49,8 @@ from mining_pipeline.engine.phase_registry import SCIENTIFIC_OPERATIONS
 from mining_pipeline.engine.storage.run_storage import RunLayout, resolve_source_phase
 from mining_pipeline.strict_json import load_json, parse_json
 
-EVIDENCE_MANIFEST_FORMAT_VERSION = "1.0.0"
 EVIDENCE_MANIFEST_FILENAME = "evidence_manifest.json"
 EVIDENCE_CATALOG_FILENAME = "evidence_catalog.jsonl"
-EVIDENCE_CATALOG_FORMAT_VERSION = "1.0.0"
 
 
 @dataclass(frozen=True)
@@ -203,11 +201,6 @@ class EvidenceAuthorityResolver:
             authorization_record_id=authorization_record_id,
         )
         return destination / EVIDENCE_MANIFEST_FILENAME
-
-    def discover_eligible(self, phase_ids: Iterable[str]) -> tuple[str, ...]:
-        """Every catalogued manifest that resolves cleanly and serves one of ``phase_ids``."""
-
-        return self.discover(phase_ids).selected
 
     def discover(self, phase_ids: Iterable[str]) -> EvidenceDiscovery:
         """Select every catalogued manifest that resolves cleanly and serves one of ``phase_ids``.

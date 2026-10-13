@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import io
-import math
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -287,22 +286,3 @@ def _png_data_uri(rgb: np.ndarray) -> str:
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)
     return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
-
-
-def oblique_projection(yaw_deg: float = 35.0, tilt_deg: float = 32.0):
-    """Return ``project(e, n, z) -> (x, y, depth)`` for an orthographic oblique view."""
-
-    yaw = math.radians(yaw_deg)
-    tilt = math.radians(tilt_deg)
-
-    def project(e, n, z):
-        e = np.asarray(e, dtype=float)
-        n = np.asarray(n, dtype=float)
-        z = np.asarray(z, dtype=float)
-        x = e * math.cos(yaw) - n * math.sin(yaw)
-        y = e * math.sin(yaw) + n * math.cos(yaw)
-        screen_y = z * math.cos(tilt) + y * math.sin(tilt)
-        depth = y * math.cos(tilt) - z * math.sin(tilt)
-        return x, screen_y, depth
-
-    return project

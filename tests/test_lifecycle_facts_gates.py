@@ -15,18 +15,7 @@ from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout, resolve_source_phase
 from mining_pipeline.phases.base import Phase, PhaseResult
 from mining_pipeline.pipeline import run_pipeline
-
-
-def _use_literal_phases(monkeypatch, *phases: Phase) -> None:
-    import mining_pipeline.pipeline as pipeline_module
-
-    original = pipeline_module.build_registry
-    replacements = {phase.id: phase for phase in phases}
-    monkeypatch.setattr(
-        pipeline_module,
-        "build_registry",
-        lambda ids: [replacements.get(phase.id, phase) for phase in original(ids)],
-    )
+from tests.helpers.runs import use_literal_phases
 
 
 class _UnreadableProducts(list):
@@ -88,7 +77,7 @@ def _normalization_spec(config):
 
 def test_non_finite_facts_are_recorded_as_null_and_the_run_stays_readable(raw_archive, monkeypatch):
     config, register, _raw = raw_archive
-    _use_literal_phases(monkeypatch, LiteralMeasurement())
+    use_literal_phases(monkeypatch, LiteralMeasurement())
 
     manifest = run_pipeline(config, register, only=["99"])
 
@@ -104,7 +93,7 @@ def test_failure_after_sealing_keeps_the_seal_and_a_readable_record(raw_archive,
     config, register, _raw = raw_archive
     phase = LiteralMeasurement()
     phase.fail_after_seal = True
-    _use_literal_phases(monkeypatch, phase)
+    use_literal_phases(monkeypatch, phase)
 
     manifest = run_pipeline(config, register, only=["99"])
 

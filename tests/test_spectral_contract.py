@@ -97,8 +97,7 @@ def test_shared_declaration_roundtrips_inside_existing_scientific_contract():
         require_spectral_processing(restored, regions=("SWIR",), screened=True).sensor
         == "test_sensor"
     )
-    with pytest.raises(ScientificPrerequisiteError):
-        restored.require_decision_support()
+    assert restored.quality.decision_qualification != "eligible"
 
 
 def test_legacy_or_display_records_cannot_be_used_as_calibrated_spectral_evidence():

@@ -127,12 +127,6 @@ def select_phase_ids(
     return list(PHASE_ORDER[start : end + 1])
 
 
-def validate_raw_inputs(register: list[InputRecord], raw_root: Path) -> list[str]:
-    """Return the registered filenames that are absent from ``raw_root``."""
-    present = set(raw_guard.registered_input_index(raw_root, register))
-    return [r.filename for r in register if r.filename not in present]
-
-
 class MissingRawDataError(RuntimeError):
     """Raised on a real run when registered raw inputs are not present."""
 
@@ -613,12 +607,6 @@ def _build_phase_input_snapshots(
                 )
             snapshots.append(build_input_snapshot(phase.id, candidates, cache=cache))
     return tuple(snapshots)
-
-
-def _selected_raw_names(
-    config: ProjectConfig, register: list[InputRecord], selected: list[Phase]
-) -> set[str]:
-    return {item.filename for item in _selected_raw_records(config, register, selected)}
 
 
 def _selected_raw_records(

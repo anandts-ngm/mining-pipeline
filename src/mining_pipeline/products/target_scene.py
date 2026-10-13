@@ -29,7 +29,6 @@ __all__ = [
     "PreviewExtent",
     "preview_drape",
     "terrain_sampler",
-    "write_preview_mosaic",
     "write_target_scene",
 ]
 
@@ -401,80 +400,6 @@ def terrain_sampler(
         combined, known, interpolated, source_index, (xmin, ymin, xmax, ymax), source_metadata
     )
     return sample, tuple(label for label, _block in grids)
-
-
-def write_preview_mosaic(
-    preview_dir: Path,
-    master_dir: Path,
-    destination: Path,
-    *,
-    target_epsg: int,
-    cell_m: float = 1.0,
-) -> tuple[Path, tuple[int, int]]:
-    """The block previews as one georeferenced mosaic for a desktop GIS.
-
-    The same placement the scene uses, written to disk instead of embedded, so the two can never
-    disagree about where a block sits or about which pixels are ground. Resampling the 3 cm
-    masters instead would read tens of gigabytes and take hours for a layer read at a metre; the
-    previews are that imagery already downsampled by the photogrammetry pipeline.
-
-    Background pixels are written as nodata rather than white, so a GIS shows the ground beneath
-    them instead of a white rectangle.
-    """
-
-    import numpy as np
-    import rasterio
-    from pyproj import CRS
-    from rasterio.enums import Resampling
-    from rasterio.transform import from_origin
-
-    target_crs = CRS.from_epsg(target_epsg)
-    if not target_crs.is_projected or any(
-        axis.unit_conversion_factor != 1 for axis in target_crs.axis_info[:2]
-    ):
-        raise ValueError("preview mosaic cell_m requires a projected CRS with metre axes")
-    if not np.isfinite(cell_m) or cell_m <= 0:
-        raise ValueError("preview mosaic cell_m must be finite and positive")
-    preview_dir, master_dir = Path(preview_dir), Path(master_dir)
-    # One pixel per cell across the longest side, so the drape is built at the asked resolution.
-    probe = preview_drape(preview_dir, master_dir, long_edge=2, target_epsg=target_epsg)
-    if probe is None:
-        raise ValueError(f"no preview could be placed from {preview_dir}")
-    _probe_rgb, extent, _skipped = probe
-    long_edge = max(2, int(round(max(extent[2] - extent[0], extent[3] - extent[1]) / cell_m)))
-    built = preview_drape(preview_dir, master_dir, long_edge=long_edge, target_epsg=target_epsg)
-    if built is None:
-        raise ValueError(f"no preview could be placed from {preview_dir}")
-    rgb, extent, _skipped = built
-
-    height, width = rgb.shape[:2]
-    cell_x = (extent[2] - extent[0]) / width
-    cell_y = (extent[3] - extent[1]) / height
-    destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    profile = {
-        "driver": "GTiff",
-        "width": width,
-        "height": height,
-        "count": 3,
-        "dtype": "uint8",
-        "crs": f"EPSG:{target_epsg}",
-        "transform": from_origin(extent[0], extent[3], cell_x, cell_y),
-        "compress": "JPEG",
-        "jpeg_quality": 88,
-        "photometric": "YCBCR",
-        "tiled": True,
-        "blockxsize": 512,
-        "blockysize": 512,
-        "BIGTIFF": "IF_SAFER",
-        "nodata": 0,
-    }
-    with rasterio.open(destination, "w", **profile) as sink:
-        sink.write(np.transpose(rgb, (2, 0, 1)))
-    with rasterio.open(destination, "r+") as sink:
-        sink.build_overviews([2, 4, 8, 16, 32], Resampling.average)
-        sink.update_tags(ns="rio_overview", resampling="average")
-    return destination, (width, height)
 
 
 def _marker_rings(

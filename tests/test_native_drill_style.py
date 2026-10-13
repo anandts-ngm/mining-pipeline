@@ -7,7 +7,15 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import ScientificScene
+from mining_pipeline.products.drill_style import drillhole_style
 from mining_pipeline.products.scene_native import NativeScene
+
+
+def _tube(adapter, node_id):
+    line = adapter.drill_centerline(node_id)
+    if line is None:
+        return None
+    return adapter._drill_tube(line, drillhole_style(adapter.scene.payload))
 
 
 def _scene(*holes):
@@ -46,7 +54,7 @@ def test_actual_and_planned_native_tubes_preserve_source_endpoints_and_identity(
         centerline = adapter.drill_centerline(node_id)
         np.testing.assert_array_equal(centerline.points[[0, -1]], endpoints)
         np.testing.assert_array_equal(centerline.point_data["measured_depth_m"][[0, -1]], [0, 100])
-        tube = adapter.drill_tube(node_id)
+        tube = _tube(adapter, node_id)
         assert tube.n_cells > 0 and tube.n_points > centerline.n_points
         assert tube.field_data["geometry_authority"][0] == "display_only"
         assert not tube.field_data["radius_is_physical"][0]
@@ -58,7 +66,7 @@ def test_actual_and_planned_native_tubes_preserve_source_endpoints_and_identity(
 
 def test_native_vertical_tube_radius_is_visual_and_never_changes_downhole_extent():
     adapter = _scene(_hole())
-    tube = adapter.drill_tube("drillholes:0")
+    tube = _tube(adapter, "drillholes:0")
     radius = float(tube.field_data["display_radius_m"][0])
     radial = np.linalg.norm(tube.points[:, :2] - [500000, 5400000], axis=1)
     np.testing.assert_allclose(radial, radius, rtol=0, atol=1e-8)
@@ -101,7 +109,7 @@ def test_native_survey_rejects_unknown_or_unconverted_azimuth_reference(north):
         )
     )
     with pytest.raises(ValueError, match="grid north"):
-        adapter.drill_tube("drillholes:0")
+        _tube(adapter, "drillholes:0")
 
 
 @pytest.mark.parametrize(
@@ -110,7 +118,7 @@ def test_native_survey_rejects_unknown_or_unconverted_azimuth_reference(north):
 def test_native_unlocated_holes_never_get_synthetic_collar_or_twenty_metre_depth(changes):
     adapter = _scene(_hole(**changes))
     assert adapter.drill_centerline("drillholes:0") is None
-    assert adapter.drill_tube("drillholes:0") is None
+    assert _tube(adapter, "drillholes:0") is None
     assert adapter.pick("drillholes:0", [500000, 5400000, 850]) is None
 
 
@@ -125,12 +133,12 @@ def test_legacy_recorded_endpoints_have_explicit_display_assumption_without_sour
     assert adapter.scene.payload == before
     incomplete = dict(hole)
     del incomplete["z1"]
-    assert _scene(incomplete).drill_tube("drillholes:0") is None
+    assert _tube(_scene(incomplete), "drillholes:0") is None
 
 
 def test_native_drill_pick_retains_hole_record_and_separates_shell_from_centerline():
     adapter = _scene(_hole(), _hole("PLAN-01", "proposed"))
-    radius = float(adapter.drill_tube("drillholes:0").field_data["display_radius_m"][0])
+    radius = float(_tube(adapter, "drillholes:0").field_data["display_radius_m"][0])
     xyz = [500000 + radius / 2, 5400000, 850]
     for node_id, identifier, role in (
         ("drillholes:0", "ACTUAL-01", "observation"),
