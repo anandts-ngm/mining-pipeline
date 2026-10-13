@@ -79,7 +79,7 @@ def test_target_fact_parameters_pass_configuration_validation(project, monkeypat
     [
         ("ip.plan", {"epsg": 32649, "settngs": {}}),
         ("interpretation.geological-mapping", {"epsg": 32649, "scenes": [], "render": True}),
-        ("drilling.plan", {"epsg": 32649, "combined_scene": "scene.html"}),
+        ("drilling.calculate", {"epsg": 32649, "combined_scene": "scene.html"}),
     ],
 )
 def test_native_specifications_reject_keys_no_consumer_reads(project, identifier, native):

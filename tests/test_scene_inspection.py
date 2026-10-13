@@ -223,6 +223,33 @@ assert.ok(!JSON.stringify(details).includes('354'));
     )
 
 
+def test_inspector_keeps_original_record_locator_hash_and_qualification(tmp_path):
+    node = require_node("inspector keeps original record locator hash and qualification")
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_inspection.js"
+    checks = r"""
+const assert=require('node:assert/strict');
+const result=SceneInspection.featureDetails({name:'Geochemistry',role:'observation',scientific_metadata:{decision_use:'diagnostic_only',unit:'ppm'}},{attributes:{cu_ppm:0,source_locator:'sheet:17',source_sha256:'a'.repeat(64),qa_note:'screening only'}},32649);
+const section=result.sections.find(item=>item.title==='Source and qualification');
+const rows=Object.fromEntries(section.rows);
+assert.equal(rows['source locator'],'sheet:17');assert.equal(rows['source sha256'],'a'.repeat(64));assert.equal(rows['qa note'],'screening only');
+assert.ok(rows['Source and scientific metadata'].includes('diagnostic_only'));
+const body=SceneInspection.bodyDetails({name:'MVI',scientific_metadata:{vertical_datum:'unknown'}},32649);
+assert.ok(body.sections.find(item=>item.title==='Source and qualification').rows[0][1].includes('unknown'));
+const geometric=SceneInspection.bodyDetails({name:'MVI'},32649,{strike_azimuth_deg:45,dip_deg:20,centroid_basis:'surface_vertex_mean',orientation_basis:'horizontal_surface_vertex_pca'});
+assert.ok(geometric.rows.some(([key])=>key==='Geometric long-axis bearing'));
+assert.ok(geometric.rows.some(([key,item])=>key==='centroid basis'&&item==='surface_vertex_mean'));
+assert.ok(!geometric.rows.some(([key])=>key==='Strike'));
+const concept=SceneInspection.drillDetails({id:'SCOUT-1',kind:'proposed',planning_mode:'conceptual_surface',e:500000,n:5100000,z:900,z1:800,depth_m:150,azimuth_deg:90,dip_deg:-60,qualification:{readiness:'HOLD',decision_use:'diagnostic_only'}},32649);
+assert.match(concept.subtitle,/HOLD/);
+assert.ok(concept.rows.some(([key,item])=>key==='Actual collar RL'&&item.includes('Unavailable')));
+assert.ok(!concept.rows.some(([key])=>key==='Target interval'));
+assert.ok(concept.sections.find(item=>item.title==='Collar details').rows.some(([key,item])=>key.includes('design scenario')&&item==='900 m'));
+"""
+    script = tmp_path / "inspection.js"
+    script.write_text(source.read_text() + "\n" + checks, encoding="utf8")
+    subprocess.run([node, str(script)], check=True, capture_output=True, text=True)
+
+
 def test_reuse_existing_scene_escapes_payload_and_embeds_inspector():
     scene = _scene()
     scene["drillholes"][0]["title"] = "</script><script>bad()</script>"

@@ -34,6 +34,18 @@ def test_asymmetric_pyramid_vertex_mean_is_qualified_separately_from_volume_cent
     assert "geological" in part["orientation_basis_description"].lower()
 
 
+def test_body_centroid_basis_survives_shared_scene_context():
+    context = scene_body_context(
+        {
+            "centroid_basis": "surface_vertex_mean",
+            "orientation_basis": "horizontal_surface_vertex_pca",
+        },
+        epsg=32649,
+    )
+    assert context["centroid_basis"] == "surface_vertex_mean"
+    assert context["orientation_basis"] == "horizontal_surface_vertex_pca"
+
+
 def test_native_body_manifest_gis_and_shared_scene_preserve_geometry_metric_bases(tmp_path):
     x, y, z = np.meshgrid(np.arange(5, 60, 10), np.arange(5, 60, 10), np.arange(-55, 0, 10))
     centres = np.column_stack((x.ravel(), y.ravel(), z.ravel()))

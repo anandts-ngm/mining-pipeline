@@ -257,6 +257,46 @@ def test_reused_scopes_keep_their_inversion_metrics_under_their_current_name():
     assert "inversion_mode" not in metrics and "inversion_skipped_blocks" not in metrics
 
 
+def test_incremental_inversion_signature_changes_for_data_and_error_bars():
+    prepared = {
+        name: np.ones((3, 3)) if name in {"locations", "topography"} else np.ones(3)
+        for name in (
+            "locations",
+            "topography",
+            "observed",
+            "uncertainty",
+            "amplitude",
+            "inclination",
+            "declination",
+        )
+    }
+    original = incremental.prepared_digest(prepared, (25, 50, 20), 250, None)
+    changed = {k: v.copy() for k, v in prepared.items()}
+    changed["uncertainty"][0] = 2
+    assert incremental.prepared_digest(changed, (25, 50, 20), 250, None) != original
+    assert not incremental.equivalent_prepared(changed, prepared)
+    changed = {k: v.copy() for k, v in prepared.items()}
+    changed["locations"][0, 2] += 26
+    assert incremental.prepared_digest(changed, (25, 50, 20), 250, None) != original
+    assert not incremental.equivalent_prepared(changed, prepared)
+    changed = {k: v.copy() for k, v in prepared.items()}
+    changed["observed"] += 1e-11
+    assert incremental.equivalent_prepared(changed, prepared)
+
+
+def test_reused_inversion_survives_block_renumbering(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    (old / "block_B01_Model.vtu").write_bytes(b"unchanged model")
+    (old / "block_B01_Metadata.json").write_text(json.dumps({"scope": "block_B01"}))
+    for _ in range(2):
+        incremental._copy_scope(old, new, "block_B01", "block_B02")
+    assert (new / "block_B02_Model.vtu").read_bytes() == b"unchanged model"
+    assert json.loads((new / "block_B02_Metadata.json").read_text())["scope"] == "block_B02"
+    assert not (new / "block_B01_Model.vtu").exists()
+    assert json.loads((old / "block_B01_Metadata.json").read_text())["scope"] == "block_B01"
+
+
 def test_refresh_uses_the_same_conservative_uncertainty_as_initial_inversion(tmp_path, monkeypatch):
     manifest = tmp_path / "Test_Magnetic_Campaign_Manifest_v01.json"
     document = {

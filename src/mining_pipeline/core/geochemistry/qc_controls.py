@@ -24,6 +24,8 @@ from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 from mining_pipeline.core.datasets.ingestion import IngestFailure
 from mining_pipeline.core.geochemistry.pxrf_readers import CRM_ROLE_LABELS, ControlKind
 from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT
@@ -31,14 +33,17 @@ from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT
 __all__ = [
     "CertifiedValue",
     "CertifiedValueSource",
+    "PrecisionModel",
     "control_counts",
     "control_key",
     "crm_assessment",
+    "crm_drift",
     "duplicate_rpd",
     "insertion_rate",
     "journal_certified_values",
     "laboratory_crm_assessment",
     "read_certified_values",
+    "repeat_precision",
     "routine_mask",
 ]
 
@@ -383,6 +388,151 @@ def insertion_rate(primaries: int, controls: dict[str, int], *, one_in: int = 20
                 "criterion": f"one control per {one_in} primary samples",
             }
         )
+    return pd.DataFrame(rows)
+
+
+@dataclass(frozen=True)
+class PrecisionModel:
+    """Measurement standard deviation as a straight line in concentration: ``s0 + k * c``.
+
+    Fitted by Thompson and Howarth's method (1976, 1978): duplicate pairs sorted by their mean,
+    grouped into bins, each bin's median absolute difference converted to a standard deviation,
+    and a line fitted through those bin estimates. Medians make each bin robust to the odd
+    mislabelled pair. The conversion assumes normal errors: a pair difference has variance
+    ``2 s^2``, so its median absolute value is ``z(0.75) * sqrt(2) * s``.
+    """
+
+    element: str
+    s0_ppm: float
+    k: float
+    pairs: int
+    bins: int
+    basis: str
+
+    def sd_ppm(self, concentration_ppm) -> np.ndarray:
+        c = np.maximum(np.asarray(concentration_ppm, dtype=float), 0.0)
+        return np.maximum(self.s0_ppm + self.k * c, 0.0)
+
+    def misclassification(self, concentration_ppm, threshold_ppm: float) -> np.ndarray:
+        """Chance that one reading lands on the other side of ``threshold_ppm``.
+
+        Its ``q (1 - q)`` averaged over the data is the variance an indicator at that threshold
+        inherits from measurement error alone, which is the floor for an indicator nugget.
+        """
+
+        from scipy.stats import norm
+
+        c = np.asarray(concentration_ppm, dtype=float)
+        sd = np.maximum(self.sd_ppm(c), 1e-12)
+        return norm.cdf(-np.abs(c - threshold_ppm) / sd)
+
+
+def repeat_precision(pairs, *, pairs_per_bin: int = 11) -> PrecisionModel | None:
+    """A Thompson-Howarth precision line from one element's pairs in ``first`` and ``second``.
+
+    The element name, if any, is read from ``pairs.attrs["element"]``. Returns ``None`` with
+    fewer than two bins: a line through one point is not a precision model.
+    Only the first two readings of a repeated sample should be supplied; more readings of one
+    sample are not independent pairs.
+    """
+
+    from scipy.stats import norm
+
+    first = np.asarray(pairs["first"], dtype=float)
+    second = np.asarray(pairs["second"], dtype=float)
+    keep = np.isfinite(first) & np.isfinite(second) & (first >= 0) & (second >= 0)
+    first, second = first[keep], second[keep]
+    count = len(first)
+    if count < 2 * pairs_per_bin:
+        return None
+    mean = (first + second) / 2.0
+    difference = np.abs(first - second)
+    order = np.argsort(mean, kind="stable")
+    mean, difference = mean[order], difference[order]
+    bins = count // pairs_per_bin
+    edges = np.linspace(0, count, bins + 1).astype(int)
+    to_sd = norm.ppf(0.75) * np.sqrt(2.0)
+    centres = np.array([mean[a:b].mean() for a, b in zip(edges[:-1], edges[1:], strict=True)])
+    sds = np.array(
+        [np.median(difference[a:b]) / to_sd for a, b in zip(edges[:-1], edges[1:], strict=True)]
+    )
+    k, s0 = np.polyfit(centres, sds, 1)
+    if s0 < 0:
+        # A negative intercept is a fitting artefact at the low end; refit through the origin.
+        s0, k = 0.0, float(np.sum(centres * sds) / np.sum(centres**2))
+    return PrecisionModel(
+        element=str(pairs.attrs.get("element", "")),
+        s0_ppm=float(s0),
+        k=float(max(k, 0.0)),
+        pairs=int(count),
+        bins=int(bins),
+        basis=(
+            f"Thompson-Howarth: {count} pairs in {bins} bins of about {pairs_per_bin}, bin "
+            "median |difference| / (z0.75 * sqrt 2), least-squares line through bin estimates"
+        ),
+    )
+
+
+def crm_drift(readings, *, confidence: float = 0.95):
+    """Mean bias and linear drift in time per standard and element, each with its interval.
+
+    ``readings`` carries ``code``, ``element``, ``value_ppm``, ``certified_ppm`` and a datetime
+    ``measured_at``. A bias whose interval excludes zero is a systematic offset; a slope whose
+    interval excludes zero is drift. Both are statements about the instrument against the
+    certificate, not about any field sample.
+    """
+
+    import pandas as pd
+    from scipy import stats
+
+    rows = []
+    usable = readings[
+        pd.to_numeric(readings["value_ppm"], errors="coerce").notna()
+        & pd.to_numeric(readings["certified_ppm"], errors="coerce").gt(0)
+    ]
+    for (code, element), group in usable.groupby(["code", "element"], sort=True):
+        value = group["value_ppm"].astype(float).to_numpy()
+        certified = group["certified_ppm"].astype(float).to_numpy()
+        bias = (value - certified) / certified * 100.0
+        n = len(bias)
+        row = {
+            "code": code,
+            "element": element,
+            "readings": n,
+            "mean_bias_pct": float(bias.mean()),
+            "bias_low_pct": None,
+            "bias_high_pct": None,
+            "drift_pct_per_30_days": None,
+            "drift_low_pct": None,
+            "drift_high_pct": None,
+            "verdict": "INSUFFICIENT_READINGS",
+        }
+        if n >= 3:
+            half = stats.t.ppf(0.5 + confidence / 2, n - 1) * bias.std(ddof=1) / np.sqrt(n)
+            row["bias_low_pct"] = float(bias.mean() - half)
+            row["bias_high_pct"] = float(bias.mean() + half)
+            days = (
+                pd.to_datetime(group["measured_at"]) - pd.to_datetime(group["measured_at"]).min()
+            ).dt.total_seconds().to_numpy() / 86400.0
+            biased = row["bias_low_pct"] > 0 or row["bias_high_pct"] < 0
+            drifting = False
+            if np.ptp(days) > 0 and n >= 4:
+                fit = stats.linregress(days, bias)
+                t = stats.t.ppf(0.5 + confidence / 2, n - 2)
+                row["drift_pct_per_30_days"] = float(fit.slope * 30)
+                row["drift_low_pct"] = float((fit.slope - t * fit.stderr) * 30)
+                row["drift_high_pct"] = float((fit.slope + t * fit.stderr) * 30)
+                drifting = row["drift_low_pct"] > 0 or row["drift_high_pct"] < 0
+            row["verdict"] = (
+                "BIAS_AND_DRIFT"
+                if biased and drifting
+                else "DRIFT"
+                if drifting
+                else "BIAS"
+                if biased
+                else "NO_SIGNIFICANT_BIAS_OR_DRIFT"
+            )
+        rows.append(row)
     return pd.DataFrame(rows)
 
 

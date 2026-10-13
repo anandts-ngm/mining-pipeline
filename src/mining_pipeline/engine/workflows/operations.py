@@ -114,57 +114,24 @@ _PARAMETER_MODELS: dict[str, type[_Parameters]] = {
 #: Top-level keys each native specification's consumers read. A key outside this set would be
 #: silently ignored by the domain workflow, so it is rejected before any work starts.
 _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
-    "drilling.plan": frozenset(
+    "drilling.calculate": frozenset(
         {
             "boundary",
-            "committed_programme",
-            "comparison_budgets_m",
-            "comparison_designs",
-            "comparison_maximum_target_depth_m",
-            "comparison_notes",
-            "comparison_sources",
-            "context_asset_sources",
-            "context_rasters",
-            "context_tables",
-            "context_vectors",
-            "dataset_manifest",
+            "designs",
             "epsg",
             "equipment",
-            "geochemistry",
-            "historical",
-            "input_path_replacements",
-            "integrated_evidence",
-            "ip_campaign_manifest",
-            "ip_lines",
-            "ip_source_roots",
+            "geology",
+            "geophysics",
+            "grid",
+            "holdout",
+            "holes",
+            "hypothesis",
             "limits",
-            "magnetic_campaign_manifest",
-            "magnetic_campaign_manifests",
-            "magnetic_footprints",
-            "magnetic_lines",
-            "magnetic_scope_column",
-            "magnetic_source_files",
-            "model_scenes",
-            "native_models",
-            "planning_boundary",
-            "planning_magnetic_blocks",
-            "planning_mode",
-            "previous_programme",
-            "processing_summary",
             "project",
-            "pxrf_specs",
-            "readiness_gates",
-            "scientific_manifest",
-            "settings",
-            "source_roots",
-            "surface_context",
-            "surface_scout_assumptions",
-            "surface_weights",
+            "seed",
+            "surface",
+            "targets",
             "terrain",
-            "terrain_metadata",
-            "trenching",
-            "validation_observations",
-            "volumes",
         }
     ),
     "ip.plan": frozenset(
@@ -284,17 +251,18 @@ def _artifact_facts(path, output):
 
 def _result_facts(identifier, result, output):
     artifacts = []
-    if identifier == "drilling.plan":
+    if identifier == "drilling.calculate":
         artifacts = [
             output / name
             for name in (
-                "Drill_Programme.json",
-                "Drill_Collars.csv",
-                "Model_Prognosis.csv",
-                "Model_Intersections.csv",
-                "Drill_Design_Comparison.csv",
-                "Drill_Design_Model_Support.csv",
-                "Trench_Schedule.csv",
+                "Targeting_Run.json",
+                "01_holes/Holes_Summary.json",
+                "02_geology/Geology_Summary.json",
+                "04_surface/Surface_Summary.json",
+                "05_targets/Target_Regions.csv",
+                "06_designs/Drill_Programme.csv",
+                "06_designs/Design_Options.csv",
+                "07_holdout/Historical_Holdout_Summary.json",
             )
             if (output / name).is_file()
         ]
@@ -443,14 +411,6 @@ class OperationPhase(Phase):
         if "input_base" in invocation.parameters:
             raise ValueError(
                 "native input paths resolve against source_spec, not a parameter override"
-            )
-        if (
-            operation.id == "drilling.plan"
-            and invocation.parameters.get("reuse_search")
-            and not self.inputs.get("previous_delivery")
-        ):
-            raise ValueError(
-                "reuse_search requires an explicit inputs.previous_delivery cache source"
             )
         self.source_spec = (
             _resolve(invocation.source_spec, spec_path.parent) if invocation.source_spec else None
@@ -622,14 +582,6 @@ class OperationPhase(Phase):
         if not isinstance(spec, dict):
             raise ValueError("native scientific specification must contain an object")
         spec = cast(dict[str, Any], spec)
-        if (
-            identifier == "drilling.plan"
-            and self.inputs.get("previous_delivery")
-            and "previous_programme" in spec
-        ):
-            spec = _module("engine.workflows.drill_programme").planning_spec(
-                self.path("previous_delivery"), spec
-            )
         campaign = None
         if identifier in {"pxrf.process", "pxrf.refresh"}:
             campaign = _module("core.geochemistry.pxrf_campaign").load_spec(
@@ -639,12 +591,6 @@ class OperationPhase(Phase):
         work_root = self.path("work_root", optional=True) or self.config.runs_root.parent
 
         def resolve(value):
-            if identifier == "drilling.plan":
-                return _module("core.drilling.inputs").resolve_input(
-                    value,
-                    base=native_path.parent,
-                    replacements=spec.get("input_path_replacements", {}),
-                )
             if identifier in {"pxrf.process", "pxrf.refresh"}:
                 return _module("core.geochemistry.pxrf_campaign.ingest").resolve(
                     campaign, Path(value)
@@ -653,16 +599,10 @@ class OperationPhase(Phase):
                 value = str(value).format(input=input_root, work=work_root)
             return _resolve(value, native_path.parent)
 
-        if identifier == "drilling.plan":
-            *_, assets = _module("engine.workflows.drill_programme").resolve_context_inputs(
-                spec, resolve=resolve
+        if identifier == "drilling.calculate":
+            return _module("engine.workflows.drill_targeting").source_paths(
+                spec, native_path.parent
             )
-            return [
-                Path(row["path"])
-                for row in _module("core.drilling.inputs").source_records(
-                    dict(spec, context_asset_sources=assets), resolve=resolve
-                )
-            ]
         path_fields = {
             "path",
             "boundary",
@@ -862,13 +802,6 @@ class OperationPhase(Phase):
                 "recorded_path": native_copy.name,
                 "resolved_input_base": str(self.source_spec.parent),
                 "specification": load_json(native_copy),
-            }
-        effective = output.parent / "Planning_Spec.json"
-        if native is not None and self.operation.id == "drilling.plan" and effective.is_file():
-            outputs.append(effective)
-            native["effective_specification"] = {
-                "recorded_path": "../" + effective.name,
-                "sha256": sha256_file(effective),
             }
         specification = output / "Operation_Spec.json"
         atomic_bytes(
@@ -1270,22 +1203,16 @@ def _execute(operation, ctx, output):
         details["copied_previous_files"] = len(copied)
         details["previous_delivery"] = str(base)
         return details
-    if identifier in {"drilling.plan", "interpretation.geological-mapping"}:
-        source_spec = operation.source_spec
-        if identifier == "drilling.plan":
-            previous = operation.path("previous_delivery", optional=True)
-            specification = cast(dict[str, Any], load_json(source_spec))
-            if previous is not None and "previous_programme" in specification:
-                clone = _module("engine.publication.delivery_refresh")
-                cached_programme = clone.contained(previous, specification["previous_programme"])
-                specification = module.planning_spec(previous, specification)
-                source_spec = output.parent / "Planning_Spec.json"
-                atomic_bytes(source_spec, dump_json(specification).encode("utf8"))
-                params["input_base"] = operation.source_spec.parent
-                previous = cached_programme.parent
-            if params.get("reuse_search"):
-                _clone(operation, previous, output)
-        return function(source_spec, output, **params)
+    if identifier == "drilling.calculate":
+        previous = operation.path("previous", optional=True)
+        if previous is not None:
+            # Only the geological ensemble crosses runs; every later stage is recomputed here
+            # from the declared sources, so the earlier run is an input, not a result.
+            _clone(operation, previous / "02_geology", output / "02_geology")
+            params.setdefault("reuse", ("geology",))
+        return function(operation.source_spec, output, **params)
+    if identifier == "interpretation.geological-mapping":
+        return function(operation.source_spec, output, **params)
     if identifier == "ip.plan":
         return function(
             operation.source_spec,

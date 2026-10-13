@@ -57,9 +57,7 @@ def test_operation_invocation_rejects_ignored_inputs_and_fields(project):
     with pytest.raises(ValueError, match="unknown scientific workflow"):
         _invocation(work, "magnetics.retired-report", {}, cfg, register)
     with pytest.raises(ValueError, match="requires source_spec"):
-        _invocation(work, "drilling.plan", {}, cfg, register)
-    with pytest.raises(ValueError, match="requires an explicit inputs.previous_delivery"):
-        _invocation(work, "drilling.plan", {"parameters": {"reuse_search": True}}, cfg, register)
+        _invocation(work, "drilling.calculate", {}, cfg, register)
 
 
 def test_real_preview_operation_preserves_pixels_and_records_resolved_spec(project):
@@ -301,7 +299,7 @@ def test_inversion_refresh_writes_only_verified_campaign_copy(project, monkeypat
 
 
 def test_design_facts_preserve_qualified_rows_and_explicit_omissions(project, monkeypatch):
-    from mining_pipeline.engine.workflows import drill_programme
+    from mining_pipeline.engine.workflows import drill_targeting
 
     cfg, register, work = project
     native = work / "design.json"
@@ -313,40 +311,34 @@ def test_design_facts_preserve_qualified_rows_and_explicit_omissions(project, mo
     }
 
     def execute(spec, output, **parameters):
-        output.mkdir(parents=True)
-        pd.DataFrame(columns).to_csv(output / "Drill_Collars.csv", index=False)
+        (output / "06_designs").mkdir(parents=True)
+        (output / "05_targets").mkdir()
+        pd.DataFrame(columns).to_csv(output / "06_designs" / "Drill_Programme.csv", index=False)
         pd.DataFrame(
             {
-                "from_m": [20.0],
-                "to_m": [30.0],
+                "region_id": ["R01"],
                 "kind": ["model_prediction"],
-                "uncertainty_basis": ["bracketed threshold"],
-                "unit": ["SI"],
+                "uncertainty_basis": ["persistence over realisations"],
             }
-        ).to_csv(
-            output / "Model_Prognosis.csv",
-            index=False,
+        ).to_csv(output / "05_targets" / "Target_Regions.csv", index=False)
+        (output / "Targeting_Run.json").write_text(
+            json.dumps({"qualification": "Proposed holes; model support is diagnostic only."})
         )
-        (output / "Drill_Programme.json").write_text(
-            json.dumps(
-                {
-                    "qualification": "Proposed holes; model support is diagnostic only.",
-                }
-            )
-        )
-        return pd.DataFrame(columns)
+        return {"designs": columns["drill_hole_id"]}
 
-    monkeypatch.setattr(drill_programme, "execute", execute)
-    operation = _invocation(work, "drilling.plan", {"source_spec": "design.json"}, cfg, register)
+    monkeypatch.setattr(drill_targeting, "execute", execute)
+    operation = _invocation(
+        work, "drilling.calculate", {"source_spec": "design.json"}, cfg, register
+    )
     result = operation.run(_context(cfg, register, operation))
     artifacts = {
         row["path"].rsplit("/", 1)[-1]: row for row in result.facts["result"]["qualified_artifacts"]
     }
-    collars = artifacts["Drill_Collars.csv"]["data"]
+    collars = artifacts["Drill_Programme.csv"]["data"]
     assert collars["total_rows"] == 205 and collars["omitted_rows"] == 5
     assert len(collars["rows"]) == 200
     assert collars["rows"][0]["decision_use"] == "diagnostic_only"
-    assert artifacts["Model_Prognosis.csv"]["data"]["rows"][0]["kind"] == "model_prediction"
+    assert artifacts["Target_Regions.csv"]["data"]["rows"][0]["kind"] == "model_prediction"
     output = _context(cfg, register, operation).phase_dir(operation.id) / "scientific"
     assert (output / "Operation_Native_Spec.json").read_bytes() == native.read_bytes()
     recorded = json.loads((output / "Operation_Spec.json").read_text())

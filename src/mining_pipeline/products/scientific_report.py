@@ -301,8 +301,6 @@ def _qualifications(
         )
     lines.extend(f"Limitation: {item}" for item in _text_items(value.get("limitations")))
     lines.extend(_text_items(value.get("qualifications")))
-    if any(key in value for key in ("scoring_policy", "integrated_evidence", "planning_mode")):
-        lines.append(pxrf_scoring_description(value))
     return [
         *lines,
         *(line for child in value.values() for line in _qualifications(child, location=location)),
@@ -791,66 +789,6 @@ def _as_float(value: Any) -> float:
         return float(value)
     except (TypeError, ValueError):
         return float("nan")
-
-
-def pxrf_scoring_description(metadata):
-    """Describe the policy that produced the recorded search, including legacy runs."""
-    policy = metadata.get("scoring_policy", {})
-    if (
-        metadata.get("planning_mode") == "conceptual_surface"
-        or policy.get("purpose") == "conceptual_surface"
-    ):
-        return (
-            "pXRF and laboratory observations satisfying the declared relative field-screening "
-            "requirements contribute to surface-site priority. These requirements include source "
-            "identity, coordinates, units, instrument, sample family and routine or field role. "
-            "Anomalies are evaluated within separate population, instrument, sample-family, method "
-            "and unit groups. Utility counts distinct anomalous XY stations within the configured "
-            "radius; element coverage and anomaly strength provide small tie-breaks. Coincident "
-            "samples, instruments and copied exports do not add station support; element channels "
-            "remain correlated. This diagnostic field-screening priority remains on HOLD and does "
-            "not establish independent assay confirmation, interval grade or discovery probability."
-        )
-    included = policy.get("pxrf_contributes", metadata.get("integrated_evidence"))
-    if included is True:
-        pxrf_weight = float(policy.get("pxrf_weight", 10))
-        lab_weight = float(policy.get("laboratory_weight", 20))
-        stations = int(policy.get("station_saturation_count", 3))
-        return (
-            f"pXRF can contribute up to {pxrf_weight:g} surface-chemistry utility points from "
-            f"anomalous eligible stations, saturating at {stations} stations. Laboratory evidence "
-            f"can contribute up to {lab_weight:g} points; the larger method contribution is used, "
-            "so the methods are not added as independent confirmations. Station counts alone do "
-            "not establish a contribution; the recorded surface contribution combines these methods. "
-            "This heuristic is not calibrated to grade or discovery probability."
-        )
-    if included is False:
-        return "pXRF is screening context and does not enter the score for this search."
-    return (
-        "The pXRF scoring policy was not recorded for this search; sample counts do not establish "
-        "whether pXRF entered the score."
-    )
-
-
-def surface_chemistry_description(row):
-    value = getattr(row, "surface_contribution", None)
-    if value is None:
-        return "Surface-chemistry contribution was not recorded in the collar table."
-    if getattr(row, "planning_mode", None) == "conceptual_surface":
-        stations = getattr(row, "screening_support_stations", None)
-        support = (
-            f", supported by {stations:g} distinct anomalous XY stations"
-            if stations is not None
-            else ""
-        )
-        return (
-            f"Recorded field-screening site utility: {value:g}{support}. "
-            "This station-based priority is not an assay prediction."
-        )
-    return (
-        f"Recorded surface-chemistry utility contribution: {value:g}. "
-        "This combined method contribution is not an assay prediction."
-    )
 
 
 def _overlap_qualification(row: Mapping[str, Any]) -> str:

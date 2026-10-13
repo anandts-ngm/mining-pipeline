@@ -34,6 +34,10 @@ def test_failed_induced_model_does_not_hide_valid_vector_scenarios(monkeypatch):
     np.testing.assert_allclose(
         fields["mvi"]["magnetization_amplitude_si_ensemble_max"], np.sqrt(3) * 2
     )
+    assert len([key for key in fields["mvi"] if "_member_" in key]) == 9
+    np.testing.assert_allclose(
+        fields["mvi"]["magnetization_amplitude_si_member_01"], np.sqrt(3) * 0.5
+    )
 
 
 def test_nonfinite_models_cannot_produce_an_uncertainty_envelope(monkeypatch):
@@ -51,5 +55,7 @@ def test_nonfinite_models_cannot_produce_an_uncertainty_envelope(monkeypatch):
         baseline_quality={"scalar": {"status": "FIT_TARGET_REACHED"}},
         scalar_options={},
     )
-    assert not fields
     assert metadata["outcomes"]["scalar"]["accepted_members"] == 1
+    # Only the accepted baseline member survives, whole; no envelope is built from one model.
+    assert set(fields["scalar"]) == {"susceptibility_si_member_05"}
+    assert metadata["outcomes"]["scalar"]["member_fields"] == ["susceptibility_si_member_05"]

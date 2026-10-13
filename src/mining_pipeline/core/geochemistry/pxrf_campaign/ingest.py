@@ -128,7 +128,12 @@ def _read(spec: CampaignSpec, pop: Population, source: Source, codes: dict[str, 
     readings["canonical_sample_id"] = readings.sample_code
     readings["duplicate_of"] = None
     if source.crosswalk_column:
+        from mining_pipeline.core.geochemistry.pxrf_readers import without_repeated_headers
+
         raw = pd.read_excel(path) if path.suffix.lower() != ".csv" else pd.read_csv(path)
+        # The readings were read without restated header rows; the crosswalk must drop the
+        # same rows or every later sample is matched to its neighbour's identity.
+        raw = without_repeated_headers(raw).reset_index(drop=True)
         if len(raw) != len(readings):
             raise ValueError(f"crosswalk row count differs from readings: {path}")
         ids = raw[source.crosswalk_column]

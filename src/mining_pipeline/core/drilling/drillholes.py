@@ -35,6 +35,7 @@ __all__ = [
     "Intercept",
     "MetalSummary",
     "TraceBasis",
+    "composites",
     "downhole_position",
     "intercepts",
     "interval_traces",
@@ -343,6 +344,56 @@ def intercepts(
                 run, waste, bridged = [], [], []
         found.append(close(run, bridged))
     return [item for item in found if item is not None]
+
+
+def composites(
+    intervals,
+    *,
+    columns: Sequence[str],
+    length_m: float,
+    hole_column: str = "hole_id",
+    from_column: str = "from_m",
+    to_column: str = "to_m",
+    minimum_coverage: float = 0.5,
+):
+    """Fixed-length, length-weighted composites from the collar down, one value per column.
+
+    A composite's value is the length-weighted mean of the analysed material inside it, and its
+    ``<column>_coverage`` is the analysed share of its length. Below ``minimum_coverage`` the
+    value is left missing: an unanalysed stretch is not averaged in as zero, and a few
+    centimetres of sample do not speak for a whole composite. Invalid or overlapping intervals
+    are withheld, as for intercepts.
+    """
+
+    import pandas as pd
+
+    if not length_m > 0 or not 0 < minimum_coverage <= 1:
+        raise ValueError("composite length must be positive and coverage in (0, 1]")
+    frame = _checked_intervals(intervals, hole_column, from_column, to_column)
+    frame = frame[frame.interval_status.eq("valid")]
+    rows = []
+    for hole, block in frame.groupby(hole_column, sort=True):
+        start_depth = block["_from_depth"].to_numpy(float)
+        end_depth = block["_to_depth"].to_numpy(float)
+        values = {c: pd.to_numeric(block[c], errors="coerce").to_numpy(float) for c in columns}
+        for start in np.arange(0.0, float(end_depth.max()), length_m):
+            end = start + length_m
+            overlap = np.clip(np.minimum(end_depth, end) - np.maximum(start_depth, start), 0, None)
+            if not overlap.any():
+                continue
+            row: dict[str, Any] = {hole_column: hole, "from_m": start, "to_m": end}
+            for column, v in values.items():
+                ok = np.isfinite(v) & (overlap > 0)
+                covered = float(overlap[ok].sum())
+                coverage = covered / length_m
+                row[column] = (
+                    float((v[ok] * overlap[ok]).sum() / covered)
+                    if coverage >= minimum_coverage
+                    else float("nan")
+                )
+                row[f"{column}_coverage"] = coverage
+            rows.append(row)
+    return pd.DataFrame(rows)
 
 
 def _checked_intervals(intervals, hole_column, from_column, to_column):

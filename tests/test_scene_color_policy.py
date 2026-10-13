@@ -7,54 +7,18 @@ import io
 import numpy as np
 import pytest
 from PIL import Image
-from rasterio.transform import from_origin
 
 from mining_pipeline.core.datasets.scientific_scene import ScientificScene, encode_display_surface
 from mining_pipeline.products import color_ramps
+from mining_pipeline.products.magnetic_scene import _png_data_uri
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_native import NativeScene
-from mining_pipeline.products.scene_surfaces import context_rasters, raster_surface
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
-from tests.helpers.rasters import write_raster
 from tests.helpers.scenes import _scene
 
 
 def _pixels(surface):
     return np.asarray(Image.open(io.BytesIO(base64.b64decode(surface["image"].split(",", 1)[1]))))
-
-
-def test_context_log_resistivity_shares_qgis_preview_scale_and_masks_nonpositive(tmp_path):
-    path = tmp_path / "resistivity.tif"
-    values = np.array([[-1, 0, 1, 10, 100, np.nan]], dtype="float32")
-    write_raster(path, values, crs=32649, transform=from_origin(0, 10, 10, 10), units="ohm-m")
-    output = tmp_path / "delivery"
-    output.mkdir()
-    layers, surfaces, evidence = context_rasters(
-        output,
-        [
-            {
-                "name": "Resistivity",
-                "path": path,
-                "quantity": "resistivity",
-                "units": "ohm-m",
-                "minimum": 1,
-                "maximum": 100,
-            }
-        ],
-        epsg=32649,
-    )
-    declared = surfaces[0]["scientific_metadata"]["display_color_scale"]
-    scale = color_ramps.color_scale_from_dict(declared)
-    assert scale.normalization == "log"
-    assert surfaces[0]["legend"]["minimum"] == 1
-    assert surfaces[0]["legend"]["maximum"] == 100
-    np.testing.assert_array_equal(_pixels(surfaces[0]), color_ramps.colourize(values, scale))
-    np.testing.assert_array_equal(_pixels(surfaces[0])[0, :, 3], [0, 0, 255, 255, 255, 0])
-    style = layers[0].raster_style
-    assert style.color_scale.normalization == "log"
-    assert (style.minimum, style.maximum) == (1, 100)
-    assert evidence[0]["scientific_metadata"]["display_color_scale"] == declared
-    assert path.read_bytes() == (output / layers[0].source).read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -120,19 +84,26 @@ def test_native_slices_share_physical_scale_and_preserve_original_cells(
 
 def test_browser_legend_and_texture_preserve_signed_zero_and_missing_alpha(tmp_path):
     browser = require_browser("shared scientific colour scale and raster alpha")
-    source = tmp_path / "signed.tif"
     values = np.array([[-7, 0, 7, np.nan]], dtype="float32")
-    write_raster(source, values, crs=32649, transform=from_origin(-100, 100, 50, 50), units="nT")
-    surface = raster_surface(
-        source,
-        name="Residual",
-        epsg=32649,
-        minimum=-7,
-        maximum=7,
-        units="nT",
-        ramp="diverging",
-        quantity="magnetic_residual",
+    scale = color_ramps.resolve_scale(
+        color_ramps.quantity_style("magnetic_residual", unit="nT", signed=True),
+        values,
+        limits=(-7, 7),
     )
+    surface = {
+        "name": "Residual",
+        "extent": [-100, 50, 100, 100],
+        "image": _png_data_uri(color_ramps.colourize(values, scale)),
+        "scientific_metadata": {"display_color_scale": scale.as_dict()},
+        "legend": {
+            **scale.as_dict(),
+            "units": "nT",
+            "colours": [
+                "#" + "".join(f"{round(channel * 255):02x}" for channel in colour)
+                for colour in color_ramps.sample_colours(scale.palette, 16)
+            ],
+        },
+    }
     scene = _scene()
     scene.update(bodies=[], geology=[], drillholes=[], surfaces=[surface])
     page = render_scene_html(scene)

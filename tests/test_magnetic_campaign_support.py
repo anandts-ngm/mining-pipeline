@@ -4,12 +4,8 @@ import json
 from types import SimpleNamespace
 
 import numpy as np
-import pandas as pd
 import pytest
 
-from mining_pipeline.core.drilling.contracts import Settings
-from mining_pipeline.core.drilling.evidence import UnsupportedVolumeError, read_volume
-from mining_pipeline.core.drilling.model_quality import model_fit
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
 from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
 
@@ -52,65 +48,6 @@ def test_legacy_numerical_support_does_not_claim_campaign_production_readiness(k
     assert result.eligible
     assert "campaign" in result.decision_basis.lower()
     assert "unrecorded" in result.decision_basis.lower()
-
-
-@pytest.mark.parametrize("campaign_status", ["PROVISIONAL_NON_SCORING", "DATA_GAP"])
-@pytest.mark.parametrize("quantity", ["susceptibility_si", "magnetization_amplitude_si"])
-def test_drill_fit_carries_source_campaign_exclusion(tmp_path, campaign_status, quantity):
-    metadata = tmp_path / "Inversion_Metadata_v01.json"
-    metadata.write_text(json.dumps(_metadata(campaign_status)), encoding="utf-8")
-    result = model_fit(
-        {
-            "name": "literal model",
-            "path": tmp_path / "model.vtu",
-            "family": "magnetic",
-            "quantity": quantity,
-            "metadata_path": metadata,
-        }
-    )
-    assert result["status"] == "FIT_ACCEPTED"
-    support = result["source_model_support"]
-    assert support is not None
-    assert support["decision_use"] == "diagnostic_only"
-    assert campaign_status in support["decision_basis"]
-
-
-@pytest.mark.parametrize("campaign_status", ["PROVISIONAL_NON_SCORING", "DATA_GAP"])
-@pytest.mark.parametrize("quantity", ["susceptibility_si", "magnetization_amplitude_si"])
-def test_public_drill_ingestion_cannot_override_source_exclusion(
-    tmp_path, campaign_status, quantity
-):
-    import pyvista as pv
-
-    mesh = pv.RectilinearGrid(
-        [0.0, 10.0, 20.0, 30.0], [0.0, 10.0], [-60.0, -50.0]
-    ).cast_to_unstructured_grid()
-    mesh.cell_data[quantity] = [0.001, 0.005, 0.02]
-    mesh.cell_data["in_core"] = [1, 1, 1]
-    path = tmp_path / "model.vtu"
-    mesh.save(path)
-    metadata = tmp_path / "Inversion_Metadata_v01.json"
-    metadata.write_text(json.dumps(_metadata(campaign_status)), encoding="utf-8")
-    declared_eligible = {
-        "fit_status": "FIT_TARGET_REACHED",
-        "doi_state": "computed",
-        "decision_use": "eligible",
-        "decision_basis": "Requested planning specification, not source campaign acceptance.",
-    }
-    with pytest.raises(UnsupportedVolumeError, match=campaign_status):
-        read_volume(
-            {
-                "name": "literal model",
-                "path": path,
-                "family": "magnetic",
-                "quantity": quantity,
-                "metadata_path": metadata,
-                "qualification": declared_eligible,
-                "require_measured_fit": True,
-            },
-            terrain=lambda x, y: np.zeros_like(x),
-            settings=Settings(),
-        )
 
 
 @pytest.mark.parametrize("campaign_status", ["PROVISIONAL_NON_SCORING", "DATA_GAP"])
@@ -208,34 +145,3 @@ def test_real_body_exports_and_public_followup_keep_campaign_exclusion(tmp_path,
     collars, notes = magnetic_followup.propose_collars(parts, None, crs=32649)
     assert collars.empty and notes
     assert all("PROVISIONAL_NON_SCORING" in note for note in notes)
-
-
-def test_explicit_campaign_exclusion_cannot_enter_drill_seeds_or_trench_support():
-    from pathlib import Path
-
-    import pyvista as pv
-
-    from mining_pipeline.core.drilling.evidence import Volume
-    from mining_pipeline.core.drilling.planning import _seeds
-    from mining_pipeline.core.trenching.evidence import ShallowModelEvidence
-
-    mesh = pv.ImageData(dimensions=(3, 3, 3), spacing=(10, 10, 10), origin=(0, 0, -60))
-    mesh.cell_data["susceptibility_si"] = np.full(mesh.n_cells, 0.01)
-    volume = Volume(
-        "literal model",
-        "magnetic",
-        mesh,
-        "susceptibility_si",
-        np.ones(mesh.n_cells, dtype=bool),
-        0.005,
-        True,
-        Path("literal.vti"),
-        qualification=magnetic_model_support(_metadata(), "scalar").fields(),
-    )
-
-    def terrain(x, y):
-        return np.zeros_like(x)
-
-    chemistry = pd.DataFrame(columns=["sample_id", "method", "anomalous"])
-    assert _seeds([volume], terrain, Settings(), chemistry) == []
-    assert ShallowModelEvidence([volume], terrain, 100).models == []

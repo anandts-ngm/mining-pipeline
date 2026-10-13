@@ -115,6 +115,32 @@ _CSV_COLUMNS = (
 )
 
 
+def registered_ground_terrain(register):
+    """The register's active elevation source for subsurface physics, ground models first.
+
+    Sensor heights, mesh topography and electrode elevations need the ground surface, so a
+    modelled terrain (GEDTM30) is preferred over surface models that include canopy and
+    structures. Only rows declared ``dem-elevation`` with a declared profile qualify; a filename
+    never selects terrain, which is how a retired source was once picked up by its name.
+    """
+
+    from mining_pipeline.core.methodology import load_phase02_processing_contract
+
+    products = {
+        profile.profile_id: profile.product_id
+        for profile in load_phase02_processing_contract().dem_profiles
+    }
+    preference = ("GEDTM30", "COPERNICUS_GLO30", "ALOS_AW3D30")
+    candidates = [
+        (preference.index(products[record.processing_profile_id]), record.no, record)
+        for record in register
+        if record.processing_role == "dem-elevation"
+        and products.get(record.processing_profile_id) in preference
+        and record.filename.casefold().endswith((".tif", ".tiff"))
+    ]
+    return min(candidates, key=lambda item: item[:2])[2] if candidates else None
+
+
 def resolve_registered_support_paths(config, register) -> tuple[Path, Path | None]:
     """Resolve support paths once for both input snapshots and scientific consumers."""
 
@@ -125,16 +151,7 @@ def resolve_registered_support_paths(config, register) -> tuple[Path, Path | Non
     )
     if boundary_record is None:
         raise MagneticProcessingError("configured boundary input is absent from the register")
-    dem_record = next(
-        (
-            record
-            for record in register
-            if "alos" in record.filename.casefold()
-            and "dem" in record.filename.casefold()
-            and record.filename.casefold().endswith((".tif", ".tiff"))
-        ),
-        None,
-    )
+    dem_record = registered_ground_terrain(register)
     selected = [boundary_record]
     if dem_record is not None:
         selected.append(dem_record)

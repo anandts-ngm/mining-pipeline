@@ -244,12 +244,10 @@ def test_numerical_dependencies_exclude_presentation_but_include_solvers():
         assert seed.rsplit(".", 1)[0] + ".solvers" in modules
 
 
-@pytest.mark.parametrize("capability", ["drill_planner", "aster_static_evidence"])
-def test_scientific_cache_identity_is_independent_of_presentation(capability, monkeypatch):
-    from mining_pipeline.core.drilling.inputs import planner_identity
+def test_scientific_cache_identity_is_independent_of_presentation(monkeypatch):
     from mining_pipeline.core.ip.evidence_cache import numerical_identity
 
-    identity_of = planner_identity if capability == "drill_planner" else numerical_identity
+    identity_of = numerical_identity
     baseline = identity_of()
     ramp = (Path(__file__).parents[1] / "src/mining_pipeline/products/color_ramps.py").resolve()
     read_bytes = Path.read_bytes

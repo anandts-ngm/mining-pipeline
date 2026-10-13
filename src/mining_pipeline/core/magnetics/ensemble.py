@@ -68,15 +68,26 @@ def run(mesh, active, prepared, settings, *, scalar, vector, baseline_quality, s
             "total_members": len(records),
             "complete": all(accepted),
         }
+        values = np.stack(models)
+        if kind == "mvi":
+            values = np.linalg.norm(values, axis=2)
+        quantity = "susceptibility_si" if kind == "scalar" else "magnetization_amplitude_si"
+        kept: dict[str, np.ndarray] = {}
         if all(accepted):
-            values = np.stack(models)
-            if kind == "mvi":
-                values = np.linalg.norm(values, axis=2)
-            quantity = "susceptibility_si" if kind == "scalar" else "magnetization_amplitude_si"
-            fields[kind] = {
+            kept = {
                 f"{quantity}_ensemble_{label}": op(values, axis=0)
                 for label, op in (("min", np.min), ("max", np.max), ("median", np.median))
             }
+        # Every accepted member is kept whole so uncertainty can be propagated through complete
+        # models; cell-wise extremes combine cells from different models.
+        for number, (model_values, ok) in enumerate(zip(values, accepted, strict=True), start=1):
+            if ok:
+                kept[f"{quantity}_member_{number:02d}"] = model_values
+        status[kind]["member_fields"] = [
+            f"{quantity}_member_{number:02d}" for number, ok in enumerate(accepted, start=1) if ok
+        ]
+        if kept:
+            fields[kind] = kept
     return fields, {
         "members": records,
         "outcomes": status,

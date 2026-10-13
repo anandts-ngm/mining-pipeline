@@ -1,4 +1,4 @@
-"""Drilling geometry, intercepts, collar records and analytical units keep their meaning."""
+"""Drilling geometry, rig envelopes, intercepts and collar records keep their meaning."""
 
 from __future__ import annotations
 
@@ -12,45 +12,18 @@ from shapely.geometry import Point
 
 from mining_pipeline.core.drilling import drillholes
 from mining_pipeline.core.drilling import historical_workings as hw
-from mining_pipeline.core.drilling.evidence import read_geochemistry
+from mining_pipeline.core.drilling.contracts import Rig
+from mining_pipeline.core.drilling.planning import directions
 
 
-@pytest.mark.parametrize("unit", ["wt.%", "wt%", "%", "WT.%"])
-def test_weight_percent_geochemistry_converts_to_ppm(tmp_path, unit):
-    path = tmp_path / "samples.csv"
-    pd.DataFrame(
-        {"id": ["s-1", "s-2"], "e": [500000, 500010], "n": [5400000, 5400000], "cu": [0.25, 1.5]}
-    ).to_csv(path, index=False)
-    spec = {
-        "name": "population",
-        "path": path,
-        "epsg": 32649,
-        "sample_id": "id",
-        "easting": "e",
-        "northing": "n",
-        "elements": {"Cu": {"pxrf": "cu", "pxrf_unit": unit, "unit": unit}},
-    }
-    values, _thresholds = read_geochemistry([spec], target_epsg=32649)
-    assert values.unit.tolist() == [unit, unit]
-    np.testing.assert_allclose(values.value_ppm, [2_500.0, 15_000.0])
-
-
-def test_undeclared_geochemistry_unit_is_refused_by_name(tmp_path):
-    path = tmp_path / "samples.csv"
-    pd.DataFrame({"id": ["s-1"], "e": [500000], "n": [5400000], "cu": [0.25]}).to_csv(
-        path, index=False
-    )
-    spec = {
-        "name": "population",
-        "path": path,
-        "epsg": 32649,
-        "sample_id": "id",
-        "easting": "e",
-        "northing": "n",
-        "elements": {"Cu": {"pxrf": "cu", "unit": "furlongs"}},
-    }
-    with pytest.raises(ValueError, match="furlongs"):
-        read_geochemistry([spec], target_epsg=32649)
+def test_rig_envelope_uses_rope_and_downhole_length():
+    rig = Rig("rig", {"HQ": 800, "NQ": 1300}, 1200)
+    assert rig.limit("NQ") == 1200
+    assert rig.accepts("HQ", 45, 800)
+    assert not rig.accepts("NQ", 60, 1250)
+    assert not rig.accepts("HQ", 40, 200)
+    assert not rig.accepts("UNKNOWN", 60, 200)
+    np.testing.assert_allclose(directions(90, 60) * 200, [100, 0, -np.sqrt(3) * 100], atol=1e-9)
 
 
 @pytest.mark.parametrize(

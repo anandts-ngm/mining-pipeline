@@ -270,7 +270,7 @@ def test_report_rejects_figure_escape_and_non_pdf_output(tmp_path):
         report.write_report(report.Report("Results"), tmp_path / "report.docx")
 
 
-def test_nested_operation_facts_keep_target_eligibility_and_scoring_policy(tmp_path):
+def test_nested_operation_facts_keep_target_eligibility(tmp_path):
     path = report.write_run_report(
         tmp_path / "report.pdf",
         project_name="Example",
@@ -291,7 +291,6 @@ def test_nested_operation_facts_keep_target_eligibility_and_scoring_policy(tmp_p
                             }
                         ]
                     },
-                    "metadata": {"scoring_policy": {"pxrf_contributes": False}},
                 }
             }
         ],
@@ -299,7 +298,6 @@ def test_nested_operation_facts_keep_target_eligibility_and_scoring_policy(tmp_p
     text = _text(path)
     assert "M1: Diagnostic only; not a drill target" in text
     assert "Reference-level sensitivity unresolved" in text
-    assert "pXRF is screening context and does not enter the score" in text
 
 
 def test_report_keeps_figure_transparency_for_missing_spatial_support(tmp_path):

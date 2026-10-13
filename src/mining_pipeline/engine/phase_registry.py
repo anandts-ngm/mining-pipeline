@@ -364,12 +364,13 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         required_outputs=("**/pXRF_Field_Screening_Register.xlsx",),
     ),
     ScientificOperation(
-        "drilling.plan",
+        "drilling.calculate",
         "11",
-        "engine.workflows.drill_programme",
+        "engine.workflows.drill_targeting",
         "execute",
-        ("previous_delivery",),
+        ("previous",),
         True,
+        required_outputs=("Targeting_Run.json",),
     ),
     ScientificOperation(
         "drilling.depth",

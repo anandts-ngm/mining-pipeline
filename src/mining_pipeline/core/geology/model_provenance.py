@@ -68,6 +68,7 @@ def implementation_identity() -> dict:
     }
     package = directory.parents[1]
     for name in (
+        "core/geostatistics.py",
         "core/spatial/vector_io.py",
         "core/spatial/model_surfaces.py",
         "core/datasets/fingerprints.py",

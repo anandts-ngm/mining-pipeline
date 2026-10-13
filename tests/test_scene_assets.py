@@ -120,6 +120,33 @@ def test_rebase_preserves_packed_assets_and_source_custody_fields(tmp_path):
     assert original["overlays"][0]["rings"][0]["attributes"]["rl_m"] is None
 
 
+def test_multidirectory_scene_views_keep_core_photo_and_document_links(tmp_path):
+    from urllib.parse import urlsplit
+
+    photo = tmp_path / "Core Logging" / "photo.jpg"
+    photo.parent.mkdir()
+    photo.write_bytes(b"photo")
+    url = "Core%20Logging/photo.jpg?view=1#core"
+    scene = {
+        "core_collections": [{"url": url}],
+        "drill_documents": [{"url": "https://example.com/core.pdf"}],
+        "drillholes": [{"core_photos": url, "logs": [{"intervals": [{"photo": url}]}]}],
+    }
+    parent = tmp_path / "04_Magnetics"
+    moved = rebase_scene_links(scene, tmp_path, parent)
+    links = [
+        moved["core_collections"][0]["url"],
+        moved["drillholes"][0]["core_photos"],
+        moved["drillholes"][0]["logs"][0]["intervals"][0]["photo"],
+    ]
+    for link in links:
+        parsed = urlsplit(link)
+        assert (parent / unquote(parsed.path)).resolve() == photo
+        assert parsed.query == "view=1" and parsed.fragment == "core"
+    assert scene["core_collections"][0]["url"] == url
+    assert moved["drill_documents"] == scene["drill_documents"]
+
+
 def test_shared_writer_is_bounded_deduplicated_and_public_roundtrip_is_exact(tmp_path):
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.products.scene_assets import write_scene_document
@@ -215,7 +242,6 @@ def test_hydration_rejects_unbound_or_unsupported_assets(tmp_path, corruption):
 
 def test_overlay_update_and_reexport_preserve_the_asset_closure(tmp_path):
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
-    from mining_pipeline.products.programme_delivery import read_scene
     from mining_pipeline.products.scene_assets import write_scene_document
     from mining_pipeline.products.scene_update import update_overlays
 
@@ -225,7 +251,7 @@ def test_overlay_update_and_reexport_preserve_the_asset_closure(tmp_path):
     transported = read_scene_payload(path, hydrate=False)
     update_overlays(path, [], epsg=32649)
     assert read_scene_payload(path, hydrate=False) == transported
-    assert read_scene(path) == _scene()
+    assert read_scene_payload(path) == _scene()
     destination = tmp_path / "published"
     rebased = rebase_scene_links(transported, source, destination)
     republished = write_scene_document(destination / "scene.html", rebased)

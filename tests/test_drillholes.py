@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -78,6 +79,39 @@ def test_a_surveyed_hole_is_desurveyed_rather_than_assumed_vertical():
     assert end[0] == pytest.approx(600000.0 + 10.0 * math.cos(math.radians(60.0)))
     assert end[2] == pytest.approx(1000.0 - 10.0 * math.sin(math.radians(60.0)))
     assert basis.path_basis == drillholes.SURVEYED_BASIS
+
+
+def test_inclined_interval_preserves_collar_and_separate_interval_coordinates():
+    collars = pd.DataFrame(
+        [
+            {
+                "hole_id": "H1",
+                "easting": 500000,
+                "northing": 5400000,
+                "elevation_m": 900,
+                "dip_deg": 30,
+                "azimuth_deg": 45,
+            }
+        ]
+    )
+    intervals = pd.DataFrame([{"hole_id": "H1", "from_m": 20, "to_m": 40, "cu_pct": 1}])
+    traces, _, _ = drillholes.interval_traces(
+        collars, intervals, epsg=32649, dip_column="dip_deg", azimuth_column="azimuth_deg"
+    )
+    row = traces.iloc[0]
+    assert row.collar_easting_m == 500000
+    assert row.collar_northing_m == 5400000
+    assert row.collar_elevation_m == 900
+    run = math.sqrt(3) * 10 / math.sqrt(2)
+    np.testing.assert_allclose(
+        list(row.geometry.coords),
+        [(500000 + run, 5400000 + run, 890), (500000 + 2 * run, 5400000 + 2 * run, 880)],
+        atol=1e-9,
+    )
+    assert row.interval_from_easting_m == pytest.approx(500000 + run)
+    assert row.interval_from_northing_m == pytest.approx(5400000 + run)
+    assert row.interval_to_easting_m == pytest.approx(500000 + 2 * run)
+    assert row.interval_to_northing_m == pytest.approx(5400000 + 2 * run)
 
 
 def test_depths_that_do_not_advance_carry_no_geometry_and_are_counted():

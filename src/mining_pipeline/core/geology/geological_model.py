@@ -5,17 +5,20 @@ the lithology logged in the historical holes become one implicit model whose uni
 volume under the block. Contacts are sampled along the mapped unit boundaries at the ground
 elevation; orientations are derived from the contact trend with an assumed dip (steep for
 intrusive contacts, flat for cover and unconformities) because no structural measurement
-is ingested by this model; qualified available logs constrain the cover base.
+is ingested by this model; qualified available logs constrain the cover base, and contacts
+between mapped units logged in holes, when supplied, are points on the bedrock surfaces.
 
 So little is measured that most of the volume is assumption, and the products have to say
 which parts. Every unit records its age as the chart interval its legend names (or unknown),
 why it sits where it does in the stack, its relation, its assumed orientation and its reach.
 When enabled, an assumption ensemble varies dips, overlapping-age unit orders, contact
-positions, reach and cover thickness. The share of computed alternatives that retain each
-cell's unit is written beside the base model. The bedrock surfaces use no drill data, so an
-available bedrock drill check is independent. Qualified cover predictions can be checked
-with each logged location withheld. The manifest records which checks and alternatives were
-actually computed. The model is an interpretation aid, not a geological fact.
+positions, reach, cover thickness and whether a candidate intrusion is a sheet. The share of
+computed alternatives that retain each cell's unit is written beside the base model. Without
+logged contacts the bedrock surfaces use no drill data, so the bedrock drill check is
+independent; with them it is independent only at holes that supplied none. Qualified cover
+predictions can be checked with each logged location withheld. The manifest records which
+checks and alternatives were actually computed. The model is an interpretation aid, not a
+geological fact.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.geology import chronostratigraphy
+from mining_pipeline.core.geostatistics import wendland
 
 GEOMODEL_SUFFIX = "_Phase11_Geological_Model_v01"
 BEDROCK_SUFFIX = "_Phase11_Geological_Model_Bedrock_v01"
@@ -41,11 +45,14 @@ ORIENTATION_LAYER = "geomodel_orientation"
 UNIT_TABLE = "geomodel_unit"
 DRILL_CHECK_TABLE = "geomodel_drill_check"
 SURFACE_LAYER = "geomodel_surface"
+#: Source of a contact point logged in a hole rather than mapped at the ground.
+LOGGED_CONTACT_SOURCE = "drill log"
 CAVEAT = (
     "GemPy implicit interpretation from supplied mapped geology and surface elevations. "
     "Contact trends define orientations with assumed dips; unit ages or declared kind "
-    "assumptions define stacking. Bedrock units use erosional relations; only eligible logged "
-    "constraints, if supplied, affect cover. Computed assumption-scenario agreement measures "
+    "assumptions define stacking. Bedrock units use erosional relations; eligible logged "
+    "constraints, if supplied, affect cover, and logged unit contacts, if supplied, are points "
+    "on the bedrock surfaces. Computed assumption-scenario agreement measures "
     "sensitivity, not probability. This model does not establish unique geology, mineralization "
     "or economic viability; provisional, not production-accepted."
 )
@@ -66,6 +73,10 @@ INTRUSIVE_TOKENS = (
     "диорит",
     "diorite",
     "интрузи",
+    "лампрофир",
+    "lamprophyr",
+    "порфирит",
+    "porphyrite",
 )
 VOLCANIC_TOKENS = ("туф", "лав", "tuff", "lava", "volcan", "вулкан", "липарит", "дацит", "андезит")
 CODE_COLUMNS = ("Индекс", "utga_code", "code", "unit", "index", "Name")
@@ -167,6 +178,28 @@ class ModelSettings:
     max_order_scenarios: int = 3
     #: Positional uncertainty of a mapped contact: 0.5 mm at the 1:50 000 map scale.
     contact_position_sd_m: float = 25.0
+    #: ``one_at_a_time`` names the effect of each assumption; ``joint`` samples all of them
+    #: together (a Latin hypercube over the ranges below), which is what weighting the models
+    #: against drill logs needs: a realisation has to be a complete set of assumptions.
+    scenario_sampling: str = "one_at_a_time"
+    scenario_samples: int = 64
+    scenario_seed: int = 0
+    scenario_intrusive_dip_range_deg: tuple[float, float] = (55.0, 90.0)
+    #: Reach and cover factors are sampled log-uniformly: halving and doubling are equally likely.
+    scenario_reach_factor_range: tuple[float, float] = (0.5, 2.0)
+    scenario_cover_factor_range: tuple[float, float] = (0.5, 2.0)
+    #: Chance that each pair of neighbouring units with overlapping ages is swapped.
+    scenario_order_swap_probability: float = 0.5
+    #: Intrusive units that may be a gently dipping sheet (a subvolcanic cap or a sill) rather
+    #: than a steep-walled body: a competing explanation of the same outcrop, sampled jointly.
+    sheet_candidates: tuple[str, ...] = ()
+    #: The units this model builds as sheets: each one's mapped contacts are the base of a layer
+    #: dipping ``sheet_dip_deg`` towards ``sheet_dip_azimuth_deg``, the unit lying above it.
+    sheet_units: tuple[str, ...] = ()
+    sheet_dip_deg: float = 15.0
+    sheet_dip_azimuth_deg: float = 0.0
+    scenario_sheet_probability: float = 0.5
+    scenario_sheet_dip_range_deg: tuple[float, float] = (0.0, 30.0)
 
     def __post_init__(self):
         if not math.isfinite(self.log_influence_m) or self.log_influence_m <= 0:
@@ -276,7 +309,9 @@ def classify_unit(code: str, description: str, age_text: str = "") -> str:
 
     text = f"{description} {age_text}".casefold()
     code_text = str(code)
-    if code_text.startswith(("Q", "q")) or any(t in text for t in COVER_TOKENS[:2]):
+    # Only a capital Q is the Quaternary index; a lower-case q prefixes quartz-bearing rocks
+    # (qπ quartz porphyry, qδπ quartz diorite porphyrite) in the same legends.
+    if code_text.startswith("Q") or any(t in text for t in COVER_TOKENS[:2]):
         return "cover"
     volcanic_at = min((text.find(t) for t in VOLCANIC_TOKENS if t in text), default=-1)
     sediment_at = min((text.find(t) for t in LOG_SEDIMENT_TOKENS if t in text), default=-1)
@@ -562,10 +597,12 @@ def sample_contacts(units, polygons, terrain_of, settings: ModelSettings = Model
     hard_counts: dict[str, int] = {}
     for row in rows:
         hard_counts[row["unit"]] = hard_counts.get(row["unit"], 0) + 1
+    # A sheet's base under the cover is as unknown as a stratified unit's, so it keeps its edge.
     rows.extend(
         row
         for row in soft_rows
         if by_code[row["unit"]].kind != "intrusive"
+        or row["unit"] in settings.sheet_units
         or hard_counts.get(row["unit"], 0) < settings.min_contact_points
     )
     if not rows:
@@ -593,15 +630,6 @@ def _lines(geometry):
             out.extend(_lines(part))
         return out
     return []
-
-
-def _wendland(distance, radius: float) -> np.ndarray:
-    """Wendland's C2 kernel: 1 at zero distance, zero with zero slope at ``radius``, positive
-    definite in the plane, so a kriging system built from it is solvable and its prediction
-    returns smoothly to the baseline at the edge of every hole's reach."""
-
-    s = np.clip(np.asarray(distance, dtype=float) / radius, 0.0, 1.0)
-    return (1.0 - s) ** 4 * (4.0 * s + 1.0)
 
 
 @dataclass(frozen=True)
@@ -645,7 +673,7 @@ class CoverModel:
 
     def _kernel(self, x, y, pins) -> np.ndarray:
         distance = np.hypot(x[:, None] - pins[None, :, 0], y[:, None] - pins[None, :, 1])
-        return _wendland(distance, self.settings.log_influence_m)
+        return wendland(distance, self.settings.log_influence_m)
 
     def _system(self, pins) -> np.ndarray:
         return self._kernel(pins[:, 0], pins[:, 1], pins)
@@ -849,7 +877,7 @@ def cover_thickness_field(
     return model.thickness_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
 
 
-def thin_points(frame, per_unit: int, keep_sources=("historical log",)):
+def thin_points(frame, per_unit: int, keep_sources=("historical log", LOGGED_CONTACT_SOURCE)):
     """At most ``per_unit`` rows per unit, spread evenly along the input order; logs always kept."""
 
     import pandas as pd
@@ -889,7 +917,11 @@ def derive_orientations(units, polygons, contacts, settings: ModelSettings = Mod
     outward - the body widening with depth - the gradient must also point down. Pointing it up
     instead tilts every contact inward and closes each intrusion into a shallow bowl a few
     hundred metres down. Stratified units lie above a near-flat base, so their gradient points
-    up. Every row records that basis and the dip and dip direction it amounts to.
+    up. A sheet is the younger side of its base, so its gradient points up too. Every row
+    records that basis and the dip and dip direction it amounts to.
+
+    Only mapped contacts set orientations: a contact logged in a hole is a single point at
+    depth, with no trend of its own.
     """
 
     import pandas as pd
@@ -897,6 +929,8 @@ def derive_orientations(units, polygons, contacts, settings: ModelSettings = Mod
 
     rows: list[dict[str, Any]] = []
     by_code = {unit.code: unit for unit in units}
+    if "source" in contacts.columns:
+        contacts = contacts[contacts["source"] != LOGGED_CONTACT_SOURCE]
     for code, group in contacts.groupby("unit"):
         unit = by_code[code]
         polygon = polygons.loc[polygons["code"] == code, "geometry"]
@@ -907,7 +941,19 @@ def derive_orientations(units, polygons, contacts, settings: ModelSettings = Mod
         selected = pool.iloc[::step]
         for _, row in selected.iterrows():
             x, y, z = float(row["easting"]), float(row["northing"]), float(row["elevation_m"])
-            if unit.kind == "intrusive" and body is not None:
+            if code in settings.sheet_units:
+                dip = math.radians(settings.sheet_dip_deg)
+                azimuth = math.radians(settings.sheet_dip_azimuth_deg)
+                pole = (
+                    math.sin(dip) * math.sin(azimuth),
+                    math.sin(dip) * math.cos(azimuth),
+                    math.cos(dip),
+                )
+                basis = (
+                    f"sheet base, {settings.sheet_dip_deg:g} deg dip towards "
+                    f"{settings.sheet_dip_azimuth_deg:g} deg (sampled)"
+                )
+            elif unit.kind == "intrusive" and body is not None:
                 # Outward normal: from the point towards the body's exterior, from the local trend.
                 near = pool[
                     (
@@ -1048,6 +1094,120 @@ class Scenario:
     jitter: bool = False
     #: Only the reach or the cover changes, so GemPy's fields from the base run are reused.
     reuse_fields: bool = False
+    #: Seed of this scenario's contact jitter; jointly sampled scenarios each get their own.
+    jitter_seed: int | None = None
+    #: The sampled value of every assumption, recorded with the model.
+    parameters: tuple[tuple[str, float | str], ...] = ()
+
+
+def joint_scenarios(bedrock_units, settings: ModelSettings) -> tuple[Scenario, ...]:
+    """A Latin-hypercube sample of complete assumption sets.
+
+    Each scenario draws, together: the intrusive contact dip (uniform over its range), the
+    unconformity attitude (one of the base and alternative attitudes, equally likely), the
+    reach and cover factors (log-uniform), the order of each neighbouring pair of units whose
+    ages overlap (swapped with the stated probability), whether the sheet candidates are sheets
+    (with the stated probability; dip uniform over its range, dip direction uniform), and an
+    independent jitter of every mapped contact. These are the priors; drill logs reweight the
+    sample afterwards.
+    """
+
+    count = int(settings.scenario_samples)
+    if count < 1:
+        raise ValueError("joint scenario sampling needs at least one sample")
+    rng = np.random.default_rng(settings.scenario_seed)
+
+    def stratified(low: float, high: float, log: bool = False) -> np.ndarray:
+        u = (rng.permutation(count) + rng.random(count)) / count
+        if log:
+            return np.exp(np.log(low) + u * (np.log(high) - np.log(low)))
+        return low + u * (high - low)
+
+    dips = stratified(*settings.scenario_intrusive_dip_range_deg)
+    reach = stratified(*settings.scenario_reach_factor_range, log=True)
+    cover = stratified(*settings.scenario_cover_factor_range, log=True)
+    attitudes = [
+        (settings.unconformity_dip_deg, settings.unconformity_dip_azimuth_deg),
+        *settings.scenario_unconformities,
+    ]
+    attitude_index = rng.permutation(np.arange(count) % len(attitudes))
+    sheets = tuple(
+        unit.code for unit in bedrock_units[:-1] if unit.code in settings.sheet_candidates
+    )
+    as_sheet = np.zeros(count, dtype=bool)
+    sheet_dips = np.full(count, settings.sheet_dip_deg)
+    sheet_azimuths = np.full(count, settings.sheet_dip_azimuth_deg)
+    # Drawn only when there is a candidate, so a stack without one samples as it always did.
+    if sheets:
+        as_sheet = rng.permutation(
+            np.arange(count) < round(settings.scenario_sheet_probability * count)
+        )
+        sheet_dips = stratified(*settings.scenario_sheet_dip_range_deg)
+        sheet_azimuths = stratified(0.0, 360.0)
+    codes = [unit.code for unit in bedrock_units]
+    swappable = [
+        index
+        for index in range(len(bedrock_units) - 1)
+        if chronostratigraphy.intervals_overlap(
+            bedrock_units[index].age_interval_ma, bedrock_units[index + 1].age_interval_ma
+        )
+    ][: settings.max_order_scenarios]
+    out = []
+    for number in range(count):
+        order = codes.copy()
+        swapped = []
+        previous = -2
+        for index in swappable:
+            # Pairs sharing a unit are not both swapped: that would carry one unit two places,
+            # an order no single overlapping-age pair justifies.
+            if index == previous + 1:
+                continue
+            if rng.random() < settings.scenario_order_swap_probability:
+                order[index], order[index + 1] = order[index + 1], order[index]
+                swapped.append(f"{codes[index + 1]}>{codes[index]}")
+                previous = index
+        dip_u, azimuth_u = attitudes[int(attitude_index[number])]
+        sheet_units = sheets if sheets and as_sheet[number] else ()
+        scenario_settings = dataclasses.replace(
+            settings,
+            intrusive_dip_deg=float(dips[number]),
+            unconformity_dip_deg=float(dip_u),
+            unconformity_dip_azimuth_deg=float(azimuth_u),
+            reach_factor=settings.reach_factor * float(reach[number]),
+            cover_thickness_m=settings.cover_thickness_m * float(cover[number]),
+            sheet_units=sheet_units,
+            sheet_dip_deg=float(sheet_dips[number]),
+            sheet_dip_azimuth_deg=float(sheet_azimuths[number]),
+        )
+        parameters = (
+            ("intrusive_dip_deg", round(float(dips[number]), 3)),
+            ("unconformity_dip_deg", float(dip_u)),
+            ("unconformity_dip_azimuth_deg", float(azimuth_u)),
+            ("reach_factor", round(float(reach[number]), 4)),
+            ("cover_factor", round(float(cover[number]), 4)),
+            ("order_swaps", ",".join(swapped) or "none"),
+        )
+        if sheets:
+            parameters += (
+                ("sheet_units", ",".join(sheet_units) or "none"),
+                ("sheet_dip_deg", round(float(sheet_dips[number]), 3) if sheet_units else 0.0),
+                (
+                    "sheet_dip_azimuth_deg",
+                    round(float(sheet_azimuths[number]), 3) if sheet_units else 0.0,
+                ),
+            )
+        out.append(
+            Scenario(
+                f"joint {number + 1:03d}",
+                "; ".join(f"{name} {value}" for name, value in parameters),
+                scenario_settings,
+                order=tuple(order) if swapped else None,
+                jitter=settings.contact_position_sd_m > 0,
+                jitter_seed=int(rng.integers(0, 2**31 - 1)),
+                parameters=parameters,
+            )
+        )
+    return tuple(out)
 
 
 def assumption_scenarios(bedrock_units, settings: ModelSettings) -> tuple[Scenario, ...]:
@@ -1161,8 +1321,49 @@ def contact_cells(unit_indices, below_ground, intrusive_indices) -> np.ndarray:
     return grow_by_one_cell(intrusive) & grow_by_one_cell(other) & below
 
 
-def _bedrock_inputs(units, polygons, terrain_of, settings: ModelSettings):
-    """Contacts, orientations and the bedrock units that keep a surface, for one stack order."""
+def assign_logged_contacts(logged, kept):
+    """Each logged contact on the surface of the younger of its two units, in this stack order.
+
+    ``logged`` rows name the unit logged above and below the contact (``upper``, ``lower``). A
+    contact with a unit the stack does not model (too little mapped contact to keep a surface)
+    is dropped: that unit is a body the model cannot represent, and handing its contacts to a
+    neighbour would invent a boundary the log does not show.
+    """
+
+    import pandas as pd
+
+    columns = ["easting", "northing", "elevation_m", "unit", "nugget", "basis", "source", "hole_id"]
+    if logged is None or not len(logged) or len(kept) < 2:
+        return pd.DataFrame(columns=columns)
+    rank = {unit.code: index for index, unit in enumerate(kept)}
+    rows = []
+    for row in logged.to_dict("records"):
+        upper = rank.get(str(row["upper"]))
+        lower = rank.get(str(row["lower"]))
+        if upper is None or lower is None or upper == lower:
+            continue
+        younger = kept[min(upper, lower)]
+        rows.append(
+            {
+                "easting": float(row["easting"]),
+                "northing": float(row["northing"]),
+                "elevation_m": float(row["elevation_m"]),
+                "unit": younger.code,
+                "nugget": float(row["nugget"]),
+                "basis": str(row["basis"]),
+                "source": LOGGED_CONTACT_SOURCE,
+                "hole_id": str(row["hole_id"]),
+            }
+        )
+    return pd.DataFrame(rows, columns=columns)
+
+
+def _bedrock_inputs(units, polygons, terrain_of, settings: ModelSettings, logged=None):
+    """Contacts, orientations and the bedrock units that keep a surface, for one stack order.
+
+    Which units keep a surface is decided by the map alone; logged contacts then condition the
+    surfaces those units have.
+    """
 
     import pandas as pd
 
@@ -1181,9 +1382,38 @@ def _bedrock_inputs(units, polygons, terrain_of, settings: ModelSettings):
             derive_orientations(kept, polygons, contacts, settings),
             settings.max_orientations_per_unit,
         )
+        drilled = assign_logged_contacts(logged, kept)
+        if len(drilled):
+            contacts = pd.concat([contacts, drilled], ignore_index=True)
     else:
         orientations = pd.DataFrame()
     return kept, contacts, orientations, counts
+
+
+def _jittered(contacts, rng, sd_m: float, terrain_of):
+    """Mapped contacts moved by their positional uncertainty and draped back onto the ground.
+
+    A logged contact is a point at depth in a hole: it is neither moved with the map nor draped.
+    """
+
+    import pandas as pd
+
+    logged = (
+        contacts["source"] == LOGGED_CONTACT_SOURCE
+        if "source" in contacts.columns
+        else np.zeros(len(contacts), dtype=bool)
+    )
+    moved = contacts[~logged].copy()
+    moved["easting"] += rng.normal(0.0, sd_m, len(moved))
+    moved["northing"] += rng.normal(0.0, sd_m, len(moved))
+    moved["elevation_m"] = np.asarray(
+        terrain_of(moved["easting"].to_numpy(float), moved["northing"].to_numpy(float)),
+        dtype=float,
+    )
+    moved = moved[np.isfinite(moved["elevation_m"])]
+    if not logged.any():
+        return moved
+    return pd.concat([moved, contacts[logged]], ignore_index=True)
 
 
 def _layered(bedrock_grid, thickness, ground, zc, has_cover: bool):
@@ -1221,8 +1451,15 @@ def build_geological_model(
     settings: ModelSettings = ModelSettings(),
     vertical_datum: str = "unknown",
     source_hashes: dict[str, str] | None = None,
+    logged_contacts=None,
 ) -> GeologicalModel | None:
-    """Build the model over ``extent_xy`` (xmin, ymin, xmax, ymax) and write every product."""
+    """Build the model over ``extent_xy`` (xmin, ymin, xmax, ymax) and write every product.
+
+    ``logged_contacts`` are contacts between two mapped units seen in holes: rows of easting,
+    northing, elevation_m, upper and lower unit code, nugget, basis and hole_id. Each one is a
+    point on the younger unit's surface in every stack order, so the bedrock honours the logs
+    where they were drilled; the drill check is then no longer independent at those holes.
+    """
 
     import geopandas as gpd
     import pandas as pd
@@ -1268,7 +1505,7 @@ def build_geological_model(
     cover_units = tuple(u for u in units if u.kind == "cover")
     all_bedrock = tuple(u for u in units if u.kind != "cover")
     bedrock_units, contacts, orientations, counts = _bedrock_inputs(
-        units, polygons, terrain_of, settings
+        units, polygons, terrain_of, settings, logged_contacts
     )
     dropped = [u.code for u in all_bedrock if u not in bedrock_units]
     if dropped:
@@ -1344,11 +1581,68 @@ def build_geological_model(
 
     # The same block rebuilt under each alternative assumption, every grid in base unit indices.
     scenario_runs: list[tuple[Scenario, np.ndarray, np.ndarray]] = []
+    if settings.scenario_sampling not in ("one_at_a_time", "joint"):
+        raise ValueError("scenario_sampling must be one_at_a_time or joint")
     if settings.scenarios:
         base_codes = {unit.code for unit in bedrock_units}
+        by_code = {unit.code: unit for unit in all_bedrock}
         rng = np.random.default_rng(0)
-        for scenario in assumption_scenarios(bedrock_units, settings):
-            if scenario.reuse_fields:
+
+        def reordered_inputs(order, scenario_settings):
+            """Contacts and orientations for a scenario's stack order.
+
+            Every mapped unit is passed, because each one still has polygons whose contacts
+            must be ranked; the scenario order only permutes the units the base model kept,
+            in the slots they hold. A unit the base folded into the basement stays folded:
+            it has no index in the base model.
+            """
+
+            full = list(all_bedrock)
+            slots = [i for i, unit in enumerate(full) if unit.code in base_codes]
+            for slot, code in zip(slots, order, strict=True):
+                full[slot] = by_code[code]
+            kept_s, contacts_s, orientations_s, _ = _bedrock_inputs(
+                (*cover_units, *full), polygons, terrain_of, scenario_settings, logged_contacts
+            )
+            kept_s = tuple(unit for unit in kept_s if unit.code in base_codes)
+            surfaced = [unit.code for unit in kept_s[:-1]]
+            contacts_s = contacts_s[contacts_s["unit"].isin(surfaced)]
+            if len(orientations_s):
+                orientations_s = orientations_s[orientations_s["unit"].isin(surfaced)]
+            return kept_s, contacts_s, orientations_s
+
+        def joint_grid(scenario: Scenario):
+            codes = scenario.order or tuple(unit.code for unit in bedrock_units)
+            kept_s, contacts_s, orientations_s = reordered_inputs(codes, scenario.settings)
+            if len(kept_s) < 2 or not len(contacts_s):
+                return None
+            if scenario.jitter:
+                contacts_s = _jittered(
+                    contacts_s,
+                    np.random.default_rng(scenario.jitter_seed),
+                    scenario.settings.contact_position_sd_m,
+                    terrain_of,
+                )
+                # Orientations follow the moved contacts, so trend and position stay consistent.
+                orientations_s = thin_points(
+                    derive_orientations(kept_s, polygons, contacts_s, scenario.settings),
+                    scenario.settings.max_orientations_per_unit,
+                )
+            grid_s, _, _ = solve(kept_s, contacts_s, orientations_s, scenario.settings)
+            return grid_s
+
+        scenarios = (
+            joint_scenarios(bedrock_units, settings)
+            if settings.scenario_sampling == "joint"
+            else assumption_scenarios(bedrock_units, settings)
+        )
+        for scenario in scenarios:
+            if scenario.parameters:
+                joint = joint_grid(scenario)
+                if joint is None:
+                    continue
+                grid_s = joint
+            elif scenario.reuse_fields:
                 series = _assign_units(
                     {**fields, "agreement": {}},
                     bedrock_units,
@@ -1359,27 +1653,14 @@ def build_geological_model(
                 )
                 grid_s = np.array([index_of[u.code] for u in bedrock_units])[series]
             elif scenario.order is not None:
-                # Units the base folded into the basement stay folded: they have no index.
-                ordered = tuple(
-                    next(u for u in bedrock_units if u.code == code)
-                    for code in scenario.order
-                    if code in base_codes
-                )
-                kept_s, contacts_s, orientations_s, _ = _bedrock_inputs(
-                    (*cover_units, *ordered), polygons, terrain_of, scenario.settings
+                kept_s, contacts_s, orientations_s = reordered_inputs(
+                    scenario.order, scenario.settings
                 )
                 if len(kept_s) < 2 or not len(contacts_s):
                     continue
                 grid_s, _, _ = solve(kept_s, contacts_s, orientations_s, scenario.settings)
             elif scenario.jitter:
-                moved = contacts.copy()
-                moved["easting"] += rng.normal(0.0, settings.contact_position_sd_m, len(moved))
-                moved["northing"] += rng.normal(0.0, settings.contact_position_sd_m, len(moved))
-                moved["elevation_m"] = np.asarray(
-                    terrain_of(moved["easting"].to_numpy(float), moved["northing"].to_numpy(float)),
-                    dtype=float,
-                )
-                moved = moved[np.isfinite(moved["elevation_m"])]
+                moved = _jittered(contacts, rng, settings.contact_position_sd_m, terrain_of)
                 grid_s, _, _ = solve(bedrock_units, moved, orientations, scenario.settings)
             else:
                 orientations_s = thin_points(
@@ -1390,10 +1671,15 @@ def build_geological_model(
             unit_grid_s, bedrock_s, _, cover_s = covered(grid_s, scenario.settings)
             cover_qualified &= cover_s.qualified_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
             scenario_runs.append((scenario, unit_grid_s, bedrock_s))
-    # Drill check. The bedrock surfaces use no drill data, so the bedrock comparison is
-    # independent of the holes; the cover is pinned to each hole's own log, so the cover is also
-    # compared with what the model predicts there from every other hole (held out).
+    # Drill check. The bedrock comparison is independent only at holes that supplied no logged
+    # contact (``bedrock_conditioned`` says which); the cover is pinned to each hole's own log, so
+    # the cover is also compared with what the model predicts there from every other hole.
     held_out = cover.held_out_by_hole() if cover_units else {}
+    conditioned_holes = (
+        {str(h) for h in logged_contacts["hole_id"]}
+        if logged_contacts is not None and len(logged_contacts)
+        else set()
+    )
 
     def bedrock_under(ix, iy, depth_m):
         layers = np.nonzero(zc <= ground[iy, ix] - depth_m)[0]
@@ -1449,6 +1735,7 @@ def build_geological_model(
                 "cover_qualified": bool(cover_qualified[iy, ix]),
                 "scenarios_agreeing": scenario_agree,
                 "scenarios": len(scenario_runs),
+                "bedrock_conditioned": str(row["hole_id"]) in conditioned_holes,
             }
         )
     drill_check = pd.DataFrame(check_rows)
@@ -1681,6 +1968,15 @@ def build_geological_model(
         ],
         "contact_points": int(len(contact_table)),
         "contact_points_from_logs": int(len(drill_points)),
+        "logged_bedrock_contacts": {
+            "supplied": 0 if logged_contacts is None else int(len(logged_contacts)),
+            "points": int((contacts["source"] == LOGGED_CONTACT_SOURCE).sum())
+            if "source" in contacts.columns
+            else 0,
+            "holes": sorted(conditioned_holes),
+            "basis": "a change of mapped unit logged in a hole is a point on the younger unit's "
+            "surface in every stack order; logged contacts set no orientation",
+        },
         "orientations": int(len(orientations)),
         "cover_model": {
             "method": "thickness layer under the ground: zero at the mapped edge, one metre per "
@@ -1728,12 +2024,29 @@ def build_geological_model(
             "unknown_ages": "stacked by kind: cover above intrusive above volcanic above sediment",
             "contact_position_sd_m": settings.contact_position_sd_m,
         },
+        "scenario_design": {
+            "sampling": settings.scenario_sampling,
+            "samples_requested": settings.scenario_samples
+            if settings.scenario_sampling == "joint"
+            else None,
+            "seed": settings.scenario_seed,
+            "intrusive_dip_range_deg": list(settings.scenario_intrusive_dip_range_deg),
+            "reach_factor_range_log_uniform": list(settings.scenario_reach_factor_range),
+            "cover_factor_range_log_uniform": list(settings.scenario_cover_factor_range),
+            "order_swap_probability": settings.scenario_order_swap_probability,
+            "sheet_candidates": list(settings.sheet_candidates),
+            "sheet_probability": settings.scenario_sheet_probability,
+            "sheet_dip_range_deg": list(settings.scenario_sheet_dip_range_deg),
+            "basis": "joint: Latin-hypercube prior sample of complete assumption sets, equally "
+            "weighted before any drill-log weighting; one_at_a_time: each assumption varied alone",
+        },
         "scenarios": [
             {
                 "field": _scenario_field(number),
                 "id": scenario.id,
                 "assumption": scenario.assumption,
                 "gempy_run": not scenario.reuse_fields,
+                "parameters": dict(scenario.parameters),
                 **stability["scenarios"][number - 1],
             }
             for number, (scenario, _grid, _bedrock) in enumerate(scenario_runs, start=1)
@@ -1744,7 +2057,8 @@ def build_geological_model(
             "agree": agree,
             "disagree": int(len(drill_check)) - agree,
             "held_out_agree": held_out_agree,
-            "basis": "the bedrock surfaces use no drill data; the cover is compared held out",
+            "basis": "bedrock agreement is independent only where bedrock_conditioned is false; "
+            "the cover is compared held out",
         },
         "bedrock_raster": bedrock_path.name if bedrock_path else None,
         "bedrock_raster_bands": [

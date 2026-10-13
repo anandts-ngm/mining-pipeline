@@ -10,7 +10,6 @@ from typing import Any, cast
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-import pytest
 from PIL import Image
 from rasterio.transform import from_origin
 from shapely.geometry import Point, box
@@ -397,26 +396,3 @@ def test_phase08_stream_samples_say_catchments_need_a_bound_drainage_product(tmp
     assert any(
         "catchment" in line.casefold() and "drainage/DEM" in line for line in _limitations(result)
     )
-
-
-# --------------------------------------------------------------------------------------------- #
-# Drill programme
-# --------------------------------------------------------------------------------------------- #
-
-
-@pytest.mark.parametrize("historical", [False, True])
-def test_drill_programme_qualifies_display_meshes_and_historical_analogues(historical):
-    from mining_pipeline.core.drilling.integrated_evidence import IntegratedEvidence
-    from mining_pipeline.engine.workflows.drill_programme import programme_qualifications
-
-    integrated = IntegratedEvidence(
-        chemistry=pd.DataFrame(),
-        historical=pd.DataFrame({"sample_id": ["H1-1"]}) if historical else pd.DataFrame(),
-    )
-
-    qualifications = programme_qualifications(volumes=[object()], integrated=integrated)
-    text = " ".join(qualifications)
-
-    assert "display mesh does not improve the underlying measurement resolution" in text
-    assert ("missing downhole surveys limit spatial transfer" in text) is historical
-    assert programme_qualifications(volumes=[], integrated=None) == []

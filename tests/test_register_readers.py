@@ -1,0 +1,63 @@
+import pandas as pd
+
+from mining_pipeline.core.drilling.register_readers import (
+    _read_register,
+    read_collar_sheet,
+    read_depth_log,
+    sample_depth,
+)
+
+
+def test_collar_columns_are_found_by_header_not_position(tmp_path):
+    path = tmp_path / "collars.xlsx"
+    rows = [
+        ["Collar register", None, None, None, None, None, None],
+        ["No", "Hole Id", "N", "E", "Z", "Azimuth °", "Dip °"],
+        [1, "DD01", 5452508.1, 685523.9, 892.1, 225, 60],
+        [2, None, None, None, None, None, None],
+    ]
+    pd.DataFrame(rows).to_excel(path, sheet_name="DH collar", header=False, index=False)
+    table = read_collar_sheet(path, "DH collar")
+    assert len(table) == 1
+    row = table.iloc[0]
+    assert (row.easting, row.northing, row.azimuth_deg) == (685523.9, 5452508.1, 225.0)
+
+
+def test_depth_logs_find_their_header_below_titles(tmp_path):
+    path = tmp_path / "log.xlsx"
+    rows = [
+        ["Title", None, None],
+        ["No", "From\n(m)", "To\n(m)"],
+        [1, 0, 2.1],
+        [2, 2.1, "bad"],
+    ]
+    pd.DataFrame(rows).to_excel(path, sheet_name="Geology Log", header=False, index=False)
+    table = read_depth_log(path, "Geology Log")
+    assert table[["from_m", "to_m"]].to_numpy().tolist() == [[0.0, 2.1]]
+
+
+def test_core_sample_depth_is_read_from_the_end_of_the_id():
+    assert sample_depth("NU26-ZHDH2601-295.5") == 295.5
+    assert sample_depth("DTDH-2602-002.4") == 2.4
+    assert sample_depth("21F") is None
+
+
+def test_lithology_rows_shifted_into_the_thickness_column_are_realigned(tmp_path):
+    path = tmp_path / "register.xlsx"
+    lithology = pd.DataFrame(
+        [
+            ["Цооног", "Дэс", "Аас", "Хүртэл", "Зузаан", "Тодорхойлолт", "QA", "Тулгасан"],
+            ["DH-1", 1, 0.0, 4.0, 4.0, "Гранодиорит", "", "ЭХ ЗУРАГТАЙ ТУЛГАСАН"],
+            ["DH-1", 2, 4.0, 10.0, "Кварцевые порфиры", "граница приблизительная", "да"],
+        ]
+    )
+    with pd.ExcelWriter(path) as writer:
+        lithology.to_excel(writer, sheet_name="Литологи", header=False, index=False)
+    _, table, _ = _read_register(path)
+    normal, shifted = table.iloc[0], table.iloc[1]
+    assert not normal["source_column_shift"] and normal["description"] == "Гранодиорит"
+    assert shifted["source_column_shift"]
+    assert shifted["description"] == "Кварцевые порфиры"
+    assert shifted["qa_note"] == "граница приблизительная"
+    assert shifted["checked"] == "да"
+    assert shifted["thickness_m"] == 6.0

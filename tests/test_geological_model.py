@@ -146,6 +146,13 @@ def _three_units(codes, ages):
     )
 
 
+def test_lower_case_q_is_quartz_not_quaternary_and_dykes_are_intrusive():
+    assert gm.classify_unit("qπJ", "Кварцевые порфиры") != "cover"
+    assert gm.classify_unit("Q_IV", "Пески") == "cover"
+    assert gm.classify_unit("δπJ [?]", "Лампрофиры") == "intrusive"
+    assert gm.classify_unit("δπJ", "Диоритовые порфириты") == "intrusive"
+
+
 def test_precambrian_is_not_read_as_cambrian():
     """GEOL-03: "cambrian" sits inside "precambrian" and "докембрий"; neither is Cambrian."""
 
@@ -508,6 +515,133 @@ def test_overlapping_or_unknown_ages_leave_the_order_to_a_scenario():
     assert any(s.id.startswith("unconformity") for s in scenarios)
     capped = gm.assumption_scenarios(stack, gm.ModelSettings(max_order_scenarios=0))
     assert all(s.order is None for s in capped)
+
+
+def test_joint_scenarios_sample_complete_assumption_sets_stratified_and_reproducibly():
+    def unit(code, kind, interval):
+        return gm.UnitSpec(
+            code=code,
+            key=code,
+            name=code,
+            kind=kind,
+            age_ma=0.0,
+            colour=(0, 0, 0),
+            age_interval_ma=interval,
+        )
+
+    stack = (
+        unit("J3K1", "volcanic", (100.5, 161.5)),
+        unit("gJ", "intrusive", (145.0, 201.4)),
+        unit("gX", "intrusive", None),
+        unit("D2", "sediment", (382.7, 393.3)),
+    )
+    settings = gm.ModelSettings(scenario_sampling="joint", scenario_samples=40, scenario_seed=7)
+    scenarios = gm.joint_scenarios(stack, settings)
+    assert len(scenarios) == 40
+    dips = np.array([s.settings.intrusive_dip_deg for s in scenarios])
+    # One draw in each fortieth of the dip range: a Latin hypercube, not clustered draws.
+    strata = np.floor((dips - 55.0) / (35.0 / 40)).astype(int)
+    assert sorted(strata.tolist()) == list(range(40))
+    reach = np.array([s.settings.reach_factor for s in scenarios])
+    assert reach.min() >= 0.5 and reach.max() <= 2.0
+    assert all(s.jitter for s in scenarios)
+    assert len({s.jitter_seed for s in scenarios}) == 40
+    for scenario in scenarios:
+        names = {name for name, _ in scenario.parameters}
+        assert names == {
+            "intrusive_dip_deg",
+            "unconformity_dip_deg",
+            "unconformity_dip_azimuth_deg",
+            "reach_factor",
+            "cover_factor",
+            "order_swaps",
+        }
+        if scenario.order is not None:
+            moved = sum(
+                a != b for a, b in zip(scenario.order, [u.code for u in stack], strict=True)
+            )
+            assert moved % 2 == 0 and moved > 0
+    assert any(s.order is not None for s in scenarios)
+    assert any(s.order is None for s in scenarios)
+    again = gm.joint_scenarios(stack, settings)
+    assert [s.assumption for s in again] == [s.assumption for s in scenarios]
+
+
+def test_scenarios_rebuild_when_the_base_folded_a_small_unit_into_the_basement(tmp_path):
+    pytest.importorskip("gempy")
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    geology = _geology()
+    # A unit too small to keep a surface: the base folds it, yet its polygon remains mapped.
+    speck = box(600_150.0, 5_000_150.0, 600_180.0, 5_000_180.0)
+    geology.loc[2, "geometry"] = geology.loc[2, "geometry"].difference(speck)
+    extra = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "Индекс": ["D₃"],
+            "age_value": ["Late Devonian"],
+            "utga_description": ["D₃ — Дээд девоны хурдас"],
+            "lithology_description": ["Занар"],
+        },
+        geometry=[speck],
+        crs=geology.crs,
+    )
+    geology = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        pd.concat([geology, extra], ignore_index=True), crs=geology.crs
+    )
+    model = gm.build_geological_model(
+        geology,
+        tmp_path,
+        data_prefix="XV_Fold",
+        target_epsg=EPSG,
+        extent_xy=BLOCK,
+        terrain_of=_terrain,
+        settings=gm.ModelSettings(
+            cell_m=50.0,
+            margin_m=200.0,
+            depth_m=300.0,
+            contact_spacing_m=80.0,
+            orientation_spacing_m=320.0,
+            scenario_sampling="joint",
+            scenario_samples=2,
+        ),
+    )
+    assert model is not None
+    assert "D₃" not in [unit.code for unit in model.units]
+    assert len(model.manifest["scenarios"]) == 2
+
+
+def test_jointly_sampled_models_are_built_and_recorded(tmp_path):
+    pytest.importorskip("gempy")
+    import pyvista as pv
+
+    model = gm.build_geological_model(
+        _geology(),
+        tmp_path,
+        data_prefix="XV_Joint",
+        target_epsg=EPSG,
+        extent_xy=BLOCK,
+        terrain_of=_terrain,
+        historical=_Historical(),
+        settings=gm.ModelSettings(
+            cell_m=50.0,
+            margin_m=200.0,
+            depth_m=300.0,
+            contact_spacing_m=80.0,
+            orientation_spacing_m=320.0,
+            scenario_sampling="joint",
+            scenario_samples=3,
+        ),
+    )
+    assert model is not None
+    manifest = model.manifest
+    assert manifest["scenario_design"]["sampling"] == "joint"
+    assert len(manifest["scenarios"]) == 3
+    assert all(s["parameters"]["intrusive_dip_deg"] >= 55.0 for s in manifest["scenarios"])
+    assert model.voxels is not None
+    grid = pv.read(model.voxels)
+    for scenario in manifest["scenarios"]:
+        assert scenario["field"] in grid.cell_data
 
 
 def test_an_unknown_age_stays_unknown_and_its_place_is_labelled_assumed():

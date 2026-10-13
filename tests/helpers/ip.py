@@ -248,36 +248,3 @@ def _section(*, slope: float = 0.0, recorded_depth: bool = True):
         }
     )
     return IpInversionSupport((line,)), stations
-
-
-def _literal_ip_source(tmp_path):
-    import json
-
-    import pyvista as pv
-
-    mesh = pv.RectilinearGrid(
-        [0.0, 10.0, 20.0, 30.0], [0.0, 10.0], [-60.0, -50.0]
-    ).cast_to_unstructured_grid()
-    mesh.cell_data["chargeability_mv_v"] = [100.0, 1.0, 1.0]
-    mesh.cell_data["doi_dc_index"] = [0.1, 0.1, 0.1]
-    mesh.cell_data["doi_ip_index"] = [0.1, 0.1, 0.1]
-    mesh.cell_data["in_core"] = [1.0, 1.0, 1.0]
-    source = tmp_path / "model.vtu"
-    fit = tmp_path / "fit.json"
-    fit.write_text(
-        json.dumps(
-            {
-                "dc": {"objective_normalised_rms": 0.8},
-                "ip": {"objective_normalised_rms": 0.9},
-            }
-        ),
-        encoding="utf-8",
-    )
-    return mesh, {
-        "path": source,
-        "name": "literal",
-        "family": "ip",
-        "quantity": "chargeability_mv_v",
-        "metadata_path": fit,
-        "doi_columns": ["doi_dc_index", "doi_ip_index"],
-    }

@@ -60,7 +60,7 @@ The following findings concern the inspected checkout. They should be checked ag
 | DC/IP inversion | Regularized numerical optimization with L2 or configured robust data misfit | IP results depend on the recovered electrical background as well as IP data and modelling assumptions. |
 | Inversion sensitivity | Nine deterministic combinations of error scale and regularization length when enabled | Scenario ranges with fixed mesh and forward assumptions; not credible intervals or calibrated probabilities. |
 | Magnetic equivalent-source tuning | Enumerated candidate parameters with separate tuning and assessment lines when configured | Useful predictive validation; not an adaptive surrogate/acquisition optimization loop. |
-| Drill design | Enumerated azimuth/dip candidates, model-intersection utility, terrain and rig constraints | Best candidate within the evaluated search and configured utility; no posterior decision model was found. |
+| Drill design | Complete trajectories (collar, azimuth, dip, depth) searched against an ensemble of realisations: geology weighted by drill-log likelihood, every accepted geophysical member, competing magnetic readings, threshold brackets. Ranked over swept trade-offs between expected true-width target metres, expected information gain and metres drilled; programme chosen greedily on joint information | Weighted shares of plausible realisations and information gain under declared priors and reliabilities; not calibrated probabilities of discovery. Hold-out checks (blind hole, withheld historical intercepts) test the predictions. |
 | Ranking sensitivity | Expert weights perturbed in 500 seeded draws, plus ablations | Ranking sensitivity; the module explicitly states that weights lack independent outcome calibration. |
 | Body geometry | Magnetic body extraction and part metrics, including volume, top depth, extents, orientation fields and centroids | Existing foundations to reuse. Presence of fields does not establish the complete shared geometry contract proposed below. |
 
@@ -68,8 +68,8 @@ Relevant implementation locations:
 
 - [Magnetic solvers](src/mining_pipeline/core/magnetics/solvers.py), [sensitivity scenarios](src/mining_pipeline/core/magnetics/ensemble.py), [parameter selection](src/mining_pipeline/core/magnetics/interpretation.py).
 - [DC/IP solvers](src/mining_pipeline/core/ip/solvers.py), [sensitivity scenarios](src/mining_pipeline/core/ip/ensemble.py), [depth-of-investigation diagnostic](src/mining_pipeline/core/ip/depth_of_investigation.py).
-- [Ranking sensitivity](src/mining_pipeline/core/interpretation/score_stability.py), [drill planning](src/mining_pipeline/core/drilling/planning.py), [trajectory prognosis](src/mining_pipeline/core/drilling/prognosis.py).
-- [Magnetic body geometry](src/mining_pipeline/core/magnetics/bodies.py), [drill model qualification](src/mining_pipeline/core/drilling/model_quality.py).
+- [Ranking sensitivity](src/mining_pipeline/core/interpretation/score_stability.py), [trajectory search over model realisations](src/mining_pipeline/core/drilling/planning.py), [drill-hole calculation workflow](src/mining_pipeline/engine/workflows/drill_targeting.py).
+- [Magnetic body geometry](src/mining_pipeline/core/magnetics/bodies.py).
 
 Some current centroid fields use averages of sampled surface points. The proposed volume centroid below is a different definition and must not be claimed solely because a field is named `centroid`. Likewise, horizontal strike length, across-strike width and vertical extent do not automatically provide geological strike, dip and true thickness.
 

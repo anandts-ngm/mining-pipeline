@@ -128,7 +128,7 @@ def screen_samples(samples, elements, population):
     return pd.DataFrame(rows)
 
 
-def _quality(pop: PopulationReadings, spec: CampaignSpec, certified):
+def quality_tables(pop: PopulationReadings, spec: CampaignSpec, certified):
     readings, results = pop.qa.readings, pop.qa.results
     tidy = results.merge(
         readings[["reading_key", "code", "control_kind", "canonical_sample_id", "duplicate_of"]],
@@ -272,7 +272,7 @@ def process_campaign(spec: CampaignSpec) -> CampaignData:
         tables["results"].append(pop.primary.results.assign(population=pop.spec.id))
         for name, frame in zip(
             ["controls", "crm", "blanks", "duplicates", "insertion"],
-            _quality(pop, spec, certified),
+            quality_tables(pop, spec, certified),
             strict=True,
         ):
             frame.insert(0, "population", pop.spec.id)

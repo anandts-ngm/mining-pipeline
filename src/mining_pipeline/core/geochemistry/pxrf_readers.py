@@ -476,6 +476,28 @@ def _tidy_from_ppm(frame, reading_keys, columns: dict[str, str]):
     return pd.concat(tidy, ignore_index=True)
 
 
+def without_repeated_headers(frame):
+    """Drop rows that restate the column names, left where exports were pasted end to end.
+
+    A merged workbook built by stacking several instrument exports carries each export's
+    header row again in the data. Such a row is recognised when most of its labelled cells
+    equal their own column names; it is not a reading and must not reach the unit checks.
+    """
+
+    named = [column for column in frame.columns if not str(column).startswith("__")]
+    if not named or frame.empty:
+        return frame
+    import numpy as np
+
+    matches = np.zeros(len(frame), dtype=int)
+    for column in named:
+        label = str(column).strip().casefold()
+        cells = frame[column].astype("string").str.strip().str.casefold()
+        matches += cells.eq(label).fillna(False).to_numpy(dtype=bool)
+    repeated = matches >= max(3, len(named) // 2)
+    return frame.loc[~repeated]
+
+
 def _read_frame(path: Path):
     import pandas as pd
 
@@ -491,16 +513,20 @@ def _read_frame(path: Path):
                 sep=separator,
                 skiprows=1 if preamble else 0,
             )
-            return _source_frame(
-                frame,
-                "csv",
-                records=csv_source_records(
-                    path, len(frame), separator=separator, skiprows=1 if preamble else 0
-                ),
+            return without_repeated_headers(
+                _source_frame(
+                    frame,
+                    "csv",
+                    records=csv_source_records(
+                        path, len(frame), separator=separator, skiprows=1 if preamble else 0
+                    ),
+                )
             )
         with pd.ExcelFile(path) as workbook:
             sheet = workbook.sheet_names[0]
-            return _source_frame(pd.read_excel(workbook, sheet_name=sheet), sheet)
+            return without_repeated_headers(
+                _source_frame(pd.read_excel(workbook, sheet_name=sheet), sheet)
+            )
     except Exception as exc:  # noqa: BLE001 - surfaced as a phase-level data error
         raise PXRFError(f"cannot read pXRF workbook {path.name}: {exc}") from exc
 
@@ -654,9 +680,6 @@ _UNIT_TABLE_ELEMENT = {"элемент", "element"}
 
 
 _UNIT_TABLE_UNIT = {"нэгж", "unit", "units"}
-
-
-# core.drilling.evidence still imports this name; it is the shared table, not a second one.
 
 
 def _declared_units(workbook) -> dict[str, str]:

@@ -50,10 +50,11 @@ def test_six_public_commands_and_registered_scientific_capabilities():
         "magnetics.inversions",
         "ip.process",
         "pxrf.process",
-        "drilling.plan",
+        "drilling.calculate",
         "drilling.depth",
         "interpretation.prospect-ranking",
     } <= operations
+    assert "drilling.plan" not in operations
 
 
 def test_export_preserves_science_native_references_and_original_seals(scientific_run, tmp_path):
