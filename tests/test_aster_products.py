@@ -1,10 +1,10 @@
 import numpy as np
 import pytest
-import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.core.remote_sensing.aster_products import read_products
 from mining_pipeline.core.remote_sensing.aster_spectral import spectral_indices
+from tests.helpers.rasters import write_raster
 
 
 def fixture(tmp_path):
@@ -23,8 +23,13 @@ def fixture(tmp_path):
         path = tmp_path / f"B{band}.tif"
         values = np.full((3, 3), i * 1000, "uint16")
         values[0, 0] = 65535
-        with rasterio.open(path, "w", **profile) as ds:
-            ds.write(values, 1)
+        write_raster(
+            path,
+            values,
+            crs=profile["crs"],
+            transform=profile["transform"],
+            nodata=profile["nodata"],
+        )
         bands[band] = {
             "path": str(path),
             "scale": 0.0001,

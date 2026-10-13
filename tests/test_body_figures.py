@@ -50,8 +50,8 @@ def _row(target_id: str = "B01-MVI-01") -> dict:
     }
 
 
-def test_the_body_archive_round_trips_the_cells_the_table_measured(tmp_path):
-    """What the figure draws must be the cell set the row was measured on, not a re-contour."""
+def test_the_body_archive_stores_the_cells_the_table_measured(tmp_path):
+    """The archive holds the cell set the row was measured on, not a re-contour."""
 
     from mining_pipeline.core.interpretation import target_geometry as tg
 
@@ -67,12 +67,10 @@ def test_the_body_archive_round_trips_the_cells_the_table_measured(tmp_path):
         masks={"B02-MVI-01": mask},
         lattices={"MAG_B02:MVI": (origin, 25.0, mask.shape)},
     )
-    cells = target_table.read_body_archive(archive)["B02-MVI-01"]
-    assert cells.cell == 25.0 and len(cells.points) == int(mask.sum())
-    xs, ys, zs = tg._axis_centres(origin, 25.0, mask.shape)
-    iz, iy, ix = np.nonzero(mask)
-    expected = np.column_stack((xs[ix], ys[iy], zs[iz]))
-    assert np.allclose(np.sort(cells.points, axis=0), np.sort(expected, axis=0))
+    with np.load(archive) as saved:
+        assert np.array_equal(saved["B02-MVI-01/ijk"], np.argwhere(mask))
+        assert tuple(saved["B02-MVI-01/origin"]) == origin
+        assert saved["B02-MVI-01/cell"].tolist() == [25.0]
 
 
 def test_scopes_are_read_from_the_target_id():

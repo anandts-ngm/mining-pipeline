@@ -11,6 +11,7 @@ from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.remote_sensing import aster_spectral
 from mining_pipeline.core.spatial.raster_writers import is_cog, write_index_raster
 from tests.helpers.aster import spectral_scene as spectral_scene
+from tests.helpers.rasters import write_raster
 
 
 def test_process_scene_embeds_radiance_and_reflectance_units_without_double_calibration(
@@ -120,20 +121,12 @@ def test_corrected_products_keep_provider_scaling_and_do_not_change_radiance_bas
             path = tmp_path / f"surface_{band}.tif"
             resolution = 30 if product == "AST_07XT" else 90
             size = 360 // resolution
-            with rasterio.open(
+            write_raster(
                 path,
-                "w",
-                driver="GTiff",
-                height=size,
-                width=size,
-                count=1,
-                dtype="uint16",
+                np.full((size, size), 1000 if product == "AST_07XT" else 9000, "uint16"),
                 crs="EPSG:32649",
                 transform=from_origin(600030, 5100030, resolution, resolution),
-            ) as dataset:
-                dataset.write(
-                    np.full((size, size), 1000 if product == "AST_07XT" else 9000, "uint16"), 1
-                )
+            )
             configs[band] = {
                 "path": str(path),
                 "scale": 0.0001,

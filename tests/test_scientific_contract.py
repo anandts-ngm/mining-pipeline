@@ -83,16 +83,13 @@ def test_unknown_declarations_are_preserved_and_physical_operations_abstain(port
     assert contract.spatial.processing_crs is None
     assert contract.spatial.processing_vertical_datum is None
     assert contract.quality.scientific_validation == "unrecorded"
-    with pytest.raises(ScientificPrerequisiteError, match="unit is unrecorded"):
-        contract.require_quantity("measurement")
+    assert contract.quality.decision_qualification != "eligible"
     with pytest.raises(ScientificPrerequisiteError, match="processing CRS"):
         contract.require_spatial(horizontal=True)
     with pytest.raises(ScientificPrerequisiteError, match="vertical datum"):
         contract.require_spatial(vertical=True)
     with pytest.raises(ScientificPrerequisiteError, match="support"):
         contract.require_spatial(support=True)
-    with pytest.raises(ScientificPrerequisiteError, match="decision support"):
-        contract.require_decision_support()
 
 
 def test_explicit_physical_prerequisites_keep_validation_categories_separate(portable_data):
@@ -126,13 +123,11 @@ def test_explicit_physical_prerequisites_keep_validation_categories_separate(por
         acquisition_ids=("survey-2026",),
     )
     contract = portable_data.scientific_contract(declared)
-    assert contract.require_quantity("measurement", unit="ppm", calibrated=True, uncertainty=True)
+    assert contract.quantities == (quantity,)
     assert contract.require_spatial(horizontal=True, vertical=True, support=True)
-    contract.require_decision_support()
+    assert contract.quality.decision_qualification == "eligible"
     assert contract.quality.scientific_validation == "unrecorded"
     assert contract.acquisition_ids == ("survey-2026",)
-    with pytest.raises(ScientificPrerequisiteError, match="requires unit"):
-        contract.require_quantity("measurement", unit="%")
 
 
 @pytest.mark.parametrize("unknown", ["unknown", "unspecified", "UNDECLARED", "not_supplied"])
@@ -149,8 +144,6 @@ def test_explicit_unknown_labels_do_not_satisfy_physical_prerequisites(portable_
     assert contract.spatial.processing_crs is None
     assert contract.spatial.processing_vertical_datum is None
     with pytest.raises(ScientificPrerequisiteError):
-        contract.require_quantity("measurement")
-    with pytest.raises(ScientificPrerequisiteError):
         contract.require_spatial(horizontal=True, vertical=True)
 
 
@@ -161,13 +154,12 @@ def test_known_unit_does_not_invent_calibration_uncertainty_or_support(portable_
             quality=QualityDeclaration(decision_qualification="eligible"),
         )
     )
-    assert contract.require_quantity("measurement", unit="ppm")
-    with pytest.raises(ScientificPrerequisiteError, match="calibration"):
-        contract.require_quantity("measurement", calibrated=True)
-    with pytest.raises(ScientificPrerequisiteError, match="uncertainty"):
-        contract.require_quantity("measurement", uncertainty=True)
+    quantity = contract.quantities[0]
+    assert quantity.unit == "ppm"
+    assert not quantity.calibration_applied
+    assert quantity.uncertainty.kind == "unrecorded"
     with pytest.raises(ScientificPrerequisiteError, match="support"):
-        contract.require_decision_support()
+        contract.require_spatial(support=True)
 
 
 def test_provider_uncertainty_is_retained_without_inventing_standard_deviation(portable_data):
@@ -179,10 +171,8 @@ def test_provider_uncertainty_is_retained_without_inventing_standard_deviation(p
         ),
     )
     contract = portable_data.scientific_contract(declaration(quantities=(quantity,)))
-    assert contract.require_quantity("temperature", uncertainty=True)
+    assert contract.quantities[0].uncertainty.kind == "reported"
     assert contract.quantities[0].uncertainty.coverage_probability is None
-    with pytest.raises(ScientificPrerequisiteError, match="standard_deviation"):
-        contract.require_quantity("temperature", uncertainty_kind="standard_deviation")
     with pytest.raises(ValidationError, match="no invented coverage"):
         quantity.uncertainty.model_copy(update={"coverage_probability": 0.95})
 

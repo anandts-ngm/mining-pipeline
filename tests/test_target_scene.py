@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.products import target_scene as ts
@@ -426,30 +425,3 @@ def test_bright_ground_is_not_mistaken_for_the_background():
     paper = np.full((4, 4, 3), (253, 253, 252), dtype="uint8")
     assert not ts._is_background(rock).any()
     assert ts._is_background(paper).all()
-
-
-def test_the_gis_mosaic_writes_background_as_nodata_not_white(tmp_path):
-    """A white rectangle in a GIS hides whatever is beneath it; nodata shows through."""
-
-    import numpy as np
-
-    bounds = (LEFT, TOP - 400.0, LEFT + 400.0, TOP)
-    previews = _preview_pair(tmp_path, "blk_B001", bounds, fill=(200, 150, 90))
-
-    destination, (width, height) = ts.write_preview_mosaic(
-        previews, tmp_path, tmp_path / "out" / "mosaic.tif", target_epsg=EPSG, cell_m=4.0
-    )
-    assert destination.is_file()
-    with rasterio.open(destination) as raster:
-        assert raster.crs.to_epsg() == EPSG
-        assert raster.nodata == 0
-        assert raster.overviews(1), "a display layer needs overviews to open quickly"
-        band = raster.read([1, 2, 3])
-        # The block sits where its master says, at the asked cell.
-        assert abs(raster.bounds.left - bounds[0]) < 8.0
-        assert abs(raster.res[0] - 4.0) < 1.0
-
-    rgb = np.transpose(band, (1, 2, 0))
-    painted = rgb.sum(axis=2) > 0
-    assert painted.any(), "nothing was written"
-    assert not ts._is_background(rgb)[painted].any(), "white background reached the raster"

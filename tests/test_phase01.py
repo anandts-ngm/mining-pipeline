@@ -151,10 +151,12 @@ def test_phase01_real_run(raw_archive):
     assert bgdf.iloc[0]["validation_status"] == "Historical only"
     assert bufgdf.iloc[0]["output_filename"] == buffer_files[0].name
 
-    from mining_pipeline.engine.workflows.boundary_validation import load_boundary_validation_record
+    from mining_pipeline.engine.workflows.boundary_validation import BoundaryValidationRecord
 
     validation_path = pdir / "03_CRS_Check" / f"{prefix}_Licence_Boundary_Validation_Record.json"
-    validation = load_boundary_validation_record(validation_path)
+    validation = BoundaryValidationRecord.model_validate_json(
+        validation_path.read_text(encoding="utf-8")
+    )
     assert validation.deterministic_status == "complete"
     assert validation.processing_run_id == ctx.run_id
     assert validation.source_run_id == ctx.run_id

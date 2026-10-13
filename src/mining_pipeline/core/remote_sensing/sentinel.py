@@ -420,12 +420,6 @@ def inspect_safe_archive(path: Path) -> SentinelSafeSource:
     )
 
 
-def discover_safe_archives(phase00_root: Path) -> tuple[Path, ...]:
-    """List potential SAFE sources for inventory only; discovery never grants authority."""
-
-    return tuple(sorted(Path(phase00_root).rglob("*.SAFE.zip")))
-
-
 def resolve_safe_archive(
     phase00_root: Path,
     relative_path: str,

@@ -12,8 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-# Sidecar suffixes recognised by the methodology. Order matters for matching the
-# longest (compound) suffix first.
+# Sidecar suffixes recognised by the methodology.
 SIDECAR_SUFFIXES: tuple[str, ...] = (
     ".terrain-source.json",
     ".terrain.json",
@@ -44,53 +43,11 @@ SIDECAR_SUFFIXES: tuple[str, ...] = (
     ".qmd",
 )
 
-# World-file suffix -> the image extension it belongs to.
-_WORLD_FILE_PARENT_EXT = {".tfw": ".tif", ".jgw": ".jpg", ".pgw": ".png"}
-
 
 def is_sidecar(path: str | Path) -> bool:
     """True if ``path``'s name ends with a known sidecar suffix."""
     name = Path(path).name.lower()
     return any(name.endswith(s) for s in SIDECAR_SUFFIXES)
-
-
-def sidecar_stem(path: str | Path) -> str:
-    """The shared stem a sidecar groups under.
-
-    ``X.tif.aux.xml -> 'X'``, ``X.tfw -> 'X'``, ``X.rpc -> 'X'``. For non-sidecars,
-    returns the plain stem.
-    """
-    name = Path(path).name
-    low = name.lower()
-    for suf in SIDECAR_SUFFIXES:
-        if low.endswith(suf):
-            base = name[: -len(suf)]
-            # ``.aux.xml`` / ``.ovr`` sit on top of the full raster name (X.tif.ovr),
-            # so strip a trailing image extension too.
-            return Path(base).stem if "." in base else base
-    return Path(name).stem
-
-
-def parent_filename(sidecar: str | Path) -> str | None:
-    """Best-effort parent filename for a sidecar, or ``None`` if not derivable.
-
-    World files map to a specific image extension; ``.aux.xml`` / ``.ovr`` strip
-    their own suffix to reveal the parent (e.g. ``X.tif.ovr`` -> ``X.tif``).
-    """
-    name = Path(sidecar).name
-    low = name.lower()
-    _, dot, ext = name.rpartition(".")
-    ext = "." + ext.lower() if dot else ""
-    if ext in _WORLD_FILE_PARENT_EXT:
-        return name[: -len(ext)] + _WORLD_FILE_PARENT_EXT[ext]
-    if low.endswith(".aux.xml"):
-        return name[: -len(".aux.xml")]
-    if low.endswith(".ovr"):
-        return name[: -len(".ovr")]
-    for suffix in (".terrain-source.json", ".terrain.json"):
-        if low.endswith(suffix):
-            return name[: -len(suffix)]
-    return None
 
 
 def find_sidecars(parent: Path) -> list[Path]:

@@ -306,7 +306,7 @@ def _preview_pair(root, block="block", *, crs="EPSG:32646", transform=None):
 @pytest.mark.parametrize(
     "mode", ["different_crs", "missing_crs", "rotated", "flipped", "mixed_crs"]
 )
-def test_public_preview_mosaic_rejects_unplaceable_master_before_output(tmp_path, mode):
+def test_public_preview_drape_rejects_unplaceable_master(tmp_path, mode):
     kwargs = {}
     if mode == "different_crs":
         kwargs = {"crs": "EPSG:4326", "transform": from_origin(92.99, 46.01, 0.000625, 0.000625)}
@@ -319,15 +319,9 @@ def test_public_preview_mosaic_rejects_unplaceable_master_before_output(tmp_path
     previews, masters = _preview_pair(tmp_path, **kwargs)
     if mode == "mixed_crs":
         _preview_pair(tmp_path, "other", crs="EPSG:32647")
-    destination = tmp_path / "existing.tif"
-    original = (masters / "block_ORTHO_MASTER.tif").read_bytes()
-    destination.write_bytes(original)
 
     with pytest.raises(ValueError, match="CRS|georeferencing|north-up"):
-        target_scene.write_preview_mosaic(
-            previews, masters, destination, target_epsg=32646, cell_m=4
-        )
-    assert destination.read_bytes() == original
+        target_scene.preview_drape(previews, masters, long_edge=32, target_epsg=32646)
 
 
 @pytest.mark.parametrize("target_epsg", [None, 32646])

@@ -315,7 +315,7 @@ def test_public_target_table_retains_loaded_zero_zone_lines_and_exact_local_mode
         for source in line["source_files"]:
             assert source["sha256"] == originals[Path(source["path"])]
     assert originals == {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in originals}
-    assert len(target_table._section_targets_for(inputs, prefix)) == 3
+    target_table._section_processing_for(inputs, prefix)
 
 
 @pytest.mark.parametrize(
@@ -410,7 +410,7 @@ def test_public_legacy_model_preserves_finite_section_values_without_complete_wo
     assert "IP line L1: loaded 4 finite model cell(s)" in text
     assert "Line L1: model/body alignment is unassessed" in text
     assert "Line L1: 0 finite model cell(s) inside this body" not in text
-    assert len(target_table._section_targets_for(inputs, prefix)) == 3
+    target_table._section_processing_for(inputs, prefix)
     assert originals == {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in originals}
 
 

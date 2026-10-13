@@ -42,11 +42,6 @@ class GridResult:
         cells = self.width * self.height
         return self.dtm_filled_cells / cells if cells else 0.0
 
-    @property
-    def dsm_coverage(self) -> float:
-        cells = self.width * self.height
-        return self.dsm_filled_cells / cells if cells else 0.0
-
 
 def _snapped_bounds(minimum: float, maximum: float, resolution: float) -> tuple[float, float]:
     """Expand an extent to whole multiples of the cell size.

@@ -252,51 +252,6 @@ def _georeference_record() -> BaseModel:
     )
 
 
-def _georeference_review() -> BaseModel:
-    from mining_pipeline.core.spatial.georeference import (
-        GeoreferenceRecord,
-        GeoreferenceReviewAttestation,
-        GeoreferenceReviewDecision,
-        GeoreferenceReviewerRole,
-    )
-
-    record = _georeference_record()
-    assert isinstance(record, GeoreferenceRecord)
-    return GeoreferenceReviewAttestation.create(
-        record_id=record.record_id,
-        record_file_sha256=_hex("9"),
-        source_sha256=record.source.sha256,
-        derivative_sha256=record.derivative.sha256,
-        processing_run_id=record.processing_run_id,
-        reviewer="Reviewer",
-        reviewer_role=GeoreferenceReviewerRole.GEOSPATIAL_REVIEWER,
-        reviewer_authorization_id="AUTH-1",
-        reviewed_at=NOW,
-        decision=GeoreferenceReviewDecision.ACCEPTED,
-        rationale="Aligned with the base map",
-        visual_alignment_findings=("Roads align",),
-    )
-
-
-def _georeference_acceptance() -> BaseModel:
-    from mining_pipeline.core.spatial.georeference import (
-        GeoreferenceAcceptanceRecord,
-        GeoreferenceRecord,
-    )
-
-    record = _georeference_record()
-    assert isinstance(record, GeoreferenceRecord)
-    return GeoreferenceAcceptanceRecord.create(
-        record_id=record.record_id,
-        record_file_sha256=_hex("9"),
-        processing_run_id=record.processing_run_id,
-        source=record.source,
-        derivative=record.derivative,
-        accepted_attestation_ids=(_hex("a"), _hex("b")),
-        accepted_at=NOW,
-    )
-
-
 def _aster(format_version: str) -> BaseModel:
     from mining_pipeline.core.datasets.sealed_records import FileIdentity
     from mining_pipeline.core.remote_sensing.aster_readiness import (
@@ -547,8 +502,6 @@ BUILDERS = {
     "boundary_validation": (_boundary_validation, "validation_id"),
     "local_intake": (_local_intake, "authority_id"),
     "georeference_record": (_georeference_record, "record_id"),
-    "georeference_review": (_georeference_review, "attestation_id"),
-    "georeference_acceptance": (_georeference_acceptance, "acceptance_id"),
     "aster_1_1_0": (lambda: _aster("1.1.0"), "readiness_id"),
     "aster_1_0_0": (lambda: _aster("1.0.0"), "readiness_id"),
     "deposit_assessment_1_1_0": (lambda: _deposit_assessment("1.1.0"), "assessment_id"),
@@ -597,17 +550,9 @@ PINNED: dict[str, tuple[str, str]] = {
         "655f43d9ce2aca0c3f3c8a13ae53e0a6a74589975608992f189579c64af25b06",
         "ebf1606fa359c41d0c67760c8df57cb18a02d021788f395abb05c542c7d983f1",
     ),
-    "georeference_acceptance": (
-        "7e5865b65e564a7d55fd5c83314dd7c140e0b4dc483dace29ce5a3a9960d8fa8",
-        "950757ca520b4ab0e3e5de2d5a97e9583cd0db4da04bcdb47209d0822458c5cb",
-    ),
     "georeference_record": (
         "a5d0f0192a18fb05c59917f7974bb9484563765dcc2e34d62c6c364a07dfc8c6",
         "00469fb6b049946fa6ab20faa0cb544b3f689c37c9970dd32275be45d015ceaf",
-    ),
-    "georeference_review": (
-        "35f405c482172dfbb5f197fd899eb73337f6e39ba8c93833fc4d78f1b2f168eb",
-        "6fecb6dfd2ed78315b84553a27d3b507334e0f7c32d8ac223eae435505d854c0",
     ),
     "local_intake": (
         "a5b84bf84d18f65b82a2dca754c7ec19566b6574e9d35f00090a1bb95b410eb2",
@@ -670,17 +615,17 @@ def test_aster_1_0_0_identity_excludes_the_later_output_count() -> None:
 
 
 def test_load_rejects_duplicate_json_keys(tmp_path: Path) -> None:
-    from mining_pipeline.core.datasets.source_traceability import (
-        Phase03SourceTraceError,
-        load_phase03_source_traceability,
-    )
+    from mining_pipeline.core.datasets.sealed_records import load_record
+    from mining_pipeline.core.datasets.source_traceability import Phase03SourceTraceability
 
     record = _source_traceability()
     text = record.model_dump_json(indent=2)
     path = tmp_path / "record.json"
     path.write_text(text[:-1] + ', "component": "x"\n}', encoding="utf-8")
-    with pytest.raises(Phase03SourceTraceError, match="record is invalid"):
-        load_phase03_source_traceability(path)
+    with pytest.raises(RuntimeError, match="record is invalid"):
+        load_record(
+            path, Phase03SourceTraceability, error=RuntimeError, message="record is invalid"
+        )
 
 
 def test_write_once_records_keep_identical_files_and_refuse_different_ones(tmp_path: Path) -> None:

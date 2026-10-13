@@ -75,14 +75,20 @@ def require_browser(purpose: str) -> str:
 
 
 def run_node(
-    node: str, tmp_path: Path, script: str, *, name: str = "checks.cjs", timeout: float = 20
+    node: str,
+    tmp_path: Path,
+    script: str,
+    *,
+    name: str = "checks.cjs",
+    timeout: float = 20,
+    syntax_only: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``script`` and fail with its output unless Node exits cleanly."""
+    """Run ``script`` (or only parse it) and fail with its output unless Node exits cleanly."""
 
     path = tmp_path / name
     path.write_text(script, encoding="utf8")
     result = subprocess.run(
-        [node, str(path)],
+        [node, *(["--check"] if syntax_only else []), str(path)],
         capture_output=True,
         text=True,
         timeout=timeout,

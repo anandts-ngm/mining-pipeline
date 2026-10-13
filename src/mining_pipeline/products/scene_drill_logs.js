@@ -158,10 +158,10 @@ const SceneDrillLogs = (() => {
             if(!data.channels.length)return;
             const label=document.createElement('label');label.textContent='Drillhole log channel';
             const selector=document.createElement('select');selector.id='drill-log-channel';selector.style.cssText='width:100%;background:#1c2630;color:inherit;padding:5px';
-            for(const c of [{key:'',label:'Hole status'},...data.channels]){const option=document.createElement('option');option.value=c.key;option.textContent=SceneInspection.translate(c.label)+(c.unit?' ('+c.unit+')':'');selector.append(option);}
+            for(const c of [{key:'',label:'Hole status'},...data.channels]){const option=document.createElement('option');option.value=c.key;option.textContent=SceneInspection.value(c.label)+(c.unit?' ('+c.unit+')':'');selector.append(option);}
             selector.value=active;label.append(selector);parent.append(label);
             const legend=document.createElement('div');legend.id='drill-log-legend';legend.style.cssText='font-size:11px;margin:6px 0;line-height:1.4';parent.append(legend);
-            const swatch=(c,text,container=legend)=>{const row=document.createElement('div'), sw=document.createElement('span');sw.className='sw';sw.style.background=css(c);row.append(sw,document.createTextNode(SceneInspection.translate(text)));container.append(row);};
+            const swatch=(c,text,container=legend)=>{const row=document.createElement('div'), sw=document.createElement('span');sw.className='sw';sw.style.background=css(c);row.append(sw,document.createTextNode(SceneInspection.value(text)));container.append(row);};
             function update(){
                 legend.replaceChildren();const c=data.channels.find(c=>c.key===active);
                 if(c?.type==='numeric'&&c.minimum!=null){

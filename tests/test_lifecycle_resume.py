@@ -12,31 +12,13 @@ from mining_pipeline.core.datasets.evidence import (
     EvidenceRole,
     PhaseEvidenceProduct,
 )
-from mining_pipeline.core.qaqc import Decision, new_report
 from mining_pipeline.engine.storage.evidence_manifest import (
     EvidenceAuthorityResolver,
     register_pipeline_evidence,
 )
 from mining_pipeline.phases.base import Phase, PhaseResult
 from mining_pipeline.pipeline import ResumeError, run_pipeline
-
-
-def _use_literal_phases(monkeypatch, *phases: Phase) -> None:
-    import mining_pipeline.pipeline as pipeline_module
-
-    original = pipeline_module.build_registry
-    replacements = {phase.id: phase for phase in phases}
-    monkeypatch.setattr(
-        pipeline_module,
-        "build_registry",
-        lambda ids: [replacements.get(phase.id, phase) for phase in original(ids)],
-    )
-
-
-def _passing_report(phase: Phase):
-    report = new_report(phase.id, phase.name)
-    report.add("Literal fixture", "Independent known output.", decision=Decision.PASS)
-    return report
+from tests.helpers.runs import passing_report, use_literal_phases
 
 
 class LiteralSupportLayer(Phase):
@@ -66,7 +48,7 @@ class LiteralSupportLayer(Phase):
         return result
 
     def qaqc(self, ctx):
-        return _passing_report(self)
+        return passing_report(self, detail="Independent known output.")
 
 
 class InterruptedPhase(Phase):
@@ -87,7 +69,7 @@ class InterruptedPhase(Phase):
         return PhaseResult(self.id, outputs=[output])
 
     def qaqc(self, ctx):
-        return _passing_report(self)
+        return passing_report(self, detail="Independent known output.")
 
 
 def _resolver(config) -> EvidenceAuthorityResolver:
@@ -144,7 +126,7 @@ def test_resume_is_refused_for_a_run_bound_by_the_evidence_catalogue(raw_archive
         run_pipeline(config, register, only=["00", "01"], run_id=source.run_id, resume=True)
 
     assert manifest_path.read_bytes() == recorded
-    assert _resolver(config).discover_eligible(["03"]) == (evidence.manifest_id,)
+    assert _resolver(config).discover(["03"]).selected == (evidence.manifest_id,)
 
 
 def test_resume_reuses_the_recorded_evidence_selection(raw_archive, monkeypatch):
@@ -152,7 +134,7 @@ def test_resume_reuses_the_recorded_evidence_selection(raw_archive, monkeypatch)
     source = run_pipeline(config, register, only=["00", "01"])
     selected = _register_boundary(config, source)
     InterruptedPhase.attempts = 0
-    _use_literal_phases(monkeypatch, InterruptedPhase())
+    use_literal_phases(monkeypatch, InterruptedPhase())
     inputs = {"00": source.run_id, "01": source.run_id}
     interrupted = run_pipeline(config, register, only=["03"], input_phase_runs=inputs)
     assert interrupted.phases[0].status == "error"
@@ -180,14 +162,14 @@ def test_resume_registers_evidence_declared_by_an_earlier_attempt(raw_archive, m
     config, register, _raw = raw_archive
     source = run_pipeline(config, register, only=["00", "01"])
     InterruptedPhase.attempts = 0
-    _use_literal_phases(monkeypatch, LiteralSupportLayer(), InterruptedPhase())
+    use_literal_phases(monkeypatch, LiteralSupportLayer(), InterruptedPhase())
     register_evidence = pipeline_module._register_phase_evidence
     # The first attempt stops before its catalogue registration, as a killed process would.
     monkeypatch.setattr(pipeline_module, "_register_phase_evidence", lambda **_kwargs: None)
     inputs = {"00": source.run_id, "01": source.run_id}
     interrupted = run_pipeline(config, register, only=["02", "03"], input_phase_runs=inputs)
     assert [phase.status for phase in interrupted.phases] == ["ok", "error"]
-    assert _resolver(config).discover_eligible(["03"]) == ()
+    assert _resolver(config).discover(["03"]).selected == ()
     monkeypatch.setattr(pipeline_module, "_register_phase_evidence", register_evidence)
 
     resumed = run_pipeline(
@@ -201,7 +183,7 @@ def test_resume_registers_evidence_declared_by_an_earlier_attempt(raw_archive, m
 
     assert not resumed.error, resumed.error
     resolver = _resolver(config)
-    discovered = resolver.resolve_selected(resolver.discover_eligible(["03"]))
+    discovered = resolver.resolve_selected(resolver.discover(["03"]).selected)
     assert [(item.record.source_run_id, item.record.artifact_path) for item in discovered] == [
         (interrupted.run_id, "phases/02/support.gpkg")
     ]

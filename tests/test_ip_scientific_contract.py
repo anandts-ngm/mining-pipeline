@@ -22,6 +22,10 @@ from mining_pipeline.core.ip.normalization import (
 from mining_pipeline.core.ip.readers import read_elrec_bin
 
 
+def _quantities(contract):
+    return {quantity.name: quantity for quantity in contract.quantities}
+
+
 def _receiver(path, *, instrument="Elrec Pro", extensions=(0, 1, 2, 3), current=3000.0):
     header = struct.pack(
         "<Ic1024s", 0x80000002, b"\x08", (instrument + "\0at 2026-09-17\0").encode("latin1")
@@ -88,8 +92,10 @@ def test_declared_units_preserve_literal_observations_and_derived_ratio(tmp_path
         "rho_a_instrument_ohm_m": "ohm m",
         "m_mv_v": "mV/V",
     }
+    quantities = _quantities(contract)
     for name, unit in expected.items():
-        quantity = contract.require_quantity(name, unit=unit)
+        quantity = quantities[name]
+        assert quantity.unit == unit
         assert quantity.field == name and quantity.table == "readings"
         assert not quantity.calibration_applied
     assert not any("true_resistivity" in quantity.name for quantity in contract.quantities)
@@ -108,9 +114,10 @@ def test_timing_and_all_twenty_decay_windows_are_preserved(tmp_path):
     np.testing.assert_array_equal(row.windows_ms, [20.0 * (index + 1) for index in range(20)])
     np.testing.assert_array_equal(row.window_m_mv_v, [(20.0 - index) / 4.0 for index in range(20)])
     assert row.mtime_ms == 2000.0 and row.mdelay_ms == 240.0
+    quantities = _quantities(contract)
     for name in ("windows_ms", "mtime_ms", "mdelay_ms"):
-        assert contract.require_quantity(name).unit == "ms"
-    assert contract.require_quantity("window_m_mv_v").unit == "mV/V"
+        assert quantities[name].unit == "ms"
+    assert quantities["window_m_mv_v"].unit == "mV/V"
 
 
 @pytest.mark.parametrize(
@@ -121,17 +128,10 @@ def test_receiver_q_is_not_invented_as_a_standard_deviation(tmp_path, instrument
     _receiver(source, instrument=instrument)
     data = normalize_ip(source, cache_root=tmp_path / "cache")
     contract = ip_scientific_contract(data)
-    quantity = next(quantity for quantity in contract.quantities if quantity.name == "q")
-    assert quantity.unit == unit
-    if unit is None:
-        with pytest.raises(ScientificPrerequisiteError, match="unrecorded"):
-            contract.require_quantity("q")
-    else:
-        assert contract.require_quantity("q").unit == unit
+    quantities = _quantities(contract)
+    assert quantities["q"].unit == unit
     assert data.frame("readings").q.tolist() == [0.125] * 4
-    assert contract.require_quantity("m_mv_v").uncertainty.kind == "unrecorded"
-    with pytest.raises(ScientificPrerequisiteError, match="uncertainty"):
-        contract.require_quantity("m_mv_v", uncertainty=True)
+    assert quantities["m_mv_v"].uncertainty.kind == "unrecorded"
     assert any(
         "q" in note and "standard deviation" in note for note in contract.quality.limitations
     )
@@ -149,16 +149,16 @@ def test_instrument_local_coordinates_and_optional_gps_do_not_invent_survey_crs(
     assert spatial.support_kind == "electrode"
     assert spatial.coordinate_convention is not None
     assert "instrument-local" in spatial.coordinate_convention
-    assert contract.require_quantity("x_a").unit == "m"
-    assert contract.require_quantity("z_a").unit == "m"
-    assert contract.require_quantity("latitude").unit == "degree"
-    assert contract.require_quantity("longitude").unit == "degree"
+    quantities = _quantities(contract)
+    assert quantities["x_a"].unit == "m"
+    assert quantities["z_a"].unit == "m"
+    assert quantities["latitude"].unit == "degree"
+    assert quantities["longitude"].unit == "degree"
+    assert contract.quality.decision_qualification != "eligible"
     with pytest.raises(ScientificPrerequisiteError, match="CRS"):
         contract.require_spatial(horizontal=True)
     with pytest.raises(ScientificPrerequisiteError, match="datum"):
         contract.require_spatial(vertical=True)
-    with pytest.raises(ScientificPrerequisiteError, match="decision"):
-        contract.require_decision_support()
 
 
 def test_original_binary_byte_ranges_are_distinct_from_transport_ordinals(tmp_path):

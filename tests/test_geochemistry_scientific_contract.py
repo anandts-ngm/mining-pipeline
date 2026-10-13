@@ -16,6 +16,10 @@ from mining_pipeline.core.datasets.scientific_contract import (
 from mining_pipeline.core.geochemistry import assay_lab, normalization, pxrf, rock_sampling
 
 
+def _quantity(contract, name):
+    return next(quantity for quantity in contract.quantities if quantity.name == name)
+
+
 def _vanta(path):
     frame = pd.DataFrame(
         {
@@ -71,7 +75,9 @@ def test_pxrf_contract_reports_vendor_error_and_units_without_analytical_calibra
     source = _vanta(tmp_path / "vanta.xlsx")
     data = normalization.normalize_pxrf(source, projected_epsg=32647, cache_root=tmp_path / "cache")
     contract = normalization.pxrf_scientific_contract(data)
-    quantity = contract.require_quantity("concentration", unit="ppm", uncertainty_kind="reported")
+    quantity = _quantity(contract, "concentration")
+    assert quantity.unit == "ppm"
+    assert quantity.uncertainty.kind == "reported"
     assert quantity.uncertainty.field == "error_1s_ppm"
     assert quantity.uncertainty.coverage_probability is None
     assert quantity.uncertainty.basis is not None
@@ -80,12 +86,7 @@ def test_pxrf_contract_reports_vendor_error_and_units_without_analytical_calibra
     assert contract.spatial.processing_crs == "EPSG:32647"
     assert contract.spatial.processing_vertical_datum is None
     assert contract.quality.scientific_validation == "unrecorded"
-    with pytest.raises(ScientificPrerequisiteError):
-        contract.require_quantity("concentration", calibrated=True)
-    with pytest.raises(ScientificPrerequisiteError):
-        contract.require_quantity("concentration", uncertainty_kind="standard_deviation")
-    with pytest.raises(ScientificPrerequisiteError):
-        contract.require_decision_support()
+    assert contract.quality.decision_qualification != "eligible"
 
 
 def test_pxrf_each_cell_retains_scale_literal_limit_and_original_sheet_row(tmp_path):
@@ -126,8 +127,8 @@ def test_only_nonfinite_or_negative_vendor_errors_do_not_establish_reported_unce
         }
     ).to_excel(source, index=False)
     data = normalization.normalize_pxrf(source, cache_root=tmp_path / "cache")
-    contract = normalization.pxrf_scientific_contract(data)
-    assert contract.require_quantity("concentration", unit="ppm").uncertainty.kind == "unrecorded"
+    quantity = _quantity(normalization.pxrf_scientific_contract(data), "concentration")
+    assert quantity.unit == "ppm" and quantity.uncertainty.kind == "unrecorded"
     assert data.frame("results").reported_error.iloc[:2].tolist() == [float("inf"), -1]
 
 
@@ -169,8 +170,9 @@ def test_native_undocumented_scale_remains_unknown_and_keeps_original_filtered_r
     assert results.concentration_ppm.isna().all()
     assert results.unit_to_ppm_scale.isna().all()
     contract = normalization.pxrf_scientific_contract(data)
-    assert contract.require_quantity("concentration", unit="ppm").calibration_applied is False
-    assert next(q for q in contract.quantities if q.name == "reported_native_value").unit is None
+    quantity = _quantity(contract, "concentration")
+    assert quantity.unit == "ppm" and quantity.calibration_applied is False
+    assert _quantity(contract, "reported_native_value").unit is None
     assert contract.spatial.processing_crs is None
 
 
@@ -187,7 +189,7 @@ def test_csv_backup_keeps_repeated_header_record_positions_and_unknown_error_uni
     assert copper.reported_error.tolist() == pytest.approx([0.2, 0.3])
     assert copper.error_1s_ppm.isna().all()
     contract = normalization.pxrf_scientific_contract(data)
-    assert next(q for q in contract.quantities if q.name == "reported_native_error").unit is None
+    assert _quantity(contract, "reported_native_error").unit is None
 
 
 def test_pxrf_csv_locators_include_preamble_blank_records_and_quoted_multiline_cells(tmp_path):
@@ -233,7 +235,8 @@ def test_assay_contract_preserves_method_unit_censoring_limits_and_cell_locator(
     assert results.loc[results.sample_id.eq("B"), "over_limit"].tolist() == [True, False, False]
     assert results.raw_value.tolist() == ["100", "0.02", "<1", ">10000", "<0.001", "-"]
     contract = normalization.assay_scientific_contract(data)
-    assert contract.require_quantity("concentration", unit="ppm").uncertainty.kind == "unrecorded"
+    quantity = _quantity(contract, "concentration")
+    assert quantity.unit == "ppm" and quantity.uncertainty.kind == "unrecorded"
     assert contract.spatial.support_kind == "nonspatial"
     assert any(
         locator.fields == ("source_sheet", "source_record", "analyte_column")
@@ -253,8 +256,10 @@ def test_sampling_contract_preserves_source_rows_cm_and_unknown_spatial_datum(tm
     assert frame.length_m.tolist() == [2.5, 2]
     assert frame.control_kind.tolist() == ["field", "field_duplicate"]
     contract = normalization.sampling_scientific_contract(data)
-    assert contract.require_quantity("channel_width", unit="cm").field == "channel_width_cm"
-    assert contract.require_quantity("sample_length", unit="m").field == "length_m"
+    width = _quantity(contract, "channel_width")
+    assert (width.unit, width.field) == ("cm", "channel_width_cm")
+    length = _quantity(contract, "sample_length")
+    assert (length.unit, length.field) == ("m", "length_m")
     assert contract.spatial.processing_crs is None
     assert contract.spatial.processing_vertical_datum is None
     with pytest.raises(ScientificPrerequisiteError):

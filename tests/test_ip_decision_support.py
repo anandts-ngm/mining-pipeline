@@ -213,7 +213,8 @@ def test_section_targets_carry_each_lines_own_fit_state_and_resolve_any_line_id(
         },
     )
 
-    targets, cells, geometry = target_table._section_targets_for(root, PREFIX)
+    processing = target_table._section_processing_for(root, PREFIX)
+    targets, cells, geometry = processing.targets, processing.cells, processing.geometry
 
     by_line = {line: [t for t in targets if t.line_id == line] for line in ("ZN-L8", "ZN L9")}
     assert all(by_line.values()), "every delivered line yields its zone"
@@ -435,7 +436,8 @@ def test_section_support_fraction_uses_the_recorded_threshold(tmp_path):
     root = _write_section_collection(
         tmp_path / "deliverables", {"L1": ("L1", _metadata(), 5_000_000.0, 0.3)}
     )
-    targets, cells, _geometry = target_table._section_targets_for(root, PREFIX)
+    processing = target_table._section_processing_for(root, PREFIX)
+    targets, cells = processing.targets, processing.cells
     assert targets and all(target.doi_constrained_fraction == 1.0 for target in targets)
     assert all(frame["decision_supported"].all() for frame in cells.values())
 
@@ -563,7 +565,8 @@ def test_2d_ip_invalid_recorded_doi_threshold_is_truthfully_unassessed(tmp_path,
     root = _write_section_collection(
         tmp_path / "deliverables", {"L1": ("L1", metadata, 5_000_000.0, 0.1)}
     )
-    targets, cells, _geometry = target_table._section_targets_for(root, PREFIX)
+    processing = target_table._section_processing_for(root, PREFIX)
+    targets, cells = processing.targets, processing.cells
     assert targets
     assert all(
         target.decision_use == "diagnostic_only" and np.isnan(target.doi_constrained_fraction)
@@ -579,7 +582,8 @@ def test_legacy_resistivity_doi_does_not_claim_ip_zone_depth_support(tmp_path):
     root = _write_section_collection(
         tmp_path / "deliverables", {"L1": ("L1", metadata, 5_000_000.0, 0.1)}
     )
-    targets, cells, _geometry = target_table._section_targets_for(root, PREFIX)
+    processing = target_table._section_processing_for(root, PREFIX)
+    targets, cells = processing.targets, processing.cells
     assert targets
     assert all(
         target.doi_state == "resistivity_only" and np.isnan(target.doi_constrained_fraction)

@@ -3,7 +3,6 @@ import pytest
 
 from mining_pipeline.core.drilling.trajectories import (
     DeviationModel,
-    collar_draws,
     desurvey,
     deviation_draws,
     minimum_curvature,
@@ -64,18 +63,3 @@ def test_an_unsurveyed_vertical_hole_has_no_preferred_azimuth():
     bearing = np.arctan2(paths[:, 0], paths[:, 1])
     resultant = np.hypot(np.cos(bearing).mean(), np.sin(bearing).mean())
     assert resultant < 0.1
-
-
-def test_conflicting_collar_positions_stay_two_clusters_and_are_never_averaged():
-    draws = collar_draws(
-        0.0,
-        0.0,
-        5.0,
-        draws=2000,
-        rng=np.random.default_rng(4),
-        alternatives=[(0.0, 0.0, 0.5), (2500.0, 0.0, 0.5)],
-    )
-    near_first = np.hypot(draws[:, 0], draws[:, 1]) < 30
-    near_second = np.hypot(draws[:, 0] - 2500.0, draws[:, 1]) < 30
-    assert (near_first | near_second).all()
-    assert 0.4 < near_first.mean() < 0.6

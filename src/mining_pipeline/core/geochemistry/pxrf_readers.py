@@ -305,26 +305,6 @@ class VantaExport:
             {"control_kind": counts.index, "readings": counts.to_numpy()}
         ).sort_values("control_kind", ignore_index=True)
 
-    def detection_summary(self) -> pd.DataFrame:
-        """Per element: how much of the column is real signal rather than an absence."""
-
-        summary = (
-            self.results.groupby("element", sort=True)
-            .agg(
-                readings=("concentration_ppm", "size"),
-                censored=("censored", "sum"),
-                missing=("missing", "sum"),
-                median_detection_limit_ppm=("detection_limit_ppm", "median"),
-                max_ppm=("concentration_ppm", "max"),
-            )
-            .reset_index()
-        )
-        reported = summary["readings"] - summary["missing"]
-        summary["detected_fraction"] = (reported - summary["censored"]) / reported.where(
-            reported > 0
-        )
-        return summary
-
 
 def _coordinates(readings, projected_epsg: int | None):
     """Populate ``coordinate_source`` and prefer projected coordinates over instrument lat/lon.

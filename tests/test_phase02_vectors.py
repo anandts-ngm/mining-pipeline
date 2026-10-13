@@ -23,23 +23,17 @@ from mining_pipeline.phases.base import RunContext
 from mining_pipeline.phases.phase00_archive import Phase00Archive
 from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
 from mining_pipeline.phases.phase02_remote_sensing import Phase02RemoteSensing
+from tests.helpers.rasters import write_raster
 
 
 def _write_raster(path, arr, *, res=12.5, epsg=32647, nodata=None):
-    profile = {
-        "driver": "GTiff",
-        "height": arr.shape[0],
-        "width": arr.shape[1],
-        "count": 1,
-        "dtype": arr.dtype.name,
-        "crs": f"EPSG:{epsg}",
-        "transform": from_origin(300000, 5100000, res, res),
-    }
-    if nodata is not None:
-        profile["nodata"] = nodata
-    with rasterio.open(path, "w", **profile) as ds:
-        ds.write(arr, 1)
-    return path
+    return write_raster(
+        path,
+        arr,
+        crs=f"EPSG:{epsg}",
+        transform=from_origin(300000, 5100000, res, res),
+        nodata=nodata,
+    )
 
 
 def _skimage_missing() -> bool:

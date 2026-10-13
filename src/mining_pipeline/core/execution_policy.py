@@ -482,17 +482,6 @@ def validate_authorizations_for_run(
             claims[key] = record.authorization_id
 
 
-def phase_gate_subject(phase_id: str, control_id: str) -> str:
-    """Return the stable subject for one explicitly classified gate control."""
-
-    if (
-        re.fullmatch(r"(?:0[0-9]|1[01]|99)", phase_id) is None
-        or re.fullmatch(r"OPERATIONAL-EXCEPTION-[A-Z0-9-]+", control_id) is None
-    ):
-        raise ExecutionPolicyError("operational-exception control identity is invalid")
-    return f"phase-gate:{phase_id}:{control_id}"
-
-
 def legacy_execution_mode(phase_id: str, *, dry_run: bool = False) -> ExecutionMode:
     if dry_run:
         return ExecutionMode.SCAFFOLD

@@ -26,7 +26,6 @@ from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.core.spatial import raster_writers, vrt_mosaic
 from mining_pipeline.core.terrain import dem
 
-_BLOCK = re.compile(r"^B(\d+)(?:_|$)", re.IGNORECASE)
 _BLOCK_IN_FILE = re.compile(r"(?:^|[_-])B(\d+)(?:[_-]|\.|$)", re.IGNORECASE)
 _IGNORED_NAMES = {"desktop.ini", "thumbs.db"}
 
@@ -1484,84 +1483,6 @@ def _write_terrain_cog(call: tuple[Path, Path, str | None, str]) -> Path:
         overview_resampling="AVERAGE",
         num_threads=num_threads,
     )
-
-
-def write_terrain_products(
-    source_dem: Path,
-    *,
-    dtm_output: Path,
-    hillshade_output: Path,
-    slope_output: Path,
-) -> tuple[Path, Path, Path]:
-    """Create a COG DTM plus bounded-memory hillshade and slope COGs."""
-
-    import rasterio
-    from rasterio.windows import Window
-
-    source_dem = Path(source_dem)
-    with rasterio.open(source_dem) as source:
-        predictor = raster_writers.predictor_for(source.dtypes[0])
-    raster_writers.write_cog(
-        source_dem,
-        dtm_output,
-        compress="DEFLATE",
-        predictor=predictor,
-        overview_resampling="AVERAGE",
-    )
-    with (
-        rasterio.open(source_dem) as source,
-        tempfile.TemporaryDirectory(prefix="p05-terrain-") as temp,
-    ):
-        profile = source.profile.copy()
-        profile.update(driver="GTiff", count=1)
-        _apply_tiling(profile, source.width, source.height)
-        plain_hillshade = Path(temp) / "hillshade.tif"
-        plain_slope = Path(temp) / "slope.tif"
-        hillshade_profile = dict(profile, dtype="uint8", nodata=0, compress="DEFLATE")
-        slope_profile = dict(
-            profile, dtype="float32", nodata=-9999.0, compress="DEFLATE", predictor=3
-        )
-        with (
-            rasterio.open(plain_hillshade, "w", **hillshade_profile) as hillshade_target,
-            rasterio.open(plain_slope, "w", **slope_profile) as slope_target,
-        ):
-            slope_target.set_band_unit(1, "degree")
-            for target in (hillshade_target, slope_target):
-                target.update_tags(
-                    source_raster_contract=raster_writers.source_contract(source),
-                    terrain_support="complete_neighborhood",
-                    support_radius_pixels=1,
-                )
-            valid_count = 0
-            for _index, window in source.block_windows(1):
-                padded = Window(
-                    window.col_off - 1,  # ty: ignore[too-many-positional-arguments]
-                    window.row_off - 1,
-                    window.width + 2,
-                    window.height + 2,
-                )
-                values = raster_writers.read_elevation(source, window=padded, boundless=True)
-                hs = dem.hillshade(values, source.res[0], source.res[1])[1:-1, 1:-1]
-                sl = dem.slope_degrees(values, source.res[0], source.res[1])[1:-1, 1:-1]
-                raster_writers.write_masked(hillshade_target, hs, window=window)
-                raster_writers.write_masked(slope_target, sl, window=window)
-                valid_count += int(sl.count())
-            for target in (hillshade_target, slope_target):
-                target.update_tags(valid_output_cells=valid_count)
-        raster_writers.write_cog(
-            plain_hillshade,
-            hillshade_output,
-            compress="DEFLATE",
-            overview_resampling="AVERAGE",
-        )
-        raster_writers.write_cog(
-            plain_slope,
-            slope_output,
-            compress="DEFLATE",
-            predictor="3",
-            overview_resampling="AVERAGE",
-        )
-    return dtm_output, hillshade_output, slope_output
 
 
 def _numbered_child(root: Path, number: int) -> Path | None:

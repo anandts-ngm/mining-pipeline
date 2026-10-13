@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 import numpy as np
 import pytest
 from pydantic import ValidationError
@@ -14,13 +12,10 @@ from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.datasets.sealed_records import FileIdentity
 from mining_pipeline.core.remote_sensing.aster_readiness import (
     AsterRasterValidation,
-    AsterReadinessError,
     AsterReadinessRecord,
     AsterReadinessStatus,
     AsterSubdatasetInspection,
-    load_aster_readiness_record,
     validate_aster_readiness,
-    verify_aster_readiness_files,
     write_aster_readiness_record,
 )
 from tests.helpers.rasters import write_raster as _write_test_raster
@@ -57,12 +52,7 @@ def test_unavailable_record_still_binds_exact_hdf_bytes(tmp_path) -> None:
     assert not record.source_opened
     assert "HDF4-capable gdalinfo is unavailable." in record.findings
     path = write_aster_readiness_record(record, phase_root / "readiness.json")
-    assert load_aster_readiness_record(path) == record
-    verify_aster_readiness_files(
-        record,
-        source_phase_root=source_root,
-        phase_root=phase_root,
-    )
+    assert AsterReadinessRecord.model_validate_json(path.read_text(encoding="utf-8")) == record
 
 
 def test_ready_record_requires_subdatasets_geolocation_and_valid_output(tmp_path) -> None:
@@ -133,38 +123,3 @@ def test_ready_record_requires_subdatasets_geolocation_and_valid_output(tmp_path
     )
     with pytest.raises(ValidationError, match="status does not match"):
         AsterReadinessRecord.model_validate(changed)
-
-
-def test_readiness_file_mutation_and_duplicate_json_keys_fail_closed(tmp_path) -> None:
-    source_root = tmp_path / "source"
-    phase_root = tmp_path / "phase02"
-    source = source_root / "ASTER" / "scene.hdf"
-    source.parent.mkdir(parents=True)
-    phase_root.mkdir()
-    source.write_bytes(b"synthetic-hdf")
-    record = validate_aster_readiness(
-        source_run_id="source-run",
-        processing_run_id="processing-run",
-        source_phase_root=source_root,
-        source_path=source,
-        phase_root=phase_root,
-        target_epsg=32647,
-        gdalwarp=None,
-    )
-    source.write_bytes(b"changed")
-    with pytest.raises(AsterReadinessError, match="bytes changed"):
-        verify_aster_readiness_files(
-            record,
-            source_phase_root=source_root,
-            phase_root=phase_root,
-        )
-
-    duplicate = tmp_path / "duplicate.json"
-    duplicate.write_text(
-        json.dumps(record.model_dump(mode="json")).replace(
-            '{"format_version":', '{"format_version":"1.0.0","format_version":', 1
-        ),
-        encoding="utf-8",
-    )
-    with pytest.raises(AsterReadinessError, match="record is invalid"):
-        load_aster_readiness_record(duplicate)

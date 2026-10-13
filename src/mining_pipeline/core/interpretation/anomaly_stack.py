@@ -398,27 +398,6 @@ def _count_crossing(lines, geometries: list, target_epsg: int) -> list[int]:
     return counts
 
 
-def _overlap_fraction(polygons, geometries: list, target_epsg: int) -> list[float]:
-    if polygons is None or len(polygons) == 0:
-        return [0.0] * len(geometries)
-    if polygons.crs is not None and polygons.crs.to_epsg() != target_epsg:
-        polygons = polygons.to_crs(epsg=target_epsg)
-    index = polygons.sindex
-    fractions = []
-    for geometry in geometries:
-        area = geometry.area
-        if area <= 0:
-            fractions.append(0.0)
-            continue
-        candidates = polygons.iloc[list(index.query(geometry, predicate="intersects"))]
-        if candidates.empty:
-            fractions.append(0.0)
-            continue
-        overlap = candidates.geometry.intersection(geometry).area.sum()
-        fractions.append(round(min(float(overlap) / float(area), 1.0), 4))
-    return fractions
-
-
 @dataclass(frozen=True)
 class RemoteSensingAnomalyAssembly:
     frame: Any

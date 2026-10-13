@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from mining_pipeline.core.terrain import dem
+from tests.helpers.rasters import write_raster
 
 
 def test_slope_flat_is_zero():
@@ -74,19 +75,14 @@ def test_derive_terrain_remasks_nodata(tmp_path):
     masked_idx = np.zeros((size, size), dtype=bool)
     masked_idx[8:12, 8:12] = True
 
-    dem_path = tmp_path / "dem.tif"
-    profile = {
-        "driver": "GTiff",
-        "height": size,
-        "width": size,
-        "count": 1,
-        "dtype": "float32",
-        "crs": "EPSG:32647",
-        "transform": from_origin(300000.0, 5100000.0, 30.0, 30.0),
-        "nodata": sentinel,
-    }
-    with rasterio.open(dem_path, "w", **profile) as ds:
-        ds.write(z.astype("float32"), 1)
+    dem_path = write_raster(
+        tmp_path / "dem.tif",
+        z,
+        dtype="float32",
+        crs="EPSG:32647",
+        transform=from_origin(300000.0, 5100000.0, 30.0, 30.0),
+        nodata=sentinel,
+    )
 
     outs = {"slope": tmp_path / "slope.tif", "hillshade": tmp_path / "hillshade.tif"}
     written, skipped = dem.derive_terrain(dem_path, outs)

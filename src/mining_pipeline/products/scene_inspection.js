@@ -6,9 +6,6 @@ const SceneInspection = (() => {
     const value = item => item == null || item === "" ? "Unknown" : String(item);
     const interval = row => finite(row.from_m) && finite(row.to_m) ? `${number(row.from_m)}–${number(row.to_m)} m` : "Unknown";
     const quantity = name => ({susceptibility:"Susceptibility",mvi_amplitude:"Magnetization",chargeability:"Chargeability",resistivity:"Resistivity"}[name] || value(name).replaceAll("_", " "));
-    let translations = {};
-    function setTranslations(mapping = {}) { translations = mapping; }
-    function translate(text) { const original = value(text); return translations[original] || original; }
     function element(channel) {
         const label = channel.label.replace(" | source label", "").replace(" | chemical", " (chemical)");
         return label.replace(/^([A-Za-z0-9]+) \(([^)]+)\)/, (_, symbol, name) => `${name[0].toUpperCase()}${name.slice(1)} (${symbol})`);
@@ -60,10 +57,8 @@ const SceneInspection = (() => {
 
     function drillDetails(hole, epsg) {
         const proposed=hole.kind==="proposed", history=proposed?null:historicalDetails(hole.historical);
-        const conceptual=hole.planning_mode==='conceptual_surface';
         const local=hole.coordinate_mode==='local_hole';
         const rows=[[local?'Logged display extent':'Depth',number(local?(hole.display_extent_m??hole.depth_m):hole.depth_m,1,"m")],[local?'Local X':'Easting',number(hole.e,2)],[local?'Local Y':'Northing',number(hole.n,2)]];
-        if(conceptual)rows.unshift(['Readiness','HOLD — conditional surface scout concept'],['Actual collar RL','Unavailable; vertical datum unknown'],['Evidence use','Diagnostic only; no subsurface interception forecast']);
         if(local)rows.push(['Spatial basis','Illustrative local metres; no authoritative collar or licence alignment'],['Display extent basis',hole.depth_extent_basis||'Recorded log coverage, not an end-of-hole declaration']);
         rows.push(...drillBasis(hole));
         if(proposed) rows.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
@@ -72,19 +67,14 @@ const SceneInspection = (() => {
         if(finite(hole.reported_depth_m)) rows.push(["Reported drilled length",number(hole.reported_depth_m,1,"m")]);
         const updated=Array.isArray(hole.model_intervals);
         if(proposed && !updated && finite(hole.target_intercept_from_m) && finite(hole.target_intercept_to_m)) rows.push(["Target interval",`${number(hole.target_intercept_from_m)}–${number(hole.target_intercept_to_m)} m`]);
-        if(proposed && hole.expected_test) rows.push(["Purpose",value(hole.expected_test)]);
-        if(proposed && hole.surface_anomaly_elements) rows.push(["Surface elements",value(hole.surface_anomaly_elements)]);
-        if(proposed && hole.historical_elements) rows.push(["Historical enrichment",value(hole.historical_elements)]);
-        if(proposed && hole.nearby_historical_holes) rows.push(["Nearby old holes",value(hole.nearby_historical_holes)]);
-        if(proposed && hole.inclination_basis) rows.push(["Angle basis",value(hole.inclination_basis)]);
-        const collar=[["CRS",local?'LOCAL metres — CRS unknown':`EPSG:${epsg}`],[conceptual?'Terrain-relative display elevation (design scenario)':local?'Relative Z (not RL)':'Elevation',number(hole.z,2,"m")]];
+        const collar=[["CRS",local?'LOCAL metres — CRS unknown':`EPSG:${epsg}`],[local?'Relative Z (not RL)':'Elevation',number(hole.z,2,"m")]];
         if(local)collar.push(['Elevation basis',hole.elevation_basis||'Relative origin; RL and vertical datum unknown']);
         if(!proposed) collar.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
         if(proposed && finite(hole.z) && finite(hole.z1)) collar.push(["Vertical depth",number(hole.z-hole.z1,1,"m")]);
         const register=hole.historical?.register || {};
         for(const [key,label] of [["year","Year"],["area","Area"],["occurrence","Occurrence"],["profile","Line"],["picket","Station"]]) if(register[key]!=null&&register[key]!=="") collar.push([label,value(register[key])]);
         const models=updated?[hole.model_intervals.length?{title:"Updated model intervals",open:true,table:{columns:[["model","Model"],["interval","Downhole depth"]],records:hole.model_intervals.map(r=>({model:value(r.model).replaceAll("_"," "),interval:interval(r)}))}}:{title:"Updated model intervals",rows:[["Above selected threshold","None"]]}]:[];
-        return {title:hole.id || "Drill hole",subtitle:conceptual?'HOLD · Conditional surface scout concept':proposed?(hole.stage==='COMMITTED'?'Committed design · Retained drill path':`${hole.stage || "Proposed"} · Planned drill hole`):hole.kind==='current'?'Current drill hole':"Historical drill hole",rows,
+        return {title:hole.id || "Drill hole",subtitle:proposed?(hole.stage==='COMMITTED'?'Committed design · Retained drill path':`${hole.stage || "Proposed"} · Planned drill hole`):hole.kind==='current'?'Current drill hole':"Historical drill hole",rows,
             links:hole.core_photos?[{label:'Core photographs and logging',url:hole.core_photos}]:[],
             sections:[...models,...(history?.sections || []),{title:"Collar details",rows:collar},...evidenceSections(hole)]};
     }
@@ -135,20 +125,6 @@ const SceneInspection = (() => {
     function featureDetails(overlay,feature,epsg) {
         if(feature.historical_hole)return drillDetails(feature.historical_hole,epsg);
         const rows=[], attributes=feature.attributes || {};
-        if(overlay.source_family==="trenching"){
-            return {title:attributes.trench_id||"Proposed trench",subtitle:"Exploration trench",rows:[
-                ["Length",number(attributes.length_m,1,"m")],["Grid bearing",number(attributes.azimuth_deg,1,"°")],
-                ["Elements",value(attributes.elements)],["Excavation depth",finite(attributes.excavation_depth_m)?number(attributes.excavation_depth_m,1,"m"):"Determine by pilot exposure"],
-                ["Purpose",value(attributes.expected_test)]],sections:[{title:"Set-out and sampling",rows:[
-                    ["Start E / N",`${number(attributes.start_easting,1)} / ${number(attributes.start_northing,1)}`],
-                    ["End E / N",`${number(attributes.end_easting,1)} / ${number(attributes.end_northing,1)}`],
-                    ["CRS",`EPSG:${epsg}`],["Channel interval",number(attributes.sampling_interval_m,1,"m")],
-                    ["Orientation",value(attributes.orientation_basis)],["Linked drill",value(attributes.linked_drill)],
-                    ["Surface slope",number(attributes.maximum_slope_deg,1,"°")],
-                    ["Shallow model range",number(attributes.shallow_model_depth_m,0,"m")],
-                    ["IP contribution",number(attributes.ip_contribution,2)],["Magnetic contribution",number(attributes.magnetic_contribution,2)],
-                    ["Supporting models",value(attributes.geophysical_models)]]}]};
-        }
         for(const [key,item] of Object.entries(attributes)){
             if(key.endsWith("_raw") && Object.hasOwn(attributes,key.slice(0,-4)+"_ppm"))continue;
             if(key.endsWith("_ppm") && /^\s*</.test(String(attributes[key.slice(0,-4)+"_raw"] || ""))){
@@ -172,7 +148,6 @@ const SceneInspection = (() => {
 
     function install(options) {
         const {canvas, gl, scene, meshes, geoMeshes, holes, holeMesh, overlayBufs, state} = options;
-        setTranslations(scene.display_translations);
         const entries = [null], keys = new Map();
         const add = (key, mesh, shown, details, priority = false) => {
             const entry = {id: entries.length, key, mesh, shown, details, priority};
@@ -301,12 +276,12 @@ const SceneInspection = (() => {
             if (displayed === entry.key) return;
             pinned = entry;
             displayed = entry.key; panel.dataset.feature = entry.key; panel.dataset.pinned = "true"; panel.replaceChildren(); panel.hidden = false; overview.hidden = true;
-            const content = entry.details(), header = document.createElement("header"), heading = document.createElement("h2"); header.className = "inspection-header"; heading.textContent = translate(content.title); header.append(heading); panel.append(header);
-            if(content.subtitle){const subtitle=document.createElement("div");subtitle.className="note";subtitle.textContent=translate(content.subtitle);header.append(subtitle);}
+            const content = entry.details(), header = document.createElement("header"), heading = document.createElement("h2"); header.className = "inspection-header"; heading.textContent = value(content.title); header.append(heading); panel.append(header);
+            if(content.subtitle){const subtitle=document.createElement("div");subtitle.className="note";subtitle.textContent=value(content.subtitle);header.append(subtitle);}
             const close = document.createElement("button"); close.type = "button"; close.textContent = "Back"; close.setAttribute("aria-label", "Back to overview"); close.addEventListener("click", clear); header.append(close);
             function rows(items, parent) {
                 const list = document.createElement("dl");
-                for (const [label, item] of items) { const term = document.createElement("dt"), detail = document.createElement("dd"); term.textContent = translate(label); detail.textContent = translate(item); list.append(term, detail); }
+                for (const [label, item] of items) { const term = document.createElement("dt"), detail = document.createElement("dd"); term.textContent = value(label); detail.textContent = value(item); list.append(term, detail); }
                 parent.append(list);
             }
             rows(content.rows, panel);
@@ -315,12 +290,12 @@ const SceneInspection = (() => {
                 const anchor=document.createElement('a');anchor.href=url;anchor.textContent=link.label;anchor.target='_blank';anchor.rel='noopener';anchor.style.cssText='color:#78c7ed;display:block;margin:8px 0';panel.append(anchor);
             }
             for (const section of content.sections || []) {
-                const box = document.createElement("details"), summary = document.createElement("summary"); summary.textContent = translate(section.title); box.open=!!section.open; box.append(summary);
+                const box = document.createElement("details"), summary = document.createElement("summary"); summary.textContent = value(section.title); box.open=!!section.open; box.append(summary);
                 if (section.rows) rows(section.rows, box);
                 if (section.table) {
                     const scroller = document.createElement("div"), table = document.createElement("table"), head = document.createElement("thead"), header = document.createElement("tr"), body = document.createElement("tbody");
                     scroller.className = "inspection-table"; scroller.tabIndex = 0;
-                    for (const [, label] of section.table.columns) { const cell = document.createElement("th"); cell.textContent = translate(label); header.append(cell); }
+                    for (const [, label] of section.table.columns) { const cell = document.createElement("th"); cell.textContent = value(label); header.append(cell); }
                     head.append(header); table.append(head, body);
                     for (const record of section.table.records) {
                         const row = document.createElement("tr");
@@ -329,7 +304,7 @@ const SceneInspection = (() => {
                             if(key==='notes'&&record[key]!=null&&record[key]!==''){
                                 const expanded=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('div');
                                 summary.textContent='Show source notes';text.textContent=String(record[key]);expanded.append(summary,text);cell.append(expanded);
-                            }else cell.textContent=translate(record[key]);
+                            }else cell.textContent=value(record[key]);
                             if(key === "description")cell.className="description";row.append(cell);
                         }
                         body.append(row);
@@ -365,5 +340,5 @@ const SceneInspection = (() => {
         if(value.startsWith('//'))return null;
         return value;
     }
-    return {drillDetails, historicalDetails, bodyDetails, featureDetails, vertexBounds, decodeId, setTranslations, translate, safeLink, install};
+    return {drillDetails, historicalDetails, bodyDetails, featureDetails, vertexBounds, decodeId, value, safeLink, install};
 })();

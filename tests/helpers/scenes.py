@@ -16,7 +16,6 @@ def _scene():
         "project": "Inspection test",
         "run_id": "fixture",
         "status": "TEST",
-        "method": "integrated",
         "epsg": 32649,
         "origin": [0, 0, 0],
         "bounds": {"emin": -100, "emax": 100, "nmin": -100, "nmax": 100, "zmin": -100, "zmax": 100},
@@ -28,10 +27,9 @@ def _scene():
         "boundary": [],
         "overlays": [],
         "scene_notes": [],
-        "display_translations": {"Гранодиорит": "Granodiorite"},
         "geology": [
             {
-                "name": "Гранодиорит",
+                "name": "Granodiorite",
                 "colour": [0.5, 0.5, 0.5],
                 "visible_default": False,
                 "vertices": base64.b64encode(vertices.tobytes()).decode(),

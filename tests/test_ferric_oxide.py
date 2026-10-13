@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.core.interpretation import ferric_oxide as fo
+from tests.helpers.rasters import write_raster
 
 EPSG = 32646
 LEFT, TOP = 450_000.0, 5_100_000.0
@@ -76,20 +76,12 @@ def _write_ortho(path, patch_value=(200, 80, 50), background=(130, 128, 132), si
     green[25:35, 25:35] = patch_value[1]
     blue[25:35, 25:35] = patch_value[2]
     alpha = np.full((size, size), 255, dtype="uint8")
-    with rasterio.open(
+    return write_raster(
         path,
-        "w",
-        driver="GTiff",
-        width=size,
-        height=size,
-        count=4,
-        dtype="uint8",
+        np.stack((red, green, blue, alpha)),
         crs=f"EPSG:{EPSG}",
         transform=from_origin(LEFT, TOP, CELL, CELL),
-    ) as sink:
-        for band, data in enumerate((red, green, blue, alpha), start=1):
-            sink.write(data, band)
-    return path
+    )
 
 
 def test_a_stained_patch_becomes_an_anomaly_polygon(tmp_path):

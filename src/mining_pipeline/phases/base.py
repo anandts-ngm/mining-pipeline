@@ -209,14 +209,6 @@ class RunContext:
             and (roles is None or item.record.evidence_role in roles)
         )
 
-    def execution_mode_for(self, phase_id: str) -> ExecutionMode:
-        """Return the policy-resolved execution purpose for one selected phase."""
-
-        try:
-            return self.execution_modes[phase_id]
-        except KeyError:
-            return ExecutionMode.SCAFFOLD if self.dry_run else ExecutionMode.SUPPORT_EVIDENCE
-
     # ---- naming helpers --------------------------------------------------- #
 
     def data_name(

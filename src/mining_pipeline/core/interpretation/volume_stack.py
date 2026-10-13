@@ -46,11 +46,9 @@ __all__ = [
     "CombinedBelief",
     "EvidenceVolume",
     "VoxelGrid",
-    "belief_from_presence",
     "belief_from_values",
     "coincidence_summary",
     "combine_sources",
-    "persistence",
     "pool_source",
     "stack_evidence",
     "surface_layer",
@@ -348,28 +346,6 @@ def belief_from_values(
     return BeliefLayer(name, source, dimensionality, target, against)
 
 
-def belief_from_presence(
-    layer: EvidenceVolume,
-    source: str,
-    *,
-    reliability: float,
-    absence_reliability: float,
-) -> BeliefLayer:
-    """A present/support layer as masses: present commits ``reliability`` to the target,
-    supported-but-absent commits ``absence_reliability`` against it.
-
-    The two are separate because a mapped favourable unit says more than an unmapped one says
-    against: not seeing a host rock at the surface is weak evidence about depth.
-    """
-
-    for value in (reliability, absence_reliability):
-        if not 0.0 <= value <= 1.0:
-            raise ValueError(f"{layer.name}: reliabilities must lie in [0, 1]")
-    target = np.where(layer.present, reliability, 0.0)
-    against = np.where(layer.support & ~layer.present, absence_reliability, 0.0)
-    return BeliefLayer(layer.name, source, layer.dimensionality, target, against)
-
-
 def pool_source(layers: list[BeliefLayer]) -> BeliefLayer:
     """One source from several products of it: the mean of the masses of the products that see
     each cell. Averaging keeps one survey from confirming itself; a cell only one product sees
@@ -447,27 +423,6 @@ def combine_sources(layers: list[BeliefLayer]) -> CombinedBelief:
         conflict=1.0 - kept,
         sources=tuple(grouped),
     )
-
-
-def persistence(beliefs, weights, *, threshold: float) -> np.ndarray:
-    """Weighted share of realisations in which a cell's belief reaches ``threshold``.
-
-    ``beliefs`` may be any iterable of same-shaped arrays, so realisations can be generated one
-    at a time. It is a frequency over the stated set of plausible models, conditional on the
-    priors that weighted them; it is not a probability that the ground is mineralised.
-    """
-
-    total = None
-    weight_sum = 0.0
-    for belief, weight in zip(beliefs, weights, strict=True):
-        if weight < 0:
-            raise ValueError("realisation weights must be nonnegative")
-        hit = (np.asarray(belief) >= threshold).astype(float) * float(weight)
-        total = hit if total is None else total + hit
-        weight_sum += float(weight)
-    if total is None or weight_sum <= 0:
-        raise ValueError("persistence needs at least one realisation with positive weight")
-    return total / weight_sum
 
 
 def target_components(mask: np.ndarray, *, minimum_cells: int = 1):

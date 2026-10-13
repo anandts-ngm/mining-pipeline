@@ -1463,17 +1463,6 @@ class Phase02RemoteSensing(Phase):
         )
         return res
 
-    def _primary_clipped_dem(self, dem_reproj_dir: Path) -> Path | None:
-        """The first current-run DEM whose own profile permits vector hydrology."""
-        return next(
-            (
-                product.path
-                for product in self._dem_products
-                if product.profile.vector_hydrology and product.path.is_file()
-            ),
-            None,
-        )
-
     def _do_hydrology(self, ctx: RunContext, dem_reproj_dir: Path, pdir: Path) -> None:
         """Contours + drainage network + watersheds from the clipped DEM (WhiteboxTools).
 

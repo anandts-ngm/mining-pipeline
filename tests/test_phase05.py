@@ -31,22 +31,14 @@ def _raster(
     dtype: str = "float32",
     crs: object = "EPSG:32647",
 ) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
     data = np.arange(36, dtype=dtype).reshape(6, 6)
-    profile = {
-        "driver": "GTiff",
-        "height": 6,
-        "width": 6,
-        "count": bands,
-        "dtype": dtype,
-        "crs": crs,
-        "transform": from_origin(x, 5_096_000, 1, 1),
-        "nodata": -9999 if dtype == "float32" else 0,
-    }
-    with rasterio.open(path, "w", **profile) as target:
-        for band in range(1, bands + 1):
-            target.write(data, band)
-    return path
+    return _write_test_raster(
+        path,
+        np.stack([data] * bands),
+        crs=crs,
+        transform=from_origin(x, 5_096_000, 1, 1),
+        nodata=-9999 if dtype == "float32" else 0,
+    )
 
 
 def _las(path: Path) -> Path:
@@ -472,22 +464,14 @@ def test_drone_hillshades_are_four_independent_looks():
 
 
 def _terrain_raster(path, values):
-    import rasterio
-    from rasterio.transform import from_origin
-
-    profile = {
-        "driver": "GTiff",
-        "height": values.shape[0],
-        "width": values.shape[1],
-        "count": 1,
-        "dtype": "float32",
-        "crs": "EPSG:32649",
-        "transform": from_origin(670000, 5447000, 1.0, 1.0),
-        "nodata": -9999.0,
-    }
-    with rasterio.open(path, "w", **profile) as target:
-        target.write(values.astype("float32"), 1)
-    return path
+    return _write_test_raster(
+        path,
+        values,
+        dtype="float32",
+        crs="EPSG:32649",
+        transform=from_origin(670000, 5447000, 1.0, 1.0),
+        nodata=-9999.0,
+    )
 
 
 def test_outcrop_draft_needs_all_three_signals(tmp_path):

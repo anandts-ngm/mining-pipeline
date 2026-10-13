@@ -1,14 +1,11 @@
 """Drill symbols preserve source geometry and support in the browser renderer."""
 
 import json
-import os
 import re
 from pathlib import Path
 
-import pytest
-
 from mining_pipeline.products.scene_browser import render_scene_html
-from tests.helpers.browser import browser_result, require_node, run_node
+from tests.helpers.browser import browser_result, require_browser, require_node, run_node
 
 
 def test_smooth_drill_symbols_preserve_centreline_and_have_valid_normals(tmp_path):
@@ -113,22 +110,7 @@ def _local_scene() -> dict:
 
 
 def test_browser_actual_and_planned_tubes_are_consistent_and_pickable(tmp_path):
-    browser = os.environ.get("CHROME_BIN") or next(
-        (
-            path
-            for path in (
-                "C:/Program Files/Google/Chrome/Application/chrome.exe",
-                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-                "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-            )
-            if Path(path).is_file()
-        ),
-        None,
-    )
-    if browser is None:
-        if os.environ.get("MINING_PIPELINE_REQUIRE_BROWSER") == "1":
-            pytest.fail("CI requires Chromium for drill tube rendering and picking")
-        pytest.skip("A local Chromium browser is required for drill tube rendering and picking")
+    browser = require_browser("drill tube rendering and picking")
     scene = _local_scene()
     unlocated: dict = dict(scene["drillholes"][0], id="UNLOCATED", z=None, z1=None)
     unlocated["logs"] = [

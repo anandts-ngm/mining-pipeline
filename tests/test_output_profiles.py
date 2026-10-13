@@ -13,6 +13,7 @@ from shapely.geometry import LineString, box
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, CampaignStatus
 from mining_pipeline.products import magnetic_inversion, magnetic_maps, magnetics
+from tests.helpers.rasters import write_raster
 
 
 def project_sources(path):
@@ -97,20 +98,13 @@ def test_essential_magnetic_project_uses_original_fields_and_measured_paths(tmp_
     observations.to_file(package, layer="magnetic_observations_10hz")
     rasters = []
     for kind in ("residual_tmi", "reduced_to_pole", "tilt_derivative", "upward_100m"):
-        path = tmp_path / f"SYN_Magnetic_{kind}_v01.tif"
-        with rasterio.open(
-            path,
-            "w",
-            driver="GTiff",
-            width=2,
-            height=2,
-            count=1,
-            dtype="float32",
+        path = write_raster(
+            tmp_path / f"SYN_Magnetic_{kind}_v01.tif",
+            np.array([[-10.0, 0.0], [10.0, -9999.0]], dtype="float32"),
             crs=32649,
             transform=from_origin(500000, 5100020, 10, 10),
             nodata=-9999.0,
-        ) as ds:
-            ds.write(np.array([[-10.0, 0.0], [10.0, -9999.0]], dtype="float32"), 1)
+        )
         rasters.append(path)
     original = {p: p.read_bytes() for p in rasters}
     project = magnetics.write_qgis(

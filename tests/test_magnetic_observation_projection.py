@@ -9,6 +9,7 @@ from affine import Affine
 from shapely.geometry import Point
 
 from mining_pipeline.products import magnetic_maps
+from tests.helpers.rasters import write_raster
 
 
 @pytest.mark.parametrize("source_epsg", [32649, 4326])
@@ -41,20 +42,14 @@ def test_public_measured_maps_project_only_selected_quantity(
         else "test_Magnetic_residual_tmi_v01.tif"
     )
     transform = Affine(10, 0, 685500, 0, -10, 5452020)
-    with rasterio.open(
+    write_raster(
         source,
-        "w",
-        driver="GTiff",
-        width=2,
-        height=2,
-        count=1,
-        dtype="float32",
+        np.zeros((2, 2), dtype="float32"),
         crs=32649,
         transform=transform,
         nodata=-9999,
-    ) as raster:
-        raster.write(np.zeros((2, 2), dtype="float32"), 1)
-        raster.update_tags(units="nT", campaign_status="PROVISIONAL_NON_SCORING")
+        tags={"units": "nT", "campaign_status": "PROVISIONAL_NON_SCORING"},
+    )
     original = pyogrio.read_dataframe
     calls = []
 

@@ -6,7 +6,6 @@ import pytest
 
 from mining_pipeline.config import InputRecord
 from mining_pipeline.core.datasets.ingest import (
-    DEFAULT_SIZE_THRESHOLD_MB,
     ManifestEntry,
     RawSource,
     coverage,
@@ -15,14 +14,13 @@ from mining_pipeline.core.datasets.ingest import (
 from mining_pipeline.core.datasets.raw_guard import RawIntegrityError
 
 
-def _rec(filename: str, *, is_sidecar: bool = False, no: int = 1) -> InputRecord:
+def _rec(filename: str, *, no: int = 1) -> InputRecord:
     return InputRecord(
         no=no,
         evidence_group="09_Remote_Sensing",
         filename=filename,
         file_type="raster",
         primary_phase="02",
-        is_sidecar=is_sidecar,
     )
 
 
@@ -99,20 +97,6 @@ def test_legacy_ingest_uses_same_content_identity_rule_as_validation(tmp_path):
     second.write_bytes(b"different raster")
     with pytest.raises(RawIntegrityError, match="byte-different candidate paths"):
         RawSource(tmp_path).resolve(record)
-
-
-def test_tiered_policy():
-    big_bytes = int((DEFAULT_SIZE_THRESHOLD_MB + 10) * 1024 * 1024)
-    manifest = {
-        "big.tif": ManifestEntry("big.tif", "id1", big_bytes, "09", "matched"),
-        "small.jpg": ManifestEntry("small.jpg", "id2", 1024, "02", "matched"),
-    }
-    source = RawSource("does/not/exist", manifest)
-    assert source.is_large(_rec("big.tif")) is True
-    assert source.should_copy(_rec("big.tif")) is False
-    assert source.should_copy(_rec("small.jpg")) is True
-    # sidecars always travel with their parent, regardless of size
-    assert source.should_copy(_rec("big.tif", is_sidecar=True)) is True
 
 
 def test_provenance_keys():

@@ -9,12 +9,12 @@ def test_a_pure_shift_is_recovered_with_leave_one_out_scatter_matching_the_noise
     source = rng.uniform(0, 3000, (40, 2))
     target = source + [51.0, 68.0] + rng.normal(0, [4.0, 15.0], (40, 2))
     correction = fit_planar_correction(source, target)
-    assert correction.translation_m == pytest.approx((51.0, 68.0), abs=6.0)
+    assert correction.parameters == pytest.approx((51.0, 68.0), abs=6.0)
     assert correction.prediction_sd_m[0] == pytest.approx(4.0, rel=0.4)
     assert correction.prediction_sd_m[1] == pytest.approx(15.0, rel=0.4)
     moved = correction.apply([[100.0, 200.0]])[0]
     assert moved == pytest.approx(
-        [100.0 + correction.translation_m[0], 200.0 + correction.translation_m[1]]
+        [100.0 + correction.parameters[0], 200.0 + correction.parameters[1]]
     )
 
 

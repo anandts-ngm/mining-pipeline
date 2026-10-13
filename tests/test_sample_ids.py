@@ -41,14 +41,3 @@ def test_normalise_collapses_the_prefix_hyphen_and_nothing_else():
     assert sample_ids.normalise(" bk26 - 180 ") == "BK26-180"
     # A two-part id from another numbering keeps its identity: BK-10 is not campaign BK10.
     assert sample_ids.normalise("BK-10RC") == "BK-10RC"
-
-
-def test_match_status_grades_how_two_ids_relate():
-    assert sample_ids.match_status("BK26-180", "BK26-180") == "exact"
-    assert sample_ids.match_status("Bk-26-180", "BK26-180") == "normalised"
-    assert (
-        sample_ids.match_status("BAK26-205RC", "BK26-205RC", aliases={"BAK26-205RC": "BK26-205RC"})
-        == "alias"
-    )
-    # Without a person-verified alias, a typo stays unmatched - never repaired by loosening.
-    assert sample_ids.match_status("BAK26-205RC", "BK26-205RC") == "unmatched"

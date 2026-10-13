@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from importlib import resources
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -204,10 +203,6 @@ class Phase04MigrationContract(BaseModel):
     target_geometry: Literal["human-reviewed-prospect-polygons"]
     criteria: tuple[Phase04Criterion, ...] = Field(min_length=1)
     class_bands: tuple[Phase04ClassBand, ...] = Field(min_length=1)
-
-    @property
-    def authority_sha256(self) -> str:
-        return hashlib.sha256(methodology_resource_bytes("phase04_migration.json")).hexdigest()
 
     @field_validator("compatible_authority_sha256s")
     @classmethod

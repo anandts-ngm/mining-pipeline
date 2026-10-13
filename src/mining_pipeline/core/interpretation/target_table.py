@@ -561,11 +561,6 @@ class _SectionProcessing:
     document: dict
 
 
-def _section_targets_for(deliverables: Path, data_prefix: str) -> tuple[list, dict, dict]:
-    result = _section_processing_for(deliverables, data_prefix)
-    return result.targets, result.cells, result.geometry
-
-
 def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionProcessing:
     """Chargeable zones from every inverted line, each carrying its own line's decision state.
 
@@ -837,28 +832,6 @@ def write_body_archive(path: Path, targets, *, masks: dict, lattices: dict) -> P
             arrays[f"{target.target_id}/cell"] = np.asarray([float(cell)])
     np.savez_compressed(path, **arrays)  # ty: ignore[invalid-argument-type]
     return path
-
-
-def read_body_archive(path: Path) -> dict[str, BodyCells]:
-    """Every body in an archive written by :func:`write_body_archive`, as cell centres."""
-
-    bodies: dict[str, BodyCells] = {}
-    with np.load(path) as archive:
-        ids = sorted({name.split("/")[0] for name in archive.files})
-        for target_id in ids:
-            ijk = archive[f"{target_id}/ijk"]
-            origin = archive[f"{target_id}/origin"]
-            cell = float(archive[f"{target_id}/cell"][0])
-            # ijk is (iz, iy, ix); centres follow _axis_centres: origin + (index + 0.5) * cell.
-            points = np.column_stack(
-                (
-                    origin[0] + (ijk[:, 2] + 0.5) * cell,
-                    origin[1] + (ijk[:, 1] + 0.5) * cell,
-                    origin[2] + (ijk[:, 0] + 0.5) * cell,
-                )
-            )
-            bodies[target_id] = BodyCells(target_id=target_id, points=points, cell=cell)
-    return bodies
 
 
 def target_row(target) -> dict:

@@ -164,7 +164,7 @@ def test_resume_rejects_incoherent_v3_phase_state(raw_archive):
 
 
 def test_later_phase_reads_sealed_predecessor_not_raw_or_compatibility_view(raw_archive):
-    from mining_pipeline.engine.workflows.boundary_validation import load_boundary_validation_record
+    from mining_pipeline.engine.workflows.boundary_validation import BoundaryValidationRecord
 
     config, register, raw_root = raw_archive
     source = _run(config, register, "00")
@@ -182,7 +182,9 @@ def test_later_phase_reads_sealed_predecessor_not_raw_or_compatibility_view(raw_
         for artifact in result.phases[0].output_artifacts
         if artifact.path.endswith("_Licence_Boundary_Validation_Record.json")
     )
-    validation = load_boundary_validation_record(validation_path)
+    validation = BoundaryValidationRecord.model_validate_json(
+        validation_path.read_text(encoding="utf-8")
+    )
     assert validation.processing_run_id == result.run_id
     assert validation.source_run_id == source.run_id
     resumed = _resume(config, register, result.run_id, "01", input_phase_runs={"00": source.run_id})

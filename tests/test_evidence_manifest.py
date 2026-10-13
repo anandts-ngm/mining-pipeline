@@ -653,10 +653,10 @@ def test_discovery_finds_catalogued_evidence_for_the_requested_phases(tmp_path: 
         registration_reason="Exercise evidence discovery.",
     )
 
-    assert resolver.discover_eligible(["03"]) == (manifest.manifest_id,)
+    assert resolver.discover(["03"]).selected == (manifest.manifest_id,)
     # Eligibility is per phase: a run that does not include 03 must not pick this up.
-    assert resolver.discover_eligible(["04"]) == ()
-    assert resolver.discover_eligible(["00", "01", "02", "03"]) == (manifest.manifest_id,)
+    assert resolver.discover(["04"]).selected == ()
+    assert resolver.discover(["00", "01", "02", "03"]).selected == (manifest.manifest_id,)
 
 
 def test_discovery_skips_evidence_it_cannot_resolve(tmp_path: Path) -> None:
@@ -686,10 +686,10 @@ def test_discovery_skips_evidence_it_cannot_resolve(tmp_path: Path) -> None:
         registered_by="test-suite",
         registration_reason="Exercise evidence discovery.",
     )
-    assert resolver.discover_eligible(["03"]) == (manifest.manifest_id,)
+    assert resolver.discover(["03"]).selected == (manifest.manifest_id,)
 
     artifact.unlink()
-    assert resolver.discover_eligible(["03"]) == ()
+    assert resolver.discover(["03"]).selected == ()
 
 
 def test_a_project_with_no_catalogue_discovers_nothing_rather_than_raising(tmp_path: Path) -> None:
@@ -698,9 +698,9 @@ def test_a_project_with_no_catalogue_discovers_nothing_rather_than_raising(tmp_p
     resolver = EvidenceAuthorityResolver(
         runs_root=tmp_path / "runs", evidence_root=tmp_path / "evidence", target_epsg=32647
     )
-    assert resolver.discover_eligible(["03"]) == ()
+    assert resolver.discover(["03"]).selected == ()
 
     (tmp_path / "evidence").mkdir(parents=True, exist_ok=True)
     (tmp_path / "evidence" / "evidence_catalog.jsonl").write_text("{not json", encoding="utf-8")
     with pytest.raises(EvidenceManifestError):
-        resolver.discover_eligible(["03"])
+        resolver.discover(["03"])

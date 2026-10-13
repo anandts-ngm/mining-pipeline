@@ -111,14 +111,6 @@ class NativeScene:
             line.GetFieldData().AddArray(array)
         return line
 
-    def drill_tube(self, node_id: str):
-        """Create a visual shell; its radius is never a physical borehole measurement."""
-        line = self.drill_centerline(node_id)
-        if line is None:
-            return None
-        style = drillhole_style(self.scene.payload)
-        return self._drill_tube(line, style)
-
     @staticmethod
     def _drill_tube(line, style):
         tube = line.tube(radius=style["radius_m"], n_sides=style["tube_sides"], capping=True)

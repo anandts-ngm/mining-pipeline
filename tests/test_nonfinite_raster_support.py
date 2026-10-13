@@ -11,27 +11,22 @@ from shapely.geometry import box
 
 from mining_pipeline.core.spatial.crs import reproject_clip_cog
 from mining_pipeline.core.spatial.raster_writers import write_masked
+from tests.helpers.rasters import write_raster
 
 
 @pytest.mark.parametrize("nodata", [-9999.0, None])
 def test_clipped_cog_masks_nonfinite_values_and_preserves_measured_zero(tmp_path, nodata):
     source = tmp_path / "received.tif"
     values = np.array([[0.0, 3.5, np.nan], [np.inf, -np.inf, 7.0]], dtype="float32")
-    with rasterio.open(
+    write_raster(
         source,
-        "w",
-        driver="GTiff",
-        width=3,
-        height=2,
-        count=1,
-        dtype="float32",
+        values,
         crs="EPSG:32649",
         transform=from_origin(500000, 5400000, 10, 10),
         nodata=nodata,
-    ) as dataset:
-        dataset.write(values, 1)
-        dataset.set_band_unit(1, "1")
-        dataset.update_tags(source_observation="received spectral ratio")
+        units="1",
+        tags={"source_observation": "received spectral ratio"},
+    )
     before = hashlib.sha256(source.read_bytes()).hexdigest()
     boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         geometry=[box(500000, 5399980, 500030, 5400000)], crs=32649
@@ -53,18 +48,7 @@ def test_clipped_cog_masks_nonfinite_values_and_preserves_measured_zero(tmp_path
 def test_multiband_clipped_cog_preserves_each_bands_finite_support(tmp_path):
     source = tmp_path / "received_multiband.tif"
     values = np.array([[[0.0, np.nan], [3.5, 7.0]], [[2.0, 4.0], [np.inf, 0.0]]], dtype="float32")
-    with rasterio.open(
-        source,
-        "w",
-        driver="GTiff",
-        width=2,
-        height=2,
-        count=2,
-        dtype="float32",
-        crs="EPSG:32649",
-        transform=from_origin(500000, 5400000, 10, 10),
-    ) as dataset:
-        dataset.write(values)
+    write_raster(source, values, crs="EPSG:32649", transform=from_origin(500000, 5400000, 10, 10))
     boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         geometry=[box(500000, 5399980, 500020, 5400000)], crs=32649
     )

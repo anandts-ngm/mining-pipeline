@@ -37,7 +37,6 @@ __all__ = [
     "control_counts",
     "control_key",
     "crm_assessment",
-    "crm_drift",
     "duplicate_rpd",
     "insertion_rate",
     "journal_certified_values",
@@ -471,69 +470,6 @@ def repeat_precision(pairs, *, pairs_per_bin: int = 11) -> PrecisionModel | None
             "median |difference| / (z0.75 * sqrt 2), least-squares line through bin estimates"
         ),
     )
-
-
-def crm_drift(readings, *, confidence: float = 0.95):
-    """Mean bias and linear drift in time per standard and element, each with its interval.
-
-    ``readings`` carries ``code``, ``element``, ``value_ppm``, ``certified_ppm`` and a datetime
-    ``measured_at``. A bias whose interval excludes zero is a systematic offset; a slope whose
-    interval excludes zero is drift. Both are statements about the instrument against the
-    certificate, not about any field sample.
-    """
-
-    import pandas as pd
-    from scipy import stats
-
-    rows = []
-    usable = readings[
-        pd.to_numeric(readings["value_ppm"], errors="coerce").notna()
-        & pd.to_numeric(readings["certified_ppm"], errors="coerce").gt(0)
-    ]
-    for (code, element), group in usable.groupby(["code", "element"], sort=True):
-        value = group["value_ppm"].astype(float).to_numpy()
-        certified = group["certified_ppm"].astype(float).to_numpy()
-        bias = (value - certified) / certified * 100.0
-        n = len(bias)
-        row = {
-            "code": code,
-            "element": element,
-            "readings": n,
-            "mean_bias_pct": float(bias.mean()),
-            "bias_low_pct": None,
-            "bias_high_pct": None,
-            "drift_pct_per_30_days": None,
-            "drift_low_pct": None,
-            "drift_high_pct": None,
-            "verdict": "INSUFFICIENT_READINGS",
-        }
-        if n >= 3:
-            half = stats.t.ppf(0.5 + confidence / 2, n - 1) * bias.std(ddof=1) / np.sqrt(n)
-            row["bias_low_pct"] = float(bias.mean() - half)
-            row["bias_high_pct"] = float(bias.mean() + half)
-            days = (
-                pd.to_datetime(group["measured_at"]) - pd.to_datetime(group["measured_at"]).min()
-            ).dt.total_seconds().to_numpy() / 86400.0
-            biased = row["bias_low_pct"] > 0 or row["bias_high_pct"] < 0
-            drifting = False
-            if np.ptp(days) > 0 and n >= 4:
-                fit = stats.linregress(days, bias)
-                t = stats.t.ppf(0.5 + confidence / 2, n - 2)
-                row["drift_pct_per_30_days"] = float(fit.slope * 30)
-                row["drift_low_pct"] = float((fit.slope - t * fit.stderr) * 30)
-                row["drift_high_pct"] = float((fit.slope + t * fit.stderr) * 30)
-                drifting = row["drift_low_pct"] > 0 or row["drift_high_pct"] < 0
-            row["verdict"] = (
-                "BIAS_AND_DRIFT"
-                if biased and drifting
-                else "DRIFT"
-                if drifting
-                else "BIAS"
-                if biased
-                else "NO_SIGNIFICANT_BIAS_OR_DRIFT"
-            )
-        rows.append(row)
-    return pd.DataFrame(rows)
 
 
 @dataclass(frozen=True)

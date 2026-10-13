@@ -83,11 +83,25 @@ def _produce_dems(tmp_path, monkeypatch, *, records=None, profiles=None):
     return phase, ctx, reprojected, derivatives
 
 
+def _hydrology_sources(phase, ctx, reprojected, tmp_path, monkeypatch):
+    sources = []
+    monkeypatch.setattr(hydrology, "find_whitebox", lambda: object())
+
+    def build(source, _scratch, *, wbt, params):
+        sources.append(source)
+        empty = gpd.GeoDataFrame(geometry=[], crs=32647)  # ty: ignore[no-matching-overload]
+        return empty, empty, empty
+
+    monkeypatch.setattr(hydrology, "build_hydrology", build)
+    phase._do_hydrology(ctx, reprojected, tmp_path)
+    return sources
+
+
 def test_hydrology_selects_the_eligible_dem_profile_instead_of_first_input(tmp_path, monkeypatch):
-    phase, _, reprojected, _ = _produce_dems(tmp_path, monkeypatch)
-    source = phase._primary_clipped_dem(reprojected)
-    assert source is not None and "ALOS" in source.name
-    with rasterio.open(source) as ds:
+    phase, ctx, reprojected, _ = _produce_dems(tmp_path, monkeypatch)
+    sources = _hydrology_sources(phase, ctx, reprojected, tmp_path, monkeypatch)
+    assert len(sources) == 1 and "ALOS" in sources[0].name
+    with rasterio.open(sources[0]) as ds:
         values = ds.read(1)
         assert values[40, 41] - values[40, 40] == 12.5
 
@@ -177,10 +191,12 @@ def test_dem_profile_can_disable_raster_derivatives(tmp_path, monkeypatch):
     assert any("ALOS" in path.name and "SlopeDeg" in path.name for path in phase._outputs)
 
 
-def test_current_run_never_reuses_an_unregistered_dem_by_filename(tmp_path):
+def test_current_run_never_reuses_an_unregistered_dem_by_filename(tmp_path, monkeypatch):
     phase = module.Phase02RemoteSensing()
     _plane(tmp_path / "Stale_DEM_Clip5km_v01.tif", 1)
-    assert phase._primary_clipped_dem(tmp_path) is None
+    sources = _hydrology_sources(phase, _context(tmp_path), tmp_path, tmp_path, monkeypatch)
+    assert sources == []
+    assert phase._hydrology_note.startswith("skipped: no current-run DEM")
 
 
 @pytest.mark.parametrize("number", [9, 12, 73])
@@ -510,7 +526,7 @@ def test_qgis_terrain_source_uses_registered_dem_identity_not_an_alos_filename(
 ):
     from mining_pipeline.products import qgis_project
 
-    phase, ctx, clipped, _ = _produce_dems(
+    phase, ctx, _, _ = _produce_dems(
         tmp_path, monkeypatch, records=[_record(12, "received_height.tif")]
     )
     ctx.config.project = SimpleNamespace(name="Survey")
@@ -518,9 +534,8 @@ def test_qgis_terrain_source_uses_registered_dem_identity_not_an_alos_filename(
     monkeypatch.setattr(
         qgis_project, "write_layered_qgz", lambda path, **kwargs: captured.append(kwargs)
     )
-    selected = phase._primary_clipped_dem(clipped)
-    assert selected is not None
-    phase._outputs.append(selected)
+    (product,) = phase._dem_products
+    phase._outputs.append(product.path)
     phase._write_geology_project(ctx, tmp_path, PhaseResult("02"))
     terrain = captured[0]["terrain_layer_name"]
     assert terrain is not None and "received_height" in terrain

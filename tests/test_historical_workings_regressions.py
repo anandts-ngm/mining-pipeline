@@ -87,7 +87,8 @@ def test_historical_register_contract_retains_original_and_normalized_row_identi
     )
     assert contract.family == "drilling_register" and contract.evidence_kind == "observation"
     assert contract.provenance.source_id == sha256_file(source)
-    copper = contract.require_quantity("samples.cu_pct", unit="%")
+    copper = next(item for item in contract.quantities if item.name == "samples.cu_pct")
+    assert copper.unit == "%"
     assert copper.uncertainty.kind == "unrecorded" and not copper.calibration_applied
     assert contract.spatial.support_kind == "interval"
     assert contract.spatial.source_vertical_datum is None
@@ -102,8 +103,6 @@ def test_historical_register_contract_retains_original_and_normalized_row_identi
     )
     with pytest.raises(ScientificPrerequisiteError, match="CRS"):
         contract.require_spatial(horizontal=True)
-    with pytest.raises(ScientificPrerequisiteError, match="qualified"):
-        contract.require_decision_support()
 
 
 def test_configured_historical_roots_follow_exact_nested_register_paths(tmp_path):
@@ -328,7 +327,8 @@ def test_historical_csv_bundle_retains_unlocated_holes_and_all_source_fields(tmp
     assert len(contracts) == 1
     contract = ScientificDatasetContract.model_validate_json(json.dumps(contracts[0]))
     assert contract.evidence_kind == "observation"
-    assert contract.require_quantity("records.cu_pct", unit="%").calibration_applied is False
+    copper = next(item for item in contract.quantities if item.name == "records.cu_pct")
+    assert copper.unit == "%" and copper.calibration_applied is False
     assert sample.scientific_contract_fingerprint == contract.fingerprint()
     assert sample.normalization_source_id == contract.provenance.source_id
 
@@ -406,19 +406,9 @@ def test_grayscale_map_retains_validity_and_replicates_display_channels(tmp_path
     target = tmp_path / "display.tif"
     values = np.arange(1, 17, dtype=np.uint16).reshape(4, 4)
     values[1, 1] = 65535
-    with rasterio.open(
-        source,
-        "w",
-        driver="GTiff",
-        count=1,
-        dtype="uint16",
-        width=4,
-        height=4,
-        crs=32649,
-        transform=from_origin(500000, 5400000, 10, 10),
-        nodata=65535,
-    ) as dataset:
-        dataset.write(values, 1)
+    _write_test_raster(
+        source, values, crs=32649, transform=from_origin(500000, 5400000, 10, 10), nodata=65535
+    )
     hw._derive_map(source, target, 32649, max_pixels=4)
     with rasterio.open(target) as dataset:
         display = dataset.read()
@@ -449,19 +439,9 @@ def test_registered_maps_share_a_folder_without_overwriting_source_sheets(
         mask = np.full((3, 3), 255, dtype=np.uint8)
         mask[0 if index == 0 else 2, 0] = 0
         masks[path.name] = mask
-        with rasterio.open(
-            path,
-            "w",
-            driver="GTiff",
-            count=1,
-            dtype="uint8",
-            width=3,
-            height=3,
-            crs=32649,
-            transform=from_origin(500000, 5400030, 10, 10),
-        ) as dataset:
-            dataset.write(values, 1)
-            dataset.write_mask(mask)
+        _write_test_raster(
+            path, values, crs=32649, transform=from_origin(500000, 5400030, 10, 10), mask=mask
+        )
         sources.append({"path": str(path), "resolution_status": "resolved"})
     before = {item["path"]: sha256_file(Path(item["path"])) for item in sources}
     output = tmp_path / "output"

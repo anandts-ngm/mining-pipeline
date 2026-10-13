@@ -19,6 +19,7 @@ from mining_pipeline.core.magnetics.measurements import (
 )
 from mining_pipeline.core.magnetics.processing import _buffer_survey_paths
 from mining_pipeline.engine.workflows.magnetics import process_campaign
+from tests.helpers.rasters import write_raster
 
 
 def _frame():
@@ -207,25 +208,17 @@ def test_prepare_survey_preserves_a_self_crossing_acquisition_path(tmp_path):
 
 
 def _terrain(path, elevation):
-    import rasterio
     from rasterio.transform import from_origin
 
-    values = np.asarray(elevation, dtype="float32")
-    with rasterio.open(
+    return write_raster(
         path,
-        "w",
-        driver="GTiff",
-        height=values.shape[0],
-        width=values.shape[1],
-        count=1,
+        elevation,
         dtype="float32",
         crs="EPSG:32646",
         # Cell edges fall halfway between the test readings, never on one.
         transform=from_origin(449895, 5100205, 10, 10),
         nodata=-9999,
-    ) as dataset:
-        dataset.write(values, 1)
-    return path
+    )
 
 
 def test_readings_near_the_terrain_are_dropped_and_end_the_acquisition_path(tmp_path):

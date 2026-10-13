@@ -102,29 +102,6 @@ class DeliveredVectors:
 #: folder or inside a geophysics folder; field-mapping packages buried in a raw archive
 #: (daily points, routes, QField returns) are not interpretation of the survey.
 _INTERPRETATION_PATH_TOKENS = ("geophys", "interpret", "anomal", "magnet", "/ip/")
-#: A magnetic sheet carries magnetic interpretation. A licence-wide campaign also picks up
-#: the IP, geochemical and targeting packages delivered beside it, and drawing twenty of
-#: those over the field buries the field: they belong in the QGIS project, which carries
-#: every layer, not on the map whose subject is the magnetic response.
-MAGNETIC_LAYER_TOKENS = ("magnet", "isodynam", "tmi", "delta_z", "dz_", "suscept")
-#: Working residue and other disciplines, never drawn even when the file name says magnetic.
-OFF_TOPIC_LAYER_TOKENS = (
-    "removed_row",
-    "digitized_vert",
-    "vertices",
-    "geochem",
-    "pxrf",
-    "station",
-    "candidate",
-    "trench",
-    "ip_anomaly",
-    "eta_anomaly",
-    "rho_report",
-    "beresite",
-    "field_geology",
-    "structure_surface",
-    "profile_",
-)
 #: Alteration polygons, geochemistry and field mapping are interpretation of something else;
 #: they are context for the licence, not interpretation delivered beside this survey.
 _OTHER_DISCIPLINE_TOKENS = ("remote_sensing", "satellite", "aster", "geochem", "sampling")
@@ -170,17 +147,6 @@ def discover_delivered_vectors(root) -> tuple[Path, ...]:
             digests.add(digest)
             found.append(path)
     return tuple(found)
-
-
-def is_magnetic_interpretation(layer) -> bool:
-    """Whether this delivered layer belongs on a magnetic sheet or only in the project."""
-
-    text = " ".join(
-        str(getattr(layer, field, "")) for field in ("name", "source_layer", "source_file")
-    ).casefold()
-    if any(token in text for token in OFF_TOPIC_LAYER_TOKENS):
-        return False
-    return any(token in text for token in MAGNETIC_LAYER_TOKENS)
 
 
 def _uniquely_named(layer: DeliveredLayer, source: Path, taken: set[str]) -> DeliveredLayer:

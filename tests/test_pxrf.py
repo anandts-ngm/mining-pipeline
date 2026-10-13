@@ -143,17 +143,6 @@ def test_tukey_fence_finds_a_genuine_outlier_population():
     assert (values > fence).sum() >= 2
 
 
-def test_detection_summary_reports_how_much_of_a_column_is_real(tmp_path):
-    path = write_vanta_export(tmp_path / "vanta.xlsx", cu=[0, 0, 0, 400], cu_error=[5, 5, 5, 9])
-    export = pxrf_readers.read_vanta_export(path)
-    row = export.detection_summary().set_index("element").loc["Cu"]
-
-    assert row["readings"] == 4
-    assert row["censored"] == 3
-    assert row["detected_fraction"] == pytest.approx(0.25)
-    assert row["median_detection_limit_ppm"] == pytest.approx(15.0)
-
-
 def _write_processed(path, *, cu, qa_type, easting=None):
     """The processed dialect: one ppm column per element plus a QA/QC classification."""
 
@@ -375,11 +364,6 @@ def test_unreported_channel_is_missing_not_below_detection(tmp_path):
 
     assert copper["censored"].tolist() == [True, False, False, False]
     assert copper["missing"].tolist() == [False, False, True, False]
-    # detected_fraction is over reported channels, so an unreported one cannot depress it.
-    row = pxrf.read_pxrf(path).detection_summary().iloc[0]
-    assert row["missing"] == 1
-    assert row["censored"] == 1
-    assert row["detected_fraction"] == pytest.approx(2 / 3)
 
 
 def test_reading_keys_are_namespaced_so_two_exports_cannot_collide(tmp_path):

@@ -12,29 +12,21 @@ from shapely.geometry import Point
 
 from mining_pipeline.core import lineaments
 from mining_pipeline.core.terrain import dem, drone_survey
+from tests.helpers.rasters import write_raster
 
 
 def _raster(path, values, *, valid=None, block=16):
-    values = np.asarray(values)
-    with rasterio.open(
+    return write_raster(
         path,
-        "w",
-        driver="GTiff",
-        height=values.shape[0],
-        width=values.shape[1],
-        count=1,
-        dtype=values.dtype,
+        values,
         crs=32649,
         transform=from_origin(500000, 5500000, 1, 1),
+        units="m",
+        mask=None if valid is None else valid.astype("uint8") * 255,
         tiled=True,
         blockxsize=block,
         blockysize=block,
-    ) as writer:
-        writer.write(values, 1)
-        writer.set_band_unit(1, "m")
-        if valid is not None:
-            writer.write_mask(valid.astype("uint8") * 255)
-    return path
+    )
 
 
 def _support(valid, radius):
@@ -118,7 +110,7 @@ def test_curvature_of_quadratic_surface_with_missing_neighbors():
         np.testing.assert_allclose(actual[valid], expected[valid], atol=5e-7)
 
 
-@pytest.mark.parametrize("kind", ["regional", "simple", "stack"])
+@pytest.mark.parametrize("kind", ["regional", "stack"])
 def test_dark_hillshade_zero_survives_public_writers(kind, tmp_path):
     values = np.broadcast_to(-20.0 * np.arange(32), (32, 32)).copy()
     valid = np.ones(values.shape, dtype=bool)
@@ -127,13 +119,6 @@ def test_dark_hillshade_zero_survives_public_writers(kind, tmp_path):
     shade = tmp_path / "hillshade.tif"
     if kind == "regional":
         dem.derive_terrain(source, {"hillshade": shade})
-    elif kind == "simple":
-        drone_survey.write_terrain_products(
-            source,
-            dtm_output=tmp_path / "dtm.tif",
-            hillshade_output=shade,
-            slope_output=tmp_path / "slope.tif",
-        )
     else:
         destinations = {
             key: tmp_path / f"{key}.tif"

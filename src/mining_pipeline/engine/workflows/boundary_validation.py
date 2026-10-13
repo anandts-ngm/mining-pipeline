@@ -28,7 +28,6 @@ from mining_pipeline.core.datasets.sealed_records import (
     Sha256,
     StrictRecord,
     capture_file_identity,
-    load_record,
     verify_file_identity,
     write_record,
 )
@@ -369,15 +368,6 @@ def create_boundary_validation_record(
 
 def write_boundary_validation_record(record: BoundaryValidationRecord, path: Path) -> Path:
     return write_record(record, path)
-
-
-def load_boundary_validation_record(path: Path) -> BoundaryValidationRecord:
-    return load_record(
-        path,
-        BoundaryValidationRecord,
-        error=BoundaryValidationError,
-        message="boundary validation record is invalid",
-    )
 
 
 def verify_boundary_validation_files(

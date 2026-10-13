@@ -4,7 +4,6 @@ import copy
 import json
 
 import numpy as np
-import pytest
 
 from mining_pipeline.core.datasets.scene_transport import SceneDocument
 from mining_pipeline.products.magnetic_scene import _png_data_uri
@@ -13,8 +12,7 @@ from tests.helpers.browser import browser_result, require_browser
 from tests.helpers.scenes import _scene
 
 
-@pytest.mark.parametrize("conceptual", [False, True])
-def test_sidebar_discloses_exact_notes_with_compact_controls_and_typed_status(tmp_path, conceptual):
+def test_sidebar_discloses_exact_notes_with_compact_controls_and_typed_status(tmp_path):
     browser = require_browser(
         "sidebar discloses exact notes with compact controls and typed status"
     )
@@ -27,15 +25,11 @@ def test_sidebar_discloses_exact_notes_with_compact_controls_and_typed_status(tm
             for i in range(30)
         ],
     ]
-    scene["status"] = "HOLD | diagnostic concepts" if conceptual else "DIAGNOSTIC MODEL CONTEXT"
+    scene["status"] = "DIAGNOSTIC MODEL CONTEXT"
     scene["bodies"][0]["planning_excluded"] = True
     scene["bodies"][0]["depth_to_top_m"] = 30.0
     scene["bodies"][0]["doi_constrained_fraction"] = 0.25
     scene["bodies"][0]["scientific_metadata"] = {"decision_use": "diagnostic_only"}
-    if conceptual:
-        scene["drillholes"][0].update(
-            planning_mode="conceptual_surface", actual_rl_m=None, decision_use="diagnostic_only"
-        )
     scene["surfaces"] = [
         {
             "name": "Qualified original acquisition with immutable source band identity " * 20,
@@ -90,9 +84,7 @@ def test_sidebar_discloses_exact_notes_with_compact_controls_and_typed_status(tm
   check(document.getElementById('vex').getBoundingClientRect().bottom<500,'Notes displaced the main controls below the viewport');
   for(const id of ['vex','alp','body-alpha','drape'])check(!document.getElementById(id).closest('details'),'Primary control is hidden inside a disclosure: '+id);
   const cue=document.getElementById('scene-status-cue');
-  if(CONCEPTUAL){check(cue&&!cue.closest('details'),'Conceptual cue is hidden');
-   for(const text of ['HOLD','diagnostic','RL','datum','unknown','forecast'])check(cue.textContent.includes(text),'Essential conceptual cue lost: '+text);
-  }else check(!cue||!cue.textContent.includes('HOLD'),'HOLD was imposed on a different scene kind');
+  check(cue&&!cue.closest('details')&&cue.textContent.includes('excluded from planning'),'Planning exclusion cue is hidden');
   const models=document.getElementById('model-layer-controls'),mapped=document.getElementById('mapped-layer-controls');
   for(const details of [models,mapped]){check(details?.tagName==='DETAILS'&&!details.open,'Layer controls are not initially compact');
    const heading=details.querySelector(':scope > summary');heading.focus();check(document.activeElement===heading,'Layer summary cannot receive keyboard focus');heading.click();check(details.open,'Layer disclosure does not open');}
@@ -112,13 +104,12 @@ def test_sidebar_discloses_exact_notes_with_compact_controls_and_typed_status(tm
   summary.click();check(!qual.open&&!notes[0].checkVisibility(),'Scientific notes cannot be collapsed again');
   inspector.inspect('hole:0');const feature=document.getElementById('feature-inspector');
   check(!feature.hidden,'Feature inspector no longer opens');
-  if(CONCEPTUAL)for(const text of ['HOLD','Actual collar RL','datum unknown','Diagnostic only'])check(feature.textContent.includes(text),'Feature qualification lost: '+text);
   check(JSON.stringify(S)===original,'Sidebar interaction mutated the scientific scene');
   check(gl.getError()===gl.NO_ERROR,'Sidebar interaction produced a WebGL error');result.passed=true;
  }catch(error){result.error=String(error);}
  const output=document.createElement('pre');output.id='sidebar-result';output.textContent=JSON.stringify(result);document.body.append(output);
 })();
-""".replace("CONCEPTUAL", json.dumps(conceptual))
+"""
     anchor = "window.addEventListener('resize',draw);draw();"
     assert page.count(anchor) == 1
     path = tmp_path / "sidebar.html"

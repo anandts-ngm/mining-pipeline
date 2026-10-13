@@ -1238,13 +1238,6 @@ _PHASE2_READY_COLUMNS = [
 
 _PHASE2_INPUT_NUMBERS = [*range(9, 47), *range(73, 79)]
 
-_SUPPORT_GROUPS = {
-    "01_Tectonic_Terrane_KMZ",
-    "02_DEM_ALOS_ASTERGDEM",
-    "03_KOMPSAT2_MSC_L1G",
-    "06_Regional_Metallogenic_L47B",
-    "07_Basemap_Sentinel2_ASTER",
-}
 _DECISION_GROUPS = {
     "04_HeavyMineral_StreamSediment_Field",
     "05_Geology_Mineral_Prospectivity",
