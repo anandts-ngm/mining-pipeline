@@ -35,7 +35,6 @@ from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _qgis_delivery_case(tmp_path, mode):
-    from mining_pipeline.products.qgis_merge import add_group
     from mining_pipeline.products.qgis_profile import ProjectProfile, write_project_profile
 
     (tmp_path / "evidence.gpkg").touch()
@@ -50,8 +49,6 @@ def _qgis_delivery_case(tmp_path, mode):
     )
     if mode == "copy":
         operation = partial(copy_qgz_rebased, source, target)
-    elif mode == "merge":
-        operation = partial(add_group, target, source)
     else:
         profile = ProjectProfile.model_validate(
             {
@@ -69,7 +66,7 @@ def _qgis_delivery_case(tmp_path, mode):
     return source, target, operation
 
 
-@pytest.mark.parametrize("mode", ["copy", "merge", "profile"])
+@pytest.mark.parametrize("mode", ["copy", "profile"])
 @pytest.mark.parametrize("invalid", ["duplicate", "unsafe"])
 def test_qgis_delivery_rejects_invalid_archive_without_replacing_previous_output(
     tmp_path, mode, invalid
@@ -88,11 +85,11 @@ def test_qgis_delivery_rejects_invalid_archive_without_replacing_previous_output
     assert target.read_bytes() == previous
 
 
-@pytest.mark.parametrize("mode", ["copy", "merge", "profile"])
+@pytest.mark.parametrize("mode", ["copy", "profile"])
 def test_qgis_delivery_retains_auxiliary_members_and_writes_deterministic_archive(tmp_path, mode):
     source, target, operation = _qgis_delivery_case(tmp_path, mode)
     auxiliary = b"QGIS auxiliary data remains bound to its original bytes"
-    with zipfile.ZipFile(target if mode == "merge" else source, "a") as archive:
+    with zipfile.ZipFile(source, "a") as archive:
         archive.writestr("source.qgd", auxiliary)
     operation()
     with zipfile.ZipFile(target) as archive:
@@ -105,9 +102,7 @@ def test_qgis_delivery_retains_auxiliary_members_and_writes_deterministic_archiv
     assert suffix == "layername=evidence"
 
 
-@pytest.mark.parametrize("mode", ["merge", "profile"])
-def test_qgis_delivery_retires_only_references_to_explicitly_removed_layers(tmp_path, mode):
-    from mining_pipeline.products.qgis_merge import add_group
+def test_qgis_delivery_retires_only_references_to_explicitly_removed_layers(tmp_path):
     from mining_pipeline.products.qgis_profile import ProjectProfile, write_project_profile
 
     (tmp_path / "evidence.gpkg").touch()
@@ -135,31 +130,21 @@ def test_qgis_delivery_retires_only_references_to_explicitly_removed_layers(tmp_
     basis.text = "Unvalidated interpretation: " + removed
     with zipfile.ZipFile(source, "w") as archive:
         archive.writestr(member, ET.tostring(root))
-    if mode == "merge":
-        addition = write_layered_qgz(
-            tmp_path / "addition.qgz",
-            epsg=32649,
-            title="Replacement",
-            layers=[QgzLayer("New", "evidence.gpkg|layername=new", "Point", group="Replace")],
-        )
-        add_group(source, addition, replace_groups=("Replace",))
-        target = source
-    else:
-        target = tmp_path / "selected.qgz"
-        profile = ProjectProfile.model_validate(
-            {
-                "title": "Selected evidence",
-                "layers": [
-                    {
-                        "source": rows["Retained"]["datasource"],
-                        "name": "Retained",
-                        "group": "Evidence",
-                        "visible": True,
-                    }
-                ],
-            }
-        )
-        write_project_profile(source, target, profile)
+    target = tmp_path / "selected.qgz"
+    profile = ProjectProfile.model_validate(
+        {
+            "title": "Selected evidence",
+            "layers": [
+                {
+                    "source": rows["Retained"]["datasource"],
+                    "name": "Retained",
+                    "group": "Evidence",
+                    "visible": True,
+                }
+            ],
+        }
+    )
+    write_project_profile(source, target, profile)
     with zipfile.ZipFile(target) as archive:
         updated = ET.fromstring(archive.read(member))
     remaining = updated.find("references")

@@ -1,24 +1,17 @@
-"""Restored scene, QGIS, pXRF refresh, IP report and georeference operations."""
+"""Restored scene, QGIS, IP report and georeference operations."""
 
 from __future__ import annotations
 
 import json
 import math
-from pathlib import Path
-from typing import cast
 
 import geopandas as gpd
-import pandas as pd
 import pytest
 from shapely.geometry import Point
-from typer.testing import CliRunner
 
-from mining_pipeline.cli import app
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.core.spatial.georeference import load_georeference_record
-from mining_pipeline.engine.storage.run_manifest import load_run_manifest
-from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.engine.workflows.operations import resolve_operation
 from mining_pipeline.phases.base import RunContext
 from tests.helpers.rasters import write_raster as _write_test_raster
@@ -222,106 +215,3 @@ def test_ip_report_rebuilds_from_saved_results_without_inversion(project, monkey
     assert decisions["Domain result qualification"].decision is Decision.PENDING
     assert decisions["Required operation output: *_IP_Run.json"].decision is Decision.PASS
     assert {path: path.read_bytes() for path in previous.rglob("*") if path.is_file()} == before
-
-
-def _pxrf_delivery(work, epsg):
-    from mining_pipeline.products import qgis_project
-    from mining_pipeline.products.scene_assets import write_scene_document
-
-    previous = work / "delivery"
-    previous.mkdir()
-    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"name": ["collar"]}, geometry=[Point(600000, 5400000)], crs=f"EPSG:{epsg}"
-    ).to_file(previous / "context.gpkg", layer="context", driver="GPKG")
-    qgis_project.write_layered_qgz(
-        previous / "Project.qgz",
-        epsg=epsg,
-        title="Delivery",
-        layers=[
-            qgis_project.QgzLayer(
-                name="Context", source="./context.gpkg|layername=context", geometry="Point"
-            )
-        ],
-    )
-    write_scene_document(
-        previous / "Scene.html",
-        {
-            "epsg": epsg,
-            "origin": [600000, 5400000, 0],
-            "bounds": {
-                "emin": 599000,
-                "emax": 601000,
-                "nmin": 5399000,
-                "nmax": 5401000,
-                "zmin": -100,
-                "zmax": 100,
-            },
-            "bodies": [],
-            "overlays": [{"name": "Kept overlay", "rings": []}],
-        },
-    )
-    return previous
-
-
-def test_pxrf_refresh_updates_a_copy_and_never_the_previous_delivery(project):
-    from tests.helpers.pxrf_campaign import spec_for
-
-    cfg, _register, work = project
-    config_path = work / "config/areas/buduunkhad.json"
-    document = json.loads(config_path.read_text(encoding="utf8"))
-    document["crs"]["target_epsg"] = 32649
-    document["crs"]["target_name"] = "WGS 84 / UTM Zone 49N"
-    config_path.write_text(json.dumps(document), encoding="utf8")
-    inputs = work / "pxrf-inputs"
-    inputs.mkdir()
-    campaign = work / "campaign.json"
-    campaign.write_text(spec_for(inputs).model_dump_json(), encoding="utf8")
-    previous = _pxrf_delivery(work, 32649)
-    before = {path: path.read_bytes() for path in previous.rglob("*") if path.is_file()}
-    layout = work / "refresh.json"
-    layout.write_text(
-        json.dumps(
-            {
-                "product_directory": "pXRF_Campaign",
-                "scenes": ["Scene.html"],
-                "qgis_projects": ["Project.qgz"],
-            }
-        )
-    )
-    invocation = work / "operation.json"
-    invocation.write_text(
-        json.dumps(
-            {
-                "source_spec": str(campaign),
-                "inputs": {"previous_delivery": str(previous), "delivery_spec": str(layout)},
-            }
-        )
-    )
-    result = CliRunner().invoke(
-        app,
-        [
-            "run",
-            "--config",
-            str(config_path),
-            "--workflow",
-            "pxrf.refresh",
-            "--spec",
-            str(invocation),
-            "--run-id",
-            "pxrf-refresh",
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    run = RunLayout(cfg.runs_root, "pxrf-refresh")
-    phase = load_run_manifest(run).phases[0]
-    assert phase.status == "ok"
-    output = run.sealed_phase("06") / "scientific"
-    assert (output / "pXRF_Campaign" / "pXRF_samples.csv").is_file()
-    assert len(pd.read_csv(output / "pXRF_Campaign" / "pXRF_samples.csv")) == 2
-    scene = (output / "Scene.html").read_text(encoding="utf8")
-    assert "Kept overlay" in scene and "pxrf_campaign" in scene
-    facts = cast(dict, phase.facts["result"])
-    assert facts["projects"]["Project.qgz"]
-    assert {path: path.read_bytes() for path in previous.rglob("*") if path.is_file()} == before
-    assert Path(facts["previous_delivery"]) == previous.resolve()

@@ -1,6 +1,5 @@
-"""Delivery edits retain source bytes, model geometry and unrelated project state."""
+"""Delivery copies and atomic publication retain the source bytes."""
 
-import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -8,14 +7,10 @@ from pathlib import Path
 import pytest
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.datasets.scene_transport import SceneDocument
 from mining_pipeline.engine.publication.delivery_refresh import (
     clone_delivery,
     contained,
 )
-from mining_pipeline.products.qgis_merge import add_group
-from mining_pipeline.products.qgis_project import QgzLayer, read_qgz_layers, write_layered_qgz
-from mining_pipeline.products.scene_update import update_overlays
 
 
 @pytest.mark.parametrize("read_error", [PermissionError, FileNotFoundError])
@@ -96,78 +91,3 @@ def test_clone_and_containment_refuse_path_escape(tmp_path):
         contained(output, "../escape")
     with pytest.raises(ValueError, match="outside"):
         clone_delivery(base, base / "nested")
-
-
-def test_scene_overlay_update_preserves_drills_bodies_ui_and_qualifiers(tmp_path):
-    scene = {
-        "epsg": 32649,
-        "drillholes": [{"id": "old-hole", "depth_m": 120}],
-        "bodies": [{"vertices": [1, 2, 3]}],
-        "terrain": {"heights": [3, 4]},
-        "overlays": [{"name": "Geology"}, {"name": "pXRF old"}],
-    }
-    prefix = '<html><aside>Existing styling</aside>\n<script id="scene" type="application/json">'
-    suffix = "</script><script>window.clickOnly=true;</script></html>"
-    page = tmp_path / "scene.html"
-    page.write_text(prefix + json.dumps(scene) + suffix, encoding="utf8")
-    overlays = [
-        {
-            "name": "pXRF new",
-            "source_family": "pxrf_campaign",
-            "rings": [{"Cu_raw": "<LOD", "Cu_ppm": None}],
-        }
-    ]
-    update_overlays(page, overlays, epsg=32649, replace_prefixes=("pXRF",))
-    text = page.read_text()
-    doc = SceneDocument(text)
-    actual = json.loads(text[doc.start : doc.end])
-    assert text.startswith(prefix) and text.endswith(suffix)
-    for key in ("drillholes", "bodies", "terrain"):
-        assert actual[key] == scene[key]
-    assert actual["overlays"] == [{"name": "Geology"}, *overlays]
-    update_overlays(page, overlays, epsg=32649)
-    assert page.read_text() == text
-
-
-def test_qgis_merge_retains_original_layer_and_rebases_new_group(tmp_path):
-    data = tmp_path / "data"
-    data.mkdir()
-    (tmp_path / "original.gpkg").write_bytes(b"placeholder only used to test project XML")
-    (data / "new.gpkg").write_bytes(b"placeholder only used to test project XML")
-    main, addition = tmp_path / "main.qgz", data / "addition.qgz"
-    write_layered_qgz(
-        main,
-        epsg=32649,
-        title="Existing",
-        layers=[
-            QgzLayer(
-                name="Historical drills",
-                source="./original.gpkg|layername=drills",
-                geometry="Point",
-                group="Drills",
-            )
-        ],
-    )
-    write_layered_qgz(
-        addition,
-        epsg=32649,
-        title="New",
-        layers=[
-            QgzLayer(
-                name="pXRF", source="./new.gpkg|layername=samples", geometry="Point", group="pXRF"
-            )
-        ],
-    )
-    original = read_qgz_layers(main)[0]
-    add_group(main, addition)
-    rows = read_qgz_layers(main)
-    assert original in rows
-    assert (
-        next(r for r in rows if r["name"] == "pXRF")["datasource"]
-        == "data/new.gpkg|layername=samples"
-    )
-    add_group(main, addition, replace_groups=("pXRF",))
-    assert len(read_qgz_layers(main)) == 2
-    add_group(main, addition, replace_source_prefixes=("data",))
-    assert len(read_qgz_layers(main)) == 2
-    assert original in read_qgz_layers(main)

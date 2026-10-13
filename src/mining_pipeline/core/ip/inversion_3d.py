@@ -546,9 +546,8 @@ def _invert_lines_3d(
         "body_doi_support": "reported_per_body" if np.isfinite(doi).any() else "unknown",
         "chargeable_threshold_mv_v": threshold,
         "body_levels_percentile": list(settings.body_levels),
-        # What `bodies_from_models` needs to rebuild the same bodies from the saved model:
-        # the same sensitivity cutoff and the same footprint, or a rebuild contours the whole
-        # active model and every percentile level moves.
+        # The sensitivity cutoff and footprint the bodies were contoured within; the target
+        # table masks the model core with this footprint.
         "display_cutoff": {"min_sensitivity_percentile": settings.body_min_sensitivity_percentile},
         "footprint_wkt": hull.wkt,
         "footprint_basis": "convex hull of the inverted electrodes, buffered two electrode spacings",

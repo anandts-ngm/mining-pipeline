@@ -100,7 +100,7 @@ def test_invalid_solver_controls_fail_at_configuration(key, value):
         CampaignSettings(target_epsg=32649, **{key: value})
 
 
-def test_selected_median_participates_in_prepared_identity():
+def test_selected_median_data_and_error_bars_participate_in_prepared_identity():
     prepared: dict = {
         name: np.ones((2, 3)) if name in {"locations", "topography"} else np.ones(2)
         for name in (
@@ -117,6 +117,66 @@ def test_selected_median_participates_in_prepared_identity():
     original = cache.prepared_digest(prepared, (10, 20, 30), 250, None)
     changed = {**prepared, "removed_median_nt": 14.0}
     assert cache.prepared_digest(changed, (10, 20, 30), 250, None) != original
+    changed = {key: np.array(value, copy=True) for key, value in prepared.items()}
+    changed["uncertainty"][0] = 2
+    assert cache.prepared_digest(changed, (10, 20, 30), 250, None) != original
+    changed = {key: np.array(value, copy=True) for key, value in prepared.items()}
+    changed["locations"][0, 2] += 26
+    assert cache.prepared_digest(changed, (10, 20, 30), 250, None) != original
+
+
+def test_constraint_bytes_are_part_of_the_numerical_identity(tmp_path):
+    constraint = tmp_path / "susceptibility.csv"
+    constraint.write_text("susceptibility_si\n0.01\n")
+    first = cache.solver_identity(None, constraint_paths=[constraint])
+    constraint.write_text("susceptibility_si\n0.02\n")
+    assert cache.solver_identity(None, constraint_paths=[constraint]) != first
+    assert cache.solver_identity(None) != first
+
+
+def test_overlapping_constraint_precedence_is_part_of_the_numerical_identity(tmp_path):
+    import pandas as pd
+
+    from mining_pipeline.core.magnetics.constraints import build_for_scope
+
+    paths = []
+    for name, susceptibility in (("first", 0.01), ("second", 0.1)):
+        path = tmp_path / f"{name}_susceptibility.csv"
+        pd.DataFrame(
+            {
+                "easting": [500000.0],
+                "northing": [5000000.0],
+                "elevation_m": [100.0],
+                "susceptibility_si": [susceptibility],
+            }
+        ).to_csv(path, index=False)
+        paths.append(path)
+    references = []
+    for order in (paths, paths[::-1]):
+        constraints = build_for_scope(
+            SimpleNamespace(cell_centers=np.array([[500000.0, 5000000.0, 100.0]])),
+            np.array([True]),
+            order,
+            epsg=32646,
+            terrain_of=lambda x, y: np.full(len(x), 110.0),
+            cell=25,
+            core_depth_m=100,
+        )
+        assert constraints is not None
+        references.append(constraints.reference[0])
+    assert references == [0.1, 0.01]
+    original = cache.solver_identity(None, constraint_paths=paths)
+    assert cache.solver_identity(None, constraint_paths=paths[::-1]) != original
+    assert cache.solver_identity(None, constraint_paths=[*paths, paths[0]]) != original
+
+    relocated = tmp_path / "relocated"
+    relocated.mkdir()
+    moved_paths = []
+    for path in paths:
+        moved = relocated / path.name
+        moved.write_bytes(path.read_bytes())
+        moved_paths.append(moved)
+    assert cache.solver_identity(None, constraint_paths=moved_paths) == original
 
 
 def test_solver_controls_and_path_roundtrip_and_change_cache_identity(tmp_path):

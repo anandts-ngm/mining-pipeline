@@ -240,17 +240,14 @@ def test_hydration_rejects_unbound_or_unsupported_assets(tmp_path, corruption):
         read_scene_payload(manifest)
 
 
-def test_overlay_update_and_reexport_preserve_the_asset_closure(tmp_path):
+def test_reexport_preserves_the_asset_closure(tmp_path):
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.products.scene_assets import write_scene_document
-    from mining_pipeline.products.scene_update import update_overlays
 
     source = tmp_path / "original"
     path = write_scene_document(source / "scene.html", _scene(), asset_threshold_bytes=0)
     original = ScientificScene.read(path).payload
     transported = read_scene_payload(path, hydrate=False)
-    update_overlays(path, [], epsg=32649)
-    assert read_scene_payload(path, hydrate=False) == transported
     assert read_scene_payload(path) == _scene()
     destination = tmp_path / "published"
     rebased = rebase_scene_links(transported, source, destination)

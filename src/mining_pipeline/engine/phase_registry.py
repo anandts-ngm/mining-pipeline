@@ -297,25 +297,11 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         ("source_roots", "boundary", "dem", "converter"),
     ),
     ScientificOperation(
-        "magnetics.inversions",
-        "11",
-        "engine.workflows.magnetic_refresh",
-        "refresh",
-        ("campaign", "previous", "dem"),
-    ),
-    ScientificOperation(
         "magnetics.coverage",
         "11",
         "engine.workflows.magnetic_coverage",
         "execute",
         ("campaign", "source_root"),
-    ),
-    ScientificOperation(
-        "magnetics.bodies",
-        "11",
-        "engine.workflows.magnetics",
-        "rebuild_campaign_bodies",
-        ("campaign", "boundary", "dem", "source_roots", "historical_source_root"),
     ),
     ScientificOperation(
         "magnetics.followup",
@@ -353,15 +339,6 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         ("input_root",),
         True,
         required_outputs=("pXRF_Field_Screening_Register.xlsx",),
-    ),
-    ScientificOperation(
-        "pxrf.refresh",
-        "06",
-        "core.geochemistry.pxrf_campaign",
-        "process_campaign",
-        ("previous_delivery", "delivery_spec", "input_root"),
-        True,
-        required_outputs=("**/pXRF_Field_Screening_Register.xlsx",),
     ),
     ScientificOperation(
         "drilling.calculate",

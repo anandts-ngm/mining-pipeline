@@ -1,7 +1,0 @@
-{
-  "product_directory": "02_Geochemistry/pXRF_Campaign",
-  "scenes": ["NerguiUndur_Zuun_3D.html", "06_Drill_Proposal/Drill_Programme_3D.html"],
-  "qgis_projects": ["NerguiUndur_Zuun_Complete.qgz", "06_Drill_Proposal/Drill_Programme.qgz"],
-  "replace_overlay_prefixes": ["pXRF"],
-  "replace_qgis_groups": ["pXRF field screening | support evidence, not assays", "pXRF field screening"]
-}

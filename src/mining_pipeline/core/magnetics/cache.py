@@ -1,4 +1,4 @@
-"""Content-verified reuse of completed magnetic inversion scopes."""
+"""Numerical identity and content seals of completed magnetic inversion scopes."""
 
 import hashlib
 import json
@@ -9,11 +9,7 @@ import numpy as np
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.environment_identity import computation_identity
 from mining_pipeline.core.datasets.fingerprints import sha256_file
-from mining_pipeline.core.datasets.run_artifacts import (
-    ArtifactSealError,
-    RunOutputArtifact,
-    require_regular_file_under,
-)
+from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
 from mining_pipeline.core.spatial.sidecars import find_sidecars
 
 _MANIFEST = "Numerical_Reuse.json"
@@ -113,29 +109,6 @@ def seal_scope(directory: Path, *, prepared_sha256: str, identity: dict) -> Path
     path = directory / _MANIFEST
     atomic_bytes(path, (json.dumps(document, sort_keys=True, indent=2) + "\n").encode())
     return path
-
-
-def verified_scope(directory: Path, *, prepared_sha256: str, identity: dict) -> bool:
-    try:
-        document = json.loads((directory / _MANIFEST).read_text(encoding="utf8"))
-        if (
-            document["version"] != 2
-            or document["identity"] != identity
-            or document["prepared_sha256"] != prepared_sha256
-            or not document["files"]
-        ):
-            return False
-        for item in document["files"]:
-            record = RunOutputArtifact.model_validate(item)
-            path = require_regular_file_under(
-                directory, directory / record.path, description="cached inversion"
-            )
-            if path.stat().st_size != record.size_bytes or sha256_file(path) != record.sha256:
-                return False
-        _validate_models(directory)
-        return True
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError, ArtifactSealError):
-        return False
 
 
 def prepared_digest(prepared, resolution, depth, geometry):

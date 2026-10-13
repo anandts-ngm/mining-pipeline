@@ -47,14 +47,16 @@ def test_six_public_commands_and_registered_scientific_capabilities():
     assert pxrf["native_spec_required"] is True
     assert {
         "magnetics.process",
-        "magnetics.inversions",
+        "magnetics.followup",
         "ip.process",
+        "ip.report",
         "pxrf.process",
         "drilling.calculate",
         "drilling.depth",
         "interpretation.prospect-ranking",
     } <= operations
-    assert "drilling.plan" not in operations
+    retired = {"drilling.plan", "magnetics.inversions", "magnetics.bodies", "pxrf.refresh"}
+    assert not retired & operations
 
 
 def test_export_preserves_science_native_references_and_original_seals(scientific_run, tmp_path):
