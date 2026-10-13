@@ -76,7 +76,6 @@ def test_support_only_remote_sensing_never_becomes_target_points():
         "rock": None,
         "observations": None,
         "corridors": None,
-        "trench_candidates": None,
         "drone_structures": None,
     }
 
@@ -84,6 +83,7 @@ def test_support_only_remote_sensing_never_becomes_target_points():
 
     assert scored["remote_sensing_score"] == 0.0
     assert scored["evidence_count"] == 0
+    assert "trench_candidate_inside" not in scored
 
 
 def test_target_source_traceability_requires_matching_evidence():

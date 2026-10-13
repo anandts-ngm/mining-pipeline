@@ -346,9 +346,6 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         required_outputs=("*_IP_Run.json",),
     ),
     ScientificOperation(
-        "ip.plan", "11", "engine.workflows.ip_plan", "execute", ("input_root", "work_root"), True
-    ),
-    ScientificOperation(
         "pxrf.process",
         "06",
         "core.geochemistry.pxrf_campaign",

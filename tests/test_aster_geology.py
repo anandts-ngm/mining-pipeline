@@ -39,7 +39,6 @@ from mining_pipeline.core.remote_sensing.spectral_contract import (
     SpectralStage,
     bind_spectral_processing,
 )
-from mining_pipeline.products.geological_mapping import interactive_layers
 from mining_pipeline.products.qgis_project import categorized_qml
 from mining_pipeline.products.scientific_report import write_run_report
 
@@ -158,7 +157,7 @@ def test_stratigraphy_requires_a_real_source_and_does_not_invent_thickness(tmp_p
         stratigraphic_context(spec, resolve=Path, fingerprint=lambda *a: None)
 
 
-def test_categorical_geological_renderer_and_interactive_attributes_are_preserved():
+def test_categorical_geological_renderer_keeps_class_symbols():
     qml = categorized_qml(
         "class_id",
         [
@@ -172,16 +171,6 @@ def test_categorical_geological_renderer_and_interactive_attributes_are_preserve
     assert renderer is not None
     assert renderer.get("type") == "categorizedSymbol"
     assert [s.get("name") for s in root.findall("renderer-v2/symbols/symbol")] == ["0", "1"]
-    data = frame(
-        {
-            "rock_type": ["Gneiss"],
-            "work_date": pd.to_datetime(["2026-09-11"]),
-            "geometry": [Point(500000, 5100000)],
-        }
-    )
-    layers = interactive_layers({"field_geology_observation": data})
-    assert layers[0]["features"][0]["properties"]["rock_type"] == "Gneiss"
-    json.dumps(layers, allow_nan=False)
 
 
 @pytest.fixture

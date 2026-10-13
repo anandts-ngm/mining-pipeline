@@ -89,6 +89,8 @@ def test_public_phase10_applies_decision_scope_before_assay_fences(project, outs
     targets = gpd.read_file(evidence, layer="final_targets")
     assert targets.iloc[0].assay_score == 15
     assert targets.iloc[0].assayed_samples_inside == 24
+    assert "trench_candidate_inside" not in targets.columns
+    assert not list(ctx.phase_dir("10").rglob("*Recommended_Next_Work*"))
     decision = gpd.read_file(evidence, layer="decision_boundary")
     assert targets.geometry.covered_by(decision.geometry.union_all()).all()
     assert gpd.read_file(evidence, layer="license_boundary").geometry.area.sum() == 10000

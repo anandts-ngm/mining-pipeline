@@ -77,7 +77,6 @@ def test_target_fact_parameters_pass_configuration_validation(project, monkeypat
 @pytest.mark.parametrize(
     ("identifier", "native"),
     [
-        ("ip.plan", {"epsg": 32649, "settngs": {}}),
         ("interpretation.geological-mapping", {"epsg": 32649, "scenes": [], "render": True}),
         ("drilling.calculate", {"epsg": 32649, "combined_scene": "scene.html"}),
     ],
@@ -89,15 +88,6 @@ def test_native_specifications_reject_keys_no_consumer_reads(project, identifier
     path.write_text(json.dumps({"source_spec": "native.json"}))
     with pytest.raises(ValueError, match="silently ignored"):
         resolve_operation(identifier, path)
-
-
-def test_repository_ip_plan_specification_uses_only_read_keys(project):
-    _cfg, _register, work = project
-    path = work / "operation.json"
-    path.write_text(
-        json.dumps({"source_spec": str(REPO / "config" / "plans" / "khetsuu_khutul_ip.json")})
-    )
-    resolve_operation("ip.plan", path)
 
 
 def test_declared_native_keys_are_read_by_the_engine():

@@ -54,8 +54,9 @@ def test_operation_invocation_rejects_ignored_inputs_and_fields(project):
         _invocation(work, "terrain.previews", {"render": True}, cfg, register)
     with pytest.raises(ValueError, match="unknown inputs"):
         _invocation(work, "terrain.previews", {"inputs": {"source": "wrong"}}, cfg, register)
-    with pytest.raises(ValueError, match="unknown scientific workflow"):
-        _invocation(work, "magnetics.retired-report", {}, cfg, register)
+    for retired in ("magnetics.retired-report", "ip.plan"):
+        with pytest.raises(ValueError, match="unknown scientific workflow"):
+            _invocation(work, retired, {}, cfg, register)
     with pytest.raises(ValueError, match="requires source_spec"):
         _invocation(work, "drilling.calculate", {}, cfg, register)
 
@@ -127,44 +128,31 @@ def test_dry_operation_creates_no_scientific_outputs(project):
     assert operation.qaqc(ctx).items[0].decision is Decision.NA
 
 
-def test_native_ip_path_resolution_and_cached_evidence_closure(project):
+def test_native_specification_paths_resolve_against_the_specification(project):
     cfg, register, work = project
     native_dir = work / "native"
     native_dir.mkdir()
-    boundary, terrain = native_dir / "boundary.gpkg", work / "dem.tif"
-    boundary.write_bytes(b"declared vector input")
-    terrain.write_bytes(b"declared terrain input")
-    cached = work / "previous" / "evidence" / "Static_Evidence.json"
-    cached.parent.mkdir(parents=True)
-    original = work / "source.hdf"
-    original.write_bytes(b"ASTER original")
-    payload = cached.parent / "derived.tif"
-    payload.write_bytes(b"cached scientific raster")
-    cached.write_text(
-        json.dumps(
-            {
-                "sources": [{"path": str(original), "sha256": sha256_file(original)}],
-                "files": [{"path": "evidence/derived.tif", "sha256": sha256_file(payload)}],
-            }
-        )
+    boundary, analysis, scene = (
+        native_dir / "boundary.gpkg",
+        work / "analysis.gpkg",
+        native_dir / "scene.hdf",
     )
-    native = native_dir / "plan.json"
+    for path in (boundary, analysis, scene):
+        path.write_bytes(b"declared input")
+    native = native_dir / "mapping.json"
     native.write_text(
         json.dumps(
             {
-                "boundary": {"path": "boundary.gpkg"},
-                "terrain": "{work}/dem.tif",
-                "planning_evidence": {"reuse_static_evidence": str(cached)},
+                "boundary": "boundary.gpkg",
+                "analysis_boundary": "../analysis.gpkg",
+                "scenes": [{"id": "A", "path": "scene.hdf"}],
             }
         )
     )
     operation = _invocation(
         work,
-        "ip.plan",
-        {
-            "source_spec": "native/plan.json",
-            "inputs": {"work_root": "."},
-        },
+        "interpretation.geological-mapping",
+        {"source_spec": "native/mapping.json"},
         cfg,
         register,
     )
@@ -172,10 +160,8 @@ def test_native_ip_path_resolution_and_cached_evidence_closure(project):
         operation.spec_path,
         native,
         boundary,
-        terrain,
-        cached,
-        original,
-        payload,
+        analysis,
+        scene,
     }
 
 

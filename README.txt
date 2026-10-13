@@ -177,7 +177,7 @@ Phases 00-11 and 99 produce functional outputs from available inputs. The workfl
 covers archive integrity, GIS baselines, terrain and remote sensing, geology
 synthesis, prospect ranking, drone/LiDAR processing, field mapping, portable-XRF
 screening, geochemistry, integrated target ranking, geophysics acquisition and
-inversion, follow-up trench and drill planning, and final delivery packaging.
+inversion, drill-hole calculation, and final delivery packaging.
 
 Missing physical observations remain explicit data gaps and reduce the affected
 product's confidence; they do not prevent unrelated outputs from being produced.

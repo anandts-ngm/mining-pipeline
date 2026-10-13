@@ -43,6 +43,35 @@ def test_scene_radiometry_and_tir_proxy_have_independent_analytical_values() -> 
     assert not any(name.startswith("SWIR") for name in indices)
 
 
+def test_aster_calibration_masks_saturation_and_applies_actual_offset():
+    meta = {
+        "INCL1": ".676",
+        "OFFSET1": "-.676",
+        "SOLARDIRECTION": "160, 40",
+        "CALENDARDATE": "2002-09-27",
+    }
+    dn = np.array([0, 1, 2, 101, 254, 255], dtype=float)
+    radiance = aster_spectral.calibrate(dn, "1", meta)
+    assert np.isnan(radiance[[0, 1, 5]]).all()
+    np.testing.assert_allclose(radiance[[2, 3, 4]], [0.676, 67.6, 171.028], rtol=1e-6)
+    reflectance = aster_spectral.toa_reflectance(radiance, "1", meta)
+    assert 0.17 < reflectance[3] < 0.19
+    meta["INCL10"], meta["OFFSET10"] = ".006882", "-.006882"
+    thermal = aster_spectral.calibrate(np.array([1, 101, 4094, 4095]), "10", meta)
+    assert thermal[1] == pytest.approx(0.6882)
+    assert np.isnan(thermal[-1])
+
+
+def test_spectral_absorption_and_tir_curvature_are_not_raw_dn_ratios():
+    bands = {str(i): np.full((2, 2), 0.4) for i in range(1, 15)}
+    bands["3N"] = bands["3"]
+    bands["6"] = np.full((2, 2), 0.2)
+    bands["11"] = np.full((2, 2), 0.8)
+    indices = aster_spectral.spectral_indices(bands)
+    assert np.all(indices["SWIR_AlOH_Proxy"][0] == 2)
+    np.testing.assert_allclose(indices["TIR_Quartz_Index"][0], 4)
+
+
 def test_support_adapter_preserves_method_outputs_and_detects_stale_cache(
     tmp_path: Path, monkeypatch
 ) -> None:

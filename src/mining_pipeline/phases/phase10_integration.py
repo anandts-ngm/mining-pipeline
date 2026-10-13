@@ -158,9 +158,6 @@ class Phase10Integration(Phase):
         for path in self._write_targets(ctx, root, targets):
             result.add_output(path)
         result.add_output(self._write_decision_log(ctx, root, targets))
-        recommended = self._write_recommended_work(ctx, root, targets, evidence)
-        if recommended is not None:
-            result.add_output(recommended)
         for path in self._write_analytical_confidence(ctx, root, evidence):
             result.add_output(path)
         result.add_output(self._write_source_register(ctx, root))
@@ -505,14 +502,6 @@ class Phase10Integration(Phase):
             "soil anomaly corridors",
             "soil",
         )
-        evidence["trench_candidates"] = self._read_layer(
-            ctx,
-            "09",
-            "*Next_Phase_Targets*.gpkg",
-            "trench_candidate",
-            "trench candidates",
-            "soil",
-        )
         self._pxrf_verdicts = self._read_workbook(
             ctx,
             "08",
@@ -582,7 +571,6 @@ class Phase10Integration(Phase):
             else None
         )
         corridors = evidence.get("corridors")
-        trench = evidence.get("trench_candidates")
         drone = evidence.get("drone_structures")
         geology_units = evidence.get("geology")
         structures = evidence.get("faults")
@@ -721,11 +709,6 @@ class Phase10Integration(Phase):
                     ["open_north", "open_south", "open_east", "open_west"]
                 ].any(axis=None)
             )
-            trench_inside = bool(
-                trench is not None
-                and len(trench)
-                and trench.geometry.intersects(target.geometry).any()
-            )
             row = {
                 "target_id": str(target.candidate_id).replace("-PSP-", "-TGT-"),
                 "previous_rank": target.rank,
@@ -789,7 +772,6 @@ class Phase10Integration(Phase):
                 "remote_support_anomalies": remote_count,
                 "remote_sensing_qualified": remote_qualified,
                 "corridor_open_inside": corridor_open,
-                "trench_candidate_inside": trench_inside,
             }
             row["supporting_sources"] = " | ".join(
                 f"phase {item['source_phase']}: {item['role']} [{item['source_file']}]"
@@ -955,44 +937,6 @@ class Phase10Integration(Phase):
         with pd.ExcelWriter(path) as workbook:
             log.to_excel(workbook, sheet_name="decisions", index=False)
             rules.to_excel(workbook, sheet_name="decision_rules", index=False)
-        return path
-
-    def _write_recommended_work(
-        self, ctx: RunContext, root: Path, targets: gpd.GeoDataFrame, evidence: dict
-    ) -> Path | None:
-        import geopandas as gpd
-
-        rows = []
-        for _, target in targets.iterrows():
-            for kind in target_integration.recommended_work(target):
-                rows.append(
-                    {
-                        "target_id": target["target_id"],
-                        "work_type": kind,
-                        "decision": target["decision"],
-                        "priority": int(target["final_rank"]),
-                        "geometry": target.geometry,
-                    }
-                )
-        if not rows:
-            self._notes.append("No recommended-work feature was derivable.")
-            return None
-        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            rows, geometry="geometry", crs=targets.crs
-        )
-        path = (
-            root
-            / "05_Recommended_Work"
-            / ctx.data_name(
-                "Recommended_Next_Work", crs_or_param=f"EPSG{ctx.config.target_epsg}", ext="gpkg"
-            )
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.unlink(missing_ok=True)
-        vector_io.write_layer(frame, path, layer="recommended_work", mode="w")
-        trench = evidence.get("trench_candidates")
-        if trench is not None and len(trench):
-            vector_io.write_layer(trench, path, layer="trench_corridor_from_phase09", mode="a")
         return path
 
     def _write_analytical_confidence(

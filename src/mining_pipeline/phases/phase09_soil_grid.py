@@ -154,8 +154,6 @@ class Phase09SoilGrid(Phase):
                 result.add_output(path)
             for path in self._write_target_update(ctx, root, routine_points, class_columns):
                 result.add_output(path)
-        for path in self._write_next_actions(ctx, root):
-            result.add_output(path)
         result.add_output(
             self.write_geopackage_project(
                 ctx,
@@ -793,77 +791,6 @@ class Phase09SoilGrid(Phase):
             return None
         frame = gpd.read_file(candidates[0], layer="prospect_candidate_areas")
         return frame.to_crs(epsg=ctx.config.target_epsg)
-
-    def _write_next_actions(self, ctx: RunContext, root: Path) -> list[Path]:
-        import geopandas as gpd
-        import pandas as pd
-
-        directory = root / "08_Next_Actions"
-        directory.mkdir(parents=True, exist_ok=True)
-        outputs: list[Path] = []
-        corridors = self._corridors
-        assert corridors is not None and self._grid is not None
-        infill = soil_grid.infill_recommendations(corridors, current_grid_type=self._grid.grid_type)
-        strong = corridors[
-            (corridors["max_class"].map(soil_grid.class_rank) >= soil_grid.class_rank("strong"))
-            & (corridors["sample_count"] >= 3)
-            & (corridors["element_suite"].str.contains(","))
-        ].copy()
-        strong["recommended_orientation_deg"] = (strong["orientation_deg"] + 90.0) % 180.0
-        strong["design_rule"] = "trench crosses the interpreted anomaly trend"
-        separation = self._grid.median_line_separation_m or 200.0
-        geophysics = corridors[
-            (corridors["length_m"] >= 2 * separation)
-            & (corridors["element_suite"].str.contains(","))
-        ].copy()
-        if len(geophysics):
-            sulfide = geophysics["element_suite"].str.contains("Cu|Mo|As", regex=True)
-            geophysics["category"] = sulfide.map({True: "IP_RESISTIVITY", False: "MAGNETICS"})
-        path = directory / ctx.data_name(
-            "Next_Phase_Targets", crs_or_param=f"EPSG{ctx.config.target_epsg}", ext="gpkg"
-        )
-        path.unlink(missing_ok=True)
-        wrote = False
-        if len(corridors):
-            frame = corridors.merge(
-                infill[
-                    [
-                        column
-                        for column in infill.columns
-                        if column == "corridor_id" or column not in corridors.columns
-                    ]
-                ],
-                on="corridor_id",
-            )
-            frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-                frame, geometry="geometry", crs=corridors.crs
-            )
-            vector_io.write_layer(frame, path, layer="infill_recommendation", mode="w")
-            wrote = True
-        if len(strong):
-            vector_io.write_layer(
-                strong, path, layer="trench_candidate", mode="a" if wrote else "w"
-            )
-            wrote = True
-        if len(geophysics):
-            vector_io.write_layer(
-                geophysics, path, layer="geophysics_candidate", mode="a" if wrote else "w"
-            )
-            wrote = True
-        if wrote:
-            outputs.append(path)
-        table = directory / (f"{ctx.config.register_prefix}_Next_Action_Decisions.xlsx")
-        with pd.ExcelWriter(table) as workbook:
-            infill.to_excel(workbook, sheet_name="infill_recommendations", index=False)
-            pd.DataFrame(corridors.drop(columns="geometry")).to_excel(
-                workbook, sheet_name="anomaly_corridors", index=False
-            )
-            if self._ranking is not None:
-                pd.DataFrame(self._ranking.drop(columns="geometry")).to_excel(
-                    workbook, sheet_name="target_decisions", index=False
-                )
-        outputs.append(table)
-        return outputs
 
     # -- qaqc -----------------------------------------------------------------------------
 

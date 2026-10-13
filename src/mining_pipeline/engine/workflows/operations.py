@@ -134,30 +134,6 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
             "terrain",
         }
     ),
-    "ip.plan": frozenset(
-        {
-            "boundary",
-            "epsg",
-            "focus_to_support_distance_m",
-            "gaps",
-            "geological_units",
-            "include_uncovered_bedrock_anomalies",
-            "include_uncovered_magnetic_anomalies",
-            "magnetic",
-            "metal_elements",
-            "notes",
-            "output_profile",
-            "planning_evidence",
-            "project",
-            "references",
-            "rock_sample_types",
-            "samples",
-            "settings",
-            "structural_trend",
-            "targets",
-            "terrain",
-        }
-    ),
     "interpretation.geological-mapping": frozenset(
         {
             "analysis_boundary",
@@ -585,16 +561,12 @@ class OperationPhase(Phase):
             campaign = _module("core.geochemistry.pxrf_campaign").load_spec(
                 native_path, input_root=self.path("input_root", optional=True)
             )
-        input_root = self.path("input_root", optional=True) or self.config.raw_root
-        work_root = self.path("work_root", optional=True) or self.config.runs_root.parent
 
         def resolve(value):
             if identifier in {"pxrf.process", "pxrf.refresh"}:
                 return _module("core.geochemistry.pxrf_campaign.ingest").resolve(
                     campaign, Path(value)
                 )
-            if identifier == "ip.plan":
-                value = str(value).format(input=input_root, work=work_root)
             return _resolve(value, native_path.parent)
 
         if identifier == "drilling.calculate":
@@ -608,15 +580,12 @@ class OperationPhase(Phase):
             "terrain",
             "scene",
             "valid_mask",
-            "reuse_static_evidence",
-            "magnetic_grid",
             "metadata_path",
             "scientific_manifest",
             "dataset_manifest",
             "canonical_dataset",
             "magnetic_campaign_manifest",
             "ip_campaign_manifest",
-            "campaign_manifest",
         }
         found = []
 
@@ -632,17 +601,6 @@ class OperationPhase(Phase):
                     visit(item)
 
         visit(spec)
-        if identifier == "ip.plan":
-            cached = spec.get("planning_evidence", {}).get("reuse_static_evidence")
-            if cached:
-                path = resolve(cached)
-                record = cast(dict[str, Any], load_json(path))
-                found.extend(Path(source["path"]) for source in record["sources"])
-                for item in record["files"]:
-                    component = (path.parent.parent / item["path"]).resolve()
-                    if not component.is_relative_to(path.parent.parent):
-                        raise ValueError("static evidence artifact lies outside its delivery")
-                    found.append(component)
         return found
 
     def input_candidates(self) -> tuple[InputCandidate, ...]:
@@ -654,7 +612,7 @@ class OperationPhase(Phase):
             selected.append(("native_spec", self.source_spec))
         selected.extend(("native_source", path) for path in self._native_paths())
         for key, value in self.inputs.items():
-            if key in {"input_root", "work_root"}:
+            if key == "input_root":
                 continue
             if key == "supporting_records":
                 value = [record["path"] for record in value]
@@ -1187,14 +1145,6 @@ def _execute(operation, ctx, output):
         return function(operation.source_spec, output, **params)
     if identifier == "interpretation.geological-mapping":
         return function(operation.source_spec, output, **params)
-    if identifier == "ip.plan":
-        return function(
-            operation.source_spec,
-            output,
-            input_root=operation.path("input_root", optional=True) or cfg.raw_root,
-            work_root=operation.path("work_root", optional=True) or cfg.runs_root.parent,
-            **params,
-        )
     if identifier == "drilling.depth":
         return function(
             operation.path("scene_path"),
