@@ -64,6 +64,7 @@ class Phase10Integration(Phase):
         self._mineralized_observations = 0
         self._pxrf_verdicts: pd.DataFrame | None = None
         self._rs_support: tuple[int, int] | None = None
+        self._satellite_policies: dict = {}
         self._project_path: Path | None = None
         self._boundary_union = None
         self._decision_boundary: gpd.GeoDataFrame | None = None
@@ -77,6 +78,7 @@ class Phase10Integration(Phase):
         root = ctx.phase_dir(self.id)
 
         self._decision_boundary = None
+        self._satellite_policies = {}
         prospects = self._read_targets(ctx)
         evidence = self._read_evidence(ctx)
         boundary = cast("gpd.GeoDataFrame | None", evidence.get("boundary"))
@@ -175,20 +177,32 @@ class Phase10Integration(Phase):
                 "soil_points": self._soil_points,
                 "mineralized_observations": self._mineralized_observations,
                 "sources": list(self._sources),
+                "target_sources": targets[["target_id", "supporting_sources"]].to_dict("records"),
                 "gaps": list(dict.fromkeys(self._gaps)),
                 "notes": list(self._notes),
                 "remote_sensing": {
-                    "status": "unavailable",
-                    "basis": "no support-class product",
-                    "contribution": 0.0,
+                    "status": "declared hypothesis support"
+                    if self._satellite_policies
+                    else "unavailable",
+                    "basis": "verified product, screening rule and target mineral-system match; one capped family"
+                    if self._satellite_policies
+                    else "no support-class product",
+                    "contribution": float(targets["remote_sensing_score"].max())
+                    if self._satellite_policies
+                    else 0.0,
+                    "qualified_rules": len(self._satellite_policies),
                     "weight_retained_in_schema": target_integration.WEIGHTS["remote_sensing"],
                 },
                 "limitations": [
                     "Targets are independently rescored; prior desktop points are not added to final merit. Geological score, evidence qualification and operational readiness remain distinct.",
-                    f"Remote-sensing merit is {target_integration.REMOTE_SENSING_UNAVAILABLE}: "
-                    "the criterion contributes 0 points to every target, so no ranking, class or "
-                    "decision depends on remote sensing; spectral candidate polygons remain "
-                    "machine-draft support.",
+                    (
+                        "Remote-sensing merit uses explicitly declared screening hypotheses matched to each target's mineral system; it is capped once per family and is not a calibrated discovery probability. Field confirmation remains separate."
+                        if self._satellite_policies
+                        else f"Remote-sensing merit is {target_integration.REMOTE_SENSING_UNAVAILABLE}: "
+                        "the criterion contributes 0 points to every target, so no ranking, class or "
+                        "decision depends on remote sensing; spectral candidate polygons remain "
+                        "machine-draft support."
+                    ),
                     self._pxrf_reliability(),
                 ],
             }
@@ -342,6 +356,40 @@ class Phase10Integration(Phase):
             }
         )
 
+    def _read_satellite_support(self, ctx: RunContext, legacy):
+        import geopandas as gpd
+        import pandas as pd
+
+        from mining_pipeline.core.remote_sensing.evidence_products import load_support
+
+        directory = ctx.optional_phase_dir("02")
+        if directory is None:
+            return legacy
+        frames = [legacy] if legacy is not None else []
+        for manifest in sorted(directory.rglob("Satellite_Support.json")):
+            try:
+                frame, policies = load_support(manifest, target_epsg=ctx.config.target_epsg)
+            except (ValueError, OSError) as exc:
+                raise Phase10DataError(
+                    f"Satellite support cannot be verified: {manifest.name}: {exc}"
+                ) from exc
+            self._satellite_policies.update(policies)
+            frames.append(frame)
+            self._record_source(
+                "02",
+                manifest,
+                "qualified satellite mineral-system hypotheses",
+                "qualified_remote_sensing_support",
+            )
+            self._sources[-1]["qualification_ids"] = "|".join(sorted(policies))
+        if not frames:
+            return None
+        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            pd.concat(frames, ignore_index=True),
+            geometry="geometry",
+            crs=f"EPSG:{ctx.config.target_epsg}",
+        )
+
     def _read_evidence(self, ctx: RunContext) -> dict[str, object]:
         import pandas as pd
 
@@ -420,6 +468,9 @@ class Phase10Integration(Phase):
             "remote_sensing_anomaly_polygon",
             "remote-sensing spectral candidate polygons (machine draft; not scored)",
             "remote_sensing_support",
+        )
+        evidence["remote_anomalies"] = self._read_satellite_support(
+            ctx, evidence["remote_anomalies"]
         )
         evidence["drone_structures"] = self._read_layer(
             ctx,
@@ -625,12 +676,21 @@ class Phase10Integration(Phase):
                 if remote_anomalies is not None
                 else None
             )
-            remote, remote_status = target_integration.remote_support_score(remote_inside)
+            remote, remote_status = target_integration.remote_support_score(
+                remote_inside,
+                policies=self._satellite_policies,
+                mineral_system=str(getattr(target, "dominant_deposit_model", "")),
+            )
             remote_count = int(len(remote_inside)) if remote_inside is not None else 0
-            remote_qualified = _remote_sensing_qualified(remote_inside)
+            remote_ids = (
+                sorted(set(remote_inside["qualification_id"]) & self._satellite_policies.keys())
+                if remote_inside is not None and "qualification_id" in remote_inside
+                else []
+            )
+            remote_qualified = remote > 0
             remote_basis = f"remote sensing {remote_status}; " + (
                 f"{remote_count} spectral candidate polygon(s) intersect the target, retained "
-                "as machine-draft support only"
+                "with source qualification retained"
                 if remote_count
                 else "no spectral candidate polygon intersects the target"
             )
@@ -766,6 +826,7 @@ class Phase10Integration(Phase):
                 "ddip_support_cells": ddip_cells,
                 "remote_support_anomalies": remote_count,
                 "remote_sensing_qualified": remote_qualified,
+                "remote_qualification_ids": "|".join(remote_ids),
                 "corridor_open_inside": corridor_open,
             }
             row["supporting_sources"] = " | ".join(
@@ -1071,13 +1132,13 @@ class Phase10Integration(Phase):
         report.add(
             "Alteration and remote sensing stated honestly",
             "Alteration merit comes from field observations; remote-sensing merit is "
-            f"{target_integration.REMOTE_SENSING_UNAVAILABLE} and contributes 0 points.",
+            "restricted to verified screening rules matched to the target mineral-system hypothesis, capped once per family.",
             decision=Decision.PENDING,
             note=(
                 (
                     f"preprocessed remote-sensing support is bound ({self._rs_support[0]} "
                     f"raster(s), {self._rs_support[1]} GeoPackage(s)); spectral candidates "
-                    "remain machine drafts pending field qualification as alteration evidence."
+                    f"include {len(self._satellite_policies)} verified screening rule(s); hypotheses still require field confirmation."
                 )
                 if self._rs_support
                 else "DATA GAP: no remote-sensing product is bound; the criterion scores zero."
@@ -1160,22 +1221,6 @@ def _qaqc_passed(frame) -> bool:
         return False
     decisions = set(frame[decision_column].dropna().astype(str).str.strip().str.casefold())
     return bool(decisions) and decisions <= {"pass", "accepted", "go"}
-
-
-def _remote_sensing_qualified(frame) -> bool:
-    """Whether a target-specific anomaly was explicitly qualified beyond SUPPORT status."""
-
-    if frame is None or not len(frame) or "validation_status" not in frame.columns:
-        return False
-    accepted = {
-        "accepted",
-        "automated-qualified",
-        "owner-approved",
-        "qualified",
-        "validated",
-    }
-    statuses = frame["validation_status"].dropna().astype(str).str.strip().str.casefold()
-    return bool(statuses.isin(accepted).any())
 
 
 PHASE = Phase10Integration

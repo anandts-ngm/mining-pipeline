@@ -260,6 +260,24 @@ class ScientificOperation:
 
 SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
     ScientificOperation(
+        "remote-sensing.process",
+        "02",
+        "core.remote_sensing.processing",
+        "process",
+        (),
+        native_spec=True,
+        required_outputs=("Satellite_Evidence.json",),
+    ),
+    ScientificOperation(
+        "terrain.process",
+        "02",
+        "core.terrain.processing",
+        "process",
+        (),
+        native_spec=True,
+        required_outputs=("Terrain_Processing.json",),
+    ),
+    ScientificOperation(
         "evidence.import-local-layer",
         "03",
         "engine.workflows.local_evidence_intake",

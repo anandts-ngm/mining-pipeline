@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
@@ -68,6 +68,28 @@ GEOLOGICAL_INDEX_PRODUCTS = (
     "ClaySWIRIndex_B11B12",
     "FerrousIndex_B12B08",
 )
+ESSENTIAL_PRODUCTS = (
+    "NaturalRGB",
+    "IronOxideIndex_B04B02",
+    "ClaySWIRIndex_B11B12",
+    "UsablePixelMask",
+)
+_EXPOSURE_BANDS = ("B03", "B04", "B08", "SCL")
+
+
+def select_products(
+    products: Sequence[str] | None = None, *, profile: str = "essentials"
+) -> tuple[str, ...] | None:
+    from mining_pipeline.core.remote_sensing.satellite_common import select_products as choose
+
+    if products is None and profile == "all":
+        return None
+    specification = {"product_profile": profile}
+    if products is not None:
+        specification["products"] = list(products)
+    requested = choose(specification, PRODUCT_KEYS, ESSENTIAL_PRODUCTS)
+    return tuple(name for name in PRODUCT_KEYS if name in requested)
+
 
 # Sentinel-2 metadata uses zero-based physical-band identifiers rather than band names.
 _BAND_METADATA_IDS = {
@@ -184,8 +206,17 @@ class SentinelProcessingRecord(BaseModel):
 
     @model_validator(mode="after")
     def _complete_source_and_outputs(self) -> SentinelProcessingRecord:
-        if set(self.band_members) != set(REQUIRED_BANDS):
-            raise ValueError("Sentinel record must bind every required spectral/SCL member")
+        required = set(_EXPOSURE_BANDS) | {
+            band
+            for item in self.outputs
+            for band in _product_inputs(item.product, self.band_members)
+        }
+        if not required <= set(self.band_members) or not set(self.band_members) <= set(
+            REQUIRED_BANDS
+        ):
+            raise ValueError(
+                "Sentinel record must bind every selected product's spectral/QA dependencies"
+            )
         if set(self.additive_offsets) != set(SPECTRAL_BANDS):
             raise ValueError("Sentinel record must bind every spectral additive offset")
         if not self.outputs:
@@ -332,7 +363,9 @@ def _source_wavelengths(root) -> dict[str, tuple[float, float]]:
     return ranges
 
 
-def inspect_safe_archive(path: Path) -> SentinelSafeSource:
+def inspect_safe_archive(
+    path: Path, *, required_bands: Sequence[str] = REQUIRED_BANDS
+) -> SentinelSafeSource:
     """Resolve exact L2A band members and radiometric scale/offset metadata."""
 
     from xml.etree import ElementTree as ET
@@ -393,7 +426,7 @@ def inspect_safe_archive(path: Path) -> SentinelSafeSource:
                 )
             if not all(math.isfinite(value) for value in offsets.values()):
                 raise SentinelProcessingError("SAFE radiometric offsets must be finite")
-            members = {band: _select_member(names, band) for band in REQUIRED_BANDS}
+            members = {band: _select_member(names, band) for band in required_bands}
             selected = (*metadata, *members.values())
             if any(
                 not name or "\\" in name or Path(name).is_absolute() or ".." in Path(name).parts
@@ -495,7 +528,25 @@ def _read_aligned(
     from rasterio.enums import Resampling
     from rasterio.features import geometry_mask
     from rasterio.warp import reproject
+    from rasterio.windows import Window
     from shapely.geometry import mapping
+
+    from mining_pipeline.core.remote_sensing.area import prepare_area
+
+    def subset(dataset):
+        area = prepare_area(aoi, dataset.crs, dataset.transform, dataset.width, dataset.height)
+        window = area.window
+        padded = Window.from_slices(
+            (
+                max(0, int(window.row_off) - 2),
+                min(dataset.height, int(window.row_off + window.height) + 2),
+            ),
+            (
+                max(0, int(window.col_off) - 2),
+                min(dataset.width, int(window.col_off + window.width) + 2),
+            ),
+        )
+        return dataset.read(1, window=padded, masked=True), dataset.window_transform(padded)
 
     projected, transform, width, height = _target_grid(
         aoi, target_epsg=target_epsg, resolution_m=resolution_m
@@ -506,13 +557,14 @@ def _read_aligned(
     with rasterio.open(_vsi_zip_path(source.archive, source.band_members["SCL"])) as dataset:
         if dataset.crs is None:
             raise SentinelProcessingError("SAFE SCL source CRS is missing")
-        classification = dataset.read(1, masked=True)
+        classification, classification_transform = subset(dataset)
         classification_support = (
             ~np.ma.getmaskarray(classification) & np.isin(np.asarray(classification), (5, 7))
         ).astype("uint8")
-        classification_transform, classification_crs = dataset.transform, dataset.crs
+        classification_crs = dataset.crs
     contributor_support = inside.copy()
-    for band in REQUIRED_BANDS:
+    per_band_support = {}
+    for band in source.band_members:
         categorical = band == "SCL"
         destination = np.full(
             (height, width),
@@ -523,11 +575,11 @@ def _read_aligned(
         with rasterio.open(member) as dataset:
             if dataset.crs is None:
                 raise SentinelProcessingError(f"SAFE {band} source CRS is missing")
-            native_values = dataset.read(1, masked=True)
+            native_values, native_transform = subset(dataset)
             reproject(
                 source=native_values.filled(0),
                 destination=destination,
-                src_transform=dataset.transform,
+                src_transform=native_transform,
                 src_crs=dataset.crs,
                 src_nodata=0,
                 dst_transform=transform,
@@ -537,14 +589,14 @@ def _read_aligned(
                 num_threads=2,
             )
             if not categorical:
-                band_support = np.full((dataset.height, dataset.width), 255, dtype="uint8")
+                band_support = np.full(native_values.shape, 255, dtype="uint8")
                 reproject(
                     classification_support,
                     band_support,
                     src_transform=classification_transform,
                     src_crs=classification_crs,
                     src_nodata=None,
-                    dst_transform=dataset.transform,
+                    dst_transform=native_transform,
                     dst_crs=dataset.crs,
                     dst_nodata=255,
                     resampling=Resampling.nearest,
@@ -563,7 +615,7 @@ def _read_aligned(
                 reproject(
                     band_support,
                     support_fraction,
-                    src_transform=dataset.transform,
+                    src_transform=native_transform,
                     src_crs=dataset.crs,
                     src_nodata=None,
                     dst_transform=transform,
@@ -573,6 +625,9 @@ def _read_aligned(
                     num_threads=2,
                 )
                 contributor_support &= np.isfinite(support_fraction) & (
+                    support_fraction >= 1 - 1e-6
+                )
+                per_band_support[band] = np.isfinite(support_fraction) & (
                     support_fraction >= 1 - 1e-6
                 )
         if categorical:
@@ -585,6 +640,7 @@ def _read_aligned(
             destination[~raw_valid] = np.nan
         arrays[band] = destination
     arrays["ResamplingSupport"] = contributor_support
+    arrays["ResamplingSupportByBand"] = per_band_support
     return arrays, transform, inside
 
 
@@ -601,11 +657,13 @@ def _normalized_difference(first, second):
     return _safe_ratio(first - second, first + second)
 
 
-def _build_products(arrays: Mapping[str, Any], inside):
+def _build_products(arrays: Mapping[str, Any], inside, selected=PRODUCT_KEYS):
     import numpy as np
 
-    b02, b03, b04 = arrays["B02"], arrays["B03"], arrays["B04"]
-    b08, b11, b12 = arrays["B08"], arrays["B11"], arrays["B12"]
+    b03, b04, b08 = arrays["B03"], arrays["B04"], arrays["B08"]
+    b02: Any = arrays.get("B02")
+    b11: Any = arrays.get("B11")
+    b12: Any = arrays.get("B12")
     scl = arrays["SCL"]
     ndvi = _normalized_difference(b08, b04)
     ndwi = _normalized_difference(b03, b08)
@@ -624,45 +682,58 @@ def _build_products(arrays: Mapping[str, Any], inside):
         result[valid] = mask[valid].astype("float32")
         return result
 
-    products: dict[str, tuple[np.ndarray, tuple[str, ...], bool]] = {
-        "NaturalRGB": (np.stack((b04, b03, b02)), ("Red B04", "Green B03", "Blue B02"), False),
-        "Geology_RGB_B12_B08_B03": (
+    builders: dict[str, Callable[[], tuple[Any, tuple[str, ...], bool]]] = {
+        "NaturalRGB": lambda: (
+            np.stack((b04, b03, b02)),
+            ("Red B04", "Green B03", "Blue B02"),
+            False,
+        ),
+        "Geology_RGB_B12_B08_B03": lambda: (
             np.stack((b12, b08, b03)),
             ("SWIR B12", "NIR B08", "Green B03"),
             False,
         ),
-        "FalseColor_B08_B04_B03": (
+        "FalseColor_B08_B04_B03": lambda: (
             np.stack((b08, b04, b03)),
             ("NIR B08", "Red B04", "Green B03"),
             False,
         ),
-        "LithologyIndex_B11B12_B08B11_B04B03": (
+        "LithologyIndex_B11B12_B08B11_B04B03": lambda: (
             np.stack((_safe_ratio(b11, b12), _safe_ratio(b08, b11), _safe_ratio(b04, b03))),
             ("B11/B12", "B08/B11", "B04/B03"),
             False,
         ),
-        "NDVI": (ndvi, ("NDVI",), False),
-        "NDWI": (ndwi, ("NDWI",), False),
-        "VegetationMask": (binary(vegetation), ("NDVI > 0.3 or SCL vegetation",), True),
-        "WaterMask": (binary(water), ("NDWI > 0.2 or SCL water",), True),
-        "CloudShadowMask": (
+        "NDVI": lambda: (ndvi, ("NDVI",), False),
+        "NDWI": lambda: (ndwi, ("NDWI",), False),
+        "VegetationMask": lambda: (binary(vegetation), ("NDVI > 0.3 or SCL vegetation",), True),
+        "WaterMask": lambda: (binary(water), ("NDWI > 0.2 or SCL water",), True),
+        "CloudShadowMask": lambda: (
             binary(cloud_shadow),
             ("SCL cloud/shadow/cirrus/snow",),
             True,
         ),
-        "UsablePixelMask": (binary(usable), ("Usable support pixel",), True),
-        "IronOxideIndex_B04B02": (_safe_ratio(b04, b02), ("B04/B02",), False),
-        "FerricIndex_B11B08": (_safe_ratio(b11, b08), ("B11/B08",), False),
-        "ClaySWIRIndex_B11B12": (_safe_ratio(b11, b12), ("B11/B12",), False),
-        "FerrousIndex_B12B08": (_safe_ratio(b12, b08), ("B12/B08",), False),
-        "BrightnessIndex": ((b02 + b03 + b04) / 3.0, ("Mean B02/B03/B04",), False),
+        "UsablePixelMask": lambda: (binary(usable), ("Usable support pixel",), True),
+        "IronOxideIndex_B04B02": lambda: (_safe_ratio(b04, b02), ("B04/B02",), False),
+        "FerricIndex_B11B08": lambda: (_safe_ratio(b11, b08), ("B11/B08",), False),
+        "ClaySWIRIndex_B11B12": lambda: (_safe_ratio(b11, b12), ("B11/B12",), False),
+        "FerrousIndex_B12B08": lambda: (_safe_ratio(b12, b08), ("B12/B08",), False),
+        "BrightnessIndex": lambda: ((b02 + b03 + b04) / 3.0, ("Mean B02/B03/B04",), False),
     }
-    if tuple(products) != PRODUCT_KEYS:
-        raise AssertionError("Sentinel product declaration drifted from PRODUCT_KEYS")
-    for name in GEOLOGICAL_INDEX_PRODUCTS:
+    products: dict[str, tuple[Any, tuple[str, ...], bool]] = {
+        name: builders[name]() for name in selected
+    }
+    for name in selected:
+        if name not in GEOLOGICAL_INDEX_PRODUCTS and name != "UsablePixelMask":
+            continue
+        qualified = usable.copy()
+        for band in _product_inputs(name, arrays.get("ResamplingSupportByBand", _EXPOSURE_BANDS)):
+            if band != "SCL" and "ResamplingSupportByBand" in arrays:
+                qualified &= arrays["ResamplingSupportByBand"][band]
         values, descriptions, binary_output = products[name]
         products[name] = (
-            np.where(usable, values, np.nan).astype("float32"),
+            binary(qualified)
+            if name == "UsablePixelMask"
+            else np.where(qualified, values, np.nan).astype("float32"),
             descriptions,
             binary_output,
         )
@@ -737,10 +808,12 @@ def _write_product(
         )
 
 
-def _product_inputs(product: str) -> tuple[str, ...]:
+def _product_inputs(product: str, available=REQUIRED_BANDS) -> tuple[str, ...]:
     inputs = _PRODUCT_INPUTS[product]
     if product in GEOLOGICAL_INDEX_PRODUCTS or product == "UsablePixelMask":
-        inputs = tuple(dict.fromkeys((*inputs, *REQUIRED_BANDS)))
+        inputs = tuple(
+            dict.fromkeys((*inputs, *(band for band in REQUIRED_BANDS if band in available)))
+        )
     return inputs
 
 
@@ -809,7 +882,7 @@ def _spectral_processing(source: SentinelSafeSource, source_hash: str, product: 
                 source_resolution_m=_metric_source_resolution(source_grids[band]),
                 source_resolution_basis="Original source raster affine pixel spacing in projected metres; nominal MSI sensor sampling is recorded separately",
             )
-            for band in _product_inputs(product)
+            for band in _product_inputs(product, source_grids)
         ),
         stages=(
             SpectralStage(
@@ -869,7 +942,7 @@ def _product_contract(
     code_hashes: dict[str, str],
     software: dict[str, str],
 ) -> ScientificDatasetContract:
-    inputs = _product_inputs(product)
+    inputs = _product_inputs(product, source_grids)
     grids = {band: source_grids[band] for band in inputs}
     source_crs = {grid.get("crs_wkt") for grid in grids.values()}
     processing = _spectral_processing(source, source_hash, product, source_grids)
@@ -993,6 +1066,7 @@ def process_safe_archive(
     target_epsg: int,
     target_resolution_m: float = 10.0,
     clip_buffer_m: int = 1000,
+    products: Sequence[str] | None = None,
 ) -> SentinelProcessingResult:
     """Generate the complete deterministic Sentinel support-product set from one SAFE ZIP."""
 
@@ -1014,7 +1088,22 @@ def process_safe_archive(
         raise SentinelProcessingError("Sentinel outputs must be distinct from the source archive")
     source_hash = _sha256(raw_path)
     source_size = raw_path.stat().st_size
-    source = inspect_safe_archive(raw_path)
+    selected = select_products(products, profile="all") or PRODUCT_KEYS
+    dependencies = tuple(
+        dict.fromkeys(
+            (
+                *_EXPOSURE_BANDS,
+                *(
+                    band
+                    for product in selected
+                    for band in _product_inputs(product, _EXPOSURE_BANDS)
+                ),
+            )
+        )
+    )
+    source = inspect_safe_archive(
+        raw_path, required_bands=REQUIRED_BANDS if products is None else dependencies
+    )
     source_grids = {}
     for band, member in source.band_members.items():
         with rasterio.open(_vsi_zip_path(source.archive, member)) as dataset:
@@ -1034,11 +1123,17 @@ def process_safe_archive(
         "raster_writers.py": _sha256(Path(raster_writers.__file__)),
         "scientific_contract.py": _sha256(Path(scientific_contract.__file__)),
         "spectral_contract.py": _sha256(Path(spectral_contract.__file__)),
+        "area.py": _sha256(Path(__file__).with_name("area.py")),
+        "satellite_common.py": _sha256(Path(__file__).with_name("satellite_common.py")),
     }
     arrays, transform, inside = _read_aligned(
         source, aoi, target_epsg=target_epsg, resolution_m=target_resolution_m
     )
-    products, valid_pixels = _build_products(arrays, inside)
+    products, valid_pixels = _build_products(arrays, inside, selected)
+    if not valid_pixels or not np.any(inside & np.isin(arrays["SCL"], (4, 5, 6, 7))):
+        from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
+
+        raise NoUsableData("Sentinel scene has no clear valid pixels inside the declared area")
     if raw_path.stat().st_size != source_size or _sha256(raw_path) != source_hash:
         raise SentinelProcessingError("Sentinel source archive changed during processing")
     if set(output_paths) != set(products):
@@ -1054,7 +1149,7 @@ def process_safe_archive(
     identities: list[SentinelOutputIdentity] = []
     for product, (array, descriptions, binary) in products.items():
         path = Path(output_paths[product])
-        inputs = _product_inputs(product)
+        inputs = _product_inputs(product, source_grids)
         quantity = _product_quantity(product)
         metadata = {
             "quantity": quantity,

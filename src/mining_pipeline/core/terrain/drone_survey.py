@@ -1243,6 +1243,7 @@ def _terrain_window_arrays(
     azimuths: tuple[float, ...],
     lrm_px: tuple[tuple[int, int], ...],
     tpi_px: int,
+    keys: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Every terrain product for one window, masked and cast as it will be stored.
 
@@ -1259,24 +1260,43 @@ def _terrain_window_arrays(
         width + 2 * halo,
         height + 2 * halo,
     )
-    values = raster_writers.read_elevation(source, window=padded, boundless=True)
+    values = raster_writers.read_physical(
+        source, window=padded, boundless=True
+    ) * raster_writers.elevation_unit_factor(source)
     inner = (slice(halo, -halo), slice(halo, -halo))
 
     computed: dict[str, Any] = {}
+    wanted = (
+        set(keys)
+        if keys is not None
+        else set(
+            terrain_stack_keys(azimuths=azimuths, lrm_radii_m=tuple(radius for radius, _ in lrm_px))
+        )
+    )
     for azimuth in azimuths:
-        computed[f"hillshade_{int(azimuth):03d}"] = dem.hillshade(
-            values, xres, yres, azimuth=azimuth
-        )[inner]
-    computed["slope"] = dem.slope_degrees(values, xres, yres)[inner]
-    computed["aspect"] = dem.aspect_degrees(values, xres, yres)[inner]
-    profile_curvature, plan_curvature = dem.curvature(values, xres, yres)
-    computed["curvature_profile"] = profile_curvature[inner]
-    computed["curvature_plan"] = plan_curvature[inner]
-    computed["tpi"] = dem.local_relief(values, tpi_px)[inner]
+        key = f"hillshade_{int(azimuth):03d}"
+        if key in wanted:
+            computed[key] = dem.hillshade(values, xres, yres, azimuth=azimuth)[inner]
+    if "slope" in wanted:
+        computed["slope"] = dem.slope_degrees(values, xres, yres)[inner]
+    if "aspect" in wanted:
+        computed["aspect"] = dem.aspect_degrees(values, xres, yres)[inner]
+    if wanted & {"curvature_profile", "curvature_plan"}:
+        profile_curvature, plan_curvature = dem.curvature(values, xres, yres)
+        if "curvature_profile" in wanted:
+            computed["curvature_profile"] = profile_curvature[inner]
+        if "curvature_plan" in wanted:
+            computed["curvature_plan"] = plan_curvature[inner]
+    if "tpi" in wanted:
+        computed["tpi"] = dem.local_relief(values, tpi_px)[inner]
     for radius, pixels in lrm_px:
-        computed[f"lrm_{int(radius):02d}m"] = dem.local_relief(values, pixels)[inner]
-    computed["tri"] = dem.terrain_ruggedness_index(values)[inner]
-    computed["roughness"] = dem.roughness(values)[inner]
+        key = f"lrm_{int(radius):02d}m"
+        if key in wanted:
+            computed[key] = dem.local_relief(values, pixels)[inner]
+    if "tri" in wanted:
+        computed["tri"] = dem.terrain_ruggedness_index(values)[inner]
+    if "roughness" in wanted:
+        computed["roughness"] = dem.roughness(values)[inner]
 
     return computed
 
@@ -1326,11 +1346,23 @@ def write_terrain_stack(
         rasterio.open(source_dem) as source,
         tempfile.TemporaryDirectory(prefix="p05-terrain-stack-") as temp,
     ):
+        from mining_pipeline.core.terrain.global_dem import validate_terrain_source
+
+        # Verify the parent once, rather than rehashing its entire payload for each window.
+        validate_terrain_source(source)
         xres, yres = abs(float(source.res[0])), abs(float(source.res[1]))
         cell = (xres + yres) / 2.0
         lrm_px = {r: max(1, int(round(r / cell))) for r in lrm_radii_m}
         tpi_px = max(1, int(round(tpi_radius_m / cell)))
-        halo = max([*lrm_px.values(), tpi_px, 1]) + 1
+        allowed = terrain_stack_keys(azimuths=azimuths, lrm_radii_m=lrm_radii_m)
+        unknown = sorted(set(destinations) - set(allowed))
+        if unknown:
+            raise Phase05DataError(f"unknown terrain derivatives: {unknown}")
+        keys = tuple(key for key in allowed if key in destinations)
+        if not keys:
+            return ()
+        radii = [pixels for radius, pixels in lrm_px.items() if f"lrm_{int(radius):02d}m" in keys]
+        halo = max([*radii, tpi_px if "tpi" in keys else 1]) + 1
 
         profile = source.profile.copy()
         profile.update(driver="GTiff", count=1)
@@ -1342,14 +1374,9 @@ def write_terrain_stack(
         float_profile = dict(profile, dtype="float32", nodata=-9999.0, predictor=3, **scratch)
         shade_profile = dict(profile, dtype="uint8", nodata=0, **scratch)
 
-        keys = terrain_stack_keys(azimuths=azimuths, lrm_radii_m=lrm_radii_m)
-        missing = [key for key in keys if key not in destinations]
-        if missing:
-            raise Phase05DataError(f"terrain stack is missing destinations for: {missing}")
-
         windows = [window for _index, window in source.block_windows(1)]
         lrm_items = tuple(lrm_px.items())
-        shared = (halo, xres, yres, tuple(azimuths), lrm_items, tpi_px)
+        shared = (halo, xres, yres, tuple(azimuths), lrm_items, tpi_px, keys)
         jobs = [((w.col_off, w.row_off, w.width, w.height), *shared) for w in windows]
         pool_size = min(vrt_mosaic.worker_count(workers), max(1, len(jobs)))
         from mining_pipeline.core.resource_budget import memory_limited_workers

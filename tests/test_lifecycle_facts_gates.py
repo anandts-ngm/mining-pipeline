@@ -147,18 +147,20 @@ def test_operation_run_cannot_stand_in_for_a_numbered_phase(project):
         run_pipeline(config, register, only=["99"], input_phase_runs={"11": operation.run_id})
 
 
-def test_operation_rejects_undeclared_predecessor_runs(raw_archive):
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_operation_cannot_bind_a_raw_baseline_without_consuming_raw_inputs(raw_archive, dry_run):
     config, register, _raw = raw_archive
     source = run_pipeline(config, register, only=["00"])
     before = {path.name for path in config.runs_root.iterdir()}
 
-    with pytest.raises(RunStorageError, match="does not declare"):
+    with pytest.raises(RunStorageError, match="raw baseline requires inputs from the raw archive"):
         run_pipeline(
             config,
             register,
             workflow="magnetics.normalize",
             spec=_normalization_spec(config),
             input_phase_runs={"00": source.run_id},
+            dry_run=dry_run,
         )
 
     assert {path.name for path in config.runs_root.iterdir()} == before

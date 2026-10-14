@@ -398,8 +398,12 @@ def _stations(line_id: str, northing: float) -> dict:
 @pytest.mark.parametrize(
     ("northing", "relation"), [(5_000_100.0, "beside_line"), (5_000_700.0, "between_lines")]
 )
-def test_target_table_qualifies_scalar_and_joint_ip_bodies(tmp_path, northing, relation):
+def test_target_table_qualifies_scalar_and_joint_ip_bodies(tmp_path, project, northing, relation):
+    from pypdf import PdfReader
+
     from mining_pipeline.core.interpretation import target_table
+    from mining_pipeline.engine.publication.deliverables import export_run
+    from mining_pipeline.pipeline import run_pipeline
 
     root = tmp_path / "campaign"
     _volume_scope(
@@ -455,3 +459,30 @@ def test_target_table_qualifies_scalar_and_joint_ip_bodies(tmp_path, northing, r
     scalar_rows = table[table.target_id.str.contains("-SCALAR-")]
     assert all("trust the MVI body" in json.loads(text)[0] for text in scalar_rows.qualification)
     assert set(table.loc[table.target_id.str.startswith("IP3D-"), "ip_line_relation"]) == {relation}
+
+    config, register, _work = project
+    config = config.model_copy(update={"crs": config.crs.model_copy(update={"target_epsg": EPSG})})
+    spec = tmp_path / "interpretation.json"
+    spec.write_text(json.dumps({"inputs": {"campaign": str(root)}}), encoding="utf8")
+    run = run_pipeline(
+        config,
+        register,
+        workflow="interpretation.target-table",
+        spec=spec,
+        run_id="ip3d-qualifications",
+        dry_run=False,
+    )
+    assert not run.error, run.error
+    destination = export_run(config, run.run_id, tmp_path / "delivery")
+    text = " ".join(
+        " ".join(
+            page.extract_text() for page in PdfReader(destination / "report.pdf").pages
+        ).split()
+    )
+    for row in joint:
+        assert row["target_id"] in text
+    assert f"IP line relation {relation}" in text
+    if relation == "between_lines":
+        assert "Between IP lines the joint inversion is regularisation" in text
+    else:
+        assert "Between IP lines the joint inversion is regularisation" not in text

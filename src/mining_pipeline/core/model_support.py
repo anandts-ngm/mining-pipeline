@@ -14,7 +14,13 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Self
 
-__all__ = ["DECISION_ELIGIBLE", "DIAGNOSTIC_ONLY", "FIT_TARGET_REACHED", "ModelSupport"]
+__all__ = [
+    "DECISION_ELIGIBLE",
+    "DIAGNOSTIC_ONLY",
+    "FIT_TARGET_REACHED",
+    "ModelSupport",
+    "doi_supported_fraction",
+]
 
 FIT_TARGET_REACHED = "FIT_TARGET_REACHED"
 DECISION_ELIGIBLE = "eligible"
@@ -31,6 +37,24 @@ _UNQUALIFIED_FIT_STATUSES = frozenset(
     }
 )
 _UNQUALIFIED_DOI_STATES = frozenset({"failed", "unrecorded", "unknown", "unavailable"})
+
+
+def doi_supported_fraction(indices, threshold: float) -> float:
+    """Supported share of equal-volume cells, including unassessed cells in the denominator.
+
+    DOI indices must lie in [0, 1]. Missing or invalid values cannot establish support; a body
+    with no valid DOI values has an unknown fraction, rather than a measured zero. Callers
+    select the cells belonging to the body before applying this common rule.
+    """
+    import numpy as np
+
+    if not np.isfinite(threshold) or not 0 <= threshold <= 1:
+        raise ValueError("DOI threshold must be between zero and one")
+    values = np.asarray(indices, dtype=float)
+    valid = np.isfinite(values) & (values >= 0) & (values <= 1)
+    if not valid.any():
+        return float("nan")
+    return float(np.count_nonzero(valid & (values <= threshold)) / values.size)
 
 
 @dataclass(frozen=True)

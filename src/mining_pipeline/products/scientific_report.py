@@ -293,6 +293,11 @@ def _qualifications(
             lines.append(_body_coverage_statement(coverage))
     for overlap in _mapping_rows(value, "overlaps"):
         lines.append(_overlap_qualification(overlap))
+    for target in _mapping_rows(value, "target_sources"):
+        lines.append(
+            f"{_row_identifier(target)} supporting sources: "
+            f"{target.get('supporting_sources') or 'none recorded'}."
+        )
     for key in _QUALIFIED_ROWS:
         rows = _mapping_rows(value, key)
         lines.extend(_row_qualification(row) for row in rows)

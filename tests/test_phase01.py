@@ -367,8 +367,10 @@ def _measured_record(work, source, derivative):
 
 def test_phase01_reports_measured_georeference_and_positional_uncertainty(raw_archive):
     import geopandas as gpd
+    from pypdf import PdfReader
 
     from mining_pipeline.config import GeoreferencedMapConfig
+    from mining_pipeline.products.scientific_report import write_run_report
 
     config, register, work = raw_archive
     scan = work / "scans" / "scan.png"
@@ -430,3 +432,17 @@ def test_phase01_reports_measured_georeference_and_positional_uncertainty(raw_ar
     assert frame.loc["measured-map-50k", "georeference_rmse_m"] == pytest.approx(5.0)
     assert frame.loc["measured-map-50k", "positional_uncertainty_m"] == 25.0
     assert any("reserved schema" in item for item in cast(list, result.facts["limitations"]))
+    report_path = write_run_report(
+        work / "report.pdf",
+        project_name="Georeference",
+        run_id=ctx.run_id,
+        epsg=config.target_epsg,
+        phases=[],
+        artifacts=[],
+        facts=[result.facts],
+    )
+    text = " ".join(" ".join(page.extract_text() for page in PdfReader(report_path).pages).split())
+    assert "measured-map-50k" in text
+    assert "georeferenced_maps[1].rmse_m 5" in text
+    assert "georeferenced_maps[1].max_residual_m 5" in text
+    assert "does not bind" in text

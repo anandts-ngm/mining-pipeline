@@ -38,6 +38,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.datasets.scientific_contract import SpatialDeclaration
+from mining_pipeline.core.model_support import doi_supported_fraction
 
 __all__ = [
     "Orientation",
@@ -649,12 +650,9 @@ def _measure(
 
     constrained = float("nan")
     if doi is not None:
-        cube = np.asarray(doi, dtype=float)[iz, iy, ix]
-        measured = np.isfinite(cube)
-        if measured.any():
-            constrained = float(
-                np.count_nonzero((cube >= 0) & (cube <= doi_threshold)) / mask.sum()
-            )
+        constrained = doi_supported_fraction(
+            np.asarray(doi, dtype=float)[iz, iy, ix], doi_threshold
+        )
 
     return {
         "centroid_easting_m": float(centroid[0]),

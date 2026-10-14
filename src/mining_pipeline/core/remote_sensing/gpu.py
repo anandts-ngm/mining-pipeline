@@ -82,6 +82,7 @@ def compute_spectral_indices(
     backend: str = "auto",
     device_budget_bytes: int = 64 * 1024**2,
     device_ordinal: int = 0,
+    required_bands: tuple[str, ...] | None = None,
 ) -> tuple[Indices, dict]:
     """Evaluate native optical row tiles on CUDA while preserving CPU thermal arithmetic."""
     if (
@@ -90,8 +91,17 @@ def compute_spectral_indices(
         or device_budget_bytes <= 0
     ):
         raise ValueError("spectral CUDA device budget must be a positive integer")
+    groups = (
+        _GROUPS
+        if required_bands is None
+        else tuple(
+            (group, tuple(key for key in keys if key in bands))
+            for group, keys in _GROUPS
+            if any(key in bands for key in keys)
+        )
+    )
     optical_pixels = sum(
-        bands[keys[0]].size for _, keys in _GROUPS if all(key in bands for key in keys)
+        bands[keys[0]].size for _, keys in groups if all(key in bands for key in keys)
     )
     small = backend == "auto" and optical_pixels < AUTO_MIN_OPTICAL_PIXELS
     identity = execution_identity("cpu" if small else backend, device_ordinal=device_ordinal)
@@ -100,16 +110,22 @@ def compute_spectral_indices(
         identity["selection_reason"] = (
             "small optical workload avoids CUDA transfer and startup overhead"
         )
-    present = [group for group, keys in _GROUPS if all(key in bands for key in keys)] + ["TIR"]
+    present = [group for group, keys in groups if all(key in bands for key in keys)] + (
+        ["TIR"]
+        if required_bands is None or any(key in bands for key in ("10", "11", "12", "13", "14"))
+        else []
+    )
     if identity["selected_backend"] == "cpu":
         return evaluator(bands), identity | {"cpu_telescopes": present}
     # Selecting a subset of telescopes must not bypass the original default
     # formula's required VNIR pair and complete thermal band set.
-    for key in ("2", "1", "11", "10", "12", "13", "14"):
+    for key in (
+        required_bands if required_bands is not None else ("2", "1", "11", "10", "12", "13", "14")
+    ):
         if key not in bands:
             raise KeyError(key)
     identity["gpu_telescopes"] = [group for group in present if group != "TIR"]
-    for group, keys in _GROUPS:
+    for group, keys in groups:
         if not all(key in bands for key in keys):
             continue
         arrays = [bands[key] for key in keys]
@@ -144,7 +160,7 @@ def compute_spectral_indices(
                 raise GPUUnavailable("available memory cannot hold one native optical row")
             pool.set_limit(size=tile_budget)
         with cp.cuda.Device(int(device_ordinal)), cp.cuda.using_allocator(pool.malloc):
-            for group, keys in _GROUPS:
+            for group, keys in groups:
                 if not all(key in bands for key in keys):
                     continue
                 height, width = bands[keys[0]].shape

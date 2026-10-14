@@ -10,10 +10,33 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.interpretation import target_table
-from mining_pipeline.products import body_figures, scientific_report
+from mining_pipeline.products import body_figures, color_ramps, scientific_report
 
 pytest.importorskip("matplotlib")
 pytest.importorskip("skimage")
+
+
+def test_magnetic_plan_colours_share_signed_endpoints_and_neutral_zero():
+    fig = body_figures._figure(4, 3)
+    ax = fig.subplots()
+    values = np.array([-10.0, 0.0, 10.0])
+    body_figures._plan_scatter(
+        ax,
+        [0, 1, 2],
+        [0, 1, 0],
+        values,
+        title="Residual",
+        vmin=-10,
+        vmax=10,
+        unit="nT",
+    )
+    body_figures.figure_to_image(fig)
+    scale = color_ramps.resolve_scale(
+        color_ramps.quantity_style("magnetic_residual", unit="nT"), values, limits=(-10, 10)
+    )
+    np.testing.assert_allclose(
+        ax.collections[0].get_facecolors(), color_ramps.colourize(values, scale) / 255
+    )
 
 
 def _ellipsoid_cells(cell: float = 25.0) -> target_table.BodyCells:

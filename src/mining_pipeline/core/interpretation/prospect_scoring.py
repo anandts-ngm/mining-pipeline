@@ -28,15 +28,8 @@ from mining_pipeline.core.methodology import load_phase04_migration_contract
 
 PHASE04_SCORECARD_FORMAT_VERSION = "1.0.0"
 
-CRITERION_MAXIMA: tuple[tuple[str, int], ...] = (
-    ("geology", 20),
-    ("occurrence", 15),
-    ("geochemistry", 20),
-    ("remote_sensing", 15),
-    ("structure", 10),
-    ("deposit_model_fit", 10),
-    ("access", 5),
-    ("confidence", 5),
+CRITERION_MAXIMA: tuple[tuple[str, int], ...] = tuple(
+    (item.criterion_id, item.maximum_points) for item in load_phase04_migration_contract().criteria
 )
 MEASURED_ROLES: tuple[EvidenceRole, ...] = (
     EvidenceRole.ACCESS,

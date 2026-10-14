@@ -68,7 +68,8 @@ class RasterStyle:
     computed from the data and written out, never left to the reader to discover.
 
     ``kind`` is ``gray`` (single band, black to white), ``pseudocolor`` (single band through
-    ``ramp``) or ``rgb`` (three bands as colour). ``minimum``/``maximum`` bound the stretch and
+    ``ramp``), ``rgb`` (three bands as colour), or ``paletted`` (exact categorical codes).
+    ``minimum``/``maximum`` bound the continuous stretch and
     ``opacity`` controls how much underlying context remains visible. ``band`` picks the band a
     single-band style reads, so one multi-band file can back several layers. A
     ``continuous_legend`` shows the ramp as one labelled gradient bar in the layer panel
@@ -91,6 +92,7 @@ class RasterStyle:
     continuous_legend: bool = False
     resampling: str = "nearest"
     color_scale: color_ramps.ColorScale | None = None
+    categories: tuple[tuple[int, str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.color_scale is not None and (
@@ -101,8 +103,20 @@ class RasterStyle:
             raise ValueError("QGIS raster style differs from its shared physical colour scale")
         if self.resampling not in {"nearest", "bilinear"}:
             raise ValueError("raster resampling must be nearest or bilinear")
-        if self.kind not in {"gray", "pseudocolor", "rgb"}:
+        if self.kind not in {"gray", "pseudocolor", "rgb", "paletted"}:
             raise ValueError(f"unknown raster style kind: {self.kind}")
+        if self.kind == "paletted":
+            codes = [code for code, _, _ in self.categories]
+            if not codes or len(codes) != len(set(codes)) or self.resampling != "nearest":
+                raise ValueError(
+                    "categorical raster styles need unique codes and nearest resampling"
+                )
+            for _, label, colour in self.categories:
+                if not label:
+                    raise ValueError("categorical raster labels must be explicit")
+                color_ramps.hex_to_rgb(colour)
+        elif self.categories:
+            raise ValueError("category entries belong to a paletted raster style")
         if self.band < 1:
             raise ValueError("raster style band numbers start at one")
         if self.continuous_legend and self.kind != "pseudocolor":
@@ -1227,7 +1241,26 @@ def _raster_pipe_element(style: RasterStyle) -> ET.Element:
     """The ``<pipe>`` QGIS expects on a raster layer, carrying an explicit stretch."""
 
     pipe = ET.Element("pipe")
-    if style.kind == "gray":
+    if style.kind == "paletted":
+        renderer = ET.SubElement(
+            pipe,
+            "rasterrenderer",
+            {
+                "type": "paletted",
+                "band": str(style.band),
+                "opacity": f"{style.opacity:g}",
+                "alphaBand": "-1",
+                "nodataColor": "",
+            },
+        )
+        palette = ET.SubElement(renderer, "colorPalette")
+        for code, label, colour in style.categories:
+            ET.SubElement(
+                palette,
+                "paletteEntry",
+                {"value": str(code), "label": label, "color": colour, "alpha": "255"},
+            )
+    elif style.kind == "gray":
         renderer = ET.SubElement(
             pipe,
             "rasterrenderer",
@@ -1273,7 +1306,8 @@ def _raster_pipe_element(style: RasterStyle) -> ET.Element:
         log_scale = style.color_scale is not None and style.color_scale.normalization == "log"
         if style.color_scale is not None:
             renderer.set(
-                "netgroupColorScale", json.dumps(style.color_scale.as_dict(), separators=(",", ":"))
+                "scientificColorScale",
+                json.dumps(style.color_scale.as_dict(), separators=(",", ":")),
             )
         if log_scale:
             transparent = ET.SubElement(renderer, "rasterTransparency")

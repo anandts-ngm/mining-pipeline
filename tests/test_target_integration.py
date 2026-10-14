@@ -12,7 +12,7 @@ from mining_pipeline.core.interpretation import target_integration as ti
 
 def test_weights_sum_to_one_hundred():
     assert sum(ti.WEIGHTS.values()) == 100
-    assert ti.SCORE_SCHEMA_ID == "target-merit-v2.0"
+    assert ti.SCORE_SCHEMA_ID == "target-merit-v2.1"
     assert ti.WEIGHTS == {
         "geology": 15,
         "structure": 15,

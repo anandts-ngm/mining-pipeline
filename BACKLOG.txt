@@ -1,8 +1,9 @@
 Deferred review findings
 ========================
-Recorded 2026-09-29. All four findings were reproduced and deferred at the user's
-request. The core-photo prediction finding was closed on 2026-10-12 when that
-capability was retired; the fixes and regression tests below remain pending.
+Initial findings recorded 2026-09-29 and deferred at the user's request. The
+core-photo prediction finding was closed on 2026-10-12 when that capability was
+retired. Additional drill-targeting findings were deferred on 2026-10-13; the
+fixes and regression tests below remain pending.
 
 P1: Missing assay values can abort scene generation
 -------------------------------------------------
@@ -34,3 +35,88 @@ Fix: preserve portable references by copying verified dependencies, or require a
 explicit asset relocation strategy before writing a moved scene.
 Regression: export a scene with existing photo/document links to another directory
 and verify that every referenced asset resolves independently of the original folder.
+
+Drill-targeting review, deferred 2026-10-13
+=========================================
+Reviewed main ad46624 and the uncommitted structural-evidence implementation in
+C:\Users\anand.ts\Downloads\mp-structure. Results below refer to
+C:\MINING_PIPELINE_WORK\nergui_undur\zuun\dev\targeting_structure.
+These items are recorded for later implementation, not marked as fixed.
+
+P1: Target-volume cutoff excludes structural alternatives before design search
+-----------------------------------------------------------------------------
+Location: engine/workflows/drill_targeting.py, designs; designs.maximum_regions.
+Target regions are ordered by cell count and truncated to eight before trajectory
+evaluation. TV12 and TV14, the two regions with structural support, were never
+searched. The unchanged six-hole programme is not a comparison of their value
+against the selected IP targets.
+Fix: design a general-purpose candidate admission/search policy that considers
+all eligible regions, with explicit reasons for exclusions and resource limits.
+Regression: a valuable region outside the largest eight must be evaluated or
+receive an explicit, scientifically justified exclusion; record search coverage.
+
+P1: Structural thickness uses apparent logged length
+---------------------------------------------------
+Location: engine/workflows/drill_targeting.py, crush_zones;
+core/interpretation/target_sources.py, CrushZone and structural_source.
+Hole and trench end-minus-start lengths become widths perpendicular to sampled
+planes without accounting for the observation direction. This can overextend
+support, particularly for steep planes intersected by near-vertical holes.
+Some long descriptions also mention subordinate crushed intervals without locating
+their exact bounds; they must not imply that the entire interval is crushed.
+Fix: retain observation geometry and interval qualification; derive perpendicular
+extent per sampled plane where justified, otherwise propagate explicit uncertainty.
+Regression: analytical oblique and normal intersections, curved paths, and broad
+log descriptions must preserve the distinction between observed length and thickness.
+
+P1: Structural-source cap and target cutoff are incompatible for standalone support
+-----------------------------------------------------------------------------------
+Location: core/interpretation/target_sources.py, structural_source;
+core/interpretation/target_model.py; config/drilling/nergui_undur_zuun_targeting.json.
+Structure contributes 0.5 times a Gaussian/taper, with overlapping zones pooled
+using their maximum. Targets require belief >= 0.5 and eight connected cells.
+Except at an exact zone centre, structure alone cannot reach that belief cutoff;
+IP's 0.6 reliability can. This asymmetry is part of the current target selection.
+Fix: evaluate evidence calibration and decision thresholds together. Do not raise
+weights or lower cutoffs simply to force preferred targets into the programme.
+Regression: synthetic sources must expose attainable support and selection
+behaviour, and sensitivity runs must report how the programme changes.
+
+P1: Validation is not independent of structural-reliability selection
+-------------------------------------------------------------------
+Location: config/drilling/nergui_undur_zuun_targeting.json, structure reliability;
+engine/workflows/drill_targeting.py, historical_holdout.
+Reliability 0.5 was derived from the same historical outcomes used for validation.
+Own-hole assays and crush zones are withheld correctly, but the global parameter
+selection remains shared. The size of the resulting optimism is not established.
+The headline AUC is pooled across holes, not exclusively within-hole comparisons.
+Independent paired hole bootstrap (2,000 draws, seed 20261013) reproduced AUC
+0.416187 -> 0.556822; 90% structural-AUC interval 0.43695-0.66922, paired gain
+0.03709-0.24202, with 1,995/2,000 positive gains. These intervals condition on the
+saved predictions; they do not capture re-fitting or model-selection uncertainty.
+Fix: persist a reproducible evaluation utility, distinguish pooled/within-hole
+metrics, keep parameter selection inside training folds where data-fitted, and
+test reliability/reach/width sensitivity plus trench-only/hole-only ablations.
+Acceptance: report uncertainty and data limitations without treating scenario
+frequencies as calibrated discovery probabilities.
+
+P1: Whole-Zuun extent and magnetic-input qualification remain incomplete
+----------------------------------------------------------------------
+Cross-reference: HANDOFF.md, whole-area rebuild and terrain-scale correction.
+The current extent excludes part of IP L8 and most of L9. Ground magnetic block
+GROUND_B01 and terrain-derived magnetic products need new runs after applying the
+DEM scale/offset fix; the additional MagArrow-flight coverage needs verification.
+Fix: derive a declared, reproducible whole-area extent from source footprints and
+the project boundary; preserve unknown coverage. Qualify the corrected inputs and
+rerun affected products into new runs without modifying sealed results.
+Acceptance: coverage includes all declared Zuun sources, elevation checks pass,
+and the final programme identifies source support, gaps, and input lineage.
+
+P2: Complete the general-purpose modular drill-targeting workflow
+---------------------------------------------------------------
+Cross-reference: HANDOFF.md, owner direction and open work.
+Separate per-source adapters from orchestration, generalise register column maps,
+and cache fold-invariant inputs before admitting memory-bounded parallel holdouts.
+Publish final calculations through the sealed drilling.calculate operation.
+Acceptance: another area is configured through a specification; retained numerical
+behaviour has focused tests, and parallel evaluation agrees with serial evaluation.

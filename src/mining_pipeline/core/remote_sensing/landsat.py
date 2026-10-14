@@ -6,6 +6,7 @@ import json
 import math
 import re
 import tempfile
+from collections.abc import Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from datetime import date
@@ -286,7 +287,7 @@ def _coefficients(group, prefix, band, scale, offset):
     return supplied
 
 
-def _discover(metadata_path, metadata):
+def _discover(metadata_path, metadata, products=None):
     contents, attributes = (
         _group(metadata, "PRODUCT_CONTENTS"),
         _group(metadata, "IMAGE_ATTRIBUTES"),
@@ -332,10 +333,18 @@ def _discover(metadata_path, metadata):
             assets[band] = path
         else:
             gaps.append(f"{band}: declared file is unavailable locally")
+    if products is not None:
+        chosen = set(products)
+        if not chosen or chosen - assets.keys():
+            raise ValueError(
+                f"requested Landsat products are missing: {sorted(chosen - assets.keys())}"
+            )
+        dependencies = _product_dependencies(chosen, assets)
+        assets = {band: path for band, path in assets.items() if band in dependencies}
     for required in ("QA_PIXEL", "QA_RADSAT"):
         if required not in assets:
             raise ValueError(f"mandatory Landsat QA asset is missing: {required}")
-    if not any(band.startswith("SR_B") for band in assets):
+    if products is None and not any(band.startswith("SR_B") for band in assets):
         raise ValueError("local scene contains no declared surface-reflectance bands")
     if level == "L2SP" and "ST_B10" in assets and "ST_QA" not in assets:
         raise ValueError("surface temperature requires its supplied ST_QA uncertainty")
@@ -360,13 +369,71 @@ def _discover(metadata_path, metadata):
     return product_id, level, assets, gaps, calibration
 
 
-def scene_files(metadata_path: Path) -> tuple[Path, ...]:
+def _product_dependencies(products, available):
+    dependencies = set(products) | {"QA_PIXEL", "QA_RADSAT"}
+    if any(band.startswith("SR_B") for band in products) and "SR_QA_AEROSOL" in available:
+        dependencies.add("SR_QA_AEROSOL")
+    if "ST_B10" in products:
+        dependencies.add("ST_QA")
+    if "ST_EMIS" in products and "ST_EMSD" in available:
+        dependencies.add("ST_EMSD")
+    return dependencies
+
+
+def select_products(
+    metadata_path: Path, products: Sequence[str] | None = None, *, profile: str = "essentials"
+) -> tuple[str, ...] | None:
+    from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
+    from mining_pipeline.core.remote_sensing.satellite_common import select_products as choose
+
+    if products is None and profile == "all":
+        return None
+    metadata_path = Path(metadata_path).resolve()
+    contents = _group(read_metadata(metadata_path), "PRODUCT_CONTENTS")
+    mapping = {
+        **{f"SR_B{i}": f"FILE_NAME_BAND_{i}" for i in range(1, 8)},
+        **_QA_KEYS,
+        **_THERMAL_KEYS,
+    }
+    available = [
+        band
+        for band, key in mapping.items()
+        if contents.get(key) and (metadata_path.parent / contents[key]).is_file()
+    ]
+    essentials = [band for band in available if band.startswith("SR_B") and band != "SR_B1"]
+    essentials = essentials or [band for band in available if band.startswith("SR_B")]
+    specification = {"product_profile": profile}
+    if products is not None:
+        specification["products"] = list(products)
+    requested = choose(specification, available, essentials)
+    if not requested:
+        raise NoUsableData(
+            "No optical reflectance products are available for the Landsat essentials profile"
+        )
+    return tuple(name for name in available if name in requested)
+
+
+def scene_files(metadata_path: Path, *, products: Sequence[str] | None = None) -> tuple[Path, ...]:
     """Inventory local metadata-declared transport assets without requiring complete science data."""
     metadata_path = Path(metadata_path).absolute()
     if has_symlink_component(metadata_path):
         raise ValueError("Landsat metadata cannot use a symlink")
     metadata_path = metadata_path.resolve()
     metadata = read_metadata(metadata_path)
+    if products is not None:
+        _, _, assets, _, _ = _discover(metadata_path, metadata, products)
+        return tuple(
+            dict.fromkeys(
+                [
+                    metadata_path,
+                    *(
+                        member
+                        for path in assets.values()
+                        for member in (path, *find_sidecars(path))
+                    ),
+                ]
+            )
+        )
     contents = _group(metadata, "PRODUCT_CONTENTS")
     product_id = contents.get("LANDSAT_PRODUCT_ID")
     if not isinstance(product_id, str) or not re.fullmatch(
@@ -562,8 +629,23 @@ def _spectral_processing(band, record, *, metadata, sources):
 
 
 def _write_asset(
-    staging, band, dataset, qa, saturation, aerosol, temperature_qa, calibration, policy
+    staging,
+    band,
+    dataset,
+    qa,
+    saturation,
+    aerosol,
+    temperature_qa,
+    calibration,
+    policy,
+    *,
+    area=None,
 ):
+    from mining_pipeline.core.remote_sensing.area import prepare_area, source_window
+    from mining_pipeline.core.remote_sensing.area import valid_pixels as area_mask
+    from mining_pipeline.core.remote_sensing.satellite_common import windows
+
+    area = area or prepare_area(None, dataset.crs, dataset.transform, dataset.width, dataset.height)
     thermal = band.startswith("ST_")
     raw_qa = band in _QA_KEYS
     native_resolution = _native_resolution(band)
@@ -579,7 +661,15 @@ def _write_asset(
     dtype = dataset.dtypes[0] if raw_qa else "float32"
     plain = staging / f"_{band}.tif"
     product = staging / f"{band}.tif"
-    profile = dict(dataset.profile, driver="GTiff", dtype=dtype, nodata=None if raw_qa else np.nan)
+    profile = dict(
+        dataset.profile,
+        driver="GTiff",
+        dtype=dtype,
+        nodata=None if raw_qa else np.nan,
+        width=int(area.window.width),
+        height=int(area.window.height),
+        transform=area.transform,
+    )
     if not profile.get("tiled"):
         profile.pop("blockxsize", None)
     valid_pixels, nominal_outside = 0, 0
@@ -600,10 +690,12 @@ def _write_asset(
             if band == "ST_QA"
             else "",
         )
-        for _, window in dataset.block_windows(1):
+        for local_window in windows(output.width, output.height):
+            window = source_window(area, local_window)
             dn = dataset.read(1, window=window)
             pixel = qa.read(1, window=window)
             source_valid = _source_valid(dataset, window, zero_is_valid=band == "QA_RADSAT")
+            source_valid &= area_mask(area, local_window)
             source_valid &= _source_valid(qa, window) & ((pixel & 1) == 0)
             if raw_qa:
                 values = dn
@@ -640,10 +732,12 @@ def _write_asset(
                 usable = np.isfinite(values)
             valid_pixels += int(usable.sum())
             output.write(
-                np.where(usable, values, 0 if raw_qa else np.nan).astype(dtype), 1, window=window
+                np.where(usable, values, 0 if raw_qa else np.nan).astype(dtype),
+                1,
+                window=local_window,
             )
             if raw_qa:
-                output.write_mask(usable.astype("uint8") * 255, window=window)
+                output.write_mask(usable.astype("uint8") * 255, window=local_window)
     with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True):
         write_cog(
             plain,
@@ -747,7 +841,35 @@ def load_scene(directory: Path, *, expected_fingerprint=None) -> LandsatScene:
             raise ValueError("Landsat spectral support conflicts with native resolution")
         with rasterio.open(path) as raster:
             grid = _grid(raster)
-        _metadata_grid(manifest["metadata"], grid)
+            source_grid = manifest["dependency"].get("source_grid")
+            if source_grid is None:
+                _metadata_grid(manifest["metadata"], grid)
+            else:
+                from affine import Affine
+
+                original = (
+                    rasterio.crs.CRS.from_wkt(source_grid["crs_wkt"]),
+                    Affine(*source_grid["transform"][:6]),
+                    source_grid["width"],
+                    source_grid["height"],
+                )
+                _metadata_grid(manifest["metadata"], original)
+                column, row, width, height = manifest["source_window"]
+                if (
+                    min(column, row) < 0
+                    or min(width, height) < 1
+                    or column + width > original[2]
+                    or row + height > original[3]
+                ):
+                    raise ValueError("Landsat crop exceeds its declared original grid")
+                expected = (
+                    original[0],
+                    original[1] * Affine.translation(column, row),
+                    width,
+                    height,
+                )
+                if grid != expected:
+                    raise ValueError("Landsat crop grid differs from its source window")
         expected_contract = _scientific_contract(
             band,
             record,
@@ -861,12 +983,26 @@ def _scientific_contract(band, record, products, *, metadata, grid, dependency, 
 
 
 def normalize_scene(
-    metadata_path: Path, output: Path, *, policy: QAPolicy = QAPolicy()
+    metadata_path: Path,
+    output: Path,
+    *,
+    policy: QAPolicy = QAPolicy(),
+    products: Sequence[str] | None = None,
+    aoi=None,
 ) -> LandsatScene:
     """Calibrate every resolved science/QA asset and publish one recoverable generation."""
     metadata_path, output = Path(metadata_path).resolve(), Path(output)
     metadata = read_metadata(metadata_path)
-    product_id, level, assets, gaps, calibration = _discover(metadata_path, metadata)
+    requested = tuple(products) if products is not None else None
+    product_id, level, assets, gaps, calibration = _discover(metadata_path, metadata, requested)
+    area_parameters = None
+    if aoi is not None:
+        if aoi.crs is None or aoi.empty or not aoi.geometry.is_valid.all():
+            raise ValueError("Landsat AOI requires nonempty valid polygons and a CRS")
+        area_parameters = {
+            "crs": aoi.crs.to_wkt(),
+            "geometry_wkb": aoi.geometry.union_all().normalize().wkb_hex,
+        }
     if has_symlink_component(output) or output.is_symlink():
         raise ValueError("Landsat output cannot contain a symlink or junction")
     output = output.resolve()
@@ -876,6 +1012,9 @@ def normalize_scene(
         "metadata": {"path": str(metadata_path), "sha256": sha256_file(metadata_path)},
         **{band: {"path": str(path), "sha256": sha256_file(path)} for band, path in assets.items()},
     }
+    with rasterio.open(assets["QA_PIXEL"]) as source_grid_reader:
+        original_grid = _grid(source_grid_reader)
+    _metadata_grid(metadata, original_grid)
     for band, path in assets.items():
         for companion in find_sidecars(path):
             if has_symlink_component(companion) or companion.resolve().parent != path.parent:
@@ -893,14 +1032,25 @@ def normalize_scene(
         Path(bind_spectral_processing.__code__.co_filename),
     ]
     code_files.append(Path(__file__).parents[1] / "datasets" / "scientific_contract.py")
+    code_files.extend(Path(__file__).parent / name for name in ("area.py", "satellite_common.py"))
     software = {
         name: version(name)
         for name in ("mining-pipeline", "numpy", "rasterio", "pyproj", "pydantic")
     }
     software["gdal"] = rasterio.__gdal_version__
     dependency = {
+        "source_grid": {
+            "crs_wkt": original_grid[0].to_wkt(),
+            "transform": list(original_grid[1]),
+            "width": original_grid[2],
+            "height": original_grid[3],
+        },
         "sources": sources,
-        "parameters": asdict(policy),
+        "parameters": {
+            **asdict(policy),
+            "products": list(requested) if requested is not None else None,
+            "area": area_parameters,
+        },
         "software": software,
         "code": {path.name: sha256_file(path) for path in code_files},
         "version": _VERSION,
@@ -947,6 +1097,10 @@ def normalize_scene(
             if _grid(reader) != grid or reader.dtypes != (expected_dtype,):
                 raise ValueError(f"Landsat asset grid or stored data type differs: {band}")
         _metadata_grid(metadata, grid)
+        from mining_pipeline.core.remote_sensing.area import prepare_area
+
+        area = prepare_area(aoi, grid[0], grid[1], grid[2], grid[3])
+        grid = (grid[0], area.transform, int(area.window.width), int(area.window.height))
         staging = Path(temporary) / "scene"
         staging.mkdir()
         excluded = {
@@ -954,11 +1108,11 @@ def normalize_scene(
             for band in assets
             if level == "L2SR" and band.startswith("ST_")
         }
-        products = {}
+        published = {}
         for band, dataset in readers.items():
             if band in excluded:
                 continue
-            products[band] = _write_asset(
+            published[band] = _write_asset(
                 staging,
                 band,
                 dataset,
@@ -968,12 +1122,13 @@ def normalize_scene(
                 readers.get("ST_QA"),
                 calibration.get(band),
                 policy,
+                area=area,
             )
-        for band, record in products.items():
+        for band, record in published.items():
             record["scientific_contract"] = _scientific_contract(
                 band,
                 record,
-                products,
+                published,
                 metadata=metadata,
                 grid=grid,
                 dependency=dependency,
@@ -981,9 +1136,15 @@ def normalize_scene(
             )
         science_valid = sum(
             item["valid_pixels"]
-            for band, item in products.items()
+            for band, item in published.items()
             if band.startswith("SR_B") or band == "ST_B10"
         )
+        if not science_valid and aoi is not None:
+            from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
+
+            raise NoUsableData(
+                "Landsat selected observations have no quality-valid pixels inside the declared area"
+            )
         manifest = {
             "version": _VERSION,
             "family": "landsat_collection2_l2",
@@ -995,10 +1156,17 @@ def normalize_scene(
             "empty_reason": None
             if science_valid
             else "All resolved science pixels were fill, outside source masks, or rejected by the recorded QA/uncertainty policy.",
-            "products": products,
+            "products": published,
             "source_hashes": sources,
             "data_gaps": gaps,
             "excluded_assets": excluded,
+            "requested_products": list(requested) if requested is not None else None,
+            "source_window": [
+                int(area.window.col_off),
+                int(area.window.row_off),
+                int(area.window.width),
+                int(area.window.height),
+            ],
             "metadata": metadata,
             "spatial": {
                 "crs_wkt": grid[0].to_wkt(),

@@ -38,7 +38,7 @@ def polygon_coverage(frame, geometry) -> float:
 
 #: The governing Phase 10 schema. Phase 04 remains a geometry/hypothesis input; its desktop
 #: points are never carried arithmetically into this matrix.
-SCORE_SCHEMA_ID = "target-merit-v2.0"
+SCORE_SCHEMA_ID = "target-merit-v2.1"
 
 #: The methodology's Phase 10 weighting. Fixed: a target is comparable to another target only
 #: while it was scored under the same schema version.
@@ -63,11 +63,8 @@ SOIL_CLASS_FRACTIONS: dict[str, float] = {
     "background": 0.0,
 }
 
-#: The remote-sensing criterion keeps its weight so totals stay comparable under the schema, but
-#: no current product can earn it: the only producer of a target-specific support class was the
-#: retired raw-DN ASTER chain, and calibrated spectral candidates are machine drafts, not support
-#: classes. Until a qualified support-class product exists the criterion is reported as
-#: unavailable and contributes exactly zero, so no ranking or class depends on it.
+#: Legacy support-class columns never qualify. Current support requires source-bound screening
+#: rules and an explicit mineral-system match; missing qualification remains a named data gap.
 REMOTE_SENSING_UNAVAILABLE = "unavailable — no support-class product"
 
 _LICENCE_CONTAINMENT_INSET_M = 0.001
@@ -148,6 +145,11 @@ def source_supports_target(item: dict[str, str], target) -> bool:
         return count("tmi_support_points") + count("ddip_support_cells") > 0
     if support_kind == "remote_sensing_support":
         return count("remote_support_anomalies") > 0
+    if support_kind == "qualified_remote_sensing_support":
+        return bool(
+            (set(item.get("qualification_ids", "").split("|")) - {""})
+            & set(str(target.get("remote_qualification_ids", "")).split("|"))
+        )
     return False
 
 
@@ -291,15 +293,50 @@ def presence_score(count: int, weight: int) -> float:
     return 0.0
 
 
-def remote_support_score(inside: gpd.GeoDataFrame | None) -> tuple[float, str]:
-    """Remote-sensing merit for the candidate polygons intersecting one target: none available.
+def remote_support_score(
+    inside: gpd.GeoDataFrame | None,
+    *,
+    policies: dict | None = None,
+    mineral_system: str | None = None,
+) -> tuple[float, str]:
+    """One capped remote-sensing family, using only previously verified screening policies.
 
-    A support-class column left in an older package came from the retired raw-DN chain, so it is
-    deliberately not read; see ``REMOTE_SENSING_UNAVAILABLE``.
+    ``policies`` comes from evidence_products.load_support, never from unverified polygon
+    attributes. More polygons, sensors or acquisitions do not multiply the declared merit.
+    The fraction is a hypothesis-ranking choice, not a posterior discovery probability.
     """
+    if not policies:
+        return 0.0, REMOTE_SENSING_UNAVAILABLE
+    if not mineral_system or mineral_system.strip().casefold() in {"", "none", "nan", "unknown"}:
+        return 0.0, "unavailable — target mineral-system hypothesis is undeclared"
+    if inside is None or inside.empty or "qualification_id" not in inside:
+        return (
+            0.0,
+            "no qualified satellite hypothesis intersects this target; masked ground remains unknown",
+        )
+    import math
 
-    del inside
-    return 0.0, REMOTE_SENSING_UNAVAILABLE
+    matched = []
+    for identity in set(inside["qualification_id"]):
+        policy = policies.get(identity)
+        if policy is None:
+            continue
+        rule = policy["rule"]
+        if mineral_system.strip().casefold() not in {
+            name.strip().casefold() for name in rule["mineral_systems"]
+        }:
+            continue
+        fraction = float(rule["score_fraction"])
+        if not math.isfinite(fraction) or not 0 <= fraction <= 1:
+            raise ValueError("satellite score fraction must lie between zero and one")
+        matched.append((fraction, rule["id"], rule["score_basis"]))
+    if not matched:
+        return 0.0, f"no qualified satellite rule matches the declared {mineral_system} hypothesis"
+    fraction, identifier, basis = max(matched)
+    return WEIGHTS["remote_sensing"] * fraction, (
+        f"declared heuristic support for {mineral_system}: rule {identifier}, fraction {fraction:g}; "
+        f"{basis}. One remote-sensing family capped at {WEIGHTS['remote_sensing']} points; not a calibrated discovery probability"
+    )
 
 
 def classify(total: float) -> str:
@@ -420,8 +457,10 @@ def risk_rows(row: pd.Series) -> tuple[dict[str, str], ...]:
         add(
             "remote_sensing_unverified",
             "LOW",
-            f"remote-sensing merit is {REMOTE_SENSING_UNAVAILABLE}; preprocessed scenes and "
-            "machine-draft spectral candidates are support, not evidence",
+            str(
+                row.get("remote_sensing_basis")
+                or f"remote-sensing merit is {REMOTE_SENSING_UNAVAILABLE}"
+            ),
             "field-check the spectral candidate polygons over the target and record the "
             "validation result",
         )

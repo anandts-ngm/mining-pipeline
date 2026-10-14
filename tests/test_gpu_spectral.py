@@ -132,6 +132,21 @@ def test_small_auto_workload_stays_cpu_without_loading_cuda(monkeypatch):
     assert "fallback_reason" not in identity
 
 
+def test_selected_partial_telescope_uses_cuda_without_unrelated_thermal_inputs(cuda_runtime):
+    from functools import partial
+
+    bands = {
+        key: np.full((19, 23), value, dtype="float32")
+        for key, value in (("5", 0.4), ("6", 0.2), ("7", 0.4))
+    }
+    evaluator = partial(aster_spectral.spectral_indices, products=("SWIR_AlOH_Proxy",))
+    result, identity = gpu.compute_spectral_indices(
+        bands, evaluator=evaluator, backend="gpu", required_bands=tuple(bands)
+    )
+    _equal(result, evaluator(bands))
+    assert identity["gpu_telescopes"] == ["SWIR"]
+
+
 def test_cuda_tiles_obey_current_host_and_device_memory(cuda_runtime, monkeypatch):
     cp, _ = cuda_runtime
     monkeypatch.setattr(cp.cuda.runtime, "memGetInfo", lambda: (262144, 8388608))

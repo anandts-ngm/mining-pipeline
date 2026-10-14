@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from importlib import resources
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -84,10 +84,16 @@ class DemProcessingProfile(BaseModel):
 
     profile_id: str
     input_number: int | None = Field(default=None, ge=1)
-    product_id: Literal["COPERNICUS_GLO30", "GEDTM30", "ALOS_AW3D30", "ASTER_GDEM", "unknown"] = (
-        "unknown"
-    )
-    surface_type: Literal["DSM", "estimated_DTM", "unknown"] = "unknown"
+    product_id: Literal[
+        "COPERNICUS_GLO30",
+        "GEDTM30",
+        "ALOS_AW3D30",
+        "ASTER_GDEM",
+        "DRONE_DTM",
+        "DRONE_DSM",
+        "unknown",
+    ] = "unknown"
+    surface_type: Literal["DSM", "DTM", "estimated_DTM", "unknown"] = "unknown"
     nominal_resolution_m: float | None = Field(default=None, gt=0)
     native_resolution_m: float | None = Field(default=None, gt=0)
     vertical_datum: str = "unknown"
@@ -118,6 +124,11 @@ class DemProcessingProfile(BaseModel):
             raise ValueError(
                 "global terrain product requires its declared surface model, datum and 30 m nominal native support"
             )
+        if self.product_id.startswith("DRONE_") and (
+            self.surface_type != self.product_id.removeprefix("DRONE_")
+            or self.native_resolution_m is None
+        ):
+            raise ValueError("drone terrain requires its declared surface type and native support")
         parameters = (
             self.contour_interval_m,
             self.stream_threshold_cells,
@@ -215,28 +226,28 @@ class Phase04MigrationContract(BaseModel):
 
     @model_validator(mode="after")
     def _complete_scoring_contract(self) -> Phase04MigrationContract:
-        criteria = tuple((item.criterion_id, item.maximum_points) for item in self.criteria)
-        if criteria != (
-            ("geology", 20),
-            ("occurrence", 15),
-            ("geochemistry", 20),
-            ("remote_sensing", 15),
-            ("structure", 10),
-            ("deposit_model_fit", 10),
-            ("access", 5),
-            ("confidence", 5),
-        ):
+        canonical = _load_packaged_json("phase04_migration.json")
+        if not isinstance(canonical, dict):
+            raise ValueError("Phase 04 scoring contract must be a JSON object")
+        canonical = cast(dict[str, Any], canonical)
+        expected = tuple(Phase04Criterion.model_validate(item) for item in canonical["criteria"])
+        if self.criteria != expected or sum(item.maximum_points for item in self.criteria) != 100:
             raise ValueError("Phase 04 target criteria must match the adopted desktop matrix")
-        class_bands = tuple(
-            (item.class_id, item.minimum_score, item.maximum_score) for item in self.class_bands
+        expected_bands = tuple(
+            Phase04ClassBand.model_validate(item) for item in canonical["class_bands"]
         )
-        if class_bands != (
-            ("A", 75, 100),
-            ("B", 55, 74),
-            ("C", 35, 54),
-            ("D", 0, 34),
-        ):
+        if self.class_bands != expected_bands:
             raise ValueError("Phase 04 target class bands must match the scoring contract")
+        if (
+            tuple(item.class_id for item in self.class_bands) != ("A", "B", "C", "D")
+            or self.class_bands[0].maximum_score != 100
+            or self.class_bands[-1].minimum_score != 0
+            or any(
+                higher.minimum_score != lower.maximum_score + 1
+                for higher, lower in zip(self.class_bands, self.class_bands[1:], strict=False)
+            )
+        ):
+            raise ValueError("Phase 04 class bands must cover 0-100 once without gaps or overlaps")
         return self
 
 

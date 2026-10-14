@@ -5,7 +5,14 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.drilling.interval_logs import build_scene_logs
+from mining_pipeline.products import color_ramps
 from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
+
+
+def test_numeric_intervals_and_points_use_the_shared_sequential_colours():
+    style = drillhole_style({})
+    for key in ("numeric_palette", "point_palette"):
+        np.testing.assert_array_equal(np.asarray(style[key]) * 255, color_ramps.lut("sequential"))
 
 
 def test_display_path_and_size_preserve_literal_coordinates_and_source():

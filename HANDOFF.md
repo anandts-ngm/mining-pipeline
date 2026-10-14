@@ -1,0 +1,258 @@
+# Current handoff — 2026-10-14
+
+The acceptance repairs and satellite/terrain essentials implementation are now in the main
+working folder `C:\Users\anand.ts\Downloads\mining-pipeline`, on `main`, based on
+`ad46624` and included in this publication batch. The isolated
+development copies remain in `mp-acceptance` and `mp-satellite-essentials`; do not
+reapply their diffs over this folder. The structural work in `mp-structure` remains
+separate and uncommitted. The concurrent shared scientific colour scheme changes
+are preserved, including the QGIS metadata and geological-age colours.
+
+Read [ACCEPTANCE_AND_SATELLITE_2026-10-14.md](ACCEPTANCE_AND_SATELLITE_2026-10-14.md)
+for implemented changes, actual data, runtimes and remaining limits, and
+[SATELLITE_TERRAIN_WORKFLOWS.md](SATELLITE_TERRAIN_WORKFLOWS.md) for the registered
+`remote-sensing.process` and `terrain.process` operations. Drill-targeting review
+findings are deferred in [BACKLOG.txt](BACKLOG.txt); no new drill programme was
+calculated. The historical notes below retain the structural-run context.
+
+The latest full suite passed against the frozen integration tree: **4,012 tests
+passed, 7 skipped** in 353.18 seconds. The integrated files were byte-verified in
+the main folder, where Ruff, formatting (623 files), ty, lock validation, wheel
+build and both installed-wheel tests passed. Five skips are Windows/environment
+limitations; the other two are wheel tests exercised in the separate wheel gate.
+Latest verification artifacts are in
+`C:\MINING_PIPELINE_WORK\satellite_essentials_20261014`; the earlier acceptance
+gate remains in `C:\MINING_PIPELINE_WORK\acceptance_checks_20261013`.
+
+Campaigns now default to `profile: "essentials"`; complete inspection products
+require `profile: "all"` or explicit per-scene requests. Product dependencies are
+planned before reading pixels. Shared native-grid AOI cropping, per-licence QA,
+exact scene screening selectors and unavailable-scene isolation are tested.
+EnMAP QA raster validity masks are enforced. A legitimately empty/cloudy scene
+is recorded as unavailable without discarding successful scenes; malformed
+metadata remains an error. Required provenance and scientific dependencies stay
+with the output. Terrain defaults to source elevations and slope/hillshade from
+the preferred qualified terrain source; extra derivatives/comparisons are opt-in.
+
+NASA downloads completed: 20 files, 5.11 GB, with source hashes and processing
+checks. EnMAP access requires the Geoservice account, distinct from the working
+Planning Portal account; PRISMA acquisitions remain unavailable. Do not ask for
+passwords or tokens in chat or store credentials in the repository. Existing local
+provider sessions are encrypted for the Windows user outside the repository.
+
+The current **10-layer** local review project is
+`C:\MINING_PIPELINE_WORK\nergui_undur\essentials_review_20261014\NerguiUndur_Essentials_Review.qgz`.
+It includes five satellite views, four terrain layers and the licence outline.
+The adjacent `Satellite_All.qgz` retains the 34-product satellite inventory.
+The previous 56-layer review project remains in `satellite_evidence_view_20261014_v02`.
+These are qualified surface observations, not a validated drill targeting programme.
+
+Real-data essentials processing took 26.54 seconds for five scenes and 1.63
+seconds for terrain. Satellite output decreased from 583.94 MB to 3.12 MB through
+AOI cropping and product/band selection; full spectral acquisitions are retained.
+The 1,743,884 retained band-pixels matched the earlier outputs exactly, with no
+mask mismatches or valid pixels outside the licence. Use
+`satellite_essentials_20261014_v01\Essentials_Validation_Verified.json` under the
+Nergui Undur work directory: it corrects a rotated-grid comparison in the initial
+validation script, not the processing outputs. Raw hashes are unchanged.
+
+---
+
+# Historical handoff — Zuun drill calculation, structural evidence, inversion fixes
+
+Updated: 2026-10-13, about 17:10 Asia/Ulaanbaatar. Replaces the 15:10 version of this file.
+
+## Start here
+
+1. Read `AGENTS.md` and `architecture.md`. `architecture.md` records the inversion-performance decisions, the drill-calculation evidence rules (now including the structural source) and the terrain-sampling rule.
+2. **Never delete runs** under `C:\MINING_PIPELINE_WORK` or `runs/`; never delete source data. `tmp/` (about 10.5 GB) and the 37 July runs in `runs/` are untouched pending the owner's decision.
+3. **Long runs import code lazily from the tree they were launched against.** Do not edit, delete or check out files in a tree a live run imports from. Use **absolute paths** everywhere: PowerShell/.NET calls such as `[IO.File]::WriteAllText` resolve relative paths against the process directory (the main tree). Two accidental writes into the main tree occurred this way on 2026-10-13 (both reverted).
+4. Check what is running first: `Get-CimInstance Win32_Process -Filter "Name='python.exe'" | ? { $_.CommandLine -match 'run-id|targeting|pytest' }`. The venv `python.exe` is a shim; the worker is its child.
+5. Commit/push only when the owner asks. No assistant attribution in commits, trailers or tracked files.
+
+## Result of the structure run (finished 17:48, exit 0)
+
+**Historical hold-out ROC-AUC 0.557, up from 0.416** (714 composites, 79 mineralised; `zuun\dev\targeting_structure\07_holdout\`).
+- **The gain is consistent.** A hole-level bootstrap (2,000 resamples of the 14 holes) gives a gain of +0.04 to +0.23 at 90% confidence, and the gain was positive in every resample.
+- **Skill is still not demonstrated.** The AUC's own 90% interval is 0.43–0.68, which includes chance (0.5).
+- **Where the gain comes from.** Mostly DH-3694-22 (within-hole AUC 0.30 → 0.66), plus higher beliefs in holes 19, 22 and 26, which are the mineralised ones.
+- **Where it got worse.** Within DH-3694-19 (0.26 → 0.19): neighbouring zones (trench K-22 on the same profile, holes 20–22) support its barren intervals more than its mineralised ones.
+- Beliefs at held-out intercepts are still low (0.0–0.19).
+- The 0.5 reliability was measured on the same holes, so this is slightly optimistic.
+- The ZHDH2601 blind test is unchanged (rock type Brier 0.081; that hole has no target bins).
+- The bootstrap was a quick script run from the shell, not saved. Rerun it from the two `Historical_Holdout.csv` files, joined on hole_id/from_m/to_m.
+
+The process details below are kept for the record.
+
+## Running right now (finished — see above)
+
+**Drill calculation with the structural source — hold-out stage.** Started 16:37. The targets and designs stages are finished, and the hold-out is still running (historically about 1 h).
+- Historical PIDs: 23000 was the shim, 19484 the worker. The run finished at 17:48; these IDs do not describe a current job.
+- If `07_holdout\` has no summary and the process is gone, relaunch with:
+  ```powershell
+  $env:PYTHONPATH='C:\Users\anand.ts\Downloads\mp-structure\src'
+  & C:\Users\anand.ts\Downloads\mining-pipeline\.venv\Scripts\python.exe C:\MINING_PIPELINE_WORK\nergui_undur\specs\run_targeting_stage.py C:\MINING_PIPELINE_WORK\nergui_undur\specs\zuun_targeting_structure.json C:\MINING_PIPELINE_WORK\nergui_undur\zuun\dev\targeting_structure targets designs holdout
+  ```
+  Any of the three stages recomputes the target model; the geology ensemble is reused from the hardlinked `02_geology`.
+- Output: `C:\MINING_PIPELINE_WORK\nergui_undur\zuun\dev\targeting_structure`. Logs: `C:\MINING_PIPELINE_WORK\nergui_undur\specs\logs\zuun-targeting-structure.{out,err}.txt`. `Targeting_Run.json` is written at the end.
+- Spec: `specs\zuun_targeting_structure.json`, made by `specs\make_structure_spec.py` from the tiled spec plus the repository `structure` blocks. Its magnetics point at the sealed run's `phases` folder; the tiled spec's `staging` paths no longer exist since the run was sealed.
+- **The question it answers:** does the structure source lift the historical hold-out ROC-AUC above **0.416** (the tiled baseline)? Read it from `Targeting_Run.json` → `holdout.historical`.
+
+Results so far from this run:
+- **Zones:** 53 crush zones. 22 come from hole logs: DH-3694-19, 20, 21, 22, 23, 25, 26, 27 and ZHDH2601, some of them long (DH-3694-22 has 91 m crushed at 200–291 m). 31 come from trenches: K-18 5, K-21 5, K-22 12, K-26 5, K-29 4. Only 5 trench zones have a confidently drawn fault within 5 m; the rest draw from the 99 confident fault attitudes. The table is `05_targets\Structure_Zones.csv`.
+- **Target volumes:** 23. Structure supports only TV12 (683751 E / 5452389 N, near K-18/K-29, with historical drilling) and TV14 (685093 / 5452407). The other volumes are IP-driven and away from any mapped zone.
+- **Programme** (`06_designs\Drill_Programme.csv`): no programme hole uses structure (source balance 0 on all six); they still target the IP volumes.
+
+| Hole | Volume | Collar E/N | Az/dip | Depth | Hit | Target m P10/50/90 |
+|---|---|---|---|---|---|---|
+| ZDH-01 | TV02 | 685362/5451604 | 100/−55 | 360 | 0.95 | 25/85/110 |
+| ZDH-02 | TV01 | 686034/5452048 | 250/−45 | 430 | 0.93 | 35/82.5/107.5 |
+| ZDH-03 | TV05 | 685473/5451984 | 060/−45 | 350 | 0.88 | 0/65/70 |
+| ZDH-04 (reserve) | TV06 | 686187/5453734 | 150/−55 | 330 | 0.67 | 0/90/122.5 |
+| ZDH-05 (reserve) | TV01 | 685859/5452148 | 140/−45 | 430 | 0.88 | 5/90/102.5 |
+| ZDH-06 (reserve) | TV08 | 685296/5450380 | 090/−55 | 350 | 0.62 | 0/32.5/60 |
+
+## Uncommitted work — worktree `C:\Users\anand.ts\Downloads\mp-structure`
+
+The branch is `feature/structural-evidence-20261013`, created from `main` at ad46624. Nothing is committed. Two independent changes; commit them separately when the owner asks:
+
+**1. GEDTM30 decimetre bug (fix, should go in first).**
+- **The bug:** `core/magnetics/numerical_inversion._terrain_values` sampled the DEM with raw `dataset.sample`. GEDTM30 stores int32 decimetres with a 0.1 scale, so terrain came out ×10.
+- **Fix:** it now uses the shared `core/terrain/terrain_sampling.RasterTerrain`, which applies the scale and offset. The regression test is a decimetre raster in `tests/test_magnetic_processing.py::test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_height`.
+- **Damage done:**
+  - The walking block `block_GROUND_B01` in the sealed `zuun-mag-tiled-20261013` was inverted on that terrain; its model spans 7.7–10.9 km elevation and is invalid.
+  - The regional *model* is fine, because its geometry comes from the flight. Its terrain-referenced *products* (`products/magnetic_inversion.py`: bodies, depth slices, voxel GeoPackage) used the same sampler, and the regional folder holds none of them.
+  - The drill calculation is **unaffected**: it reads the regional VTUs with its own correct sampler.
+- **Needs:** a new magnetics run (never edit the sealed one) for GROUND_B01 and the regional products, after this fix is on the tree the run imports.
+
+**2. Structural (crush-zone) evidence source for `drilling.calculate`** (the owner's request: "lets use the k trench tables and crush zones to refine our drillhole calculations").
+- `core/interpretation/target_sources.py`:
+  - `CrushZone` holds a zone's position, thickness, position sd, its group (hole or trench) and an optional measured attitude.
+  - `plane_normal`.
+  - `structural_source`: each zone becomes a plane. The support is a Gaussian across the plane (width = max(half thickness, minimum half-width) + position sd) times a Wendland taper along it out to the reach. There are options for reach × attitude draw. A zone only ever commits mass to the target.
+- `core/drilling/logged_holes.token_intervals`: merged spans whose log text names any crush token.
+- `core/drilling/trench_tables.py` (new): reads the K-trench `csv\<ID>_{COLLAR,ZONE,STRUCT}.csv`.
+  - `zone_attitude`: the nearest FLAG_CONF=H fault/zone_edge within the tolerance.
+  - `measured_attitudes`: the population.
+  - It copes with K-27's STRUCT table, which has positions only.
+- `engine/workflows/drill_targeting.py`:
+  - `crush_zones` places hole zones from the hole's position draws, using its own seeded generator. It places trench zones by chainage along the peg-fitted centre-lines (statuses PLACED/PROVISIONAL), 1.2 m below ground.
+  - **A held-out hole's own zones are withheld.**
+  - Wired into `target_model` as source `structure`; writes `Structure_Zones.csv`.
+  - `source_paths` includes the trench CSVs and centre-lines.
+  - Logged-class `text` is no longer cut at 160 characters: the cut hid 3 of 28 "дроблен" mentions and half the mylonite ones. This also passes full descriptions to the geology stage's cover classifier.
+- `config/drilling/nergui_undur_zuun_targeting.json`: the top-level `structure` block (paths, tokens, attitude rules) and `targets.sources.structure` (reliability 0.5, attitude sd 7.5°, 16 draws, reach 100/200/400 m), each with a basis text.
+  - The 0.5 reliability comes from the same historical holes the hold-out scores, which flatters the hold-out slightly. The basis text says so.
+- Tests: `tests/test_target_sources.py` (structural source, plane normals), `tests/test_logged_holes.py` (`token_intervals`), new `tests/test_trench_tables.py`, and `tests/test_drill_targeting.py` (`crush_zones` placement, unresolved trenches ignored, held-out hole withheld).
+- `architecture.md`: a structural-source paragraph and the terrain-sampling rule.
+
+**Checks done:** `ruff check .`, `ruff format --check .` and `ty check` are clean in the worktree. The focused tests pass: the four files above plus `tests/test_magnetic_processing.py`. **Not done:** the full suite, `uv lock --check`, the wheel build. Run the full gate before committing (`pytest -n 8`, or `-n 3` while a long run holds memory).
+
+Worktree recipe: `$env:PYTHONPATH='C:\Users\anand.ts\Downloads\mp-structure\src'; & C:\Users\anand.ts\Downloads\mining-pipeline\.venv\Scripts\python.exe -m pytest ...`. Use `ruff.exe`/`ty.exe` from the same `.venv\Scripts`, with `ty check --python C:\Users\anand.ts\Downloads\mining-pipeline\.venv`.
+
+## Data filed today
+
+- **K-trench interval tables** (all eight: K-18, 21, 22, 24, 25, 26, 27, 29): `C:\MINING_PIPELINE_INPUTS\nergui_undur\1. Geological Data Acquisition\7. Trenching\02. Processing & QA-QC\Historical Trench Digitization\Interval Tables 2026-10-13\`, with `PROVENANCE.txt`.
+  - They are drillhole-style tables: COLLAR, SURVEY, POINTS, LITH, ZONE, ALT, MIN, STRUCT, SAMPLE, QC, CODES (K-21 and later also have SYMBOLS and TEXT).
+  - They carry no coordinates and no assays; join samples by SAMPLE_ID when assays exist.
+  - STRUCT AZ is the dip azimuth, in Soviet notation.
+- **Trench centre-lines from the survey pegs** replace the footprints the owner called "the wrong one and overdrawn".
+  - Folder: `...\1. Geospatial Framework & Historical Data\1.4 Historical & Legacy Data\02. Georeferencing, Digitization & QA-QC\3694\Digitization\Trench\GPKG\`.
+  - Files: `3694_trench_centrelines_from_pegs_20261013.gpkg` (layers `trench_centrelines`, `trench_pegs`, `grid_fit`), `_QA.csv` and `README.txt`.
+  - Script: `C:\MINING_PIPELINE_WORK\nergui_undur\trench_georef_20261013\georef_trenches_from_pegs.py`.
+  - PLACED: K-21 (sd 12.9 m), K-22 (5.0), K-25 (7.9), K-26 (11.8), K-27 (6.2). PROVISIONAL: K-18 (25.6), K-24 (9.1), K-29 (25.8).
+  - Each line starts at chainage 0 and is exactly COLLAR LENGTH long.
+  - Grid A (50 m pegs) is calibrated on holes 19, 20, 22, 23 and 25; grid B (25 m pegs) on holes 27, 30, 32 and 33.
+  - The drawn azimuths needed −2.6° to −10.4° of rotation (median −7.6°), probably magnetic bearings; this is unverified.
+  - **Open issues:**
+    - K-18/K-29 east–west position: profile ПР43 has no calibration hole. A 2026 GPS fix at either end would settle it.
+    - K-25 and K-26 labels need re-reading on the scans.
+    - K-21 may run beside the drill line, not over it.
+    - Drill-register corrections: hole 24 is ПК374; 26 is on ПР13; 39 is on ПР47; 38 is about 97 m north of ПР19; 21's map position is about 40 m west of the drill site found in 2026.
+    - The old polygon labelled "K-27" is a different trench.
+  - The old footprints GPKG (`3694_trench_footprints_original_v2.gpkg`) is now in `GPKG\superseded\`, moved unchanged after QGIS was closed (sha256 A5E29C68…092681, noted at the end of the README).
+- **One-off 3-D view of the tiled programme** (owner request), in `C:\MINING_PIPELINE_WORK\nergui_undur\zuun\dev\drill_programme_view_20261013\`:
+  - `Zuun_Drill_Programme_20261013.gpkg`: planned collars, traces, predicted target intervals, predicted 10 m log bins, existing holes and target-volume centroids; all 3-D, EPSG:32649.
+  - `Zuun_Drill_Programme_3D_20261013.html`: a copy of the tiled magnetics scene with ZDH-01..06, 18 existing holes and the 22 target volumes. The 10 GROUND_B01 bodies are withheld because of the bug.
+  - Built by `build_view.py` in the same folder. It shows the **tiled** programme (`targeting_tiled`), not the structure run. Rebuild by pointing `CALC` at `targeting_structure` if the owner wants the new one.
+
+## State of `main`
+
+`main` = `origin/main` = **ad46624** (full gate passed). The main working tree `C:\Users\anand.ts\Downloads\mining-pipeline` is still on branch `refactor/essentials-20261012` at 5466651; `git switch main` there once nothing imports from it. The worktrees `mp-cut-safe`, `mp-cut-followup`, `mp-cut-trial`, `mp-cut-refresh`, `mp-cut-plans` and `mp-cuts` under `C:\Users\anand.ts\Downloads\` are merged and can be removed with `git worktree remove`.
+
+Commits since 030f376:
+- 4923934: `drilling.calculate`; `drilling.plan` and trench planning retired.
+- 5466651: magnetic tiling, IP SuperLU, parallel IP ensembles, parallel MagArrow conversion.
+- c286ee6, da04dc5, f82fc5f, 84fbffc, 504c0c6: operation retirements and dead code.
+- e0a5215: caveats in report.pdf, raw lineage, shared IP base settings.
+- ad46624: IP runs may refine the declared section settings.
+
+Source went from 118.8K to 109.1K lines.
+
+## Runs
+
+- **Tiled magnetics** `zuun-mag-tiled-20261013`, **sealed**. Spec `specs\zuun_magnetics_tiled_20261013.json`; models in `zuun\work\runs\zuun-mag-tiled-20261013\phases\11\scientific\inversion\{regional,block_GROUND_B01}`. The regional model is good. **GROUND_B01 is invalid** (decimetre bug).
+- **Drill calculation, tiled baseline:** `zuun\dev\targeting_tiled`. Historical hold-out ROC-AUC **0.416**. IP carries the ranking; magnetics is about 0 (its core and halo readings cancel); soil Cu slightly opposes; 21–73% of each path is unknown.
+- **Drill calculation with structure:** `zuun\dev\targeting_structure` (see "Running right now").
+- The untiled run `zuun-mag-20261012` was stopped by the owner; its base models are in its `staging`.
+
+## Drill calculation — how it works
+
+- Operation `drilling.calculate`; implementation `engine/workflows/drill_targeting.py`; spec `config/drilling/nergui_undur_zuun_targeting.json`. Every prior, reliability and threshold has a basis text.
+- Dev runner: `python C:\MINING_PIPELINE_WORK\nergui_undur\specs\run_targeting_stage.py <spec> <output> [targets designs holdout | geology]`. It reuses `02_geology`. Launcher scripts need the `if __name__ == "__main__":` guard, because Windows spawn re-imports the launcher.
+- Inputs: raw GDA files (holes, logs, geology map, pXRF, GEDTM30, licence boundary, trench tables and centre-lines), the 9 IP line runs (`C:\MINING_PIPELINE_WORK\nergui_undur\parallel\ip-zn-l*`; L3 and L5 are Huber reruns) and the regional magnetic VTUs.
+- Geology: 64 jointly sampled GemPy models (`zuun\dev\targeting_conditioned\02_geology`), conditioned on 7 logged contacts. Log-weighting was rejected on held-out holes (Brier 0.88 weighted vs 0.68 equal).
+- Host rock is neutral (9.0% / 8.3% of composites at follow-up grade in either intrusive, against 50% in logged crush/breccia zones). That is why the structural source exists.
+- The hold-out is slow because `historical_holdout` rebuilds the full target model per held-out hole (14 folds × 128 realisations), sequentially. Only the downhole and structure sources change between folds.
+
+## Owner direction, 2026-10-13 ~17:40: general-purpose, modular, the whole Zuun area, best methods
+
+> "all of this should be a general purpose solution, and modular, also we are going to calculate drill holes on the entire zuun area (not just the northern part) using the best possible methodologies we have"
+
+**Extent today.** The analysis grid is a hand-made polygon, `specs\Zuun_Analysis_Area_20261012.gpkg`: 14.5 km², 682513–688082 E, 5450282–5454426 N. Its basis says it is the hull of the collars, IP **ZN-L1..L7** and the soil grid, buffered 750 m and clipped to the licence.
+- **What it covers:** all of the regional magnetic survey (13.6 km²), the whole ZN soil-plan area (`Subarea Boundaries\Zuun\NU26_ZN_plan.gpkg`, layer `ZN_area`, 4.9 km²) and the walking block.
+- **What it misses in the south:** ZN-L9 runs at 5449865–5450458 N, so most of it is south of the grid. Only about 16% of its model columns are inside, and ZN-L8 is cut too. These lines were added after the polygon was drawn.
+- **Magnetics:** the survey also stops at 5450282 N. South of that the only geophysics is IP.
+
+**What "general purpose and modular" still needs:**
+1. **Derive the analysis extent from the evidence**, not from a hand-drawn file. Take the union of every declared source's footprint (IP line models, magnetic coverage, soil grid, collars, trench lines), buffered and clipped to a declared boundary, and record it. This also fixes the L8/L9 cut. The geology ensemble must then be recomputed on the larger grid, because GemPy runs on the grid extent (64 models, about 1 h).
+2. **Split `engine/workflows/drill_targeting.py` (2,080 lines) into per-source adapters**: holes and logs, geology, IP, magnetics, surface, structure. `target_model` would then just collect sources. Each adapter's science should stay in `core`, and a new area should need only a spec.
+3. **Generalise the historical register reader.** `register_readers._read_register` reads the converted F-3694 workbook by column position. It should take a declared column map so other licences' registers work.
+4. **Run the calculation as the sealed `drilling.calculate` operation** for the final result, not through the dev runner scripts in `C:\MINING_PIPELINE_WORK\nergui_undur\specs`.
+
+**What "best possible methods" means here.** The evidence stack has **no demonstrated skill yet**: hold-out ROC-AUC 0.416 (0.5 is chance). So the most valuable work is evidence that can be tested, not more machinery:
+- The structure source (hold-out pending).
+- Fix and rerun magnetics: the decimetre bug for GROUND_B01, plus the 21 MagArrow flights the collection audit found never ingested. Check whether the tiled run included them.
+- A joint 3-D IP inversion, so cells between lines stop being unknown. Check memory admission first (the last attempt peaked around 23 GB).
+- SGS assays when they arrive.
+- Reliabilities fitted by hold-out instead of declared, as a regularised fit checked by leave-one-hole-out, with only 79 mineralised composites.
+- Then rank across the whole area.
+
+## Open work, in priority order
+
+1. **Structure hold-out: done (0.557 vs 0.416; reported to the owner).** It helps, but skill above chance is not yet demonstrated.
+   - Next, with the owner's agreement: sensitivity to reliability, reach and minimum width; trench zones only versus hole zones only; and whether the IP-only volumes, which the programme still targets, deserve their rank now that structure, not IP, carries the hold-out gain.
+2. **Gate and commit the worktree** when the owner asks: two commits (decimetre fix; structural source), then merge to `main`.
+3. **Rerun magnetics** after the decimetre fix, for GROUND_B01 and the regional products, in a new run. Then decide whether walking-block members enter the drill calculation (the target model merges members across scopes, and the first-listed scope keeps overlapping cells).
+4. **Hold-out speed:** cache the fold-invariant sources and run the folds in parallel processes.
+5. **Lab assays:** when SGS results arrive, bring them in with the phases' CRM/blank/duplicate QC. Then join the trench SAMPLE ids too.
+6. **Raw integrity for operations:** Phase 00's raw check skips operations, including `drilling.calculate`.
+7. **Phase-output audit** before more cuts. Candidates: `interpretation.evidence-stack` (it double-counts IP lines), `interpretation.prospect-ranking`, `interpretation.sample-targets`, Phase 04.
+8. **Carried items:** the Qgis2threejs wrapper (unfinished draft), regenerating visual deliverables under colour policy 2.0, the magnetic hillshade aspect bug, and the Khetsuu Khutul Phase 10 magnetics gap.
+
+## Owner decisions in force
+
+- Only drill holes are calculated for now; trench and survey planning will be rebuilt from the ground up later.
+- K-trench tables and crush zones are now in use (2026-10-13). Satellite (VNIR/SWIR/TIR) evidence is still deferred.
+- Keep both the scalar and MVI magnetics, with ensembles.
+- The output is ranked complete trajectories with predicted intervals, supporting sources and unknown share, never weighted-map coordinates. Scores are frequencies over the stated models, not discovery probabilities.
+- Commit/push only when asked; no assistant attribution.
+
+## Environment
+
+- Windows, PowerShell. Python 3.13 venv; `uv run --no-sync ...`.
+- Checks: `ruff check .`, `ruff format --check .`, `ty check`, `uv lock --check`, `pytest -n 8` (`-n 3` when a long run holds memory).
+- Hardware: i9-14900HX (32 threads), 32 GB RAM, RTX 4060 laptop 8 GB.
+- Magnetics: SimPEG 0.25.2. Use `inversion_tile_size_m` for any survey whose MVI kernel would exceed about 19 GiB.
+- IP: 2-D lines use SuperLU automatically; `ensemble_workers` runs members in parallel.
+- Another session's pytest (`pythoncore-3.13-64\python.exe -m pytest -ra`) was seen running at 16:28. Check before switching branches in the main tree.

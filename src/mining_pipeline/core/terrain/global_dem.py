@@ -200,6 +200,8 @@ def bind_terrain_product(
     *,
     profile: DemProcessingProfile,
     source_metadata: dict | None = None,
+    processing_parameters: dict | None = None,
+    processing_sources: tuple[Path, ...] = (),
 ) -> ScientificDatasetContract:
     source, processed = Path(source), Path(processed)
     if source.resolve() == processed.resolve():
@@ -207,6 +209,12 @@ def bind_terrain_product(
     _reject_retired(source.name)
     metadata, sidecar = _source_declaration(source, profile, source_metadata)
     assets = [HashedAsset(name="source_elevation", sha256=sha256_file(source), path=str(source))]
+    assets.extend(
+        HashedAsset(
+            name=f"processing:{index}:{path.name}", sha256=sha256_file(path), path=str(path)
+        )
+        for index, path in enumerate(processing_sources)
+    )
     if sidecar.is_file():
         assets.append(
             HashedAsset(name="source_declaration", sha256=sha256_file(sidecar), path=str(sidecar))
@@ -267,6 +275,13 @@ def bind_terrain_product(
         }
         scale, offset = float(output.scales[0]), float(output.offsets[0])
         source_scale, source_offset = float(original.scales[0]), float(original.offsets[0])
+        if any(key in metadata for key in ("calibration_scale", "calibration_offset")) and (
+            metadata.get("calibration_scale"),
+            metadata.get("calibration_offset"),
+        ) != (source_scale, source_offset):
+            raise ScientificPrerequisiteError(
+                "Terrain source calibration conflicts with its declared scale and offset"
+            )
         if (scale, offset) != (source_scale, source_offset):
             raise ScientificPrerequisiteError(
                 "Terrain reprojection changed stored-value calibration without an explicit physical conversion"
@@ -361,6 +376,7 @@ def bind_terrain_product(
                         "elevation_unit_status": "declared"
                         if declared_unit
                         else "assumed_metres_legacy_generic",
+                        **({"processing": processing_parameters} if processing_parameters else {}),
                     }
                 ),
             ),
@@ -397,6 +413,8 @@ def read_terrain_contract(
         "aspect_angle": "degree",
         "hillshade_intensity": "1",
         "terrain_ruggedness": "m",
+        "topographic_position_index": "m",
+        "terrain_roughness": "m",
         "profile_curvature": "1/m",
         "plan_curvature": "1/m",
         "flow_accumulation": "cell",
@@ -458,6 +476,8 @@ def derivative_quantity(key: str) -> str:
             "slope": "slope_angle",
             "aspect": "aspect_angle",
             "tri": "terrain_ruggedness",
+            "tpi": "topographic_position_index",
+            "roughness": "terrain_roughness",
             "profile_curvature": "profile_curvature",
             "plan_curvature": "plan_curvature",
             "flow": "flow_accumulation",

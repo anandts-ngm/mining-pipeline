@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import subprocess
 from datetime import date
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 
@@ -53,6 +55,41 @@ ESUN = dict(
     )
 )
 BANDS = tuple(ESUN) + ("10", "11", "12", "13", "14")
+INDEX_BANDS = {
+    "VNIR_Ferric_Proxy": ("1", "2"),
+    "SWIR_AlOH_Proxy": ("5", "6", "7"),
+    "SWIR_Argillic_Proxy": ("4", "5", "6"),
+    "SWIR_MgOH_Carbonate_Proxy": ("7", "8", "9"),
+    "TIR_Quartz_Index": ("10", "11", "12"),
+    "TIR_Carbonate_Index": ("13", "14"),
+    "TIR_Mafic_Index": ("12", "13", "14"),
+}
+ESSENTIAL_PRODUCTS = ("VNIR_Ferric_Proxy", "ASTER_VNIR_QA_Bits", "ASTER_VNIR_RGB")
+
+
+def select_products(products=None, *, profile="essentials"):
+    from mining_pipeline.core.remote_sensing.satellite_common import select_products as choose
+
+    if products is None and profile == "all":
+        return None
+    available = (
+        *INDEX_BANDS,
+        "ASTER_VNIR_QA_Bits",
+        "VNIR_NDVI",
+        "ASTER_Coincident_Spectral_Groups",
+        *(f"ASTER_{group}_RGB" for group in ("VNIR", "SWIR", "TIR")),
+        *(f"ASTER_B{band}_Radiance" for band in BANDS),
+        *(f"ASTER_B{band}_TOA_Reflectance" for band in ESUN),
+        *(f"ASTER_B{band}_Surface_Reflectance" for band in ESUN),
+        *(f"ASTER_B{band}_Surface_Emissivity" for band in BANDS if band not in ESUN),
+    )
+    spec = {"product_profile": profile}
+    if products is not None:
+        spec["products"] = list(products)
+    selected = choose(spec, available, ESSENTIAL_PRODUCTS)
+    return tuple(name for name in available if name in selected)
+
+
 # Nominal passbands are instrument specifications, not a measured scene spectrum.
 WAVELENGTH_RANGES_UM = dict(
     zip(
@@ -158,53 +195,57 @@ def ratio(a, b, *, array_module=np):
         ).astype("float32")
 
 
-def spectral_indices(bands, *, array_module=np, telescopes=("VNIR", "SWIR", "TIR")):
+def spectral_indices(bands, *, array_module=np, telescopes=("VNIR", "SWIR", "TIR"), products=None):
     """Independent telescope grids; TIR ratios use radiance, VNIR/SWIR use TOA reflectance."""
     b = bands
 
     def quotient(a, denominator):
         return ratio(a, denominator, array_module=array_module)
 
-    result = {}
-    if "VNIR" in telescopes:
-        result["VNIR_Ferric_Proxy"] = (quotient(b["2"], b["1"]), "R2/R1", "VNIR")
-    if "TIR" in telescopes:
-        result.update(
-            {
-                "TIR_Quartz_Index": (
-                    quotient(b["11"] ** 2, b["10"] * b["12"]),
-                    "L11^2/(L10*L12)",
-                    "TIR",
-                ),
-                "TIR_Carbonate_Index": (quotient(b["13"], b["14"]), "L13/L14", "TIR"),
-                "TIR_Mafic_Index": (
-                    quotient(b["12"] * b["14"] ** 3, b["13"] ** 4),
-                    "L12*L14^3/L13^4",
-                    "TIR",
-                ),
-            }
+    definitions = {
+        "VNIR_Ferric_Proxy": lambda: (quotient(b["2"], b["1"]), "R2/R1", "VNIR"),
+        "SWIR_AlOH_Proxy": lambda: (
+            quotient(b["5"] + b["7"], 2 * b["6"]),
+            "(R5+R7)/(2*R6)",
+            "SWIR",
+        ),
+        "SWIR_Argillic_Proxy": lambda: (
+            quotient(b["4"] + b["6"], 2 * b["5"]),
+            "(R4+R6)/(2*R5)",
+            "SWIR",
+        ),
+        "SWIR_MgOH_Carbonate_Proxy": lambda: (
+            quotient(b["7"] + b["9"], 2 * b["8"]),
+            "(R7+R9)/(2*R8)",
+            "SWIR",
+        ),
+        "TIR_Quartz_Index": lambda: (
+            quotient(b["11"] ** 2, b["10"] * b["12"]),
+            "L11^2/(L10*L12)",
+            "TIR",
+        ),
+        "TIR_Carbonate_Index": lambda: (quotient(b["13"], b["14"]), "L13/L14", "TIR"),
+        "TIR_Mafic_Index": lambda: (
+            quotient(b["12"] * b["14"] ** 3, b["13"] ** 4),
+            "L12*L14^3/L13^4",
+            "TIR",
+        ),
+    }
+    selected = products
+    if selected is None:
+        selected = (
+            "VNIR_Ferric_Proxy",
+            "TIR_Quartz_Index",
+            "TIR_Carbonate_Index",
+            "TIR_Mafic_Index",
+            *(
+                name
+                for name in INDEX_BANDS
+                if name.startswith("SWIR")
+                and all(band in b for band in ("4", "5", "6", "7", "8", "9"))
+            ),
         )
-    if "SWIR" in telescopes and all(band in b for band in ("4", "5", "6", "7", "8", "9")):
-        result.update(
-            {
-                "SWIR_AlOH_Proxy": (
-                    quotient(b["5"] + b["7"], 2 * b["6"]),
-                    "(R5+R7)/(2*R6)",
-                    "SWIR",
-                ),
-                "SWIR_Argillic_Proxy": (
-                    quotient(b["4"] + b["6"], 2 * b["5"]),
-                    "(R4+R6)/(2*R5)",
-                    "SWIR",
-                ),
-                "SWIR_MgOH_Carbonate_Proxy": (
-                    quotient(b["7"] + b["9"], 2 * b["8"]),
-                    "(R7+R9)/(2*R8)",
-                    "SWIR",
-                ),
-            }
-        )
-    return result
+    return {name: definitions[name]() for name in selected if name.split("_", 1)[0] in telescopes}
 
 
 def resample(array, source_profile, target_profile, method=Resampling.average):
@@ -710,6 +751,7 @@ def process_scene(
     spectral_backend="auto",
     gpu_memory_budget_bytes=64 * 1024**2,
     gpu_device_ordinal=0,
+    products=None,
 ):
     """Read all 14 nadir bands, calibrate, screen and polygonise relative spectral responses."""
     if not 50 < percentile < 100 or min_area_m2 <= 0:
@@ -733,6 +775,32 @@ def process_scene(
     bounds = np.asarray(aoi.bounds)
     bounds[:2] = np.floor(bounds[:2] / 90) * 90
     bounds[2:] = np.ceil(bounds[2:] / 90) * 90
+    requested = select_products(products, profile="all")
+    coincidence = requested is None or "ASTER_Coincident_Spectral_Groups" in requested
+    indices_requested = (
+        tuple(
+            name
+            for name in INDEX_BANDS
+            if (coincidence or name in requested)
+            and (swir_available or not name.startswith("SWIR"))
+        )
+        if requested is not None
+        else None
+    )
+    required_bands = set(BANDS) if coincidence else {"1", "2", "3N"}
+    if requested is not None:
+        rgb_bands = {"VNIR": ("1", "2", "3N"), "SWIR": ("4", "6", "8"), "TIR": ("10", "11", "12")}
+        for name in requested:
+            required_bands.update(INDEX_BANDS.get(name, ()))
+            match = re.fullmatch(r"ASTER_B(\d+N?)_.*", name)
+            if match:
+                required_bands.add(match[1])
+            if name.endswith("_RGB"):
+                required_bands.update(rgb_bands[name.split("_")[1]])
+        if required_bands & _SWIR_BANDS and not swir_available and not coincidence:
+            from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
+
+            raise NoUsableData("Requested ASTER SWIR products are unavailable after March 2008")
     bands, profiles, products, calibration = {}, {}, [], {}
     with hdf.open("rb") as handle:
         source_hash = hashlib.file_digest(handle, "sha256").hexdigest()
@@ -852,7 +920,9 @@ def process_scene(
         )
         finite = array[np.isfinite(array)]
         if not finite.size:
-            raise ValueError(f"ASTER product has no valid pixels: {name}")
+            from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
+
+            raise NoUsableData(f"ASTER product has no valid pixels: {name}")
         low, high = np.percentile(finite, [2, 98])
         products.append(
             {
@@ -871,6 +941,8 @@ def process_scene(
         return path
 
     for band in BANDS:
+        if band not in required_bands:
+            continue
         telescope = "VNIR" if band in ("1", "2", "3N") else "SWIR" if band in ESUN else "TIR"
         if telescope == "SWIR" and not swir_available:
             continue
@@ -937,18 +1009,19 @@ def process_scene(
             "source_quantity": "digital_number",
             "source_unit": "DN",
         }
-        write(
-            f"ASTER_B{band}_Radiance",
-            radiance,
-            profile,
-            group="ASTER calibrated bands",
-            units="W/m2/sr/um",
-            quantity="at_sensor_radiance",
-            formula="L=DN*slope+offset",
-            basis="at_sensor_radiance",
-            source_bands=(band,),
-            screening="source fill/saturation, positive radiance and analysis boundary",
-        )
+        if requested is None or band not in ESUN or f"ASTER_B{band}_Radiance" in requested:
+            write(
+                f"ASTER_B{band}_Radiance",
+                radiance,
+                profile,
+                group="ASTER calibrated bands",
+                units="W/m2/sr/um",
+                quantity="at_sensor_radiance",
+                formula="L=DN*slope+offset",
+                basis="at_sensor_radiance",
+                source_bands=(band,),
+                screening="source fill/saturation, positive radiance and analysis boundary",
+            )
         bands[band] = toa_reflectance(radiance, band, metadata) if band in ESUN else radiance
         if band in ESUN:
             write(
@@ -967,7 +1040,9 @@ def process_scene(
     from mining_pipeline.core.remote_sensing.aster_products import read_products
 
     corrected, corrected_provenance = read_products(
-        corrected_products, profiles, acquisition_date=metadata["CALENDARDATE"]
+        [product for product in corrected_products if set(product["bands"]) & required_bands],
+        profiles,
+        acquisition_date=metadata["CALENDARDATE"],
     )
     corrected_sources = {}
     for item in corrected_provenance:
@@ -1020,6 +1095,8 @@ def process_scene(
         ("SWIR", ("4", "6", "8")),
         ("TIR", ("12", "11", "10")),
     ]:
+        if requested is not None and f"ASTER_{telescope}_RGB" not in requested:
+            continue
         if not all(b in bands for b in channels):
             continue
         arrays = [bands[b] for b in channels]
@@ -1092,18 +1169,19 @@ def process_scene(
         if any(band in corrected for band in ("1", "2", "3N"))
         else "toa_reflectance"
     )
-    write(
-        "VNIR_NDVI",
-        ndvi,
-        v,
-        group="ASTER quality",
-        units="NDVI",
-        quantity="ndvi",
-        formula="(R3N-R2)/(R3N+R2)",
-        basis=optical_basis,
-        source_bands=("3N", "2"),
-        screening="finite positive denominator and analysis boundary",
-    )
+    if requested is None or "VNIR_NDVI" in requested:
+        write(
+            "VNIR_NDVI",
+            ndvi,
+            v,
+            group="ASTER quality",
+            units="NDVI",
+            quantity="ndvi",
+            formula="(R3N-R2)/(R3N+R2)",
+            basis=optical_basis,
+            source_bands=("3N", "2"),
+            screening="finite positive denominator and analysis boundary",
+        )
     qa = np.zeros(ndvi.shape, dtype="uint8")
     qa[~np.isfinite(ndvi)] |= 1
     qa[ndvi > 0.35] |= 2
@@ -1158,10 +1236,13 @@ def process_scene(
     bands = _canonical_index_bands(products, expected_bands)
     indices, execution = gpu.compute_spectral_indices(
         bands,
-        evaluator=spectral_indices,
+        evaluator=partial(spectral_indices, products=indices_requested)
+        if indices_requested is not None
+        else spectral_indices,
         backend=spectral_backend,
         device_budget_bytes=gpu_memory_budget_bytes,
         device_ordinal=gpu_device_ordinal,
+        required_bands=tuple(bands) if requested is not None else None,
     )
     statistics, polygons, masks = [], [], {}
     for name, (values, formula, telescope) in indices.items():
@@ -1204,66 +1285,67 @@ def process_scene(
                 "high_pixels": int(hit.sum()),
             }
         )
-    # Optical groups remain one evidence family. Thermal contributes at its native 90 m scale.
-    t = profiles["TIR"]
-    ferric = resample(masks["VNIR_Ferric_Proxy"].astype("float32"), v, t) >= 0.25
-    hydroxyl = (
-        (
-            resample(
-                np.any(np.stack([masks[k] for k in masks if k.startswith("SWIR")]), axis=0).astype(
-                    "float32"
-                ),
-                profiles["SWIR"],
-                t,
+    if coincidence:
+        # Optical groups remain one evidence family. Thermal contributes at its native 90 m scale.
+        t = profiles["TIR"]
+        ferric = resample(masks["VNIR_Ferric_Proxy"].astype("float32"), v, t) >= 0.25
+        hydroxyl = (
+            (
+                resample(
+                    np.any(
+                        np.stack([masks[k] for k in masks if k.startswith("SWIR")]), axis=0
+                    ).astype("float32"),
+                    profiles["SWIR"],
+                    t,
+                )
+                >= 0.25
             )
-            >= 0.25
+            if swir_available
+            else np.zeros(ferric.shape, bool)
         )
-        if swir_available
-        else np.zeros(ferric.shape, bool)
-    )
-    quartz = masks["TIR_Quartz_Index"]
-    all_valid = valid["TIR"] & np.all(
-        np.stack([np.isfinite(bands[b]) for b in BANDS if b not in ESUN]), axis=0
-    )
-    if swir_available:
-        all_valid &= (
-            resample(
-                np.all(
-                    np.stack([np.isfinite(bands[b]) for b in ("4", "5", "6", "7", "8", "9")]),
-                    axis=0,
-                ).astype("float32"),
-                profiles["SWIR"],
-                t,
-            )
-            >= 0.999
+        quartz = masks["TIR_Quartz_Index"]
+        all_valid = valid["TIR"] & np.all(
+            np.stack([np.isfinite(bands[b]) for b in BANDS if b not in ESUN]), axis=0
         )
-    support = ferric.astype("float32") + hydroxyl + quartz
-    support[~all_valid] = np.nan
-    write(
-        "ASTER_Coincident_Spectral_Groups",
-        support,
-        t,
-        group="ASTER spectral indicators",
-        units="0-3 spectral groups",
-        visible=False,
-        quantity="spectral_group_count",
-        formula="ferric+hydroxyl+quartz; optical anomalous occupancy>=25%, counted on thermal grid",
-        basis="mixed calibrated spectral groups; correlated evidence",
-        source_bands=tuple(bands),
-        screening="heuristic VNIR QA and required finite telescope bands",
-    )
-    high = (support >= 2).astype("uint8")
-    for geometry, value in shapes(high, mask=high.astype(bool), transform=t["transform"]):
-        geom = shape(geometry).intersection(aoi)
-        if value and geom.area >= min_area_m2:
-            polygons.append(
-                {
-                    "area_ha": geom.area / 10000,
-                    "interpretation": "Coincident spectral response; alteration hypothesis, not mineral identification",
-                    "evidence_family": "remote_sensing",
-                    "geometry": geom,
-                }
+        if swir_available:
+            all_valid &= (
+                resample(
+                    np.all(
+                        np.stack([np.isfinite(bands[b]) for b in ("4", "5", "6", "7", "8", "9")]),
+                        axis=0,
+                    ).astype("float32"),
+                    profiles["SWIR"],
+                    t,
+                )
+                >= 0.999
             )
+        support = ferric.astype("float32") + hydroxyl + quartz
+        support[~all_valid] = np.nan
+        write(
+            "ASTER_Coincident_Spectral_Groups",
+            support,
+            t,
+            group="ASTER spectral indicators",
+            units="0-3 spectral groups",
+            visible=False,
+            quantity="spectral_group_count",
+            formula="ferric+hydroxyl+quartz; optical anomalous occupancy>=25%, counted on thermal grid",
+            basis="mixed calibrated spectral groups; correlated evidence",
+            source_bands=tuple(bands),
+            screening="heuristic VNIR QA and required finite telescope bands",
+        )
+        high = (support >= 2).astype("uint8")
+        for geometry, value in shapes(high, mask=high.astype(bool), transform=t["transform"]):
+            geom = shape(geometry).intersection(aoi)
+            if value and geom.area >= min_area_m2:
+                polygons.append(
+                    {
+                        "area_ha": geom.area / 10000,
+                        "interpretation": "Coincident spectral response; alteration hypothesis, not mineral identification",
+                        "evidence_family": "remote_sensing",
+                        "geometry": geom,
+                    }
+                )
     polygons.sort(key=lambda r: (-r["area_ha"], r["geometry"].centroid.x))
     for i, row in enumerate(polygons, 1):
         row["alteration_id"] = f"ALT-{i:03d}"
@@ -1276,6 +1358,8 @@ def process_scene(
         crs=epsg,
     )  # ty: ignore[no-matching-overload]
     scene = {
+        "requested_products": list(requested) if requested is not None else None,
+        "coincidence_analysis": "performed" if coincidence else "not_requested",
         "acquisition_date": metadata["CALENDARDATE"],
         "scene_cloud_percent": metadata.get("SCENECLOUDCOVERAGE"),
         "calibration": calibration,
@@ -1321,6 +1405,12 @@ def process_scene(
         "execution_policy": source_scene["execution_policy"],
         "external_tools": source_scene["external_tools"],
     }
+    if requested is not None:
+        missing = set(requested) - {Path(item["path"]).stem for item in products}
+        if missing:
+            raise ValueError(
+                f"Requested ASTER products lack their declared source inputs: {sorted(missing)}"
+            )
     scene.update(_publish_scientific_contracts(hdf, output, products, scene, canonical=canonical))
     (output / "ASTER_Processing.json").write_text(json.dumps(scene, indent=2), encoding="utf-8")
     return products, frame, scene

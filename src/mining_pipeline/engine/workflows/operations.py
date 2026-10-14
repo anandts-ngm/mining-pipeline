@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal, cast
@@ -15,6 +16,7 @@ from mining_pipeline.core.datasets.evidence import (
     EvidenceExecutionMode,
     EvidenceOrigin,
     EvidenceRole,
+    PhaseEvidenceProduct,
 )
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.run_artifacts import canonical_relative_path
@@ -114,6 +116,34 @@ _PARAMETER_MODELS: dict[str, type[_Parameters]] = {
 #: Top-level keys each native specification's consumers read. A key outside this set would be
 #: silently ignored by the domain workflow, so it is rejected before any work starts.
 _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
+    "remote-sensing.process": frozenset(
+        {
+            "project",
+            "epsg",
+            "boundary",
+            "scenes",
+            "screening",
+            "mosaics",
+            "run_id",
+            "profile",
+            "view",
+            "area_id_column",
+        }
+    ),
+    "terrain.process": frozenset(
+        {
+            "target_crs",
+            "resolution_m",
+            "bounds",
+            "sources",
+            "comparisons",
+            "workers",
+            "boundary",
+            "hydrology",
+            "profile",
+            "derivatives",
+        }
+    ),
     "drilling.calculate": frozenset(
         {
             "boundary",
@@ -386,6 +416,8 @@ def _clone(operation, source: Path, destination: Path, *, exclude: tuple[str, ..
 
 
 class OperationPhase(Phase):
+    # Native dependencies come from input_candidates rather than numbered register ownership.
+    # The runner checks their snapshots for archive inputs before choosing an integrity baseline.
     consumes_raw_archive = False
     mode = "build"
     required_predecessors = frozenset()
@@ -574,6 +606,8 @@ class OperationPhase(Phase):
             return _module("engine.workflows.drill_targeting").source_paths(
                 spec, native_path.parent
             )
+        if identifier in {"remote-sensing.process", "terrain.process"}:
+            return list(_module(self.operation.module).source_paths(spec, base=native_path.parent))
         path_fields = {
             "path",
             "boundary",
@@ -777,7 +811,18 @@ class OperationPhase(Phase):
         self._result_facts = facts["result"]
         path = output / "Operation_Facts.json"
         atomic_bytes(path, dump_json(facts).encode("utf8"))
-        return PhaseResult(self.id, outputs=[*outputs, path], facts=facts)
+        evidence_products = (
+            [
+                replace(item, relative_path="scientific/" + item.relative_path)
+                for item in result.get("phase_evidence_products", [])
+                if isinstance(item, PhaseEvidenceProduct)
+            ]
+            if isinstance(result, dict)
+            else []
+        )
+        return PhaseResult(
+            self.id, outputs=[*outputs, path], facts=facts, evidence_products=evidence_products
+        )
 
     def _unchanged_copy(self, path: Path) -> bool:
         recorded = self._cloned.get(path.resolve())
@@ -854,6 +899,40 @@ def _execute(operation, ctx, output):
     cfg, register = ctx.config, ctx.register
     module = _module(operation.operation.module)
     function = getattr(module, operation.operation.function)
+    if identifier in {"remote-sensing.process", "terrain.process"}:
+        if params:
+            raise ValueError("satellite/terrain processing parameters belong in source_spec")
+        spec = load_json(operation.source_spec)
+        if not isinstance(spec, dict):
+            raise ValueError("scientific processing specification must be an object")
+        spec = cast(dict[str, Any], spec)
+        if identifier == "remote-sensing.process":
+            spec = dict(spec, run_id=ctx.run_id)
+        result = function(spec, output, base=operation.source_spec.parent)
+        if identifier == "remote-sensing.process":
+            view = spec.get("view", {})
+            if not isinstance(view, dict) or set(view) - {"profile", "selection"}:
+                raise ValueError("satellite view accepts profile and selection only")
+            inventory = cast(dict[str, Any], load_json(output / module.MANIFEST))
+            products = list(module.load_evidence(output / module.MANIFEST))
+            for product in products:
+                matches = [
+                    row
+                    for row in inventory.get("area_coverage", [])
+                    if row["scene_id"] == product["scene_id"] and row["product"] == product["name"]
+                ]
+                if len(matches) == 1:
+                    product["area_coverage"] = matches[0]
+            result["view"] = _module("products.satellite").write_project(
+                products,
+                output,
+                target_epsg=int(spec.get("epsg", cfg.target_epsg)),
+                base=output,
+                title=f"{cfg.project.name} satellite surface evidence",
+                profile=view.get("profile", "essentials"),
+                selection=view.get("selection"),
+            )
+        return result
     if identifier == "magnetics.normalize":
         acquisition = _module("core.magnetics.acquisition")
         inputs = acquisition.discover_campaign(tuple(operation.paths("source_roots")))

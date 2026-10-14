@@ -8,6 +8,7 @@ from numbers import Real
 import numpy as np
 
 from mining_pipeline.core.drilling.interval_logs import hole_positions
+from mining_pipeline.products import color_ramps
 
 
 def drillhole_path(hole: dict) -> dict | None:
@@ -78,11 +79,8 @@ def drillhole_style(scene: dict) -> dict:
     reference_length = max(lengths, default=1.0)
     radius = reference_length / 110
 
-    def palette(name, count):
-        return colormaps[name](np.linspace(0, 1, count))[:, :3].tolist()
-
     return {
-        "version": 1,
+        "version": 2,
         "geometry_authority": "display_only",
         "radius_is_physical": False,
         "size_basis": "Exaggerated display symbols; radius is longest supported trajectory length / 110, not a measured borehole radius",
@@ -99,7 +97,7 @@ def drillhole_style(scene: dict) -> dict:
         "missing_color": [168 / 255, 173 / 255, 180 / 255],
         "qualified_color": [168 / 255, 173 / 255, 180 / 255],
         "conflict_color": [242 / 255, 164 / 255, 239 / 255],
-        "categorical_palette": palette("tab20", 20),
-        "numeric_palette": palette("viridis", 256),
-        "point_palette": palette("plasma", 256),
+        "categorical_palette": colormaps["tab20"](np.linspace(0, 1, 20))[:, :3].tolist(),
+        "numeric_palette": (color_ramps.lut("sequential") / 255).tolist(),
+        "point_palette": (color_ramps.lut("sequential") / 255).tolist(),
     }

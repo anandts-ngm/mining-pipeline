@@ -31,6 +31,10 @@ def _stations(case):
 
 @pytest.mark.parametrize("case", ["single", "sparse", "balanced"])
 def test_public_soil_only_phase09_keeps_unknown_grid_without_follow_up_products(case, tmp_path):
+    from pypdf import PdfReader
+
+    from mining_pipeline.products.scientific_report import write_run_report
+
     stations = _stations(case)
     source = tmp_path / "journal.xlsx"
     pd.DataFrame(
@@ -70,3 +74,18 @@ def test_public_soil_only_phase09_keeps_unknown_grid_without_follow_up_products(
     for path in root.rglob("*.gpkg"):
         assert not {"trench_candidate", "infill_recommendation"} & set(gpd.list_layers(path).name)
     assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
+    report_path = write_run_report(
+        tmp_path / "report.pdf",
+        project_name="Executed grid",
+        run_id=context.run_id,
+        epsg=32649,
+        phases=[],
+        artifacts=[],
+        facts=[result.facts],
+    )
+    text = " ".join(" ".join(page.extract_text() for page in PdfReader(report_path).pages).split())
+    assert f"executed_grid.station_count {len(stations)}" in text
+    assert "executed_grid.grid_type unrecorded" in text
+    if case == "sparse":
+        assert "executed_grid.median_station_spacing_m 25" in text
+    assert "Grid geometry is reconstructed from executed stations" in text

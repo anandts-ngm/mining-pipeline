@@ -13,6 +13,7 @@ from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.geochemistry import geochem_grid
 from mining_pipeline.core.interpretation import score_stability
 from mining_pipeline.core.interpretation.deposit_models import DEPOSIT_MODELS
+from mining_pipeline.core.methodology import load_phase04_migration_contract
 from mining_pipeline.core.qaqc import RECORDED_ACCEPTANCE, Decision, QAQCReport
 from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
@@ -36,22 +37,31 @@ _STABILITY_NAME = "{}_Prospect_Rank_Stability.csv"
 # (the 03A deposit-model rubric): this scores prospect *polygons*, that scores deposit *models*.
 # The bool marks criteria whose evidence exists in-pipeline by default; availability is
 # re-derived from the actual evidence at run time.
+_SCORING_CONTRACT = load_phase04_migration_contract()
+_CRITERION_COLUMNS = {
+    "geochemistry": "geochem",
+    "remote_sensing": "rs",
+    "deposit_model_fit": "model_fit",
+}
+_DEFAULT_AVAILABLE_CRITERIA = {"geology", "occurrence", "geochemistry", "structure", "confidence"}
 PROSPECT_CRITERIA: list[tuple[str, int, bool]] = [
-    ("geology", 20, True),  # geological setting: lithology/contact/alteration (§6.2)
-    ("occurrence", 15, True),  # known occurrence / showing in or near the prospect (§6.3)
-    ("geochem", 20, True),  # stream/soil/rock/heavy-mineral anomaly (§6.4)
-    ("rs", 15, False),  # ASTER/Sentinel/KOMPSAT indication (§6.5); needs fed alteration
-    ("structure", 10, True),  # fault/shear/lineament control (§6.6)
-    ("model_fit", 10, False),  # Phase 03 03A deposit-model fit (§6.7); pending human matrix
-    ("access", 5, False),  # road/terrain/logistics (§6.8); no exact-role adapter yet
-    ("confidence", 5, True),  # evidence completeness / traceability (§6.9); always derivable
+    (
+        _CRITERION_COLUMNS.get(item.criterion_id, item.criterion_id),
+        item.maximum_points,
+        item.criterion_id in _DEFAULT_AVAILABLE_CRITERIA,
+    )
+    for item in _SCORING_CONTRACT.criteria
 ]
 _CRIT_WEIGHT = {k: w for k, w, _ in PROSPECT_CRITERIA}
 
 # Frozen A/B/C automated-ranking class floors (Phase-4 guide §6), highest first; anything below
 # the last floor is D. classify(), the delineation threshold, the map legend and the reported
 # method parameters all read this one table.
-CLASS_BANDS: tuple[tuple[str, int], ...] = (("A", 75), ("B", 55), ("C", 35))
+CLASS_BANDS: tuple[tuple[str, int], ...] = tuple(
+    (item.class_id, item.minimum_score)
+    for item in _SCORING_CONTRACT.class_bands
+    if item.class_id != "D"
+)
 
 # Grid + proximity tuning (module constants, like Phase 03's CMCS_RINGS_M).
 GRID_CELL_M = 250.0

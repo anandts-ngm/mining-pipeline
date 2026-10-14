@@ -1,7 +1,21 @@
+import json
+
 import numpy as np
 import pytest
 
 from mining_pipeline.products import color_ramps, qgis_project
+
+
+@pytest.mark.parametrize(
+    ("ramp", "expected"),
+    [
+        ("sequential", ["#00224e", "#7d7c78", "#fee838"]),
+        ("diverging", ["#3b4cc0", "#dddddd", "#b40426"]),
+        ("gray", ["#000000", "#808080", "#ffffff"]),
+    ],
+)
+def test_reference_palette_endpoints_and_midpoints(ramp, expected):
+    assert [color_ramps.stops(ramp)[i][1] for i in (0, 128, 256)] == expected
 
 
 def test_quantity_policy_distinguishes_total_fields_anomalies_and_logarithmic_properties():
@@ -98,7 +112,8 @@ def test_qgis_and_shared_logarithmic_normalization_use_identical_physical_nodes(
         and masked.get("percentTransparent") == "100"
     )
     renderer = pipe.find(".//rasterrenderer")
-    assert renderer is not None and renderer.get("netgroupColorScale")
+    assert renderer is not None
+    assert json.loads(renderer.attrib["scientificColorScale"]) == scale.as_dict()
 
 
 def test_signed_scale_rejects_asymmetric_explicit_bounds():

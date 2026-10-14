@@ -25,6 +25,7 @@ from mining_pipeline.core.remote_sensing import (
     aster_products,
     aster_spectral,
     gpu,
+    satellite_common,
     spectral_contract,
 )
 from mining_pipeline.core.spatial import raster_writers, vector_io
@@ -32,6 +33,10 @@ from mining_pipeline.strict_json import load_json
 
 RECORD = "ASTER_Support_Processing.json"
 ADAPTER = "mining_pipeline.core.remote_sensing.aster_support"
+
+
+def select_products(products=None, *, profile="essentials"):
+    return aster_spectral.select_products(products, profile=profile)
 
 
 @dataclass(frozen=True)
@@ -177,6 +182,7 @@ def process_support_scene(
     spectral_backend: str = "auto",
     gpu_memory_budget_bytes: int = 64 * 1024**2,
     gpu_device_ordinal: int = 0,
+    products=None,
 ) -> AsterSupportResult:
     """Reuse the calibrated native-telescope method and install its verified outputs together."""
     if has_symlink_component(Path(output)):
@@ -230,6 +236,7 @@ def process_support_scene(
         path for path in (toolchain.find_gdalinfo(), toolchain.find_gdalwarp()) if path is not None
     )
     dependencies = {
+        "requested_products": list(products) if products is not None else None,
         "source_sha256": source_hash,
         "source_run_id": source_run_id,
         "source_bytes": source.stat().st_size,
@@ -259,6 +266,7 @@ def process_support_scene(
                 normalized_data,
                 scientific_contract,
                 gpu,
+                satellite_common,
                 spectral_contract,
             )
         },
@@ -287,6 +295,7 @@ def process_support_scene(
             spectral_backend=spectral_backend,
             gpu_memory_budget_bytes=gpu_memory_budget_bytes,
             gpu_device_ordinal=gpu_device_ordinal,
+            products=products,
         )
         polygon_path = (
             staging

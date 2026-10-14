@@ -95,6 +95,9 @@ dev = [
     "ty==0.0.62",
     "pandas-stubs>=2.1",
 ]
+satellite = [
+    "h5py>=3.12,<4",
+]
 
 [project.scripts]
 mining-pipeline = "mining_pipeline.cli:app"

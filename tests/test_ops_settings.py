@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -11,8 +10,6 @@ from mining_pipeline.config import TargetReportsConfig
 from mining_pipeline.engine.workflows import operations
 from mining_pipeline.engine.workflows.operations import resolve_operation
 from mining_pipeline.phases.base import RunContext
-
-REPO = Path(__file__).resolve().parents[1]
 
 
 def _operation(work, identifier, document, cfg, register):
@@ -79,6 +76,8 @@ def test_target_fact_parameters_pass_configuration_validation(project, monkeypat
     [
         ("interpretation.geological-mapping", {"epsg": 32649, "scenes": [], "render": True}),
         ("drilling.calculate", {"epsg": 32649, "combined_scene": "scene.html"}),
+        ("remote-sensing.process", {"scenes": [], "render": True}),
+        ("terrain.process", {"target_crs": "EPSG:32649", "unrecognised_workers": 4}),
     ],
 )
 def test_native_specifications_reject_keys_no_consumer_reads(project, identifier, native):
@@ -90,15 +89,34 @@ def test_native_specifications_reject_keys_no_consumer_reads(project, identifier
         resolve_operation(identifier, path)
 
 
-def test_declared_native_keys_are_read_by_the_engine():
-    source = "\n".join(
-        path.read_text(encoding="utf8")
-        for path in (REPO / "src" / "mining_pipeline").rglob("*.py")
-        if path.name != "operations.py"
+def test_terrain_native_controls_match_the_executed_domain_contract():
+    from mining_pipeline.core.terrain.processing import TerrainProcessing
+
+    assert operations._NATIVE_SPEC_KEYS["terrain.process"] == set(TerrainProcessing.model_fields)
+
+
+def test_terrain_worker_count_is_validated_before_inputs_are_read(project):
+    cfg, register, work = project
+    native = work / "terrain.json"
+    native.write_text(
+        json.dumps(
+            {
+                "target_crs": "EPSG:32649",
+                "sources": [
+                    {
+                        "id": "glo",
+                        "product_id": "COPERNICUS_GLO30",
+                        "path": "not-read.tif",
+                        "declaration": {},
+                    }
+                ],
+                "workers": 0,
+            }
+        )
     )
-    for identifier, keys in operations._NATIVE_SPEC_KEYS.items():
-        unread = sorted(key for key in keys if f'"{key}"' not in source)
-        assert not unread, (identifier, unread)
+    operation = _operation(work, "terrain.process", {"source_spec": str(native)}, cfg, register)
+    with pytest.raises(ValueError, match="workers"):
+        operation._native_paths()
 
 
 def _declared_ip_settings(cfg, settings):

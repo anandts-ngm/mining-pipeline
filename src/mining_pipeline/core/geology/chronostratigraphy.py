@@ -21,6 +21,8 @@ import unicodedata
 from dataclasses import dataclass
 
 CHART = "ICS International Chronostratigraphic Chart v2023/09"
+COLOUR_REFERENCE = "https://stratigraphy.org/ICSchart/CGMW_ICS_colour_codes.xlsx"
+COLOUR_REFERENCE_SHA256 = "d44337cd068c518288a939038201dae4b76d00ea7d02c8f9e42753a02b76bb20"
 
 #: Qualifier words for early / middle / late (lower / middle / upper), English, Mongolian and
 #: Russian. Russian also writes them fused to the period ("нижнепермский"), see _FUSED.
@@ -42,17 +44,19 @@ class _Unit:
     parts: tuple[tuple[str, str, float, float, str | None], ...] = ()
 
 
-#: Youngest first. Colours are the CGMW chart colours already used for the 1:50 000 legends.
+#: Youngest first. RGB codes follow the CGMW/ICS workbook modified 2022-02-09,
+#: pinned by COLOUR_REFERENCE_SHA256. Regional subdivisions without a matching
+#: chart unit retain the parent colour; their labels still distinguish their ages.
 _UNITS: tuple[_Unit, ...] = (
-    _Unit("Holocene", 0.0, 0.0117, (("holocene",), ("голоцен",)), "#F9F97F"),
-    _Unit("Pleistocene", 0.0117, 2.58, (("pleistocene",), ("плейстоцен",)), "#F9F97F"),
+    _Unit("Holocene", 0.0, 0.0117, (("holocene",), ("голоцен",)), "#FEEBD2"),
+    _Unit("Pleistocene", 0.0117, 2.58, (("pleistocene",), ("плейстоцен",)), "#FFEFAF"),
     _Unit("Quaternary", 0.0, 2.58, (("quaternary",), ("дөрөвдөгч",), ("четвертичн",)), "#F9F97F"),
-    _Unit("Pliocene", 2.58, 5.333, (("pliocene",), ("плиоцен",)), "#FFE619"),
-    _Unit("Miocene", 5.333, 23.03, (("miocene",), ("миоцен",)), "#FFE619"),
+    _Unit("Pliocene", 2.58, 5.333, (("pliocene",), ("плиоцен",)), "#FFFF99"),
+    _Unit("Miocene", 5.333, 23.03, (("miocene",), ("миоцен",)), "#FFFF00"),
     _Unit("Neogene", 2.58, 23.03, (("neogene",), ("неоген",)), "#FFE619"),
-    _Unit("Oligocene", 23.03, 33.9, (("oligocene",), ("олигоцен",)), "#FD9A52"),
-    _Unit("Eocene", 33.9, 56.0, (("eocene",), ("эоцен",)), "#FD9A52"),
-    _Unit("Paleocene", 56.0, 66.0, (("paleocene",), ("palaeocene",), ("палеоцен",)), "#FD9A52"),
+    _Unit("Oligocene", 23.03, 33.9, (("oligocene",), ("олигоцен",)), "#FEC07A"),
+    _Unit("Eocene", 33.9, 56.0, (("eocene",), ("эоцен",)), "#FDB46C"),
+    _Unit("Paleocene", 56.0, 66.0, (("paleocene",), ("palaeocene",), ("палеоцен",)), "#FDA75F"),
     _Unit("Paleogene", 23.03, 66.0, (("paleogene",), ("palaeogene",), ("палеоген",)), "#FD9A52"),
     _Unit(
         "Cretaceous",
@@ -61,7 +65,7 @@ _UNITS: tuple[_Unit, ...] = (
         (("cretaceous",), ("цэрд",), ("мелов",)),
         "#7FC64E",
         (
-            ("late", "Late Cretaceous", 66.0, 100.5, None),
+            ("late", "Late Cretaceous", 66.0, 100.5, "#A6D84A"),
             ("early", "Early Cretaceous", 100.5, 145.0, "#8CCD57"),
         ),
     ),
@@ -73,8 +77,8 @@ _UNITS: tuple[_Unit, ...] = (
         "#34B2C9",
         (
             ("late", "Late Jurassic", 145.0, 161.5, "#B3E3EE"),
-            ("middle", "Middle Jurassic", 161.5, 174.7, None),
-            ("early", "Early Jurassic", 174.7, 201.4, None),
+            ("middle", "Middle Jurassic", 161.5, 174.7, "#80CFD8"),
+            ("early", "Early Jurassic", 174.7, 201.4, "#42AED0"),
         ),
     ),
     _Unit(
@@ -84,9 +88,9 @@ _UNITS: tuple[_Unit, ...] = (
         (("triassic",), ("триас",)),
         "#812B92",
         (
-            ("late", "Late Triassic", 201.4, 237.0, None),
-            ("middle", "Middle Triassic", 237.0, 247.2, None),
-            ("early", "Early Triassic", 247.2, 251.902, None),
+            ("late", "Late Triassic", 201.4, 237.0, "#BD8CC3"),
+            ("middle", "Middle Triassic", 237.0, 247.2, "#B168B1"),
+            ("early", "Early Triassic", 247.2, 251.902, "#983999"),
         ),
     ),
     _Unit(
@@ -96,13 +100,13 @@ _UNITS: tuple[_Unit, ...] = (
         (("permian",), ("перм",)),
         "#F04028",
         (
-            ("late", "Late Permian (Lopingian)", 251.902, 259.51, None),
-            ("middle", "Middle Permian (Guadalupian)", 259.51, 273.01, None),
+            ("late", "Late Permian (Lopingian)", 251.902, 259.51, "#FBA794"),
+            ("middle", "Middle Permian (Guadalupian)", 259.51, 273.01, "#FB745C"),
             ("early", "Early Permian (Cisuralian)", 273.01, 298.9, "#EF5845"),
         ),
     ),
-    _Unit("Lopingian", 251.902, 259.51, (("lopingian",),), "#F04028"),
-    _Unit("Guadalupian", 259.51, 273.01, (("guadalupian",),), "#F04028"),
+    _Unit("Lopingian", 251.902, 259.51, (("lopingian",),), "#FBA794"),
+    _Unit("Guadalupian", 259.51, 273.01, (("guadalupian",),), "#FB745C"),
     _Unit("Cisuralian", 273.01, 298.9, (("cisuralian",),), "#EF5845"),
     _Unit(
         "Carboniferous",
@@ -113,11 +117,11 @@ _UNITS: tuple[_Unit, ...] = (
         (
             ("late", "Late Carboniferous", 298.9, 307.0, None),
             ("middle", "Middle Carboniferous", 307.0, 323.2, None),
-            ("early", "Early Carboniferous", 323.2, 358.9, None),
+            ("early", "Early Carboniferous", 323.2, 358.9, "#678F66"),
         ),
     ),
-    _Unit("Pennsylvanian", 298.9, 323.2, (("pennsylvanian",),), "#67A599"),
-    _Unit("Mississippian", 323.2, 358.9, (("mississippian",),), "#67A599"),
+    _Unit("Pennsylvanian", 298.9, 323.2, (("pennsylvanian",),), "#7EBCC6"),
+    _Unit("Mississippian", 323.2, 358.9, (("mississippian",),), "#678F66"),
     _Unit(
         "Devonian",
         358.9,
@@ -125,9 +129,9 @@ _UNITS: tuple[_Unit, ...] = (
         (("devonian",), ("девон",)),
         "#CB8C37",
         (
-            ("late", "Late Devonian", 358.9, 382.7, None),
+            ("late", "Late Devonian", 358.9, 382.7, "#F1E19D"),
             ("middle", "Middle Devonian", 382.7, 393.3, "#F1C868"),
-            ("early", "Early Devonian", 393.3, 419.2, None),
+            ("early", "Early Devonian", 393.3, 419.2, "#E5AC4D"),
         ),
     ),
     _Unit(
@@ -148,9 +152,9 @@ _UNITS: tuple[_Unit, ...] = (
         (("ordovician",), ("ордовик",)),
         "#009270",
         (
-            ("late", "Late Ordovician", 443.8, 458.4, None),
-            ("middle", "Middle Ordovician", 458.4, 470.0, None),
-            ("early", "Early Ordovician", 470.0, 485.4, None),
+            ("late", "Late Ordovician", 443.8, 458.4, "#7FCA93"),
+            ("middle", "Middle Ordovician", 458.4, 470.0, "#4DB47E"),
+            ("early", "Early Ordovician", 470.0, 485.4, "#1A9D6F"),
         ),
     ),
     _Unit(
@@ -160,8 +164,8 @@ _UNITS: tuple[_Unit, ...] = (
         (("cambrian",), ("кембри",)),
         "#7FA056",
         (
-            ("late", "Late Cambrian (Furongian)", 485.4, 497.0, None),
-            ("middle", "Middle Cambrian (Miaolingian)", 497.0, 509.0, None),
+            ("late", "Late Cambrian (Furongian)", 485.4, 497.0, "#B3E095"),
+            ("middle", "Middle Cambrian (Miaolingian)", 497.0, 509.0, "#A6CF86"),
             ("early", "Early Cambrian", 509.0, 538.8, None),
         ),
     ),
@@ -176,24 +180,24 @@ _UNITS: tuple[_Unit, ...] = (
             ("өмнөкембри",),
             ("кембри", "өмнөх"),
         ),
-        "#F73563",
+        "#F74370",
     ),
-    _Unit("Neoproterozoic", 538.8, 1000.0, (("neoproterozoic",), ("неопротерозой",)), "#F73563"),
+    _Unit("Neoproterozoic", 538.8, 1000.0, (("neoproterozoic",), ("неопротерозой",)), "#FEB342"),
     _Unit(
-        "Mesoproterozoic", 1000.0, 1600.0, (("mesoproterozoic",), ("мезопротерозой",)), "#F73563"
+        "Mesoproterozoic", 1000.0, 1600.0, (("mesoproterozoic",), ("мезопротерозой",)), "#FDB462"
     ),
     _Unit(
         "Paleoproterozoic",
         1600.0,
         2500.0,
         (("paleoproterozoic",), ("palaeoproterozoic",), ("палеопротерозой",)),
-        "#F73563",
+        "#F74370",
     ),
     _Unit("Proterozoic", 538.8, 2500.0, (("proterozoic",), ("протерозой",)), "#F73563"),
-    _Unit("Archean", 2500.0, 4031.0, (("archean",), ("archaean",), ("архей",))),
-    _Unit("Cenozoic", 0.0, 66.0, (("cenozoic",), ("cainozoic",), ("кайнозой",))),
-    _Unit("Mesozoic", 66.0, 251.902, (("mesozoic",), ("мезозой",))),
-    _Unit("Paleozoic", 251.902, 538.8, (("paleozoic",), ("palaeozoic",), ("палеозой",))),
+    _Unit("Archean", 2500.0, 4031.0, (("archean",), ("archaean",), ("архей",)), "#F0047F"),
+    _Unit("Cenozoic", 0.0, 66.0, (("cenozoic",), ("cainozoic",), ("кайнозой",)), "#F2F91D"),
+    _Unit("Mesozoic", 66.0, 251.902, (("mesozoic",), ("мезозой",)), "#67C5CA"),
+    _Unit("Paleozoic", 251.902, 538.8, (("paleozoic",), ("palaeozoic",), ("палеозой",)), "#99C08D"),
 )
 
 _QUALIFIERS = {"early": _EARLY, "middle": _MIDDLE, "late": _LATE}

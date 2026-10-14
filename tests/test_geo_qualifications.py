@@ -171,6 +171,10 @@ def test_phase10_remote_sensing_is_reported_unavailable_and_changes_no_ranking(p
 
 
 def test_phase10_targets_name_their_supporting_sources_and_pxrf_reliability(project):
+    from pypdf import PdfReader
+
+    from mining_pipeline.products.scientific_report import write_run_report
+
     result, targets = _run_phase10(_phase10_context(project, remote_sensing=True))
 
     first, second = targets.loc["PSP-0001"], targets.loc["PSP-0002"]
@@ -184,6 +188,22 @@ def test_phase10_targets_name_their_supporting_sources_and_pxrf_reliability(proj
         "per-element reliability" in line and "unquantified" in line
         for line in _limitations(result)
     )
+    per_target = {
+        row["target_id"]: row["supporting_sources"] for row in result.facts["target_sources"]
+    }
+    assert per_target == targets["supporting_sources"].to_dict()
+    path = write_run_report(
+        project[2] / "report.pdf",
+        project_name="Target sources",
+        run_id="phase10",
+        epsg=project[0].target_epsg,
+        phases=[],
+        artifacts=[],
+        facts=[result.facts],
+    )
+    text = " ".join(" ".join(page.extract_text() for page in PdfReader(path).pages).split())
+    for target_id, sources in per_target.items():
+        assert f"{target_id} supporting sources: {sources}." in text
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -202,6 +222,31 @@ def test_remote_support_score_contributes_nothing_even_for_legacy_support_classe
         score, status = target_integration.remote_support_score(frame)
         assert score == 0.0
         assert status == target_integration.REMOTE_SENSING_UNAVAILABLE
+
+
+def test_phase10_uses_verified_declared_satellite_hypotheses_for_the_matching_target(project):
+    from mining_pipeline.core.remote_sensing.evidence_products import generate_support
+    from tests.helpers.satellite import screening_rule, spectral_feature
+
+    ctx = _phase10_context(project, remote_sensing=False)
+    root = ctx.phase_dir("02") / "satellite"
+    product = spectral_feature(root, epsg=ctx.config.target_epsg)
+    generate_support([product], [screening_rule()], root, target_epsg=ctx.config.target_epsg)
+    result, targets = _run_phase10(ctx)
+    assert targets.loc["PSP-0001", "remote_sensing_score"] == 4
+    assert targets.loc["PSP-0002", "remote_sensing_score"] == 0
+    assert bool(targets.loc["PSP-0001", "remote_sensing_qualified"])
+    assert "declared heuristic" in targets.loc["PSP-0001", "remote_sensing_basis"]
+    assert (
+        "qualified satellite mineral-system hypotheses"
+        in targets.loc["PSP-0001", "supporting_sources"]
+    )
+    assert (
+        "qualified satellite mineral-system hypotheses"
+        not in targets.loc["PSP-0002", "supporting_sources"]
+    )
+    assert result.facts["remote_sensing"]["qualified_rules"] == 1
+    assert result.facts["remote_sensing"]["status"] == "declared hypothesis support"
 
 
 # --------------------------------------------------------------------------------------------- #

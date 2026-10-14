@@ -31,6 +31,11 @@ from mining_pipeline.core.datasets.scene_transport import (
     scene_asset_dependencies,
 )
 from mining_pipeline.engine.input_snapshot import InputStatus
+from mining_pipeline.engine.publication.source_lineage import (
+    canonical_artifact_lineage,
+    lineage_id,
+    phase_input_lineage,
+)
 from mining_pipeline.engine.storage.run_manifest import RunManifest, load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.products.pdf_map import figure_bundle_dependencies
@@ -321,6 +326,7 @@ def run_gaps(manifest: RunManifest) -> list[str]:
 
 def _registered_raw_origins(
     runs: Iterable[tuple[RunLayout, RunManifest]],
+    register_files: dict[Path, tuple[str, RunOutputArtifact]],
 ) -> dict[str, list[dict[str, str]]] | None:
     """Phase 00 register rows keyed by raw checksum, from every bound Phase 00 run.
 
@@ -340,10 +346,17 @@ def _registered_raw_origins(
             )
             if path.stat().st_size != artifact.size_bytes or sha256_file(path) != artifact.sha256:
                 raise DeliverablesError(f"sealed Phase 00 register changed: {artifact.path}")
+            register_files[path] = (manifest.run_id, artifact)
             origins = {} if origins is None else origins
             for row in registers.read_inventory_xlsx(path):
                 if row["raw_path"] and row["checksum_sha256"]:
-                    origins.setdefault(row["checksum_sha256"], []).append(row)
+                    origins.setdefault(row["checksum_sha256"], []).append(
+                        {
+                            **row,
+                            "source_run_id": manifest.run_id,
+                            "register_path": f"provenance/{manifest.run_id}/{artifact.path}",
+                        }
+                    )
     return origins
 
 
@@ -529,7 +542,21 @@ def assemble_delivery(
                 selected.add(reference)
                 pending.append(reference)
     copied = {source: destination / admitted[source][2] for source in selected}
-    raw_origins = _registered_raw_origins(closure.values())
+    register_files: dict[Path, tuple[str, RunOutputArtifact]] = {}
+    raw_origins = _registered_raw_origins(closure.values(), register_files)
+    lineage = {
+        lineage_id(str(item["run_id"]), str(item["phase_id"])): phase_input_lineage(
+            str(item["run_id"]),
+            str(item["phase_id"]),
+            {identifier: manifest for identifier, (_, manifest) in closure.items()},
+            raw_origins,
+        )
+        for item in provenance
+    }
+    phase_lineage = {
+        str(item["phase_id"]): lineage_id(str(item["run_id"]), str(item["phase_id"]))
+        for item in provenance
+    }
     records: list[dict[str, Any]] = []
     for relative, snapshot in sorted(manifest_snapshots.items()):
         atomic_bytes(destination / relative, snapshot)
@@ -539,6 +566,25 @@ def assemble_delivery(
                 "sha256": hashlib.sha256(snapshot).hexdigest(),
                 "size_bytes": len(snapshot),
                 "role": "execution_record",
+            }
+        )
+    for source, (source_run_id, artifact) in sorted(register_files.items()):
+        relative = f"provenance/{source_run_id}/{artifact.path}"
+        payload = source.read_bytes()
+        if (
+            len(payload) != artifact.size_bytes
+            or hashlib.sha256(payload).hexdigest() != artifact.sha256
+        ):
+            raise DeliverablesError(f"sealed Phase 00 register changed: {artifact.path}")
+        atomic_bytes(destination / relative, payload)
+        records.append(
+            {
+                "path": relative,
+                "sha256": artifact.sha256,
+                "size_bytes": artifact.size_bytes,
+                "role": "raw_source_register",
+                "source_run_id": source_run_id,
+                "source_path": artifact.path,
             }
         )
     for source, target in sorted(copied.items(), key=lambda item: item[1].as_posix()):
@@ -580,6 +626,7 @@ def assemble_delivery(
                 "source_path": artifact.path,
                 "source_sha256": artifact.sha256,
                 **_raw_lineage(artifact.sha256, raw_origins),
+                "input_lineage_id": phase_lineage[phase_id],
                 "crs": crs_of(target),
             }
         )
@@ -614,10 +661,12 @@ def assemble_delivery(
         }
     )
     document = {
-        "format_version": "1.0.0",
+        "format_version": "1.2.0",
         "run_id": run_id,
         "project": config.project.name,
         "source_phases": provenance,
+        "input_lineage": lineage,
+        "artifact_source_lineage": canonical_artifact_lineage(destination, records, raw_origins),
         "phases": list(phases),
         "gaps": list(dict.fromkeys(all_gaps)),
         "files": records,
@@ -636,7 +685,7 @@ def verify_delivery(root: Path) -> dict[str, Any]:
     )
     if (
         not isinstance(document, dict)
-        or document.get("format_version") != "1.0.0"
+        or document.get("format_version") not in {"1.0.0", "1.1.0", "1.2.0"}
         or not isinstance(document.get("files"), list)
     ):
         raise DeliverablesError("unsupported delivery manifest")
@@ -736,8 +785,93 @@ def _verify_provenance(root: Path, document: Mapping[str, Any]) -> None:
             visit(record.run_id)
         if not source_ids or visited != set(records):
             raise ValueError("execution records differ from the producer closure")
+        if document["format_version"] in {"1.1.0", "1.2.0"} or "input_lineage" in document:
+            _verify_input_lineage(root, document, {key: item[1] for key, item in records.items()})
     except (KeyError, StopIteration, TypeError, ValueError, RunStorageError) as exc:
         raise DeliverablesError(f"delivery provenance is inconsistent: {exc}") from exc
+
+
+def _verify_input_lineage(
+    root: Path, document: Mapping[str, Any], manifests: Mapping[str, RunManifest]
+) -> None:
+    expected_registers = {
+        f"provenance/{run_id}/{artifact.path}": (run_id, artifact)
+        for run_id, manifest in manifests.items()
+        for outcome in manifest.phases
+        if outcome.phase_id == "00" and outcome.status == "ok" and not manifest.dry_run
+        for artifact in outcome.sealed_files
+        if artifact.path.endswith(registers.INVENTORY_FILENAME_SUFFIX)
+    }
+    found_registers = {
+        row["path"]: row for row in document["files"] if row.get("role") == "raw_source_register"
+    }
+    if set(found_registers) != set(expected_registers):
+        raise ValueError("raw-origin registers differ from the producer closure")
+    origins: dict[str, list[dict[str, str]]] | None = {} if found_registers else None
+    for relative, (run_id, artifact) in expected_registers.items():
+        row = found_registers[relative]
+        if (
+            row["source_run_id"] != run_id
+            or row["source_path"] != artifact.path
+            or row["sha256"] != artifact.sha256
+            or row["size_bytes"] != artifact.size_bytes
+        ):
+            raise ValueError("raw-origin register identity differs from the frozen seal")
+        assert origins is not None
+        for registered in registers.read_inventory_xlsx(root / relative):
+            if registered["raw_path"] and registered["checksum_sha256"]:
+                origins.setdefault(registered["checksum_sha256"], []).append(
+                    {**registered, "source_run_id": run_id, "register_path": relative}
+                )
+    expected = {
+        lineage_id(source["run_id"], source["phase_id"]): phase_input_lineage(
+            source["run_id"], source["phase_id"], manifests, origins
+        )
+        for source in document["source_phases"]
+    }
+    if document.get("input_lineage") != expected:
+        raise ValueError("input ancestry differs from the frozen producer snapshots")
+    phase_lineage = {
+        source["phase_id"]: lineage_id(source["run_id"], source["phase_id"])
+        for source in document["source_phases"]
+    }
+    producers = {
+        source["phase_id"]: manifests[source["run_id"]] for source in document["source_phases"]
+    }
+    for row in document["files"]:
+        if row.get("role") not in {"scientific_payload", "scientific_figures", "figure"}:
+            continue
+        if row.get("input_lineage_id") != phase_lineage[row["phase_id"]]:
+            raise ValueError("artifact input ancestry does not identify its producing phase")
+        producer = producers[row["phase_id"]]
+        outcome = next(item for item in producer.phases if item.phase_id == row["phase_id"])
+        sealed = next(
+            (item for item in outcome.sealed_files if item.path == row["source_path"]), None
+        )
+        if sealed is not None:
+            identity_matches = sealed.sha256 == row["source_sha256"]
+        else:
+            identity_matches = any(
+                entry.status is InputStatus.CONSUMED
+                and row["source_sha256"] == entry.sha256
+                and row["source_path"]
+                == f"sources/{entry.sha256}/{Path(entry.resolved_path or '').name}"
+                for snapshot in producer.input_snapshots
+                for entry in snapshot.entries
+            )
+        if not identity_matches:
+            raise ValueError("artifact source identity differs from its sealed producer")
+        raw = _raw_lineage(row["source_sha256"], origins)
+        if any(row.get(key) != value for key, value in raw.items()):
+            raise ValueError("artifact raw identity differs from the sealed registers")
+    if (
+        document["format_version"] == "1.2.0" or "artifact_source_lineage" in document
+    ) and document.get("artifact_source_lineage") != canonical_artifact_lineage(
+        root, document["files"], origins
+    ):
+        raise ValueError(
+            "artifact source ancestry differs from the canonical contracts and sealed registers"
+        )
 
 
 def _write_export_profile(staged: Path, profile_path: Path) -> None:

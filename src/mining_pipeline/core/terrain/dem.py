@@ -92,18 +92,38 @@ def hillshade(
     z_factor: float = 1.0,
 ) -> np.ma.MaskedArray:
     """Shaded relief (masked 0-255 uint8); dark zero is a valid illumination value."""
-    dzdx, dzdy = _horn_gradients(z, xres, yres)
-    slope_rad = np.arctan(z_factor * np.hypot(dzdx, dzdy))
-    aspect_rad = np.arctan2(dzdy, -dzdx)
-    zenith_rad = math.radians(90.0 - altitude)
-    azimuth_rad = math.radians(360.0 - azimuth + 90.0)
-    shaded = np.cos(zenith_rad) * np.cos(slope_rad) + np.sin(zenith_rad) * np.sin(
-        slope_rad
-    ) * np.cos(azimuth_rad - aspect_rad)
+    shaded = illumination_cosine(
+        z, xres, yres, azimuth=azimuth, altitude=altitude, z_factor=z_factor
+    ).filled(np.nan)
     return np.ma.array(
         np.clip(np.nan_to_num(shaded, nan=0.0) * 255.0, 0, 255).astype("uint8"),
         mask=~np.isfinite(shaded),
     )
+
+
+def illumination_cosine(
+    z: np.ndarray,
+    xres: float,
+    yres: float,
+    *,
+    azimuth: float,
+    altitude: float,
+    z_factor: float = 1.0,
+) -> np.ma.MaskedArray:
+    """Local surface-normal dot solar direction; not a reflectance correction or cast-shadow map."""
+    if not (math.isfinite(azimuth) and 0 <= azimuth < 360 and 0 < altitude <= 90):
+        raise ValueError("solar azimuth must be [0,360) and altitude (0,90] degrees")
+    if not math.isfinite(z_factor) or z_factor <= 0:
+        raise ValueError("vertical scale must be finite and positive")
+    dzdx, dzdy = _horn_gradients(z, xres, yres)
+    dzdx, dzdy = dzdx * z_factor, dzdy * z_factor
+    bearing, elevation = math.radians(azimuth), math.radians(altitude)
+    # Raster rows increase southward; the upward normal has north component +dz/drow.
+    values = (
+        (-dzdx * math.sin(bearing) + dzdy * math.cos(bearing)) * math.cos(elevation)
+        + math.sin(elevation)
+    ) / np.sqrt(1.0 + dzdx**2 + dzdy**2)
+    return np.ma.masked_invalid(values)
 
 
 def flow_accumulation_d8(z: np.ndarray) -> np.ma.MaskedArray:

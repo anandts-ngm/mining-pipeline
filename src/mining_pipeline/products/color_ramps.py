@@ -1,4 +1,4 @@
-"""Versioned NETGROUP quantitative colour policy shared by all delivery renderers.
+"""Shared scientific colour scheme using published reference palettes.
 
 Sequential cividis and cyclic twilight come from Matplotlib's published perceptual
 palettes. Signed fields use Moreland's coolwarm diverging palette, with a light neutral
@@ -213,7 +213,7 @@ class ColorScale:
 def color_scale_from_dict(record: dict) -> ColorScale:
     if record.get("version") != STYLE_VERSION or record.get("palette_version") != PALETTE_VERSION:
         raise ValueError(
-            "colour policy or palette version differs; regenerate delivery from unchanged scientific results"
+            "colour scheme or palette version differs; regenerate delivery from unchanged scientific results"
         )
     style = QuantityStyle(
         record["quantity"], record["palette"], record["normalization"], record["unit"]

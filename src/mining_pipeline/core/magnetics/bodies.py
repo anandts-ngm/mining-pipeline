@@ -207,22 +207,14 @@ def constrained_fraction(grid, doi_grid, level: float, threshold: float) -> floa
 
     import numpy as np
 
+    from mining_pipeline.core.model_support import doi_supported_fraction
+
     if doi_grid is None:
         return float("nan")
     inside = np.isfinite(grid) & (grid >= level)
     if not inside.any():
         return float("nan")
-    doi = np.asarray(doi_grid, dtype=float)[inside]
-    measured = np.isfinite(doi)
-    if not measured.any():
-        # Nothing in this body was measured for depth of investigation. That is not a body
-        # the data fail to constrain, it is a body with no such measurement, and the two must
-        # not be reported as the same number.
-        return float("nan")
-    # A cell with no DOI value is a cell the data did not resolve, so it belongs in the
-    # denominator. Dividing only by the measured cells reports a body sampled in one corner
-    # as fully constrained, which is the overstatement this function exists to prevent.
-    return float(np.count_nonzero(measured & (doi <= threshold)) / inside.sum())
+    return doi_supported_fraction(np.asarray(doi_grid, dtype=float)[inside], threshold)
 
 
 def build_regular_grid(centres, widths, values, *, cell: float, lattice=None):

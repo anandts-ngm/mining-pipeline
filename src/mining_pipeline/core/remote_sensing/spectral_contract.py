@@ -35,6 +35,12 @@ Quantity = Literal[
     "atmospheric_radiance",
     "atmospheric_transmittance",
     "cloud_distance",
+    "reflectance_uncertainty",
+    "mineral_identification",
+    "mineral_uncertainty",
+    "mineral_band_depth",
+    "mineral_fit",
+    "observation_count",
 ]
 Positive = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
@@ -64,6 +70,9 @@ class SpectralBand(_SpectralModel):
     source_record_locator: NonEmpty
     wavelength_range_um: tuple[Positive, Positive] | None = None
     wavelength_basis: NonEmpty | None = None
+    wavelength_center_um: Positive | None = None
+    fwhm_um: Positive | None = None
+    bad_band: bool = False
     native_resolution_m: Positive | None = None
     source_resolution_m: tuple[Positive, Positive] | None = None
     source_resolution_basis: NonEmpty | None = None
@@ -71,6 +80,10 @@ class SpectralBand(_SpectralModel):
 
     @model_validator(mode="after")
     def _physical_band(self):
+        if (
+            self.wavelength_center_um is not None or self.fwhm_um is not None
+        ) and self.wavelength_basis is None:
+            raise ValueError("spectral centre and FWHM require their source basis")
         if self.role == "science" and self.region is None:
             raise ValueError("science bands require a spectral region")
         if self.wavelength_range_um is not None:
@@ -143,6 +156,11 @@ _UNITS = {
             "ndvi",
             "emissivity_uncertainty",
             "atmospheric_transmittance",
+            "reflectance_uncertainty",
+            "mineral_uncertainty",
+            "mineral_band_depth",
+            "mineral_fit",
+            "observation_count",
         )
     },
     "surface_temperature": {"K"},
@@ -151,6 +169,7 @@ _UNITS = {
     "atmospheric_radiance": {"W/m2/sr/um", "W m-2 sr-1 um-1"},
     "cloud_distance": {"m", "km"},
     "quality_flags": {"bitfield", "1"},
+    "mineral_identification": {"class_code", "1"},
     "display_rgb": {"display_code", "1"},
     "digital_number": {"DN"},
     "stored_surface_product": {"stored_value", "DN"},

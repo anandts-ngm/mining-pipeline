@@ -298,6 +298,280 @@ def test_delivered_files_name_their_registered_raw_original_or_why_there_is_none
     assert "No Phase 00 register is bound" in row["original_raw_reason"]
 
 
+def _inventory(work, entries):
+    from mining_pipeline.core.datasets.registers import (
+        INVENTORY_FILENAME_SUFFIX,
+        write_inventory_xlsx,
+    )
+
+    inventory = work / f"Test_2{INVENTORY_FILENAME_SUFFIX}"
+    write_inventory_xlsx(
+        [
+            {
+                "no": number,
+                "raw_path": entry.resolved_path,
+                "checksum_sha256": entry.sha256,
+                "drive_file_id": f"drive-{number}",
+            }
+            for number, entry in enumerate(entries, 1)
+        ],
+        inventory,
+    )
+    return {inventory.name: inventory.read_bytes()}
+
+
+def test_derived_artifact_has_portable_multi_input_ancestry_without_archive_overclaim(project):
+    config, _, work = project
+    first = _campaign_entry(work / "first.csv", "first")
+    second = _campaign_entry(work / "second.csv", "second")
+    unrelated = _campaign_entry(work / "unrelated.csv", "unrelated")
+    excluded = _campaign_entry(work / "excluded.csv", "excluded", excluded=True)
+    _, _, _, baseline = _producer(
+        config,
+        "baseline",
+        "00",
+        snapshot_entries=(first, second, unrelated, excluded),
+        extra_files=_inventory(work, (first, second, unrelated, excluded)),
+    )
+    _, _, _, intermediate = _producer(
+        config,
+        "intermediate",
+        "03",
+        snapshot_entries=(first, excluded),
+        source_bindings=(baseline,),
+    )
+    phase, artifacts, _, _ = _producer(
+        config, "calculation", "10", snapshot_entries=(second,), source_bindings=(intermediate,)
+    )
+    destination = work / "portable"
+    assemble_delivery(
+        destination, config=config, run_id="delivery", phase_sources={"10": (phase, artifacts)}
+    )
+    document = verify_delivery(destination)
+    artifact = next(row for row in document["files"] if row.get("role") == "scientific_payload")
+    lineage = document["input_lineage"][artifact["input_lineage_id"]]
+    assert lineage["dependency_precision"] == "phase_scope_only"
+    assert "subset contributed" in lineage["qualification"]
+    inputs = {row["resolved_path"]: row for row in lineage["inputs"]}
+    assert set(inputs) == {first.resolved_path, second.resolved_path}
+    assert inputs[first.resolved_path]["sha256"] == first.sha256
+    assert inputs[second.resolved_path]["sha256"] == second.sha256
+    assert inputs[first.resolved_path]["raw_origins"][0]["drive_file_id"] == "drive-1"
+    assert inputs[second.resolved_path]["raw_origins"][0]["drive_file_id"] == "drive-2"
+    assert inputs[first.resolved_path]["raw_origins"][0]["original_raw_path"] == first.resolved_path
+    assert inputs[first.resolved_path]["raw_origins"][0]["original_raw_sha256"] == first.sha256
+    assert artifact["original_raw_path"] == artifact["original_raw_sha256"] == ""
+    assert len([row for row in document["files"] if row.get("role") == "raw_source_register"]) == 1
+
+    config.runs_root.rename(work / "producer-runs-moved")
+    Path(first.resolved_path).write_text("source changed after the completed run")
+    assert verify_delivery(destination)["input_lineage"] == document["input_lineage"]
+
+
+def _canonical_product(entries):
+    from mining_pipeline.core.datasets.scientific_contract import (
+        HashedAsset,
+        ScientificDatasetContract,
+        ScientificProvenance,
+    )
+
+    payload = b"sample_id,combined_ppm\nA,12.5\n"
+    contract = ScientificDatasetContract(
+        family="assay_combination",
+        representation="table",
+        evidence_kind="derived",
+        provenance=ScientificProvenance(
+            source_id=_json_hash({entry.resolved_path: entry.sha256 for entry in entries}),
+            source_components=tuple(
+                HashedAsset(name=f"input-{index}", path=entry.resolved_path, sha256=entry.sha256)
+                for index, entry in enumerate(entries)
+            ),
+            payloads=(
+                HashedAsset(
+                    name="combined", path="Combined.csv", sha256=hashlib.sha256(payload).hexdigest()
+                ),
+            ),
+        ),
+    )
+    return {
+        "Products/Combined.csv": payload,
+        "Products/Combined.contract.json": contract.model_dump_json().encode("utf8"),
+    }
+
+
+def _canonical_delivery(project):
+    config, _, work = project
+    first = _campaign_entry(work / "first.csv", "first")
+    second = _campaign_entry(work / "second.csv", "second")
+    unrelated = _campaign_entry(work / "unrelated.csv", "unrelated")
+    entries = (first, second, unrelated)
+    _, _, _, baseline = _producer(config, "baseline", "00", extra_files=_inventory(work, entries))
+    phase, artifacts, _, _ = _producer(
+        config,
+        "calculation",
+        "10",
+        snapshot_entries=entries,
+        source_bindings=(baseline,),
+        extra_files=_canonical_product((first, second)),
+    )
+    destination = work / "portable"
+    assemble_delivery(
+        destination, config=config, run_id="delivery", phase_sources={"10": (phase, artifacts)}
+    )
+    return destination, entries
+
+
+def test_canonical_payload_gets_only_its_declared_raw_inputs_and_survives_relocation(project):
+    import shutil
+
+    destination, entries = _canonical_delivery(project)
+    document = verify_delivery(destination)
+    assert document["format_version"] == "1.2.0"
+    lineage = document["artifact_source_lineage"]["data/10/Products/Combined.csv"]
+    assert lineage["dependency_precision"] == "canonical_declared_inputs"
+    assert len(lineage["contracts"]) == 1
+    contract = lineage["contracts"][0]
+    assert contract["path"] == "data/10/Products/Combined.contract.json"
+    assert {row["sha256"] for row in contract["declared_inputs"]} == {
+        entries[0].sha256,
+        entries[1].sha256,
+    }
+    assert all(
+        row["raw_origin_status"] == "registered_path_and_hash"
+        for row in contract["declared_inputs"]
+    )
+    assert {
+        origin["drive_file_id"]
+        for row in contract["declared_inputs"]
+        for origin in row["raw_origins"]
+    } == {"drive-1", "drive-2"}
+    assert "data/10/Products/Evidence_v01.gpkg" not in document["artifact_source_lineage"]
+    assert document["input_lineage"]["calculation:10"]["dependency_precision"] == "phase_scope_only"
+    moved = destination.parent / "moved-delivery"
+    shutil.move(destination, moved)
+    project[0].runs_root.rename(destination.parent / "moved-runs")
+    for entry in entries:
+        Path(entry.resolved_path).unlink()
+    assert verify_delivery(moved)["artifact_source_lineage"] == document["artifact_source_lineage"]
+
+
+@pytest.mark.parametrize("field", ["source_hash", "drive_id", "precision", "removed"])
+def test_canonical_artifact_ancestry_cannot_be_forged_or_omitted(project, field):
+    destination, _entries = _canonical_delivery(project)
+    path = destination / "manifest.json"
+    document = json.loads(path.read_text())
+    lineage = document["artifact_source_lineage"]["data/10/Products/Combined.csv"]
+    source = lineage["contracts"][0]["declared_inputs"][0]
+    if field == "source_hash":
+        source["sha256"] = "f" * 64
+    elif field == "drive_id":
+        source["raw_origins"][0]["drive_file_id"] = "forged"
+    elif field == "precision":
+        lineage["dependency_precision"] = "independently_proven"
+    else:
+        del document["artifact_source_lineage"]
+    path.write_text(json.dumps(document), encoding="utf8")
+    with pytest.raises(DeliverablesError, match="artifact source ancestry"):
+        verify_delivery(destination)
+
+
+@pytest.mark.parametrize("version", ["1.0.0", "1.1.0"])
+def test_older_delivery_formats_remain_readable_without_canonical_artifact_lineage(
+    project, version
+):
+    config, _, work = project
+    phase, artifacts, _, _ = _producer(config, "older", "03")
+    destination = work / "portable"
+    assemble_delivery(
+        destination, config=config, run_id="delivery", phase_sources={"03": (phase, artifacts)}
+    )
+    path = destination / "manifest.json"
+    document = json.loads(path.read_text())
+    document["format_version"] = version
+    document.pop("artifact_source_lineage")
+    if version == "1.0.0":
+        document.pop("input_lineage")
+    path.write_text(json.dumps(document), encoding="utf8")
+    assert verify_delivery(destination)["format_version"] == version
+
+
+@pytest.mark.parametrize(
+    "field", ["sha256", "drive_file_id", "scope", "artifact_ref", "flat_raw", "artifact_hash"]
+)
+def test_portable_delivery_rejects_forged_input_ancestry(project, field):
+    config, _, work = project
+    entry = _campaign_entry(work / "input.csv", "raw")
+    _, _, _, baseline = _producer(config, "baseline", "00", extra_files=_inventory(work, (entry,)))
+    phase, artifacts, _, _ = _producer(
+        config, "calculation", "10", snapshot_entries=(entry,), source_bindings=(baseline,)
+    )
+    destination = work / "portable"
+    assemble_delivery(
+        destination, config=config, run_id="delivery", phase_sources={"10": (phase, artifacts)}
+    )
+    path = destination / "manifest.json"
+    document = json.loads(path.read_text())
+    lineage = document["input_lineage"]["calculation:10"]
+    artifact = next(row for row in document["files"] if row.get("role") == "scientific_payload")
+    if field == "sha256":
+        lineage["inputs"][0]["sha256"] = "f" * 64
+    elif field == "drive_file_id":
+        lineage["inputs"][0]["raw_origins"][0]["drive_file_id"] = "forged-drive-id"
+    elif field == "scope":
+        lineage["dependency_precision"] = "exact_artifact_dependencies"
+    elif field == "artifact_ref":
+        artifact["input_lineage_id"] = "baseline:00"
+    elif field == "flat_raw":
+        artifact["original_raw_path"] = entry.resolved_path
+    else:
+        artifact["source_sha256"] = entry.sha256
+        artifact.update(
+            original_raw_path=entry.resolved_path,
+            original_raw_sha256=entry.sha256,
+            drive_file_id="drive-1",
+            original_raw_reason="",
+        )
+    path.write_text(json.dumps(document), encoding="utf8")
+    with pytest.raises(DeliverablesError, match="ancestry|identity"):
+        verify_delivery(destination)
+
+
+def test_identical_registered_bytes_keep_ambiguous_origins_without_picking_one(project):
+    config, _, work = project
+    first = _campaign_entry(work / "first.csv", "same")
+    second = _campaign_entry(work / "second.csv", "same")
+    copied = _campaign_entry(work / "working-copy.csv", "same")
+    _, _, _, baseline = _producer(
+        config, "baseline", "00", extra_files=_inventory(work, (first, second))
+    )
+    phase, artifacts, _, _ = _producer(
+        config, "calculation", "10", snapshot_entries=(copied,), source_bindings=(baseline,)
+    )
+    destination = work / "portable"
+    assemble_delivery(
+        destination, config=config, run_id="delivery", phase_sources={"10": (phase, artifacts)}
+    )
+    document = verify_delivery(destination)
+    actual = document["input_lineage"]["calculation:10"]["inputs"][0]
+    assert actual["raw_origin_status"] == "ambiguous_byte_identity"
+    assert {row["original_raw_path"] for row in actual["raw_origins"]} == {
+        first.resolved_path,
+        second.resolved_path,
+    }
+
+
+def test_legacy_phase_without_snapshot_does_not_invent_raw_contributions(project):
+    config, _, work = project
+    phase, artifacts, _, _ = _producer(config, "legacy", "03", legacy=True)
+    destination = work / "portable"
+    assemble_delivery(
+        destination, config=config, run_id="delivery", phase_sources={"03": (phase, artifacts)}
+    )
+    lineage = verify_delivery(destination)["input_lineage"]["legacy:03"]
+    assert lineage["inputs"] == []
+    assert lineage["gaps"] == ["legacy: Phase 03 has no recorded input snapshot."]
+
+
 @pytest.mark.parametrize("tamper", ["snapshot", "predecessor", "seal", "extra"])
 def test_delivery_rejects_corrupt_producer_authority(project, tamper):
     config, _register, work = project

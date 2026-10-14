@@ -12,6 +12,7 @@ import pytest
 
 from mining_pipeline.core.datasets import registers
 from mining_pipeline.core.datasets.raw_guard import RawIntegrityError
+from mining_pipeline.core.datasets.run_records import SourcePhaseBinding
 from mining_pipeline.core.execution_policy import (
     AuthorizationAction,
     ExecutionAuthorization,
@@ -20,7 +21,10 @@ from mining_pipeline.core.execution_policy import (
 )
 from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
+from mining_pipeline.engine.workflows.operations import OperationPhase
+from mining_pipeline.phases.base import PhaseResult
 from mining_pipeline.pipeline import MissingRawDataError, run_pipeline
+from tests.helpers.runs import passing_report
 
 
 def _identity(checksums: dict[str, str]) -> str:
@@ -227,3 +231,165 @@ def test_manifest_acknowledged_gap_is_reported_as_a_run_warning(raw_archive):
         "acknowledged data gap" in warning and eula.filename in warning
         for warning in manifest.warnings
     )
+
+
+def _operation_spec(config, source, workflow):
+    spec = config.base_dir / "archive-operation.json"
+    if workflow == "drilling.calculate":
+        native = config.base_dir / "drill-inputs.json"
+        native.write_text(
+            json.dumps(
+                {
+                    "terrain": str(source),
+                    "grid": {"extent": str(source)},
+                    "holes": {
+                        "historical": {
+                            "register_workbook": str(source),
+                            "map_positions": [],
+                            "field_controls": {"path": str(source)},
+                        }
+                    },
+                    "geology": {"map": {"path": str(source)}},
+                }
+            ),
+            encoding="utf8",
+        )
+        invocation = {"source_spec": str(native)}
+    else:
+        invocation = {"inputs": {"sources": {"selected": str(source)}}}
+    spec.write_text(json.dumps(invocation), encoding="utf8")
+    return spec
+
+
+@pytest.fixture
+def scientific_calls(monkeypatch):
+    calls = []
+
+    def run(self, ctx):
+        calls.append(self.operation.id)
+        output = ctx.phase_dir(self.id) / "result.csv"
+        output.write_text("validated lifecycle\n", encoding="utf8")
+        return PhaseResult(self.id, status="ok", outputs=[output])
+
+    monkeypatch.setattr(OperationPhase, "run", run)
+    monkeypatch.setattr(OperationPhase, "qaqc", lambda self, ctx: passing_report(self))
+    return calls
+
+
+@pytest.mark.parametrize("workflow", ["terrain.previews", "drilling.calculate"])
+def test_operation_refuses_changed_raw_before_scientific_processing(
+    raw_archive, scientific_calls, workflow
+):
+    config, register, raw_root = raw_archive
+    baseline = run_pipeline(config, register, only=["00"])
+    relative, _ = _tamper_archived_raster(config, raw_root, baseline.run_id)
+    spec = _operation_spec(config, raw_root / relative, workflow)
+
+    with pytest.raises(RawIntegrityError, match="Raw integrity check failed"):
+        run_pipeline(config, register, workflow=workflow, spec=spec)
+
+    assert scientific_calls == []
+    refused = _refused_manifest(config, baseline.run_id)
+    assert refused["phases"] == []
+    source_phases = refused["source_phases"]
+    assert isinstance(source_phases, list)
+    source_phase = SourcePhaseBinding.model_validate(source_phases[0])
+    assert source_phase.source_run_id == baseline.run_id
+
+
+@pytest.mark.parametrize(
+    ("workflow", "phase_id"), [("terrain.previews", "05"), ("drilling.calculate", "11")]
+)
+def test_operation_accepts_only_exact_transition_scoped_to_its_owning_phase(
+    raw_archive, scientific_calls, workflow, phase_id
+):
+    config, register, raw_root = raw_archive
+    baseline = run_pipeline(config, register, only=["00"])
+    relative, payload = _tamper_archived_raster(config, raw_root, baseline.run_id)
+    old = _baseline_register(config, baseline.run_id)
+    new = {**old, relative: hashlib.sha256(payload).hexdigest()}
+    authorization, record = _write_authorization(
+        config,
+        "operation-transition",
+        action=AuthorizationAction.RAW_IDENTITY_TRANSITION,
+        subject="raw-archive",
+        old_identity_sha256=_identity(old),
+        new_identity_sha256=_identity(new),
+        scope_phase_ids=(phase_id,),
+        validity="until-superseded",
+    )
+    spec = _operation_spec(config, raw_root / relative, workflow)
+    manifest = run_pipeline(
+        config,
+        register,
+        workflow=workflow,
+        spec=spec,
+        input_phase_runs={"00": baseline.run_id},
+        authorization_paths=[authorization],
+    )
+
+    assert not manifest.error
+    assert scientific_calls == [workflow]
+    assert manifest.used_authorization_ids == [record.authorization_id]
+    assert manifest.phases[0].authorization_ids == [record.authorization_id]
+    assert manifest.source_phases[0].source_run_id == baseline.run_id
+    assert _baseline_register(config, baseline.run_id) == old
+    load_run_manifest(RunLayout(config.runs_root, manifest.run_id))
+    resumed = run_pipeline(
+        config,
+        register,
+        workflow=workflow,
+        spec=spec,
+        run_id=manifest.run_id,
+        resume=True,
+        authorization_paths=[authorization],
+    )
+    assert resumed.as_dict() == manifest.as_dict()
+    assert scientific_calls == [workflow]
+
+
+@pytest.mark.parametrize("workflow", ["terrain.previews", "drilling.calculate"])
+def test_new_project_operation_without_an_archive_baseline_can_run(
+    raw_archive, scientific_calls, workflow
+):
+    config, register, raw_root = raw_archive
+    record = next(item for item in register if item.file_type == "raster")
+    source = raw_root / record.evidence_group / record.filename
+    spec = _operation_spec(config, source, workflow)
+
+    manifest = run_pipeline(config, register, workflow=workflow, spec=spec)
+
+    assert not manifest.error
+    assert scientific_calls == [workflow]
+    assert not manifest.source_phases
+
+
+def test_derived_only_operation_does_not_depend_on_archive_integrity(raw_archive, scientific_calls):
+    config, register, raw_root = raw_archive
+    baseline = run_pipeline(config, register, only=["00"])
+    relative, _ = _tamper_archived_raster(config, raw_root, baseline.run_id)
+    source = config.base_dir / "derived.tif"
+    source.write_bytes((raw_root / relative).read_bytes())
+    spec = _operation_spec(config, source, "terrain.previews")
+
+    manifest = run_pipeline(config, register, workflow="terrain.previews", spec=spec)
+
+    assert not manifest.error
+    assert scientific_calls == ["terrain.previews"]
+    assert not manifest.source_phases
+
+
+def test_missing_raw_operation_input_keeps_its_baseline_guard(raw_archive, scientific_calls):
+    config, register, raw_root = raw_archive
+    baseline = run_pipeline(config, register, only=["00"])
+    relative = next(
+        path for path in _baseline_register(config, baseline.run_id) if path.endswith(".tif")
+    )
+    source = raw_root / relative
+    source.unlink()
+    spec = _operation_spec(config, source, "terrain.previews")
+
+    with pytest.raises(RawIntegrityError, match="Raw integrity check failed"):
+        run_pipeline(config, register, workflow="terrain.previews", spec=spec)
+
+    assert scientific_calls == []

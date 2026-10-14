@@ -396,6 +396,42 @@ def _latest_phase00_baseline(
     return None
 
 
+def _raw_baseline(
+    config: ProjectConfig,
+    *,
+    run_id: str,
+    selected: bool,
+    selector: str | None,
+    recorded: RunManifest | None,
+    dry_run: bool,
+    cache: InputHashCache,
+) -> ResolvedSourcePhase | None:
+    if not selected:
+        if selector is not None:
+            raise RunStorageError("a raw baseline requires inputs from the raw archive")
+        return None
+    if recorded is not None:
+        previous = next(
+            (item.source_run_id for item in recorded.source_phases if item.phase_id == "00"),
+            None,
+        )
+        if selector is not None and selector != previous:
+            raise ResumeError("resume Phase 00 baseline selector differs from the run manifest")
+        selector = previous
+    if selector is not None:
+        return resolve_source_phase(
+            config.runs_root,
+            "00",
+            selector,
+            require_advance=True,
+            require_qaqc_passed=True,
+            cache=cache,
+        )
+    if not dry_run and recorded is None:
+        return _latest_phase00_baseline(config.runs_root, exclude_run_id=run_id, cache=cache)
+    return None
+
+
 def candidate_output_paths(
     config: ProjectConfig,
     register: list[InputRecord],
@@ -640,6 +676,28 @@ def _selected_raw_records(
         else:
             selected_nos.update(item.no for item in register if item.primary_phase == phase.id)
     return [item for item in register if item.no in selected_nos]
+
+
+def _raw_consuming_phases(
+    config: ProjectConfig, selected: list[Phase], snapshots: tuple[InputSnapshot, ...]
+) -> list[Phase]:
+    """Include native-operation dependencies, even when they bypass the input register."""
+
+    root = paths.logical_path(config.raw_root)
+    snapshots_by_phase = {snapshot.phase_id: snapshot for snapshot in snapshots}
+    consumers = []
+    for phase in selected:
+        entries = snapshots_by_phase[phase.id].entries
+        raw_input = any(
+            entry.status in {InputStatus.CONSUMED, InputStatus.MISSING}
+            and paths.logical_path(
+                Path(entry.resolved_path or entry.configured_path)
+            ).is_relative_to(root)
+            for entry in entries
+        )
+        if phase.consumes_raw_archive or raw_input:
+            consumers.append(phase)
+    return consumers
 
 
 def _failed_snapshot_entries(snapshots: tuple[InputSnapshot, ...]) -> list[str]:
@@ -1023,9 +1081,13 @@ def run_pipeline(
     selectors = dict(input_phase_runs or {})
     if run_id in selectors.values():
         raise RunStorageError("a run cannot use itself as a predecessor source")
-    # With Phase 00 selected, a Phase 00 selector names the sealed integrity baseline that the
-    # raw archive is checked against, not a predecessor whose products this run consumes.
-    baseline_selector = selectors.pop("00") if "00" in selected_ids and "00" in selectors else None
+    # Operations bind their baseline separately from scientific predecessors. Their resolved
+    # input snapshot decides whether they read the archive, including native-spec dependencies.
+    baseline_selector = (
+        selectors.pop("00")
+        if ("00" in selected_ids or operation is not None) and "00" in selectors
+        else None
+    )
     undeclared = sorted(set(selectors) - set().union(*declared_by_phase.values()))
     if undeclared:
         if workflow is not None:
@@ -1051,44 +1113,6 @@ def run_pipeline(
             selected_ids, declared_by_phase, selectors, modes, gate_rules
         )
         sources = _resolve_sources(config.runs_root, selectors, gate_modes, cache=hash_cache)
-        baseline: ResolvedSourcePhase | None = None
-        if "00" in selected_ids:
-            if recorded is not None:
-                recorded_baseline = next(
-                    (
-                        item.source_run_id
-                        for item in recorded.source_phases
-                        if item.phase_id == "00"
-                    ),
-                    None,
-                )
-                if baseline_selector is not None and baseline_selector != recorded_baseline:
-                    raise ResumeError(
-                        "resume Phase 00 baseline selector differs from the run manifest"
-                    )
-                baseline_selector = recorded_baseline
-            if baseline_selector is not None:
-                baseline = resolve_source_phase(
-                    config.runs_root,
-                    "00",
-                    baseline_selector,
-                    require_advance=True,
-                    require_qaqc_passed=True,
-                    cache=hash_cache,
-                )
-            elif not dry_run and recorded is None:
-                baseline = _latest_phase00_baseline(
-                    config.runs_root, exclude_run_id=run_id, cache=hash_cache
-                )
-        source_bindings = tuple(
-            sorted(
-                (
-                    *(item.binding for item in sources),
-                    *((baseline.binding,) if baseline is not None else ()),
-                ),
-                key=lambda item: item.phase_id,
-            )
-        )
         resolver = EvidenceAuthorityResolver(
             runs_root=config.runs_root,
             evidence_root=config.evidence_root,
@@ -1129,6 +1153,23 @@ def run_pipeline(
                         "recorded manifest bytes, which resuming would rewrite; start a new run "
                         "instead"
                     )
+            selector_snapshots = None
+            selector_baseline = None
+            if operation is not None and baseline_selector is not None:
+                # An explicit baseline is an input selector, so reject an unrelated selector
+                # before creating a run. The same captured inputs bind the admitted execution.
+                selector_snapshots = _build_phase_input_snapshots(
+                    config, register, selected, dry_run=False
+                )
+                selector_baseline = _raw_baseline(
+                    config,
+                    run_id=run_id,
+                    selected=bool(_raw_consuming_phases(config, selected, selector_snapshots)),
+                    selector=baseline_selector,
+                    recorded=recorded,
+                    dry_run=dry_run,
+                    cache=hash_cache,
+                )
             layout.initialize(resume=resume)
             logger = _setup_logger(layout, append=resume)
             manifest = RunManifest(
@@ -1148,8 +1189,35 @@ def run_pipeline(
             try:
                 environment = execution_environment()
                 manifest.execution_environment = environment
-                snapshots = _build_phase_input_snapshots(config, register, selected, dry_run=False)
+                snapshots = (
+                    selector_snapshots
+                    if selector_snapshots is not None
+                    else _build_phase_input_snapshots(config, register, selected, dry_run=False)
+                )
                 manifest.input_snapshots = list(snapshots)
+                archive_consumers = _raw_consuming_phases(config, selected, snapshots)
+                baseline = (
+                    selector_baseline
+                    if selector_snapshots is not None
+                    else _raw_baseline(
+                        config,
+                        run_id=run_id,
+                        selected=bool(archive_consumers),
+                        selector=baseline_selector,
+                        recorded=recorded,
+                        dry_run=dry_run,
+                        cache=hash_cache,
+                    )
+                )
+                source_bindings = tuple(
+                    sorted(
+                        (
+                            *(item.binding for item in sources),
+                            *((baseline.binding,) if baseline is not None else ()),
+                        ),
+                        key=lambda item: item.phase_id,
+                    )
+                )
                 identity = _execution_identity(
                     config,
                     register,
@@ -1255,28 +1323,25 @@ def run_pipeline(
                 # Only phases still to execute are held to the raw archive. A phase that never
                 # opens it is not blocked by it, and a phase completed in an earlier attempt was
                 # checked then; the resume identity already binds the raw inventory it read.
-                raw_phases = [
-                    phase
-                    for phase in selected
-                    if phase.consumes_raw_archive and phase.id not in completed
-                ]
+                raw_phases = [phase for phase in archive_consumers if phase.id not in completed]
                 acknowledged_gaps: dict[str, str] = {}
                 if raw_phases:
                     raw_phase_ids = [phase.id for phase in raw_phases]
                     raw_records = _selected_raw_records(config, register, raw_phases)
-                    acknowledged_gaps = _check_registered_raw_inputs(
-                        config,
-                        raw_records,
-                        raw_phase_ids=raw_phase_ids,
-                        authorizations=authorizations,
-                        used_authorization_ids=used_authorization_ids,
-                        manifest=manifest,
-                        logger=logger,
-                    )
+                    if raw_records:
+                        acknowledged_gaps = _check_registered_raw_inputs(
+                            config,
+                            raw_records,
+                            raw_phase_ids=raw_phase_ids,
+                            authorizations=authorizations,
+                            used_authorization_ids=used_authorization_ids,
+                            manifest=manifest,
+                            logger=logger,
+                        )
                     verify_raw_integrity(
                         config,
                         baseline=baseline,
-                        records=raw_records,
+                        records=register,
                         authorizations=authorizations,
                         selected_phases=raw_phase_ids,
                         used_authorization_ids=used_authorization_ids,

@@ -29,7 +29,7 @@ General-purpose means supporting different mineral systems and measurements thro
 | Geology | Observed lithology, structures, alteration, drill logs, chronostratigraphic age references, petrophysics and alternative geological models. |
 | Inference | Combine qualified observations and physical models into competing mineralization hypotheses, with explicit assumptions and uncertainty. |
 | Planning | Select drill/trench geometry and programmes against stated objectives, budgets, terrain, access and rig constraints. |
-| Products | Render the same scientific results into PyVista/VTK, browser views, QGIS, tables and reports, using the shared NETGROUP visualization standard below. |
+| Products | Render the same scientific results into PyVista/VTK, browser views, QGIS, tables and reports, using the shared scientific colour scheme below. |
 
 These modules supply reusable capabilities to the existing phases. The numbered phases remain the main exploration workflow and retain their identities. Reuse cohesive domain code and existing execution mechanisms; introducing these boundaries does not require eight additional wrapper layers or a separate orchestration framework.
 
@@ -221,11 +221,23 @@ Calculate candidate footprint polygons, alteration assemblage/proxy maps and a t
 
 Pass supported candidates to Phase 04 prospect selection, then use the retained focused phases to test them. Record field mineralogy, mapped contacts/veins and later assay or drilling outcomes against frozen predictions. Subsurface centres and depths require appropriate geological/geophysical constraints and explicit uncertainty; an alteration footprint is not a measured underground body boundary. Preserve the distinction between evidence for hydrothermal activity and evidence for a mineralized deposit.
 
-## NETGROUP Exploration Geoscience Visualization Standard
+## Shared scientific colour scheme
 
-Design decision: adopt one versioned internal visualization standard across the shared products layer. Geological-map symbols and unit colours have established standards and conventions, including the [USGS/FGDC geological symbol standard](https://ngmdb.usgs.gov/fgdc_gds/geolsymstd.php). Continuous geophysical raster palettes are an internal cartographic choice; JORC does not prescribe a universal TMI, RTP or IP colour ramp. [Geoscience Australia](https://www.ga.gov.au/scientific-topics/minerals/mineral-exploration) describes warm colours for higher geophysical values and cool colours for lower values as a common convention.
+Design decision: use one consistent scientific colour scheme across projects and delivery formats, following published scientific palettes and international geological-age colours. The shared implementation records its version for reproducibility; palette names and attribution remain those of the published references. Geological-map symbols and unit colours have established standards and conventions, including the [USGS/FGDC geological symbol standard](https://ngmdb.usgs.gov/fgdc_gds/geolsymstd.php). Continuous geophysical raster palettes follow the [published Matplotlib guidance](https://matplotlib.org/stable/users/explain/colors/colormaps.html) for the meaning of each quantity; JORC does not prescribe a universal TMI, RTP or IP colour ramp. [Geoscience Australia](https://www.ga.gov.au/scientific-topics/minerals/mineral-exploration) describes warm colours for higher geophysical values and cool colours for lower values as a common convention.
 
-For signed magnetic anomalies, use **negative/low = blue → background/zero = light neutral → positive/high = red**. Select a scientifically designed, perceptually uniform diverging palette with documented colour-vision accessibility. Avoid rainbow/jet ramps and unvalidated hand-built interpolations; [Crameri, Shephard and Heron](https://www.nature.com/articles/s41467-020-19160-7) explain how uneven colour gradients can introduce visual artifacts and how palette choice should follow the quantity's meaning. Preserve the palette/version and normalization in output provenance.
+For signed magnetic anomalies, use **negative/low = blue → background/zero = light neutral → positive/high = red**. Use [Moreland's coolwarm](https://www.kennethmoreland.com/color-maps/) through the shared palette table. Its lightness range is narrower than the sequential palette, so retain numerical legends and labels. Avoid rainbow/jet ramps and unvalidated hand-built interpolations; [Crameri, Shephard and Heron](https://www.nature.com/articles/s41467-020-19160-7) explain how uneven colour gradients can introduce visual artifacts and how palette choice should follow the quantity's meaning. Preserve the palette/version and normalization in output provenance.
+
+The shared palette assignments are:
+
+| Quantity meaning | Published palette / reference |
+|---|---|
+| Magnitudes, concentrations, scores and elevation | **cividis**, dark blue to yellow |
+| Signed anomalies, residuals and vector components | **coolwarm**, blue through light neutral at zero to red |
+| Directions and aspect | **twilight**, cyclic with matching colours at 0 and 360 degrees |
+| Hillshade | **gray**, black to white |
+| Geological age | **CGMW/ICS RGB colour codes**, preserving the chart hierarchy |
+
+These are published scientific palettes selected by data meaning, not a claim of one formally mandated international ramp for all quantities. Geological-age colours follow the [CGMW/ICS RGB workbook](https://stratigraphy.org/ICSchart/CGMW_ICS_colour_codes.xlsx), modified 2022-02-09 and pinned in `chronostratigraphy.py` by SHA-256 `d44337cd068c518288a939038201dae4b76d00ea7d02c8f9e42753a02b76bb20`. Use its explicit RGB codes rather than sampling a PDF or converting print CMYK colours. The numerical age boundaries remain pinned to ICS v2023/09. Regional subdivisions without an exact chart equivalent retain their parent colour and explicit age label.
 
 ### Three visual grammars
 
@@ -277,7 +289,7 @@ Encode quantity-to-style rules, geological codebooks, masks, limits and legend m
 
 ### Reporting-code context
 
-Reference check, 2026-10-08: the [JORC website](https://jorc.org/) identifies the 2012 edition as the operative Code, while the [Code update page](https://jorc.org/code-update/) describes the replacement review process. Pin the applicable reporting edition and reassess changes when formally adopted. The [JORC Code 2012](https://www.jorc.org/docs/JORC_code_2012.pdf) addresses transparent reporting, appropriate maps/sections and sufficient context; it does not specify that magnetic highs must be red or prescribe a particular raster palette. This internal standard supports clear reporting, while JORC reporting also depends on the applicable scientific, disclosure and Competent Person requirements. A consistent palette alone does not establish JORC compliance.
+Reference check, 2026-10-08: the [JORC website](https://jorc.org/) identifies the 2012 edition as the operative Code, while the [Code update page](https://jorc.org/code-update/) describes the replacement review process. Pin the applicable reporting edition and reassess changes when formally adopted. The [JORC Code 2012](https://www.jorc.org/docs/JORC_code_2012.pdf) addresses transparent reporting, appropriate maps/sections and sufficient context; it does not specify that magnetic highs must be red or prescribe a particular raster palette. This shared colour scheme supports clear reporting, while JORC reporting also depends on the applicable scientific, disclosure and Competent Person requirements. A consistent palette alone does not establish JORC compliance.
 
 ## Keep the architecture small
 
