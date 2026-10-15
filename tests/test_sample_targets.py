@@ -97,6 +97,33 @@ def test_doi_screen_prefers_supported_bodies_over_regularization_dominated_bodie
     assert result.metadata["min_doi_constrained_fraction"] == 0.5
 
 
+def test_external_ferric_polygons_need_no_retired_index_column(tmp_path):
+    """Ferric polygons now come from outside the pipeline; an outline alone marks the line."""
+
+    magnetic = _magnetic_raster(tmp_path / "mag.tif", hot_cells=[(10, 10), (30, 30)])
+    samples = _samples(tmp_path / "samples.gpkg", cells=[(10, 10)])
+    with_index = _ferric(tmp_path / "indexed.gpkg", cells=[(10, 10)])
+    outline_only = tmp_path / "outline.gpkg"
+    gpd.read_file(with_index).drop(columns="ferric_index_max").to_file(
+        outline_only, layer="ferric_oxide_anomaly", driver="GPKG"
+    )
+    tables = [
+        st.write_sample_targets(
+            tmp_path / name,
+            data_prefix="TEST",
+            target_epsg=EPSG,
+            magnetic_raster=magnetic,
+            ferric_polygons=ferric,
+            sample_points=samples,
+            cell_m=CELL,
+        ).table
+        for name, ferric in (("indexed", with_index), ("outline", outline_only))
+    ]
+    columns = ["rank", "easting", "northing", "lines_agreeing"]
+    assert len(tables[1]) > 0
+    assert tables[1][columns].equals(tables[0][columns])
+
+
 def test_three_agreeing_lines_outrank_one_loud_line(tmp_path):
     """Methods that fail in different ways are why agreement outranks one loud line."""
 

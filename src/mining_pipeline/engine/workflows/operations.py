@@ -692,17 +692,6 @@ class OperationPhase(Phase):
                 for record in self.historical_sources.records
                 if record.get("path")
             )
-        if self.operation.id == "interpretation.sample-targets" and not self.inputs.get(
-            "ferric_support"
-        ):
-            ferric = self.path("ferric_polygons", optional=True)
-            if ferric:
-                selected.extend(
-                    ("ferric_support", path)
-                    for path in ferric.parent.glob(
-                        f"{ferric.stem.removesuffix('_Anomalies')}_*.tif"
-                    )
-                )
         candidates = []
         seen = set()
 
@@ -1194,18 +1183,12 @@ def _execute(operation, ctx, output):
             key: operation.path(key, optional=True)
             for key in ("magnetic_raster", "magnetic_bodies", "ferric_polygons", "sample_points")
         }
-        ferric = values["ferric_polygons"]
-        ferric_support = operation.paths("ferric_support") or (
-            sorted(ferric.parent.glob(f"{ferric.stem.removesuffix('_Anomalies')}_*.tif"))
-            if ferric
-            else []
-        )
         return function(
             output,
             data_prefix=cfg.data_prefix,
             target_epsg=cfg.target_epsg,
             boundary=_boundary(operation),
-            ferric_support=ferric_support,
+            ferric_support=operation.paths("ferric_support"),
             magnetic_support=operation.paths("magnetic_support"),
             **values,
             **params,

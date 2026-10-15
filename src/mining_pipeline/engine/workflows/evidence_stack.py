@@ -4,8 +4,9 @@ One run of `core.volume_stack` against the campaign's real outputs:
 
 * the scalar magnetic inversion, a **volume**, supported where the DOI says the data reach;
 * the geological model, a **volume**, supported inside its extent and below ground;
-* each inverted IP line, a **section**, supported within half a stack cell of its own line,
-  inside finite core cell footprints whose chargeability DOI meets the recorded threshold;
+* the inverted IP lines, one **section** layer between them, each supported within half a
+  stack cell of its own line, inside finite core cell footprints whose chargeability DOI meets
+  the recorded threshold;
 * soil geochemistry, a **surface**, supported at one cell per sampled column.
 
 Blocks carry different subsets - one may have soil and no IP, another both lines and no
@@ -560,6 +561,27 @@ def _soil_layer(
     return (layer, facts)
 
 
+def _one_ip_layer(layers: list[EvidenceVolume]) -> list[EvidenceVolume]:
+    """The inverted lines as one line of evidence.
+
+    Every section measures the same property with the same method, so they are one kind of
+    evidence, not one per line. Counted separately, IP would agree with itself wherever a tie
+    line crosses a survey line, and the stack would claim a layer count no cell can reach,
+    since a cell lies beside at most one or two lines.
+    """
+
+    if len(layers) <= 1:
+        return layers
+    return [
+        EvidenceVolume(
+            f"IP sections ({len(layers)} lines)",
+            "section",
+            np.logical_or.reduce([layer.present for layer in layers]),
+            np.logical_or.reduce([layer.support for layer in layers]),
+        )
+    ]
+
+
 def write_evidence_stack(
     deliverables: Path,
     output_dir: Path,
@@ -597,7 +619,11 @@ def write_evidence_stack(
             _soil_layer(soil, voxels, below_ground) if soil is not None else (None, None)
         )
 
-        layers = [magnetics, *([geology] if geology is not None else []), *ip_layers]
+        layers = [
+            magnetics,
+            *([geology] if geology is not None else []),
+            *_one_ip_layer(ip_layers),
+        ]
         if soil_layer is not None:
             layers.append(soil_layer)
         table = stack_evidence(voxels, layers)

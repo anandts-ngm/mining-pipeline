@@ -9,8 +9,17 @@ import pandas as pd
 import pytest
 import pyvista as pv
 
-from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
-from mining_pipeline.engine.workflows.evidence_stack import _geology_layer, write_evidence_stack
+from mining_pipeline.core.interpretation.volume_stack import (
+    EvidenceVolume,
+    VoxelGrid,
+    stack_evidence,
+    volume_layer,
+)
+from mining_pipeline.engine.workflows.evidence_stack import (
+    _geology_layer,
+    _one_ip_layer,
+    write_evidence_stack,
+)
 
 
 @pytest.mark.parametrize("status", ["ITERATION_LIMIT", "MISFIT_ABOVE_TARGET", "UNRECORDED"])
@@ -133,3 +142,24 @@ def test_absent_geological_terrain_does_not_invent_surface_elevation(tmp_path):
     )
     assert layer is None and not below_ground.any() and facts is not None
     assert "terrain" in facts["excluded"].lower()
+
+
+def test_crossing_ip_lines_count_as_one_line_of_evidence():
+    grid = VoxelGrid((0.0, 0.0, 0.0), 50.0, (3, 3, 1))
+    survey_line = np.zeros(grid.shape, dtype=bool)
+    survey_line[:, 1, 0] = True
+    tie_line = np.zeros(grid.shape, dtype=bool)
+    tie_line[1, :, 0] = True
+    lines = [
+        EvidenceVolume("IP A", "section", survey_line, survey_line),
+        EvidenceVolume("IP B", "section", tie_line, tie_line),
+    ]
+    magnetics = volume_layer("magnetics", np.ones(grid.shape, bool), np.ones(grid.shape, bool))
+
+    merged = _one_ip_layer(lines)
+    table = stack_evidence(grid, [magnetics, *merged])
+
+    assert [layer.name for layer in merged] == ["IP sections (2 lines)"]
+    crossing = table[(table["easting_m"] == 75.0) & (table["northing_m"] == 75.0)]
+    assert crossing[["present", "support"]].to_numpy().tolist() == [[2, 2]]
+    assert int(table["support"].max()) == 2

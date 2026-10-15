@@ -398,7 +398,9 @@ def write_sample_targets(
 
     ``ferric_support`` and ``magnetic_support`` say where an anomaly-only line actually looked:
     the ferric index rasters, the magnetic survey coverage. Inside them a cell with no anomaly is
-    background the line reported; outside them, and without them, it is silence.
+    background the line reported; outside them, and without them, it is silence. Ferric polygons
+    now arrive from outside the pipeline (drone imagery is processed elsewhere), so their support
+    is whatever the delivery declares and is never guessed from file names.
     """
 
     import geopandas as gpd
@@ -500,7 +502,11 @@ def write_sample_targets(
         grid,
         ferric_frame,
         target_epsg=target_epsg,
-        value_column="ferric_index_max" if ferric_frame is not None else None,
+        value_column=(
+            "ferric_index_max"
+            if ferric_frame is not None and "ferric_index_max" in ferric_frame.columns
+            else None
+        ),
     )
     if ferric_frame is not None and len(ferric_frame):
         available.append("ferric oxide")

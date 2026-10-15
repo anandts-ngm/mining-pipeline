@@ -7,6 +7,23 @@
 - Next: retire fiona in favour of pyogrio, then move to Python 3.14. Do it in its own worktree and virtual environment while r5 still imports from the shared 3.13 `.venv`.
 - **This pipeline processes no drone data (L2/L3/P1).** The drone photogrammetry pipeline (DPP, `C:\Users\anand.ts\Downloads\drone-photogrammetry-pipeline`, run on the processing workstation) makes the drone products; Phase 05 only adopts them. Satellite data, including the satellite DEMs, is the default.
 
+## Legacy retirement, branch `chore/retire-legacy-20261015` (15 Oct evening)
+
+Owner, 15 Oct: remove the register-driven Phase 02 processing that overlaps `remote-sensing.process`, remove the legacy, remove ASTER GDEM (other DEMs cover terrain), resolve the phase-output audit items as necessary, and drop the Nudengiin Khar and Darkhan Suujiin Khudag areas.
+- Removed: the unused Qgis2threejs draft and out-of-scope capability rows; the Nudengiin Khar and Darkhan Suujiin Khudag configurations, registers and raw manifests.
+- Phase 02 now owns only its registered operations (`remote-sensing.process`, `terrain.process`, `interpretation.geological-mapping`), like Phase 11; phase selections skip it and `--only 02` is refused. Deleted with it: `phase02_remote_sensing.py`, `aster_readiness.py`, `remote_sensing_project.py`, `anomaly_stack.py`, `geological_campaign.py` and their tests.
+- `config/methodology/phase02_processing.json` became `terrain_profiles.json` (format 2.0.0): GLO30, GEDTM30 and AW3D30 only. ASTER GDEM, generic profiles and register input numbers are gone from the terrain contract.
+- Lineaments moved into `terrain.process` (`"lineaments": {"source": ..., "min_length_m": 500}`), drafted from at least two hillshade illuminations into `<source>/lineaments.gpkg`.
+- Pinned register numbering is retired: every phase takes the inputs whose `primary_phase` names it; `input_register.phase_binding` is stripped from old documents on load. Buduunkhad's Phase 03 source set therefore follows the register (it now includes input 79 and not 8).
+- Phase-output audit (item 7 below): the evidence stack counts all IP lines as one line of evidence; `interpretation.sample-targets` no longer guesses ferric support rasters from the retired producer's file names and accepts ferric polygons without its index column (ferric polygons now come from outside, e.g. a future DPP product). `interpretation.prospect-ranking` and Phase 04 read registered evidence only; nothing to change.
+- Next after this branch: fiona to pyogrio, then Python 3.14.
+
+## Analyses, 15 Oct evening
+
+- **DDH-02 against the other team's ZN-26-DD12P**, `C:\MINING_PIPELINE_WORK\nergui_undur\ddh02_dd12p_section_20261015` (README, three figures, down-hole CSVs; magnetics from r5, the 29 Sep version kept in `with_29sep_magnetics`). DD12P lies 3-5 m from the surveyed ZN-L3 stations (its workbook says ~40 m); both holes aim at the same chargeability body about 50 m apart. The 29 Sep models stand on the ALOS PALSAR DEM, which is about 24 m below GEDTM30 (EGM2008) here; that is why the GPS, Baltic-77 and r5 heights all read ~25 m higher.
+- **ZN-L3 hypothesis test**, `C:\MINING_PIPELINE_WORK\nergui_undur\l3_hypothesis_20261015`: the 12 Oct L3 run's data fit equally well with DD12P's predicted 45 mV/V forced in below 205 m (Huber misfit 590 -> 593-595 after re-fitting the rest), so the L3 data neither require nor exclude the deep chargeability DD12P expects.
+- **Zuun 3-D view**, `C:\Users\anand.ts\Desktop\NerguiUndur_Zuun_View_20261015` (composer `C:\MINING_PIPELINE_WORK\nergui_undur\zuun_view_20261015\compose_view.py`): the 6 Oct view with the r5 magnetic bodies (drawn 26 m lower, on the ALOS ground) and drapes, DD12P as a planned hole, and model intervals and 10 m model profiles on DDH-02, DD12P and ZHDH2601.
+- **Local 3-D IP, ready for the owner to start**: lines ZN-L2-L4 at 25 m core cells (29 Sep used 50 m), `& 'C:\MINING_PIPELINE_WORK\nergui_undur\specs\start_zuun_ip_local3d_20261015.ps1'` in the owner's own PowerShell, from snapshot `zuun\dev\ip_local3d_20261015_src` (main 4aa5fe4). Run it when CI and other inversions are idle.
 ## Worktree `C:\Users\anand.ts\Downloads\mp-terrain` (15 Oct, not pushed)
 
 - Branch `feature/terrain-spectral-20261015`, commit 60bc35d: `terrain.process` takes `hillshade_<azimuth>` and `lrm_<radius>m` derivatives, computes neighbourhoods from the terrain beyond the licence (edge cells keep every derivative), and `hydrology.context_buffer_m` routes upstream ground. Licence run `nergui_undur\work\runs\nergui-terrain-full-20261015-v02`: 20 products, every derivative on all 196,275 licence cells, 177 drainage lines, 272 catchments (49 wholly inside). The `-20261015` folder without a suffix is a dry-run reservation, kept.
@@ -343,8 +360,8 @@ Source went from 118.8K to 109.1K lines.
 4. **Hold-out speed:** cache the fold-invariant sources and run the folds in parallel processes.
 5. **Lab assays:** when SGS results arrive, bring them in with the phases' CRM/blank/duplicate QC. Then join the trench SAMPLE ids too.
 6. **Raw integrity for operations:** Phase 00's raw check skips operations, including `drilling.calculate`.
-7. **Phase-output audit** before more cuts. Candidates: `interpretation.evidence-stack` (it double-counts IP lines), `interpretation.prospect-ranking`, `interpretation.sample-targets`, Phase 04.
-8. **Carried items:** the Qgis2threejs wrapper (unfinished draft), regenerating visual deliverables under colour policy 2.0, the magnetic hillshade aspect bug, and the Khetsuu Khutul Phase 10 magnetics gap.
+7. **Phase-output audit** - done 15 Oct on `chore/retire-legacy-20261015` (see the top of this file).
+8. **Carried items:** regenerating visual deliverables under colour policy 2.0, the magnetic hillshade aspect bug, and the Khetsuu Khutul Phase 10 magnetics gap.
 
 ## Owner decisions in force
 
