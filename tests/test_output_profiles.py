@@ -193,6 +193,53 @@ def test_aster_essentials_keep_themes_and_hide_intermediate_bands(tmp_path, monk
     assert any("band01.tif" in s for s in sources) == (profile == "technical")
 
 
+def test_technical_geological_mapping_styles_rasters_without_a_recorded_range(tmp_path):
+    import numpy as np
+    from rasterio.transform import from_origin
+    from shapely.geometry import box
+
+    from mining_pipeline.products import geological_mapping, qgis_project
+    from tests.helpers.rasters import write_raster
+
+    index = tmp_path / "spectral" / "SWIR_AlOH_Proxy.tif"
+    index.parent.mkdir()
+    write_raster(
+        index,
+        np.linspace(0.9, 1.3, 16, dtype="float32").reshape(4, 4),
+        crs="EPSG:32646",
+        transform=from_origin(500_000, 5_100_000, 30, 30),
+    )
+    polygon = gpd.GeoDataFrame(geometry=[box(500_000, 5_099_880, 500_120, 5_100_000)], crs=32646)  # ty: ignore[no-matching-overload]
+    evidence = {
+        "frames": {"licence_boundary": polygon},
+        "rasters": [
+            {"name": "SWIR AlOH proxy", "path": str(index), "group": "ASTER indices"},
+            {
+                "name": "ASTER VNIR QA bits",
+                "path": str(index),
+                "group": "ASTER quality",
+                "units": "bitfield",
+            },
+        ],
+    }
+
+    geological_mapping.write_delivery(
+        tmp_path,
+        evidence,
+        boundary=polygon,
+        project="Synthetic",
+        epsg=32646,
+        output_profile="technical",
+    )
+
+    assert any(
+        "SWIR_AlOH_Proxy.tif" in s for s in project_sources(tmp_path / "Geological_Mapping.qgz")
+    )
+    assert geological_mapping._raster_style(evidence["rasters"][1]) == qgis_project.gray_style(
+        0.0, 255.0
+    )
+
+
 def test_invalid_output_profile_is_rejected():
     with pytest.raises(ValueError):
         CampaignSettings(target_epsg=32649, output_profile="essentails")

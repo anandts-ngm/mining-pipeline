@@ -62,11 +62,7 @@ def write_delivery(
                 epsg=epsg,
                 group=item["group"],
                 visible=False,
-                raster_style=qgis_project.RasterStyle(kind="rgb")
-                if item.get("kind") == "rgb"
-                else qgis_project.pseudocolor_style(
-                    item["minimum"], item["maximum"], ramp="spectral", continuous_legend=True
-                ),
+                raster_style=_raster_style(item),
             )
         )
     qgis_project.write_layered_qgz(
@@ -76,6 +72,23 @@ def write_delivery(
         layers=layers,
         initial_extent=qgis_project.QgzExtent(*boundary.total_bounds),
     )
+
+
+def _raster_style(item) -> qgis_project.RasterStyle:
+    """Composites keep their colours, bit flags their codes; a quantity is stretched over its
+    recorded range, or over what the raster holds when no range was recorded."""
+
+    if item.get("kind") == "rgb":
+        return qgis_project.RasterStyle(kind="rgb")
+    if item.get("units") == "bitfield":
+        return qgis_project.gray_style(0.0, 255.0)
+    if "minimum" in item and "maximum" in item:
+        low, high = item["minimum"], item["maximum"]
+    else:
+        from mining_pipeline.core.spatial.raster_display import display_range
+
+        low, high = display_range(Path(item["path"]))
+    return qgis_project.pseudocolor_style(low, high, ramp="spectral", continuous_legend=True)
 
 
 def qgis_layers(package, frames, epsg):
