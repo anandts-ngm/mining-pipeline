@@ -953,26 +953,15 @@ def _safe_token(value: str) -> str:
 
 def _terrain_values(eastings, northings, frame, dem_path: Path | None, settings):
     values = np.full(len(eastings), np.nan, dtype=float)
-    epsg = settings.target_epsg
-    vertical_offset = float(settings.dem_vertical_offset_m or 0.0)
     if dem_path is not None and Path(dem_path).is_file():
-        import rasterio
-        from pyproj import Transformer
+        from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
 
-        with rasterio.open(dem_path) as dataset:
-            x, y = eastings, northings
-            if dataset.crs is not None and dataset.crs.to_epsg() != epsg:
-                transform = Transformer.from_crs(f"EPSG:{epsg}", dataset.crs, always_xy=True)
-                x, y = transform.transform(eastings, northings)
-            sampled = np.asarray(
-                [item[0] for item in dataset.sample(zip(x, y, strict=True))], dtype=float
-            )
-            invalid = ~np.isfinite(sampled)
-            if dataset.nodata is not None:
-                invalid |= np.isclose(sampled, dataset.nodata)
-            sampled[invalid] = np.nan
-            sampled[~invalid] += vertical_offset
-            values[:] = sampled
+        values[:] = RasterTerrain(
+            dem_path,
+            epsg=settings.target_epsg,
+            fallback=np.nan,
+            offset=float(settings.dem_vertical_offset_m or 0.0),
+        )(eastings, northings)
     missing = ~np.isfinite(values)
     if missing.any():
         from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]

@@ -1497,6 +1497,21 @@ def test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_hei
     assert scopes[0][1].attrs["observation_elevation_basis"].startswith("DEM terrain")
     assert skipped == ("GROUND-B02",)
 
+    # GEDTM30 stores decimetres as integers with a 0.1 scale; read raw, the walked sensor
+    # stood about 8.5 km above the ground.
+    scaled_path = tmp_path / "dem_decimetres.tif"
+    _write_test_raster(
+        scaled_path,
+        np.full((100, 20), 9500, dtype="int32"),
+        crs="EPSG:32649",
+        transform=from_origin(499_900.0, 5_502_200.0, 25.0, 25.0),
+        nodata=-2147483648,
+        scales=(0.1,),
+    )
+    scaled = ground_inversion_frame(observations, dem_path=scaled_path, settings=settings)
+    assert np.allclose(scaled["terrain_m"], 976.0)
+    assert np.allclose(scaled["gps_altitude_m"], 978.0)
+
 
 def test_an_inversion_with_no_qualifying_block_on_either_platform_says_so(tmp_path):
     from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
