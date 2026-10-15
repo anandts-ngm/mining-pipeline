@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
+from rasterio.windows import Window
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.scientific_contract import ScientificPrerequisiteError
@@ -291,7 +292,123 @@ def test_explicit_derivative_overrides_are_preserved_for_each_source(tmp_path):
         )
 
 
-@pytest.mark.parametrize("derivatives", [["unknown"], ["slope", "slope"]])
+def test_hillshade_directions_and_local_relief_radii_are_requested_by_name(tmp_path):
+    ged = _source(tmp_path, "ground", "GEDTM30", scale=0.1)
+    result = processing.process(
+        _spec(ged, derivatives=["hillshade_000", "hillshade_045", "lrm_60m"]),
+        tmp_path / "out",
+        base=tmp_path,
+    )
+
+    assert {item["name"] for item in result["products"]} == {
+        "ground:elevation",
+        "ground:hillshade_000",
+        "ground:hillshade_045",
+        "ground:lrm_60m",
+    }
+    with rasterio.open(_product(result, "ground:elevation")) as dataset:
+        elevation = read_elevation(dataset).filled(np.nan)
+    for azimuth in (0, 45):
+        with rasterio.open(_product(result, f"ground:hillshade_{azimuth:03d}")) as dataset:
+            expected = dem.hillshade(elevation, 30.0, 30.0, azimuth=azimuth)
+            assert dataset.read(1, masked=True)[4, 4] == pytest.approx(expected[4, 4], abs=1)
+    relief = _product(result, "ground:lrm_60m")
+    with rasterio.open(relief) as dataset:
+        # A plane equals its own neighbourhood mean wherever the whole window is observed.
+        assert dataset.read(1, masked=True)[4, 4] == pytest.approx(0.0, abs=1e-3)
+    contract = global_dem.read_terrain_contract(relief)
+    assert contract is not None
+    assert contract.quantities[0].name == "local_relief"
+
+
+def _inner_boundary(tmp_path):
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    path = tmp_path / "licence.gpkg"
+    frame = gpd.GeoDataFrame({"geometry": [box(600150, 5099550, 600450, 5099850)]})
+    frame = frame.set_crs("EPSG:32649")
+    assert frame is not None
+    frame.to_file(path, driver="GPKG")
+    return path
+
+
+def test_derivatives_near_a_boundary_read_the_terrain_beyond_it(tmp_path):
+    rows, columns = np.mgrid[:20, :20]
+    source = _source(tmp_path, "ground", "GEDTM30")
+    with rasterio.open(source["path"], "r+") as dataset:
+        bumpy = 900 + 3 * np.sin(columns / 2.0) * np.cos(rows / 3.0) + 0.1 * columns * 30
+        dataset.write(bumpy.astype("float32"), 1)
+    keys = ["slope", "lrm_90m"]
+    whole = processing.process(_spec(source, derivatives=keys), tmp_path / "whole", base=tmp_path)
+    cut = processing.process(
+        _spec(source, derivatives=keys, boundary=str(_inner_boundary(tmp_path))),
+        tmp_path / "cut",
+        base=tmp_path,
+    )
+
+    for key in keys:
+        with (
+            rasterio.open(_product(whole, f"ground:{key}")) as reference,
+            rasterio.open(_product(cut, f"ground:{key}")) as delivered,
+        ):
+            values = delivered.read(1, masked=True)
+            column, row = ~reference.transform * (delivered.transform.c, delivered.transform.f)
+            window = Window(round(column), round(row), delivered.width, delivered.height)  # ty: ignore[too-many-positional-arguments]
+            expected = reference.read(1, masked=True, window=window)
+            # Edge cells keep their derivative; only windows reaching the source's own masked
+            # cell lose it, exactly as in the uncut run.
+            assert np.array_equal(np.ma.getmaskarray(values), np.ma.getmaskarray(expected))
+            assert values[-1].count() == values.shape[1]
+            np.testing.assert_allclose(values.compressed(), expected.compressed(), atol=1e-4)
+
+
+def test_hydrology_routes_the_buffer_and_keeps_crossing_catchments_whole(tmp_path, monkeypatch):
+    import geopandas as gpd
+    from shapely.geometry import LineString, box
+
+    seen = {}
+
+    def routed(dem, workdir, *, wbt, params):
+        with rasterio.open(dem) as dataset:
+            seen["bounds"] = tuple(dataset.bounds)
+        line = LineString([(600000, 5099700), (600600, 5099700)])
+        crossing = box(600000, 5099600, 600300, 5099800)
+        outside = box(600000, 5099400, 600100, 5099450)
+        return tuple(
+            gpd.GeoDataFrame(columns).set_crs("EPSG:32649")
+            for columns in (
+                {"geometry": [line]},
+                {"geometry": [line]},
+                {"basin_id": [1, 2], "geometry": [crossing, outside]},
+            )
+        )
+
+    monkeypatch.setattr("mining_pipeline.core.terrain.hydrology.find_whitebox", lambda: object())
+    monkeypatch.setattr("mining_pipeline.core.terrain.hydrology.build_hydrology", routed)
+    source = _source(tmp_path, "ground", "GEDTM30")
+    result = processing.process(
+        _spec(
+            source,
+            derivatives=[],
+            boundary=str(_inner_boundary(tmp_path)),
+            hydrology={"source": "ground", "context_buffer_m": 120},
+        ),
+        tmp_path / "out",
+        base=tmp_path,
+    )
+
+    assert seen["bounds"] == (600030.0, 5099430.0, 600570.0, 5099970.0)
+    drainage = gpd.read_file(_product(result, "ground:drainage"))
+    assert drainage.total_bounds[[0, 2]].tolist() == [600150.0, 600450.0]
+    watersheds = gpd.read_file(_product(result, "ground:watersheds"))
+    assert watersheds["basin_id"].tolist() == [1]
+    assert watersheds["inside_fraction"].iloc[0] == pytest.approx(150 * 200 / (300 * 200))
+
+
+@pytest.mark.parametrize(
+    "derivatives", [["unknown"], ["slope", "slope"], ["hillshade_360"], ["lrm_5m"], ["lrm_15m"]]
+)
 def test_invalid_derivative_requests_fail_before_output_creation(tmp_path, derivatives):
     source = _source(tmp_path, "regional", "COPERNICUS_GLO30")
     with pytest.raises(ValueError):

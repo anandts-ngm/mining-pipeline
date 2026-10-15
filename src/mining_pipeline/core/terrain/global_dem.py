@@ -414,6 +414,7 @@ def read_terrain_contract(
         "hillshade_intensity": "1",
         "terrain_ruggedness": "m",
         "topographic_position_index": "m",
+        "local_relief": "m",
         "terrain_roughness": "m",
         "profile_curvature": "1/m",
         "plan_curvature": "1/m",
@@ -472,6 +473,8 @@ def derivative_quantity(key: str) -> str:
     return (
         "hillshade_intensity"
         if key.startswith("hillshade")
+        else "local_relief"
+        if key.startswith("lrm_")
         else {
             "slope": "slope_angle",
             "aspect": "aspect_angle",

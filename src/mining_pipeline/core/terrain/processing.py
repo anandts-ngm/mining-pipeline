@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import tempfile
 from itertools import combinations
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -30,15 +31,14 @@ from mining_pipeline.strict_json import dump_json, load_json
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$")]
 Positive = Annotated[float, Field(gt=0, allow_inf_nan=False)]
-Derivative = Literal[
-    "slope",
-    "aspect",
-    "hillshade_315",
-    "curvature_profile",
-    "curvature_plan",
-    "tpi",
-    "tri",
-    "roughness",
+#: A hillshade names its illumination azimuth in whole degrees (``hillshade_045``) and a local
+#: relief model its window radius in metres (``lrm_300m``), spelled as the terrain stack writes them.
+Derivative = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^(slope|aspect|curvature_profile|curvature_plan|tpi|tri|roughness"
+        r"|hillshade_(?:[0-2]\d\d|3[0-5]\d)|lrm_(?:0[1-9]|[1-9]\d+)m)$"
+    ),
 ]
 ROLES = {
     "COPERNICUS_GLO30": "regional_dsm",
@@ -105,6 +105,10 @@ class TerrainHydrology(_Spec):
     contour_resolution_m: Positive | None = None
     stream_threshold_cells: Annotated[int, Field(ge=1)] = 1000
     min_basin_area_ha: Annotated[float, Field(ge=0)] = 25.0
+    #: Source terrain routed beyond the delivered area, so streams and catchments that cross its
+    #: edge carry the ground draining into it. Contours and drainage are then cut to the area;
+    #: a catchment that reaches into it is kept whole with the fraction lying inside.
+    context_buffer_m: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 0.0
 
 
 class TerrainProcessing(_Spec):
@@ -250,7 +254,21 @@ def _raster_profile(crs, transform, width, height):
     }
 
 
-def _stage(source: Path, destination: Path, *, settings, resolution, boundary=None):
+def _area(settings, boundary, margin_m=0.0):
+    """The declared bounds and boundary's extent, widened by ``margin_m``; None covers the source."""
+
+    area = settings.bounds
+    if boundary is not None:
+        area = boundary.bounds if area is None else _intersect(area, boundary.bounds)
+    if area is None:
+        return None
+    left, bottom, right, top = area
+    return (left - margin_m, bottom - margin_m, right + margin_m, top + margin_m)
+
+
+def _stage(source: Path, destination: Path, *, settings, resolution, area=None, boundary=None):
+    """Warp ``source`` onto the grid over ``area`` and keep only cells inside ``boundary``."""
+
     with rasterio.open(source) as original:
         global_dem.validate_terrain_source(original)
         if original.crs is None or original.count != 1:
@@ -258,10 +276,8 @@ def _stage(source: Path, destination: Path, *, settings, resolution, boundary=No
         source_crs = CRS(original.crs)
         horizontal = source_crs.sub_crs_list[0] if source_crs.is_compound else source_crs
         bounds = transform_bounds(horizontal, settings.target_crs, *original.bounds, densify_pts=21)
-        if settings.bounds is not None:
-            bounds = _intersect(bounds, settings.bounds)
-        if boundary is not None:
-            bounds = _intersect(bounds, boundary.bounds)
+        if area is not None:
+            bounds = _intersect(bounds, area)
         transform, width, height = _grid(bounds, resolution)
         profile = _raster_profile(settings.target_crs, transform, width, height)
         with (
@@ -338,6 +354,37 @@ def _drone_qualification(metadata, *, native_resolution, supplied_resolution, ou
     }
 
 
+def _stack_options(keys):
+    """Hillshade azimuths and local-relief radii named by the requested derivatives."""
+
+    azimuths = tuple(float(key[10:]) for key in keys if key.startswith("hillshade_"))
+    radii = tuple(float(key[4:-1]) for key in keys if key.startswith("lrm_"))
+    return azimuths, radii
+
+
+def _output_resolution(
+    source: TerrainSource, settings: TerrainProcessing, profile: DemProcessingProfile
+) -> float:
+    resolution = source.resolution_m or (
+        profile.native_resolution_m
+        if source.product_id.startswith("DRONE_")
+        else settings.resolution_m
+    )
+    if resolution is None:
+        raise ScientificPrerequisiteError(f"{source.id}: no native terrain resolution is declared")
+    return resolution
+
+
+def _requested(source: TerrainSource, settings: TerrainProcessing) -> list[str] | None:
+    return source.derivatives if source.derivatives is not None else settings.derivatives
+
+
+def _method(key):
+    if key.startswith("lrm_"):
+        return f"Local relief: elevation minus its mean over a {key[4:-1]} m radius square window"
+    return f"Horn/Zevenbergen-Thorne terrain operator: {key}; complete observed neighbourhood"
+
+
 def _products(elevation, source, role, destinations):
     products = [
         {
@@ -355,12 +402,7 @@ def _products(elevation, source, role, destinations):
                 "curvature_plan", "plan_curvature"
             )
         )
-        global_dem.bind_terrain_derivative(
-            elevation,
-            path,
-            quantity=quantity,
-            method=f"Horn/Zevenbergen-Thorne terrain operator: {key}; complete observed neighbourhood",
-        )
+        global_dem.bind_terrain_derivative(elevation, path, quantity=quantity, method=_method(key))
         products.append(
             {
                 "name": f"{source.id}:{key}",
@@ -536,7 +578,9 @@ def _compare(comparison, records, output, base):
     }
 
 
-def _hydrology(request, records, output):
+def _hydrology(request, records, output, *, settings, boundary):
+    from shapely.geometry import box
+
     from mining_pipeline.core.terrain.hydrology import (
         HydrologyParams,
         build_hydrology,
@@ -551,8 +595,28 @@ def _hydrology(request, records, output):
             "reason": "WhiteboxTools is not provisioned; no download attempted",
         }, []
     folder = output / request.source / "hydrology"
-    params = HydrologyParams(**request.model_dump(exclude={"source"}))
-    frames = build_hydrology(Path(record["path"]), folder, wbt=tool, params=params)
+    params = HydrologyParams(**request.model_dump(exclude={"source", "context_buffer_m"}))
+    area = _area(settings, boundary)
+    dem, cut = Path(record["path"]), None
+    if request.context_buffer_m and area is not None:
+        folder.mkdir(parents=True, exist_ok=True)
+        dem = folder / "context_elevation.tif"
+        _stage(
+            Path(record["source"]),
+            dem,
+            settings=settings,
+            resolution=record["output_resolution_m"],
+            area=_area(settings, boundary, request.context_buffer_m),
+        )
+        cut = boundary if boundary is not None else box(*area)
+    frames = build_hydrology(dem, folder, wbt=tool, params=params)
+    if cut is not None:
+        contours, drainage, watersheds = frames
+        watersheds = watersheds[watersheds.intersects(cut)].copy()
+        watersheds["inside_fraction"] = (
+            watersheds.geometry.intersection(cut).area / watersheds.geometry.area
+        ).round(4)
+        frames = (contours.clip(cut), drainage.clip(cut), watersheds)
     products = []
     for name, frame in zip(("contours", "drainage", "watersheds"), frames, strict=True):
         path = folder / f"{name}.gpkg"
@@ -573,6 +637,48 @@ def _hydrology(request, records, output):
         "parameters": request.model_dump(mode="json"),
         "limitations": "Conditional DEM drainage; no field validation of catchments or connectivity.",
     }, products
+
+
+def _derive(source, record, keys, destinations, settings, boundary, base):
+    """Write the requested derivatives on the delivered elevation's cells.
+
+    When the delivered area is cut from a larger source, each neighbourhood is read from the
+    source's own terrain beyond the cut, so only cells whose window leaves the source itself
+    lose a derivative.
+    """
+
+    azimuths, radii = _stack_options(keys)
+    elevation = Path(record["path"])
+    area = _area(settings, boundary)
+    with tempfile.TemporaryDirectory(prefix="terrain-context-") as scratch:
+        surface, grid = elevation, None
+        if area is not None:
+            resolution = record["output_resolution_m"]
+            halo = drone_survey.terrain_stack_halo_cells(keys, resolution, lrm_radii_m=radii)
+            surface, grid = Path(scratch) / "context_elevation.tif", elevation
+            source_path = _resolve(source.path, base)
+            _stage(
+                source_path,
+                surface,
+                settings=settings,
+                resolution=resolution,
+                area=_area(settings, boundary, halo * resolution),
+            )
+            global_dem.bind_terrain_product(
+                source_path,
+                surface,
+                profile=_profile(source, record["source_declaration"]),
+                source_metadata=record["source_declaration"],
+                processing_parameters={"role": "neighbourhood context for derivatives"},
+            )
+        drone_survey.write_terrain_stack(
+            surface,
+            destinations,
+            azimuths=azimuths,
+            lrm_radii_m=radii,
+            workers=settings.workers,
+            grid=grid,
+        )
 
 
 def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
@@ -597,6 +703,15 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
         for c in comparisons
     ):
         raise ValueError("terrain comparisons must name two different declared sources")
+    for source in settings.sources:
+        resolution = _output_resolution(
+            source, settings, _profile(source, _declaration(source, base))
+        )
+        _, radii = _stack_options(_requested(source, settings) or ())
+        if any(radius < resolution for radius in radii):
+            raise ScientificPrerequisiteError(
+                f"{source.id}: a local relief radius must span at least one {resolution:g} m cell"
+            )
     source_files = source_paths(spec, base=base)
     boundary, boundary_files = None, ()
     if settings.boundary is not None:
@@ -625,14 +740,15 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
         folder = output / source.id
         folder.mkdir(exist_ok=True)
         elevation = folder / "elevation.tif"
-        resolution = source.resolution_m or (
-            profile.native_resolution_m
-            if source.product_id.startswith("DRONE_")
-            else settings.resolution_m
-        )
+        resolution = _output_resolution(source, settings, profile)
         source_path = _resolve(source.path, base)
         supplied = _stage(
-            source_path, elevation, settings=settings, resolution=resolution, boundary=boundary
+            source_path,
+            elevation,
+            settings=settings,
+            resolution=resolution,
+            area=_area(settings, boundary),
+            boundary=boundary,
         )
         global_dem.bind_terrain_product(
             source_path,
@@ -691,7 +807,7 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
     )
     for source in settings.sources:
         elevation = Path(records[source.id]["path"])
-        requested = source.derivatives if source.derivatives is not None else settings.derivatives
+        requested = _requested(source, settings)
         keys = (
             requested
             if requested is not None
@@ -705,9 +821,7 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
         )
         destinations = {key: elevation.parent / f"{key}.tif" for key in keys}
         if destinations:
-            drone_survey.write_terrain_stack(
-                elevation, destinations, azimuths=(315.0,), lrm_radii_m=(), workers=settings.workers
-            )
+            _derive(source, records[source.id], keys, destinations, settings, boundary, base)
         products.extend(_products(elevation, source, ROLES[source.product_id], destinations))
         records[source.id]["derivatives"] = list(keys)
     comparison_facts = []
@@ -722,7 +836,9 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
             )
     hydrology = None
     if settings.hydrology is not None:
-        hydrology, vectors = _hydrology(settings.hydrology, records, output)
+        hydrology, vectors = _hydrology(
+            settings.hydrology, records, output, settings=settings, boundary=boundary
+        )
         products.extend(vectors)
         if hydrology["status"] != "completed":
             limitations.append(hydrology["reason"])

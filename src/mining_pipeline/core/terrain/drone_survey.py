@@ -1217,6 +1217,41 @@ def terrain_stack_keys(
     )
 
 
+def terrain_stack_halo_cells(
+    keys,
+    cell: float,
+    *,
+    lrm_radii_m: tuple[float, ...] = LRM_RADII_M,
+    tpi_radius_m: float = TPI_RADIUS_M,
+) -> int:
+    """Cells of surrounding terrain the widest requested product reads, plus one."""
+
+    radii = [max(1, int(round(r / cell))) for r in lrm_radii_m if f"lrm_{int(r):02d}m" in keys]
+    tpi = max(1, int(round(tpi_radius_m / cell)))
+    return max([*radii, tpi if "tpi" in keys else 1]) + 1
+
+
+def _grid_offset(source: Any, target: Any) -> tuple[int, int]:
+    """Column and row of ``target``'s origin in ``source``; both grids must share one lattice."""
+
+    from pyproj import CRS
+
+    if (
+        CRS(source.crs) != CRS(target.crs)
+        or not all(math.isclose(a, b) for a, b in zip(source.res, target.res, strict=True))
+        or source.transform.b
+        or source.transform.d
+        or target.transform.b
+        or target.transform.d
+    ):
+        raise Phase05DataError("terrain context must share the delivered grid's CRS and cells")
+    column = (target.transform.c - source.transform.c) / source.res[0]
+    row = (source.transform.f - target.transform.f) / source.res[1]
+    if not all(math.isclose(value, round(value), abs_tol=1e-6) for value in (column, row)):
+        raise Phase05DataError("terrain context cells are not aligned with the delivered grid")
+    return int(round(column)), int(round(row))
+
+
 #: Set in each worker process by ``_open_terrain_source``. A window is 0.25 s of work and the
 #: source is a COG, so reopening it 2,856 times would spend real time re-reading headers.
 _TERRAIN_SOURCE: Any = None
@@ -1315,8 +1350,14 @@ def write_terrain_stack(
     lrm_radii_m: tuple[float, ...] = LRM_RADII_M,
     tpi_radius_m: float = TPI_RADIUS_M,
     workers: int | None = None,
+    grid: Path | None = None,
 ) -> tuple[Path, ...]:
     """Derive the structural terrain stack from one DEM in a single bounded-memory pass.
+
+    With ``grid``, the products are written on that elevation raster's cells and keep only its
+    valid cells, while every neighbourhood is read from ``source_dem``, a wider surface on the same
+    cell lattice. Cells near the edge of a delivered area then see the real terrain beyond it
+    instead of losing every product whose window crosses the edge.
 
     Every product is computed per block from a halo-padded read, so peak memory follows the block
     size rather than the mosaic: the Buduunkhad DEM is 208 Mpx, which no whole-array derivation
@@ -1338,18 +1379,24 @@ def write_terrain_stack(
       16.5 minutes one after another.
     """
 
+    from contextlib import nullcontext
+
+    import numpy as np
     import rasterio
     from rasterio.windows import Window
 
     source_dem = Path(source_dem)
     with (
         rasterio.open(source_dem) as source,
+        rasterio.open(grid) if grid is not None else nullcontext() as delivered,
         tempfile.TemporaryDirectory(prefix="p05-terrain-stack-") as temp,
     ):
         from mining_pipeline.core.terrain.global_dem import validate_terrain_source
 
         # Verify the parent once, rather than rehashing its entire payload for each window.
         validate_terrain_source(source)
+        target = source if delivered is None else delivered
+        column0, row0 = (0, 0) if delivered is None else _grid_offset(source, delivered)
         xres, yres = abs(float(source.res[0])), abs(float(source.res[1]))
         cell = (xres + yres) / 2.0
         lrm_px = {r: max(1, int(round(r / cell))) for r in lrm_radii_m}
@@ -1361,12 +1408,13 @@ def write_terrain_stack(
         keys = tuple(key for key in allowed if key in destinations)
         if not keys:
             return ()
-        radii = [pixels for radius, pixels in lrm_px.items() if f"lrm_{int(radius):02d}m" in keys]
-        halo = max([*radii, tpi_px if "tpi" in keys else 1]) + 1
+        halo = terrain_stack_halo_cells(
+            keys, cell, lrm_radii_m=lrm_radii_m, tpi_radius_m=tpi_radius_m
+        )
 
-        profile = source.profile.copy()
+        profile = target.profile.copy()
         profile.update(driver="GTiff", count=1)
-        _apply_tiling(profile, source.width, source.height)
+        _apply_tiling(profile, target.width, target.height)
         # ZSTD at its fastest level, because these are scratch: they are read once by the COG
         # conversion below and deleted with the temporary directory. DEFLATE here cost more time
         # than the derivation it was storing.
@@ -1374,10 +1422,13 @@ def write_terrain_stack(
         float_profile = dict(profile, dtype="float32", nodata=-9999.0, predictor=3, **scratch)
         shade_profile = dict(profile, dtype="uint8", nodata=0, **scratch)
 
-        windows = [window for _index, window in source.block_windows(1)]
+        windows = [window for _index, window in target.block_windows(1)]
         lrm_items = tuple(lrm_px.items())
         shared = (halo, xres, yres, tuple(azimuths), lrm_items, tpi_px, keys)
-        jobs = [((w.col_off, w.row_off, w.width, w.height), *shared) for w in windows]
+        # Each job reads the window's place in the source; the writer maps it back to the grid.
+        jobs = [
+            ((w.col_off + column0, w.row_off + row0, w.width, w.height), *shared) for w in windows
+        ]
         pool_size = min(vrt_mosaic.worker_count(workers), max(1, len(jobs)))
         from mining_pipeline.core.resource_budget import memory_limited_workers
 
@@ -1399,8 +1450,10 @@ def write_terrain_stack(
         try:
             for key, handle in handles.items():
                 handle.update_tags(
-                    source_raster_contract=raster_writers.source_contract(source),
-                    terrain_support="complete_neighborhood",
+                    source_raster_contract=raster_writers.source_contract(target),
+                    terrain_support="complete_neighborhood"
+                    if delivered is None
+                    else "complete_neighborhood_including_terrain_beyond_the_delivered_cells",
                     support_radius_pixels=support_radii.get(key, 1),
                 )
                 unit = (
@@ -1415,8 +1468,12 @@ def write_terrain_stack(
                 if unit:
                     handle.set_band_unit(1, unit)
             for bounds, arrays in _terrain_windows(source, source_dem, jobs, pool_size):
-                window = Window(*bounds)  # ty: ignore[too-many-positional-arguments]
+                column, row, width, height = bounds
+                window = Window(column - column0, row - row0, width, height)  # ty: ignore[too-many-positional-arguments]
+                outside = None if delivered is None else delivered.read_masks(1, window=window) == 0
                 for key, array in arrays.items():
+                    if outside is not None:
+                        array = np.ma.array(array, mask=np.ma.getmaskarray(array) | outside)
                     raster_writers.write_masked(handles[key], array, window=window)
                     valid_counts[key] += int(array.count())
             for key, handle in handles.items():

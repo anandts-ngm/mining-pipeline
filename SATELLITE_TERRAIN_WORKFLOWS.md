@@ -238,10 +238,26 @@ prerequisites explicitly.
 
 By default only the separately declared elevations and slope/hillshade on the
 preferred source are generated. Select additional `derivatives` globally or per
-source; supported names are `slope`, `hillshade_315`, `aspect`,
-`curvature_profile`, `curvature_plan`, `tpi`, `tri`, and `roughness`. `comparisons`
-are explicit in essentials mode. Use `profile: "all"` for all derivatives and
-default pairwise comparisons. Hydrology always requires an explicit request.
+source; supported names are `slope`, `aspect`, `curvature_profile`,
+`curvature_plan`, `tpi`, `tri`, `roughness`, `hillshade_<azimuth>` and
+`lrm_<radius>m`. A hillshade names its illumination azimuth in three whole-degree
+digits (`hillshade_000`, `hillshade_045`, `hillshade_315`); one azimuth hides
+lineaments parallel to it, so structural review uses several directions that are
+not 180 degrees apart. A local relief model names its window radius in metres
+(`lrm_150m`, `lrm_300m`): elevation minus its mean over that square window,
+positive on ridges and resistant units and negative in valleys and recessive units.
+The radius must span at least one output cell. `comparisons` are explicit in
+essentials mode. Use `profile: "all"` for the fixed derivatives with the 315-degree
+hillshade and default pairwise comparisons. Hydrology (contours, drainage lines
+and watersheds) always requires an explicit request.
+
+Derivatives are delivered on the masked elevation's cells, but each neighbourhood
+reads the source's own terrain beyond the bounds or boundary, so cells along the
+licence edge keep their slope, curvature and local relief. Only windows that leave
+the source itself, or reach its own missing cells, lose a value. Hydrology can do
+the same for upstream ground: `hydrology.context_buffer_m` routes flow over the
+source that far beyond the area, cuts contours and drainage to the area, and keeps
+each catchment that reaches into it whole, with its `inside_fraction`.
 
 For example, `derivatives: ["slope", "aspect"]` replaces the default derivative
 selection. An empty list requests elevation only. Elevation surfaces keep their
