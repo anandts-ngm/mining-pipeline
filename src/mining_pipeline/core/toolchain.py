@@ -32,7 +32,6 @@ class Capability:
 _EXECUTABLES = {
     "gdalwarp": ("gdalwarp.exe", "gdalwarp"),
     "gdalinfo": ("gdalinfo.exe", "gdalinfo"),
-    "pdal": ("pdal.exe", "pdal"),
     "qgis_process": (
         "qgis_process.exe",
         "qgis_process-qgis.bat",
@@ -58,10 +57,6 @@ def find_gdalinfo() -> Path | None:
             value = value / ("gdalinfo.exe" if os.name == "nt" else "gdalinfo")
         return value.resolve() if value.is_file() else None
     return find_executable("gdalinfo")
-
-
-def find_pdal() -> Path | None:
-    return find_executable("pdal", env_var="MINING_PIPELINE_PDAL_BIN")
 
 
 def find_qgis_process() -> Path | None:
@@ -140,7 +135,6 @@ def inventory() -> tuple[Tool, ...]:
     for name, finder in (
         ("qgis_process", find_qgis_process),
         ("gdalinfo", find_gdalinfo),
-        ("pdal", find_pdal),
     ):
         executable = finder()
         if executable is not None:
@@ -154,14 +148,8 @@ def capabilities() -> tuple[Capability, ...]:
     executable_tools = {tool.name: tool for tool in inventory()}
     qgis = executable_tools.get("qgis_process")
     gdal = executable_tools.get("gdalinfo")
-    pdal = executable_tools.get("pdal")
     raster_packages = _distribution_versions(("rasterio", "rioxarray", "xarray"))
     vector_packages = _distribution_versions(("geopandas", "shapely"))
-    cloudcompare = _find_named_executable(
-        ("CloudCompare.exe", "CloudCompare"),
-        ("C:/Program Files/CloudCompare*/CloudCompare.exe",),
-    )
-    odm_version, odm_location = _nodeodm_status()
     gpkg = _geopackage_status()
     rows = [
         _executable_capability("QGIS", "GIS environment throughout 01-11", "Core", qgis),
@@ -186,22 +174,6 @@ def capabilities() -> tuple[Capability, ...]:
             "Core",
             "available" if len(vector_packages) == 2 else "partial",
             "; ".join(vector_packages),
-        ),
-        _executable_capability("PDAL", "LiDAR pipeline in Phase 05", "Core", pdal),
-        Capability(
-            "CloudCompare",
-            "point-cloud/3D QA",
-            "High",
-            "available" if cloudcompare else "not installed",
-            location=str(cloudcompare or ""),
-        ),
-        Capability(
-            "OpenDroneMap",
-            "photogrammetry processing when raw photographs exist",
-            "High",
-            "available" if odm_version else "service unavailable",
-            odm_version,
-            odm_location,
         ),
         Capability(
             "QField",
@@ -316,21 +288,6 @@ def _find_named_executable(names: tuple[str, ...], patterns: tuple[str, ...]) ->
         relative = str(value.relative_to(root)) if value.anchor else pattern
         candidates.extend(path for path in root.glob(relative) if path.is_file())
     return max(candidates, key=_natural_path_key).resolve() if candidates else None
-
-
-def _nodeodm_status() -> tuple[str, str]:
-    import json
-    import urllib.error
-    import urllib.request
-
-    endpoint = os.environ.get("MINING_PIPELINE_NODEODM_URL", "http://127.0.0.1:3000/info")
-    try:
-        with urllib.request.urlopen(endpoint, timeout=1.0) as response:  # noqa: S310 - local status probe
-            payload = json.load(response)
-        version = str(payload.get("version") or payload.get("engineVersion") or "available")
-        return version, endpoint
-    except (OSError, RuntimeError, ValueError, urllib.error.URLError):
-        return "", endpoint
 
 
 def _installed_bin_directories() -> tuple[Path, ...]:

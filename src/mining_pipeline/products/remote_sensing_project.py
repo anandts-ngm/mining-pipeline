@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from mining_pipeline.core.spatial import vector_io
-from mining_pipeline.core.terrain.drone_survey import display_range
+from mining_pipeline.core.spatial.raster_display import display_range
 from mining_pipeline.core.terrain.global_dem import (
     is_retired_terrain,
     read_terrain_contract,

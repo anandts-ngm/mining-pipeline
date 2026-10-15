@@ -57,7 +57,7 @@ retained regardless of whether they are loaded into the essentials project.
 | Regional terrain | Copernicus GLO-30 | DSM, EGM2008, native sampling and source masks |
 | Modelled ground and geomorphology | GEDTM30 | Estimated DTM, EGM2008, calibration and model qualifications |
 | Independent elevation comparison | ALOS AW3D30 | Optical-stereo DSM, EGM96; compare only after resolving the vertical reference |
-| Local fine-scale terrain | Qualified drone DTM/DSM | Actual sampling, surface meaning, vertical datum and independent checkpoint accuracy |
+| Local fine-scale terrain | Drone DTM/DSM from the drone photogrammetry pipeline, adopted by Phase 05 and not processed here | The producer's terrain manifest: sampling, frame, vertical datum, checks and hashes |
 
 All spectral sources use `ScientificDatasetContract` and `SpectralProcessing`.
 Physical quantities are explicit: temperature cannot substitute for emissivity,
@@ -265,9 +265,7 @@ declared DSM/DTM meaning even when one serves as a fallback for visual context.
 
 AW3D30 and other cross-datum comparisons require a verified, hashed offset record
 covering the comparison's CRS and extent. Without it, the comparison is blocked.
-A datum offset is not inferred from the mean DSM–DTM difference. Drone preference
-requires finer effective support, a declared datum and independent checkpoint
-accuracy meeting the declared limits. `dem.illumination_cosine` computes local
+A datum offset is not inferred from the mean DSM–DTM difference. `dem.illumination_cosine` computes local
 solar incidence; it does not claim an atmospheric correction, reflectance
 correction or cast-shadow model.
 

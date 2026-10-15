@@ -14,7 +14,6 @@
   ],
   "paths": {
     "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
-    "phase05_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.2 UAV Surveys/2.2.3 LiDAR — Zenmuse L3/02. Processing & QA-QC/2026/Sant Uul/N1-N9/06. Working Outputs",
     "phase11_magnetic_source": [
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection/Sant_Uul/260802",
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection/Sant_Uul/260803",
@@ -33,21 +32,15 @@
     "phase08_pxrf_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/04_Geochemistry/02_pXRF/NU26_XRF_нэгдсэн_үр_дүн20260804.xlsx",
     "phase09_journal_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/04_Geochemistry/01_Sample_Master/NU26_all_sampling.xlsx",
     "phase09_lab_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/04_Geochemistry/03_Laboratory",
-    "phase09_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Sant Uul/Legacy integrated geochemistry package",
-    "phase05_ortho_preview_sources": {
-      "L": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.2 UAV Surveys/2.2.3 LiDAR — Zenmuse L3/02. Processing & QA-QC/2026/Sant Uul/N1-N9/07. Orthomosaic Previews/sant_overview.tif"
-    }
+    "phase09_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Sant Uul/Legacy integrated geochemistry package"
   },
   "phase05_survey": {
-    "ortho_compression": "JPEG",
-    "ortho_quality": 90,
     "block_pattern": "^N(\\d+)$",
     "expected_block_count": 9,
     "block_range": [
       1,
       9
-    ],
-    "final_dem_prefix": "03_"
+    ]
   },
   "boundary": {
     "input_no": 6

@@ -234,22 +234,12 @@ class PathsConfig(BaseModel):
     #: Acquired historical/recon GPX or GIS field material used by Phase 03 for source-material
     #: observations, executed routes, and explicitly labelled mineral occurrences.
     phase03_field_source: Path | None = None
+    #: A terrain delivery of the drone photogrammetry pipeline: the folder holding its
+    #: ``terrain_manifest.json``. Phase 05 adopts those products; it processes no drone data.
     phase05_source: Path | None = None
-    phase05_processed_ortho_root: Path | None = None
-    phase05_ortho_preview_sources: dict[str, Path] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def _validate_ortho_sources(self) -> Self:
-        if self.phase05_ortho_preview_sources and self.phase05_processed_ortho_root is not None:
-            raise ValueError("select ortho_preview_sources or processed_ortho_root, not both")
-        for name in self.phase05_ortho_preview_sources:
-            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name):
-                raise ValueError("ortho preview names must be safe alphanumeric layer identifiers")
-        if len({str(p).casefold() for p in self.phase05_ortho_preview_sources.values()}) != len(
-            self.phase05_ortho_preview_sources
-        ):
-            raise ValueError("ortho preview sources must be distinct")
-        return self
+    #: The drone photogrammetry pipeline's full-resolution visual mosaic (a GeoTIFF), shown with
+    #: the adopted terrain. Optional.
+    phase05_imagery: Path | None = None
 
     #: The QField sync archives, and nothing else.
     phase06_capture_source: Path | None = None
@@ -467,28 +457,23 @@ class GeoreferencedMapConfig(BaseModel):
 
 
 class Phase05SurveyConfig(BaseModel):
-    """How one project's acquired drone campaign is laid out on disk.
+    """Which drone blocks belong to this project, checked against a delivered terrain manifest.
 
-    Exploration areas are flown and exported differently: Buduunkhad delivers B-numbered blocks
-    under a numbered ``2. Processed`` tree with a supplied full-area DEM mosaic, while Sant delivers
-    N-numbered groups directly under the campaign root with no mosaic. The defaults reproduce the
-    Buduunkhad layout so a project that says nothing about Phase 05 behaves exactly as before.
+    The drone photogrammetry pipeline names each block after its export, and a licence's zones
+    share one block numbering, so a delivery can carry blocks of another zone.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    #: Regex matching a block directory name; group 1 must capture the block number.
+    #: Regex matching a block identifier; group 1 must capture the block number.
     block_pattern: str = r"^B(\d+)(?:_|$)"
-    #: Blocks the campaign is expected to contain. ``None`` means "however many are present".
+    #: Blocks the delivery is expected to contain. ``None`` means "however many are present".
     expected_block_count: int | None = None
     #: Inclusive block numbers this zone owns, as ``[first, last]``. ``None`` accepts any.
     #:
     #: Nergui Undur numbers its blocks once across the whole licence and then divides them between
-    #: nine zones - 1-9 sant, 10-24 urtiin_gol, 25-31 kheseg_uul, and so on - while each zone keeps
-    #: its own directory. Numbering that spans zones and directories that do not means a pattern
-    #: alone cannot tell whose block a directory is: ``^N(\d+)$`` matches N10 just as readily under
-    #: sant as under urtiin_gol. Stating the range makes a misfiled block a failure rather than a
-    #: silently adopted one.
+    #: nine zones - 1-9 sant, 10-24 urtiin_gol, 25-31 kheseg_uul, and so on. Stating the range makes
+    #: a block of another zone a failure rather than a silently adopted one.
     block_range: tuple[int, int] | None = None
 
     @field_validator("block_range")
@@ -497,48 +482,6 @@ class Phase05SurveyConfig(BaseModel):
         if value is not None and value[0] > value[1]:
             raise ValueError(f"block_range must be ascending, got {value}")
         return value
-
-    #: Directory-name prefixes inside the processed tree. ``original_exports`` may be absent when
-    #: block directories sit directly in the processed root.
-    original_exports_prefix: str = "01_"
-    colour_ortho_prefix: str = "02_"
-    ortho_compression: Literal["DEFLATE", "ZSTD", "JPEG"] = "DEFLATE"
-    ortho_quality: int = Field(default=90, ge=1, le=100)
-    terrain_workers: int | None = Field(default=None, ge=1)
-    final_dem_prefix: str = "03_"
-    #: Resolution of the full-area orthomosaic, in metres. The per-block orthos remain the master
-    #: detail source; merging them at the delivered ~1.7 cm would produce an 80 GB raster nobody
-    #: opens, so the full-area product is a coarser context layer that records its own resampling.
-    ortho_preview_resolution_m: float = 0.10
-    #: Resolution of the full-area surface model, in metres. Built on the terrain grid so the two
-    #: subtract directly into an object-height model.
-    surface_resolution_m: float = 0.50
-    #: Cell size for the DTM and DSM gridded from each block's point cloud, in metres. At the
-    #: campaign's ~130 points/m2 a 0.5 m cell averages roughly 32 returns, and 0.25 m remains well
-    #: supported if finer micro-relief is wanted.
-    terrain_grid_resolution_m: float = 0.5
-    #: Legacy opt-in mirror for gridded DTM/DSM files. Disabled so configured acquisition sources
-    #: remain immutable; sealed run artifacts are the authoritative derived products.
-    write_terrain_to_campaign: bool = False
-    #: Contour interval for the drone terrain, in metres.
-    #:
-    #: The temptation is to match the interval to the grid — the DTM resolves 0.5 m, so contour
-    #: every metre. That reads the survey's precision as if it were relief worth drawing. Over
-    #: this campaign's 559 m of relief a 1 m interval is 558 levels traced through rutting and
-    #: scrub, which took over an hour and would have produced roughly ten million vertices: a
-    #: layer that is slower to open than to re-derive. 5 m gives about 110 levels, the density a
-    #: 1:5,000 sheet is drawn at, and the full-resolution DTM remains in the deliverable for
-    #: anything that actually needs 0.5 m.
-    contour_interval_m: float = 5.0
-    #: Cell size the contours are traced on, in metres. Coarsening the surface first is what makes
-    #: the lines smooth rather than merely fewer; flow routing still uses the native grid.
-    contour_resolution_m: float = 2.0
-    #: Cells that must drain through a pixel before it is called a channel. At 0.5 m this is an
-    #: area threshold: 40,000 cells is 1 ha. Phase 02's 1,000 would be 250 m² here and would render
-    #: every rill as a stream.
-    drainage_threshold_cells: int = 40_000
-    #: Smallest watershed retained, in hectares.
-    min_basin_area_ha: float = 1.0
 
     @property
     def block_regex(self) -> re.Pattern[str]:
@@ -780,7 +723,7 @@ class ProjectConfig(BaseModel):
 
     @property
     def phase05_source_root(self) -> Path | None:
-        """Read-only acquired drone/LiDAR campaign selected for Phase 05."""
+        """The drone photogrammetry pipeline's terrain delivery adopted by Phase 05."""
 
         if self.paths.phase05_source is not None:
             return Path(self.paths.phase05_source).expanduser()
@@ -824,16 +767,9 @@ class ProjectConfig(BaseModel):
         return tuple(Path(value).expanduser() for value in self.paths.phase07_lab_sources)
 
     @property
-    def phase05_processed_ortho_root(self) -> Path | None:
-        path = self.paths.phase05_processed_ortho_root
+    def phase05_imagery(self) -> Path | None:
+        path = self.paths.phase05_imagery
         return self._resolve(path.expanduser()) if path is not None else None
-
-    @property
-    def phase05_ortho_preview_sources(self) -> dict[str, Path]:
-        return {
-            name: self._resolve(path.expanduser())
-            for name, path in self.paths.phase05_ortho_preview_sources.items()
-        }
 
     @property
     def phase08_journal_root(self) -> Path | None:

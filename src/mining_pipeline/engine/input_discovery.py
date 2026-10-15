@@ -10,11 +10,8 @@ from mining_pipeline.core.datasets import paths, raw_guard
 from mining_pipeline.core.geochemistry import assay_lab, orientation_geochem, rock_sampling
 from mining_pipeline.core.geology import field_mapping
 from mining_pipeline.core.interpretation import processed_geophysics
-from mining_pipeline.core.terrain import drone_survey
 from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
 from mining_pipeline.phases.base import Phase
-
-_IGNORED_CAMPAIGN_NAMES = frozenset({"desktop.ini", "thumbs.db", ".ds_store"})
 
 
 def phase_input_candidates(
@@ -57,27 +54,9 @@ def phase_input_candidates(
             )
         )
     elif phase.id == "05":
-        previews = config.phase05_ortho_preview_sources
-        candidates.extend(
-            _campaign_candidates(config.phase05_source_root, include_orthos=not previews)
-        )
-        for name, path in previews.items():
-            candidates.extend(_exact_candidate(f"phase05_ortho_preview:{name}", path))
-        if config.phase05_processed_ortho_root is not None:
-            processed_root = config.phase05_processed_ortho_root
-            found = drone_survey.processed_ortho_files(processed_root)
-            if found:
-                for path in found:
-                    candidates.extend(_exact_candidate("phase05_processed_orthos", path))
-            else:
-                candidates.append(
-                    InputCandidate(
-                        source_key="phase05_processed_orthos",
-                        configured_path=str(processed_root),
-                        status=InputStatus.MISSING,
-                        reason="configured directory contains no processed orthomosaic inputs",
-                    )
-                )
+        candidates.extend(_dpp_terrain_candidates(config.phase05_source_root))
+        if config.phase05_imagery is not None:
+            candidates.extend(_exact_candidate("phase05_dpp_imagery", config.phase05_imagery))
     elif phase.id == "06":
         candidates.extend(
             _directory_candidates(
@@ -333,14 +312,22 @@ def _georeference_candidates(config: ProjectConfig) -> list[InputCandidate]:
     return candidates
 
 
-def _campaign_candidates(root: Path | None, *, include_orthos: bool = True) -> list[InputCandidate]:
-    return _directory_candidates(
-        "phase05_campaign",
-        root,
-        selected=lambda path: path.name.casefold() not in _IGNORED_CAMPAIGN_NAMES,
-        selection_reason="operating-system metadata is not a survey input",
-        considered=lambda path: include_orthos or not drone_survey.is_campaign_ortho(path),
-    )
+def _dpp_terrain_candidates(root: Path | None) -> list[InputCandidate]:
+    """A DPP terrain delivery's manifest and the products it lists, and nothing else."""
+
+    from mining_pipeline.core.terrain import dpp_delivery
+
+    if root is None:
+        return []
+    manifest = dpp_delivery.manifest_path(root)
+    candidates = _exact_candidate("phase05_dpp_terrain", manifest)
+    try:
+        delivery = dpp_delivery.read_delivery(root)
+    except dpp_delivery.DeliveryError:
+        return candidates
+    for path in dpp_delivery.product_files(delivery, root).values():
+        candidates.extend(_exact_candidate("phase05_dpp_terrain", path))
+    return candidates
 
 
 def _directory_candidates(

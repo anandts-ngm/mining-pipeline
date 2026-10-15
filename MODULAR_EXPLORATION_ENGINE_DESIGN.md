@@ -155,6 +155,8 @@ Derive slope, aspect, hillshade and curvature from each qualified surface separa
 
 ### Detailed outcrop and trench modelling in Phase 05
 
+Superseded in part, 2026-10-15: this pipeline no longer processes drone data. The drone photogrammetry pipeline produces the drone terrain, imagery and their drafts, and Phase 05 adopts its verified terrain delivery unchanged. The quality requirements below now apply to that producer's products.
+
 Design decision: **detailed outcrop and trench surface modelling belongs to the existing Phase 05 LiDAR/drone capability**, focused on the selected prospect areas. Use qualified UAV LiDAR as the local 3D source, with UAV photogrammetry where appropriate for surface reconstruction, orthomosaics and texture. Keep classified ground terrain, exposed outcrop/trench surfaces and vegetation/structure returns distinguishable in the canonical products.
 
 Prefer centimetre-scale imagery ground sample distance (GSD) when the acquisition and required detail support it. GSD is an imagery sampling specification; verify geometric accuracy separately using suitable surveyed control and independent checkpoints, as described in [USGS UAS calibration guidance](https://pubs.usgs.gov/publication/ofr20231033/full). For LiDAR, record point/pulse density and spacing, classification, occlusion/coverage and independently assessed horizontal/vertical accuracy; these are distinct quality quantities in the [USGS Lidar Base Specification](https://www.usgs.gov/ngp-standards-and-specifications/lidar-base-specification-online). Choose mesh/grid spacing from actual observation support and the task's accuracy requirements.

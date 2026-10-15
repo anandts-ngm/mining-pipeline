@@ -11,7 +11,7 @@ from rasterio.warp import transform
 from shapely.geometry import Point, Polygon, box
 
 from mining_pipeline.core.spatial import crs, raster_writers, vector_io
-from mining_pipeline.core.terrain import dem, drone_survey, hydrology
+from mining_pipeline.core.terrain import dem, hydrology
 from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
 
 
@@ -92,7 +92,7 @@ def test_geographic_transform_roundtrip():
     assert vector_io.to_target_crs(result, 4326).geometry.iloc[0].x == pytest.approx(111)
 
 
-@pytest.mark.parametrize("operation", ["clip", "reproject", "cog", "subset", "plain"])
+@pytest.mark.parametrize("operation", ["clip", "reproject", "cog", "subset"])
 def test_raster_transforms_preserve_calibration_and_metadata(tmp_path, operation):
     source = _scaled(tmp_path / "source.tif")
     output = tmp_path / "output.tif"
@@ -103,12 +103,10 @@ def test_raster_transforms_preserve_calibration_and_metadata(tmp_path, operation
         crs.reproject_raster(source, output, 32649, resampling="nearest")
     elif operation == "cog":
         raster_writers.write_cog(source, output, compress="DEFLATE")
-    elif operation == "subset":
+    else:
         output = source
         raster_writers.subset_cog_bands(output, [2, 1])
         bands = (2, 1)
-    else:
-        drone_survey.write_plain_copy(source, output)
     _assert_metadata(output, bands)
     with rasterio.open(output) as ds:
         for index in ds.indexes:
@@ -161,43 +159,6 @@ def test_dem_derivative_uses_physical_elevation(tmp_path):
         assert ds.read(1)[3, 3] == pytest.approx(np.degrees(np.arctan(0.01)), rel=1e-6)
 
 
-def test_object_height_uses_physical_values_and_rejects_shifted_grid(tmp_path):
-    surface = _scaled(tmp_path / "surface.tif", offset=1010, scale=0.2, count=1)
-    terrain = _scaled(tmp_path / "terrain.tif", count=1)
-    output = tmp_path / "height.tif"
-    drone_survey.write_object_height(surface, terrain, output)
-    with rasterio.open(output) as ds:
-        assert ds.read(1)[0, 1] == pytest.approx(10.1)
-        assert ds.units == ("m",)
-        assert ds.scales == (1,)
-    shifted = _scaled(tmp_path / "shifted.tif", x=500010, count=1)
-    with pytest.raises(drone_survey.Phase05DataError, match="grid"):
-        drone_survey.write_object_height(surface, shifted, tmp_path / "bad.tif")
-
-
-def test_mosaic_preserves_calibration_masks_and_uncovered_gap(tmp_path):
-    first = _scaled(tmp_path / "first.tif", count=1)
-    second = _scaled(tmp_path / "second.tif", x=500150, count=1)
-    sources = tuple(drone_survey.inspect_raster(path, tmp_path) for path in (first, second))
-    output = tmp_path / "mosaic.tif"
-    drone_survey.build_mosaic(sources, output, target_epsg=32649)
-    _assert_metadata(output, (1,))
-    with rasterio.open(output) as ds:
-        band = ds.read(1, masked=True)
-        assert band.mask[:, 12:15].all()
-        assert band.mask[4:6, 4:6].all()
-        assert not band.mask[0, 0]
-        assert band[0, 0] == 0
-
-
-def test_mosaic_rejects_incompatible_calibration(tmp_path):
-    first = _scaled(tmp_path / "first.tif", count=1)
-    second = _scaled(tmp_path / "second.tif", x=500150, scale=0.2, count=1)
-    sources = tuple(drone_survey.inspect_raster(path, tmp_path) for path in (first, second))
-    with pytest.raises(ValueError, match="calibration"):
-        drone_survey.build_mosaic(sources, tmp_path / "mosaic.tif", target_epsg=32649)
-
-
 def test_reproject_retains_compound_vertical_crs_without_changing_heights(tmp_path):
     from pyproj import CRS
     from pyproj.crs import CompoundCRS
@@ -227,23 +188,6 @@ def test_explicit_mask_overrides_nodata_value_during_reproject(tmp_path):
         assert not band.mask[0, 0]
         assert band[0, 0] == 0
         assert band.mask[4, 4]
-
-
-def test_mosaic_does_not_attribute_second_source_to_first_hash(tmp_path):
-    first = _scaled(tmp_path / "first.tif", count=1)
-    second = _scaled(tmp_path / "second.tif", x=500150, count=1)
-    with rasterio.open(second, "r+") as ds:
-        ds.update_tags(source_hash="second-source")
-    sources = tuple(drone_survey.inspect_raster(path, tmp_path) for path in (first, second))
-    output = tmp_path / "mosaic.tif"
-    drone_survey.build_mosaic(sources, output, target_epsg=32649)
-    with rasterio.open(output) as ds:
-        assert "source_hash" not in ds.tags()
-        lineage = json.loads(ds.tags()["mosaic_sources"])
-        assert [item["metadata"]["0"][""]["source_hash"] for item in lineage] == [
-            "fixture-source",
-            "second-source",
-        ]
 
 
 def test_cog_archive_is_restored_by_subsequent_clip(tmp_path):
@@ -316,38 +260,6 @@ def test_hydrology_keeps_bounded_failure_diagnostics_and_restores_sdk(tmp_path, 
     assert "child failure 0\n" not in str(caught.value)
     assert sdk.verbose is False
     assert sdk.default_callback is print
-
-
-def test_mosaic_retains_later_explicitly_valid_nodata_code(tmp_path):
-    first = _scaled(tmp_path / "first.tif", mask=False, count=1)
-    second = _scaled(tmp_path / "second.tif", x=500150, count=1)
-    with rasterio.open(first, "r+") as ds:
-        ds.nodata = 0
-    sources = tuple(drone_survey.inspect_raster(path, tmp_path) for path in (first, second))
-    output = tmp_path / "mosaic.tif"
-    drone_survey.build_mosaic(sources, output, target_epsg=32649)
-    with rasterio.open(output) as ds:
-        band = ds.read(1, masked=True)
-        assert band.mask[0, 0]
-        assert not band.mask[0, 15]
-        assert band[0, 15] == 0
-
-
-def test_mosaic_preserves_valid_values_when_sources_use_different_nodata(tmp_path):
-    first = _scaled(tmp_path / "first.tif", mask=False, count=1)
-    second = _scaled(tmp_path / "second.tif", x=500150, mask=False, count=1)
-    with rasterio.open(first, "r+") as ds:
-        ds.nodata = 0
-    with rasterio.open(second, "r+") as ds:
-        ds.nodata = -9999
-    sources = tuple(drone_survey.inspect_raster(path, tmp_path) for path in (first, second))
-    output = tmp_path / "mosaic.tif"
-    drone_survey.build_mosaic(sources, output, target_epsg=32649)
-    with rasterio.open(output) as ds:
-        band = ds.read(1, masked=True)
-        assert band.mask[0, 0]
-        assert not band.mask[0, 15]
-        assert band[0, 15] == 0
 
 
 @pytest.mark.parametrize("operation", ["clip", "reproject"])

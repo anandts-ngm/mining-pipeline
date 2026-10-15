@@ -89,8 +89,6 @@ class DemProcessingProfile(BaseModel):
         "GEDTM30",
         "ALOS_AW3D30",
         "ASTER_GDEM",
-        "DRONE_DTM",
-        "DRONE_DSM",
         "unknown",
     ] = "unknown"
     surface_type: Literal["DSM", "DTM", "estimated_DTM", "unknown"] = "unknown"
@@ -124,11 +122,7 @@ class DemProcessingProfile(BaseModel):
             raise ValueError(
                 "global terrain product requires its declared surface model, datum and 30 m nominal native support"
             )
-        if self.product_id.startswith("DRONE_") and (
-            self.surface_type != self.product_id.removeprefix("DRONE_")
-            or self.native_resolution_m is None
-        ):
-            raise ValueError("drone terrain requires its declared surface type and native support")
+
         parameters = (
             self.contour_interval_m,
             self.stream_threshold_cells,

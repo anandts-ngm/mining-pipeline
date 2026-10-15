@@ -35,7 +35,6 @@ dependencies = [
     "geopandas>=0.14",
     "pyogrio>=0.7",
     "rasterio>=1.3",
-    "laspy>=2.7,<3",
     "harmonica==0.7.0",
     "xarray>=2024.1",
     "xrft>=1.0.1,<2",
@@ -53,8 +52,6 @@ visualization = ["pyvista==0.48.4", "vtk==9.6.2"]
 dem = ["whitebox>=2.3", "scikit-image>=0.22"]
 documents = ["pypdfium2>=4.30,<6", "Pillow>=10,<13"]
 core-photos = ["Pillow>=10,<13"]
-# LAS/LAZ header and CRS inspection is core; decoding compressed points needs lazrs.
-pointcloud = ["lazrs>=0.8,<0.9"]
 gpu = [
     "cupy-cuda13x==14.2.0; (platform_system == 'Windows' or platform_system == 'Linux') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
     "cuda-pathfinder==1.8.3; (platform_system == 'Windows' or platform_system == 'Linux') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
@@ -89,8 +86,6 @@ dev = [
     # end users can still select the narrower runtime extras above.
     "Pillow>=10,<13",
     "scikit-image>=0.22",
-    "laspy>=2.7,<3",
-    "lazrs>=0.8,<0.9",
     # Keep CLI, CI, and editor diagnostics deterministic.
     "ruff==0.15.22",
     # ty is pre-1.0 and fast-moving; pin it exactly so a routine ty release cannot

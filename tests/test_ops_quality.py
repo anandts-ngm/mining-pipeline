@@ -11,6 +11,7 @@ from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.engine.workflows.operations import resolve_operation
 from mining_pipeline.phases.base import RunContext
+from tests.helpers.terrain_operation import terrain_operation
 
 
 def _previous_run(work):
@@ -105,19 +106,18 @@ def test_operation_writes_pass_and_domain_qualifications_stay_pending(project, m
 def test_required_operation_outputs_must_be_written_by_the_operation(
     project, monkeypatch, pattern, expected
 ):
-    from mining_pipeline.products import ortho_previews
+    from mining_pipeline.core.terrain import processing
 
     cfg, register, work = project
 
-    def write_package(sources, output, **_kwargs):
-        output.mkdir(parents=True)
-        (output / "preview.tif").write_bytes(b"preview")
-        return [str(output / "preview.tif")]
+    def process(_spec, output, **_kwargs):
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "elevation.tif").write_bytes(b"elevation")
+        return {"products": [], "sources": [], "comparisons": [], "limitations": []}
 
-    monkeypatch.setattr(ortho_previews, "write_package", write_package)
-    path = work / "operation.json"
-    path.write_text(json.dumps({"inputs": {"sources": {}}}))
-    operation = resolve_operation("terrain.previews", path)
+    monkeypatch.setattr(processing, "process", process)
+    path = terrain_operation(work, cfg.target_epsg)
+    operation = resolve_operation("terrain.process", path)
     operation.bind_context(cfg, register)
     operation.operation = replace(operation.operation, required_outputs=(pattern,))
     ctx = _context(cfg, register, operation)

@@ -527,10 +527,10 @@ def drone_dtm_layer(
 
     import os
 
-    from mining_pipeline.core.terrain import drone_survey
+    from mining_pipeline.core.spatial.raster_display import display_range
     from mining_pipeline.products import qgis_project
 
-    minimum, maximum = drone_survey.display_range(terrain)
+    minimum, maximum = display_range(terrain)
     return qgis_project.QgzLayer(
         DRONE_DTM_LAYER,
         os.path.relpath(terrain, project_path.parent).replace("\\", "/"),

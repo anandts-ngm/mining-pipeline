@@ -6,10 +6,7 @@ from importlib import import_module
 import numpy as np
 import pandas as pd
 import pytest
-import rasterio
 from pydantic import ValidationError
-from rasterio.enums import ColorInterp
-from rasterio.transform import from_origin
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
@@ -18,7 +15,6 @@ from mining_pipeline.engine.phase_registry import SCIENTIFIC_OPERATIONS, phase_s
 from mining_pipeline.engine.workflows.operations import resolve_operation
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.products.scene_assets import write_scene_document
-from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _invocation(work, identifier, document, cfg, register):
@@ -51,9 +47,11 @@ def test_registered_scientific_entrypoints_exist(specification):
 def test_operation_invocation_rejects_ignored_inputs_and_fields(project):
     cfg, register, work = project
     with pytest.raises(ValidationError, match="Extra inputs"):
-        _invocation(work, "terrain.previews", {"render": True}, cfg, register)
+        _invocation(work, "interpretation.fractionation", {"render": True}, cfg, register)
     with pytest.raises(ValueError, match="unknown inputs"):
-        _invocation(work, "terrain.previews", {"inputs": {"source": "wrong"}}, cfg, register)
+        _invocation(
+            work, "interpretation.fractionation", {"inputs": {"source": "wrong"}}, cfg, register
+        )
     for retired in ("magnetics.retired-report", "ip.plan"):
         with pytest.raises(ValueError, match="unknown scientific workflow"):
             _invocation(work, retired, {}, cfg, register)
@@ -61,67 +59,9 @@ def test_operation_invocation_rejects_ignored_inputs_and_fields(project):
         _invocation(work, "drilling.calculate", {}, cfg, register)
 
 
-def test_real_preview_operation_preserves_pixels_and_records_resolved_spec(project):
-    cfg, register, work = project
-    source = work / "camera" / "overview.tif"
-    source.parent.mkdir()
-    data = np.full((4, 24, 24), 255, dtype="uint8")
-    data[:3, 12:] = 0
-    data[3, :6, :6] = 0
-    _write_test_raster(
-        source,
-        width=24,
-        height=24,
-        count=4,
-        dtype="uint8",
-        crs=f"EPSG:{cfg.target_epsg}",
-        transform=from_origin(314000, 5096000, 0.5, 0.5),
-        photometric="RGB",
-        alpha="YES",
-        values=data,
-        colorinterp=(
-            ColorInterp.red,
-            ColorInterp.green,
-            ColorInterp.blue,
-            ColorInterp.alpha,
-        ),
-    )
-    original = sha256_file(source)
-    operation = _invocation(
-        work,
-        "terrain.previews",
-        {
-            "inputs": {"sources": {"L": "camera/overview.tif"}},
-            "parameters": {"compress": "DEFLATE"},
-        },
-        cfg,
-        register,
-    )
-    assert {item.path for item in operation.input_candidates()} == {operation.spec_path, source}
-    assert operation.required_predecessors == operation.optional_predecessors == frozenset()
-    ctx = _context(cfg, register, operation)
-    result = operation.run(ctx)
-    assert operation.qaqc(ctx).passed
-    output = ctx.phase_dir(operation.id) / "scientific"
-    product = next(output.glob("*.tif"))
-    with rasterio.open(source) as original_raster, rasterio.open(product) as delivered:
-        np.testing.assert_array_equal(original_raster.read(), delivered.read())
-        np.testing.assert_array_equal(original_raster.dataset_mask(), delivered.dataset_mask())
-        assert original_raster.transform == delivered.transform
-        assert original_raster.crs == delivered.crs
-    assert sha256_file(source) == original
-    recorded = json.loads((output / "Operation_Spec.json").read_text())
-    assert recorded["resolved_inputs"]["sources"] == {"L": str(source)}
-    assert recorded["parameters"] == {"compress": "DEFLATE"}
-    assert (output / "Operation_Invocation.json").read_bytes() == operation.spec_path.read_bytes()
-    assert recorded["spec_sha256"] == sha256_file(operation.spec_path)
-    assert set(result.outputs) == {path for path in output.rglob("*") if path.is_file()}
-    assert result.facts["result"]["sources"] == ["L"]
-
-
 def test_dry_operation_creates_no_scientific_outputs(project):
     cfg, register, work = project
-    operation = _invocation(work, "terrain.previews", {}, cfg, register)
+    operation = _invocation(work, "interpretation.fractionation", {}, cfg, register)
     ctx = _context(cfg, register, operation, dry_run=True)
     assert operation.run(ctx).status == "dry-run"
     assert not ctx.phase_dir(operation.id).exists()

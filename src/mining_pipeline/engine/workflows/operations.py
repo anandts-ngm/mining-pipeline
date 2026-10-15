@@ -540,8 +540,6 @@ class OperationPhase(Phase):
                 self.inputs.setdefault("boundary", boundary)
             if "dem" in self.operation.input_keys:
                 self.inputs.setdefault("dem", dem)
-        if identifier == "terrain.previews":
-            self.inputs.setdefault("sources", config.phase05_ortho_preview_sources)
         if identifier == "magnetics.process":
             self.historical_sources = _module(
                 "core.drilling.historical_workings"
@@ -1190,15 +1188,6 @@ def _execute(operation, ctx, output):
             location_sources=operation.paths("location_sources"),
             **params,
         )
-    if identifier == "interpretation.ferric-oxide":
-        paths = [
-            member
-            for path in operation.paths("ortho_paths")
-            for member in (sorted(path.rglob("*_ORTHO_MASTER.tif")) if path.is_dir() else [path])
-        ]
-        return function(
-            paths, output, data_prefix=cfg.data_prefix, target_epsg=cfg.target_epsg, **params
-        )
     if identifier == "interpretation.sample-targets":
         values = {
             key: operation.path(key, optional=True)
@@ -1437,13 +1426,4 @@ def _execute(operation, ctx, output):
             "files and carry their own qualifications; nothing was recomputed.",
             "limitations": [f"{name} was not supplied and is absent." for name in project.missing],
         }
-    if identifier == "terrain.previews":
-        sources = {
-            key: _resolve(value, operation.spec_path.parent)
-            for key, value in operation.inputs.get("sources", {}).items()
-        }
-        paths = function(
-            sources, output, target_epsg=cfg.target_epsg, prefix=cfg.data_prefix, **params
-        )
-        return {"sources": list(sources), "outputs": paths}
     raise ValueError(f"operation adapter is missing: {identifier}")

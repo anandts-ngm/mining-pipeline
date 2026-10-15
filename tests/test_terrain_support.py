@@ -8,10 +8,9 @@ import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
-from shapely.geometry import Point
 
 from mining_pipeline.core import lineaments
-from mining_pipeline.core.terrain import dem, drone_survey
+from mining_pipeline.core.terrain import dem, stack
 from tests.helpers.rasters import write_raster
 
 
@@ -122,10 +121,10 @@ def test_dark_hillshade_zero_survives_public_writers(kind, tmp_path):
     else:
         destinations = {
             key: tmp_path / f"{key}.tif"
-            for key in drone_survey.terrain_stack_keys(azimuths=(315.0,), lrm_radii_m=(2.0,))
+            for key in stack.terrain_stack_keys(azimuths=(315.0,), lrm_radii_m=(2.0,))
         }
         destinations["hillshade_315"] = shade
-        drone_survey.write_terrain_stack(
+        stack.write_terrain_stack(
             source, destinations, azimuths=(315.0,), lrm_radii_m=(2.0,), workers=1
         )
     with rasterio.open(shade) as reader:
@@ -197,13 +196,13 @@ def test_public_d8_is_unfilled_and_labels_unknown_catchment_support(tmp_path):
 
 def test_terrain_stack_is_invariant_to_tiling_with_holes_and_worker_count(tmp_path):
     values, valid = _plane()
-    keys = drone_survey.terrain_stack_keys(azimuths=(0.0, 90.0), lrm_radii_m=(2.0, 5.0))
+    keys = stack.terrain_stack_keys(azimuths=(0.0, 90.0), lrm_radii_m=(2.0, 5.0))
     previous = None
     for block, workers in ((16, 1), (32, 1), (16, 2)):
         label = f"{block}-{workers}"
         source = _raster(tmp_path / f"dem-{label}.tif", values, valid=valid, block=block)
         destinations = {key: tmp_path / label / f"{key}.tif" for key in keys}
-        drone_survey.write_terrain_stack(
+        stack.write_terrain_stack(
             source,
             destinations,
             azimuths=(0.0, 90.0),
@@ -264,32 +263,3 @@ def test_unsupported_strong_edge_cannot_seed_a_supported_weak_lineament(tmp_path
     # is confined to the unsupported top neighborhood. The right step is strong.
     assert not support[15:140, 55:65].any()
     assert (support[20:130, 115:125] == 2).any()
-
-
-@pytest.mark.parametrize("steep_patch", [False, True])
-def test_missing_terrain_does_not_create_outcrop_candidates(steep_patch, tmp_path):
-    values, valid = _plane()
-    if steep_patch:
-        rows, cols = np.mgrid[:48, :64]
-        values[8:17, 44:59] = (1000 + 2.0 * cols + 0.2 * rows)[8:17, 44:59]
-    source = _raster(tmp_path / "dem.tif", values, valid=valid)
-    keys = drone_survey.terrain_stack_keys(azimuths=(315.0,), lrm_radii_m=(2.0,))
-    destinations = {key: tmp_path / f"{key}.tif" for key in keys}
-    drone_survey.write_terrain_stack(
-        source, destinations, azimuths=(315.0,), lrm_radii_m=(2.0,), workers=1
-    )
-    height = _raster(tmp_path / "height.tif", np.zeros(values.shape, dtype="float32"))
-    candidates = drone_survey.draft_outcrop_candidates(
-        destinations["slope"],
-        destinations["roughness"],
-        height,
-        target_epsg=32649,
-        min_slope_deg=30,
-        min_area_m2=1,
-    )
-    if steep_patch:
-        assert candidates.geometry.covers(Point(500050.5, 5499987.5)).any()
-        assert candidates.total_bounds[0] >= 500043
-        assert candidates.total_bounds[2] <= 500060
-    else:
-        assert candidates.empty

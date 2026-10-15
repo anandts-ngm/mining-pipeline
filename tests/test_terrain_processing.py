@@ -33,7 +33,7 @@ def _source(tmp_path, identifier, product, *, offset=0.0, scale=1.0, resolution=
         units="m",
         mask=mask,
     )
-    surface, datum = global_dem.PRODUCTS.get(product, (product.removeprefix("DRONE_"), "EGM2008"))
+    surface, datum = global_dem.PRODUCTS[product]
     return {
         "id": identifier,
         "path": str(path),
@@ -128,30 +128,6 @@ def test_comparison_applies_only_the_verified_hashed_datum_offset(tmp_path):
     verification.write_text("changed", encoding="utf8")
     with pytest.raises(ValueError, match="verification changed"):
         processing.source_paths(spec, base=tmp_path)
-
-
-@pytest.mark.parametrize("qualified", [False, True])
-def test_fine_drone_grid_needs_independent_controls_before_it_is_preferred(tmp_path, qualified):
-    drone = _source(tmp_path, "local", "DRONE_DTM", resolution=1.0)
-    if qualified:
-        report = tmp_path / "controls.txt"
-        report.write_text("independent surveyed checkpoints", encoding="utf8")
-        drone["declaration"]["control"] = {
-            "status": "pass",
-            "independent_checkpoints": 5,
-            "horizontal_rmse_m": 0.2,
-            "vertical_rmse_m": 0.15,
-            "maximum_horizontal_rmse_m": 0.5,
-            "maximum_vertical_rmse_m": 0.3,
-            "report_path": str(report),
-            "report_sha256": sha256_file(report),
-        }
-    result = processing.process(_spec(drone), tmp_path / "out", base=tmp_path)
-    assert result["preferred_local_sources"] == (["local"] if qualified else [])
-    assert result["sources"][0]["output_resolution_m"] == 1.0
-    contract = global_dem.read_terrain_contract(_product(result, "local:elevation"))
-    assert contract is not None
-    assert contract.spatial.native_resolution == (1.0, 1.0)
 
 
 @pytest.mark.parametrize(

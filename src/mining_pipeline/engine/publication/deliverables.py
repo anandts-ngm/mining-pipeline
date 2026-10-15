@@ -103,26 +103,6 @@ def crs_of(path: Path) -> str | None:
                     return None
                 epsg = _horizontal_epsg(raster.crs)
                 return f"EPSG:{epsg}" if epsg else str(raster.crs)
-        if suffix in {".las", ".laz"}:
-            from mining_pipeline.core.terrain import drone_survey
-
-            try:
-                import laspy
-
-                with laspy.open(long_path(path)) as reader:
-                    crs = reader.header.parse_crs()
-                if crs is not None:
-                    epsg = _horizontal_epsg(crs)
-                    if epsg:
-                        return f"EPSG:{epsg}"
-                    authority = crs.to_authority()
-                    return f"{authority[0]}:{authority[1]}" if authority else str(crs)
-            except ImportError:
-                pass
-            metadata = drone_survey.inspect_las(path, path.parent)
-            if metadata.open_status != "pass":
-                return None
-            return metadata.crs_authority
         if suffix == ".parquet":
             import geopandas as gpd
 
@@ -204,12 +184,6 @@ def readability_findings(files: list[CollectedFile]) -> list[str]:
                     raise OSError("PDF has no pages")
                 for page in pdf.pages:
                     _ = page.mediabox
-            elif suffix in {".las", ".laz"}:
-                from mining_pipeline.core.terrain import drone_survey
-
-                metadata = drone_survey.inspect_las(path, path.parent)
-                if metadata.open_status != "pass":
-                    raise OSError(metadata.error or "point-cloud header is unreadable")
             elif suffix == ".parquet":
                 import pyarrow.parquet as parquet
 

@@ -24,11 +24,7 @@
     "phase08_geochem_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/01. Inputs & Submissions/03. Original Laboratory Results & Certificates/SGS/2025",
     "phase11_magnetic_source": [
       "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II"
-    ],
-    "phase05_source": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/1. Geological Data Acquisition/2. Remote Sensing/2.2 UAV Surveys/2.2.2 LiDAR — Zenmuse L2",
-    "phase05_ortho_preview_sources": {
-      "L2": "C:/MINING_PIPELINE_INPUTS/khetsuu_khutul/1. Geological Data Acquisition/2. Remote Sensing/2.2 UAV Surveys/2.2.2 LiDAR — Zenmuse L2/02. Processing & QA-QC/2026/Whole Area/KH-UAV-L2-2026/Display Previews/khkh_l2_overview.tif"
-    }
+    ]
   },
   "input_register": {
     "path": "config/khetsuu_khutul_register.csv",
@@ -131,9 +127,6 @@
   },
   "phase05_survey": {
     "block_pattern": "^Khetsuu hutul_B(\\d+)",
-    "expected_block_count": 73,
-    "ortho_compression": "JPEG",
-    "ortho_quality": 90,
-    "terrain_workers": 6
+    "expected_block_count": 73
   }
 }

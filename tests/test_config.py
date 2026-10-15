@@ -35,7 +35,6 @@ def test_config_loads(project):
     assert config.register_prefix == "XV-023222_Buduunkhad"
     assert config.boundary.input_no == 8
     assert config.boundary.buffers_m == [500, 1000, 5000, 10000, 20000, 25000]
-    assert config.phase05_survey.write_terrain_to_campaign is False
     current_dump = config.model_dump(context={"config_serialization_version": "v2"})
     assert current_dump["schema_version"] == CURRENT_CONFIG_SCHEMA_VERSION
 
@@ -184,11 +183,6 @@ def test_config_rejects_unknown_top_level_and_nested_keys(project):
     value["boundary"]["buffers_metres"] = [500]
     with pytest.raises(ValidationError, match="buffers_metres"):
         type(config).model_validate(value)
-
-
-def test_phase05_campaign_mirror_remains_explicitly_configurable():
-    configured = Phase05SurveyConfig.model_validate({"write_terrain_to_campaign": True})
-    assert configured.write_terrain_to_campaign is True
 
 
 def test_register_is_complete(project):
@@ -502,18 +496,16 @@ def test_block_range_must_be_ascending():
 
     from pydantic import ValidationError
 
-    from mining_pipeline.config import Phase05SurveyConfig
-
     assert Phase05SurveyConfig(block_range=(10, 24)).block_range == (10, 24)
     assert Phase05SurveyConfig().block_range is None
     with pytest.raises(ValidationError, match="ascending"):
         Phase05SurveyConfig(block_range=(24, 10))
 
 
-def test_ortho_paths_resolve_from_project_base(project):
+def test_drone_imagery_path_resolves_from_project_base(project):
     config, _register, _work = project
-    config.paths.phase05_ortho_preview_sources = {"L": Path("imagery/overview.tif")}
-    assert config.phase05_ortho_preview_sources == {"L": config.base_dir / "imagery/overview.tif"}
+    config.paths.phase05_imagery = Path("imagery/visual_mosaic.tif")
+    assert config.phase05_imagery == config.base_dir / "imagery/visual_mosaic.tif"
 
 
 def test_current_schema_documents_are_not_rewritten_on_load(project):

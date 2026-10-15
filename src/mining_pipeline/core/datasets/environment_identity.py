@@ -20,8 +20,6 @@ _DISTRIBUTIONS = (
     "geopandas",
     "h5py",
     "harmonica",
-    "laspy",
-    "lazrs",
     "matplotlib",
     "mkl",
     "numba",

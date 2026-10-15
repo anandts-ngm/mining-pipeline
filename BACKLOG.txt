@@ -82,6 +82,15 @@ most of the rest builds up between the geology scene and the first scalar fit an
 attributed. Profile it (allocation snapshot at the start of run_inversions) before the
 next whole-area run on a 32 GB machine.
 
+Open, 2026-10-15: drone products are the drone photogrammetry pipeline's
+------------------------------------------------------------------------
+Phase 05 adopts DPP's terrain_manifest.json and no longer processes drone data. Requested of
+DPP (sent to its session for the owner): a field QGIS project with the DTM as 3-D terrain and
+an optional Phase 04 prospect overlay; a block register; the drone handoff report; ferric-oxide
+staining from harmonised orthophotos (formerly interpretation.ferric-oxide); an imagery
+manifest so imagery is adopted by manifest rather than by path; per-zone deliveries; optionally
+an independent point audit. No area config names a DPP delivery yet.
+
 P1: Target-volume cutoff excludes structural alternatives before design search
 -----------------------------------------------------------------------------
 Location: engine/workflows/drill_targeting.py, designs; designs.maximum_regions.

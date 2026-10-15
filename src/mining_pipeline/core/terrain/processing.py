@@ -26,7 +26,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
 )
 from mining_pipeline.core.methodology import DemProcessingProfile, load_phase02_processing_contract
 from mining_pipeline.core.spatial import raster_writers
-from mining_pipeline.core.terrain import drone_survey, global_dem
+from mining_pipeline.core.terrain import global_dem, stack
 from mining_pipeline.strict_json import dump_json, load_json
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$")]
@@ -44,8 +44,6 @@ ROLES = {
     "COPERNICUS_GLO30": "regional_dsm",
     "GEDTM30": "modelled_ground_geomorphology",
     "ALOS_AW3D30": "independent_comparison",
-    "DRONE_DTM": "local_ground",
-    "DRONE_DSM": "local_surface",
 }
 LIMITATION = (
     "Terrain supports geomorphology and placement; it is not mineralisation evidence. "
@@ -68,7 +66,7 @@ class _Spec(BaseModel):
 class TerrainSource(_Spec):
     id: Identifier
     path: Path
-    product_id: Literal["COPERNICUS_GLO30", "GEDTM30", "ALOS_AW3D30", "DRONE_DTM", "DRONE_DSM"]
+    product_id: Literal["COPERNICUS_GLO30", "GEDTM30", "ALOS_AW3D30"]
     declaration: dict[str, Any] | Path
     resolution_m: Positive | None = None
     derivatives: list[Derivative] | None = None
@@ -165,12 +163,6 @@ def source_paths(spec: dict, *, base: Path) -> tuple[Path, ...]:
             if sha256_file(related) != asset["sha256"]:
                 raise ValueError("terrain related source changed")
             found.append(related)
-        control = metadata.get("control", {})
-        if control.get("report_path"):
-            report = _resolve(control["report_path"], base)
-            if sha256_file(report) != control.get("report_sha256"):
-                raise ValueError("drone control report changed or has no declared hash")
-            found.append(report)
     for comparison in settings.comparisons or ():
         if comparison.vertical_offset:
             evidence = comparison.vertical_offset
@@ -189,30 +181,11 @@ def source_paths(spec: dict, *, base: Path) -> tuple[Path, ...]:
     return tuple(dict.fromkeys(found))
 
 
-def _profile(source: TerrainSource, metadata: dict) -> DemProcessingProfile:
-    if source.product_id in global_dem.PRODUCTS:
-        return next(
-            profile
-            for profile in load_phase02_processing_contract().dem_profiles
-            if profile.product_id == source.product_id
-        )
-    if not metadata.get("product_version") or not metadata.get("source_record_locator"):
-        raise ScientificPrerequisiteError("drone terrain needs source version and record locator")
-    if metadata.get("elevation_unit") != "m":
-        raise ScientificPrerequisiteError("drone elevation declaration must use metres")
-    return DemProcessingProfile(
-        profile_id=f"{source.product_id.lower()}-declared-v1",
-        product_id=source.product_id,
-        surface_type=metadata["surface_type"],
-        native_resolution_m=metadata["native_resolution_m"],
-        nominal_resolution_m=metadata["native_resolution_m"],
-        vertical_datum=metadata.get("vertical_datum", "unknown"),
-        source_qualification="Drone source retains its declared support, controls and vertical datum.",
-        clip_buffer_m=1,
-        raster_derivatives=True,
-        vector_hydrology=False,
-        sink_treatment="not-applied",
-        rationale="Local terrain products do not replace regional or independent terrain sources.",
+def _profile(source: TerrainSource) -> DemProcessingProfile:
+    return next(
+        profile
+        for profile in load_phase02_processing_contract().dem_profiles
+        if profile.product_id == source.product_id
     )
 
 
@@ -322,38 +295,6 @@ def _stage(source: Path, destination: Path, *, settings, resolution, area=None, 
         return tuple(float(np.linalg.norm(projected[i] - projected[0])) for i in (1, 2))
 
 
-def _drone_qualification(metadata, *, native_resolution, supplied_resolution, output_resolution):
-    control = metadata.get("control", {})
-    reasons = []
-    if metadata.get("vertical_datum") in {None, "unknown", "unrecorded"}:
-        reasons.append("drone vertical datum is unresolved")
-    if control.get("status") != "pass" or not control.get("report_path"):
-        reasons.append("independent drone control validation is unavailable")
-    if (
-        not isinstance(control.get("independent_checkpoints"), int)
-        or control["independent_checkpoints"] < 3
-    ):
-        reasons.append("at least three independent surveyed checkpoints are required")
-    for axis in ("horizontal", "vertical"):
-        measured, limit = control.get(f"{axis}_rmse_m"), control.get(f"maximum_{axis}_rmse_m")
-        if (
-            not all(
-                isinstance(v, int | float) and math.isfinite(v) and v >= 0
-                for v in (measured, limit)
-            )
-            or measured > limit
-        ):
-            reasons.append(f"{axis} control RMSE does not meet a declared acceptance bound")
-    support = max(native_resolution, *supplied_resolution, output_resolution)
-    if support >= 30:
-        reasons.append("drone source does not provide finer than 30 m support on this output grid")
-    return {
-        "preferred_for_local_features": not reasons,
-        "effective_support_m": support,
-        "limitations": reasons,
-    }
-
-
 def _stack_options(keys):
     """Hillshade azimuths and local-relief radii named by the requested derivatives."""
 
@@ -362,17 +303,8 @@ def _stack_options(keys):
     return azimuths, radii
 
 
-def _output_resolution(
-    source: TerrainSource, settings: TerrainProcessing, profile: DemProcessingProfile
-) -> float:
-    resolution = source.resolution_m or (
-        profile.native_resolution_m
-        if source.product_id.startswith("DRONE_")
-        else settings.resolution_m
-    )
-    if resolution is None:
-        raise ScientificPrerequisiteError(f"{source.id}: no native terrain resolution is declared")
-    return resolution
+def _output_resolution(source: TerrainSource, settings: TerrainProcessing) -> float:
+    return source.resolution_m or settings.resolution_m
 
 
 def _requested(source: TerrainSource, settings: TerrainProcessing) -> list[str] | None:
@@ -654,7 +586,7 @@ def _derive(source, record, keys, destinations, settings, boundary, base):
         surface, grid = elevation, None
         if area is not None:
             resolution = record["output_resolution_m"]
-            halo = drone_survey.terrain_stack_halo_cells(keys, resolution, lrm_radii_m=radii)
+            halo = stack.terrain_stack_halo_cells(keys, resolution, lrm_radii_m=radii)
             surface, grid = Path(scratch) / "context_elevation.tif", elevation
             source_path = _resolve(source.path, base)
             _stage(
@@ -667,11 +599,11 @@ def _derive(source, record, keys, destinations, settings, boundary, base):
             global_dem.bind_terrain_product(
                 source_path,
                 surface,
-                profile=_profile(source, record["source_declaration"]),
+                profile=_profile(source),
                 source_metadata=record["source_declaration"],
                 processing_parameters={"role": "neighbourhood context for derivatives"},
             )
-        drone_survey.write_terrain_stack(
+        stack.write_terrain_stack(
             surface,
             destinations,
             azimuths=azimuths,
@@ -704,9 +636,7 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
     ):
         raise ValueError("terrain comparisons must name two different declared sources")
     for source in settings.sources:
-        resolution = _output_resolution(
-            source, settings, _profile(source, _declaration(source, base))
-        )
+        resolution = _output_resolution(source, settings)
         _, radii = _stack_options(_requested(source, settings) or ())
         if any(radius < resolution for radius in radii):
             raise ScientificPrerequisiteError(
@@ -736,11 +666,11 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
     products, records, limitations = [], {}, [LIMITATION]
     for source in settings.sources:
         metadata = _declaration(source, base)
-        profile = _profile(source, metadata)
+        profile = _profile(source)
         folder = output / source.id
         folder.mkdir(exist_ok=True)
         elevation = folder / "elevation.tif"
-        resolution = _output_resolution(source, settings, profile)
+        resolution = _output_resolution(source, settings)
         source_path = _resolve(source.path, base)
         supplied = _stage(
             source_path,
@@ -780,27 +710,11 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
             "output_resolution_m": resolution,
             "source_declaration": metadata,
         }
-        if source.product_id.startswith("DRONE_"):
-            records[source.id]["local_qualification"] = _drone_qualification(
-                metadata,
-                native_resolution=profile.native_resolution_m,
-                supplied_resolution=supplied,
-                output_resolution=resolution,
-            )
-    priority = {
-        "GEDTM30": 1,
-        "COPERNICUS_GLO30": 2,
-        "ALOS_AW3D30": 3,
-        "DRONE_DTM": 4,
-        "DRONE_DSM": 5,
-    }
+    priority = {"GEDTM30": 1, "COPERNICUS_GLO30": 2, "ALOS_AW3D30": 3}
     primary = min(
         records,
         key=lambda key: (
-            0
-            if records[key]["product_id"] == "DRONE_DTM"
-            and records[key].get("local_qualification", {}).get("preferred_for_local_features")
-            else priority[records[key]["product_id"]],
+            priority[records[key]["product_id"]],
             records[key]["output_resolution_m"],
             key,
         ),
@@ -812,7 +726,7 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
             requested
             if requested is not None
             else (
-                list(drone_survey.terrain_stack_keys(azimuths=(315.0,), lrm_radii_m=()))
+                list(stack.terrain_stack_keys(azimuths=(315.0,), lrm_radii_m=()))
                 if settings.profile == "all"
                 else ["slope", "hillshade_315"]
                 if source.id == primary
@@ -849,11 +763,6 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
         "sources": list(records.values()),
         "comparisons": comparison_facts,
         "hydrology": hydrology,
-        "preferred_local_sources": [
-            key
-            for key, value in records.items()
-            if value.get("local_qualification", {}).get("preferred_for_local_features")
-        ],
         "limitations": limitations,
     }
     (output / "Terrain_Processing.json").write_text(dump_json(result), encoding="utf8")

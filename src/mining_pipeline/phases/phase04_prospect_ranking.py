@@ -1638,7 +1638,7 @@ class Phase04ProspectRanking(Phase):
 
         import rasterio
 
-        from mining_pipeline.core.terrain.drone_survey import display_range
+        from mining_pipeline.core.spatial.raster_display import display_range
         from mining_pipeline.products import qgis_project
 
         source_dir = pdir / "01_Evidence_Overlay" / "Registered_Geochemistry_Rasters"
@@ -1679,7 +1679,7 @@ class Phase04ProspectRanking(Phase):
         enough for a drone to see anything. Fitted planes and strike/dip belong to Phase 05.
         """
 
-        from mining_pipeline.core.terrain.drone_survey import display_range
+        from mining_pipeline.core.spatial.raster_display import display_range
         from mining_pipeline.products import qgis_project
         from mining_pipeline.products.geology_synthesis import phase02_raster_support
 

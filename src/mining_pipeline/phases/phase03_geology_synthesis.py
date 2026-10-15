@@ -1614,7 +1614,7 @@ class Phase03GeologySynthesis(Phase):
         implies subsurface shape.
         """
 
-        from mining_pipeline.core.terrain.drone_survey import display_range
+        from mining_pipeline.core.spatial.raster_display import display_range
         from mining_pipeline.products import qgis_project
 
         phase02 = ctx.optional_phase_dir("02")

@@ -129,7 +129,7 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         "Phase05DroneLidar",
         PhaseImplementation.AUTOMATED,
         optional_predecessors=frozenset({"04"}),
-        external_sources=("phase05_campaign",),
+        external_sources=("phase05_dpp_terrain", "phase05_dpp_imagery"),
         results_dir="05_drone_lidar",
     ),
     PhaseSpec(
@@ -454,13 +454,6 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         ("lab_root", "location_sources"),
     ),
     ScientificOperation(
-        "interpretation.ferric-oxide",
-        "02",
-        "core.interpretation.ferric_oxide",
-        "write_ferric_layer",
-        ("ortho_paths",),
-    ),
-    ScientificOperation(
         "interpretation.sample-targets",
         "10",
         "core.interpretation.sample_targets",
@@ -511,9 +504,6 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         "measure_and_rank_prospects",
         ("prospect_path", "scorecard_path", "supporting_records"),
         required_outputs=("ranked_prospects.gpkg", "prospect_measurements.csv"),
-    ),
-    ScientificOperation(
-        "terrain.previews", "05", "products.ortho_previews", "write_package", ("sources",)
     ),
 )
 
