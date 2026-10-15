@@ -133,6 +133,9 @@ UNIT_COLOURS = {
 class ModelSettings:
     #: 50 m cells: a 5 km block solves in under a minute once the contacts are sampled at spacing.
     cell_m: float = 50.0
+    #: GemPy engine backend. ``pytorch`` (float64) evaluates the same kernels across every core:
+    #: on the Zuun block it gave an identical unit grid in 10.5 s against 47.0 s with ``numpy``.
+    engine_backend: str = "pytorch"
     margin_m: float = 500.0
     #: Modelled depth below the lowest ground in the block.
     depth_m: float = 600.0
@@ -1544,7 +1547,13 @@ def build_geological_model(
 
     def solve(order, scenario_contacts, scenario_orientations, scenario_settings):
         fields, ids = _compute(
-            order, scenario_contacts, scenario_orientations, extent, (nx, ny, nz), topography
+            order,
+            scenario_contacts,
+            scenario_orientations,
+            extent,
+            (nx, ny, nz),
+            topography,
+            backend=settings.engine_backend,
         )
         series = _assign_units(fields, order, polygons, extent, cell, scenario_settings)
         return np.array([index_of[u.code] for u in order])[series], fields, ids
@@ -2102,7 +2111,7 @@ def _hex(colour) -> str:
     return "#" + "".join(f"{int(round(v * 255)):02x}" for v in colour)
 
 
-def _compute(units, contacts, orientations, extent, resolution, topography_xyz):
+def _compute(units, contacts, orientations, extent, resolution, topography_xyz, backend="numpy"):
     """Run GemPy on the bedrock units: one ERODE group per unit, youngest first, oldest as basement.
 
     Returns the per-series scalar fields on the regular grid with the value each surface takes,
@@ -2157,9 +2166,20 @@ def _compute(units, contacts, orientations, extent, resolution, topography_xyz):
         refinement=1,
         structural_frame=frame,
     )
+    # Surfaces are contoured from the unit grid this module assigns, so GemPy's own
+    # dual-contouring meshes would be computed and discarded; skipping them leaves every cell's
+    # unit unchanged and saves about a fifth of each solve.
+    model.interpolation_options.evaluation_options.mesh_extraction = False
     gp.set_topography_from_arrays(model.grid, xyz_vertices=np.asarray(topography_xyz, dtype=float))
     model.update_transform()
-    solution = gp.compute_model(model)
+    config = None
+    if backend == "pytorch":
+        config = gp.data.GemPyEngineConfig(
+            backend=gp.data.AvailableBackends.PYTORCH, dtype="float64"
+        )
+    elif backend != "numpy":
+        raise ValueError(f"unknown GemPy backend {backend!r}: use numpy or pytorch")
+    solution = gp.compute_model(model, engine_config=config)
     values = model.grid.regular_grid.values  # (n, 3) cell centres
     n_cells = len(values)
     lith = np.asarray(solution.raw_arrays.lith_block, dtype=float)[:n_cells]

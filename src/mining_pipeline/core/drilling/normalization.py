@@ -113,11 +113,15 @@ def _validate(data: NormalizedData) -> None:
             raise ValueError(f"{name}: invalid drilling normalization flags")
 
 
-def normalize_drilling(source: Path, *, cache_root: Path | None = None) -> NormalizedData:
+def normalize_drilling(
+    source: Path, *, cache_root: Path | None = None, columns: dict | None = None
+) -> NormalizedData:
+    """The canonical drilling tables of a register; ``columns`` declares a non-default layout."""
+
     from mining_pipeline.core.drilling import register_readers as historical_workings
 
     def read():
-        frames = historical_workings._read_register(source)
+        frames = historical_workings._read_register(source, columns)
         tables = dict(zip(("holes", "lithology", "samples"), frames, strict=True))
         for name, frame in tables.items():
             if not len(frame):
@@ -154,6 +158,7 @@ def normalize_drilling(source: Path, *, cache_root: Path | None = None) -> Norma
         reader=read,
         validator=_validate,
         code_paths=[Path(__file__), Path(historical_workings.__file__)],
+        parameters={"register_columns": columns} if columns else None,
         cache_root=cache_root,
     )
 

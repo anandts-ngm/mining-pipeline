@@ -1,13 +1,17 @@
 import numpy as np
 import pytest
 
+from mining_pipeline.core.geostatistics import wendland
 from mining_pipeline.core.interpretation.target_sources import (
+    CrushZone,
     GridMember,
     depth_below_ground,
     downhole_source,
     geophysical_source,
     halo_values,
     host_rock_source,
+    plane_normal,
+    structural_source,
     surface_source,
 )
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
@@ -94,6 +98,122 @@ def test_surface_evidence_stays_at_the_ground_or_decays_with_depth():
     deep = source.layer(1).target.reshape(GRID.shape)
     assert deep[2, 2, 2] == pytest.approx(0.4 * np.exp(-50 / 50))
     assert deep[2, 2, 9] == 0.0
+
+
+def test_plane_normals_point_up_and_towards_the_dip_direction():
+    assert plane_normal(0.0, 0.0) == pytest.approx([0.0, 0.0, 1.0])
+    assert plane_normal(90.0, 90.0) == pytest.approx([1.0, 0.0, 0.0], abs=1e-12)
+    # A plane dipping 45 degrees north: its downdip line (0, 1, -1) lies in it.
+    assert np.dot(plane_normal(0.0, 45.0), [0.0, 1.0, -1.0]) == pytest.approx(0.0, abs=1e-12)
+
+
+def _zone(points, group="DH-1", *, bounded=True, attitude=(None, None), sd=0.0):
+    points = np.asarray(points, dtype=float)
+    along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
+    return CrushZone(points, along, sd, group, bounded, *attitude)
+
+
+def _layer(zone, attitudes=np.zeros((0, 2)), *, draw=0, draws=1, reach=30.0):
+    source = structural_source(
+        "structure",
+        GRID,
+        [zone],
+        attitudes=attitudes,
+        attitude_sd_deg=0.0,
+        reach_m=[reach],
+        draws=draws,
+        reliability=0.5,
+        minimum_half_width_m=5.0,
+    )
+    layer = source.layer(draw)
+    return layer.target.reshape(GRID.shape), layer.against
+
+
+NORTH_SOUTH_VERTICAL = (90.0, 90.0)
+
+
+def test_a_measured_crush_zone_supports_its_plane_out_to_its_reach_and_never_against():
+    # A trench running east across a vertical north-south fault, 4 m of crushed floor.
+    zone = _zone([(53, 55, 55), (57, 55, 55)], "trench K-1", attitude=NORTH_SOUTH_VERTICAL)
+    target, against = _layer(zone)
+    assert target[5, 5, 5] == pytest.approx(0.5)
+    # Along the plane the support tapers to nothing at the reach.
+    assert target[5, 7, 5] == pytest.approx(0.5 * float(wendland(20.0, 30.0)))
+    assert target[5, 9, 5] == 0.0
+    # Across it, one cell away is two widths out (4 m true thickness, 5 m minimum half-width).
+    assert target[6, 5, 5] == pytest.approx(0.5 * np.exp(-2.0))
+    assert not against.any()
+
+
+def test_metres_logged_down_a_hole_parallel_to_a_fault_are_not_its_thickness():
+    # 40 m logged down a vertical hole that runs inside a vertical fault: the fault is thin
+    # across, and the logged span lies along the plane, where the zone is known in full.
+    down = _zone([(55, 55, 75), (55, 55, 35)], attitude=NORTH_SOUTH_VERTICAL)
+    target, _ = _layer(down)
+    assert target[6, 5, 5] == pytest.approx(0.5 * np.exp(-2.0))
+    assert target[5, 5, 7] == pytest.approx(0.5)
+    # The same 40 m logged by a hole crossing the fault at right angles is 40 m thick.
+    across = _zone([(35, 55, 55), (75, 55, 55)], attitude=NORTH_SOUTH_VERTICAL)
+    thick, _ = _layer(across)
+    assert thick[6, 5, 5] == pytest.approx(0.5 * np.exp(-0.5 * (10 / 20) ** 2))
+
+
+def test_a_bending_path_is_projected_by_its_ends_not_by_its_logged_length():
+    # 40 m along a path that turns from down to east; across a vertical north-south fault the
+    # crushed part spans 20 m, so the half-width is 10 m, not the 20 m its length would give.
+    zone = _zone([(55, 55, 75), (55, 55, 55), (75, 55, 55)], attitude=NORTH_SOUTH_VERTICAL)
+    assert zone.observed_length_m == pytest.approx(40.0)
+    assert zone.at(30.0) == pytest.approx([65.0, 55.0, 55.0])
+    target, _ = _layer(zone)
+    assert target[6, 5, 6] == pytest.approx(0.5)
+    assert target[7, 5, 6] == pytest.approx(0.5 * np.exp(-0.5))
+
+
+def test_a_broad_log_entry_crushes_only_part_of_its_span_in_each_realisation():
+    # A 90 m entry that only mentions crushing, cut by a flat-lying zone: each draw crushes some
+    # unlocated part, so no draw supports the whole span the way a 90 m zone would.
+    points = [(55, 55, 95), (55, 55, 5)]
+    flat = (0.0, 0.0)
+    whole, _ = _layer(_zone(points, attitude=flat), reach=30.0)
+    # Taken as a 90 m zone, both ends sit one width from its middle.
+    top, bottom = whole[5, 5, 9], whole[5, 5, 0]
+    assert top == pytest.approx(0.5 * np.exp(-0.5)) and bottom == pytest.approx(top)
+    tops, bottoms = [], []
+    for draw in range(8):
+        part, _ = _layer(_zone(points, bounded=False, attitude=flat), draw=draw, draws=8)
+        assert 0.0 < part.max() <= 0.5
+        tops.append(part[5, 5, 9])
+        bottoms.append(part[5, 5, 0])
+    assert not any(
+        t >= top - 1e-9 and b >= bottom - 1e-9 for t, b in zip(tops, bottoms, strict=True)
+    )
+    assert np.mean(tops) < top and np.mean(bottoms) < bottom
+
+
+def test_an_unoriented_zone_borrows_a_measured_attitude_and_needs_one_to_borrow():
+    zone = _zone([(55, 55, 56), (55, 55, 54)])
+    target, _ = _layer(zone, attitudes=np.array([NORTH_SOUTH_VERTICAL]))
+    assert target[5, 7, 5] > 0.0 and target[8, 5, 5] < 1e-4
+    with pytest.raises(ValueError, match="attitude population"):
+        _layer(zone)
+
+
+def test_reach_options_are_grouped_and_equally_weighted():
+    zone = _zone([(55, 55, 56), (55, 55, 54)], sd=3.0)
+    source = structural_source(
+        "structure",
+        GRID,
+        [zone],
+        attitudes=np.array([[90.0, 60.0], [270.0, 80.0]]),
+        attitude_sd_deg=7.5,
+        reach_m=[50.0, 100.0],
+        draws=4,
+        reliability=0.5,
+        minimum_half_width_m=5.0,
+    )
+    assert len(source.options) == 8
+    assert source.option_groups == ["reach 50 m"] * 4 + ["reach 100 m"] * 4
+    assert source.layer(0).target.max() <= 0.5
 
 
 def test_downhole_samples_share_their_mass_between_the_cells_their_draws_reach():

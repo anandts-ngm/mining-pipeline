@@ -77,3 +77,122 @@ def roc_auc(scores, labels) -> float | None:
     greater = (positives[:, None] > negatives[None, :]).sum()
     ties = (positives[:, None] == negatives[None, :]).sum()
     return float((greater + 0.5 * ties) / (len(positives) * len(negatives)))
+
+
+def _within_group_auc(scores, labels, groups) -> tuple[float | None, int]:
+    """AUC over positive-negative pairs from the same group only, and how many groups had both."""
+
+    greater = ties = pairs = 0.0
+    counted = 0
+    for group in np.unique(groups):
+        member = groups == group
+        s, y = scores[member], labels[member]
+        positives, negatives = s[y], s[~y]
+        if not len(positives) or not len(negatives):
+            continue
+        counted += 1
+        greater += (positives[:, None] > negatives[None, :]).sum()
+        ties += (positives[:, None] == negatives[None, :]).sum()
+        pairs += len(positives) * len(negatives)
+    return (float((greater + 0.5 * ties) / pairs) if pairs else None), counted
+
+
+def holdout_metrics(
+    scores, labels, groups, *, draws: int = 2000, seed: int = 0, confidence: float = 0.9
+) -> dict:
+    """Pooled and within-hole ROC-AUC of held-out predictions, with a hole-level bootstrap.
+
+    The pooled AUC compares every mineralised interval with every barren one, so it rewards
+    ranking whole holes as well as intervals within them. The within-hole AUC compares only
+    intervals of the same hole: whether the evidence finds the mineralised part of a hole it
+    was not shown. Intervals of one hole are correlated, so the interval is a bootstrap over
+    holes, not over intervals; it conditions on the saved predictions and does not capture
+    the variability of refitting.
+    """
+
+    s = np.asarray(scores, dtype=float)
+    y = np.asarray(labels, dtype=bool)
+    g = np.asarray(groups)
+    keep = np.isfinite(s)
+    s, y, g = s[keep], y[keep], g[keep]
+    within, counted = _within_group_auc(s, y, g)
+    holes = np.unique(g)
+    rng = np.random.default_rng(seed)
+    resampled = []
+    index = {hole: np.flatnonzero(g == hole) for hole in holes}
+    for _ in range(int(draws)):
+        rows = np.concatenate([index[hole] for hole in rng.choice(holes, len(holes))])
+        value = roc_auc(s[rows], y[rows])
+        if value is not None:
+            resampled.append(value)
+    tail = (1.0 - confidence) / 2.0 * 100.0
+    return {
+        "intervals": int(len(s)),
+        "mineralised": int(y.sum()),
+        "holes": int(len(holes)),
+        "roc_auc_pooled": roc_auc(s, y),
+        "roc_auc_within_hole": within,
+        "holes_with_both_classes": counted,
+        "roc_auc_pooled_interval": [
+            float(np.percentile(resampled, tail)),
+            float(np.percentile(resampled, 100.0 - tail)),
+        ]
+        if resampled
+        else None,
+        "confidence": confidence,
+        "bootstrap_draws": int(draws),
+        "bootstrap_seed": int(seed),
+    }
+
+
+def paired_holdout_comparison(
+    baseline,
+    candidate,
+    labels,
+    groups,
+    *,
+    draws: int = 2000,
+    seed: int = 0,
+    confidence: float = 0.9,
+) -> dict:
+    """How much ``candidate`` scores lift the pooled AUC over ``baseline`` on the same intervals.
+
+    Both score arrays must refer to the same held-out intervals in the same order. Holes are
+    resampled together for both, so the interval on the gain reflects which holes happened to
+    be drilled, not independent noise in each run.
+    """
+
+    a = np.asarray(baseline, dtype=float)
+    b = np.asarray(candidate, dtype=float)
+    y = np.asarray(labels, dtype=bool)
+    g = np.asarray(groups)
+    if not (a.shape == b.shape == y.shape == g.shape):
+        raise ValueError("both runs must score the same held-out intervals")
+    keep = np.isfinite(a) & np.isfinite(b)
+    a, b, y, g = a[keep], b[keep], y[keep], g[keep]
+    holes = np.unique(g)
+    index = {hole: np.flatnonzero(g == hole) for hole in holes}
+    rng = np.random.default_rng(seed)
+    gains = []
+    for _ in range(int(draws)):
+        rows = np.concatenate([index[hole] for hole in rng.choice(holes, len(holes))])
+        first, second = roc_auc(a[rows], y[rows]), roc_auc(b[rows], y[rows])
+        if first is not None and second is not None:
+            gains.append(second - first)
+    base, cand = roc_auc(a, y), roc_auc(b, y)
+    tail = (1.0 - confidence) / 2.0 * 100.0
+    return {
+        "roc_auc_baseline": base,
+        "roc_auc_candidate": cand,
+        "gain": None if base is None or cand is None else cand - base,
+        "gain_interval": [
+            float(np.percentile(gains, tail)),
+            float(np.percentile(gains, 100.0 - tail)),
+        ]
+        if gains
+        else None,
+        "share_of_draws_with_gain": float(np.mean(np.asarray(gains) > 0)) if gains else None,
+        "confidence": confidence,
+        "bootstrap_draws": int(draws),
+        "bootstrap_seed": int(seed),
+    }

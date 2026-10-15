@@ -43,6 +43,45 @@ C:\Users\anand.ts\Downloads\mp-structure. Results below refer to
 C:\MINING_PIPELINE_WORK\nergui_undur\zuun\dev\targeting_structure.
 These items are recorded for later implementation, not marked as fixed.
 
+Resolution, 2026-10-14 (branch feature/structural-evidence-20261013, committed to main 2026-10-15):
+- Target-volume cutoff: planning.admit_regions searches every region deep enough to
+  drill, ordered by expected persistent volume; exclusions (trench target, beyond a
+  declared search budget, no feasible collar) are written to 06_designs/Search_Coverage.csv.
+  Test: test_every_region_is_searched_or_excluded_with_its_reason.
+- Structural thickness: CrushZone keeps its observed path; thickness across each sampled
+  plane is the span projected on the plane normal, and hole spans longer than
+  structure.located_length_m only locate crushing somewhere inside them (part drawn per
+  realisation). Tests cover normal, oblique and bending paths and broad log entries.
+- Cap and cutoff: reliabilities declared with fit_prior_count are measured on drilled
+  outcomes (Beta-shrunk support-weighted precision), so belief reads as a frequency; each
+  source's largest committed target mass is reported against the cutoff
+  (Target_Summary.json attainable_belief). Sensitivity variants report programme changes at a
+  0.3 cutoff and with IP at the tested reliability level.
+- Validation independence: fits are refitted in every hold-out fold from the holes it keeps;
+  validation.holdout_metrics reports pooled and within-hole ROC-AUC with hole bootstraps and
+  validation.paired_holdout_comparison compares runs on the same withheld intervals. Trench-
+  only, hole-only, reach, width and declared-reliability variants run in the sensitivity
+  stage.
+- Whole-Zuun extent: grid.extent is declared as source footprints
+  (analysis_extent.evidence_extent); the whole-area magnetics rerun with the GEDTM30 scale fix
+  (zuun-mag-whole-20261014-r5, licence boundary, no Kheseg Uul flights) feeds it. The
+  whole-area drilling.calculate run itself is deferred by the owner (2026-10-15).
+- Modular workflow: per-source core adapters; register layouts declared; fixed sources are
+  built once and folds run in parallel threads with their own generators (parallel equals
+  serial, tested); the final calculation runs through the sealed drilling.calculate
+  operation. The split reproduced the earlier run exactly before behaviour changed.
+Northern end-to-end check (zuun/dev/north_check_20261014): pooled ROC-AUC 0.570 (90%
+0.444-0.689), within-hole 0.497; IP reaches almost no drilled interval, so its declared
+reliability cannot be tested and still drives the targets.
+
+Open, 2026-10-15: whole-area magnetics.process memory
+-----------------------------------------------------
+The whole-Zuun run (434,638 active cells; 1.36 GB scalar and 4.1 GB MVI kernels on disk)
+holds 19-21 GB private memory during its fits. The normalised survey is 1.9 GiB in pandas;
+most of the rest builds up between the geology scene and the first scalar fit and is not yet
+attributed. Profile it (allocation snapshot at the start of run_inversions) before the
+next whole-area run on a 32 GB machine.
+
 P1: Target-volume cutoff excludes structural alternatives before design search
 -----------------------------------------------------------------------------
 Location: engine/workflows/drill_targeting.py, designs; designs.maximum_regions.

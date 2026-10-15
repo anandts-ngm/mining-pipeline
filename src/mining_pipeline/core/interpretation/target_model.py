@@ -18,6 +18,7 @@ the probability that the ground is mineralised.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
@@ -56,8 +57,15 @@ class SourceModel:
     option_weights: np.ndarray
     option_labels: Sequence[str]
     option_groups: Sequence[str] | None = None
+    #: Shafer discounting applied when the masses are combined: every committed mass of every
+    #: option is multiplied by it. A rescaled copy (``dataclasses.replace``) shares the stored
+    #: layers, so refitting a reliability per hold-out fold does not rebuild them.
+    scale: float = 1.0
     _cache: dict[int, BeliefLayer] = field(default_factory=dict, repr=False)
     cache_limit: int = 64
+    _compact: dict[int, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict, repr=False)
+    _compact_key: tuple | None = field(default=None, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
         weights = np.asarray(self.option_weights, dtype=float)
@@ -68,16 +76,43 @@ class SourceModel:
         self.option_weights = weights / weights.sum()
         if self.option_groups is not None and len(self.option_groups) != len(self.options):
             raise ValueError(f"{self.name}: one interpretation group per option")
+        if not self.scale >= 0.0:
+            raise ValueError(f"{self.name}: the discounting scale cannot be negative")
 
     def layer(self, index: int) -> BeliefLayer:
         option = self.options[index]
         if isinstance(option, BeliefLayer):
             return option
-        if index not in self._cache:
-            if len(self._cache) >= self.cache_limit:
-                self._cache.pop(next(iter(self._cache)))
-            self._cache[index] = option()
-        return self._cache[index]
+        with self._lock:
+            if index not in self._cache:
+                if len(self._cache) >= self.cache_limit:
+                    self._cache.pop(next(iter(self._cache)))
+                self._cache[index] = option()
+            return self._cache[index]
+
+    def compact(self, index: int, active: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """An option's (target, against) masses on the ``active`` cells only, as float32.
+
+        Every option is kept this way once built, so a large grid holds each layer at a fraction
+        of its full size and hold-out folds sharing this source build it only once. The full
+        layer is not kept. A different ``active`` set clears the store.
+        """
+
+        import hashlib
+
+        key = (active.size, hashlib.blake2b(active.tobytes(), digest_size=16).hexdigest())
+        with self._lock:
+            if self._compact_key != key:
+                self._compact.clear()
+                self._compact_key = key
+            if index not in self._compact:
+                option = self.options[index]
+                layer = option if isinstance(option, BeliefLayer) else option()
+                self._compact[index] = (
+                    np.asarray(layer.target, dtype=float).reshape(-1)[active].astype(np.float32),
+                    np.asarray(layer.against, dtype=float).reshape(-1)[active].astype(np.float32),
+                )
+            return self._compact[index]
 
 
 def draw_options(
@@ -142,6 +177,9 @@ class RealisationSet:
     source_against_mean: dict[str, np.ndarray]
     belief_threshold: float
     draws: dict[str, np.ndarray]
+    #: Per source, the largest target mass any realisation committed in any cell: the most
+    #: belief that source can give a cell on its own, to compare with ``belief_threshold``.
+    source_largest_target: dict[str, float] = field(default_factory=dict)
 
     @property
     def count(self) -> int:
@@ -199,32 +237,46 @@ def build_realisations(
         ]
         group_labels.append("; ".join(parts) or "all")
     group_names, groups = np.unique(np.asarray(group_labels), return_inverse=True)
+    # Only cells below ground are combined; everything above stays uncommitted. Working on
+    # them alone keeps a large grid's layers and sums in memory.
+    active = np.flatnonzero(below)
     target = np.zeros((count, cells), dtype=bool)
-    belief_sum = np.zeros(cells)
-    plausibility_sum = np.zeros(cells)
-    conflict_sum = np.zeros(cells)
-    target_means = {name: np.zeros(cells) for name in names}
-    against_means = {name: np.zeros(cells) for name in names}
+    belief_sum = np.zeros(active.size)
+    plausibility_sum = np.zeros(active.size)
+    conflict_sum = np.zeros(active.size)
+    target_means = {name: np.zeros(active.size) for name in names}
+    against_means = {name: np.zeros(active.size) for name in names}
+    largest = dict.fromkeys(names, 0.0)
     for r in range(count):
         layers = []
         for source in every:
-            layer = source.layer(int(draws[source.name][r]))
-            flat_target = np.where(below, layer.target.reshape(cells), 0.0)
-            flat_against = np.where(below, layer.against.reshape(cells), 0.0)
+            option = int(draws[source.name][r])
+            flat_target, flat_against = source.compact(option, active)
+            if source.scale != 1.0:
+                flat_target = flat_target * np.float32(source.scale)
+                flat_against = flat_against * np.float32(source.scale)
             layers.append(
                 BeliefLayer(
-                    layer.name, source.name, layer.dimensionality, flat_target, flat_against
+                    source.option_labels[option], source.name, "volume", flat_target, flat_against
                 )
             )
             target_means[source.name] += flat_target
             against_means[source.name] += flat_against
+            if flat_target.size:
+                largest[source.name] = max(largest[source.name], float(flat_target.max()))
         combined = combine_sources(layers)
-        target[r] = below & (combined.belief >= belief_threshold)
+        target[r, active] = combined.belief >= belief_threshold
         belief_sum += combined.belief
-        plausibility_sum += np.where(below, combined.plausibility, 0.0)
+        plausibility_sum += combined.plausibility
         conflict_sum += combined.conflict
         if progress is not None:
             progress(r + 1, count)
+
+    def full(values: np.ndarray) -> np.ndarray:
+        out = np.zeros(cells)
+        out[active] = values / count
+        return out
+
     weights = np.full(count, 1.0 / count)
     return RealisationSet(
         grid=grid,
@@ -235,15 +287,16 @@ def build_realisations(
         weights=weights,
         groups=groups,
         group_names=tuple(str(g) for g in group_names),
-        belief_mean=belief_sum / count,
-        plausibility_mean=plausibility_sum / count,
-        conflict_mean=conflict_sum / count,
+        belief_mean=full(belief_sum),
+        plausibility_mean=full(plausibility_sum),
+        conflict_mean=full(conflict_sum),
         persistence=target.mean(axis=0),
         below_ground=below,
-        source_target_mean={k: v / count for k, v in target_means.items()},
-        source_against_mean={k: v / count for k, v in against_means.items()},
+        source_target_mean={k: full(v) for k, v in target_means.items()},
+        source_against_mean={k: full(v) for k, v in against_means.items()},
         belief_threshold=belief_threshold,
         draws=draws,
+        source_largest_target=largest,
     )
 
 

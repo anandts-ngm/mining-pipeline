@@ -20,12 +20,15 @@ from mining_pipeline.core.interpretation.volume_stack import (
 )
 
 __all__ = [
+    "CrushZone",
     "GridMember",
     "depth_below_ground",
     "downhole_source",
     "geophysical_source",
     "halo_values",
     "host_rock_source",
+    "plane_normal",
+    "structural_source",
     "surface_source",
 ]
 
@@ -293,3 +296,171 @@ def downhole_source(
         )
     labels = [f"continuity {float(reach):g} m" for reach in continuity_m]
     return SourceModel(name, layers, np.full(len(layers), 1.0 / len(layers)), labels)
+
+
+@dataclass(frozen=True, eq=False)
+class CrushZone:
+    """A crushed or brecciated zone as it was observed, and what is known of its attitude.
+
+    ``path`` holds points (k, 3) along the hole or trench that crossed the zone, at measured
+    distances ``along_m`` (k,), so the zone's thickness across any plane follows from the
+    direction it was seen in: a vertical hole down a steep fault logs far more metres than the
+    fault is thick. ``bounded`` is true where the zone fills the whole observed span (bounds
+    drawn on a trench wall); otherwise only an unlocated part of the span is crushed (a log
+    description that mentions crushing), and each realisation samples that part's position and
+    length within the span.
+
+    ``dip_azimuth_deg``/``dip_deg`` are set only where the zone's own attitude was measured (a
+    trench wall); a zone cut by unoriented core leaves them ``None`` and borrows an attitude
+    from the measured population in each realisation. ``group`` names the hole or trench that
+    saw it, so a held-out hole's own zones can be withheld with its analyses.
+    """
+
+    path: np.ndarray
+    along_m: np.ndarray
+    position_sd_m: float
+    group: str
+    bounded: bool = True
+    dip_azimuth_deg: float | None = None
+    dip_deg: float | None = None
+
+    def __post_init__(self) -> None:
+        path = np.asarray(self.path, dtype=float).reshape(-1, 3)
+        along = np.asarray(self.along_m, dtype=float).reshape(-1)
+        if len(path) < 2 or len(along) != len(path) or (np.diff(along) <= 0).any():
+            raise ValueError(f"{self.group}: a zone needs two or more points at rising distances")
+        object.__setattr__(self, "path", path)
+        object.__setattr__(self, "along_m", along)
+
+    def at(self, distance) -> np.ndarray:
+        """Points on the observed path at measured distances (linear between its points)."""
+
+        d = np.asarray(distance, dtype=float)
+        return np.stack([np.interp(d, self.along_m, self.path[:, axis]) for axis in range(3)], -1)
+
+    @property
+    def observed_length_m(self) -> float:
+        return float(self.along_m[-1] - self.along_m[0])
+
+
+def plane_normal(dip_azimuth_deg, dip_deg) -> np.ndarray:
+    """Unit normals (..., 3) of planes dipping ``dip_deg`` towards ``dip_azimuth_deg``."""
+
+    azimuth = np.radians(np.asarray(dip_azimuth_deg, dtype=float))
+    dip = np.radians(np.asarray(dip_deg, dtype=float))
+    return np.stack(
+        (np.sin(dip) * np.sin(azimuth), np.sin(dip) * np.cos(azimuth), np.cos(dip)), axis=-1
+    )
+
+
+def structural_source(
+    name: str,
+    grid: VoxelGrid,
+    zones: Sequence[CrushZone],
+    *,
+    attitudes: np.ndarray,
+    attitude_sd_deg: float,
+    reach_m: Sequence[float],
+    draws: int,
+    reliability: float,
+    minimum_half_width_m: float,
+    seed: int = 0,
+) -> SourceModel:
+    """Ground near an observed crush zone, extended along the zone's plane, supports the target.
+
+    Each zone becomes a plane through the span where it was seen. Its attitude is its own
+    measurement or, for unoriented core, one drawn from ``attitudes`` (dip azimuth, dip pairs
+    measured on other zones and faults); either is perturbed by ``attitude_sd_deg``. The zone's
+    thickness across that plane is the observed span projected on the plane's normal, so the
+    apparent length logged down an oblique hole is never taken for true thickness; an unbounded
+    zone first draws the crushed part of its span. How far a zone continues is not known, so
+    each ``reach_m`` is a competing option. A cell's support is a Gaussian in its distance from
+    the plane, with half the true thickness (at least ``minimum_half_width_m``) plus the zone's
+    position uncertainty as the width, tapered to zero at the reach beyond the observed span
+    along the plane. A crush zone only ever argues for the target: ground with no mapped zone
+    is uncommitted, not evidence against.
+    """
+
+    from mining_pipeline.core.geostatistics import wendland
+
+    if not zones:
+        raise ValueError("a structural source needs at least one observed zone")
+    pool = np.asarray(attitudes, dtype=float).reshape(-1, 2)
+    if not len(pool) and any(zone.dip_deg is None for zone in zones):
+        raise ValueError("unoriented zones need a measured attitude population to draw from")
+    x, y, z = np.meshgrid(*grid.centres(), indexing="ij")
+    centres = np.column_stack((x.ravel(), y.ravel(), z.ravel())).astype(np.float32)
+
+    def realised(draw: int):
+        """Each zone's plane normal and observed crushed segment in one attitude draw."""
+
+        rng = np.random.default_rng((seed, draw))
+        chosen = np.empty((len(zones), 2))
+        for index, zone in enumerate(zones):
+            if zone.dip_deg is not None and zone.dip_azimuth_deg is not None:
+                chosen[index] = (zone.dip_azimuth_deg, zone.dip_deg)
+            else:
+                chosen[index] = pool[rng.integers(len(pool))]
+        chosen += rng.normal(0.0, attitude_sd_deg, chosen.shape)
+        # A perturbed dip past vertical is the same plane dipping the other way.
+        steep = chosen[:, 1] > 90.0
+        chosen[steep, 0] += 180.0
+        chosen[steep, 1] = 180.0 - chosen[steep, 1]
+        chosen[:, 1] = np.abs(chosen[:, 1])
+        normals = plane_normal(chosen[:, 0] % 360.0, chosen[:, 1])
+        segments = []
+        for zone in zones:
+            first, last = float(zone.along_m[0]), float(zone.along_m[-1])
+            if not zone.bounded:
+                # Somewhere in the span, of some length within it: nothing more is recorded.
+                length = rng.uniform(0.0, last - first)
+                first = first + rng.uniform(0.0, last - first - length)
+                last = first + length
+            segments.append(zone.at([first, last]))
+        return normals, segments
+
+    def make(reach: float, draw: int):
+        def build():
+            normals, segments = realised(draw)
+            support = np.zeros(grid.count)
+            for zone, normal, (start, end) in zip(zones, normals, segments, strict=True):
+                centre = (start + end) / 2.0
+                span = end - start
+                across_span = float(span @ normal)
+                width = max(abs(across_span) / 2.0, minimum_half_width_m) + zone.position_sd_m
+                # How far the observed span itself runs along the plane: the zone is known
+                # there, and the reach is counted beyond it.
+                in_plane = float(np.linalg.norm(span - across_span * normal)) / 2.0
+                near = np.all(np.abs(centres - centre) <= reach + in_plane + 3.0 * width, axis=1)
+                if not near.any():
+                    continue
+                offset = centres[near] - centre
+                across = offset @ normal
+                along = np.linalg.norm(offset - np.outer(across, normal), axis=1)
+                value = np.exp(-0.5 * (across / width) ** 2) * wendland(
+                    np.maximum(along - in_plane, 0.0), reach
+                )
+                support[near] = np.maximum(support[near], value)
+            return BeliefLayer(
+                f"{name}:reach {reach:g} m draw {draw}",
+                name,
+                "volume",
+                reliability * support,
+                np.zeros(grid.count),
+            )
+
+        return build
+
+    options, labels, groups = [], [], []
+    for reach in reach_m:
+        for draw in range(int(draws)):
+            options.append(make(float(reach), draw))
+            labels.append(f"reach {float(reach):g} m, attitudes {draw}")
+            groups.append(f"reach {float(reach):g} m")
+    return SourceModel(
+        name,
+        options,
+        np.full(len(options), 1.0 / len(options)),
+        labels,
+        option_groups=groups,
+    )

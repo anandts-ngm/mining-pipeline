@@ -11,6 +11,12 @@ exactly one local cell of each tile, which keeps the sensitivity diagonal exact.
 The global model map (identity, or spherical for vector inversions) is applied once, before
 the projection, because averaging amplitudes and angles across cells would be wrong; only
 Cartesian magnetisation can be averaged.
+
+Every local mesh spans the whole global mesh, so each tile's projection touches every global
+cell. A tile keeps that projection as one local index and one volume fraction per global cell,
+shared by the model components, and the products over all tiles run as parallel loops. Sparse
+projection matrices, one per tile and component, held about 12 GiB for the whole-Zuun vector
+fit and their per-tile products, run one tile at a time, took most of each iteration.
 """
 
 from __future__ import annotations
@@ -18,27 +24,139 @@ from __future__ import annotations
 import hashlib
 import warnings
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import cast
 
+import numba
 import numpy as np
+from numba.typed import List
 from scipy import sparse
 from simpeg import maps
 from simpeg.meta import MetaSimulation
+from simpeg.props import HasModel
 
 __all__ = ["Tile", "TiledSimulation", "plan_tiles", "tile_kernel_entries", "tiled_simulation"]
+
+#: Global cells handled together by one thread of the adjoint projection.
+_BLOCK_CELLS = 4096
+
+# numba.prange is declared as a class but is a range at run time; typed as such so the loops
+# type-check. Numba recognises the same object inside compiled functions.
+_prange = cast(Callable[[int], range], numba.prange)
 
 
 @dataclass(frozen=True)
 class Tile:
-    """One tile: the readings it holds (indices into the prepared observations) and its mesh."""
+    """One tile: the readings it holds (indices into the prepared observations), its mesh,
+    and where every global active cell lands in that mesh.
+
+    ``cell`` is the index, among the local active cells, of the local cell containing each
+    global active cell; ``weight`` is the fraction of that local cell's volume the global cell
+    fills. A local cell's value is the volume average of the global cells it contains.
+    """
 
     rows: np.ndarray
     mesh: object
-    projection: maps.TileMap
+    local_active: np.ndarray
+    cell: np.ndarray
+    weight: np.ndarray
 
     @property
     def local_cells(self) -> int:
-        return int(self.projection.local_active.sum())
+        return int(np.count_nonzero(self.local_active))
+
+
+def _projection(local, centres, volumes):
+    """(local active mask, local index, volume fraction) of the global active cells.
+
+    The same averaging as SimPEG's ``TileMap``, and the same arithmetic, so the projected
+    models are identical: each local value is the sum, in global cell order, of the global
+    values times ``(1 / local volume) * global volume``.
+    """
+
+    containing = np.asarray(local.get_containing_cells(centres), dtype=np.int64)
+    local_active = np.zeros(local.n_cells, dtype=bool)
+    local_active[containing] = True
+    index = np.cumsum(local_active) - 1
+    weight = (1.0 / np.asarray(local.cell_volumes)[containing]) * volumes
+    return local_active, index[containing].astype(np.int32), weight
+
+
+@numba.njit(parallel=True)
+def _gather(values, cells, weights, starts, sizes, components, out):
+    """``out`` (zeroed, every tile's local vector end to end) += each tile's projection of
+    ``values`` (the global vector, component blocks end to end)."""
+
+    count = values.shape[0] // components
+    for tile in _prange(len(cells)):
+        cell = cells[tile]
+        weight = weights[tile]
+        for component in range(components):
+            base = starts[tile] + component * sizes[tile]
+            offset = component * count
+            for index in range(count):
+                out[base + cell[index]] += weight[index] * values[offset + index]
+
+
+@numba.njit(parallel=True)
+def _scatter(local, cells, weights, starts, sizes, components, out):
+    """``out`` (zeroed, the global vector) += the adjoint projection of every tile's local
+    vector, tile by tile in order, so each global value sums its tiles in a fixed order."""
+
+    count = out.shape[0] // components
+    for block in _prange((count + _BLOCK_CELLS - 1) // _BLOCK_CELLS):
+        first = block * _BLOCK_CELLS
+        last = min(count, first + _BLOCK_CELLS)
+        for tile in range(len(cells)):
+            cell = cells[tile]
+            weight = weights[tile]
+            for component in range(components):
+                base = starts[tile] + component * sizes[tile]
+                offset = component * count
+                for index in range(first, last):
+                    out[offset + index] += weight[index] * local[base + cell[index]]
+
+
+class _Projections:
+    """The volume-averaging projections of a set of tiles, applied to all of them at once."""
+
+    def __init__(self, tiles: list[Tile], components: int):
+        self.components = int(components)
+        self.count = len(tiles[0].cell)
+        self.sizes = np.array([tile.local_cells for tile in tiles], dtype=np.int64)
+        lengths = self.components * self.sizes
+        self.starts = np.concatenate(([0], np.cumsum(lengths)[:-1])).astype(np.int64)
+        self.bounds = [(int(s), int(s + n)) for s, n in zip(self.starts, lengths, strict=True)]
+        self.total = int(lengths.sum())
+        self.cells = List([tile.cell for tile in tiles])
+        self.weights = List([tile.weight for tile in tiles])
+
+    def forward(self, values):
+        out = np.zeros(self.total)
+        _gather(
+            np.ascontiguousarray(values, dtype=np.float64),
+            self.cells,
+            self.weights,
+            self.starts,
+            self.sizes,
+            self.components,
+            out,
+        )
+        return out
+
+    def adjoint(self, local):
+        out = np.zeros(self.components * self.count)
+        _scatter(
+            np.ascontiguousarray(local, dtype=np.float64),
+            self.cells,
+            self.weights,
+            self.starts,
+            self.sizes,
+            self.components,
+            out,
+        )
+        return out
 
 
 def plan_tiles(
@@ -49,7 +167,6 @@ def plan_tiles(
     *,
     size_m: float,
     buffer_m: float,
-    components: int,
     minimum_readings: int = 20,
     ground_level_offset: int | None = 2,
 ) -> list[Tile]:
@@ -83,6 +200,8 @@ def plan_tiles(
             continue
         nearest = large[np.argmin(np.hypot(*(centres[large] - centres[small]).T))]
         label[label == small] = nearest
+    cell_centres = np.asarray(mesh.cell_centers)[active]
+    cell_volumes = np.asarray(mesh.cell_volumes)[active]
     tiles = []
     for k in np.unique(label):
         rows = np.flatnonzero(label == k)
@@ -97,8 +216,10 @@ def plan_tiles(
                 ground, level=local.max_level - ground_level_offset, finalize=False
             )
         local.refine_surface(ground[near], padding_cells_by_level=[2, 2], finalize=True)
-        projection = maps.TileMap(mesh, active, local, components=components)
-        tiles.append(Tile(rows=rows, mesh=local, projection=projection))
+        local_active, cell, weight = _projection(local, cell_centres, cell_volumes)
+        tiles.append(
+            Tile(rows=rows, mesh=local, local_active=local_active, cell=cell, weight=weight)
+        )
     return tiles
 
 
@@ -133,40 +254,47 @@ class _GlobalMap:
 
 
 class _GlobalThenTile(maps.IdentityMap):
-    """The global map, then one tile's volume-averaging projection."""
+    """The global map, then one tile's volume-averaging projection.
 
-    def __init__(self, projection: sparse.spmatrix, shared: _GlobalMap):
-        super().__init__(nP=projection.shape[1])
-        self._projection = sparse.csr_matrix(projection)
+    SimPEG's MetaSimulation needs one mapping per simulation; the tiled simulation's own model
+    update and Jacobian products project every tile at once instead of calling these.
+    """
+
+    def __init__(self, tile: Tile, shared: _GlobalMap, components: int):
+        self._tile = _Projections([tile], components)
+        super().__init__(nP=self._tile.components * self._tile.count)
         self._shared = shared
 
     @property
     def shape(self):
-        return self._projection.shape
+        return (self._tile.total, self._tile.components * self._tile.count)
 
     def _transform(self, m):
-        return self._projection @ self._shared.transform(m)
+        return self._tile.forward(self._shared.transform(m))
 
     def deriv(self, m, v=None):
-        operator = _Product(self._projection, self._shared.derivative(m))
+        operator = _TileDerivative(self._tile, self._shared.derivative(m))
         return operator if v is None else operator @ v
 
 
-class _Product:
-    """``left @ right`` applied without forming it: the product of a tile projection and the
-    global map's derivative would hold the full global block structure once per tile."""
+class _TileDerivative:
+    """A tile's projection after the global map's derivative, applied without forming it."""
 
-    def __init__(self, left, right):
-        self.left = left
-        self.right = right
-        self.shape = (left.shape[0], right.shape[1])
+    def __init__(self, tile: _Projections, derivative, adjoint: bool = False):
+        self.tile = tile
+        self.derivative = derivative
+        self.adjoint = adjoint
+        local, global_ = tile.total, tile.components * tile.count
+        self.shape = (global_, local) if adjoint else (local, global_)
 
     def __matmul__(self, x):
-        return self.left @ (self.right @ x)
+        if self.adjoint:
+            return self.derivative.T @ self.tile.adjoint(x)
+        return self.tile.forward(self.derivative @ x)
 
     @property
     def T(self):
-        return _Product(self.right.T, self.left.T)
+        return _TileDerivative(self.tile, self.derivative, not self.adjoint)
 
 
 class TiledSimulation(MetaSimulation):
@@ -182,23 +310,58 @@ class TiledSimulation(MetaSimulation):
         self._shared = _GlobalMap(global_map)
         self._components = int(components)
         self._tiles = tiles
-        self._count = int(tiles[0].projection.P.shape[1] // components)
-        mappings = [_GlobalThenTile(tile.projection.P, self._shared) for tile in tiles]
+        self._projections = _Projections(tiles, components)
+        self._count = self._projections.count
+        mappings = [_GlobalThenTile(tile, self._shared, components) for tile in tiles]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             super().__init__(simulations, mappings)
-        self._assignments = [self._assignment(tile) for tile in tiles]
         self._grams = OrderedDict()
         self._gram_builds = 0
 
-    def _assignment(self, tile: Tile):
-        """(local cell, global cell, averaging weight) for every global active cell."""
+    @property
+    def model(self):
+        return self._model
 
-        local_count = tile.local_cells
-        first = sparse.coo_matrix(sparse.csr_matrix(tile.projection.P)[:local_count, : self._count])
-        if len(first.col) != self._count or len(np.unique(first.col)) != self._count:
-            raise ValueError("a tile projection must place every global cell in one local cell")
-        return first.row, first.col, first.data
+    @model.setter
+    def model(self, value):
+        # SimPEG's rule for when a model counts as new, then every tile's local model at once.
+        updated = HasModel.model.fset(self, value)
+        if not updated:
+            return
+        if value is None:
+            for sim in self.simulations:
+                sim.model = None
+            return
+        local = self._projections.forward(self._shared.transform(self._model))
+        for sim, (start, stop) in zip(self.simulations, self._projections.bounds, strict=True):
+            sim.model = local[start:stop]
+
+    # Every local simulation is built in ``tiled_simulation`` with an identity map and total
+    # field readings only, so its Jacobian is its kernel G, which SimPEG multiplies in the
+    # kernel's own precision. The products below make the same calls on G, without the
+    # identity-map derivative SimPEG rebuilds for every tile and product.
+    def Jvec(self, m, v, f=None):
+        self.model = m
+        local = self._projections.forward(self._shared.derivative(self.model) @ v)
+        return np.concatenate(
+            [
+                np.asarray(sim.G @ local[start:stop].astype(sim.sensitivity_dtype, copy=False))
+                for sim, (start, stop) in zip(
+                    self.simulations, self._projections.bounds, strict=True
+                )
+            ]
+        )
+
+    def Jtvec(self, m, v, f=None):
+        self.model = m
+        local = np.empty(self._projections.total)
+        for index, (sim, (start, stop)) in enumerate(
+            zip(self.simulations, self._projections.bounds, strict=True)
+        ):
+            part = v[self._data_offsets[index] : self._data_offsets[index + 1]]
+            local[start:stop] = sim.G.T @ part.astype(sim.sensitivity_dtype, copy=False)
+        return self._shared.derivative(self.model).T @ self._projections.adjoint(local)
 
     @property
     def global_map(self):
@@ -219,14 +382,13 @@ class TiledSimulation(MetaSimulation):
     def _global_gram(self, weights):
         rows = 6 if self._components == 3 else 1
         gram = np.zeros((rows, self._count))
-        for index, sim in enumerate(self.simulations):
+        for index, (sim, tile) in enumerate(zip(self.simulations, self._tiles, strict=True)):
             part = weights[self._data_offsets[index] : self._data_offsets[index + 1]]
             if self._components == 3:
                 local = sim._build_cell_gram(np.ascontiguousarray(part))
             else:
                 local = np.atleast_2d(sim.getJtJdiag(sim.model, W=sparse.diags(np.sqrt(part))))
-            cells, columns, values = self._assignments[index]
-            gram[:, columns] += local[:, cells] * values**2
+            gram += local[:, tile.cell] * tile.weight**2
         return gram
 
     def getJtJdiag(self, m, W=None, f=None):
@@ -292,7 +454,7 @@ def tiled_simulation(tiles: list[Tile], prepared, *, kind: str, parameters: dict
             "survey": magnetics.survey.Survey(source),
             "mesh": tile.mesh,
             "chiMap": maps.IdentityMap(nP=components * tile.local_cells),
-            "active_cells": tile.projection.local_active,
+            "active_cells": tile.local_active,
             "engine": "choclo",
             **local_parameters,
         }

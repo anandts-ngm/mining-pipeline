@@ -1,0 +1,472 @@
+"""Drilled evidence for target modelling: aligned collars, classified logs and composites.
+
+The adapter reads the declared historical register, its map positions and field controls,
+and any recent holes, and returns them in one canonical form: each hole as a
+:class:`HolePosition` with its uncertainty, every logged interval with its class, and the
+composited analyses with their reliability. What is read and how it is weighted is declared in
+the specification; nothing here names a project.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from mining_pipeline.core.drilling.logged_holes import (
+    ClassRule,
+    classify_text,
+    sample_reliability,
+)
+from mining_pipeline.core.drilling.positions import HolePosition, control_matched_positions
+from mining_pipeline.core.drilling.trajectories import DeviationModel
+
+__all__ = ["HoleEvidence", "class_rules", "read_hole_evidence"]
+
+
+@dataclass
+class HoleEvidence:
+    """Every hole the calculation may use, in the form the evidence sources consume.
+
+    ``records`` hold each hole's :class:`HolePosition` under ``position``, its ``role`` and, for
+    a recent hole, its declaration under ``spec``. ``classes`` are logged intervals with their
+    class index and full description; ``analyses`` are individual values and ``composites``
+    their fixed-length composites, each with a reliability.
+    """
+
+    records: list[dict[str, Any]]
+    holes: pd.DataFrame
+    classes: pd.DataFrame
+    analyses: pd.DataFrame
+    composites: pd.DataFrame
+    rules: tuple[ClassRule, ...]
+    summary: dict[str, Any] = field(default_factory=dict)
+
+    def positions(self) -> dict[str, HolePosition]:
+        return {record["position"].hole_id: record["position"] for record in self.records}
+
+
+def class_rules(items) -> tuple[ClassRule, ...]:
+    """Declared loggable classes, in the order their tokens are checked."""
+
+    return tuple(
+        ClassRule(
+            name=item["name"],
+            tokens=tuple(item.get("tokens", ())),
+            exclude=tuple(item.get("exclude", ())),
+            map_codes=tuple(item.get("map_codes", ())),
+        )
+        for item in items
+    )
+
+
+def _number(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def read_hole_evidence(
+    spec: dict[str, Any],
+    *,
+    rules: Sequence[ClassRule],
+    epsg: int,
+    bounds: tuple[float, float, float, float],
+    resolve: Callable[[Any], Path],
+    notes: list[str],
+) -> HoleEvidence:
+    """Collar alignment, classified logs and composited analyses for every hole within ``bounds``.
+
+    ``spec`` is the specification's ``holes`` block; ``resolve`` turns a declared path into a
+    file. Historical map positions are corrected by the field-located control holes, and every
+    hole carries the scatter of that correction as its position uncertainty.
+    """
+
+    import geopandas as gpd
+
+    from mining_pipeline.core.drilling.drillholes import composites
+    from mining_pipeline.core.drilling.historical_workings import read_register
+    from mining_pipeline.core.drilling.register_readers import (
+        hole_number,
+        read_collar_sheet,
+        read_depth_log,
+        sample_depth,
+    )
+    from mining_pipeline.core.spatial.control_correction import fit_planar_correction
+
+    historical = spec["historical"]
+    holes_table, lithology, samples = read_register(
+        resolve(historical["register_workbook"]), columns=historical.get("register_columns")
+    )
+    prefix = historical["hole_prefix"]
+
+    map_positions: dict[str, tuple[float, float]] = {}
+    map_depths: dict[str, float] = {}
+    for source in historical["map_positions"]:
+        frame = (
+            pd.read_csv(resolve(source["path"]))
+            if str(source["path"]).casefold().endswith(".csv")
+            else gpd.read_file(resolve(source["path"]), layer=source.get("layer")).to_crs(epsg)
+        )
+        for row in frame.to_dict("records"):
+            number = hole_number(row.get(source["id_column"]))
+            if number is None:
+                continue
+            if "geometry" in row and row["geometry"] is not None:
+                x, y = float(row["geometry"].x), float(row["geometry"].y)
+            else:
+                x, y = float(row.get("easting", np.nan)), float(row.get("northing", np.nan))
+            hole = f"{prefix}{number}"
+            # Sources are listed in order of authority: the first position found for a hole
+            # stands, and a later source only fills holes the earlier ones never located.
+            if math.isfinite(x) and math.isfinite(y) and hole not in map_positions:
+                map_positions[hole] = (x, y)
+                depth = _number(row.get(source.get("depth_column", "")))
+                if math.isfinite(depth) and depth > 0:
+                    map_depths[hole] = depth
+
+    controls_spec = historical["field_controls"]
+    placemarks = gpd.read_file(resolve(controls_spec["path"]), layer=controls_spec["layer"]).to_crs(
+        epsg
+    )
+    pattern = controls_spec["name_pattern"]
+    field_positions: dict[str, tuple[float, float, float]] = {}
+    for row in placemarks.to_dict("records"):
+        matched = re.fullmatch(pattern, str(row.get("name", "")).strip())
+        if not matched:
+            continue
+        accuracy = pd.to_numeric(row.get(controls_spec["accuracy_column"]), errors="coerce")
+        hole = f"{prefix}{int(matched.group(1))}"
+        if hole in map_positions and pd.notna(accuracy):
+            field_positions[hole] = (
+                float(row["geometry"].x),
+                float(row["geometry"].y),
+                float(accuracy),
+            )
+    paired = sorted(field_positions)
+    correction = fit_planar_correction(
+        np.array([map_positions[h] for h in paired]),
+        np.array([field_positions[h][:2] for h in paired]),
+        model=historical.get("correction_model", "translation"),
+    )
+    alternative = fit_planar_correction(
+        np.array([map_positions[h] for h in paired]),
+        np.array([field_positions[h][:2] for h in paired]),
+        model="similarity" if correction.model == "translation" else "translation",
+    )
+    positions = control_matched_positions(
+        map_positions,
+        field_positions,
+        correction,
+        identification_sd_m=float(historical["identification_sd_m"]),
+    )
+    # Evidence is taken from the whole analysis grid, including ground just outside the
+    # licence; only proposed collars are confined to the licence.
+    x0, y0, x1, y1 = bounds
+    depth_by_hole = {
+        f"{prefix}{int(r.hole_number)}": float(r.depth_m)
+        for r in holes_table.itertuples()
+        if r.hole_number is not None and pd.notna(r.depth_m)
+    }
+    deviation_spec = historical["deviation"]
+    deviation = DeviationModel(
+        float(deviation_spec["sd_azimuth_deg_per_100m"]),
+        float(deviation_spec["sd_dip_deg_per_100m"]),
+    )
+    hole_rows, records = [], []
+    for hole, (x, y, sd_e, sd_n, basis) in sorted(positions.items()):
+        if not (x0 <= x <= x1 and y0 <= y <= y1):
+            continue
+        length = depth_by_hole.get(hole, map_depths.get(hole))
+        if length is None:
+            sample_ends = samples.loc[samples.hole_id == hole, "to_m"]
+            length = float(sample_ends.max()) if len(sample_ends) else float("nan")
+        if not (math.isfinite(length) and length > 0):
+            notes.append(f"{hole}: located but no recorded depth; not used")
+            continue
+        position = HolePosition(
+            hole,
+            x,
+            y,
+            sd_e,
+            sd_n,
+            float(historical["elevation_sd_m"]),
+            0.0,
+            90.0,
+            length,
+            deviation,
+            basis + "; trajectory unsurveyed, vertical with random-walk deviation",
+        )
+        records.append({"position": position, "role": "historical"})
+        hole_rows.append(
+            {
+                "hole_id": hole,
+                "role": "historical",
+                "easting": x,
+                "northing": y,
+                "sd_easting_m": sd_e,
+                "sd_northing_m": sd_n,
+                "map_easting": map_positions[hole][0],
+                "map_northing": map_positions[hole][1],
+                "field_controlled": hole in field_positions,
+                "length_m": length,
+                "position_basis": position.basis,
+            }
+        )
+
+    for recent in spec.get("recent", []):
+        collars = read_collar_sheet(resolve(recent["collar_workbook"]), recent["collar_sheet"])
+        match = collars[collars.hole_id == recent["hole_id"]]
+        if match.empty:
+            raise ValueError(f"{recent['hole_id']} is absent from its collar sheet")
+        row = match.iloc[0]
+        # The collar sheets leave drilled depth blank while a hole is in progress, so the
+        # specification states the length the logs and samples actually reach.
+        length = float(recent["length_m"])
+        dev = recent.get("deviation")
+        position = HolePosition(
+            recent["hole_id"],
+            float(row.easting),
+            float(row.northing),
+            float(recent["position_sd_m"]),
+            float(recent["position_sd_m"]),
+            float(recent["elevation_sd_m"]),
+            float(row.azimuth_deg),
+            float(row.dip_deg),
+            length,
+            DeviationModel(float(dev["sd_azimuth_deg_per_100m"]), float(dev["sd_dip_deg_per_100m"]))
+            if dev
+            else None,
+            recent["position_basis"],
+        )
+        records.append({"position": position, "role": recent.get("role", "recent"), "spec": recent})
+        hole_rows.append(
+            {
+                "hole_id": recent["hole_id"],
+                "role": recent.get("role", "recent"),
+                "easting": position.easting,
+                "northing": position.northing,
+                "sd_easting_m": position.sd_easting_m,
+                "sd_northing_m": position.sd_northing_m,
+                "length_m": length,
+                "position_basis": position.basis,
+            }
+        )
+    holes = pd.DataFrame(hole_rows)
+    included = {r["position"].hole_id for r in records}
+
+    class_rows = []
+    hist_lith = lithology[lithology.hole_id.isin(included)]
+    for row in hist_lith.itertuples():
+        index = classify_text(row.description, rules)
+        class_rows.append(
+            {
+                "hole_id": row.hole_id,
+                "from_m": row.from_m,
+                "to_m": row.to_m,
+                "class_index": index,
+                "class_name": rules[index].name if index >= 0 else "unknown",
+                "source": "historical log",
+                "text": str(row.description) if pd.notna(row.description) else "",
+            }
+        )
+    for record in records:
+        recent = record.get("spec")
+        if not recent or not recent.get("geology_log"):
+            continue
+        log = recent["geology_log"]
+        table = read_depth_log(resolve(log["path"]), log["sheet"])
+        text = [
+            " ".join(str(row[name]) for name in log["text_columns"] if pd.notna(row[name]))
+            for row in table.to_dict("records")
+        ]
+        for (start, end), words in zip(table[["from_m", "to_m"]].to_numpy(), text, strict=True):
+            index = classify_text(words, rules)
+            class_rows.append(
+                {
+                    "hole_id": recent["hole_id"],
+                    "from_m": float(start),
+                    "to_m": float(end),
+                    "class_index": index,
+                    "class_name": rules[index].name if index >= 0 else "unknown",
+                    "source": recent.get("log_source", "recent log"),
+                    "text": words,
+                }
+            )
+    classes = pd.DataFrame(class_rows)
+
+    analyses = pd.DataFrame(
+        _historical_analyses(samples[samples.hole_id.isin(included)], historical["analyses"])
+        + _core_pxrf_analyses(records, resolve=resolve, notes=notes, sample_depth=sample_depth)
+    )
+    analysis = historical["analyses"]
+    length = float(analysis["composite_length_m"])
+    composite_rows = []
+    for (_hole, element, source), block in analyses[analyses.reliability > 0].groupby(
+        ["hole_id", "element", "source"]
+    ):
+        block = block.sort_values("from_m").drop_duplicates(["from_m", "to_m"])
+        table = composites(
+            block,
+            columns=["value", "reliability"],
+            length_m=length,
+            minimum_coverage=float(analysis["minimum_coverage"]),
+        )
+        table = table[table.value.notna()]
+        composite_rows.append(table.assign(element=element, source=source))
+    composited = pd.concat(composite_rows, ignore_index=True) if composite_rows else pd.DataFrame()
+    summary = {
+        "correction": {
+            "model": correction.model,
+            "parameters": correction.parameters,
+            "controls": correction.controls,
+            "control_holes": paired,
+            "residual_rms_m": correction.residual_rms_m,
+            "prediction_sd_m": correction.prediction_sd_m,
+            "loo_rms_m": correction.loo_rms_m,
+            "alternative": {"model": alternative.model, "loo_rms_m": alternative.loo_rms_m},
+            "basis": "field GPS fixes of historical holes against their digitised map positions",
+        },
+        "holes": len(holes),
+        "historical_holes": int((holes.role == "historical").sum()),
+        "logged_intervals": len(classes),
+        "unclassified_intervals": int((classes.class_index < 0).sum()) if len(classes) else 0,
+        "analyses": len(analyses),
+        "withheld_analyses": int(analyses.flagged.sum()) if len(analyses) else 0,
+        "composites": len(composited),
+    }
+    return HoleEvidence(
+        records=records,
+        holes=holes,
+        classes=classes,
+        analyses=analyses,
+        composites=composited,
+        rules=tuple(rules),
+        summary=summary,
+    )
+
+
+def _historical_analyses(samples: pd.DataFrame, analysis: dict[str, Any]) -> list[dict]:
+    """Historical values with their method weight and transcription verification."""
+
+    tiers = analysis["verification_tiers"]
+    rows = []
+    for hole, block in samples.groupby("hole_id"):
+        order = " ".join(str(v) for v in block.column_order.dropna().unique())
+        for element, rule in analysis["elements"].items():
+            columns = [c for c in rule["columns"] if c["column"] in block]
+            if rule.get("requires_order_token") and not any(
+                token in order for token in rule["requires_order_token"]
+            ):
+                continue
+            for item in columns:
+                values = pd.to_numeric(block[item["column"]], errors="coerce") * float(
+                    item.get("factor", 1.0)
+                )
+                for sample, value in zip(block.to_dict("records"), values, strict=True):
+                    if not np.isfinite(value):
+                        continue
+                    note = str(sample.get("qa_note") or "")
+                    checked_text = str(sample.get("checked") or "")
+                    factor = float(tiers["default"])
+                    flagged = any(token in note for token in tiers["withheld_tokens"])
+                    for tier in tiers["notes"]:
+                        if any(token in note for token in tier["tokens"]):
+                            factor = min(factor, float(tier["factor"]))
+                    checked = any(
+                        token in checked_text or token in note for token in tiers["checked_tokens"]
+                    )
+                    reliability = sample_reliability(
+                        float(item["method_weight"]) * (1.0 if checked else factor),
+                        checked=True,
+                        unchecked_factor=1.0,
+                        flagged=flagged,
+                    )
+                    rows.append(
+                        {
+                            "hole_id": hole,
+                            "sample_id": sample.get("sample_id"),
+                            "from_m": sample.get("from_m"),
+                            "to_m": sample.get("to_m"),
+                            "element": element,
+                            "value": float(value),
+                            "unit": rule["unit"],
+                            "method": item["method"],
+                            "checked": checked,
+                            "flagged": flagged,
+                            "reliability": reliability,
+                            "source": "historical analysis",
+                        }
+                    )
+    return rows
+
+
+def _core_pxrf_analyses(records, *, resolve, notes, sample_depth) -> list[dict]:
+    """Recent core screening readings at the depth written in each sample ID."""
+
+    from mining_pipeline.core.geochemistry.pxrf_readers import PXRFError, read_vanta_export
+
+    rows = []
+    for record in records:
+        recent = record.get("spec")
+        if not recent:
+            continue
+        for path in recent.get("core_pxrf", []):
+            try:
+                export = read_vanta_export(resolve(path))
+            except PXRFError as exc:
+                notes.append(f"{recent['hole_id']} core pXRF {Path(path).name}: {exc}")
+                continue
+            readings = export.readings
+            field_rows = readings[readings.control_kind.isin(["field", "unknown"])]
+            depth = field_rows["sample_code"].map(sample_depth)
+            belongs = (
+                field_rows["sample_code"]
+                .astype(str)
+                .str.contains(recent["pxrf_id_token"], regex=False)
+            )
+            keep = field_rows[belongs & depth.notna()].assign(depth_m=depth)
+            results = export.results.merge(
+                keep[["reading_key", "depth_m", "sample_code"]], on="reading_key"
+            )
+            for element, rule in recent["pxrf_elements"].items():
+                chosen = results[(results.element == element) & ~results.missing.astype(bool)]
+                # A reading below detection is a measured low, kept as zero; a missing channel
+                # was never measured and is dropped above.
+                values = np.where(
+                    chosen.censored.astype(bool).to_numpy(),
+                    0.0,
+                    pd.to_numeric(chosen.concentration_ppm, errors="coerce").to_numpy(float),
+                )
+                for sample_id, value, sample_at in zip(
+                    chosen.sample_code.astype(str),
+                    values,
+                    chosen.depth_m.to_numpy(float),
+                    strict=True,
+                ):
+                    if not math.isfinite(value):
+                        continue
+                    rows.append(
+                        {
+                            "hole_id": recent["hole_id"],
+                            "sample_id": sample_id,
+                            "from_m": sample_at - recent["pxrf_support_m"] / 2,
+                            "to_m": sample_at + recent["pxrf_support_m"] / 2,
+                            "element": element,
+                            "value": value * float(rule.get("factor", 1.0)),
+                            "unit": rule["unit"],
+                            "method": "core pXRF screening",
+                            "checked": False,
+                            "flagged": False,
+                            "reliability": float(rule["reliability"]),
+                            "source": recent.get("pxrf_source", "recent core pXRF"),
+                        }
+                    )
+    return rows

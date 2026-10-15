@@ -398,13 +398,25 @@ def _georeferenced(path: Path) -> bool:
 # --------------------------------------------------------------------------- register
 
 
-def read_register(path: Path, *, cache_root: Path | None = None, with_provenance: bool = False):
+def read_register(
+    path: Path,
+    *,
+    cache_root: Path | None = None,
+    with_provenance: bool = False,
+    columns: dict | None = None,
+):
+    """Holes, lithology and samples of a register through the canonical drilling contract.
+
+    ``columns`` declares a register layout other than the converter's default
+    (:data:`register_readers.DEFAULT_REGISTER_LAYOUT`).
+    """
+
     from mining_pipeline.core.drilling.normalization import (
         historical_declaration,
         normalize_drilling,
     )
 
-    data = normalize_drilling(Path(path), cache_root=cache_root)
+    data = normalize_drilling(Path(path), cache_root=cache_root, columns=columns)
     contract = data.scientific_contract(historical_declaration(data.tables, family=data.family))
     frames = tuple(
         data.frame_with_provenance(name).rename(

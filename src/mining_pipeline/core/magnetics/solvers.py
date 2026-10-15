@@ -45,7 +45,6 @@ def _forward_plan(mesh, active, prepared, settings, components: int):
         prepared["topography"],
         size_m=float(size),
         buffer_m=float(getattr(settings, "inversion_tile_buffer_m", 100.0)),
-        components=components,
     )
     return tiles, tile_kernel_entries(tiles, components)
 

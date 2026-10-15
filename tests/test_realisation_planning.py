@@ -4,6 +4,7 @@ from shapely.geometry import box
 
 from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
 from mining_pipeline.core.drilling.planning import (
+    admit_regions,
     deviation_intervals,
     rank_designs,
     search_region,
@@ -188,3 +189,37 @@ def test_deviation_widens_the_interval_band_but_keeps_the_target():
     assert out["deviated_hit_fraction"] > 0.3
     assert out["toe_lateral_spread_p90_m"] > 0
     assert np.isfinite(out["deviated_entry_m_p50"])
+
+
+def test_every_region_is_searched_or_excluded_with_its_reason():
+    from types import SimpleNamespace
+
+    persistence = np.zeros(100)
+    persistence[0:20] = 0.5  # the largest region, weakly persistent
+    persistence[20:30] = 1.0  # smaller but always a target
+    persistence[30:50] = 0.9  # large and strong, but within 30 m of surface
+    depth = np.full(100, 100.0)
+    depth[30:50] = 10.0
+    model = SimpleNamespace(persistence=persistence)
+    regions = [
+        {"region_id": "TV01", "cells": np.arange(0, 20)},
+        {"region_id": "TV02", "cells": np.arange(30, 50)},
+        {"region_id": "TV03", "cells": np.arange(20, 30)},
+    ]
+    searched, table = admit_regions(regions, model, depth, minimum_depth_m=30.0, minimum_cells=8)
+    # Ranked by expected persistent volume (10.0 against 10.0 ties broken by id), not by size.
+    assert [r["region_id"] for r in searched] == ["TV01", "TV03"]
+    rows = table.set_index("region_id")
+    assert rows.loc["TV02", "status"] == "trench_target"
+    assert "30 m" in rows.loc["TV02", "reason"]
+    assert set(rows.status) == {"searched", "trench_target"}
+
+    persistence[20:30] = 1.0
+    persistence[0:20] = 0.2
+    searched, table = admit_regions(
+        regions, model, depth, minimum_depth_m=30.0, minimum_cells=8, budget=1
+    )
+    assert [r["region_id"] for r in searched] == ["TV03"]
+    rows = table.set_index("region_id")
+    assert rows.loc["TV01", "status"] == "beyond_budget"
+    assert "budget is 1" in rows.loc["TV01", "reason"]

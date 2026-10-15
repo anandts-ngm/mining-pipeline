@@ -159,9 +159,12 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
             "limits",
             "project",
             "seed",
+            "sensitivity",
+            "structure",
             "surface",
             "targets",
             "terrain",
+            "vertical_datum",
         }
     ),
     "interpretation.geological-mapping": frozenset(

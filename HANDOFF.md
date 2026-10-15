@@ -1,4 +1,98 @@
-# Current handoff — 2026-10-14
+# Current handoff — 2026-10-15
+
+## Owner decisions, 15 Oct
+
+- The drill-targeting work below and the GEDTM30 decimetre fix are committed and pushed to `main` (the decimetre fix as its own commit first).
+- **The whole-Zuun `drilling.calculate` run is skipped for now.** The whole-area magnetics run r5 continues; its models are the magnetics a later whole-area calculation would read.
+- Next: retire fiona in favour of pyogrio, then move to Python 3.14. Do it in its own worktree and virtual environment while r5 still imports from the shared 3.13 `.venv`.
+
+## Resolving the deferred drill-targeting findings (owner, 14 Oct: "ok lets resolve all")
+
+Work happened in the `mp-structure` worktree (branch `feature/structural-evidence-20261013`, based on `main` f239df8; a backup diff of an earlier state is in `C:\MINING_PIPELINE_WORK\nergui_undur\specs\logs\mp-structure-backup-20261014.diff`).
+
+**Whole-Zuun extent: what the data show** (`C:\MINING_PIPELINE_WORK\nergui_undur\zuun_extent_20261014\`, map `zuun_coverage.png`):
+- The Zuun MagArrow survey (folders Heseg_Uul_Nemelt, Heseg_Uul_Skarn, Heseg_Uul_Skarn_Left) is one block of about 60 km², from about 5,444,000 to 5,454,400 N and 679,600 to 688,400 E. The 2026-10-12 analysis polygon covers only its northern quarter.
+- The tiled magnetics run used that polygon as its boundary, so it dropped 1,594,045 readings and kept 1,301,136. 114 flights contributed nothing.
+- Heseg_Uul_Hoid (12 flights) is the separate Kheseg Uul area (92% inside its working boundary); it is not Zuun.
+- IP lines, soil grid, holes and trenches all lie in the northern quarter. The south has magnetics only, so the whole-area result there will mostly be uncommitted.
+
+**Plan, in order:**
+1. Split `engine/workflows/drill_targeting.py` into core adapters, one per evidence source, with the engine module orchestrating only (architecture: readers and adapters live in core domain modules). Verify unchanged outputs on the existing spec before changing behaviour.
+2. Derive the analysis extent from declared source footprints (magnetic coverage, IP lines, soil, collars, trenches), buffered and clipped to the boundary. Record the extent with the run.
+3. Memory for a 4× grid: active-cell compression and float32 layers in the realisation loop.
+4. Structure: zones keep their observed segment, so thickness perpendicular to each sampled plane comes from the observation geometry. Where a log interval only mentions crushing, the crushed part's position and thickness inside it are sampled.
+5. Designs: every eligible target volume is searched, or excluded with a recorded reason (fixes TV12/TV14 being cut by the 8-largest rule).
+6. Reliabilities that are fitted to drilled outcomes are fitted inside each hold-out fold (Beta-shrunk precision on training composites). Report each source's attainable standalone belief against the cutoff.
+7. A persisted evaluation utility: pooled and within-hole ROC-AUC, hole-bootstrap intervals, paired comparison between runs, and declared sensitivity/ablation variants (reliability, reach, width, trench-only, hole-only).
+8. Hold-out speed: fold-invariant sources built once; folds run in parallel with per-fold seeds; parallel equals serial (tested).
+9. Register reader takes a declared column map.
+10. `structure` allowed in the `drilling.calculate` spec keys.
+11. GEDTM30 decimetre fix (already made) → new whole-area magnetics run (without Hoid), then geology on the new grid, then the final sealed `drilling.calculate` run and the sensitivity variants.
+
+**Status (14 Oct, afternoon):**
+- **Steps 1-10 are implemented in `mp-structure`; lint, format and types are clean; the focused tests pass.** New tests: `test_source_calibration.py`, `test_analysis_extent.py`, `test_holdout_metrics.py`, plus additions to `test_target_sources.py`, `test_drill_targeting.py`, `test_realisation_planning.py` and `test_register_readers.py`.
+- **The module split was verified before any behaviour changed.** It reproduces yesterday's structure run exactly: every table is identical and the target-model arrays differ by 0.0 (check output `zuun\dev\refactor_check_20261014`, run from the frozen copy `zuun\dev\refactor_check_src`).
+- **Behaviour changes after that point:**
+  - observation-geometry thickness;
+  - all regions searched (`06_designs\Search_Coverage.csv`);
+  - fold-refitted reliabilities;
+  - per-fold generators;
+  - float32 active-cell layers;
+  - `Analysis_Extent.gpkg/json` when the extent is declared as footprints;
+  - the `sensitivity` stage (`08_sensitivity\Sensitivity_Summary.csv`).
+- **Recent-hole source labels are declared** (`log_source`, `pxrf_source`), and so are the geology model prefix (`geology.model_prefix`) and the vertical datum label. Each config keeps today's values.
+- **Whole-area kernel sizes, measured** (`zuun_extent_20261014\kernel_probe.py`):
+  - cap 12,000 gives 63 m bins and a 13.6 GiB MVI kernel;
+  - cap 20,000 gives 19.3 GiB, over the 60%-of-RAM limit;
+  - so the run uses 12,000.
+- **Running:**
+  - `zuun-mag-whole-20261014-run` (spec `specs\zuun_magnetics_whole_20261014.json`: licence boundary, no Hoid). It runs from the frozen worktree `C:\Users\anand.ts\Downloads\mp-mag-whole` (branch `fix/gedtm-terrain-scale-20261014` = main + only the decimetre fix; do not edit it while the run is alive). Logs `specs\logs\zuun-mag-whole.*.txt`.
+  - An end-to-end check of the new code on the northern data, `zuun\dev\north_check_20261014`, run from the snapshot `zuun\dev\north_check_src`.
+- **Gap found:** the geological map in use (`HesegUul_Geology_MASTER_v3.gpkg`) covers only 681,462-687,581 E, 5,449,719-5,454,426 N. The southern flown block has no map in it; a search of the inputs for a wider one is running.
+  - Ground more than `geology.map.support_buffer_m` (250 m) from the map now has unknown rock class (`drill_ensemble.beyond_map`) instead of extrapolated GemPy units.
+  - **The search found a licence-wide map**, `1.4\...\3694\Digitization\Nergui Undur geology source package\Output\Nergui_undur_2026.gpkg` (layer `Nergui_undur_geology`, 86 polygons, 8 units, six copies elsewhere in the GDA). It covers the whole southern block.
+  - **It is not used.** Its descriptions do not match its codes: γT is described as "Argillite, siltstone, coal-bearing", γπJ as "Argillite, carbonaceous siltstone" and γP as "Clay, sand, tuff, volcanic material", which look shifted against the codes. The geological model classifies units partly from those descriptions.
+  - **Decision:** keep the detailed northern master and mark the south as unknown rock. Host rock carries zero weight in targeting (measured as non-discriminating), so this changes only the predicted rock logs in the south.
+  - **Open data item:** correct the attribute table of `Nergui_undur_2026.gpkg` against its source legend; then it can extend the model south.
+- **GemPy speed (measured on the northern Zuun model, one solve).** It took 62.4 s as built. 44 of the 47.6 s with mesh extraction off are GemPy's numpy kernel evaluation on one core; our code is about 3 s.
+  - **Mesh extraction is now off.** GemPy's dual-contouring meshes were computed and discarded, because our surfaces come from contouring the unit grid. That brings one solve to 48.7 s with an identical unit grid.
+  - **The PyTorch backend is now the default** (`ModelSettings.engine_backend = "pytorch"`, float64): 10.5 s against 47.0 s, with 0 of 258,324 cells different.
+  - **torch is declared** in `pyproject.toml`, from the PyTorch CPU index (`[tool.uv.sources]`). PyPI's Linux torch pulls CUDA 13.0 libraries that conflict with the CuPy `gpu` extra's CUDA 13.2. `uv lock` has been updated; `uv sync` is still to run once no job imports from the shared `.venv` (it already holds 2.14.0+cpu).
+  - **A CUDA build has not been benchmarked.**
+- **The 3-D IP inversion does not use GemPy.** It is SimPEG on its own octree mesh.
+- **Magnetics scene geology** is display support only:
+  - **New settings:** `scene_geology` (default on) and `scene_geology_map`, declared like `geology.map` and read through `drill_ensemble.map_frame`. With `support_buffer_m`, the model is built only over the mapped ground.
+  - **Why it mattered:** before, it took the largest registered polygon layer, which here is the licence-wide map with shifted attributes, and spent more than 75 min on one core over the whole flown block.
+  - **Tests:** `test_magnetic_scene_geology.py`.
+- **The first whole-area magnetics run (`zuun-mag-whole-20261014-run`) was stopped at 15:38 while still in that scene model.** Its folder is kept; its stale lock (pid 44944, dead) was removed. It was restarted as **`zuun-mag-whole-20261014-r2`** (spec `specs\zuun_magnetics_whole_20261014_r2.json`, which declares the Heseg Uul master as the scene map with a 250 m buffer). It runs from the snapshot `zuun\dev\mag_whole_r2_src`; logs `specs\logs\zuun-mag-whole-r2.*.txt`. The drill config points at r2.
+- **Northern end-to-end check passed** (`zuun\dev\north_check_20261014`; the old polygon and tiled magnetics, all the new code). It took 41 min for targets, designs and hold-out, with the hold-out running 4 folds in parallel.
+  - **Fitted reliabilities** (all 714 intervals):
+
+    | Source | Declared | Fitted | Support at drilled intervals |
+    |---|---|---|---|
+    | IP | 0.60 | 0.58 | 0.8 (the lines reach almost no drilled interval, so drilling cannot test IP) |
+    | Magnetics | 0.40 | 0.17 | about 10% mineralised (base rate 11%) |
+    | Soil Cu | 0.40 | 0.18 | 6% mineralised |
+    | Structure | 0.50 | 0.23 | 20% mineralised (about twice the base rate) |
+
+  - **Only IP (0.58) and the drilled assays can reach the 0.5 belief cutoff on their own**, so targets remain IP-driven. The sensitivity variant `ip_at_tested_level` shows how much rests on that.
+  - **All 22 regions were searched** (1,320 designs; `Search_Coverage.csv`).
+  - **Hold-out:** pooled ROC-AUC 0.570 (90% interval 0.444-0.689), within-hole 0.497 (chance level). Against the tiled baseline 0.416 the gain is +0.154 (0.023 to 0.278; positive in 97% of draws). Against yesterday's structure run 0.557 it is +0.013 (−0.044 to 0.090), no material change.
+  - **Reading:** the evidence ranks which holes are mineralised but not where within a hole.
+- **Tiled magnetics fix (14 Oct evening).** r2 used one core of 24: over 80% of each solver step was `core/magnetics/tiling.py` overhead (the model compared once per tile, each tile's sparse projection multiplied over all 1.73 M cells, identity maps rebuilt per tile). Its vector fit held about 27 GB (three copies of every tile projection plus the 13.6 GiB kernel), so the kernel went to disk and the run thrashed; it was stopped in the base MVI (folder kept).
+  - Each `Tile` now holds one local index and one volume fraction per global cell; all tiles are projected at once by parallel Numba loops; the local Jacobian is the kernel G (local maps are identities by construction). MVI projections drop from about 12.6 GB to 1.5 GB.
+  - At whole-Zuun scale one Jvec+Jtvec projection round trip went from 1.36 s to 0.069 s (scalar) and 4.98 s to 0.215 s (vector) (`zuun\dev\tiling_fix_20261014\projection_benchmark.py`). A full synthetic scalar inversion gives a bit-identical model; the MVI model differs by at most 4e-11 (`compare_inversions.py`). New test `test_tiled_products_match_simpeg_tile_projections`; all 588 magnetics tests pass.
+  - **r3** (`zuun-mag-whole-20261014-r3`, snapshot `zuun\dev\mag_whole_r3_src`) finished the scalar base and DOI models (16:49-16:59) and was then stopped by the development tool's background-job memory guard in the base MVI (its stale lock was removed 15 Oct).
+  - **r4** (15 Oct 10:00, owner approved; spec `specs\zuun_magnetics_whole_20261014_r4.json` = r2 settings + `inversion_sensitivity_storage: "disk"` in `D:/MINING_PIPELINE_SCRATCH/magnetic_sensitivity`; snapshot `mag_whole_r3_src`) reached the inversion in 19 min, finished the scalar base and DOI by 10:25 and the base MVI by 10:33, and was then stopped by the same memory guard. Its stale lock (pid 47068) is still in `zuun\work\runs\.pipeline.lock`; its kernel scratch folder was cleaned up.
+    - Real sizes: 434,638 active cells, so the scalar kernel is 1.36 GB and the MVI 4.1 GB (the 13.6 GiB estimate was wrong). A synthetic tiled fit gives bit-identical models with disk and RAM kernels (new test `test_tiled_disk_kernels_match_ram_and_are_removed`).
+    - The process held 19-21 GB private memory during the fits with the kernel on disk; other programs held about 12 GB of the 31.7 GB. The normalised survey is only 1.9 GiB in pandas (4.3 M rows), so most of the rest is still unexplained; it builds up between the geology scene (7.3 GB at 10:16) and the first scalar fit (18.5 GB at 10:20).
+    - **r5 is run by the owner** from a normal PowerShell window, outside the development tool's background jobs: `specs\start_zuun_mag_whole_r5.ps1` (same spec and snapshot as r4; it removes the stale lock only if its process is dead; logs `specs\logs\zuun-mag-whole-r5.*.txt`). The drill config's magnetics patterns and extent footprint point at r5. Watch it with `specs\watch_run.ps1 -Run <run dir> -RunId zuun-mag-whole-20261014-r5`.
+- **Fault surfaces checked and not adopted** (`C:\MINING_PIPELINE_WORK\nergui_undur\zuun_faults_20261014\FAULT_FEASIBILITY.md`).
+  - The Heseg Uul master's `lines` layer holds 35 fault traces (39 km: 7 proven, 22 inferred, 6 from geophysics/air photos), with no dips or displacements, over the northern map sheet only. Targeting does not read them.
+  - No fault is observed twice: the trenches run east-west about 500 m apart and offset, and no measured trench fault plane crosses another trench within 400 m.
+  - Vertical, unoriented holes cannot place a steep (median 65°) plane in depth: 84% of the depth windows contain logged crushing by chance.
+  - Mapped traces show no link to logged crushing against randomly shifted copies (trenches p = 0.60 on 3 crossings; holes within 100 m are 15% crushed against 8% beyond, p = 0.25 on 15 holes).
+  - The 99 trench fault attitudes strike N-S, like the proven mapped faults; that population already drives the structure source. GemPy fault groups or LoopStructural would need invented geometry. Oriented core, angled holes across the N-S faults and a southern fault map would change this.
 
 The acceptance repairs and satellite/terrain essentials implementation are now in the main
 working folder `C:\Users\anand.ts\Downloads\mining-pipeline`, on `main`, based on

@@ -21,6 +21,7 @@ __all__ = [
     "classify_text",
     "favour",
     "sample_reliability",
+    "token_intervals",
 ]
 
 
@@ -99,6 +100,29 @@ def class_contacts(
         for (_, upper_to, upper), (lower_from, _, lower) in zip(runs, runs[1:], strict=False)
         if upper != lower and lower_from - upper_to <= bridge
     ]
+
+
+def token_intervals(intervals, tokens: Sequence[str], *, maximum_gap_m: float) -> list[tuple]:
+    """Merged ``(from_m, to_m)`` spans whose logged text names any of ``tokens``.
+
+    ``intervals`` are ``(from_m, to_m, text)``. A token matches anywhere in the text, case
+    folded, so a description of a crushed zone inside a longer rock description counts.
+    Neighbouring matches closer than ``maximum_gap_m`` are one zone.
+    """
+
+    folded = [token.casefold() for token in tokens]
+    hits = sorted(
+        (float(a), float(b))
+        for a, b, text in intervals
+        if float(b) > float(a) and any(token in str(text or "").casefold() for token in folded)
+    )
+    merged: list[list[float]] = []
+    for a, b in hits:
+        if merged and a - merged[-1][1] <= maximum_gap_m:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return [(a, b) for a, b in merged]
 
 
 def sample_reliability(

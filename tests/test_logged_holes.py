@@ -7,6 +7,7 @@ from mining_pipeline.core.drilling.logged_holes import (
     classify_text,
     favour,
     sample_reliability,
+    token_intervals,
 )
 
 RULES = (
@@ -23,6 +24,19 @@ def test_the_first_matching_rule_names_the_interval_and_silence_is_unknown():
     assert classify_text("Лейкократовые граниты", RULES) == 3
     assert classify_text("Зона дробления, ожелезнения", RULES) == -1
     assert classify_text(None, RULES) == -1
+
+
+def test_crushed_intervals_merge_across_short_gaps_wherever_the_word_appears():
+    intervals = [
+        (10.0, 12.0, "Гранодиорит, зона ДРОБЛЕНИЯ"),
+        (13.0, 15.0, "Катаклазиты по гранодиориту"),
+        (15.0, 30.0, "Гранодиорит"),
+        (30.0, 31.0, "FAULT ZONE - crushed granodiorite and clay gouge"),
+        (40.0, 40.0, "дробленый, zero length"),
+    ]
+    spans = token_intervals(intervals, ("дроблен", "катаклаз", "gouge"), maximum_gap_m=2.0)
+    assert spans == [(10.0, 15.0), (30.0, 31.0)]
+    assert token_intervals(intervals, ("брекчи",), maximum_gap_m=2.0) == []
 
 
 def test_map_codes_follow_the_same_declared_order():

@@ -1,0 +1,45 @@
+import geopandas as gpd
+import pytest
+from shapely.geometry import LineString, box
+
+from mining_pipeline.core.interpretation.analysis_extent import evidence_extent
+
+
+def test_the_extent_is_the_buffered_union_of_declared_footprints_inside_the_boundary(tmp_path):
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["survey"]}, geometry=[box(0, 0, 1000, 1000)], crs=32649
+    ).to_file(tmp_path / "coverage.gpkg", layer="coverage", driver="GPKG")
+    # A survey line added later, reaching beyond the first coverage.
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["line"]}, geometry=[LineString([(500, 1500), (1800, 1500)])], crs=32649
+    ).to_file(tmp_path / "line.gpkg", layer="lines", driver="GPKG")
+    extent, records = evidence_extent(
+        [
+            {"vector": "coverage.gpkg", "layer": "coverage"},
+            {"vector": "line.gpkg", "layer": "lines"},
+        ],
+        epsg=32649,
+        resolve=lambda value: tmp_path / value,
+        buffer_m=100.0,
+        boundary=box(-50, -50, 1500, 2000),
+    )
+    assert extent.contains(box(0, 0, 1000, 1000))
+    # The new line widens the extent instead of being dropped, up to the boundary.
+    assert extent.covers(LineString([(500, 1500), (1499, 1500)]))
+    assert extent.bounds[2] == pytest.approx(1500.0)
+    assert extent.bounds[0] == pytest.approx(-50.0)
+    assert records[1]["area_only_this_footprint_m2"] > 0
+
+
+def test_a_footprint_outside_the_boundary_is_an_error(tmp_path):
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["far"]}, geometry=[box(5000, 5000, 6000, 6000)], crs=32649
+    ).to_file(tmp_path / "far.gpkg", layer="far", driver="GPKG")
+    with pytest.raises(ValueError, match="do not reach inside the boundary"):
+        evidence_extent(
+            [{"vector": "far.gpkg", "layer": "far"}],
+            epsg=32649,
+            resolve=lambda value: tmp_path / value,
+            buffer_m=10.0,
+            boundary=box(0, 0, 100, 100),
+        )

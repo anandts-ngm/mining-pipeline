@@ -61,3 +61,36 @@ def test_lithology_rows_shifted_into_the_thickness_column_are_realigned(tmp_path
     assert shifted["qa_note"] == "граница приблизительная"
     assert shifted["checked"] == "да"
     assert shifted["thickness_m"] == 6.0
+
+
+def test_a_register_with_another_column_order_is_read_through_its_declared_headers(tmp_path):
+    path = tmp_path / "other_register.xlsx"
+    lithology = pd.DataFrame(
+        [
+            ["Hole", "To (m)", "From (m)", "Rock description", "Note"],
+            ["BH-7", 12.0, 3.0, "Crushed granite", "checked"],
+            [None, None, None, None, None],
+        ]
+    )
+    with pd.ExcelWriter(path) as writer:
+        lithology.to_excel(writer, sheet_name="Lithology", header=False, index=False)
+    layout = {
+        "lithology": {
+            "sheet_tokens": ["lithology"],
+            "header_marker": "hole",
+            "headers": {
+                "hole_id": ["hole"],
+                "from_m": ["from"],
+                "to_m": ["to ("],
+                "thickness_m": ["thickness"],
+                "description": ["description"],
+                "qa_note": ["note"],
+                "checked": ["checked"],
+            },
+        }
+    }
+    _, table, _ = _read_register(path, layout)
+    assert len(table) == 1
+    row = table.iloc[0]
+    assert (row.hole_id, row.from_m, row.to_m) == ("BH-7", 3.0, 12.0)
+    assert row.description == "Crushed granite" and row.thickness_m == 9.0

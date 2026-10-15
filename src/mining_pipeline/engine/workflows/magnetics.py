@@ -467,6 +467,7 @@ def process_campaign(
         dem_path=dem_path,
         historical=historical,
         state=state,
+        settings=settings,
     )
 
     ground_campaign = None
@@ -1788,10 +1789,43 @@ def _geological_model_support(
     dem_path,
     historical,
     state,
+    settings=None,
 ):
-    """The GemPy geological model of the block from the registered geology, when there is one."""
+    """The GemPy geological model of the block for the scene and the geological sections.
 
-    geology = magnetic_maps.geology_frame(atlas_context)
+    It is built from ``settings.scene_geology_map`` when one is declared, otherwise from the
+    largest registered polygon layer with a unit-code column; ``settings.scene_geology``
+    turns it off.
+    """
+
+    if settings is not None and not settings.scene_geology:
+        state.gaps.append("geological model not built: scene_geology is off for this run")
+        return None
+    declared = getattr(settings, "scene_geology_map", None)
+    if declared is not None:
+        from mining_pipeline.core.geology.drill_ensemble import map_frame
+
+        xmin, ymin, xmax, ymax = (float(v) for v in extent_xy)
+        geology = map_frame(
+            declared,
+            (xmin - 2000.0, ymin - 2000.0, xmax + 2000.0, ymax + 2000.0),
+            epsg=target_epsg,
+            resolve=Path,
+            notes=state.gaps,
+        )
+        reach = declared.get("support_buffer_m")
+        if reach is not None and len(geology):
+            # Beyond the map's reach the model would only extrapolate its units, so it is
+            # built over the mapped ground and drawn there.
+            mx0, my0, mx1, my1 = (float(v) for v in geology.total_bounds)
+            extent_xy = (
+                max(xmin, mx0 - float(reach)),
+                max(ymin, my0 - float(reach)),
+                min(xmax, mx1 + float(reach)),
+                min(ymax, my1 + float(reach)),
+            )
+    else:
+        geology = magnetic_maps.geology_frame(atlas_context)
     if geology is None:
         return None
     try:

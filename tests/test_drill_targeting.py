@@ -4,11 +4,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.engine.workflows.drill_targeting import (
-    _within_line_ranks,
-    downhole_favour,
-    source_paths,
-)
+from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
+from mining_pipeline.core.drilling.positions import HolePosition
+from mining_pipeline.core.drilling.structure_zones import crush_zones
+from mining_pipeline.core.interpretation.evidence_sources import downhole_favour
+from mining_pipeline.core.interpretation.geophysical_members import within_line_ranks
+from mining_pipeline.engine.workflows.drill_targeting import source_paths
 
 ELEMENTS = {
     "Cu": {"threshold": 0.1, "width_log10": 0.25},
@@ -27,11 +28,12 @@ def test_an_interval_takes_its_strongest_metal_with_that_metal_reliability():
             "reliability": [0.75, 0.5, 0.75],
         }
     )
-    result = downhole_favour(table, ELEMENTS).set_index("from_m")
+    result = downhole_favour(table, ELEMENTS).sort_values("from_m")
+    favour, reliability = result.favour.to_numpy(float), result.reliability.to_numpy(float)
     # Mo at five times its threshold outranks a weak Cu value in the same interval.
-    assert result.loc[0.0, "favour"] > 0.9
-    assert result.loc[0.0, "reliability"] == 0.5
-    assert result.loc[4.0, "favour"] == pytest.approx(0.5)
+    assert favour[0] > 0.9
+    assert reliability[0] == 0.5
+    assert favour[1] == pytest.approx(0.5)
 
 
 def test_an_unconfigured_element_never_counts_as_evidence():
@@ -51,9 +53,115 @@ def test_an_unconfigured_element_never_counts_as_evidence():
 def test_line_ranks_ignore_unsupported_cells():
     values = np.array([5.0, 1.0, 100.0, 3.0])
     supported = np.array([True, True, False, True])
-    ranks = _within_line_ranks(values, supported)
+    ranks = within_line_ranks(values, supported)
     assert np.isnan(ranks[2])
     assert ranks[[1, 3, 0]].tolist() == pytest.approx([1 / 3, 2 / 3, 1.0])
+
+
+def _structure_context(tmp_path):
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    for trench_id, zone in (("K-1", "CRUSH"), ("K-2", "CRUSH")):
+        folder = tmp_path / "tables" / trench_id / "csv"
+        folder.mkdir(parents=True)
+        (folder / f"{trench_id}_COLLAR.csv").write_text(
+            f"HOLE_ID,LENGTH,AZ\n{trench_id},120.0,270.0\n", encoding="utf-8"
+        )
+        (folder / f"{trench_id}_ZONE.csv").write_text(
+            f"HOLE_ID,FROM,TO,ZONE\n{trench_id},0,50,NONE\n{trench_id},50,55,{zone}\n",
+            encoding="utf-8",
+        )
+        (folder / f"{trench_id}_STRUCT.csv").write_text(
+            "HOLE_ID,AT,TYPE,AZ,DIP,FLAG_CONF\n"
+            f"{trench_id},48.0,fault,80.0,70.0,H\n{trench_id},90.0,fault,100.0,65.0,H\n",
+            encoding="utf-8",
+        )
+    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "hole_id": ["K-1", "K-2"],
+            "status": ["PLACED", "UNRESOLVED"],
+            "sd_m": [15.0, 80.0],
+        },
+        geometry=[LineString([(1000, 0), (880, 0)]), LineString([(0, 500), (120, 500)])],
+        crs=32649,
+    )
+    lines.to_file(tmp_path / "lines.gpkg", layer="trench_centrelines", driver="GPKG")
+    structure = {
+        "trench_tables": "tables",
+        "trench_centrelines": {
+            "path": "lines.gpkg",
+            "layer": "trench_centrelines",
+            "statuses": ["PLACED", "PROVISIONAL"],
+        },
+        "trench_zones": ["CRUSH"],
+        "trench_depth_m": 1.2,
+        "crush_tokens": ["дроблен"],
+        "maximum_gap_m": 2.0,
+        "located_length_m": 10.0,
+        "position_draws": 8,
+        "attitude_types": ["fault"],
+        "attitude_tolerance_m": 5.0,
+    }
+
+    def hole(hole_id, easting):
+        return HolePosition(hole_id, easting, 0.0, 0.0, 0.0, 0.0, 0.0, 90.0, 100.0, None, "test")
+
+    holes = HoleEvidence(
+        records=[{"position": hole("DH-1", 0.0)}, {"position": hole("DH-2", 500.0)}],
+        holes=pd.DataFrame(),
+        analyses=pd.DataFrame(),
+        composites=pd.DataFrame(),
+        rules=(),
+        classes=pd.DataFrame(
+            {
+                "hole_id": ["DH-1", "DH-1", "DH-2"],
+                "from_m": [20.0, 24.0, 40.0],
+                "to_m": [24.0, 30.0, 80.0],
+                "text": ["Зона дробления", "Гранодиорит", "Дробленый гранодиорит"],
+            }
+        ),
+    )
+
+    def run(**options):
+        return crush_zones(
+            structure,
+            holes,
+            terrain=lambda e, n: np.full(np.broadcast(np.asarray(e), np.asarray(n)).shape, 1000.0),
+            resolve=lambda value: tmp_path / value,
+            seed=1,
+            **options,
+        )
+
+    return run
+
+
+def test_crush_zones_come_from_logged_holes_and_placed_trenches_and_respect_a_hold_out(
+    tmp_path,
+):
+    run = _structure_context(tmp_path)
+    zones, attitudes, table = run()
+    by_group = {zone.group: zone for zone in zones}
+    # The unresolved trench K-2 is not placed, so its zone is not evidence.
+    assert sorted(by_group) == ["DH-1", "DH-2", "trench K-1"]
+    hole_zone = by_group["DH-1"]
+    # Followed down the vertical hole: 22 m down is 22 m below the 1000 m ground.
+    assert hole_zone.at(22.0) == pytest.approx((0.0, 0.0, 978.0))
+    assert hole_zone.observed_length_m == pytest.approx(4.0) and hole_zone.bounded
+    assert hole_zone.dip_deg is None and hole_zone.position_sd_m == pytest.approx(0.0)
+    # A 40 m entry that only mentions crushing says where crushing may be, not its extent.
+    assert not by_group["DH-2"].bounded
+    trench_zone = by_group["trench K-1"]
+    # Chainage 52.5 m along a line drawn westwards from E 1000, 1.2 m below ground.
+    assert trench_zone.at(52.5) == pytest.approx((947.5, 0.0, 998.8))
+    assert trench_zone.bounded
+    assert (trench_zone.dip_azimuth_deg, trench_zone.dip_deg) == (80.0, 70.0)
+    assert trench_zone.position_sd_m == 15.0
+    assert attitudes.tolist() == [[80.0, 70.0], [100.0, 65.0]] * 2
+    assert len(table) == 3
+
+    held_out, _, _ = run(exclude_holes=("DH-2",))
+    assert sorted(zone.group for zone in held_out) == ["DH-1", "trench K-1"]
 
 
 def test_missing_inputs_stop_the_calculation_before_it_starts(tmp_path):

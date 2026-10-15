@@ -1,0 +1,389 @@
+"""Independent evidence sources for target modelling, built from declared evidence.
+
+Sources fall in two kinds. Geology, geophysics and surface screening do not depend on which
+drilled hole is withheld, so they are built once (:func:`fixed_sources`). Drilled analyses and
+logged or trenched structure lose a held-out hole's own observations, so they are rebuilt per
+hold-out fold (:func:`drilled_sources`). Every reliability, threshold and option comes from the
+specification's ``targets.sources`` block.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
+from mining_pipeline.core.drilling.logged_holes import favour
+from mining_pipeline.core.drilling.positions import position_draws
+from mining_pipeline.core.interpretation.target_model import SourceModel, grid_cell_index
+from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+__all__ = [
+    "calibrated_sources",
+    "downhole_favour",
+    "drilled_sources",
+    "fixed_sources",
+    "geology_source",
+    "merged_source",
+    "outcome_intervals",
+    "source_spec_key",
+]
+
+
+def source_spec_key(name: str) -> str:
+    """The ``targets.sources`` entry a built source takes its declarations from."""
+
+    return "surface" if name.startswith("surface_") else name
+
+
+def outcome_intervals(holes: HoleEvidence, spec: dict[str, Any]) -> pd.DataFrame:
+    """Drilled intervals whose outcome calibrates and tests the sources.
+
+    ``spec`` is the ``targets`` block: its ``calibration.outcome_sources`` name the composited
+    analyses that count (historical analyses by default), and an interval is mineralised where
+    its strongest target metal's favour reaches ``calibration.outcome_favour`` (one half by
+    default, the declared follow-up level).
+    """
+
+    calibration = spec.get("calibration", {})
+    sources = calibration.get("outcome_sources", ["historical analysis"])
+    composites_table = holes.composites
+    chosen = composites_table[composites_table.source.isin(sources)]
+    intervals = downhole_favour(chosen, spec["sources"]["downhole"]["elements"])
+    intervals = intervals.reset_index(drop=True)
+    if len(intervals):
+        threshold = float(calibration.get("outcome_favour", 0.5))
+        intervals["mineralised"] = intervals.favour >= threshold
+    return intervals
+
+
+def measured_support(
+    sources: list[SourceModel], sources_spec: dict[str, Any], cells: np.ndarray
+) -> dict[str, np.ndarray]:
+    """Support at the outcome intervals of every source that declares a fitted reliability."""
+
+    from mining_pipeline.core.interpretation.source_calibration import unit_support
+
+    out = {}
+    for source in sources:
+        declared_spec = sources_spec.get(source_spec_key(source.name), {})
+        if declared_spec.get("fit_prior_count") is not None and len(cells):
+            out[source.name] = unit_support(
+                source, cells, reliability=float(declared_spec["reliability"])
+            )
+    return out
+
+
+def calibrated_sources(
+    sources: list[SourceModel],
+    sources_spec: dict[str, Any],
+    intervals: pd.DataFrame,
+    cells: np.ndarray,
+    *,
+    exclude_holes: Iterable[str] = (),
+    measured: dict[str, np.ndarray] | None = None,
+):
+    """Each source that declares ``fit_prior_count`` discounted to its fitted reliability.
+
+    The fit uses only intervals of holes outside ``exclude_holes``, so a held-out hole never
+    chooses the reliability it is graded with. ``measured`` holds the support already measured
+    for sources that do not change between folds (see :func:`measured_support`); any other
+    fitted source is measured here. Returns the sources (fitted ones replaced by discounted
+    copies sharing their layers) and the fits made.
+    """
+
+    from mining_pipeline.core.interpretation.source_calibration import (
+        fit_reliability,
+        rescaled_source,
+        unit_support,
+    )
+
+    excluded = set(exclude_holes)
+    keep = ~intervals.hole_id.isin(excluded).to_numpy() if len(intervals) else np.zeros(0, bool)
+    mineralised = intervals.mineralised.to_numpy(bool) if len(intervals) else np.zeros(0, bool)
+    out, fits = [], []
+    for source in sources:
+        declared_spec = sources_spec.get(source_spec_key(source.name), {})
+        prior = declared_spec.get("fit_prior_count")
+        if prior is None or not len(intervals):
+            out.append(source)
+            continue
+        declared = float(declared_spec["reliability"])
+        if measured is not None and source.name in measured:
+            support = measured[source.name]
+        else:
+            support = unit_support(source, cells, reliability=declared)
+        fit = fit_reliability(
+            source.name,
+            support[keep],
+            mineralised[keep],
+            declared=declared,
+            prior_count=float(prior),
+        )
+        fits.append(fit)
+        out.append(rescaled_source(source, fit.fitted, declared=declared))
+    return out, fits
+
+
+def merged_source(name, parts) -> SourceModel:
+    """One source from several groups of options, each group given a share of the prior."""
+
+    options, weights, labels, groups = [], [], [], []
+    for source, share, group in parts:
+        options.extend(source.options)
+        weights.extend(np.asarray(source.option_weights) * share)
+        labels.extend(source.option_labels)
+        groups.extend([group] * len(source.options))
+    return SourceModel(name, options, np.asarray(weights), labels, option_groups=groups)
+
+
+def downhole_favour(table, elements: dict[str, Any]) -> pd.DataFrame:
+    """Per composited interval: the strongest favour among its target metals and its reliability."""
+
+    rows = []
+    for (hole, start, end), block in table.groupby(["hole_id", "from_m", "to_m"]):
+        best, reliability = -1.0, 0.0
+        for row in block.itertuples():
+            rule = elements.get(row.element)
+            if rule is None:
+                continue
+            value = float(favour([row.value], rule["threshold"], rule["width_log10"])[0])
+            if np.isfinite(value) and value > best:
+                best, reliability = value, float(row.reliability)
+        if best >= 0:
+            rows.append(
+                {
+                    "hole_id": hole,
+                    "from_m": start,
+                    "to_m": end,
+                    "favour": best,
+                    "reliability": reliability,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def interval_cells(holes: HoleEvidence, table, grid: VoxelGrid, *, terrain, draws: int, rng):
+    """Cell indices of every interval's position draws: (intervals, draws), -1 outside."""
+
+    positions = holes.positions()
+    cells = np.full((len(table), draws), -1, dtype=np.int64)
+    for hole, block in table.groupby("hole_id"):
+        if hole not in positions:
+            continue
+        depths = ((block.from_m + block.to_m) / 2).to_numpy(float)
+        path = position_draws(positions[hole], depths, terrain=terrain, draws=draws, rng=rng)
+        flat = grid_cell_index(grid, path.transpose(1, 0, 2).reshape(-1, 3)).reshape(
+            len(depths), draws
+        )
+        cells[block.index.to_numpy()] = flat
+    return cells
+
+
+def geology_source(
+    geology: dict[str, Any],
+    holes: HoleEvidence,
+    grid: VoxelGrid,
+    *,
+    below: np.ndarray,
+    host_classes: Iterable[str],
+    contact_distance_m: float,
+    spec: dict[str, Any],
+) -> SourceModel:
+    """Permissive host per geological model, with the declared reliabilities."""
+
+    from mining_pipeline.core.interpretation.target_sources import host_rock_source
+
+    host_names = set(host_classes)
+    host = [i for i, rule in enumerate(holes.rules) if rule.name in host_names]
+    labels = [f"geology-{i:03d}" for i in range(len(geology["weights"]))]
+    return host_rock_source(
+        "geology",
+        geology["classes"],
+        geology["weights"],
+        labels,
+        grid,
+        host_classes=host,
+        supported=below & (geology["classes"][0] >= 0),
+        contact_distance_m=float(contact_distance_m),
+        reliability=float(spec["reliability"]),
+        absence_reliability=float(spec["absence_reliability"]),
+        groups=labels,
+    )
+
+
+def fixed_sources(
+    sources_spec: dict[str, Any],
+    grid: VoxelGrid,
+    *,
+    depth: np.ndarray,
+    geophysics: dict[str, Any],
+    surface: dict[str, Any],
+) -> list[SourceModel]:
+    """IP, magnetics and surface screening: the sources no hold-out fold changes."""
+
+    from mining_pipeline.core.interpretation.target_sources import (
+        geophysical_source,
+        halo_values,
+        surface_source,
+    )
+
+    sources = []
+    ip_spec = sources_spec["ip"]
+    if geophysics["ip"]["members"]:
+        sources.append(
+            geophysical_source(
+                "ip",
+                geophysics["ip"]["members"],
+                threshold_percentiles=ip_spec["threshold_percentiles"],
+                reliability=float(ip_spec["reliability"]),
+                width_fraction=float(ip_spec["width_fraction"]),
+            )
+        )
+    mag_spec = sources_spec["magnetics"]
+    magnetic_members = [
+        m for kind in ("scalar", "mvi") for m in geophysics["magnetics"]["members"][kind]
+    ]
+    if magnetic_members:
+        direct = geophysical_source(
+            "magnetics",
+            magnetic_members,
+            threshold_percentiles=mag_spec["threshold_percentiles"],
+            reliability=float(mag_spec["reliability"]),
+            width_fraction=float(mag_spec["width_fraction"]),
+        )
+        halo_spec = mag_spec["halo"]
+        halos = [
+            halo_values(
+                member,
+                grid,
+                high_percentile=float(halo_spec["high_percentile"]),
+                low_percentile=float(halo_spec["low_percentile"]),
+                distance_m=float(halo_spec["distance_m"]),
+            )
+            for member in magnetic_members
+        ]
+        halo = geophysical_source(
+            "magnetics",
+            halos,
+            threshold_percentiles=[50.0],
+            reliability=float(mag_spec["reliability"]),
+            width_fraction=1.0,
+        )
+        sources.append(
+            merged_source(
+                "magnetics",
+                [
+                    (
+                        direct,
+                        float(mag_spec["hypothesis_prior"]["direct"]),
+                        "magnetite-bearing core",
+                    ),
+                    (
+                        halo,
+                        float(mag_spec["hypothesis_prior"]["halo"]),
+                        "magnetite-destructive halo",
+                    ),
+                ],
+            )
+        )
+    surface_spec = sources_spec["surface"]
+    for element, result in surface["results"].items():
+        sources.append(
+            surface_source(
+                f"surface_{element}",
+                grid,
+                depth=depth,
+                probability=result["probability"],
+                supported=result["supported"],
+                reliability=float(surface_spec["reliability"]),
+                decay_lengths_m=surface_spec["decay_lengths_m"],
+            )
+        )
+    return sources
+
+
+def drilled_sources(
+    spec: dict[str, Any],
+    holes: HoleEvidence,
+    grid: VoxelGrid,
+    *,
+    terrain,
+    resolve: Callable[[Any], Path],
+    rng,
+    exclude_holes: Iterable[str] = (),
+) -> tuple[list[SourceModel], dict[str, pd.DataFrame]]:
+    """Drilled analyses and observed structure without the withheld holes' own observations.
+
+    ``spec`` is the whole specification (the ``structure`` block lives beside ``targets``).
+    Returns the sources and the tables that record what went into them.
+    """
+
+    from mining_pipeline.core.drilling.structure_zones import crush_zones
+    from mining_pipeline.core.interpretation.target_sources import (
+        downhole_source,
+        structural_source,
+    )
+
+    excluded = set(exclude_holes)
+    sources_spec = spec["targets"]["sources"]
+    sources: list[SourceModel] = []
+    tables: dict[str, pd.DataFrame] = {}
+    downhole_spec = sources_spec["downhole"]
+    composites_table = holes.composites
+    composites_table = composites_table[~composites_table.hole_id.isin(excluded)]
+    for name, source_names in downhole_spec["groups"].items():
+        chosen = composites_table[composites_table.source.isin(source_names)]
+        intervals = downhole_favour(chosen, downhole_spec["elements"]).reset_index(drop=True)
+        if not len(intervals):
+            continue
+        cells = interval_cells(
+            holes,
+            intervals,
+            grid,
+            terrain=terrain,
+            draws=int(downhole_spec["position_draws"]),
+            rng=rng,
+        )
+        sources.append(
+            downhole_source(
+                name,
+                grid,
+                cell_draws=cells,
+                favour=intervals.favour.to_numpy(float),
+                reliability=intervals.reliability.to_numpy(float),
+                continuity_m=[float(v) for v in downhole_spec.get("continuity_m", [0.0])],
+            )
+        )
+        tables[f"Downhole_{name}"] = intervals
+    structure_spec = sources_spec.get("structure")
+    if structure_spec is not None:
+        zones, attitudes, zone_table = crush_zones(
+            spec["structure"],
+            holes,
+            terrain=terrain,
+            resolve=resolve,
+            seed=int(spec.get("seed", 20261012)),
+            exclude_holes=excluded,
+        )
+        if zones:
+            sources.append(
+                structural_source(
+                    "structure",
+                    grid,
+                    zones,
+                    attitudes=attitudes,
+                    attitude_sd_deg=float(structure_spec["attitude_sd_deg"]),
+                    reach_m=[float(v) for v in structure_spec["reach_m"]],
+                    draws=int(structure_spec["draws"]),
+                    reliability=float(structure_spec["reliability"]),
+                    minimum_half_width_m=float(spec["structure"]["minimum_half_width_m"]),
+                    seed=int(spec.get("seed", 20261012)),
+                )
+            )
+        tables["Structure_Zones"] = zone_table
+    return sources, tables

@@ -41,6 +41,9 @@ dependencies = [
     "xrft>=1.0.1,<2",
     "xlrd>=2.0.2",
     "gempy==2026.0.3",
+    # GemPy's PyTorch backend evaluates the geological kernels across every core: an identical
+    # Zuun model in 10.5 s against 47.0 s on its numpy backend. PyPI's Windows wheel is CPU.
+    "torch==2.14.0",
 ]
 
 [project.optional-dependencies]
@@ -101,6 +104,17 @@ satellite = [
 
 [project.scripts]
 mining-pipeline = "mining_pipeline.cli:app"
+
+# PyTorch only evaluates GemPy's kernels on the CPU here. PyPI's Linux wheels pull in a CUDA
+# toolkit that conflicts with the CUDA runtime pinned for CuPy in the gpu extra; the CPU index
+# builds carry no NVIDIA dependencies on any platform.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mining_pipeline"]

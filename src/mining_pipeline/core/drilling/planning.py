@@ -73,6 +73,65 @@ def region_orientations(model, cells: np.ndarray, *, minimum_cells: int = 6):
     return normals
 
 
+def admit_regions(
+    regions,
+    model,
+    depth: np.ndarray,
+    *,
+    minimum_depth_m: float,
+    minimum_cells: int,
+    budget: int | None = None,
+):
+    """Every target region considered for drilling: searched, or excluded with its reason.
+
+    A region is a drilling candidate where at least ``minimum_cells`` of its cells lie deeper
+    than ``minimum_depth_m``; shallower ground is tested by trenching, so a region without
+    enough deep cells is reported as a trench target. Candidates are ordered by their expected
+    persistent volume (persistence summed over their deep cells: the expected number of target
+    cells across realisations), not by size alone. With a ``budget`` only that many are searched
+    and the rest are recorded as beyond it; without one, every candidate is searched.
+
+    Returns the regions to search (cells restricted to the deep ones) and a table with one row
+    per region: its status, the reason and its expected persistent volume.
+    """
+
+    rows, candidates = [], []
+    for region in regions:
+        cells = np.asarray(region["cells"])
+        deep = cells[depth[cells] >= minimum_depth_m]
+        expected = float(np.asarray(model.persistence)[deep].sum())
+        row = {
+            "region_id": region["region_id"],
+            "cells": int(len(cells)),
+            "deep_cells": int(len(deep)),
+            "expected_target_cells": expected,
+            "priority_rank": None,
+            "status": "candidate",
+            "reason": "",
+        }
+        if len(deep) < minimum_cells:
+            row["status"] = "trench_target"
+            row["reason"] = f"fewer than {minimum_cells} cells deeper than {minimum_depth_m:g} m"
+        else:
+            candidates.append(dict(region, cells=deep, expected_target_cells=expected))
+        rows.append(row)
+    candidates.sort(key=lambda region: (-region["expected_target_cells"], region["region_id"]))
+    by_id = {row["region_id"]: row for row in rows}
+    searched = candidates if budget is None else candidates[: int(budget)]
+    for rank, region in enumerate(candidates, start=1):
+        row = by_id[region["region_id"]]
+        row["priority_rank"] = rank
+        if rank <= len(searched):
+            row["status"] = "searched"
+        else:
+            row["status"] = "beyond_budget"
+            row["reason"] = (
+                f"ranked {rank} of {len(candidates)} by expected persistent volume; the declared "
+                f"search budget is {budget} regions"
+            )
+    return searched, pd.DataFrame(rows)
+
+
 def _dilate(mask: np.ndarray, cells: int) -> np.ndarray:
     from scipy import ndimage
 

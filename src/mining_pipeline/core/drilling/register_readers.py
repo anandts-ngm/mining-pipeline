@@ -36,12 +36,113 @@ def _header_row(frame, token: str) -> int:
     return 0
 
 
-def _read_register(path: Path):
+#: The converted borehole-register layout: which sheet holds each table, the token that marks
+#: its header row, and its columns in order. A register with another layout declares its own
+#: (see :func:`_read_register`); this one is the converter's guaranteed passport order.
+DEFAULT_REGISTER_LAYOUT = {
+    "holes": {
+        "sheet_tokens": ["цооног", "hole", "collar", "register"],
+        "header_marker": "№",
+        "names": [
+            "sequence",
+            "hole_id",
+            "area",
+            "occurrence",
+            "profile",
+            "picket",
+            "depth_m",
+            "depth_note",
+            "analyses",
+            "ocr_status",
+            "coordinate_status",
+            "source_file",
+            "drive_url",
+            "note",
+        ],
+    },
+    "lithology": {
+        "sheet_tokens": ["литологи", "litholog", "geology"],
+        "header_marker": "цооног",
+        "names": [
+            "hole_id",
+            "sequence",
+            "from_m",
+            "to_m",
+            "thickness_m",
+            "description",
+            "qa_note",
+            "checked",
+        ],
+    },
+    "samples": {
+        "sheet_tokens": ["сорьц", "sample", "assay"],
+        "header_marker": "цооног",
+        "names": [
+            "hole_id",
+            "sample_id",
+            "from_m",
+            "to_m",
+            "length_m",
+            "cu_pct",
+            "mo_pct",
+            "pb_pct",
+            "zn_pct",
+            "w_pct",
+            "au_gpt",
+            "ag_gpt",
+            "mo_chem_pct",
+            "cu_chem_pct",
+            "method",
+            "ocr_raw",
+            "column_order",
+            "qa_note",
+            "checked",
+        ],
+    },
+}
+
+
+def _layout(columns, table: str) -> dict:
+    declared = dict(DEFAULT_REGISTER_LAYOUT[table])
+    declared.update((columns or {}).get(table, {}))
+    return declared
+
+
+def _columns_from_layout(table, layout, *, sheet: str, row_offset: int):
+    """Canonical columns from a sheet: by declared header text where given, else by position."""
+
+    import pandas as pd
+
+    headers = layout.get("headers")
+    if not headers:
+        return _rename_by_position(table, list(layout["names"]), sheet=sheet, row_offset=row_offset)
+    found = {}
+    for name, candidates in headers.items():
+        wanted = [str(candidate).casefold() for candidate in candidates]
+        match = next(
+            (
+                column
+                for column in table.columns
+                if any(text in " ".join(str(column).split()).casefold() for text in wanted)
+            ),
+            None,
+        )
+        found[name] = table[match] if match is not None else pd.NA
+    out = pd.DataFrame(found, index=table.index)
+    out["source_sheet"] = sheet
+    out["source_row"] = table.index.to_numpy() + row_offset
+    return out.reset_index(drop=True)
+
+
+def _read_register(path: Path, columns: dict | None = None):
     """Holes, lithology intervals and samples from a converted borehole register workbook.
 
-    The workbook is read by position within each sheet after locating the header row, because
-    the headers are Mongolian/Russian and the layout (hole id first, then the columns in the
-    passport order) is what the converter guarantees. Numeric columns are coerced; text stays.
+    By default the workbook is read by position within each sheet after locating the header
+    row, because the headers are Mongolian/Russian and the layout (hole id first, then the
+    columns in the passport order) is what the converter guarantees. ``columns`` overrides that
+    per table (``holes``, ``lithology``, ``samples``): its ``sheet_tokens``, its
+    ``header_marker``, and either ``names`` in column order or ``headers`` mapping each canonical
+    name to header texts. Numeric columns are coerced; text stays.
     """
 
     import pandas as pd
@@ -50,52 +151,26 @@ def _read_register(path: Path):
         holes = pd.DataFrame()
         lithology = pd.DataFrame()
         samples = pd.DataFrame()
-        hole_sheet = _sheet_named(workbook, ("цооног", "hole", "collar", "register"))
+        layout = _layout(columns, "holes")
+        hole_sheet = _sheet_named(workbook, layout["sheet_tokens"])
         if hole_sheet is not None:
             raw = pd.read_excel(workbook, sheet_name=hole_sheet, header=None)
-            header = _header_row(raw, "№") if not _has_token(str(raw.iloc[0, 0]), ("№",)) else 0
+            marker = layout["header_marker"]
+            first = str(raw.iloc[0, 0])
+            header = _header_row(raw, marker) if not _has_token(first, (marker,)) else 0
             table = pd.read_excel(workbook, sheet_name=hole_sheet, header=header)
-            table = table.dropna(subset=[table.columns[1]])
-            names = [
-                "sequence",
-                "hole_id",
-                "area",
-                "occurrence",
-                "profile",
-                "picket",
-                "depth_m",
-                "depth_note",
-                "analyses",
-                "ocr_status",
-                "coordinate_status",
-                "source_file",
-                "drive_url",
-                "note",
-            ]
-            holes = _rename_by_position(table, names, sheet=hole_sheet, row_offset=header + 2)
+            holes = _columns_from_layout(table, layout, sheet=hole_sheet, row_offset=header + 2)
+            holes = holes[holes.hole_id.notna()].reset_index(drop=True)
             holes["depth_m"] = pd.to_numeric(holes["depth_m"], errors="coerce")
             holes["hole_number"] = holes["hole_id"].map(hole_number)
-        lith_sheet = _sheet_named(workbook, ("литологи", "litholog", "geology"))
+        layout = _layout(columns, "lithology")
+        lith_sheet = _sheet_named(workbook, layout["sheet_tokens"])
         if lith_sheet is not None:
             raw = pd.read_excel(workbook, sheet_name=lith_sheet, header=None)
-            header = _header_row(raw, "цооног")
+            header = _header_row(raw, layout["header_marker"])
             table = pd.read_excel(workbook, sheet_name=lith_sheet, header=header)
-            table = table.dropna(subset=[table.columns[0]])
-            lithology = _rename_by_position(
-                table,
-                [
-                    "hole_id",
-                    "sequence",
-                    "from_m",
-                    "to_m",
-                    "thickness_m",
-                    "description",
-                    "qa_note",
-                    "checked",
-                ],
-                sheet=lith_sheet,
-                row_offset=header + 2,
-            )
+            lithology = _columns_from_layout(table, layout, sheet=lith_sheet, row_offset=header + 2)
+            lithology = lithology[lithology.hole_id.notna()].reset_index(drop=True)
             # Some converted rows lost their thickness cell, so the rock description sits in the
             # thickness column and every later column is one to the left. A thickness that is
             # text, not a number, marks such a row; it is realigned and the shift recorded.
@@ -118,40 +193,26 @@ def _read_register(path: Path):
                 lithology["thickness_m"].notna(), derived
             )
             lithology["hole_number"] = lithology["hole_id"].map(hole_number)
-        sample_sheet = _sheet_named(workbook, ("сорьц", "sample", "assay"))
+        layout = _layout(columns, "samples")
+        sample_sheet = _sheet_named(workbook, layout["sheet_tokens"])
         if sample_sheet is not None:
             raw = pd.read_excel(workbook, sheet_name=sample_sheet, header=None)
-            header = _header_row(raw, "цооног")
-            table = pd.read_excel(
-                workbook, sheet_name=sample_sheet, header=None, skiprows=header + 2
-            )
-            table = table.dropna(subset=[table.columns[0]])
-            samples = _rename_by_position(
-                table,
-                [
-                    "hole_id",
-                    "sample_id",
-                    "from_m",
-                    "to_m",
-                    "length_m",
-                    "cu_pct",
-                    "mo_pct",
-                    "pb_pct",
-                    "zn_pct",
-                    "w_pct",
-                    "au_gpt",
-                    "ag_gpt",
-                    "mo_chem_pct",
-                    "cu_chem_pct",
-                    "method",
-                    "ocr_raw",
-                    "column_order",
-                    "qa_note",
-                    "checked",
-                ],
-                sheet=sample_sheet,
-                row_offset=header + 3,
-            )
+            header = _header_row(raw, layout["header_marker"])
+            if layout.get("headers"):
+                table = pd.read_excel(workbook, sheet_name=sample_sheet, header=header)
+                samples = _columns_from_layout(
+                    table, layout, sheet=sample_sheet, row_offset=header + 2
+                )
+            else:
+                # The converted register puts a units row under the header, so the values start
+                # two rows below it and the columns are taken in their guaranteed order.
+                table = pd.read_excel(
+                    workbook, sheet_name=sample_sheet, header=None, skiprows=header + 2
+                )
+                samples = _columns_from_layout(
+                    table, layout, sheet=sample_sheet, row_offset=header + 3
+                )
+            samples = samples[samples.hole_id.notna()].reset_index(drop=True)
             for column in samples.columns:
                 if column.endswith(("_m", "_pct", "_gpt")):
                     samples[column] = pd.to_numeric(samples[column], errors="coerce")

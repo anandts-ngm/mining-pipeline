@@ -1,0 +1,483 @@
+"""A jointly sampled ensemble of geological models on a target grid, weighed by drill logs.
+
+The geological map is read as the model reads it, logged contacts between mapped units
+condition the models, and each model is scored by how well it predicts the classes logged in
+the holes at many plausible hole positions. Log weights are kept only where they predict
+held-out holes better than equal weights do; otherwise every model counts the same.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
+from mining_pipeline.core.drilling.logged_holes import ClassRule, classify_map_code
+from mining_pipeline.core.drilling.positions import position_draws
+from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+__all__ = ["geology_ensemble", "logged_unit_contacts", "map_frame"]
+
+
+def map_frame(spec: dict[str, Any], extent, *, epsg: int, resolve, notes: list[str]):
+    """The geological map as the model reads it: a code, an age term and a description.
+
+    ``spec`` is the ``geology.map`` block; ``extent`` is (xmin, ymin, xmax, ymax).
+    """
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    frame = gpd.read_file(resolve(spec["path"]), layer=spec["layer"]).to_crs(int(epsg))
+    frame = frame[frame.intersects(box(*extent))].copy()
+    uncoded = frame[spec["code_column"]].isna()
+    if uncoded.any():
+        notes.append(f"{int(uncoded.sum())} map polygons carry no unit code and are not modelled")
+        frame = frame[~uncoded]
+    # A "[?]" legend match stays its own code: those polygons were not confidently assigned to
+    # the unit, and folding them in would lend that unit their description.
+    codes = frame[spec["code_column"]].astype(str).str.strip()
+
+    def age(code: str) -> str:
+        for token, term in spec["age_tokens"]:
+            if token in code:
+                return term
+        return ""
+
+    out = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "code": codes,
+            "age_value": [age(code) for code in codes],
+            "lithology_description": frame[spec["name_column"]].astype(str),
+        },
+        geometry=frame.geometry.to_numpy(),
+        crs=frame.crs,
+    )
+    out = out[out.geometry.notna() & ~out.geometry.is_empty]
+    # A unit smaller than the model can resolve cannot shape it, and the oldest unit becomes
+    # the basement that fills the block's base: a few hectares of outcrop must not do that.
+    minimum = float(spec.get("minimum_unit_area_ha", 0.0)) * 1e4
+    area = out.geometry.area.groupby(out.code).sum()
+    small = sorted(code for code, value in area.items() if value < minimum)
+    if small:
+        notes.append(
+            "map units below the resolvable area left out of the geological model: "
+            + ", ".join(f"{code} ({area[code] / 1e4:.1f} ha)" for code in small)
+        )
+        out = out[~out.code.isin(small)]
+    return out
+
+
+def logged_unit_contacts(
+    spec: dict[str, Any] | None,
+    holes: HoleEvidence,
+    geology,
+    rules: tuple[ClassRule, ...],
+    *,
+    terrain,
+    blind_holes: Iterable[str],
+):
+    """Contacts between mapped units logged in the holes, on each hole's nominal path.
+
+    A logged class names a family of map units; the contact is given to the unit of that family
+    whose outcrop is nearest the contact. Blind-test holes never condition the model. ``spec``
+    is the ``geology.logged_contacts`` block; without it no contacts are used.
+    """
+
+    import shapely
+
+    from mining_pipeline.core.drilling.logged_holes import class_contacts
+    from mining_pipeline.core.drilling.trajectories import desurvey
+
+    if not spec:
+        return None
+    blind = set(blind_holes)
+    ignore = [i for i, rule in enumerate(rules) if rule.name in spec["ignore_classes"]]
+    bodies = geology.dissolve(by="code").geometry
+    family: dict[int, list[str]] = {}
+    for code in bodies.index:
+        family.setdefault(classify_map_code(code, rules), []).append(str(code))
+    positions = holes.positions()
+    rows = []
+    for hole_id, block in holes.classes.groupby("hole_id"):
+        position = positions.get(hole_id)
+        if position is None or hole_id in blind:
+            continue
+        found = class_contacts(
+            block[["from_m", "to_m", "class_index"]].itertuples(index=False, name=None),
+            minimum_interval_m=float(spec["minimum_interval_m"]),
+            maximum_gap_m=float(spec["maximum_gap_m"]),
+            ignore=ignore,
+        )
+        if not found:
+            continue
+        ground = float(np.asarray(terrain([position.easting], [position.northing]))[0])
+        path = desurvey(
+            [[position.easting, position.northing, ground]],
+            [0.0],
+            [[position.azimuth_deg]],
+            [[position.dip_deg]],
+            [depth for depth, _, _ in found],
+        )[0]
+        for (depth, upper, lower), (x, y, z) in zip(found, path, strict=True):
+            point = shapely.Point(x, y)
+            units = [
+                min(family.get(c, []), key=lambda code: bodies[code].distance(point), default=None)
+                for c in (upper, lower)
+            ]
+            if None in units or units[0] == units[1]:
+                continue
+            rows.append(
+                {
+                    "hole_id": hole_id,
+                    "depth_m": depth,
+                    "easting": float(x),
+                    "northing": float(y),
+                    "elevation_m": float(z),
+                    "upper": units[0],
+                    "lower": units[1],
+                    "nugget": float(spec["nugget"]),
+                    "basis": f"{hole_id} at {depth:.1f} m: {rules[upper].name} over "
+                    f"{rules[lower].name}, given to the nearest mapped units",
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def beyond_map(geology, points, reach_m: float) -> np.ndarray:
+    """Which points lie farther than ``reach_m`` from every mapped polygon.
+
+    Beyond the mapped ground a geological model only extrapolates the map's units, so what
+    rock is there is unknown rather than whatever the interpolation reaches.
+    """
+
+    import shapely
+
+    xy = np.asarray(points, dtype=float)
+    mapped = shapely.union_all(geology.geometry.to_numpy()).buffer(float(reach_m))
+    return ~shapely.contains_xy(mapped, xy[:, 0], xy[:, 1])
+
+
+def built_elsewhere(manifest, extent, *, margin_m: float, cell_m: float) -> bool:
+    """Whether a saved ensemble covers other ground than ``extent`` plus its margin.
+
+    A saved model is reused only for the ground it was built over, however well its contacts
+    match; a difference of more than one model cell on any side means another extent.
+    """
+
+    built = manifest.get("extent", {})
+    wanted = {
+        "xmin": extent[0] - margin_m,
+        "ymin": extent[1] - margin_m,
+        "xmax": extent[2] + margin_m,
+        "ymax": extent[3] + margin_m,
+    }
+    return any(abs(float(built.get(key, np.inf)) - value) > cell_m for key, value in wanted.items())
+
+
+class _Historical:
+    """The collars and logs the geological model reads to pin its cover."""
+
+    def __init__(self, collars, lithology):
+        self.collars = collars
+        self.lithology = lithology
+
+
+def geology_ensemble(
+    spec: dict[str, Any],
+    holes: HoleEvidence,
+    grid: VoxelGrid,
+    *,
+    terrain,
+    epsg: int,
+    out: Path,
+    resolve: Callable[[Any], Path],
+    notes: list[str],
+    rng,
+    blind_holes: Iterable[str] = (),
+    vertical_datum: str = "unrecorded",
+    reuse: bool = False,
+) -> dict[str, Any]:
+    """Jointly sampled geological models, their loggable classes and their drill-log weights.
+
+    ``spec`` is the ``geology`` block; the models and their tables are written to ``out``. A
+    saved ensemble there is reused only when it was conditioned on exactly the contacts its own
+    units can take from today's logs and sampled with today's scenario count.
+    """
+
+    import geopandas as gpd
+    import pyvista as pv
+
+    from mining_pipeline.core.geology import geological_model as gm
+    from mining_pipeline.core.geology.scenario_weighting import (
+        OUTSIDE,
+        LoggedClasses,
+        drill_log_likelihood,
+        leave_one_hole_out,
+        posterior_weights,
+    )
+
+    rules = holes.rules
+    blind = set(blind_holes)
+    prefix = str(spec.get("model_prefix", "Model"))
+    x0, y0, _ = grid.origin
+    extent = (x0, y0, x0 + grid.shape[0] * grid.cell, y0 + grid.shape[1] * grid.cell)
+    settings = gm.ModelSettings(
+        **{key: value for key, value in spec["model_settings"].items() if key != "basis"}
+    )
+    geology = map_frame(
+        spec["map"],
+        (extent[0] - 2000, extent[1] - 2000, extent[2] + 2000, extent[3] + 2000),
+        epsg=epsg,
+        resolve=resolve,
+        notes=notes,
+    )
+    reach = spec["map"].get("support_buffer_m")
+    model_extent = extent
+    if reach is not None:
+        # Rock beyond the map's reach is reported unknown, so the models need not be built
+        # there: computing them over unmapped ground only costs time.
+        mx0, my0, mx1, my1 = (float(v) for v in geology.total_bounds)
+        model_extent = (
+            max(extent[0], mx0 - float(reach)),
+            max(extent[1], my0 - float(reach)),
+            min(extent[2], mx1 + float(reach)),
+            min(extent[3], my1 + float(reach)),
+        )
+    hole_table = holes.holes
+    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "hole_id": hole_table.hole_id,
+            "label": hole_table.hole_id,
+            "easting": hole_table.easting,
+            "northing": hole_table.northing,
+            "elevation_m": np.asarray(terrain(hole_table.easting, hole_table.northing)),
+        },
+        geometry=gpd.points_from_xy(hole_table.easting, hole_table.northing),
+        crs=f"EPSG:{epsg}",
+    )
+    logs = holes.classes.rename(columns={"text": "description"})
+    unit_contacts = logged_unit_contacts(
+        spec.get("logged_contacts"), holes, geology, rules, terrain=terrain, blind_holes=blind
+    )
+    if unit_contacts is not None:
+        unit_contacts.to_csv(out / "Geology_Logged_Contacts.csv", index=False)
+    model = gm.load_geological_model(out, prefix) if reuse else None
+    if model is not None:
+        modelled = {unit.code for unit in model.units}
+        assignable = (
+            0
+            if unit_contacts is None or not len(unit_contacts)
+            else int(
+                (
+                    unit_contacts.upper.isin(modelled)
+                    & unit_contacts.lower.isin(modelled)
+                    & (unit_contacts.upper != unit_contacts.lower)
+                ).sum()
+            )
+        )
+        if (
+            built_elsewhere(
+                model.manifest, model_extent, margin_m=settings.margin_m, cell_m=settings.cell_m
+            )
+            or model.manifest.get("scenario_design", {}).get("samples_requested")
+            != settings.scenario_samples
+            or model.manifest.get("logged_bedrock_contacts", {}).get("points", 0) != assignable
+        ):
+            model = None
+    if model is None:
+        model = gm.build_geological_model(
+            geology,
+            out,
+            data_prefix=prefix,
+            target_epsg=int(epsg),
+            extent_xy=model_extent,
+            terrain_of=terrain,
+            historical=_Historical(collars, logs),
+            settings=settings,
+            vertical_datum=vertical_datum,
+            logged_contacts=unit_contacts,
+        )
+    if model is None or model.voxels is None:
+        raise ValueError("the geological model could not be built from the map")
+    voxels = pv.read(model.voxels)
+    unit_class = np.array([classify_map_code(unit.code, rules) for unit in model.units])
+    manifest = model.manifest
+    fields = [item["field"] for item in manifest["scenarios"]]
+    bounds = voxels.bounds
+    spacing = float(manifest["resolution"]["cell_m"])
+    # The voxel block is stored as an unstructured grid in image order (x fastest), so its
+    # shape comes from its bounds; the cell count confirms it.
+    dims = np.rint(
+        np.array([bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]]) / spacing
+    ).astype(int)
+    if int(np.prod(dims)) != voxels.n_cells:
+        raise ValueError("the geological voxel block is not a regular grid of its stated cell")
+
+    def lookup(points):
+        ijk = np.floor((points - np.array([bounds[0], bounds[2], bounds[4]])) / spacing).astype(int)
+        inside = ((ijk >= 0) & (ijk < dims)).all(axis=1)
+        return np.where(inside, (ijk[:, 2] * dims[1] + ijk[:, 1]) * dims[0] + ijk[:, 0], -1)
+
+    def classes_of(field_name, flat):
+        units = np.asarray(voxels.cell_data[field_name])
+        above = np.asarray(voxels.cell_data["above_ground"]).astype(bool)
+        safe = np.maximum(flat, 0)
+        index = units[safe].astype(int)
+        value = np.where(
+            (index >= 0) & (index < len(unit_class)),
+            unit_class[np.clip(index, 0, len(unit_class) - 1)],
+            OUTSIDE,
+        )
+        return np.where((flat >= 0) & ~above[safe], value, OUTSIDE)
+
+    # Logged classes sampled every step metres, each at many plausible positions.
+    lik = spec["likelihood"]
+    step = float(lik["sample_step_m"])
+    draws = int(lik["position_draws"])
+    positions = {r["position"].hole_id: r for r in holes.records}
+    sample_holes, sample_classes, sample_points = [], [], []
+    for hole_id, block in logs[logs.class_index >= 0].groupby("hole_id"):
+        record = positions.get(hole_id)
+        if record is None:
+            continue
+        depths, classes = [], []
+        for start, end, index in block[["from_m", "to_m", "class_index"]].to_numpy(float):
+            for depth in np.arange(start + step / 2, end, step):
+                depths.append(depth)
+                classes.append(int(index))
+        if not depths:
+            continue
+        path = position_draws(
+            record["position"], np.asarray(depths), terrain=terrain, draws=draws, rng=rng
+        )
+        sample_holes += [hole_id] * len(depths)
+        sample_classes += classes
+        sample_points.append(path)
+    points = np.concatenate(sample_points, axis=1)  # (draws, samples, 3)
+    logged = LoggedClasses(
+        hole=np.asarray(sample_holes),
+        observed=np.asarray(sample_classes),
+        length_m=np.full(len(sample_holes), step),
+    )
+    flat = lookup(points.reshape(-1, 3))
+    predicted = np.stack(
+        [classes_of(name, flat).reshape(draws, -1) for name in fields]
+    )  # (realisations, draws, samples)
+    error = {
+        hole: float(
+            lik["recent_error_rate"]
+            if positions[hole]["role"] != "historical"
+            else lik["historical_error_rate"]
+        )
+        for hole in logged.holes
+    }
+    log_likelihood = drill_log_likelihood(
+        predicted,
+        logged,
+        categories=len(rules),
+        error_by_hole=error,
+        correlation_length_m=float(lik["correlation_length_m"]),
+    )
+    fraction = float(lik["minimum_ess_fraction"])
+    weights, ess, temperature = posterior_weights(log_likelihood, minimum_ess_fraction=fraction)
+    loo = leave_one_hole_out(
+        predicted, logged, log_likelihood, categories=len(rules), minimum_ess_fraction=fraction
+    )
+    conditioned = (
+        sorted(set(unit_contacts.hole_id))
+        if unit_contacts is not None and len(unit_contacts)
+        else []
+    )
+    if len(loo):
+        loo["conditioned"] = loo.hole_id.isin(conditioned)
+    independent = loo[~loo.conditioned] if len(loo) else loo
+    loo.to_csv(out / "Geology_Leave_One_Hole_Out.csv", index=False)
+    # Log weights are used only if they predict held-out holes better than equal weights do.
+    # The decision is scored on holes that conditioned nothing and are not blind tests, so
+    # neither the conditioning nor the blind test grades its own input.
+    scored = independent[~independent.hole_id.isin(blind)] if len(independent) else independent
+    held_out_posterior = float(scored.brier_posterior.mean()) if len(scored) else None
+    held_out_prior = float(scored.brier_prior.mean()) if len(scored) else None
+    weighting_applied = (
+        held_out_posterior is not None
+        and held_out_prior is not None
+        and held_out_posterior < held_out_prior
+    )
+    posterior = weights
+    if not weighting_applied:
+        weights = np.full(len(posterior), 1.0 / len(posterior))
+    table = pd.DataFrame(
+        [
+            {
+                "field": item["field"],
+                "scenario": item["id"],
+                **item.get("parameters", {}),
+                "log_likelihood": float(log_likelihood[i].sum()),
+                "posterior_weight": float(posterior[i]),
+                "weight": float(weights[i]),
+            }
+            for i, item in enumerate(manifest["scenarios"])
+        ]
+    )
+    table.to_csv(out / "Geology_Scenario_Weights.csv", index=False)
+
+    centres = np.column_stack(
+        [axis.ravel() for axis in np.meshgrid(*grid.centres(), indexing="ij")]
+    )
+    target_flat = lookup(centres)
+    target_classes = np.stack([classes_of(name, target_flat).astype(np.int8) for name in fields])
+    if reach is not None:
+        unmapped = beyond_map(geology, centres, float(reach))
+        target_classes[:, unmapped] = OUTSIDE
+        notes.append(
+            f"{float(unmapped.mean()):.0%} of the grid lies farther than {float(reach):g} m from "
+            "the geological map; its rock class is unknown"
+        )
+    np.savez_compressed(
+        out / "Geology_Classes.npz",
+        classes=target_classes,
+        weights=weights,
+        log_likelihood=log_likelihood,
+        holes=np.asarray(logged.holes),
+        weighting_applied=np.asarray(weighting_applied),
+    )
+    summary = {
+        "realisations": len(fields),
+        "effective_sample_size": ess if weighting_applied else float(len(fields)),
+        "likelihood_temperature": temperature,
+        "log_weighting_applied": weighting_applied,
+        "held_out_brier_weighted": held_out_posterior,
+        "held_out_brier_equal": held_out_prior,
+        "weighting_basis": "log weights kept only if their held-out Brier score beats equal "
+        "weights on holes that neither conditioned the models nor are blind tests",
+        "class_names": [rule.name for rule in rules],
+        "logged_samples": len(sample_holes),
+        "holes": logged.holes,
+        "mean_brier_skill": float(loo.brier_skill.mean()) if len(loo) else None,
+        # A hole whose logged contacts shaped the models is not held out by reweighting alone;
+        # only the holes that conditioned nothing give an independent score.
+        "conditioned_holes": conditioned,
+        "mean_brier_skill_independent": float(independent.brier_skill.mean())
+        if len(independent)
+        else None,
+        "unit_classes": {
+            unit.code: (rules[c].name if c >= 0 else "unclassified")
+            for unit, c in zip(model.units, unit_class, strict=True)
+        },
+        "model_manifest": str(model.voxels),
+    }
+    return {
+        "classes": target_classes,
+        "weights": weights,
+        "log_likelihood": log_likelihood,
+        "weighting_applied": weighting_applied,
+        "holes": list(logged.holes),
+        "fields": fields,
+        "summary": summary,
+        "table": table,
+    }
