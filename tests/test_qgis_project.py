@@ -10,7 +10,6 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from mining_pipeline.products import remote_sensing_project
 from mining_pipeline.products.qgis_project import (
     Line3DStyle,
     Point3DColorRule,
@@ -31,7 +30,6 @@ from mining_pipeline.products.qgis_project import (
     rgb_style,
     write_layered_qgz,
 )
-from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _qgis_delivery_case(tmp_path, mode):
@@ -541,36 +539,6 @@ def test_raster_layers_carry_an_explicit_stretch(tmp_path):
     assert grey is not None
     assert grey.findtext("algorithm") == "StretchToMinimumMaximum"
     assert float(grey.findtext("maxValue") or "nan") == pytest.approx(255.0)
-
-
-def test_float_rgb_style_uses_the_raster_values_instead_of_byte_defaults(tmp_path):
-    import numpy as np
-    from rasterio.transform import from_origin
-
-    path = tmp_path / "Sentinel2_Geology_RGB.tif"
-    data = np.stack(
-        [
-            np.linspace(0.10, 0.52, 400, dtype="float32").reshape(20, 20),
-            np.linspace(0.07, 0.48, 400, dtype="float32").reshape(20, 20),
-            np.linspace(0.04, 0.32, 400, dtype="float32").reshape(20, 20),
-        ]
-    )
-    _write_test_raster(
-        path,
-        width=20,
-        height=20,
-        count=3,
-        dtype="float32",
-        crs="EPSG:32647",
-        transform=from_origin(300000, 5100000, 10, 10),
-        nodata=-9999.0,
-        values=data,
-    )
-
-    style = remote_sensing_project.raster_style(path, 3)
-    assert style.kind == "rgb"
-    assert 0.04 < style.minimum < 0.15
-    assert 0.30 < style.maximum < 0.52
 
 
 def test_polygon_fill_keeps_fill_and_outline_visually_distinct():

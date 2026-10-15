@@ -251,6 +251,13 @@ essentials mode. Use `profile: "all"` for the fixed derivatives with the 315-deg
 hillshade and default pairwise comparisons. Hydrology (contours, drainage lines
 and watersheds) always requires an explicit request.
 
+`"lineaments": {"source": "glo30", "min_length_m": 500}` drafts lineaments from
+the hillshades requested for that source, which need at least two illuminations
+that are not 180 degrees apart. Segments shorter than `min_length_m` are dropped.
+The draft is written to `<source>/lineaments.gpkg` (layer `lineament_draft`)
+with the support each segment earned; it is a structural hypothesis to check in
+the field or against mapped faults, not mapped structure.
+
 Derivatives are delivered on the masked elevation's cells, but each neighbourhood
 reads the source's own terrain beyond the bounds or boundary, so cells along the
 licence edge keep their slope, curvature and local relief. Only windows that leave

@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 
+import geopandas as gpd
 import numpy as np
 import pytest
 import rasterio
@@ -380,6 +381,43 @@ def test_hydrology_routes_the_buffer_and_keeps_crossing_catchments_whole(tmp_pat
     watersheds = gpd.read_file(_product(result, "ground:watersheds"))
     assert watersheds["basin_id"].tolist() == [1]
     assert watersheds["inside_fraction"].iloc[0] == pytest.approx(150 * 200 / (300 * 200))
+
+
+def test_lineament_draft_follows_a_scarp_and_needs_two_illuminations(tmp_path):
+    pytest.importorskip("skimage")
+    rows, columns = np.mgrid[:80, :80]
+    source = _source(tmp_path, "ground", "GEDTM30")
+    path = Path(source["path"])
+    from rasterio.transform import from_origin as origin
+
+    write_raster(
+        path,
+        (900.0 + 40.0 * (columns > rows)).astype("float32"),
+        crs="EPSG:32649",
+        transform=origin(600000, 5100000, 30.0, 30.0),
+        units="m",
+    )
+    shades = ["hillshade_000", "hillshade_090"]
+    drafted = processing.process(
+        _spec(source, derivatives=shades, lineaments={"source": "ground", "min_length_m": 600}),
+        tmp_path / "two",
+        base=tmp_path,
+    )
+
+    assert drafted["lineaments"]["status"] == "completed"
+    assert drafted["lineaments"]["features"] >= 1
+    frame = gpd.read_file(_product(drafted, "ground:lineaments"), layer="lineament_draft")
+    # The scarp runs from the top-left to the bottom-right corner of the grid.
+    assert ((frame["azimuth_deg"] - 135).abs() < 15).all()
+    assert (frame["validation_status"] == "Machine draft — requires geologist review").all()
+
+    single = processing.process(
+        _spec(source, derivatives=shades[:1], lineaments={"source": "ground"}),
+        tmp_path / "one",
+        base=tmp_path,
+    )
+    assert single["lineaments"]["status"] == "blocked"
+    assert any("two hillshade" in note for note in single["limitations"])
 
 
 @pytest.mark.parametrize(

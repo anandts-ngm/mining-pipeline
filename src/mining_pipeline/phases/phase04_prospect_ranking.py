@@ -254,7 +254,6 @@ class Phase04ProspectRanking(Phase):
     id = "04"
     name = "Preliminary Prospect Delineation and Ranking"
     mode = "build"
-    input_numbers = [*range(1, 9), *range(47, 79)]
     consumes_raw_archive = False
     required_products = (
         RequiredProduct(
@@ -479,30 +478,6 @@ class Phase04ProspectRanking(Phase):
                 geochem_gdfs.append(gdf)
             else:
                 alter_geoms.append(gdf)
-
-        phase02 = ctx.optional_phase_dir("02")
-        if phase02 is not None:
-            for output in ctx.source_phase_output_artifacts.get("02", ()):
-                portable = Path(output.path)
-                if (
-                    portable.suffix.casefold() != ".gpkg"
-                    or "Phase2_RemoteSensing_Anomalies" not in portable.name
-                ):
-                    continue
-                parts = portable.parts
-                relative = Path(*parts[2:]) if parts[:2] == ("phases", "02") else portable
-                artifact = (phase02 / relative).resolve()
-                if artifact in loaded_artifacts or not artifact.is_file():
-                    continue
-                layers = vector_io.list_gpkg_layers(artifact)
-                if "remote_sensing_anomaly_polygon" not in layers:
-                    continue
-                frame = vector_io.read_layer(artifact, "remote_sensing_anomaly_polygon")
-                if len(frame):
-                    frame = self._clip_frame_to_licence(frame, licence_area, ctx.config.target_epsg)
-                    if len(frame):
-                        alter_geoms.append(frame)
-                    loaded_artifacts.add(artifact)
 
         def _union(gdfs):
             parts = [

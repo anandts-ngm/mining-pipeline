@@ -23,10 +23,7 @@ from mining_pipeline.core.datasets.sealed_records import (
 
 PHASE03_SOURCE_TRACE_FORMAT_VERSION = "1.0.0"
 PHASE03_SOURCE_TRACE_COMPONENT = "buduunkhad.phase03.source-traceability-v1"
-PHASE03_INPUT_NUMBERS = (*range(1, 9), *range(53, 73))
-#: A second area binds its own source set under its own component. Buduunkhad's identifier and
-#: input set are unchanged, because every Phase 03 record already sealed under them must keep
-#: validating; the exactness check below still applies in full to that component alone.
+#: Each area binds the Phase 03 inputs its register assigns under its own component.
 _COMPONENT_SUFFIX = ".phase03.source-traceability-v1"
 
 
@@ -80,11 +77,7 @@ class _Phase03SourceTraceIdentity(StrictRecord):
     @model_validator(mode="after")
     def _exact_registered_set(self) -> _Phase03SourceTraceIdentity:
         numbers = tuple(item.input_no for item in self.records)
-        if self.component == PHASE03_SOURCE_TRACE_COMPONENT:
-            # Buduunkhad's set is the methodology's and is sealed into existing records.
-            if numbers != PHASE03_INPUT_NUMBERS:
-                raise ValueError("Phase 03 traceability must bind exact inputs 1-8 and 53-72")
-        elif numbers != tuple(sorted(set(numbers))):
+        if numbers != tuple(sorted(set(numbers))):
             raise ValueError("Phase 03 traceability inputs must be unique and ascending")
         if any(item.source_run_id != self.phase00_source_run_id for item in self.records):
             raise ValueError("Phase 03 source records must bind one exact Phase 00 source run")
@@ -107,18 +100,13 @@ def create_phase03_source_traceability(
     records: list[InputRecord] | tuple[InputRecord, ...],
     component: str = PHASE03_SOURCE_TRACE_COMPONENT,
 ) -> Phase03SourceTraceability:
-    """Bind one area's exact Phase 03 source set to immutable Phase 00 bytes.
-
-    Under Buduunkhad's component the set is the methodology's fixed 1-8 and 53-72. Another area
-    has different inputs in a different order, so its set is whatever its register assigns to
-    Phase 03 - bound just as exactly, under its own component identifier.
-    """
+    """Bind one area's exact Phase 03 source set, the inputs its register assigns to Phase 03,
+    to immutable Phase 00 bytes under that area's component identifier."""
 
     by_number = {record.no: record for record in records}
     if len(by_number) != len(records) or not by_number:
         raise Phase03SourceTraceError("Phase 03 source records are incomplete or duplicated")
-    if component == PHASE03_SOURCE_TRACE_COMPONENT and set(by_number) != set(PHASE03_INPUT_NUMBERS):
-        raise Phase03SourceTraceError("Phase 03 source records are incomplete or duplicated")
+
     expected_numbers = tuple(sorted(by_number))
     root = Path(phase00_root).absolute().resolve()
     bindings: list[Phase03SourceBinding] = []

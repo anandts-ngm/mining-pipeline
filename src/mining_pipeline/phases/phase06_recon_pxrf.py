@@ -94,7 +94,6 @@ class Phase06ReconPXRF(Phase):
     name = "Recon Mapping and Portable XRF Field Screening"
     mode = "orchestrate"
     consumes_raw_archive = False
-    input_numbers = [51, 52, 60, 63, 64]
     gate_condition = (
         "Field observations and pXRF readings ingested from the acquired capture set, screened "
         "against a background-derived threshold, and every QA/QC control that the export can "

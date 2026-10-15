@@ -301,7 +301,6 @@ class Phase03GeologySynthesis(Phase):
     # pinned as the sealed Phase 03 source-traceability contract, so adding an input nothing
     # processes would invalidate every record already sealed under it. See the exception recorded
     # in tests/test_config.py.
-    input_numbers = [*range(1, 9), *range(53, 73)]
     required_products = (
         RequiredProduct(
             "Geological evidence database", "09_Geological_Evidence_Layers_GPKG/*.gpkg"

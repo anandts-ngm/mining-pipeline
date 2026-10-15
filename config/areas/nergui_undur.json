@@ -31,8 +31,7 @@
     "series_pattern": "^[A-Za-z]+\\d*-\\d+(?:-\\d+)?-SS$"
   },
   "input_register": {
-    "path": "config/nergui_undur_register.csv",
-    "phase_binding": "primary_phase"
+    "path": "config/nergui_undur_register.csv"
   },
   "raw_manifest": {
     "path": "config/nergui_undur_raw_manifest.csv"

@@ -75,11 +75,10 @@ def registered_ground_terrain(register):
     never selects terrain, which is how a retired source was once picked up by its name.
     """
 
-    from mining_pipeline.core.methodology import load_phase02_processing_contract
+    from mining_pipeline.core.methodology import load_terrain_profiles
 
     products = {
-        profile.profile_id: profile.product_id
-        for profile in load_phase02_processing_contract().dem_profiles
+        profile.profile_id: profile.product_id for profile in load_terrain_profiles().dem_profiles
     }
     preference = ("GEDTM30", "COPERNICUS_GLO30", "ALOS_AW3D30")
     candidates = [

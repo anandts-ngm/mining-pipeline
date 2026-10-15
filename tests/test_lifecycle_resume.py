@@ -24,7 +24,7 @@ from tests.helpers.runs import passing_report, use_literal_phases
 class LiteralSupportLayer(Phase):
     """Writes one known polygon and declares it as Phase 03 support evidence."""
 
-    id = "02"
+    id = "01"
     name = "Literal support-layer fixture"
     mode = "build"
     consumes_raw_archive = False
@@ -166,8 +166,8 @@ def test_resume_registers_evidence_declared_by_an_earlier_attempt(raw_archive, m
     register_evidence = pipeline_module._register_phase_evidence
     # The first attempt stops before its catalogue registration, as a killed process would.
     monkeypatch.setattr(pipeline_module, "_register_phase_evidence", lambda **_kwargs: None)
-    inputs = {"00": source.run_id, "01": source.run_id}
-    interrupted = run_pipeline(config, register, only=["02", "03"], input_phase_runs=inputs)
+    inputs = {"00": source.run_id}
+    interrupted = run_pipeline(config, register, only=["01", "03"], input_phase_runs=inputs)
     assert [phase.status for phase in interrupted.phases] == ["ok", "error"]
     assert _resolver(config).discover(["03"]).selected == ()
     monkeypatch.setattr(pipeline_module, "_register_phase_evidence", register_evidence)
@@ -175,7 +175,7 @@ def test_resume_registers_evidence_declared_by_an_earlier_attempt(raw_archive, m
     resumed = run_pipeline(
         config,
         register,
-        only=["02", "03"],
+        only=["01", "03"],
         input_phase_runs=inputs,
         run_id=interrupted.run_id,
         resume=True,
@@ -185,5 +185,5 @@ def test_resume_registers_evidence_declared_by_an_earlier_attempt(raw_archive, m
     resolver = _resolver(config)
     discovered = resolver.resolve_selected(resolver.discover(["03"]).selected)
     assert [(item.record.source_run_id, item.record.artifact_path) for item in discovered] == [
-        (interrupted.run_id, "phases/02/support.gpkg")
+        (interrupted.run_id, "phases/01/support.gpkg")
     ]

@@ -1,4 +1,4 @@
-"""A legacy input number cannot override a dynamically bound phase owner."""
+"""Phase 03 reads a registered occurrence workbook only when the register assigns it to Phase 03."""
 
 from __future__ import annotations
 
@@ -12,21 +12,11 @@ from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
 from mining_pipeline.phases.phase03_geology_synthesis import Phase03GeologySynthesis
 
 
-@pytest.mark.parametrize(
-    ("binding", "owner", "expected_points"),
-    [("primary_phase", "02", 0), ("primary_phase", "03", 2), ("pinned", "02", 2)],
-)
-def test_occurrence_ingestion_respects_executable_phase_binding(
-    raw_archive, binding, owner, expected_points
-):
+@pytest.mark.parametrize(("owner", "expected_points"), [("02", 0), ("03", 2)])
+def test_occurrence_ingestion_follows_the_registered_owner(raw_archive, owner, expected_points):
     config, original, _raw = raw_archive
     config = config.model_copy(
-        update={
-            "project": config.project.model_copy(
-                update={"slug": "ownership-test" if binding == "primary_phase" else "buduunkhad"}
-            ),
-            "input_register": config.input_register.model_copy(update={"phase_binding": binding}),
-        }
+        update={"project": config.project.model_copy(update={"slug": "ownership-test"})}
     )
     register = [
         record.model_copy(update={"primary_phase": owner}) if record.no == 68 else record

@@ -24,7 +24,6 @@ class Phase99Deliverables(Phase):
     name = "Final Deliverables"
     mode = "build"
     consumes_raw_archive = False
-    input_numbers: list[int] = []
     required_products = (
         RequiredProduct("Verified delivery manifest", "manifest.json"),
         RequiredProduct("Scientific report", "report.pdf"),

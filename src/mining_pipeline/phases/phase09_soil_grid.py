@@ -65,7 +65,6 @@ class Phase09SoilGrid(Phase):
     name = "Systematic Soil Grid and Laboratory QA/QC"
     mode = "build"
     consumes_raw_archive = False
-    input_numbers = [55, 60, 63, 64]
     required_products = (
         *_BASE_REQUIRED_PRODUCTS,
         *_LAB_REQUIRED_PRODUCTS,

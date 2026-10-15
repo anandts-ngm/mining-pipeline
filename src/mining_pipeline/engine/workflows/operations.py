@@ -140,6 +140,7 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
             "workers",
             "boundary",
             "hydrology",
+            "lineaments",
             "profile",
             "derivatives",
         }

@@ -62,7 +62,9 @@ class LineamentParams:
             raise ValueError("Hough seed must be a non-negative integer")
 
 
-_AZIMUTH_IN_NAME = re.compile(r"(?:az|azimuth)[_-]?(\d{1,3})|_(\d{1,3})deg", re.IGNORECASE)
+_AZIMUTH_IN_NAME = re.compile(
+    r"(?:az|azimuth)[_-]?(\d{1,3})|_(\d{1,3})deg|hillshade_(\d{3})", re.IGNORECASE
+)
 
 
 def illumination_family(path: Path) -> str:
@@ -77,7 +79,7 @@ def illumination_family(path: Path) -> str:
     match = _AZIMUTH_IN_NAME.search(path.stem)
     if match is None:
         return f"file:{path.stem}"
-    azimuth = int(match.group(1) or match.group(2))
+    azimuth = int(match.group(1) or match.group(2) or match.group(3))
     return f"axis:{azimuth % 180:03d}"
 
 

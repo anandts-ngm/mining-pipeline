@@ -1,0 +1,62 @@
+{
+  "format_version": "2.0.0",
+  "scientific_use": "support-evidence-only",
+  "parameter_policy": [
+    "Processing profiles record reproducible parameters; terrain supports geomorphology and placement and is not mineralisation evidence.",
+    "Version and validate parameter changes; retain source identities and invalidate affected cached products.",
+    "GLO30, GEDTM30 and AW3D30 retain their own surface model and EGM2008/EGM96 vertical datum. Do not average products or silently transform vertical datums. PALSAR and ASTER GDEM are retired from active terrain processing; their source snapshots remain preserved."
+  ],
+  "dem_profiles": [
+    {
+      "profile_id": "copernicus-glo30-support-v1",
+      "nominal_resolution_m": 30.0,
+      "native_resolution_m": 30.0,
+      "vertical_datum": "EGM2008",
+      "source_qualification": "Copernicus GLO-30 digital surface model; canopy/buildings can affect elevation; nominal 30 m support, not surveyed ground.",
+      "clip_buffer_m": 5000,
+      "raster_derivatives": true,
+      "vector_hydrology": true,
+      "sink_treatment": "fill-depressions",
+      "contour_interval_m": 20.0,
+      "stream_threshold_cells": 1000,
+      "minimum_basin_area_ha": 25.0,
+      "rationale": "Separate declared global elevation product; derive supported terrain from its own calibrated raster and preserve source identity, masks and datum.",
+      "product_id": "COPERNICUS_GLO30",
+      "surface_type": "DSM"
+    },
+    {
+      "profile_id": "gedtm30-support-v1",
+      "nominal_resolution_m": 30.0,
+      "native_resolution_m": 30.0,
+      "vertical_datum": "EGM2008",
+      "source_qualification": "GEDTM30 modelled ground estimate; prediction standard deviation is model spread, not independently validated elevation error.",
+      "clip_buffer_m": 5000,
+      "raster_derivatives": true,
+      "vector_hydrology": true,
+      "sink_treatment": "fill-depressions",
+      "contour_interval_m": 20.0,
+      "stream_threshold_cells": 1000,
+      "minimum_basin_area_ha": 25.0,
+      "rationale": "Separate declared global elevation product; derive supported terrain from its own calibrated raster and preserve source identity, masks and datum.",
+      "product_id": "GEDTM30",
+      "surface_type": "estimated_DTM"
+    },
+    {
+      "profile_id": "alos-aw3d30-support-v1",
+      "nominal_resolution_m": 30.0,
+      "native_resolution_m": 30.0,
+      "vertical_datum": "EGM96",
+      "source_qualification": "ALOS AW3D30 optical stereo digital surface model; separate EGM96 datum retained without conversion or cross-product averaging.",
+      "clip_buffer_m": 5000,
+      "raster_derivatives": true,
+      "vector_hydrology": true,
+      "sink_treatment": "fill-depressions",
+      "contour_interval_m": 20.0,
+      "stream_threshold_cells": 1000,
+      "minimum_basin_area_ha": 25.0,
+      "rationale": "Separate declared global elevation product; derive supported terrain from its own calibrated raster and preserve source identity, masks and datum.",
+      "product_id": "ALOS_AW3D30",
+      "surface_type": "DSM"
+    }
+  ]
+}

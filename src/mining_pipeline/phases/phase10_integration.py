@@ -40,7 +40,6 @@ class Phase10Integration(Phase):
     name = "Integrated Interpretation and Final Target Ranking"
     mode = "build"
     consumes_raw_archive = False
-    input_numbers: list[int] = []
     required_products = (
         RequiredProduct("Final target polygons", "02_Final_Targets/*.gpkg"),
         RequiredProduct("Final target ranking table", "02_Final_Targets/*Ranking*.xlsx"),
@@ -461,17 +460,7 @@ class Phase10Integration(Phase):
             "deposit-model evidence matrix",
             "geology",
         )
-        evidence["remote_anomalies"] = self._read_layer(
-            ctx,
-            "02",
-            "*RemoteSensing_Anomalies*.gpkg",
-            "remote_sensing_anomaly_polygon",
-            "remote-sensing spectral candidate polygons (machine draft; not scored)",
-            "remote_sensing_support",
-        )
-        evidence["remote_anomalies"] = self._read_satellite_support(
-            ctx, evidence["remote_anomalies"]
-        )
+        evidence["remote_anomalies"] = self._read_satellite_support(ctx, None)
         evidence["drone_structures"] = self._read_layer(
             ctx,
             "05",

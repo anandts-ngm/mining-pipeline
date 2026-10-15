@@ -20,7 +20,7 @@ def _run_with_failure(raw_archive, monkeypatch, failure):
     config, register, _raw = raw_archive
 
     class LaterPhase(Phase):
-        id = "02"
+        id = "03"
         name = "Literal later-phase execution"
         mode = "build"
         consumes_raw_archive = False
@@ -52,21 +52,21 @@ def _run_with_failure(raw_archive, monkeypatch, failure):
     original_registry = pipeline.build_registry
 
     def registry(phase_ids):
-        phases = original_registry([phase_id for phase_id in phase_ids if phase_id != "02"])
+        phases = original_registry([phase_id for phase_id in phase_ids if phase_id != "03"])
         return [*phases, LaterPhase()]
 
     monkeypatch.setattr(pipeline, "build_registry", registry)
     original_seal = pipeline.seal_and_finalize_phase
 
     def seal(layout, phase_id, *args, **kwargs):
-        if phase_id == "02" and failure == "seal_error":
+        if phase_id == "03" and failure == "seal_error":
             raise RuntimeError("literal artifact sealing failure")
-        if phase_id == "02" and failure == "seal_not_implemented":
+        if phase_id == "03" and failure == "seal_not_implemented":
             raise NotImplementedError("literal sealing implementation unavailable")
         return original_seal(layout, phase_id, *args, **kwargs)
 
     monkeypatch.setattr(pipeline, "seal_and_finalize_phase", seal)
-    result = pipeline.run_pipeline(config, register, only=["00", "01", "02"], dry_run=False)
+    result = pipeline.run_pipeline(config, register, only=["00", "01", "03"], dry_run=False)
     stored = json.loads((config.runs_root / result.run_id / "run_manifest.json").read_text())
     assert stored == result.as_dict()
     return config, result, stored
@@ -82,7 +82,7 @@ def test_failed_phase_keeps_completed_predecessors_resolvable(raw_archive, monke
     assert resolved.binding.phase_id == "01"
     assert resolved.binding.source_run_id == result.run_id
     assert resolved.output_artifacts and resolved.sealed_files
-    assert result.stopped_at == "02" and result.error
+    assert result.stopped_at == "03" and result.error
     for phase in stored["phases"]:
         validate_v3_phase_outcome_record(phase)
     failed = stored["phases"][-1]
@@ -93,9 +93,9 @@ def test_failed_phase_keeps_completed_predecessors_resolvable(raw_archive, monke
     assert failed["gate"]["overridden"] is False
     assert failed["gate"]["provisional"] is False
     assert not failed["outputs"] and not failed["output_artifacts"] and not failed["sealed_files"]
-    assert not (config.runs_root / result.run_id / "phases" / "02").exists()
+    assert not (config.runs_root / result.run_id / "phases" / "03").exists()
     if failure.startswith("seal"):
         assert failed["qaqc_passed"] is True
-        assert (config.runs_root / result.run_id / "staging" / "02" / "literal.csv").is_file()
-    with pytest.raises(RunStorageError, match="Phase 02 did not complete successfully"):
-        resolve_source_phase(config.runs_root, "02", result.run_id, require_advance=False)
+        assert (config.runs_root / result.run_id / "staging" / "03" / "literal.csv").is_file()
+    with pytest.raises(RunStorageError, match="Phase 03 did not complete successfully"):
+        resolve_source_phase(config.runs_root, "03", result.run_id, require_advance=False)

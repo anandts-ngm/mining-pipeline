@@ -181,9 +181,8 @@ def test_phase10_targets_name_their_supporting_sources_and_pxrf_reliability(proj
     assert "rock-chip sample locations" in first["supporting_sources"]
     assert "rock-chip sample locations" not in second["supporting_sources"]
     assert "authoritative licence boundary" in first["supporting_sources"]
-    # Candidate polygons are traced to the target they overlap, while staying unscored.
-    assert "spectral candidate polygons (machine draft; not scored)" in second["supporting_sources"]
-    assert "spectral candidate polygons" not in first["supporting_sources"]
+    # A retired Phase 02 candidate file is not read; satellite support arrives registered.
+    assert not targets["supporting_sources"].str.contains("spectral candidate").any()
     assert any(
         "per-element reliability" in line and "unquantified" in line
         for line in _limitations(result)

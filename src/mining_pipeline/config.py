@@ -230,7 +230,6 @@ class PathsConfig(BaseModel):
     #: project at whichever area was configured last. A project that states its own absolute source
     #: here owns it; a project that says nothing keeps the environment behaviour unchanged.
     raw_archive: Path | None = None
-    phase02_geological_deliverables: Path | None = None
     #: Acquired historical/recon GPX or GIS field material used by Phase 03 for source-material
     #: observations, executed routes, and explicitly labelled mineral occurrences.
     phase03_field_source: Path | None = None
@@ -365,19 +364,8 @@ class TargetReportsConfig(BaseModel):
 class RegisterConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    #: Every phase takes the registered inputs whose ``primary_phase`` column names it.
     path: Path
-    #: How a phase decides which registered inputs are its own.
-    #:
-    #: ``pinned`` uses the numeric ranges each phase declares. Those ranges describe one specific
-    #: register - Buduunkhad's - where inputs 9-46 happen to be its satellite and DEM rasters and
-    #: 53-72 its geology documents. Phase 03's set is additionally sealed into its
-    #: source-traceability contract, so it cannot be recomputed without invalidating records
-    #: already sealed under it.
-    #:
-    #: ``primary_phase`` uses the register's own ``primary_phase`` column instead. A second
-    #: exploration area has different inputs in a different order, and binding it by another
-    #: area's numbering would hand each phase whatever files happened to land in that range.
-    phase_binding: Literal["pinned", "primary_phase"] = "pinned"
 
 
 class RawManifestConfig(BaseModel):
@@ -841,11 +829,6 @@ class ProjectConfig(BaseModel):
         return self._resolve(path.expanduser()) if path is not None else None
 
     @property
-    def phase02_geological_deliverables_root(self) -> Path | None:
-        path = self.paths.phase02_geological_deliverables
-        return self._resolve(path.expanduser()) if path is not None else None
-
-    @property
     def historical_geochemistry_root(self) -> Path | None:
         path = self.paths.historical_geochemistry_source
         return self._resolve(path.expanduser()) if path is not None else None
@@ -1143,7 +1126,7 @@ def migrate_config_document(document: Mapping[str, object]) -> dict[str, object]
         # than being dropped, because licence_view carried gap statements a delivery must keep.
         if "licence_view" in document:
             raise ValueError("licence_view is retired; move its gap statements into known_gaps")
-        return dict(document)
+        return _without_register_binding(dict(document))
     if source_version not in {None, "2.0.0"}:
         raise ValueError(f"unsupported project config schema version: {source_version!r}")
     result = {
@@ -1167,7 +1150,19 @@ def migrate_config_document(document: Mapping[str, object]) -> dict[str, object]
             for key, value in configured_paths.items()
             if key != "phase99_drone_results_source"
         }
-    return result
+    return _without_register_binding(result)
+
+
+def _without_register_binding(document: dict[str, object]) -> dict[str, object]:
+    """Drop the retired ``input_register.phase_binding``: every register now binds each input
+    by its own ``primary_phase`` column, so the setting no longer selects anything."""
+
+    register = document.get("input_register")
+    if isinstance(register, Mapping) and "phase_binding" in register:
+        document["input_register"] = {
+            key: value for key, value in register.items() if key != "phase_binding"
+        }
+    return document
 
 
 def _view_gaps(view: Mapping[str, object]) -> list[str]:

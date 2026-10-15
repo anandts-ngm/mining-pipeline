@@ -534,7 +534,7 @@ def _methodology_contract_identity(selected_phases: list[str]) -> str:
 
     names = {"execution_policy.json"}
     if "02" in selected_phases:
-        names.add("phase02_processing.json")
+        names.add("terrain_profiles.json")
     if "04" in selected_phases:
         names.add("phase04_migration.json")
     records: list[dict[str, object]] = []
@@ -670,9 +670,6 @@ def _selected_raw_records(
             continue
         if phase.id == "00":
             selected_nos.update(item.no for item in register)
-        elif phase.input_numbers and config.input_register.phase_binding == "pinned":
-            wanted = set(phase.input_numbers)
-            selected_nos.update(item.no for item in register if item.no in wanted)
         else:
             selected_nos.update(item.no for item in register if item.primary_phase == phase.id)
     return [item for item in register if item.no in selected_nos]

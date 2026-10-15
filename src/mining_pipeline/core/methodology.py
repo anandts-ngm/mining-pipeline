@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from importlib import resources
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -15,86 +15,15 @@ class MethodologyError(ValueError):
     """A versioned processing contract is malformed or unavailable."""
 
 
-class BasemapAssetPolicy(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    input_number: Literal[75, 76]
-    role: Literal["district-context-visual-reference", "detailed-surface-visual-reference"]
-    operation: Literal["reproject-full-extent", "reproject-and-clip"]
-    clip_buffer_m: int | None = Field(default=None, ge=0)
-    rationale: str
-
-    @model_validator(mode="after")
-    def _operation_matches_buffer(self) -> BasemapAssetPolicy:
-        if self.operation == "reproject-full-extent" and self.clip_buffer_m is not None:
-            raise ValueError("full-extent basemap cannot carry a clip buffer")
-        if self.operation == "reproject-and-clip" and self.clip_buffer_m is None:
-            raise ValueError("clipped basemap requires a clip buffer")
-        return self
-
-
-class SentinelProcessingProfile(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    profile_id: Literal["received-sentinel-derivatives-1km-support-v1"]
-    input_numbers: tuple[Literal[74, 77, 78], ...]
-    operation: Literal["reproject-and-clip"]
-    clip_buffer_m: Literal[1000]
-    rationale: str
-
-    @model_validator(mode="after")
-    def _covers_the_exact_registered_inputs(self) -> SentinelProcessingProfile:
-        if self.input_numbers != (74, 77, 78):
-            raise ValueError("Phase 02 Sentinel profile must cover inputs 74, 77 and 78 in order")
-        return self
-
-
-class SupplementarySentinelSafeProfile(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    profile_id: Literal["sentinel-l2a-safe-10m-support-v1"]
-    archive_relative_path: str
-    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    source_size_bytes: int = Field(ge=1)
-    operation: Literal["l2a-safe-align-clip-derive"]
-    target_resolution_m: float = Field(gt=0)
-    clip_buffer_m: Literal[1000]
-    rationale: str
-
-    @field_validator("archive_relative_path")
-    @classmethod
-    def _portable_phase00_path(cls, value: str) -> str:
-        path = PurePosixPath(value)
-        if not value or "\\" in value or path.is_absolute() or ".." in path.parts:
-            raise ValueError("supplementary SAFE path must be canonical and relative")
-        if path.as_posix() != value or not value.endswith(".SAFE.zip"):
-            raise ValueError("supplementary SAFE path must be a canonical .SAFE.zip path")
-        return value
-
-    @field_validator("target_resolution_m")
-    @classmethod
-    def _exact_resolution(cls, value: float) -> float:
-        if value != 10.0:
-            raise ValueError("supplementary Sentinel SAFE target resolution must be 10 metres")
-        return value
-
-
 class DemProcessingProfile(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     profile_id: str
-    input_number: int | None = Field(default=None, ge=1)
-    product_id: Literal[
-        "COPERNICUS_GLO30",
-        "GEDTM30",
-        "ALOS_AW3D30",
-        "ASTER_GDEM",
-        "unknown",
-    ] = "unknown"
-    surface_type: Literal["DSM", "DTM", "estimated_DTM", "unknown"] = "unknown"
+    product_id: Literal["COPERNICUS_GLO30", "GEDTM30", "ALOS_AW3D30"]
+    surface_type: Literal["DSM", "estimated_DTM"]
     nominal_resolution_m: float | None = Field(default=None, gt=0)
     native_resolution_m: float | None = Field(default=None, gt=0)
-    vertical_datum: str = "unknown"
+    vertical_datum: str
     source_qualification: str = "Native terrain support and vertical datum unverified"
     clip_buffer_m: int = Field(gt=0)
     raster_derivatives: bool
@@ -115,10 +44,8 @@ class DemProcessingProfile(BaseModel):
             "COPERNICUS_GLO30": ("DSM", "EGM2008"),
             "GEDTM30": ("estimated_DTM", "EGM2008"),
             "ALOS_AW3D30": ("DSM", "EGM96"),
-        }.get(self.product_id)
-        if expected and (
-            (self.surface_type, self.vertical_datum) != expected or self.native_resolution_m != 30.0
-        ):
+        }[self.product_id]
+        if (self.surface_type, self.vertical_datum) != expected or self.native_resolution_m != 30.0:
             raise ValueError(
                 "global terrain product requires its declared surface model, datum and 30 m nominal native support"
             )
@@ -138,40 +65,23 @@ class DemProcessingProfile(BaseModel):
         return self
 
 
-class Phase02ProcessingContract(BaseModel):
+class TerrainProfileContract(BaseModel):
+    """The declared global elevation products and how each is processed."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    format_version: Literal["1.7.0"]
-    phase_id: Literal["02"]
-    policy_status: Literal["adopted-support-evidence-contract"]
+    format_version: Literal["2.0.0"]
     scientific_use: Literal["support-evidence-only"]
-    sentinel_profile: SentinelProcessingProfile
-    supplementary_sentinel_safe: SupplementarySentinelSafeProfile
-    basemap_assets: tuple[BasemapAssetPolicy, ...]
     dem_profiles: tuple[DemProcessingProfile, ...]
     parameter_policy: tuple[str, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def _covers_the_exact_registered_assets(self) -> Phase02ProcessingContract:
-        if tuple(item.input_number for item in self.basemap_assets) != (75, 76):
-            raise ValueError("Phase 02 basemap contract must cover inputs 75 and 76 in order")
-        profile_ids = tuple(item.profile_id for item in self.dem_profiles)
-        declared_inputs = tuple(
-            item.input_number for item in self.dem_profiles if item.input_number is not None
-        )
-        if len(set(profile_ids)) != len(profile_ids) or len(set(declared_inputs)) != len(
-            declared_inputs
-        ):
-            raise ValueError("DEM profile IDs and explicit input bindings must be unique")
-        generic = tuple(
-            item for item in self.dem_profiles if item.profile_id == "generic-dem-support-v1"
-        )
-        if (
-            len(generic) != 1
-            or generic[0].input_number is not None
-            or generic[0].product_id != "unknown"
-        ):
-            raise ValueError("Phase 02 contract requires one generic DEM support profile")
+    def _one_profile_per_product(self) -> TerrainProfileContract:
+        products = tuple(item.product_id for item in self.dem_profiles)
+        if sorted(products) != ["ALOS_AW3D30", "COPERNICUS_GLO30", "GEDTM30"]:
+            raise ValueError("terrain contract declares GLO30, GEDTM30 and AW3D30 once each")
+        if len({item.profile_id for item in self.dem_profiles}) != len(self.dem_profiles):
+            raise ValueError("terrain profile IDs must be unique")
         return self
 
 
@@ -245,8 +155,8 @@ class Phase04MigrationContract(BaseModel):
         return self
 
 
-def load_phase02_processing_contract() -> Phase02ProcessingContract:
-    return Phase02ProcessingContract.model_validate(_load_packaged_json("phase02_processing.json"))
+def load_terrain_profiles() -> TerrainProfileContract:
+    return TerrainProfileContract.model_validate(_load_packaged_json("terrain_profiles.json"))
 
 
 def load_phase04_migration_contract() -> Phase04MigrationContract:

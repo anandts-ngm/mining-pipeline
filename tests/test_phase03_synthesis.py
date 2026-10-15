@@ -37,14 +37,12 @@ def _prepare_source_phases(ctx):
     return phase
 
 
-def test_phase02_support_ramps_render_with_current_palette():
+def test_terrain_support_ramps_render_with_current_palette():
     from mining_pipeline.products import qgis_project
-    from mining_pipeline.products.geology_synthesis import PHASE02_SUPPORT
 
-    for _marker, _display, ramp in PHASE02_SUPPORT:
-        if ramp not in (None, "rgb"):
-            style = qgis_project.pseudocolor_style(0.0, 100.0, ramp=ramp)
-            assert len(style.ramp) >= 2
+    for ramp in ("terrain", "spectral"):
+        style = qgis_project.pseudocolor_style(0.0, 100.0, ramp=ramp)
+        assert len(style.ramp) >= 2
 
 
 def _ctx(config, register, *, dry_run=False):
@@ -181,9 +179,8 @@ def test_phase03_real_run_binds_exact_phase00_source_set(raw_archive):
     record = Phase03SourceTraceability.model_validate_json(record_path.read_text(encoding="utf-8"))
 
     assert record.traceability_id == phase._source_traceability.traceability_id
-    assert tuple(item.input_no for item in record.records) == (
-        *range(1, 9),
-        *range(53, 73),
+    assert tuple(item.input_no for item in record.records) == tuple(
+        sorted(item.no for item in register if item.primary_phase == "03")
     )
     assert all(len(item.source_sha256) == 64 for item in record.records)
     register_path = next(handover.glob("*Phase3_Source_Traceability_Register*.xlsx"))
@@ -1109,12 +1106,6 @@ def test_phase03_license_boundary_populated(raw_archive):
     boundary = vector_io.read_layer(gpkg, "license_boundary")
     assert len(boundary) >= 1
     assert boundary.crs is not None and boundary.crs.to_epsg() == config.target_epsg
-
-
-def test_phase03_input_numbers():
-    phase = Phase03GeologySynthesis()
-    assert phase.input_numbers == [*range(1, 9), *range(53, 73)]
-    assert 8 in phase.input_numbers
 
 
 def test_source_attributes_survive_the_fixed_evidence_schema(tmp_path):

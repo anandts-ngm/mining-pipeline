@@ -39,7 +39,6 @@ class Phase08OrientationGeochem(Phase):
     name = "Orientation Soil / Stream Sediment and Heavy Mineral Check"
     mode = "orchestrate"
     consumes_raw_archive = False
-    input_numbers = [*range(47, 53), 55, 60, 63, 64]
     gate_condition = (
         "The orientation soil register is ingested with its QA/QC typed, the pXRF-versus-"
         "laboratory comparison is computed over the samples both measured, laboratory-grade CRM "

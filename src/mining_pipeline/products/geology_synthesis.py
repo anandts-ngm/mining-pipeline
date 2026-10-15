@@ -45,10 +45,6 @@ SYNTHESIS_SYMBOLS: dict[str, tuple[str, float]] = {
     "cmcs_nearest_occurrences_point": ("150,20,150,255", 2.0),
 }
 
-PHASE02_SUPPORT: tuple[tuple[str, str, str | None], ...] = (
-    ("Sentinel2_Geology_RGB_B12_B08_B03", "Sentinel-2 geological composite", "rgb"),
-)
-
 
 def phase02_raster_support(paths: Iterable[Path]):
     """Select one declared terrain family and its source-bound display derivatives."""
@@ -84,14 +80,11 @@ def phase02_raster_support(paths: Iterable[Path]):
                 ):
                     support.append((path, f"{display} ({product['product_id']})", ramp, quantity))
                     break
-    for marker, display, ramp in PHASE02_SUPPORT:
-        source = next((path for path in candidates if marker in path.name), None)
-        if source is not None:
-            support.append((source, display, ramp, "spectral_composite"))
     return tuple(support)
 
 
+#: File-name markers of the terrain.process vectors shown with the synthesis.
 PHASE02_SUPPORT_VECTORS: tuple[tuple[str, str, float], ...] = (
-    ("DEM_Lineament_Draft", "150,60,150,255", 0.3),
-    ("DEM_Drainage_Network", "30,120,220,255", 0.3),
+    ("lineaments.gpkg", "150,60,150,255", 0.3),
+    ("drainage.gpkg", "30,120,220,255", 0.3),
 )

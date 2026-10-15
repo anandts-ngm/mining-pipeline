@@ -8,7 +8,7 @@ from rasterio.transform import from_origin
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.scientific_contract import ScientificPrerequisiteError
-from mining_pipeline.core.methodology import load_phase02_processing_contract
+from mining_pipeline.core.methodology import load_terrain_profiles
 from mining_pipeline.core.spatial.raster_writers import read_elevation
 from mining_pipeline.core.spatial.sidecars import copy_bundle, find_sidecars
 from mining_pipeline.core.terrain import dem, global_dem
@@ -16,9 +16,7 @@ from tests.helpers.rasters import write_raster
 
 
 def _source(tmp_path, product="COPERNICUS_GLO30"):
-    profile = next(
-        p for p in load_phase02_processing_contract().dem_profiles if p.product_id == product
-    )
+    profile = next(p for p in load_terrain_profiles().dem_profiles if p.product_id == product)
     source = tmp_path / f"{product}.tif"
     values = np.ma.array(np.arange(81, dtype="float32").reshape(9, 9) + 1000, mask=False)
     values[0, 0] = np.ma.masked

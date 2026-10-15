@@ -29,8 +29,7 @@
     "phase08_pxrf_source": "C:/MINING_PIPELINE_INPUTS/artsat/raw/1. Mapping & Sampling/RawData_AR26_vantaXRF/Vanta_Negdsen data.xlsx"
   },
   "input_register": {
-    "path": "config/artsat_register.csv",
-    "phase_binding": "primary_phase"
+    "path": "config/artsat_register.csv"
   },
   "raw_manifest": {
     "path": "config/artsat_raw_manifest.csv"

@@ -24,7 +24,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     ScientificPrerequisiteError,
     canonical_parameters,
 )
-from mining_pipeline.core.methodology import DemProcessingProfile, load_phase02_processing_contract
+from mining_pipeline.core.methodology import DemProcessingProfile, load_terrain_profiles
 from mining_pipeline.core.spatial import raster_writers
 from mining_pipeline.core.terrain import global_dem, stack
 from mining_pipeline.strict_json import dump_json, load_json
@@ -109,6 +109,13 @@ class TerrainHydrology(_Spec):
     context_buffer_m: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 0.0
 
 
+class TerrainLineaments(_Spec):
+    """A machine-drafted lineament layer from one source's requested hillshades."""
+
+    source: Identifier
+    min_length_m: Positive = 500.0
+
+
 class TerrainProcessing(_Spec):
     target_crs: str
     sources: Annotated[list[TerrainSource], Field(min_length=1)]
@@ -117,6 +124,7 @@ class TerrainProcessing(_Spec):
     boundary: Path | None = None
     comparisons: list[Comparison] | None = None
     hydrology: TerrainHydrology | None = None
+    lineaments: TerrainLineaments | None = None
     workers: Annotated[int, Field(ge=1)] | None = None
     profile: Literal["essentials", "all"] = "essentials"
     derivatives: list[Derivative] | None = None
@@ -184,7 +192,7 @@ def source_paths(spec: dict, *, base: Path) -> tuple[Path, ...]:
 def _profile(source: TerrainSource) -> DemProcessingProfile:
     return next(
         profile
-        for profile in load_phase02_processing_contract().dem_profiles
+        for profile in load_terrain_profiles().dem_profiles
         if profile.product_id == source.product_id
     )
 
@@ -571,6 +579,51 @@ def _hydrology(request, records, output, *, settings, boundary):
     }, products
 
 
+def _lineaments(request, records, output):
+    """Draft lineament segments from one source's hillshades; never fails the terrain run."""
+
+    from mining_pipeline.core import lineaments
+
+    record = records[request.source]
+    folder = Path(record["path"]).parent
+    shades = sorted(folder.glob("hillshade_*.tif"))
+    if len(shades) < 2:
+        return {
+            "status": "blocked",
+            "reason": f"{request.source}: a lineament draft needs at least two hillshade azimuths",
+        }, []
+    resolution = record["output_resolution_m"]
+    params = lineaments.LineamentParams(
+        min_length_m=request.min_length_m,
+        hough_line_length_px=max(5, round(request.min_length_m / resolution)),
+    )
+    try:
+        frame = lineaments.extract_lineaments(shades, params=params)
+    except lineaments.LineamentError as error:
+        return {"status": "blocked", "reason": f"lineament draft: {error}"}, []
+    facts = {
+        "status": "completed",
+        "source": request.source,
+        "hillshades": [path.name for path in shades],
+        "features": len(frame),
+        "parameters": request.model_dump(mode="json"),
+        "limitations": lineaments.DRAFT_LIMITATION,
+    }
+    if frame.empty:
+        return facts, []
+    path = folder / "lineaments.gpkg"
+    frame.to_file(path, layer="lineament_draft", driver="GPKG")
+    return facts, [
+        {
+            "name": f"{request.source}:lineaments",
+            "path": str(path),
+            "quantity": "lineament_draft",
+            "evidence_role": "terrain_support",
+            "role": record["role"],
+        }
+    ]
+
+
 def _derive(source, record, keys, destinations, settings, boundary, base):
     """Write the requested derivatives on the delivered elevation's cells.
 
@@ -623,6 +676,8 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
         raise ValueError("terrain source IDs must be unique")
     if settings.hydrology and settings.hydrology.source not in ids:
         raise ValueError("hydrology must name a declared terrain source")
+    if settings.lineaments and settings.lineaments.source not in ids:
+        raise ValueError("lineaments must name a declared terrain source")
     comparisons = settings.comparisons
     if comparisons is None:
         comparisons = (
@@ -756,6 +811,12 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
         products.extend(vectors)
         if hydrology["status"] != "completed":
             limitations.append(hydrology["reason"])
+    lineament_facts = None
+    if settings.lineaments is not None:
+        lineament_facts, vectors = _lineaments(settings.lineaments, records, output)
+        products.extend(vectors)
+        if lineament_facts["status"] != "completed":
+            limitations.append(lineament_facts["reason"])
     result = {
         "profile": settings.profile,
         "default_derivative_source": primary,
@@ -763,6 +824,7 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
         "sources": list(records.values()),
         "comparisons": comparison_facts,
         "hydrology": hydrology,
+        "lineaments": lineament_facts,
         "limitations": limitations,
     }
     (output / "Terrain_Processing.json").write_text(dump_json(result), encoding="utf8")

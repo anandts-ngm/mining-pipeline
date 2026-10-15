@@ -268,11 +268,10 @@ class Phase:
     id: str = ""
     name: str = ""
     mode: Mode = "build"
-    input_numbers: list[int] = []
-    #: Whether the phase reads the registered raw archive. ``input_numbers`` records which inputs a
-    #: phase is *about* and is not a reliable answer: Phases 04 and 05 both declare numbers while
-    #: reading only upstream phase outputs and the acquired campaign respectively. The raw-archive
-    #: preflight is scoped by this flag so a phase that never opens the archive is not blocked by it.
+    #: Whether the phase reads the registered raw archive. Registered inputs naming a phase are not
+    #: a reliable answer: Phases 04 and 05 read only upstream phase outputs and the acquired
+    #: campaign respectively. The raw-archive preflight is scoped by this flag so a phase that
+    #: never opens the archive is not blocked by it.
     consumes_raw_archive: bool = True
     #: Methodology decision-gate / next-phase condition text.
     gate_condition: str = ""
@@ -498,17 +497,8 @@ class Phase:
     # ---- helpers for subclasses ------------------------------------------ #
 
     def records(self, ctx: RunContext) -> list[InputRecord]:
-        """Inputs assigned to this phase.
+        """The registered inputs whose ``primary_phase`` names this phase."""
 
-        ``input_numbers`` describes one register - Buduunkhad's - where 9-46 are its satellite and
-        DEM rasters and 53-72 its geology documents. Those ranges say nothing about another area's
-        inputs, so an area whose register declares ``phase_binding: primary_phase`` is bound by its
-        own ``primary_phase`` column instead. Buduunkhad keeps the pinned numbers, which Phase 03
-        additionally seals into its source-traceability contract.
-        """
-
-        if self.input_numbers and ctx.config.input_register.phase_binding == "pinned":
-            return ctx.records_by_numbers(self.input_numbers)
         return ctx.records_for_phase(self.id)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid

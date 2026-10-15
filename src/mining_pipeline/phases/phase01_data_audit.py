@@ -122,7 +122,6 @@ class Phase01DataAudit(Phase):
     name = "Data Audit and Master GIS Setup"
     mode = "build"
     consumes_raw_archive = False
-    input_numbers = list(range(1, 80))
     required_products = (
         RequiredProduct("Master GIS database", "06_Master_GeoPackage_Schema/*.gpkg"),
         RequiredProduct("Portable master QGIS project", "08_Master_QGIS_Project_Setup/*.qgz"),
@@ -1039,7 +1038,7 @@ class Phase01DataAudit(Phase):
 
     def _phase2_ready_rows(self, ctx: RunContext) -> list[dict[str, object]]:
         rows: list[dict[str, object]] = []
-        for rec in sorted(ctx.records_by_numbers(_PHASE2_INPUT_NUMBERS), key=lambda r: r.no):
+        for rec in sorted(ctx.records_for_phase("02"), key=lambda r: r.no):
             wc = self._working_copy_path(ctx, rec)
             exists = wc.exists()
             rows.append(
@@ -1236,7 +1235,6 @@ _PHASE2_READY_COLUMNS = [
     "limitation_note",
 ]
 
-_PHASE2_INPUT_NUMBERS = [*range(9, 47), *range(73, 79)]
 
 _DECISION_GROUPS = {
     "04_HeavyMineral_StreamSediment_Field",

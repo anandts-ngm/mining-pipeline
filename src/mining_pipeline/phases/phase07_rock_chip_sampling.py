@@ -41,7 +41,6 @@ class Phase07RockChipSampling(Phase):
     name = "Rock Chip, Channel and Verification Sampling"
     mode = "orchestrate"
     consumes_raw_archive = False
-    input_numbers = [55, 60, 63, 64, 66, 67, 68]
     gate_condition = (
         "The sampling journal is registered with unique identifiers and coordinates, QA/QC "
         "insertion is accounted against the one-in-twenty rule, the laboratory submission "

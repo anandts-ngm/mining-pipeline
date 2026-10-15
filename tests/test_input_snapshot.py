@@ -195,13 +195,6 @@ def test_phase07_discovery_accounts_for_selected_and_rejected_geochemistry(proje
 
 def test_phase00_inventory_covers_registered_sources_documents_and_manifest(raw_archive):
     config, register, raw_root = raw_archive
-    config = config.model_copy(
-        update={
-            "input_register": config.input_register.model_copy(
-                update={"phase_binding": "primary_phase"}
-            )
-        }
-    )
     supplement = raw_root / "unregistered" / "field-note.txt"
     supplement.parent.mkdir()
     supplement.write_bytes(b"supplement")

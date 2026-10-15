@@ -93,10 +93,9 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         "02",
         "Remote Sensing Preprocessing",
         "build",
-        "mining_pipeline.phases.phase02_remote_sensing",
-        "Phase02RemoteSensing",
-        PhaseImplementation.AUTOMATED,
-        required_predecessors=frozenset({"00", "01"}),
+        None,
+        None,
+        PhaseImplementation.OPERATIONS,
         results_dir="02_remote_sensing",
     ),
     PhaseSpec(

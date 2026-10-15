@@ -38,11 +38,6 @@ def phase_input_candidates(
 
     if phase.id == "01":
         candidates.extend(_georeference_candidates(config))
-    if phase.id == "02" and config.phase02_geological_deliverables_root is not None:
-        from mining_pipeline.core.geology.geological_campaign import source_files
-
-        for path in source_files(config.phase02_geological_deliverables_root):
-            candidates.extend(_exact_candidate("phase02_geological_campaign", path))
     if phase.id == "03":
         candidates.extend(
             _directory_candidates(
@@ -259,9 +254,6 @@ def _archive_candidates(
 def _records_for_phase(
     config: ProjectConfig, register: list[InputRecord], phase: Phase
 ) -> list[InputRecord]:
-    if phase.input_numbers and config.input_register.phase_binding == "pinned":
-        wanted = set(phase.input_numbers)
-        return [record for record in register if record.no in wanted]
     return [record for record in register if record.primary_phase == phase.id]
 
 

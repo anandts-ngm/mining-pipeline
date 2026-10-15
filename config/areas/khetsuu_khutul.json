@@ -27,8 +27,7 @@
     ]
   },
   "input_register": {
-    "path": "config/khetsuu_khutul_register.csv",
-    "phase_binding": "primary_phase"
+    "path": "config/khetsuu_khutul_register.csv"
   },
   "raw_manifest": {
     "path": "config/khetsuu_khutul_raw_manifest.csv"

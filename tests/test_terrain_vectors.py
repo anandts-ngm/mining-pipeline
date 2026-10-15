@@ -1,4 +1,4 @@
-"""Phase-02 vector products: hydrology (whitebox) + lineament draft (scikit-image).
+"""Terrain vector products: hydrology (whitebox) + lineament draft (scikit-image).
 
 The development environment exercises the scikit-image path. The skip preserves support for
 minimal runtime environments, while the degradation paths remain environment-independent.
@@ -15,14 +15,9 @@ import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.core import lineaments
-from mining_pipeline.core.gates import GateStatus
 from mining_pipeline.core.lineaments import LineamentError, extract_lineaments
 from mining_pipeline.core.terrain import hydrology
 from mining_pipeline.core.terrain.hydrology import HydrologyParams
-from mining_pipeline.phases.base import RunContext
-from mining_pipeline.phases.phase00_archive import Phase00Archive
-from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
-from mining_pipeline.phases.phase02_remote_sensing import Phase02RemoteSensing
 from tests.helpers.rasters import write_raster
 
 
@@ -199,39 +194,6 @@ def test_build_hydrology_valley_dem(tmp_path):
     assert len(streams) >= 1
     assert len(basins) >= 1
     assert streams.crs is not None and streams.crs.to_epsg() == 32647
-
-
-def test_phase02_vector_products_degrade_gracefully(raw_archive, monkeypatch):
-    """Optional vector and unsupported spectral methods retain qualifications."""
-    monkeypatch.setenv("MINING_PIPELINE_GDAL_BIN", "")  # keep ASTER on its fallback too
-    monkeypatch.setattr(hydrology, "find_whitebox", lambda: None)
-
-    def _boom(*_a, **_k):
-        raise LineamentError("scikit-image not installed (test)")
-
-    monkeypatch.setattr(lineaments, "extract_lineaments", _boom)
-
-    config, register, _raw = raw_archive
-    ctx = RunContext(config=config, register=register, run_id="test02v", dry_run=False)
-    Phase00Archive().run(ctx)
-    p1 = Phase01DataAudit()
-    p1.prepare(ctx)
-    p1.run(ctx)
-    phase = Phase02RemoteSensing()
-    phase.prepare(ctx)
-    result = phase.run(ctx)
-    assert result.status == "ok"
-    assert phase._hydrology_note.startswith("skipped")
-    assert phase._lineaments_note.startswith("skipped")
-
-    report = phase.qaqc(ctx)
-    hydro = next(i for i in report.items if "Vector hydrology" in i.item)
-    lin = next(i for i in report.items if "Lineament first-pass" in i.item)
-    assert hydro.decision.value == "N/A"
-    assert lin.decision.value == "N/A"
-    decision = phase.gate(report, ctx)
-    assert decision.status is GateStatus.GO
-    assert decision.provisional
 
 
 def test_illumination_family_folds_reciprocal_azimuths():

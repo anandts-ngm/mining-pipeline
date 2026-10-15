@@ -252,54 +252,6 @@ def _georeference_record() -> BaseModel:
     )
 
 
-def _aster(format_version: str) -> BaseModel:
-    from mining_pipeline.core.datasets.sealed_records import FileIdentity
-    from mining_pipeline.core.remote_sensing.aster_readiness import (
-        AsterRasterValidation,
-        AsterReadinessRecord,
-        AsterReadinessStatus,
-        AsterSubdatasetInspection,
-    )
-
-    return AsterReadinessRecord.create(
-        format_version=format_version,
-        source_run_id="run-00",
-        processing_run_id="run-02",
-        source=FileIdentity(path="G07/aster.hdf", sha256=_hex("c"), size_bytes=13),
-        target_epsg=32647,
-        gdal_version="GDAL 3.9.0",
-        source_opened=True,
-        subdatasets=(
-            AsterSubdatasetInspection(
-                logical_name="VNIR_Swath:ImageData1",
-                description="VNIR band 1",
-                width=10,
-                height=12,
-                band_types=("Byte",),
-                geolocation_evidence=("gcps",),
-            ),
-        ),
-        required_logical_subdatasets=("VNIR_Swath:ImageData1",),
-        required_subdatasets_present=True,
-        geolocation_evidence_complete=True,
-        reprojection_test_passed=True,
-        outputs=(
-            AsterRasterValidation(
-                artifact=FileIdentity(path="aster/b01.tif", sha256=_hex("d"), size_bytes=14),
-                epsg=32647,
-                width=5,
-                height=6,
-                band_count=1,
-                nodata_values=(0.0,),
-                finite_pixel_count=30,
-            ),
-        ),
-        status=AsterReadinessStatus.READY,
-        findings=("Checks passed.",),
-        limitations=("Technical readiness only.",),
-    )
-
-
 def _deposit_assessment(format_version: str) -> BaseModel:
     from mining_pipeline.core.datasets.evidence import EvidenceManifestBinding
     from mining_pipeline.core.interpretation.deposit_models import (
@@ -502,8 +454,6 @@ BUILDERS = {
     "boundary_validation": (_boundary_validation, "validation_id"),
     "local_intake": (_local_intake, "authority_id"),
     "georeference_record": (_georeference_record, "record_id"),
-    "aster_1_1_0": (lambda: _aster("1.1.0"), "readiness_id"),
-    "aster_1_0_0": (lambda: _aster("1.0.0"), "readiness_id"),
     "deposit_assessment_1_1_0": (lambda: _deposit_assessment("1.1.0"), "assessment_id"),
     "deposit_assessment_1_0_0": (lambda: _deposit_assessment("1.0.0"), "assessment_id"),
     "deposit_critique": (_deposit_critique, "critique_id"),
@@ -514,14 +464,6 @@ BUILDERS = {
 
 #: name -> (identity, SHA-256 of the record file bytes as written)
 PINNED: dict[str, tuple[str, str]] = {
-    "aster_1_0_0": (
-        "064ff86b65fcf85347510409fb7e698558b056a62519578a4832662abad3cae7",
-        "3f25145ae387b321825e70a23e422d0f8187553e1d1e4a02cf3d697440ee8597",
-    ),
-    "aster_1_1_0": (
-        "17f8ccf7214c5c47460becb5fe30c92851bce21676045d9f0c235dd5f7287bb9",
-        "8ba92749fbb38a2fd46416a9b309c1cba829d9a04f6ee2ce7190a48dc5137073",
-    ),
     "boundary_validation": (
         "f974a54543b73f14a0e4d63e3a540ecc7f4836ba1242769d09a8c1a659441ae0",
         "5d437c42e58a9877713b40b206b15ff73e67e23cfd1c2d40968dd294e79a2c1d",
@@ -599,19 +541,6 @@ def test_sealed_records_refuse_unvalidated_construction(name: str) -> None:
     record = BUILDERS[name][0]()
     with pytest.raises(TypeError, match="unsupported"):
         type(record).model_construct()
-
-
-def test_aster_1_0_0_identity_excludes_the_later_output_count() -> None:
-    from mining_pipeline.core.datasets.fingerprints import sha256_value
-    from mining_pipeline.core.remote_sensing.aster_readiness import AsterReadinessRecord
-
-    record = _aster("1.0.0")
-    assert isinstance(record, AsterReadinessRecord)
-    document = record.model_dump(mode="python", exclude={"readiness_id", "expected_output_count"})
-    assert record.readiness_id == sha256_value(document)
-    assert record.readiness_id != sha256_value(
-        record.model_dump(mode="python", exclude={"readiness_id"})
-    )
 
 
 def test_load_rejects_duplicate_json_keys(tmp_path: Path) -> None:

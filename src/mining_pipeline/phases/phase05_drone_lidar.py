@@ -60,7 +60,6 @@ class Phase05DroneLidar(Phase):
     id = "05"
     name = "DJI Matrice 400 Drone / LiDAR / Photogrammetry Survey"
     mode = "orchestrate"
-    input_numbers = [*range(9, 23), *range(75, 79)]
     consumes_raw_archive = False
     gate_condition = (
         "The drone photogrammetry pipeline's terrain delivery verifies against its manifest, is in "

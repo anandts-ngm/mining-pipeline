@@ -32,7 +32,6 @@ class Phase00Archive(Phase):
     id = "00"
     name = "Raw Files Archive"
     mode = "build"
-    input_numbers = list(range(1, 80))
     required_products = (
         RequiredProduct("Raw input inventory", f"*{registers.INVENTORY_FILENAME_SUFFIX}"),
         RequiredProduct("Raw data integrity log", "*_Raw_Data_Integrity_Log.xlsx"),
