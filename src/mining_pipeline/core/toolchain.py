@@ -185,22 +185,13 @@ def capabilities() -> tuple[Capability, ...]:
         _module_capability(
             "PyVista/VTK", "3D geological visualization", "High", ("pyvista", "vtk")
         ),
-        _module_capability(
-            "LoopStructural", "conceptual structural modelling", "Optional", ("LoopStructural",)
-        ),
-        _module_capability("GemPy", "conceptual 3D geology", "Optional", ("gempy",)),
-        _module_capability("PyGMI", "Phase 11 geophysics", "High once acquired", ("pygmi",)),
+        _module_capability("GemPy", "geological model ensembles", "Core", ("gempy",)),
         _module_capability(
             "Harmonica", "magnetics/gravity", "High where applicable", ("harmonica",)
         ),
         _module_capability(
             "SimPEG", "IP/resistivity/magnetic inversion", "High where applicable", ("simpeg",)
         ),
-        _module_capability("PyGSLIB", "resource geostatistics", "Future", ("pygslib",)),
-        _module_capability("GeostatsPy", "resource geostatistics", "Future", ("geostatspy",)),
-        _module_capability("MiningPy", "mine planning", "Future", ("miningpy",)),
-        Capability("Pit optimization", "outside Phases 01-11", "Future", "out of scope"),
-        Capability("Resource block modelling", "outside Phases 01-11", "Future", "out of scope"),
     ]
     return tuple(rows)
 
