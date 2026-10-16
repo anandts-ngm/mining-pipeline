@@ -1,0 +1,209 @@
+{
+  "project": "Nergui Undur licence",
+  "epsg": 32649,
+  "boundary": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/01_Boundary/01_Nergui_Undur_License/Nergui_undur.shp",
+  "profile": "essentials",
+  "scenes": [
+    {
+      "id": "S2_L2A_20250901",
+      "sensor": "SENTINEL2",
+      "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.2 Sentinel-2/01. Raw Data Collection/2025/Whole Area/Source Imagery/S2A_MSIL2A_20250901T033151_N0511_R018_T49UFQ_20250901T061016.SAFE.zip",
+      "resolution_m": 20
+    },
+    {
+      "id": "S2_L2A_20251011",
+      "sensor": "SENTINEL2",
+      "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.2 Sentinel-2/01. Raw Data Collection/2025/Whole Area/Source Imagery/S2A_MSIL2A_20251011T033201_N0511_R018_T49UFQ_20251011T061319.SAFE.zip",
+      "resolution_m": 20
+    },
+    {
+      "id": "EMIT_L2A_20260406",
+      "sensor": "EMIT",
+      "product": "L2A",
+      "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.9 Other Imagery/01. Raw Data Collection/Provider Products 2026-10-13/EMITL2ARFL/EMIT_L2A_RFL_001_20260406T033155_2609602_016/EMIT_L2A_RFL_001_20260406T033155_2609602_016.nc",
+      "uncertainty": {
+        "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.9 Other Imagery/01. Raw Data Collection/Provider Products 2026-10-13/EMITL2ARFL/EMIT_L2A_RFL_001_20260406T033155_2609602_016/EMIT_L2A_RFLUNCERT_001_20260406T033155_2609602_016.nc"
+      },
+      "acquisition_time": "2026-04-06T03:31:55Z",
+      "version": "001",
+      "quality": {
+        "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.9 Other Imagery/01. Raw Data Collection/Provider Products 2026-10-13/EMITL2ARFL/EMIT_L2A_RFL_001_20260406T033155_2609602_016/EMIT_L2A_MASK_001_20260406T033155_2609602_016.nc",
+        "dataset": "mask",
+        "bands": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          8
+        ],
+        "valid_values": [
+          0
+        ],
+        "band_axis": 2
+      },
+      "tile_size": 128,
+      "working_memory_mb": 64,
+      "bounds": {
+        "crs": "EPSG:4326",
+        "coordinates": [
+          113.33667988982334,
+          49.100545880003196,
+          113.58392525052929,
+          49.25610541976253
+        ]
+      },
+      "band_mask": {
+        "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.9 Other Imagery/01. Raw Data Collection/Provider Products 2026-10-13/EMITL2ARFL/EMIT_L2A_RFL_001_20260406T033155_2609602_016/EMIT_L2A_MASK_001_20260406T033155_2609602_016.nc",
+        "dataset": "band_mask"
+      },
+      "products": [
+        "EMIT_Ferric_0p88um",
+        "EMIT_Kaolinite_2p165um",
+        "EMIT_AlOH_Sericite_2p20um",
+        "EMIT_FeOH_2p26um",
+        "EMIT_MgOH_Carbonate_2p335um"
+      ],
+      "analysis": [
+        {
+          "name": "EMIT_Ferric_0p88um",
+          "method": "continuum_band_depth",
+          "product_name": "EMIT_reflectance",
+          "left_um": 0.75,
+          "center_um": 0.88,
+          "right_um": 1.05,
+          "max_distance_um": 0.012
+        },
+        {
+          "name": "EMIT_Kaolinite_2p165um",
+          "method": "continuum_band_depth",
+          "product_name": "EMIT_reflectance",
+          "left_um": 2.12,
+          "center_um": 2.165,
+          "right_um": 2.185,
+          "max_distance_um": 0.012
+        },
+        {
+          "name": "EMIT_AlOH_Sericite_2p20um",
+          "method": "continuum_band_depth",
+          "product_name": "EMIT_reflectance",
+          "left_um": 2.12,
+          "center_um": 2.2,
+          "right_um": 2.25,
+          "max_distance_um": 0.012
+        },
+        {
+          "name": "EMIT_FeOH_2p26um",
+          "method": "continuum_band_depth",
+          "product_name": "EMIT_reflectance",
+          "left_um": 2.22,
+          "center_um": 2.26,
+          "right_um": 2.29,
+          "max_distance_um": 0.012
+        },
+        {
+          "name": "EMIT_MgOH_Carbonate_2p335um",
+          "method": "continuum_band_depth",
+          "product_name": "EMIT_reflectance",
+          "left_um": 2.29,
+          "center_um": 2.335,
+          "right_um": 2.38,
+          "max_distance_um": 0.012
+        }
+      ]
+    },
+    {
+      "id": "EMIT_L2B_20260406",
+      "sensor": "EMIT",
+      "product": "L2B",
+      "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.9 Other Imagery/01. Raw Data Collection/Provider Products 2026-10-13/EMITL2BMIN/EMIT_L2B_MIN_001_20260406T033155_2609602_016/EMIT_L2B_MIN_001_20260406T033155_2609602_016.nc",
+      "uncertainty": {
+        "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.9 Other Imagery/01. Raw Data Collection/Provider Products 2026-10-13/EMITL2BMIN/EMIT_L2B_MIN_001_20260406T033155_2609602_016/EMIT_L2B_MINUNCERT_001_20260406T033155_2609602_016.nc"
+      },
+      "acquisition_time": "2026-04-06T03:31:55Z",
+      "version": "001",
+      "quality": {
+        "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.9 Other Imagery/01. Raw Data Collection/Provider Products 2026-10-13/EMITL2ARFL/EMIT_L2A_RFL_001_20260406T033155_2609602_016/EMIT_L2A_MASK_001_20260406T033155_2609602_016.nc",
+        "dataset": "mask",
+        "bands": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          8
+        ],
+        "valid_values": [
+          0
+        ],
+        "band_axis": 2
+      },
+      "tile_size": 128,
+      "working_memory_mb": 64,
+      "bounds": {
+        "crs": "EPSG:4326",
+        "coordinates": [
+          113.33667988982334,
+          49.100545880003196,
+          113.58392525052929,
+          49.25610541976253
+        ]
+      }
+    },
+    {
+      "id": "aster_ged",
+      "sensor": "ASTER_GED",
+      "product": "AG100V003",
+      "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.1 ASTER/01. Raw Data Collection/Provider Products 2026-10-13/AG100/AG100.v003.50.113.0001/AG100.v003.50.113.0001.h5",
+      "tile_size": 128
+    },
+    {
+      "id": "ast05_20250803",
+      "sensor": "ASTER",
+      "product": "AST05",
+      "version": "004",
+      "acquisition_time": "2025-08-03T02:24:45Z",
+      "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.1 ASTER/01. Raw Data Collection/Provider Products 2026-10-13/AST_05/AST_05_00408032025022445_20251010163416",
+      "metadata_path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.1 ASTER/01. Raw Data Collection/Provider Products 2026-10-13/AST_05/AST_05_00408032025022445_20251010163416/AST_05_00408032025022445_20251010163416.cmr.json",
+      "tile_size": 128
+    },
+    {
+      "id": "ecostress_20260901",
+      "sensor": "ECOSTRESS",
+      "product": "ECO_L2G_LSTE",
+      "version": "003",
+      "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.9 Other Imagery/01. Raw Data Collection/Provider Products 2026-10-13/ECO_L2G_LSTE/ECOv003_L2G_LSTE_46255_009_20260901T165538_02/ECOv003_L2G_LSTE_46255_009_20260901T165538_02.h5",
+      "active_bands": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "encoding": "packed",
+      "acquisition_time": "2026-09-01T16:55:38.259737Z",
+      "grid": {
+        "crs": "+proj=longlat +datum=WGS84 +no_defs +type=crs",
+        "transform": [
+          0.0006326046069471422,
+          0.0,
+          109.7331263636094,
+          0.0,
+          -0.0006326046069498052,
+          51.75061909527828
+        ],
+        "basis": "HDFEOS INFORMATION/StructMetadata.0: HE5_GCTP_GEO upper-left/lower-right packed DMS corners decoded to degrees; XDim/YDim verified against science array; StandardMetadata CRS WGS84 retained. Native metadata, no inferred nominal resolution."
+      },
+      "bounds": {
+        "crs": "EPSG:4326",
+        "coordinates": [
+          113.33667988982334,
+          49.100545880003196,
+          113.58392525052929,
+          49.25610541976253
+        ]
+      },
+      "tile_size": 128
+    }
+  ]
+}

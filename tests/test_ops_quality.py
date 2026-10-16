@@ -101,7 +101,7 @@ def test_operation_writes_pass_and_domain_qualifications_stay_pending(project, m
 
 
 @pytest.mark.parametrize(
-    ("pattern", "expected"), [("*.tif", Decision.PASS), ("*.qgz", Decision.FAIL)]
+    ("pattern", "expected"), [("*.tif", Decision.PASS), ("*.gpkg", Decision.FAIL)]
 )
 def test_required_operation_outputs_must_be_written_by_the_operation(
     project, monkeypatch, pattern, expected

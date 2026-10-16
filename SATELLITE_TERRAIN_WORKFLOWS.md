@@ -90,7 +90,7 @@ Create an invocation file next to the native specification:
 Run the registered operation with the project's existing configuration:
 
 ```powershell
-uv run --no-sync mining-pipeline run --config config/project.yml --workflow remote-sensing.process --spec satellite-operation.json
+uv run --no-sync mining-pipeline run --config config/areas/nergui_undur.json --workflow remote-sensing.process --spec config/satellite/nergui_undur_satellite_operation.json
 ```
 
 Use `--workflow terrain.process` and a terrain invocation for elevation products.
@@ -266,6 +266,13 @@ the same for upstream ground: `hydrology.context_buffer_m` routes flow over the
 source that far beyond the area, cuts contours and drainage to the area, and keeps
 each catchment that reaches into it whole, with its `inside_fraction`.
 
+Each run also writes `Terrain_Processing.qgz`. Rasters take the shared scientific
+colours from the unit their contract records: cividis elevation, grey hillshade,
+cyclic aspect, and zero-centred coolwarm for curvature, local relief, TPI and
+DEM differences. Layers of one quantity share a stretch so they compare directly,
+except that each local-relief radius keeps its own. The lineament draft and drainage
+open switched on above one hillshade; everything else is listed but off.
+
 For example, `derivatives: ["slope", "aspect"]` replaces the default derivative
 selection. An empty list requests elevation only. Elevation surfaces keep their
 declared DSM/DTM meaning even when one serves as a fallback for visual context.
@@ -275,6 +282,28 @@ covering the comparison's CRS and extent. Without it, the comparison is blocked.
 A datum offset is not inferred from the mean DSM–DTM difference. `dem.illumination_cosine` computes local
 solar incidence; it does not claim an atmospheric correction, reflectance
 correction or cast-shadow model.
+
+## Combined review project
+
+`remote-sensing.review` puts the terrain, satellite and ASTER geological-mapping
+results into one QGIS project. Its inputs are sealed run folders (run ids or paths):
+`terrain_run`, `satellite_run` and `geology_run`, any of which may be left out, and an
+optional `boundary` for the opening view.
+
+```json
+{"inputs": {"terrain_run": "nergui-terrain-std-20261016",
+            "satellite_run": "nergui-satellite-std-20261016",
+            "geology_run": "nergui-aster-geology-std-20261016"}}
+```
+
+Each run contributes its own project unchanged (`Terrain_Processing.qgz`,
+`Satellite_Evidence.qgz`, and one `Geological_Mapping.qgz` per ASTER scene) under
+its own heading, keeping layer styling, grouping and visibility. Layers refer to the
+sealed runs' files, so the review recomputes nothing and the runs must stay in place.
+The review is context: it registers no evidence and adds nothing to targeting.
+
+The Nergui Undur specifications live in `config/satellite/`, each with an invocation
+file that `--spec` can name directly.
 
 ## Acquisition and validation limits
 

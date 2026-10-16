@@ -185,7 +185,23 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
 
 #: Inputs that name a completed delivery folder. Inside the runs root they must resolve to a
 #: completed sealed phase whose seal still verifies; elsewhere they are external deliveries.
-_RUN_FOLDER_INPUTS = frozenset({"campaign", "previous_delivery", "previous", "ip_delivery"})
+_RUN_FOLDER_INPUTS = frozenset(
+    {
+        "campaign",
+        "previous_delivery",
+        "previous",
+        "ip_delivery",
+        "terrain_run",
+        "satellite_run",
+        "geology_run",
+    }
+)
+#: remote-sensing.review: run-folder input, section heading, and the QGIS project it contributes.
+_REVIEW_SECTIONS = (
+    ("terrain_run", "Terrain", "Terrain_Processing.qgz"),
+    ("satellite_run", "Satellite evidence", "Satellite_Evidence.qgz"),
+    ("geology_run", "ASTER geological mapping", "Geological_Mapping.qgz"),
+)
 
 
 def _ip_section_overrides(params: dict, *keys: str) -> dict:
@@ -480,6 +496,8 @@ class OperationPhase(Phase):
                     "mining_pipeline.core.ip.campaign",
                 ),
                 "pxrf.process": ("mining_pipeline.products.pxrf",),
+                "terrain.process": ("mining_pipeline.products.terrain",),
+                "remote-sensing.review": ("mining_pipeline.products.qgis_project",),
                 "interpretation.scene": ("mining_pipeline.products.magnetic_scene",),
                 "evidence.import-local-layer": (
                     "mining_pipeline.engine.storage.evidence_manifest",
@@ -900,6 +918,14 @@ def _execute(operation, ctx, output):
         if identifier == "remote-sensing.process":
             spec = dict(spec, run_id=ctx.run_id)
         result = function(spec, output, base=operation.source_spec.parent)
+        if identifier == "terrain.process":
+            result["view"] = _module("products.terrain").write_project(
+                result["products"],
+                output,
+                target_epsg=cfg.target_epsg,
+                title=f"{cfg.project.name} terrain",
+                default_source=result.get("default_derivative_source"),
+            )
         if identifier == "remote-sensing.process":
             view = spec.get("view", {})
             if not isinstance(view, dict) or set(view) - {"profile", "selection"}:
@@ -1105,6 +1131,49 @@ def _execute(operation, ctx, output):
         return function(operation.source_spec, output, **params)
     if identifier == "interpretation.geological-mapping":
         return function(operation.source_spec, output, **params)
+    if identifier == "remote-sensing.review":
+        if params:
+            raise ValueError("remote-sensing.review takes its runs as inputs and no parameters")
+        sections = []
+        for key, heading, name in _REVIEW_SECTIONS:
+            run = operation.path(key, optional=True)
+            if run is None:
+                continue
+            # A sealed run keeps its files under phases/; staging copies are not deliverables.
+            folder = run / "phases" if (run / "phases").is_dir() else run
+            projects = sorted(folder.rglob(name))
+            if not projects:
+                raise ValueError(f"{key} {run.name} holds no {name}")
+            for project in projects:
+                label = heading if len(projects) == 1 else f"{heading} - {project.parent.name}"
+                sections.append((label, project))
+        if not sections:
+            raise ValueError(
+                "remote-sensing.review needs at least one of terrain_run, satellite_run, geology_run"
+            )
+        extent = None
+        if operation.path("boundary", optional=True) is not None:
+            extent = _module("products.qgis_project").QgzExtent(
+                *(float(value) for value in _boundary(operation).total_bounds)
+            )
+        review = function(
+            sections,
+            output / f"{cfg.data_prefix}_Satellite_Review.qgz",
+            title=f"{cfg.project.name} - terrain and satellite review",
+            epsg=cfg.target_epsg,
+            initial_extent=extent,
+        )
+        return {
+            **review,
+            "qualification": "Presentation project: layers reference the sealed terrain, satellite "
+            "and geological-mapping runs and keep their own styling and qualifications; nothing "
+            "was recomputed. Satellite layers are review context and do not enter targeting.",
+            "limitations": [
+                f"No {key} was supplied."
+                for key, _, _ in _REVIEW_SECTIONS
+                if key not in operation.inputs
+            ],
+        }
     if identifier == "drilling.depth":
         return function(
             operation.path("scene_path"),

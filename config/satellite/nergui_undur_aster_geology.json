@@ -1,0 +1,37 @@
+{
+  "project": "Nergui Undur licence",
+  "epsg": 32649,
+  "boundary": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/01_Boundary/01_Nergui_Undur_License/Nergui_undur.shp",
+  "analysis_boundary": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/01_Boundary/01_Nergui_Undur_License/Nergui_undur.shp",
+  "spectral_percentile": 95,
+  "minimum_polygon_area_m2": 20000,
+  "output_profile": "technical",
+  "scenes": [
+    {
+      "id": "ASTER_20010810",
+      "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.1 ASTER/01. Raw Data Collection/2025/Whole Area/Source Imagery/AST_L1B_00408102001034705_20250211022406.hdf"
+    },
+    {
+      "id": "ASTER_20041005",
+      "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.1 ASTER/01. Raw Data Collection/2025/Whole Area/Source Imagery/AST_L1B_00410052004033830_20250401141400.hdf"
+    },
+    {
+      "id": "ASTER_20050805",
+      "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.1 ASTER/01. Raw Data Collection/2025/Whole Area/Source Imagery/AST_L1B_00408052005033840_20250519220220.hdf"
+    }
+  ],
+  "geological_mapping": {
+    "structures": [
+      {
+        "path": "C:/MINING_PIPELINE_WORK/nergui_undur/satellite_geology_20261015/mapped_structures.gpkg",
+        "layer": "mapped_faults",
+        "description": "Mapped fault (Heseg Uul 1983 sheet, digitised master)"
+      },
+      {
+        "path": "C:/MINING_PIPELINE_WORK/nergui_undur/satellite_geology_20261015/mapped_structures.gpkg",
+        "layer": "mapped_quartz_veins",
+        "description": "Mapped quartz vein or stockwork (Heseg Uul 1983 sheet, digitised master)"
+      }
+    ]
+  }
+}

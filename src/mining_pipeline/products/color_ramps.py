@@ -102,6 +102,10 @@ _SIGNED = frozenset(
         "profile_curvature",
         "plan_curvature",
         "curvature",
+        # Above or below the surrounding ground, with zero as level ground.
+        "local_relief",
+        "topographic_position_index",
+        "elevation_difference",
     }
 )
 _LOG = frozenset(

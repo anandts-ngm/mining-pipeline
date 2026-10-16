@@ -1,0 +1,60 @@
+{
+  "target_crs": "EPSG:32649",
+  "resolution_m": 30.0,
+  "boundary": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/01_Boundary/01_Nergui_Undur_License/Nergui_undur.shp",
+  "bounds": [
+    670245.4956999999,
+    5441310.0932,
+    688604.7560999999,
+    5459139.475299999
+  ],
+  "workers": 4,
+  "sources": [
+    {
+      "id": "glo30",
+      "product_id": "COPERNICUS_GLO30",
+      "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Global Terrain Sources/2026-10-12/GLO30/Copernicus_DSM_COG_10_N49_00_E113_00_DEM.tif",
+      "declaration": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Global Terrain Sources/2026-10-12/GLO30/Copernicus_DSM_COG_10_N49_00_E113_00_DEM.tif.terrain-source.json",
+      "derivatives": []
+    },
+    {
+      "id": "gedtm30_v11",
+      "product_id": "GEDTM30",
+      "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Global Terrain Sources/2026-10-12/GEDTM30_v1.1/gedtm_rf_m_Nergui_licence_plus_5km_v1.1.tif",
+      "declaration": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Global Terrain Sources/2026-10-12/GEDTM30_v1.1/gedtm_rf_m_Nergui_licence_plus_5km_v1.1.tif.terrain-source.json",
+      "derivatives": [
+        "slope",
+        "aspect",
+        "curvature_profile",
+        "curvature_plan",
+        "tpi",
+        "tri",
+        "roughness",
+        "hillshade_000",
+        "hillshade_045",
+        "hillshade_090",
+        "hillshade_315",
+        "lrm_150m",
+        "lrm_300m",
+        "lrm_600m"
+      ]
+    }
+  ],
+  "comparisons": [
+    {
+      "reference": "glo30",
+      "candidate": "gedtm30_v11"
+    }
+  ],
+  "hydrology": {
+    "source": "gedtm30_v11",
+    "contour_interval_m": 10.0,
+    "stream_threshold_cells": 500,
+    "min_basin_area_ha": 25.0,
+    "context_buffer_m": 3000.0
+  },
+  "lineaments": {
+    "source": "gedtm30_v11",
+    "min_length_m": 500
+  }
+}

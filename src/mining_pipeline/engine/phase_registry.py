@@ -497,6 +497,14 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         True,
     ),
     ScientificOperation(
+        "remote-sensing.review",
+        "02",
+        "products.qgis_profile",
+        "merge_projects",
+        ("terrain_run", "satellite_run", "geology_run", "boundary"),
+        required_outputs=("*_Satellite_Review.qgz",),
+    ),
+    ScientificOperation(
         "interpretation.prospect-ranking",
         "04",
         "core.interpretation.prospect_scoring",
