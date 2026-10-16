@@ -205,3 +205,175 @@ def write_register_workbook(path):
             ]
         )
         samples.to_excel(writer, sheet_name="Сорьц", header=False, index=False)
+
+
+#: Hole offsets (metres east and north of the specification's origin) in the map-position table,
+#: with the depth the table records for holes the register does not hold. DH-3694-9 lies far
+#: outside any test extent.
+MAP_POSITIONS = {
+    1: (20.0, 20.0, None),
+    2: (120.0, 20.0, 80.0),
+    3: (20.0, 70.0, 90.0),
+    4: (120.0, 70.0, 70.0),
+    7: (70.0, 45.0, None),
+    9: (9000.0, 9000.0, None),
+}
+#: The field GPS fixes of holes 1-4: the map positions moved 5 m east and 3 m south, with a
+#: little scatter so the leave-one-out spread is not zero.
+FIELD_SHIFT = (5.0, -3.0)
+FIELD_SCATTER = {1: (0.0, 0.0), 2: (0.5, -0.3), 3: (-0.4, 0.2), 4: (0.2, 0.4)}
+RECENT_OFFSET = (90.0, 30.0)
+
+
+def write_drill_specification(root, *, epsg: int, origin: tuple[float, float]):
+    """A ``drilling.calculate`` specification in ``root/spec`` reading inputs from ``root/inputs``.
+
+    Every path in it is relative to the specification's folder. It declares five historical
+    holes inside a 150 m block (the register's DH-3694-1 and -7, and three holes the map table
+    alone records), one recent inclined hole with a geology log, and two trench centre-lines of
+    which only K-1 is placed.
+    """
+
+    import json
+    from pathlib import Path
+
+    import geopandas as gpd
+    from shapely.geometry import LineString, Point
+
+    root = Path(root)
+    inputs, folder = root / "inputs", root / "spec"
+    inputs.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    x0, y0 = origin
+    write_register_workbook(inputs / "register.xlsx")
+    pd.DataFrame(
+        [
+            {
+                "hole_id": f"DH-3694-{number}",
+                "easting": x0 + dx,
+                "northing": y0 + dy,
+                "depth": depth,
+            }
+            for number, (dx, dy, depth) in MAP_POSITIONS.items()
+        ]
+    ).to_csv(inputs / "map_positions.csv", index=False)
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": [f"C{number}" for number in FIELD_SCATTER], "accuracy_m": 2.0},
+        geometry=[
+            Point(
+                x0 + MAP_POSITIONS[number][0] + FIELD_SHIFT[0] + sx,
+                y0 + MAP_POSITIONS[number][1] + FIELD_SHIFT[1] + sy,
+            )
+            for number, (sx, sy) in FIELD_SCATTER.items()
+        ],
+        crs=epsg,
+    ).to_file(inputs / "controls.gpkg", layer="placemarks", driver="GPKG")
+    pd.DataFrame(
+        [
+            ["Collar register", None, None, None, None, None, None],
+            ["No", "Hole Id", "N", "E", "Z", "Azimuth °", "Dip °"],
+            [1, "RC01", y0 + RECENT_OFFSET[1], x0 + RECENT_OFFSET[0], 1000.0, 90, 60],
+        ]
+    ).to_excel(inputs / "collars.xlsx", sheet_name="DH collar", header=False, index=False)
+    pd.DataFrame(
+        [
+            ["Geology log", None, None],
+            ["From (m)", "To (m)", "Unit"],
+            [0, 3, "soil"],
+            [3, 120, "granodiorite"],
+        ]
+    ).to_excel(inputs / "log.xlsx", sheet_name="Geology Log", header=False, index=False)
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"hole_id": ["K-1", "K-2"], "status": ["PLACED", "UNRESOLVED"], "sd_m": [5.0, 80.0]},
+        geometry=[
+            LineString([(x0 + 40, y0 + 60), (x0 + 100, y0 + 60)]),
+            LineString([(x0 + 40, y0 + 10), (x0 + 100, y0 + 10)]),
+        ],
+        crs=epsg,
+    ).to_file(inputs / "trenches.gpkg", layer="trench_centrelines", driver="GPKG")
+    (inputs / "tables").mkdir(exist_ok=True)
+    spec = {
+        "epsg": epsg,
+        "holes": {
+            "historical": {
+                "register_workbook": "../inputs/register.xlsx",
+                "hole_prefix": "DH-3694-",
+                "map_positions": [
+                    {
+                        "path": "../inputs/map_positions.csv",
+                        "id_column": "hole_id",
+                        "depth_column": "depth",
+                    }
+                ],
+                "field_controls": {
+                    "path": "../inputs/controls.gpkg",
+                    "layer": "placemarks",
+                    "name_pattern": r"C(\d+)",
+                    "accuracy_column": "accuracy_m",
+                },
+                "correction_model": "translation",
+                "identification_sd_m": 5.0,
+                "elevation_sd_m": 3.0,
+                "deviation": {"sd_azimuth_deg_per_100m": 3.0, "sd_dip_deg_per_100m": 2.0},
+                "analyses": {
+                    "composite_length_m": 2.0,
+                    "minimum_coverage": 0.5,
+                    "elements": {
+                        "Cu": {
+                            "unit": "%",
+                            "columns": [
+                                {
+                                    "column": "cu_pct",
+                                    "method": "historical spectral",
+                                    "method_weight": 0.5,
+                                }
+                            ],
+                        }
+                    },
+                    "verification_tiers": {
+                        "default": 0.85,
+                        "checked_tokens": ["checked"],
+                        "withheld_tokens": ["unreadable"],
+                        "notes": [],
+                    },
+                },
+            },
+            "recent": [
+                {
+                    "hole_id": "RC01",
+                    "role": "recent",
+                    "collar_workbook": "../inputs/collars.xlsx",
+                    "collar_sheet": "DH collar",
+                    "length_m": 120.0,
+                    "position_sd_m": 5.0,
+                    "elevation_sd_m": 3.0,
+                    "position_basis": "set-out collar, not surveyed",
+                    "deviation": {"sd_azimuth_deg_per_100m": 2.0, "sd_dip_deg_per_100m": 1.0},
+                    "geology_log": {
+                        "path": "../inputs/log.xlsx",
+                        "sheet": "Geology Log",
+                        "text_columns": ["Unit"],
+                    },
+                    "log_source": "2026 log",
+                }
+            ],
+        },
+        "geology": {
+            "classes": [
+                {"name": "cover", "tokens": ["отложен", "soil"]},
+                {"name": "granodiorite", "tokens": ["гранодиорит", "granodiorite"]},
+                {"name": "volcanic", "tokens": ["риодацит"]},
+            ]
+        },
+        "structure": {
+            "trench_tables": "../inputs/tables",
+            "trench_centrelines": {
+                "path": "../inputs/trenches.gpkg",
+                "layer": "trench_centrelines",
+                "statuses": ["PLACED", "PROVISIONAL"],
+            },
+        },
+    }
+    path = folder / "drill_spec.json"
+    path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path

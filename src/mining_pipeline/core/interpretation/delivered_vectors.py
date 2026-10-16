@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -108,22 +109,28 @@ _OTHER_DISCIPLINE_TOKENS = ("remote_sensing", "satellite", "aster", "geochem", "
 _INTERPRETATION_MAX_DEPTH = 2
 
 
-def discover_delivered_vectors(root) -> tuple[Path, ...]:
+def discover_delivered_vectors(root, *, exclude: Iterable[Path] = ()) -> tuple[Path, ...]:
     """GeoPackages delivered beside the survey that the pipeline did not write itself.
 
     ``root`` is one folder or several; a package whose bytes repeat across them is read
-    once.
+    once. ``exclude`` names files read elsewhere, such as the collar and trench packages of a
+    drilling specification: neither they nor a copy of their bytes is collected.
     """
 
     from mining_pipeline.core.magnetics.acquisition import as_roots
 
+    excluded = {Path(path).resolve() for path in exclude}
     found: list[Path] = []
-    digests: set[str] = set()
+    digests: set[str] = {
+        sha256_file(path)
+        for path in excluded
+        if path.suffix.casefold() == ".gpkg" and path.is_file()
+    }
     for source_root in as_roots(root):
         if not source_root.is_dir():
             continue
         for path in sorted(source_root.rglob("*.gpkg")):
-            if "_Phase11_" in path.name or path.name.startswith("~"):
+            if "_Phase11_" in path.name or path.name.startswith("~") or path.resolve() in excluded:
                 continue
             relative = path.relative_to(source_root)
             text = "/" + relative.as_posix().casefold()
@@ -234,12 +241,16 @@ def build_delivered_vector_support(
     *,
     data_prefix: str,
     target_epsg: int,
+    exclude: Iterable[Path] = (),
 ) -> DeliveredVectors | None:
-    """Write ``<prefix>_Phase11_Delivered_Interpretation_v01.{gpkg,json}``; None when nothing is delivered."""
+    """Write ``<prefix>_Phase11_Delivered_Interpretation_v01.{gpkg,json}``; None when nothing is delivered.
+
+    ``exclude`` is passed to :func:`discover_delivered_vectors`.
+    """
 
     import pandas as pd
 
-    sources = discover_delivered_vectors(source_root)
+    sources = discover_delivered_vectors(source_root, exclude=exclude)
     if not sources:
         return None
     output_dir = Path(output_dir)

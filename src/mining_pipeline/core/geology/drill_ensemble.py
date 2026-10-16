@@ -20,7 +20,7 @@ from mining_pipeline.core.drilling.logged_holes import ClassRule, classify_map_c
 from mining_pipeline.core.drilling.positions import position_draws
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
-__all__ = ["geology_ensemble", "logged_unit_contacts", "map_frame"]
+__all__ = ["geology_ensemble", "logged_unit_contacts", "map_frame", "model_drill_logs"]
 
 
 def map_frame(spec: dict[str, Any], extent, *, epsg: int, resolve, notes: list[str]):
@@ -187,6 +187,32 @@ class _Historical:
         self.lithology = lithology
 
 
+def model_drill_logs(holes: HoleEvidence, *, terrain, epsg: int) -> _Historical | None:
+    """The collars and logged descriptions the geological model pins its cover and checks itself on.
+
+    Collars stand on ``terrain``; the model classifies each logged description itself. ``None``
+    when no hole was read.
+    """
+
+    import geopandas as gpd
+
+    table = holes.holes
+    if not len(table):
+        return None
+    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "hole_id": table.hole_id,
+            "label": table.hole_id,
+            "easting": table.easting,
+            "northing": table.northing,
+            "elevation_m": np.asarray(terrain(table.easting, table.northing)),
+        },
+        geometry=gpd.points_from_xy(table.easting, table.northing),
+        crs=f"EPSG:{epsg}",
+    )
+    return _Historical(collars, holes.classes.rename(columns={"text": "description"}))
+
+
 def geology_ensemble(
     spec: dict[str, Any],
     holes: HoleEvidence,
@@ -209,7 +235,6 @@ def geology_ensemble(
     units can take from today's logs and sampled with today's scenario count.
     """
 
-    import geopandas as gpd
     import pyvista as pv
 
     from mining_pipeline.core.geology import geological_model as gm
@@ -248,18 +273,6 @@ def geology_ensemble(
             min(extent[2], mx1 + float(reach)),
             min(extent[3], my1 + float(reach)),
         )
-    hole_table = holes.holes
-    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "hole_id": hole_table.hole_id,
-            "label": hole_table.hole_id,
-            "easting": hole_table.easting,
-            "northing": hole_table.northing,
-            "elevation_m": np.asarray(terrain(hole_table.easting, hole_table.northing)),
-        },
-        geometry=gpd.points_from_xy(hole_table.easting, hole_table.northing),
-        crs=f"EPSG:{epsg}",
-    )
     logs = holes.classes.rename(columns={"text": "description"})
     unit_contacts = logged_unit_contacts(
         spec.get("logged_contacts"), holes, geology, rules, terrain=terrain, blind_holes=blind
@@ -297,7 +310,7 @@ def geology_ensemble(
             target_epsg=int(epsg),
             extent_xy=model_extent,
             terrain_of=terrain,
-            historical=_Historical(collars, logs),
+            historical=model_drill_logs(holes, terrain=terrain, epsg=int(epsg)),
             settings=settings,
             vertical_datum=vertical_datum,
             logged_contacts=unit_contacts,

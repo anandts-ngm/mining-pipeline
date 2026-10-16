@@ -246,3 +246,31 @@ def write_sections(output_dir: Path, prefix: str, epsg: int, sections) -> Path |
         json.dumps([asdict(section) for section in sections], indent=2) + "\n", encoding="utf-8"
     )
     return path
+
+
+def project_hole(hole, line: SectionLine, *, max_offset_m: float = 150.0) -> dict[str, Any] | None:
+    """A drill hole's path projected into the section plane, or None when it passes too far off it.
+
+    ``hole`` carries ``hole_id``, ``role`` and ``points``, the path as (easting, northing,
+    elevation) rows from the collar down. The hole is kept when some part of the path comes within
+    ``max_offset_m`` of the plane and within 50 m of the line's ends along it. Returns the
+    along-line distance and elevation of every path point and the path's closest offset.
+    """
+
+    points = np.atleast_2d(np.asarray(hole["points"], dtype=float))
+    dx, dy = _direction(line.azimuth_deg)
+    rel_x = points[:, 0] - line.start_easting
+    rel_y = points[:, 1] - line.start_northing
+    along = rel_x * dx + rel_y * dy
+    across = -rel_x * dy + rel_y * dx
+    # A path whose points lie on both sides of the plane passes through it.
+    offset = 0.0 if across.min() <= 0.0 <= across.max() else float(np.abs(across).min())
+    if offset > max_offset_m or along.max() < -50.0 or along.min() > line.length_m + 50.0:
+        return None
+    return {
+        "hole_id": str(hole.get("hole_id", "")),
+        "role": str(hole.get("role", "")),
+        "along_m": along,
+        "elevation_m": points[:, 2],
+        "offset_m": offset,
+    }

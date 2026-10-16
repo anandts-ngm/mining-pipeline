@@ -1162,9 +1162,77 @@ def geology_frame(context: AtlasContext | None):
     return best
 
 
-def _overlay_commands(
-    frame: pdf_map.MapFrame, boundary, lines, anomalies, *, label: bool
+def _placed_labels(items, placed: list[tuple[float, float, float, float]]) -> list[str]:
+    """Labels right of their points; one that would land on a label already placed is left off."""
+
+    commands = []
+    for x, y, text in items:
+        box = (x + 6, y, x + 6 + 3.4 * len(text), y + 8)
+        if any(
+            box[0] < other[2] and other[0] < box[2] and box[1] < other[3] and other[1] < box[3]
+            for other in placed
+        ):
+            continue
+        placed.append(box)
+        commands.append(pdf_map.pdf_text(x + 6, y + 4, text, 6))
+    return commands
+
+
+def _drill_hole_commands(
+    frame: pdf_map.MapFrame, holes, placed, *, unlabelled=frozenset()
 ) -> list[str]:
+    """Trench centre-lines, then collars: historical holes as dots, recent holes as diamonds."""
+
+    from mining_pipeline.core.drilling import hole_support
+
+    commands: list[str] = []
+    if holes.trenches is not None and len(holes.trenches):
+        r, g, b = hole_support.TRENCH_COLOUR
+        commands.extend((f"{r:.3f} {g:.3f} {b:.3f} RG", "1.1 w", "[] 0 d"))
+        for geometry in holes.trenches.geometry:
+            commands.extend(frame.geometry_commands(geometry))
+    labels = []
+    for row in holes.collars.itertuples():
+        x, y = frame.transform(float(row.easting), float(row.northing))
+        r, g, b = hole_support.role_colour(str(row.role))
+        commands.extend(("1 1 1 RG", "0.4 w", f"{r:.3f} {g:.3f} {b:.3f} rg"))
+        if row.role == "historical":
+            commands.extend(pdf_map.circle_commands(x, y, 2.3, fill=True))
+        else:
+            commands.append(
+                f"{x:.2f} {y + 3.2:.2f} m {x + 3.2:.2f} {y:.2f} l {x:.2f} {y - 3.2:.2f} l "
+                f"{x - 3.2:.2f} {y:.2f} l h B"
+            )
+        if str(row.hole_id) not in unlabelled:
+            labels.append((x, y, str(row.hole_id)))
+    commands.append("0.25 0.05 0.2 rg")
+    commands.extend(_placed_labels(labels, placed))
+    return commands
+
+
+#: How the map sheets draw the drill holes, for their notes.
+DRILL_HOLE_KEY = (
+    "Drill holes from the drilling specification: magenta dots historical (field-corrected map "
+    "or field GPS positions), blue diamonds recent; brown lines trench centre-lines."
+)
+
+
+def _overlay_commands(
+    frame: pdf_map.MapFrame,
+    boundary,
+    lines,
+    anomalies,
+    *,
+    label: bool,
+    holes=None,
+    unlabelled_holes=frozenset(),
+) -> list[str]:
+    """Lines, boundary and anomaly picks, then any drill holes, with labels that do not collide.
+
+    ``holes`` is a campaign's drill-hole support; ``unlabelled_holes`` names holes the sheet
+    labels itself.
+    """
+
     commands = ["0.1 0.1 0.35 RG", "0.5 w", "[] 0 d"]
     for geometry in lines.geometry:
         if geometry is not None and not geometry.is_empty:
@@ -1173,6 +1241,7 @@ def _overlay_commands(
     for geometry in boundary.geometry:
         commands.extend(frame.geometry_commands(geometry))
     commands.append("[] 0 d")
+    placed: list[tuple[float, float, float, float]] = []
     if len(anomalies):
         commands.extend(("1 1 1 RG", "1.6 w"))
         for point in anomalies.geometry:
@@ -1188,22 +1257,20 @@ def _overlay_commands(
             # points apart on paper, and stacked labels read as a smear. Strongest first, and a
             # label that would land on one already placed is left off; the circle still marks it
             # and the anomaly table carries every row.
-            placed: list[tuple[float, float, float, float]] = []
             ordered = anomalies.sort_values("rank") if "rank" in anomalies else anomalies
-            for anomaly_id, point in zip(ordered["anomaly_id"], ordered.geometry, strict=True):
-                x, y = frame.transform(float(point.x), float(point.y))
-                text = str(anomaly_id)
-                box = (x + 6, y, x + 6 + 3.4 * len(text), y + 8)
-                if any(
-                    box[0] < other[2]
-                    and other[0] < box[2]
-                    and box[1] < other[3]
-                    and other[1] < box[3]
-                    for other in placed
-                ):
-                    continue
-                placed.append(box)
-                commands.append(pdf_map.pdf_text(x + 6, y + 4, text, 6))
+            commands.extend(
+                _placed_labels(
+                    (
+                        (*frame.transform(float(point.x), float(point.y)), str(anomaly_id))
+                        for anomaly_id, point in zip(
+                            ordered["anomaly_id"], ordered.geometry, strict=True
+                        )
+                    ),
+                    placed,
+                )
+            )
+    if holes is not None:
+        commands.extend(_drill_hole_commands(frame, holes, placed, unlabelled=unlabelled_holes))
     return commands
 
 

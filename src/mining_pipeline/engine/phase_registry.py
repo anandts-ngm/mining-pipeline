@@ -269,6 +269,7 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
             "converter",
             "targets",
             "ip_delivery",
+            "drill_spec",
         ),
     ),
     ScientificOperation(

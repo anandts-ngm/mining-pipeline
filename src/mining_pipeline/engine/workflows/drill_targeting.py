@@ -31,7 +31,7 @@ from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.positions import HolePosition, position_draws
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
-__all__ = ["execute", "source_paths"]
+__all__ = ["execute", "hole_source_paths", "source_paths"]
 
 
 def _json(path: Path, value) -> None:
@@ -932,14 +932,43 @@ def sensitivity_runs(ctx, holes: HoleEvidence, base: dict[str, Any], geophysics,
 # --------------------------------------------------------------------------- inputs and run
 
 
+def _resolve(value, base: Path) -> Path:
+    candidate = Path(value)
+    return candidate if candidate.is_absolute() else (base / candidate).resolve()
+
+
+def hole_source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
+    """The files the specification reads to place and log its holes and to draw its trenches.
+
+    A magnetic campaign that draws the holes binds exactly these, and leaves them out of the
+    interpretation it collects from its source folders.
+    """
+
+    def resolve(value) -> Path:
+        return _resolve(value, base)
+
+    historical = spec["holes"]["historical"]
+    found = [resolve(historical["register_workbook"])]
+    found.extend(resolve(item["path"]) for item in historical["map_positions"])
+    found.append(resolve(historical["field_controls"]["path"]))
+    for recent in spec["holes"].get("recent", []):
+        found.append(resolve(recent["collar_workbook"]))
+        if recent.get("geology_log"):
+            found.append(resolve(recent["geology_log"]["path"]))
+        found.extend(resolve(path) for path in recent.get("core_pxrf", []))
+    structure = spec.get("structure")
+    if structure:
+        found.append(resolve(structure["trench_centrelines"]["path"]))
+    return list(dict.fromkeys(path.resolve() for path in found))
+
+
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """Every file the specification reads, so a sealed run binds and hashes its real inputs."""
 
     import glob
 
     def resolve(value) -> Path:
-        candidate = Path(value)
-        return candidate if candidate.is_absolute() else (base / candidate).resolve()
+        return _resolve(value, base)
 
     found: list[Path] = [
         resolve(spec[key]) for key in ("terrain", "boundary", "equipment") if key in spec
@@ -954,15 +983,7 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
                     found.extend(Path(path) for path in sorted(glob.glob(str(resolve(pattern)))))
     else:
         found.append(resolve(extent))
-    historical = spec["holes"]["historical"]
-    found.append(resolve(historical["register_workbook"]))
-    found.extend(resolve(item["path"]) for item in historical["map_positions"])
-    found.append(resolve(historical["field_controls"]["path"]))
-    for recent in spec["holes"].get("recent", []):
-        found.append(resolve(recent["collar_workbook"]))
-        if recent.get("geology_log"):
-            found.append(resolve(recent["geology_log"]["path"]))
-        found.extend(resolve(path) for path in recent.get("core_pxrf", []))
+    found.extend(hole_source_paths(spec, base))
     found.append(resolve(spec["geology"]["map"]["path"]))
     surface = spec.get("surface")
     if surface:
@@ -990,7 +1011,6 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
         found.extend(Path(path) for path in sorted(glob.glob(str(resolve(item["pattern"])))))
     structure = spec.get("structure")
     if structure:
-        found.append(resolve(structure["trench_centrelines"]["path"]))
         found.extend(sorted(resolve(structure["trench_tables"]).glob("*/csv/*.csv")))
     unique = list(dict.fromkeys(path.resolve() for path in found))
     missing = [str(path) for path in unique if not path.exists()]

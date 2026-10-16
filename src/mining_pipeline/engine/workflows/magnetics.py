@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from mining_pipeline.core.drilling import hole_support
 from mining_pipeline.core.geology import geological_model
 from mining_pipeline.core.interpretation import delivered_vectors
 from mining_pipeline.core.ip import survey as ip_survey
@@ -59,12 +60,18 @@ def process_campaign(
     ip_station_options: dict | None = None,
     ip_delivery: Path | None = None,
     ip_section_settings: InversionSettings | None = None,
+    drill_spec: Path | None = None,
 ) -> CampaignResult:
     """Process a magnetic campaign into ``output_dir``.
 
     ``ip_delivery`` is a finished IP run whose 2.5-D sections the campaign reuses; without it the
     delivered lines are inverted here on the campaign's terrain with ``ip_section_settings``, the
     project's declared section settings that ``ip.process`` uses too.
+
+    ``drill_spec`` is a ``drilling.calculate`` specification. Its holes inside the campaign
+    extent are written to ``<data_prefix>_Drill_Holes.gpkg`` and drawn in the scene, on the map
+    and section sheets and in the QGIS project; their logs check the geological model. The files
+    it reads are never collected as delivered interpretation. Nothing is scored from them.
 
     ``link_external_context`` adds the registered imagery and geology to the QGIS project as
     layers pointing at the raw archive. That is right for a working project on this machine and
@@ -90,6 +97,7 @@ def process_campaign(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     boundary = boundary.to_crs(epsg=target_epsg)
+    drill_sources = _drill_spec_sources(drill_spec, target_epsg)
     roots = acquisition.as_roots(source_root)
     inputs = acquisition.discover_campaign(roots)
     vertical_alignment_metrics: dict[str, float | int | str | bool] = {}
@@ -133,13 +141,20 @@ def process_campaign(
             link_external_context=link_external_context,
             ip_delivery=ip_delivery,
             ip_section_settings=ip_section_settings,
+            drill_spec=drill_spec,
+            drill_sources=drill_sources,
         )
     exports, normalized, normalization_manifest = _normalize_campaign(
         inputs, output_dir, cache_root, data_prefix, converter_path, refresh_exports
     )
     state = ProcessingState()
     delivered = _delivered_support(
-        roots, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, state=state
+        roots,
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        state=state,
+        exclude=drill_sources,
     )
     state.metrics.update(vertical_alignment_metrics)
     if inputs.duplicates:
@@ -406,6 +421,16 @@ def process_campaign(
         fallback_elevation=float(observations["terrain_m"].median()),
         vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
     )
+    drill_holes = _drill_hole_support(
+        drill_spec,
+        drill_sources,
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        extent_xy=magnetic_maps.grid_extent(grids["residual_tmi"].shape, transform),
+        terrain_of=terrain_of,
+        state=state,
+    )
     euler_solutions, euler_path = _euler_support(
         grids,
         transform,
@@ -448,6 +473,7 @@ def process_campaign(
         dem_path=dem_path,
         state=state,
         settings=settings,
+        drill_holes=drill_holes,
     )
 
     ground_campaign = None
@@ -651,7 +677,9 @@ def process_campaign(
                         else ()
                     ),
                     *delivered_vectors.scene_overlays(delivered, bounds=scene_extent),
+                    *hole_support.scene_overlays(drill_holes),
                 ],
+                drillholes=hole_support.scene_drillholes(drill_holes),
                 geology=geological_model.scene_meshes(geomodel),
                 terrain_of=terrain_of,
                 blocks=[
@@ -777,6 +805,7 @@ def process_campaign(
         euler_solutions=euler_solutions,
         cutoff_percentile=settings.voxel_min_sensitivity_percentile,
         qualifications=state.gaps,
+        drill_holes=drill_holes,
     )
     picks_csv = magnetic_maps.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (
@@ -804,6 +833,7 @@ def process_campaign(
         *inversion_outputs,
         *(ip_support.outputs if ip_support is not None else ()),
         *(delivered.outputs if delivered is not None else ()),
+        *(drill_holes.outputs if drill_holes is not None else ()),
     )
     return _finish_campaign(
         inputs,
@@ -958,6 +988,8 @@ def _process_ground_only_campaign(
     link_external_context: bool = True,
     ip_delivery: Path | None = None,
     ip_section_settings: InversionSettings | None = None,
+    drill_spec: Path | None = None,
+    drill_sources: tuple[Path, ...] = (),
 ) -> CampaignResult:
     """Process a campaign that delivers only GSM-19W walking-magnetometer files.
 
@@ -977,6 +1009,7 @@ def _process_ground_only_campaign(
         data_prefix=data_prefix,
         target_epsg=target_epsg,
         state=state,
+        exclude=drill_sources,
     )
     base = corrections.parse_base_files(inputs.base) if inputs.base else None
     state.gaps.extend(_set_aside_base_gaps(base))
@@ -1042,6 +1075,28 @@ def _process_ground_only_campaign(
     state.advance(CampaignStage.QA_VALID)
     if base_complete:
         state.advance(CampaignStage.BASE_CORRECTED)
+    terrain_of = bodies.terrain_sampler(
+        dem_path,
+        epsg=target_epsg,
+        fallback_elevation=float(observations["gps_altitude_m"].median()),
+        vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
+    )
+    drill_holes = (
+        _drill_hole_support(
+            drill_spec,
+            drill_sources,
+            output_dir,
+            data_prefix=data_prefix,
+            target_epsg=target_epsg,
+            extent_xy=magnetic_maps.grid_extent(
+                ground_campaign.grids["residual_tmi"].shape, ground_campaign.transform
+            ),
+            terrain_of=terrain_of,
+            state=state,
+        )
+        if drill_spec is not None
+        else None
+    )
 
     # The IP lines are read first so the scene can name them beside the walked blocks.
     ip_support = _ip_line_support(
@@ -1134,13 +1189,10 @@ def _process_ground_only_campaign(
                         ),
                         *ground.scene_overlays(coverage, lines, scene_extent),
                         *delivered_vectors.scene_overlays(delivered, bounds=scene_extent),
+                        *hole_support.scene_overlays(drill_holes),
                     ],
-                    terrain_of=bodies.terrain_sampler(
-                        dem_path,
-                        epsg=target_epsg,
-                        fallback_elevation=float(observations["gps_altitude_m"].median()),
-                        vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
-                    ),
+                    drillholes=hole_support.scene_drillholes(drill_holes),
+                    terrain_of=terrain_of,
                     blocks=list(
                         bodies.block_summaries(
                             lines,
@@ -1227,12 +1279,7 @@ def _process_ground_only_campaign(
         grids=ground_campaign.grids,
         transform=ground_campaign.transform,
         section_lines=section_lines,
-        terrain_of=bodies.terrain_sampler(
-            dem_path,
-            epsg=target_epsg,
-            fallback_elevation=float(observations["gps_altitude_m"].median()),
-            vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
-        ),
+        terrain_of=terrain_of,
         boundary=boundary,
         lines=lines,
         anomalies=picks,
@@ -1241,6 +1288,7 @@ def _process_ground_only_campaign(
         ip_model=ip_model,
         cutoff_percentile=settings.voxel_min_sensitivity_percentile,
         qualifications=state.gaps,
+        drill_holes=drill_holes,
     )
     picks_csv = magnetic_maps.write_anomaly_csv(output_dir, data_prefix, picks)
     deliverables = (
@@ -1256,6 +1304,7 @@ def _process_ground_only_campaign(
         qgis,
         *(ip_support.outputs if ip_support is not None else ()),
         *(delivered.outputs if delivered is not None else ()),
+        *(drill_holes.outputs if drill_holes is not None else ()),
     )
     return _finish_campaign(
         inputs,
@@ -1663,13 +1712,17 @@ def _geological_model_support(
     dem_path,
     state,
     settings=None,
+    drill_holes=None,
 ):
     """The GemPy geological model of the block for the scene and the geological sections.
 
     It is built from ``settings.scene_geology_map`` when one is declared, otherwise from the
     largest registered polygon layer with a unit-code column; ``settings.scene_geology``
-    turns it off.
+    turns it off. The logs of ``drill_holes`` pin its cover and check its bedrock, as they do
+    in ``drilling.calculate``.
     """
+
+    from mining_pipeline.core.geology import drill_ensemble
 
     if settings is not None and not settings.scene_geology:
         state.gaps.append("geological model not built: scene_geology is off for this run")
@@ -1710,6 +1763,13 @@ def _geological_model_support(
             extent_xy=extent_xy,
             terrain_of=terrain_of,
             dem_path=dem_path,
+            historical=(
+                drill_ensemble.model_drill_logs(
+                    drill_holes.evidence, terrain=terrain_of, epsg=target_epsg
+                )
+                if drill_holes is not None
+                else None
+            ),
         )
     except Exception as exc:  # noqa: BLE001 - the model is support; its failure is a recorded gap
         state.gaps.append(f"geological model not built: {exc}")
@@ -1853,19 +1913,63 @@ def _ip_line_support(
     return support
 
 
-def _delivered_support(source_root, output_dir, *, data_prefix, target_epsg, state):
+def _delivered_support(source_root, output_dir, *, data_prefix, target_epsg, state, exclude=()):
     """Interpretation GeoPackages delivered beside the survey become a portable copy in the folder.
 
     The scene draws their outlines and the project lists their layers; the campaign counts them
-    but scores nothing from them.
+    but scores nothing from them. ``exclude`` are files read as something else, the drilling
+    specification's hole and trench inputs.
     """
 
     support = delivered_vectors.build_delivered_vector_support(
-        source_root, output_dir, data_prefix=data_prefix, target_epsg=target_epsg
+        source_root, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, exclude=exclude
     )
     if support is not None:
         state.metrics["delivered_vector_layers"] = len(support.layers)
         state.metrics["delivered_vector_features"] = support.feature_count
+    return support
+
+
+def _drill_spec_sources(drill_spec: Path | None, target_epsg: int) -> tuple[Path, ...]:
+    """The hole and trench files a drilling specification reads, checked before any processing."""
+
+    if drill_spec is None:
+        return ()
+    from mining_pipeline.engine.workflows.drill_targeting import hole_source_paths
+
+    try:
+        spec = hole_support.load_specification(Path(drill_spec), epsg=target_epsg)
+    except ValueError as exc:
+        raise MagneticCampaignError(str(exc)) from exc
+    sources = hole_source_paths(spec, Path(drill_spec).resolve().parent)
+    missing = [str(path) for path in sources if not path.is_file()]
+    if missing:
+        raise MagneticCampaignError(f"drill_spec inputs are missing: {missing}")
+    return tuple(sources)
+
+
+def _drill_hole_support(
+    drill_spec, sources, output_dir, *, data_prefix, target_epsg, extent_xy, terrain_of, state
+):
+    """The drilling specification's holes inside the campaign extent, written beside it.
+
+    Counted in the metrics and drawn in the scene, the sheets and the project; scored nowhere.
+    """
+
+    if drill_spec is None:
+        return None
+    notes: list[str] = []
+    support = hole_support.read_drill_holes(
+        Path(drill_spec), epsg=target_epsg, bounds=extent_xy, terrain=terrain_of, notes=notes
+    )
+    support = hole_support.write_drill_hole_package(
+        support, Path(output_dir), data_prefix, sources=sources
+    )
+    summary = support.summary()
+    state.metrics["drill_holes_historical"] = summary["historical"]
+    state.metrics["drill_holes_recent"] = summary["recent"]
+    state.metrics["drill_trenches"] = summary["trenches"]
+    state.gaps.extend(f"Drill holes: {note}" for note in notes)
     return support
 
 

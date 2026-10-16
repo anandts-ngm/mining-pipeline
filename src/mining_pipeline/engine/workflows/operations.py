@@ -596,6 +596,16 @@ class OperationPhase(Phase):
                     self.magnetic_context()
                 )
             )
+            drill_spec = self.path("drill_spec", optional=True)
+            if drill_spec is not None and drill_spec.is_file():
+                # The run draws these holes, so it binds the collar, log and trench files the
+                # specification names as well as the specification itself.
+                selected.extend(
+                    ("drill_spec source", path)
+                    for path in _module("engine.workflows.drill_targeting").hole_source_paths(
+                        load_json(drill_spec), drill_spec.parent
+                    )
+                )
         candidates = []
         seen = set()
 
@@ -861,6 +871,7 @@ def _execute(operation, ctx, output):
                 {**cfg.ip_survey.inversion_settings, **overrides}
             ),
             ip_delivery=operation.path("ip_delivery", optional=True),
+            drill_spec=operation.path("drill_spec", optional=True),
             **params,
         )
     if identifier == "ip.process":

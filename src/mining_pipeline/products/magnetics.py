@@ -681,6 +681,7 @@ def write_qgis(
     layers = styled_layers
     layers.extend(_ip_qgis_layers(path, output_dir, prefix, output_profile=profile))
     layers.extend(_delivered_qgis_layers(path, output_dir, prefix))
+    layers.extend(_drill_hole_qgis_layers(path, output_dir, prefix))
     layers.extend(_geomodel_qgis_layers(path, output_dir, prefix))
     if technical:
         layers.extend(_euler_qgis_layers(path, output_dir, prefix))
@@ -780,6 +781,7 @@ EULER_GROUP = "Euler depth solutions (independent of the inversion)"
 SECTIONS_GROUP = "Model sections"
 IP_INVERSION_GROUP = "IP inversion (SimPEG 2.5-D, pipeline)"
 GEOMODEL_GROUP = "Geological model (GemPy, pipeline)"
+DRILL_HOLES_GROUP = "Drill holes"
 
 
 def _hex_colour(colour) -> str:
@@ -1112,6 +1114,58 @@ def _sections_qgis_layers(project_path: Path, output_dir, prefix: str):
     }
     pairs = _package_entries(project_path, package, SECTIONS_GROUP, {}, default=section_line)
     return tuple(_entries(pairs))
+
+
+def _drill_hole_qgis_layers(project_path: Path, output_dir, prefix: str):
+    """The drilling specification's collars by role, their nominal traces and the trenches."""
+
+    from mining_pipeline.core.drilling import hole_support
+
+    package = Path(output_dir) / f"{prefix}{hole_support.SUFFIX}.gpkg"
+    if not package.is_file():
+        return ()
+    roles = (
+        ("Historical", "\"role\" = 'historical'", hole_support.ROLE_COLOURS["historical"]),
+        ("Recent", "\"role\" <> 'historical'", hole_support.ROLE_COLOURS["recent"]),
+    )
+
+    def by_role(kind, symbol, tip):
+        def style(entry, _produced):
+            return [
+                replace(
+                    entry,
+                    name=f"{label} drill hole ({kind})",
+                    subset_string=subset,
+                    symbol=symbol(f"{_rgb_text(colour)},255"),
+                    map_tip=tip,
+                    read_only=True,
+                )
+                for label, subset, colour in roles
+            ]
+
+        return style
+
+    styles = {
+        hole_support.COLLAR_LAYER: by_role(
+            "collar",
+            lambda colour: qgis_project.point_symbol(colour, 2.4),
+            '[% "hole_id" %] ([% "role" %]): [% round("depth_m") %] m, azimuth '
+            '[% round("azimuth_deg") %], dip [% round("dip_deg") %]; '
+            'position: [% "position_basis" %]',
+        ),
+        hole_support.TRACE_LAYER: by_role(
+            "trace, nominal path",
+            lambda colour: qgis_project.line_symbol(colour, 0.8),
+            '[% "hole_id" %]: [% "path_basis" %]',
+        ),
+        hole_support.TRENCH_LAYER: {
+            "name": "Trench centre-line",
+            "symbol": qgis_project.line_symbol(f"{_rgb_text(hole_support.TRENCH_COLOUR)},255", 0.7),
+            "map_tip": 'trench [% "trench_id" %] ([% "status" %]), [% round("length_m") %] m',
+        },
+        hole_support.SOURCE_TABLE: {"name": "Drill hole sources (table)", "visible": False},
+    }
+    return tuple(_entries(_package_entries(project_path, package, DRILL_HOLES_GROUP, styles)))
 
 
 def _delivered_qgis_layers(project_path: Path, output_dir, prefix: str):
