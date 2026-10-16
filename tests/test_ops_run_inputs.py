@@ -33,10 +33,10 @@ def _sealed_terrain_run(cfg, work, run_id="sealed-terrain"):
     return RunLayout(cfg.runs_root, run_id)
 
 
-def _bound(cfg, register, work, campaign):
+def _bound(cfg, register, work, terrain_run):
     path = work / "consumer.json"
-    path.write_text(json.dumps({"inputs": {"campaign": campaign}}))
-    operation = resolve_operation("interpretation.target-table", path)
+    path.write_text(json.dumps({"inputs": {"terrain_run": terrain_run}}))
+    operation = resolve_operation("remote-sensing.review", path)
     operation.bind_context(cfg, register)
     return operation
 
@@ -49,8 +49,8 @@ def test_run_id_resolves_to_the_sealed_phase_and_is_recorded(project):
     by_path = _bound(cfg, register, work, str(layout.sealed_phase("02") / "scientific"))
 
     expected = (layout.sealed_phase("02") / "scientific").resolve()
-    assert by_id.path("campaign") == by_path.path("campaign") == expected
-    record = by_id.sealed_run_inputs["campaign"]
+    assert by_id.path("terrain_run") == by_path.path("terrain_run") == expected
+    record = by_id.sealed_run_inputs["terrain_run"]
     assert record["run_id"] == layout.run_id and record["phase_id"] == "02"
     assert record["workflow"] == "terrain.process"
 

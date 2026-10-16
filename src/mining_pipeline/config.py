@@ -276,86 +276,9 @@ class PathsConfig(BaseModel):
     #: IP operations; one folder, or a list when the campaign is delivered in several.
     phase11_magnetic_source: Path | list[Path] | None = None
     phase11_ip_source: Path | list[Path] | None = None
-    #: The campaign folder `magnetics process` wrote (its ``deliverables``), read by the
-    #: `interpret` commands. Absent, they need ``--deliverables`` on the command line.
+    #: The campaign folder `magnetics process` wrote (its ``deliverables``), which Phase 10
+    #: binds as magnetic support.
     phase11_magnetic_deliverables: Path | None = None
-    #: A delivered geochemistry GeoPackage of digitised halos and anomaly points over the
-    #: historical drilling, carried into the 3-D drilling package as-is.
-    historical_geochemistry_source: Path | None = None
-    #: A soil geochemistry GeoPackage for the evidence stack's surface layer.
-    soil_geochemistry_source: Path | None = None
-
-
-class EvidenceStackConfig(BaseModel):
-    """How the evidence stack reads the soil layer named by ``paths.soil_geochemistry_source``."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    #: The assay column stacked as the surface layer, e.g. ``SGS_Cu_value``.
-    soil_element_column: str = "SGS_Cu_value"
-    #: The layer's name in the stack; defaults to ``soil <column>``.
-    soil_label: str | None = None
-    soil_easting_column: str = "Easting"
-    soil_northing_column: str = "Northing"
-    #: The threshold is this percentile of the assayed samples - a property of the survey.
-    soil_percentile: float = Field(default=95.0, gt=0, lt=100)
-    #: The absolute susceptibility the shipped body shells use; absolute so it travels
-    #: between blocks where a percentile of each block's own cells would not.
-    susceptibility_si: float = Field(default=0.010, gt=0)
-
-
-class TargetReportsConfig(BaseModel):
-    """Which ground belongs to which area, for the drill-target reports.
-
-    A body belongs to the area whose ground its inversion block sits on. That is a fact about
-    the licence established from its own coverage polygons and sample footprints, so it is
-    declared here and never inferred by drawing boxes - overlapping boxes once claimed the same
-    body for two areas and 26 bodies reported as 35.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    #: ``[slug, display name]`` pairs in report order.
-    areas: list[tuple[str, str]]
-    #: Short inversion block id (``B01``) -> area slug that owns its bodies.
-    block_area: dict[str, str]
-    #: IP line id (``ZN-L6``) -> area slug.
-    line_area: dict[str, str] = Field(default_factory=dict)
-    #: Coverage block id in the campaign data (``MAG-B01``, ``GROUND-B02``) -> area slug, so a
-    #: pick is placed by where it sits rather than by the label it carries.
-    coverage_area: dict[str, str] = Field(default_factory=dict)
-    #: Area slug -> that area's own campaign folder, relative to the project root when not
-    #: absolute. Every pick in such a campaign belongs to that area whatever its block says.
-    own_campaigns: dict[str, Path] = Field(default_factory=dict)
-    pick_tolerance_m: float = Field(default=300.0, gt=0)
-
-    @field_validator("areas")
-    @classmethod
-    def _unique_slugs(cls, value: list[tuple[str, str]]) -> list[tuple[str, str]]:
-        slugs = [slug for slug, _name in value]
-        if len(set(slugs)) != len(slugs):
-            raise ValueError("target_reports.areas repeats a slug")
-        return value
-
-    @model_validator(mode="after")
-    def _areas_known(self) -> TargetReportsConfig:
-        known = {slug for slug, _name in self.areas}
-        # The first three map ground -> area and carry the slug as the value; own_campaigns
-        # maps area -> folder and carries it as the key.
-        named = {
-            "block_area": set(self.block_area.values()),
-            "line_area": set(self.line_area.values()),
-            "coverage_area": set(self.coverage_area.values()),
-            "own_campaigns": set(self.own_campaigns),
-        }
-        for field_name, slugs in named.items():
-            unknown = slugs - known
-            if unknown:
-                raise ValueError(
-                    f"target_reports.{field_name} names areas not in target_reports.areas: "
-                    f"{sorted(unknown)}"
-                )
-        return self
 
 
 class RegisterConfig(BaseModel):
@@ -566,8 +489,6 @@ class ProjectConfig(BaseModel):
     versioning: VersioningConfig = Field(default_factory=VersioningConfig)
     phase05_survey: Phase05SurveyConfig = Field(default_factory=Phase05SurveyConfig)
     phase09_soil_grid: Phase09SoilGridConfig = Field(default_factory=Phase09SoilGridConfig)
-    target_reports: TargetReportsConfig | None = None
-    evidence_stack: EvidenceStackConfig = Field(default_factory=EvidenceStackConfig)
     #: Gaps the data cannot reveal by themselves - work never done, records never delivered,
     #: sources held elsewhere. Every export of this area lists them beside the run's own gaps.
     #: A survey area states its own list; it does not inherit the licence's.
@@ -797,16 +718,6 @@ class ProjectConfig(BaseModel):
         """The campaign folder `magnetics process` wrote, if the project names one."""
 
         path = self.paths.phase11_magnetic_deliverables
-        return self._resolve(path.expanduser()) if path is not None else None
-
-    @property
-    def historical_geochemistry_root(self) -> Path | None:
-        path = self.paths.historical_geochemistry_source
-        return self._resolve(path.expanduser()) if path is not None else None
-
-    @property
-    def soil_geochemistry_root(self) -> Path | None:
-        path = self.paths.soil_geochemistry_source
         return self._resolve(path.expanduser()) if path is not None else None
 
     @property

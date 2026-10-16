@@ -12,8 +12,6 @@ import pandas as pd
 import pytest
 from pypdf import PdfReader
 
-from mining_pipeline.engine.workflows import target_reports
-
 
 def _render(path, **facts):
     from types import SimpleNamespace
@@ -64,35 +62,9 @@ def _line(line_id="L1", *, decision="eligible", positive="below_threshold"):
     }
 
 
-def _write(tmp_path, monkeypatch, processing, *, line_area=None):
-    monkeypatch.setattr(target_reports, "_pick_areas", lambda *_a, **_k: {"north": [], "south": []})
-    body = {"target_id": "B01-MVI-01", "decision_use": "eligible", "volume_m3": 1000}
-    document = {"bodies": [body], "ip_zones": [], "overlaps": [], "per_model": {}}
-    if processing is not None:
-        document["ip_processing"] = processing
-    geometry = tmp_path / "geometry.json"
-    geometry.write_text(json.dumps(document), encoding="utf8")
-    facts = target_reports.AreaFacts(
-        areas=(("north", "North"), ("south", "South")),
-        block_area={"B01": "north"},
-        line_area=line_area if line_area is not None else {"L1": "north", "L2": "south"},
-    )
-    result = target_reports.write_target_facts(
-        geometry,
-        tmp_path / "sealed-inputs",
-        tmp_path / "reports",
-        facts=facts,
-        data_prefix="Literal",
-        project_title="Literal licence",
-        licence_name="TEST",
-    )
-    records = json.loads(result.read_text(encoding="utf8"))["areas"]
-    return {
-        "whole_licence" if index == 0 else str(record["area"]).lower(): _text(
-            _render(tmp_path / f"area-{index}.pdf", **record).path
-        )
-        for index, record in enumerate(records)
-    }
+def _report(tmp_path, processing):
+    body = {"target_id": "B01-MVI-01", "decision_use": "eligible"}
+    return _text(_render(tmp_path / "coverage.pdf", bodies=[body], ip_processing=processing).path)
 
 
 @pytest.mark.parametrize(
@@ -103,8 +75,8 @@ def _write(tmp_path, monkeypatch, processing, *, line_area=None):
         ("diagnostic_only", "below_threshold", "diagnostic only"),
     ],
 )
-def test_public_workflow_keeps_literal_crossing_model_coverage_with_no_positive_overlap(
-    tmp_path, monkeypatch, decision, positive, expected
+def test_report_keeps_literal_crossing_model_coverage_with_no_positive_overlap(
+    tmp_path, decision, positive, expected
 ):
     line = _line(decision=decision, positive=positive)
     processing = {
@@ -121,30 +93,21 @@ def test_public_workflow_keeps_literal_crossing_model_coverage_with_no_positive_
             }
         ],
     }
-    texts = _write(tmp_path, monkeypatch, processing)
-    assert texts
-    whole = next(text for name, text in texts.items() if "whole_licence" in name)
-    assert expected in whole.lower()
-    assert "No inverted IP line crosses this body" not in whole
-    assert "No inverted induced-polarisation line covers this ground" not in whole
-    north = next(text for name, text in texts.items() if "north" in name)
-    south = next(text for name, text in texts.items() if "south" in name)
-    assert "L1" in north and expected in north.lower()
-    assert "L1" not in south
+    text = _report(tmp_path, processing)
+    assert "L1" in text and expected in text.lower()
+    assert "No inverted IP line crosses this body" not in text
+    assert "No inverted induced-polarisation line covers this ground" not in text
 
 
 @pytest.mark.parametrize(
     "processing", [None, {"status": "unavailable", "lines": [], "body_coverage": []}]
 )
-def test_public_workflow_missing_or_legacy_inversion_does_not_invent_no_survey(
-    tmp_path, monkeypatch, processing
-):
-    texts = _write(tmp_path, monkeypatch, processing)
-    whole = next(text for name, text in texts.items() if "whole_licence" in name)
-    assert "No inverted IP line crosses this body" not in whole
-    assert "No inverted induced-polarisation line covers this ground" not in whole
-    assert "field survey" in whole.lower()
-    assert ("unrecorded" if processing is None else "unavailable") in whole.lower()
+def test_report_missing_or_legacy_inversion_does_not_invent_no_survey(tmp_path, processing):
+    text = _report(tmp_path, processing)
+    assert "No inverted IP line crosses this body" not in text
+    assert "No inverted induced-polarisation line covers this ground" not in text
+    assert "field survey" in text.lower()
+    assert ("unrecorded" if processing is None else "unavailable") in text.lower()
 
 
 def test_public_unassessed_body_alignment_does_not_render_unknown_cell_counts_as_zero(tmp_path):
@@ -172,29 +135,6 @@ def test_public_unassessed_body_alignment_does_not_render_unknown_cell_counts_as
     text = _text(report.path)
     assert "model/body alignment is unassessed" in text
     assert "Line L1: 0 finite model cell(s) inside this body" not in text
-
-
-def test_actual_body_support_remains_visible_when_line_assignment_names_another_area(
-    tmp_path, monkeypatch
-):
-    line = _line()
-    processing = {
-        "status": "loaded",
-        "lines": [line],
-        "body_coverage": [
-            {
-                **line,
-                "volume_target_id": "B01-MVI-01",
-                "model_cells_inside_body": 4,
-                "supported_cells_inside_body": 4,
-                "above_threshold_cells_inside_body": 0,
-                "qualifying_overlap_count": 0,
-            }
-        ],
-    }
-    text = _write(tmp_path, monkeypatch, processing, line_area={"L1": "south"})["north"]
-    assert "IP line L1: loaded 4 finite model cell(s), 4 locally supported" in text
-    assert "IP inversion outputs are unavailable for this scope" not in text
 
 
 def _canonical_inputs(root):
@@ -273,7 +213,26 @@ def _canonical_inputs(root):
     return prefix
 
 
-def test_public_target_table_retains_loaded_zero_zone_lines_and_exact_local_model_coverage(
+def _interpret(inputs, prefix):
+    """One campaign's interpreted bodies, zones and IP coverage as plain JSON values."""
+
+    from dataclasses import asdict
+
+    from mining_pipeline.core.interpretation import target_table
+
+    interpreted = target_table.interpret_campaign(inputs, data_prefix=prefix, epsg=32649)
+    document = {
+        "bodies": [target_table.target_row(item) for item in interpreted.volume],
+        "ip_zones": [
+            target_table.target_row(item) for item in interpreted.section_processing.targets
+        ],
+        "overlaps": [asdict(item) for item in interpreted.overlaps],
+        "ip_processing": interpreted.section_processing.document,
+    }
+    return json.loads(json.dumps(document, default=str))
+
+
+def test_interpretation_retains_loaded_zero_zone_lines_and_exact_local_model_coverage(
     tmp_path,
 ):
     from mining_pipeline.core.interpretation import target_table
@@ -285,10 +244,7 @@ def test_public_target_table_retains_loaded_zero_zone_lines_and_exact_local_mode
         for path in inputs.rglob("*")
         if path.is_file()
     }
-    result = target_table.write_target_table(
-        inputs, tmp_path / "derived", data_prefix=prefix, epsg=32649
-    )
-    document = json.loads(result.document.read_text(encoding="utf8"))
+    document = _interpret(inputs, prefix)
     processing = document["ip_processing"]
     lines = {item["line_id"]: item for item in processing["lines"]}
     assert set(lines) == {"L1", "L2", "L3"}
@@ -380,10 +336,7 @@ def test_public_legacy_model_preserves_finite_section_values_without_complete_wo
     held = next(line.cells for line in support.lines if line.line_id == "L1")
     pd.testing.assert_frame_equal(held, model)
 
-    result = target_table.write_target_table(
-        inputs, tmp_path / "derived", data_prefix=prefix, epsg=32649
-    )
-    document = json.loads(result.document.read_text(encoding="utf8"))
+    document = _interpret(inputs, prefix)
     processing = document["ip_processing"]
     line = next(item for item in processing["lines"] if item["line_id"] == "L1")
     assert line["finite_model_cells"] == 4
@@ -442,7 +395,6 @@ def test_loaded_unlocated_legacy_positive_values_are_not_reported_below_threshol
 def test_public_nonfinite_stored_threshold_keeps_positive_assessment_unknown(tmp_path, threshold):
     import geopandas as gpd
 
-    from mining_pipeline.core.interpretation import target_table
     from mining_pipeline.core.ip.workflow import load_ip_inversion
 
     inputs = tmp_path / "inputs"
@@ -457,10 +409,7 @@ def test_public_nonfinite_stored_threshold_keeps_positive_assessment_unknown(tmp
         if path.is_file()
     }
     assert load_ip_inversion(inputs, prefix) is not None
-    table = target_table.write_target_table(
-        inputs, tmp_path / "derived", data_prefix=prefix, epsg=32649
-    )
-    document = json.loads(table.document.read_text(encoding="utf8"))
+    document = _interpret(inputs, prefix)
     processing = document["ip_processing"]
     line = next(item for item in processing["lines"] if item["line_id"] == "L1")
     assert line["above_threshold_cells"] is None
@@ -494,7 +443,6 @@ def test_public_nonfinite_stored_threshold_keeps_positive_assessment_unknown(tmp
 def test_public_duplicate_legacy_exports_abstain_without_mixing_models_or_source_ids(
     tmp_path, duplicate_first
 ):
-    from mining_pipeline.core.interpretation import target_table
     from mining_pipeline.core.ip.workflow import load_ip_inversion
 
     inputs = tmp_path / "inputs"
@@ -515,10 +463,7 @@ def test_public_duplicate_legacy_exports_abstain_without_mixing_models_or_source
     support = load_ip_inversion(inputs, prefix)
     assert support is not None
     assert sum(item.line_id == "L1" for item in support.lines) == 2
-    table = target_table.write_target_table(
-        inputs, tmp_path / "derived", data_prefix=prefix, epsg=32649
-    )
-    document = json.loads(table.document.read_text(encoding="utf8"))
+    document = _interpret(inputs, prefix)
     processing = document["ip_processing"]
     ambiguous = [item for item in processing["lines"] if item["line_id"] == "L1"]
     assert len(ambiguous) == 1

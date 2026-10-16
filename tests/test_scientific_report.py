@@ -515,14 +515,14 @@ def test_depth_to_top_convention_is_stated_once_for_every_body(tmp_path):
     assert text.count("Depth to top: DEPTHMEANINGX") == 1
 
 
-def test_body_caveats_from_the_target_table_are_stated_once_as_bullets(tmp_path):
+def test_body_caveats_from_a_qualified_artifact_are_stated_once_as_bullets(tmp_path):
     import json
 
     import numpy as np
 
     from mining_pipeline.core.interpretation import target_geometry as tg
     from mining_pipeline.core.interpretation import target_table
-    from mining_pipeline.engine.workflows.operations import _result_facts
+    from mining_pipeline.engine.workflows.operations import _artifact_facts
 
     # Three separate one-cell peaks, each with a low tail that joins it at the loose level:
     # tails of 20 and 12 cells make the body unresolved, a tail of 3 does not.
@@ -553,7 +553,7 @@ def test_body_caveats_from_the_target_table_are_stated_once_as_bullets(tmp_path)
 
     output = tmp_path / "scientific"
     output.mkdir()
-    document = output / "Test_Target_Geometry.json"
+    document = output / "Test_Bodies.json"
     document.write_text(
         json.dumps(
             {
@@ -564,11 +564,7 @@ def test_body_caveats_from_the_target_table_are_stated_once_as_bullets(tmp_path)
         ),
         encoding="utf8",
     )
-    facts = _result_facts(
-        "interpretation.target-table",
-        target_table.TargetTableResult(output, document, len(bodies), 0, 0, ()),
-        output,
-    )
+    facts = {"qualified_artifacts": [_artifact_facts(document, output)]}
     path = report.write_run_report(
         tmp_path / "report.pdf",
         project_name="Example",
@@ -576,7 +572,7 @@ def test_body_caveats_from_the_target_table_are_stated_once_as_bullets(tmp_path)
         epsg=32649,
         phases=[],
         artifacts=[],
-        facts=[{"title": "Phase 11: Target table", "result": facts}],
+        facts=[{"title": "Phase 11: Interpreted bodies", "result": facts}],
     )
     text = " ".join(_text(path).split())
     assert text.count(f"- Depth: {tg.MAGNETIC_DEPTH_CAVEAT}") == 1

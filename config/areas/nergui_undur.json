@@ -23,9 +23,7 @@
     "phase11_magnetic_source": [
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection"
     ],
-    "phase11_magnetic_deliverables": "C:/MINING_PIPELINE_WORK/nergui_undur/trials/phase11_magnetics/licence_20260916/deliverables",
-    "historical_geochemistry_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/01. QField Source Packages/02. Field Returns/Kheseg Uul/2026-08-31/20260831_GH/Heseg_Uul_geochem_3694_final.gpkg",
-    "soil_geochemistry_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/Legacy integrated geochemistry package/2. Processed_Data/SGS Result/2. Urtiin Gol/UT_FINAL_GEOCHEMISTRY/05_Element_Maps/UT_Final_Geochemistry.gpkg"
+    "phase11_magnetic_deliverables": "C:/MINING_PIPELINE_WORK/nergui_undur/trials/phase11_magnetics/licence_20260916/deliverables"
   },
   "phase09_soil_grid": {
     "series_pattern": "^[A-Za-z]+\\d*-\\d+(?:-\\d+)?-SS$"
@@ -151,55 +149,6 @@
       1,
       23
     ]
-  },
-  "target_reports": {
-    "areas": [
-      [
-        "sant",
-        "Sant"
-      ],
-      [
-        "urtiin_gol",
-        "Urtiin Gol"
-      ],
-      [
-        "kheseg_uul",
-        "Kheseg Uul"
-      ],
-      [
-        "zuun",
-        "Zuun"
-      ]
-    ],
-    "block_area": {
-      "B01": "kheseg_uul",
-      "B02": "zuun",
-      "G01": "urtiin_gol",
-      "G02": "zuun",
-      "IP3D": "zuun"
-    },
-    "line_area": {
-      "ZN-L1": "zuun",
-      "ZN-L6": "zuun",
-      "ZN-L5": "zuun"
-    },
-    "coverage_area": {
-      "GROUND-B01": "urtiin_gol",
-      "GROUND-B02": "zuun",
-      "MAG-B01": "kheseg_uul",
-      "MAG-B02": "zuun",
-      "MAG-B03": "zuun"
-    },
-    "own_campaigns": {
-      "sant": "trials/phase11_magnetics/sant_20260916/deliverables"
-    },
-    "pick_tolerance_m": 300.0
-  },
-  "evidence_stack": {
-    "soil_element_column": "SGS_Cu_value",
-    "soil_percentile": 95.0,
-    "susceptibility_si": 0.01,
-    "soil_label": "soil copper"
   },
   "known_gaps": [
     "Magnetic campaign projects drape licence imagery, geology and terrain (Phase 02/03 products) that this delivery does not carry; those context layers resolve only from the working archive. All magnetic layers are present.",

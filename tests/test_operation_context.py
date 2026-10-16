@@ -6,14 +6,13 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-import pytest
 import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
-from mining_pipeline.config import InputRecord, TargetReportsConfig
+from mining_pipeline.config import InputRecord
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.paths import logical_path
 from mining_pipeline.engine.input_snapshot import InputHashCache, build_input_snapshot
@@ -219,71 +218,6 @@ def test_registered_magnetic_context_is_consumed_and_content_bound(project, monk
     expected.utga_code = ["P1"]
     expected.to_file(geology, layer="units", driver="GPKG")
     assert _snapshot(operation, work).snapshot_sha256 != snapshot.snapshot_sha256
-
-
-@pytest.mark.parametrize("explicit", [False, True])
-def test_target_facts_configured_campaigns_keep_project_root_semantics(
-    project, monkeypatch, explicit
-):
-    cfg, register, work = project
-    declared = TargetReportsConfig(
-        areas=[("area", "Area")], block_area={}, own_campaigns={"area": Path("owned")}
-    )
-    cfg = cfg.model_copy(update={"target_reports": declared})
-    request_dir = work / "requests"
-    request_dir.mkdir()
-    owned = (request_dir if explicit else cfg.project_root or cfg.output_root) / "owned"
-    owned.mkdir(parents=True)
-    payload = owned / "Native_Bodies.json"
-    payload.write_text('{"source":"own campaign"}')
-    campaign, geometry = work / "campaign", work / "geometry.json"
-    campaign.mkdir()
-    geometry.write_text("{}")
-
-    def consume(_geometry, _campaign, output, *, facts, **kwargs):
-        assert facts.own_campaigns == {"area": owned.resolve()}
-        output.mkdir(parents=True)
-        result = output / "Target_Facts.json"
-        result.write_text('{"attributed_campaigns":1}')
-        return result
-
-    monkeypatch.setattr(
-        "mining_pipeline.engine.workflows.target_reports.write_target_facts", consume
-    )
-    inputs = {"campaign": str(campaign), "geometry_document": str(geometry)}
-    if explicit:
-        inputs["own_campaigns"] = {"area": "owned"}
-    operation = _operation(
-        request_dir, "interpretation.target-facts", {"inputs": inputs}, cfg, register
-    )
-    assert payload in {candidate.path for candidate in operation.input_candidates()}
-    operation.run(
-        RunContext(cfg, register, "facts-context", run_isolated=True, active_phase_id="10")
-    )
-
-
-@pytest.mark.parametrize(
-    ("identifier", "key", "configured"),
-    [
-        ("interpretation.evidence-stack", "soil", "soil_geochemistry_source"),
-        ("interpretation.drilling-3d", "halos", "historical_geochemistry_source"),
-    ],
-)
-def test_configured_scientific_support_is_snapshotted_with_explicit_null_exclusion(
-    project, identifier, key, configured
-):
-    cfg, register, work = project
-    source = work / "configured.csv"
-    source.write_text("easting,northing,value\n314000,5096000,2.5\n")
-    cfg = cfg.model_copy(update={"paths": cfg.paths.model_copy(update={configured: source})})
-    operation = _operation(work, identifier, {"inputs": {"campaign": "campaign"}}, cfg, register)
-    assert operation.path(key) == source
-    assert source in {candidate.path for candidate in operation.input_candidates()}
-    excluded = _operation(
-        work, identifier, {"inputs": {"campaign": "campaign", key: None}}, cfg, register
-    )
-    assert excluded.path(key, optional=True) is None
-    assert source not in {candidate.path for candidate in excluded.input_candidates()}
 
 
 def test_native_magnetic_converter_tool_is_content_bound(project, monkeypatch):

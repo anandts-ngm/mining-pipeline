@@ -17,7 +17,6 @@ from mining_pipeline.core.datasets.scientific_contract import (
     ScientificPrerequisiteError,
 )
 from mining_pipeline.core.drilling import historical_workings as hw
-from mining_pipeline.engine.workflows.drilling_3d import write_drilling_3d
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
@@ -506,54 +505,6 @@ def test_registered_maps_share_a_folder_without_overwriting_source_sheets(
         if path.is_file()
     } == generation
     assert {item["path"]: sha256_file(Path(item["path"])) for item in sources} == before
-
-
-def _drilling_source(path, *, place_all):
-    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "hole_id": ["H1", "H2"] if place_all else ["H1"],
-            "easting": [500000.0, 500100.0] if place_all else [500000.0],
-            "northing": [5400000.0] * (2 if place_all else 1),
-            "elevation_m": [1000.0] * (2 if place_all else 1),
-            "position_basis": ["survey"] * (2 if place_all else 1),
-            "elevation_basis": ["survey"] * (2 if place_all else 1),
-        },
-        geometry=[Point(500000, 5400000), Point(500100, 5400000)]
-        if place_all
-        else [Point(500000, 5400000)],
-        crs=32649,
-    )
-    path.unlink(missing_ok=True)
-    collars.to_file(path, layer="historical_collar")
-    intervals = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "hole_id": ["H1", "H2"],
-            "from_m": [0.0, 0.0],
-            "to_m": [2.0, 2.0],
-            "cu_pct": [0.0, 0.0] if place_all else [0.5, 0.5],
-        },
-        geometry=[None, None],
-        crs=32649,
-    )
-    for layer in ("historical_sample", "historical_lithology"):
-        intervals.to_file(path, layer=layer)
-
-
-def test_repeated_drilling_delivery_removes_obsolete_optional_tables(tmp_path):
-    source = tmp_path / "TEST_Phase11_Historical_Workings_v01.gpkg"
-    output = tmp_path / "delivery"
-    _drilling_source(source, place_all=False)
-    first = write_drilling_3d(tmp_path, output, data_prefix="TEST", epsg=32649)
-    assert first.unplaced_samples == 1 and first.intercepts == 2
-    unrelated = output / "research.csv"
-    unrelated.write_text("keep\n", encoding="utf8")
-    _drilling_source(source, place_all=True)
-    second = write_drilling_3d(tmp_path, output, data_prefix="TEST", epsg=32649)
-    assert second.unplaced_samples == 0 and second.intercepts == 0
-    assert not (output / "TEST_Historical_Drill_Intercepts.csv").exists()
-    assert not (output / "TEST_Unplaced_Drill_Samples.csv").exists()
-    assert not (output / "TEST_Unplaced_Drill_Lithology.csv").exists()
-    assert unrelated.read_text(encoding="utf8") == "keep\n"
 
 
 def test_csv_identifiers_preserve_leading_zeros_and_source_attributes(tmp_path):

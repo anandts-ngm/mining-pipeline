@@ -894,3 +894,12 @@ def test_section_overlap_without_local_depth_does_not_invent_depth_from_mean_gro
     assert math.isnan(overlap.depth_from_m)
     assert math.isnan(overlap.depth_to_m)
     assert "unavailable" in overlap.depth_basis
+
+
+def test_a_walked_block_gets_its_own_target_prefix():
+    from mining_pipeline.core.interpretation.target_table import block_prefix
+
+    assert block_prefix("MAG_B02") == "B02"
+    assert block_prefix("block_MAG_B01") == "B01"
+    assert block_prefix("GROUND_B02") == "G02"
+    assert block_prefix("block_GROUND_B01") == "G01"

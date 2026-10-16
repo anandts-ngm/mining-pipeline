@@ -199,9 +199,10 @@ def body_dimension_pages(
 ) -> tuple[list[pdf_map.PdfPage], list[str]]:
     """One page per MVI and joint-IP body: the body drawn with its dimensions, and its fit.
 
-    The bodies are the target table's own (same masks, levels and qualifications), so a figure
-    and a table row can never describe different cell sets. Returns ``(pages, notes)``; a
-    campaign whose models cannot be contoured gets a note instead of a failed report.
+    The bodies are the ones `interpret_campaign` contours (same masks, levels and
+    qualifications as their rows), so a figure and a row can never describe different cell
+    sets. Returns ``(pages, notes)``; a campaign whose models cannot be contoured gets a note
+    instead of a failed report.
     """
 
     from mining_pipeline.core.interpretation import target_table
@@ -240,7 +241,7 @@ def body_dimension_pages(
     notes = (
         [
             f"{len(pages)} body dimension figure(s) for {', '.join(BODY_FIGURE_METHODS)} bodies, "
-            "drawn from the target table's own cells. " + DEPTH_TO_TOP_MEANING
+            "drawn from the interpreted bodies' own cells. " + DEPTH_TO_TOP_MEANING
         ]
         if pages
         else []
@@ -291,7 +292,7 @@ def _body_page(row, body_image, graphs, subtitle: str, page_number: int) -> pdf_
     wrapped = [line for fact in facts if fact.strip() for line in textwrap.wrap(fact, 190)]
     room = int((_CAPTION_TOP - _CAPTION_BOTTOM) / 7.2)
     if len(wrapped) > room:
-        wrapped = [*wrapped[: room - 1], "Further qualifications are recorded in the target table."]
+        wrapped = [*wrapped[: room - 1], "Further qualifications did not fit on this page."]
     for index, text_line in enumerate(wrapped):
         content.append(pdf_map.pdf_text(48, _CAPTION_TOP - index * 7.2, text_line, 6.0))
     if graphs is not None:

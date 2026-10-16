@@ -1,12 +1,12 @@
 """Figures for the body-dimension sheet: each body drawn with its dimensions, and the data it fits.
 
 A table of depth and geometric extents asks the reader to picture the body; these pages
-draw it. The body is the same cell set the table row was measured on (the target table archives
-it), shown three ways - oblique 3-D, plan, and a vertical projection through its geometric
-minor axis. Dimension lines span the actual voxel envelope along principal axes; the short
-axis is a geometric extent, without establishing geological true thickness. Below it sit the data
-graphs of the inversion the body came from: observed and predicted data, the residuals, and the
-convergence, so the reader can weigh the fit before weighing the body.
+draw it. The body is the same cell set its row was measured on, shown three ways - oblique
+3-D, plan, and a vertical projection through its geometric minor axis. Dimension lines span
+the actual voxel envelope along principal axes; the short axis is a geometric extent, without
+establishing geological true thickness. Below it sit the data graphs of the inversion the body
+came from: observed and predicted data, the residuals, and the convergence, so the reader can
+weigh the fit before weighing the body.
 """
 
 from __future__ import annotations

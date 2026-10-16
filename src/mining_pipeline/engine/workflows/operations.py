@@ -307,10 +307,6 @@ def _result_facts(identifier, result, output):
             )
             if (output / name).is_file()
         ]
-    elif identifier == "interpretation.target-table":
-        artifacts = [result.document]
-    elif identifier == "interpretation.evidence-stack":
-        artifacts = [result.summary]
     return (
         {
             "summary": _facts(result),
@@ -563,18 +559,6 @@ class OperationPhase(Phase):
             self.historical_sources = _module(
                 "core.drilling.historical_workings"
             ).configured_historical_sources(config)
-        if identifier == "interpretation.target-facts" and config.target_reports is not None:
-            self.inputs.setdefault(
-                "own_campaigns",
-                {
-                    key: _resolve(path, config.project_root or config.output_root)
-                    for key, path in config.target_reports.own_campaigns.items()
-                },
-            )
-        if identifier == "interpretation.evidence-stack":
-            self.inputs.setdefault("soil", config.soil_geochemistry_root)
-        if identifier == "interpretation.drilling-3d":
-            self.inputs.setdefault("halos", config.historical_geochemistry_root)
         if identifier in {"magnetics.normalize", "magnetics.process"}:
             roots = tuple(self.paths("source_roots"))
             if roots and all(path.is_dir() for path in roots):
@@ -1201,35 +1185,6 @@ def _execute(operation, ctx, output):
             core_photos=operation.paths("core_photos") or None,
             **params,
         )
-    if identifier in {
-        "interpretation.target-table",
-        "interpretation.evidence-stack",
-        "interpretation.drilling-3d",
-        "interpretation.merged-field",
-    }:
-        common = {"data_prefix": cfg.data_prefix}
-        if identifier != "interpretation.merged-field":
-            common["epsg"] = cfg.target_epsg
-        if identifier == "interpretation.evidence-stack":
-            soil = operation.path("soil", optional=True)
-            settings = cfg.evidence_stack
-            params.setdefault("susceptibility_si", settings.susceptibility_si)
-            if soil:
-                soil_settings = params.pop("soil_settings", {})
-                common["soil"] = module.SoilSource(
-                    path=soil,
-                    **{
-                        "element_column": settings.soil_element_column,
-                        "easting_column": settings.soil_easting_column,
-                        "northing_column": settings.soil_northing_column,
-                        "percentile": settings.soil_percentile,
-                        "label": settings.soil_label,
-                        **soil_settings,
-                    },
-                )
-        if identifier == "interpretation.drilling-3d":
-            common["halos"] = operation.path("halos", optional=True)
-        return function(operation.path("campaign"), output, **common, **params)
     if identifier == "interpretation.fractionation":
         return function(
             operation.path("lab_root"),
@@ -1262,45 +1217,6 @@ def _execute(operation, ctx, output):
             **values,
             **params,
         )
-    if identifier == "interpretation.target-facts":
-        from mining_pipeline.config import TargetReportsConfig
-
-        if "own_campaigns" in params:
-            raise ValueError("own_campaigns are declared inputs, not parameters")
-        declared = (
-            cfg.target_reports.model_dump(exclude={"own_campaigns"})
-            if cfg.target_reports is not None
-            else {}
-        )
-        # Parameters refine the configured area ownership one field at a time; the merged
-        # result passes the same validation as the project configuration.
-        merged = TargetReportsConfig.model_validate(
-            {
-                **declared,
-                **params,
-                "own_campaigns": {
-                    key: _resolve(value, operation.spec_path.parent)
-                    for key, value in operation.inputs.get("own_campaigns", {}).items()
-                },
-            }
-        )
-        path = function(
-            operation.path("geometry_document"),
-            operation.path("campaign"),
-            output,
-            facts=module.AreaFacts(
-                areas=tuple(tuple(item) for item in merged.areas),
-                block_area=dict(merged.block_area),
-                line_area=dict(merged.line_area),
-                coverage_area=dict(merged.coverage_area),
-                own_campaigns=dict(merged.own_campaigns),
-                pick_tolerance_m=merged.pick_tolerance_m,
-            ),
-            data_prefix=cfg.data_prefix,
-            project_title=f"{cfg.project.project_code} {cfg.project.name}",
-            licence_name=cfg.project.name,
-        )
-        return load_json(path)
     if identifier == "interpretation.prospect-ranking":
         supporting = []
         for record in operation.inputs.get("supporting_records", []):

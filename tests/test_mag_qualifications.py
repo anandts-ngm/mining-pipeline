@@ -17,7 +17,6 @@ from shapely.geometry import LineString, box
 from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.magnetics import anomalies, interpretation
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
-from tests.helpers.rasters import write_raster as _write_test_raster
 
 EPSG = 32649
 
@@ -143,43 +142,6 @@ def test_the_merged_field_marks_and_counts_what_it_interpolated(tmp_path):
     assert "interpolated" in layers[0].name.casefold()
 
 
-def test_merged_derivatives_say_how_the_outline_was_filled_for_the_transform(tmp_path):
-    from rasterio.transform import from_origin
-
-    from mining_pipeline.engine.workflows.merged_field import write_merged_field_derivatives
-
-    source = tmp_path / "inputs"
-    source.mkdir()
-    values = np.full((16, 16), 5.0, dtype="float32")
-    values[:3, :5] = -9999
-    _write_test_raster(
-        source / "Test_Phase11_Magnetic_Merged_residual_tmi_v01.tif",
-        width=16,
-        height=16,
-        count=1,
-        dtype="float32",
-        crs=f"EPSG:{EPSG}",
-        transform=from_origin(500_000, 5_500_000, 10, 10),
-        nodata=-9999,
-        values=values,
-        indexes=1,
-    )
-    (source / "Test_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text(
-        json.dumps({"metrics": {"merged_gap_cells": 3, "merged_inferred_fraction": 0.25}})
-    )
-    result = write_merged_field_derivatives(
-        source, tmp_path / "outputs", data_prefix="Test", upward_heights_m=(25.0,)
-    )
-    document = json.loads(result.document.read_text(encoding="utf-8"))
-    assert document["transform_fill"]["cells_filled"] == 15
-    assert "field mean" in document["transform_fill"]["method"]
-    assert any("3 cell(s) inside the merged outline" in item for item in document["qualifications"])
-    with rasterio.open(result.grids[0]) as dataset:
-        tags = dataset.tags()
-    assert "field mean" in tags["TRANSFORM_FILL"]
-    assert tags["MERGE_INFERRED_FRACTION"] == "0.25"
-
-
 def _bump_grid():
     xx, yy = np.meshgrid(np.arange(60) * 10.0, np.arange(60) * 10.0)
     return {
@@ -246,75 +208,6 @@ def test_the_campaign_pick_caveat_is_a_report_bullet_only_when_picks_exist(tmp_p
             [{"title": "Phase 11: Magnetic campaign", "result": {"metrics": metrics}}],
         )
         assert text.count(f"- {anomalies.INTERPRETATION_CAVEAT}") == bullets
-
-
-def test_area_target_facts_carry_the_pick_caveat(tmp_path):
-    from mining_pipeline.engine.workflows import target_reports
-
-    campaign = tmp_path / "own"
-    campaign.mkdir()
-    pd.DataFrame(
-        [{"anomaly_id": "AN-001", "easting_m": 500_300.0, "northing_m": 5_500_300.0}]
-    ).to_csv(campaign / f"Test{target_reports.PICKS_SUFFIX}", index=False)
-    geometry = tmp_path / "geometry.json"
-    geometry.write_text(json.dumps({"bodies": [], "ip_zones": [], "overlaps": []}))
-    result = target_reports.write_target_facts(
-        geometry,
-        tmp_path / "deliverables",
-        tmp_path / "reports",
-        facts=target_reports.AreaFacts(
-            areas=(("north", "North"),), block_area={}, own_campaigns={"north": campaign}
-        ),
-        data_prefix="Test",
-        project_title="Test",
-        licence_name="Licence",
-    )
-    document = json.loads(result.read_text(encoding="utf-8"))
-    for record in document["areas"]:
-        assert record["anomaly_picks"]
-        assert anomalies.INTERPRETATION_CAVEAT in record["qualifications"]
-    text = _report_text(
-        tmp_path / "report.pdf", [{"title": "Phase 11: Target facts", "result": document}]
-    )
-    assert text.count(f"- {anomalies.INTERPRETATION_CAVEAT}") == 1
-
-
-def test_the_merged_field_caveats_reach_the_report_from_the_operation_facts(tmp_path):
-    from mining_pipeline.engine.workflows.merged_field import write_merged_field_derivatives
-    from mining_pipeline.engine.workflows.operations import _result_facts
-    from mining_pipeline.products import magnetic_maps
-
-    settings = CampaignSettings(target_epsg=EPSG, grid_spacing_m=10.0)
-    area = box(499_990.0, 5_499_990.0, 500_560.0, 5_500_400.0)
-    merged = interpretation.build_merged_field(
-        _airborne_lines(), None, area, settings, nominal_spacing_m=40.0
-    )
-    campaign = tmp_path / "campaign"
-    campaign.mkdir()
-    magnetic_maps.write_merged_raster(campaign, "Test", EPSG, merged)
-    (campaign / "Test_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text(
-        json.dumps({"metrics": merged["metrics"]}), encoding="utf-8"
-    )
-    output = tmp_path / "scientific"
-    result = write_merged_field_derivatives(
-        campaign, output, data_prefix="Test", upward_heights_m=(25.0,)
-    )
-    note = merged["metrics"]["merged_inferred_note"]
-    assert "interpolated rather than measured" in note
-    recorded = json.loads(result.document.read_text(encoding="utf-8"))["qualifications"]
-    assert result.qualifications == tuple(recorded)
-    assert note in result.qualifications
-    text = _report_text(
-        tmp_path / "report.pdf",
-        [
-            {
-                "title": "Phase 11: Merged field",
-                "result": _result_facts("interpretation.merged-field", result, output),
-            }
-        ],
-    )
-    assert text.count(f"- {note}") == 1
-    assert text.count(f"- {interpretation.PREDICTION_SURFACE_CAVEAT}") == 1
 
 
 def test_a_body_states_what_its_depth_to_top_means():
@@ -398,12 +291,10 @@ def _stations(line_id: str, northing: float) -> dict:
 @pytest.mark.parametrize(
     ("northing", "relation"), [(5_000_100.0, "beside_line"), (5_000_700.0, "between_lines")]
 )
-def test_target_table_qualifies_scalar_and_joint_ip_bodies(tmp_path, project, northing, relation):
-    from pypdf import PdfReader
-
+def test_interpreted_scalar_and_joint_ip_bodies_carry_their_qualifications(
+    tmp_path, northing, relation
+):
     from mining_pipeline.core.interpretation import target_table
-    from mining_pipeline.engine.publication.deliverables import export_run
-    from mining_pipeline.pipeline import run_pipeline
 
     root = tmp_path / "campaign"
     _volume_scope(
@@ -435,13 +326,10 @@ def test_target_table_qualifies_scalar_and_joint_ip_bodies(tmp_path, project, no
         },
         hot_value=10.0,
     )
-    result = target_table.write_target_table(
-        root, tmp_path / "derived", data_prefix="Test", epsg=EPSG
-    )
-    document = json.loads(result.document.read_text(encoding="utf-8"))
-    bodies = {row["target_id"]: row for row in document["bodies"]}
-    scalar = [row for key, row in bodies.items() if "-SCALAR-" in key]
-    joint = [row for key, row in bodies.items() if key.startswith("IP3D-")]
+    interpreted = target_table.interpret_campaign(root, data_prefix="Test", epsg=EPSG)
+    rows = [target_table.target_row(target) for target in interpreted.volume]
+    scalar = [row for row in rows if "-SCALAR-" in row["target_id"]]
+    joint = [row for row in rows if row["target_id"].startswith("IP3D-")]
     assert scalar and joint
     for row in scalar:
         text = " ".join(row["qualification"])
@@ -454,31 +342,8 @@ def test_target_table_qualifies_scalar_and_joint_ip_bodies(tmp_path, project, no
         assert "T1" in row["ip_line_relation_note"]
         if relation == "between_lines":
             assert any("regularisation" in item for item in row["qualification"])
-    assert "between_lines" in document["ip_3d_note"]
-    table = pd.read_csv(result.output_dir / "Test_Target_Geometry_3D_Bodies.csv")
-    scalar_rows = table[table.target_id.str.contains("-SCALAR-")]
-    assert all("trust the MVI body" in json.loads(text)[0] for text in scalar_rows.qualification)
-    assert set(table.loc[table.target_id.str.startswith("IP3D-"), "ip_line_relation"]) == {relation}
 
-    config, register, _work = project
-    config = config.model_copy(update={"crs": config.crs.model_copy(update={"target_epsg": EPSG})})
-    spec = tmp_path / "interpretation.json"
-    spec.write_text(json.dumps({"inputs": {"campaign": str(root)}}), encoding="utf8")
-    run = run_pipeline(
-        config,
-        register,
-        workflow="interpretation.target-table",
-        spec=spec,
-        run_id="ip3d-qualifications",
-        dry_run=False,
-    )
-    assert not run.error, run.error
-    destination = export_run(config, run.run_id, tmp_path / "delivery")
-    text = " ".join(
-        " ".join(
-            page.extract_text() for page in PdfReader(destination / "report.pdf").pages
-        ).split()
-    )
+    text = _report_text(tmp_path / "report.pdf", [{"title": "Bodies", "result": {"bodies": rows}}])
     for row in joint:
         assert row["target_id"] in text
     assert f"IP line relation {relation}" in text

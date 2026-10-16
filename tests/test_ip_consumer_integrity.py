@@ -5,13 +5,9 @@ import pytest
 from mining_pipeline.core.ip.storage import publish_collection
 
 
-@pytest.mark.parametrize(
-    "consumer", ["section_targets", "evidence", "figures", "qgis_2d", "qgis_3d"]
-)
+@pytest.mark.parametrize("consumer", ["section_targets", "figures", "qgis_2d", "qgis_3d"])
 def test_ip_consumers_reject_changed_managed_collection(tmp_path, consumer):
     from mining_pipeline.core.interpretation import target_table
-    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
-    from mining_pipeline.engine.workflows import evidence_stack
     from mining_pipeline.products import body_figures, magnetics
 
     method = "3D" if consumer in {"figures", "qgis_3d"} else "2D"
@@ -26,10 +22,6 @@ def test_ip_consumers_reject_changed_managed_collection(tmp_path, consumer):
     with pytest.raises(ValueError, match="member changed"):
         if consumer == "section_targets":
             target_table._section_processing_for(output, "Test")
-        elif consumer == "evidence":
-            evidence_stack._ip_layers(
-                output, VoxelGrid((0, 0, 0), 1, (1, 1, 1)), data_prefix="Test"
-            )
         elif consumer == "figures":
             body_figures.FigureSources(output, "Test").graphs_for("IP3D-01")
         elif consumer == "qgis_2d":

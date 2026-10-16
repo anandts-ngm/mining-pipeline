@@ -381,13 +381,6 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         ("scene_path", "core_photos"),
     ),
     ScientificOperation(
-        "interpretation.target-table",
-        "10",
-        "core.interpretation.target_table",
-        "write_target_table",
-        ("campaign",),
-    ),
-    ScientificOperation(
         "interpretation.scene",
         "10",
         "products.target_scene",
@@ -432,13 +425,6 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         required_outputs=("*.qgz",),
     ),
     ScientificOperation(
-        "interpretation.target-facts",
-        "10",
-        "engine.workflows.target_reports",
-        "write_target_facts",
-        ("campaign", "geometry_document", "own_campaigns"),
-    ),
-    ScientificOperation(
         "interpretation.fractionation",
         "07",
         "core.interpretation.fractionation",
@@ -466,27 +452,6 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
             "ferric_support",
             "magnetic_support",
         ),
-    ),
-    ScientificOperation(
-        "interpretation.merged-field",
-        "10",
-        "engine.workflows.merged_field",
-        "write_merged_field_derivatives",
-        ("campaign",),
-    ),
-    ScientificOperation(
-        "interpretation.evidence-stack",
-        "10",
-        "engine.workflows.evidence_stack",
-        "write_evidence_stack",
-        ("campaign", "soil"),
-    ),
-    ScientificOperation(
-        "interpretation.drilling-3d",
-        "11",
-        "engine.workflows.drilling_3d",
-        "write_drilling_3d",
-        ("campaign", "halos"),
     ),
     ScientificOperation(
         "interpretation.geological-mapping",

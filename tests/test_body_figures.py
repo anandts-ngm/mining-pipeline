@@ -73,29 +73,6 @@ def _row(target_id: str = "B01-MVI-01") -> dict:
     }
 
 
-def test_the_body_archive_stores_the_cells_the_table_measured(tmp_path):
-    """The archive holds the cell set the row was measured on, not a re-contour."""
-
-    from mining_pipeline.core.interpretation import target_geometry as tg
-
-    mask = np.zeros((4, 5, 6), dtype=bool)
-    mask[1:3, 1:4, 2:5] = True
-    origin = (500_000.0, 5_450_000.0, 700.0)
-    target = tg.VolumeTarget(
-        target_id="B02-MVI-01", source="test", quantity="q", unit="u", cell_count=int(mask.sum())
-    )
-    archive = target_table.write_body_archive(
-        tmp_path / "bodies.npz",
-        [target],
-        masks={"B02-MVI-01": mask},
-        lattices={"MAG_B02:MVI": (origin, 25.0, mask.shape)},
-    )
-    with np.load(archive) as saved:
-        assert np.array_equal(saved["B02-MVI-01/ijk"], np.argwhere(mask))
-        assert tuple(saved["B02-MVI-01/origin"]) == origin
-        assert saved["B02-MVI-01/cell"].tolist() == [25.0]
-
-
 def test_scopes_are_read_from_the_target_id():
     assert body_figures.scope_of("B02-MVI-01") == ("block_MAG_B02", "MVI")
     assert body_figures.scope_of("G01-SCALAR-03") == ("block_GROUND_B01", "SCALAR")

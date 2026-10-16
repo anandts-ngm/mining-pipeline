@@ -285,8 +285,6 @@ _MACHINE_SPECIFIC_PATH_KEYS = (
     "phase11_magnetic_source",
     "phase11_ip_source",
     "phase11_magnetic_deliverables",
-    "historical_geochemistry_source",
-    "soil_geochemistry_source",
 )
 
 

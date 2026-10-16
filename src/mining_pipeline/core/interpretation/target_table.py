@@ -1,10 +1,11 @@
-"""The drill-target table: 3-D MVI/scalar bodies, 2.5-D IP zones, and where they meet.
+"""Interpreted inversion bodies: 3-D MVI/scalar bodies, 2.5-D IP zones, and where they meet.
 
-Reads a campaign's own inversion outputs - it re-inverts nothing - and writes one table per
-source plus the body-to-IP-zone overlaps, as CSV, GeoPackage and JSON.
+Reads a campaign's own inversion outputs - it re-inverts nothing - and contours its bodies and
+zones with their body-to-IP-zone overlaps (`interpret_campaign`). The run report draws each
+body from exactly these cells.
 
-Two decisions carry most of the weight, and both are recorded in the JSON so a reader can
-disagree with them:
+Two decisions carry most of the weight, and both are recorded in each model's facts so a
+reader can disagree with them:
 
 **What counts as model worth interpreting.** The octree is masked before it is painted onto a
 regular grid: sensitivity at or above the campaign's own 25th-percentile display cutoff, DOI
@@ -32,7 +33,7 @@ from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
 from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
 
-__all__ = ["TargetTableResult", "write_target_table"]
+__all__ = ["BodyCells", "CampaignTargets", "discover_blocks", "interpret_campaign", "target_row"]
 
 log = logging.getLogger(__name__)
 
@@ -57,18 +58,6 @@ QUANTITIES = (
         "MVI",
     ),
 )
-
-
-@dataclass(frozen=True)
-class TargetTableResult:
-    """What was written, and the counts a caller will want to echo."""
-
-    output_dir: Path
-    document: Path
-    bodies: int
-    zones: int
-    overlaps: int
-    blocks: tuple[str, ...]
 
 
 def _mesh(path: Path):
@@ -810,30 +799,6 @@ class BodyCells:
     cell: float
 
 
-def write_body_archive(path: Path, targets, *, masks: dict, lattices: dict) -> Path:
-    """Persist every body's cells so the figures draw what the tables measured.
-
-    A mask lives on its model's lattice; the archive stores each body as the lattice indices
-    of its cells with the lattice origin and cell size, which is small and exact. Keyed per
-    target: ``<id>/ijk`` (nz, ny, nx order, as the masks are), ``<id>/origin``, ``<id>/cell``.
-    """
-
-    arrays: dict[str, np.ndarray] = {}
-    for key, (origin, cell, _shape) in lattices.items():
-        scope, tag = key.split(":")
-        prefix = f"{IP3D_TAG}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
-        for target in targets:
-            if not target.target_id.startswith(prefix) or target.target_id not in masks:
-                continue
-            arrays[f"{target.target_id}/ijk"] = np.argwhere(masks[target.target_id]).astype(
-                np.int32
-            )
-            arrays[f"{target.target_id}/origin"] = np.asarray(origin, dtype=float)
-            arrays[f"{target.target_id}/cell"] = np.asarray([float(cell)])
-    np.savez_compressed(path, **arrays)  # ty: ignore[invalid-argument-type]
-    return path
-
-
 def target_row(target) -> dict:
     """One target flattened for a table: orientation and bands become columns."""
 
@@ -853,169 +818,9 @@ def target_row(target) -> dict:
     }
 
 
-def write_target_table(
-    deliverables: Path,
-    output_dir: Path,
-    *,
-    data_prefix: str,
-    epsg: int,
-    blocks: tuple[str, ...] | None = None,
-) -> TargetTableResult:
-    """Interpret one campaign folder's inversions into the target-geometry tables.
-
-    ``deliverables`` is what `magnetics process` wrote; ``blocks`` defaults to every
-    ``inversion/block_*`` directory in it. Output file names carry ``data_prefix`` so the
-    tables sit beside the campaign's own products under the same name.
-    """
-
-    import geopandas as gpd
-    import pandas as pd
-
-    deliverables = Path(deliverables)
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    interpreted = interpret_campaign(
-        deliverables, data_prefix=data_prefix, epsg=epsg, blocks=blocks
-    )
-    chosen = interpreted.blocks
-    volume = interpreted.volume
-    masks, lattices, facts = interpreted.masks, interpreted.lattices, interpreted.facts
-    ip3d = [target for target in volume if target.target_id.startswith(f"{IP3D_TAG}-")]
-    section_processing = interpreted.section_processing
-    sections = section_processing.targets
-    found_overlaps = interpreted.overlaps
-
-    volume_table = pd.DataFrame([target_row(target) for target in volume])
-    section_table = pd.DataFrame([target_row(target) for target in sections])
-    overlap_table = pd.DataFrame(
-        [asdict(item) for item in found_overlaps],
-        columns=list(tg.TargetOverlap.__dataclass_fields__),
-    )
-    for table in (volume_table, section_table, overlap_table):
-        for column in table.columns:
-            if column.endswith("acquisition_ids") or column == "qualification":
-                table[column] = table[column].map(json.dumps)
-
-    stem = f"{data_prefix}_Target_Geometry"
-    archive = write_body_archive(
-        output_dir / f"{stem}_Bodies.npz", volume, masks=masks, lattices=lattices
-    )
-    volume_table.to_csv(output_dir / f"{stem}_3D_Bodies.csv", index=False)
-    section_table.to_csv(output_dir / f"{stem}_IP_Sections.csv", index=False)
-    overlap_table.to_csv(output_dir / f"{stem}_MVI_IP_Overlap.csv", index=False)
-
-    gpkg = output_dir / f"{stem}.gpkg"
-    if gpkg.exists():
-        gpkg.unlink()
-    if len(volume_table):
-        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            volume_table,
-            geometry=gpd.points_from_xy(
-                volume_table["centroid_easting_m"], volume_table["centroid_northing_m"]
-            ),
-            crs=f"EPSG:{epsg}",
-        ).to_file(gpkg, layer="target_body_centroid", driver="GPKG")
-    if len(section_table):
-        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            section_table,
-            geometry=gpd.points_from_xy(
-                section_table["centroid_easting_m"], section_table["centroid_northing_m"]
-            ),
-            crs=f"EPSG:{epsg}",
-        ).to_file(gpkg, layer="target_ip_zone_centroid", driver="GPKG")
-
-    document = output_dir / f"{stem}.json"
-    document.write_text(
-        json.dumps(
-            {
-                "campaign_deliverables": str(deliverables),
-                "blocks": list(chosen),
-                "ip_3d_included": bool(ip3d),
-                "cell_m": CELL_M,
-                "bodies_archive": archive.name,
-                "interpretable_model_mask": {
-                    "sensitivity_percentile": SENSITIVITY_PERCENTILE,
-                    "why": (
-                        "the campaign's own voxel display cutoff; without it the outer "
-                        "padding cells, up to 400 m across, paint over thousands of 25 m "
-                        "grid cells and one threshold returns a blob covering the block"
-                    ),
-                },
-                "doi_constrained_fraction_note": (
-                    "1.0 for every body of a model whose per_model entry has doi_applied: the "
-                    "interpretable-model mask keeps only cells with DOI at or below the "
-                    "threshold, so such a body cannot contain an unconstrained cell. It is the "
-                    "mask that earns the number, not the body. A model without doi_applied "
-                    "was contoured with no DOI mask at all."
-                ),
-                "decision_use_note": (
-                    "decision_use is 'eligible' only when the source model reached its fit "
-                    "targets (DC and IP for an electrical model) and its requested DOI could be "
-                    "computed; 'diagnostic_only' targets are drawn so the failure can be "
-                    "inspected and must not drive a drill or sampling decision. A magnetic "
-                    "block recorded before fit statuses existed is judged by its recorded "
-                    "misfit, and the MVI model's depth support is never assessed because the "
-                    "scalar reference-model DOI does not establish vector-model resolution."
-                ),
-                "attitude_note": (
-                    "shape_class says whether dip and strike are worth reading. At this "
-                    "resolution these smooth inversions recover near-equant bodies, so most "
-                    "rows are blob-like and their dip/strike are arithmetic on a shape that "
-                    "does not support them."
-                ),
-                "level_percentile": LEVEL_PERCENTILE,
-                "bracket_percentiles": list(BRACKET_PERCENTILES),
-                "per_model": facts,
-                "ip_processing": section_processing.document,
-                "what_3d_gives": [
-                    "centroid and peak X/Y/Z",
-                    "depth to top and bottom below ground",
-                    "length, width, true thickness, vertical extent",
-                    "strike, dip, dip azimuth, long-axis plunge",
-                    "volume",
-                ],
-                "what_a_single_25d_section_cannot_give": list(tg.SectionTarget.not_estimable),
-                "why": tg.SECTION_BLIND,
-                "magnetic_depth_caveat": tg.MAGNETIC_DEPTH_CAVEAT,
-                "electrical_depth_caveat": tg.ELECTRICAL_DEPTH_CAVEAT,
-                "depth_to_top_meaning": tg.DEPTH_TO_TOP_MEANING,
-                "ip_3d_note": IP3D_NOTE,
-                "ip_3d_line_reach": {
-                    "reach_m": interpreted.ip_line_reach_m,
-                    "basis": interpreted.ip_line_reach_basis,
-                },
-                "bodies": [target_row(target) for target in volume],
-                "ip_zones": [target_row(target) for target in sections],
-                "overlaps": [asdict(item) for item in found_overlaps],
-            },
-            indent=2,
-            default=str,
-        ),
-        encoding="utf-8",
-    )
-    return TargetTableResult(
-        output_dir=output_dir,
-        document=document,
-        bodies=len(volume_table),
-        zones=len(section_table),
-        overlaps=len(overlap_table),
-        blocks=chosen,
-    )
-
-
-IP3D_NOTE = (
-    "IP3D-* bodies are chargeability from the joint 3-D DC/IP inversion, masked the same way as "
-    "the magnetic bodies. Each carries ip_line_relation: on_line where a 2.5-D zone of the same "
-    "readings agrees, beside_line within three electrode spacings of a measured line but with no "
-    "agreeing zone, and between_lines beyond that, where the joint model is regularisation "
-    "rather than measurement. Overlaps with the 2.5-D zones are consistency between two "
-    "inversions of the same readings, not independent corroboration."
-)
-
-
 @dataclass(frozen=True)
 class CampaignTargets:
-    """Every interpreted body and zone of one campaign folder, before anything is written."""
+    """Every interpreted body and zone of one campaign folder."""
 
     blocks: tuple[str, ...]
     volume: list
@@ -1028,7 +833,7 @@ class CampaignTargets:
     ip_line_reach_basis: str
 
     def body_cells(self) -> dict[str, BodyCells]:
-        """Each body's cells as centre coordinates, exactly as the tables measured them."""
+        """Each body's cells as centre coordinates, exactly as its row measured them."""
 
         cells: dict[str, BodyCells] = {}
         for key, (origin, cell, _shape) in self.lattices.items():

@@ -1,4 +1,4 @@
-"""Drilling geometry, rig envelopes, intercepts and collar records keep their meaning."""
+"""Hole directions, rig envelopes and collar records keep their meaning."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import pandas as pd
 import pytest
 from shapely.geometry import Point
 
-from mining_pipeline.core.drilling import drillholes
 from mining_pipeline.core.drilling import historical_workings as hw
 from mining_pipeline.core.drilling.contracts import Rig
 from mining_pipeline.core.drilling.planning import directions
@@ -27,50 +26,17 @@ def test_rig_envelope_uses_rope_and_downhole_length():
 
 
 @pytest.mark.parametrize(
-    ("dip", "azimuth", "expected"),
+    ("inclination", "azimuth", "expected"),
     [
         (90.0, 0.0, (0.0, 0.0, -100.0)),
-        (-90.0, 123.0, (0.0, 0.0, -100.0)),
         (45.0, 90.0, (100 / math.sqrt(2), 0.0, -100 / math.sqrt(2))),
         (math.degrees(math.atan2(4, 3)), 0.0, (0.0, 60.0, -80.0)),
         (0.0, 180.0, (0.0, -100.0, 0.0)),
         (60.0, 270.0, (-50.0, 0.0, -100 * math.sqrt(3) / 2)),
     ],
 )
-def test_downhole_position_matches_analytical_geometry(dip, azimuth, expected):
-    position = drillholes.downhole_position(
-        1_000.0, 2_000.0, 500.0, 100.0, dip_deg=dip, azimuth_deg=azimuth
-    )
-    np.testing.assert_allclose(
-        np.subtract(position, (1_000.0, 2_000.0, 500.0)), expected, rtol=0, atol=1e-9
-    )
-
-
-def test_intercepts_keep_gaps_unassayed_breaks_and_bridged_waste():
-    intervals = pd.DataFrame(
-        {
-            "hole_id": ["H"] * 9 + ["G"] * 3,
-            "from_m": [0, 2, 4, 5, 6, 10, 12, 14, 16, 0, 1, 3],
-            "to_m": [2, 4, 5, 6, 8, 12, 14, 16, 18, 1, 3, 2],
-            "cu": [1.2, 0.1, 0.9, 0.2, 0.6, 2.0, np.nan, 0.7, 0.8, 0.9, 0.95, 5.0],
-        }
-    )
-    found = drillholes.intercepts(
-        intervals, element="cu", unit="%", cutoff=0.5, max_internal_waste_m=2.0
-    )
-    assert [
-        (item.hole_id, item.from_m, item.to_m, item.length_m, item.samples, item.internal_waste_m)
-        for item in found
-    ] == [
-        ("G", 0.0, 3.0, 3.0, 2, 0.0),
-        ("H", 0.0, 8.0, 8.0, 5, 3.0),
-        ("H", 10.0, 12.0, 2.0, 1, 0.0),
-        ("H", 14.0, 18.0, 4.0, 2, 0.0),
-    ]
-    np.testing.assert_allclose(
-        [item.grade for item in found],
-        [(0.9 + 0.95 * 2) / 3, (1.2 * 2 + 0.1 * 2 + 0.9 + 0.2 + 0.6 * 2) / 8, 2.0, 0.75],
-    )
+def test_hole_directions_match_analytical_geometry(inclination, azimuth, expected):
+    np.testing.assert_allclose(directions(azimuth, inclination) * 100.0, expected, atol=1e-9)
 
 
 def test_waypoint_and_digitised_collars_keep_their_precedence_and_basis(tmp_path, monkeypatch):
