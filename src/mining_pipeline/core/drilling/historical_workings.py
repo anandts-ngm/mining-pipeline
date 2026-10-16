@@ -1949,26 +1949,3 @@ def _square(geometry, half: float):
         (x - half, y + half),
         (x - half, y - half),
     ]
-
-
-def nearest_holes(
-    support: HistoricalWorkings | None, eastings, northings, *, radius_m: float = 300.0
-):
-    """For each query point, the nearest located hole within ``radius_m``: (label, distance, depth) or None."""
-
-    results: list[tuple[str, float, float | None] | None] = []
-    if support is None or not len(support.collars):
-        return [None for _ in np.atleast_1d(eastings)]
-    cx = support.collars["easting"].to_numpy(float)
-    cy = support.collars["northing"].to_numpy(float)
-    labels = support.collars["label"].astype(str).to_numpy()
-    depths = support.collars["depth_m"].to_numpy(float)
-    for e, n in zip(np.atleast_1d(eastings), np.atleast_1d(northings), strict=True):
-        distance = np.hypot(cx - float(e), cy - float(n))
-        index = int(distance.argmin())
-        if distance[index] <= radius_m:
-            depth = float(depths[index]) if math.isfinite(depths[index]) else None
-            results.append((str(labels[index]), float(distance[index]), depth))
-        else:
-            results.append(None)
-    return results

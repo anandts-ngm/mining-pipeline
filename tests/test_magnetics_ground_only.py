@@ -751,23 +751,18 @@ def test_a_mixed_campaign_reports_the_ground_stage_its_corrections_reached(
     assert coverage.coverage_status.eq("GROUND_BASE_UNAVAILABLE_PROVISIONAL").all()
 
 
-def test_a_fresh_project_lists_the_rasters_its_rebuild_finds(ground_only_root, boundary, tmp_path):
-    from mining_pipeline.products import magnetics as magnetic_products
+def test_a_mixed_campaign_project_opens_with_only_the_merged_field_ticked(
+    ground_only_root, boundary, tmp_path
+):
     from mining_pipeline.products.qgis_project import read_qgz_layers
 
     result = _mixed_campaign(ground_only_root, boundary, tmp_path)
     project = next(path for path in result.outputs if path.suffix == ".qgz")
-
-    def rasters(path):
-        return {
-            (layer["datasource"], layer["checked"])
-            for layer in read_qgz_layers(path)
-            if layer["geometry"] == "Raster" and "_Phase11_" in layer["datasource"]
-        }
-
-    fresh = rasters(project)
-    assert any("_Merged_residual_tmi" in source for source, _checked in fresh)
-    rebuilt = magnetic_products.rebuild_qgis_from_deliverables(
-        project.parent, project_name="Mixed", epsg=EPSG
-    )
-    assert rasters(rebuilt) == fresh
+    residual_fields = {
+        layer["datasource"]: layer["checked"]
+        for layer in read_qgz_layers(project)
+        if layer["geometry"] == "Raster" and "_residual_tmi" in layer["datasource"]
+    }
+    ticked = [source for source, checked in residual_fields.items() if checked == "Qt::Checked"]
+    assert len(residual_fields) > 1
+    assert len(ticked) == 1 and "_Merged_residual_tmi" in ticked[0]

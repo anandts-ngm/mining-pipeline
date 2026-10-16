@@ -78,14 +78,8 @@ def test_terrain_sampler_applies_the_campaign_dem_datum_offset(tmp_path):
         transform=Affine(100.0, 0.0, 683_000.0, 0.0, -100.0, 5_452_400.0),
         nodata=32767,
     )
-    (tmp_path / "X_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text(
-        json.dumps({"settings": {"dem_vertical_offset_m": 26.0}, "metrics": {}}), "utf-8"
-    )
-    offset = bodies.campaign_dem_vertical_offset(tmp_path)
-    assert offset == 26.0
-    assert bodies.campaign_dem_vertical_offset(tmp_path / "missing") == 0.0
     sample = bodies.terrain_sampler(
-        dem, epsg=EPSG, fallback_elevation=float("nan"), vertical_offset_m=offset
+        dem, epsg=EPSG, fallback_elevation=float("nan"), vertical_offset_m=26.0
     )
     values = sample([683_250.0, 683_050.0, 690_000.0], [5_452_150.0, 5_452_350.0, 5_452_150.0])
     assert values[0] == 876.0  # DEM 850 + 26 m datum alignment

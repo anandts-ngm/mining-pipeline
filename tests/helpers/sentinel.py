@@ -6,10 +6,8 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
-import rasterio
 from rasterio.transform import from_origin
 
-from mining_pipeline.core.remote_sensing import sentinel
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
@@ -71,33 +69,3 @@ def _safe_zip(tmp_path: Path, *, omit: str | None = None) -> Path:
                 f"SYNTHETIC.SAFE/GRANULE/G/IMG_DATA/R{resolution}/SYN_{band}_{resolution}.tif",
             )
     return archive
-
-
-def declared_product(product, path, source, source_hash, *, epsg, resolution, grids):
-    """Bind a constructed interpretation fixture; real SAFE processing is tested separately."""
-    digest = sentinel._sha256(path)
-    contract = sentinel._product_contract(
-        source,
-        source_hash,
-        product,
-        path,
-        digest,
-        source_grids=grids,
-        target_epsg=epsg,
-        target_resolution_m=resolution,
-        code_hashes={},
-        software={},
-    )
-    with rasterio.open(path) as dataset:
-        values = dataset.read(masked=True)
-        return sentinel.SentinelOutputIdentity(
-            product=product,
-            path=path.name,
-            sha256=digest,
-            size_bytes=path.stat().st_size,
-            band_count=dataset.count,
-            dtype=dataset.dtypes[0],
-            finite_pixels=int(np.count_nonzero(~np.any(np.ma.getmaskarray(values), axis=0))),
-            scientific_contract=contract,
-            scientific_contract_sha256=contract.fingerprint(),
-        )

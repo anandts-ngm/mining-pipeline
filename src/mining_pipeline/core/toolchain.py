@@ -267,20 +267,6 @@ def _postgis_configured() -> bool:
     )
 
 
-def _find_named_executable(names: tuple[str, ...], patterns: tuple[str, ...]) -> Path | None:
-    for name in names:
-        found = shutil.which(name)
-        if found:
-            return Path(found).resolve()
-    candidates: list[Path] = []
-    for pattern in patterns:
-        value = Path(pattern)
-        root = Path(value.anchor) if value.anchor else Path.cwd()
-        relative = str(value.relative_to(root)) if value.anchor else pattern
-        candidates.extend(path for path in root.glob(relative) if path.is_file())
-    return max(candidates, key=_natural_path_key).resolve() if candidates else None
-
-
 def _installed_bin_directories() -> tuple[Path, ...]:
     roots = (Path("C:/Program Files"), Path("C:/OSGeo4W"), Path("C:/OSGeo4W64"))
     directories: set[Path] = set()

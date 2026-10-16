@@ -19,7 +19,6 @@ from mining_pipeline.core.datasets import scientific_contract
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.run_artifacts import (
     has_symlink_component,
-    require_regular_file_under,
 )
 from mining_pipeline.core.datasets.scientific_contract import (
     HashedAsset,
@@ -38,7 +37,6 @@ from mining_pipeline.core.remote_sensing.spectral_contract import (
     SpectralProcessing,
     SpectralStage,
     bind_spectral_processing,
-    require_spectral_processing,
 )
 from mining_pipeline.core.spatial import raster_writers
 
@@ -247,55 +245,6 @@ class SentinelProcessingResult:
     outputs: tuple[Path, ...]
 
 
-@dataclass(frozen=True)
-class SentinelSceneProducts:
-    products: dict[str, Path]
-    record_path: Path
-    source_sha256: str
-    metadata_member: str
-    band_members: dict[str, str]
-    record_sha256: str
-
-    def verify(self, source: Path, mask: Path | None, directory: Path) -> SentinelProcessingRecord:
-        record_path = require_regular_file_under(
-            directory, self.record_path, description="Sentinel processing record"
-        )
-        if _sha256(record_path) != self.record_sha256:
-            raise ValueError("Sentinel processing record changed after native processing")
-        record = load_processing_record(record_path)
-        if (record.source_sha256, record.metadata_member, record.band_members) != (
-            self.source_sha256,
-            self.metadata_member,
-            self.band_members,
-        ):
-            raise ValueError("Sentinel source identity differs from its native processing record")
-        consumed = {
-            "LithologyIndex_B11B12_B08B11_B04B03": source,
-            "UsablePixelMask": mask,
-            **{
-                name: self.products[name]
-                for name in ("ClaySWIRIndex_B11B12", "FerricIndex_B11B08")
-                if name in self.products
-            },
-        }
-        outputs = {output.product: output for output in record.outputs}
-        for product, path in consumed.items():
-            if path is None or product not in outputs or self.products.get(product) != path:
-                raise ValueError(f"Sentinel {product} is not bound to this acquisition")
-            path = require_regular_file_under(directory, path, description=f"Sentinel {product}")
-            expected = outputs[product]
-            if (
-                expected.path != path.name
-                or path.stat().st_size != expected.size_bytes
-                or _sha256(path) != expected.sha256
-            ):
-                raise ValueError(
-                    f"Sentinel {product} changed or differs from its processing record"
-                )
-            _verify_output_contract(expected, record)
-        return record
-
-
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
@@ -451,40 +400,6 @@ def inspect_safe_archive(
         processing_baseline=identity.get("PROCESSING_BASELINE", "unrecorded"),
         wavelength_ranges_um=wavelengths,
     )
-
-
-def resolve_safe_archive(
-    phase00_root: Path,
-    relative_path: str,
-    *,
-    expected_sha256: str,
-    expected_size_bytes: int,
-) -> Path:
-    """Resolve the processing-contract-selected source and revalidate its exact bytes."""
-
-    root = Path(phase00_root).absolute()
-    relative = Path(relative_path)
-    if relative.is_absolute() or ".." in relative.parts or "\\" in relative_path:
-        raise SentinelProcessingError("Sentinel SAFE source path must be canonical and relative")
-    candidate = root / relative
-    if has_symlink_component(root) or has_symlink_component(candidate):
-        raise SentinelProcessingError("Sentinel SAFE source must not use symlinks")
-    try:
-        resolved = candidate.resolve(strict=True)
-        resolved.relative_to(root.resolve(strict=True))
-    except (OSError, ValueError) as exc:
-        raise SentinelProcessingError("Sentinel SAFE source escapes or is missing") from exc
-    if not resolved.is_file():
-        raise SentinelProcessingError("Sentinel SAFE source is not a regular file")
-    if resolved.stat().st_size != expected_size_bytes:
-        raise SentinelProcessingError(
-            "Sentinel SAFE source size differs from the processing contract"
-        )
-    if _sha256(resolved) != expected_sha256:
-        raise SentinelProcessingError(
-            "Sentinel SAFE source SHA-256 differs from the processing contract"
-        )
-    return resolved
 
 
 def _vsi_zip_path(archive: Path, member: str) -> str:
@@ -1013,46 +928,6 @@ def _product_contract(
         ),
     )
     return bind_spectral_processing(contract, processing)
-
-
-def _verify_output_contract(output: SentinelOutputIdentity, record: SentinelProcessingRecord):
-    contract = output.scientific_contract
-    source = SentinelSafeSource(
-        archive=Path(record.source_path),
-        metadata_member=record.metadata_member,
-        band_members=record.band_members,
-        quantification_value=record.quantification_value,
-        additive_offsets=record.additive_offsets,
-        acquisition_time=record.acquisition_time,
-        spacecraft_name=record.spacecraft_name,
-        source_product_id=record.source_product_id,
-        processing_baseline=record.processing_baseline,
-        wavelength_ranges_um=record.source_wavelength_ranges_um,
-    )
-    declared = require_spectral_processing(
-        contract,
-        output_quantities=(_product_quantity(output.product),),
-        input_quantities=("surface_reflectance",),
-        screened=output.product in GEOLOGICAL_INDEX_PRODUCTS or output.product == "UsablePixelMask",
-    )
-    if declared != _spectral_processing(
-        source, record.source_sha256, output.product, record.source_grid_metadata
-    ):
-        raise ValueError("Sentinel spectral declaration differs from its acquisition or processing")
-    expected = _product_contract(
-        source,
-        record.source_sha256,
-        output.product,
-        Path(output.path),
-        output.sha256,
-        source_grids=record.source_grid_metadata,
-        target_epsg=record.target_epsg,
-        target_resolution_m=record.target_resolution_m,
-        code_hashes=record.processing_code_sha256,
-        software=record.software_versions,
-    )
-    if contract != expected:
-        raise ValueError("Sentinel scientific contract differs from its processing record")
 
 
 def process_safe_archive(

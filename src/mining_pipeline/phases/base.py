@@ -170,10 +170,6 @@ class RunContext:
                 return r
         raise KeyError(f"No input #{no} in register")
 
-    def records_by_numbers(self, numbers: list[int]) -> list[InputRecord]:
-        wanted = set(numbers)
-        return [r for r in self.register if r.no in wanted]
-
     def phase00_input_path(self, record: InputRecord) -> Path:
         """Resolve one registered input exactly as it was sealed by Phase 00."""
 

@@ -236,7 +236,6 @@ def test_fixtures_refuse_to_write_outside_their_temp_workdir(tmp_path):
             self.output_root = tmp_path / "out"
             self.runs_root = tmp_path / "runs"
             self.evidence_root = tmp_path / "evidence"
-            self.results_root = tmp_path / "results"
 
     conftest._assert_writes_stay_inside(_Config(tmp_path / "raw"), tmp_path)
 

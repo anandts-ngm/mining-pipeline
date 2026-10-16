@@ -56,3 +56,42 @@ def test_occurrence_ingestion_follows_the_registered_owner(raw_archive, owner, e
         assert (occurrences.validation_status == "Historical only").all()
     else:
         assert any("not assigned to Phase 03" in note for note in phase._notes)
+
+
+def test_the_point_register_is_found_by_its_role_not_its_number(raw_archive):
+    """Register numbers identify inputs; Buduunkhad's point register happens to be #68."""
+
+    config, original, _raw = raw_archive
+    renumbered = {66: 68, 68: 66}
+    register = [
+        record.model_copy(update={"no": renumbered.get(record.no, record.no)})
+        for record in original
+    ]
+    ctx = RunContext(config=config, register=register, run_id="pointrole03")
+    Phase00Archive().run(ctx)
+    audit = Phase01DataAudit()
+    audit.prepare(ctx)
+    audit.run(ctx)
+
+    record = next(r for r in register if r.processing_role == "mineralized-point-register")
+    assert record.no == 66
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["name", "commodity", "lon", "lat"])
+    sheet.append(["SourceA", "Au", 96.50, 45.50])
+    sheet.append(["SourceB", "Cu", 96.55, 45.52])
+    workbook.save(ctx.phase00_input_path(record))
+
+    phase = Phase03GeologySynthesis()
+    phase.prepare(ctx)
+    phase.run(ctx)
+
+    evidence = next(
+        (ctx.phase_dir("03") / "09_Geological_Evidence_Layers_GPKG").glob(
+            "*Geological_Evidence*.gpkg"
+        )
+    )
+    occurrences = vector_io.read_layer(evidence, "mineralized_points_point")
+    assert len(occurrences) == 2
+    assert set(occurrences.source_raw_input_no.astype(str)) == {"66"}

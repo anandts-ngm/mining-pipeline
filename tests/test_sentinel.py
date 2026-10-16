@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 import geopandas as gpd
@@ -17,32 +16,6 @@ def test_safe_archive_requires_every_band(tmp_path: Path) -> None:
     archive = _safe_zip(tmp_path, omit="B12")
     with pytest.raises(sentinel.SentinelProcessingError, match="B12"):
         sentinel.inspect_safe_archive(archive)
-
-
-def test_safe_source_resolution_is_path_and_hash_bound(tmp_path: Path) -> None:
-    archive = _safe_zip(tmp_path)
-    phase00 = tmp_path / "phase00"
-    target = phase00 / "08_Supplementary_Source_Documents" / archive.name
-    target.parent.mkdir(parents=True)
-    target.write_bytes(archive.read_bytes())
-    expected_hash = hashlib.sha256(target.read_bytes()).hexdigest()
-
-    assert (
-        sentinel.resolve_safe_archive(
-            phase00,
-            f"08_Supplementary_Source_Documents/{archive.name}",
-            expected_sha256=expected_hash,
-            expected_size_bytes=target.stat().st_size,
-        )
-        == target.resolve()
-    )
-    with pytest.raises(sentinel.SentinelProcessingError, match="SHA-256"):
-        sentinel.resolve_safe_archive(
-            phase00,
-            f"08_Supplementary_Source_Documents/{archive.name}",
-            expected_sha256="0" * 64,
-            expected_size_bytes=target.stat().st_size,
-        )
 
 
 def test_safe_archive_produces_complete_cog_set_and_record(tmp_path: Path) -> None:

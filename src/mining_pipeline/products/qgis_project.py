@@ -181,19 +181,6 @@ class Point3DStyle:
 
 
 @dataclass(frozen=True)
-class Line3DStyle:
-    """A screen-width line following stored XYZ vertices, without a physical tube."""
-
-    color: str = "215,35,45,255"
-    width_px: float = 1.5
-
-    def __post_init__(self) -> None:
-        _color_with_rgb(self.color)
-        if not math.isfinite(self.width_px) or self.width_px <= 0:
-            raise ValueError("QGIS 3D line width must be positive and finite")
-
-
-@dataclass(frozen=True)
 class Polygon3DStyle:
     """A QGIS 3D polygon symbol that draws MultiPolygon Z faces at their vertex elevations.
 
@@ -336,7 +323,6 @@ class QgzLayer:
     raster_style: RasterStyle | None = None
     point_3d_style: Point3DStyle | None = None
     polygon_3d_style: Polygon3DStyle | None = None
-    line_3d_style: Line3DStyle | None = None
     #: Scale denominator below which the layer stops drawing - i.e. it disappears as you zoom
     #: *in* past 1:this. Regional context set this so it does not sprawl across a licence-scale
     #: map, and reappears when the view is pulled out far enough for it to mean something.
@@ -959,40 +945,6 @@ def _qgis_3d_rule_key(*parts: str) -> str:
     return f"{{{value}}}"
 
 
-def _line_3d_renderer_element(layer_id: str, style: Line3DStyle) -> ET.Element:
-    renderer = ET.Element("renderer-3d", {"layer": layer_id, "type": "vector"})
-    ET.SubElement(
-        renderer,
-        "vector-layer-3d-tiling",
-        {"max-chunk-features": "1000", "show-bounding-boxes": "0", "zoom-levels-count": "3"},
-    )
-    # Simple lines use an unlit pixel-width material. Phong does not support that
-    # native rendering technique, and QGIS otherwise replaces it with a default colour.
-    symbol = ET.SubElement(renderer, "symbol", {"material_type": "simpleline", "type": "line"})
-    ET.SubElement(
-        symbol,
-        "data",
-        {
-            "alt-binding": "vertex",
-            "alt-clamping": "absolute",
-            "extrusion-height": "0",
-            "height": "0",
-            "offset": "0",
-            "simple-lines": "1",
-            "width": f"{style.width_px:g}",
-        },
-    )
-    material = ET.SubElement(
-        symbol,
-        "material",
-        {
-            "ambient": _color_with_rgb(style.color),
-        },
-    )
-    _empty_property_collection(material, "data-defined-properties")
-    return renderer
-
-
 def _polygon_3d_renderer_element(layer_id: str, style: Polygon3DStyle) -> ET.Element:
     """Create the vector renderer QGIS needs to draw a MultiPolygon Z layer in a 3D scene.
 
@@ -1551,7 +1503,6 @@ def write_layered_qgz(
                 lyr.provider == "gdal"
                 or lyr.point_3d_style is not None
                 or lyr.polygon_3d_style is not None
-                or lyr.line_3d_style is not None
             )
         ):
             # A registered 3D renderer alone does not put a layer in a saved view. Compose only
@@ -1597,8 +1548,6 @@ def write_layered_qgz(
                 attributes["wkbType"] = "PointZ"
             elif lyr.polygon_3d_style is not None:
                 attributes["wkbType"] = "MultiPolygonZ"
-            elif lyr.line_3d_style is not None:
-                attributes["wkbType"] = lyr.geometry.removesuffix("Z") + "Z"
         maplayer = ET.SubElement(project_layers, "maplayer", attributes)
         ET.SubElement(maplayer, "id").text = lid
         ET.SubElement(maplayer, "datasource").text = layer_source
@@ -1646,10 +1595,6 @@ def write_layered_qgz(
             if lyr.provider in RASTER_PROVIDERS or geometry_attr != "Polygon":
                 raise ValueError("a QGIS 3D polygon style belongs to a vector polygon layer")
             maplayer.append(_polygon_3d_renderer_element(lid, lyr.polygon_3d_style))
-        if lyr.line_3d_style is not None:
-            if lyr.provider in RASTER_PROVIDERS or geometry_attr != "Line":
-                raise ValueError("a QGIS 3D line style belongs to a vector line layer")
-            maplayer.append(_line_3d_renderer_element(lid, lyr.line_3d_style))
         if lyr.renderer_qml is not None:
             if lyr.symbol is not None or geometry_attr in {"No geometry", "Raster"}:
                 raise ValueError("vector QML requires a vector layer without a single symbol")

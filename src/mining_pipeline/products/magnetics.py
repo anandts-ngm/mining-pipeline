@@ -1521,12 +1521,7 @@ def _field_layer_visible(raster: Path, rasters) -> bool:
 
 
 def campaign_rasters(paths) -> tuple[Path, ...]:
-    """A campaign folder's interpretation rasters in project order.
-
-    The project written at the end of a run and one rebuilt later from the folder must list the
-    same grids in the same order, including the merged UAV-and-ground field that decides which
-    grid opens ticked, so both take their raster list from here.
-    """
+    """A campaign folder's interpretation rasters in project order."""
 
     return tuple(sorted((Path(path) for path in paths), key=_raster_order_key))
 
@@ -1539,75 +1534,6 @@ def _raster_order_key(path: Path) -> tuple[int, int, str]:
         (index for index, key in enumerate(_RASTER_ORDER) if key in name), len(_RASTER_ORDER)
     )
     return (1 if "_ground_" in name else 0, rank, name)
-
-
-def rebuild_qgis_from_deliverables(
-    directory, *, project_name: str, epsg: int, dem_path=None, context=None, output_profile=None
-) -> Path:
-    """Regenerate a finished campaign folder's QGIS project from the files it holds.
-
-    ``magnetics bodies`` and ``magnetics atlas`` add products after the campaign ran; the project
-    has to list them without repeating the processing run that produced the folder. ``dem_path``
-    gives the 3D view its terrain, lifted by the datum offset recorded in the campaign manifest.
-    """
-
-    from types import SimpleNamespace
-
-    from mining_pipeline.core.magnetics import bodies as iso_bodies
-    from mining_pipeline.core.magnetics.contracts import CampaignStatus, MagneticCampaignError
-
-    directory = Path(directory)
-    manifests = sorted(directory.glob("*_Phase11_Magnetic_Campaign_Manifest_v01.json"))
-    if not manifests:
-        raise MagneticCampaignError(f"no campaign manifest under {directory}")
-    prefix = manifests[0].name.removesuffix("_Phase11_Magnetic_Campaign_Manifest_v01.json")
-    manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
-    gpkg = directory / f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg"
-    if not gpkg.is_file():
-        raise MagneticCampaignError(f"campaign GeoPackage missing: {gpkg.name}")
-    rasters = campaign_rasters(directory.glob("*.tif"))
-    inversion_dir = directory / "inversion"
-    inversion_outputs: tuple[Path, ...] = ()
-    if inversion_dir.is_dir():
-        inversion_outputs = tuple(
-            sorted(path for path in inversion_dir.rglob("*") if path.suffix in {".tif", ".gpkg"})
-        )
-    try:
-        status = CampaignStatus(str(manifest.get("status")))
-    except ValueError:
-        status = CampaignStatus.PROVISIONAL_NON_SCORING
-    settings = manifest.get("settings") or {}
-    profile = output_profile or settings.get("output_profile", "essentials")
-    percentile = 25.0
-    if isinstance(settings, dict):
-        percentile = float(settings.get("voxel_min_sensitivity_percentile") or 25.0)
-    project = write_qgis(
-        directory,
-        str(manifest.get("project") or project_name),
-        prefix,
-        epsg,
-        gpkg,
-        rasters,
-        inversion_outputs,
-        status,
-        SimpleNamespace(
-            voxel_min_sensitivity_percentile=percentile,
-            output_profile=profile,
-        ),
-        dem_path=dem_path,
-        dem_vertical_offset_m=iso_bodies.campaign_dem_vertical_offset(directory),
-        context=context,
-    )
-    manifest["outputs"] = sorted(
-        set(manifest.get("outputs", ()))
-        | {
-            path.relative_to(directory).as_posix()
-            for path in (project, *magnetic_maps.output_files(directory, prefix))
-        }
-    )
-    manifest["presentation_profile"] = profile
-    write_manifest(manifests[0], manifest)
-    return project
 
 
 def _coverage_gap_qgis_layers(layer, package):

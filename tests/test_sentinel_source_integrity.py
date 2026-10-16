@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
-from dataclasses import replace
 from zipfile import ZipFile
 
 import geopandas as gpd
@@ -12,7 +10,6 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from mining_pipeline.core.datasets.scientific_contract import ScientificDatasetContract
 from mining_pipeline.core.remote_sensing import sentinel
 from mining_pipeline.core.remote_sensing.spectral_contract import require_spectral_processing
 from tests.helpers.rasters import write_raster as _write_test_raster
@@ -144,17 +141,6 @@ def test_actual_processing_exports_acquisition_calibration_and_support(tmp_path)
     assert result.record.processing_code_sha256
 
 
-def _bound_scene(result, outputs):
-    return sentinel.SentinelSceneProducts(
-        products=outputs,
-        record_path=result.record_path,
-        source_sha256=result.record.source_sha256,
-        metadata_member=result.record.metadata_member,
-        band_members=result.record.band_members,
-        record_sha256=hashlib.sha256(result.record_path.read_bytes()).hexdigest(),
-    )
-
-
 def test_public_safe_processing_binds_shared_scientific_meaning(tmp_path):
     archive, aoi, outputs, record_path = _scene(
         tmp_path,
@@ -165,15 +151,6 @@ def test_public_safe_processing_binds_shared_scientific_meaning(tmp_path):
         ),
     )
     result = _process(archive, aoi, outputs, record_path)
-    scene = _bound_scene(result, outputs)
-    assert (
-        scene.verify(
-            outputs["LithologyIndex_B11B12_B08B11_B04B03"],
-            outputs["UsablePixelMask"],
-            record_path.parent,
-        )
-        == result.record
-    )
     product = next(item for item in result.record.outputs if item.product == "ClaySWIRIndex_B11B12")
     contract = product.scientific_contract
     declaration = require_spectral_processing(
@@ -217,49 +194,6 @@ def test_public_safe_processing_binds_shared_scientific_meaning(tmp_path):
         require_spectral_processing(raw.scientific_contract, screened=True)
 
 
-@pytest.mark.parametrize(
-    "corruption", ["missing", "legacy", "calibration", "source", "support", "offset"]
-)
-def test_resealed_processing_record_cannot_bypass_scientific_prerequisites(tmp_path, corruption):
-    archive, aoi, outputs, record_path = _scene(tmp_path)
-    result = _process(archive, aoi, outputs, record_path)
-    scene = _bound_scene(result, outputs)
-    document = json.loads(record_path.read_text(encoding="utf8"))
-    output = next(
-        item
-        for item in document["outputs"]
-        if item["product"] == "LithologyIndex_B11B12_B08B11_B04B03"
-    )
-    if corruption == "missing":
-        del output["scientific_contract"]
-    elif corruption == "legacy":
-        document["format_version"] = "1.0.0"
-    else:
-        contract = output["scientific_contract"]
-        parameters = json.loads(contract["provenance"]["parameters_json"])
-        declaration = parameters["spectral_processing"]
-        if corruption == "calibration":
-            declaration["stages"][0]["status"] = "not_applied"
-        elif corruption == "source":
-            declaration["bands"][0]["source_asset_sha256"] = "f" * 64
-        elif corruption == "support":
-            declaration["bands"][0]["native_resolution_m"] = None
-        else:
-            parameters["source_band_offsets"]["B11"] = 5000
-        contract["provenance"]["parameters_json"] = json.dumps(parameters)
-        output["scientific_contract_sha256"] = ScientificDatasetContract.model_validate_json(
-            json.dumps(contract)
-        ).fingerprint()
-    record_path.write_text(json.dumps(document), encoding="utf8")
-    scene = replace(scene, record_sha256=hashlib.sha256(record_path.read_bytes()).hexdigest())
-    with pytest.raises(ValueError):
-        scene.verify(
-            outputs["LithologyIndex_B11B12_B08B11_B04B03"],
-            outputs["UsablePixelMask"],
-            record_path.parent,
-        )
-
-
 def test_source_wavelength_units_are_not_guessed(tmp_path):
     archive, _, _, _ = _scene(
         tmp_path,
@@ -289,11 +223,6 @@ def test_coarser_source_grid_retains_its_actual_support_after_10m_warp(tmp_path)
         assert dataset.res == (10, 10)
         assert dataset.tags()["native_sensor_resolution_m"] == "20"
         assert dataset.tags()["effective_support_resolution_m"] == "60"
-    _bound_scene(result, outputs).verify(
-        outputs["LithologyIndex_B11B12_B08B11_B04B03"],
-        outputs["UsablePixelMask"],
-        record_path.parent,
-    )
 
 
 def test_source_grid_degrees_cannot_be_declared_as_metric_support(tmp_path):

@@ -11,7 +11,7 @@ from mining_pipeline.core.datasets.scientific_contract import ScientificPrerequi
 from mining_pipeline.core.methodology import load_terrain_profiles
 from mining_pipeline.core.spatial.raster_writers import read_elevation
 from mining_pipeline.core.spatial.sidecars import copy_bundle, find_sidecars
-from mining_pipeline.core.terrain import dem, global_dem
+from mining_pipeline.core.terrain import global_dem, stack
 from tests.helpers.rasters import write_raster
 
 
@@ -115,7 +115,7 @@ def test_derivatives_bind_parent_and_selectors_use_quantity_and_identity(tmp_pat
     source, output, profile, _ = _source(tmp_path)
     global_dem.bind_terrain_product(source, output, profile=profile)
     slope = tmp_path / "arbitrary_name.tif"
-    dem.derive_terrain(output, {"slope": slope})
+    stack.write_terrain_stack(output, {"slope": slope}, workers=1)
     contract = global_dem.bind_terrain_derivative(
         output, slope, quantity="slope_angle", method="Horn complete-neighbourhood gradient"
     )

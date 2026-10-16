@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +10,6 @@ import rasterio
 from affine import Affine
 
 from mining_pipeline.core.magnetics import anomalies
-from mining_pipeline.engine.workflows.magnetics import derive_campaign_results
 from mining_pipeline.products import magnetic_maps, pdf_map
 from tests.helpers.rasters import write_raster
 
@@ -289,70 +287,18 @@ def test_registered_context_retains_imagery_ratio_geology_and_source_identity(
     assert any("register #13" in source for source in context.sources)
 
 
-def test_build_atlas_from_an_existing_deliverables_folder(tmp_path, boundary, lines):
+def test_picks_take_their_block_from_the_survey_coverage(boundary, lines):
     import geopandas as gpd
 
-    from mining_pipeline.core.spatial import vector_io
-
-    prefix = "XV022954_Test"
-    grids = _synthetic_grids()
-    for name in ("residual_tmi", "analytic_signal", "tilt_derivative"):
-        array = np.flipud(grids[name]).astype("float32")
-        array[~np.isfinite(array)] = -9999.0
-        _write_raster(tmp_path / f"{prefix}_Phase11_Magnetic_{name}_v01.tif", array, TRANSFORM)
-    gpkg = tmp_path / f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg"
-    vector_io.write_layer(lines, gpkg, "flight_lines")
     coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"block_id": ["B01"]}, geometry=[lines.union_all().buffer(35.0)], crs=f"EPSG:{EPSG}"
     )
-    vector_io.write_layer(coverage, gpkg, "survey_coverage")
-    (tmp_path / f"{prefix}_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text(
-        json.dumps(
-            {
-                "run_id": "earlier-run",
-                "status": "PROVISIONAL_NON_SCORING",
-                "stage": "INTERPRETATION_READY",
-                "settings": {"grid_spacing_m": SPACING},
-            }
-        ),
-        encoding="utf-8",
+    picks = anomalies.pick_with_ground_survey(
+        _synthetic_grids(), TRANSFORM, boundary, epsg=EPSG, coverage=coverage
     )
 
-    outputs = derive_campaign_results(
-        tmp_path, boundary=boundary, epsg=EPSG, project_name="Darhan Suujiin Hudag"
-    )
-
-    assert [path.name for path in outputs] == [
-        f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg",
-        f"{prefix}_Phase11_Magnetic_Anomaly_Picks_v01.csv",
-        f"{prefix}_Phase11_Magnetic_Derived_Results_Manifest_v01.json",
-    ]
-    assert all(path.is_file() and path.stat().st_size for path in outputs)
-    picks = gpd.read_file(gpkg, layer="magnetic_anomaly_picks")
-    assert len(picks) >= 1 and picks.iloc[0]["block_id"] == "B01"
-    sidecar = json.loads(outputs[2].read_text(encoding="utf-8"))
-    assert sidecar["anomaly_picks"] == len(picks)
-    assert sidecar["grids"] == ["analytic_signal", "residual_tmi", "tilt_derivative"]
-    assert any("assumed flat" in note for note in sidecar["context_sources"])
-    assert sidecar["terrain_reference"]["basis"] == "assumed_flat"
-    assert "not evidence of grade" in sidecar["caveat"]
-
-
-def test_residual_raster_prefers_the_airborne_grid_over_the_ground_grid(tmp_path):
-    """A ground walking-magnetometer grid covers a fraction of the survey.
-
-    Alphabetical order puts ``Ground_Magnetic`` first, which draped a small patch under a scene
-    the airborne bodies filled; the airborne family has to win when both exist.
-    """
-
-    prefix = "XV023099_Nergui_Undur"
-    ground = tmp_path / f"{prefix}_Phase11_Ground_Magnetic_residual_tmi_v01.tif"
-    airborne = tmp_path / f"{prefix}_Phase11_Magnetic_residual_tmi_v01.tif"
-    assert magnetic_maps.residual_raster(tmp_path, prefix) is None
-    ground.touch()
-    assert magnetic_maps.residual_raster(tmp_path, prefix) == ground
-    airborne.touch()
-    assert magnetic_maps.residual_raster(tmp_path, prefix) == airborne
+    assert len(picks) >= 1 and set(picks["block_id"]) == {"B01"}
+    assert picks["qualification"].eq(anomalies.INTERPRETATION_CAVEAT).all()
 
 
 def test_residual_rgba_makes_unsurveyed_ground_transparent():
@@ -763,28 +709,6 @@ def test_drop_slivers_keeps_patches_and_discards_inter_line_strips():
     assert mask[10, :].sum() * 100 > 1e4
     assert kept[40:55, 40:55].all() and not kept[10, :].any()
     assert not interpretation._drop_slivers(np.zeros((5, 5), dtype=bool), 10.0).any()
-
-
-def test_merged_raster_is_skipped_by_the_grid_loader_but_leads_the_scene(tmp_path):
-    """The merged field is a product of the grids, not one of them.
-
-    On a case-sensitive filesystem its filename sorts before every airborne grid; if the loader
-    read it, it would set the transform every real grid is then rejected against, and the atlas
-    would have nothing to draw. The scene, by contrast, wants it first: no holes, both systems.
-    """
-
-    prefix = "XV023099_Nergui_Undur"
-    airborne = tmp_path / f"{prefix}_Phase11_Magnetic_residual_tmi_v01.tif"
-    ground = tmp_path / f"{prefix}_Phase11_Ground_Magnetic_residual_tmi_v01.tif"
-    merged = tmp_path / f"{prefix}_Phase11_Magnetic_{magnetic_maps.MERGED_TAG}_residual_tmi_v01.tif"
-    for path in (airborne, ground, merged):
-        path.touch()
-    # The scene drape prefers the merged field, then UAV, then ground.
-    assert magnetic_maps.residual_raster(tmp_path, prefix) == merged
-    merged.unlink()
-    assert magnetic_maps.residual_raster(tmp_path, prefix) == airborne
-    # The family name used everywhere is a single constant.
-    assert f"Magnetic_{magnetic_maps.MERGED_TAG}" == magnetic_maps.RASTER_FAMILIES[0]
 
 
 def test_only_the_merged_field_opens_ticked_in_the_qgis_project(tmp_path):

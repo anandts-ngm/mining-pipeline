@@ -949,19 +949,6 @@ def grid_extent(shape: tuple[int, int], transform) -> tuple[float, float, float,
 MERGED_TAG = "Merged"
 
 
-RASTER_FAMILIES: tuple[str, ...] = (f"Magnetic_{MERGED_TAG}", "Magnetic", "Ground_Magnetic")
-
-
-def residual_raster(directory: Path, prefix: str) -> Path | None:
-    """The residual TMI raster a scene should drape, airborne before ground."""
-
-    for family in RASTER_FAMILIES:
-        raster = Path(directory) / f"{prefix}_Phase11_{family}_residual_tmi_v01.tif"
-        if raster.is_file():
-            return raster
-    return None
-
-
 def residual_rgb(grid: np.ndarray) -> np.ndarray:
     """Top-first RGB rendering of a residual field with the atlas' symmetric diverging stretch."""
 

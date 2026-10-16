@@ -141,7 +141,7 @@ These locations are under `src/mining_pipeline/`, except the repository-level `c
 - Keep scientific calculations in cohesive domain modules. Core code must not depend on orchestration or product rendering; product code must not depend on run contexts or phases.
 - Keep low-level acquisition readers independent of normalization storage and workflows. The domain adapter connects readers to canonical normalization and scientific declarations.
 - Reuse [phase_registry.py](src/mining_pipeline/engine/phase_registry.py) and the existing workflow execution mechanisms. Add capabilities through the established registry rather than a separate execution framework.
-- Every phase takes the registered inputs whose `primary_phase` names it. Register numbers identify inputs; they do not decide which phase reads them.
+- Every phase takes the registered inputs whose `primary_phase` names it. Register numbers identify inputs; they do not decide which phase reads them or what an input is. Within a phase, the register's `processing_role` says what an input is (an elevation surface, a satellite scene, a mineralized-point register), the licence boundary is the input `boundary.input_no` names, and coordinates are named for the configured target EPSG.
 - A phase id can own registered operations without a phase implementation (`PhaseImplementation.OPERATIONS`). Phase 02 owns `remote-sensing.process`, `terrain.process`, `interpretation.geological-mapping` and `remote-sensing.review` this way. Phase 11 is such an id: it keeps the run storage, execution policy, `--input-run` selection and delivery position of the geophysics and drilling operations registered under it (`magnetics.normalize`, `magnetics.process` with its inversions and bodies, `magnetics.coverage`, `ip.process`, `ip.report` and the `drilling.*` operations), but phase selections skip it and `--only 11` is refused in favour of `--workflow`.
 - Render the same qualified results through shared products. Presentation code must not recalculate scientific quantities differently for each output format.
 
@@ -168,5 +168,6 @@ Known gaps not yet fixed. Remove an item when its fix lands.
 - Nergui Undur magnetics: GROUND_B01 needs a rerun after the GEDTM30 decimetre fix, and 21 MagArrow flights found by the collection audit were never ingested.
 - SGS laboratory assays enter with their CRM, blank and duplicate QC when they arrive; the historical trench sample ids then join them.
 - No area configuration names a DPP delivery yet (`paths.phase05_source`).
+- Two Buduunkhad conventions remain: Phase 01 marks decision evidence by Buduunkhad's evidence-group names (`_DECISION_GROUPS`), and Phase 03's occurrence cross-reference names Buduunkhad inputs #66-#68 in its columns.
 - `core/geology/chronostratigraphy.py` uses ICS chart v2023/09; v2026/06 is published.
 - Satellite sources: no usable EnMAP L2A scene covers Nergui Undur (DLR archive checked 2026-10-16), PRISMA is unavailable, and Landsat is not acquired.

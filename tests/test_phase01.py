@@ -253,6 +253,71 @@ def test_phase01_real_run(raw_archive):
     assert decision.status is GateStatus.GO, decision.reason
 
 
+def test_confidence_roles_follow_the_configured_boundary_input():
+    """The licence boundary is whichever input the area config names, not register #8.
+
+    Nergui Undur registers its boundary as input 1; its #8 is a shapefile sidecar of another
+    area's outline.
+    """
+
+    from pathlib import Path
+
+    from mining_pipeline.config import load_config, load_register
+
+    config = load_config(Path("config/areas/nergui_undur.json"))
+    register = load_register(config.register_path)
+    assert config.boundary.input_no != 8
+    rows = {row["no"]: row for row in Phase01DataAudit()._confidence_rows(_ctx(config, register))}
+
+    assert rows[config.boundary.input_no]["evidence_role"] == "decision"
+    assert rows[8]["evidence_role"] == "support"
+
+
+def test_coverage_indexes_select_rasters_by_register_role(project, tmp_path):
+    """Areas name their evidence groups differently, so the index cannot read group names."""
+
+    import numpy as np
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.config import InputRecord
+    from mining_pipeline.phases.base import PhaseResult
+
+    config, _register, _work = project
+    roles = {
+        "dem.tif": ("02_Topography", "dem-elevation"),
+        "palsar.tif": ("02_Topography", "retired-palsar"),
+        "scene.tif": ("06_Remote_Sensing", "sentinel-composite"),
+        "ratio.tif": ("06_Remote_Sensing", "received-alteration"),
+    }
+    register = [
+        InputRecord(
+            no=number,
+            evidence_group=group,
+            filename=filename,
+            file_type="raster",
+            primary_phase="02",
+            processing_role=role,
+        )
+        for number, (filename, (group, role)) in enumerate(roles.items(), 1)
+    ]
+    ctx = _ctx(config, register)
+    for record in register:
+        _write_test_raster(
+            ctx.phase_dir("00") / record.evidence_group / record.filename,
+            np.ones((4, 4), dtype="uint8"),
+            crs=f"EPSG:{config.target_epsg}",
+            transform=from_origin(314000, 5096000, 50, 50),
+        )
+    phase = Phase01DataAudit()
+
+    phase._write_coverage_indexes(ctx, tmp_path, PhaseResult("01"))
+
+    assert phase._coverage_counts == {"dem_extent_index": 1, "satellite_scene_index": 1}
+    index = next(tmp_path.rglob("*Coverage_Index*.gpkg"))
+    assert list(vector_io.read_layer(index, "dem_extent_index")["dataset_id"]) == ["input-01"]
+    assert list(vector_io.read_layer(index, "satellite_scene_index")["dataset_id"]) == ["input-03"]
+
+
 def test_phase01_dry_run_does_not_create_empty_scientific_products(project):
     config, register, _tmp = project
     ctx = _ctx(config, register, dry_run=True)

@@ -2370,16 +2370,6 @@ def _relation(unit, index: int, count: int) -> str:
     return "basement" if index == count - 1 else "erode"
 
 
-def _unit_at(unit_grid, extent, cell, x, y, z):
-    nz, ny, nx = unit_grid.shape
-    ix = int((x - extent[0]) // cell)
-    iy = int((y - extent[2]) // cell)
-    iz = int((z - extent[4]) // cell)
-    if not (0 <= ix < nx and 0 <= iy < ny and 0 <= iz < nz):
-        return None
-    return int(unit_grid[iz, iy, ix])
-
-
 def _write_bedrock(
     path: Path,
     bedrock,
@@ -2559,38 +2549,6 @@ def unit_grid_of(model: GeologicalModel):
     if loaded is None or "unit_index" not in loaded[0]:
         return None
     return loaded[0]["unit_index"], loaded[1], loaded[2]
-
-
-def unit_lookup(model: GeologicalModel):
-    """``lookup(eastings, northings, elevations) -> list[UnitSpec | None]`` from the voxel block."""
-
-    loaded = unit_grid_of(model)
-    if loaded is None:
-        return lambda e, n, z: [None for _ in np.atleast_1d(e)]
-    unit_grid, origin, cell = loaded
-
-    def lookup(eastings, northings, elevations):
-        out = []
-        for x, y, z in zip(
-            np.atleast_1d(eastings),
-            np.atleast_1d(northings),
-            np.atleast_1d(elevations),
-            strict=True,
-        ):
-            index = _unit_at(
-                unit_grid,
-                (origin[0], None, origin[1], None, origin[2]),
-                cell,
-                float(x),
-                float(y),
-                float(z),
-            )
-            out.append(
-                model.units[index] if index is not None and index < len(model.units) else None
-            )
-        return out
-
-    return lookup
 
 
 def scene_meshes(model: GeologicalModel | None) -> list[dict[str, Any]]:

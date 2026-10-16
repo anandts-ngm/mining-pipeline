@@ -1,28 +1,17 @@
-"""DEM terrain derivatives (hillshade, slope, aspect, D8 flow accumulation).
+"""DEM terrain derivatives (hillshade, slope, aspect, curvature, relief, ruggedness).
 
-Pure-numpy implementations (Horn's 3x3 method for gradients) so Phase 02 produces
-real terrain layers with no heavy optional dependency. Flow accumulation is a
-straightforward D8 (steepest-descent, processed in descending-elevation order, no
-depression filling) - good for the foundation; use WhiteboxTools (the ``[dem]``
-extra) for large production DEMs.
-
-Operators return masked arrays. Local products require a complete observed
-neighborhood; D8 counts are conditional on finite cells in the observed domain.
+Pure-numpy implementations (Horn's 3x3 method for gradients) with no heavy optional
+dependency. Operators return masked arrays. Local products require a complete observed
+neighborhood.
 """
 
 from __future__ import annotations
 
 import math
-from pathlib import Path
 
 import numpy as np
 
-# Above this many cells the Python D8 loop is too slow; skip with a note instead.
-MAX_CELLS_FOR_FLOW = 4_000_000
-
 _NBRS = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
-_SQRT2 = math.sqrt(2.0)
-_NBR_DIST = [_SQRT2, 1.0, _SQRT2, 1.0, 1.0, _SQRT2, 1.0, _SQRT2]
 
 
 def _elevation(values: np.ndarray) -> np.ndarray:
@@ -126,35 +115,6 @@ def illumination_cosine(
     return np.ma.masked_invalid(values)
 
 
-def flow_accumulation_d8(z: np.ndarray) -> np.ma.MaskedArray:
-    """Conditional observed-domain D8 counts, with no routing through missing cells.
-
-    Missing or external terrain contributes nothing to this graph. This does not
-    establish real catchment connectivity or completeness, and does not fill sinks.
-    """
-    rows, cols = z.shape
-    zf = _elevation(z)
-    valid = np.isfinite(zf)
-    acc = valid.astype("float64")
-    observed = np.flatnonzero(valid)
-    order = observed[np.argsort(zf.flat[observed])[::-1]]
-    for flat in order:
-        r, c = divmod(int(flat), cols)
-        here = zf[r, c]
-        best_slope = 0.0
-        best: tuple[int, int] | None = None
-        for k, (dr, dc) in enumerate(_NBRS):
-            rr, cc = r + dr, c + dc
-            if 0 <= rr < rows and 0 <= cc < cols and valid[rr, cc] and zf[rr, cc] < here:
-                s = (here - zf[rr, cc]) / _NBR_DIST[k]
-                if s > best_slope:
-                    best_slope = s
-                    best = (rr, cc)
-        if best is not None:
-            acc[best] += acc[r, c]
-    return np.ma.array(acc.astype("float32"), mask=~valid)
-
-
 def terrain_ruggedness_index(z: np.ndarray) -> np.ma.MaskedArray:
     """Riley (1999) Terrain Ruggedness Index: sqrt(sum of squared 8-neighbour diffs)."""
     zp = np.pad(_elevation(z), 1, mode="constant", constant_values=np.nan)
@@ -232,154 +192,3 @@ def curvature(
         np.ma.array(prof.astype("float32"), mask=~supported),
         np.ma.array(plan.astype("float32"), mask=~supported),
     )
-
-
-# --------------------------------------------------------------------------- #
-# raster IO orchestration
-# --------------------------------------------------------------------------- #
-
-
-def _read_elevation(path: Path):
-    import rasterio
-
-    from mining_pipeline.core.spatial.raster_writers import read_elevation, source_contract
-
-    with rasterio.open(path) as ds:
-        band = read_elevation(ds).filled(np.nan)
-        xres, yres = ds.res
-        profile = ds.profile.copy()
-        profile["source_raster_contract"] = source_contract(ds)
-    return band, xres, yres, profile
-
-
-def _write_cog(
-    path: Path,
-    array: np.ndarray,
-    base_profile: dict,
-    *,
-    dtype: str,
-    nodata,
-    predictor: str | None,
-    overview_resampling: str,
-    invalid_mask: np.ndarray | None = None,
-    unit: str | None = None,
-    tags: dict | None = None,
-) -> Path:
-    """Write ``array`` as a COG. The profile is built **fresh** (crs/transform/size only)
-    so a source DEM's compression/predictor can never leak onto a derivative."""
-    import tempfile
-
-    import rasterio
-
-    from mining_pipeline.core.spatial import raster_writers
-
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    prof = {
-        k: base_profile[k] for k in ("crs", "transform", "width", "height") if k in base_profile
-    }
-    prof.update(count=1, dtype=dtype, driver="GTiff", nodata=nodata)
-    with tempfile.TemporaryDirectory() as tmp:
-        tmpf = Path(tmp) / "deriv.tif"
-        out_arr = np.ma.masked_invalid(array)
-        if invalid_mask is not None:
-            out_arr = np.ma.array(out_arr, mask=np.ma.getmaskarray(out_arr) | invalid_mask)
-        with rasterio.open(tmpf, "w", **prof) as ds:
-            raster_writers.write_masked(ds, out_arr)
-            ds.update_tags(valid_output_cells=int(out_arr.count()), **(tags or {}))
-            if unit:
-                ds.set_band_unit(1, unit)
-            if "source_raster_contract" in base_profile:
-                ds.update_tags(source_raster_contract=base_profile["source_raster_contract"])
-        raster_writers.write_cog(
-            tmpf,
-            path,
-            compress="DEFLATE",
-            predictor=predictor,
-            overview_resampling=overview_resampling,
-        )
-    return path
-
-
-def derive_terrain(dem_path: Path, outputs: dict[str, Path]) -> tuple[list[Path], list[str]]:
-    """Compute terrain derivatives from a (clipped, reprojected) DEM and write COGs.
-
-    ``outputs`` maps derivative keys to destination paths. Supported keys:
-    ``hillshade`` (az 315), ``hillshade_az<NNN>`` (e.g. ``hillshade_az045``), ``slope``,
-    ``aspect``, ``tri``, ``profile_curvature``, ``plan_curvature``, ``flow``.
-    Local derivatives require complete observed neighborhoods. Flow is conditional
-    on the observed domain and never routes through missing elevations.
-    Returns ``(written_paths, skipped_notes)`` - ``flow`` is skipped (and noted, never
-    silently) for DEMs above :data:`MAX_CELLS_FOR_FLOW`.
-    """
-    z, xres, yres, profile = _read_elevation(dem_path)
-    written: list[Path] = []
-    skipped: list[str] = []
-    _curv: tuple[np.ndarray, np.ndarray] | None = None
-
-    def _float(path: Path, arr: np.ndarray) -> None:
-        written.append(
-            _write_cog(
-                path,
-                arr,
-                profile,
-                dtype="float32",
-                nodata=-9999.0,
-                predictor="3",
-                overview_resampling="AVERAGE",
-                tags=(
-                    {
-                        "flow_domain": "finite_observed_cells",
-                        "catchment_completeness": "unknown",
-                        "missing_elevation_policy": "no contribution or routing; connectivity unknown",
-                        "flow_method": "steepest descent D8; no depression filling",
-                        "observed_input_cells": int(np.isfinite(z).sum()),
-                    }
-                    if key == "flow"
-                    else {"terrain_support": "complete_neighborhood", "support_radius_pixels": 1}
-                ),
-                unit=(
-                    "degree"
-                    if key in ("slope", "aspect")
-                    else "m"
-                    if key == "tri"
-                    else "1/m"
-                    if "curvature" in key
-                    else "cell"
-                    if key == "flow"
-                    else None
-                ),
-            )
-        )
-
-    for key, path in outputs.items():
-        if key == "hillshade" or key.startswith("hillshade_az"):
-            az = 315.0 if key == "hillshade" else float(key.rsplit("az", 1)[1])
-            written.append(
-                _write_cog(
-                    path,
-                    hillshade(z, xres, yres, azimuth=az),
-                    profile,
-                    dtype="uint8",
-                    nodata=0,
-                    predictor=None,
-                    overview_resampling="NEAREST",
-                    tags={"terrain_support": "complete_neighborhood", "support_radius_pixels": 1},
-                )
-            )
-        elif key == "slope":
-            _float(path, slope_degrees(z, xres, yres))
-        elif key == "aspect":
-            _float(path, aspect_degrees(z, xres, yres))
-        elif key == "tri":
-            _float(path, terrain_ruggedness_index(z))
-        elif key in ("profile_curvature", "plan_curvature"):
-            if _curv is None:
-                _curv = curvature(z, xres, yres)
-            _float(path, _curv[0] if key == "profile_curvature" else _curv[1])
-        elif key == "flow":
-            if z.size <= MAX_CELLS_FOR_FLOW:
-                _float(path, flow_accumulation_d8(z))
-            else:
-                skipped.append(f"flow skipped: {z.size} cells > {MAX_CELLS_FOR_FLOW}")
-    return written, skipped

@@ -148,25 +148,6 @@ def verify_result(result: AsterSupportResult) -> AsterSupportResult:
     return loaded
 
 
-def process_configured_scene(
-    source, output, aoi, *, configuration, source_run_id: str, processing_run_id: str
-) -> AsterSupportResult:
-    """Resolve the typed project options at the existing source-bound adapter boundary."""
-    from mining_pipeline.config import AsterProcessingConfig
-
-    settings = getattr(configuration, "aster_processing", AsterProcessingConfig())
-    return process_support_scene(
-        source,
-        output,
-        aoi,
-        target_epsg=configuration.target_epsg,
-        data_prefix=configuration.data_prefix,
-        source_run_id=source_run_id,
-        processing_run_id=processing_run_id,
-        **settings.model_dump(),
-    )
-
-
 def process_support_scene(
     source: Path,
     output: Path,

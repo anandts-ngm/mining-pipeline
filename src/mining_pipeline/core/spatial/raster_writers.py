@@ -525,35 +525,3 @@ def predictor_for(dtype: str | None) -> str | None:
     if d.startswith(("int", "uint")):
         return "2"
     return None
-
-
-def subset_cog_bands(path: Path, keep: list[int]) -> Path:
-    """Rewrite a COG in place keeping only the 1-based bands in ``keep`` (CRS/geotransform preserved).
-
-    For received composites that bundle more bands than the deliverable should expose — e.g. a
-    Sentinel-2 "lithology index" stack that ships raw-reflectance bands alongside the named ratio
-    bands. Compression/predictor are chosen from the dtype, matching the other COG writers.
-    """
-    import tempfile
-
-    import rasterio
-
-    path = Path(path)
-    with tempfile.TemporaryDirectory() as tmp:
-        plain = Path(tmp) / "subset.tif"
-        with rasterio.open(path) as ds:
-            if not keep or any(i not in ds.indexes for i in keep):
-                raise ValueError("keep must contain existing 1-based band indexes")
-            profile = dict(ds.profile, count=len(keep), driver="GTiff")
-            dtype = ds.dtypes[0]
-            with rasterio.open(plain, "w", **profile) as out:
-                copy_metadata(ds, out, keep)
-                for _, window in ds.block_windows(1):
-                    write_masked(
-                        out,
-                        ds.read(keep, window=window, masked=True),
-                        window=window,
-                        dataset_mask=uses_dataset_mask(ds),
-                    )
-        write_cog(plain, path, compress="DEFLATE", predictor=predictor_for(dtype))
-    return path

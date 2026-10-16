@@ -15,7 +15,6 @@ from mining_pipeline.config import (
     PIPELINE_WORK_ROOT_ENV,
     PROJECT_ROOT_ENV,
     RAW_ROOT_ENV,
-    RESULTS_ROOT_ENV,
     WORK_ROOT_ENV,
     Phase05SurveyConfig,
     ProjectMeta,
@@ -128,15 +127,26 @@ def test_buduunkhad_georeferenced_maps_are_project_inputs() -> None:
     assert all(item.source_scale for item in config.georeferenced_maps)
 
 
-def test_legacy_json_without_a_schema_version_still_loads(project):
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        (None, "schema_version", "2.0.0"),
+        (None, "licence_view", {"notes": ["Unsampled."]}),
+        (None, "aster_processing", {"spectral_backend": "auto"}),
+        ("paths", "phase99_drone_results_source", "retired"),
+        ("paths", "interpretation_root", "retired"),
+        ("input_register", "phase_binding", "pinned"),
+    ],
+)
+def test_retired_config_keys_and_versions_are_rejected(project, section, key, value):
     _config, _register, work = project
     source = work / "config" / "areas" / "buduunkhad.json"
-    legacy = work / "config" / "areas" / "legacy.json"
     document = json.loads(source.read_text(encoding="utf-8"))
-    document.pop("schema_version")
-    legacy.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    (document if section is None else document[section])[key] = value
+    source.write_text(json.dumps(document), encoding="utf-8")
 
-    assert load_config(legacy).schema_version == CURRENT_CONFIG_SCHEMA_VERSION
+    with pytest.raises(ValidationError, match=key):
+        load_config(source)
 
 
 def test_adjacent_local_overlay_changes_only_machine_paths(project):
@@ -239,6 +249,31 @@ def test_register_accepts_portable_exact_relative_path(tmp_path):
     assert record.relative_path == "daily/20260621/license.gpkg"
 
 
+def test_register_loader_carries_the_declared_processing_role(tmp_path):
+    """A role the register states must survive being loaded, or it selects nothing.
+
+    The column was once added to the registers without the CSV loader populating it, so every
+    record arrived blank and phases selecting inputs by role silently received none.
+    """
+
+    from mining_pipeline.config import load_register
+
+    path = tmp_path / "register.csv"
+    path.write_text(
+        "no,evidence_group,filename,file_type,primary_phase,methodology_action,"
+        "is_sidecar,parent_file,processing_role\n"
+        "1,02_Topography,dem.tif,raster,02,Clip,false,,dem-elevation\n"
+        "2,06_Remote_Sensing,composite.tif,raster,02,Clip,false,,\n",
+        encoding="utf-8",
+    )
+
+    records = load_register(path)
+
+    assert records[0].processing_role == "dem-elevation"
+    # A blank column stays blank rather than becoming a guess.
+    assert records[1].processing_role == ""
+
+
 def test_manifest_rejects_duplicate_filename(tmp_path):
     from mining_pipeline.core.datasets.ingest import load_manifest
 
@@ -290,21 +325,19 @@ def test_work_root_env_override_places_runs_below_work_root(project, monkeypatch
 
     assert config.runs_root == target / "runs"
     assert config.evidence_root == target / "evidence-authority"
-    assert config.results_root == target.parent / "results"
 
 
 def test_project_root_defines_standard_local_layout(project, monkeypatch):
     config, _register, tmp_path = project
     root = tmp_path / "mining_pipeline-project"
     monkeypatch.setenv(PROJECT_ROOT_ENV, str(root))
-    for name in (RAW_ROOT_ENV, OUTPUT_ROOT_ENV, WORK_ROOT_ENV, RESULTS_ROOT_ENV):
+    for name in (RAW_ROOT_ENV, OUTPUT_ROOT_ENV, WORK_ROOT_ENV):
         monkeypatch.delenv(name, raising=False)
 
     assert config.raw_root == root / "raw"
     assert config.output_root == root / "current"
     assert config.runs_root == root / "work" / "runs"
     assert config.evidence_root == root / "work" / "evidence-authority"
-    assert config.results_root == root / "results"
 
 
 def test_specific_roots_override_standard_project_layout(project, monkeypatch):
@@ -313,13 +346,11 @@ def test_specific_roots_override_standard_project_layout(project, monkeypatch):
     monkeypatch.setenv(RAW_ROOT_ENV, str(tmp_path / "specific-raw"))
     monkeypatch.setenv(OUTPUT_ROOT_ENV, str(tmp_path / "specific-current"))
     monkeypatch.setenv(WORK_ROOT_ENV, str(tmp_path / "specific-work"))
-    monkeypatch.setenv(RESULTS_ROOT_ENV, str(tmp_path / "specific-results"))
 
     assert config.raw_root == tmp_path / "specific-raw"
     assert config.output_root == tmp_path / "specific-current"
     assert config.runs_root == tmp_path / "specific-work" / "runs"
     assert config.evidence_root == tmp_path / "specific-work" / "evidence-authority"
-    assert config.results_root == tmp_path / "specific-results"
 
 
 def test_generic_bases_namespace_storage_by_project(project, monkeypatch):
@@ -454,44 +485,6 @@ def test_drone_imagery_path_resolves_from_project_base(project):
     config, _register, _work = project
     config.paths.phase05_imagery = Path("imagery/visual_mosaic.tif")
     assert config.phase05_imagery == config.base_dir / "imagery/visual_mosaic.tif"
-
-
-def test_current_schema_documents_are_not_rewritten_on_load(project):
-    from mining_pipeline.config import migrate_config_document
-
-    _config, _register, work = project
-    source = work / "config" / "areas" / "buduunkhad.json"
-    document = json.loads(source.read_text(encoding="utf-8"))
-    assert migrate_config_document(document) == document
-    document["licence_view"] = {"areas": {"a": {"name": "A", "gaps": ["Unsampled."]}}}
-    source.write_text(json.dumps(document), encoding="utf-8")
-    with pytest.raises(ValueError, match="licence_view is retired"):
-        load_config(source)
-    document.pop("licence_view")
-    document["paths"]["phase99_drone_results_source"] = "retired"
-    source.write_text(json.dumps(document), encoding="utf-8")
-    with pytest.raises(ValidationError, match="phase99_drone_results_source"):
-        load_config(source)
-
-
-def test_legacy_licence_view_gaps_migrate_into_known_gaps(project):
-    from mining_pipeline.config import migrate_config_document
-
-    _config, _register, work = project
-    document = json.loads(
-        (work / "config" / "areas" / "buduunkhad.json").read_text(encoding="utf-8")
-    )
-    document.pop("schema_version")
-    document["licence_view"] = {
-        "areas": {"zuun": {"name": "Zuun", "gaps": ["No geochemical sampling."]}},
-        "notes": ["Context layers resolve only from the working archive."],
-    }
-    migrated = migrate_config_document(document)
-    assert "licence_view" not in migrated
-    assert migrated["known_gaps"] == [
-        "Zuun: No geochemical sampling.",
-        "Context layers resolve only from the working archive.",
-    ]
 
 
 @pytest.mark.parametrize(

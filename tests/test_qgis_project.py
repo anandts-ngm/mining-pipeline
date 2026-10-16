@@ -11,7 +11,6 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from mining_pipeline.products.qgis_project import (
-    Line3DStyle,
     Point3DColorRule,
     Point3DStyle,
     Polygon3DStyle,
@@ -153,48 +152,6 @@ def test_qgis_delivery_retires_only_references_to_explicitly_removed_layers(tmp_
     assert updated_basis is not None
     assert ET.tostring(updated_basis) == ET.tostring(basis)
     assert rows["Retained"] == next(row for row in read_qgz_layers(target) if row["id"] == retained)
-
-
-@pytest.mark.parametrize("geometry", ["LineString", "MultiLineString"])
-def test_drill_trace_3d_renderer_uses_vertex_elevations_and_simple_lines(tmp_path, geometry):
-    project = write_layered_qgz(
-        tmp_path / "drills.qgz",
-        epsg=32649,
-        title="Drill traces",
-        layers=[
-            QgzLayer(
-                name="Drill",
-                source="drills.gpkg|layername=trace",
-                geometry=geometry,
-                line_3d_style=Line3DStyle(width_px=1.5),
-            )
-        ],
-    )
-    layer = _project_xml(project).find("./projectlayers/maplayer")
-    assert layer is not None and layer.get("wkbType") == geometry + "Z"
-    data = layer.find("renderer-3d/symbol/data")
-    assert data is not None and data.get("simple-lines") == "1"
-    assert data.get("alt-clamping") == "absolute" and data.get("alt-binding") == "vertex"
-    assert data.get("extrusion-height") == "0" and data.get("width") == "1.5"
-    symbol = layer.find("renderer-3d/symbol")
-    assert symbol is not None and symbol.get("material_type") == "simpleline"
-    material = symbol.find("material")
-    assert material is not None
-    assert (material.get("ambient") or "").split(",rgb:")[0] == "215,35,45,255"
-    for value in (0, -1, float("nan"), float("inf")):
-        with pytest.raises(ValueError, match="width"):
-            Line3DStyle(width_px=value)
-    with pytest.raises(ValueError, match="vector line"):
-        write_layered_qgz(
-            tmp_path / "invalid.qgz",
-            epsg=32649,
-            title="Invalid",
-            layers=[
-                QgzLayer(
-                    name="Point", source="p.gpkg", geometry="Point", line_3d_style=Line3DStyle()
-                )
-            ],
-        )
 
 
 @pytest.mark.parametrize("resampling", ["bilinear", "nearest"])
@@ -1048,14 +1005,6 @@ def test_saved_3d_composition_can_show_scenarios_without_showing_them_in_2d(tmp_
                 point_3d_style=Point3DStyle(),
             ),
             QgzLayer(
-                name="Scenario path | design assumption",
-                source="scouts.gpkg|layername=display_trace",
-                geometry="LineString",
-                visible=False,
-                visible_in_3d=True,
-                line_3d_style=Line3DStyle(),
-            ),
-            QgzLayer(
                 name="Native context body",
                 source="context.gpkg|layername=body",
                 geometry="MultiPolygon",
@@ -1086,10 +1035,9 @@ def test_saved_3d_composition_can_show_scenarios_without_showing_them_in_2d(tmp_
     assert scene.get("exaggeration") == "1"
     assert [node.get("id") for node in scene.findall("./layers/layer")] == [
         "Scenario collar | actual RL unknown_mining_pipeline",
-        "Scenario path | design assumption_mining_pipeline",
     ]
     rendered = root.findall("./projectlayers/maplayer/renderer-3d")
-    assert [node.get("type") for node in rendered] == ["vector", "vector", "vector"]
+    assert [node.get("type") for node in rendered] == ["vector", "vector"]
     assert all(
         node.get("alt-clamping") == "absolute"
         for node in root.findall("./projectlayers/maplayer/renderer-3d/symbol/data")

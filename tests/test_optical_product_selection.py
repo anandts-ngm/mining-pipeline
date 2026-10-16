@@ -19,6 +19,7 @@ from mining_pipeline.core.remote_sensing import (
     sentinel,
 )
 from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
+from mining_pipeline.core.remote_sensing.spectral_contract import require_spectral_processing
 from tests.helpers.aster import synthetic_scene
 from tests.helpers.landsat import _scene
 from tests.helpers.sentinel import _safe_zip
@@ -61,7 +62,12 @@ def test_selected_sentinel_products_do_not_open_unused_spectral_bands(tmp_path, 
     )
     assert not (output / "NDVI.tif").exists()
     for item in result.record.outputs:
-        sentinel._verify_output_contract(item, result.record)
+        require_spectral_processing(
+            item.scientific_contract,
+            input_quantities=("surface_reflectance",),
+            screened=item.product in sentinel.GEOLOGICAL_INDEX_PRODUCTS
+            or item.product == "UsablePixelMask",
+        )
 
 
 def test_landsat_requested_optical_bands_bind_only_required_assets_and_clip_geographic_aoi(

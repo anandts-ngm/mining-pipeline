@@ -624,13 +624,15 @@ class Phase01DataAudit(Phase):
         return entries
 
     def _raw_raster_entries(
-        self, ctx: RunContext, *, groups: set[str], category: str
+        self, ctx: RunContext, *, category: str, roles: frozenset[str] | None = None
     ) -> list[coverage.CoverageEntry]:
-        """Coverage entries for the registered raw rasters of one evidence-group set."""
+        """Coverage entries for the registered raw rasters, optionally of some register roles."""
 
         entries: list[coverage.CoverageEntry] = []
         for rec in sorted(ctx.register, key=lambda r: r.no):
-            if rec.file_type != "raster" or rec.evidence_group not in groups or rec.is_sidecar:
+            if rec.file_type != "raster" or rec.is_sidecar:
+                continue
+            if roles is not None and rec.processing_role not in roles:
                 continue
             working_copy = self._working_copy_path(ctx, rec)
             if not working_copy.exists():
@@ -662,14 +664,12 @@ class Phase01DataAudit(Phase):
         plan = (
             (
                 "dem_extent_index",
-                self._raw_raster_entries(ctx, groups={"02_DEM_ALOS_ASTERGDEM"}, category="dem"),
+                self._raw_raster_entries(ctx, category="dem", roles=_ELEVATION_ROLES),
             ),
             (
                 "satellite_scene_index",
                 self._raw_raster_entries(
-                    ctx,
-                    groups={"03_KOMPSAT2_MSC_L1G", "07_Basemap_Sentinel2_ASTER"},
-                    category="satellite-scene",
+                    ctx, category="satellite-scene", roles=_SATELLITE_SCENE_ROLES
                 ),
             ),
         )
@@ -744,11 +744,7 @@ class Phase01DataAudit(Phase):
             if isinstance(number, int):
                 gaps_by_no.setdefault(number, []).append(row)
 
-        entries = self._raw_raster_entries(
-            ctx,
-            groups={rec.evidence_group for rec in ctx.register},
-            category="registered-raster",
-        )
+        entries = self._raw_raster_entries(ctx, category="registered-raster")
         confidence_rows: list[dict[str, object]] = []
         gap_geoms: list[dict[str, object]] = []
         for entry in entries:
@@ -906,7 +902,7 @@ class Phase01DataAudit(Phase):
                     "filename": rec.filename,
                     "primary_phase": rec.primary_phase,
                     "data_confidence": _seed_confidence(rec),
-                    "evidence_role": _evidence_role(rec),
+                    "evidence_role": _evidence_role(rec, ctx.config.boundary.input_no),
                     "limitation_note": _limitation_note(rec),
                     "reviewer": "",
                     "date": "",
@@ -1241,9 +1237,28 @@ _DECISION_GROUPS = {
     "05_Geology_Mineral_Prospectivity",
 }
 
+#: Register roles of the elevation surfaces later phases can use. Retired PALSAR terrain and
+#: terrain held for review are registered too, but cannot answer whether usable terrain reaches
+#: the licence, so they stay out of the DEM coverage index.
+_ELEVATION_ROLES = frozenset({"dem-elevation"})
 
-def _evidence_role(rec: InputRecord) -> str:
-    if rec.no == 8:  # license boundary is administrative/decision context
+#: Register roles of satellite and aerial scenes and composites, as opposed to products derived
+#: from them.
+_SATELLITE_SCENE_ROLES = frozenset(
+    {
+        "basemap-clip",
+        "basemap-full",
+        "kompsat-band",
+        "landsat-scene",
+        "remote-sensing-composite",
+        "sentinel-composite",
+        "sentinel-lithology",
+    }
+)
+
+
+def _evidence_role(rec: InputRecord, boundary_input_no: int) -> str:
+    if rec.no == boundary_input_no:  # the licence boundary is administrative/decision context
         return "decision"
     if rec.evidence_group in _DECISION_GROUPS:
         return "decision"

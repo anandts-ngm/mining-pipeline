@@ -10,8 +10,8 @@ from rasterio.transform import from_origin
 from rasterio.warp import transform
 from shapely.geometry import Point, Polygon, box
 
-from mining_pipeline.core.spatial import crs, raster_writers, vector_io
-from mining_pipeline.core.terrain import dem, hydrology
+from mining_pipeline.core.spatial import raster_writers, vector_io
+from mining_pipeline.core.terrain import hydrology, stack
 from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
 
 
@@ -61,6 +61,41 @@ def _assert_metadata(path, bands=(1, 2)):
             assert calibration["certificate"] == f"band-{original}"
 
 
+def _warp(source, output, epsg):
+    """Warp a raster the way terrain staging and satellite mosaics do, through ``warp_source``."""
+
+    from rasterio.vrt import WarpedVRT
+    from rasterio.warp import Resampling, calculate_default_transform
+
+    target = f"EPSG:{epsg}"
+    with rasterio.open(source) as original:
+        grid, width, height = calculate_default_transform(
+            original.crs, target, original.width, original.height, *original.bounds
+        )
+        profile = dict(original.profile, crs=target, transform=grid, width=width, height=height)
+        with (
+            raster_writers.warp_source(original) as view,
+            WarpedVRT(
+                view,
+                crs=target,
+                transform=grid,
+                width=width,
+                height=height,
+                dtype="float64",
+                nodata=np.nan,
+                resampling=Resampling.nearest,
+            ) as warped,
+            rasterio.open(output, "w", **profile) as destination,
+        ):
+            raster_writers.copy_metadata(original, destination, grid_changed=True)
+            raster_writers.write_masked(
+                destination,
+                warped.read(masked=True),
+                dataset_mask=raster_writers.uses_dataset_mask(original),
+            )
+    return output
+
+
 def test_declared_projected_coordinates_near_origin_are_unchanged():
     frame = gpd.GeoDataFrame({"geometry": [Point(100, 10)]}, crs=3857)  # ty: ignore[no-matching-overload]
     assert vector_io.source_epsg(frame) == 3857
@@ -92,21 +127,17 @@ def test_geographic_transform_roundtrip():
     assert vector_io.to_target_crs(result, 4326).geometry.iloc[0].x == pytest.approx(111)
 
 
-@pytest.mark.parametrize("operation", ["clip", "reproject", "cog", "subset"])
+@pytest.mark.parametrize("operation", ["clip", "warp", "cog"])
 def test_raster_transforms_preserve_calibration_and_metadata(tmp_path, operation):
     source = _scaled(tmp_path / "source.tif")
     output = tmp_path / "output.tif"
     bands = (1, 2)
     if operation == "clip":
         raster_writers.clip_to_aoi_raster(source, output, box(500000, 5099880, 500120, 5100000))
-    elif operation == "reproject":
-        crs.reproject_raster(source, output, 32649, resampling="nearest")
-    elif operation == "cog":
-        raster_writers.write_cog(source, output, compress="DEFLATE")
+    elif operation == "warp":
+        _warp(source, output, 32649)
     else:
-        output = source
-        raster_writers.subset_cog_bands(output, [2, 1])
-        bands = (2, 1)
+        raster_writers.write_cog(source, output, compress="DEFLATE")
     _assert_metadata(output, bands)
     with rasterio.open(output) as ds:
         for index in ds.indexes:
@@ -130,10 +161,10 @@ def test_nodata_free_clip_preserves_valid_zero_and_masks_outside(tmp_path):
         assert band[0, 0] == 0
 
 
-def test_reproject_masks_uncovered_pixels_and_preserves_source_hole(tmp_path):
+def test_warp_masks_uncovered_pixels_and_preserves_source_hole(tmp_path):
     source = _scaled(tmp_path / "source.tif")
     output = tmp_path / "rotated.tif"
-    crs.reproject_raster(source, output, 3413, resampling="nearest")
+    _warp(source, output, 3413)
     with rasterio.open(output) as ds:
         assert np.ma.getmaskarray(ds.read(1, masked=True)).any()
         x, y = transform("EPSG:32649", ds.crs, [500045], [5099955])
@@ -151,38 +182,26 @@ def test_terrain_sampler_decodes_elevation_before_datum_offset(tmp_path, cache_b
     assert np.isnan(values[1])
 
 
-def test_dem_derivative_uses_physical_elevation(tmp_path):
+def test_terrain_stack_uses_physical_elevation_and_records_its_calibration(tmp_path):
     source = _scaled(tmp_path / "source.tif", mask=False, count=1)
     output = tmp_path / "slope.tif"
-    dem.derive_terrain(source, {"slope": output})
+    stack.write_terrain_stack(source, {"slope": output}, workers=1)
     with rasterio.open(output) as ds:
         assert ds.read(1)[3, 3] == pytest.approx(np.degrees(np.arctan(0.01)), rel=1e-6)
+        lineage = json.loads(ds.tags()["source_raster_contract"])
+        assert lineage["scales"] == [0.1]
+        assert lineage["offsets"] == [1001]
+        assert lineage["metadata"]["0"][""]["vertical_datum"] == "EGM96"
+        assert ds.units == ("degree",)
+        assert ds.scales == (1,)
 
 
-def test_reproject_retains_compound_vertical_crs_without_changing_heights(tmp_path):
-    from pyproj import CRS
-    from pyproj.crs import CompoundCRS
-
-    source = _scaled(tmp_path / "compound.tif", count=1, mask=False)
-    with rasterio.open(source, "r+") as ds:
-        ds.crs = CompoundCRS("UTM with EGM96 height", [CRS(32649), CRS(5773)]).to_wkt()
-    output = tmp_path / "warped.tif"
-    crs.reproject_raster(source, output, 32648, resampling="nearest")
-    with rasterio.open(output) as ds:
-        result_crs = CRS(ds.crs)
-        assert result_crs.is_compound
-        assert result_crs.sub_crs_list[0].to_epsg() == 32648
-        assert result_crs.sub_crs_list[1].to_epsg() == 5773
-        valid = ds.read(1, masked=True).compressed()
-        assert np.isin(valid, np.arange(12)).all()
-
-
-def test_explicit_mask_overrides_nodata_value_during_reproject(tmp_path):
+def test_explicit_mask_overrides_nodata_value_during_warp(tmp_path):
     source = _scaled(tmp_path / "source.tif", count=1)
     with rasterio.open(source, "r+") as ds:
         ds.nodata = 0
     output = tmp_path / "warped.tif"
-    crs.reproject_raster(source, output, 32649, resampling="nearest")
+    _warp(source, output, 32649)
     with rasterio.open(output) as ds:
         band = ds.read(1, masked=True)
         assert not band.mask[0, 0]
@@ -217,19 +236,6 @@ def test_hydrology_executable_receives_calibrated_elevations(tmp_path):
     assert seen == pytest.approx([1001.1])
 
 
-def test_derived_terrain_records_input_calibration_and_vertical_datum(tmp_path):
-    source = _scaled(tmp_path / "source.tif", mask=False, count=1)
-    output = tmp_path / "slope.tif"
-    dem.derive_terrain(source, {"slope": output})
-    with rasterio.open(output) as ds:
-        lineage = json.loads(ds.tags()["source_raster_contract"])
-        assert lineage["scales"] == [0.1]
-        assert lineage["offsets"] == [1001]
-        assert lineage["metadata"]["0"][""]["vertical_datum"] == "EGM96"
-        assert ds.units == ("degree",)
-        assert ds.scales == (1,)
-
-
 def test_declared_feet_converted_before_metre_terrain_offset(tmp_path):
     source = _scaled(tmp_path / "feet.tif", count=1, mask=False)
     with rasterio.open(source, "r+") as ds:
@@ -262,7 +268,7 @@ def test_hydrology_keeps_bounded_failure_diagnostics_and_restores_sdk(tmp_path, 
     assert sdk.default_callback is print
 
 
-@pytest.mark.parametrize("operation", ["clip", "reproject"])
+@pytest.mark.parametrize("operation", ["clip", "warp"])
 def test_changed_raster_grid_archives_pixel_geolocation_and_statistics(tmp_path, operation):
     source = _scaled(tmp_path / "source.tif", count=1)
     with rasterio.open(source, "r+") as ds:
@@ -272,7 +278,7 @@ def test_changed_raster_grid_archives_pixel_geolocation_and_statistics(tmp_path,
     if operation == "clip":
         raster_writers.clip_to_aoi_raster(source, output, box(500020, 5099900, 500100, 5099980))
     else:
-        crs.reproject_raster(source, output, 32648)
+        _warp(source, output, 32648)
     with rasterio.open(output) as ds:
         assert not ds.tags(ns="GEOLOCATION")
         assert "STATISTICS_MAXIMUM" not in ds.tags(1)

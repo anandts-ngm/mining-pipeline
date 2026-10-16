@@ -109,24 +109,20 @@ def test_curvature_of_quadratic_surface_with_missing_neighbors():
         np.testing.assert_allclose(actual[valid], expected[valid], atol=5e-7)
 
 
-@pytest.mark.parametrize("kind", ["regional", "stack"])
-def test_dark_hillshade_zero_survives_public_writers(kind, tmp_path):
+def test_dark_hillshade_zero_survives_the_terrain_stack_writer(tmp_path):
     values = np.broadcast_to(-20.0 * np.arange(32), (32, 32)).copy()
     valid = np.ones(values.shape, dtype=bool)
     valid[10:12, 10:12] = False
     source = _raster(tmp_path / "dem.tif", values, valid=valid)
     shade = tmp_path / "hillshade.tif"
-    if kind == "regional":
-        dem.derive_terrain(source, {"hillshade": shade})
-    else:
-        destinations = {
-            key: tmp_path / f"{key}.tif"
-            for key in stack.terrain_stack_keys(azimuths=(315.0,), lrm_radii_m=(2.0,))
-        }
-        destinations["hillshade_315"] = shade
-        stack.write_terrain_stack(
-            source, destinations, azimuths=(315.0,), lrm_radii_m=(2.0,), workers=1
-        )
+    destinations = {
+        key: tmp_path / f"{key}.tif"
+        for key in stack.terrain_stack_keys(azimuths=(315.0,), lrm_radii_m=(2.0,))
+    }
+    destinations["hillshade_315"] = shade
+    stack.write_terrain_stack(
+        source, destinations, azimuths=(315.0,), lrm_radii_m=(2.0,), workers=1
+    )
     with rasterio.open(shade) as reader:
         band = reader.read(1, masked=True)
         expected = _support(valid, 1)
@@ -140,58 +136,6 @@ def test_no_supported_terrain_is_not_fabricated(shape):
     values = np.full(shape, np.nan) if shape == (7, 7) else np.ones(shape)
     for result in (dem.slope_degrees(values, 1, 1), dem.hillshade(values, 1, 1)):
         assert np.ma.getmaskarray(np.ma.masked_invalid(result)).all()
-
-
-def _d8_oracle(values):
-    cells = {
-        tuple(index): float(values[tuple(index)]) for index in np.argwhere(np.isfinite(values))
-    }
-    receivers = {}
-    for (row, col), height in cells.items():
-        downhill = []
-        for (r, c), neighbor in cells.items():
-            if max(abs(r - row), abs(c - col)) == 1 and neighbor < height:
-                downhill.append(((height - neighbor) / math.hypot(r - row, c - col), (r, c)))
-        receivers[row, col] = max(downhill, key=lambda item: item[0])[1] if downhill else None
-    counts = dict.fromkeys(cells, 0)
-    for cell in cells:
-        while cell is not None:
-            counts[cell] += 1
-            cell = receivers[cell]
-    return counts, receivers
-
-
-@pytest.mark.parametrize("seed", [3, 7, 23])
-def test_d8_counts_only_observed_cells_and_conserves_outlet_mass(seed):
-    values = np.random.default_rng(seed).uniform(0, 100, (7, 8))
-    values[3, :] = np.nan
-    values[5, 5] = np.inf
-    expected, receivers = _d8_oracle(values)
-    actual = np.ma.masked_invalid(dem.flow_accumulation_d8(values))
-    np.testing.assert_array_equal(~np.ma.getmaskarray(actual), np.isfinite(values))
-    for cell, count in expected.items():
-        assert actual[cell] == count
-    assert sum(actual[cell] for cell, receiver in receivers.items() if receiver is None) == len(
-        expected
-    )
-
-
-def test_public_d8_is_unfilled_and_labels_unknown_catchment_support(tmp_path):
-    values = np.random.default_rng(11).uniform(0, 100, (9, 11))
-    valid = np.ones(values.shape, dtype=bool)
-    valid[3:5, 4:7] = False
-    source = _raster(tmp_path / "dem.tif", values, valid=valid)
-    path = tmp_path / "flow.tif"
-    written, _ = dem.derive_terrain(source, {"flow": path})
-    assert path in written
-    expected, _ = _d8_oracle(np.where(valid, values, np.nan))
-    with rasterio.open(path) as reader:
-        actual = reader.read(1, masked=True)
-        np.testing.assert_array_equal(~np.ma.getmaskarray(actual), valid)
-        for cell, count in expected.items():
-            assert actual[cell] == count
-        assert reader.tags()["flow_domain"] == "finite_observed_cells"
-        assert reader.tags()["catchment_completeness"] == "unknown"
 
 
 def test_terrain_stack_is_invariant_to_tiling_with_holes_and_worker_count(tmp_path):

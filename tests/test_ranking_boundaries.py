@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 import sys
@@ -10,101 +9,10 @@ import sys
 import numpy as np
 import pandas as pd
 import pytest
-import rasterio
-from rasterio.transform import from_origin
 
 from mining_pipeline.core.geology.geological_model import grow_by_one_cell
 from mining_pipeline.core.interpretation import target_geometry
 from mining_pipeline.core.remote_sensing import sentinel
-from tests.helpers.rasters import write_raster as _write_test_raster
-from tests.helpers.sentinel import declared_product
-
-EPSG = 32647
-TRANSFORM = from_origin(300_000, 5_100_000, 10, 10)
-
-
-def _raster(path, values, *, transform=TRANSFORM):
-    data = np.asarray(values, dtype="float32")
-    if data.ndim == 2:
-        data = data[np.newaxis]
-    _write_test_raster(
-        path,
-        width=data.shape[2],
-        height=data.shape[1],
-        count=data.shape[0],
-        dtype="float32",
-        crs=f"EPSG:{EPSG}",
-        transform=transform,
-        nodata=-9999.0,
-        values=np.where(np.isfinite(data), data, -9999.0),
-    )
-    return path
-
-
-def _bind_sentinel_fixture(phase, index, mask):
-    source = index.parent / "synthetic_source.zip"
-    source.write_bytes(b"synthetic source identity; not a real SAFE archive")
-    acquisition = sentinel.SentinelSafeSource(
-        archive=source,
-        metadata_member="synthetic/MTD_MSIL2A.xml",
-        band_members={band: f"synthetic/{band}.jp2" for band in sentinel.REQUIRED_BANDS},
-        quantification_value=10000,
-        additive_offsets=dict.fromkeys(sentinel.SPECTRAL_BANDS, 0.0),
-    )
-    with rasterio.open(index) as reader:
-        grids = {
-            band: {"crs_wkt": reader.crs.to_wkt(), "delivered_resolution": list(reader.res)}
-            for band in sentinel.REQUIRED_BANDS
-        }
-    identities = []
-    for product, path in (
-        ("LithologyIndex_B11B12_B08B11_B04B03", index),
-        ("UsablePixelMask", mask),
-    ):
-        identities.append(
-            declared_product(
-                product,
-                path,
-                acquisition,
-                hashlib.sha256(source.read_bytes()).hexdigest(),
-                epsg=EPSG,
-                resolution=10,
-                grids=grids,
-            )
-        )
-    with rasterio.open(mask) as mask_reader:
-        valid_pixel_count = int(np.count_nonzero(mask_reader.read(1) == 1))
-    record = sentinel.SentinelProcessingRecord(
-        source_run_id="synthetic-source",
-        processing_run_id="synthetic-processing",
-        source_path=source.name,
-        source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
-        source_size_bytes=source.stat().st_size,
-        metadata_member="synthetic/MTD_MSIL2A.xml",
-        band_members={band: f"synthetic/{band}.jp2" for band in sentinel.REQUIRED_BANDS},
-        quantification_value=10000,
-        additive_offsets=dict.fromkeys(sentinel.SPECTRAL_BANDS, 0),
-        target_epsg=EPSG,
-        target_resolution_m=10,
-        clip_buffer_m=0,
-        valid_pixel_count=valid_pixel_count,
-        source_grid_metadata=grids,
-        outputs=tuple(identities),
-    )
-    record_path = index.with_suffix(".json")
-    record_path.write_text(record.model_dump_json(), encoding="utf-8")
-    phase._sentinel_usable_masks[index] = mask
-    phase._sentinel_scene_products[index] = sentinel.SentinelSceneProducts(
-        products={
-            "LithologyIndex_B11B12_B08B11_B04B03": index,
-            "UsablePixelMask": mask,
-        },
-        record_path=record_path,
-        source_sha256=record.source_sha256,
-        metadata_member=record.metadata_member,
-        band_members=record.band_members,
-        record_sha256=hashlib.sha256(record_path.read_bytes()).hexdigest(),
-    )
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2])

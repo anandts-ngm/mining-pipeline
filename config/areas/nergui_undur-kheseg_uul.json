@@ -10,11 +10,6 @@
     "The area's own sampling workbook has an empty Master Sample ID column on its soil sheet - 832 rows with no identifiers - so phases 08 and 09 read the licence-wide journal instead. The area workbook should be repaired or withdrawn.",
     "Portable-XRF readings were recovered from three zipped instrument backups; their concentration scale is undocumented and is retained, not converted."
   ],
-  "aster_processing": {
-    "spectral_backend": "auto",
-    "gpu_memory_budget_bytes": 67108864,
-    "gpu_device_ordinal": 0
-  },
   "paths": {
     "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
     "phase06_capture_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/01. QField Source Packages/02. Field Returns/Kheseg Uul",

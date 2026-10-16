@@ -415,10 +415,18 @@ def test_model_fills_the_block_and_checks_the_holes(built):
     assert {key for key, _p in model.surfaces} >= {"gpJ"}
     loaded = gm.load_geological_model(out, "XV_Test")
     assert loaded is not None and [u.key for u in loaded.units] == ["Q4", "gpJ", "D2"]
-    lookup = gm.unit_lookup(loaded)
-    inside, outside = lookup([600_600.0, 600_150.0], [5_000_600.0, 5_000_150.0], [800.0, 800.0])
-    assert inside is not None and inside.code == "γπJ"
-    assert outside is not None and outside.code == "D₂"
+    voxels = gm.unit_grid_of(loaded)
+    assert voxels is not None
+    grid, origin, cell = voxels
+
+    def unit_code(easting, northing, elevation):
+        column = int((easting - origin[0]) // cell)
+        row = int((northing - origin[1]) // cell)
+        layer = int((elevation - origin[2]) // cell)
+        return loaded.units[int(grid[layer, row, column])].code
+
+    assert unit_code(600_600.0, 5_000_600.0, 800.0) == "γπJ"
+    assert unit_code(600_150.0, 5_000_150.0, 800.0) == "D₂"
     meshes = gm.scene_meshes(loaded)
     assert any(m["name"].startswith("γπJ") and len(m["vertices"]) > 10 for m in meshes)
     assert gm.load_geological_model(out, "nobody") is None

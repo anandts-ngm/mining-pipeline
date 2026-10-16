@@ -8,18 +8,31 @@ the drone photogrammetry pipeline with the same keys, and only adopted here.
 from __future__ import annotations
 
 import math
+import os
 import tempfile
 from collections.abc import Iterator
 from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
 
-from mining_pipeline.core.spatial import raster_writers, vrt_mosaic
+from mining_pipeline.core.spatial import raster_writers
 from mining_pipeline.core.terrain import dem
 
 
 class TerrainStackError(ValueError):
     """A terrain stack request the source or grid cannot satisfy."""
+
+
+def _worker_count(requested: int | None = None) -> int:
+    """Processes to use for per-window work, leaving the machine usable.
+
+    The windows are independent, so they scale until disk becomes the limit. Two cores are held
+    back because these runs share a machine with whatever else is reading the same sources.
+    """
+
+    if requested is not None and requested > 0:
+        return requested
+    return max(1, min(16, (os.cpu_count() or 2) - 2))
 
 
 def _apply_tiling(profile: dict[str, Any], width: int, height: int, *, size: int = 512) -> None:
@@ -290,7 +303,7 @@ def write_terrain_stack(
         jobs = [
             ((w.col_off + column0, w.row_off + row0, w.width, w.height), *shared) for w in windows
         ]
-        pool_size = min(vrt_mosaic.worker_count(workers), max(1, len(jobs)))
+        pool_size = min(_worker_count(workers), max(1, len(jobs)))
         from mining_pipeline.core.resource_budget import memory_limited_workers
 
         largest = max((int(w.width) + 2 * halo) * (int(w.height) + 2 * halo) for w in windows)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from mining_pipeline.core.terrain import dem
+from mining_pipeline.core.terrain import dem, stack
 from tests.helpers.rasters import write_raster
 
 
@@ -35,18 +35,6 @@ def test_aspect_flat_is_negative_one():
     assert np.allclose(aspect, -1.0)
 
 
-def test_flow_accumulation_drains_downhill():
-    rows, cols = 10, 10
-    # higher at the top, lower at the bottom -> every column drains straight down
-    z = np.fromfunction(lambda r, c: rows - r, (rows, cols), dtype="float64")
-    acc = dem.flow_accumulation_d8(z)
-    assert acc.shape == (rows, cols)
-    assert acc.dtype == np.float32
-    assert acc.min() >= 1.0
-    # the bottom of each column collects all cells above it
-    assert acc.max() >= rows
-
-
 def test_tri_flat_is_zero_and_responds_to_relief():
     flat = np.full((8, 8), 5.0)
     assert np.allclose(dem.terrain_ruggedness_index(flat), 0.0)
@@ -62,7 +50,7 @@ def test_curvature_flat_is_zero():
     assert np.allclose(prof, 0.0) and np.allclose(plan, 0.0)
 
 
-def test_derive_terrain_remasks_nodata(tmp_path):
+def test_terrain_stack_remasks_nodata(tmp_path):
     """A DEM block flagged nodata must stay nodata on slope (float) and hillshade (uint8)."""
     import rasterio
     from rasterio.transform import from_origin
@@ -84,11 +72,11 @@ def test_derive_terrain_remasks_nodata(tmp_path):
         nodata=sentinel,
     )
 
-    outs = {"slope": tmp_path / "slope.tif", "hillshade": tmp_path / "hillshade.tif"}
-    written, skipped = dem.derive_terrain(dem_path, outs)
-    assert len(written) == 2 and not skipped
+    outs = {"slope": tmp_path / "slope.tif", "hillshade_315": tmp_path / "hillshade.tif"}
+    written = stack.write_terrain_stack(dem_path, outs, workers=1)
+    assert len(written) == 2
 
-    for key in ("slope", "hillshade"):
+    for key in outs:
         with rasterio.open(outs[key]) as ds:
             band = ds.read(1, masked=True)
             assert band.mask[masked_idx].all(), f"{key} did not re-mask the nodata block"

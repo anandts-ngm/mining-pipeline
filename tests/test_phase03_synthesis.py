@@ -364,13 +364,21 @@ def test_phase03_xlsx_ingest_mongolian_dms(raw_archive):
     assert (coords["x"].abs() < 1e7).all() and (coords["y"].abs() < 1e7).all()
 
 
-def test_phase03_occurrence_register_populated_from_68(raw_archive):
+@pytest.mark.parametrize("epsg", [32647, 32646])
+def test_phase03_occurrence_register_populated_from_68(raw_archive, epsg):
     """#68 source attributes are preserved into the occurrence registers (not discarded): the
     Mineral_Occurrences_Register carries name/commodity/coords, and unmapped columns (e.g. rock)
-    survive in the cross-reference note."""
+    survive in the cross-reference note. Coordinate columns name the project's own CRS."""
     import openpyxl as pyxl
 
     config, register, _raw = raw_archive
+    config = config.model_copy(
+        update={
+            "crs": config.crs.model_copy(
+                update={"target_epsg": epsg, "target_name": f"WGS 84 / UTM EPSG:{epsg}"}
+            )
+        }
+    )
     ctx = _ctx(config, register)
     _prepare_source_phases(ctx)
 
@@ -405,7 +413,20 @@ def test_phase03_occurrence_register_populated_from_68(raw_archive):
     assert int(str(by_name["OccA"][header.index("source_raw_input_no")])) == 68
     assert by_name["OccA"][header.index("validation_status")] == "Historical only"
     # eastings are metre-scale UTM, not lon/lat degrees
-    assert float(str(by_name["OccA"][header.index("easting_32647")])) > 1000
+    assert float(str(by_name["OccA"][header.index(f"easting_{epsg}")])) > 1000
+    assert f"northing_{epsg}" in header
+    if epsg != 32647:
+        assert "easting_32647" not in header
+
+    coordinate_log = next(
+        (pdir / "07_Occurrence_Register_and_Coordinate_QAQC").glob(
+            "*Occurrence_Coordinate_QAQC_Log*.xlsx"
+        )
+    )
+    coordinate_sheet = openpyxl.load_workbook(coordinate_log).active
+    assert coordinate_sheet is not None
+    coordinate_header = next(coordinate_sheet.iter_rows(values_only=True))
+    assert f"reprojected_epsg{epsg}" in coordinate_header
 
     # the unmapped 'rock' column is preserved verbatim in the cross-reference note
     xref_files = list(

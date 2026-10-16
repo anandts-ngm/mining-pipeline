@@ -279,11 +279,6 @@ def test_sources_are_joined_on_the_declared_report_and_hole_identity(tmp_path):
         ("section", 1),
     }
     assert hw.scene_overlays(None, bounds) == [] and hw.scene_drillholes(None, bounds) == []
-    near = hw.nearest_holes(loaded, [685_050.0, 600_000.0], [5_453_150.0, 5_000_000.0])
-    assert (
-        near[0][0] == "C01" and near[0][1] == pytest.approx(70.7, abs=0.1) and near[0][2] == 305.9
-    )
-    assert near[1] is None
     from mining_pipeline.core.drilling.register_readers import hole_number
 
     assert (

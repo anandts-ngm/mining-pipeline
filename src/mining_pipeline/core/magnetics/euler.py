@@ -261,24 +261,3 @@ def depths_near_picks(solutions, picks, *, radius_m: float = 200.0):
                 }
             )
     return pd.DataFrame(rows)
-
-
-def reference_ground(frame, terrain_of):
-    """Refresh ground-dependent values without changing the saved Euler source solution."""
-    result = frame.copy()
-    if "source_elevation_m" not in result:
-        if {"plane_elevation_m", "depth_below_plane_m"} <= set(result):
-            result["source_elevation_m"] = (
-                result["plane_elevation_m"] - result["depth_below_plane_m"]
-            )
-        else:
-            result["source_elevation_m"] = np.nan
-    ground = terrain_of(result["easting"].to_numpy(float), result["northing"].to_numpy(float))
-    result["ground_elevation_m"] = ground
-    result["depth_below_ground_m"] = ground - result["source_elevation_m"].to_numpy(float)
-    result["terrain_depth_supported"] = np.isfinite(result["depth_below_ground_m"])
-    result["terrain_reference_basis"] = np.where(
-        np.isfinite(ground), "current_dem_at_retained_source_position", "unknown_ground"
-    )
-    result["solution_selection_basis"] = "retained_previous_screening"
-    return result

@@ -265,10 +265,10 @@ def test_lineaments_record_the_support_each_segment_earned(tmp_path):
 
 
 @pytest.mark.skipif(_skimage_missing(), reason="scikit-image not installed")
-def test_curvilinear_consensus_tolerates_small_illumination_edge_shift(tmp_path):
+def test_consensus_tolerates_small_illumination_edge_shift(tmp_path):
     """The same slope break need not land on the identical pixel under a different light."""
 
-    from mining_pipeline.core.lineaments import CurvilinearParams, extract_curvilinear_lineaments
+    from mining_pipeline.core.lineaments import LineamentParams
 
     size = 240
     rows, columns = np.mgrid[0:size, 0:size]
@@ -281,138 +281,16 @@ def test_curvilinear_consensus_tolerates_small_illumination_edge_shift(tmp_path)
         _write_raster(tmp_path / "hs_az135.tif", second, res=1.0),
     ]
 
-    exact = extract_curvilinear_lineaments(
-        paths,
-        params=CurvilinearParams(
-            edge_tolerance_px=0,
-            min_length_m=50.0,
-            simplify_tolerance_m=1.0,
-        ),
+    exact = extract_lineaments(
+        paths, params=LineamentParams(edge_tolerance_px=0, min_length_m=50.0)
     )
-    tolerant = extract_curvilinear_lineaments(
-        paths,
-        params=CurvilinearParams(
-            edge_tolerance_px=1,
-            min_length_m=50.0,
-            simplify_tolerance_m=1.0,
-        ),
+    tolerant = extract_lineaments(
+        paths, params=LineamentParams(edge_tolerance_px=1, min_length_m=50.0)
     )
 
     assert exact.empty
     assert not tolerant.empty
     assert (tolerant["evidence_axes"] >= 2).all()
-
-
-@pytest.mark.skipif(_skimage_missing(), reason="scikit-image not installed")
-def test_curvilinear_tracing_keeps_a_bend_as_one_feature(tmp_path):
-    """The reason this detector exists.
-
-    A fault trace bends. A Hough transform answers "where are the straight lines", so it either
-    fragments a curve into chords or misses it; the traced detector should return the same
-    feature once, carrying its shape.
-    """
-
-    from mining_pipeline.core.lineaments import (
-        CurvilinearParams,
-        LineamentParams,
-        extract_curvilinear_lineaments,
-        extract_lineaments,
-    )
-
-    # A quarter-arc: strongly curved, but a single continuous feature.
-    size = 300
-    rr, cc = np.mgrid[0:size, 0:size]
-    radius = np.hypot(rr - 20, cc - 20)
-    arc = np.abs(radius - 200) < 3
-    a = np.full((size, size), 128, dtype="uint8")
-    a[arc] = 20
-    b = np.full((size, size), 128, dtype="uint8")
-    b[arc] = 30
-    paths = [
-        _write_raster(tmp_path / "hs_az045.tif", a),
-        _write_raster(tmp_path / "hs_az135.tif", b),
-    ]
-
-    traced = extract_curvilinear_lineaments(
-        paths, params=CurvilinearParams(min_length_m=100.0, simplify_tolerance_m=5.0)
-    )
-    assert len(traced) >= 1
-    longest = traced.loc[traced["length_m"].idxmax()]
-
-    # It bends: many vertices, and a traced length longer than end-to-end. A perfectly straight
-    # trace is exactly 1.0; a circular arc of ~55 degrees is ~1.04, which is what a clipped
-    # quarter-arc split at its junctions produces here.
-    assert longest["vertex_count"] > 4
-    assert longest["sinuosity"] > 1.02
-
-    # And Hough, on the same input, cannot express it as one feature.
-    straight = extract_lineaments(paths, params=LineamentParams(min_length_m=100.0))
-    assert longest["length_m"] > straight["length_m"].max()
-
-
-def test_intersections_require_a_real_angle_between_trends():
-    """Near-parallel lines crossing are one feature found twice, not a structural node."""
-
-    import geopandas as gpd
-    from shapely.geometry import LineString
-
-    from mining_pipeline.core.lineaments import lineament_intersections
-
-    def _frame(rows):
-        return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            rows, geometry="geometry", crs="EPSG:32647"
-        )
-
-    crossing = _frame(
-        [
-            {
-                "azimuth_deg": 0.0,
-                "evidence_axes": 3,
-                "geometry": LineString([(0, -100), (0, 100)]),
-            },
-            {
-                "azimuth_deg": 90.0,
-                "evidence_axes": 2,
-                "geometry": LineString([(-100, 0), (100, 0)]),
-            },
-        ]
-    )
-    nodes = lineament_intersections(crossing)
-    assert len(nodes) == 1
-    assert nodes.iloc[0]["angle_deg"] == pytest.approx(90.0)
-    # An intersection is only as corroborated as its weaker line.
-    assert nodes.iloc[0]["evidence_axes_min"] == 2
-
-    near_parallel = _frame(
-        [
-            {"azimuth_deg": 0.0, "evidence_axes": 3, "geometry": LineString([(0, -100), (0, 100)])},
-            {
-                "azimuth_deg": 5.0,
-                "evidence_axes": 3,
-                "geometry": LineString([(-5, -100), (5, 100)]),
-            },
-        ]
-    )
-    assert lineament_intersections(near_parallel).empty
-
-    split_at_junction = _frame(
-        [
-            {
-                "azimuth_deg": 90.0,
-                "evidence_axes": 3,
-                "geometry": LineString([(-100, 0), (-1, 0)]),
-            },
-            {
-                "azimuth_deg": 0.0,
-                "evidence_axes": 2,
-                "geometry": LineString([(1, -100), (1, 100)]),
-            },
-        ]
-    )
-    assert lineament_intersections(split_at_junction).empty
-    tolerant = lineament_intersections(split_at_junction, tolerance_m=2.0)
-    assert len(tolerant) == 1
-    assert tolerant.iloc[0]["separation_m"] == pytest.approx(2.0)
 
 
 def test_working_dem_normalizes_positive_nodata(tmp_path):

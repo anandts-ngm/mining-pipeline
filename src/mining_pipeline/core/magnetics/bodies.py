@@ -1296,25 +1296,6 @@ def terrain_sampler(
     )
 
 
-def campaign_dem_vertical_offset(deliverables: Path) -> float:
-    """The DEM datum offset the campaign inverted with, from its manifest (0 when unrecorded)."""
-
-    for manifest_path in sorted(
-        Path(deliverables).glob("*_Phase11_Magnetic_Campaign_Manifest_v01.json")
-    ):
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except OSError, json.JSONDecodeError:
-            continue
-        for section in ("settings", "metrics"):
-            block = manifest.get(section)
-            if isinstance(block, dict):
-                value = block.get("dem_vertical_offset_m")
-                if isinstance(value, int | float) and math.isfinite(float(value)):
-                    return float(value)
-    return 0.0
-
-
 def scope_metadata(scope_dir: Path) -> dict:
     """The inversion metadata written beside a scope's models, or an empty dict."""
 

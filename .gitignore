@@ -1,5 +1,5 @@
 # ---- Project data & generated outputs (NEVER commit raw data or deliverables) ----
-# Keep this denylist aligned with src/buduunkhad/repository_policy.py, which is
+# Keep this denylist aligned with tests/repository_policy.py, which is
 # the authoritative streamed policy check exercised by tests and CI.
 data/
 raw/
@@ -105,7 +105,6 @@ artifacts/
 *.pptm
 *.pptx
 SHA-256_Checksum_Register.csv
-!config/*.csv          # keep the curated input register under version control
 
 # ---- AI runtime, confidential evaluation, and local secrets ----
 .env

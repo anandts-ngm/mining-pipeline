@@ -101,10 +101,14 @@ _ID_TOKENS = {name: token for name, _geometry, token in EVIDENCE_LAYERS}
 _SUPPORT_ALTERATION_LAYER = "mapped_alteration_polygon"
 _ID_TOKENS[_SUPPORT_ALTERATION_LAYER] = "ALT"
 
-# The layer the validated #68 mineralized points are ingested into.
+# The layer the validated mineralized points are ingested into.
 _MINERALIZED_LAYER = "mineralized_points_point"
 
-# Column aliases used to map the #68 register's source attributes into the occurrence registers.
+#: Register role of a tabulated mineralized-point register (one located occurrence per row) that
+#: Phase 03 ingests as validated historical occurrences.
+_MINERALIZED_POINT_ROLE = "mineralized-point-register"
+
+# Column aliases used to map the point register's source attributes into the occurrence registers.
 # Includes the real Mongolian headers (Цэгийн дугаар = point id, Агуулга/элемент = content/element)
 # alongside English fallbacks; matched case-insensitively. Coordinate columns are consumed by the
 # geometry, and everything not otherwise mapped is preserved verbatim in the cross-reference note.
@@ -161,20 +165,36 @@ SCORING_CRITERIA: list[tuple[str, int]] = [
 
 # ---- register column schemas ----------------------------------------------- #
 
-_OCCURRENCE_REGISTER_COLUMNS = [
-    "feature_id",
-    "occurrence_name",
-    "commodity",
-    "easting_32647",
-    "northing_32647",
-    "source_scale",
-    "source_raw_input_no",
-    "source_raw_filename",
-    "validation_status",
-    "confidence",
-    "limitation",
-    "reviewer",
-]
+
+def _easting_column(epsg: int) -> str:
+    return f"easting_{epsg}"
+
+
+def _northing_column(epsg: int) -> str:
+    return f"northing_{epsg}"
+
+
+def _reprojected_column(epsg: int) -> str:
+    return f"reprojected_epsg{epsg}"
+
+
+def _occurrence_register_columns(epsg: int) -> list[str]:
+    return [
+        "feature_id",
+        "occurrence_name",
+        "commodity",
+        _easting_column(epsg),
+        _northing_column(epsg),
+        "source_scale",
+        "source_raw_input_no",
+        "source_raw_filename",
+        "validation_status",
+        "confidence",
+        "limitation",
+        "reviewer",
+    ]
+
+
 _OCCURRENCE_XREF_COLUMNS = [
     "feature_id",
     "in_66_text",
@@ -186,31 +206,40 @@ _OCCURRENCE_XREF_COLUMNS = [
     "confidence_flag",
     "note",
 ]
-_COORDINATE_QAQC_COLUMNS = [
-    "feature_id",
-    "raw_lon_lat_or_xy",
-    "detected_crs",
-    "reprojected_epsg32647",
-    "in_license_or_buffer",
-    "duplicate_check",
-    "decision",
-    "note",
-]
-# Step 7A (methodology v8/v9) — 25 km near-occurrence coverage check register.
-_STEP7A_COVERAGE_COLUMNS = [
-    "feature_id",
-    "occurrence_name",
-    "commodity",
-    "easting_32647",
-    "northing_32647",
-    "distance_to_boundary_km",
-    "within_20km",
-    "within_25km",
-    "covered_by_ring",
-    "source_raw_input_no",
-    "validation_status",
-    "note",
-]
+
+
+def _coordinate_qaqc_columns(epsg: int) -> list[str]:
+    return [
+        "feature_id",
+        "raw_lon_lat_or_xy",
+        "detected_crs",
+        _reprojected_column(epsg),
+        "in_license_or_buffer",
+        "duplicate_check",
+        "decision",
+        "note",
+    ]
+
+
+def _step7a_coverage_columns(epsg: int) -> list[str]:
+    """Step 7A (methodology v8/v9) 25 km near-occurrence coverage check register."""
+
+    return [
+        "feature_id",
+        "occurrence_name",
+        "commodity",
+        _easting_column(epsg),
+        _northing_column(epsg),
+        "distance_to_boundary_km",
+        "within_20km",
+        "within_25km",
+        "covered_by_ring",
+        "source_raw_input_no",
+        "validation_status",
+        "note",
+    ]
+
+
 _EVIDENCE_TABLE_COLUMNS = [
     "candidate_model",
     "preliminary_confidence",
@@ -363,9 +392,9 @@ class Phase03GeologySynthesis(Phase):
 
     def execute(self, ctx: RunContext, result: PhaseResult) -> None:
         pdir = ctx.phase_dir(self.id)
-        # The evidence GPKG schema is created first (the #68 ingest appends into it), and #68 is
-        # ingested BEFORE the registers are emitted so the occurrence registers are populated
-        # from the ingested points rather than shipped as empty templates.
+        # The evidence GPKG schema is created first (the point-register ingest appends into it),
+        # and the point register is ingested BEFORE the registers are emitted so the occurrence
+        # registers are populated from the ingested points rather than shipped as empty templates.
         evidence_path = self._emit_evidence_schema(ctx, pdir, result)
         # Buduunkhad's IDs predate the other areas and keep its BUD prefix.
         self._ledger = EvidenceLedger(
@@ -511,7 +540,7 @@ class Phase03GeologySynthesis(Phase):
         vector_io.write_layer(rings, buffer_path, layer="cmcs_mrpam_buffer")
         result.add_output(buffer_path)
 
-        # populate the evidence GPKG's buffer + license_boundary layers (schema-aligned, 32647)
+        # populate the evidence GPKG's buffer + license_boundary layers (schema-aligned, target CRS)
         self._admit(
             evidence_path,
             _CMCS_BUFFER_LAYER,
@@ -553,21 +582,42 @@ class Phase03GeologySynthesis(Phase):
         result.add_output(buf25_path)
 
     # ------------------------------------------------------------------ #
-    # Step 5 — #68 mineralized-point XLSX -> validated points
+    # Step 5 — mineralized-point register XLSX -> validated points
     # ------------------------------------------------------------------ #
 
     def _ingest_mineralized_points(
         self, ctx: RunContext, pdir: Path, evidence_path: Path, result: PhaseResult
     ) -> None:
         cfg = ctx.config
-        try:
-            rec = ctx.record_by_no(68)
-        except KeyError:
-            self._notes.append("#68 mineralized-point XLSX not in register; skipped")
+        registered = [
+            record
+            for record in ctx.register
+            if record.processing_role == _MINERALIZED_POINT_ROLE and not record.is_sidecar
+        ]
+        owned = {record.no for record in self.records(ctx)}
+        candidates = [record for record in registered if record.no in owned]
+        if not registered:
+            self._notes.append(
+                f"No input has the {_MINERALIZED_POINT_ROLE} role in the register; "
+                "mineralized-point ingest skipped"
+            )
             return
-        if rec.no not in {record.no for record in self.records(ctx)}:
-            self._notes.append("#68 not assigned to Phase 03 by the input binding; skipped")
+        if not candidates:
+            numbers = ", ".join(f"#{record.no}" for record in registered)
+            self._notes.append(
+                f"Mineralized-point register {numbers} not assigned to Phase 03 by the input "
+                "binding; skipped"
+            )
             return
+        if len(candidates) > 1:
+            # The occurrence, coordinate and coverage registers describe one source table.
+            numbers = ", ".join(f"#{record.no}" for record in candidates)
+            self._notes.append(
+                f"Several mineralized-point registers ({numbers}) are assigned to Phase 03; "
+                "only one per area is supported, so none was ingested"
+            )
+            return
+        rec = candidates[0]
         wc = ctx.phase_dir("00") / rec.evidence_group / rec.filename
         ingest = vector_io.xlsx_points_with_provenance(
             wc,
@@ -577,7 +627,7 @@ class Phase03GeologySynthesis(Phase):
         )
         if ingest is None:
             self._notes.append(
-                f"#68 XLSX ingest skipped (missing working copy or no detectable coordinate "
+                f"#{rec.no} XLSX ingest skipped (missing working copy or no detectable coordinate "
                 f"columns): {rec.filename}"
             )
             return
@@ -585,8 +635,8 @@ class Phase03GeologySynthesis(Phase):
         self._point_ingest = ingest
 
         # The evidence GPKG keeps its fixed 14-column shared schema (geometry-only in), but the
-        # #68 source attributes (occurrence id, commodity, rock, mineralization, ...) are preserved
-        # into the occurrence registers rather than discarded.
+        # point register's source attributes (occurrence id, commodity, rock, mineralization, ...)
+        # are preserved into the occurrence registers rather than discarded.
         # Each register row is an occurrence, whatever its coordinates, and the registers below
         # align with it row for row: nothing is reconciled away.
         features, attributes = self._prepare_evidence_gdf(
@@ -603,7 +653,7 @@ class Phase03GeologySynthesis(Phase):
             evidence_path, _MINERALIZED_LAYER, features, attributes, dedupe=False
         )
         self._mineralized_points = len(gdf)
-        self._build_occurrence_rows(raw_gdf, gdf, rec, ingest)
+        self._build_occurrence_rows(raw_gdf, gdf, rec, ingest, epsg=cfg.target_epsg)
 
         validated_name = naming.data_name(
             cfg.data_prefix,
@@ -626,13 +676,15 @@ class Phase03GeologySynthesis(Phase):
         evidence_gdf,
         rec,
         ingest: vector_io.PointIngestResult,
+        *,
+        epsg: int,
     ) -> None:
-        """Map #68 source attributes into the occurrence/coordinate/cross-reference register rows.
+        """Map point-register attributes into the occurrence/coordinate/cross-reference rows.
 
         The minted feature ids and reprojected coordinates come from ``evidence_gdf`` (positionally
         aligned with ``raw_gdf``); ``occurrence_name`` and ``commodity`` are picked from the source
         columns by alias, and every remaining source column is preserved verbatim in the
-        cross-reference note so nothing from #68 is lost.
+        cross-reference note so nothing from the source table is lost.
         """
         lower = {str(c).strip().lower(): c for c in raw_gdf.columns}
 
@@ -669,8 +721,8 @@ class Phase03GeologySynthesis(Phase):
                     "feature_id": fid,
                     "occurrence_name": cell(row, name_col),
                     "commodity": commodity,
-                    "easting_32647": east,
-                    "northing_32647": north,
+                    _easting_column(epsg): east,
+                    _northing_column(epsg): north,
                     "source_scale": "1:50k",
                     "source_raw_input_no": rec.no,
                     "source_raw_filename": rec.filename,
@@ -686,13 +738,13 @@ class Phase03GeologySynthesis(Phase):
                     "feature_id": fid,
                     "raw_lon_lat_or_xy": raw_ll,
                     "detected_crs": ingest.crs_description,
-                    "reprojected_epsg32647": f"{east}, {north}",
+                    _reprojected_column(epsg): f"{east}, {north}",
                     "in_license_or_buffer": "",
                     "duplicate_check": "",
                     "decision": "Provisional — source cross-check pending",
                     "note": (
-                        "Auto-ingested from #68 using the recorded configured CRS; verify "
-                        "coordinates against #66 text / #67 register."
+                        f"Auto-ingested from #{rec.no} using the recorded configured CRS; verify "
+                        "coordinates against the source occurrence descriptions and register."
                     ),
                 }
             )
@@ -720,7 +772,7 @@ class Phase03GeologySynthesis(Phase):
         selection layer + coverage-check register rows.
 
         The methodology's regional ``BH_near_min_occurrences`` layer is a human/CMCS input; here
-        the automatable check runs on the #68 points we ingest (all inside the licence, so all
+        the automatable check runs on the register points we ingest (all inside the licence, so all
         covered by the smallest ring — the register documents that honestly). When the regional
         near-occurrence layer is later dropped in as a human layer, the same check applies.
         """
@@ -734,7 +786,7 @@ class Phase03GeologySynthesis(Phase):
             else boundary.geometry.unary_union
         )
         dist_m = gdf.geometry.distance(merged)
-        self._build_coverage_rows(list(dist_m), rec)
+        self._build_coverage_rows(list(dist_m), rec, epsg=cfg.target_epsg)
 
         within25 = gdf[dist_m <= 25000]
         if len(within25):
@@ -749,7 +801,8 @@ class Phase03GeologySynthesis(Phase):
             vector_io.write_layer(within25, sel_path, layer="near_mineral_occurrences_within_25km")
             result.add_output(sel_path)
 
-    def _build_coverage_rows(self, distances_m: list[float], rec) -> None:
+    def _build_coverage_rows(self, distances_m: list[float], rec, *, epsg: int) -> None:
+        easting, northing = _easting_column(epsg), _northing_column(epsg)
         rows: list[dict[str, object]] = []
         for i, orow in enumerate(self._occurrence_rows):
             dm = float(distances_m[i]) if i < len(distances_m) else float("nan")
@@ -771,8 +824,8 @@ class Phase03GeologySynthesis(Phase):
                     "feature_id": orow.get("feature_id", ""),
                     "occurrence_name": orow.get("occurrence_name", ""),
                     "commodity": orow.get("commodity", ""),
-                    "easting_32647": orow.get("easting_32647", ""),
-                    "northing_32647": orow.get("northing_32647", ""),
+                    easting: orow.get(easting, ""),
+                    northing: orow.get(northing, ""),
                     "distance_to_boundary_km": km,
                     "within_20km": "yes" if w20 else "no",
                     "within_25km": "yes" if w25 else "no",
@@ -1349,8 +1402,9 @@ class Phase03GeologySynthesis(Phase):
         gdf = gdf.reset_index(drop=True).copy()
         _, geom_type, _token = next(spec for spec in EVIDENCE_LAYERS if spec[0] == layer)
 
-        # invariant #4: every deliverable is EPSG:32647. Human-digitized layers may arrive in any
-        # identified CRS and are reprojected. A missing CRS is ambiguous and must fail closed.
+        # invariant #4: every deliverable is in the project's target CRS. Human-digitized layers
+        # may arrive in any identified CRS and are reprojected. A missing CRS is ambiguous and
+        # must fail closed.
         if target_epsg and gdf.crs is not None and gdf.crs.to_epsg() != target_epsg:
             gdf = gdf.to_crs(epsg=target_epsg)
         elif target_epsg and gdf.crs is None:
@@ -1460,11 +1514,12 @@ class Phase03GeologySynthesis(Phase):
         return path
 
     def _write_scientific_tables(self, ctx: RunContext, pdir: Path, result: PhaseResult) -> None:
+        epsg = ctx.config.target_epsg
         tables = (
             (
                 "05_Local_Geology_Occurrence_1M50K",
                 "Mineral_Occurrences_Register",
-                _OCCURRENCE_REGISTER_COLUMNS,
+                _occurrence_register_columns(epsg),
                 self._occurrence_rows,
             ),
             (
@@ -1476,13 +1531,13 @@ class Phase03GeologySynthesis(Phase):
             (
                 "07_Occurrence_Register_and_Coordinate_QAQC",
                 "Occurrence_Coordinate_QAQC_Log",
-                _COORDINATE_QAQC_COLUMNS,
+                _coordinate_qaqc_columns(epsg),
                 self._coord_qaqc_rows,
             ),
             (
                 _CMCS_FOLDER,
                 "25km_Near_Occurrence_Coverage_Check_Register",
-                _STEP7A_COVERAGE_COLUMNS,
+                _step7a_coverage_columns(epsg),
                 self._coverage_rows,
             ),
             (
@@ -2002,12 +2057,12 @@ class Phase03GeologySynthesis(Phase):
             RECORDED_ACCEPTANCE,
             decision=Decision.PASS,
             note=(
-                f"#68 ingested {self._point_ingest.accepted_row_count}/"
+                f"Mineralized-point register: ingested {self._point_ingest.accepted_row_count}/"
                 f"{self._point_ingest.input_row_count} parsed point row(s); "
                 f"{self._point_ingest.rejected_row_count} rejected; "
                 f"{coordinate_provenance}; coordinate QA/QC log emitted."
                 if self._mineralized_points and self._point_ingest is not None
-                else "Coordinate QA/QC log emitted; #68 points ingested where available."
+                else "Coordinate QA/QC log emitted; register points ingested where available."
             ),
         )
         report.add(

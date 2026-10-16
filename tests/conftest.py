@@ -180,9 +180,6 @@ def _isolate_external_storage_roots(monkeypatch: pytest.MonkeyPatch) -> None:
         "MINING_PIPELINE_RAW_ROOT",
         "MINING_PIPELINE_OUTPUT_ROOT",
         "MINING_PIPELINE_EXACT_WORK_ROOT",
-        "MINING_PIPELINE_RESULTS_ROOT",
-        "MINING_PIPELINE_RESULTS_MIRROR_ROOT",
-        "MINING_PIPELINE_RESULTS_UPLOAD_ROOT",
         "MINING_PIPELINE_PHASE05_SOURCE_ROOT",
         "MINING_PIPELINE_SNAPSHOT_ROOT",
         "MINING_PIPELINE_EVAL_ROOT",
@@ -288,10 +285,8 @@ _MACHINE_SPECIFIC_PATH_KEYS = (
     "phase11_magnetic_source",
     "phase11_ip_source",
     "phase11_magnetic_deliverables",
-    "interpretation_root",
     "historical_geochemistry_source",
     "soil_geochemistry_source",
-    "phase99_drone_results_source",
 )
 
 
@@ -302,7 +297,7 @@ _MACHINE_SPECIFIC_PATH_KEYS = (
 #: actually used; this closes the doorway. A blocklist only defends against the keys someone
 #: remembered to add to it, so assert the property that matters instead: a synthetic test writes
 #: nowhere but its own temp directory.
-_CONTAINED_ROOTS = ("raw_root", "output_root", "runs_root", "evidence_root", "results_root")
+_CONTAINED_ROOTS = ("raw_root", "output_root", "runs_root", "evidence_root")
 
 
 def _assert_writes_stay_inside(config: object, work: Path) -> None:

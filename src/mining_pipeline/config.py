@@ -29,7 +29,6 @@ PIPELINE_WORK_ROOT_ENV = "MINING_PIPELINE_WORK_ROOT"
 RAW_ROOT_ENV = "MINING_PIPELINE_RAW_ROOT"
 OUTPUT_ROOT_ENV = "MINING_PIPELINE_OUTPUT_ROOT"
 WORK_ROOT_ENV = "MINING_PIPELINE_EXACT_WORK_ROOT"
-RESULTS_ROOT_ENV = "MINING_PIPELINE_RESULTS_ROOT"
 PHASE05_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE05_SOURCE_ROOT"
 PHASE10_MAGNETIC_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE10_MAGNETIC_SOURCE_ROOT"
 PHASE11_MAGNETIC_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE11_MAGNETIC_SOURCE_ROOT"
@@ -280,8 +279,6 @@ class PathsConfig(BaseModel):
     #: The campaign folder `magnetics process` wrote (its ``deliverables``), read by the
     #: `interpret` commands. Absent, they need ``--deliverables`` on the command line.
     phase11_magnetic_deliverables: Path | None = None
-    #: Where the `interpret` commands write. Defaults to ``<project root>/interpretation``.
-    interpretation_root: Path | None = None
     #: A delivered geochemistry GeoPackage of digitised halos and anomaly points over the
     #: historical drilling, carried into the 3-D drilling package as-is.
     historical_geochemistry_source: Path | None = None
@@ -543,16 +540,6 @@ class IpSurveyConfig(BaseModel):
         return value
 
 
-class AsterProcessingConfig(BaseModel):
-    """Optional optical accelerator; sensor calibration and thermal arithmetic are unchanged."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    spectral_backend: Literal["cpu", "auto", "gpu"] = "auto"
-    gpu_memory_budget_bytes: int = Field(default=64 * 1024**2, gt=0, strict=True)
-    gpu_device_ordinal: int = Field(default=0, ge=0, strict=True)
-
-
 class ProjectConfig(BaseModel):
     """Fully-validated project configuration.
 
@@ -589,7 +576,6 @@ class ProjectConfig(BaseModel):
     )
     survey_area: SurveyArea | None = None
     ip_survey: IpSurveyConfig = Field(default_factory=IpSurveyConfig)
-    aster_processing: AsterProcessingConfig = Field(default_factory=AsterProcessingConfig)
 
     # Filled in by the loader; not part of the JSON document.
     base_dir: Path
@@ -693,21 +679,6 @@ class ProjectConfig(BaseModel):
         if project_root:
             return project_root / "work" / "evidence-authority"
         return self.runs_root.parent / "evidence-authority"
-
-    @property
-    def results_root(self) -> Path:
-        """Operator-facing curated results, separate from execution and publication."""
-
-        override = os.environ.get(RESULTS_ROOT_ENV)
-        if override:
-            return Path(override).expanduser()
-        project_root = self._environment_project_root
-        if project_root:
-            return project_root / "results"
-        work_root = os.environ.get(WORK_ROOT_ENV)
-        if work_root:
-            return Path(work_root).expanduser().parent / "results"
-        return self.output_root.parent / "results"
 
     @property
     def phase05_source_root(self) -> Path | None:
@@ -837,15 +808,6 @@ class ProjectConfig(BaseModel):
     def soil_geochemistry_root(self) -> Path | None:
         path = self.paths.soil_geochemistry_source
         return self._resolve(path.expanduser()) if path is not None else None
-
-    @property
-    def interpretation_root(self) -> Path:
-        """Where the `interpret` commands write: configured, else ``<project root>/interpretation``."""
-
-        path = self.paths.interpretation_root
-        if path is not None:
-            return self._resolve(path.expanduser())
-        return (self.project_root or self.output_root) / "interpretation"
 
     @property
     def project_root(self) -> Path | None:
@@ -1115,75 +1077,6 @@ def _load_local_overlay(path: Path) -> dict[str, object]:
     return overlay
 
 
-def migrate_config_document(document: Mapping[str, object]) -> dict[str, object]:
-    """Return the canonical current-schema form of a legacy config document."""
-
-    if any(not isinstance(key, str) for key in document):
-        raise ValueError("project config keys must be strings")
-    source_version = document.get("schema_version")
-    if source_version == CURRENT_CONFIG_SCHEMA_VERSION:
-        # A current document is validated as written. Retired fields fail loudly here rather
-        # than being dropped, because licence_view carried gap statements a delivery must keep.
-        if "licence_view" in document:
-            raise ValueError("licence_view is retired; move its gap statements into known_gaps")
-        return _without_register_binding(dict(document))
-    if source_version not in {None, "2.0.0"}:
-        raise ValueError(f"unsupported project config schema version: {source_version!r}")
-    result = {
-        "schema_version": CURRENT_CONFIG_SCHEMA_VERSION,
-        **{
-            key: value
-            for key, value in document.items()
-            if key not in {"schema_version", "licence_view"}
-        },
-    }
-    view = document.get("licence_view")
-    if isinstance(view, Mapping):
-        result["known_gaps"] = [
-            *cast(list, result.get("known_gaps") or []),
-            *_view_gaps(cast(Mapping[str, object], view)),
-        ]
-    configured_paths = result.get("paths")
-    if isinstance(configured_paths, dict):
-        result["paths"] = {
-            key: value
-            for key, value in configured_paths.items()
-            if key != "phase99_drone_results_source"
-        }
-    return _without_register_binding(result)
-
-
-def _without_register_binding(document: dict[str, object]) -> dict[str, object]:
-    """Drop the retired ``input_register.phase_binding``: every register now binds each input
-    by its own ``primary_phase`` column, so the setting no longer selects anything."""
-
-    register = document.get("input_register")
-    if isinstance(register, Mapping) and "phase_binding" in register:
-        document["input_register"] = {
-            key: value for key, value in register.items() if key != "phase_binding"
-        }
-    return document
-
-
-def _view_gaps(view: Mapping[str, object]) -> list[str]:
-    """The gap statements a legacy licence view carried, attributed to their area."""
-
-    gaps: list[str] = []
-    areas = view.get("areas")
-    if isinstance(areas, Mapping):
-        for slug, area in areas.items():
-            if not isinstance(area, Mapping):
-                continue
-            name = str(area.get("name") or slug)
-            recorded = area.get("gaps")
-            if isinstance(recorded, list):
-                gaps.extend(f"{name}: {gap}" for gap in recorded if isinstance(gap, str))
-    notes = view.get("notes")
-    if isinstance(notes, list):
-        gaps.extend(note for note in notes if isinstance(note, str))
-    return gaps
-
-
 def load_config(
     config_path: Path | str = "config/areas/buduunkhad.json",
     *,
@@ -1202,9 +1095,7 @@ def load_config(
     if overlay_path is not None:
         data = _merge_area_documents(data, _load_local_overlay(overlay_path))
 
-    base_dir = _repository_base_dir(config_path)
-    data = migrate_config_document(data)
-    data["base_dir"] = base_dir
+    data["base_dir"] = _repository_base_dir(config_path)
     config = ProjectConfig.model_validate(data)
     # When the register is present, cross-check its group names/counts against project config so a
     # divergence between the two editable config files fails loudly at load time.
