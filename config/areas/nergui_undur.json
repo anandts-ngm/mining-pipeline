@@ -19,11 +19,9 @@
     "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
     "phase06_pxrf_campaign": "config/pxrf/nergui_undur.json",
     "phase06_pxrf_input_root": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
-    "phase10_magnetic_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II",
     "phase11_magnetic_source": [
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection"
-    ],
-    "phase11_magnetic_deliverables": "C:/MINING_PIPELINE_WORK/nergui_undur/trials/phase11_magnetics/licence_20260916/deliverables"
+    ]
   },
   "phase09_soil_grid": {
     "series_pattern": "^[A-Za-z]+\\d*-\\d+(?:-\\d+)?-SS$"

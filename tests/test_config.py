@@ -325,7 +325,6 @@ def test_work_root_env_override_places_runs_below_work_root(project, monkeypatch
     monkeypatch.setenv(WORK_ROOT_ENV, str(target))
 
     assert config.runs_root == target / "runs"
-    assert config.evidence_root == target / "evidence-authority"
 
 
 def test_project_root_defines_standard_local_layout(project, monkeypatch):
@@ -338,7 +337,6 @@ def test_project_root_defines_standard_local_layout(project, monkeypatch):
     assert config.raw_root == root / "raw"
     assert config.output_root == root / "current"
     assert config.runs_root == root / "work" / "runs"
-    assert config.evidence_root == root / "work" / "evidence-authority"
 
 
 def test_specific_roots_override_standard_project_layout(project, monkeypatch):
@@ -351,7 +349,6 @@ def test_specific_roots_override_standard_project_layout(project, monkeypatch):
     assert config.raw_root == tmp_path / "specific-raw"
     assert config.output_root == tmp_path / "specific-current"
     assert config.runs_root == tmp_path / "specific-work" / "runs"
-    assert config.evidence_root == tmp_path / "specific-work" / "evidence-authority"
 
 
 def test_generic_bases_namespace_storage_by_project(project, monkeypatch):
@@ -399,7 +396,7 @@ def test_phase_dirs_cover_workflow():
     assert PHASE_DIRS["00"] == "00_Raw_Files_Archive"
     assert PHASE_DIRS["01"] == "01_Phase_1_Data_Audit_and_Master_GIS_Setup"
     assert PHASE_DIRS["99"] == "99_Final_Deliverables"
-    assert len(PHASE_DIRS) == 13
+    assert len(PHASE_DIRS) == 11
 
 
 def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path):
@@ -464,7 +461,6 @@ def test_synthetic_fixtures_never_read_a_real_archive(project):
     config, _register, work = project
     assert config.paths.raw_archive is None
     assert config.paths.phase05_source is None
-    assert config.paths.phase10_magnetic_source is None
     assert config.paths.phase11_magnetic_source is None
     # Every resolved root stays inside the fixture's temporary directory.
     assert work in config.raw_root.parents or config.raw_root == work

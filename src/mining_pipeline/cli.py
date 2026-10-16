@@ -174,9 +174,6 @@ def run(
     input_run: list[str] | None = typer.Option(
         None, "--input-run", help="Exact predecessor PHASE=RUN_ID; repeat as needed."
     ),
-    evidence: list[str] | None = typer.Option(
-        None, "--evidence", help="Exact existing evidence manifest ID."
-    ),
     authorization: list[Path] | None = typer.Option(
         None,
         "--authorization",
@@ -200,7 +197,6 @@ def run(
             resume=resume,
             dry_run=dry_run,
             input_phase_runs=_input_runs(input_run),
-            evidence_manifest_ids=evidence,
             authorization_paths=authorization,
         )
         _echo(

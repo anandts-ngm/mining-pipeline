@@ -1,20 +1,17 @@
-"""Native screening survives sealing, automatic registration, resolution and portable export."""
+"""Native screening survives sealing and portable export."""
 
 from __future__ import annotations
 
 import json
 import shutil
-from typing import Any, cast
 
 import numpy as np
 import pytest
 from rasterio.transform import from_origin
 
-from mining_pipeline.core.datasets.evidence import EvidenceRole, EvidenceSourceKind
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.remote_sensing.evidence_products import load_support
 from mining_pipeline.engine.publication.deliverables import export_run, verify_delivery
-from mining_pipeline.engine.storage.evidence_manifest import EvidenceAuthorityResolver
 from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.pipeline import run_pipeline
@@ -70,7 +67,7 @@ def _native_operation(config, work):
     return source, invocation
 
 
-def test_native_satellite_screening_registers_sealed_support_for_downstream_phases_and_exports(
+def test_native_satellite_screening_seals_support_and_exports(
     project,
 ):
     config, register, work = project
@@ -88,36 +85,11 @@ def test_native_satellite_screening_registers_sealed_support_for_downstream_phas
     manifest = load_run_manifest(layout)
     phase = next(item for item in manifest.phases if item.phase_id == "02")
     assert phase.status == "ok" and phase.qaqc_passed
-    registered = cast(list[dict[str, Any]], phase.facts["evidence_products"])
-    assert len(registered) == 1
-    assert registered[0]["relative_path"] == "scientific/Satellite_Support.gpkg"
+    assert "evidence_products" not in phase.facts
     support_path = layout.sealed_phase("02") / "scientific/Satellite_Support.json"
     support, policies = load_support(support_path, target_epsg=config.target_epsg)
     assert len(support) == 1 and support.geometry.area.sum() == pytest.approx(2 * 90**2)
     assert len(policies) == 1
-    resolver = EvidenceAuthorityResolver(
-        runs_root=config.runs_root,
-        evidence_root=config.evidence_root,
-        target_epsg=config.target_epsg,
-    )
-    discovered = resolver.discover(["03"])
-    assert len(discovered.selected) == 1, "\n".join(
-        path.read_text(encoding="utf8") for path in layout.run_dir.rglob("*.log")
-    )
-    assert resolver.discover(["04"]).selected == discovered.selected
-    selected = resolver.resolve_selected(list(discovered.selected))
-    assert len(selected) == 1
-    record = selected[0].record
-    assert record.source_kind is EvidenceSourceKind.PIPELINE_RUN
-    assert record.source_run_id == result.run_id
-    assert record.evidence_role is EvidenceRole.ALTERATION_SUPPORT
-    assert record.artifact_path == "phases/02/scientific/Satellite_Support.gpkg"
-    assert record.artifact_sha256 == sha256_file(selected[0].artifact)
-    assert set(record.eligible_phases) == {"03", "04"}
-    assert {mode.value for mode in record.eligible_modes} == {
-        "support-evidence",
-        "legacy-comparator",
-    }
     sealed = {path: sha256_file(path) for path in layout.run_dir.rglob("*") if path.is_file()}
     destination = export_run(config, result.run_id, work / "delivery")
     moved = work / "relocated_delivery"

@@ -9,13 +9,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from mining_pipeline.core.datasets import naming, registers
-from mining_pipeline.core.datasets.evidence import (
-    EvidenceExecutionMode,
-    EvidenceRole,
-    ResolvedEvidence,
-    phase03_target_accepts,
-)
-from mining_pipeline.core.datasets.fingerprints import sha256_value
 from mining_pipeline.core.datasets.source_traceability import (
     Phase03SourceTraceability,
     create_phase03_source_traceability,
@@ -112,11 +105,6 @@ _MINERALIZED_POINT_ROLE = "mineralized-point-register"
 # geometry, and everything not otherwise mapped is preserved verbatim in the cross-reference note.
 _OCC_NAME_KEYS = ("цэгийн дугаар", "occurrence_name", "occurrence", "name", "point", "цэг", "id")
 _OCC_COMMODITY_KEYS = ("агуулга / элемент", "commodity", "element", "агуулга", "элемент", "mineral")
-
-# Column-name prefixes that carry measured element/commodity tokens on geochemical-anomaly layers.
-# Matched by prefix in priority order because layers that have been through a shapefile keep only
-# the first ten characters of a field name: the real Buduunkhad halo layer spells it "main_eleme".
-_ELEMENT_COLUMN_PREFIXES = ("main_elem", "commodit", "element")
 
 #: Columns the authoring GIS writes about the record rather than about the ground. They carry no
 #: geological meaning and are the only source columns the attribute sidecar discards.
@@ -273,26 +261,6 @@ _SOURCE_TRACE_COLUMNS = [
     "source_sha256",
     "source_size_bytes",
 ]
-_SUPPORT_AVAILABILITY_COLUMNS = [
-    "evidence_id",
-    "evidence_role",
-    "origin",
-    "lifecycle_state",
-    "source_run_id",
-    "artifact_path",
-    "artifact_sha256",
-    "layer_name",
-    "target_layer_name",
-    "phase03_use",
-    "limitations",
-]
-
-_STANDALONE_PHASE03_ROLES = frozenset(
-    {
-        EvidenceRole.ALTERATION_SUPPORT,
-        EvidenceRole.GEOCHEMICAL_ANOMALY,
-    }
-)
 _CONTENT_DOMAINS: dict[str, frozenset[str]] = {
     "tectonic": frozenset({"tectonic_terrane_context_polygon"}),
     "metallogenic": frozenset({"metallogenic_zones_polygon", "ore_district_node_context_polygon"}),
@@ -357,9 +325,6 @@ class Phase03GeologySynthesis(Phase):
     _coverage_rows: list[dict[str, object]]
     _point_ingest: vector_io.PointIngestResult | None
     _source_traceability: Phase03SourceTraceability | None
-    _standalone_evidence: list[ResolvedEvidence]
-    _selected_role_counts: dict[EvidenceRole, int]
-    _selected_role_evidence: dict[EvidenceRole, list[str]]
     _model_scores: dict[str, tuple] | None
     _coordinate_corrections: list[str]
     _layer_feature_counts: dict[str, int]
@@ -378,9 +343,6 @@ class Phase03GeologySynthesis(Phase):
         self._coverage_rows = []
         self._point_ingest = None
         self._source_traceability = None
-        self._standalone_evidence = []
-        self._selected_role_counts = {}
-        self._selected_role_evidence = {}
         self._model_scores = None
         self._coordinate_corrections = []
         self._layer_feature_counts = {}
@@ -406,7 +368,6 @@ class Phase03GeologySynthesis(Phase):
         self._build_cmcs_buffer(ctx, pdir, evidence_path, result)
         self._ingest_mineralized_points(ctx, pdir, evidence_path, result)
         self._ingest_registered_layers(ctx, pdir, evidence_path, result)
-        self._ingest_human_layers(ctx, evidence_path)
         self._validate_feature_ids(evidence_path)
         sidecar = self._write_source_attributes(evidence_path)
         if sidecar is not None:
@@ -1020,74 +981,6 @@ class Phase03GeologySynthesis(Phase):
         if support_written:
             result.add_output(support_path)
 
-    def _ingest_human_layers(self, ctx: RunContext, evidence_path: Path) -> None:
-        """Ingest exact manifest-authorized layers; directory proximity has no authority."""
-
-        layer_names = {name for name, _geom, _pref in EVIDENCE_LAYERS}
-        reserved = {_CMCS_BUFFER_LAYER, _MINERALIZED_LAYER, "license_boundary"}
-        # One source layer is often catalogued more than once, each registration copying the
-        # geometry into its own intake artifact - so the bytes differ while the ground does not,
-        # and selection cannot tell them apart. Appending both put 33 faults in as 66 and 80
-        # observations as 160, and the scoring grid rewarded a cell once per copy.
-        #
-        # Geometry alone is the key. The provenance columns this phase stamps - feature id,
-        # source group, limitation - are deliberately different for each registration, so any
-        # comparison that included them would find nothing to collapse. A repeat that
-        # describes the rock differently keeps its description, joined to the first copy.
-        selected = ctx.evidence_for("03", mode=EvidenceExecutionMode.SUPPORT_EVIDENCE)
-        for resolved in selected:
-            record = resolved.record
-            self._selected_role_counts[record.evidence_role] = (
-                self._selected_role_counts.get(record.evidence_role, 0) + 1
-            )
-            self._selected_role_evidence.setdefault(record.evidence_role, []).append(
-                record.evidence_id
-            )
-            resolved.verify_current_artifact()
-            target = record.target_layer_name
-            if target is None and record.evidence_role in _STANDALONE_PHASE03_ROLES:
-                self._standalone_evidence.append(resolved)
-                self._notes.append(
-                    "Selected support evidence remains standalone because the adopted 17-layer "
-                    f"schema has no canonical target for {record.evidence_role.value}: "
-                    f"{record.evidence_id}:{record.layer_name}"
-                )
-                continue
-            if (
-                target is None
-                or target not in layer_names
-                or target in reserved
-                or not phase03_target_accepts(target, record.evidence_role)
-            ):
-                raise ValueError(
-                    f"evidence {record.evidence_id} has no permitted Phase 03 target layer"
-                )
-            gdf = vector_io.read_layer(resolved.artifact, record.layer_name)
-            resolved.verify_current_artifact()
-            fresh, repeated = self._admit(
-                evidence_path,
-                target,
-                self._prepare_evidence_gdf(
-                    gdf,
-                    target,
-                    target_epsg=ctx.config.target_epsg,
-                    evidence_type=record.evidence_role.value,
-                    filename=resolved.artifact.name,
-                    source_group=(
-                        f"manifest:{resolved.manifest_id[:24]}:{sha256_value(record.evidence_id)[:24]}"
-                    ),
-                    limitation="; ".join(record.limitations) or HISTORICAL_LIMITATION,
-                ),
-            )
-            if repeated:
-                self._notes.append(
-                    f"{target}: {repeated} feature(s) from {record.evidence_id} repeat the geometry "
-                    "of an earlier registration and were not written again; their attributes join "
-                    "the feature already there."
-                )
-            if len(fresh) and target not in self._ingested_layers:
-                self._ingested_layers.append(target)
-
     def _refresh_layer_feature_counts(self, evidence_path: Path) -> None:
         """Measure content separately from schema presence."""
 
@@ -1315,12 +1208,6 @@ class Phase03GeologySynthesis(Phase):
                 _DATA_GAP_COLUMNS,
                 self._data_gap_rows(),
             ),
-            (
-                "11_Evidence_Scoring_and_DataGap",
-                "Phase3_Selected_Support_Evidence_Availability",
-                _SUPPORT_AVAILABILITY_COLUMNS,
-                self._support_availability_rows(ctx),
-            ),
         )
         for directory, description, columns, rows in tables:
             if not rows:
@@ -1538,10 +1425,6 @@ class Phase03GeologySynthesis(Phase):
             populated = {name: n for name, n in counts.items() if n > 0}
             return sum(populated.values()), tuple(f"layer:{name}" for name in sorted(populated))
 
-        def from_role(role: EvidenceRole) -> tuple[int, tuple[str, ...]]:
-            ids = tuple(sorted(self._selected_role_evidence.get(role, ())))
-            return len(ids), ids
-
         sources: dict[str, tuple[int, tuple[str, ...]]] = {
             "favorable-geology": from_layers(
                 "geology_units_50k_polygon", "geology_units_200k_polygon"
@@ -1552,11 +1435,13 @@ class Phase03GeologySynthesis(Phase):
             "known-occurrence": from_layers(
                 "mineral_occurrences_point", "mineralized_points_point"
             ),
-            "historical-geochemistry": from_role(EvidenceRole.GEOCHEMICAL_ANOMALY),
+            # No Phase 03 input carries historical geochemical anomalies or remote-sensing
+            # alteration, so both criteria score nothing here.
+            "historical-geochemistry": (0, ()),
             "metallogenic-context": from_layers(
                 "metallogenic_zones_polygon", "ore_district_node_context_polygon"
             ),
-            "remote-sensing-alteration": from_role(EvidenceRole.ALTERATION_SUPPORT),
+            "remote-sensing-alteration": (0, ()),
             # Field mapping and pXRF are acquired in Phase 06, which this engine does not run.
             "field-pxrf": (0, ()),
             "access-workability": from_layers("source_material_route_line"),
@@ -1572,42 +1457,9 @@ class Phase03GeologySynthesis(Phase):
             items.append(CriterionEvidence(criterion_id, criterion, maximum, ids, count, detail))
         return tuple(items)
 
-    def _observed_elements(self) -> tuple[str, ...]:
-        """Distinct element tokens actually measured in the admitted geochemical anomalies."""
-
-        found: set[str] = set()
-        for resolved in self._standalone_evidence:
-            if resolved.record.evidence_role is not EvidenceRole.GEOCHEMICAL_ANOMALY:
-                continue
-            try:
-                gdf = vector_io.read_layer(resolved.artifact, resolved.record.layer_name)
-            except Exception:  # noqa: BLE001 - a geochem layer that cannot be read adds no elements
-                continue
-            columns = [(str(name).casefold(), name) for name in gdf.columns]
-            column = next(
-                (
-                    original
-                    for prefix in _ELEMENT_COLUMN_PREFIXES
-                    for lowered, original in columns
-                    if lowered.startswith(prefix)
-                ),
-                None,
-            )
-            if column is None:
-                continue
-            for raw in gdf[column].dropna().astype(str):
-                for token in raw.replace("/", ",").replace(";", ",").split(","):
-                    value = token.strip()
-                    if value and value.casefold() != "nan":
-                        found.add(value)
-        return tuple(sorted(found))
-
     def _deposit_model_scores(self) -> dict[str, tuple]:
         if self._model_scores is None:
-            self._model_scores = score_deposit_models(
-                self._criterion_evidence(),
-                observed_elements=self._observed_elements(),
-            )
+            self._model_scores = score_deposit_models(self._criterion_evidence())
         return self._model_scores
 
     def dominant_deposit_model(self) -> tuple[str, float]:
@@ -1631,71 +1483,12 @@ class Phase03GeologySynthesis(Phase):
         rows.append(total)
         # The shares and points are expert priors. How often each model still leads when they
         # are redrawn says whether the lead is earned by evidence or by the chosen numbers.
-        leads = deposit_model_stability(
-            self._criterion_evidence(), observed_elements=self._observed_elements()
-        )
+        leads = deposit_model_stability(self._criterion_evidence())
         rows.append({"criterion": "Leads in redrawn weightings (share)", **leads})
-        return rows
-
-    def _support_availability_rows(self, ctx: RunContext) -> list[dict[str, object]]:
-        rows: list[dict[str, object]] = []
-        for resolved in ctx.evidence_for("03", mode=EvidenceExecutionMode.SUPPORT_EVIDENCE):
-            record = resolved.record
-            rows.append(
-                {
-                    "evidence_id": record.evidence_id,
-                    "evidence_role": record.evidence_role.value,
-                    "origin": record.origin.value,
-                    "lifecycle_state": record.lifecycle_state.value,
-                    "source_run_id": record.source_run_id,
-                    "artifact_path": record.artifact_path,
-                    "artifact_sha256": record.artifact_sha256,
-                    "layer_name": record.layer_name,
-                    "target_layer_name": record.target_layer_name or "",
-                    "phase03_use": (
-                        "standalone-support"
-                        if record.target_layer_name is None
-                        else "consolidated-legacy-schema-layer"
-                    ),
-                    "limitations": "; ".join(record.limitations),
-                }
-            )
         return rows
 
     def _data_gap_rows(self) -> list[dict[str, object]]:
         rows: list[dict[str, object]] = []
-        if self._selected_role_counts.get(EvidenceRole.ALTERATION_SUPPORT, 0) == 0:
-            rows.append(
-                {
-                    "gap_id": "P3-GAP-001",
-                    "gap_type": "No selected alteration-support evidence manifest",
-                    "related_input_or_layer": "Phase 02 ASTER/Sentinel/KOMPSAT derivatives",
-                    "severity": "Medium",
-                    "recommended_action": (
-                        "Register an exact sealed Phase 02 alteration-support layer and select "
-                        "its evidence manifest for the Phase 03 run."
-                    ),
-                    "validation_priority": "Medium",
-                    "owner": "",
-                    "status": "Open",
-                }
-            )
-        if self._selected_role_counts.get(EvidenceRole.GEOCHEMICAL_ANOMALY, 0) == 0:
-            rows.append(
-                {
-                    "gap_id": "P3-GAP-002",
-                    "gap_type": "No selected historical geochemical-anomaly evidence manifest",
-                    "related_input_or_layer": "Historical geochemistry/shlich/stream sediment",
-                    "severity": "Medium",
-                    "recommended_action": (
-                        "Register the exact reviewed geochemical layer as standalone Phase 03 "
-                        "support evidence."
-                    ),
-                    "validation_priority": "Medium",
-                    "owner": "",
-                    "status": "Open",
-                }
-            )
         _populated, empty = self._content_domain_status()
         if empty:
             rows.append(
@@ -1705,8 +1498,8 @@ class Phase03GeologySynthesis(Phase):
                     "related_input_or_layer": ", ".join(empty),
                     "severity": "High",
                     "recommended_action": (
-                        "Complete source-specific extraction/review and select exact evidence "
-                        "manifests for the empty domains."
+                        "Complete source-specific extraction and review, and register the "
+                        "reviewed layers as inputs for the empty domains."
                     ),
                     "validation_priority": "High",
                     "owner": "",
@@ -1716,8 +1509,8 @@ class Phase03GeologySynthesis(Phase):
         rows.extend(self._empty_layer_gap_rows())
         return rows
 
-    #: What an unfilled evidence layer costs the Phase 04 argument, and who has to fix it. Keyed by
-    #: layer so the register names the work rather than the schema slot.
+    #: What an unfilled evidence layer costs the synthesis, and who has to fix it. Keyed by layer
+    #: so the register names the work rather than the schema slot.
     _EMPTY_LAYER_GAPS: dict[str, tuple[str, str]] = {
         "tectonic_terrane_context_polygon": (
             "High",
@@ -1736,8 +1529,8 @@ class Phase03GeologySynthesis(Phase):
         ),
         "prospectivity_target_zones_polygon": (
             "Medium",
-            "Digitize the historical prospect polygons from the source reports so Phase 04 ranks "
-            "against prior work instead of restarting from it.",
+            "Digitize the historical prospect polygons from the source reports so new work is "
+            "read against prior work instead of restarting from it.",
         ),
         "source_material_trench_pit_point": (
             "Medium",
@@ -1896,38 +1689,17 @@ class Phase03GeologySynthesis(Phase):
             ),
         )
         report.add(
-            "Human-digitized geology/structure/occurrence layers ingested",
+            "Geology, structure and occurrence layers ingested",
             RECORDED_ACCEPTANCE,
             decision=(
                 Decision.PASS
-                if {EvidenceRole.GEOLOGY, EvidenceRole.STRUCTURE} <= set(self._selected_role_counts)
-                and "occurrence" in populated_domains
+                if {"geology", "structure", "occurrence"} <= set(populated_domains)
                 else Decision.PENDING
             ),
             note=(
-                f"Consolidated layers: {', '.join(sorted(set(self._ingested_layers))) or 'none'}; "
-                f"selected roles: {', '.join(sorted(role.value for role in self._selected_role_counts)) or 'none'}."
-                if self._ingested_layers or self._selected_role_counts
-                else (
-                    "No eligible reviewed layer was selected; complete QGIS review, register the "
-                    "exact artifact in the evidence catalog, and rerun with its manifest selected."
-                )
-            ),
-        )
-        report.add(
-            "Remote-sensing alteration support availability recorded",
-            RECORDED_ACCEPTANCE,
-            decision=(
-                Decision.PASS
-                if self._selected_role_counts.get(EvidenceRole.ALTERATION_SUPPORT, 0)
-                else Decision.PENDING
-            ),
-            note=(
-                f"{self._selected_role_counts.get(EvidenceRole.ALTERATION_SUPPORT, 0)} exact "
-                "alteration-support evidence record(s) selected."
-                if self._selected_role_counts.get(EvidenceRole.ALTERATION_SUPPORT, 0)
-                else "No alteration-support evidence manifest was selected; the data-gap register "
-                "does not claim that Phase 02 products are physically absent."
+                f"Consolidated layers: {', '.join(sorted(set(self._ingested_layers)))}."
+                if self._ingested_layers
+                else "No registered input supplied a geology, structure or occurrence layer."
             ),
         )
         report.add(

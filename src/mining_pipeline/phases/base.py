@@ -12,12 +12,6 @@ from typing import Literal
 
 from mining_pipeline.config import InputRecord, ProjectConfig
 from mining_pipeline.core.datasets import naming, paths
-from mining_pipeline.core.datasets.evidence import (
-    EvidenceExecutionMode,
-    EvidenceRole,
-    PhaseEvidenceProduct,
-    ResolvedEvidence,
-)
 from mining_pipeline.core.datasets.ingestion import IngestFailure
 from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
 from mining_pipeline.core.datasets.run_records import RunStorageError
@@ -50,7 +44,6 @@ class RunContext:
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger("mining_pipeline"))
     run_isolated: bool = False
     active_phase_id: str | None = None
-    resolved_evidence: tuple[ResolvedEvidence, ...] = ()
     source_phase_dirs: dict[str, Path] = field(default_factory=dict)
     source_phase_run_ids: dict[str, str] = field(default_factory=dict)
     source_phase_output_artifacts: dict[str, tuple[RunOutputArtifact, ...]] = field(
@@ -188,23 +181,6 @@ class RunContext:
             )
         return candidate
 
-    def evidence_for(
-        self,
-        phase_id: Literal["03", "04"],
-        *,
-        mode: EvidenceExecutionMode,
-        roles: frozenset[EvidenceRole] | None = None,
-    ) -> tuple[ResolvedEvidence, ...]:
-        """Return only manifest-authorized evidence for one exact phase execution mode."""
-
-        return tuple(
-            item
-            for item in self.resolved_evidence
-            if phase_id in item.record.eligible_phases
-            and mode in item.record.eligible_modes
-            and (roles is None or item.record.evidence_role in roles)
-        )
-
     # ---- naming helpers --------------------------------------------------- #
 
     def data_name(
@@ -241,9 +217,6 @@ class PhaseResult:
     status: str = "ok"  # ok | dry-run | stub
     outputs: list[Path] = field(default_factory=list)
     messages: list[str] = field(default_factory=list)
-    #: Outputs to register as evidence once the phase seals. Declared here rather than as a class
-    #: attribute because output filenames carry the area's prefix and are only known at run time.
-    evidence_products: list[PhaseEvidenceProduct] = field(default_factory=list)
     facts: dict[str, object] = field(default_factory=dict)
 
     def add_output(self, path: Path) -> None:
@@ -498,30 +471,3 @@ class Phase:
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<Phase {self.id} {self.name!r} mode={self.mode}>"
-
-
-#: The layer name a phase project gives the drone terrain model; QGIS drapes its 3D view on the
-#: layer it names.
-DRONE_DTM_LAYER = "Drone DTM"
-
-
-def drone_dtm_layer(
-    project_path: Path, terrain: Path, *, group: str = "Terrain and 3D", visible: bool = True
-):
-    """The drone terrain model as a layer of the project at ``project_path``."""
-
-    import os
-
-    from mining_pipeline.core.spatial.raster_display import display_range
-    from mining_pipeline.products import qgis_project
-
-    minimum, maximum = display_range(terrain)
-    return qgis_project.QgzLayer(
-        DRONE_DTM_LAYER,
-        os.path.relpath(terrain, project_path.parent).replace("\\", "/"),
-        "Raster",
-        visible=visible,
-        group=group,
-        provider="gdal",
-        raster_style=qgis_project.pseudocolor_style(minimum, maximum, ramp="terrain"),
-    )

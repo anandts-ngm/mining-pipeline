@@ -200,13 +200,9 @@ recorded as unavailable, not scored as negative evidence.
 
 `Satellite_Support.json` binds those rules, source contracts, support polygons
 and three-state masks: **0 unknown, 1 observed criterion not met, 2 criterion met**.
-Eligible support polygons are registered for the existing Phase 03/04 evidence
-paths. Phase 10 uses a verified qualification map and an exact match to the
-target's declared `dominant_deposit_model`; missing hypotheses abstain. Its
-remote-sensing criterion is capped at five points across the entire family,
-using the strongest declared support fraction. Multiple bands, scenes or rules
-do not multiply the score or count as independent confirmation. The score schema
-is `target-merit-v2.1`, and these remain heuristic ranking points, not probabilities.
+The polygons are sealed with the run and verified whenever they are reused. They
+are review context: no phase or operation scores them, and the declared score
+fraction is recorded but not consumed.
 
 Optional `mosaics` declare `id`, ordered `inputs` with `scene_id` and `name`,
 `target_crs`, `resolution_m`, optional `bounds`, `method: "first_valid"`, and

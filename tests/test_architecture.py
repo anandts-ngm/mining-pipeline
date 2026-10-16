@@ -129,24 +129,14 @@ def test_phase_modules_stop_growing() -> None:
         "phase01_data_audit.py": 1500,
         "phase02_remote_sensing.py": 1980,
         # Phase 03 grew its registered-layer ingest (2026-08-28); the ingest helpers are the
-        # next candidates for core/local_evidence_intake.py.
+        # next candidates to move into core/.
         "phase03_geology_synthesis.py": 2450,
-        # Phase 04's score surfaces render through products/prospect_maps.py;
-        # the QGIS project assembly and evidence intake remain the next candidates to move.
-        "phase04_prospect_ranking.py": 2560,
         "phase05_drone_lidar.py": 1300,
         "phase07_rock_chip_sampling.py": 830,
         "phase08_orientation_geochem.py": 1040,
         # Phase 09 carries its deliverable products plus a QGIS master and anomaly map; its
         # data work already lives in core/soil_grid.py. Budgets are landing sizes, to ratchet.
         "phase09_soil_grid.py": 1250,
-        # Phase 10 writes the full decision package - evidence database, ranking, per-target
-        # sheets, decision log, maps, report, QGIS master; scoring math lives in
-        # core/target_integration.py.
-        # Decision-area orchestration binds its source and effective geometry before scoring
-        # and preserves the separate licence.
-        # Spatial validation and shared map styling live outside the phase modules.
-        "phase10_integration.py": 1640,
         # Phase 99 assembles, verifies and registers the package; collection and integrity
         # logic lives in engine/publication/deliverables.py.
         "phase99_deliverables.py": 1000,

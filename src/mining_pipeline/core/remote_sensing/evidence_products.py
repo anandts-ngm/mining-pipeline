@@ -1,4 +1,4 @@
-"""Declared, traceable satellite hypotheses for the existing evidence registration lifecycle."""
+"""Declared, traceable satellite screening hypotheses over verified physical products."""
 
 from __future__ import annotations
 
@@ -9,11 +9,6 @@ from typing import Annotated, Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from mining_pipeline.core.datasets.evidence import (
-    EvidenceExecutionMode,
-    EvidenceRole,
-    PhaseEvidenceProduct,
-)
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
 from mining_pipeline.core.datasets.run_artifacts import (
     canonical_relative_path,
@@ -363,20 +358,6 @@ def generate_support(products, rules, output_dir: Path, *, target_epsg: int, aoi
         "path": str(gpkg),
         "layer": "remote_sensing_support",
         "facts": document,
-        "phase_evidence_products": [
-            PhaseEvidenceProduct(
-                relative_path=gpkg.name,
-                layer_name="remote_sensing_support",
-                evidence_role=EvidenceRole.ALTERATION_SUPPORT,
-                eligible_phases=("03", "04"),
-                eligible_modes=(
-                    EvidenceExecutionMode.LEGACY_COMPARATOR,
-                    EvidenceExecutionMode.SUPPORT_EVIDENCE,
-                ),
-                limitations=_LIMITATIONS,
-                registration_reason="Declared satellite screening of verified physical products; all acquisitions remain one evidence family",
-            )
-        ],
     }
 
 

@@ -67,11 +67,11 @@ def test_phase99_uses_exact_bound_inventory_and_explicit_qualified_facts(project
     assert options["phases"] == tuple(ctx.phase_records.values())
     assert options["run_id"] == ctx.run_id
     assert options["config"] is ctx.config
-    assert len(options["gaps"]) == 10
+    assert len(options["gaps"]) == 8
     assert "Phase 05 has no bound sealed products." in options["gaps"]
     assert result.outputs == [destination / "manifest.json", destination / "report.pdf"]
     assert result.facts["source_phases"] == ["03"]
-    assert result.facts["missing_phases"] == [f"{n:02d}" for n in range(1, 12) if n != 3]
+    assert result.facts["missing_phases"] == ["01", "02", "05", "06", "07", "08", "09", "11"]
     assert result.facts["external_delivery_used"] is False
     assert all(item.decision is Decision.PASS for item in phase.qaqc(ctx).items)
     json.dumps(result.facts, allow_nan=False)

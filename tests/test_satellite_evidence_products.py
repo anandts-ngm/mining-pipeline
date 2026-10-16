@@ -1,4 +1,4 @@
-"""Screened pixels reach declared target merit without treating unknowns or copies as evidence."""
+"""Screened pixels become traceable hypotheses without treating unknowns as evidence."""
 
 from __future__ import annotations
 
@@ -7,18 +7,16 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
-import pandas as pd
 import pytest
 import rasterio
 from shapely.geometry import box
 
-from mining_pipeline.core.interpretation.target_integration import remote_support_score
 from mining_pipeline.core.remote_sensing import evidence_products as evidence
 from tests.helpers.satellite import screening_rule as _rule
 from tests.helpers.satellite import spectral_feature as _product
 
 
-def test_clear_aoi_pixels_create_traceable_hypotheses_and_one_family_merit(tmp_path):
+def test_clear_aoi_pixels_create_traceable_hypotheses(tmp_path):
     record = _product(tmp_path)
     aoi = gpd.GeoDataFrame(geometry=[box(0, 0, 50, 100)], crs=32649)  # ty: ignore[no-matching-overload]
     result = evidence.generate_support([record], [_rule()], tmp_path, target_epsg=32649, aoi=aoi)
@@ -29,21 +27,7 @@ def test_clear_aoi_pixels_create_traceable_hypotheses_and_one_family_merit(tmp_p
     assert counts == {"aoi_grid_pixels": 2, "valid_pixels": 2, "selected_pixels": 1, "polygons": 1}
     with rasterio.open(tmp_path / "Satellite_Screen_surface_hypothesis.tif") as mask:
         np.testing.assert_array_equal(mask.read(1), [[2, 0], [1, 0]])
-    merit, basis = remote_support_score(frame, policies=policies, mineral_system="skarn")
-    assert merit == 4 and "heuristic" in basis and "not a calibrated" in basis
-    doubled = gpd.GeoDataFrame(
-        pd.concat([frame, frame], ignore_index=True), geometry="geometry", crs=frame.crs
-    )  # ty: ignore[no-matching-overload]
-    assert remote_support_score(doubled, policies=policies, mineral_system="skarn")[0] == merit
-    assert remote_support_score(frame, policies=policies, mineral_system="porphyry")[0] == 0
-    assert remote_support_score(frame, policies=policies)[0] == 0
-    assert remote_support_score(frame)[0] == 0
-    declaration = result["phase_evidence_products"][0]
-    assert declaration.eligible_phases == ("03", "04")
-    assert {mode.value for mode in declaration.eligible_modes} == {
-        "support-evidence",
-        "legacy-comparator",
-    }
+    assert set(frame.qualification_id) <= set(policies)
 
 
 @pytest.mark.parametrize(
@@ -100,7 +84,6 @@ def test_all_masked_pixels_remain_unknown_and_produce_no_positive_hypothesis(tmp
     frame, policies = evidence.load_support(Path(result["manifest"]), target_epsg=32649)
     assert frame.empty and policies
     assert result["facts"]["rules"][0]["coverage"]["valid_pixels"] == 0
-    assert remote_support_score(frame, policies=policies, mineral_system="skarn")[0] == 0
 
 
 def test_declared_uncertainty_ceiling_masks_unresolved_pixels_without_changing_the_threshold(
@@ -115,17 +98,6 @@ def test_declared_uncertainty_ceiling_masks_unresolved_pixels_without_changing_t
     assert result["facts"]["rules"][0]["coverage"]["valid_pixels"] == 2
     with rasterio.open(tmp_path / "Satellite_Screen_surface_hypothesis.tif") as mask:
         np.testing.assert_array_equal(mask.read(1), [[2, 0], [1, 0]])
-
-
-def test_several_rules_from_one_acquisition_cannot_multiply_remote_merit(tmp_path):
-    record = _product(tmp_path)
-    rules = [_rule(id="weaker", score_fraction=0.5), _rule(id="stronger", score_fraction=0.8)]
-    result = evidence.generate_support([record], rules, tmp_path, target_epsg=32649)
-    frame, policies = evidence.load_support(Path(result["manifest"]), target_epsg=32649)
-    assert frame.qualification_id.nunique() == 2
-    score, basis = remote_support_score(frame, policies=policies, mineral_system="skarn")
-    assert score == 4
-    assert "stronger" in basis
 
 
 def test_scene_selector_binds_exact_date_when_product_names_repeat(tmp_path):

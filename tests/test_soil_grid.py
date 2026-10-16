@@ -6,7 +6,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Point
 
 from mining_pipeline.core.geochemistry import assay_lab, soil_grid
 from mining_pipeline.phases.phase09_soil_grid import _verdict_decision
@@ -146,74 +146,6 @@ def test_corridors_cluster_adjacent_anomalies_and_report_openness():
     flagged = soil_grid.open_directions(corridors, grid.extent, edge_m=60.0)
     assert bool(flagged.iloc[0]["open_east"])
     assert not bool(flagged.iloc[0]["open_west"])
-
-
-def test_updated_ranking_distinguishes_upgrade_hold_and_downgrade():
-    prospects = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        [
-            {
-                "candidate_id": "A",
-                "rank": 1,
-                "max_score": 90.0,
-                "geometry": Polygon([(-10, -10), (110, -10), (110, 60), (-10, 60)]),
-            },
-            {
-                "candidate_id": "B",
-                "rank": 2,
-                "max_score": 80.0,
-                "geometry": Polygon([(500, 500), (600, 500), (600, 600), (500, 600)]),
-            },
-            {
-                "candidate_id": "C",
-                "rank": 3,
-                "max_score": 70.0,
-                "geometry": Polygon([(-10, 140), (110, 140), (110, 260), (-10, 260)]),
-            },
-        ],
-        geometry="geometry",
-        crs="EPSG:32647",
-    )
-    points = _station_points()
-    points["Cu_class"] = "background"
-    points["As_class"] = "background"
-    inside_a = points["sample_id"].isin(["BK26-001S", "BK26-002S", "BK26-003S"])
-    points.loc[inside_a, ["Cu_class", "As_class"]] = "very_strong"
-    corridors = soil_grid.anomaly_corridors(
-        points, ("Cu_class", "As_class"), buffer_m=30.0, minimum_samples=2
-    )
-    corridors = soil_grid.open_directions(
-        corridors, soil_grid.executed_grid(points).extent, edge_m=40.0
-    )
-    ranked = soil_grid.updated_ranking(
-        prospects, points, corridors, ("Cu_class", "As_class")
-    ).set_index("candidate_id")
-    assert ranked.loc["A", "decision"] == "UPGRADE"
-    # No station ever landed in B: absence of data is HOLD, never DOWNGRADE.
-    assert ranked.loc["B", "decision"] == "HOLD"
-    assert ranked.loc["C", "decision"] == "DOWNGRADE"
-    assert ranked.loc["A", "updated_rank"] == 1
-
-
-def test_updated_ranking_holds_when_points_exist_but_no_analyte_class_is_usable():
-    prospects = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        [
-            {
-                "candidate_id": "A",
-                "geometry": Polygon([(-10, -10), (110, -10), (110, 60), (-10, 60)]),
-            }
-        ],
-        geometry="geometry",
-        crs="EPSG:32647",
-    )
-    points = _station_points()
-    corridors = gpd.GeoDataFrame({"geometry": []}, geometry="geometry", crs=points.crs)  # ty: ignore[no-matching-overload]
-
-    ranked = soil_grid.updated_ranking(prospects, points, corridors, ()).iloc[0]
-
-    assert ranked["samples_inside"] == 5
-    assert ranked["best_class"] is None
-    assert ranked["soil_geochem_score"] == 0
-    assert ranked["decision"] == "HOLD"
 
 
 def test_adverse_laboratory_verdicts_never_resolve_to_pass():

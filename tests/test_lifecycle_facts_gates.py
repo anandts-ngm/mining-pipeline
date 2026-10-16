@@ -15,9 +15,11 @@ from tests.helpers.runs import use_literal_phases
 from tests.helpers.terrain_operation import terrain_operation
 
 
-class _UnreadableProducts(list):
-    def __iter__(self):
-        raise TypeError("synthetic failure while reading declared evidence products")
+class _UnrecordableArtifacts(dict):
+    """Refuses the inventory record the runner writes once a phase is sealed."""
+
+    def __setitem__(self, key, value):
+        raise TypeError("synthetic failure while recording the sealed inventory")
 
 
 class LiteralMeasurement(Phase):
@@ -30,16 +32,17 @@ class LiteralMeasurement(Phase):
     fail_after_seal = False
 
     def run(self, ctx):
+        if self.fail_after_seal:
+            ctx.source_phase_output_artifacts = _UnrecordableArtifacts(
+                ctx.source_phase_output_artifacts
+            )
         output = ctx.phase_dir(self.id) / "measurement.csv"
         output.write_text("quantity,unit\n,m\n", encoding="utf-8")
-        result = PhaseResult(
+        return PhaseResult(
             self.id,
             outputs=[output],
             facts={"depth_m": float("nan"), "spread_m": [1.5, float("inf")], "count": 1},
         )
-        if self.fail_after_seal:
-            result.evidence_products = _UnreadableProducts()
-        return result
 
     def qaqc(self, ctx):
         report = new_report(self.id, self.name)

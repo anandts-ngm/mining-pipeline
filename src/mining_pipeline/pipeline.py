@@ -21,15 +21,6 @@ from mining_pipeline.config import InputRecord, ProjectConfig, load_config, load
 from mining_pipeline.core.datasets import paths, raw_guard, registers, winpath
 from mining_pipeline.core.datasets.code_identity import CODE_IDENTITY_ALGORITHM, scoped_code_digest
 from mining_pipeline.core.datasets.environment_identity import execution_environment
-from mining_pipeline.core.datasets.evidence import (
-    EvidenceExecutionMode,
-    EvidenceManifestBinding,
-    EvidenceManifestError,
-    EvidenceOrigin,
-    EvidenceRole,
-    PhaseEvidenceProduct,
-    evidence_bindings,
-)
 from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_json
 from mining_pipeline.core.datasets.raw_guard import RawIntegrityError
 from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
@@ -67,10 +58,6 @@ from mining_pipeline.engine.phase_registry import (
     PHASE_ORDER,
     build_registry,
     phase_spec,
-)
-from mining_pipeline.engine.storage.evidence_manifest import (
-    EvidenceAuthorityResolver,
-    register_pipeline_evidence,
 )
 from mining_pipeline.engine.storage.run_manifest import (
     PhaseOutcome,
@@ -535,8 +522,6 @@ def _methodology_contract_identity(selected_phases: list[str]) -> str:
     names = {"execution_policy.json"}
     if "02" in selected_phases:
         names.add("terrain_profiles.json")
-    if "04" in selected_phases:
-        names.add("phase04_migration.json")
     records: list[dict[str, object]] = []
     for name in sorted(names):
         payload = methodology_resource_bytes(name)
@@ -580,7 +565,6 @@ def _execution_identity(
     dry_run: bool,
     execution_policy: ExecutionPolicyBinding,
     authorizations: tuple[ExecutionAuthorization, ...],
-    selected_evidence: tuple[EvidenceManifestBinding, ...] = (),
     source_phases: tuple[SourcePhaseBinding, ...] = (),
     input_snapshots: tuple[InputSnapshot, ...] = (),
 ) -> dict[str, str]:
@@ -590,10 +574,6 @@ def _execution_identity(
         "execution_policy": execution_policy.model_dump(mode="json"),
         "authorizations": [item.model_dump(mode="json") for item in authorizations],
     }
-    if selected_evidence:
-        parameters["evidence_manifests"] = [
-            item.model_dump(mode="json") for item in selected_evidence
-        ]
     if source_phases:
         parameters["source_phases"] = [item.model_dump(mode="json") for item in source_phases]
     register_data = [item.model_dump(mode="json") for item in register]
@@ -613,10 +593,6 @@ def _execution_identity(
     if authorizations:
         identity["authorizations_sha256"] = sha256_json(
             [item.model_dump(mode="json") for item in authorizations]
-        )
-    if selected_evidence:
-        identity["evidence_manifests_sha256"] = sha256_json(
-            [item.model_dump(mode="json") for item in selected_evidence]
         )
     if source_phases:
         identity["source_phases_sha256"] = sha256_json(
@@ -856,42 +832,6 @@ def _gate_stop(
     return ""
 
 
-def _recorded_evidence_products(
-    outcome: PhaseOutcome, logger: logging.Logger
-) -> tuple[PhaseEvidenceProduct, ...]:
-    """Evidence products a completed phase declared, read back from its run record."""
-
-    recorded = outcome.facts.get("evidence_products")
-    if not isinstance(recorded, list):
-        return ()
-    products: list[PhaseEvidenceProduct] = []
-    for entry in recorded:
-        try:
-            if not isinstance(entry, dict):
-                raise TypeError("evidence product record is not an object")
-            item = cast(dict[str, Any], entry)
-            values: dict[str, Any] = {
-                "relative_path": str(item["relative_path"]),
-                "layer_name": str(item["layer_name"]),
-                "evidence_role": EvidenceRole(item["evidence_role"]),
-                "eligible_phases": tuple(str(value) for value in item["eligible_phases"]),
-                "eligible_modes": tuple(
-                    EvidenceExecutionMode(value) for value in item["eligible_modes"]
-                ),
-                "limitations": tuple(str(value) for value in item.get("limitations", ())),
-            }
-            if item.get("target_layer_name") is not None:
-                values["target_layer_name"] = str(item["target_layer_name"])
-            if item.get("registration_reason"):
-                values["registration_reason"] = str(item["registration_reason"])
-            products.append(PhaseEvidenceProduct(**values))
-        except (KeyError, TypeError, ValueError) as exc:
-            logger.warning(
-                "Phase %s recorded an unreadable evidence product: %s", outcome.phase_id, exc
-            )
-    return tuple(products)
-
-
 def _discard_partial_stage(layout: RunLayout, phase_id: str) -> None:
     stage = layout.staging_phase(phase_id)
     if not stage.exists():
@@ -967,59 +907,6 @@ def _close_logger(logger: logging.Logger) -> None:
     logger.handlers.clear()
 
 
-def _register_phase_evidence(
-    *,
-    config,
-    run_id: str,
-    phase_id: str,
-    products,
-    logger,
-) -> None:
-    """Register a sealed phase's declared products as support evidence.
-
-    Registration is best-effort and never fails the run: the phase's own outputs are already
-    sealed, and refusing to finalise a good run because a downstream convenience could not be
-    catalogued would trade a real product for a bookkeeping one. Each failure is logged with the
-    product that caused it, so a silently unregistered layer is still visible in the run log.
-    """
-
-    if not products:
-        return
-    sealed_root = f"phases/{phase_id}"
-    for product in products:
-        try:
-            register_pipeline_evidence(
-                runs_root=config.runs_root,
-                evidence_root=config.evidence_root,
-                target_epsg=config.target_epsg,
-                source_run_id=run_id,
-                artifact_path=f"{sealed_root}/{product.relative_path}",
-                layer_name=product.layer_name,
-                evidence_role=product.evidence_role,
-                origin=EvidenceOrigin.DETERMINISTIC_PIPELINE,
-                eligible_phases=product.eligible_phases,
-                eligible_modes=product.eligible_modes,
-                target_layer_name=product.target_layer_name,
-                limitations=product.limitations,
-                registered_by="mining_pipeline.pipeline",
-                registration_reason=product.registration_reason,
-            )
-        except Exception as exc:  # noqa: BLE001 - a catalogue failure must not lose a sealed run
-            logger.warning(
-                "phase %s evidence not registered (%s): %s",
-                phase_id,
-                product.relative_path,
-                exc,
-            )
-        else:
-            logger.info(
-                "phase %s registered evidence: %s [%s]",
-                phase_id,
-                product.relative_path,
-                product.evidence_role.value,
-            )
-
-
 def run_pipeline(
     config: ProjectConfig,
     register: list[InputRecord],
@@ -1030,7 +917,6 @@ def run_pipeline(
     dry_run: bool = False,
     run_id: str | None = None,
     resume: bool = False,
-    evidence_manifest_ids: list[str] | None = None,
     input_phase_runs: Mapping[str, str] | None = None,
     workflow: str | None = None,
     spec: Path | None = None,
@@ -1041,7 +927,7 @@ def run_pipeline(
     Failed physical prerequisites stop only their dependent calculations. Independent phases
     continue and every omission remains explicit in the run record; a sealed phase whose gate
     forbids advance stops the run. Resume verifies existing seals and identities before reusing
-    any completed work, and is refused for a run that other runs or the evidence catalogue bind.
+    any completed work, and is refused for a run that other runs bind.
     """
     if resume and run_id is None:
         raise ResumeError("resume requires an explicit run ID")
@@ -1110,40 +996,9 @@ def run_pipeline(
             selected_ids, declared_by_phase, selectors, modes, gate_rules
         )
         sources = _resolve_sources(config.runs_root, selectors, gate_modes, cache=hash_cache)
-        resolver = EvidenceAuthorityResolver(
-            runs_root=config.runs_root,
-            evidence_root=config.evidence_root,
-            target_epsg=config.target_epsg,
-            cache=hash_cache,
-        )
-        discovery_warnings: list[str] = []
-        if evidence_manifest_ids:
-            evidence_ids = tuple(evidence_manifest_ids)
-        elif recorded is not None:
-            # A resumed run keeps the selection it recorded. Rediscovering would let evidence
-            # registered since the first attempt change the identity of half-finished work.
-            evidence_ids = tuple(item.manifest_id for item in recorded.evidence_manifests)
-        else:
-            discovery = resolver.discover(selected_ids)
-            evidence_ids = discovery.selected
-            discovery_warnings = [
-                f"Evidence manifest {manifest_id} was skipped because it no longer resolves: "
-                f"{reason}"
-                for manifest_id, reason in discovery.skipped
-            ]
-        evidence = resolver.resolve_selected(evidence_ids) if evidence_ids else ()
-        if any(not set(item.record.eligible_phases) & set(selected_ids) for item in evidence):
-            raise EvidenceManifestError(
-                "selected evidence is not eligible for the requested workflow"
-            )
-        bindings = evidence_bindings(evidence)
-        pending_evidence: list[tuple[str, tuple[PhaseEvidenceProduct, ...]]] = []
         with ProjectExecutionLock(config.runs_root, run_id):
             if resume:
-                consumers = [
-                    *(f"run {item}" for item in run_consumers(config.runs_root, run_id)),
-                    *(f"evidence manifest {item}" for item in resolver.consumers_of_run(run_id)),
-                ]
+                consumers = [f"run {item}" for item in run_consumers(config.runs_root, run_id)]
                 if consumers:
                     raise ResumeError(
                         f"run {run_id} cannot be resumed: {', '.join(consumers)} bind its "
@@ -1223,7 +1078,6 @@ def run_pipeline(
                     dry_run=dry_run,
                     execution_policy=policy,
                     authorizations=authorizations,
-                    selected_evidence=bindings,
                     source_phases=source_bindings,
                     input_snapshots=snapshots,
                 )
@@ -1256,12 +1110,6 @@ def run_pipeline(
                     completed = {
                         item.phase_id: item for item in recorded.phases if item.status == "ok"
                     }
-                    # Products a completed phase declared are registered when this attempt
-                    # closes: no catalogue entry binds a resumable run, so none were registered.
-                    for outcome in completed.values():
-                        products = _recorded_evidence_products(outcome, logger)
-                        if products and not dry_run:
-                            pending_evidence.append((outcome.phase_id, products))
                     gate_stop = _gate_stop(recorded.phases, selected_ids, modes, gate_rules)
                     if len(completed) == len(selected) or dry_run or gate_stop:
                         if not dry_run and manifest.error:
@@ -1272,14 +1120,6 @@ def run_pipeline(
                             blocked = "gate-blocked " if manifest.stopped_at else ""
                             logger.info(
                                 "Resume verified a %scompleted run; no work repeated.", blocked
-                            )
-                        for phase_id, products in pending_evidence:
-                            _register_phase_evidence(
-                                config=config,
-                                run_id=run_id,
-                                phase_id=phase_id,
-                                products=products,
-                                logger=logger,
                             )
                         return manifest
                     for phase in selected:
@@ -1293,11 +1133,8 @@ def run_pipeline(
                 manifest.execution_identity = identity
                 manifest.execution_environment = environment
                 manifest.input_snapshots = list(snapshots)
-                manifest.evidence_manifests = list(bindings)
                 manifest.source_phases = list(source_bindings)
                 manifest.authorizations = list(authorizations)
-                for warning in discovery_warnings:
-                    _warn(manifest, warning)
                 _write_manifest(layout, manifest)
                 if dry_run:
                     manifest.warnings.extend(
@@ -1362,7 +1199,6 @@ def run_pipeline(
                     logger=logger,
                     run_isolated=True,
                     execution_modes=modes,
-                    resolved_evidence=evidence,
                     source_phase_dirs={item.binding.phase_id: item.phase_dir for item in sources},
                     source_phase_run_ids={
                         item.binding.phase_id: item.binding.source_run_id for item in sources
@@ -1425,10 +1261,6 @@ def run_pipeline(
                             raise RunStorageError(
                                 "predecessor-run identities changed after initialization"
                             )
-                        if evidence_bindings(resolver.resolve_selected(evidence_ids)) != bindings:
-                            raise EvidenceManifestError(
-                                "selected evidence changed after initialization"
-                            )
                         prepare_staging_phase(layout, phase.id)
                         ctx.active_phase_id = phase.id
                         phase.prepare(ctx)
@@ -1440,10 +1272,6 @@ def run_pipeline(
                             != snapshot_by_phase[phase.id]
                         ):
                             raise InputSnapshotError("configured inputs changed during execution")
-                        if evidence_bindings(resolver.resolve_selected(evidence_ids)) != bindings:
-                            raise EvidenceManifestError(
-                                "selected evidence changed during execution"
-                            )
                         after_sources = _resolve_sources(
                             config.runs_root, selectors, gate_modes, cache=hash_cache
                         )
@@ -1497,12 +1325,6 @@ def run_pipeline(
                         outcome.output_artifacts = list(artifacts)
                         outcome.sealed_files = list(sealed)
                         ctx.source_phase_output_artifacts[phase.id] = artifacts
-                        products = tuple(result.evidence_products)
-                        if products:
-                            outcome.facts["evidence_products"] = _strict_facts(
-                                {"products": list(products)}
-                            )["products"]
-                            pending_evidence.append((phase.id, products))
                         for message in messages:
                             logger.info("Phase %s: %s", phase.id, message)
                     except Exception as exc:
@@ -1591,17 +1413,6 @@ def run_pipeline(
                                 raise
                             logger.exception("Failed to record the original startup error")
                             discard_unrecordable = not resume and not manifest.phases
-                        else:
-                            # Only now: a pipeline-run evidence record binds the source run's
-                            # manifest bytes, which are final only once the run has closed.
-                            for phase_id, products in pending_evidence:
-                                _register_phase_evidence(
-                                    config=config,
-                                    run_id=run_id,
-                                    phase_id=phase_id,
-                                    products=products,
-                                    logger=logger,
-                                )
                 finally:
                     _close_logger(logger)
                     if discard_unrecordable:

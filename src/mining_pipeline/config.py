@@ -30,7 +30,6 @@ RAW_ROOT_ENV = "MINING_PIPELINE_RAW_ROOT"
 OUTPUT_ROOT_ENV = "MINING_PIPELINE_OUTPUT_ROOT"
 WORK_ROOT_ENV = "MINING_PIPELINE_EXACT_WORK_ROOT"
 PHASE05_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE05_SOURCE_ROOT"
-PHASE10_MAGNETIC_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE10_MAGNETIC_SOURCE_ROOT"
 PHASE11_MAGNETIC_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE11_MAGNETIC_SOURCE_ROOT"
 
 #: A slug becomes a directory name, so it is restricted to what is safe on every filesystem the
@@ -265,17 +264,10 @@ class PathsConfig(BaseModel):
     phase09_lab_source: Path | None = None
     #: The geochemistry tree carrying the soil submission, dispatch and comparison workbooks.
     phase09_geochem_source: Path | None = None
-    #: Delivered processed TMI/DDIP support available to final integration. Native MagArrow files
-    #: here are not read by Phase 10; they reach it only through the finished campaign named by
-    #: ``phase11_magnetic_deliverables``. Processed-only exports remain non-scoring.
-    phase10_magnetic_source: Path | None = None
     #: Acquired MagArrow inputs and/or delivered processed geophysics consumed by the magnetics and
     #: IP operations; one folder, or a list when the campaign is delivered in several.
     phase11_magnetic_source: Path | list[Path] | None = None
     phase11_ip_source: Path | list[Path] | None = None
-    #: The campaign folder `magnetics process` wrote (its ``deliverables``), which Phase 10
-    #: binds as magnetic support.
-    phase11_magnetic_deliverables: Path | None = None
 
 
 class RegisterConfig(BaseModel):
@@ -301,15 +293,6 @@ class BoundaryConfig(BaseModel):
     #: the project's general source-geographic CRS for legacy KMZ/KML boundaries.
     source_epsg: int | None = None
     buffers_m: list[int] = Field(default_factory=lambda: [500, 1000, 5000, 10000, 20000, 25000])
-
-
-class DecisionBoundaryConfig(BaseModel):
-    """An optional ranking and work-design area within the authoritative licence."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    path: Path
-    layer: str | None = Field(default=None, min_length=1)
 
 
 class EvidenceGroup(BaseModel):
@@ -478,7 +461,6 @@ class ProjectConfig(BaseModel):
     input_register: RegisterConfig
     raw_manifest: RawManifestConfig | None = None
     boundary: BoundaryConfig
-    decision_boundary: DecisionBoundaryConfig | None = None
     evidence_groups: list[EvidenceGroup]
     master_gpkg_layers: list[GpkgLayer]
     confidence_levels: list[str]
@@ -587,18 +569,6 @@ class ProjectConfig(BaseModel):
         return self._resolve(self.paths.runs_root)
 
     @property
-    def evidence_root(self) -> Path:
-        """Immutable accepted-evidence manifests, separate from mutable execution paths."""
-
-        work_root = os.environ.get(WORK_ROOT_ENV)
-        if work_root:
-            return Path(work_root).expanduser() / "evidence-authority"
-        project_root = self._environment_project_root
-        if project_root:
-            return project_root / "work" / "evidence-authority"
-        return self.runs_root.parent / "evidence-authority"
-
-    @property
     def phase05_source_root(self) -> Path | None:
         """The drone photogrammetry pipeline's terrain delivery adopted by Phase 05."""
 
@@ -679,13 +649,6 @@ class ProjectConfig(BaseModel):
         return Path(self.paths.phase09_geochem_source).expanduser()
 
     @property
-    def phase10_magnetic_root(self) -> Path | None:
-        if self.paths.phase10_magnetic_source is not None:
-            return Path(self.paths.phase10_magnetic_source).expanduser()
-        value = os.environ.get(PHASE10_MAGNETIC_SOURCE_ROOT_ENV)
-        return Path(value).expanduser() if value else None
-
-    @property
     def phase11_magnetic_roots(self) -> tuple[Path, ...]:
         """Every configured Phase 11 magnetic source folder, in declaration order."""
 
@@ -703,13 +666,6 @@ class ProjectConfig(BaseModel):
             return self.phase11_magnetic_roots
         items = configured if isinstance(configured, list) else [configured]
         return tuple(self._resolve(Path(item).expanduser()) for item in items)
-
-    @property
-    def phase11_magnetic_deliverables_root(self) -> Path | None:
-        """The campaign folder `magnetics process` wrote, if the project names one."""
-
-        path = self.paths.phase11_magnetic_deliverables
-        return self._resolve(path.expanduser()) if path is not None else None
 
     @property
     def project_root(self) -> Path | None:
@@ -750,14 +706,6 @@ class ProjectConfig(BaseModel):
 
     def _resolve(self, p: Path) -> Path:
         return p if p.is_absolute() else (self.base_dir / p)
-
-    @property
-    def decision_boundary_path(self) -> Path | None:
-        return (
-            self._resolve(self.decision_boundary.path.expanduser())
-            if self.decision_boundary is not None
-            else None
-        )
 
     @field_validator("evidence_groups")
     @classmethod

@@ -418,191 +418,6 @@ def test_phase03_canonical_facts_retain_scientific_qualification(raw_archive):
     assert not list(ctx.phase_dir("03").rglob("*.md"))
 
 
-def test_phase03_ingests_only_manifest_selected_human_layer(raw_archive):
-    """A nearby layer has no authority; its exact resolved record does."""
-    import geopandas as gpd
-    from shapely.geometry import LineString
-
-    from mining_pipeline.core.datasets.evidence import (
-        EvidenceExecutionMode,
-        EvidenceLifecycleState,
-        EvidenceOrigin,
-        EvidenceRecord,
-        EvidenceRole,
-        EvidenceSourceKind,
-        ResolvedEvidence,
-    )
-    from mining_pipeline.core.datasets.run_artifacts import sha256_file
-
-    config, register, _raw = raw_archive
-    ctx = _ctx(config, register)
-    _prepare_source_phases(ctx)
-
-    phase = Phase03GeologySynthesis()
-    phase.prepare(ctx)
-
-    pdir = paths.phase_dir(config.output_root, "03")
-    human = pdir / "04_Regional_Geology_Mineral_1M200K" / "human_faults.gpkg"
-    gdf = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"note": ["fault A"]},
-        geometry=[LineString([(400000, 5000000), (401000, 5001000)])],
-        crs=f"EPSG:{config.target_epsg}",
-    )
-    vector_io.write_layer(gdf, human, layer="faults_structures_line")
-
-    phase.run(ctx)
-    assert "faults_structures_line" not in phase._ingested_layers
-    assert len(vector_io.read_layer(_evidence_gpkg(config), "faults_structures_line")) == 0
-
-    # A fresh run context receives evidence only after the authoritative resolver has validated
-    # this binding. The phase consumes the resolved object and never searches the directory.
-    phase = Phase03GeologySynthesis()
-    phase.prepare(ctx)
-    record = EvidenceRecord(
-        evidence_id="EV-human-faults",
-        source_kind=EvidenceSourceKind.PIPELINE_RUN,
-        source_run_id="source-run",
-        source_authority_path="run_manifest.json",
-        source_authority_sha256="a" * 64,
-        artifact_path="phases/03/human_faults.gpkg",
-        artifact_sha256=sha256_file(human),
-        artifact_size_bytes=human.stat().st_size,
-        layer_name="faults_structures_line",
-        target_layer_name="faults_structures_line",
-        evidence_role=EvidenceRole.STRUCTURE,
-        origin=EvidenceOrigin.HUMAN_DIGITIZED,
-        lifecycle_state=EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE,
-        eligible_phases=("03",),
-        eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
-    )
-    ctx.resolved_evidence = (
-        ResolvedEvidence(
-            manifest_id="b" * 64,
-            manifest_sha256="c" * 64,
-            catalog_entry_id="d" * 64,
-            record=record,
-            artifact=human,
-        ),
-    )
-    phase.run(ctx)
-    assert "faults_structures_line" in phase._ingested_layers
-    gpkg = _evidence_gpkg(config)
-    ingested = vector_io.read_layer(gpkg, "faults_structures_line")
-    assert len(ingested) == 1
-    assert ingested["feature_id"].iloc[0] == "BUD-STR-0001"
-    assert ingested["validation_status"].iloc[0] == "Historical only"
-
-
-def test_phase03_merges_multiple_exact_sources_into_one_canonical_layer(raw_archive):
-    """Several valid sources may contribute to one adopted layer without ID collisions."""
-
-    import geopandas as gpd
-    from shapely.geometry import Point
-
-    from mining_pipeline.core.datasets.evidence import (
-        EvidenceExecutionMode,
-        EvidenceLifecycleState,
-        EvidenceOrigin,
-        EvidenceRecord,
-        EvidenceRole,
-        EvidenceSourceKind,
-        ResolvedEvidence,
-    )
-    from mining_pipeline.core.datasets.run_artifacts import sha256_file
-
-    config, register, _raw = raw_archive
-    ctx = _ctx(config, register)
-    _prepare_source_phases(ctx)
-    phase = Phase03GeologySynthesis()
-    phase.prepare(ctx)
-    source_root = paths.phase_dir(config.output_root, "03") / "exact-occurrence-sources"
-    source_root.mkdir(parents=True, exist_ok=True)
-    resolved = []
-    for index, manifest_character in enumerate(("b", "c"), start=1):
-        artifact = source_root / f"occurrences-{index}.gpkg"
-        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            {"feature_id": ["SOURCE-1"], "name": [f"Occurrence {index}"]},
-            geometry=[Point(400_000 + index, 5_000_000 + index)],
-            crs=f"EPSG:{config.target_epsg}",
-        ).to_file(artifact, layer="occurrences", driver="GPKG")
-        record = EvidenceRecord(
-            evidence_id=f"EV-occurrence-{index}",
-            source_kind=EvidenceSourceKind.PIPELINE_RUN,
-            source_run_id=f"source-run-{index}",
-            source_authority_path="run_manifest.json",
-            source_authority_sha256="a" * 64,
-            artifact_path=f"phases/03/{artifact.name}",
-            artifact_sha256=sha256_file(artifact),
-            artifact_size_bytes=artifact.stat().st_size,
-            layer_name="occurrences",
-            target_layer_name="mineral_occurrences_point",
-            evidence_role=EvidenceRole.OCCURRENCE,
-            origin=EvidenceOrigin.HUMAN_DIGITIZED,
-            lifecycle_state=EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE,
-            eligible_phases=("03",),
-            eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
-        )
-        resolved.append(
-            ResolvedEvidence(
-                manifest_id=manifest_character * 64,
-                manifest_sha256="d" * 64,
-                catalog_entry_id="e" * 64,
-                record=record,
-                artifact=artifact,
-            )
-        )
-    ctx.resolved_evidence = tuple(resolved)
-
-    phase.run(ctx)
-
-    ingested = vector_io.read_layer(_evidence_gpkg(config), "mineral_occurrences_point")
-    assert list(ingested["feature_id"]) == ["BUD-MIN-0001", "BUD-MIN-0002"]
-    assert len(set(ingested["source_group"])) == 2
-    assert all(len(value) <= 64 for value in ingested["source_group"])
-    assert phase._ingested_layers.count("mineral_occurrences_point") == 1
-
-
-def _resolved_layer(ctx, frame, *, name, target, role, manifest_character):
-    from mining_pipeline.core.datasets.evidence import (
-        EvidenceExecutionMode,
-        EvidenceLifecycleState,
-        EvidenceOrigin,
-        EvidenceRecord,
-        EvidenceSourceKind,
-        ResolvedEvidence,
-    )
-    from mining_pipeline.core.datasets.run_artifacts import sha256_file
-
-    root = paths.phase_dir(ctx.config.output_root, "03") / "exact-geology-sources"
-    root.mkdir(parents=True, exist_ok=True)
-    artifact = root / f"{name}.gpkg"
-    frame.to_file(artifact, layer="features", driver="GPKG")
-    record = EvidenceRecord(
-        evidence_id=f"EV-{name}",
-        source_kind=EvidenceSourceKind.PIPELINE_RUN,
-        source_run_id=f"source-run-{name}",
-        source_authority_path="run_manifest.json",
-        source_authority_sha256="a" * 64,
-        artifact_path=f"phases/03/{artifact.name}",
-        artifact_sha256=sha256_file(artifact),
-        artifact_size_bytes=artifact.stat().st_size,
-        layer_name="features",
-        target_layer_name=target,
-        evidence_role=role,
-        origin=EvidenceOrigin.HUMAN_DIGITIZED,
-        lifecycle_state=EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE,
-        eligible_phases=("03",),
-        eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
-    )
-    return ResolvedEvidence(
-        manifest_id=manifest_character * 64,
-        manifest_sha256="d" * 64,
-        catalog_entry_id="e" * 64,
-        record=record,
-        artifact=artifact,
-    )
-
-
 def _three_overlapping_fault_sources(config):
     """A and B share fault 2 with conflicting lithology; C repeats fault 1 exactly.
 
@@ -630,10 +445,8 @@ def _three_overlapping_fault_sources(config):
     }
 
 
-def _run_with_sources(raw_archive, order):
-    import dataclasses as _dataclasses
-
-    from mining_pipeline.core.datasets.evidence import EvidenceRole
+def _run_with_sources(raw_archive, order, monkeypatch):
+    """Run Phase 03 with three overlapping fault layers admitted after its registered inputs."""
 
     config, register, _raw = raw_archive
     config = config.model_copy(
@@ -644,30 +457,39 @@ def _run_with_sources(raw_archive, order):
     phase = Phase03GeologySynthesis()
     phase.prepare(ctx)
     sources = _three_overlapping_fault_sources(config)
-    ctx.resolved_evidence = tuple(
-        _resolved_layer(
-            ctx,
-            sources[name],
-            name=name,
-            target="faults_structures_line",
-            role=EvidenceRole.STRUCTURE,
-            manifest_character="bcd"[index],
-        )
-        for index, name in enumerate(order)
-    )
-    del _dataclasses
+    registered = Phase03GeologySynthesis._ingest_registered_layers
+
+    def with_sources(self, ctx, pdir, evidence_path, result):
+        registered(self, ctx, pdir, evidence_path, result)
+        for name in order:
+            self._admit(
+                evidence_path,
+                "faults_structures_line",
+                self._prepare_evidence_gdf(
+                    sources[name].copy(),
+                    "faults_structures_line",
+                    target_epsg=ctx.config.target_epsg,
+                    evidence_type="structure",
+                    filename=f"{name}.gpkg",
+                    source_group=f"synthetic:{name}",
+                ),
+            )
+
+    monkeypatch.setattr(Phase03GeologySynthesis, "_ingest_registered_layers", with_sources)
     phase.run(ctx)
     return config, _evidence_gpkg(config)
 
 
 @pytest.mark.parametrize("order", [("A", "B", "C"), ("C", "B", "A")])
-def test_phase03_feature_ids_and_attribute_rows_join_whatever_the_source_order(raw_archive, order):
+def test_phase03_feature_ids_and_attribute_rows_join_whatever_the_source_order(
+    raw_archive, order, monkeypatch
+):
     """GEOL-01: IDs are minted after reconciliation, per area, and the sidecar joins on them."""
 
     from mining_pipeline.core.spatial import vector_io
     from mining_pipeline.phases.phase03_geology_synthesis import SOURCE_ATTRIBUTE_LAYER
 
-    config, gpkg = _run_with_sources(raw_archive, order)
+    config, gpkg = _run_with_sources(raw_archive, order, monkeypatch)
     code = config.project.data_prefix_code
     keys = set()
     for layer, _geometry, _prefix in EVIDENCE_LAYERS:
@@ -729,145 +551,6 @@ def test_phase03_never_discovers_nearby_unregistered_evidence(raw_archive):
     assert not phase._ingested_layers
 
 
-def test_phase03_records_standalone_alteration_and_geochemical_evidence(raw_archive):
-    from mining_pipeline.core.datasets.evidence import (
-        EvidenceExecutionMode,
-        EvidenceLifecycleState,
-        EvidenceOrigin,
-        EvidenceRecord,
-        EvidenceRole,
-        EvidenceSourceKind,
-        ResolvedEvidence,
-    )
-    from mining_pipeline.core.datasets.run_artifacts import sha256_file
-
-    config, register, _raw = raw_archive
-    ctx = _ctx(config, register)
-    _prepare_source_phases(ctx)
-    source_root = paths.phase_dir(config.output_root, "03") / "standalone"
-    source_root.mkdir(parents=True, exist_ok=True)
-    definitions = (
-        ("EV-alteration", EvidenceRole.ALTERATION_SUPPORT),
-        ("EV-geochemistry", EvidenceRole.GEOCHEMICAL_ANOMALY),
-    )
-    resolved = []
-    for evidence_id, role in definitions:
-        artifact = source_root / f"{evidence_id}.gpkg"
-        artifact.write_bytes(evidence_id.encode("ascii"))
-        record = EvidenceRecord(
-            evidence_id=evidence_id,
-            source_kind=EvidenceSourceKind.PIPELINE_RUN,
-            source_run_id="phase02-source-run",
-            source_authority_path="run_manifest.json",
-            source_authority_sha256="a" * 64,
-            artifact_path=f"phases/02/{artifact.name}",
-            artifact_sha256=sha256_file(artifact),
-            artifact_size_bytes=artifact.stat().st_size,
-            layer_name=role.value,
-            target_layer_name=None,
-            evidence_role=role,
-            origin=EvidenceOrigin.DETERMINISTIC_PIPELINE,
-            lifecycle_state=EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE,
-            eligible_phases=("03",),
-            eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
-        )
-        resolved.append(
-            ResolvedEvidence(
-                manifest_id=("b" if role is EvidenceRole.ALTERATION_SUPPORT else "c") * 64,
-                manifest_sha256="d" * 64,
-                catalog_entry_id="e" * 64,
-                record=record,
-                artifact=artifact,
-            )
-        )
-    ctx.resolved_evidence = tuple(resolved)
-    phase = Phase03GeologySynthesis()
-    phase.prepare(ctx)
-    phase.run(ctx)
-
-    assert phase._selected_role_counts[EvidenceRole.ALTERATION_SUPPORT] == 1
-    assert phase._selected_role_counts[EvidenceRole.GEOCHEMICAL_ANOMALY] == 1
-    assert len(phase._standalone_evidence) == 2
-    assert not any(row["gap_id"] in {"P3-GAP-001", "P3-GAP-002"} for row in phase._data_gap_rows())
-    support_path = next(
-        (paths.phase_dir(config.output_root, "03") / "11_Evidence_Scoring_and_DataGap").glob(
-            "*Selected_Support_Evidence_Availability*.xlsx"
-        )
-    )
-    sheet = openpyxl.load_workbook(support_path, read_only=True).active
-    assert sheet is not None and sheet.max_row == 3
-
-
-def test_phase03_detects_evidence_mutation_during_layer_read(raw_archive, monkeypatch):
-    """The post-read seal check must catch a deterministic mutation in the consumption window."""
-
-    import geopandas as gpd
-    from shapely.geometry import LineString
-
-    from mining_pipeline.core.datasets.evidence import (
-        EvidenceExecutionMode,
-        EvidenceLifecycleState,
-        EvidenceManifestError,
-        EvidenceOrigin,
-        EvidenceRecord,
-        EvidenceRole,
-        EvidenceSourceKind,
-        ResolvedEvidence,
-    )
-    from mining_pipeline.core.datasets.run_artifacts import sha256_file
-
-    config, register, _raw = raw_archive
-    ctx = _ctx(config, register)
-    _prepare_source_phases(ctx)
-    phase = Phase03GeologySynthesis()
-    phase.prepare(ctx)
-    human = paths.phase_dir(config.output_root, "03") / "mutation-window.gpkg"
-    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"note": ["fault"]},
-        geometry=[LineString([(400000, 5000000), (401000, 5001000)])],
-        crs=f"EPSG:{config.target_epsg}",
-    ).to_file(human, layer="faults_structures_line", driver="GPKG")
-    record = EvidenceRecord(
-        evidence_id="EV-mutation-window",
-        source_kind=EvidenceSourceKind.PIPELINE_RUN,
-        source_run_id="source-run",
-        source_authority_path="run_manifest.json",
-        source_authority_sha256="a" * 64,
-        artifact_path="phases/03/mutation-window.gpkg",
-        artifact_sha256=sha256_file(human),
-        artifact_size_bytes=human.stat().st_size,
-        layer_name="faults_structures_line",
-        target_layer_name="faults_structures_line",
-        evidence_role=EvidenceRole.STRUCTURE,
-        origin=EvidenceOrigin.HUMAN_DIGITIZED,
-        lifecycle_state=EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE,
-        eligible_phases=("03",),
-        eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
-    )
-    ctx.resolved_evidence = (
-        ResolvedEvidence(
-            manifest_id="b" * 64,
-            manifest_sha256="c" * 64,
-            catalog_entry_id="d" * 64,
-            record=record,
-            artifact=human,
-        ),
-    )
-    original_read = vector_io.read_layer
-
-    def read_then_mutate(path, layer):
-        result = original_read(path, layer)
-        if path == human and layer == "faults_structures_line":
-            with human.open("ab") as stream:
-                stream.write(b"mutated-after-read")
-        return result
-
-    monkeypatch.setattr(vector_io, "read_layer", read_then_mutate)
-
-    with pytest.raises(EvidenceManifestError, match="changed while in use"):
-        phase.run(ctx)
-
-
 def test_phase03_gaps_qualify_supported_processing(raw_archive):
     config, register, _raw = raw_archive
     ctx, phase, _result = _run_real(config, register)
@@ -891,11 +574,10 @@ def test_phase03_gaps_qualify_supported_processing(raw_archive):
     reviewed_item = next(
         item
         for item in report.items
-        if "Human-digitized geology/structure/occurrence layers ingested" in item.item
+        if "Geology, structure and occurrence layers ingested" in item.item
     )
-    assert "evidence catalog" in reviewed_item.note
-    assert "manifest selected" in reviewed_item.note
-    assert "re-run after QGIS digitizing" not in reviewed_item.note
+    assert "manifest" not in reviewed_item.note
+    assert "evidence catalog" not in reviewed_item.note
     assert not report.has_failures
 
     decision = phase.gate(report, ctx)
@@ -909,71 +591,27 @@ def test_phase03_gaps_qualify_supported_processing(raw_archive):
     assert not failed.can_advance
 
 
-def test_phase03_human_layer_reprojected_from_4326(raw_archive):
-    """A human layer supplied in EPSG:4326 is reprojected to the target CRS on ingest (invariant #4)."""
+def test_phase03_layer_supplied_in_4326_is_reprojected_on_ingest(raw_archive):
+    """A layer in EPSG:4326 is reprojected to the target CRS before it is admitted (invariant #4)."""
+
     import geopandas as gpd
     from shapely.geometry import LineString
 
-    from mining_pipeline.core.datasets.evidence import (
-        EvidenceExecutionMode,
-        EvidenceLifecycleState,
-        EvidenceOrigin,
-        EvidenceRecord,
-        EvidenceRole,
-        EvidenceSourceKind,
-        ResolvedEvidence,
-    )
-    from mining_pipeline.core.datasets.run_artifacts import sha256_file
-
-    config, register, _raw = raw_archive
-    ctx = _ctx(config, register)
-    _prepare_source_phases(ctx)
-
-    phase = Phase03GeologySynthesis()
-    phase.prepare(ctx)
-    pdir = paths.phase_dir(config.output_root, "03")
-    human = pdir / "05_Local_Geology_Occurrence_1M50K" / "human_faults_4326.gpkg"
+    config, _register, _raw = raw_archive
     gdf = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"note": ["fault B"]},
         geometry=[LineString([(96.50, 45.50), (96.52, 45.52)])],
         crs="EPSG:4326",
     )
-    vector_io.write_layer(gdf, human, layer="faults_structures_line")
 
-    record = EvidenceRecord(
-        evidence_id="EV-human-faults-4326",
-        source_kind=EvidenceSourceKind.PIPELINE_RUN,
-        source_run_id="source-run",
-        source_authority_path="run_manifest.json",
-        source_authority_sha256="a" * 64,
-        artifact_path="phases/03/human_faults_4326.gpkg",
-        artifact_sha256=sha256_file(human),
-        artifact_size_bytes=human.stat().st_size,
-        layer_name="faults_structures_line",
-        target_layer_name="faults_structures_line",
-        evidence_role=EvidenceRole.STRUCTURE,
-        origin=EvidenceOrigin.HUMAN_DIGITIZED,
-        lifecycle_state=EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE,
-        eligible_phases=("03",),
-        eligible_modes=(EvidenceExecutionMode.SUPPORT_EVIDENCE,),
-    )
-    ctx.resolved_evidence = (
-        ResolvedEvidence(
-            manifest_id="b" * 64,
-            manifest_sha256="c" * 64,
-            catalog_entry_id="d" * 64,
-            record=record,
-            artifact=human,
-        ),
+    features, _attributes = Phase03GeologySynthesis()._prepare_evidence_gdf(
+        gdf, "faults_structures_line", target_epsg=config.target_epsg
     )
 
-    phase.run(ctx)
-    gpkg = _evidence_gpkg(config)
-    ingested = vector_io.read_layer(gpkg, "faults_structures_line")
-    assert len(ingested) == 1
-    assert ingested.crs is not None and ingested.crs.to_epsg() == config.target_epsg
+    assert len(features) == 1
+    assert features.crs is not None and features.crs.to_epsg() == config.target_epsg
     # coordinates are now metre-scale UTM eastings, not lon/lat degrees
-    coords = ingested.geometry.get_coordinates()
+    coords = features.geometry.get_coordinates()
     assert not coords.empty and (coords["x"].abs() > 1000).all()
 
 

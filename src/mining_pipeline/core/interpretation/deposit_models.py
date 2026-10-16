@@ -1,43 +1,16 @@
-"""Deposit-model scoring and attributed historical scientific review records."""
+"""Deposit-model scoring against the 03A rubric from the evidence a run assembled."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
-from enum import StrEnum
-from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import NamedTuple
 
 from pydantic import Field, model_validator
 
-from mining_pipeline.core.datasets.evidence import EvidenceManifestBinding, EvidenceRole
-from mining_pipeline.core.datasets.run_artifacts import sha256_file
-from mining_pipeline.core.datasets.run_records import SourcePhaseBinding, validate_run_id
-from mining_pipeline.core.datasets.sealed_records import (
-    NonEmpty,
-    SealedRecord,
-    Sha256,
-    StrictRecord,
-    load_record,
-)
-
-DEPOSIT_MODEL_ASSESSMENT_FORMAT_VERSION = "1.1.0"
-DEPOSIT_MODEL_CRITIQUE_FORMAT_VERSION = "1.0.0"
-DEPOSIT_MODEL_REVIEW_FORMAT_VERSION = "1.0.0"
-PHASE03_HANDOFF_FORMAT_VERSION = "1.0.0"
-PHASE03_HANDOFF_RESOLVER = "buduunkhad.phase03.scientific-handoff-resolver-v1"
-PHASE03_REQUIRED_EVIDENCE_ROLES = frozenset(
-    {
-        EvidenceRole.GEOLOGY,
-        EvidenceRole.STRUCTURE,
-        EvidenceRole.OCCURRENCE,
-        EvidenceRole.ALTERATION_SUPPORT,
-    }
-)
+from mining_pipeline.core.datasets.sealed_records import NonEmpty, StrictRecord
 
 #: The candidate deposit models the methodology carries, each with the confidence vocabulary the
-#: source documents use for it. This is domain data rather than phase logic: Phase 03 proposes
-#: against these models and Phase 04 ranks against them, so neither phase can own the list.
+#: source documents use for it. This is domain data rather than phase logic.
 DEPOSIT_MODELS: list[tuple[str, str]] = [
     ("Au-Cu hydrothermal vein", "High / Moderate / Low"),
     ("Intrusion-related Cu-Au-Mo", "Moderate"),
@@ -130,17 +103,6 @@ DEPOSIT_MODEL_CRITERION_AFFINITY: dict[str, dict[str, float]] = {
     },
 }
 
-# Pathfinder elements that discriminate between models. Applied only to the geochemistry criterion
-# and only to elements actually measured in the assembled anomaly attributes.
-DEPOSIT_MODEL_ELEMENT_AFFINITY: dict[str, frozenset[str]] = {
-    "Au-Cu hydrothermal vein": frozenset({"au", "ag", "cu", "as", "sb", "te"}),
-    "Intrusion-related Cu-Au-Mo": frozenset({"cu", "mo", "au", "w", "bi", "re"}),
-    "Skarn / contact metasomatic": frozenset({"w", "sn", "cu", "zn", "fe", "bi", "mo"}),
-    "Polymetallic vein": frozenset({"pb", "zn", "ag", "ba", "cu", "sb", "mn"}),
-    "VMS possibility": frozenset({"cu", "zn", "pb", "ni", "co", "ba", "pyrite"}),
-    "Heavy mineral / placer": frozenset({"au", "sn", "ti", "zr", "cr", "pt", "w"}),
-}
-
 
 class CriterionEvidence(NamedTuple):
     """What one 03A criterion actually has behind it after a run."""
@@ -160,7 +122,6 @@ class CriterionEvidence(NamedTuple):
 def score_deposit_models(
     evidence: Sequence[CriterionEvidence],
     *,
-    observed_elements: Sequence[str] = (),
     affinities: Mapping[str, Mapping[str, float]] = DEPOSIT_MODEL_CRITERION_AFFINITY,
 ) -> dict[str, tuple[DepositModelCriterionScore, ...]]:
     """Score every candidate model against the rubric using only assembled evidence.
@@ -171,7 +132,6 @@ def score_deposit_models(
     expert shares can be perturbed to measure how much the outcome depends on them.
     """
 
-    measured = {value.strip().casefold() for value in observed_elements if value.strip()}
     scored: dict[str, tuple[DepositModelCriterionScore, ...]] = {}
     for model, affinity in affinities.items():
         rows: list[DepositModelCriterionScore] = []
@@ -193,19 +153,7 @@ def score_deposit_models(
                     )
                 )
                 continue
-            weight = share
-            note = ""
-            if item.criterion_id == "historical-geochemistry" and measured:
-                pathfinders = DEPOSIT_MODEL_ELEMENT_AFFINITY.get(model, frozenset())
-                matched = sorted(measured & pathfinders)
-                weight = share * (len(matched) / len(measured))
-                note = (
-                    f" Pathfinders matching {model}: {', '.join(matched)} of "
-                    f"{len(measured)} measured."
-                    if matched
-                    else f" No measured element is a {model} pathfinder."
-                )
-            points = round(item.max_points * weight, 1)
+            points = round(item.max_points * share, 1)
             rows.append(
                 DepositModelCriterionScore(
                     criterion_id=item.criterion_id,
@@ -215,7 +163,7 @@ def score_deposit_models(
                     evidence_ids=tuple(sorted(set(item.evidence_ids))) if points > 0 else (),
                     rationale=(
                         f"{item.detail}; {item.criterion} carries {share:.0%} of its weight for "
-                        f"{model}.{note}"
+                        f"{model}."
                     ),
                     missing=False,
                 )
@@ -226,37 +174,6 @@ def score_deposit_models(
 
 def deposit_model_total(scores: Sequence[DepositModelCriterionScore]) -> float:
     return round(sum(item.proposed_points for item in scores), 1)
-
-
-class Phase03ScienceError(RuntimeError):
-    """A Phase 03 scientific record or one of its authorities cannot be trusted."""
-
-
-class EvidenceRelationship(StrEnum):
-    SUPPORTING = "supporting"
-    CONTRADICTING = "contradicting"
-
-
-class DepositModelEvidenceGroup(StrictRecord):
-    """Correlated evidence is grouped so one derivative family is counted once."""
-
-    group_id: NonEmpty
-    relationship: EvidenceRelationship
-    evidence_ids: tuple[NonEmpty, ...] = Field(min_length=1)
-    source_scale: NonEmpty
-    source_date: NonEmpty
-    correlation_basis: NonEmpty
-    counted_once: Literal[True] = True
-    confidence_basis: NonEmpty
-    limitations: tuple[NonEmpty, ...] = ()
-
-    @model_validator(mode="after")
-    def _ordered_group(self) -> DepositModelEvidenceGroup:
-        if tuple(sorted(set(self.evidence_ids))) != self.evidence_ids:
-            raise ValueError("deposit-model evidence IDs must be unique and ordered")
-        if tuple(sorted(set(self.limitations))) != self.limitations:
-            raise ValueError("deposit-model group limitations must be unique and ordered")
-        return self
 
 
 class DepositModelCriterionScore(StrictRecord):
@@ -281,298 +198,3 @@ class DepositModelCriterionScore(StrictRecord):
         if self.proposed_points > 0 and not self.evidence_ids:
             raise ValueError("positive deposit-model criterion scores require exact evidence IDs")
         return self
-
-
-class _DepositModelAssessmentIdentity(StrictRecord):
-    format_version: Literal["1.0.0", "1.1.0"] = DEPOSIT_MODEL_ASSESSMENT_FORMAT_VERSION
-    phase03_run_id: NonEmpty
-    candidate_model: NonEmpty
-    evidence_manifest_bindings: tuple[EvidenceManifestBinding, ...] = Field(min_length=1)
-    evidence_groups: tuple[DepositModelEvidenceGroup, ...] = Field(min_length=1)
-    selected_evidence_ids: tuple[NonEmpty, ...] = Field(min_length=1)
-    missing_evidence: tuple[NonEmpty, ...]
-    confidence_basis: NonEmpty
-    limitations: tuple[NonEmpty, ...] = Field(min_length=1)
-    recommended_validation: tuple[NonEmpty, ...] = Field(min_length=1)
-    criterion_scores: tuple[DepositModelCriterionScore, ...] = ()
-    draft_score: float | None = Field(default=None, ge=0, le=100)
-    component: Literal["buduunkhad.phase03.deposit-model-assessment-v1"] = (
-        "buduunkhad.phase03.deposit-model-assessment-v1"
-    )
-
-    @model_validator(mode="after")
-    def _coherent_assessment(self) -> _DepositModelAssessmentIdentity:
-        validate_run_id(self.phase03_run_id)
-        manifest_ids = tuple(item.manifest_id for item in self.evidence_manifest_bindings)
-        if tuple(sorted(set(manifest_ids))) != manifest_ids:
-            raise ValueError("deposit-model evidence bindings must be unique and ordered")
-        group_ids = tuple(item.group_id for item in self.evidence_groups)
-        if tuple(sorted(set(group_ids))) != group_ids:
-            raise ValueError("deposit-model evidence groups must be unique and ordered")
-        grouped = tuple(
-            sorted(
-                evidence_id for group in self.evidence_groups for evidence_id in group.evidence_ids
-            )
-        )
-        if (
-            tuple(sorted(set(self.selected_evidence_ids))) != self.selected_evidence_ids
-            or grouped != self.selected_evidence_ids
-        ):
-            raise ValueError(
-                "deposit-model selected evidence must exactly match unique grouped evidence"
-            )
-        if not any(
-            item.relationship is EvidenceRelationship.SUPPORTING for item in self.evidence_groups
-        ):
-            raise ValueError("deposit-model assessment requires supporting evidence")
-        if self.format_version == "1.0.0":
-            if self.criterion_scores:
-                raise ValueError("legacy deposit-model assessments cannot contain criterion scores")
-        else:
-            expected = tuple(item[0] for item in DEPOSIT_MODEL_SCORING_CRITERIA)
-            actual = tuple(item.criterion_id for item in self.criterion_scores)
-            if actual != expected:
-                raise ValueError(
-                    "deposit-model assessment requires the exact eight-criterion rubric"
-                )
-            for score, (criterion_id, criterion, maximum) in zip(
-                self.criterion_scores,
-                DEPOSIT_MODEL_SCORING_CRITERIA,
-                strict=True,
-            ):
-                if (
-                    score.criterion_id != criterion_id
-                    or score.criterion != criterion
-                    or score.max_points != maximum
-                ):
-                    raise ValueError("deposit-model criterion identity or maximum is incorrect")
-                if not set(score.evidence_ids) <= set(self.selected_evidence_ids):
-                    raise ValueError("criterion score cites evidence outside the assessment")
-            total = sum(item.proposed_points for item in self.criterion_scores)
-            if self.draft_score is None or not abs(total - self.draft_score) <= 1e-9:
-                raise ValueError("deposit-model draft score must equal the criterion total")
-        for values, description in (
-            (self.missing_evidence, "missing evidence"),
-            (self.limitations, "limitations"),
-            (self.recommended_validation, "recommended validation"),
-        ):
-            if tuple(sorted(set(values))) != values:
-                raise ValueError(f"deposit-model {description} must be unique and ordered")
-        return self
-
-
-class DepositModelAssessment(SealedRecord, _DepositModelAssessmentIdentity):
-    """A structured proposal; it contains no geologist acceptance."""
-
-    identity_model = _DepositModelAssessmentIdentity
-    identity_field = "assessment_id"
-    identity_error = "deposit-model assessment identity is invalid"
-
-    assessment_id: Sha256
-
-
-class CritiqueOrigin(StrEnum):
-    HUMAN_INDEPENDENT = "human-independent"
-
-
-class CritiqueConclusion(StrEnum):
-    SUPPORTED = "supported"
-    CHALLENGED = "challenged"
-
-
-class _DepositModelCritiqueIdentity(StrictRecord):
-    format_version: Literal["1.0.0"] = DEPOSIT_MODEL_CRITIQUE_FORMAT_VERSION
-    assessment_id: Sha256
-    assessment_file_sha256: Sha256
-    phase03_run_id: NonEmpty
-    critic: NonEmpty
-    origin: CritiqueOrigin
-    critic_authorization_id: NonEmpty | None = None
-    critiqued_at: datetime
-    conclusion: CritiqueConclusion
-    findings: tuple[NonEmpty, ...] = Field(min_length=1)
-    limitations: tuple[NonEmpty, ...] = ()
-
-    @model_validator(mode="after")
-    def _independent_critique(self) -> _DepositModelCritiqueIdentity:
-        validate_run_id(self.phase03_run_id)
-        if self.critiqued_at.tzinfo is None or self.critiqued_at.utcoffset() is None:
-            raise ValueError("critique time must be timezone-aware")
-        if self.critiqued_at.utcoffset() != UTC.utcoffset(None):
-            raise ValueError("critique time must be recorded in UTC")
-        if self.critic_authorization_id is None:
-            raise ValueError("human critique requires an authorization identity")
-        if tuple(sorted(set(self.findings))) != self.findings:
-            raise ValueError("critique findings must be unique and ordered")
-        if tuple(sorted(set(self.limitations))) != self.limitations:
-            raise ValueError("critique limitations must be unique and ordered")
-        return self
-
-
-class DepositModelCritique(SealedRecord, _DepositModelCritiqueIdentity):
-    identity_model = _DepositModelCritiqueIdentity
-    identity_field = "critique_id"
-    identity_error = "deposit-model critique identity is invalid"
-
-    critique_id: Sha256
-
-
-class ScientificReviewDecision(StrEnum):
-    ACCEPTED = "accepted"
-    REJECTED = "rejected"
-
-
-class _DepositModelReviewIdentity(StrictRecord):
-    format_version: Literal["1.0.0"] = DEPOSIT_MODEL_REVIEW_FORMAT_VERSION
-    assessment_id: Sha256
-    assessment_file_sha256: Sha256
-    critique_id: Sha256
-    critique_file_sha256: Sha256
-    phase03_run_id: NonEmpty
-    reviewer: NonEmpty
-    reviewer_role: Literal["project-geologist"] = "project-geologist"
-    reviewer_authorization_id: NonEmpty
-    reviewed_at: datetime
-    decision: ScientificReviewDecision
-    accepted_model: NonEmpty | None
-    accepted_confidence: NonEmpty | None
-    rationale: NonEmpty
-    limitations: tuple[NonEmpty, ...] = ()
-
-    @model_validator(mode="after")
-    def _truthful_review(self) -> _DepositModelReviewIdentity:
-        validate_run_id(self.phase03_run_id)
-        if self.reviewed_at.tzinfo is None or self.reviewed_at.utcoffset() is None:
-            raise ValueError("deposit-model review time must be timezone-aware")
-        if self.reviewed_at.utcoffset() != UTC.utcoffset(None):
-            raise ValueError("deposit-model review time must be recorded in UTC")
-        accepted = self.decision is ScientificReviewDecision.ACCEPTED
-        if accepted != bool(self.accepted_model and self.accepted_confidence):
-            raise ValueError("accepted model and confidence exist only for an accepted review")
-        if tuple(sorted(set(self.limitations))) != self.limitations:
-            raise ValueError("deposit-model review limitations must be unique and ordered")
-        return self
-
-
-class DepositModelReview(SealedRecord, _DepositModelReviewIdentity):
-    identity_model = _DepositModelReviewIdentity
-    identity_field = "review_id"
-    identity_error = "deposit-model review identity is invalid"
-
-    review_id: Sha256
-
-
-class GeoreferenceAcceptanceBinding(StrictRecord):
-    acceptance_id: Sha256
-    acceptance_file_sha256: Sha256
-    source_sha256: Sha256
-    derivative_sha256: Sha256
-
-
-class ScientificRecordBinding(StrictRecord):
-    record_id: Sha256
-    file_sha256: Sha256
-
-
-class _Phase03ScientificHandoffIdentity(StrictRecord):
-    format_version: Literal["1.0.0"] = PHASE03_HANDOFF_FORMAT_VERSION
-    phase03_source: SourcePhaseBinding
-    boundary_acceptance: ScientificRecordBinding
-    georeference_acceptances: tuple[GeoreferenceAcceptanceBinding, ...] = Field(min_length=1)
-    evidence_manifest_bindings: tuple[EvidenceManifestBinding, ...] = Field(min_length=1)
-    accepted_evidence_ids: tuple[NonEmpty, ...] = Field(min_length=1)
-    accepted_evidence_roles: tuple[EvidenceRole, ...] = Field(min_length=1)
-    deposit_model_assessment: ScientificRecordBinding
-    deposit_model_critique: ScientificRecordBinding
-    deposit_model_review: ScientificRecordBinding
-    unresolved_gaps: tuple[NonEmpty, ...]
-    limitations: tuple[NonEmpty, ...] = Field(min_length=1)
-    handed_off_by: NonEmpty
-    handoff_authorization_id: NonEmpty
-    handed_off_at: datetime
-    decision: Literal["accepted-for-phase04-input"]
-    readiness_ids_resolved: tuple[
-        Literal["METH-READY-004"],
-        Literal["METH-READY-005"],
-        Literal["METH-READY-006"],
-    ] = ("METH-READY-004", "METH-READY-005", "METH-READY-006")
-    resolver_component: Literal["buduunkhad.phase03.scientific-handoff-resolver-v1"] = (
-        PHASE03_HANDOFF_RESOLVER
-    )
-
-    @model_validator(mode="after")
-    def _coherent_handoff(self) -> _Phase03ScientificHandoffIdentity:
-        if self.phase03_source.phase_id != "03":
-            raise ValueError("scientific handoff must bind a sealed Phase 03 source")
-        georef_ids = tuple(item.acceptance_id for item in self.georeference_acceptances)
-        if tuple(sorted(set(georef_ids))) != georef_ids:
-            raise ValueError("georeference acceptances must be unique and ordered")
-        manifest_ids = tuple(item.manifest_id for item in self.evidence_manifest_bindings)
-        if tuple(sorted(set(manifest_ids))) != manifest_ids:
-            raise ValueError("evidence manifest bindings must be unique and ordered")
-        if tuple(sorted(set(self.accepted_evidence_ids))) != self.accepted_evidence_ids:
-            raise ValueError("accepted evidence IDs must be unique and ordered")
-        if tuple(sorted(set(self.accepted_evidence_roles), key=lambda item: item.value)) != (
-            self.accepted_evidence_roles
-        ):
-            raise ValueError("accepted evidence roles must be unique and ordered")
-        if not set(self.accepted_evidence_roles) >= PHASE03_REQUIRED_EVIDENCE_ROLES:
-            raise ValueError("scientific handoff lacks one or more required evidence roles")
-        if tuple(sorted(set(self.unresolved_gaps))) != self.unresolved_gaps:
-            raise ValueError("handoff gaps must be unique and ordered")
-        if tuple(sorted(set(self.limitations))) != self.limitations:
-            raise ValueError("handoff limitations must be unique and ordered")
-        if self.handed_off_at.tzinfo is None or self.handed_off_at.utcoffset() is None:
-            raise ValueError("handoff time must be timezone-aware")
-        if self.handed_off_at.utcoffset() != UTC.utcoffset(None):
-            raise ValueError("handoff time must be recorded in UTC")
-        return self
-
-
-class Phase03ScientificHandoff(SealedRecord, _Phase03ScientificHandoffIdentity):
-    identity_model = _Phase03ScientificHandoffIdentity
-    identity_field = "handoff_id"
-    identity_error = "Phase 03 scientific handoff identity is invalid"
-
-    handoff_id: Sha256
-
-
-def load_deposit_model_assessment(path: Path) -> DepositModelAssessment:
-    return _load(path, DepositModelAssessment, "deposit-model assessment")
-
-
-def load_deposit_model_critique(path: Path) -> DepositModelCritique:
-    return _load(path, DepositModelCritique, "deposit-model critique")
-
-
-def load_deposit_model_review(path: Path) -> DepositModelReview:
-    return _load(path, DepositModelReview, "deposit-model review")
-
-
-def load_phase03_scientific_handoff(path: Path) -> Phase03ScientificHandoff:
-    return _load(path, Phase03ScientificHandoff, "Phase 03 scientific handoff")
-
-
-def load_supporting_record(
-    path: Path,
-    *,
-    kind: Literal["assessment", "critique", "review", "handoff"],
-) -> ScientificRecordBinding:
-    """Bind an explicitly typed historical record without issuing a new approval."""
-
-    loaders = {
-        "assessment": (load_deposit_model_assessment, "assessment_id"),
-        "critique": (load_deposit_model_critique, "critique_id"),
-        "review": (load_deposit_model_review, "review_id"),
-        "handoff": (load_phase03_scientific_handoff, "handoff_id"),
-    }
-    loader, identity_field = loaders[kind]
-    record = loader(path)
-    return ScientificRecordBinding(
-        record_id=getattr(record, identity_field),
-        file_sha256=sha256_file(path),
-    )
-
-
-def _load[Record: StrictRecord](path: Path, model: type[Record], description: str) -> Record:
-    return load_record(path, model, error=Phase03ScienceError, message=f"{description} is invalid")

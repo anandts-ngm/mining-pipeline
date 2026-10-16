@@ -4,17 +4,11 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
 
-from mining_pipeline.core.datasets.evidence import (
-    EvidenceExecutionMode,
-    EvidenceRole,
-    PhaseEvidenceProduct,
-)
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
 from mining_pipeline.core.datasets.run_artifacts import require_regular_file_under
 from mining_pipeline.core.datasets.scientific_contract import (
@@ -340,7 +334,6 @@ def _summary(document, output, support=None):
         "layers": len(document["products"]),
         "limitations": document["limitations"],
         "status": "completed" if document["products"] else "unavailable",
-        "phase_evidence_products": [] if support is None else support["phase_evidence_products"],
         "screening": None if support is None else support.get("facts"),
     }
 
@@ -406,26 +399,7 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
             load_support(
                 output / existing["support_manifest"]["path"], target_epsg=int(spec["epsg"])
             )
-            publications = [
-                PhaseEvidenceProduct(
-                    **(
-                        item
-                        | {
-                            "evidence_role": EvidenceRole(item["evidence_role"]),
-                            "eligible_phases": tuple(item["eligible_phases"]),
-                            "eligible_modes": tuple(
-                                EvidenceExecutionMode(mode) for mode in item["eligible_modes"]
-                            ),
-                            "limitations": tuple(item["limitations"]),
-                        }
-                    )
-                )
-                for item in existing.get("evidence_publications", [])
-            ]
-            support = {
-                "phase_evidence_products": publications,
-                "facts": existing.get("screening_facts"),
-            }
+            support = {"facts": existing.get("screening_facts")}
         return dict(_summary(existing, output, support), cache_reused=True)
     aoi = None
     if spec.get("area_id_column") is not None and not spec.get("boundary"):
@@ -565,9 +539,6 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
         "mosaics": mosaic_status,
         "unavailable_screening": skipped_rules,
         "screening_facts": None if support is None else support.get("facts"),
-        "evidence_publications": []
-        if support is None
-        else [asdict(item) for item in support["phase_evidence_products"]],
         "support_manifest": None
         if support is None
         else {

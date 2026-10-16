@@ -52,7 +52,6 @@ def test_six_public_commands_and_registered_scientific_capabilities():
         "pxrf.process",
         "drilling.calculate",
         "drilling.depth",
-        "interpretation.prospect-ranking",
     } <= operations
     retired = {
         "drilling.plan",
@@ -62,6 +61,9 @@ def test_six_public_commands_and_registered_scientific_capabilities():
         "magnetics.diagnostic",
         "magnetics.followup",
         "pxrf.refresh",
+        "interpretation.prospect-ranking",
+        "evidence.import-local-layer",
+        "evidence.register-run-layer",
     }
     assert not retired & operations
 

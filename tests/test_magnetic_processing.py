@@ -42,13 +42,10 @@ from mining_pipeline.core.magnetics.qaqc import (
     _apply_precision_navigation,
     _detect_source_lines,
 )
-from mining_pipeline.engine.input_discovery import phase_input_candidates
-from mining_pipeline.engine.input_snapshot import InputStatus
 from mining_pipeline.engine.workflows.magnetics import (
     _inversion_execution_allowed,
     process_campaign,
 )
-from mining_pipeline.phases.phase10_integration import Phase10Integration
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
@@ -288,38 +285,6 @@ def test_production_observations_exclude_samples_failing_line_motion_mask():
     )
 
     assert observations["mag_nt"].tolist() == [59_200.0, 59_201.0, 59_204.0]
-
-
-def test_phase10_lists_native_magnetic_files_without_consuming_them(project):
-    config, register, tmp_path = project
-    source = tmp_path / "magnetic"
-    source.mkdir()
-    first = source / "ACQU01.magdata"
-    second = source / "ACQU02.magdata"
-    delivered = source / "Area_Magnetic_TMI.csv"
-    ignored = source / "notes.pdf"
-    for path in (first, second, delivered, ignored):
-        path.write_bytes(path.name.encode())
-    configured = config.model_copy(
-        update={"paths": config.paths.model_copy(update={"phase10_magnetic_source": source})}
-    )
-
-    candidates = phase_input_candidates(
-        configured,
-        register,
-        Phase10Integration(),
-        raw_index={},
-        dry_run=False,
-    )
-
-    statuses = {candidate.path.name: candidate.status for candidate in candidates if candidate.path}
-    assert statuses == {
-        first.name: InputStatus.EXCLUDED,
-        second.name: InputStatus.EXCLUDED,
-        delivered.name: InputStatus.CONSUMED,
-    }
-    native = next(candidate for candidate in candidates if candidate.path == first)
-    assert "magnetics.process" in native.reason
 
 
 def test_converter_refresh_replaces_cache_only_after_validation(tmp_path, monkeypatch):

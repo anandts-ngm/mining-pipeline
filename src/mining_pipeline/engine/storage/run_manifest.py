@@ -7,7 +7,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
-from mining_pipeline.core.datasets.evidence import EvidenceManifestBinding
 from mining_pipeline.core.datasets.fingerprints import sha256_json
 from mining_pipeline.core.datasets.paths import logical_path
 from mining_pipeline.core.datasets.run_artifacts import (
@@ -18,6 +17,7 @@ from mining_pipeline.core.datasets.run_artifacts import (
     sha256_file,
 )
 from mining_pipeline.core.datasets.run_records import RunStorageError, SourcePhaseBinding
+from mining_pipeline.core.datasets.sealed_records import Sha256, StrictRecord
 from mining_pipeline.core.execution_policy import (
     ExecutionAuthorization,
     ExecutionMode,
@@ -38,6 +38,18 @@ from mining_pipeline.engine.storage.run_storage import (
     verify_sealed_artifacts,
 )
 from mining_pipeline.strict_json import StrictJSONError, parse_json
+
+
+class EvidenceManifestBinding(StrictRecord):
+    """An evidence manifest a run bound while the evidence catalogue existed.
+
+    The catalogue and its manifests are retired and new runs bind none, but manifests written
+    before then still list their bindings and must stay readable.
+    """
+
+    manifest_id: Sha256
+    manifest_sha256: Sha256
+    catalog_entry_id: Sha256
 
 
 @dataclass

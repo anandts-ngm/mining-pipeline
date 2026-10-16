@@ -9,7 +9,6 @@ from mining_pipeline.config import InputRecord, ProjectConfig
 from mining_pipeline.core.datasets import paths, raw_guard
 from mining_pipeline.core.geochemistry import assay_lab, rock_sampling
 from mining_pipeline.core.geology import field_mapping
-from mining_pipeline.core.interpretation import processed_geophysics
 from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
 from mining_pipeline.phases.base import Phase
 
@@ -133,46 +132,7 @@ def phase_input_candidates(
                 selection_reason="not a Phase 09 soil submission, dispatch or comparison workbook",
             )
         )
-    elif phase.id == "10":
-        candidates.extend(
-            _directory_candidates(
-                "phase10_magnetics",
-                config.phase10_magnetic_root,
-                selected=lambda path: (
-                    processed_geophysics.is_tmi_export(path)
-                    or processed_geophysics.is_ddip_inversion(path)
-                    or processed_geophysics.is_ip_database(path)
-                ),
-                considered=lambda path: (
-                    path.suffix.casefold() in {".magdata", ".csv", ".txt", ".gdb"}
-                ),
-                selection_reason=(
-                    "not a delivered TMI/DDIP support input; native acquisitions reach Phase 10 "
-                    "only through a finished magnetics.process campaign"
-                ),
-            )
-        )
-    if phase.id == "10" and config.decision_boundary is not None:
-        decision_path = config.decision_boundary_path
-        assert decision_path is not None
-        candidates.extend(
-            _dependency_candidates(
-                f"decision_boundary:{config.decision_boundary.layer or '<single-layer>'}",
-                decision_path,
-            )
-        )
     return tuple(candidates)
-
-
-def _dependency_candidates(source_key: str, path: Path) -> list[InputCandidate]:
-    from mining_pipeline.core.datasets.files import dataset_files
-    from mining_pipeline.core.spatial.sidecars import find_sidecars
-
-    return [
-        candidate
-        for member in dict.fromkeys((*dataset_files(path), *find_sidecars(path)))
-        for candidate in _exact_candidate(source_key, member)
-    ]
 
 
 def _registered_raw_candidates(

@@ -15,13 +15,11 @@ MODULES = (
     "phase00_archive",
     "phase01_data_audit",
     "phase03_geology_synthesis",
-    "phase04_prospect_ranking",
     "phase05_drone_lidar",
     "phase06_recon_pxrf",
     "phase07_rock_chip_sampling",
     "phase08_orientation_geochem",
     "phase09_soil_grid",
-    "phase10_integration",
     "phase99_deliverables",
 )
 

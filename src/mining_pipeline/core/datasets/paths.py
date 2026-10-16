@@ -17,13 +17,11 @@ PHASE_DIRS: dict[str, str] = {
     "01": "01_Phase_1_Data_Audit_and_Master_GIS_Setup",
     "02": "02_Phase_2_Remote_Sensing_Preprocessing",
     "03": "03_Phase_3_Geological_Metallogenic_and_CMCS_Synthesis",
-    "04": "04_Phase_4_Preliminary_Prospect_Delineation_and_Ranking",
     "05": "05_Phase_5_DJI_Matrice_400_Drone_LiDAR_Photogrammetry_Survey",
     "06": "06_Phase_6_Recon_Mapping_and_Portable_XRF_Field_Screening",
     "07": "07_Phase_7_Rock_Chip_Channel_and_Verification_Sampling",
     "08": "08_Phase_8_Orientation_Soil_StreamSediment_and_HeavyMineral_Check",
     "09": "09_Phase_9_Systematic_Soil_Grid_and_Laboratory_QAQC",
-    "10": "10_Phase_10_Integrated_Interpretation_and_Final_Target_Ranking",
     "11": "11_Phase_11_Follow_Up_Trench_Geophysics_and_Scout_Drill_Planning",
     "99": "99_Final_Deliverables",
 }

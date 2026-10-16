@@ -17,7 +17,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mining_pipeline.core.interpretation import processed_geophysics
 from mining_pipeline.core.magnetics import base_readers, corrections
 from mining_pipeline.core.magnetics.acquisition import _is_gsm_base_station, discover_campaign
 from mining_pipeline.core.magnetics.contracts import (
@@ -377,45 +376,16 @@ def test_declared_utm_zone_must_match_the_project_crs(tmp_path, boundary):
         )
 
 
-def test_contractor_processed_tmi_table_is_a_delivered_export(ground_only_root, boundary, tmp_path):
-    processed = ground_only_root / "02_PROCESSED DATA" / "CSV file"
-    export = processed / "Darkhansuuj_Magnetic_Processed_Data.csv"
-    repeat = processed / "Darkhansuuj_Magnetic_Repeatline_Data.csv"
+def test_contractor_processed_tables_are_not_read_as_acquisitions(ground_only_root):
+    processed = {
+        "Darkhansuuj_Magnetic_Processed_Data.csv",
+        "Darkhansuuj_Magnetic_Repeatline_Data.csv",
+    }
 
-    assert processed_geophysics.is_tmi_export(export)
-    assert not processed_geophysics.is_tmi_export(repeat)
-    assert processed_geophysics.is_delivered_processing_table(repeat)
+    inputs = discover_campaign(ground_only_root)
 
-    frame = processed_geophysics._read_tmi(export)
-    assert list(frame.columns) == [
-        "x",
-        "y",
-        "tmi_raw_nt",
-        "tmi_diurnal_corrected_nt",
-        "elevation_m",
-    ]
-    assert len(frame) == 50
-    assert frame["tmi_diurnal_corrected_nt"].round(3).eq(round(BASE_FIELD + 1.5, 3)).all()
-
-    support = processed_geophysics.build_tmi_support(
-        ground_only_root / "02_PROCESSED DATA",
-        tmp_path / "phase10",
-        data_prefix="XV022954_Test",
-        register_prefix="XV-022954_Test",
-        target_epsg=EPSG,
-        boundary=boundary,
-    )
-    assert support is not None
-    assert support.observation_count == 50
-    assert [path.name for path in support.source_files] == [export.name]
-    assert all(path.is_file() for path in support.outputs)
-
-
-def test_delivered_tmi_schema_still_requires_every_column(tmp_path):
-    path = tmp_path / "Area_Magnetic_Processed_Data.csv"
-    path.write_text("X,Y,TMI_raw,elevation\n1,2,3,4\n", encoding="utf-8")
-    with pytest.raises(processed_geophysics.ProcessedGeophysicsError, match="schema"):
-        processed_geophysics._read_tmi(path)
+    assert processed <= {path.name for path in inputs.ignored}
+    assert not processed & {path.name for path in inputs.survey}
 
 
 def test_the_walking_survey_reaches_the_scene_as_coverage_and_a_named_block():

@@ -121,47 +121,6 @@ def test_dem_hillshade_drape_is_transparent_only_where_the_dem_has_no_data(tmp_p
     assert (rgba[:, :25, 3] == 0).all()
 
 
-def _grid(path, values):
-    rows, columns = values.shape
-    _write_test_raster(
-        path,
-        width=columns,
-        height=rows,
-        count=1,
-        dtype="float32",
-        crs=f"EPSG:{EPSG}",
-        transform=Affine(10.0, 0.0, 500_000.0, 0.0, -10.0, 5_000_000.0),
-        nodata=-9999.0,
-        values=values.astype("float32"),
-        indexes=1,
-    )
-    return path
-
-
-def test_phase10_support_grids_take_the_shared_stretch_for_their_quantity(tmp_path):
-    """Support grids in the Phase 10 project are coloured exactly as the campaign colours them."""
-
-    from mining_pipeline.products import magnetics
-
-    skewed = np.linspace(-40.0, 400.0, 400).reshape(20, 20)
-    residual = _grid(tmp_path / "X_Phase11_Magnetic_Merged_residual_tmi_v01.tif", skewed)
-    gradient = _grid(tmp_path / "X_Phase11_Magnetic_horizontal_gradient_v01.tif", skewed)
-    project = tmp_path / "phase10.qgz"
-
-    listed = {
-        layer.name: layer for layer in magnetics.qgis_support_raster_layers(project, tmp_path)
-    }
-    for raster, role in ((residual, "signed"), (gradient, "magnitude")):
-        layer = listed[raster.stem.replace("_", " ")]
-        assert magnetics._grid_role(raster) == role
-        assert layer.raster_style is not None
-        assert (layer.raster_style.minimum, layer.raster_style.maximum) == pytest.approx(
-            color_ramps.stretch_limits(skewed, role), rel=1e-6
-        )
-    signed = listed[residual.stem.replace("_", " ")].raster_style
-    assert signed is not None and signed.minimum == -signed.maximum
-
-
 def test_campaign_magnitudes_take_the_magnitude_ramp():
     from pathlib import Path
 

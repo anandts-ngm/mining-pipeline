@@ -553,21 +553,6 @@ def _merged_support_qgis_layers(project_path: Path, output_dir, prefix: str) -> 
     return layers
 
 
-def qgis_support_raster_layers(project_path: Path, directory: Path) -> list[qgis_project.QgzLayer]:
-    """The grids of the magnetic support Phase 10 bound, on the shared display stretch."""
-
-    return [
-        _qgis_raster_layer(
-            Path(project_path),
-            raster,
-            role=_grid_role(raster),
-            group="Magnetic support (non-scoring)",
-            visible=False,
-        )
-        for raster in sorted(Path(directory).glob("*.tif"), reverse=True)
-    ]
-
-
 def write_qgis(
     output_dir,
     project_name,

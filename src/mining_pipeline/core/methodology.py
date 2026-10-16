@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from importlib import resources
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.strict_json import StrictJSONError, parse_json
 
@@ -85,82 +85,8 @@ class TerrainProfileContract(BaseModel):
         return self
 
 
-class Phase04Criterion(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    criterion_id: str
-    maximum_points: int = Field(ge=1, le=100)
-    scoring_semantics: Literal["ranged-prospect-level"]
-
-
-class Phase04ClassBand(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    class_id: Literal["A", "B", "C", "D"]
-    minimum_score: int = Field(ge=0, le=100)
-    maximum_score: int = Field(ge=0, le=100)
-
-    @model_validator(mode="after")
-    def _ordered(self) -> Phase04ClassBand:
-        if self.minimum_score > self.maximum_score:
-            raise ValueError("Phase 04 class-band bounds are reversed")
-        return self
-
-
-class Phase04MigrationContract(BaseModel):
-    """Prospect scoring parameters and compatibility identifiers."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    format_version: Literal["1.2.0"]
-    phase_id: Literal["04"]
-    compatible_authority_sha256s: tuple[str, ...] = ()
-    target_geometry: Literal["human-reviewed-prospect-polygons"]
-    criteria: tuple[Phase04Criterion, ...] = Field(min_length=1)
-    class_bands: tuple[Phase04ClassBand, ...] = Field(min_length=1)
-
-    @field_validator("compatible_authority_sha256s")
-    @classmethod
-    def _valid_predecessors(cls, values: tuple[str, ...]) -> tuple[str, ...]:
-        if len(set(values)) != len(values) or any(
-            len(value) != 64 or any(c not in "0123456789abcdef" for c in value) for value in values
-        ):
-            raise ValueError("compatible authority hashes must be unique SHA-256 values")
-        return values
-
-    @model_validator(mode="after")
-    def _complete_scoring_contract(self) -> Phase04MigrationContract:
-        canonical = _load_packaged_json("phase04_migration.json")
-        if not isinstance(canonical, dict):
-            raise ValueError("Phase 04 scoring contract must be a JSON object")
-        canonical = cast(dict[str, Any], canonical)
-        expected = tuple(Phase04Criterion.model_validate(item) for item in canonical["criteria"])
-        if self.criteria != expected or sum(item.maximum_points for item in self.criteria) != 100:
-            raise ValueError("Phase 04 target criteria must match the adopted desktop matrix")
-        expected_bands = tuple(
-            Phase04ClassBand.model_validate(item) for item in canonical["class_bands"]
-        )
-        if self.class_bands != expected_bands:
-            raise ValueError("Phase 04 target class bands must match the scoring contract")
-        if (
-            tuple(item.class_id for item in self.class_bands) != ("A", "B", "C", "D")
-            or self.class_bands[0].maximum_score != 100
-            or self.class_bands[-1].minimum_score != 0
-            or any(
-                higher.minimum_score != lower.maximum_score + 1
-                for higher, lower in zip(self.class_bands, self.class_bands[1:], strict=False)
-            )
-        ):
-            raise ValueError("Phase 04 class bands must cover 0-100 once without gaps or overlaps")
-        return self
-
-
 def load_terrain_profiles() -> TerrainProfileContract:
     return TerrainProfileContract.model_validate(_load_packaged_json("terrain_profiles.json"))
-
-
-def load_phase04_migration_contract() -> Phase04MigrationContract:
-    return Phase04MigrationContract.model_validate(_load_packaged_json("phase04_migration.json"))
 
 
 def methodology_resource_bytes(filename: str) -> bytes:

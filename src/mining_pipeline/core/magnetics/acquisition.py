@@ -34,6 +34,23 @@ _DERIVED_FOLDER_TOKENS = ("correcd", "corrected", "map data", "skarn map", "proc
 _REPORT_CONTEXT_TOKENS = ("geophys", "magnet", "soronzon", "/mag")
 
 
+def is_delivered_processing_table(path: str | Path) -> bool:
+    """A contractor-delivered processed or QA table: TMI export, DDIP inversion, repeat-line QA.
+
+    Campaign discovery uses it so a processed table is never mistaken for an acquisition file.
+    """
+
+    candidate = Path(path)
+    suffix = candidate.suffix.casefold()
+    if suffix not in {".csv", ".txt"}:
+        return False
+    folded = candidate.stem.casefold()
+    tmi_export = "magnetic_tmi" in folded or "magnetic_processed" in folded
+    ddip_inversion = suffix == ".csv" and "ddip" in folded and "inversion" in folded
+    repeat_line = "magnetic" in folded and "repeat" in folded
+    return tmi_export or ddip_inversion or repeat_line
+
+
 def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
     """Classify every file under one or several campaign folders.
 
@@ -101,7 +118,6 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
         elif any(token in relative for token in ("navigation", "trajectory", "rtk", "ppk")):
             navigation.append(path)
         elif suffix in {".csv", ".txt"}:
-            from mining_pipeline.core.interpretation import processed_geophysics
             from mining_pipeline.core.magnetics.ground import is_gsm_walking_survey
 
             if is_gsm_walking_survey(path):
@@ -110,8 +126,7 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
             if _is_gsm_base_station(path):
                 base.append(path)
                 continue
-            if processed_geophysics.is_delivered_processing_table(path):
-                # Delivered processed support is Phase 10 material, not an acquisition table.
+            if is_delivered_processing_table(path):
                 ignored.append(path)
                 continue
             if any(token in stem for token in _REGENERABLE_NAMES):

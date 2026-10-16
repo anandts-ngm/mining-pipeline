@@ -243,11 +243,11 @@ def test_phase_11_runs_only_its_registered_operations():
         "ip.process",
     }
     assert "magnetics.followup" not in {item.id for item in SCIENTIFIC_OPERATIONS}
-    assert select_phase_ids(from_="10", to="99") == ["10", "99"]
+    assert select_phase_ids(from_="09", to="99") == ["09", "99"]
     with pytest.raises(ValueError, match="--workflow"):
         select_phase_ids(only=["11"])
     with pytest.raises(ValueError, match="--workflow"):
-        select_phase_ids(only=["10", "11"])
+        select_phase_ids(only=["09", "11"])
     with pytest.raises(ValueError, match="--workflow"):
         select_phase_ids(from_="11", to="11")
     with pytest.raises(ValueError, match="--workflow"):
@@ -532,38 +532,6 @@ def test_historical_run_manifest_is_readable_but_execution_requires_a_new_run(ra
         _resume(config, register, original.run_id)
 
 
-def test_runner_blocks_automated_phase04_when_resolved_evidence_ranks_nothing(raw_archive):
-    config, register, _raw = raw_archive
-    run_id = "automated-phase03-phase04"
-    manifest = _run(config, register, "00", "01", "03", "04", run_id=run_id)
-
-    assert manifest.selected_phases == ["00", "01", "03", "04"]
-    assert [phase.phase_id for phase in manifest.phases] == ["00", "01", "03", "04"]
-    assert manifest.stopped_at == "04"
-    assert "deterministic QA/QC failed" in manifest.error
-    phase03 = manifest.phases[-2]
-    phase04 = manifest.phases[-1]
-    assert phase03.gate_status == GateStatus.GO.value
-    assert not phase03.gate_overridden
-    assert phase03.qaqc_pending
-    assert phase03.gate_provisional
-    assert phase03.evidence_status == "data_gap"
-    assert phase03.pending_human_review_or_qaqc_count == 6
-    assert phase04.execution_mode.value == "automated"
-    assert phase04.status == "error"
-    assert phase04.gate_status == GateStatus.BLOCKED.value
-    assert phase04.evidence_status == "invalid"
-    assert not phase04.outputs
-    assert len([path for path in phase03.outputs if path.endswith("_Phase03_QAQC_Log.xlsx")]) == 1
-    assert not any("Phase3_Technical_Processing_Log" in path for path in phase03.outputs)
-    assert phase03.facts["deposit_model_scores"]
-
-    run_log = (config.runs_root / run_id / "logs" / "run.log").read_text(encoding="utf-8")
-    assert "Phase 03" in run_log
-    assert "scientific gate remains blocked" not in run_log
-    assert "use --override" not in run_log
-
-
 def test_public_runner_signature_has_no_generic_scientific_override():
     from inspect import signature
 
@@ -584,7 +552,7 @@ def test_automated_mode_does_not_hide_deterministic_qaqc_failures(raw_archive, m
     assert not manifest.phases[1].outputs
 
 
-def test_failed_phase03_cannot_feed_phase04_but_completed_phase01_remains_a_source(
+def test_failed_phase03_cannot_feed_a_consumer_but_completed_phase01_remains_a_source(
     raw_archive, monkeypatch
 ):
     config, register, _raw = raw_archive
@@ -594,7 +562,7 @@ def test_failed_phase03_cannot_feed_phase04_but_completed_phase01_remains_a_sour
     assert source.error
 
     with pytest.raises(RuntimeError, match="source Phase 03 did not complete successfully"):
-        _run(config, register, "04", input_phase_runs={"01": source.run_id, "03": source.run_id})
+        _run(config, register, "99", input_phase_runs={"01": source.run_id, "03": source.run_id})
 
     unused_later_authorization = _gap_acknowledgement(
         "raw-input:not-reached.tif", "UNUSED-LATER-PHASE", datetime.now(UTC), "03"
@@ -634,7 +602,7 @@ def test_historical_gate_remains_attributed_while_science_is_validated_directly(
         resolve_source_phase(config.runs_root, "03", source.run_id, require_advance=True)
     # Downstream phases consume only predecessors whose gate allows advance.
     with pytest.raises(RuntimeError, match="source Phase 03 gate did not permit advancement"):
-        _run(config, register, "04", input_phase_runs={"01": source.run_id, "03": source.run_id})
+        _run(config, register, "99", input_phase_runs={"01": source.run_id, "03": source.run_id})
 
 
 def test_run_artifact_sealing_rejects_duplicate_portable_paths(tmp_path):
@@ -781,21 +749,10 @@ def test_missing_registered_sources_remain_explicit_in_snapshot_and_phase_facts(
     )
 
 
-def test_phase05_binds_phase04_exactly_when_one_is_offered(raw_archive):
-    # Phase 04 is an optional predecessor: its prospects are an overlay on the field-planning
-    # package, so an exploration area whose campaign is processed before any desktop ranking still
-    # runs. What must not happen is a *supplied* binding being accepted loosely.
-    config, register, _raw = raw_archive
-    with pytest.raises(RuntimeError):
-        _run(
-            config, register, "05", input_phase_runs={"04": "019f0000-0000-7000-8000-000000000000"}
-        )
-
-
-def test_phase05_without_phase04_fails_on_data_not_on_the_binding(raw_archive):
-    # Without a Phase 04 binding the run must get past dependency resolution and fail only because
-    # the synthetic fixture configures no drone campaign. A phase failure is recorded on the
-    # manifest rather than raised, so the distinction is visible there.
+def test_phase05_fails_on_data_not_on_a_binding(raw_archive):
+    # Phase 05 binds no predecessor, so the run must get past dependency resolution and fail only
+    # because the synthetic fixture configures no drone campaign. A phase failure is recorded on
+    # the manifest rather than raised, so the distinction is visible there.
     config, register, _raw = raw_archive
     manifest = _run(config, register, "05")
     assert "predecessor-run selectors" not in manifest.error
@@ -807,23 +764,10 @@ def test_phase05_without_phase04_fails_on_data_not_on_the_binding(raw_archive):
 def test_optional_source_mutation_during_execution_prevents_the_dependent_seal(
     raw_archive, monkeypatch
 ):
-    from mining_pipeline.phases.phase05_drone_lidar import Phase05DroneLidar
+    from mining_pipeline.phases.phase99_deliverables import Phase99Deliverables
 
-    class LiteralProspectFixture(_LiteralPhase):
-        id = "04"
-        consumes_raw_archive = False
-
-    original_registry = pipeline_module.build_registry
-    monkeypatch.setattr(
-        pipeline_module,
-        "build_registry",
-        lambda ids: [
-            LiteralProspectFixture() if phase.id == "04" else phase
-            for phase in original_registry(ids)
-        ],
-    )
     config, register, _raw = raw_archive
-    source = _run(config, register, "00", "01", "03", "04")
+    source = _run(config, register, "00", "01")
     assert not source.error
     artifact = config.runs_root / source.run_id / source.phases[-1].output_artifacts[0].path
 
@@ -834,8 +778,8 @@ def test_optional_source_mutation_during_execution_prevents_the_dependent_seal(
             stream.write(b"changed optional predecessor")
         return PhaseResult(self.id, outputs=[output])
 
-    monkeypatch.setattr(Phase05DroneLidar, "run", run_then_mutate)
-    result = _run(config, register, "05", input_phase_runs={"04": source.run_id})
+    monkeypatch.setattr(Phase99Deliverables, "run", run_then_mutate)
+    result = _run(config, register, "99", input_phase_runs={"01": source.run_id})
     assert "sealed run artifact changed" in result.error
     assert result.phases[0].execution_status == "failed"
     assert not result.phases[0].outputs and not result.phases[0].sealed_files

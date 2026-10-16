@@ -50,60 +50,6 @@ def _source_traceability() -> BaseModel:
     )
 
 
-def _evidence_record():
-    from mining_pipeline.core.datasets.evidence import (
-        EvidenceExecutionMode,
-        EvidenceLifecycleState,
-        EvidenceOrigin,
-        EvidenceRecord,
-        EvidenceRole,
-        EvidenceSourceKind,
-    )
-
-    return EvidenceRecord(
-        evidence_id="EV-1",
-        source_kind=EvidenceSourceKind.PIPELINE_RUN,
-        source_run_id="run-02",
-        source_authority_path="run_manifest.json",
-        source_authority_sha256=_hex("b"),
-        artifact_path="phases/02/alteration.gpkg",
-        artifact_sha256=_hex("c"),
-        artifact_size_bytes=10,
-        layer_name="alteration",
-        evidence_role=EvidenceRole.ALTERATION_SUPPORT,
-        origin=EvidenceOrigin.DETERMINISTIC_PIPELINE,
-        lifecycle_state=EvidenceLifecycleState.SEALED_SUPPORT_EVIDENCE,
-        eligible_phases=("03", "04"),
-        eligible_modes=(
-            EvidenceExecutionMode.LEGACY_COMPARATOR,
-            EvidenceExecutionMode.SUPPORT_EVIDENCE,
-        ),
-        limitations=("Support evidence only",),
-    )
-
-
-def _evidence_manifest() -> BaseModel:
-    from mining_pipeline.core.datasets.evidence import EvidenceManifest
-
-    return EvidenceManifest.create(records=(_evidence_record(),))
-
-
-def _catalog_entry() -> BaseModel:
-    from mining_pipeline.core.datasets.evidence import EvidenceCatalogEntry, EvidenceManifest
-
-    manifest = _evidence_manifest()
-    assert isinstance(manifest, EvidenceManifest)
-    return EvidenceCatalogEntry.create(
-        previous_entry_sha256=None,
-        manifest_id=manifest.manifest_id,
-        manifest_sha256=_hex("d"),
-        registered_at=NOW,
-        registered_by="tester",
-        registration_reason="Pin the sealed identity",
-        authorization_record_id=None,
-    )
-
-
 def _boundary_validation() -> BaseModel:
     from mining_pipeline.engine.workflows.boundary_validation import (
         BoundaryCrsValidation,
@@ -180,36 +126,6 @@ def _boundary_validation() -> BaseModel:
     )
 
 
-def _local_intake() -> BaseModel:
-    from mining_pipeline.engine.workflows.local_evidence_intake import (
-        LocalEvidenceIntakeAuthority,
-        LocalEvidenceSourceFile,
-    )
-
-    prefix = "intakes/intake-1"
-    return LocalEvidenceIntakeAuthority.create(
-        intake_id="intake-1",
-        created_at=NOW,
-        imported_by="tester",
-        import_reason="Pin the sealed identity",
-        source_format="shapefile",
-        source_layer="faults",
-        source_files=tuple(
-            LocalEvidenceSourceFile(
-                relative_path=f"{prefix}/source/faults{suffix}", sha256=_hex("5"), size_bytes=3
-            )
-            for suffix in (".dbf", ".prj", ".shp", ".shx")
-        ),
-        authority_relative_path=f"{prefix}/intake_authority.json",
-        artifact_relative_path=f"{prefix}/artifact/evidence.gpkg",
-        artifact_sha256=_hex("6"),
-        artifact_size_bytes=9,
-        artifact_layer="evidence",
-        conversion="shapefile-to-gpkg-v1",
-        limitations=("Digitised by hand",),
-    )
-
-
 def _georeference_record() -> BaseModel:
     from mining_pipeline.core.datasets.sealed_records import FileIdentity
     from mining_pipeline.core.spatial.georeference import (
@@ -252,214 +168,11 @@ def _georeference_record() -> BaseModel:
     )
 
 
-def _deposit_assessment(format_version: str) -> BaseModel:
-    from mining_pipeline.core.datasets.evidence import EvidenceManifestBinding
-    from mining_pipeline.core.interpretation.deposit_models import (
-        DEPOSIT_MODEL_SCORING_CRITERIA,
-        DepositModelAssessment,
-        DepositModelCriterionScore,
-        DepositModelEvidenceGroup,
-        EvidenceRelationship,
-    )
-
-    scores = tuple(
-        DepositModelCriterionScore(
-            criterion_id=criterion_id,
-            criterion=criterion,
-            max_points=maximum,
-            proposed_points=maximum / 2 if index == 0 else 0,
-            evidence_ids=("EV-1",) if index == 0 else (),
-            rationale="Assembled evidence" if index == 0 else "No evidence assembled",
-            missing=index != 0,
-        )
-        for index, (criterion_id, criterion, maximum) in enumerate(DEPOSIT_MODEL_SCORING_CRITERIA)
-    )
-    legacy = format_version == "1.0.0"
-    return DepositModelAssessment.create(
-        format_version=format_version,
-        phase03_run_id="run-03",
-        candidate_model="Au-Cu hydrothermal vein",
-        evidence_manifest_bindings=(
-            EvidenceManifestBinding(
-                manifest_id=_hex("e"), manifest_sha256=_hex("f"), catalog_entry_id=_hex("0")
-            ),
-        ),
-        evidence_groups=(
-            DepositModelEvidenceGroup(
-                group_id="GR-1",
-                relationship=EvidenceRelationship.SUPPORTING,
-                evidence_ids=("EV-1",),
-                source_scale="1:50000",
-                source_date="1972",
-                correlation_basis="One map sheet",
-                confidence_basis="Mapped contacts",
-            ),
-        ),
-        selected_evidence_ids=("EV-1",),
-        missing_evidence=("drilling",),
-        confidence_basis="Desk study",
-        limitations=("Not ore proof",),
-        recommended_validation=("Field mapping",),
-        criterion_scores=() if legacy else scores,
-        draft_score=None if legacy else sum(item.proposed_points for item in scores),
-    )
-
-
-def _deposit_critique() -> BaseModel:
-    from mining_pipeline.core.interpretation.deposit_models import (
-        CritiqueConclusion,
-        CritiqueOrigin,
-        DepositModelCritique,
-    )
-
-    return DepositModelCritique.create(
-        assessment_id=_hex("1"),
-        assessment_file_sha256=_hex("2"),
-        phase03_run_id="run-03",
-        critic="Critic",
-        origin=CritiqueOrigin.HUMAN_INDEPENDENT,
-        critic_authorization_id="AUTH-2",
-        critiqued_at=NOW,
-        conclusion=CritiqueConclusion.SUPPORTED,
-        findings=("Consistent with mapping",),
-    )
-
-
-def _deposit_review() -> BaseModel:
-    from mining_pipeline.core.interpretation.deposit_models import (
-        DepositModelReview,
-        ScientificReviewDecision,
-    )
-
-    return DepositModelReview.create(
-        assessment_id=_hex("1"),
-        assessment_file_sha256=_hex("2"),
-        critique_id=_hex("3"),
-        critique_file_sha256=_hex("4"),
-        phase03_run_id="run-03",
-        reviewer="Geologist",
-        reviewer_authorization_id="AUTH-3",
-        reviewed_at=NOW,
-        decision=ScientificReviewDecision.ACCEPTED,
-        accepted_model="Au-Cu hydrothermal vein",
-        accepted_confidence="Moderate",
-        rationale="Supported by mapping",
-    )
-
-
-def _handoff() -> BaseModel:
-    from mining_pipeline.core.datasets.evidence import EvidenceManifestBinding, EvidenceRole
-    from mining_pipeline.core.datasets.run_records import SourcePhaseBinding
-    from mining_pipeline.core.interpretation.deposit_models import (
-        GeoreferenceAcceptanceBinding,
-        Phase03ScientificHandoff,
-        ScientificRecordBinding,
-    )
-
-    def binding(character: str) -> ScientificRecordBinding:
-        return ScientificRecordBinding(record_id=_hex(character), file_sha256=_hex("5"))
-
-    return Phase03ScientificHandoff.create(
-        phase03_source=SourcePhaseBinding(
-            phase_id="03",
-            source_run_id="run-03",
-            source_manifest_sha256=_hex("6"),
-            source_phase_sha256=_hex("7"),
-        ),
-        boundary_acceptance=binding("8"),
-        georeference_acceptances=(
-            GeoreferenceAcceptanceBinding(
-                acceptance_id=_hex("9"),
-                acceptance_file_sha256=_hex("a"),
-                source_sha256=_hex("b"),
-                derivative_sha256=_hex("c"),
-            ),
-        ),
-        evidence_manifest_bindings=(
-            EvidenceManifestBinding(
-                manifest_id=_hex("e"), manifest_sha256=_hex("f"), catalog_entry_id=_hex("0")
-            ),
-        ),
-        accepted_evidence_ids=("EV-1", "EV-2"),
-        accepted_evidence_roles=tuple(
-            sorted(
-                (
-                    EvidenceRole.ALTERATION_SUPPORT,
-                    EvidenceRole.GEOLOGY,
-                    EvidenceRole.OCCURRENCE,
-                    EvidenceRole.STRUCTURE,
-                ),
-                key=lambda item: item.value,
-            )
-        ),
-        deposit_model_assessment=binding("1"),
-        deposit_model_critique=binding("2"),
-        deposit_model_review=binding("3"),
-        unresolved_gaps=("No drilling",),
-        limitations=("Desk study",),
-        handed_off_by="Geologist",
-        handoff_authorization_id="AUTH-4",
-        handed_off_at=NOW,
-        decision="accepted-for-phase04-input",
-    )
-
-
-def _scorecard() -> BaseModel:
-    from mining_pipeline.core.interpretation.prospect_scoring import (
-        CRITERION_MAXIMA,
-        CriterionScore,
-        Phase04Scorecard,
-        ProspectScore,
-    )
-
-    return Phase04Scorecard.create(
-        prospect_source_sha256=_hex("d"),
-        prospect_layer="prospects",
-        reviewer="Geologist",
-        reviewer_authorization_id="AUTH-5",
-        reviewed_at=NOW,
-        geometry_review_decision="accepted",
-        scores=(
-            ProspectScore(
-                prospect_id="P1",
-                scores=tuple(
-                    CriterionScore(
-                        criterion_id=criterion,
-                        awarded_points=maximum // 2,
-                        rationale="Measured overlap",
-                        evidence_ids=("EV-1",),
-                        data_gap=False,
-                    )
-                    for criterion, maximum in CRITERION_MAXIMA
-                ),
-                dominant_deposit_model="Au-Cu hydrothermal vein",
-                model_confidence="Moderate",
-                missing_model_evidence=(),
-                validation_priority="High",
-                confidence="Low",
-                limitations=("Desk study",),
-                data_gaps=(),
-                next_action="Map and sample",
-            ),
-        ),
-        limitations=("Expert judgement",),
-    )
-
-
 #: name -> (builder, identity field)
 BUILDERS = {
     "source_traceability": (_source_traceability, "traceability_id"),
-    "evidence_manifest": (_evidence_manifest, "manifest_id"),
-    "evidence_catalog_entry": (_catalog_entry, "entry_id"),
     "boundary_validation": (_boundary_validation, "validation_id"),
-    "local_intake": (_local_intake, "authority_id"),
     "georeference_record": (_georeference_record, "record_id"),
-    "deposit_assessment_1_1_0": (lambda: _deposit_assessment("1.1.0"), "assessment_id"),
-    "deposit_assessment_1_0_0": (lambda: _deposit_assessment("1.0.0"), "assessment_id"),
-    "deposit_critique": (_deposit_critique, "critique_id"),
-    "deposit_review": (_deposit_review, "review_id"),
-    "phase03_handoff": (_handoff, "handoff_id"),
-    "phase04_scorecard": (_scorecard, "scorecard_id"),
 }
 
 #: name -> (identity, SHA-256 of the record file bytes as written)
@@ -468,45 +181,9 @@ PINNED: dict[str, tuple[str, str]] = {
         "f974a54543b73f14a0e4d63e3a540ecc7f4836ba1242769d09a8c1a659441ae0",
         "5d437c42e58a9877713b40b206b15ff73e67e23cfd1c2d40968dd294e79a2c1d",
     ),
-    "deposit_assessment_1_0_0": (
-        "69ba96f3c565560daecf28249a2ee075c919e03ce2127c42119b939361345af3",
-        "fde3c43991013021c9a7c3444b003debf492580bc96beb55c738ac01943fbbd5",
-    ),
-    "deposit_assessment_1_1_0": (
-        "e200bfa9e73ca97cf473cf7b781694bf29bfb01895f5f96acedd07c4ae55a4dd",
-        "f3c436da7debe8af680578871d3e75b409ad8df4a81764f08320980482e02304",
-    ),
-    "deposit_critique": (
-        "541b2314da22a40dd31646e31d8db0b759b201e2e119c48ce64150750988cf15",
-        "8ba65c9b42aa02cee79f9ae89d9024f6e1324f6753e77b205039b51acd89f1e8",
-    ),
-    "deposit_review": (
-        "b32c2f975c85e5c0925d570766150fe47b2544a8950f8c08a7fc4dc345337707",
-        "9672052cdf6bd0b1077bacc4721ce75a6ad3dd1f404e5bd68b2b09795777bc55",
-    ),
-    "evidence_catalog_entry": (
-        "81673d2bbde0af9354dfcbf4dbcde3f56837076e2ec259cf4cdb96f8dc2033cd",
-        "ebfb6bfec49b79aaf1425967d44d87ef92c544805a89f7c4c5aa5b72649fe141",
-    ),
-    "evidence_manifest": (
-        "655f43d9ce2aca0c3f3c8a13ae53e0a6a74589975608992f189579c64af25b06",
-        "ebf1606fa359c41d0c67760c8df57cb18a02d021788f395abb05c542c7d983f1",
-    ),
     "georeference_record": (
         "a5d0f0192a18fb05c59917f7974bb9484563765dcc2e34d62c6c364a07dfc8c6",
         "00469fb6b049946fa6ab20faa0cb544b3f689c37c9970dd32275be45d015ceaf",
-    ),
-    "local_intake": (
-        "a5b84bf84d18f65b82a2dca754c7ec19566b6574e9d35f00090a1bb95b410eb2",
-        "21e285208afa1ee750c042017cc320ff660e5dac4548ac783d18052124673335",
-    ),
-    "phase03_handoff": (
-        "5d76fe19918715d1ff7a2ab6f8bd3824d5e31a4d988397c86fc7dfffd3705506",
-        "ea36bce428b6b7e87c12fc0cf155f4865b32761099f3e6131a72d3723177039b",
-    ),
-    "phase04_scorecard": (
-        "e8fb486c4ccc6abcde5a554d63844b946400a9b470fa2af2064e5f31c9ec012e",
-        "ae2bf9bc7e8fa374642e611eb8832b8c4e837e28081ab58f0cc5174a442b3ea3",
     ),
     "source_traceability": (
         "3f2311d192f2ac3ca1099715d997deed12d8bb71b561b167f94751869517b2a2",
@@ -560,8 +237,8 @@ def test_load_rejects_duplicate_json_keys(tmp_path: Path) -> None:
 def test_write_once_records_keep_identical_files_and_refuse_different_ones(tmp_path: Path) -> None:
     from mining_pipeline.core.datasets.sealed_records import write_record
 
-    path = tmp_path / "nested" / "scorecard.json"
-    record = _scorecard()
+    path = tmp_path / "nested" / "record.json"
+    record = _source_traceability()
     conflict = RuntimeError("already exists and differs")
     write_record(record, path, immutable=conflict)
     written = path.read_bytes()
@@ -570,7 +247,7 @@ def test_write_once_records_keep_identical_files_and_refuse_different_ones(tmp_p
     write_record(record, path, immutable=conflict)
     assert path.read_bytes() == written
     with pytest.raises(RuntimeError, match="already exists and differs"):
-        write_record(_deposit_review(), path, immutable=conflict)
+        write_record(_georeference_record(), path, immutable=conflict)
 
-    write_record(_deposit_review(), path)
+    write_record(_georeference_record(), path)
     assert path.read_bytes() != written

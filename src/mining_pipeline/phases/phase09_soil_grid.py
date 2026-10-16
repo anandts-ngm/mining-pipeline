@@ -94,7 +94,6 @@ class Phase09SoilGrid(Phase):
         self._repeat_certificates: tuple = ()
         self._thresholds: pd.DataFrame | None = None
         self._corridors: gpd.GeoDataFrame | None = None
-        self._ranking: gpd.GeoDataFrame | None = None
         self._screening_rows = 0
         self._certificate_candidates = 0
         self._certificates_parsed = 0
@@ -151,8 +150,6 @@ class Phase09SoilGrid(Phase):
         if has_usable_classes:
             for path in self._write_anomaly_db(ctx, root, routine_points):
                 result.add_output(path)
-            for path in self._write_target_update(ctx, root, routine_points, class_columns):
-                result.add_output(path)
         result.add_output(
             self.write_geopackage_project(
                 ctx,
@@ -173,13 +170,13 @@ class Phase09SoilGrid(Phase):
         )
         if lab is None:
             self._notes.append(
-                "laboratory-dependent assay, anomaly and target-update products were omitted; "
+                "laboratory-dependent assay and anomaly products were omitted; "
                 "the executed grid and field records remain complete"
             )
         elif not has_usable_classes:
             self._notes.append(
                 "no analyte has enough valid routine results for percentile classes; anomaly "
-                "and target-update products were omitted as a laboratory data gap"
+                "products were omitted as a laboratory data gap"
             )
         result.facts.update(
             {
@@ -746,51 +743,6 @@ class Phase09SoilGrid(Phase):
             vector_io.write_layer(self._corridors, path, layer="anomaly_corridor", mode="a")
         return [thresholds_path, path]
 
-    def _write_target_update(
-        self, ctx: RunContext, root: Path, routine_points: gpd.GeoDataFrame, class_columns
-    ) -> list[Path]:
-        import pandas as pd
-
-        prospects = self._prospects(ctx)
-        if prospects is None:
-            self._notes.append(
-                "Phase 04 prospect polygons are not bound to this run; the ranking update "
-                "awaits a chained run."
-            )
-            return []
-        assert self._corridors is not None
-        self._ranking = soil_grid.updated_ranking(
-            prospects, routine_points, self._corridors, tuple(class_columns)
-        )
-        path = (
-            root
-            / "07_Target_Update"
-            / ctx.data_name(
-                "Updated_Target_Ranking", crs_or_param=f"EPSG{ctx.config.target_epsg}", ext="gpkg"
-            )
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.unlink(missing_ok=True)
-        vector_io.write_layer(self._ranking, path, layer="updated_target_ranking", mode="w")
-        table = path.with_suffix(".xlsx")
-        pd.DataFrame(self._ranking.drop(columns="geometry")).to_excel(
-            table, sheet_name="updated_ranking", index=False
-        )
-        return [path, table]
-
-    def _prospects(self, ctx: RunContext):
-        import geopandas as gpd
-
-        phase04 = ctx.optional_phase_dir("04")
-        if phase04 is None:
-            return None
-        candidates = sorted(phase04.rglob("*Prospect_Polygons*.gpkg"))
-        if not candidates:
-            self._notes.append("The bound Phase 04 directory holds no prospect polygons.")
-            return None
-        frame = gpd.read_file(candidates[0], layer="prospect_candidate_areas")
-        return frame.to_crs(epsg=ctx.config.target_epsg)
-
     # -- qaqc -----------------------------------------------------------------------------
 
     def assess(self, ctx: RunContext, report: QAQCReport) -> None:
@@ -888,19 +840,6 @@ class Phase09SoilGrid(Phase):
                 f"{len(self._corridors) if self._corridors is not None else 0} corridor(s)."
                 if self._thresholds is not None
                 else "not computed."
-            ),
-        )
-        report.add(
-            "Target ranking updated",
-            "Phase 04 prospects rescored with laboratory-validated soil evidence.",
-            decision=Decision.PASS if self._ranking is not None else Decision.PENDING,
-            note=(
-                ", ".join(
-                    f"{decision} {count}"
-                    for decision, count in self._ranking["decision"].value_counts().items()
-                )
-                if self._ranking is not None
-                else "Phase 04 polygons not bound to this run."
             ),
         )
         report.add(

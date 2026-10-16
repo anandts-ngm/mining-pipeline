@@ -8,11 +8,14 @@ from typing import cast
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.run_artifacts import require_regular_file_under, sha256_file
 from mining_pipeline.core.qaqc import Decision, QAQCReport
+from mining_pipeline.engine.phase_registry import PHASE_ORDER, phase_spec
 from mining_pipeline.engine.publication.deliverables import assemble_delivery, verify_delivery
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
 from mining_pipeline.strict_json import dump_json, load_json
 
-_PREDECESSORS = tuple(f"{number:02d}" for number in range(1, 12))
+_PREDECESSORS = tuple(
+    phase for phase in PHASE_ORDER if phase in phase_spec("99").optional_predecessors
+)
 
 
 class Phase99DataError(ValueError):

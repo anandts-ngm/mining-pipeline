@@ -176,7 +176,7 @@ def test_delivery_records_exact_transitive_input_identity_without_new_observatio
         config, "field-run", "03", source_bindings=(raw_binding,)
     )
     root, artifacts, integrated_manifest, _ = _producer(
-        config, "integrated-run", "10", source_bindings=(field_binding,)
+        config, "integrated-run", "09", source_bindings=(field_binding,)
     )
     original = {
         path: path.read_bytes() for path in (raw_manifest, field_manifest, integrated_manifest)
@@ -186,8 +186,8 @@ def test_delivery_records_exact_transitive_input_identity_without_new_observatio
         destination,
         config=config,
         run_id="delivery",
-        phase_sources={"10": (root, artifacts)},
-        phases=({"phase_id": "10", "facts": {"invented_observations": 99}},),
+        phase_sources={"09": (root, artifacts)},
+        phases=({"phase_id": "09", "facts": {"invented_observations": 99}},),
     )
     document = verify_delivery(destination)
     assert "invented_observations" not in document["phases"][0]["facts"]
@@ -256,44 +256,44 @@ def test_delivered_files_name_their_registered_raw_original_or_why_there_is_none
     )
     payloads = {f"Products/{path.name}": path.read_bytes() for path in (assay, notes)}
     root, artifacts, _, _ = _producer(
-        config, "integrated-run", "10", source_bindings=(raw_binding,), extra_files=payloads
+        config, "integrated-run", "09", source_bindings=(raw_binding,), extra_files=payloads
     )
     destination = work / "portable"
     assemble_delivery(
         destination,
         config=config,
         run_id="delivery",
-        phase_sources={"10": (root, artifacts)},
+        phase_sources={"09": (root, artifacts)},
     )
     rows = {row["path"]: row for row in verify_delivery(destination)["files"]}
 
-    traced = rows["data/10/Products/rock_assay.csv"]
+    traced = rows["data/09/Products/rock_assay.csv"]
     assert traced["original_raw_path"] == str(assay)
     assert traced["original_raw_sha256"] == sha256_file(assay) == traced["source_sha256"]
     assert traced["drive_file_id"] == "drive-007"
     assert traced["original_raw_reason"] == ""
 
-    unpinned = rows["data/10/Products/field_notes.txt"]
+    unpinned = rows["data/09/Products/field_notes.txt"]
     assert unpinned["original_raw_path"] == str(notes)
     assert unpinned["drive_file_id"] == ""
     assert "input 8 records no Drive file id" in unpinned["original_raw_reason"]
 
-    derived = rows["data/10/Products/Evidence_v01.gpkg"]
+    derived = rows["data/09/Products/Evidence_v01.gpkg"]
     assert derived["original_raw_path"] == derived["original_raw_sha256"] == ""
     assert derived["drive_file_id"] == ""
     assert "no single raw origin" in derived["original_raw_reason"]
 
     unbound_root, unbound_artifacts, _, _ = _producer(
-        config, "unbound-run", "10", extra_files=payloads
+        config, "unbound-run", "09", extra_files=payloads
     )
     assemble_delivery(
         work / "unbound",
         config=config,
         run_id="unbound",
-        phase_sources={"10": (unbound_root, unbound_artifacts)},
+        phase_sources={"09": (unbound_root, unbound_artifacts)},
     )
     unbound = {row["path"]: row for row in verify_delivery(work / "unbound")["files"]}
-    row = unbound["data/10/Products/rock_assay.csv"]
+    row = unbound["data/09/Products/rock_assay.csv"]
     assert row["original_raw_path"] == row["drive_file_id"] == ""
     assert "No Phase 00 register is bound" in row["original_raw_reason"]
 
@@ -341,11 +341,11 @@ def test_derived_artifact_has_portable_multi_input_ancestry_without_archive_over
         source_bindings=(baseline,),
     )
     phase, artifacts, _, _ = _producer(
-        config, "calculation", "10", snapshot_entries=(second,), source_bindings=(intermediate,)
+        config, "calculation", "09", snapshot_entries=(second,), source_bindings=(intermediate,)
     )
     destination = work / "portable"
     assemble_delivery(
-        destination, config=config, run_id="delivery", phase_sources={"10": (phase, artifacts)}
+        destination, config=config, run_id="delivery", phase_sources={"09": (phase, artifacts)}
     )
     document = verify_delivery(destination)
     artifact = next(row for row in document["files"] if row.get("role") == "scientific_payload")
@@ -409,14 +409,14 @@ def _canonical_delivery(project):
     phase, artifacts, _, _ = _producer(
         config,
         "calculation",
-        "10",
+        "09",
         snapshot_entries=entries,
         source_bindings=(baseline,),
         extra_files=_canonical_product((first, second)),
     )
     destination = work / "portable"
     assemble_delivery(
-        destination, config=config, run_id="delivery", phase_sources={"10": (phase, artifacts)}
+        destination, config=config, run_id="delivery", phase_sources={"09": (phase, artifacts)}
     )
     return destination, entries
 
@@ -427,11 +427,11 @@ def test_canonical_payload_gets_only_its_declared_raw_inputs_and_survives_reloca
     destination, entries = _canonical_delivery(project)
     document = verify_delivery(destination)
     assert document["format_version"] == "1.2.0"
-    lineage = document["artifact_source_lineage"]["data/10/Products/Combined.csv"]
+    lineage = document["artifact_source_lineage"]["data/09/Products/Combined.csv"]
     assert lineage["dependency_precision"] == "canonical_declared_inputs"
     assert len(lineage["contracts"]) == 1
     contract = lineage["contracts"][0]
-    assert contract["path"] == "data/10/Products/Combined.contract.json"
+    assert contract["path"] == "data/09/Products/Combined.contract.json"
     assert {row["sha256"] for row in contract["declared_inputs"]} == {
         entries[0].sha256,
         entries[1].sha256,
@@ -445,8 +445,8 @@ def test_canonical_payload_gets_only_its_declared_raw_inputs_and_survives_reloca
         for row in contract["declared_inputs"]
         for origin in row["raw_origins"]
     } == {"drive-1", "drive-2"}
-    assert "data/10/Products/Evidence_v01.gpkg" not in document["artifact_source_lineage"]
-    assert document["input_lineage"]["calculation:10"]["dependency_precision"] == "phase_scope_only"
+    assert "data/09/Products/Evidence_v01.gpkg" not in document["artifact_source_lineage"]
+    assert document["input_lineage"]["calculation:09"]["dependency_precision"] == "phase_scope_only"
     moved = destination.parent / "moved-delivery"
     shutil.move(destination, moved)
     project[0].runs_root.rename(destination.parent / "moved-runs")
@@ -460,7 +460,7 @@ def test_canonical_artifact_ancestry_cannot_be_forged_or_omitted(project, field)
     destination, _entries = _canonical_delivery(project)
     path = destination / "manifest.json"
     document = json.loads(path.read_text())
-    lineage = document["artifact_source_lineage"]["data/10/Products/Combined.csv"]
+    lineage = document["artifact_source_lineage"]["data/09/Products/Combined.csv"]
     source = lineage["contracts"][0]["declared_inputs"][0]
     if field == "source_hash":
         source["sha256"] = "f" * 64
@@ -503,15 +503,15 @@ def test_portable_delivery_rejects_forged_input_ancestry(project, field):
     entry = _campaign_entry(work / "input.csv", "raw")
     _, _, _, baseline = _producer(config, "baseline", "00", extra_files=_inventory(work, (entry,)))
     phase, artifacts, _, _ = _producer(
-        config, "calculation", "10", snapshot_entries=(entry,), source_bindings=(baseline,)
+        config, "calculation", "09", snapshot_entries=(entry,), source_bindings=(baseline,)
     )
     destination = work / "portable"
     assemble_delivery(
-        destination, config=config, run_id="delivery", phase_sources={"10": (phase, artifacts)}
+        destination, config=config, run_id="delivery", phase_sources={"09": (phase, artifacts)}
     )
     path = destination / "manifest.json"
     document = json.loads(path.read_text())
-    lineage = document["input_lineage"]["calculation:10"]
+    lineage = document["input_lineage"]["calculation:09"]
     artifact = next(row for row in document["files"] if row.get("role") == "scientific_payload")
     if field == "sha256":
         lineage["inputs"][0]["sha256"] = "f" * 64
@@ -545,14 +545,14 @@ def test_identical_registered_bytes_keep_ambiguous_origins_without_picking_one(p
         config, "baseline", "00", extra_files=_inventory(work, (first, second))
     )
     phase, artifacts, _, _ = _producer(
-        config, "calculation", "10", snapshot_entries=(copied,), source_bindings=(baseline,)
+        config, "calculation", "09", snapshot_entries=(copied,), source_bindings=(baseline,)
     )
     destination = work / "portable"
     assemble_delivery(
-        destination, config=config, run_id="delivery", phase_sources={"10": (phase, artifacts)}
+        destination, config=config, run_id="delivery", phase_sources={"09": (phase, artifacts)}
     )
     document = verify_delivery(destination)
-    actual = document["input_lineage"]["calculation:10"]["inputs"][0]
+    actual = document["input_lineage"]["calculation:09"]["inputs"][0]
     assert actual["raw_origin_status"] == "ambiguous_byte_identity"
     assert {row["original_raw_path"] for row in actual["raw_origins"]} == {
         first.resolved_path,

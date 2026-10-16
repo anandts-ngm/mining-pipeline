@@ -283,10 +283,8 @@ _MACHINE_SPECIFIC_PATH_KEYS = (
     "phase09_journal_source",
     "phase09_lab_source",
     "phase09_geochem_source",
-    "phase10_magnetic_source",
     "phase11_magnetic_source",
     "phase11_ip_source",
-    "phase11_magnetic_deliverables",
 )
 
 
@@ -297,7 +295,7 @@ _MACHINE_SPECIFIC_PATH_KEYS = (
 #: actually used; this closes the doorway. A blocklist only defends against the keys someone
 #: remembered to add to it, so assert the property that matters instead: a synthetic test writes
 #: nowhere but its own temp directory.
-_CONTAINED_ROOTS = ("raw_root", "output_root", "runs_root", "evidence_root")
+_CONTAINED_ROOTS = ("raw_root", "output_root", "runs_root")
 
 
 def _assert_writes_stay_inside(config: object, work: Path) -> None:

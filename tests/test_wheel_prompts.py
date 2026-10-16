@@ -86,16 +86,12 @@ import json
 import os
 import mining_pipeline
 from mining_pipeline.core.execution_policy import load_execution_policy
-from mining_pipeline.core.methodology import (
-    load_phase04_migration_contract,
-    load_terrain_profiles,
-)
+from mining_pipeline.core.methodology import load_terrain_profiles
 from mining_pipeline.pipeline import _methodology_contract_identity
 
 assert str(Path(mining_pipeline.__file__).resolve()).startswith(str(Path({target_repr}).resolve()))
 load_execution_policy()
 load_terrain_profiles()
-load_phase04_migration_contract()
 methodology_identity = _methodology_contract_identity(["00"])
 assert mining_pipeline.__version__ == {expected_version!r}
 distribution = metadata.distribution('mining-pipeline')

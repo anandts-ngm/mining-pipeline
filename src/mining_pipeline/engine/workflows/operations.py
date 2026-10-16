@@ -4,22 +4,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import replace
 from importlib import import_module
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, cast
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.datasets.evidence import (
-    EvidenceExecutionMode,
-    EvidenceOrigin,
-    EvidenceRole,
-    PhaseEvidenceProduct,
-)
 from mining_pipeline.core.datasets.fingerprints import sha256_file
-from mining_pipeline.core.datasets.run_artifacts import canonical_relative_path
 from mining_pipeline.core.datasets.scene_transport import (
     read_scene_payload,
     scene_asset_dependencies,
@@ -43,42 +35,6 @@ class Invocation(BaseModel):
 
 class _Parameters(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class _EvidenceRegistration(_Parameters):
-    role: EvidenceRole
-    phases: tuple[Literal["03", "04"], ...] = Field(min_length=1)
-    modes: tuple[EvidenceExecutionMode, ...] = Field(min_length=1)
-    target_layer: Text | None = None
-    origin: EvidenceOrigin = EvidenceOrigin.HUMAN_DIGITIZED
-    evidence_id: Text | None = None
-    # The catalogue records the registering actor and reason exactly as given. Neither has a
-    # default: the pipeline must never attribute a registration to a person it was not told of.
-    actor: Text
-    reason: Text
-    limitations: tuple[Text, ...] = ()
-
-
-class _LocalLayerRegistration(_EvidenceRegistration):
-    layer: Text | None = None
-
-
-class _RunLayerRegistration(_EvidenceRegistration):
-    source_run: Text
-    artifact_path: Text
-    layer: Text
-
-    @field_validator("source_run")
-    @classmethod
-    def _run_id(cls, value: str) -> str:
-        from mining_pipeline.core.datasets.run_records import validate_run_id
-
-        return validate_run_id(value)
-
-    @field_validator("artifact_path")
-    @classmethod
-    def _portable(cls, value: str) -> str:
-        return canonical_relative_path(value)
 
 
 class _GroundControlPoint(_Parameters):
@@ -108,8 +64,6 @@ class _GeoreferenceRecording(_Parameters):
 
 
 _PARAMETER_MODELS: dict[str, type[_Parameters]] = {
-    "evidence.import-local-layer": _LocalLayerRegistration,
-    "evidence.register-run-layer": _RunLayerRegistration,
     "spatial.georeference-record": _GeoreferenceRecording,
 }
 
@@ -249,12 +203,7 @@ def _resolved_inputs(inputs, parent):
             return [resolve(item) for item in value]
         return str(_resolve(value, parent))
 
-    return {
-        key: [dict(item, path=str(_resolve(item["path"], parent))) for item in value]
-        if key == "supporting_records"
-        else resolve(value)
-        for key, value in inputs.items()
-    }
+    return {key: resolve(value) for key, value in inputs.items()}
 
 
 _UNSUPPORTED = JSON_UNSUPPORTED
@@ -492,9 +441,6 @@ class OperationPhase(Phase):
                 "pxrf.process": ("mining_pipeline.products.pxrf",),
                 "terrain.process": ("mining_pipeline.products.terrain",),
                 "remote-sensing.review": ("mining_pipeline.products.qgis_project",),
-                "evidence.import-local-layer": (
-                    "mining_pipeline.engine.storage.evidence_manifest",
-                ),
             }.get(operation.id, ()),
         )
         self._completed = False
@@ -623,8 +569,6 @@ class OperationPhase(Phase):
         for key, value in self.inputs.items():
             if key == "input_root":
                 continue
-            if key == "supporting_records":
-                value = [record["path"] for record in value]
             if self.operation.id == "ip.report" and key == "previous_delivery":
                 # A report rebuild never reads the numerical checkpoints, so they are neither
                 # copied nor bound as inputs.
@@ -637,11 +581,6 @@ class OperationPhase(Phase):
                 )
                 continue
             selected.extend((key, path) for path in _paths(value, self.spec_path.parent))
-        if self.operation.id == "evidence.register-run-layer":
-            settings = cast(_RunLayerRegistration, self.settings)
-            run_directory = Path(self.config.runs_root) / settings.source_run
-            selected.append(("source_run_manifest", run_directory / "run_manifest.json"))
-            selected.append(("source_run_layer", run_directory / settings.artifact_path))
         if self.operation.id == "ip.process":
             selected.extend(
                 ("registered_support", path)
@@ -767,18 +706,7 @@ class OperationPhase(Phase):
         self._result_facts = facts["result"]
         path = output / "Operation_Facts.json"
         atomic_bytes(path, dump_json(facts).encode("utf8"))
-        evidence_products = (
-            [
-                replace(item, relative_path="scientific/" + item.relative_path)
-                for item in result.get("phase_evidence_products", [])
-                if isinstance(item, PhaseEvidenceProduct)
-            ]
-            if isinstance(result, dict)
-            else []
-        )
-        return PhaseResult(
-            self.id, outputs=[*outputs, path], facts=facts, evidence_products=evidence_products
-        )
+        return PhaseResult(self.id, outputs=[*outputs, path], facts=facts)
 
     def _unchanged_copy(self, path: Path) -> bool:
         recorded = self._cloned.get(path.resolve())
@@ -1117,86 +1045,6 @@ def _execute(operation, ctx, output):
             location_sources=operation.paths("location_sources"),
             **params,
         )
-    if identifier == "interpretation.prospect-ranking":
-        supporting = []
-        for record in operation.inputs.get("supporting_records", []):
-            path = _resolve(record["path"], operation.spec_path.parent)
-            binding = _module("core.interpretation.deposit_models").load_supporting_record(
-                path, kind=record["kind"]
-            )
-            supporting.append(
-                {
-                    "path": str(path),
-                    "kind": record["kind"],
-                    "record_id": binding.record_id,
-                    "sha256": binding.file_sha256,
-                }
-            )
-        result = function(
-            prospect_path=operation.path("prospect_path"),
-            scorecard_path=operation.path("scorecard_path"),
-            evidence=tuple(ctx.resolved_evidence),
-            target_epsg=cfg.target_epsg,
-            supporting_record_ids=tuple(row["record_id"] for row in supporting),
-            **params,
-        )
-        output.mkdir(parents=True, exist_ok=True)
-        result.ranked.to_file(
-            output / "ranked_prospects.gpkg", layer="reviewed_prospects", driver="GPKG"
-        )
-        result.measurements.to_csv(output / "prospect_measurements.csv", index=False)
-        return {
-            "prospects": len(result.ranked),
-            "measurements": len(result.measurements),
-            "scorecard_id": result.scorecard.scorecard_id,
-            "scorecard_source_sha256": sha256_file(operation.path("scorecard_path")),
-            "supporting_records": supporting,
-            "evidence_manifest_bindings": result.evidence_manifest_bindings,
-            "qualification": "Scores retain the criterion methods and attributed source records; they are not calibrated probabilities.",
-        }
-    if identifier in {"evidence.import-local-layer", "evidence.register-run-layer"}:
-        settings = cast(Any, operation.settings)
-        common = {
-            "runs_root": cfg.runs_root,
-            "evidence_root": cfg.evidence_root,
-            "target_epsg": cfg.target_epsg,
-            "evidence_role": settings.role,
-            "origin": settings.origin,
-            "eligible_phases": settings.phases,
-            "eligible_modes": settings.modes,
-            "target_layer_name": settings.target_layer,
-            "evidence_id": settings.evidence_id,
-            "limitations": settings.limitations,
-            "registered_by": settings.actor,
-            "registration_reason": settings.reason,
-        }
-        if identifier == "evidence.import-local-layer":
-            manifest = function(
-                source_path=operation.path("source"), source_layer=settings.layer, **common
-            )
-            provenance = {"intake_id": manifest.records[0].source_run_id}
-        else:
-            manifest = function(
-                source_run_id=settings.source_run,
-                artifact_path=settings.artifact_path,
-                layer_name=settings.layer,
-                **common,
-            )
-            provenance = {"source_run_id": settings.source_run}
-        record = {
-            "manifest_id": manifest.manifest_id,
-            **provenance,
-            "evidence_ids": [item.evidence_id for item in manifest.records],
-            "registered_by": settings.actor,
-            "registration_reason": settings.reason,
-            "records": [item.model_dump(mode="json") for item in manifest.records],
-            "qualification": "Registration records support-evidence eligibility for the listed "
-            "phases; it is not a scientific review or approval.",
-            "limitations": list(settings.limitations),
-        }
-        output.mkdir(parents=True, exist_ok=True)
-        atomic_bytes(output / "Evidence_Registration.json", dump_json(record).encode("utf8"))
-        return record
     if identifier == "spatial.georeference-record":
         settings = cast(_GeoreferenceRecording, operation.settings)
         source, derivative = operation.path("source"), operation.path("derivative")

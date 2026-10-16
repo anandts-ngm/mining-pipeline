@@ -6,12 +6,11 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import numpy as np
 
 from mining_pipeline.core.geology import geological_model
-from mining_pipeline.core.interpretation import delivered_vectors, processed_geophysics
+from mining_pipeline.core.interpretation import delivered_vectors
 from mining_pipeline.core.ip import survey as ip_survey
 from mining_pipeline.core.ip import workflow as ip_workflow
 from mining_pipeline.core.ip.contracts import InversionSettings, section_settings
@@ -22,7 +21,6 @@ from mining_pipeline.core.magnetics import (
     corrections,
     ground,
     interpretation,
-    processing,
     qaqc,
 )
 from mining_pipeline.core.magnetics import constraints as constraint_models
@@ -38,9 +36,6 @@ from mining_pipeline.core.magnetics.contracts import (
 )
 from mining_pipeline.products import magnetic_maps, magnetic_scene
 from mining_pipeline.products import magnetics as products
-
-if TYPE_CHECKING:
-    from mining_pipeline.core.magnetics.support import CampaignSupport
 
 
 def process_campaign(
@@ -943,105 +938,6 @@ def _normalize_campaign(inputs, output_dir, cache_root, data_prefix, converter_p
     normalized = normalize_campaign(inputs, exports, cache_root=Path(cache_root) / "normalized")
     manifest = normalized.write_manifest(output_dir / f"{data_prefix}_Magnetic_Normalization.json")
     return exports, normalized, manifest
-
-
-def attach_configured_phase10_magnetics(
-    ctx,
-    root: Path,
-    boundary,
-    phase_result,
-    sources: list[dict[str, str]],
-    notes: list[str],
-    gaps: list[str],
-) -> processed_geophysics.TmiSupportResult | CampaignSupport | None:
-    """Bind a finished ``magnetics.process`` campaign or delivered processed TMI to Phase 10.
-
-    Phase 10 never processes native acquisitions itself. Native MagArrow files reach integration
-    only through the campaign that ``magnetics.process`` finished, named by
-    ``paths.phase11_magnetic_deliverables``; without one, a configured source must carry
-    delivered TMI exports, and otherwise magnetics are recorded as a data gap.
-    """
-
-    from mining_pipeline.core.magnetics.support import load_campaign_support
-
-    output = Path(root) / "09_Magnetics_Trial"
-    campaign = ctx.config.phase11_magnetic_deliverables_root
-    if campaign is not None:
-        completed = load_campaign_support(
-            campaign, output, target_epsg=ctx.config.target_epsg, boundary=boundary
-        )
-        phase_result.outputs.extend(completed.outputs)
-        sources.extend(
-            {
-                "source_phase": "10-external",
-                "source_file": source.name,
-                "role": "completed magnetic campaign with correction and inversion lineage",
-                "support_kind": "geophysics_non_scoring",
-            }
-            for source in completed.source_files
-        )
-        notes.append(
-            f"Completed magnetic campaign reused: {completed.production_line_count} production "
-            f"lines, {completed.observation_count} observations; {completed.stage}, "
-            f"{completed.status}. Magnetic support does not add independent geological or assay "
-            "score points."
-        )
-        gaps.extend(completed.data_gaps)
-        return completed
-    source_root = ctx.config.phase10_magnetic_root
-    if source_root is None:
-        if ctx.config.phase11_magnetic_roots:
-            gaps.append(
-                "magnetics are not integrated: magnetic acquisitions are configured for "
-                "magnetics.process (paths.phase11_magnetic_source) but no finished campaign is "
-                "configured (paths.phase11_magnetic_deliverables)"
-            )
-        return None
-    if not source_root.is_dir():
-        gaps.append(f"configured Phase 10 magnetic source is absent: {source_root}")
-        return None
-    if boundary is None or boundary.empty:
-        raise processing.MagneticProcessingError(
-            "Phase 10 magnetic support requires the licence boundary"
-        )
-    delivered = processed_geophysics.build_tmi_support(
-        source_root,
-        output,
-        data_prefix=ctx.config.data_prefix,
-        register_prefix=ctx.config.register_prefix,
-        target_epsg=ctx.config.target_epsg,
-        boundary=boundary,
-    )
-    if delivered is None:
-        gaps.append(
-            f"magnetics are not integrated: {source_root} holds no delivered TMI export and no "
-            "finished magnetics.process campaign is configured "
-            "(paths.phase11_magnetic_deliverables)"
-        )
-        return None
-    phase_result.outputs.extend(delivered.outputs)
-    sources.extend(
-        {
-            "source_phase": "10-external",
-            "source_file": source.name,
-            "role": "delivered processed TMI; provisional qualitative support only",
-            "support_kind": "geophysics_non_scoring",
-        }
-        for source in delivered.source_files
-    )
-    notes.append(
-        f"delivered TMI support: {delivered.observation_count} accepted unique observation(s), "
-        f"{delivered.rejected_count} rejected row(s) "
-        f"({delivered.numeric_rejected_count} non-numeric, "
-        f"{delivered.physical_rejected_count} physically invalid), and "
-        f"{delivered.exact_duplicate_count} exact duplicate row(s) excluded; scoring remains "
-        "disabled because native acquisition and correction lineage are absent."
-    )
-    gaps.append(
-        "delivered TMI is processed support only: native magnetic acquisition, timestamps, "
-        "base-station record, platform compensation and correction lineage are absent"
-    )
-    return delivered
 
 
 def _process_ground_only_campaign(

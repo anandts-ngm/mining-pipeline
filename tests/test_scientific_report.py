@@ -477,25 +477,6 @@ def test_every_recorded_qualification_field_reaches_the_report(tmp_path):
         assert fragment in text, fragment
 
 
-def test_every_target_keeps_its_sources_beyond_the_summary_row_limit(tmp_path):
-    target_sources = [
-        {"target_id": f"TV-{index:02}", "supporting_sources": f"survey-{index:02}.gpkg"}
-        for index in range(15)
-    ]
-    path = report.write_run_report(
-        tmp_path / "report.pdf",
-        project_name="Sources",
-        run_id="all-targets",
-        epsg=32649,
-        phases=[],
-        artifacts=[],
-        facts=[{"target_sources": target_sources}],
-    )
-    text = " ".join(_text(path).split())
-    for row in target_sources:
-        assert f"{row['target_id']} supporting sources: {row['supporting_sources']}." in text
-
-
 def test_depth_to_top_convention_is_stated_once_for_every_body(tmp_path):
     meaning = "DEPTHMEANINGX top is a smoothed-threshold crossing, not outcrop"
     bodies = [

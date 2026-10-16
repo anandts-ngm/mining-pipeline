@@ -9,15 +9,11 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.interpretation import processed_geophysics
 from mining_pipeline.core.spatial import vector_io
-
-if TYPE_CHECKING:
-    from mining_pipeline.core.magnetics.support import CampaignSupport
 
 
 class MagneticProcessingError(RuntimeError):
@@ -125,54 +121,6 @@ def resolve_registered_support(config, register) -> tuple[Any, Path | None]:
         epsg=config.target_epsg
     )
     return boundary, dem_path
-
-
-def add_phase10_qaqc(
-    report,
-    configured_root: Path | None,
-    support: processed_geophysics.TmiSupportResult | CampaignSupport | None,
-) -> None:
-    from mining_pipeline.core.magnetics.support import CampaignSupport
-
-    if configured_root is None and support is None:
-        return
-    from mining_pipeline.core.qaqc import Decision
-
-    if isinstance(support, CampaignSupport):
-        report.add(
-            "Completed magnetic campaign consumed",
-            "Completed observations reconcile with the manifest and overlap the licence.",
-            decision=Decision.PASS,
-            note=(
-                f"{support.production_line_count} lines, {support.observation_count} "
-                f"observations; {support.stage}, {support.status}. Campaign limitations remain "
-                "explicit."
-            ),
-        )
-    elif isinstance(support, processed_geophysics.TmiSupportResult):
-        report.add(
-            "Delivered TMI consumed without scoring",
-            "Every registered redundant export reconciles and physically valid values produce "
-            "inspectable support while missing native lineage contributes no target points.",
-            decision=Decision.PASS,
-            note=(
-                f"{support.observation_count} accepted unique observation(s), "
-                f"{support.inside_licence_count} inside the licence, "
-                f"{support.rejected_count} rejected row(s); production acceptance "
-                "PENDING native acquisition and correction lineage."
-            ),
-        )
-    else:
-        report.add(
-            "Magnetic support unavailable",
-            "Magnetics enter integration only as a finished magnetics.process campaign or as "
-            "delivered processed TMI.",
-            decision=Decision.PENDING,
-            note=(
-                "DATA GAP: the configured magnetic source holds no delivered TMI export and no "
-                "finished campaign is configured (paths.phase11_magnetic_deliverables)."
-            ),
-        )
 
 
 def discover_magarrow_converter(explicit: Path | None = None) -> Path:
