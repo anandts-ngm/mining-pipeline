@@ -301,14 +301,6 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         required_outputs=("*_Georeference_Record.json",),
     ),
     ScientificOperation(
-        "magnetics.normalize",
-        "11",
-        "core.magnetics.normalization",
-        "normalize_campaign",
-        ("source_roots", "converter"),
-        required_outputs=("Normalized_Magnetics.json",),
-    ),
-    ScientificOperation(
         "magnetics.process",
         "11",
         "engine.workflows.magnetics",
@@ -322,13 +314,6 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
             "historical_source_root",
             "ip_delivery",
         ),
-    ),
-    ScientificOperation(
-        "magnetics.coverage",
-        "11",
-        "engine.workflows.magnetic_coverage",
-        "execute",
-        ("campaign", "source_root"),
     ),
     ScientificOperation(
         "ip.process", "11", "core.ip.campaign", "process", ("source_roots", "previous_delivery")

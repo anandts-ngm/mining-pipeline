@@ -296,40 +296,6 @@ def test_supplied_lines_and_detected_paths_both_reach_preparation(tmp_path):
     assert result[-1]["normalized_unique_rows"] == 240
 
 
-def test_normalize_command_produces_inspectable_dataset_without_inversion(project):
-    from typer.testing import CliRunner
-
-    from mining_pipeline.cli import app
-
-    cfg, _register, work = project
-    source = work / "input"
-    source.mkdir()
-    survey().to_csv(source / "survey.csv", index=False)
-    spec = work / "operation.json"
-    spec.write_text(json.dumps({"inputs": {"source_roots": [str(source)]}}), encoding="utf8")
-    result = CliRunner().invoke(
-        app,
-        [
-            "run",
-            "--config",
-            str(work / "config/areas/buduunkhad.json"),
-            "--workflow",
-            "magnetics.normalize",
-            "--spec",
-            str(spec),
-            "--run-id",
-            "normalize-test",
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    output = cfg.runs_root / "normalize-test/phases/11/scientific"
-    manifest = json.loads((output / "Normalized_Magnetics.json").read_text())
-    assert manifest["schema_version"] == 2
-    assert manifest["sources"][0]["new_rows"] == 120
-    artifact = output / manifest["sources"][0]["artifact"]
-    assert len(pd.read_parquet(artifact)) == 120
-
-
 def test_counter_and_date_identify_reexport_with_lost_hour_without_filling_time(tmp_path):
     from mining_pipeline.core.magnetics.normalization import normalize_campaign
 
@@ -515,7 +481,7 @@ def test_review_empty_non_survey_csv_is_accounted_for_without_blocking_discovery
     assert note in inputs.ignored
 
 
-def test_normalized_reader_accepts_verified_legacy_cache_and_rejects_changed_flags(tmp_path):
+def test_normalized_reader_validates_the_shared_contract_and_refuses_earlier_contracts(tmp_path):
     import pyarrow as arrow
     import pyarrow.parquet as parquet
 
@@ -525,31 +491,82 @@ def test_normalized_reader_accepts_verified_legacy_cache_and_rejects_changed_fla
 
     source = tmp_path / "survey.csv"
     survey().to_csv(source, index=False)
-    normalized = normalize_source(source)
-    legacy = tmp_path / "legacy.parquet"
-    normalized.observations.to_parquet(legacy, index=False)
-    (tmp_path / "dataset.json").write_text(
+    normalized = normalize_source(source, cache_root=tmp_path / "cache")
+    assert normalized.artifact is not None
+    stored = parquet.read_table(normalized.artifact)
+    key = b"mining_pipeline.normalized_data"
+    contract = json.loads((stored.schema.metadata or {})[key])
+
+    def write(path, frame, metadata):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        table = arrow.Table.from_pandas(frame, preserve_index=False)
+        parquet.write_table(
+            table.replace_schema_metadata({**(table.schema.metadata or {}), **metadata}), path
+        )
+        return path
+
+    altered = stored.to_pandas()
+    altered.loc[0, "normalization_valid"] = False
+    invalid = write(tmp_path / "invalid.parquet", altered, {key: json.dumps(contract).encode()})
+    with pytest.raises(MagneticCampaignError, match="validation flags"):
+        normalize_source(invalid)
+    future = {**contract, "metadata": {**contract["metadata"], "schema_version": 999}}
+    write(invalid, stored.to_pandas(), {key: json.dumps(future).encode()})
+    with pytest.raises(MagneticCampaignError, match="schema"):
+        normalize_source(invalid)
+
+    # The same observations under the two contracts used before the shared dataset transport.
+    embedded = write(
+        tmp_path / "embedded" / "observations.parquet",
+        normalized.observations,
+        {b"mining_pipeline.magnetic_observations": json.dumps(normalized.metadata).encode()},
+    )
+    sidecar = write(tmp_path / "sidecar" / "observations.parquet", normalized.observations, {})
+    (sidecar.parent / "dataset.json").write_text(
         json.dumps(
             {
                 "metadata": normalized.metadata,
-                "artifact": {"path": legacy.name, "sha256": sha256_file(legacy)},
+                "artifact": {"path": sidecar.name, "sha256": sha256_file(sidecar)},
             }
-        )
+        ),
+        encoding="utf8",
     )
-    pd.testing.assert_frame_equal(normalize_source(legacy).observations, normalized.observations)
-    altered = normalized.observations.copy()
-    altered.loc[0, "normalization_valid"] = False
-    table = arrow.Table.from_pandas(altered, preserve_index=False)
-    contract = b"mining_pipeline.magnetic_observations"
-    metadata = {**(table.schema.metadata or {}), contract: json.dumps(normalized.metadata).encode()}
-    invalid = tmp_path / "invalid.parquet"
-    parquet.write_table(table.replace_schema_metadata(metadata), invalid)
-    with pytest.raises(MagneticCampaignError, match="validation flags"):
-        normalize_source(invalid)
-    metadata[contract] = json.dumps({**normalized.metadata, "schema_version": 999}).encode()
-    parquet.write_table(table.replace_schema_metadata(metadata), invalid)
-    with pytest.raises(MagneticCampaignError, match="schema"):
-        normalize_source(invalid)
+    for earlier in (embedded, sidecar):
+        with pytest.raises(MagneticCampaignError, match="current dataset contract"):
+            normalize_source(earlier, cache_root=tmp_path / "earlier-cache")
+
+
+def test_mutating_result_units_does_not_relabel_independent_raw_measurements(tmp_path, monkeypatch):
+    from mining_pipeline.core.magnetics import normalization
+
+    monkeypatch.setattr(normalization, "_UNITS", normalization._UNITS.copy())
+    paths = []
+    for name, reading in (("first.csv", 58001.0), ("second.csv", 58002.0)):
+        path = tmp_path / name
+        pd.DataFrame(
+            {
+                "Date": ["2025/11/02"],
+                "Time": ["04:00:00.000"],
+                "Latitude": [49.2],
+                "Longitude": [113.5],
+                "Mag": [reading],
+                "MagValid": [1],
+            }
+        ).to_csv(path, index=False)
+        paths.append(path)
+    first = normalization.normalize_source(paths[0], cache_root=tmp_path / "cache")
+    assert first.observations.mag_nt.tolist() == [58001.0]
+    first.metadata["units"]["mag_nt"] = "T"
+    second = normalization.normalize_source(paths[1], cache_root=tmp_path / "cache")
+    assert second.observations.mag_nt.tolist() == [58002.0]
+    assert second.metadata["units"]["mag_nt"] == "nT"
+
+
+def test_missing_primary_source_preserves_file_error(tmp_path):
+    from mining_pipeline.core.magnetics.normalization import normalize_source
+
+    with pytest.raises(FileNotFoundError):
+        normalize_source(tmp_path / "missing.csv", cache_root=tmp_path / "cache")
 
 
 def test_filtering_all_supplied_readings_keeps_other_valid_acquisitions(tmp_path):

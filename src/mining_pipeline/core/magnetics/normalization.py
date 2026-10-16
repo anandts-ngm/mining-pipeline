@@ -10,7 +10,6 @@ import json
 from dataclasses import dataclass, replace
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -24,11 +23,7 @@ from mining_pipeline.core.magnetics.contracts import (
     MagneticCampaignError,
 )
 
-if TYPE_CHECKING:
-    import pyarrow as pa
-
 SCHEMA_VERSION = 2
-_PARQUET_CONTRACT = b"mining_pipeline.magnetic_observations"
 # MagArrow copies the two heights of the NMEA GGA sentence: "Altitude" is the antenna above the
 # geoid (mean sea level) and "HeightOverEllipsoid" is the geoid's own height above the WGS 84
 # ellipsoid (the GGA geoid separation), not the sensor's ellipsoidal height. The sensor's
@@ -126,54 +121,11 @@ def reader_identity():
     }
 
 
-def _legacy_contract_path(path: Path, schema: pa.Schema) -> Path | None:
-    metadata = schema.metadata or {}
-    if (
-        b"mining_pipeline.normalized_data" not in metadata
-        and _PARQUET_CONTRACT not in metadata
-        and {"normalization_valid", "mag_valid_recorded", "source_id", "source_record"}.issubset(
-            schema.names
-        )
-    ):
-        return path.parent / "dataset.json"
-    return None
-
-
-def source_components(path: Path) -> tuple[Path, ...]:
-    """Return files read by the observation adapter, including required absent contracts."""
-    path = Path(path)
-    components = points.dataset_files(path)
-    if path.suffix.casefold() == ".parquet":
-        import pyarrow.parquet as parquet
-
-        contract = _legacy_contract_path(path, parquet.read_schema(path))
-        if contract is not None:
-            components.append(contract)
-    return tuple(dict.fromkeys(components))
-
-
 def _components(path):
-    source = Path(path)
-    components = []
-    for component in source_components(source):
-        try:
-            components.append(
-                {
-                    "suffix": component.suffix.casefold(),
-                    "sha256": sha256_file(component),
-                    "bytes": component.stat().st_size,
-                }
-            )
-        except OSError as exc:
-            if (
-                source.suffix.casefold() == ".parquet"
-                and component == source.parent / "dataset.json"
-            ):
-                raise MagneticCampaignError(
-                    f"normalized magnetic Parquet lacks a valid schema contract: {source}"
-                ) from exc
-            raise
-    return components
+    return [
+        {"suffix": p.suffix.casefold(), "sha256": sha256_file(p), "bytes": p.stat().st_size}
+        for p in points.dataset_files(Path(path))
+    ]
 
 
 def _read_source(path, export):
@@ -187,30 +139,24 @@ def _read_source(path, export):
         import pyarrow.parquet as parquet
 
         frame = pd.read_parquet(path)
-        schema = parquet.read_schema(path)
-        schema_metadata = schema.metadata or {}
-        shared = schema_metadata.get(b"mining_pipeline.normalized_data")
-        encoded = schema_metadata.get(_PARQUET_CONTRACT)
+        shared = (parquet.read_schema(path).metadata or {}).get(b"mining_pipeline.normalized_data")
         if shared is not None:
             contract = json.loads(shared)
             if contract.get("version") != 1 or contract.get("family") != "magnetic_observations":
                 raise MagneticCampaignError("unsupported normalized magnetic dataset")
             frame = frame.drop(columns=["_source_id", "_source_record"])
             frame.attrs["magnetic_contract"] = contract["metadata"]
-        elif encoded is not None:
-            frame.attrs["magnetic_contract"] = json.loads(encoded)
-        elif (contract_path := _legacy_contract_path(path, schema)) is not None:
-            # Early schema-1 caches kept the contract in a hash-verified sidecar.
-            try:
-                saved = json.loads(contract_path.read_text(encoding="utf8"))
-                item = saved["artifact"]
-                if item["path"] != path.name or sha256_file(path) != item["sha256"]:
-                    raise ValueError("artifact identity does not match")
-                frame.attrs["magnetic_contract"] = saved["metadata"]
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                raise MagneticCampaignError(
-                    f"normalized magnetic Parquet lacks a valid schema contract: {path}"
-                ) from exc
+        elif {"normalization_valid", "mag_valid_recorded", "source_id", "source_record"}.issubset(
+            frame
+        ):
+            # Normalized observations written before the shared dataset contract carried a
+            # schema-1 contract, embedded or in a sidecar, which schema 2 does not accept. Read
+            # as a raw survey table they would lose the meaning that contract recorded, so they
+            # are refused.
+            raise MagneticCampaignError(
+                f"normalized magnetic Parquet lacks the current dataset contract: {path}; "
+                "normalize its original source again"
+            )
         return frame
     if path.suffix.casefold() in {".csv", ".txt"}:
         if path.suffix.casefold() == ".csv":

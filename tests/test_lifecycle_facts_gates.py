@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
-import numpy as np
-import pandas as pd
 import pytest
 
 from mining_pipeline.core.datasets.run_records import RunStorageError
@@ -16,6 +12,7 @@ from mining_pipeline.engine.storage.run_storage import RunLayout, resolve_source
 from mining_pipeline.phases.base import Phase, PhaseResult
 from mining_pipeline.pipeline import run_pipeline
 from tests.helpers.runs import use_literal_phases
+from tests.helpers.terrain_operation import terrain_operation
 
 
 class _UnreadableProducts(list):
@@ -48,31 +45,6 @@ class LiteralMeasurement(Phase):
         report = new_report(self.id, self.name)
         report.add("Literal fixture", "Independent known output.", decision=Decision.PASS)
         return report
-
-
-def _airborne_survey(root):
-    root.mkdir(parents=True)
-    pd.DataFrame(
-        {
-            "Counter": np.arange(4),
-            "Date": "2026/09/27",
-            "Time": ["08:00:00.0", "08:00:00.1", "08:00:00.2", "08:00:00.3"],
-            "Latitude": 49.2,
-            "Longitude": 113.5,
-            "Mag": [58000.1, 58000.2, 58000.3, 58000.4],
-            "MagValid": [1, 0, 1, 1],
-            "Altitude": 1100.0,
-            "LocationSource": "G",
-        }
-    ).to_csv(root / "survey.csv", index=False)
-    return root
-
-
-def _normalization_spec(config):
-    roots = _airborne_survey(config.base_dir / "airborne")
-    spec = config.base_dir / "normalization.json"
-    spec.write_text(json.dumps({"inputs": {"source_roots": [str(roots)]}}), encoding="utf-8")
-    return spec
 
 
 def test_non_finite_facts_are_recorded_as_null_and_the_run_stays_readable(raw_archive, monkeypatch):
@@ -134,17 +106,20 @@ def test_provisional_predecessor_still_feeds_supported_processing(raw_archive):
 
 
 def test_operation_run_cannot_stand_in_for_a_numbered_phase(project):
-    config, register, _work = project
+    config, register, work = project
     operation = run_pipeline(
-        config, register, workflow="magnetics.normalize", spec=_normalization_spec(config)
+        config,
+        register,
+        workflow="terrain.process",
+        spec=terrain_operation(work, config.target_epsg),
     )
     assert not operation.error, operation.error
-    assert operation.phases[0].phase_id == "11"
+    assert operation.phases[0].phase_id == "02"
 
-    with pytest.raises(RunStorageError, match="magnetics.normalize"):
-        resolve_source_phase(config.runs_root, "11", operation.run_id, require_advance=True)
-    with pytest.raises(RunStorageError, match="magnetics.normalize"):
-        run_pipeline(config, register, only=["99"], input_phase_runs={"11": operation.run_id})
+    with pytest.raises(RunStorageError, match="terrain.process"):
+        resolve_source_phase(config.runs_root, "02", operation.run_id, require_advance=True)
+    with pytest.raises(RunStorageError, match="terrain.process"):
+        run_pipeline(config, register, only=["99"], input_phase_runs={"02": operation.run_id})
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -157,8 +132,8 @@ def test_operation_cannot_bind_a_raw_baseline_without_consuming_raw_inputs(raw_a
         run_pipeline(
             config,
             register,
-            workflow="magnetics.normalize",
-            spec=_normalization_spec(config),
+            workflow="terrain.process",
+            spec=terrain_operation(config.base_dir, config.target_epsg),
             input_phase_runs={"00": source.run_id},
             dry_run=dry_run,
         )

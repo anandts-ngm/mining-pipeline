@@ -187,7 +187,6 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
 #: completed sealed phase whose seal still verifies; elsewhere they are external deliveries.
 _RUN_FOLDER_INPUTS = frozenset(
     {
-        "campaign",
         "previous_delivery",
         "previous",
         "ip_delivery",
@@ -480,7 +479,7 @@ class OperationPhase(Phase):
             "mining_pipeline." + operation.module,
             *(
                 ("mining_pipeline.core.magnetics.processing",)
-                if operation.id.startswith("magnetics.")
+                if operation.id == "magnetics.process"
                 else ()
             ),
             *{
@@ -518,11 +517,7 @@ class OperationPhase(Phase):
             self.inputs[key] = str(path)
             if record is not None:
                 self.sealed_run_inputs[key] = record
-        if identifier in {
-            "magnetics.normalize",
-            "magnetics.process",
-            "ip.process",
-        }:
+        if identifier in {"magnetics.process", "ip.process"}:
             roots = (
                 config.phase11_ip_roots
                 if identifier == "ip.process"
@@ -539,7 +534,7 @@ class OperationPhase(Phase):
             self.historical_sources = _module(
                 "core.drilling.historical_workings"
             ).configured_historical_sources(config)
-        if identifier in {"magnetics.normalize", "magnetics.process"}:
+        if identifier == "magnetics.process":
             roots = tuple(self.paths("source_roots"))
             if roots and all(path.is_dir() for path in roots):
                 inputs = _module("core.magnetics.acquisition").discover_campaign(roots)
@@ -914,50 +909,6 @@ def _execute(operation, ctx, output):
                 selection=view.get("selection"),
             )
         return result
-    if identifier == "magnetics.normalize":
-        acquisition = _module("core.magnetics.acquisition")
-        inputs = acquisition.discover_campaign(tuple(operation.paths("source_roots")))
-        if not inputs.survey and not inputs.point_survey:
-            raise _module("core.magnetics.contracts").MagneticCampaignError(
-                "No airborne observations; ground surveys use the ground campaign workflow."
-            )
-        cache = _resolve(
-            params.pop("cache_root", cfg.runs_root.parent / "cache" / "magnetics"),
-            operation.spec_path.parent,
-        )
-        exports = acquisition.build_export_cache(
-            inputs,
-            cache,
-            converter_path=operation.path("converter", optional=True),
-            refresh=params.pop("refresh", False),
-        )
-        normalized = function(inputs, exports, cache_root=cache / "normalized", **params)
-        records = []
-        for index, (source, record) in enumerate(
-            zip(normalized.sources, normalized.records, strict=True)
-        ):
-            destination = output / "normalized" / f"{index:03}_{record['source_id']}"
-            _module("engine.publication.delivery_refresh").clone_delivery(
-                source.artifact.parent, destination
-            )
-            _module("core.datasets.normalized_data").load_dataset(
-                destination, family="magnetic_observations"
-            )
-            records.append(
-                dict(
-                    record,
-                    artifact=(destination / source.artifact.name).relative_to(output).as_posix(),
-                )
-            )
-        manifest = module.NormalizedSurvey(normalized.sources, tuple(records)).write_manifest(
-            output / "Normalized_Magnetics.json"
-        )
-        return {
-            "unique_rows": sum(record["new_rows"] for record in records),
-            "sources": len(records),
-            "manifest": manifest,
-            "normalization": records,
-        }
     if identifier == "magnetics.process":
         contracts = _module("core.magnetics.contracts")
         settings = dict(params.pop("settings", {}))
@@ -998,8 +949,6 @@ def _execute(operation, ctx, output):
             ip_delivery=operation.path("ip_delivery", optional=True),
             **params,
         )
-    if identifier == "magnetics.coverage":
-        return function(operation.path("campaign"), operation.path("source_root"), output, **params)
     if identifier == "ip.process":
         previous = operation.path("previous_delivery", optional=True)
         if previous is not None:

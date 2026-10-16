@@ -9,15 +9,11 @@ import pandas as pd
 import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
-from typer.testing import CliRunner
 
-from mining_pipeline.cli import app
 from mining_pipeline.config import InputRecord
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.paths import logical_path
 from mining_pipeline.engine.input_snapshot import InputHashCache, build_input_snapshot
-from mining_pipeline.engine.storage.run_manifest import load_run_manifest
-from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.engine.workflows.operations import resolve_operation
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.products import magnetic_maps
@@ -116,46 +112,6 @@ def test_reciprocal_native_sidecars_preserve_source_roles_and_snapshot_closure(p
     assert _snapshot(operation, work).snapshot_sha256 != snapshot.snapshot_sha256
 
 
-def test_public_normalization_runs_with_reciprocal_bundles_in_native_directory(project):
-    cfg, _register, work = project
-    root = work / "airborne-with-support"
-    _native_bundles(root, cfg.target_epsg)
-    _airborne_source(root)
-    original = {path: sha256_file(path) for path in root.iterdir()}
-    invocation = work / "normalization.json"
-    invocation.write_text(json.dumps({"inputs": {"source_roots": [str(root)]}}))
-    result = CliRunner().invoke(
-        app,
-        [
-            "run",
-            "--config",
-            str(work / "config/areas/buduunkhad.json"),
-            "--workflow",
-            "magnetics.normalize",
-            "--spec",
-            str(invocation),
-            "--run-id",
-            "reciprocal-native-inputs",
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    layout = RunLayout(cfg.runs_root, "reciprocal-native-inputs")
-    manifest = load_run_manifest(layout)
-    assert not manifest.error
-    assert manifest.phases[0].status == "ok"
-    entries = {
-        logical_path(Path(item.resolved_path or ".")): item
-        for snapshot in manifest.input_snapshots
-        for item in snapshot.entries
-    }
-    assert all(entries[path].sha256 == digest for path, digest in original.items())
-    assert {path: sha256_file(path) for path in original} == original
-    normalized = json.loads(
-        (layout.sealed_phase("11") / "scientific/Normalized_Magnetics.json").read_text()
-    )
-    assert normalized["sources"][0]["new_rows"] == 4
-
-
 def test_registered_magnetic_context_is_consumed_and_content_bound(project, monkeypatch):
     cfg, _register, work = project
     raw = work / "raw-context"
@@ -242,52 +198,3 @@ def test_native_magnetic_converter_tool_is_content_bound(project, monkeypatch):
     assert operation.path("converter") == converter
     converter.write_bytes(b"converter version 2")
     assert _snapshot(operation, work).snapshot_sha256 != snapshot.snapshot_sha256
-
-
-def test_airborne_normalization_is_independent_and_delivers_portable_canonical_tables(project):
-    from mining_pipeline.core.datasets.normalized_data import load_dataset
-
-    cfg, register, work = project
-    roots = work / "airborne"
-    roots.mkdir()
-    source = roots / "survey.csv"
-    values = pd.DataFrame(
-        {
-            "Counter": np.arange(4),
-            "Date": "2026/09/27",
-            "Time": ["08:00:00.0", "08:00:00.1", "08:00:00.2", "08:00:00.3"],
-            "Latitude": 49.2,
-            "Longitude": 113.5,
-            "Mag": [58000.1, 58000.2, 58000.3, 58000.4],
-            "MagValid": [1, 0, 1, 1],
-            "Altitude": 1100.0,
-            "LocationSource": "G",
-        }
-    )
-    values.to_csv(source, index=False)
-    original = source.read_bytes()
-    operation = _operation(
-        work, "magnetics.normalize", {"inputs": {"source_roots": [str(roots)]}}, cfg, register
-    )
-    assert {candidate.path for candidate in operation.input_candidates()} == {
-        operation.spec_path,
-        source,
-    }
-    ctx = RunContext(
-        cfg, register, "airborne-normalize", run_isolated=True, active_phase_id=operation.id
-    )
-    result = operation.run(ctx)
-    output = ctx.phase_dir(operation.id) / "scientific"
-    manifest = json.loads((output / "Normalized_Magnetics.json").read_text())
-    assert manifest["sources"][0]["new_rows"] == 4
-    artifact = output / manifest["sources"][0]["artifact"]
-    assert artifact.is_relative_to(output)
-    payload = load_dataset(artifact.parent, family="magnetic_observations")
-    frame = payload.frame("observations")
-    np.testing.assert_array_equal(frame.mag_nt, values.Mag)
-    np.testing.assert_array_equal(frame.mag_valid, values.MagValid)
-    assert frame.source_record.tolist() == [":0", ":1", ":2", ":3"]
-    assert payload.metadata["units"]["mag_nt"] == "nT"
-    assert payload.metadata["vertical_reference"] == "unspecified"
-    assert artifact in result.outputs and artifact.parent / "dataset.json" in result.outputs
-    assert source.read_bytes() == original

@@ -157,18 +157,3 @@ def test_a_point_re_export_is_cited_without_new_rows_or_a_false_gap(tmp_path, in
         rows[copy.name]["new_rows"] == 0
         and rows[copy.name]["rows_repeating_earlier_inputs"] == 200 + internal_repeats
     )
-
-
-def test_coverage_audit_includes_vector_attributes(tmp_path):
-    from mining_pipeline.core.magnetics.coverage import audit_sources
-
-    path = _point_file(tmp_path)
-    manifest = {"sources": [{"sha256": points.fingerprint(path)[0], "source_file": path.name}]}
-    audit = audit_sources(tmp_path, manifest)
-    assert audit.loc[audit.role == "point_survey", "represented_by_hash"].all()
-    assert audit.loc[audit.role == "point_survey", "required"].all()
-    frame = gpd.read_file(path)
-    frame.loc[0, "Mag"] += 1
-    frame.to_file(path)
-    with pytest.raises(ValueError, match="Campaign is stale"):
-        audit_sources(tmp_path, manifest)
