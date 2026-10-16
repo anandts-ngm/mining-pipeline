@@ -2,7 +2,7 @@
   "project": "Nergui Undur - Zuun",
   "epsg": 32649,
   "seed": 20261012,
-  "hypothesis": "Cu-Mo intrusion-related sulphide system is the working hypothesis (HANDOFF.md); Ag is assessed where fire-assayed. Au was never analysed in the Zuun holes and stays unknown.",
+  "hypothesis": "Cu-Mo intrusion-related sulphide system is the working hypothesis, from the Cu-Mo-Ag the historical holes logged in crush and breccia zones (structures.basis); Ag is assessed where fire-assayed. Au was never analysed in the Zuun holes and stays unknown.",
   "terrain": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Global Terrain Sources/2026-10-12/GEDTM30_v1.1/gedtm_rf_m_Nergui_licence_plus_5km_v1.1.tif",
   "vertical_datum": "EGM2008 (GEDTM30 v1.1)",
   "boundary": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/01_Boundary/01_Nergui_Undur_License/Nergui_undur.shp",

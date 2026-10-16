@@ -1,6 +1,6 @@
 # Architecture
 
-This repository is a general-purpose exploration engine. This document defines the design constraints for implementing and extending it; [AGENTS.md](AGENTS.md) defines how to work in the repository. The [modular exploration design](MODULAR_EXPLORATION_ENGINE_DESIGN.md) contains the broader scientific design and migration proposals. Implemented behavior is established by code, contracts and tests, not by a design proposal alone.
+This repository is a general-purpose exploration engine. This document defines the design constraints for implementing and extending it; [AGENTS.md](AGENTS.md) defines how to work in the repository. Implemented behavior is established by code, contracts and tests, not by a design proposal alone.
 
 ## General-purpose solutions
 
@@ -118,6 +118,7 @@ Drill designs are calculated (`drilling.calculate`) from an ensemble of plausibl
 - Positions of logged and sampled intervals carry their collar and trajectory uncertainty (`core/drilling/positions.py`); digitised collars are corrected by field-located control points, never treated as surveyed.
 - Complete trajectories are searched jointly (`core/drilling/planning.py`) and ranked over a sweep of trade-offs between expected true-width target metres, expected information gain about the competing interpretations (`core/drilling/information.py`) and metres drilled. Interval forecasts include declared drilling deviation.
 - Laboratory assays, historical analyses and field screening enter as separate sources with their own reliabilities; unanalysed elements are absent from the evidence, not zero.
+- Satellite products are review context, not a targeting source. At Nergui Undur, tested against 838 soil pXRF samples (spatial shift test, 999 shifts), no SWIR, TIR or EMIT index tracked Cu; the ASTER ferric index followed Fe, Zn, Mn and weakly Cu, and after Holm correction over 72 tests no index was individually significant.
 - Predictions used for hold-out checks are written before the withheld observations are read.
 
 ## Module responsibilities
@@ -153,3 +154,19 @@ These locations are under `src/mining_pipeline/`, except the repository-level `c
 5. Verify public behavior, scientific invariants and representative inputs. Use the existing [architecture tests](tests/test_architecture.py), [scientific contract tests](tests/test_scientific_contract.py) and relevant domain tests; extend coverage when behavior or boundaries change.
 
 For example, supporting another drill-log workbook layout should extend the drilling reader/adapter and normalize to the existing drillhole contract. The downstream processing and rendering should continue using the same interfaces. A new physical method belongs in its domain module and declares its own prerequisites.
+
+## Open items
+
+Known gaps not yet fixed. Remove an item when its fix lands.
+
+- `drilling.depth` sections colour each logged interval as a straight chord between its end points, so intervals on curved holes cut across the trajectory (`products/drill_depth.py`); plot the interior trajectory samples.
+- A drill-log scene exported to another folder re-points asset links other than core photos instead of copying them (`engine/workflows/drill_logs.py`).
+- The magnetics QA/QC workbook loses text beyond Excel's 32,767-character cell limit; one whole-area run wrote a 318,334-character cell (`products/magnetics.py`).
+- The magnetic hillshade aspect in `products/magnetic_maps.py` is suspected wrong and has not been re-derived.
+- A whole-area magnetic run (434,638 active cells, kernels on disk) held 19-21 GB private memory during its fits, most of it unattributed; profile it before the next whole-area run on a 32 GB machine. Its ensemble members run one after another and each rebuilds the same kernel.
+- Nergui Undur geology: `Nergui_undur_2026.gpkg` (register input 13) has descriptions shifted against its unit codes, so the southern block stays unknown rock until its attribute table is corrected against the source legend.
+- Nergui Undur magnetics: GROUND_B01 needs a rerun after the GEDTM30 decimetre fix, and 21 MagArrow flights found by the collection audit were never ingested.
+- SGS laboratory assays enter with their CRM, blank and duplicate QC when they arrive; the historical trench sample ids then join them.
+- No area configuration names a DPP delivery yet (`paths.phase05_source`).
+- `core/geology/chronostratigraphy.py` uses ICS chart v2023/09; v2026/06 is published.
+- Satellite sources: no usable EnMAP L2A scene covers Nergui Undur (DLR archive checked 2026-10-16), PRISMA is unavailable, and Landsat is not acquired.
