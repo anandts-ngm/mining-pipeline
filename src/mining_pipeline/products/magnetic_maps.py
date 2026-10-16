@@ -104,7 +104,6 @@ def _observation_grids(directory, campaign_package, rasters, available):
 
 def write_essential_maps(output_dir, prefix, campaign_package, rasters):
     """One measured-cell anomaly per acquisition scope; no additional gap filling or smoothing."""
-    import fiona
     import rasterio
 
     selected = [p for p in rasters if "_Merged_" not in p.name and "residual_tmi" in p.name]
@@ -113,7 +112,7 @@ def write_essential_maps(output_dir, prefix, campaign_package, rasters):
     directory = map_directory(output_dir, prefix)
     directory.mkdir(parents=True, exist_ok=True)
     measured = _observation_grids(
-        directory, campaign_package, selected, set(fiona.listlayers(campaign_package))
+        directory, campaign_package, selected, set(vector_io.layer_names(campaign_package))
     )
     layers, scales = [], []
     for source in measured:
@@ -154,7 +153,6 @@ def write_essential_maps(output_dir, prefix, campaign_package, rasters):
 
 def write_maps(output_dir, prefix, campaign_package, rasters, *, max_gap_m=120.0, smoothing_m=25.0):
     """Render existing corrected fields; no refitting or modification of inversion inputs."""
-    import fiona
     import geopandas as gpd
     import rasterio
 
@@ -172,7 +170,7 @@ def write_maps(output_dir, prefix, campaign_package, rasters, *, max_gap_m=120.0
     directory.mkdir(exist_ok=True, parents=True)
     package = directory / "Detailed_Magnetic_Maps.gpkg"
     package.unlink(missing_ok=True)
-    available = set(fiona.listlayers(campaign_package))
+    available = set(vector_io.layer_names(campaign_package))
     primary_scope = "ground" if all("_Ground_" in p.name for p in selected) else "airborne"
     selected = [*_observation_grids(directory, campaign_package, selected, available), *selected]
     layers, styles, inventory = [], {}, []
@@ -815,9 +813,7 @@ def _vector_layers(path: Path):
     import geopandas as gpd
 
     if path.suffix.casefold() == ".gpkg":
-        import fiona
-
-        return [(layer, gpd.read_file(path, layer=layer)) for layer in fiona.listlayers(path)]
+        return [(layer, gpd.read_file(path, layer=layer)) for layer in vector_io.layer_names(path)]
     return [("", gpd.read_file(path))]
 
 

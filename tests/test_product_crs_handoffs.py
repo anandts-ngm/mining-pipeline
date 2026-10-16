@@ -7,34 +7,29 @@ import sqlite3
 import zipfile
 from xml.etree import ElementTree as ET
 
-import fiona
 import numpy as np
 import pytest
 from PIL import Image
 from pyproj import CRS
 from pyproj.exceptions import ProjError
 from rasterio.transform import Affine, from_origin
+from shapely.geometry import Polygon
 
+from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.products import qgis_project, target_scene
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _polygon_package(path, *, crs="EPSG:4326", coordinates=None):
     coordinates = coordinates or [(92.99, 45.99), (93.01, 45.99), (93.01, 46.01), (92.99, 46.01)]
-    with fiona.open(
+    vector_io.write_typed_layer(
         path,
-        "w",
-        driver="GPKG",
-        layer="boundary",
-        schema={"geometry": "Polygon", "properties": {"name": "str"}},
+        "boundary",
+        "Polygon",
+        {"name": "str"},
+        [{"geometry": Polygon(coordinates), "name": "observed"}],
         crs_wkt=CRS.from_user_input(crs).to_wkt() if crs else None,
-    ) as sink:
-        sink.write(
-            {
-                "geometry": {"type": "Polygon", "coordinates": [coordinates + coordinates[:1]]},
-                "properties": {"name": "observed"},
-            }
-        )
+    )
 
 
 def _xml(path):
@@ -394,14 +389,7 @@ def test_matching_preview_preserves_three_tuple_and_bound_crs(tmp_path):
 
 def test_geopackage_attribute_table_does_not_acquire_a_spatial_extent(tmp_path):
     package = tmp_path / "attributes.gpkg"
-    with fiona.open(
-        package,
-        "w",
-        driver="GPKG",
-        layer="readings",
-        schema={"geometry": "None", "properties": {"name": "str"}},
-    ) as sink:
-        sink.write({"geometry": None, "properties": {"name": "unlocated"}})
+    vector_io.write_typed_layer(package, "readings", None, {"name": "str"}, [{"name": "unlocated"}])
     layers, extent = qgis_project.layers_from_geopackages(
         tmp_path / "table.qgz", ((package, "Readings"),)
     )

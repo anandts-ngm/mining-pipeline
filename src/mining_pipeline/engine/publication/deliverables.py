@@ -76,20 +76,21 @@ def crs_of(path: Path) -> str | None:
     suffix = path.suffix.casefold()
     try:
         if suffix == ".gpkg":
-            import fiona
+            from pyproj import CRS
+
+            from mining_pipeline.core.spatial import vector_io
 
             resolved = long_path(path)
             authorities: set[str] = set()
-            for layer_name in fiona.listlayers(resolved):
-                with fiona.open(resolved, layer=layer_name) as layer:
-                    geometry_type = str(layer.schema.get("geometry") or "").casefold()
-                    if geometry_type in {"", "none", "unknown"}:
-                        continue
-                    crs = layer.crs
-                    if not crs:
-                        return None
-                    epsg = _horizontal_epsg(crs)
-                    authorities.add(f"EPSG:{epsg}" if epsg else str(crs))
+            for layer_name in vector_io.layer_names(resolved):
+                layer = vector_io.layer_info(resolved, layer_name)
+                if (layer.geometry_type or "").casefold() in {"", "none", "unknown"}:
+                    continue
+                if not layer.crs:
+                    return None
+                crs = CRS.from_user_input(layer.crs)
+                epsg = _horizontal_epsg(crs)
+                authorities.add(f"EPSG:{epsg}" if epsg else crs.to_string())
             if not authorities:
                 return "not applicable"
             return (
@@ -143,14 +144,13 @@ def readability_findings(files: list[CollectedFile]) -> list[str]:
         suffix = path.suffix.casefold()
         try:
             if suffix == ".gpkg":
-                import fiona
+                from mining_pipeline.core.spatial import vector_io
 
-                layers = fiona.listlayers(long_path(path))
+                layers = vector_io.layer_names(long_path(path))
                 if not layers:
                     raise OSError("GeoPackage has no layers")
                 for layer_name in layers:
-                    with fiona.open(long_path(path), layer=layer_name):
-                        pass
+                    vector_io.layer_info(long_path(path), layer_name)
             elif suffix == ".xlsx":
                 from openpyxl import load_workbook
 

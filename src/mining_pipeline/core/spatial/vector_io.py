@@ -1,52 +1,190 @@
-"""Vector I/O helpers: KMZ/KML boundary import and Master GeoPackage schema.
+"""Vector I/O helpers: layer inspection, empty typed layers, KMZ/KML boundary import and the
+Master GeoPackage schema.
 
-Kept out of ``crs.py`` so the heavy fiona/geopandas imports stay lazy and local to
-the vector code paths.
+Every direct GDAL vector call goes through pyogrio, the engine geopandas already uses, so the
+pipeline loads one GDAL build. Kept out of ``crs.py`` so the heavy pyogrio/geopandas imports stay
+lazy and local to the vector code paths.
 """
 
 from __future__ import annotations
 
 import re
 import zipfile
-from collections.abc import MutableMapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from mining_pipeline.config import GpkgLayer
 from mining_pipeline.core.datasets.files import dataset_files as dataset_files
 
-_FIONA_GEOM = {
-    "Polygon": "Polygon",
-    "MultiPolygon": "MultiPolygon",
-    "LineString": "LineString",
-    "MultiLineString": "MultiLineString",
-    "Point": "Point",
-    "MultiPoint": "MultiPoint",
-}
+GEOMETRY_TYPES = frozenset(
+    {"Polygon", "MultiPolygon", "LineString", "MultiLineString", "Point", "MultiPoint"}
+)
+
+#: Field types an empty layer can be created with, as the numpy dtype GDAL maps to it.
+FIELD_TYPES: dict[str, str] = {"int": "int64", "float": "float64", "str": "object"}
 
 # Minimal generic attribute schema for the (empty) master GIS layers.
 _LAYER_PROPS: dict[str, str] = {
     "id": "int",
-    "name": "str:254",
-    "source_input": "str:254",
-    "confidence": "str:32",
-    "notes": "str:254",
+    "name": "str",
+    "source_input": "str",
+    "confidence": "str",
+    "notes": "str",
 }
 
 # Attribute-only schema for the pXRF reading table.
 _PXRF_PROPS: dict[str, str] = {
     "reading_id": "int",
-    "sample_id": "str:64",
-    "instrument": "str:64",
-    "element": "str:16",
+    "sample_id": "str",
+    "instrument": "str",
+    "element": "str",
     "value_ppm": "float",
-    "unit": "str:16",
-    "datetime": "str:32",
-    "operator": "str:64",
-    "notes": "str:254",
+    "unit": "str",
+    "datetime": "str",
+    "operator": "str",
+    "notes": "str",
 }
+
+
+class VectorDatasetError(ValueError):
+    """GDAL could not open a vector dataset or one of its layers.
+
+    A ValueError, so callers that treat an unreadable vector file as bad input keep doing so.
+    """
+
+
+@dataclass(frozen=True)
+class VectorLayerInfo:
+    """What a layer declares about itself, read without loading its features."""
+
+    name: str
+    #: GDAL's name, e.g. ``Point``, ``MultiPolygon Z`` or ``Unknown``; None for a table.
+    geometry_type: str | None
+    #: An authority code (``EPSG:32649``) when GDAL can identify one, otherwise WKT; None if unset.
+    crs: str | None
+    fields: tuple[str, ...]
+    feature_count: int
+    #: (minx, miny, maxx, maxy); None when not requested or the layer has no extent.
+    bounds: tuple[float, float, float, float] | None
+
+    @property
+    def flat_geometry_type(self) -> str | None:
+        """The geometry type without its Z/M dimension, e.g. ``LineString`` for ``LineString Z``."""
+        if self.geometry_type is None:
+            return None
+        return self.geometry_type.split(" ")[0]
+
+
+def layer_names(path: Path | str) -> list[str]:
+    """Names of the layers in a vector dataset, in the order GDAL reports them."""
+    import pyogrio
+    from pyogrio.errors import DataLayerError, DataSourceError
+
+    try:
+        return [str(name) for name in pyogrio.list_layers(str(path))[:, 0]]
+    except (DataSourceError, DataLayerError) as exc:
+        raise VectorDatasetError(f"cannot list the layers of {path}: {exc}") from exc
+
+
+def layer_info(
+    path: Path | str, layer: str | None = None, *, bounds: bool = False
+) -> VectorLayerInfo:
+    """Geometry type, CRS, fields and exact feature count of one layer (the first by default)."""
+    import pyogrio
+    from pyogrio.errors import DataLayerError, DataSourceError
+
+    try:
+        info = pyogrio.read_info(
+            str(path), layer=layer, force_feature_count=True, force_total_bounds=bounds
+        )
+    except (DataSourceError, DataLayerError) as exc:
+        raise VectorDatasetError(f"cannot read layer {layer!r} of {path}: {exc}") from exc
+    total = info.get("total_bounds") if bounds else None
+    return VectorLayerInfo(
+        name=str(info.get("layer_name") or layer or ""),
+        geometry_type=info.get("geometry_type"),
+        crs=info.get("crs"),
+        fields=tuple(str(name) for name in info.get("fields", ())),
+        feature_count=int(info.get("features", 0)),
+        bounds=None if total is None else tuple(float(value) for value in total),  # ty: ignore[invalid-argument-type]
+    )
+
+
+def read_attributes(
+    path: Path | str, layer: str | None = None, *, columns: Sequence[str] | None = None
+):
+    """A layer's attribute table as a pandas DataFrame, without reading geometry."""
+    import pyogrio
+    from pyogrio.errors import DataLayerError, DataSourceError
+
+    try:
+        return pyogrio.read_dataframe(
+            str(path),
+            layer=layer,
+            columns=None if columns is None else list(columns),
+            read_geometry=False,
+        )
+    except (DataSourceError, DataLayerError) as exc:
+        raise VectorDatasetError(f"cannot read layer {layer!r} of {path}: {exc}") from exc
+
+
+def read_records(
+    path: Path | str, layer: str | None = None, *, columns: Sequence[str] | None = None
+) -> list[dict[str, Any]]:
+    """A layer's attributes as one dict per feature, with missing values as None, not NaN."""
+    frame = read_attributes(path, layer, columns=columns)
+    return frame.astype(object).where(frame.notna(), None).to_dict("records")
+
+
+def write_typed_layer(
+    path: Path | str,
+    layer: str,
+    geometry_type: str | None,
+    fields: Mapping[str, str],
+    records: Sequence[Mapping[str, Any]] = (),
+    *,
+    crs_wkt: str | None = None,
+) -> None:
+    """Write a GeoPackage layer whose field types are declared, not inferred from the values.
+
+    ``fields`` maps names to ``int``, ``float`` or ``str``, so a layer keeps its schema even when
+    it has no features or a column holds only nulls. Each record supplies those fields and, unless
+    ``geometry_type`` is None (an attribute-only table), a shapely ``geometry``. ``Unknown``
+    accepts mixed geometry types. The file is created if needed and its other layers are kept.
+    """
+    import numpy as np
+    import shapely
+    from pyogrio.raw import write
+
+    if geometry_type is not None and geometry_type not in GEOMETRY_TYPES | {"Unknown"}:
+        raise ValueError(f"unsupported geometry type {geometry_type!r}")
+    try:
+        dtypes = [FIELD_TYPES[kind] for kind in fields.values()]
+    except KeyError as exc:
+        raise ValueError(
+            f"unsupported field type {exc.args[0]!r}: use {sorted(FIELD_TYPES)}"
+        ) from exc
+    geometry = None
+    if geometry_type is not None:
+        geometry = np.empty(len(records), dtype=object)
+        geometry[:] = [shapely.to_wkb(record["geometry"]) for record in records]
+    write(
+        str(path),
+        geometry,
+        [
+            np.array([record.get(name) for record in records], dtype=dtype)
+            for name, dtype in zip(fields, dtypes, strict=True)
+        ],
+        list(fields),
+        layer=layer,
+        driver="GPKG",
+        geometry_type=geometry_type,
+        crs=crs_wkt if geometry_type is not None else None,
+        append=False,
+    )
 
 
 @dataclass(frozen=True)
@@ -88,16 +226,6 @@ class BoundaryReadResult:
     crs_evidence: Literal["reader-reported", "configured-assumption"]
     #: True when the source delivered the boundary as a closed ring and it was made an area.
     closed_rings_polygonised: bool = False
-
-
-def _enable_kml_drivers() -> None:
-    from fiona.drvsupport import supported_drivers
-
-    # Fiona's stub restricts keys to its built-in Literal list, which omits the
-    # valid runtime KML/LIBKML drivers. Widen only this mutable mapping boundary.
-    drivers = cast(MutableMapping[str, str], supported_drivers)
-    for drv in ("KML", "LIBKML"):
-        drivers[drv] = "rw"
 
 
 def _polygonise_closed_rings(gdf):
@@ -183,7 +311,6 @@ def read_boundary_with_provenance(path: Path, assume_epsg: int = 4326) -> Bounda
     multi-KML selection outside the boundary ingest path.
     """
 
-    _enable_kml_drivers()
     path = Path(path)
     selected_member: str | None = None
     container_format = path.suffix.lower().lstrip(".") or "vector"
@@ -242,9 +369,7 @@ def _read_vector(path: Path):
 
     layer: str | None = None
     if path.is_dir() and path.suffix.casefold() == ".gdb":
-        import fiona
-
-        layers = tuple(fiona.listlayers(path))
+        layers = tuple(layer_names(path))
         candidates = tuple(
             name
             for name in layers
@@ -259,10 +384,7 @@ def _read_vector(path: Path):
             )
         layer = candidates[0]
 
-    try:
-        return gpd.read_file(path, layer=layer, engine="fiona"), layer
-    except Exception:
-        return gpd.read_file(path, layer=layer), layer
+    return gpd.read_file(path, layer=layer, engine="pyogrio"), layer
 
 
 def create_master_gpkg(path: Path, layers: list[GpkgLayer], epsg: int) -> Path:
@@ -271,7 +393,6 @@ def create_master_gpkg(path: Path, layers: list[GpkgLayer], epsg: int) -> Path:
     Spatial layers get the generic attribute schema and the layer's geometry type;
     aspatial layers (``geometry == 'None'``) get a tabular schema.
     """
-    import fiona
     from pyproj import CRS as PyCRS
 
     path = Path(path)
@@ -280,20 +401,11 @@ def create_master_gpkg(path: Path, layers: list[GpkgLayer], epsg: int) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
 
     crs_wkt = PyCRS.from_epsg(epsg).to_wkt()
-    # Each layer is created with mode "w": on a multi-layer driver (GPKG) fiona
-    # adds the layer to the existing datasource rather than truncating it. (Append
-    # mode "a" only works on an existing layer, so it cannot create new ones here.)
     for layer in layers:
         if layer.is_spatial:
-            schema = {"geometry": _FIONA_GEOM[layer.geometry], "properties": dict(_LAYER_PROPS)}
-            with fiona.open(
-                path, "w", driver="GPKG", layer=layer.name, schema=schema, crs_wkt=crs_wkt
-            ):
-                pass
+            write_typed_layer(path, layer.name, layer.geometry, _LAYER_PROPS, crs_wkt=crs_wkt)
         else:
-            schema = {"geometry": "None", "properties": dict(_PXRF_PROPS)}
-            with fiona.open(path, "w", driver="GPKG", layer=layer.name, schema=schema):
-                pass
+            write_typed_layer(path, layer.name, None, _PXRF_PROPS)
     return path
 
 
@@ -306,11 +418,10 @@ def create_evidence_gpkg(
     """Create a GeoPackage of empty, typed spatial layers sharing one property schema.
 
     ``layers`` is a list of ``(layer_name, geometry_type)`` where geometry_type is one
-    of the keys in :data:`_FIONA_GEOM` (``Point`` / ``LineString`` / ``Polygon`` / their
+    of :data:`GEOMETRY_TYPES` (``Point`` / ``LineString`` / ``Polygon`` / their
     Multi- variants). Every layer carries the same ``props`` attribute schema (used for
     Phase 03's 17-layer evidence package: the 13 provenance fields + ``feature_id`` = 14 columns).
     """
-    import fiona
     from pyproj import CRS as PyCRS
 
     path = Path(path)
@@ -320,9 +431,7 @@ def create_evidence_gpkg(
 
     crs_wkt = PyCRS.from_epsg(epsg).to_wkt()
     for name, geometry in layers:
-        schema = {"geometry": _FIONA_GEOM[geometry], "properties": dict(props)}
-        with fiona.open(path, "w", driver="GPKG", layer=name, schema=schema, crs_wkt=crs_wkt):
-            pass
+        write_typed_layer(path, name, geometry, props, crs_wkt=crs_wkt)
     return path
 
 
@@ -536,13 +645,6 @@ def xlsx_points_with_provenance(
         accepted_row_count=len(coords),
         rejected_row_count=len(df) - len(coords),
     )
-
-
-def list_gpkg_layers(path: Path) -> list[str]:
-    """Return the layer names present in a GeoPackage."""
-    import fiona
-
-    return list(fiona.listlayers(str(path)))
 
 
 def source_epsg(frame) -> int | None:

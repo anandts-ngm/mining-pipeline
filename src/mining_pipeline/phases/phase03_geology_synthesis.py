@@ -55,20 +55,20 @@ _CMCS_BUFFER_LAYER = "buffer_5km_10km_20km_25km"
 # The evidence-layer attribute schema: the 13 provenance fields (guide §03.4 Step 8) plus the
 # adopted Appendix-A feature_id = 14 columns total. Ordered; feature_id leads as the primary key.
 EVIDENCE_FIELDS: dict[str, str] = {
-    "feature_id": "str:32",
-    "source_raw_input_no": "str:16",
-    "source_raw_filename": "str:254",
-    "source_group": "str:64",
-    "processing_phase": "str:8",
-    "source_scale": "str:32",
-    "geometry_type": "str:16",
-    "evidence_type": "str:32",
-    "validation_status": "str:32",
-    "confidence": "str:32",
-    "limitation": "str:254",
-    "processing_version": "str:16",
-    "reviewer": "str:64",
-    "review_date": "str:32",
+    "feature_id": "str",
+    "source_raw_input_no": "str",
+    "source_raw_filename": "str",
+    "source_group": "str",
+    "processing_phase": "str",
+    "source_scale": "str",
+    "geometry_type": "str",
+    "evidence_type": "str",
+    "validation_status": "str",
+    "confidence": "str",
+    "limitation": "str",
+    "processing_version": "str",
+    "reviewer": "str",
+    "review_date": "str",
 }
 
 # The preliminary 17-layer support-evidence GPKG: (layer_name, geometry_type, feature_id token).
@@ -893,7 +893,7 @@ class Phase03GeologySynthesis(Phase):
             if suffix != ".gpkg":
                 continue
             source = ctx.phase00_input_path(record)
-            source_layers = vector_io.list_gpkg_layers(source)
+            source_layers = vector_io.layer_names(source)
             consumed_layers: set[str] = set()
             for source_layer, target in _REGISTERED_GEOLOGY_TARGETS.items():
                 actual = next(
@@ -977,7 +977,6 @@ class Phase03GeologySynthesis(Phase):
     ) -> tuple[Path, ...]:
         """Ingest an explicitly configured field campaign and retain its delivered layers."""
 
-        import fiona
         import geopandas as gpd
         import pandas as pd
 
@@ -993,7 +992,7 @@ class Phase03GeologySynthesis(Phase):
         sources = sorted(root.rglob("*.gpx"))
         for source in sources:
             try:
-                layers = set(fiona.listlayers(source))
+                layers = set(vector_io.layer_names(source))
                 if "waypoints" in layers:
                     frame = gpd.read_file(source, layer="waypoints")
                     if len(frame):
@@ -1330,7 +1329,7 @@ class Phase03GeologySynthesis(Phase):
     ):
         """Enforce ``target_epsg``, promote to the layer's Multi* geometry, stamp mandatory
         provenance fields and reindex to *exactly* the evidence schema columns + geometry so
-        appending aligns by name (fiona/pyogrio otherwise matches positionally and scrambles
+        appending aligns by name (pyogrio otherwise matches positionally and scrambles
         values across columns).
 
         Returns ``(features, attributes)``: the conformed features with an empty ``feature_id``
@@ -1456,7 +1455,7 @@ class Phase03GeologySynthesis(Phase):
             EVIDENCE_FIELDS,
             cfg.target_epsg,
         )
-        self._evidence_layers = vector_io.list_gpkg_layers(path)
+        self._evidence_layers = vector_io.layer_names(path)
         result.add_output(path)
         return path
 
@@ -1651,7 +1650,7 @@ class Phase03GeologySynthesis(Phase):
             path = next((p for name, p in sorted(vectors.items()) if marker in name), None)
             if path is None:
                 continue
-            for layer_name in vector_io.list_gpkg_layers(path):
+            for layer_name in vector_io.layer_names(path):
                 gdf = vector_io.read_layer(path, layer_name)
                 if gdf.empty:
                     continue

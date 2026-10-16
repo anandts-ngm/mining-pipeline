@@ -941,12 +941,10 @@ def _geomodel_qgis_layers(project_path: Path, output_dir, prefix: str):
 def _line_ids(package: Path, layer_name: str) -> tuple[str, ...]:
     """The distinct ``line_id`` values of a GeoPackage layer, or none when it has no such field."""
 
-    import fiona
-
-    with fiona.open(package, layer=layer_name) as source:
-        if "line_id" not in (source.schema.get("properties") or {}):
-            return ()
-        return tuple(sorted({str(feature["properties"]["line_id"]) for feature in source}))
+    if "line_id" not in vector_io.layer_info(package, layer_name).fields:
+        return ()
+    records = vector_io.read_records(package, layer_name, columns=["line_id"])
+    return tuple(sorted({str(record["line_id"]) for record in records}))
 
 
 def _per_line(layer, line_ids: tuple[str, ...], name: str, **overrides):
@@ -1310,12 +1308,9 @@ def _body_qgis_layers(layer, package: Path, *, output_profile="technical"):
     each quantity is opaque and the wider shells are translucent so the core stays visible inside.
     """
 
-    import fiona
-
     from mining_pipeline.core.magnetics import bodies as iso_bodies
 
-    with fiona.open(package, layer=iso_bodies.BODIES_LAYER) as source:
-        rows = [dict(feature["properties"]) for feature in source]
+    rows = vector_io.read_records(package, iso_bodies.BODIES_LAYER)
     from mining_pipeline.core.output_profile import OutputProfile
 
     if OutputProfile(output_profile) == OutputProfile.ESSENTIALS:
@@ -1617,11 +1612,12 @@ def rebuild_qgis_from_deliverables(
 
 def _coverage_gap_qgis_layers(layer, package):
     """Show genuine gaps above interpolated maps; out-of-licence acquisitions are not gaps."""
-    import fiona
 
     gap_type = "unsurveyed_between_flight_blocks"
-    with fiona.open(package, layer="coverage_gaps") as features:
-        has_gap = any(feature["properties"].get("gap_type") == gap_type for feature in features)
+    has_gap = any(
+        record.get("gap_type") == gap_type
+        for record in vector_io.read_records(package, "coverage_gaps")
+    )
     if not has_gap:
         return ()
     return (
@@ -1678,8 +1674,6 @@ def _voxel_qgis_display(
 ):
     """Build a legible 3D display from the fields present in inversion voxel packages."""
 
-    import fiona
-
     available_fields: set[str] = set()
     dimensions: dict[str, list[float]] = {
         "cell_dx_m": [],
@@ -1687,19 +1681,19 @@ def _voxel_qgis_display(
         "cell_dz_m": [],
     }
     for package, _ in inversion_packages:
-        for layer_name in fiona.listlayers(package):
+        for layer_name in vector_io.layer_names(package):
             if "voxel" not in layer_name.casefold():
                 continue
-            with fiona.open(package, layer=layer_name) as source:
-                fields = set(source.schema.get("properties", {}))
-                available_fields.update(fields)
-                available_dimensions = dimensions.keys() & fields
-                for feature in source:
-                    properties = feature["properties"]
-                    for field in available_dimensions:
-                        value = properties.get(field)
-                        if value is not None and math.isfinite(float(value)) and float(value) > 0:
-                            dimensions[field].append(float(value))
+            fields = set(vector_io.layer_info(package, layer_name).fields)
+            available_fields.update(fields)
+            available_dimensions = sorted(dimensions.keys() & fields)
+            if not available_dimensions:
+                continue
+            for record in vector_io.read_records(package, layer_name, columns=available_dimensions):
+                for field in available_dimensions:
+                    value = record.get(field)
+                    if value is not None and math.isfinite(float(value)) and float(value) > 0:
+                        dimensions[field].append(float(value))
 
     if model_kind not in {"combined", "scalar", "mvi"}:
         raise ValueError(f"unsupported voxel display model: {model_kind}")

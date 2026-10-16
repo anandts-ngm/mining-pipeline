@@ -194,10 +194,10 @@ def inverted(tmp_path_factory):
 
 
 def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverted):
-    import fiona
     import geopandas as gpd
 
     from mining_pipeline.core.ip.model_support import electrical_model_support
+    from mining_pipeline.core.spatial import vector_io
 
     result, out, _stations = inverted
     assert result is not None and len(result.lines) == 1
@@ -247,7 +247,7 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
         "IP_Collection.json",
         "XV_Test_Phase11_IP_Inversion_v01.gpkg",
     }
-    assert set(fiona.listlayers(result.geopackage)) == {
+    assert set(vector_io.layer_names(result.geopackage)) == {
         "ip_inversion_line",
         "ip_chargeable_zone",
         "ip_model_cell",

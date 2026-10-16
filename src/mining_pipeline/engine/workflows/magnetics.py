@@ -2054,14 +2054,14 @@ def _merged_from_geopackage(gpkg: Path, *, epsg: int, spacing: float):
     completed run gains the merged sheet without reprocessing the raw survey.
     """
 
-    import fiona
     import geopandas as gpd
 
     from mining_pipeline.core.magnetics import interpretation
     from mining_pipeline.core.magnetics.contracts import CampaignSettings
+    from mining_pipeline.core.spatial import vector_io
 
     try:
-        layers = set(fiona.listlayers(gpkg))
+        layers = set(vector_io.layer_names(gpkg))
     except (OSError, ValueError):
         return None, None
     if "magnetic_observations_10hz" not in layers:
@@ -2177,7 +2177,6 @@ def derive_campaign_results(
     Appends the ``magnetic_anomaly_picks`` layer to the GeoPackage and writes a sidecar manifest.
     """
 
-    import fiona
     import geopandas as gpd
     import rasterio
 
@@ -2242,7 +2241,7 @@ def derive_campaign_results(
 
     boundary = boundary.to_crs(epsg=epsg)
     ground_coverage = None
-    if "ground_magnetic_coverage" in fiona.listlayers(gpkg):
+    if "ground_magnetic_coverage" in vector_io.layer_names(gpkg):
         ground_coverage = gpd.read_file(gpkg, layer="ground_magnetic_coverage")
     picks = anomalies.pick_with_ground_survey(
         grids,

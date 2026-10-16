@@ -73,7 +73,7 @@ def test_discovery_skips_pipeline_products_and_reads_every_geometry_layer(tmp_pa
 
 
 def test_support_copy_scene_outlines_and_project_layers(tmp_path):
-    import fiona
+    from mining_pipeline.core.spatial import vector_io
 
     source = tmp_path / "source"
     source.mkdir()
@@ -89,7 +89,7 @@ def test_support_copy_scene_outlines_and_project_layers(tmp_path):
         "XV_Test_Phase11_Delivered_Interpretation_v01.gpkg",
         "XV_Test_Phase11_Delivered_Interpretation_v01.json",
     ]
-    assert fiona.listlayers(support.geopackage) == [
+    assert vector_io.layer_names(support.geopackage) == [
         "hesegUul_magnetic_anomaly_final_h",
         "structures",
         "points",
@@ -225,9 +225,10 @@ def test_two_packages_with_the_same_layer_name_are_kept_apart(tmp_path):
     """One contractor's packages can repeat a layer name with different columns; merging them
     into one output layer appends rows to a schema that lacks their fields and the write fails."""
 
-    import fiona
     import geopandas as gpd
     from shapely.geometry import LineString
+
+    from mining_pipeline.core.spatial import vector_io
 
     source = tmp_path / "source"
     source.mkdir()
@@ -248,12 +249,12 @@ def test_two_packages_with_the_same_layer_name_are_kept_apart(tmp_path):
         source, tmp_path / "out", data_prefix="XV_Test", target_epsg=32649
     )
 
-    assert support is not None
+    assert support is not None and support.geopackage is not None
     names = [layer.name for layer in support.layers]
     assert len(names) == 2 and len(set(names)) == 2
     assert "ip_anomaly_segments" in names
     assert any(name.startswith("ip_anomaly_segments_") for name in names)
-    assert set(names) <= set(fiona.listlayers(support.geopackage))
+    assert set(names) <= set(vector_io.layer_names(support.geopackage))
     # Each keeps its own columns, which is the point: one has a field the other never had.
     columns = {name: set(gpd.read_file(support.geopackage, layer=name).columns) for name in names}
     assert sum("peak_chainage_m" in cols for cols in columns.values()) == 1

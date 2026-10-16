@@ -248,12 +248,12 @@ def _distribution_versions(distributions: tuple[str, ...]) -> tuple[str, ...]:
 
 def _geopackage_status() -> tuple[str, str, str]:
     try:
-        import fiona
+        import pyogrio
 
-        available = "GPKG" in fiona.supported_drivers
+        available = "w" in pyogrio.list_drivers().get("GPKG", "")
         return (
             "available" if available else "driver unavailable",
-            f"Fiona {metadata.version('fiona')}",
+            f"pyogrio {metadata.version('pyogrio')} (GDAL {pyogrio.__gdal_version_string__})",
             "GDAL GPKG driver",
         )
     except (ImportError, metadata.PackageNotFoundError):

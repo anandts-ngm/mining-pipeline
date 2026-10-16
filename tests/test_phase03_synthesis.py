@@ -117,22 +117,18 @@ def test_phase03_evidence_schema_fields_and_geometry(raw_archive):
     _run_real(config, register)
 
     gpkg = _evidence_gpkg(config)
-    layers = vector_io.list_gpkg_layers(gpkg)
+    layers = vector_io.layer_names(gpkg)
     expected = {name for name, _g, _p in EVIDENCE_LAYERS}
     assert set(layers) == expected | {"source_material_attributes"}
     assert len(expected) == 17
 
-    import fiona
-
     for name, geom, _prefix in EVIDENCE_LAYERS:
         assert geom.startswith("Multi")  # layers are Multi* so promoted ingests append cleanly
-        with fiona.open(gpkg, layer=name) as src:
-            schema = src.schema
-            assert schema is not None
-            props = set(schema["properties"])
-            assert props == _MANDATORY, f"{name} field mismatch: {props ^ _MANDATORY}"
-            assert "feature_id" in props
-            assert schema["geometry"] == geom, f"{name} geometry mismatch"
+        info = vector_io.layer_info(gpkg, name)
+        props = set(info.fields)
+        assert props == _MANDATORY, f"{name} field mismatch: {props ^ _MANDATORY}"
+        assert "feature_id" in props
+        assert info.geometry_type == geom, f"{name} geometry mismatch"
 
 
 def test_phase03_feature_id_generation():
@@ -277,7 +273,7 @@ def test_phase03_xlsx_ingest_skips_gracefully(raw_archive):
     assert any("#68" in n for n in phase._notes)
     # the mineralized layer still exists in the evidence GPKG (empty)
     gpkg = _evidence_gpkg(config)
-    assert "mineralized_points_point" in vector_io.list_gpkg_layers(gpkg)
+    assert "mineralized_points_point" in vector_io.layer_names(gpkg)
 
 
 def test_phase03_xlsx_ingest_real_workbook(raw_archive):

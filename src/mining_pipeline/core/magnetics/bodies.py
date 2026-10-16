@@ -1114,13 +1114,14 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
 def load_parts(directory: Path) -> pd.DataFrame:
     """Every inversion body part under ``directory/inversion`` with its body's PLY path."""
 
-    import fiona
     import geopandas as gpd
     import pandas as pd
 
+    from mining_pipeline.core.spatial import vector_io
+
     frames = []
     for package in sorted(Path(directory).glob("inversion/**/*_Inversion_Bodies_v01.gpkg")):
-        layers = set(fiona.listlayers(package))
+        layers = set(vector_io.layer_names(package))
         if PARTS_LAYER not in layers or BODIES_LAYER not in layers:
             continue
         parts = pd.DataFrame(gpd.read_file(package, layer=PARTS_LAYER))

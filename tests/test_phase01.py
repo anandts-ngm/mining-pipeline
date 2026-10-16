@@ -110,7 +110,7 @@ def test_phase01_real_run(raw_archive):
     # master gpkg with all 13 typed layers
     master = pdir / "06_Master_GeoPackage_Schema" / f"{prefix}_Master_GIS_Database.gpkg"
     assert master.exists()
-    layers = set(vector_io.list_gpkg_layers(master))
+    layers = set(vector_io.layer_names(master))
     expected = {layer.name for layer in config.master_gpkg_layers}
     assert expected.issubset(layers)
 

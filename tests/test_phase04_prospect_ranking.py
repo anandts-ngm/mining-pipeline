@@ -310,7 +310,7 @@ def test_phase04_fails_loudly_on_an_unreadable_evidence_layer(project, monkeypat
     gpkg = config.output_root / "evidence.gpkg"
     gpkg.parent.mkdir(parents=True, exist_ok=True)
     gpkg.write_bytes(b"synthetic")
-    monkeypatch.setattr(vector_io, "list_gpkg_layers", lambda _path: ["broken_layer"])
+    monkeypatch.setattr(vector_io, "layer_names", lambda _path: ["broken_layer"])
     monkeypatch.setattr(
         vector_io,
         "read_layer",
@@ -583,7 +583,7 @@ def test_phase04_prospect_polygons_stay_inside_the_licence(raw_archive):
         assert int((g["prospect_class"] == prospect_class).sum()) == expected_count
 
     overlay = next((pdir / "01_Evidence_Overlay").glob("*Evidence_Overlay*.gpkg"))
-    for layer in vector_io.list_gpkg_layers(overlay):
+    for layer in vector_io.layer_names(overlay):
         frame = vector_io.read_layer(overlay, layer)
         if not hasattr(frame, "geometry") or frame.empty:
             continue

@@ -321,7 +321,7 @@ def test_isolated_model_manifest_binds_inputs_code_software_parameters_and_coord
     assert identity["code"] and identity["software"]["gempy"]
     assert identity["code"]["core/spatial/model_surfaces.py"]
     assert identity["code"]["core/spatial/vector_io.py"]
-    assert {"vtk", "pyproj", "fiona", "pyogrio"} <= set(identity["software"])
+    assert {"vtk", "pyproj", "pyogrio"} <= set(identity["software"])
     assert identity["crs"] == "EPSG:32649"
     assert identity["vertical_datum"] == "unknown"
 

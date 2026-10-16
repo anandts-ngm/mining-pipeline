@@ -2436,9 +2436,10 @@ def _write_bedrock(
 def load_geological_model(
     directory: Path, prefix: str, *, expected_fingerprint: str | None = None
 ) -> GeologicalModel | None:
-    import fiona
     import geopandas as gpd
     import pandas as pd
+
+    from mining_pipeline.core.spatial import vector_io
 
     directory = Path(directory)
     manifest_path = directory / f"{prefix}{GEOMODEL_SUFFIX}.json"
@@ -2478,7 +2479,7 @@ def load_geological_model(
         )
         for u in manifest.get("units", [])
     )
-    layers = set(fiona.listlayers(package))
+    layers = set(vector_io.layer_names(package))
 
     def read(layer):
         return gpd.read_file(package, layer=layer) if layer in layers else pd.DataFrame()

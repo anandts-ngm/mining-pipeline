@@ -190,11 +190,12 @@ def read_constraint_points(path: Path, *, epsg: int):
 def read_constraint_features(path: Path, *, epsg: int):
     """Mapped bodies with a ``susceptibility_si`` attribute and an optional depth range."""
 
-    import fiona
     import geopandas as gpd
 
+    from mining_pipeline.core.spatial import vector_io
+
     frames = []
-    for layer in fiona.listlayers(path):
+    for layer in vector_io.layer_names(path):
         frame = gpd.read_file(path, layer=layer)
         if not hasattr(frame, "geometry") or frame.empty:
             continue

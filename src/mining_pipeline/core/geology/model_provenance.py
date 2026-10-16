@@ -91,7 +91,6 @@ def software_identity() -> dict:
         "pyvista",
         "vtk",
         "pyproj",
-        "fiona",
         "pyogrio",
     ):
         try:

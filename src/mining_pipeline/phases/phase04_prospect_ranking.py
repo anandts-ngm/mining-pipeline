@@ -172,35 +172,35 @@ _PROSPECT_COLUMNS: list[str] = [
     "source_phase",
 ]
 
-# fiona type strings for the empty dry-run schema.
+# Field types (vector_io.FIELD_TYPES) for the empty dry-run schema.
 _PROSPECT_PROPS: dict[str, str] = {
-    "candidate_id": "str:32",
+    "candidate_id": "str",
     "rank": "int",
-    "prospect_class": "str:2",
-    "evidence_signature": "str:96",
+    "prospect_class": "str",
+    "evidence_signature": "str",
     "area_ha": "float",
     "max_score": "int",
     "mean_score": "float",
     "centroid_E": "float",
     "centroid_N": "float",
-    "peak_grid_id": "str:16",
+    "peak_grid_id": "str",
     **dict.fromkeys(_SCORE_COLS, "int"),
-    "cluster_criteria": "str:128",
+    "cluster_criteria": "str",
     "dist_fault_m": "float",
     "dist_dyke_m": "float",
     "dist_occ_m": "float",
     "dist_min_point_m": "float",
     "dist_road_m": "float",
-    "elements": "str:128",
-    "dominant_deposit_model": "str:64",
-    "model_confidence": "str:32",
-    "missing_model_evidence": "str:254",
-    "validation_priority": "str:16",
-    "target_interpretation": "str:254",
-    "recommended_followup": "str:254",
-    "validation_status": "str:32",
-    "limitation": "str:254",
-    "source_phase": "str:8",
+    "elements": "str",
+    "dominant_deposit_model": "str",
+    "model_confidence": "str",
+    "missing_model_evidence": "str",
+    "validation_priority": "str",
+    "target_interpretation": "str",
+    "recommended_followup": "str",
+    "validation_status": "str",
+    "limitation": "str",
+    "source_phase": "str",
 }
 
 _RANKING_TABLE_COLUMNS = [
@@ -400,7 +400,7 @@ class Phase04ProspectRanking(Phase):
     def _load_evidence(self, gpkg: Path) -> dict:
         """Load the non-empty layers of the Phase 03 evidence GPKG into {name: GeoDataFrame}."""
         ev: dict = {}
-        for layer in vector_io.list_gpkg_layers(gpkg):
+        for layer in vector_io.layer_names(gpkg):
             try:
                 g = vector_io.read_layer(gpkg, layer)
             except Exception as exc:
@@ -522,7 +522,7 @@ class Phase04ProspectRanking(Phase):
         delivered_source_rows: list[dict[str, object]] = []
         phase03 = ctx.phase_dir("03") / "06_Source_Materials_and_Prospectivity"
         for package in sorted(phase03.glob("*Registered_Geological_Support*.gpkg")):
-            layers = set(vector_io.list_gpkg_layers(package))
+            layers = set(vector_io.layer_names(package))
             if "mapped_alteration_polygon" in layers:
                 frame = vector_io.read_layer(package, "mapped_alteration_polygon")
                 if len(frame):
@@ -1462,12 +1462,10 @@ class Phase04ProspectRanking(Phase):
         phase02 = ctx.optional_phase_dir("02")
         if phase02 is None or not phase02.is_dir():
             return 0
-        existing = (
-            set(vector_io.list_gpkg_layers(overlay_path)) if overlay_path.is_file() else set()
-        )
+        existing = set(vector_io.layer_names(overlay_path)) if overlay_path.is_file() else set()
         written = 0
         for package in sorted(phase02.rglob("*.gpkg")):
-            for source_layer in vector_io.list_gpkg_layers(package):
+            for source_layer in vector_io.layer_names(package):
                 try:
                     frame = vector_io.read_layer(package, source_layer)
                 except Exception as exc:
@@ -1526,7 +1524,7 @@ class Phase04ProspectRanking(Phase):
         raster_layers: list[qgis_project.QgzLayer] = []
         overlay = self._overlay_path(ctx, pdir)
         if overlay is not None and overlay.is_file():
-            for layer_name in vector_io.list_gpkg_layers(overlay):
+            for layer_name in vector_io.layer_names(overlay):
                 geometry = self._layer_geometry(overlay, layer_name)
                 if geometry is None:
                     continue

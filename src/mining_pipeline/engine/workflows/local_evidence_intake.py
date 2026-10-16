@@ -14,7 +14,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-import fiona
 from pydantic import Field, field_validator, model_validator
 from pyproj import CRS
 from pyproj.exceptions import CRSError
@@ -45,6 +44,7 @@ from mining_pipeline.core.datasets.sealed_records import (
     StrictRecord,
     write_record,
 )
+from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.engine.storage.evidence_manifest import EvidenceAuthorityResolver
 from mining_pipeline.engine.storage.run_storage import generate_run_id
 
@@ -265,7 +265,7 @@ def register_local_evidence(
 
 def _select_layer(source: Path, requested: str | None) -> str:
     try:
-        layers = list(fiona.listlayers(source))
+        layers = list(vector_io.layer_names(source))
     except (OSError, ValueError) as exc:
         raise EvidenceManifestError("local evidence source cannot be opened") from exc
     if requested is None:
@@ -344,13 +344,13 @@ def _convert_shapefile(source: Path, artifact: Path, layer: str) -> None:
 
 def _verify_layer(artifact: Path, layer: str) -> None:
     try:
-        layers = list(fiona.listlayers(artifact))
+        layers = list(vector_io.layer_names(artifact))
         if layers.count(layer) != 1:
             raise EvidenceManifestError("local evidence artifact layer must exist exactly once")
-        with fiona.open(artifact, layer=layer) as collection:
-            if len(collection) == 0:
-                raise EvidenceManifestError("local evidence artifact layer must not be empty")
-            CRS.from_user_input(collection.crs_wkt or collection.crs)
+        info = vector_io.layer_info(artifact, layer)
+        if info.feature_count == 0:
+            raise EvidenceManifestError("local evidence artifact layer must not be empty")
+        CRS.from_user_input(info.crs or "")
     except EvidenceManifestError:
         raise
     except (CRSError, OSError, TypeError, ValueError) as exc:

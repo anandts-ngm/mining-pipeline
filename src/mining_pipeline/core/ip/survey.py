@@ -752,13 +752,12 @@ def build_ip_line_support(
 def load_ip_support(directory: Path, prefix: str) -> IpLineSupport | None:
     """The support written beside a campaign, for the atlas and the QGIS project; None if absent."""
 
-    import fiona
     import geopandas as gpd
 
     package = Path(directory) / f"{prefix}{IP_SUPPORT_SUFFIX}.gpkg"
     if not package.is_file():
         return None
-    layers = set(fiona.listlayers(package))
+    layers = set(vector_io.layer_names(package))
     if not {LINE_LAYER, STATION_LAYER} <= layers:
         return None
     manifest = Path(directory) / f"{prefix}{IP_SUPPORT_SUFFIX}.json"

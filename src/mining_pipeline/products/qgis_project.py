@@ -711,8 +711,9 @@ def layers_from_geopackages(
 
     import sqlite3
 
-    import fiona
     from pyproj import CRS, Transformer
+
+    from mining_pipeline.core.spatial import vector_io
 
     project_path = Path(project_path)
     extent_crs = CRS.from_epsg(project_epsg) if project_epsg is not None else None
@@ -741,45 +742,44 @@ def layers_from_geopackages(
             }
         finally:
             connection.close()
-        for layer_name in fiona.listlayers(package):
+        for layer_name in vector_io.layer_names(package):
             if layer_name == "layer_styles":
                 continue
-            with fiona.open(package, layer=layer_name) as source:
-                geometry = _qgis_geometry(source.schema.get("geometry", ""))
-                native_crs = (
-                    CRS.from_user_input(source.crs_wkt or source.crs)
-                    if (source.crs_wkt or source.crs) and layer_name not in undefined_layers
-                    else None
+            source = vector_io.layer_info(package, layer_name, bounds=True)
+            geometry = _qgis_geometry(source.geometry_type or "")
+            native_crs = (
+                CRS.from_user_input(source.crs)
+                if source.crs and layer_name not in undefined_layers
+                else None
+            )
+            if native_crs is not None and (
+                not native_crs.axis_info
+                or any(
+                    not math.isfinite(axis.unit_conversion_factor)
+                    or axis.unit_conversion_factor <= 0
+                    for axis in native_crs.axis_info
                 )
-                if native_crs is not None and (
-                    not native_crs.axis_info
-                    or any(
-                        not math.isfinite(axis.unit_conversion_factor)
-                        or axis.unit_conversion_factor <= 0
-                        for axis in native_crs.axis_info
-                    )
+            ):
+                native_crs = None
+            if (
+                source.feature_count > 0
+                and geometry != "None"
+                and native_crs is not None
+                and source.bounds is not None
+            ):
+                layer_bounds = source.bounds
+                if (
+                    all(math.isfinite(value) for value in layer_bounds)
+                    and layer_bounds[2] > layer_bounds[0]
+                    and layer_bounds[3] > layer_bounds[1]
                 ):
-                    native_crs = None
-                if len(source) > 0 and geometry != "None" and native_crs is not None:
-                    try:
-                        source_bounds = source.bounds
-                    except fiona.errors.DriverError:
-                        source_bounds = None
-                    if source_bounds is not None:
-                        layer_bounds = tuple(float(value) for value in source_bounds)
-                        if (
-                            len(layer_bounds) == 4
-                            and all(math.isfinite(value) for value in layer_bounds)
-                            and layer_bounds[2] > layer_bounds[0]
-                            and layer_bounds[3] > layer_bounds[1]
-                        ):
-                            if extent_crs is None:
-                                extent_crs = native_crs
-                            if not native_crs.equals(extent_crs):
-                                layer_bounds = Transformer.from_crs(
-                                    native_crs, extent_crs, always_xy=True
-                                ).transform_bounds(*layer_bounds, densify_pts=21, errcheck=True)
-                            bounds.append(layer_bounds)
+                    if extent_crs is None:
+                        extent_crs = native_crs
+                    if not native_crs.equals(extent_crs):
+                        layer_bounds = Transformer.from_crs(
+                            native_crs, extent_crs, always_xy=True
+                        ).transform_bounds(*layer_bounds, densify_pts=21, errcheck=True)
+                    bounds.append(layer_bounds)
             display_name = layer_name.replace("_", " ").title()
             if display_name in used_names:
                 display_name = f"{package.stem}: {display_name}"

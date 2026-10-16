@@ -13,7 +13,6 @@ _DISTRIBUTIONS = (
     "choclo",
     "contourpy",
     "discretize",
-    "fiona",
     "gempy",
     "gempy-engine",
     "geomaglib",

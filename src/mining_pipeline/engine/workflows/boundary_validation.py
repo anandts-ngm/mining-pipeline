@@ -507,7 +507,7 @@ def _measure_buffer(buffers_gdf: Any, distance: int, boundary: Any) -> BufferVal
 
 def _software_versions() -> tuple[str, ...]:
     values: list[str] = []
-    for distribution in ("mining_pipeline", "fiona", "geopandas", "pyproj", "shapely"):
+    for distribution in ("mining_pipeline", "pyogrio", "geopandas", "pyproj", "shapely"):
         try:
             package_version = version(distribution)
         except PackageNotFoundError:

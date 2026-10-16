@@ -73,9 +73,10 @@ def test_interpolation_extends_linearly_past_the_end_stations():
 
 
 def test_support_products_are_written_read_back_and_carried_by_atlas_and_project(tmp_path):
-    import fiona
     import geopandas as gpd
     from shapely.geometry import box
+
+    from mining_pipeline.core.spatial import vector_io
 
     source = tmp_path / "source"
     _write_line(source / "IP")
@@ -102,7 +103,7 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
         "XV_Test_Phase11_IP_Line_Support_v01.json",
         "XV_Test_IP_ZN-T1_res2d.jpg",
     ]
-    assert fiona.listlayers(support.geopackage) == [
+    assert vector_io.layer_names(support.geopackage) == [
         "ip_line",
         "ip_station",
         "ip_delivered_model_block",

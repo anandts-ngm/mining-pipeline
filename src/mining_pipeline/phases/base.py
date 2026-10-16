@@ -410,13 +410,12 @@ class Phase:
         suffix = path.suffix.casefold()
         try:
             if suffix == ".gpkg":
-                import fiona
+                from mining_pipeline.core.spatial import vector_io
 
-                layers = fiona.listlayers(path)
-                feature_count = 0
-                for layer in layers:
-                    with fiona.open(path, layer=layer) as source:
-                        feature_count += len(source)
+                layers = vector_io.layer_names(path)
+                feature_count = sum(
+                    vector_io.layer_info(path, layer).feature_count for layer in layers
+                )
                 return (feature_count > 0, f"{len(layers)} layer(s), {feature_count} feature(s)")
             if suffix in {".tif", ".tiff"}:
                 import rasterio

@@ -104,7 +104,7 @@ class EvidenceLedger:
             return key
         ids: list[str] = []
         geometry: dict[bytes, str] = {}
-        if package.is_file() and layer in vector_io.list_gpkg_layers(package):
+        if package.is_file() and layer in vector_io.layer_names(package):
             existing = vector_io.read_layer(package, layer)
             if "feature_id" in existing:
                 ids = existing["feature_id"].fillna("").astype(str).tolist()

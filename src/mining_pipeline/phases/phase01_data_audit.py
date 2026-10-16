@@ -182,7 +182,7 @@ class Phase01DataAudit(Phase):
         # ---- 4. Master GeoPackage schema ----
         master_path = master_dir / f"{cfg.register_prefix}_Master_GIS_Database.gpkg"
         vector_io.create_master_gpkg(master_path, cfg.master_gpkg_layers, epsg)
-        self._master_layers = vector_io.list_gpkg_layers(master_path)
+        self._master_layers = vector_io.layer_names(master_path)
         result.add_output(master_path)
 
         # The layered master QGIS project is written last, with the boundary and buffer layers

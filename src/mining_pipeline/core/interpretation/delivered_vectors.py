@@ -185,13 +185,12 @@ def sanitize_layer_name(source_layer: str, source_stem: str) -> str:
 def read_delivered_layers(path: Path, *, epsg: int) -> list[DeliveredLayer]:
     """Every geometry layer of a GeoPackage in the target CRS; tables and empty layers skipped."""
 
-    import fiona
     import geopandas as gpd
 
     path = Path(path)
     layers: list[DeliveredLayer] = []
     used: set[str] = set()
-    for source_layer in fiona.listlayers(path):
+    for source_layer in vector_io.layer_names(path):
         frame = gpd.read_file(path, layer=source_layer)
         if not hasattr(frame, "geometry") or frame.empty or frame.geometry.isna().all():
             continue
@@ -327,7 +326,6 @@ def build_delivered_vector_support(
 def load_delivered_vectors(directory: Path, prefix: str) -> DeliveredVectors | None:
     """The support written beside a campaign, for the project and the scene; None if absent."""
 
-    import fiona
     import geopandas as gpd
 
     package = Path(directory) / f"{prefix}{DELIVERED_SUFFIX}.gpkg"
@@ -344,7 +342,7 @@ def load_delivered_vectors(directory: Path, prefix: str) -> DeliveredVectors | N
         except (OSError, ValueError, KeyError, TypeError):
             described = {}
     layers: list[DeliveredLayer] = []
-    for name in fiona.listlayers(package):
+    for name in vector_io.layer_names(package):
         if name == PROVENANCE_LAYER:
             continue
         frame = gpd.read_file(package, layer=name)

@@ -142,12 +142,13 @@ def generate_support(products, rules, output_dir: Path, *, target_epsg: int, aoi
     ``output_dir`` is the common campaign root containing the contracted products, so all
     references stay portable when the run is sealed or its delivery is moved.
     """
-    import fiona
     import rasterio
     from pyproj import CRS, Transformer
     from rasterio.features import geometry_mask, shapes
     from shapely.geometry import mapping, shape
     from shapely.ops import transform as transform_geometry
+
+    from mining_pipeline.core.spatial import vector_io
 
     root = Path(output_dir).resolve()
     reference = CRS.from_epsg(target_epsg)
@@ -165,201 +166,184 @@ def generate_support(products, rules, output_dir: Path, *, target_epsg: int, aoi
     gpkg = root / "Satellite_Support.gpkg"
     if gpkg.exists():
         raise ValueError("satellite support output already exists; publish a new run")
-    schema = {
-        "geometry": "Unknown",
-        "properties": {
-            "qualification_id": "str",
-            "rule_id": "str",
-            "product_name": "str",
-            "scene_id": "str",
-            "family": "str",
-            "acquisition_ids": "str",
-            "mineral_systems": "str",
-            "score_fraction": "float",
-            "score_basis": "str",
-            "qualification": "str",
-        },
+    fields = {
+        "qualification_id": "str",
+        "rule_id": "str",
+        "product_name": "str",
+        "scene_id": "str",
+        "family": "str",
+        "acquisition_ids": "str",
+        "mineral_systems": "str",
+        "score_fraction": "float",
+        "score_basis": "str",
+        "qualification": "str",
     }
     qualified = []
-    with fiona.open(
-        gpkg,
-        "w",
-        driver="GPKG",
-        layer="remote_sensing_support",
-        crs=reference.to_wkt(),
-        schema=schema,
-    ) as sink:
-        for rule in selected_rules:
-            matches = [
-                record
-                for record in products
-                if record["name"] == rule.product_name
-                and (rule.scene_id is None or record.get("scene_id") == rule.scene_id)
-            ]
-            if len(matches) != 1:
-                raise ValueError(
-                    f"screening rule {rule.id} must select exactly one product; "
-                    "use scene_id with product_name to distinguish acquisitions"
-                )
-            record = matches[0]
-            contract = _qualified(rule, record)
-            source = _portable(record, root)
-            rule_data = rule.model_dump(mode="json", exclude_none=True)
-            identity = {
-                "product_sha256": record["sha256"],
-                "contract_sha256": record["contract_sha256"],
-                "rule": rule_data,
-            }
-            qualification_id = sha256_value(identity)
-            counts = {"aoi_grid_pixels": 0, "valid_pixels": 0, "selected_pixels": 0, "polygons": 0}
-            mask_path = root / f"Satellite_Screen_{rule.id}.tif"
-            with rasterio.open(record["path"]) as raster:
-                if rule.band > raster.count:
-                    raise ValueError("screening band is outside the source raster")
-                project = Transformer.from_crs(raster.crs, reference, always_xy=True).transform
-                inverse = Transformer.from_crs(reference, raster.crs, always_xy=True).transform
-                raster_aoi = transform_geometry(inverse, area) if area is not None else None
-                uncertainty = None
-                if rule.max_uncertainty is not None:
-                    declaration = contract.quantities[0].uncertainty
-                    if declaration.field is None or declaration.unit != rule.unit:
-                        raise ValueError(
-                            "screening uncertainty ceiling needs a bound per-pixel uncertainty product"
-                        )
-                    bound = [
-                        asset
-                        for asset in contract.provenance.payloads
-                        if declaration.field in {asset.name, asset.path}
-                    ]
-                    if len(bound) != 1 or bound[0].path is None:
-                        raise ValueError(
-                            "screening uncertainty is not bound as a canonical payload"
-                        )
-                    uncertainty_root = Path(record["contract"]).parent
-                    uncertainty_path = require_regular_file_under(
-                        uncertainty_root,
-                        uncertainty_root / canonical_relative_path(bound[0].path),
-                        description="satellite uncertainty",
-                    )
-                    uncertainty = rasterio.open(uncertainty_path)
-                    if (
-                        uncertainty.crs,
-                        uncertainty.transform,
-                        uncertainty.width,
-                        uncertainty.height,
-                    ) != (raster.crs, raster.transform, raster.width, raster.height):
-                        uncertainty.close()
-                        raise ValueError("screening uncertainty grid differs from the source")
-                selection_mask = None
-                try:
-                    mask_profile = raster.profile.copy()
-                    mask_profile.update(
-                        count=1,
-                        dtype="uint8",
-                        nodata=0,
-                        compress="deflate",
-                        tiled=True,
-                        blockxsize=256,
-                        blockysize=256,
-                    )
-                    selection_mask = rasterio.open(mask_path, "w", **mask_profile)
-                    for window in common.windows(raster.width, raster.height):
-                        values = raster.read(rule.band, window=window, masked=True).astype(float)
-                        transform = raster.window_transform(window)
-                        inside = (
-                            geometry_mask(
-                                [mapping(raster_aoi)],
-                                out_shape=values.shape,
-                                transform=transform,
-                                invert=True,
-                            )
-                            if raster_aoi is not None
-                            else np.ones(values.shape, dtype=bool)
-                        )
-                        valid = (
-                            ~np.ma.getmaskarray(values)
-                            & np.isfinite(values.filled(np.nan))
-                            & inside
-                        )
-                        if uncertainty is not None:
-                            errors = uncertainty.read(rule.band, window=window, masked=True).astype(
-                                float
-                            )
-                            valid &= (
-                                ~np.ma.getmaskarray(errors)
-                                & np.isfinite(errors.filled(np.nan))
-                                & (errors.filled(np.inf) <= rule.max_uncertainty)
-                                & (errors.filled(-1) >= 0)
-                            )
-                        selected = valid & _select(values.filled(np.nan), rule)
-                        counts["aoi_grid_pixels"] += int(inside.sum())
-                        counts["valid_pixels"] += int(valid.sum())
-                        counts["selected_pixels"] += int(selected.sum())
-                        selection_mask.write(
-                            np.where(selected, 2, valid.astype("uint8")).astype("uint8"),
-                            1,
-                            window=window,
-                        )
-                    selection_mask.close()
-                    with rasterio.open(mask_path) as mask_raster:
-                        for geometry, value in shapes(
-                            rasterio.band(mask_raster, 1),
-                            mask=rasterio.band(mask_raster, 1),
-                            transform=raster.transform,
-                        ):
-                            if value != 2:
-                                continue
-                            polygon = transform_geometry(project, shape(geometry))
-                            if area is not None:
-                                polygon = polygon.intersection(area)
-                            if (
-                                polygon.is_empty
-                                or polygon.area <= 0
-                                or polygon.area < rule.min_area_m2
-                            ):
-                                continue
-                            sink.write(
-                                {
-                                    "geometry": mapping(polygon),
-                                    "properties": {
-                                        "qualification_id": qualification_id,
-                                        "rule_id": rule.id,
-                                        "product_name": rule.product_name,
-                                        "scene_id": record.get("scene_id") or "",
-                                        "family": "remote_sensing",
-                                        "acquisition_ids": json.dumps(contract.acquisition_ids),
-                                        "mineral_systems": json.dumps(rule.mineral_systems),
-                                        "score_fraction": rule.score_fraction,
-                                        "score_basis": rule.score_basis,
-                                        "qualification": "Declared satellite hypothesis; not independent validation or ore proof",
-                                    },
-                                }
-                            )
-                            counts["polygons"] += 1
-                finally:
-                    if selection_mask is not None:
-                        selection_mask.close()
-                    if uncertainty is not None:
-                        uncertainty.close()
-            common.verify_product(record)
-            qualified.append(
-                {
-                    "qualification_id": qualification_id,
-                    **identity,
-                    "source": source,
-                    "acquisition_ids": list(contract.acquisition_ids),
-                    "coverage": counts,
-                    "mask": {
-                        "path": mask_path.name,
-                        "sha256": sha256_file(mask_path),
-                        "values": {
-                            "0": "unknown or outside AOI",
-                            "1": "valid but criterion not met",
-                            "2": "criterion met",
-                        },
-                    },
-                }
+    features: list[dict] = []
+    for rule in selected_rules:
+        matches = [
+            record
+            for record in products
+            if record["name"] == rule.product_name
+            and (rule.scene_id is None or record.get("scene_id") == rule.scene_id)
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                f"screening rule {rule.id} must select exactly one product; "
+                "use scene_id with product_name to distinguish acquisitions"
             )
+        record = matches[0]
+        contract = _qualified(rule, record)
+        source = _portable(record, root)
+        rule_data = rule.model_dump(mode="json", exclude_none=True)
+        identity = {
+            "product_sha256": record["sha256"],
+            "contract_sha256": record["contract_sha256"],
+            "rule": rule_data,
+        }
+        qualification_id = sha256_value(identity)
+        counts = {"aoi_grid_pixels": 0, "valid_pixels": 0, "selected_pixels": 0, "polygons": 0}
+        mask_path = root / f"Satellite_Screen_{rule.id}.tif"
+        with rasterio.open(record["path"]) as raster:
+            if rule.band > raster.count:
+                raise ValueError("screening band is outside the source raster")
+            project = Transformer.from_crs(raster.crs, reference, always_xy=True).transform
+            inverse = Transformer.from_crs(reference, raster.crs, always_xy=True).transform
+            raster_aoi = transform_geometry(inverse, area) if area is not None else None
+            uncertainty = None
+            if rule.max_uncertainty is not None:
+                declaration = contract.quantities[0].uncertainty
+                if declaration.field is None or declaration.unit != rule.unit:
+                    raise ValueError(
+                        "screening uncertainty ceiling needs a bound per-pixel uncertainty product"
+                    )
+                bound = [
+                    asset
+                    for asset in contract.provenance.payloads
+                    if declaration.field in {asset.name, asset.path}
+                ]
+                if len(bound) != 1 or bound[0].path is None:
+                    raise ValueError("screening uncertainty is not bound as a canonical payload")
+                uncertainty_root = Path(record["contract"]).parent
+                uncertainty_path = require_regular_file_under(
+                    uncertainty_root,
+                    uncertainty_root / canonical_relative_path(bound[0].path),
+                    description="satellite uncertainty",
+                )
+                uncertainty = rasterio.open(uncertainty_path)
+                if (
+                    uncertainty.crs,
+                    uncertainty.transform,
+                    uncertainty.width,
+                    uncertainty.height,
+                ) != (raster.crs, raster.transform, raster.width, raster.height):
+                    uncertainty.close()
+                    raise ValueError("screening uncertainty grid differs from the source")
+            selection_mask = None
+            try:
+                mask_profile = raster.profile.copy()
+                mask_profile.update(
+                    count=1,
+                    dtype="uint8",
+                    nodata=0,
+                    compress="deflate",
+                    tiled=True,
+                    blockxsize=256,
+                    blockysize=256,
+                )
+                selection_mask = rasterio.open(mask_path, "w", **mask_profile)
+                for window in common.windows(raster.width, raster.height):
+                    values = raster.read(rule.band, window=window, masked=True).astype(float)
+                    transform = raster.window_transform(window)
+                    inside = (
+                        geometry_mask(
+                            [mapping(raster_aoi)],
+                            out_shape=values.shape,
+                            transform=transform,
+                            invert=True,
+                        )
+                        if raster_aoi is not None
+                        else np.ones(values.shape, dtype=bool)
+                    )
+                    valid = (
+                        ~np.ma.getmaskarray(values) & np.isfinite(values.filled(np.nan)) & inside
+                    )
+                    if uncertainty is not None:
+                        errors = uncertainty.read(rule.band, window=window, masked=True).astype(
+                            float
+                        )
+                        valid &= (
+                            ~np.ma.getmaskarray(errors)
+                            & np.isfinite(errors.filled(np.nan))
+                            & (errors.filled(np.inf) <= rule.max_uncertainty)
+                            & (errors.filled(-1) >= 0)
+                        )
+                    selected = valid & _select(values.filled(np.nan), rule)
+                    counts["aoi_grid_pixels"] += int(inside.sum())
+                    counts["valid_pixels"] += int(valid.sum())
+                    counts["selected_pixels"] += int(selected.sum())
+                    selection_mask.write(
+                        np.where(selected, 2, valid.astype("uint8")).astype("uint8"),
+                        1,
+                        window=window,
+                    )
+                selection_mask.close()
+                with rasterio.open(mask_path) as mask_raster:
+                    for geometry, value in shapes(
+                        rasterio.band(mask_raster, 1),
+                        mask=rasterio.band(mask_raster, 1),
+                        transform=raster.transform,
+                    ):
+                        if value != 2:
+                            continue
+                        polygon = transform_geometry(project, shape(geometry))
+                        if area is not None:
+                            polygon = polygon.intersection(area)
+                        if polygon.is_empty or polygon.area <= 0 or polygon.area < rule.min_area_m2:
+                            continue
+                        features.append(
+                            {
+                                "geometry": polygon,
+                                "qualification_id": qualification_id,
+                                "rule_id": rule.id,
+                                "product_name": rule.product_name,
+                                "scene_id": record.get("scene_id") or "",
+                                "family": "remote_sensing",
+                                "acquisition_ids": json.dumps(contract.acquisition_ids),
+                                "mineral_systems": json.dumps(rule.mineral_systems),
+                                "score_fraction": rule.score_fraction,
+                                "score_basis": rule.score_basis,
+                                "qualification": "Declared satellite hypothesis; not independent validation or ore proof",
+                            }
+                        )
+                        counts["polygons"] += 1
+            finally:
+                if selection_mask is not None:
+                    selection_mask.close()
+                if uncertainty is not None:
+                    uncertainty.close()
+        common.verify_product(record)
+        qualified.append(
+            {
+                "qualification_id": qualification_id,
+                **identity,
+                "source": source,
+                "acquisition_ids": list(contract.acquisition_ids),
+                "coverage": counts,
+                "mask": {
+                    "path": mask_path.name,
+                    "sha256": sha256_file(mask_path),
+                    "values": {
+                        "0": "unknown or outside AOI",
+                        "1": "valid but criterion not met",
+                        "2": "criterion met",
+                    },
+                },
+            }
+        )
+    vector_io.write_typed_layer(
+        gpkg, "remote_sensing_support", "Unknown", fields, features, crs_wkt=reference.to_wkt()
+    )
     document = {
         "format": "satellite-support/1",
         "target_epsg": target_epsg,

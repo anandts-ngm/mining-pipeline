@@ -311,9 +311,9 @@ def _load_ip_inversion(directory: Path, prefix: str) -> IpInversionSupport | Non
             outputs.append(qc_path)
         zones = pd.DataFrame()
         try:
-            import fiona
+            from mining_pipeline.core.spatial import vector_io
 
-            if ZONE_LAYER in fiona.listlayers(package):
+            if ZONE_LAYER in vector_io.layer_names(package):
                 all_zones = gpd.read_file(package, layer=ZONE_LAYER)
                 zones = all_zones[all_zones["line_id"] == metadata.get("line_id")]
         except (OSError, ValueError):

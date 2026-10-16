@@ -111,9 +111,9 @@ def read_sample_locations(paths, *, target_epsg: int) -> pd.DataFrame:
         if not path.is_file():
             continue
         if path.suffix.casefold() == ".gpkg":
-            import fiona
+            from mining_pipeline.core.spatial import vector_io
 
-            for layer in fiona.listlayers(path):
+            for layer in vector_io.layer_names(path):
                 frame = gpd.read_file(path, layer=layer)
                 if frame.empty or "sample_id" not in frame.columns:
                     continue

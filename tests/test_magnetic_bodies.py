@@ -187,19 +187,17 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     assert len(manifest["bodies"]) == 4 and manifest["terrain_median_m"] == GROUND
     assert manifest["bodies_geopackage"] == "block_MAG_B01_Inversion_Bodies_v01.gpkg"
 
-    import fiona
+    from mining_pipeline.core.spatial import vector_io
 
-    with fiona.open(
-        scope_dir / "block_MAG_B01_Inversion_Bodies_v01.gpkg", layer="inversion_bodies"
-    ) as source:
-        assert source.schema["geometry"] == "3D MultiPolygon"
-        features = list(source)
-    assert [feature["properties"]["body"] for feature in features] == [
+    package = scope_dir / "block_MAG_B01_Inversion_Bodies_v01.gpkg"
+    assert vector_io.layer_info(package, "inversion_bodies").geometry_type == "MultiPolygon Z"
+    features = gpd.read_file(package, layer="inversion_bodies")
+    assert list(features["body"]) == [
         body["ply"].removesuffix(".ply") for body in manifest["bodies"]
     ]
-    surface = features[1]["geometry"]
-    assert surface["type"] == "MultiPolygon" and len(surface["coordinates"]) > 20
-    ring = surface["coordinates"][0][0]
+    surface = features.geometry.iloc[1]
+    assert surface.geom_type == "MultiPolygon" and len(surface.geoms) > 20
+    ring = list(surface.geoms[0].exterior.coords)
     assert len(ring) == 4 and len(ring[0]) == 3 and GROUND - 300.0 < ring[0][2] < GROUND
     body = manifest["bodies"][1]  # the tighter p97 body; p90 reaches the surface here
     assert body["quantity"] == "mvi_amplitude" and body["percentile"] == 97.0
@@ -437,20 +435,19 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
     assert manifest["core_depth_m"] == 250.0 and manifest["parts_layer"] == "inversion_body_parts"
     assert all(body["parts"] for body in manifest["bodies"])
 
-    import fiona
+    from mining_pipeline.core.spatial import vector_io
 
     gpkg = scope_dir / "block_MAG_B01_Inversion_Bodies_v01.gpkg"
-    assert "inversion_body_parts" in fiona.listlayers(gpkg)
+    assert "inversion_body_parts" in vector_io.layer_names(gpkg)
     expected = sum(len(body["parts"]) for body in manifest["bodies"])
-    with fiona.open(gpkg, layer="inversion_body_parts") as source:
-        fields = set(source.schema["properties"])
-        assert {
-            "strike_length_m",
-            "across_strike_width_m",
-            "vertical_extent_m",
-            "volume_m3",
-        } <= fields
-        assert len(source) == expected
+    parts = vector_io.layer_info(gpkg, "inversion_body_parts")
+    assert {
+        "strike_length_m",
+        "across_strike_width_m",
+        "vertical_extent_m",
+        "volume_m3",
+    } <= set(parts.fields)
+    assert parts.feature_count == expected
 
     # Rebuilding a folder replaces the package; it must not stack another copy of every part.
     bodies.write_scope_bodies(
@@ -464,8 +461,7 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
         terrain_of=_terrain,
         max_depth_m=250.0,
     )
-    with fiona.open(gpkg, layer="inversion_body_parts") as source:
-        assert len(source) == expected
+    assert vector_io.layer_info(gpkg, "inversion_body_parts").feature_count == expected
 
     records = bodies.load_bodies(tmp_path / "inversion")
     boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]

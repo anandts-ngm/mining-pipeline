@@ -277,18 +277,19 @@ def test_write_layered_qgz_roundtrip(tmp_path):
 
 
 def test_geopackage_layer_without_geometry_does_not_block_project_extent(tmp_path):
-    import fiona
+    from pyproj import CRS
+
+    from mining_pipeline.core.spatial import vector_io
 
     package = tmp_path / "null-geometry.gpkg"
-    with fiona.open(
+    vector_io.write_typed_layer(
         package,
-        "w",
-        driver="GPKG",
-        layer="planned_work",
-        schema={"geometry": "Point", "properties": {"name": "str"}},
-        crs="EPSG:32647",
-    ) as target:
-        target.write({"geometry": None, "properties": {"name": "pending"}})
+        "planned_work",
+        "Point",
+        {"name": "str"},
+        [{"geometry": None, "name": "pending"}],
+        crs_wkt=CRS.from_epsg(32647).to_wkt(),
+    )
 
     layers, extent = layers_from_geopackages(tmp_path / "project.qgz", ((package, "Follow-up"),))
 

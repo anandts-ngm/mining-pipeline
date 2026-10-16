@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-import fiona
 from pyproj import CRS
 from pyproj.exceptions import CRSError
 
@@ -44,6 +43,7 @@ from mining_pipeline.core.datasets.run_artifacts import (
 )
 from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
 from mining_pipeline.core.datasets.sealed_records import file_bytes_match
+from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.engine.input_snapshot import InputHashCache
 from mining_pipeline.engine.phase_registry import SCIENTIFIC_OPERATIONS
 from mining_pipeline.engine.storage.run_storage import RunLayout, resolve_source_phase
@@ -494,14 +494,13 @@ class EvidenceAuthorityResolver:
         if artifact.suffix.casefold() != ".gpkg":
             raise EvidenceManifestError("geospatial evidence artifacts must be GeoPackages")
         try:
-            layers = fiona.listlayers(artifact)
+            layers = vector_io.layer_names(artifact)
             if layers.count(layer_name) != 1:
                 raise EvidenceManifestError("evidence layer must exist exactly once")
-            with fiona.open(artifact, layer=layer_name) as collection:
-                if len(collection) == 0:
-                    raise EvidenceManifestError("evidence layer must contain at least one feature")
-                crs_value = collection.crs_wkt or collection.crs
-                actual = CRS.from_user_input(crs_value)
+            info = vector_io.layer_info(artifact, layer_name)
+            if info.feature_count == 0:
+                raise EvidenceManifestError("evidence layer must contain at least one feature")
+            actual = CRS.from_user_input(info.crs or "")
         except EvidenceManifestError:
             raise
         except (CRSError, OSError, TypeError, ValueError) as exc:

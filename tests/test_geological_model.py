@@ -371,8 +371,9 @@ def built(tmp_path_factory):
 
 
 def test_model_fills_the_block_and_checks_the_holes(built):
-    import fiona
     import rasterio
+
+    from mining_pipeline.core.spatial import vector_io
 
     model, out = built
     assert model is not None and [u.code for u in model.units] == ["Q₄", "γπJ", "D₂"]
@@ -403,7 +404,7 @@ def test_model_fills_the_block_and_checks_the_holes(built):
     # Under the mapped intrusion the bedrock is the intrusion; the cover has a thickness there.
     assert unit_index[unit_index.shape[0] // 2, unit_index.shape[1] // 2] == 1
     assert np.nanmax(thickness[thickness > 0]) > 5.0
-    assert set(fiona.listlayers(model.geopackage)) >= {
+    assert set(vector_io.layer_names(model.geopackage)) >= {
         gm.CONTACT_LAYER,
         gm.ORIENTATION_LAYER,
         gm.UNIT_TABLE,

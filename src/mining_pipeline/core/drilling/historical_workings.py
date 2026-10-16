@@ -144,9 +144,9 @@ def is_workings_package(path: Path) -> bool:
     if path.suffix.casefold() != ".gpkg":
         return False
     try:
-        import fiona
+        from mining_pipeline.core.spatial import vector_io
 
-        return any(_has_token(layer, WELL_TOKENS) for layer in fiona.listlayers(path))
+        return any(_has_token(layer, WELL_TOKENS) for layer in vector_io.layer_names(path))
     except Exception:  # noqa: BLE001 - an unreadable package is not a workings package
         return False
 
@@ -335,10 +335,10 @@ def configured_historical_sources(config) -> ConfiguredHistoricalSources:
 
 
 def _classify_package(path: Path, found: dict[str, list]) -> None:
-    import fiona
+    from mining_pipeline.core.spatial import vector_io
 
     try:
-        layers = fiona.listlayers(path)
+        layers = vector_io.layer_names(path)
     except Exception:  # noqa: BLE001
         return
     for layer in layers:
@@ -376,11 +376,10 @@ def _is_point_layer(path: Path, layer: str | None) -> bool:
 def _geometry_kind(path: Path, layer: str | None) -> str:
     """The layer's geometry type in lower case, or an empty string when it cannot be read."""
 
-    import fiona
+    from mining_pipeline.core.spatial import vector_io
 
     try:
-        with fiona.open(path, layer=layer) if layer else fiona.open(path) as source:
-            return str(source.schema.get("geometry", "")).casefold()
+        return (vector_io.layer_info(path, layer).flat_geometry_type or "").casefold()
     except Exception:  # noqa: BLE001 - an unreadable layer is not one of ours
         return ""
 
@@ -1635,16 +1634,17 @@ def _derive_map(source: Path, target: Path, epsg: int, *, max_pixels: int) -> Pa
 def load_historical_workings(directory: Path, prefix: str) -> HistoricalWorkings | None:
     """The support written beside a campaign, or None."""
 
-    import fiona
     import geopandas as gpd
     import pandas as pd
+
+    from mining_pipeline.core.spatial import vector_io
 
     directory = Path(directory)
     geopackage = directory / f"{prefix}{HISTORICAL_SUFFIX}.gpkg"
     manifest = directory / f"{prefix}{HISTORICAL_SUFFIX}.json"
     if not geopackage.is_file():
         return None
-    layers = set(fiona.listlayers(geopackage))
+    layers = set(vector_io.layer_names(geopackage))
 
     def read(layer: str):
         return gpd.read_file(geopackage, layer=layer) if layer in layers else None
