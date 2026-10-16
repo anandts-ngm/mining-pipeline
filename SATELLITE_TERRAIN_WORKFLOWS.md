@@ -279,8 +279,6 @@ correction or cast-shadow model.
 ## Acquisition and validation limits
 
 Provider accounts and authentication are separate from processing specifications.
-Never store passwords, tokens or authenticated URLs in source specifications,
-provenance manifests, repository files or terminal transcripts.
 
 Native-format regression fixtures exercise calibration, masks, geometry, physical
 quantities and uncertainty. Real downloaded scenes need their own QA before
