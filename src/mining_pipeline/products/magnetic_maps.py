@@ -777,7 +777,7 @@ def _composite_title(filename: str, path: Path) -> str:
         with rasterio.open(path) as dataset:
             count = int(dataset.count)
             declared = {band.name for band in dataset.colorinterp}
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return title
     if count > 3 and not {"red", "green", "blue"} <= declared:
         return f"{title} (bands 1-3 of {count}, combination undocumented)"
@@ -878,7 +878,7 @@ def _underlay_image(context: AtlasContext, frame, epsg: int, *, pixels: int = CO
         return None
     try:
         stack, cell = _raster_to_frame(context.dem, frame, epsg, bands=[1], pixels=pixels)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     elevation = stack[0]
     if not np.isfinite(elevation).any():
@@ -903,7 +903,7 @@ def _basemap_image(context: AtlasContext, frame, epsg: int, *, pixels: int = CON
             count = dataset.count
         bands = [1, 2, 3] if count >= 3 else [1]
         stack, _cell = _raster_to_frame(context.basemap, frame, epsg, bands=bands, pixels=pixels)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     finite = np.isfinite(stack).all(axis=0)
     if not finite.any():
@@ -930,7 +930,7 @@ def _coverage_alpha(valid: np.ndarray) -> bytes | None:
 def _ratio_image(path: Path, frame, epsg: int, *, pixels: int = CONTEXT_PIXELS):
     try:
         stack, _cell = _raster_to_frame(path, frame, epsg, bands=[1], pixels=pixels)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None, 0.0, 0.0
     values = stack[0]
     if not np.isfinite(values).any():

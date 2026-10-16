@@ -378,7 +378,7 @@ def _latest_phase00_baseline(
             finished = datetime.fromisoformat(str(data.get("finished_at", "")))
             if finished.tzinfo is None:
                 continue
-        except (KeyError, OSError, TypeError, ValueError):
+        except KeyError, OSError, TypeError, ValueError:
             continue
         candidates.append((finished, manifest_path.parent.name))
     for _finished, candidate_run_id in sorted(candidates, reverse=True):
@@ -391,7 +391,7 @@ def _latest_phase00_baseline(
                 require_qaqc_passed=True,
                 cache=cache,
             )
-        except (RunStorageError, ValueError):
+        except RunStorageError, ValueError:
             continue
     return None
 

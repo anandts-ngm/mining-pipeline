@@ -92,7 +92,7 @@ def _number(value: Any) -> float:
 
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return float("nan")
 
 

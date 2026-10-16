@@ -772,7 +772,7 @@ def load_ip_support(directory: Path, prefix: str) -> IpLineSupport | None:
                 for name in payload.get("images", ())
                 if (Path(directory) / name).is_file()
             )
-        except (OSError, ValueError):
+        except OSError, ValueError:
             pass
     return IpLineSupport(
         lines=gpd.read_file(package, layer=LINE_LAYER),

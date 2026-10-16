@@ -27,7 +27,7 @@ defaults:
 
 jobs:
   test:
-    name: Full suite (Windows, Python 3.13)
+    name: Full suite (Windows, Python 3.14)
     if: github.ref == 'refs/heads/main'
     # The project's own Windows workstation. Hosted Windows runners take about forty minutes on two
     # cores, and the account's shared Actions allowance ran out under that load.
@@ -41,7 +41,7 @@ jobs:
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           version: "0.11.21"
-          python-version: "3.13"
+          python-version: "3.14"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -150,14 +150,14 @@ jobs:
       - name: Archive the tested wheel
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: wheel-windows-py3.13
+          name: wheel-windows-py3.14
           path: artifacts/wheel/
           if-no-files-found: error
       - name: Preserve test evidence and resolved dependencies
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: checks-windows-py3.13
+          name: checks-windows-py3.14
           path: |
             artifacts/*.xml
             artifacts/dependency-audit.json
@@ -168,7 +168,7 @@ jobs:
           retention-days: 30
 
   pydantic-floor:
-    name: Base install at Pydantic 2.10 (Windows, Python 3.13)
+    name: Base install at Pydantic 2.12 (Windows, Python 3.14)
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Windows, X64, mining-pipeline]
     timeout-minutes: 20
@@ -177,7 +177,7 @@ jobs:
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           version: "0.11.21"
-          python-version: "3.13"
+          python-version: "3.14"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -185,9 +185,9 @@ jobs:
         run: |
           uv venv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv pip install -e . "pydantic==2.10.4" "pytest>=8" "pytest-xdist>=3.6" "pip>=24" "build>=1.2,<2" "hatchling>=1.21"
+          uv pip install -e . "pydantic==2.12.0" "pytest>=8" "pytest-xdist>=3.6" "pip>=24" "build>=1.2,<2" "hatchling>=1.21"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run --no-sync python -c "import pydantic; assert pydantic.__version__ == '2.10.4'"
+          uv run --no-sync python -c "import pydantic; assert pydantic.__version__ == '2.12.0'"
       - name: Build the floor wheel once
         run: |
           uv run --no-sync python -m build --wheel --no-isolation --outdir artifacts/wheel

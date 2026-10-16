@@ -1434,7 +1434,7 @@ def _context_qgis_layers(context, project_path: Path, *, output_profile="technic
                 # A stretch from the data, band by band: these composites are float reflectance
                 # or ratios, and a shared 0-255 stretch renders them black in QGIS.
                 limits = tuple(_band_limits(dataset, band) for band in range(1, min(bands, 3) + 1))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         if not bands:
             continue
@@ -1460,7 +1460,7 @@ def _context_qgis_layers(context, project_path: Path, *, output_profile="technic
         try:
             with rasterio.open(raster) as dataset:
                 lower, upper = _band_limits(dataset, 1)
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         layers.append(
             qgis_project.QgzLayer(

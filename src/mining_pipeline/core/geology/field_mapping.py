@@ -566,7 +566,7 @@ def _comparable(value):
     try:
         if pd.isna(value):
             return None
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         pass
     return repr(value)
 
@@ -679,7 +679,7 @@ def _fill_gaps(frame, row: int, donors, columns, readings) -> None:
         value = frame.at[donor, column]
         try:
             frame.at[row, column] = value
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             # A column read as empty floats or as text refuses a value of another kind.
             frame[column] = frame[column].astype(object)
             frame.at[row, column] = value

@@ -477,7 +477,7 @@ def _ip_layers(
         try:
             recorded_threshold = float(facts[-1]["doi_threshold"])
             threshold_valid = 0 < recorded_threshold < 1
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             threshold_valid = False
         if (
             state.doi_state != "computed"

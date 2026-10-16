@@ -42,7 +42,7 @@ def _read_base_file_raw(path: Path, pd):
     def clock_basis(value):
         try:
             timestamp = pd.Timestamp(value)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return "invalid source timestamp"
         return (
             "explicit UTC offset in timestamp_utc"

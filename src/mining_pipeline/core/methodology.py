@@ -169,7 +169,7 @@ def methodology_resource_bytes(filename: str) -> bytes:
     try:
         resource = resources.files("mining_pipeline").joinpath("methodology_data", filename)
         return resource.read_bytes()
-    except (FileNotFoundError, OSError):
+    except FileNotFoundError, OSError:
         try:
             checkout = Path(__file__).parents[3] / "config" / "methodology" / filename
             return checkout.read_bytes()

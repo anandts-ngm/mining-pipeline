@@ -270,7 +270,7 @@ def _is_safe_exact_file(repository_root: Path, path: PurePosixPath, expected: st
         candidate = repository_root / Path(path.as_posix())
         resolved = candidate.resolve(strict=True)
         resolved.relative_to(root)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return False
     return (
         candidate.is_file() and not candidate.is_symlink() and _sha256_file(candidate) == expected

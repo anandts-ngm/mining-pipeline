@@ -573,7 +573,7 @@ def run_consumers(runs_root: Path, run_id: str) -> tuple[str, ...]:
             continue
         try:
             data = parse_json(manifest_path.read_bytes(), label="run manifest")
-        except (OSError, StrictJSONError):
+        except OSError, StrictJSONError:
             continue
         bindings = data.get("source_phases") if isinstance(data, dict) else None
         if isinstance(bindings, list) and any(

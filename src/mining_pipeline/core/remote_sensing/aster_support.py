@@ -278,7 +278,7 @@ def process_support_scene(
     if (output / RECORD).is_file():
         try:
             return _load(output, fingerprint, cache_reused=True, consuming_run_id=processing_run_id)
-        except (OSError, ValueError, KeyError, TypeError):
+        except OSError, ValueError, KeyError, TypeError:
             pass
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="aster-support-", dir=output.parent) as temporary:

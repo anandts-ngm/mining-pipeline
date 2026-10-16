@@ -551,7 +551,7 @@ def _to_decimal_degrees(value):
         return None
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         pass
     m = _DMS_RE.search(str(value).strip())
     if not m or not m.group("deg"):

@@ -131,7 +131,7 @@ def _horizontal_epsg(crs: Any) -> int | None:
         from pyproj import CRS
 
         return CRS.from_wkt(crs.to_wkt()).to_2d().to_epsg()
-    except (AttributeError, TypeError, ValueError):
+    except AttributeError, TypeError, ValueError:
         return None
 
 

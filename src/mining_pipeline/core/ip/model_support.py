@@ -128,7 +128,7 @@ def recorded_doi_threshold(metadata: Mapping) -> float | None:
 
     try:
         threshold = float(metadata["depth_of_investigation"]["threshold"])
-    except (KeyError, TypeError, ValueError):
+    except KeyError, TypeError, ValueError:
         return None
     return threshold if math.isfinite(threshold) and 0 < threshold < 1 else None
 
@@ -176,7 +176,7 @@ def _status(record) -> tuple[str, bool]:
         return str(record["status"]), False
     try:
         phi, target = float(record["phi_d"]), float(record["target_phi_d"])
-    except (KeyError, TypeError, ValueError):
+    except KeyError, TypeError, ValueError:
         return "UNRECORDED", False
     if not (math.isfinite(phi) and math.isfinite(target) and target > 0):
         return "UNRECORDED", False

@@ -313,7 +313,7 @@ def _policy_bytes() -> bytes:
         return (
             resources.files("mining_pipeline").joinpath("methodology_data", filename).read_bytes()
         )
-    except (FileNotFoundError, OSError):
+    except FileNotFoundError, OSError:
         path = Path(__file__).parents[3] / "config" / "methodology" / filename
         try:
             return path.read_bytes()

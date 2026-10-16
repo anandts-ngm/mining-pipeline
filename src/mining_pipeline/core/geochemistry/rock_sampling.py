@@ -259,7 +259,7 @@ def photo_index(
                     for name in package.namelist()
                     if Path(name.replace("\\", "/")).suffix.casefold() in _PHOTO_SUFFIXES
                 )
-        except (BadZipFile, OSError):
+        except BadZipFile, OSError:
             continue
         for member in members:
             name = Path(member.replace("\\", "/")).name

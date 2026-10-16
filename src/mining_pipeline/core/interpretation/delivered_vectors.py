@@ -339,7 +339,7 @@ def load_delivered_vectors(directory: Path, prefix: str) -> DeliveredVectors | N
             payload = json.loads(manifest.read_text(encoding="utf-8"))
             described = {row["layer"]: row for row in payload.get("layers", ())}
             notes = tuple(payload.get("notes", ()))
-        except (OSError, ValueError, KeyError, TypeError):
+        except OSError, ValueError, KeyError, TypeError:
             described = {}
     layers: list[DeliveredLayer] = []
     for name in vector_io.layer_names(package):

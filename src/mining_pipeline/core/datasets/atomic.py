@@ -25,7 +25,7 @@ def atomic_bytes(path: Path, data: bytes) -> None:
                 try:
                     if path.read_bytes() == data:
                         break
-                except (PermissionError, FileNotFoundError):
+                except PermissionError, FileNotFoundError:
                     pass
                 if attempt == 5:
                     raise

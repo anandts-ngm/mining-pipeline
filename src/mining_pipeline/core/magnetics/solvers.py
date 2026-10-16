@@ -314,7 +314,7 @@ def _history(directive) -> dict[str, list[float]]:
         values = getattr(directive, name, None)
         try:
             result[name] = [float(v) for v in (values or [])]
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             result[name] = []
     return result
 
@@ -537,7 +537,7 @@ def _optimizer_diagnostics(optimizer, problem) -> dict[str, float | int | bool |
     def finite_value(value):
         try:
             number = float(value)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return None
         return number if np.isfinite(number) else None
 
@@ -555,7 +555,7 @@ def _optimizer_diagnostics(optimizer, problem) -> dict[str, float | int | bool |
         projected_gradient_norm = finite_value(
             np.linalg.norm(optimizer.projection(optimizer.xc - optimizer.g) - optimizer.xc)
         )
-    except (AttributeError, TypeError, ValueError):
+    except AttributeError, TypeError, ValueError:
         pass
     function_tolerance_reached = bool(
         function_change is not None

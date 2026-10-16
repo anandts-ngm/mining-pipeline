@@ -93,7 +93,7 @@ def _windows(value) -> list[float]:
     if isinstance(value, str):
         try:
             return [float(v) for v in json.loads(value)]
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return []
     try:
         return [float(v) for v in value]

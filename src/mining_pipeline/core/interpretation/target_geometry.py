@@ -1176,7 +1176,7 @@ def finite_section_threshold(value) -> float | None:
     """A finite stored positive-assessment threshold, without replacing missing values."""
     try:
         threshold = float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
     return threshold if math.isfinite(threshold) else None
 

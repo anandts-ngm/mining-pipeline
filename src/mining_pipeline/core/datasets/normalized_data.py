@@ -198,7 +198,7 @@ def normalize(
             raise ValueError(f"source changed while reading normalized cache: {source}")
         data.cache_reused = True
         return data
-    except (OSError, ValueError, KeyError, TypeError, pa.ArrowException):
+    except OSError, ValueError, KeyError, TypeError, pa.ArrowException:
         pass
     tables, metadata = reader()
     if components() != source_components:

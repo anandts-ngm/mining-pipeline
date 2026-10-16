@@ -94,14 +94,14 @@ def _matching_grid_field(deliverables: Path, metrics: dict, raster_crs):
                 reason = "declination CRS differs from the merged raster CRS"
         try:
             declination = float(field.get("declination_deg"))
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             declination = float("nan")
         if not np.isfinite(declination):
             reason = "declination is not finite"
         if field.get("grid_declination_deg") is not None:
             try:
                 grid_alias = float(field["grid_declination_deg"])
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 grid_alias = float("nan")
             difference = (grid_alias - declination + 180.0) % 360.0 - 180.0
             if not np.isfinite(grid_alias) or abs(difference) > 1e-7:
@@ -194,7 +194,7 @@ def write_merged_field_derivatives(
     )
     try:
         inclination = float(inclination)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         inclination = None
     if inclination is None or not np.isfinite(inclination) or abs(inclination) > 90:
         unavailable_reason = (

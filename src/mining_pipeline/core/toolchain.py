@@ -256,7 +256,7 @@ def _geopackage_status() -> tuple[str, str, str]:
             f"pyogrio {metadata.version('pyogrio')} (GDAL {pyogrio.__gdal_version_string__})",
             "GDAL GPKG driver",
         )
-    except (ImportError, metadata.PackageNotFoundError):
+    except ImportError, metadata.PackageNotFoundError:
         return "not installed", "", ""
 
 

@@ -69,7 +69,7 @@ def class_rules(items) -> tuple[ClassRule, ...]:
 def _number(value) -> float:
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return float("nan")
 
 

@@ -1059,7 +1059,7 @@ def normalize_scene(
     if output.is_dir() and (output / _MANIFEST).is_file():
         try:
             cached = load_scene(output, expected_fingerprint=fingerprint)
-        except (ValueError, OSError, KeyError):
+        except ValueError, OSError, KeyError:
             pass
         else:
             return LandsatScene(output, cached.manifest, cache_reused=True)

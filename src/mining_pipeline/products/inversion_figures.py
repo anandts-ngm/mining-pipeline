@@ -398,7 +398,7 @@ def inversion_qc_pages(
                 continue
             try:
                 frame = pd.read_parquet(path)
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 continue
             needed = {"easting_m", "northing_m", "observed_nt", "predicted_nt", "residual_nt"}
             if not needed.issubset(frame.columns) or frame.empty:

@@ -43,7 +43,7 @@ def _read_gsm_walking_file(path: Path):
             try:
                 satellite_count = int(tokens[index + 6])
                 timestamp = _timestamp(acquisition_date, tokens[index + 8], path)
-            except (IndexError, ValueError, MagneticCampaignError):
+            except IndexError, ValueError, MagneticCampaignError:
                 # A truncated final line or a corrupted serial transfer (control bytes, two
                 # records fused on one line) occurs a handful of times per campaign. The row is
                 # unusable, but the campaign is not; skip it and report the count.
@@ -99,7 +99,7 @@ def _locate_measurement(tokens: list[str]):
             elevation = float(tokens[index + 2])
             magnetic = float(tokens[index + 3])
             quality = int(tokens[index + 4])
-        except (IndexError, ValueError):
+        except IndexError, ValueError:
             continue
         if (
             100_000.0 <= easting <= 900_000.0

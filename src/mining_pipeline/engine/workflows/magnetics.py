@@ -1676,7 +1676,7 @@ def _drape_terrain_fallback(
 def _finite_or(value, default: float) -> float:
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return default
     return number if np.isfinite(number) else default
 
@@ -2062,7 +2062,7 @@ def _merged_from_geopackage(gpkg: Path, *, epsg: int, spacing: float):
 
     try:
         layers = set(vector_io.layer_names(gpkg))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None, None
     if "magnetic_observations_10hz" not in layers:
         return None, None
@@ -2089,7 +2089,7 @@ def _merged_from_geopackage(gpkg: Path, *, epsg: int, spacing: float):
             CampaignSettings(target_epsg=epsg, grid_spacing_m=spacing),
             nominal_spacing_m=nominal,
         )
-    except (MagneticCampaignError, ValueError, KeyError):
+    except MagneticCampaignError, ValueError, KeyError:
         # The merged sheet is an extra reading of the same data; it must not sink the atlas.
         return None, ground_coverage
     return merged, ground_coverage

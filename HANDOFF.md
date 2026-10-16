@@ -4,7 +4,7 @@
 
 - The drill-targeting work below and the GEDTM30 decimetre fix are committed and pushed to `main` (the decimetre fix as its own commit first).
 - **The whole-Zuun `drilling.calculate` run is skipped for now.** The whole-area magnetics run **r5 completed and sealed at 15:36 on 15 Oct** (`zuun\work\runs\zuun-mag-whole-20261014-r5`, 147 sealed files, started 10:58 by the owner outside the development tool): 10,719 binned readings, 434,638 active cells, 66 tiles, 1.27 GiB scalar and 3.80 GiB MVI kernels; the scalar and MVI fits and all 9 ensemble members of each reached the target misfit; scalar DOI estimated. Each ensemble member took 18-27 min (most of the run), the case for the parallel/kernel-reuse benchmark. One QA/QC workbook cell (318,334 characters) was truncated by Excel to 32,767 (`products/magnetics.py:370`).
-- Next: retire fiona in favour of pyogrio, then move to Python 3.14. Do it in its own worktree and virtual environment while r5 still imports from the shared 3.13 `.venv`.
+- Done 16 Oct (branch `chore/fiona-to-pyogrio-20261016`): fiona is retired, every vector layer call goes through pyogrio (`core/spatial/vector_io.py`), and the repository targets Python 3.14 (pydantic floor 2.12.0). Any `.venv` built for 3.13 must be rebuilt with `uv sync --locked --all-extras`; 3.14 code (`except A, B:`) does not parse on 3.13.
 - **This pipeline processes no drone data (L2/L3/P1).** The drone photogrammetry pipeline (DPP, `C:\Users\anand.ts\Downloads\drone-photogrammetry-pipeline`, run on the processing workstation) makes the drone products; Phase 05 only adopts them. Satellite data, including the satellite DEMs, is the default.
 
 ## Legacy retirement, branch `chore/retire-legacy-20261015` (15 Oct evening)
@@ -16,7 +16,7 @@ Owner, 15 Oct: remove the register-driven Phase 02 processing that overlaps `rem
 - Lineaments moved into `terrain.process` (`"lineaments": {"source": ..., "min_length_m": 500}`), drafted from at least two hillshade illuminations into `<source>/lineaments.gpkg`.
 - Pinned register numbering is retired: every phase takes the inputs whose `primary_phase` names it; `input_register.phase_binding` is stripped from old documents on load. Buduunkhad's Phase 03 source set therefore follows the register (it now includes input 79 and not 8).
 - Phase-output audit (item 7 below): the evidence stack counts all IP lines as one line of evidence; `interpretation.sample-targets` no longer guesses ferric support rasters from the retired producer's file names and accepts ferric polygons without its index column (ferric polygons now come from outside, e.g. a future DPP product). `interpretation.prospect-ranking` and Phase 04 read registered evidence only; nothing to change.
-- Next after this branch: fiona to pyogrio, then Python 3.14.
+- Followed by the fiona-to-pyogrio and Python 3.14 branch (16 Oct).
 
 ## Analyses, 15 Oct evening
 
@@ -373,7 +373,7 @@ Source went from 118.8K to 109.1K lines.
 
 ## Environment
 
-- Windows, PowerShell. Python 3.13 venv; `uv run --no-sync ...`.
+- Windows, PowerShell. Python 3.14 venv; `uv run --no-sync ...`.
 - Checks: `ruff check .`, `ruff format --check .`, `ty check`, `uv lock --check`, `pytest -n 8` (`-n 3` when a long run holds memory).
 - Hardware: i9-14900HX (32 threads), 32 GB RAM, RTX 4060 laptop 8 GB.
 - Magnetics: SimPEG 0.25.2. Use `inversion_tile_size_m` for any survey whose MVI kernel would exceed about 19 GiB.

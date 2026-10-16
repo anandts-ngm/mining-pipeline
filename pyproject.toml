@@ -7,7 +7,7 @@ name = "mining-pipeline"
 version = "0.8.1"
 description = "Config-driven geospatial exploration pipeline. One engine, many licence areas; phases 00-99."
 readme = { text = "Geospatial exploration pipeline engine. AGENTS.md is the repository instruction authority; typed numerical and execution contracts are under config/methodology.", content-type = "text/plain" }
-requires-python = ">=3.13,<3.14"
+requires-python = ">=3.14,<3.15"
 license = { text = "Proprietary" }
 authors = [{ name = "Netgroup exploration data team" }]
 keywords = ["geospatial", "mineral-exploration", "GIS", "QGIS", "GDAL"]
@@ -17,8 +17,8 @@ keywords = ["geospatial", "mineral-exploration", "GIS", "QGIS", "GDAL"]
 # engine: geopandas uses it, and so does every direct layer call (core/spatial/vector_io.py).
 # Heavy geospatial capabilities are selected through the optional extras below.
 dependencies = [
-    # 2.10.4 is the first release whose compiled core ships a Python 3.13 Windows wheel.
-    "pydantic>=2.10.4",
+    # 2.12.0 is the first release whose compiled core ships a Python 3.14 Windows wheel.
+    "pydantic>=2.12.0",
     "typer>=0.12",
     "pandas>=2.1",
     "pyarrow==25.0.1",
@@ -123,7 +123,7 @@ packages = ["src/mining_pipeline"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py313"
+target-version = "py314"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
@@ -140,7 +140,7 @@ known-first-party = ["mining_pipeline"]
 # pyright pair. Editor integrations should resolve the pinned executable from the
 # project environment. Suppressions are rule-specific `# ty: ignore[<rule>]` comments.
 [tool.ty.environment]
-python-version = "3.13"
+python-version = "3.14"
 
 [tool.ty.src]
 # Check the same roots pyright used. The package resolves via the editable install

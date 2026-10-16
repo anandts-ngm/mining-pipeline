@@ -374,7 +374,7 @@ def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float):
         vertices, faces, _normals, _values = measure.marching_cubes(
             volume, level=level, spacing=(cell, cell, cell), allow_degenerate=False
         )
-    except (ValueError, RuntimeError):
+    except ValueError, RuntimeError:
         return None
     if not len(faces):
         return None
@@ -405,7 +405,7 @@ def _tidy_surface(vertices: np.ndarray, faces: np.ndarray):
                 1.0 - MAX_TRIANGLES / surface.n_cells, preserve_topology=True
             )
         surface = surface.smooth_taubin(n_iter=20, pass_band=0.1)
-    except (ValueError, RuntimeError):
+    except ValueError, RuntimeError:
         # Decimation or smoothing is cosmetic; a body that resists them is still a body.
         pass
     surface = surface.compute_normals(consistent_normals=True, auto_orient_normals=True)
@@ -1215,7 +1215,7 @@ def terrain_grid(
         else:
             sampled = terrain_of(grid_e.ravel(), grid_n.ravel())
         elevation = np.asarray(sampled, dtype=float).reshape(grid_n.shape)
-    except (OSError, ValueError, TypeError):
+    except OSError, ValueError, TypeError:
         # The ground surface is a convenience; failing to sample it must not void the scene.
         return None
     finite = np.isfinite(elevation)
@@ -1304,7 +1304,7 @@ def campaign_dem_vertical_offset(deliverables: Path) -> float:
     ):
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except OSError, json.JSONDecodeError:
             continue
         for section in ("settings", "metrics"):
             block = manifest.get(section)
@@ -1323,7 +1323,7 @@ def scope_metadata(scope_dir: Path) -> dict:
         return {}
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return {}
 
 

@@ -316,7 +316,7 @@ def _load_ip_inversion(directory: Path, prefix: str) -> IpInversionSupport | Non
             if ZONE_LAYER in vector_io.layer_names(package):
                 all_zones = gpd.read_file(package, layer=ZONE_LAYER)
                 zones = all_zones[all_zones["line_id"] == metadata.get("line_id")]
-        except (OSError, ValueError):
+        except OSError, ValueError:
             zones = pd.DataFrame()
         lines.append(
             LineInversion(

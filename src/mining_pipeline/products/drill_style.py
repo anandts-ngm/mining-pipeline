@@ -22,7 +22,7 @@ def drillhole_path(hole: dict) -> dict | None:
     try:
         depth = float(hole["depth_m"])
         collar = np.asarray([hole.get(key) for key in ("e", "n", "z")], dtype=float)
-    except (KeyError, TypeError, ValueError):
+    except KeyError, TypeError, ValueError:
         return None
     if not math.isfinite(depth) or depth <= 0 or not np.isfinite(collar).all():
         return None
@@ -48,7 +48,7 @@ def drillhole_path(hole: dict) -> dict | None:
             return None
         try:
             toe = np.asarray([hole.get(key) for key in ("e1", "n1", "z1")], dtype=float)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return None
         if not np.isfinite(toe).all() or np.array_equal(collar, toe):
             return None

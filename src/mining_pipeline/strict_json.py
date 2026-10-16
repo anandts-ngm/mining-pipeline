@@ -101,6 +101,6 @@ def json_facts(value: object) -> object:
     if hasattr(value, "item"):
         try:
             return json_facts(cast(Any, value).item())
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             pass
     return JSON_UNSUPPORTED

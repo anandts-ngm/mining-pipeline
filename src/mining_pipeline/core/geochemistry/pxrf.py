@@ -67,7 +67,7 @@ def acquisition_identity(row, *, fallback: str | None = None) -> str:
         if re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", recorded):
             try:
                 timestamp = pd.Timestamp(recorded)
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 pass
             else:
                 if timestamp.tzinfo is not None:
