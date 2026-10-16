@@ -27,7 +27,7 @@ app = typer.Typer(
     help="Scientific exploration: canonical inputs, sealed runs, local delivery.",
 )
 _CONFIG = typer.Option(
-    Path("config/areas/buduunkhad.json"), "--config", exists=True, dir_okay=False
+    Path("config/areas/nergui_undur.json"), "--config", exists=True, dir_okay=False
 )
 
 

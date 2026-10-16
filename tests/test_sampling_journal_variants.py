@@ -126,41 +126,6 @@ def test_multisheet_movement_register_consumes_every_sample_list(tmp_path):
     assert rock["weight_kg"] == 4.71
 
 
-def test_artsat_stream_catalog_and_compiled_assays_are_ingested(tmp_path):
-    catalog = tmp_path / "Artsat_Stream_Sampling_Catalog.xlsx"
-    pd.DataFrame(
-        [
-            {
-                "SampleID": "SL1272",
-                "QC_Type": "Original",
-                "Sampler": "Sampler A",
-                "Date": "2025-10-13",
-                "Easting": 462143,
-                "Northing": 5109934,
-                "Elevation": 1812,
-                "Matrix": "Sand",
-                "Sample \nDepth_m": 0.4,
-            }
-        ]
-    ).to_excel(catalog, sheet_name="Data entry form", index=False)
-    assay = tmp_path / "Artsat_Stream_Sampling_Assay_Compiled.xlsx"
-    pd.DataFrame(
-        [{"SAMPLE_ID": "SL1272", "Au_PPM": 0.003, "Cu_PPM": 42.0, "P_PERCENT": 0.12}]
-    ).to_excel(assay, index=False)
-
-    stream = orientation_geochem.read_stream_catalog(catalog)
-    results = orientation_geochem.read_stream_assay_workbook(assay)
-
-    assert stream.loc[0, "sample_id"] == "SL1272"
-    assert stream.loc[0, "control_kind"] == "field"
-    assert stream.loc[0, "easting"] == 462143
-    assert results.loc[0, "Au_ppm"] == 0.003
-    assert results.loc[0, "Cu_ppm"] == 42.0
-    assert results.loc[0, "P_percent"] == 0.12
-    assert orientation_geochem.is_stream_support_workbook(catalog)
-    assert orientation_geochem.is_stream_support_workbook(assay)
-
-
 def test_compiled_csv_rock_and_stream_journals_are_ingested(tmp_path):
     rock_path = tmp_path / "KH_RO.csv"
     pd.DataFrame(

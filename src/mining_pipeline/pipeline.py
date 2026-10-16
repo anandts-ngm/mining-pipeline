@@ -1629,7 +1629,7 @@ def _write_manifest(layout: RunLayout, manifest: RunManifest) -> Path:
 
 
 def load_project(
-    config_path: Path | str = "config/areas/buduunkhad.json",
+    config_path: Path | str = "config/areas/nergui_undur.json",
 ) -> tuple[ProjectConfig, list[InputRecord]]:
     """Convenience loader returning ``(config, register)``."""
     config = load_config(config_path)

@@ -21,6 +21,7 @@ from mining_pipeline.config import (
     load_config,
 )
 from mining_pipeline.core.datasets.paths import PHASE_DIRS
+from tests.conftest import BUDUUNKHAD_CONFIG_DIR
 
 
 def test_config_loads(project):
@@ -114,7 +115,7 @@ def test_nergui_sampling_areas_use_the_full_licence_boundary(area):
 
 
 def test_buduunkhad_georeferenced_maps_are_project_inputs() -> None:
-    config = load_config(Path("config/areas/buduunkhad.json"))
+    config = load_config(BUDUUNKHAD_CONFIG_DIR / "areas" / "buduunkhad.json")
 
     assert tuple(item.source_id for item in config.georeferenced_maps) == (
         "regional-geology-1987-200k",

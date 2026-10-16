@@ -249,7 +249,9 @@ def test_machine_specific_path_keys_cover_every_pinned_root():
 
     from tests import conftest
 
-    for area in (conftest.REPO_ROOT / "config" / "areas").glob("*.json"):
+    areas = (*(conftest.REPO_ROOT / "config" / "areas").glob("*.json"),)
+    areas += (*(conftest.BUDUUNKHAD_CONFIG_DIR / "areas").glob("*.json"),)
+    for area in areas:
         pinned = json.loads(area.read_text(encoding="utf-8")).get("paths") or {}
         absolute = {
             key

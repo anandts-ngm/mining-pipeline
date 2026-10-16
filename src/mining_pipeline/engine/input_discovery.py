@@ -7,7 +7,7 @@ from pathlib import Path
 
 from mining_pipeline.config import InputRecord, ProjectConfig
 from mining_pipeline.core.datasets import paths, raw_guard
-from mining_pipeline.core.geochemistry import assay_lab, orientation_geochem, rock_sampling
+from mining_pipeline.core.geochemistry import assay_lab, rock_sampling
 from mining_pipeline.core.geology import field_mapping
 from mining_pipeline.core.interpretation import processed_geophysics
 from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
@@ -38,17 +38,7 @@ def phase_input_candidates(
 
     if phase.id == "01":
         candidates.extend(_georeference_candidates(config))
-    if phase.id == "03":
-        candidates.extend(
-            _directory_candidates(
-                "phase03_field",
-                config.phase03_field_root,
-                selected=lambda path: path.suffix.casefold() in {".gpx", ".gpkg", ".shp"},
-                considered=lambda path: path.suffix.casefold() in {".gpx", ".gpkg", ".shp"},
-                selection_reason="not a Phase 03 field-source GIS dataset",
-            )
-        )
-    elif phase.id == "05":
+    if phase.id == "05":
         candidates.extend(_dpp_terrain_candidates(config.phase05_source_root))
         if config.phase05_imagery is not None:
             candidates.extend(_exact_candidate("phase05_dpp_imagery", config.phase05_imagery))
@@ -108,12 +98,9 @@ def phase_input_candidates(
             _directory_candidates(
                 "phase08_geochemistry",
                 config.phase08_geochem_root,
-                selected=lambda path: (
-                    assay_lab.is_sgs_certificate_path(path)
-                    or orientation_geochem.is_stream_support_workbook(path)
-                ),
+                selected=lambda path: assay_lab.is_sgs_certificate_path(path),
                 considered=lambda path: path.suffix.casefold() in {".csv", ".xlsx"},
-                selection_reason="not a Phase 08 SGS certificate or stream-support workbook",
+                selection_reason="not a Phase 08 SGS certificate",
             )
         )
     elif phase.id == "09":

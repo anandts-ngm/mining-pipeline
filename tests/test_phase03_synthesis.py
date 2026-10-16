@@ -49,42 +49,6 @@ def _ctx(config, register, *, dry_run=False):
     return RunContext(config=config, register=register, run_id="test03", dry_run=dry_run)
 
 
-def test_field_source_preserves_registered_geology_package(project, monkeypatch, tmp_path):
-    import geopandas as gpd
-    from shapely.geometry import box
-
-    config, register, _ = project
-    field_root = tmp_path / "field"
-    field_root.mkdir()
-    config = config.model_copy(
-        update={"paths": config.paths.model_copy(update={"phase03_field_source": field_root})}
-    )
-    ctx = _ctx(config, register)
-    phase = Phase03GeologySynthesis()
-    evidence = tmp_path / "phase03/09_Geological_Evidence_Layers_GPKG/evidence.gpkg"
-    support = (
-        evidence.parents[1]
-        / "06_Source_Materials_and_Prospectivity"
-        / ctx.data_name(
-            "Registered_Geological_Support", crs_or_param=f"EPSG{config.target_epsg}", ext="gpkg"
-        )
-    )
-    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"source": ["registered alteration"]},
-        geometry=[box(0, 0, 10, 10)],
-        crs=f"EPSG:{config.target_epsg}",
-    )
-    vector_io.write_layer(frame, support, "mapped_alteration_polygon")
-    before = support.read_bytes()
-    monkeypatch.setattr(phase, "_load_boundary_aoi", lambda _ctx: frame)
-
-    outputs = phase._ingest_configured_field_source(ctx, evidence)
-
-    assert support in outputs
-    assert support.read_bytes() == before
-    assert len(vector_io.read_layer(support, "mapped_alteration_polygon")) == 1
-
-
 def _run_real(config, register):
     ctx = _ctx(config, register)
     _prepare_source_phases(ctx)

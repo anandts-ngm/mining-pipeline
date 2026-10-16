@@ -29,11 +29,8 @@ __all__ = [
     "pxrf_lab_comparison",
     "read_heavy_mineral_journal",
     "read_soil_journal",
-    "read_stream_assay_workbook",
     "read_stream_assay_csv",
-    "read_stream_catalog",
     "read_stream_journal",
-    "is_stream_support_workbook",
 ]
 
 
@@ -158,24 +155,6 @@ _HEAVY_COLUMNS: dict[str, str] = dict(_STREAM_COLUMNS) | {"Depth (м)": "depth_m
 
 _SOIL_NUMERIC = ("easting", "northing", "elevation", "weight_kg", "depth_from", "depth_to")
 
-_STREAM_CATALOG_COLUMNS: dict[str, str] = {
-    "SampleID": "sample_id_raw",
-    "QC_Type": "qa_qc",
-    "Sampler": "sampler",
-    "Date": "date",
-    "Easting": "easting",
-    "Northing": "northing",
-    "Elevation": "elevation",
-    "Media": "media",
-    "Matrix": "sediment_type",
-    "Color": "colour",
-    "Sample \nDepth_m": "depth_m",
-    "Moisture": "moisture",
-    "Organic\nContent": "organic_content",
-    "Float_Type1": "float_type",
-    "Description": "description",
-}
-
 _CSV_JOURNAL_COLUMNS: dict[str, str] = {
     "sample_id": "sample_id_raw",
     "easting": "easting",
@@ -222,16 +201,6 @@ def _read_csv_journal(path: Path, *, media: str, columns: dict[str, str]):
     frame["sample_id"] = frame["sample_id_raw"].map(lambda value: sample_ids.normalise(str(value)))
     frame["control_kind"] = frame["qa_qc"].map(lambda value: classify_reading(value).value)
     return frame
-
-
-def is_stream_support_workbook(path: str | Path) -> bool:
-    """Select the executed stream catalogue and compiled assay table, not lookup templates."""
-
-    stem = Path(path).stem.casefold()
-    return stem in {
-        "artsat_stream_sampling_catalog",
-        "artsat_stream_sampling_assay_compiled",
-    }
 
 
 #: Depth headers that state their unit. A depth read from any other header carries no unit.
@@ -351,77 +320,6 @@ def read_stream_journal(path: str | Path):
     )
     journal["control_kind"] = journal["qa_qc"].map(lambda value: classify_reading(value).value)
     return journal
-
-
-def read_stream_catalog(path: str | Path):
-    """Read the executed stream-sediment catalogue used outside the compact field journal."""
-
-    import pandas as pd
-
-    path = Path(path)
-    try:
-        frame = pd.read_excel(path, sheet_name="Data entry form")
-    except (OSError, ValueError) as exc:
-        raise OrientationGeochemError(f"{path.name} is not a stream-sediment catalogue") from exc
-    if "SampleID" not in frame.columns:
-        raise OrientationGeochemError(f"{path.name} carries no stream sample identifier")
-    keep = [column for column in frame.columns if str(column) in _STREAM_CATALOG_COLUMNS]
-    frame = frame[keep].rename(
-        columns={column: _STREAM_CATALOG_COLUMNS[str(column)] for column in keep}
-    )
-    frame = frame.dropna(subset=["sample_id_raw"]).copy()
-    for column in _STREAM_CATALOG_COLUMNS.values():
-        if column not in frame.columns:
-            frame[column] = None
-    for column in ("easting", "northing", "elevation", "depth_m"):
-        frame[column] = pd.to_numeric(frame[column], errors="coerce")
-    frame["sample_id"] = frame["sample_id_raw"].map(lambda value: sample_ids.normalise(str(value)))
-    frame["control_kind"] = frame["qa_qc"].map(
-        lambda value: (
-            "field"
-            if str(value).strip().casefold() in {"", "original", "primary", "nan"}
-            else classify_reading(value).value
-        )
-    )
-    frame["source_workbook"] = path.name
-    return frame
-
-
-def read_stream_assay_workbook(path: str | Path):
-    """Read the compiled stream assay table without discarding its native unit columns."""
-
-    import pandas as pd
-
-    path = Path(path)
-    try:
-        frame = pd.read_excel(path)
-    except (OSError, ValueError) as exc:
-        raise OrientationGeochemError(f"{path.name} is not a stream assay workbook") from exc
-    if "SAMPLE_ID" not in frame.columns:
-        raise OrientationGeochemError(f"{path.name} carries no stream assay sample identifier")
-    analytical = [
-        column for column in frame.columns if str(column).upper().endswith(("_PPM", "_PERCENT"))
-    ]
-    if not analytical:
-        raise OrientationGeochemError(f"{path.name} carries no analytical result columns")
-    result = frame[["SAMPLE_ID", *analytical]].rename(columns={"SAMPLE_ID": "sample_id_raw"})
-    result = result.dropna(subset=["sample_id_raw"]).copy()
-    result["sample_id"] = result["sample_id_raw"].map(
-        lambda value: sample_ids.normalise(str(value))
-    )
-    renamed: dict[object, str] = {}
-    for column in analytical:
-        text = str(column)
-        element, unit = text.rsplit("_", 1)
-        renamed[column] = f"{element.title()}_{unit.casefold()}"
-    result = result.rename(columns=renamed)
-    for column in renamed.values():
-        result[column] = pd.to_numeric(result[column], errors="coerce")
-    if result["sample_id"].duplicated().any():
-        duplicate = result.loc[result["sample_id"].duplicated(), "sample_id"].iloc[0]
-        raise OrientationGeochemError(f"{path.name} repeats stream assay sample {duplicate}")
-    result["source_workbook"] = path.name
-    return result
 
 
 def read_stream_assay_csv(path: str | Path):

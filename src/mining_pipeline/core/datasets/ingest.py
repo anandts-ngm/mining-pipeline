@@ -1,7 +1,7 @@
 """Manifest-aware raw-data ingest.
 
-Per ADR 0001 the canonical raw set is pinned by Drive file ID in
-``config/raw_manifest.csv``, but the running pipeline reads from a **local**
+Per ADR 0001 the canonical raw set is pinned by Drive file ID in the area's raw manifest
+(``raw_manifest.path``), but the running pipeline reads from a **local**
 ``raw_root`` (a copy/sync of the canonical ``0. Raw Data`` archive). This module:
 
 - loads the manifest (``register filename -> ManifestEntry``),
@@ -27,7 +27,7 @@ from mining_pipeline.core.datasets.run_artifacts import canonical_relative_path
 
 @dataclass(frozen=True)
 class ManifestEntry:
-    """One row of ``config/raw_manifest.csv`` (a canonical raw input)."""
+    """One row of the area's raw manifest (a canonical raw input)."""
 
     filename: str
     drive_file_id: str

@@ -6,7 +6,6 @@ exact archived inputs. Historical context and automated interpretations never be
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from mining_pipeline.core.datasets import naming, registers
@@ -24,7 +23,6 @@ from mining_pipeline.core.datasets.source_traceability import (
     write_phase03_source_traceability,
 )
 from mining_pipeline.core.geology.evidence_ledger import EvidenceLedger, source_attributes
-from mining_pipeline.core.interpretation import field_deliveries
 from mining_pipeline.core.interpretation.deposit_models import (
     DEPOSIT_MODEL_SCORING_CRITERIA,
     DEPOSIT_MODELS,
@@ -408,9 +406,6 @@ class Phase03GeologySynthesis(Phase):
         self._build_cmcs_buffer(ctx, pdir, evidence_path, result)
         self._ingest_mineralized_points(ctx, pdir, evidence_path, result)
         self._ingest_registered_layers(ctx, pdir, evidence_path, result)
-        for output in self._ingest_configured_field_source(ctx, evidence_path):
-            if output not in result.outputs:
-                result.add_output(output)
         self._ingest_human_layers(ctx, evidence_path)
         self._validate_feature_ids(evidence_path)
         sidecar = self._write_source_attributes(evidence_path)
@@ -1024,232 +1019,6 @@ class Phase03GeologySynthesis(Phase):
                 )
         if support_written:
             result.add_output(support_path)
-
-    def _ingest_configured_field_source(
-        self, ctx: RunContext, evidence_path: Path
-    ) -> tuple[Path, ...]:
-        """Ingest an explicitly configured field campaign and retain its delivered layers."""
-
-        import geopandas as gpd
-        import pandas as pd
-
-        root = ctx.config.phase03_field_root
-        if root is None:
-            return ()
-        root = Path(root)
-        if not root.is_dir():
-            raise ValueError(f"configured Phase 03 field source does not exist: {root}")
-
-        waypoints = []
-        tracks = []
-        sources = sorted(root.rglob("*.gpx"))
-        for source in sources:
-            try:
-                layers = set(vector_io.layer_names(source))
-                if "waypoints" in layers:
-                    frame = gpd.read_file(source, layer="waypoints")
-                    if len(frame):
-                        frame["source_file"] = source.relative_to(root).as_posix()
-                        waypoints.append(frame)
-                if "tracks" in layers:
-                    frame = gpd.read_file(source, layer="tracks")
-                    if len(frame):
-                        frame["source_file"] = source.relative_to(root).as_posix()
-                        tracks.append(frame)
-            except Exception as exc:
-                raise ValueError(f"configured GPX source is unreadable: {source}: {exc}") from exc
-
-        def combine(frames):
-            if not frames:
-                return None
-            combined = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-                pd.concat(frames, ignore_index=True),
-                geometry="geometry",
-                crs=frames[0].crs,
-            )
-            combined = combined[combined.geometry.notna() & ~combined.geometry.is_empty].copy()
-            combined["_geometry_key"] = combined.geometry.to_wkb(hex=True)
-            return combined.drop_duplicates("_geometry_key").drop(columns="_geometry_key")
-
-        waypoint_frame = combine(waypoints)
-        track_frame = combine(tracks)
-
-        def append(frame, layer: str, evidence_type: str, limitation: str) -> int:
-            if frame is None or not len(frame):
-                return 0
-            fresh, _repeated = self._admit(
-                evidence_path,
-                layer,
-                self._prepare_evidence_gdf(
-                    frame.copy(),
-                    layer,
-                    target_epsg=ctx.config.target_epsg,
-                    evidence_type=evidence_type,
-                    filename="configured GPX field campaign",
-                    source_group="Phase 03 configured field source",
-                    limitation=limitation,
-                    validation_status="Executed contractor field campaign",
-                    confidence="Medium",
-                ),
-            )
-            if layer not in self._ingested_layers:
-                self._ingested_layers.append(layer)
-            return len(fresh)
-
-        route_count = append(
-            track_frame,
-            "source_material_route_line",
-            "executed field traverse",
-            "Recorded GNSS traverse; route access does not establish vehicle suitability or "
-            "seasonal safety",
-        )
-        observation_count = append(
-            waypoint_frame,
-            "source_material_observation_point",
-            "field waypoint observation",
-            "Waypoint labels are retained exactly; unlabeled or coded points require field-log "
-            "reconciliation",
-        )
-
-        occurrence_count = 0
-        if waypoint_frame is not None and "name" in waypoint_frame:
-            labels = waypoint_frame["name"].fillna("").astype(str)
-
-            def names_mineral_occurrence(value: str) -> bool:
-                tokens = set(re.sub(r"[^a-z0-9]+", " ", value.casefold()).split())
-                return bool(
-                    "au" in tokens
-                    or "occur" in tokens
-                    or "qv" in tokens
-                    or ("q" in tokens and bool(tokens & {"mag", "vein"}))
-                )
-
-            mineralized = waypoint_frame[labels.map(names_mineral_occurrence)].copy()
-            occurrence_count = append(
-                mineralized,
-                "mineral_occurrences_point",
-                "labelled mineral occurrence",
-                "Occurrence classification follows the supplied waypoint label only; commodity, "
-                "geometry and significance require field-log and assay reconciliation",
-            )
-
-        boundary = self._load_boundary_aoi(ctx)
-        delivered = field_deliveries.read_field_delivery(
-            root,
-            target_epsg=ctx.config.target_epsg,
-            boundary=boundary,
-        )
-        support_path = (
-            evidence_path.parents[1]
-            / "06_Source_Materials_and_Prospectivity"
-            / ctx.data_name(
-                "Registered_Geological_Support",
-                crs_or_param=f"EPSG{ctx.config.target_epsg}",
-                ext="gpkg",
-            )
-        )
-        # Registered geology and field deliveries share this package within one phase run.
-        support_written = support_path.is_file()
-        canonical: dict[str, list] = {}
-        mapped_alteration = []
-        mapped_geochemistry = []
-
-        for item in delivered:
-            frame = item.frame
-            if len(frame):
-                vector_io.write_layer(
-                    frame,
-                    support_path,
-                    layer=item.support_layer,
-                    mode="a" if support_written else "w",
-                )
-                support_written = True
-            role = item.evidence_role
-            if role == "mapped_alteration_polygon":
-                mapped_alteration.append(frame)
-            elif role == "mapped_geochemical_anomaly_polygon":
-                identity = field_deliveries.geochemical_identity(item.source)
-                enriched = frame.copy()
-                if identity is not None:
-                    enriched["element"], enriched["threshold"], enriched["threshold_unit"] = (
-                        identity[0],
-                        identity[1],
-                        identity[2],
-                    )
-                mapped_geochemistry.append(enriched)
-            elif role == "mixed_structure_line":
-                type_column = next(
-                    (column for column in frame.columns if str(column).casefold() == "type"),
-                    None,
-                )
-                if type_column is None:
-                    canonical.setdefault("dyke_vein_line", []).append(frame)
-                else:
-                    fault = (
-                        frame[type_column].astype(str).str.contains("fault", case=False, na=False)
-                    )
-                    canonical.setdefault("faults_structures_line", []).append(frame[fault])
-                    canonical.setdefault("dyke_vein_line", []).append(frame[~fault])
-            elif role in {name for name, _geometry, _prefix in EVIDENCE_LAYERS}:
-                canonical.setdefault(role, []).append(frame)
-
-            if item.invalid_geometries or item.null_geometries or item.clipped_features:
-                self._notes.append(
-                    f"{item.relative_path}: repaired {item.invalid_geometries} invalid, removed "
-                    f"{item.null_geometries} null, retained {item.retained_features}/"
-                    f"{item.source_features}, and clipped {item.clipped_features} feature(s) "
-                    "to the licence."
-                )
-
-        def combined(frames):
-            available = [frame for frame in frames if len(frame)]
-            if not available:
-                return None
-            return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-                pd.concat(available, ignore_index=True, sort=False),
-                geometry="geometry",
-                crs=available[0].crs,
-            )
-
-        for frames, layer_name in (
-            (mapped_alteration, "mapped_alteration_polygon"),
-            (mapped_geochemistry, "mapped_geochemical_anomaly_polygon"),
-        ):
-            merged = combined(frames)
-            if merged is None:
-                continue
-            if layer_name == _SUPPORT_ALTERATION_LAYER:
-                self._write_support_alteration(support_path, merged, appending=support_written)
-            else:
-                vector_io.write_layer(
-                    merged,
-                    support_path,
-                    layer=layer_name,
-                    mode="a" if support_written else "w",
-                )
-            support_written = True
-
-        routed_counts: dict[str, int] = {}
-        for layer, frames in sorted(canonical.items()):
-            merged = combined(frames)
-            if merged is None:
-                continue
-            routed_counts[layer] = append(
-                merged,
-                layer,
-                "executed contractor field evidence",
-                "Received contractor field/interpreted evidence; geometries repaired and clipped "
-                "to the licence; analytical and interpretive claims remain source-attributed",
-            )
-
-        self._notes.append(
-            f"Configured field source consumed {len(sources)} GPX and {len(delivered)} shapefile "
-            f"source(s): {route_count} GPX route(s), {observation_count} GPX waypoint(s), "
-            f"{occurrence_count} labelled GPX occurrence(s); canonical routing "
-            + ", ".join(f"{layer} {count}" for layer, count in routed_counts.items())
-            + "."
-        )
-        return (support_path,) if support_written else ()
 
     def _ingest_human_layers(self, ctx: RunContext, evidence_path: Path) -> None:
         """Ingest exact manifest-authorized layers; directory proximity has no authority."""

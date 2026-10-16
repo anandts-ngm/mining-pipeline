@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.ingestion import IngestFailure
 from mining_pipeline.core.geochemistry import (
     assay_lab,
@@ -209,65 +208,19 @@ class Phase08OrientationGeochem(Phase):
         self._insertion = qc_controls.insertion_rate(primaries, self._controls)
         return soil, stream, heavy
 
-    def _read_stream_support(self, ctx: RunContext, journal_stream):
-        """Use the executed stream catalogue and assays filed beside the laboratory archive."""
+    def _read_stream_support(self, ctx: RunContext, stream):
+        """Join the laboratory results filed beside the archive to the journal's stream samples."""
 
         import pandas as pd
 
         root = ctx.config.phase08_geochem_root
         if root is None or not Path(root).is_dir():
-            if journal_stream.empty:
-                self._notes.append("No executed stream-sediment register was resolved.")
-            return journal_stream, None
-        candidates = sorted(
-            path
-            for path in Path(root).rglob("*.xlsx")
-            if path.is_file() and orientation_geochem.is_stream_support_workbook(path)
-        )
-        by_kind: dict[str, dict[str, Path]] = {"catalog": {}, "assay": {}}
-        for path in candidates:
-            kind = "assay" if "assay_compiled" in path.stem.casefold() else "catalog"
-            digest = sha256_file(path)
-            by_kind[kind].setdefault(digest, path)
-        for kind, versions in by_kind.items():
-            if len(versions) > 1:
-                names = "; ".join(str(path) for path in versions.values())
-                raise Phase08DataError(
-                    f"byte-different stream {kind} workbooks require reconciliation: {names}"
-                )
-
-        stream = journal_stream
-        catalog_path = next(iter(by_kind["catalog"].values()), None)
-        if catalog_path is not None:
-            catalog = orientation_geochem.read_stream_catalog(catalog_path)
             if stream.empty:
-                stream = catalog
-            else:
-                combined = pd.concat([stream, catalog], ignore_index=True, sort=False)
-                conflicts = combined.groupby("sample_id")[["easting", "northing"]].nunique(
-                    dropna=True
-                )
-                if bool((conflicts > 1).any(axis=None)):
-                    sample = conflicts[(conflicts > 1).any(axis=1)].index[0]
-                    raise Phase08DataError(
-                        f"stream sample {sample} has conflicting catalogue coordinates"
-                    )
-                stream = combined.drop_duplicates("sample_id", keep="first")
-            self._notes.append(
-                f"executed stream catalogue ingested: {len(catalog)} sample location(s) from "
-                f"{catalog_path.name}; byte-identical archive copies collapsed."
-            )
+                self._notes.append("No executed stream-sediment register was resolved.")
+            return stream, None
 
         assay = None
-        assay_path = next(iter(by_kind["assay"].values()), None)
-        if assay_path is not None:
-            assay = orientation_geochem.read_stream_assay_workbook(assay_path)
-            self._stream_assayed = int(assay["sample_id"].isin(set(stream["sample_id"])).sum())
-            self._notes.append(
-                f"stream assay workbook ingested: {self._stream_assayed} of {len(stream)} "
-                f"registered sample(s) carry analytical results."
-            )
-        elif (
+        if (
             ctx.config.phase08_journal_root is not None
             and ctx.config.phase08_journal_root.suffix.casefold() == ".csv"
         ):
@@ -618,9 +571,7 @@ class Phase08OrientationGeochem(Phase):
 
         located = merged[merged["easting"].notna() & merged["northing"].notna()].copy()
         if located.empty:
-            self._notes.append(
-                "The stream catalogue has no usable coordinates; its register is tabular only."
-            )
+            self._notes.append("The stream register has no usable coordinates; it is tabular only.")
             return [workbook_path], None
         frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             located,

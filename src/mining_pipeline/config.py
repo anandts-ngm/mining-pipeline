@@ -229,9 +229,6 @@ class PathsConfig(BaseModel):
     #: project at whichever area was configured last. A project that states its own absolute source
     #: here owns it; a project that says nothing keeps the environment behaviour unchanged.
     raw_archive: Path | None = None
-    #: Acquired historical/recon GPX or GIS field material used by Phase 03 for source-material
-    #: observations, executed routes, and explicitly labelled mineral occurrences.
-    phase03_field_source: Path | None = None
     #: A terrain delivery of the drone photogrammetry pipeline: the folder holding its
     #: ``terrain_manifest.json``. Phase 05 adopts those products; it processes no drone data.
     phase05_source: Path | None = None
@@ -611,12 +608,6 @@ class ProjectConfig(BaseModel):
         return Path(value).expanduser() if value else None
 
     @property
-    def phase03_field_root(self) -> Path | None:
-        if self.paths.phase03_field_source is None:
-            return None
-        return Path(self.paths.phase03_field_source).expanduser()
-
-    @property
     def phase06_capture_root(self) -> Path | None:
         """The QField archive set selected for Phase 06."""
 
@@ -989,7 +980,7 @@ def _load_local_overlay(path: Path) -> dict[str, object]:
 
 
 def load_config(
-    config_path: Path | str = "config/areas/buduunkhad.json",
+    config_path: Path | str = "config/areas/nergui_undur.json",
     *,
     local_config_path: Path | str | None = None,
 ) -> ProjectConfig:

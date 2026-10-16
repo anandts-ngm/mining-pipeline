@@ -25,6 +25,9 @@ from typing import Any, cast
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+#: The Buduunkhad area is the synthetic suite's reference project. Its config and register are
+#: test data, laid out as a repository's ``config/`` directory so relative paths resolve the same.
+BUDUUNKHAD_CONFIG_DIR = REPO_ROOT / "tests" / "fixtures" / "buduunkhad" / "config"
 
 
 class UnexpectedNetworkAccess(RuntimeError):
@@ -265,7 +268,6 @@ def make_boundary_kmz(path: Path) -> Path:
 #: silently reads a real archive is not testing the pipeline, it is testing this laptop.
 _MACHINE_SPECIFIC_PATH_KEYS = (
     "raw_archive",
-    "phase03_field_source",
     "phase05_source",
     "phase05_imagery",
     "phase06_capture_source",
@@ -324,7 +326,7 @@ def _copy_area_config_without_machine_paths(source: Path, destination: Path) -> 
 
 @pytest.fixture
 def project():
-    """A temp project: real config + register copied in, paths rooted at a short dir."""
+    """A temp project: the Buduunkhad fixture config + register copied in, rooted at a short dir."""
     from mining_pipeline.config import load_config, load_register
 
     work = _short_workdir()
@@ -334,10 +336,10 @@ def project():
     # Mirrors the repository layout: area configs live under config/areas/, and paths inside them
     # resolve against the directory holding config/, not against a fixed number of parents.
     _copy_area_config_without_machine_paths(
-        REPO_ROOT / "config" / "areas" / "buduunkhad.json", area_dir / "buduunkhad.json"
+        BUDUUNKHAD_CONFIG_DIR / "areas" / "buduunkhad.json", area_dir / "buduunkhad.json"
     )
-    shutil.copy(REPO_ROOT / "config" / "input_register.csv", cfg_dir / "input_register.csv")
-    shutil.copy(REPO_ROOT / "config" / "raw_manifest.csv", cfg_dir / "raw_manifest.csv")
+    shutil.copy(BUDUUNKHAD_CONFIG_DIR / "input_register.csv", cfg_dir / "input_register.csv")
+    shutil.copy(BUDUUNKHAD_CONFIG_DIR / "raw_manifest.csv", cfg_dir / "raw_manifest.csv")
 
     config = load_config(area_dir / "buduunkhad.json")
     _assert_writes_stay_inside(config, work)
