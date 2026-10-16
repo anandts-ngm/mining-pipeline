@@ -481,7 +481,6 @@ class OperationPhase(Phase):
             *(
                 ("mining_pipeline.core.magnetics.processing",)
                 if operation.id.startswith("magnetics.")
-                or operation.id == "interpretation.sample-targets"
                 else ()
             ),
             *{
@@ -494,7 +493,6 @@ class OperationPhase(Phase):
                 "pxrf.process": ("mining_pipeline.products.pxrf",),
                 "terrain.process": ("mining_pipeline.products.terrain",),
                 "remote-sensing.review": ("mining_pipeline.products.qgis_project",),
-                "interpretation.scene": ("mining_pipeline.products.magnetic_scene",),
                 "evidence.import-local-layer": (
                     "mining_pipeline.engine.storage.evidence_manifest",
                 ),
@@ -506,7 +504,6 @@ class OperationPhase(Phase):
         self._cloned: dict[Path, tuple[int, int]] = {}
         self._result_facts: object = None
         self.sealed_run_inputs: dict[str, dict] = {}
-        self.support_limitation: str | None = None
         self.historical_sources = None
 
     def bind_context(self, config, register):
@@ -532,30 +529,13 @@ class OperationPhase(Phase):
                 else config.phase11_magnetic_roots
             )
             self.inputs.setdefault("source_roots", list(roots))
-        if identifier in {
-            "magnetics.process",
-            "interpretation.sample-targets",
-            "interpretation.scene",
-        } and any(
-            key in self.operation.input_keys and key not in self.inputs
-            for key in ("boundary", "dem")
-        ):
-            try:
+        if identifier == "magnetics.process":
+            if any(key not in self.inputs for key in ("boundary", "dem")):
                 boundary, dem = _module(
                     "core.magnetics.processing"
                 ).resolve_registered_support_paths(config, register)
-            except Exception as exc:
-                if identifier != "interpretation.scene":
-                    raise
-                # The scene remains readable without a boundary outline; the omission is
-                # recorded in its facts rather than hidden.
-                boundary, dem = None, None
-                self.support_limitation = f"Registered licence boundary unavailable: {exc}"
-            if "boundary" in self.operation.input_keys:
                 self.inputs.setdefault("boundary", boundary)
-            if "dem" in self.operation.input_keys:
                 self.inputs.setdefault("dem", dem)
-        if identifier == "magnetics.process":
             self.historical_sources = _module(
                 "core.drilling.historical_workings"
             ).configured_historical_sources(config)
@@ -1202,21 +1182,6 @@ def _execute(operation, ctx, output):
             location_sources=operation.paths("location_sources"),
             **params,
         )
-    if identifier == "interpretation.sample-targets":
-        values = {
-            key: operation.path(key, optional=True)
-            for key in ("magnetic_raster", "magnetic_bodies", "ferric_polygons", "sample_points")
-        }
-        return function(
-            output,
-            data_prefix=cfg.data_prefix,
-            target_epsg=cfg.target_epsg,
-            boundary=_boundary(operation),
-            ferric_support=operation.paths("ferric_support"),
-            magnetic_support=operation.paths("magnetic_support"),
-            **values,
-            **params,
-        )
     if identifier == "interpretation.prospect-ranking":
         supporting = []
         for record in operation.inputs.get("supporting_records", []):
@@ -1336,63 +1301,5 @@ def _execute(operation, ctx, output):
             "qualification": "Measured ground-control residuals; the record implies no "
             "acceptance or review of the georeferenced map.",
             "limitations": list(record.limitations),
-        }
-    if identifier == "interpretation.scene":
-        boundary = _boundary(operation) if operation.path("boundary", optional=True) else None
-        scene = function(
-            output,
-            cfg.data_prefix,
-            project_name=cfg.project.name,
-            run_id=ctx.run_id,
-            target_epsg=cfg.target_epsg,
-            inversion_dir=operation.path("inversion", optional=True),
-            targets=operation.path("targets", optional=True),
-            sample_points=operation.path("samples", optional=True),
-            ferric_anomalies=operation.path("ferric", optional=True),
-            magnetic_bodies=operation.path("magnetic_bodies", optional=True),
-            dtm=operation.path("dtm", optional=True),
-            dsm=operation.path("dsm", optional=True),
-            terrain=operation.path("terrain", optional=True),
-            preview_dir=operation.path("previews", optional=True),
-            master_dir=operation.path("masters", optional=True),
-            boundary=boundary,
-            **params,
-        )
-        limitations = [operation.support_limitation] if operation.support_limitation else []
-        if not scene.terrain_sources:
-            limitations.append("No terrain source resolved; the page draws a flat sheet.")
-        return {
-            **cast(dict[str, Any], _facts(scene)),
-            "qualification": "Interpreted display: body surfaces keep their recorded model "
-            "qualification and the page does not establish geological uniqueness or grade.",
-            "limitations": limitations,
-        }
-    if identifier == "interpretation.qgis":
-        project = function(
-            output / f"{cfg.data_prefix}_Targeting_Master.qgz",
-            title=f"{cfg.project.name} - rock-chip targeting",
-            target_epsg=cfg.target_epsg,
-            targets=operation.path("targets", optional=True),
-            sample_points=operation.path("samples", optional=True),
-            ferric_anomalies=operation.path("ferric", optional=True),
-            magnetic_bodies=operation.path("magnetic_bodies", optional=True),
-            magnetic_bodies_3d=operation.path("magnetic_bodies_3d", optional=True),
-            magnetic_voxels_3d=operation.path("magnetic_voxels_3d", optional=True),
-            magnetic_amplitude=operation.path("magnetic_amplitude", optional=True),
-            residual_tmi=operation.path("residual_tmi", optional=True),
-            euler_solutions=operation.path("euler", optional=True),
-            terrain=operation.path("terrain", optional=True),
-            drone_hillshade=operation.path("hillshade", optional=True),
-            orthomosaic=operation.path("ortho", optional=True),
-            orthomosaic_detail=operation.path("ortho_detail", optional=True),
-            block_coverage=operation.path("coverage", optional=True),
-            boundary=operation.path("boundary", optional=True),
-            **params,
-        )
-        return {
-            **cast(dict[str, Any], _facts(project)),
-            "qualification": "Presentation project: layers reference the declared source "
-            "files and carry their own qualifications; nothing was recomputed.",
-            "limitations": [f"{name} was not supplied and is absent." for name in project.missing],
         }
     raise ValueError(f"operation adapter is missing: {identifier}")

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -11,10 +10,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 from PIL import Image
-from rasterio.transform import from_origin
 from shapely.geometry import Point, box
-
-from tests.helpers.rasters import write_raster as _write_test_raster
 
 EPSG = 32646
 
@@ -25,59 +21,6 @@ def _frame(records=None, *, geometry=None, crs=EPSG) -> gpd.GeoDataFrame:
 
 def _limitations(result) -> list[str]:
     return cast(list[str], result.facts["limitations"])
-
-
-# --------------------------------------------------------------------------------------------- #
-# Rock-chip sampling targets
-# --------------------------------------------------------------------------------------------- #
-
-
-def test_sample_targets_call_agreement_heuristic_and_every_marker_a_place_to_sample(tmp_path):
-    from mining_pipeline.core.interpretation import sample_targets
-
-    left, top, cell, size = 450_000.0, 5_101_000.0, 25.0, 40
-    # Measurement noise gives the background a spread on which a fence can be set.
-    values = np.random.default_rng(7).normal(1.0, 0.05, (size, size)).astype("float32")
-    values[9:12, 9:12] = 50.0
-    magnetic = tmp_path / "mag.tif"
-    _write_test_raster(
-        magnetic,
-        width=size,
-        height=size,
-        count=1,
-        dtype="float32",
-        crs=f"EPSG:{EPSG}",
-        transform=from_origin(left, top, cell, cell),
-        nodata=-9999.0,
-        values=values,
-        indexes=1,
-    )
-    corner = (left + 10 * cell, top - 12 * cell)
-    ferric = tmp_path / "ferric.gpkg"
-    _frame(
-        {"ferric_index_max": [0.4]},
-        geometry=[box(corner[0], corner[1], corner[0] + 2 * cell, corner[1] + 2 * cell)],
-    ).to_file(ferric, layer="ferric_oxide_anomaly")
-
-    result = sample_targets.write_sample_targets(
-        tmp_path / "out",
-        data_prefix="T",
-        target_epsg=EPSG,
-        magnetic_raster=magnetic,
-        ferric_polygons=ferric,
-        cell_m=cell,
-    )
-
-    assert len(result.table)
-    assert "independent" not in result.metadata["ranking"]
-    qualifications = " ".join(result.metadata["qualifications"])
-    assert "heuristic" in qualifications
-    assert "shared geology" in qualifications and "acquisition" in qualifications
-    assert "place to sample, not a result" in qualifications
-    published = gpd.read_file(tmp_path / "out" / "T_Rock_Chip_Targets.gpkg")
-    assert published["qualification"].str.contains("place to sample, not a result").all()
-    recorded = json.loads((tmp_path / "out" / "T_Rock_Chip_Targets.json").read_text())
-    assert recorded["qualifications"] == result.metadata["qualifications"]
 
 
 # --------------------------------------------------------------------------------------------- #

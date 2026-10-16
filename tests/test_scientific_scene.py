@@ -298,10 +298,8 @@ def test_scene_rejects_declared_crs_and_qualification_disagreement():
     assert scene.payload["nodes"][0]["planning_excluded"] is True
 
 
-def test_display_terrain_retains_interpolation_and_outside_coverage(tmp_path):
+def test_registered_terrain_marks_masked_cells_as_display_fallback(tmp_path):
     from rasterio.transform import from_origin
-
-    from mining_pipeline.products.target_scene import terrain_sampler
 
     path = tmp_path / "terrain.tif"
     values = np.full((10, 10), 150, dtype="float32")
@@ -318,15 +316,6 @@ def test_display_terrain_retains_interpolation_and_outside_coverage(tmp_path):
         values=values,
         indexes=1,
     )
-    sample, _ = terrain_sampler(
-        [("test", path)], (0, 0, 100, 100), target_epsg=32646, max_side=10, fill_distance_m=30
-    )
-    metadata = sample.sample_metadata(np.array([5, 50, 110]), np.array([95, 50, 50]))
-    assert metadata["observed_valid"].tolist() == [True, False, False]
-    assert metadata["derived_interpolated"].tolist() == [False, True, False]
-    assert metadata["source_index"].tolist() == [0, 0, -1]
-    assert metadata["elevation"][:2].tolist() == [150, 150]
-    assert np.isnan(metadata["elevation"][2])
     registered = bodies.terrain_sampler(path, epsg=32646, fallback_elevation=200)
     assert registered(np.array([50, 110]), np.array([50, 50])).tolist() == [200, 200]
     grid = bodies.terrain_grid(registered, (0, 0, 100, 100), cells=11)
@@ -419,29 +408,6 @@ def test_processed_reference_retains_source_coordinates_and_cell_mapping(tmp_pat
     body["scientific_metadata"]["processing_crs"] = 32648
     with pytest.raises(ValueError, match="coordinate systems differ"):
         ScientificScene.from_portable(adapter.scene.payload | {"bodies": [body]})
-
-
-def test_display_terrain_preserves_dataset_mask_without_nodata_sentinel(tmp_path):
-    from rasterio.transform import from_origin
-
-    from mining_pipeline.products.target_scene import terrain_sampler
-
-    path = tmp_path / "masked.tif"
-    mask = np.full((10, 10), 255, dtype="uint8")
-    mask[4:6, 4:6] = 0
-    _write_test_raster(
-        path,
-        np.full((10, 10), 150, dtype="float32"),
-        crs="EPSG:32646",
-        transform=from_origin(0, 100, 10, 10),
-        mask=mask,
-    )
-    sample, _ = terrain_sampler(
-        [("masked", path)], (0, 0, 100, 100), target_epsg=32646, max_side=10, fill_distance_m=0
-    )
-    metadata = sample.sample_metadata(np.array([5, 50]), np.array([95, 50]))
-    assert metadata["observed_valid"].tolist() == [True, False]
-    assert np.isnan(metadata["elevation"][1])
 
 
 def test_scene_validates_inline_canonical_contract_and_retains_fingerprint(tmp_path):
@@ -601,105 +567,6 @@ def test_scene_canonical_exclusion_overrides_body_eligibility_without_losing_sou
     assert body["dataset_manifest_fingerprint"] == contract.fingerprint()
     assert scene.payload["nodes"][0]["model_qualification"] == original
     assert ScientificScene.from_portable(scene.payload).payload == scene.payload
-
-
-@pytest.mark.parametrize("declared", [False, True])
-def test_display_terrain_source_unit_datum_and_calibration_are_not_invented(tmp_path, declared):
-    from rasterio.transform import from_origin
-
-    from mining_pipeline.products.target_scene import terrain_sampler
-
-    path = tmp_path / "metadata.tif"
-    declarations = (
-        {
-            "units": "m",
-            "scales": (0.5,),
-            "offsets": (100.0,),
-            "tags": {"vertical_datum": "local surveyed datum"},
-        }
-        if declared
-        else {}
-    )
-    _write_test_raster(
-        path,
-        np.full((4, 4), 150, dtype="float32"),
-        crs="EPSG:32646",
-        transform=from_origin(0, 40, 10, 10),
-        **declarations,
-    )
-    sampler, _ = terrain_sampler(
-        [("metadata", path)], (0, 0, 40, 40), target_epsg=32646, max_side=4, fill_distance_m=0
-    )
-    metadata = sampler.source_metadata[0]
-    assert metadata["unit"] == ("m" if declared else None)
-    assert metadata["vertical_datum"] == ("local surveyed datum" if declared else None)
-    assert metadata["source_scale"] == (0.5 if declared else 1)
-    assert metadata["source_offset"] == (100 if declared else 0)
-    if not declared:
-        assert (
-            metadata["display_unit_assumption"]
-            == "Undeclared elevation unit treated as metres for legacy display only; no physical unit declaration."
-        )
-
-
-def test_display_terrain_applies_calibration_and_explicit_mask_over_nodata_zero(tmp_path):
-    from rasterio.transform import from_origin
-
-    from mining_pipeline.products.target_scene import terrain_sampler
-
-    path = tmp_path / "physical.tif"
-    values = np.full((4, 4), 150, dtype="float32")
-    values[0, 0] = 0
-    mask = np.full((4, 4), 255, dtype="uint8")
-    mask[3, 3] = 0
-    _write_test_raster(
-        path,
-        values,
-        crs="EPSG:32646",
-        transform=from_origin(0, 40, 10, 10),
-        nodata=0,
-        mask=mask,
-        scales=(0.5,),
-        offsets=(100.0,),
-        units="m",
-    )
-    sample, _ = terrain_sampler(
-        [("physical", path)], (0, 0, 40, 40), target_epsg=32646, max_side=4, fill_distance_m=0
-    )
-    result = sample.sample_metadata(np.array([5.0, 15.0, 35.0]), np.array([35.0, 35.0, 5.0]))
-    assert result["observed_valid"].tolist() == [True, True, False]
-    np.testing.assert_allclose(result["elevation"][:2], [100.0, 175.0])
-    assert np.isnan(result["elevation"][2])
-
-
-def test_display_terrain_retains_tag_declared_feet_and_converts_calibrated_height(tmp_path):
-    from rasterio.transform import from_origin
-
-    from mining_pipeline.products.target_scene import terrain_sampler
-
-    path = tmp_path / "tagged.tif"
-    _write_test_raster(
-        path,
-        np.full((4, 4), 150, dtype="float32"),
-        crs="EPSG:32646",
-        transform=from_origin(0, 40, 10, 10),
-        scales=(0.5,),
-        offsets=(100.0,),
-        band_tags={1: {"elevation_unit": "ft", "vertical_datum": "surveyed test datum"}},
-    )
-    sampler, _ = terrain_sampler(
-        [("tagged", path)], (0, 0, 40, 40), target_epsg=32646, max_side=4, fill_distance_m=0
-    )
-    metadata = sampler.source_metadata[0]
-    assert metadata["unit"] == "ft"
-    assert metadata["vertical_datum"] == "surveyed test datum"
-    assert metadata["display_unit_assumption"] is None
-    assert metadata["display_elevation_unit"] == "m"
-    np.testing.assert_allclose(sampler([5], [35]), [53.34], atol=1e-5)
-    contract = json.loads(metadata["source_contract"])
-    assert contract["scales"] == [0.5]
-    assert contract["offsets"] == [100.0]
-    assert contract["metadata"]["1"][""]["elevation_unit"] == "ft"
 
 
 def _native_canonical_manifest(path, source_unit):

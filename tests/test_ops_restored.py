@@ -1,20 +1,17 @@
-"""Restored scene, QGIS, IP report and georeference operations."""
+"""Restored IP report and georeference operations."""
 
 from __future__ import annotations
 
 import json
 import math
 
-import geopandas as gpd
 import pytest
-from shapely.geometry import Point
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.core.spatial.georeference import load_georeference_record
 from mining_pipeline.engine.workflows.operations import resolve_operation
 from mining_pipeline.phases.base import RunContext
-from tests.helpers.rasters import write_raster as _write_test_raster
 
 
 def _operation(work, identifier, document, cfg, register):
@@ -27,87 +24,6 @@ def _operation(work, identifier, document, cfg, register):
 
 def _context(cfg, register, operation, run_id="restored"):
     return RunContext(cfg, register, run_id, run_isolated=True, active_phase_id=operation.id)
-
-
-def _targets(work, epsg):
-    path = work / "targets.gpkg"
-    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"rank": [1, 2], "rationale": ["Cu in rock chips", "Magnetic edge"]},
-        geometry=[Point(314000, 5096000), Point(314200, 5096100)],
-        crs=f"EPSG:{epsg}",
-    ).to_file(path, layer="rock_chip_target", driver="GPKG")
-    return path
-
-
-def _preview_drape(work, epsg):
-    import numpy as np
-    from PIL import Image
-    from rasterio.transform import from_origin
-
-    previews, masters = work / "previews", work / "masters"
-    previews.mkdir()
-    masters.mkdir()
-    Image.new("RGB", (10, 10), (150, 90, 40)).save(previews / "B01_preview.jpg")
-    _write_test_raster(
-        masters / "B01_ORTHO_MASTER.tif",
-        width=10,
-        height=10,
-        count=3,
-        dtype="uint8",
-        crs=f"EPSG:{epsg}",
-        transform=from_origin(313900, 5096200, 50, 50),
-        values=np.full((3, 10, 10), 100, dtype="uint8"),
-    )
-    return previews, masters
-
-
-def test_scene_operation_writes_page_and_records_terrain_limitation(project):
-    cfg, register, work = project
-    targets = _targets(work, cfg.target_epsg)
-    previews, masters = _preview_drape(work, cfg.target_epsg)
-    operation = _operation(
-        work,
-        "interpretation.scene",
-        {
-            "inputs": {
-                "targets": str(targets),
-                "previews": str(previews),
-                "masters": str(masters),
-                "boundary": None,
-            }
-        },
-        cfg,
-        register,
-    )
-    ctx = _context(cfg, register, operation)
-    result = operation.run(ctx)
-
-    output = ctx.phase_dir(operation.id) / "scientific"
-    assert list(output.glob("*.html"))
-    facts = result.facts["result"]
-    assert facts["overlays"] == ["Rock-chip targets"]
-    assert any("flat sheet" in item for item in facts["limitations"])
-    assert operation.qaqc(ctx).passed
-
-
-def test_qgis_operation_references_declared_layers_and_records_omissions(project):
-    from mining_pipeline.products.qgis_project import read_qgz_layers
-
-    cfg, register, work = project
-    targets = _targets(work, cfg.target_epsg)
-    operation = _operation(
-        work, "interpretation.qgis", {"inputs": {"targets": str(targets)}}, cfg, register
-    )
-    ctx = _context(cfg, register, operation)
-    result = operation.run(ctx)
-
-    project_path = next((ctx.phase_dir(operation.id) / "scientific").glob("*.qgz"))
-    sources = [layer["datasource"] for layer in read_qgz_layers(project_path)]
-    assert any("targets.gpkg" in source for source in sources)
-    facts = result.facts["result"]
-    assert facts["layers"] and "Sample element points" not in facts["layers"]
-    assert facts["limitations"]
-    assert operation.qaqc(ctx).passed
 
 
 def test_georeference_record_operation_measures_residuals_with_actor(project):

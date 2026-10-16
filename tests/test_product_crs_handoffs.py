@@ -7,17 +7,13 @@ import sqlite3
 import zipfile
 from xml.etree import ElementTree as ET
 
-import numpy as np
 import pytest
-from PIL import Image
 from pyproj import CRS
 from pyproj.exceptions import ProjError
-from rasterio.transform import Affine, from_origin
 from shapely.geometry import Polygon
 
 from mining_pipeline.core.spatial import vector_io
-from mining_pipeline.products import qgis_project, target_scene
-from tests.helpers.rasters import write_raster as _write_test_raster
+from mining_pipeline.products import qgis_project
 
 
 def _polygon_package(path, *, crs="EPSG:4326", coordinates=None):
@@ -276,115 +272,6 @@ def test_public_defined_engineering_crs_retains_metres_and_rejects_unknown_trans
             initial_extent=extent,
         )
     assert project.read_bytes() == original
-
-
-def _preview_pair(root, block="block", *, crs="EPSG:32646", transform=None):
-    masters, previews = root / "masters", root / "previews"
-    masters.mkdir(exist_ok=True)
-    previews.mkdir(exist_ok=True)
-    _write_test_raster(
-        masters / f"{block}_ORTHO_MASTER.tif",
-        width=32,
-        height=32,
-        count=3,
-        dtype="uint8",
-        crs=crs,
-        transform=transform or from_origin(500000, 5094000, 4, 4),
-        values=np.full((3, 32, 32), 128, dtype="uint8"),
-    )
-    tile = np.full((32, 32, 3), (190, 130, 70), dtype="uint8")
-    tile[:2] = 255
-    Image.fromarray(tile).save(previews / f"{block}_preview.jpg", quality=95)
-    return previews, masters
-
-
-@pytest.mark.parametrize(
-    "mode", ["different_crs", "missing_crs", "rotated", "flipped", "mixed_crs"]
-)
-def test_public_preview_drape_rejects_unplaceable_master(tmp_path, mode):
-    kwargs = {}
-    if mode == "different_crs":
-        kwargs = {"crs": "EPSG:4326", "transform": from_origin(92.99, 46.01, 0.000625, 0.000625)}
-    elif mode == "missing_crs":
-        kwargs = {"crs": None}
-    elif mode == "rotated":
-        kwargs = {"transform": from_origin(500000, 5094000, 4, 4) * Affine.rotation(17)}
-    elif mode == "flipped":
-        kwargs = {"transform": Affine(-4, 0, 500128, 0, -4, 5094000)}
-    previews, masters = _preview_pair(tmp_path, **kwargs)
-    if mode == "mixed_crs":
-        _preview_pair(tmp_path, "other", crs="EPSG:32647")
-
-    with pytest.raises(ValueError, match="CRS|georeferencing|north-up"):
-        target_scene.preview_drape(previews, masters, long_edge=32, target_epsg=32646)
-
-
-@pytest.mark.parametrize("target_epsg", [None, 32646])
-@pytest.mark.parametrize("bad_kind", ["different_crs", "missing_crs", "rotated", "flipped"])
-def test_public_preview_aspect_mismatch_cannot_bind_retained_crs(tmp_path, target_epsg, bad_kind):
-    kwargs = {}
-    if bad_kind == "different_crs":
-        kwargs = {"crs": "EPSG:4326", "transform": from_origin(92.99, 46.01, 0.000625, 0.000625)}
-    elif bad_kind == "missing_crs":
-        kwargs = {"crs": None}
-    elif bad_kind == "rotated":
-        kwargs = {"transform": from_origin(500000, 5094000, 4, 4) * Affine.rotation(17)}
-    elif bad_kind == "flipped":
-        kwargs = {"transform": Affine(-4, 0, 500128, 0, -4, 5094000)}
-    previews, masters = _preview_pair(tmp_path, "A_bad", **kwargs)
-    Image.new("RGB", (16, 32), (190, 130, 70)).save(previews / "A_bad_preview.jpg")
-    _preview_pair(tmp_path, "B_good")
-    original_sources = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
-
-    built = target_scene.preview_drape(previews, masters, long_edge=32, target_epsg=target_epsg)
-
-    assert isinstance(built, tuple) and len(built) == 3
-    rgb, extent, skipped = built
-    assert rgb.shape == (32, 32, 3)
-    assert extent == (500000, 5093872, 500128, 5094000)
-    assert CRS.from_wkt(extent.crs_wkt).to_epsg() == 32646
-    assert skipped == ("A_bad_preview.jpg",)
-    assert all(path.read_bytes() == original for path, original in original_sources.items())
-
-
-def test_public_scene_rejects_degree_drape_before_html_output(tmp_path, monkeypatch):
-    previews, masters = _preview_pair(
-        tmp_path, crs="EPSG:4326", transform=from_origin(92.99, 46.01, 0.000625, 0.000625)
-    )
-    from mining_pipeline.products import magnetic_scene
-
-    written = []
-
-    def write_html(output, prefix, **kwargs):
-        written.append(kwargs)
-        path = output / f"{prefix}.html"
-        path.write_text("scene", encoding="utf-8")
-        return path
-
-    monkeypatch.setattr(magnetic_scene, "write_scene_html", write_html)
-    with pytest.raises(ValueError, match="CRS"):
-        target_scene.write_target_scene(
-            tmp_path / "scene",
-            "Observed",
-            project_name="Observed",
-            run_id="fixture",
-            target_epsg=32646,
-            preview_dir=previews,
-            master_dir=masters,
-        )
-    assert not written
-    assert not list((tmp_path / "scene").glob("*.html"))
-
-
-def test_matching_preview_preserves_three_tuple_and_bound_crs(tmp_path):
-    previews, masters = _preview_pair(tmp_path)
-    built = target_scene.preview_drape(previews, masters, long_edge=32)
-    assert isinstance(built, tuple) and len(built) == 3
-    rgb, extent, skipped = built
-    assert rgb.shape == (32, 32, 3)
-    assert extent == (500000, 5093872, 500128, 5094000)
-    assert skipped == ()
-    assert CRS.from_wkt(extent.crs_wkt).to_epsg() == 32646
 
 
 def test_geopackage_attribute_table_does_not_acquire_a_spatial_extent(tmp_path):
