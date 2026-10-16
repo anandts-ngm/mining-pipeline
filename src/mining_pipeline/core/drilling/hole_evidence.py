@@ -92,7 +92,7 @@ def read_hole_evidence(
     import geopandas as gpd
 
     from mining_pipeline.core.drilling.drillholes import composites
-    from mining_pipeline.core.drilling.historical_workings import read_register
+    from mining_pipeline.core.drilling.normalization import read_register
     from mining_pipeline.core.drilling.register_readers import (
         hole_number,
         read_collar_sheet,

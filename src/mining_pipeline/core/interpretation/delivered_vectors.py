@@ -115,7 +115,6 @@ def discover_delivered_vectors(root) -> tuple[Path, ...]:
     once.
     """
 
-    from mining_pipeline.core.drilling import historical_workings
     from mining_pipeline.core.magnetics.acquisition import as_roots
 
     found: list[Path] = []
@@ -136,10 +135,6 @@ def discover_delivered_vectors(root) -> tuple[Path, ...]:
             if len(relative.parts) - 1 > _INTERPRETATION_MAX_DEPTH and not any(
                 token in text for token in _INTERPRETATION_PATH_TOKENS
             ):
-                continue
-            # A package of historical collars is read by the workings module, not drawn
-            # as anonymous delivered outlines.
-            if historical_workings.is_workings_package(path):
                 continue
             digest = sha256_file(path)
             if digest in digests:

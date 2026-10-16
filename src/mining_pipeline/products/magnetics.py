@@ -696,7 +696,6 @@ def write_qgis(
     layers = styled_layers
     layers.extend(_ip_qgis_layers(path, output_dir, prefix, output_profile=profile))
     layers.extend(_delivered_qgis_layers(path, output_dir, prefix))
-    layers.extend(_historical_qgis_layers(path, output_dir, prefix))
     layers.extend(_geomodel_qgis_layers(path, output_dir, prefix))
     if technical:
         layers.extend(_euler_qgis_layers(path, output_dir, prefix))
@@ -794,7 +793,6 @@ IP_GROUP = "Acquired IP"
 DELIVERED_GROUP = "Delivered interpretation"
 EULER_GROUP = "Euler depth solutions (independent of the inversion)"
 SECTIONS_GROUP = "Model sections"
-HISTORICAL_COLOUR = "120,10,90,255"
 IP_INVERSION_GROUP = "IP inversion (SimPEG 2.5-D, pipeline)"
 GEOMODEL_GROUP = "Geological model (GemPy, pipeline)"
 
@@ -1075,67 +1073,6 @@ def _ip_3d_qgis_layers_in_collection(project_path, base, prefix):
         },
     }
     return tuple(_entries(_package_entries(project_path, package, IP_3D_GROUP, styles)))
-
-
-def _historical_qgis_layers(project_path: Path, output_dir, prefix: str):
-    """Historical collars, traces, trenches, pits, the drill profile and the report maps.
-
-    One group named after the report, so a reader toggles the whole of the previous
-    exploration at once; the maps open unticked because they cover the field images.
-    """
-
-    from mining_pipeline.core.drilling import historical_workings
-
-    support = historical_workings.load_historical_workings(Path(output_dir), prefix)
-    if support is None or support.geopackage is None:
-        return ()
-    group = support.title
-    styles = {
-        historical_workings.COLLAR_LAYER: {
-            "name": "Historical drill hole (collar)",
-            "symbol": qgis_project.point_symbol(HISTORICAL_COLOUR, 2.6),
-            "map_tip": (
-                '[% "label" %] ([% "hole_id" %]): [% "depth_m" %] m, '
-                '[% "year" %]; [% "profile" %] [% "picket" %]; '
-                '[% "lithology_intervals" %] intervals, [% "samples" %] samples; '
-                'peak [% "grade_summary" %]; position: [% "position_basis" %]'
-            ),
-        },
-        historical_workings.TRACE_LAYER: {
-            "name": "Historical drill hole (trace, vertical)",
-            "symbol": qgis_project.line_symbol(HISTORICAL_COLOUR, 0.9),
-            "map_tip": '[% "label" %]: [% "depth_m" %] m',
-        },
-        historical_workings.TRENCH_LAYER: {
-            "name": "Historical trench",
-            "symbol": qgis_project.polygon_outline("190,115,25,255", 0.7),
-            "map_tip": 'trench [% "trench_id" %], [% "length_m" %] m',
-        },
-        historical_workings.PIT_LAYER: {
-            "name": "Historical pit",
-            "symbol": qgis_project.point_symbol("230,190,50,255", 1.6),
-            "map_tip": 'pit [% "pit_id" %]',
-        },
-        historical_workings.SECTION_LAYER: {
-            "name": "Historical drill profile",
-            "symbol": qgis_project.line_symbol("90,90,90,255", 0.5, dash=True),
-        },
-    }
-    styled = _entries(_package_entries(project_path, support.geopackage, group, styles))
-    for title, raster in support.maps:
-        styled.append(
-            qgis_project.QgzLayer(
-                title,
-                os.path.relpath(raster, project_path.parent).replace("\\", "/"),
-                "Raster",
-                provider="gdal",
-                raster_style=qgis_project.rgb_style(),
-                group=group,
-                visible=False,
-                read_only=True,
-            )
-        )
-    return tuple(styled)
 
 
 EULER_COLOURS = {1: "30,90,200,230", 2: "30,150,60,230", 3: "200,40,40,230"}

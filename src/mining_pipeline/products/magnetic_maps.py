@@ -1162,27 +1162,6 @@ def geology_frame(context: AtlasContext | None):
     return best
 
 
-def historical_map_drapes(
-    historical, extent, *, epsg: int, pixels: int = 1024
-) -> tuple[tuple[str, np.ndarray, tuple[float, float, float, float]], ...]:
-    """The derived historical map rasters as scene drapes over the survey extent."""
-
-    if historical is None or not historical.maps or extent is None:
-        return ()
-    bounds = _Bounds(*(float(v) for v in extent))
-    drapes = []
-    for title, path in historical.maps:
-        if not Path(path).is_file():
-            continue
-        image = _basemap_image(
-            AtlasContext(basemap=Path(path), basemap_title=title), bounds, epsg, pixels=pixels
-        )
-        if image is not None:
-            xmin, ymin, xmax, ymax = (float(v) for v in extent)
-            drapes.append((title, _pdf_image_rgba(image), (xmin, ymin, xmax, ymax)))
-    return tuple(drapes)
-
-
 def _overlay_commands(
     frame: pdf_map.MapFrame, boundary, lines, anomalies, *, label: bool
 ) -> list[str]:

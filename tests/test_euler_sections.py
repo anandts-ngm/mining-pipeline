@@ -217,26 +217,6 @@ def test_section_sampling_reads_the_grid_in_the_vertical_plane_and_projects_hole
     ]
     assert np.isnan(values[0, 0]) and values[0, 10] == 0.02 and values[2, 10] == 0.05
     assert np.isnan(values[0, 20])  # x = 1250 is outside the box
-    hole = sections.project_hole(
-        {
-            "drill_hole_id": "MSC-01",
-            "geometry": type("P", (), {"x": 1120.0, "y": 2090.0})(),
-            "rl_m": 760.0,
-            "azimuth_deg": 90.0,
-            "dip_deg": -60.0,
-            "planned_depth_m": 100.0,
-        },
-        line,
-    )
-    assert hole is not None and hole["hole_id"] == "MSC-01"
-    assert hole["along_start_m"] == pytest.approx(70.0) and hole["offset_m"] == pytest.approx(15.0)
-    assert hole["along_end_m"] == pytest.approx(70.0 + 50.0) and hole[
-        "elevation_end_m"
-    ] == pytest.approx(760.0 - 86.6, abs=0.1)
-    far = sections.project_hole(
-        {"geometry": type("P", (), {"x": 1120.0, "y": 2400.0})(), "rl_m": 760.0}, line
-    )
-    assert far is None
 
     written = sections.write_sections(tmp_path, "XV_Test", EPSG, [line])
     assert (
@@ -413,16 +393,6 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
             "depth_to_top_m": [60.0],
         }
     )
-    historical = [
-        {
-            "drill_hole_id": "H-01",
-            "geometry": Point(684_400.0, 5_450_200.0),
-            "rl_m": 1_000.0,
-            "azimuth_deg": 0.0,
-            "dip_deg": -90.0,
-            "planned_depth_m": 200.0,
-        }
-    ]
     boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         geometry=[Point(684_400.0, 5_450_300.0).buffer(600.0)], crs=f"EPSG:{EPSG}"
     )
@@ -457,14 +427,12 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
             core_depth_m=250.0,
             subtitle=subtitle,
             page_number=4 + index,
-            historical_collars=historical,
         )
         for index, line in enumerate(planned)
     ]
     assert len(pages) == 1 and written is not None and written.is_file()
     section = pages[0]
     assert "Model section S01: across the strike of regional-SUS-p97-1" in section.content
-    assert "H-01" in section.content  # the hole 100 m off the plane is projected onto it
     assert "proposed" not in section.content
     assert {"Sec0", "Doi0", "Loc"} <= set(section.images)
     assert "No second model for this scope." in section.content

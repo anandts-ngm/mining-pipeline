@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from mining_pipeline.core.drilling import historical_workings
 from mining_pipeline.core.geology import geological_model
 from mining_pipeline.core.interpretation import delivered_vectors, processed_geophysics
 from mining_pipeline.core.ip import survey as ip_survey
@@ -62,8 +61,6 @@ def process_campaign(
     induced_magnetization_supported: bool = False,
     atlas_context=None,
     link_external_context: bool = True,
-    previous_exploration_root: Path | None = None,
-    historical_source_selection: historical_workings.ConfiguredHistoricalSources | None = None,
     ip_station_options: dict | None = None,
     ip_delivery: Path | None = None,
     ip_section_settings: InversionSettings | None = None,
@@ -425,16 +422,6 @@ def process_campaign(
         settings=settings,
         state=state,
     )
-    historical = _historical_support(
-        (*roots, previous_exploration_root),
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        terrain_of=terrain_of,
-        state=state,
-        extent_xy=magnetic_maps.grid_extent(grids["residual_tmi"].shape, transform),
-        historical_source_selection=historical_source_selection,
-    )
     ip_support = _ip_line_support(
         roots,
         output_dir,
@@ -464,7 +451,6 @@ def process_campaign(
         extent_xy=magnetic_maps.grid_extent(grids["residual_tmi"].shape, transform),
         terrain_of=terrain_of,
         dem_path=dem_path,
-        historical=historical,
         state=state,
         settings=settings,
     )
@@ -652,9 +638,6 @@ def process_campaign(
                         if atlas_context is not None and not atlas_context.is_empty
                         else ()
                     ),
-                    *magnetic_maps.historical_map_drapes(
-                        historical, scene_extent, epsg=target_epsg
-                    ),
                 ),
                 surface_name=surface_name,
                 overlays=[
@@ -673,9 +656,7 @@ def process_campaign(
                         else ()
                     ),
                     *delivered_vectors.scene_overlays(delivered, bounds=scene_extent),
-                    *historical_workings.scene_overlays(historical, scene_extent),
                 ],
-                drillholes=historical_workings.scene_drillholes(historical, scene_extent),
                 geology=geological_model.scene_meshes(geomodel),
                 terrain_of=terrain_of,
                 blocks=[
@@ -798,7 +779,6 @@ def process_campaign(
         ip_support=ip_support,
         ip_model=ip_model,
         geomodel=geomodel,
-        historical=historical,
         euler_solutions=euler_solutions,
         cutoff_percentile=settings.voxel_min_sensitivity_percentile,
         qualifications=state.gaps,
@@ -812,7 +792,6 @@ def process_campaign(
         *products.magnetic_maps.output_files(output_dir, data_prefix),
         *(geomodel.outputs if geomodel is not None else ()),
         *((euler_path,) if euler_path is not None else ()),
-        *(historical.outputs if historical is not None else ()),
         *(ip_model.outputs if ip_model is not None else ()),
         *_section_outputs(output_dir, data_prefix),
         *figures,
@@ -1786,7 +1765,6 @@ def _geological_model_support(
     extent_xy,
     terrain_of,
     dem_path,
-    historical,
     state,
     settings=None,
 ):
@@ -1836,7 +1814,6 @@ def _geological_model_support(
             extent_xy=extent_xy,
             terrain_of=terrain_of,
             dem_path=dem_path,
-            historical=historical,
         )
     except Exception as exc:  # noqa: BLE001 - the model is support; its failure is a recorded gap
         state.gaps.append(f"geological model not built: {exc}")
@@ -1977,46 +1954,6 @@ def _ip_line_support(
             "Contractor IP inversion delivered as images and a block table only; the pipeline "
             "inverts the raw readings itself (provisional), no accepted model export"
         )
-    return support
-
-
-def _historical_support(
-    roots,
-    output_dir,
-    *,
-    data_prefix,
-    target_epsg,
-    terrain_of,
-    state,
-    extent_xy=None,
-    historical_source_selection: historical_workings.ConfiguredHistoricalSources | None = None,
-):
-    """Previous exploration (collars, trenches, pits, report maps) joined into the folder.
-
-    Read from the geophysics source and the licence's previous-exploration folder; counted
-    in the metrics, drawn in the scene, the sheets and the project, scored nowhere.
-    """
-
-    selection = historical_source_selection or historical_workings.ConfiguredHistoricalSources(
-        (), (), ()
-    )
-    state.gaps.extend(item for item in selection.diagnostics if item not in state.gaps)
-    support = historical_workings.build_historical_workings(
-        sorted({Path(root) for root in (*roots, *selection.roots) if root is not None}),
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        terrain_of=terrain_of,
-        extent_xy=extent_xy,
-        registered_sources=selection.records,
-        source_diagnostics=selection.diagnostics,
-    )
-    if support is not None:
-        summary = support.summary()
-        state.metrics["historical_collars"] = summary["collars"]
-        state.metrics["historical_collars_in_register"] = summary["collars_in_register"]
-        state.metrics["historical_trenches"] = summary["trenches"]
-        state.metrics["historical_pits"] = summary["pits"]
     return support
 
 

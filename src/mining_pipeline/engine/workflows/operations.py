@@ -503,7 +503,6 @@ class OperationPhase(Phase):
         self._cloned: dict[Path, tuple[int, int]] = {}
         self._result_facts: object = None
         self.sealed_run_inputs: dict[str, dict] = {}
-        self.historical_sources = None
 
     def bind_context(self, config, register):
         self.config, self.register = config, register
@@ -531,10 +530,6 @@ class OperationPhase(Phase):
                 ).resolve_registered_support_paths(config, register)
                 self.inputs.setdefault("boundary", boundary)
                 self.inputs.setdefault("dem", dem)
-            self.historical_sources = _module(
-                "core.drilling.historical_workings"
-            ).configured_historical_sources(config)
-        if identifier == "magnetics.process":
             roots = tuple(self.paths("source_roots"))
             if roots and all(path.is_dir() for path in roots):
                 inputs = _module("core.magnetics.acquisition").discover_campaign(roots)
@@ -661,13 +656,6 @@ class OperationPhase(Phase):
                 for path in _module("products.magnetic_maps").context_dependencies(
                     self.magnetic_context()
                 )
-            )
-        if self.historical_sources is not None:
-            selected.extend(("historical_source", path) for path in self.historical_sources.roots)
-            selected.extend(
-                ("historical_record", Path(record["path"]))
-                for record in self.historical_sources.records
-                if record.get("path")
             )
         candidates = []
         seen = set()
@@ -944,8 +932,6 @@ def _execute(operation, ctx, output):
             ip_section_settings=_module("core.ip.contracts").section_settings(
                 {**cfg.ip_survey.inversion_settings, **overrides}
             ),
-            previous_exploration_root=operation.path("historical_source_root", optional=True),
-            historical_source_selection=operation.historical_sources,
             ip_delivery=operation.path("ip_delivery", optional=True),
             **params,
         )

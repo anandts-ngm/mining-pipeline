@@ -246,38 +246,3 @@ def write_sections(output_dir: Path, prefix: str, epsg: int, sections) -> Path |
         json.dumps([asdict(section) for section in sections], indent=2) + "\n", encoding="utf-8"
     )
     return path
-
-
-def project_hole(collar, line: SectionLine, *, max_offset_m: float = 150.0):
-    """A drill hole projected into the section plane, or None when it lies too far off it.
-
-    ``collar`` is a hole record (geometry, rl_m, azimuth_deg, dip_deg, planned_depth_m). Returns
-    the along-line and elevation coordinates of collar and end.
-    """
-
-    geometry = collar.get("geometry")
-    if geometry is None:
-        return None
-    dx, dy = _direction(line.azimuth_deg)
-    rel_x = float(geometry.x) - line.start_easting
-    rel_y = float(geometry.y) - line.start_northing
-    along = rel_x * dx + rel_y * dy
-    offset = abs(-rel_x * dy + rel_y * dx)
-    if offset > max_offset_m or along < -50.0 or along > line.length_m + 50.0:
-        return None
-    rl = float(collar.get("rl_m") or 0.0)
-    dip = math.radians(abs(float(collar.get("dip_deg") or 60.0)))
-    azimuth = math.radians(float(collar.get("azimuth_deg") or 0.0))
-    length = float(collar.get("planned_depth_m") or 0.0)
-    horizontal = length * math.cos(dip)
-    hx, hy = math.sin(azimuth) * horizontal, math.cos(azimuth) * horizontal
-    end_along = along + hx * dx + hy * dy
-    end_elevation = rl - length * math.sin(dip)
-    return {
-        "hole_id": str(collar.get("drill_hole_id", "")),
-        "along_start_m": along,
-        "elevation_start_m": rl,
-        "along_end_m": end_along,
-        "elevation_end_m": end_elevation,
-        "offset_m": offset,
-    }

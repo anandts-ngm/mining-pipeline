@@ -298,9 +298,9 @@ function ribbon(pts,lift){const d=densify(pts),v=[],half=RIBBON_M/2;
   v.push(a[0]-nx,a[1]-ny,az, a[0]+nx,a[1]+ny,az, b[0]+nx,b[1]+ny,bz,
          a[0]-nx,a[1]-ny,az, b[0]+nx,b[1]+ny,bz, b[0]-nx,b[1]-ny,bz);}
  return v.length?{vb:positionBuffer(v),count:v.length/3,tri:true}:null;}
-// One set per source - the IP lines, the walked ground, a delivered interpretation, the
-// historical workings - each with its own toggle, because they answer different questions and
-// a reader wants one of them at a time.
+// One set per source - the IP lines, the walked ground, a delivered interpretation - each with
+// its own toggle, because they answer different questions and a reader wants one of them at a
+// time.
 const overlayBufs=[],overlayVisible=[],overlayRings=[],overlayLoads=[],overlayStatus=[];
 function overlayLoadStatus(oi){const label=document.getElementById('overlay-status-'+oi);if(!label)return;label.textContent=overlayStatus[oi]==='loading'?'Loading selected context…':overlayStatus[oi]==='error'?'The selected context could not be loaded or verified. Toggle it off and on to retry.':'';}
 function releaseOverlay(oi){overlayLoads[oi]=null;for(let i=overlayBufs.length-1;i>=0;i--){const mesh=overlayBufs[i];if(mesh.ov!==oi)continue;if(!contextLost)gl.deleteBuffer(mesh.vb);overlayBufs.splice(i,1);}overlayRings[oi]=null;overlayStatus[oi]='idle';overlayLoadStatus(oi);if(inspector)inspector.setOverlays(overlayBufs);}

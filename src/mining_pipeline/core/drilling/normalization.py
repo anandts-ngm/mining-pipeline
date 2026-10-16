@@ -118,10 +118,10 @@ def normalize_drilling(
 ) -> NormalizedData:
     """The canonical drilling tables of a register; ``columns`` declares a non-default layout."""
 
-    from mining_pipeline.core.drilling import register_readers as historical_workings
+    from mining_pipeline.core.drilling import register_readers
 
     def read():
-        frames = historical_workings._read_register(source, columns)
+        frames = register_readers._read_register(source, columns)
         tables = dict(zip(("holes", "lithology", "samples"), frames, strict=True))
         for name, frame in tables.items():
             if not len(frame):
@@ -157,10 +157,44 @@ def normalize_drilling(
         family="drilling_register",
         reader=read,
         validator=_validate,
-        code_paths=[Path(__file__), Path(historical_workings.__file__)],
+        code_paths=[Path(__file__), Path(register_readers.__file__)],
         parameters={"register_columns": columns} if columns else None,
         cache_root=cache_root,
     )
+
+
+def read_register(
+    path: Path,
+    *,
+    cache_root: Path | None = None,
+    with_provenance: bool = False,
+    columns: dict | None = None,
+):
+    """Holes, lithology and samples of a register through the canonical drilling contract.
+
+    ``columns`` declares a register layout other than the converter's default
+    (:data:`register_readers.DEFAULT_REGISTER_LAYOUT`).
+    """
+
+    data = normalize_drilling(Path(path), cache_root=cache_root, columns=columns)
+    contract = data.scientific_contract(historical_declaration(data.tables, family=data.family))
+    frames = tuple(
+        data.frame_with_provenance(name).rename(
+            columns={
+                "_source_id": "normalization_source_id",
+                "_source_record": "normalization_record",
+            }
+        )
+        if with_provenance
+        else data.frame(name)
+        for name in ("holes", "lithology", "samples")
+    )
+    for frame in frames:
+        frame.attrs["normalized_dataset"] = str(data.directory)
+        frame.attrs["scientific_contract"] = contract.model_dump(mode="json")
+        if with_provenance:
+            frame["scientific_contract_fingerprint"] = contract.fingerprint()
+    return frames
 
 
 def read_identifier_csv(source: Path, *, identifiers: Sequence[str] | None = None) -> pd.DataFrame:

@@ -311,7 +311,6 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
             "dem",
             "converter",
             "targets",
-            "historical_source_root",
             "ip_delivery",
         ),
     ),

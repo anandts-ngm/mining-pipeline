@@ -134,21 +134,11 @@ def model_identity(
         },
     }
     if historical is not None:
-        names = (
-            [field.name for field in dataclasses.fields(historical)]
-            if dataclasses.is_dataclass(historical)
-            else list(vars(historical))
-        )
-        frames = {
-            name: frame_identity(getattr(historical, name))
-            for name in names
-            if not name.startswith("_") and hasattr(getattr(historical, name), "columns")
+        inputs["historical_frames"] = {
+            name: frame_identity(value)
+            for name, value in vars(historical).items()
+            if not name.startswith("_") and hasattr(value, "columns")
         }
-        inputs["historical_frames"] = frames
-        if getattr(historical, "sources", None):
-            inputs["historical_source_records"] = {
-                "sha256": sha256_value(_value(historical.sources))
-            }
     material = {
         "contract_version": "1.0",
         "inputs": inputs,

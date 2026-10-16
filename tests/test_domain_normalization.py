@@ -285,8 +285,7 @@ def test_lab_annotations_limits_methods_and_repeats_survive(tmp_path):
 
 
 def test_unlocated_drilling_intervals_and_assays_are_not_discarded(tmp_path):
-    from mining_pipeline.core.drilling.historical_workings import read_register
-    from mining_pipeline.core.drilling.normalization import normalize_drilling
+    from mining_pipeline.core.drilling.normalization import normalize_drilling, read_register
     from tests.helpers.historical import write_register_workbook
 
     source = tmp_path / "register.xlsx"
@@ -427,24 +426,6 @@ def test_shapefile_attribute_change_invalidates_normalized_collars(tmp_path):
     second = normalize_table(source, allow_empty=False, **options)
     assert first.directory != second.directory
     assert table_frame(second).iloc[0].depth_m == 250.0
-
-
-def test_historical_discovery_retains_same_geometry_with_different_attributes(tmp_path):
-    import geopandas as gpd
-    from shapely.geometry import Point
-
-    from mining_pipeline.core.drilling.historical_workings import discover_sources
-
-    folder = tmp_path / "historical"
-    folder.mkdir()
-    frame = gpd.GeoDataFrame(
-        {"hole_id": ["A"], "depth_m": [100.0]}, geometry=[Point(500000, 5100000)], crs=32649
-    )  # ty: ignore[no-matching-overload]
-    frame.to_file(folder / "wells_one.shp")
-    frame["depth_m"] = 250.0
-    frame.to_file(folder / "wells_two.shp")
-    found = discover_sources([tmp_path])
-    assert {path.name for path, _ in found["wells"]} == {"wells_one.shp", "wells_two.shp"}
 
 
 def test_optional_empty_spatial_table_preserves_schema_crs_and_provenance(tmp_path):

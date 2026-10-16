@@ -30,7 +30,6 @@ def test_the_scene_model_is_not_built_when_switched_off(tmp_path):
         extent_xy=(0.0, 0.0, 1000.0, 1000.0),
         terrain_of=None,
         dem_path=None,
-        historical=None,
         state=state,
         settings=settings,
     )
