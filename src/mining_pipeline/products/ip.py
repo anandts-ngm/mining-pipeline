@@ -44,6 +44,26 @@ def _doi_facts(metadata):
     return paragraphs
 
 
+def _repeat_fact(record):
+    resistance = record["resistance_relative_difference"]
+    chargeability = record["chargeability_difference_mv_v"]
+    if not record["pairs"]:
+        return (
+            f"{record['line_id']}: repeat acquisition {record['repeat_file']} holds no "
+            "independent re-measurement of the line."
+        )
+    return (
+        f"{record['line_id']}: repeat acquisition {record['repeat_file']} re-measured "
+        f"{record['quadripoles']} quadripoles ({record['pairs']} readings; "
+        f"{record['copies_of_line_readings']} stored copies of the line's readings set aside). "
+        f"Resistance differs by {resistance['median']:.1%} at the median "
+        f"(P90 {resistance['p90']:.1%}, median signed {resistance['median_signed']:+.1%}); "
+        f"chargeability by {chargeability['median']:.2f} mV/V (P90 {chargeability['p90']:.2f} "
+        "mV/V). The repeat is compared with the line as an empirical error check and is not "
+        "inverted."
+    )
+
+
 def _ensemble_summary(metadata, scope):
     ensemble = metadata.get("sensitivity_ensemble")
     if not ensemble:
@@ -198,6 +218,7 @@ def _write_delivery(
     import pandas as pd
     import rasterio
 
+    from mining_pipeline.core.ip.iris_binary import FULL_SCALE_CHARGEABILITY_MV_V
     from mining_pipeline.core.ip.reciprocity import reciprocal_diagnostics
     from mining_pipeline.core.ip.storage import MANIFEST, collection_scope, verify_collection
     from mining_pipeline.core.ip.workflow import load_ip_inversion
@@ -271,7 +292,11 @@ def _write_delivery(
         )
         + ". Vertical coordinates are displayed in metres; no vertical-datum transformation was applied.",
         "Method: DC voltage/current data recover bounded log-conductivity. Linearized IP then recovers intrinsic chargeability with that conductivity fixed. Chargeability is inverted as a fraction and displayed in mV/V.",
-        "The per-reading QC files retain all observations and exclusion reasons. Decay-shape warnings increase IP uncertainty; negative measurements alone are retained. Unknown receiver q units are not treated as mV/V errors.",
+        "The per-reading QC files retain all observations and exclusion reasons. Readings the "
+        f"receiver flagged as overloaded, and readings at its {FULL_SCALE_CHARGEABILITY_MV_V} mV/V "
+        "chargeability ceiling (which arrive without the flag), are excluded. Decay-shape warnings "
+        "increase IP uncertainty; negative measurements alone are retained. Unknown receiver q "
+        "units are not treated as mV/V errors.",
         "The inversion fits integrated apparent chargeability. Decay windows support QC; full waveform/spectral IP inversion and electromagnetic-coupling separation are not implemented.",
     ]
     ensemble_rows = []
@@ -290,6 +315,7 @@ def _write_delivery(
         scenario_facts, scenario_rows = _ensemble_summary(item.metadata, item.line_id)
         facts.extend(scenario_facts)
         ensemble_rows.extend(scenario_rows)
+    facts.extend(_repeat_fact(record) for record in getattr(support, "repeats", ()))
     facts += [
         "nRMS uses exactly the solver's per-reading uncertainties. For Huber loss, fit status uses the robust objective; ordinary nRMS is still reported. A numerical fit is not geological validation.",
         "Separate DC and IP DOI indices describe reference-model dependence. IP DOI is conditional on conductivity; it is unavailable when conductivity or reference fits are inadequate. Neither index proves resolution, depth accuracy, or continuity between lines.",

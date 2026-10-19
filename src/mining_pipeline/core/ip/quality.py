@@ -7,6 +7,8 @@ from itertools import combinations
 
 import numpy as np
 
+from .iris_binary import FULL_SCALE_CHARGEABILITY_MV_V
+
 MONOTONE_FRACTION_FLOOR = 0.5
 
 
@@ -129,6 +131,15 @@ def dc_standard_deviation(frame, settings):
     return uncertainty, floor
 
 
+def full_scale_chargeability(frame) -> np.ndarray:
+    """Readings at the receiver's recording ceiling, which mark an overload the flag can miss."""
+
+    if "m_mv_v" not in frame:
+        return np.zeros(len(frame), bool)
+    # The ceiling is stored as float32, which reads back as 999.98999.
+    return np.abs(frame["m_mv_v"].to_numpy(float)) >= FULL_SCALE_CHARGEABILITY_MV_V - 0.005
+
+
 def assess_readings(readings, settings):
     """Record QC decisions for every datum; decay-shape warnings increase IP uncertainty."""
     frame = readings.copy().reset_index(drop=True)
@@ -136,8 +147,15 @@ def assess_readings(readings, settings):
     if "iab_ma" in frame:
         current = frame["iab_ma"].to_numpy(float)
         valid_dc &= np.isfinite(current) & (np.abs(current) > 0)
-    if "overload" in frame:
-        valid_dc &= ~frame["overload"].fillna(False).to_numpy(bool)
+    overload = (
+        frame["overload"].fillna(False).to_numpy(bool)
+        if "overload" in frame
+        else np.zeros(len(frame), bool)
+    )
+    # The primary voltage of a reading whose decay hit the ceiling was taken in the same
+    # overloaded cycle, so its resistance is excluded with its chargeability.
+    full_scale = full_scale_chargeability(frame) & ~overload
+    valid_dc &= ~overload & ~full_scale
     mapped = any(f"e_{end}" in frame for end in "abmn")
     coordinates = ("e_{}", "n_{}", "z_{}_terrain") if mapped else ("x_{}", "y_{}", "z_{}")
     if mapped and any(
@@ -183,6 +201,8 @@ def assess_readings(readings, settings):
         "invalid_dc_or_geometry",
         np.where(~valid_ip, "invalid_ip_or_primary_voltage", ""),
     )
+    frame.loc[overload, "qc_reason"] = "receiver_overload"
+    frame.loc[full_scale, "qc_reason"] = "chargeability_full_scale"
     frame.loc[coincident, "qc_reason"] = "coincident_electrodes"
     frame["decay_assessed"] = False
     frame["decay_warning"] = False
@@ -212,11 +232,20 @@ def assess_readings(readings, settings):
 
 
 def qc_summary(frame):
+    reasons = frame["qc_reason"].astype(str)
     return {
         "input_readings": len(frame),
         "dc_used": int(frame["use_dc"].sum()),
         "ip_used": int(frame["use_ip"].sum()),
         "decays_assessed": int(frame["decay_assessed"].sum()),
         "decay_warnings": int(frame["decay_warning"].sum()),
-        "policy": "Invalid numerical data/geometry and receiver overload excluded; decay warnings retained with increased IP uncertainty; negative values alone are not rejected.",
+        "readings_by_reason": {
+            str(reason): int(count)
+            for reason, count in sorted(reasons[reasons != ""].value_counts().items())
+        },
+        "policy": (
+            "Invalid numerical data/geometry, receiver overload and chargeability at the "
+            f"receiver's {FULL_SCALE_CHARGEABILITY_MV_V} mV/V ceiling excluded; decay warnings "
+            "retained with increased IP uncertainty; negative values alone are not rejected."
+        ),
     }

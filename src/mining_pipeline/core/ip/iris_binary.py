@@ -11,6 +11,12 @@ import numpy as np
 
 REMOTE_M = 9.0e4
 
+#: The largest chargeability an IRIS receiver records, in mV/V. A reading at this value is the
+#: receiver's ceiling, not a measurement, and its overload flag is not necessarily set: ST-L1 at
+#: Nergui Undur holds 999.99 mV/V with a zero deviation, a 0.08 mV primary voltage and a clear
+#: flag byte. The value is kept as stored; QC treats it as an overload.
+FULL_SCALE_CHARGEABILITY_MV_V = 999.99
+
 
 _HEADER = struct.Struct("<I c 1024s")
 

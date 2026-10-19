@@ -57,6 +57,8 @@ class IpLineDelivery:
     topography: Path | None = None
     raw_binary: Path | None = None
     section_images: tuple[Path, ...] = ()
+    #: Further receiver files re-measuring quadripoles of ``raw_binary``; compared, not inverted.
+    repeat_binaries: tuple[Path, ...] = ()
 
     @property
     def source_files(self) -> tuple[Path, ...]:
@@ -67,6 +69,7 @@ class IpLineDelivery:
                 self.stations,
                 self.topography,
                 self.raw_binary,
+                *self.repeat_binaries,
                 *self.section_images,
             )
             if path is not None
@@ -86,6 +89,8 @@ class IpLineSupport:
     images: tuple[Path, ...] = ()
     source_files: tuple[Path, ...] = ()
     notes: tuple[str, ...] = field(default_factory=tuple)
+    #: One record per repeat acquisition: its line, file and :func:`repeats.repeat_statistics`.
+    repeats: tuple[dict[str, Any], ...] = ()
 
     @property
     def line_count(self) -> int:
@@ -219,12 +224,14 @@ def discover_ip_lines(root) -> tuple[IpLineDelivery, ...]:
     """Discover station-located raw acquisitions, with optional contractor model tables.
 
     Filename spelling is not acquisition identity. Exact names take precedence; a sole
-    receiver file beside a single station table is unambiguous. Different acquisitions
-    sharing a line identifier require explicit disambiguation, never silent deduplication.
+    receiver file beside a single station table is unambiguous. Further receiver files in the
+    line's folder are repeats when they re-measure only the line's quadripoles
+    (:func:`repeats.assign_receivers`). Different acquisitions sharing a line identifier require
+    explicit disambiguation, never silent deduplication.
     """
     from mining_pipeline.core.magnetics.acquisition import as_roots
 
-    from .readers import receiver_file
+    from .repeats import assign_receivers
 
     roots = [r for r in as_roots(root) if r.is_dir()]
     files = {p for root in roots for p in root.rglob("*") if p.is_file()}
@@ -269,7 +276,11 @@ def discover_ip_lines(root) -> tuple[IpLineDelivery, ...]:
             key=lambda p: (not p.stem.casefold().endswith("_data"), str(p)),
         )
         table = next((p for p in tables if _is_reading_table(p)), None)
-        raw = receiver_file({"line_id": line_id, "source_folder": str(folder)})
+        receivers = sorted(
+            (p for p in folder.iterdir() if p.is_file() and p.suffix.casefold() == ".bin"),
+            key=str,
+        )
+        raw, repeats = assign_receivers(line_id, receivers) if receivers else (None, ())
         if table is None and raw is None:
             continue
         if raw is not None and raw in used_raw:
@@ -278,19 +289,20 @@ def discover_ip_lines(root) -> tuple[IpLineDelivery, ...]:
             sha256_file(raw) if raw is not None else None,
             dataset_sha256(stations),
             sha256_file(table) if table is not None else None,
+            tuple(sha256_file(path) for path in repeats),
         )
         previous = seen.get(line_id.casefold())
         if previous is not None:
             if previous == identity:
                 if raw is not None:
-                    used_raw.add(raw)
+                    used_raw.update((raw, *repeats))
                 continue
             raise ValueError(
                 f"Different acquisitions share line id {line_id}; give each acquisition a unique line id"
             )
         seen[line_id.casefold()] = identity
         if raw is not None:
-            used_raw.add(raw)
+            used_raw.update((raw, *repeats))
         siblings = sorted((p for p in files if p.parent == folder), key=str)
         topo = next(
             (p for p in siblings if p.stem.casefold() == line_id.casefold() + "_topo"), None
@@ -301,7 +313,9 @@ def discover_ip_lines(root) -> tuple[IpLineDelivery, ...]:
             if p.suffix.casefold() in IMAGE_SUFFIXES
             and p.stem.casefold().startswith(line_id.casefold() + "_")
         )
-        deliveries.append(IpLineDelivery(line_id, folder, table, stations, topo, raw, images))
+        deliveries.append(
+            IpLineDelivery(line_id, folder, table, stations, topo, raw, images, repeats)
+        )
     # Report raw acquisitions whose locations are genuinely missing; do not call them absent.
     for raw in sorted(
         (p for p in files if p.suffix.casefold() == ".bin" and p not in used_raw), key=str
@@ -575,7 +589,9 @@ def _interpolate(x: np.ndarray, chain: np.ndarray, values: np.ndarray) -> np.nda
     return np.where(x > chain[-1], values[-1] + (x - chain[-1]) * right_slope, result)
 
 
-def line_record(delivery: IpLineDelivery, stations, readings, *, boundary=None) -> dict[str, Any]:
+def line_record(
+    delivery: IpLineDelivery, stations, readings, *, boundary=None, repeats=()
+) -> dict[str, Any]:
     """One row describing the line: extent, spacing, counts, instrument, what the inversion is."""
 
     from shapely.geometry import LineString
@@ -611,6 +627,8 @@ def line_record(delivery: IpLineDelivery, stations, readings, *, boundary=None) 
         "intersects_licence": inside,
         "source_folder": str(delivery.folder),
         "source_file": delivery.raw_binary.name if delivery.raw_binary is not None else "",
+        "repeat_files": ", ".join(path.name for path in delivery.repeat_binaries),
+        "repeat_pairs": int(sum(item["pairs"] for item in repeats)),
         "geometry": geometry,
     }
 
@@ -654,6 +672,7 @@ def build_ip_line_support(
     images: list[Path] = []
     notes: list[str] = []
     sources: list[dict[str, Any]] = []
+    repeat_records: list[dict[str, Any]] = []
     for delivery in deliveries:
         stations = read_stations(
             delivery,
@@ -663,7 +682,11 @@ def build_ip_line_support(
             vertical_datum=station_vertical_datum,
         )
         readings = georeference_readings(read_readings(delivery), stations)
-        line_rows.append(line_record(delivery, stations, readings, boundary=boundary_geom))
+        repeats = _repeat_records(delivery)
+        repeat_records.extend(repeats)
+        line_rows.append(
+            line_record(delivery, stations, readings, boundary=boundary_geom, repeats=repeats)
+        )
         station_frames.append(stations)
         reading_frames.append(readings)
         for image in delivery.section_images:
@@ -678,6 +701,7 @@ def build_ip_line_support(
             f"{record['max_block_depth_m']:.0f} m depth; raw file {record['raw_readings']} "
             f"readings ({record['array']}); inversion {record['inversion_delivered_as']}."
         )
+        notes.extend(_repeat_note(item) for item in repeats)
         for path in delivery.source_files:
             sources.append(
                 {
@@ -720,6 +744,7 @@ def build_ip_line_support(
                 ],
                 "images": [path.name for path in images],
                 "sources": sources,
+                "repeats": repeat_records,
                 "quality": _quality(readings_all),
                 "station_coordinates": {
                     "source_crs": sorted(set(stations_all["source_crs"])),
@@ -746,6 +771,7 @@ def build_ip_line_support(
         images=tuple(images),
         source_files=tuple(path for d in deliveries for path in d.source_files),
         notes=tuple(notes),
+        repeats=tuple(repeat_records),
     )
 
 
@@ -763,10 +789,12 @@ def load_ip_support(directory: Path, prefix: str) -> IpLineSupport | None:
     manifest = Path(directory) / f"{prefix}{IP_SUPPORT_SUFFIX}.json"
     notes: tuple[str, ...] = ()
     images: tuple[Path, ...] = ()
+    repeats: tuple[dict[str, Any], ...] = ()
     if manifest.is_file():
         try:
             payload = json.loads(manifest.read_text(encoding="utf-8"))
             notes = tuple(payload.get("notes", ()))
+            repeats = tuple(payload.get("repeats", ()))
             images = tuple(
                 Path(directory) / name
                 for name in payload.get("images", ())
@@ -784,6 +812,50 @@ def load_ip_support(directory: Path, prefix: str) -> IpLineSupport | None:
         manifest=manifest if manifest.is_file() else None,
         images=images,
         notes=notes,
+        repeats=repeats,
+    )
+
+
+def _repeat_records(delivery: IpLineDelivery) -> list[dict[str, Any]]:
+    """Each repeat acquisition of the line compared with the line's own receiver file."""
+
+    if delivery.raw_binary is None or not delivery.repeat_binaries:
+        return []
+    from .readers import read_elrec_bin
+    from .repeats import repeat_statistics
+
+    _metadata, line_readings = read_elrec_bin(delivery.raw_binary)
+    records = []
+    for path in delivery.repeat_binaries:
+        _metadata, repeat_readings = read_elrec_bin(path)
+        records.append(
+            {
+                "line_id": delivery.line_id,
+                "line_file": delivery.raw_binary.name,
+                "repeat_file": path.name,
+                "repeat_sha256": sha256_file(path),
+                **repeat_statistics(line_readings, repeat_readings),
+            }
+        )
+    return records
+
+
+def _repeat_note(record: dict[str, Any]) -> str:
+    resistance = record["resistance_relative_difference"]
+    chargeability = record["chargeability_difference_mv_v"]
+    measured = (
+        f"median resistance difference {resistance['median']:.1%} (P90 {resistance['p90']:.1%}), "
+        f"median chargeability difference {chargeability['median']:.2f} mV/V "
+        f"(P90 {chargeability['p90']:.2f} mV/V)"
+        if record["pairs"]
+        else "no independent re-measurement"
+    )
+    copies = record["copies_of_line_readings"]
+    return (
+        f"IP line {record['line_id']}: repeat acquisition {record['repeat_file']} re-measured "
+        f"{record['quadripoles']} quadripoles ({record['pairs']} readings"
+        + (f"; {copies} stored copies of the line's readings set aside" if copies else "")
+        + f"); {measured}. Compared with the line, not inverted."
     )
 
 
@@ -813,6 +885,10 @@ def _source_role(path: Path, delivery: IpLineDelivery) -> str:
         (delivery.stations, "station coordinates"),
         (delivery.topography, "topography along the line"),
         (delivery.raw_binary, "receiver raw file"),
+        *(
+            (repeat, "receiver repeat acquisition (compared, not inverted)")
+            for repeat in delivery.repeat_binaries
+        ),
     ):
         if source is not None and path in dataset_files(source):
             return role

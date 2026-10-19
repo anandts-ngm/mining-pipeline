@@ -135,6 +135,59 @@ def test_qc_retains_negative_measurements_and_preserves_dc_when_ip_invalid():
     assert result.loc[0, "ip_error_factor"] == 3
     assert result.loc[0, "m_mv_v"] == -2
     assert result.loc[1, "qc_reason"] == "invalid_ip_or_primary_voltage"
+    assert result.loc[2, "qc_reason"] == "receiver_overload"
+
+
+def test_a_full_scale_chargeability_without_the_overload_flag_is_excluded_as_an_overload(
+    tmp_path,
+):
+    """ST-L1 reading 17 at Nergui Undur: 999.99 mV/V, zero deviation, and a clear flag byte."""
+
+    from mining_pipeline.core.ip.quality import qc_summary
+    from mining_pipeline.core.ip.readers import read_elrec_bin
+    from tests.helpers.ip import REMOTE, _write_bin
+
+    common = {"x_b": REMOTE, "x_n": REMOTE, "z_a": 1000.0, "z_m": 1000.0, "iab_ma": 1000.0}
+    _write_bin(
+        tmp_path / "ST-T1.bin",
+        [
+            {**common, "x_a": 0.0, "x_m": 50.0, "vp_mv": 120.0, "rho": 200.0, "m": 7.0},
+            {**common, "x_a": 0.0, "x_m": 100.0, "vp_mv": 0.08, "rho": 0.2, "m": 999.99, "q": 0.0},
+            {**common, "x_a": 0.0, "x_m": 150.0, "vp_mv": 0.9, "rho": 2.6, "m": -299.99, "q": 0.0},
+            {
+                **common,
+                "x_a": 50.0,
+                "x_m": 100.0,
+                "vp_mv": 90.0,
+                "rho": 190.0,
+                "m": 8.0,
+                "flags": 8,
+            },
+        ],
+    )
+    _instrument, readings = read_elrec_bin(tmp_path / "ST-T1.bin")
+    # The receiver flags an overload in bit 3 of its status byte; the full-scale reading is clear.
+    assert readings["overload"].tolist() == [False, False, False, True]
+    assert readings.loc[1, "m_mv_v"] == pytest.approx(999.99, abs=1e-3)
+
+    result = assess_readings(readings, InversionSettings())
+
+    assert result.use_dc.tolist() == [True, False, True, False]
+    assert result.use_ip.tolist() == [True, False, True, False]
+    # A large negative value below the ceiling is kept, with its decay-shape warning.
+    assert result.qc_reason.tolist() == [
+        "",
+        "chargeability_full_scale",
+        "decay_shape_warning_downweighted",
+        "receiver_overload",
+    ]
+    summary = qc_summary(result)
+    assert summary["readings_by_reason"] == {
+        "chargeability_full_scale": 1,
+        "decay_shape_warning_downweighted": 1,
+        "receiver_overload": 1,
+    }
+    assert summary["dc_used"] == 2 and "999.99 mV/V ceiling" in summary["policy"]
 
 
 def test_unknown_q_units_do_not_change_chargeability_errors():

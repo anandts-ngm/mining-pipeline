@@ -106,10 +106,7 @@ def _write_bin(path, readings):
             r["x_b"],
             r["x_m"],
             r["x_n"],
-            0.0,
-            0.0,
-            0.0,
-            0.0,
+            *([r.get("y", 0.0)] * 4),
             r["z_a"],
             0.0,
             r["z_m"],
@@ -119,16 +116,83 @@ def _write_bin(path, readings):
             r["iab_ma"],
             r["rho"],
             r["m"],
-            0.1,
+            r.get("q", 0.1),
             *([80.0] * 20),
             *([r["m"] / 4.0] * 20),
         )
         body += struct.pack(
-            "<B B H 12s f f f f", 1, 0, 7, b"ZN-L1.bin\x00\x00\x00", 49.2, 113.5, 4.0, 0.0
+            "<B B H 12s f f f f",
+            1,
+            r.get("flags", 0),
+            7,
+            b"ZN-L1.bin\x00\x00\x00",
+            49.2,
+            113.5,
+            4.0,
+            0.0,
         )
         body += struct.pack("<f f f f", 400.0, 12.6, 12.4, 21.0)
         body += struct.pack("<2f", 0.0, 0.0)
     path.write_bytes(header + bytes(body))
+
+
+#: Electrode chainages of the synthetic repeat-acquisition lines.
+REPEAT_CHAINAGES = np.arange(0.0, 301.0, 50.0)
+
+
+def pole_pole_readings(chainages=REPEAT_CHAINAGES, *, reach=3):
+    """Pole-pole readings of a short line, as an Elrec Pro export stores them."""
+
+    rows = []
+    for index, xa in enumerate(chainages):
+        for xm in chainages[index + 1 : index + 1 + reach]:
+            volts = 100.0 / (xm - xa)
+            rows.append(
+                {
+                    "x_a": xa,
+                    "x_b": REMOTE,
+                    "x_m": xm,
+                    "x_n": REMOTE,
+                    "z_a": 1000.0,
+                    "z_m": 1000.0,
+                    "vp_mv": volts,
+                    "iab_ma": 1000.0,
+                    "rho": 2 * np.pi * (xm - xa) * volts / 1000.0,
+                    "m": 6.0 + xa / 100.0,
+                    "y": 1.0,
+                }
+            )
+    return rows
+
+
+def remeasured(row, *, factor=1.04, shift=0.1):
+    """The same quadripole measured again; the crew relabelled the profile and dropped the topography."""
+
+    return {
+        **row,
+        "vp_mv": row["vp_mv"] * factor,
+        "m": row["m"] + shift,
+        "q": 0.3,
+        "y": 11.0,
+        "z_a": 0.0,
+        "z_m": 0.0,
+    }
+
+
+def station_folder(root, line_id, chainages=REPEAT_CHAINAGES):
+    """A line folder holding only its station workbook."""
+
+    folder = root / line_id
+    folder.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "Station": chainages,
+            "X": 600_000.0 + chainages,
+            "Y": 5_000_000.0 + 0.0 * chainages,
+            "Z": 1000.0 + 0.0 * chainages,
+        }
+    ).to_excel(folder / f"{line_id}_point.xlsx", index=False)
+    return folder
 
 
 def _write_line(folder: Path, line_id: str = "ZN-T1", *, with_image: bool = True) -> Path:
