@@ -346,7 +346,7 @@
       {"hole_id": "DTDH2603", "easting": 686385.076, "northing": 5452435.888, "azimuth_deg": 89.0, "dip_deg": 60.0, "length_m": 258.4, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): drilled to 258.4 m, 2026-10-10 to 10-15; kept clear of"},
       {"hole_id": "DTDH2605", "easting": 686254.0, "northing": 5450911.0, "azimuth_deg": 109.0, "dip_deg": 60.0, "length_m": 200.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): drilled to 200.0 m, 2026-10-14 to 10-16; kept clear of"},
       {"hole_id": "DTDH2606", "easting": 686151.98, "northing": 5450727.71, "azimuth_deg": 110.0, "dip_deg": 60.0, "length_m": 150.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): started 2026-10-16, finished 10-19, drilled depth not recorded, planned 150 m used; kept clear of"},
-      {"hole_id": "ZHDH2602", "easting": 686280.0, "northing": 5453249.0, "azimuth_deg": 88.0, "dip_deg": 60.0, "length_m": 420.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): started 2026-10-15, in progress, planned 420 m used; collar RL not recorded; kept clear of"}
+      {"hole_id": "ZHDH2602", "easting": 686280.0, "northing": 5453249.0, "azimuth_deg": 88.0, "dip_deg": 60.0, "length_m": 420.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): started 2026-10-15 on rig C-1800, at least 266 m on 2026-10-18 and still drilling (shift reports also call it ZHDH2612 and, from 2026-10-18, DTDH2602; resolved in 0.10 Hole_ID_Alias_Decisions_2026-10-19.csv), planned 420 m used; collar RL not recorded; kept clear of"}
     ]
   },
   "holdout": {
