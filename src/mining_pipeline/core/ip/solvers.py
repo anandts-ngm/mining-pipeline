@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -67,9 +68,17 @@ def solve(
     )
 
     from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
+    from mining_pipeline.core.simpeg_runtime import (
+        cache_constant_derivatives,
+        without_evaluation_gc,
+    )
 
     from .misfit import HuberDataMisfit, L2DataMisfit
 
+    # Fits on one simulation run back to back. A finished fit's problem graph is cyclic, so only
+    # a collection frees its optimizer, regularization and misfit arrays; SimPEG's own collection
+    # at each evaluation is switched off below.
+    gc.collect()
     reference = np.asarray(reference, dtype=float)
     cls = HuberDataMisfit if settings.data_loss == "huber" else L2DataMisfit
     kwargs = {"threshold": settings.huber_threshold} if settings.data_loss == "huber" else {}
@@ -81,10 +90,11 @@ def solve(
     }
     for axis, length in zip("xyz"[: mesh.dim], settings.regularization_lengths, strict=True):
         reg_kwargs[f"alpha_{axis}"] = float(length) ** 2
-    if sparse:
-        reg = regularization.Sparse(mesh, norms=list(settings.sparse_norms), **reg_kwargs)
-    else:
-        reg = regularization.WeightedLeastSquares(mesh, **reg_kwargs)
+    reg = cache_constant_derivatives(
+        regularization.Sparse(mesh, norms=list(settings.sparse_norms), **reg_kwargs)
+        if sparse
+        else regularization.WeightedLeastSquares(mesh, **reg_kwargs)
+    )
     lower, upper = (
         (np.log(settings.conductivity_min), np.log(settings.conductivity_max))
         if kind == "dc"
@@ -140,7 +150,8 @@ def solve(
     # SimPEG initializes sensitivity weights before it evaluates the new fit's
     # fields. Reset model-dependent caches before those initialization directives.
     simulation.model = start
-    model = runner.run(start)
+    with without_evaluation_gc():
+        model = runner.run(start)
     predicted = simulation.dpred(model)
     if hasattr(simulation, "getJtJdiag"):
         diagonal = simulation.getJtJdiag(model, W=misfit.W)

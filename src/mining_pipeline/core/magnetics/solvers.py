@@ -232,6 +232,10 @@ def _scalar_fit(
 
     # SimPEG's problem/directive cycles can otherwise retain the previous scope's dense kernel.
     from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
+    from mining_pipeline.core.simpeg_runtime import (
+        cache_constant_derivatives,
+        without_evaluation_gc,
+    )
 
     gc.collect()
     count = int(active.sum())
@@ -259,13 +263,17 @@ def _scalar_fit(
             )
         )
     misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
-    regularizer = regularization.Sparse(
-        mesh,
-        active_cells=active,
-        mapping=mapping,
-        reference_model=np.zeros(count) if reference_model is None else np.asarray(reference_model),
-        norms=list(norms),
-        **_length_scales(settings),
+    regularizer = cache_constant_derivatives(
+        regularization.Sparse(
+            mesh,
+            active_cells=active,
+            mapping=mapping,
+            reference_model=np.zeros(count)
+            if reference_model is None
+            else np.asarray(reference_model),
+            norms=list(norms),
+            **_length_scales(settings),
+        )
     )
     optimizer = optimization.ProjectedGNCG(
         maxIter=max_iterations or _iterations(settings, 8),
@@ -295,7 +303,8 @@ def _scalar_fit(
         ],
     )
     start = np.full(count, 1e-4) if initial_model is None else np.asarray(initial_model, float)
-    model = runner.run(start)
+    with without_evaluation_gc():
+        model = runner.run(start)
     predicted = _restore_order(simulation.dpred(model), order)
     sensitivity = np.sqrt(np.maximum(simulation.getJtJdiag(model), 0.0))
     if diagnostics is not None:
@@ -359,6 +368,10 @@ def _vector_fit(
 
     from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
     from mining_pipeline.core.magnetics.sensitivity import TmiVectorSimulation
+    from mining_pipeline.core.simpeg_runtime import (
+        cache_constant_derivatives,
+        without_evaluation_gc,
+    )
 
     gc.collect()
     count = int(active.sum())
@@ -406,7 +419,7 @@ def _vector_fit(
         mapping=wires.z,  # ty: ignore[unresolved-attribute]
         **_length_scales(settings),
     )
-    regularizer = reg_x + reg_y + reg_z
+    regularizer = cache_constant_derivatives(reg_x + reg_y + reg_z)
     regularizer.reference_model = np.zeros(3 * count)
     optimizer = optimization.ProjectedGNCG(
         maxIter=_iterations(settings, 8),
@@ -425,7 +438,8 @@ def _vector_fit(
             directives.UpdatePreconditioner(),
         ],
     )
-    cartesian = runner.run(np.full(3 * count, 1e-4))
+    with without_evaluation_gc():
+        cartesian = runner.run(np.full(3 * count, 1e-4))
     cartesian_diagnostics = _optimizer_diagnostics(optimizer, problem)
     # Cartesian derivatives share physical units; spherical amplitude and angle derivatives do not.
     sensitivity = np.sqrt(
@@ -471,7 +485,7 @@ def _vector_fit(
     )
     theta.units = "radian"
     phi.units = "radian"
-    spherical_regularizer = amplitude + theta + phi
+    spherical_regularizer = cache_constant_derivatives(amplitude + theta + phi)
     spherical_regularizer.reference_model = np.zeros(3 * count)
     lower = np.kron(
         np.asarray([0.0, -np.inf, -np.inf], dtype=np.float64),
@@ -510,7 +524,8 @@ def _vector_fit(
             history,
         ],
     )
-    spherical = runner.run(start)
+    with without_evaluation_gc():
+        spherical = runner.run(start)
     predicted = _restore_order(simulation.dpred(spherical), order)
     vector = utils.mat_utils.spherical2cartesian(spherical.reshape((count, 3), order="F")).reshape(
         (count, 3), order="F"
