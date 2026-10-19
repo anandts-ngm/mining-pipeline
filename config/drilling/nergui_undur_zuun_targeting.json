@@ -95,8 +95,8 @@
         "hole_id": "ZHDH2601",
         "role": "recent",
         "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR.xlsx",
-        "collar_sheet": "DH collar",
-        "length_m": 284.0,
+        "collar_sheet": "NU_DH collar",
+        "length_m": 377.0,
         "position_sd_m": 5.0,
         "elevation_sd_m": 3.0,
         "position_basis": "Collar equals the planned ZN-26-DD05 set-out (within 0.05 m): not independently surveyed; CRS undeclared, UTM 49N assumed for routing. No downhole survey.",
@@ -341,8 +341,11 @@
     "minimum_target_depth_m": 30.0,
     "designs_per_region": 60,
     "context_holes": [
-      {"hole_id": "DTDH2601", "easting": 686451.796, "northing": 5452041.372, "azimuth_deg": 88.0, "dip_deg": 60.0, "length_m": 200.0, "basis": "NUDH_COLLAR DTDH collar sheet; drilling state unrecorded; kept clear of as a committed hole"},
-      {"hole_id": "DTDH2603", "easting": 686385.076, "northing": 5452435.888, "azimuth_deg": 89.0, "dip_deg": 60.0, "length_m": 280.0, "basis": "NUDH_COLLAR DTDH collar sheet; drilling state unrecorded; kept clear of as a committed hole"}
+      {"hole_id": "DTDH2601", "easting": 686451.796, "northing": 5452041.372, "azimuth_deg": 88.0, "dip_deg": 60.0, "length_m": 221.4, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): drilled to 221.4 m, 2026-10-10 to 10-14; kept clear of"},
+      {"hole_id": "DTDH2603", "easting": 686385.076, "northing": 5452435.888, "azimuth_deg": 89.0, "dip_deg": 60.0, "length_m": 258.4, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): drilled to 258.4 m, 2026-10-10 to 10-15; kept clear of"},
+      {"hole_id": "DTDH2605", "easting": 686254.0, "northing": 5450911.0, "azimuth_deg": 109.0, "dip_deg": 60.0, "length_m": 200.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): drilled to 200.0 m, 2026-10-14 to 10-16; kept clear of"},
+      {"hole_id": "DTDH2606", "easting": 686151.98, "northing": 5450727.71, "azimuth_deg": 110.0, "dip_deg": 60.0, "length_m": 150.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): started 2026-10-16, finished 10-19, drilled depth not recorded, planned 150 m used; kept clear of"},
+      {"hole_id": "ZHDH2602", "easting": 686280.0, "northing": 5453249.0, "azimuth_deg": 88.0, "dip_deg": 60.0, "length_m": 420.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): started 2026-10-15, in progress, planned 420 m used; collar RL not recorded; kept clear of"}
     ]
   },
   "holdout": {
