@@ -276,7 +276,7 @@ def map_frame(
         scale=scale,
         draw_left=map_left + (map_width - draw_width) / 2,
         draw_bottom=map_bottom + (map_height - draw_height) / 2,
-        grid_interval=_nice_distance(max(span_x, span_y) / 6),
+        grid_interval=nice_distance(max(span_x, span_y) / 6),
     )
 
 
@@ -447,7 +447,7 @@ def _geometry_commands(
     return []
 
 
-def _nice_distance(value: float) -> float:
+def nice_distance(value: float) -> float:
     if not math.isfinite(value) or value <= 0:
         raise ValueError("map grid distance must be positive")
     exponent = math.floor(math.log10(value))
@@ -501,7 +501,7 @@ def _coordinate_labels(
 
 
 def _scale_bar(x: float, y: float, map_span: float, scale: float) -> list[str]:
-    distance = _nice_distance(map_span / 5)
+    distance = nice_distance(map_span / 5)
     width = distance * scale
     segment_width = width / 4
     commands = ["0 0 0 RG", "0.5 w"]
@@ -514,7 +514,7 @@ def _scale_bar(x: float, y: float, map_span: float, scale: float) -> list[str]:
         (
             "0 0 0 rg",
             pdf_text(x, y - 10, "0", 6),
-            pdf_text(x + width - 10, y - 10, _format_distance(distance), 6),
+            pdf_text(x + width - 10, y - 10, format_distance(distance), 6),
         )
     )
     return commands
@@ -530,7 +530,7 @@ def _north_arrow(x: float, y: float) -> list[str]:
     ]
 
 
-def _format_distance(distance_metres: float) -> str:
+def format_distance(distance_metres: float) -> str:
     if distance_metres >= 1000:
         return f"{distance_metres / 1000:g} km"
     return f"{distance_metres:g} m"

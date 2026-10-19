@@ -273,6 +273,10 @@ def test_ground_only_campaign_runs_end_to_end_as_non_scoring(ground_only_root, b
     assert all(path.is_file() and path.stat().st_size for path in result.outputs)
     assert any("Ground-only campaign" in gap for gap in result.gaps)
     assert any("2 malformed GSM-19W row(s)" in gap for gap in result.gaps)
+    # Every walked grid gets its map sheet, named for its walking block.
+    sheets = [path for path in result.outputs if path.suffix == ".png"]
+    assert len(sheets) == len(result.rasters) == result.metrics["map_sheets"]
+    assert all(path.name.startswith("GROUND-B01_") for path in sheets)
 
     lines = gpd.read_file(result.geopackage, layer="flight_lines")
     assert len(lines) == 3

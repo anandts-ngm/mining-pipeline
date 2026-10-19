@@ -17,7 +17,7 @@ import numpy as np
 from mining_pipeline.core.magnetics import cartography
 from mining_pipeline.core.magnetics.anomalies import PICK_COLUMNS
 from mining_pipeline.core.spatial import vector_io
-from mining_pipeline.products import color_ramps, pdf_map, qgis_project
+from mining_pipeline.products import color_ramps, magnetic_grids, pdf_map, qgis_project
 
 MAX_IMAGE_PIXELS = 1400
 
@@ -629,16 +629,37 @@ def resolve_atlas_context(records, raw_index, *, epsg: int) -> AtlasContext:
     )
 
 
-def write_merged_raster(output_dir: Path, prefix: str, epsg: int, merged: dict) -> Path:
-    """Write the merged residual field as a COG beside the other interpretation rasters."""
+def write_merged_rasters(
+    output_dir: Path, prefix: str, epsg: int, merged: dict, grids: dict
+) -> tuple[Path, ...]:
+    """Write the merged field and its derivative suite, residual first, as COGs."""
+
+    names = sorted(grids, key=magnetic_grids.order_key)
+    return tuple(
+        write_merged_raster(output_dir, prefix, epsg, merged, name=name, values=grids[name])
+        for name in names
+    )
+
+
+def write_merged_raster(
+    output_dir: Path,
+    prefix: str,
+    epsg: int,
+    merged: dict,
+    *,
+    name: str = "residual_tmi",
+    values=None,
+) -> Path:
+    """Write one merged-field grid (the residual by default) as a COG beside the other rasters."""
 
     import rasterio
 
     from mining_pipeline.core.spatial import raster_writers
 
     output_dir = Path(output_dir)
-    destination = output_dir / f"{prefix}_Phase11_Magnetic_{MERGED_TAG}_residual_tmi_v01.tif"
-    array = np.flipud(np.asarray(merged["field"], dtype=float)).astype("float32")
+    destination = output_dir / f"{prefix}_Phase11_Magnetic_{MERGED_TAG}_{name}_v01.tif"
+    field = merged["field"] if values is None else values
+    array = np.flipud(np.asarray(field, dtype=float)).astype("float32")
     array[~np.isfinite(array)] = -9999.0
     with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
         plain = Path(temporary) / "merged.tif"
@@ -656,7 +677,7 @@ def write_merged_raster(output_dir: Path, prefix: str, epsg: int, merged: dict) 
         ) as dataset:
             dataset.write(array, 1)
             dataset.update_tags(
-                units="nT",
+                **magnetic_grids.grid_tags(name),
                 grid_method="Harmonica EquivalentSources, merged residual-field fit",
                 # A source campaign's readiness does not qualify the combined interpolation.
                 campaign_status="PROVISIONAL_NON_SCORING",

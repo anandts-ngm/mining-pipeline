@@ -35,7 +35,7 @@ from mining_pipeline.core.magnetics.contracts import (
     MagneticCampaignError,
     ProcessingState,
 )
-from mining_pipeline.products import magnetic_maps, magnetic_scene
+from mining_pipeline.products import magnetic_grids, magnetic_maps, magnetic_scene
 from mining_pipeline.products import magnetics as products
 
 
@@ -511,17 +511,21 @@ def process_campaign(
     # One continuous field over everything both systems recorded, gaps between flight blocks
     # included. It is an extra reading of data already accepted, so it must not sink the run.
     merged: dict | None = None
-    merged_raster: Path | None = None
+    merged_grids: dict[str, np.ndarray] = {}
+    merged_outline = None
+    merged_rasters: tuple[Path, ...] = ()
     merged_support: tuple[Path, ...] = ()
+    ground_observations = None if ground_campaign is None else ground_campaign.observations
     try:
+        merged_outline = interpretation.merged_mask_geometry(
+            coverage,
+            None if ground_campaign is None else ground_campaign.coverage,
+            gaps,
+        )
         merged = interpretation.build_merged_field(
             observations,
-            None if ground_campaign is None else ground_campaign.observations,
-            interpretation.merged_mask_geometry(
-                coverage,
-                None if ground_campaign is None else ground_campaign.coverage,
-                gaps,
-            ),
+            ground_observations,
+            merged_outline,
             settings,
             nominal_spacing_m=(
                 float(lines["spacing_from_previous_m"].dropna().median())
@@ -530,8 +534,12 @@ def process_campaign(
                 else None
             ),
         )
-        merged_raster = magnetic_maps.write_merged_raster(
-            output_dir, data_prefix, target_epsg, merged
+        merged_grids, merged_grid_metrics = interpretation.merged_derivative_products(
+            merged, observations, ground_observations, settings
+        )
+        merged["metrics"].update(merged_grid_metrics)
+        merged_rasters = magnetic_maps.write_merged_rasters(
+            output_dir, data_prefix, target_epsg, merged, merged_grids
         )
         merged_support = magnetic_maps.write_merged_support_rasters(
             output_dir, data_prefix, target_epsg, merged
@@ -540,7 +548,7 @@ def process_campaign(
         if merged["metrics"].get("merged_inferred_area_ha"):
             state.gaps.append("Merged field: " + str(merged["metrics"]["merged_inferred_note"]))
     except (MagneticCampaignError, ValueError, KeyError, OSError) as exc:
-        merged = None
+        merged, merged_grids = None, {}
         state.gaps.append(f"The merged UAV and ground field was not built: {exc}")
     if _inversion_execution_allowed(
         terrain_complete=terrain_samples_complete,
@@ -770,9 +778,7 @@ def process_campaign(
         data_prefix,
         target_epsg,
         gpkg,
-        products.campaign_rasters(
-            (*rasters, *ground_rasters, *((merged_raster,) if merged_raster is not None else ()))
-        ),
+        products.campaign_rasters((*rasters, *ground_rasters, *merged_rasters)),
         inversion_outputs,
         state.status,
         settings,
@@ -808,18 +814,39 @@ def process_campaign(
         drill_holes=drill_holes,
     )
     picks_csv = magnetic_maps.write_anomaly_csv(output_dir, data_prefix, picks)
+    sheets = _write_map_sheets(
+        output_dir,
+        data_prefix,
+        project_name=project_name,
+        run_id=run_id,
+        epsg=target_epsg,
+        boundary=boundary,
+        state=state,
+        scopes=[
+            *_merged_sheet_scopes(merged, merged_grids, merged_outline),
+            *magnetic_grids.block_scopes(
+                grids,
+                transform,
+                coverage,
+                label="Airborne block",
+                notes=(_prediction_note(grid_metrics.get("prediction_height_m")),),
+            ),
+            *_ground_sheet_scopes(ground_campaign),
+        ],
+    )
     deliverables = (
         normalization_manifest,
         gpkg,
         *rasters,
         *ground_rasters,
         *products.magnetic_maps.output_files(output_dir, data_prefix),
+        *sheets,
         *(geomodel.outputs if geomodel is not None else ()),
         *((euler_path,) if euler_path is not None else ()),
         *(ip_model.outputs if ip_model is not None else ()),
         *_section_outputs(output_dir, data_prefix),
         *figures,
-        *((merged_raster,) if merged_raster is not None else ()),
+        *merged_rasters,
         *merged_support,
         *(
             (Path(dem_path), Path(dem_path).with_suffix(".json"))
@@ -1291,10 +1318,21 @@ def _process_ground_only_campaign(
         drill_holes=drill_holes,
     )
     picks_csv = magnetic_maps.write_anomaly_csv(output_dir, data_prefix, picks)
+    sheets = _write_map_sheets(
+        output_dir,
+        data_prefix,
+        project_name=project_name,
+        run_id=run_id,
+        epsg=target_epsg,
+        boundary=boundary,
+        state=state,
+        scopes=_ground_sheet_scopes(ground_campaign),
+    )
     deliverables = (
         gpkg,
         *rasters,
         *products.magnetic_maps.output_files(output_dir, data_prefix),
+        *sheets,
         *inversion_outputs,
         *_section_outputs(output_dir, data_prefix),
         *figures,
@@ -1327,6 +1365,87 @@ def _process_ground_only_campaign(
         observation_count=len(observations),
         production_line_count=len(lines),
     )
+
+
+#: What the merged derivative sheets carry beside the field's own caveats.
+MERGED_FILL_NOTE = (
+    "Merged-field derivatives: cells beyond the outline take the nearest predicted value for "
+    "the Fourier operators, which influences values within a few cells of the outline."
+)
+
+
+def _prediction_note(height_m) -> str:
+    """The sheet note saying at what height a gridded field stands."""
+
+    try:
+        height = float(height_m)
+    except TypeError, ValueError:
+        return interpretation.PREDICTION_SURFACE_CAVEAT
+    return (
+        f"Equivalent-source grid predicted at a constant {height:,.0f} m elevation, above every "
+        "reading, so lower readings are in effect upward-continued."
+    )
+
+
+def _merged_sheet_scopes(merged, merged_grids, outline) -> list[magnetic_grids.SheetScope]:
+    if merged is None or not merged_grids or outline is None:
+        return []
+    metrics = merged["metrics"]
+    inferred = (
+        f"{metrics['merged_inferred_area_ha']:,.1f} ha "
+        f"({metrics['merged_inferred_fraction']:.0%}) lies more than "
+        f"{metrics['merged_inferred_beyond_m']:,.0f} m from any reading: interpolated, not "
+        "measured."
+        if {"merged_inferred_area_ha", "merged_inferred_fraction", "merged_inferred_beyond_m"}
+        <= set(metrics)
+        else ""
+    )
+    return [
+        magnetic_grids.SheetScope(
+            key=magnetic_maps.MERGED_TAG,
+            label=(
+                "Merged UAV and ground field"
+                if metrics.get("merged_bins_ground")
+                else "Merged field of all flown blocks"
+            ),
+            grids=merged_grids,
+            transform=merged["transform"],
+            outline=outline,
+            outline_label="Merged field outline",
+            notes=tuple(
+                note
+                for note in (
+                    _prediction_note(metrics.get("merged_prediction_height_m")),
+                    MERGED_FILL_NOTE,
+                    inferred,
+                )
+                if note
+            ),
+            mask_to_outline=False,
+        )
+    ]
+
+
+def _ground_sheet_scopes(ground_campaign) -> list[magnetic_grids.SheetScope]:
+    if ground_campaign is None:
+        return []
+    return magnetic_grids.block_scopes(
+        ground_campaign.grids,
+        ground_campaign.transform,
+        ground_campaign.coverage,
+        label="Ground walking block",
+        notes=(_prediction_note(ground_campaign.metrics.get("grid_prediction_height_m")),),
+    )
+
+
+def _write_map_sheets(output_dir, data_prefix, *, state: ProcessingState, **kwargs):
+    """The PNG map sheets of every 2-D grid, counted in the campaign metrics."""
+
+    sheets = magnetic_grids.write_map_sheets(
+        output_dir, data_prefix, status=state.status.value, **kwargs
+    )
+    state.metrics["map_sheets"] = sum(1 for path in sheets if path.suffix == ".png")
+    return sheets
 
 
 def _target_coverage_evidence(

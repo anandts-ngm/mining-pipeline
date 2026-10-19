@@ -15,7 +15,7 @@ import numpy as np
 from mining_pipeline.core.magnetics.contracts import TARGET_COVERAGE_FIELDS
 from mining_pipeline.core.magnetics.interpretation import PREDICTION_SURFACE_CAVEAT
 from mining_pipeline.core.spatial import raster_writers, vector_io
-from mining_pipeline.products import color_ramps, magnetic_maps, qgis_project
+from mining_pipeline.products import color_ramps, magnetic_grids, magnetic_maps, qgis_project
 
 
 def _write_grid(destination, epsg, values, transform, tags):
@@ -50,6 +50,10 @@ def _write_grid(destination, epsg, values, transform, tags):
     return destination
 
 
+#: Grids computed from the reduced-to-pole field, which carry the inducing direction it used.
+_RTP_GRIDS = frozenset({"reduced_to_pole", "pseudo_gravity"})
+
+
 def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
     outputs = []
     for name in grids:
@@ -60,7 +64,7 @@ def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
             "grid_method": "Harmonica EquivalentSources",
             "grid_spacing_m": str(settings.grid_spacing_m),
             "igrf_model": "IGRF-14",
-            "units": _magnetic_grid_units(name),
+            **magnetic_grids.grid_tags(name),
             "prediction_surface": "constant elevation",
             "prediction_height_m": str(state.metrics.get("prediction_height_m", "")),
             "prediction_surface_caveat": PREDICTION_SURFACE_CAVEAT,
@@ -69,7 +73,7 @@ def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
             else "",
             "dem_vertical_offset_m": str(state.metrics.get("dem_vertical_offset_m", 0.0)),
         }
-        if name == "reduced_to_pole" and state.metrics.get("rtp_field_basis"):
+        if name in _RTP_GRIDS and state.metrics.get("rtp_field_basis"):
             tags.update(
                 declination_reference="projected grid north",
                 rtp_field_basis=state.metrics["rtp_field_basis"],
@@ -101,7 +105,7 @@ def write_ground_rasters(output_dir, prefix, epsg, ground, settings):
             "grid_method": "Harmonica EquivalentSources",
             "grid_spacing_m": str(settings.grid_spacing_m),
             "igrf_model": "IGRF-14",
-            "units": _magnetic_grid_units(name),
+            **magnetic_grids.grid_tags(name),
             "prediction_surface": "constant elevation",
             "prediction_height_m": str(ground.metrics.get("grid_prediction_height_m", "")),
             "prediction_surface_caveat": PREDICTION_SURFACE_CAVEAT,
@@ -109,7 +113,7 @@ def write_ground_rasters(output_dir, prefix, epsg, ground, settings):
             if name == "first_vertical_derivative"
             else "",
         }
-        if name == "reduced_to_pole" and ground.metrics.get("grid_rtp_field_basis"):
+        if name in _RTP_GRIDS and ground.metrics.get("grid_rtp_field_basis"):
             tags.update(
                 declination_reference="projected grid north",
                 rtp_field_basis=ground.metrics["grid_rtp_field_basis"],
@@ -127,14 +131,6 @@ def write_ground_rasters(output_dir, prefix, epsg, ground, settings):
             )
         )
     return tuple(outputs)
-
-
-def _magnetic_grid_units(name: str) -> str:
-    if name in {"first_vertical_derivative", "horizontal_gradient", "analytic_signal"}:
-        return "nT/m"
-    if name == "tilt_derivative":
-        return "degrees"
-    return "nT"
 
 
 def write_geopackage(
@@ -484,33 +480,43 @@ def _style_qaqc_workbook(workbook, tables):
             )
 
 
-def _qgis_raster_layer(project_path, raster, *, role, group, visible):
-    """One grid in the ramp of its quantity's ``role``, on the shared display stretch."""
+def _qgis_raster_layer(project_path, raster, *, group, visible, role=None):
+    """One grid on its product's shared colour scale, or on the stretch of ``role``.
+
+    A campaign grid (:func:`magnetic_grids.product_of`) takes the scale its map sheet takes,
+    fixed physical ranges included; any other raster takes ``role``'s ramp and stretch.
+    """
 
     import rasterio
 
-    with rasterio.open(raster) as dataset:
-        lower, upper = _band_limits(dataset, 1, role)
+    scale = magnetic_grids.raster_scale(raster) if role is None else None
+    if scale is not None:
+        raster_style = qgis_project.style_from_scale(scale)
+    else:
+        with rasterio.open(raster) as dataset:
+            lower, upper = _band_limits(dataset, 1, role or "magnitude")
+        raster_style = qgis_project.pseudocolor_style(
+            lower, upper, ramp=color_ramps.ROLES[role or "magnitude"]
+        )
     return qgis_project.QgzLayer(
         raster.stem.replace("_", " "),
         os.path.relpath(raster, project_path.parent).replace("\\", "/"),
         "Raster",
         provider="gdal",
-        raster_style=qgis_project.pseudocolor_style(lower, upper, ramp=color_ramps.ROLES[role]),
+        raster_style=raster_style,
         group=group,
         visible=visible,
         read_only=True,
     )
 
 
-#: Campaign grids holding unsigned magnitudes. Every other field grid (residual, reduced to pole,
-#: derivatives, tilt, upward continuations) is a signed anomaly about zero.
-_MAGNITUDE_GRIDS = ("gradient", "analytic_signal")
-
-
 def _grid_role(raster: Path) -> str:
-    name = raster.name.casefold()
-    return "magnitude" if any(kind in name for kind in _MAGNITUDE_GRIDS) else "signed"
+    """``signed`` for a campaign grid drawn about zero, ``magnitude`` for every other one."""
+
+    name = magnetic_grids.product_of(raster)
+    if name is not None and magnetic_grids.style(name).normalization == "symmetric":
+        return "signed"
+    return "magnitude"
 
 
 def _merged_support_qgis_layers(project_path: Path, output_dir, prefix: str) -> list:
@@ -695,7 +701,7 @@ def write_qgis(
             _qgis_raster_layer(
                 path,
                 raster,
-                role="magnitude" if raster in inversion_rasters else _grid_role(raster),
+                role="magnitude" if raster in inversion_rasters else None,
                 group="3D inversion depth slices"
                 if raster in inversion_rasters
                 else f"{status.value.replace('_', ' ').title()} magnetic products",
@@ -752,17 +758,6 @@ def write_qgis(
 
 
 BODIES_GROUP = "3D inversion bodies"
-
-_RASTER_ORDER = (
-    "residual_tmi",
-    "first_vertical_derivative",
-    "horizontal_gradient",
-    "analytic_signal",
-    "tilt_derivative",
-    "upward_25m",
-    "upward_50m",
-    "upward_100m",
-)
 
 
 def _is_bodies_package(package: Path) -> bool:
@@ -1655,13 +1650,11 @@ def campaign_rasters(paths) -> tuple[Path, ...]:
     return tuple(sorted((Path(path) for path in paths), key=_raster_order_key))
 
 
-def _raster_order_key(path: Path) -> tuple[int, int, str]:
-    """Airborne before ground products, each in the order the workflow writes them."""
+def _raster_order_key(path: Path) -> tuple[int, tuple[int, float], str]:
+    """Airborne before ground products, each in the order of the product registry."""
 
     name = path.name.casefold()
-    rank = next(
-        (index for index, key in enumerate(_RASTER_ORDER) if key in name), len(_RASTER_ORDER)
-    )
+    rank = magnetic_grids.order_key(magnetic_grids.product_of(path) or "")
     return (1 if "_ground_" in name else 0, rank, name)
 
 

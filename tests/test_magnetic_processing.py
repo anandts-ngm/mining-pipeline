@@ -849,9 +849,18 @@ def test_normalized_campaign_runs_end_to_end_as_non_scoring_without_base(tmp_pat
         assert any("complete terrain surface" in gap for gap in result.gaps)
         manifest = json.loads(result.manifest.read_text(encoding="utf-8"))
         assert manifest["checks"]["inversion_completed"] is False
-    # Eight interpretation grids plus reduction to the pole, which is computed wherever the
-    # field is steep enough and carries its caveat rather than being withheld.
-    assert len(result.rasters) == 9
+    # Eleven interpretation grids plus the reduction to the pole and the pseudo-gravity
+    # integrated from it, which are computed wherever the field is steep enough and carry the
+    # caveat rather than being withheld.
+    assert len(result.rasters) == 13
+    assert any("pseudo_gravity" in path.name for path in result.rasters)
+    # One map sheet per grid for the flown block and again for the merged field.
+    sheets = [path for path in result.outputs if path.parent.name == "SYN_Magnetic_Map_Sheets"]
+    assert sum(path.suffix == ".png" for path in sheets) == 26 == result.metrics["map_sheets"]
+    assert {path.name.split("_")[0] for path in sheets if path.suffix == ".png"} == {
+        "MAG-B01",
+        "Merged",
+    }
     assert any("reduced_to_pole" in path.name for path in result.rasters)
     assert all(path.is_file() and path.stat().st_size for path in result.outputs)
     from openpyxl import load_workbook

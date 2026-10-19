@@ -20,6 +20,158 @@ PREDICTION_SURFACE_CAVEAT = (
     "wavelengths they recorded are smoothed; the grid is not the field at each reading's height."
 )
 
+#: How the products of :func:`derivative_products` are computed, for the raster tags.
+FOURIER_METHOD = (
+    "Fourier operator on the grid with its mean removed, zero-padded by up to 64 cells a side "
+    "and unpadded after; the mean is added back to the reduction to the pole and the upward "
+    "continuations only"
+)
+GRADIENT_METHOD = (
+    "horizontal derivatives by central differences; vertical derivative by Fourier operator "
+    "on the grid with its mean removed, zero-padded by up to 64 cells a side and unpadded after"
+)
+
+BLAKELY_1995 = (
+    "Blakely, R.J. (1995) Potential Theory in Gravity and Magnetic Applications. "
+    "Cambridge University Press"
+)
+
+
+@dataclass(frozen=True)
+class GridProduct:
+    """One 2-D magnetic grid this campaign writes: what it is, in what unit, and from where."""
+
+    name: str
+    title: str
+    unit: str
+    definition: str
+    reference: str
+    method: str = FOURIER_METHOD
+
+
+GRID_PRODUCTS: tuple[GridProduct, ...] = (
+    GridProduct(
+        "residual_tmi",
+        "Residual total magnetic intensity",
+        "nT",
+        "Total field less IGRF-14 at each reading, base-corrected and tie-line levelled where "
+        "those corrections were accepted, gridded by equivalent sources",
+        "Dampney (1969) Geophysics 34:39-53; Soler & Uieda (2021) Geophys. J. Int. 227:1768-1783",
+        "Harmonica equivalent sources fitted to the block-reduced readings at their own heights "
+        "and predicted at one constant elevation",
+    ),
+    GridProduct(
+        "reduced_to_pole",
+        "Reduced to the pole",
+        "nT",
+        "Residual field transformed to a vertical inducing field and vertical magnetisation; "
+        "assumes induced magnetisation along the IGRF-14 field (remanence displaces anomalies)",
+        "Baranov & Naudy (1964) Geophysics 29:67-79; " + BLAKELY_1995,
+    ),
+    GridProduct(
+        "first_vertical_derivative",
+        "First vertical derivative",
+        "nT/m",
+        "dT/dz of the residual field, upward-positive (Fourier -|k| filter): negative over "
+        "sources magnetised along the field",
+        BLAKELY_1995,
+    ),
+    GridProduct(
+        "second_vertical_derivative",
+        "Second vertical derivative",
+        "nT/m²",
+        "d2T/dz2 of the residual field (Fourier |k|^2 filter); the same taken upward or downward, "
+        "and equal to -(d2T/dx2 + d2T/dy2) by Laplace's equation",
+        BLAKELY_1995,
+    ),
+    GridProduct(
+        "horizontal_gradient",
+        "Total horizontal derivative",
+        "nT/m",
+        "THDR = sqrt((dT/dx)^2 + (dT/dy)^2) of the residual field, central differences",
+        "Cordell & Grauch (1985) SEG, The Utility of Regional Gravity and Magnetic Anomaly Maps, "
+        "181-197",
+        "central differences of the gridded residual field",
+    ),
+    GridProduct(
+        "analytic_signal",
+        "Analytic signal amplitude",
+        "nT/m",
+        "|AS| = sqrt((dT/dx)^2 + (dT/dy)^2 + (dT/dz)^2) of the residual field",
+        "Nabighian (1972) Geophysics 37:507-517; Roest, Verhoef & Pilkington (1992) "
+        "Geophysics 57:116-125",
+        GRADIENT_METHOD,
+    ),
+    GridProduct(
+        "tilt_derivative",
+        "Tilt derivative",
+        "degrees",
+        "TDR = atan2(dT/dz, THDR) of the residual field with dT/dz upward-positive, -90 to 90 "
+        "degrees: negative over sources magnetised along the field, zero near their edges",
+        "Miller & Singh (1994) J. Appl. Geophys. 32:213-217",
+        GRADIENT_METHOD,
+    ),
+    GridProduct(
+        "horizontal_tilt_angle",
+        "Horizontal tilt angle (TDX)",
+        "degrees",
+        "TDX = atan(THDR/|dT/dz|) of the residual field, 0 to 90 degrees; 90 over source edges",
+        "Cooper & Cowan (2006) Computers & Geosciences 32:1585-1591",
+        GRADIENT_METHOD,
+    ),
+    GridProduct(
+        "theta_map",
+        "Theta map",
+        "dimensionless",
+        "cos(theta) = THDR/|AS| of the residual field, 0 to 1; 1 over source edges, where the "
+        "vertical derivative changes sign",
+        "Wijns, Perez & Kowalczyk (2005) Geophysics 70(4):L39-L43",
+        GRADIENT_METHOD,
+    ),
+    GridProduct(
+        "pseudo_gravity",
+        "Relative pseudo-gravity",
+        "nT·m",
+        "Inverse Fourier transform of RTP(k)/|k|: the reduced-to-pole field integrated once "
+        "vertically (Poisson's relation), with the zero wavenumber set to zero. Proportional to "
+        "the gravity of sources whose density follows their magnetisation, by a factor that "
+        "needs a density/magnetisation ratio; none is assumed, so this is not mGal. Its level "
+        "is zero-mean within each grid and is not comparable between blocks",
+        "Baranov (1957) Geophysics 22:359-383; " + BLAKELY_1995,
+    ),
+)
+_PRODUCTS_BY_NAME = {product.name: product for product in GRID_PRODUCTS}
+
+
+def grid_product(name: str) -> GridProduct:
+    """The registered description of grid ``name``, including any ``upward_<h>m`` continuation."""
+
+    product = _PRODUCTS_BY_NAME.get(name)
+    if product is not None:
+        return product
+    if name.startswith("upward_") and name.endswith("m"):
+        height = name.removeprefix("upward_").removesuffix("m")
+        if height.isdigit():
+            return GridProduct(
+                name,
+                f"Upward continuation {height} m",
+                "nT",
+                f"Residual field continued {height} m upward (Fourier exp(-|k|h) filter)",
+                BLAKELY_1995,
+            )
+    raise KeyError(f"no registered magnetic grid product named {name!r}")
+
+
+def derivative_product_names(upward_heights_m=(), *, reduced_to_pole: bool) -> list[str]:
+    """The grids :func:`derivative_products` returns, in display order."""
+
+    names = [
+        product.name
+        for product in GRID_PRODUCTS
+        if reduced_to_pole or product.name not in {"reduced_to_pole", "pseudo_gravity"}
+    ]
+    return [*names, *(f"upward_{int(height)}m" for height in upward_heights_m)]
+
 
 def derivative_products(
     data,
@@ -41,8 +193,14 @@ def derivative_products(
     datum - upward continuation and reduction to the pole - and not to the derivatives, which
     are differences and have none.
 
-    ``reduced_to_pole`` is computed only when both angles are supplied; the caller decides
-    whether the inducing field is steep enough for the operator to be stable.
+    The edge detectors share one set of derivatives. The tilt derivative (Miller & Singh 1994)
+    is zero over source edges; the horizontal tilt angle TDX (Cooper & Cowan 2006) and the
+    theta map (Wijns et al. 2005) peak there instead, at 90 degrees and 1, and differ only in
+    how they compress the range in between.
+
+    ``reduced_to_pole`` and ``pseudo_gravity`` are computed only when both angles are supplied;
+    the caller decides whether the inducing field is steep enough for the operator to be
+    stable. The pseudo-gravity integrates the reduced field (:func:`_vertical_integral`).
     """
 
     import warnings
@@ -57,37 +215,148 @@ def derivative_products(
     }
     mean = float(data.mean())
     padded = xrft.pad(data - mean, pad_width=pad)
+
+    def unpad(grid):
+        return xrft.unpad(grid, pad_width=pad)
+
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=FutureWarning, module=r"harmonica|xrft")
         derivative_x = hm.derivative_easting(padded)
         derivative_y = hm.derivative_northing(padded)
         derivative_z = hm.derivative_upward(padded)
-        products = {
-            "residual_tmi": data,
-            "first_vertical_derivative": xrft.unpad(derivative_z, pad_width=pad),
-            "horizontal_gradient": xrft.unpad(
-                np.sqrt(derivative_x**2 + derivative_y**2), pad_width=pad
-            ),
-            "analytic_signal": xrft.unpad(
-                np.sqrt(derivative_x**2 + derivative_y**2 + derivative_z**2), pad_width=pad
-            ),
-            "tilt_derivative": np.degrees(xrft.unpad(hm.tilt_angle(padded), pad_width=pad)),
-        }
+        horizontal = np.sqrt(derivative_x**2 + derivative_y**2)
+        amplitude = np.sqrt(horizontal**2 + derivative_z**2)
+        products = {"residual_tmi": data}
+        reduced = None
+        if inclination_deg is not None and declination_deg is not None:
+            reduced = hm.reduction_to_pole(
+                padded, inclination=inclination_deg, declination=declination_deg
+            )
+            products["reduced_to_pole"] = unpad(reduced) + mean
+        products.update(
+            {
+                "first_vertical_derivative": unpad(derivative_z),
+                "second_vertical_derivative": unpad(hm.derivative_upward(padded, order=2)),
+                "horizontal_gradient": unpad(horizontal),
+                "analytic_signal": unpad(amplitude),
+                # The same arctangent harmonica's tilt_angle takes, without recomputing the
+                # three derivatives it shares with the products around it.
+                "tilt_derivative": np.degrees(unpad(np.arctan2(derivative_z, horizontal))),
+                "horizontal_tilt_angle": np.degrees(
+                    unpad(np.arctan2(horizontal, np.abs(derivative_z)))
+                ),
+                # A flat field has no gradient, and there the ratio is undefined, not zero.
+                "theta_map": unpad((horizontal / amplitude).where(amplitude > 0)),
+            }
+        )
+        if reduced is not None:
+            products["pseudo_gravity"] = unpad(_vertical_integral(reduced))
         for height in upward_heights_m:
             products[f"upward_{int(height)}m"] = (
-                xrft.unpad(hm.upward_continuation(padded, height), pad_width=pad) + mean
-            )
-        if inclination_deg is not None and declination_deg is not None:
-            products["reduced_to_pole"] = (
-                xrft.unpad(
-                    hm.reduction_to_pole(
-                        padded, inclination=inclination_deg, declination=declination_deg
-                    ),
-                    pad_width=pad,
-                )
-                + mean
+                unpad(hm.upward_continuation(padded, height)) + mean
             )
     return products
+
+
+def _vertical_integral(grid):
+    """``grid`` integrated once in the vertical: the inverse transform of ``F(grid) / |k|``.
+
+    Harmonica 0.7 has no vertical integral, and its upward-derivative filter taken to order -1
+    divides by zero at the zero wavenumber, which turns the whole grid into NaN. Here that
+    term is set to zero, as harmonica does for its reduction to the pole: the input has had
+    its mean removed, so the term carries no signal, and an integral's constant is undefined
+    anyway. The 1/|k| weight still favours the longest wavelengths the padded grid holds, so
+    the result is a relative surface within one grid, not a level to compare between grids.
+
+    The filter is real and radially symmetric, so a plain FFT of the values gives the same
+    result as harmonica's phase-tracking transform.
+    """
+
+    import numpy as np
+
+    values = np.asarray(grid.values, dtype=float)
+    northing, easting = (np.asarray(grid.coords[dim].values, dtype=float) for dim in grid.dims)
+    k_northing = 2 * np.pi * np.fft.fftfreq(len(northing), d=abs(northing[1] - northing[0]))
+    k_easting = 2 * np.pi * np.fft.fftfreq(len(easting), d=abs(easting[1] - easting[0]))
+    wavenumber = np.hypot(k_northing[:, None], k_easting[None, :])
+    inverse = np.zeros_like(wavenumber)
+    inverse[wavenumber > 0] = 1.0 / wavenumber[wavenumber > 0]
+    integral = np.fft.ifft2(np.fft.fft2(values) * inverse).real
+    return grid.copy(data=integral)
+
+
+def merged_derivative_products(merged: dict, airborne, ground, settings: CampaignSettings):
+    """The derivative suite of a merged field (:func:`build_merged_field`), on its own cells.
+
+    The merged field is predicted only inside its outline, and a Fourier operator cannot cross
+    a blank cell. The blank cells are filled with the nearest predicted value for the transform
+    and blanked again after. Nearest values continue the field level across the outline
+    instead of stepping down to a constant, so the derivatives near the edge carry much less
+    of an artificial rim than a mean fill would leave; within a few cells of the outline they
+    are still influenced by the fill.
+
+    The reduction to the pole takes one inducing direction from the readings of both surveys,
+    under the same steepness rule the block grids follow. Returns ``(grids, metrics)`` with
+    south-row-first grids like the merged field.
+    """
+
+    import pandas as pd
+    import xarray as xr
+    from scipy import ndimage
+
+    from mining_pipeline.core.magnetics.anomalies import grid_axes
+
+    field = np.asarray(merged["field"], dtype=float)
+    finite = np.isfinite(field)
+    if not finite.any():
+        raise MagneticCampaignError("the merged field has no predicted cell to differentiate")
+    readings = [
+        frame[["igrf_inclination_deg", "igrf_declination_deg", "geometry"]]
+        for _source, frame in _surveys(airborne, ground)
+    ]
+    combined = pd.concat(readings, ignore_index=True) if len(readings) > 1 else readings[0]
+    inclination = float(np.nanmedian(combined["igrf_inclination_deg"].to_numpy(float)))
+    direction = (
+        grid_declination(combined, settings.target_epsg)
+        if abs(inclination) >= float(settings.reduced_to_pole_min_inclination_deg)
+        else None
+    )
+    nearest = ndimage.distance_transform_edt(~finite, return_distances=False, return_indices=True)
+    eastings, northings = grid_axes(field.shape, merged["transform"])
+    products = derivative_products(
+        xr.DataArray(
+            field[tuple(nearest)],
+            coords={"northing": northings, "easting": eastings},
+            dims=("northing", "easting"),
+        ),
+        upward_heights_m=settings.upward_continuations_m,
+        inclination_deg=inclination if direction is not None else None,
+        declination_deg=direction["declination"] if direction is not None else None,
+    )
+    grids = {
+        name: np.where(finite, np.asarray(values, dtype=float), np.nan)
+        for name, values in products.items()
+    }
+    metrics: dict[str, float | int | str] = {
+        "merged_rtp_computed": int(direction is not None),
+        "merged_rtp_inclination_deg": inclination,
+        "merged_rtp_field_basis": json.dumps(
+            direction["field_metadata"] if direction is not None else None, sort_keys=True
+        ),
+        "merged_transform_fill": "blank cells filled with the nearest predicted value for the "
+        f"Fourier operators and blanked again; {int((~finite).sum())} cell(s) filled",
+    }
+    return grids, metrics
+
+
+def _surveys(airborne, ground):
+    """``(source, frame)`` for each of the two surveys that holds readings."""
+
+    return [
+        (source, frame)
+        for source, frame in (("airborne", airborne), ("ground", ground))
+        if frame is not None and len(frame)
+    ]
 
 
 def block_outline(coverage, block_id: str):
@@ -131,21 +400,12 @@ def build_interpretation_grids(
     northings = np.arange(ymin + spacing / 2, ymax, spacing)
     if not eastings.size or not northings.size:
         raise MagneticCampaignError("survey extent is too small for the configured grid")
-    names = [
-        "residual_tmi",
-        "first_vertical_derivative",
-        "horizontal_gradient",
-        "analytic_signal",
-        "tilt_derivative",
-        *(f"upward_{int(height)}m" for height in settings.upward_continuations_m),
-    ]
     # Reduction to the pole is a standard sheet wherever the field is steep enough for the
     # operator to be stable; whether the induced assumption holds is recorded, not enforced,
     # and the sheet carries the caveat.
     inclination_median = float(np.nanmedian(observations["igrf_inclination_deg"].to_numpy(float)))
     rtp_computed = abs(inclination_median) >= float(settings.reduced_to_pole_min_inclination_deg)
-    if rtp_computed:
-        names.append("reduced_to_pole")
+    names = derivative_product_names(settings.upward_continuations_m, reduced_to_pole=rtp_computed)
     grids = {name: np.full((len(northings), len(eastings)), np.nan, dtype=float) for name in names}
     prediction_height = _prediction_height(observations)
     cv_rows: list[dict[str, float | str | int]] = []
@@ -294,9 +554,7 @@ def build_merged_field(
 
     spacing = settings.grid_spacing_m
     frames = []
-    for source, frame in (("airborne", airborne), ("ground", ground)):
-        if frame is None or not len(frame):
-            continue
+    for source, frame in _surveys(airborne, ground):
         column = "levelled_nt" if "levelled_nt" in frame else "tmi_anomaly_nt"
         reduced = _block_reduce(frame, column, spacing)
         reduced["source"] = source

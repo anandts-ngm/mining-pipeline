@@ -71,6 +71,39 @@ Resource admission precedes large sensitivity allocations. Magnetic kernels can 
 
 `magnetics.process` ([engine/workflows/magnetics.py](src/mining_pipeline/engine/workflows/magnetics.py)) is the only magnetic processing workflow: conversion, normalization, corrections, QA/QC, gridding and inversion. A campaign given `ip_delivery` reuses that `ip.process` run's 2.5-D sections; otherwise it inverts the IP lines itself. Either way the section settings start from the project's `ip_survey.inversion_settings`, the same declaration `ip.process` starts from, so neither path falls back to bare defaults. A run may refine them for its own lines (`settings` or `section_settings` on `ip.process`, `ip_section_settings` on `magnetics.process`), and every section records the settings it used. The workflow discovers no previous exploration by file or layer name. Its optional `drill_spec` input names a `drilling.calculate` specification (resolved against the operation spec like the other file inputs), and the campaign draws that specification's holes (`core/drilling/hole_support.py`). They are read through `core/drilling/hole_evidence.read_hole_evidence` within the magnetic grid extent: historical collars corrected by the field-located controls, recent collars from their collar sheets, and the logged classes and analyses. Each hole is drawn on its nominal path, the declared collar on the campaign terrain followed in the declared direction (historical holes vertical, recent ones at their collar azimuth and dip), which is the path `drilling.calculate` spreads its position draws around. The holes are written to `<data_prefix>_Drill_Holes.gpkg` (collars with their position uncertainty and correction, 3-D traces, the placed trench centre-lines and the files read) and drawn in the 3-D scene with their logged classes as coloured intervals, on the map sheets, projected onto the magnetic and IP sections they pass within 150 m of and the geological sections within 200 m, and in the QGIS project's Drill holes group. Their logs pin the geological model's cover and check its bedrock, through the adapter `drilling.calculate` uses (`drill_ensemble.model_drill_logs`). A sealed run binds the specification and the hole and trench files it names (`drill_targeting.hole_source_paths`), and those files are never collected as delivered interpretation. Nothing is scored from the holes.
 
+### 2-D grids and map sheets
+
+Every 2-D grid comes from one implementation, `core/magnetics/interpretation.derivative_products`, applied to each survey block, to each walking block and to the merged UAV-plus-ground field. `GRID_PRODUCTS` in the same module declares each product once: its name, title, unit, definition and reference.
+
+| Product | Unit | Definition |
+|---|---|---|
+| `residual_tmi` | nT | IGRF-14-removed total field, equivalent-source grid |
+| `reduced_to_pole` | nT | induced magnetisation along IGRF-14 assumed; only where the inclination reaches `reduced_to_pole_min_inclination_deg` |
+| `first_vertical_derivative` | nT/m | dT/dz, upward-positive |
+| `second_vertical_derivative` | nT/m² | d²T/dz² (Fourier \|k\|²) |
+| `horizontal_gradient` | nT/m | THDR |
+| `analytic_signal` | nT/m | \|AS\| |
+| `tilt_derivative` | degrees | atan2(dT/dz, THDR), Miller & Singh 1994 |
+| `horizontal_tilt_angle` | degrees | TDX = atan(THDR/\|dT/dz\|), 0-90, Cooper & Cowan 2006 |
+| `theta_map` | dimensionless | cos θ = THDR/\|AS\|, 0-1, Wijns et al. 2005 |
+| `pseudo_gravity` | nT·m | F⁻¹[F(RTP)/\|k\|], Baranov 1957; relative, zero-mean per grid, not mGal; only with the RTP |
+| `upward_<h>m` | nT | upward continuation |
+
+The Fourier products use the grid with its mean removed, zero-padded and unpadded. The pseudo-gravity sets the zero wavenumber to zero, as harmonica does for its reduction to the pole; harmonica has no vertical integral of its own. The merged field is predicted only inside its outline, so its blank cells are filled with the nearest predicted value for the transforms and blanked again after.
+
+`products/magnetic_grids.py` presents these grids. It writes the standard GeoTIFF tags (product, quantity, units, definition, method, reference and colour style) on the airborne, ground and merged rasters, and gives QGIS and the sheets the same shared colour scale. It also writes one A4 landscape PNG per grid and scope at 200 dpi into `<data_prefix>_Magnetic_Map_Sheets/`. A scope is an airborne block, a walking block or the merged field. Each sheet carries:
+
+- a title with the project, scope, product and unit;
+- the grid drawn with the shared colour scheme, a colour bar with the stretch basis, and the cell count and value range;
+- the licence boundary and the scope's coverage outline;
+- a scale bar, a grid-north arrow and EPSG coordinate labels;
+- the product's definition and reference, and the prediction-height and merge notes;
+- a footer with the run id and date.
+
+A block's sheet colours only the cells inside its coverage polygon. `Map_Methods.json` in that folder lists every sheet with its colour scale. The sheets render values the run already holds; they compute nothing.
+
+A 2-D-only campaign sets `inversion_mode: "off"`, which skips the 3-D inversions with their depth of investigation, sensitivity ensembles, bodies, model sections and 3-D scene. It also sets `scene_geology: false`, which skips the GemPy model. Gridding, the derivative suite, Euler depths, anomaly picks, the merged field, the QGIS project and the sheets still run. IP lines found under the source roots are still inverted in 2.5-D.
+
 ## DC/IP processing
 
 `ip.process` ([core/ip/campaign.py](src/mining_pipeline/core/ip/campaign.py)) discovers the lines under `paths.phase11_ip_source` (`core/ip/survey.discover_ip_lines`), inverts each as a 2.5-D section and, on request, the lines jointly in 3-D.
@@ -122,7 +155,7 @@ These were measured on the Zuun (Nergui Undur) surveys in October 2026. They cha
 
 [color_ramps.py](src/mining_pipeline/products/color_ramps.py) implements the shared scientific colour scheme (serialization version 2.0.0), using published reference palettes consistently across projects. Quantitative renderers reuse its palettes, physical limits and normalization: cividis for sequential quantities and elevation, Moreland's coolwarm for signed quantities with light neutral at physical zero, twilight for directions, and gray for hillshade. The historical `spectral` palette identifier resolves to cividis; its former rainbow implementation is retired. Geological categories and chronostratigraphic colours remain separate categorical legends. Age colours use the published CGMW/ICS RGB codes in [chronostratigraphy.py](src/mining_pipeline/core/geology/chronostratigraphy.py), with the reference workbook pinned by SHA-256. Formal subdivisions use their own chart colours; regional subdivisions without a matching chart unit retain the parent colour and explicit age label.
 
-`ColorScale` records the quantity, units, exact Matplotlib palette version, limits, centre, source range, saturation and masking rules. Comparable acquisitions/models use pooled or explicit common limits. Resistivity and conductivity may use logarithmic display normalization; nonpositive values are excluded from that display while the scientific values remain unchanged. NoData is transparent and distinct from physical zero. QGIS, browser textures/legends, native views and reports consume the same scale where that quantitative handoff is implemented; pre-coloured historical images retain their source qualification rather than acquiring invented numerical legends.
+`ColorScale` records the quantity, units, exact Matplotlib palette version, limits, centre, source range, saturation and masking rules. Comparable acquisitions/models use pooled or explicit common limits. Quantities confined to a fixed interval by definition are drawn on that interval (`PHYSICAL_LIMITS`): the tilt derivative on -90 to 90 degrees, the horizontal tilt angle on 0 to 90 degrees and the theta map on 0 to 1. Resistivity and conductivity may use logarithmic display normalization; nonpositive values are excluded from that display while the scientific values remain unchanged. NoData is transparent and distinct from physical zero. QGIS, browser textures/legends, native views and reports consume the same scale where that quantitative handoff is implemented; pre-coloured historical images retain their source qualification rather than acquiring invented numerical legends.
 
 ## Evidence combination and drill calculation
 
@@ -187,6 +220,8 @@ Known gaps not yet fixed. Remove an item when its fix lands.
 - A drill-log scene exported to another folder re-points asset links other than core photos instead of copying them (`engine/workflows/drill_logs.py`).
 - The magnetics QA/QC workbook loses text beyond Excel's 32,767-character cell limit; one whole-area run wrote a 318,334-character cell (`products/magnetics.py`).
 - The magnetic hillshade aspect in `products/magnetic_maps.py` is suspected wrong and has not been re-derived.
+- The first vertical derivative and the tilt derivative take dT/dz upward-positive, as harmonica does, so both are negative over sources magnetised along the field and draw blue on the coolwarm sheets. The usual display convention is the opposite. Changing it also changes Euler's `vertical_derivative_up` input and the anomaly picks' `tilt_deg` and `first_vertical_derivative_nt_m`.
+- Each `magnetics.process` configuration caches its MagArrow conversions under its own runs root (`<runs_root>/../cache/magnetics`), so a whole-licence run under `nergui_undur.json` converts again the flights the Zuun runs already converted.
 - A whole-area magnetic run (434,638 active cells, kernels on disk) held 19-21 GB private memory during its fits, most of it unattributed; profile it before the next whole-area run on a 32 GB machine. Its ensemble members run one after another and each rebuilds the same kernel.
 - Nergui Undur geology: `Nergui_undur_2026.gpkg` (register input 13) has descriptions shifted against its unit codes, so the southern block stays unknown rock until its attribute table is corrected against the source legend.
 - Nergui Undur magnetics: GROUND_B01 needs a rerun after the GEDTM30 decimetre fix, and 21 MagArrow flights found by the collection audit were never ingested.

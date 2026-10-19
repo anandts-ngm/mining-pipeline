@@ -89,13 +89,20 @@ _SIGNED = frozenset(
         "ip_normalised_residual",
         "magnetic_anomaly",
         "tmi_anomaly",
+        "residual_tmi",
         "rtp",
         "rtp_anomaly",
+        "reduced_to_pole",
+        "upward_continuation",
         "first_vertical_derivative",
         "vertical_derivative",
         "1vd",
+        "second_vertical_derivative",
+        "2vd",
         "tilt",
         "tilt_derivative",
+        # Relative: zero-mean within its grid, positive over sources magnetised like the field.
+        "pseudo_gravity",
         "mvi_x",
         "mvi_y",
         "mvi_z",
@@ -139,10 +146,31 @@ IP_CLASS_COLOURS = {
 }
 
 
+#: Quantities confined to a fixed interval by their definition, displayed on that interval
+#: rather than on a stretch of their values so every sheet of one quantity reads alike. The
+#: three magnetic edge detectors: angles in degrees, and a cosine.
+PHYSICAL_LIMITS: dict[str, tuple[float, float]] = {
+    "tilt_derivative": (-90.0, 90.0),
+    "horizontal_tilt_angle": (0.0, 90.0),
+    "theta_map": (0.0, 1.0),
+}
+PHYSICAL_LIMITS_BASIS = "fixed physical range of the quantity; outside values saturate"
+
+
+def _quantity_key(quantity: str) -> str:
+    return quantity.strip().casefold().replace(" ", "_")
+
+
+def physical_limits(quantity: str) -> tuple[float, float] | None:
+    """The fixed display interval of ``quantity``, or ``None`` when its values set the stretch."""
+
+    return PHYSICAL_LIMITS.get(_quantity_key(quantity))
+
+
 def quantity_style(
     quantity: str, *, unit: str = "unrecorded", signed: bool | None = None
 ) -> QuantityStyle:
-    key = quantity.strip().casefold().replace(" ", "_")
+    key = _quantity_key(quantity)
     if signed is True or signed is None and key in _SIGNED:
         return QuantityStyle(quantity, "diverging", "symmetric", unit)
     if key in _LOG:
@@ -266,9 +294,13 @@ def resolve_scale(
     masked = sum(item.size - item.count() for item in arrays)
     nonpositive = int(np.count_nonzero(finite <= 0)) if style.normalization == "log" else 0
     valid = finite[finite > 0] if style.normalization == "log" else finite
+    fixed = physical_limits(style.quantity)
     if limits is not None:
         low, high = map(float, limits)
         basis = "explicit common physical limits; outside values saturate"
+    elif fixed is not None:
+        low, high = fixed
+        basis = PHYSICAL_LIMITS_BASIS
     elif style.normalization == "cyclic":
         low, high = (
             (0.0, 2 * math.pi) if style.unit in {"rad", "radian", "radians"} else (0.0, 360.0)
