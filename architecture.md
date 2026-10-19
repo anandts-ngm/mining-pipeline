@@ -152,7 +152,7 @@ The sections are also cut at 50, 100, 150 and 200 m below their own ground (`str
 
 ## Depth of investigation
 
-Every magnetic model (scalar and MVI) and every DC/IP model (2.5-D sections and the 3-D volume) is written with a sensitivity depth of investigation beside it ([sensitivity_doi.py](src/mining_pipeline/core/sensitivity_doi.py)). It follows Christiansen & Auken (2012) as Mira Geoscience's simpeg-drivers applies it to octree models. Each cell's Jacobian column norm is taken with every reading divided by its uncertainty, `||j|| = sqrt(sum_n (J_nj / sigma_n)^2)`, and divided by the cell's volume (its area on a 2-D mesh), so that it describes the ground rather than the size of the cell. The norm comes from the diagonal of `J.T W.T W J` that the fit's sensitivity weighting already computed, so no inversion is added. A vector model combines its three Cartesian components. The published `sensitivity` fields are this weighted norm. The magnetic ones were unweighted before October 2026; the IP ones always were weighted.
+Every magnetic model (scalar and MVI) and every DC/IP model (2.5-D sections and the 3-D volume) is written with a sensitivity depth of investigation beside it ([sensitivity_doi.py](src/mining_pipeline/core/sensitivity_doi.py)). It follows Christiansen & Auken (2012) as Mira Geoscience's simpeg-drivers applies it to octree models. Each cell's Jacobian column norm is taken with every reading divided by its uncertainty, `||j|| = sqrt(sum_n (J_nj / sigma_n)^2)`, and divided by the cell's volume (its area on a 2-D mesh), so that it describes the ground rather than the size of the cell. The norm comes from the diagonal of `J.T W.T W J` that the fit's sensitivity weighting already computed, so no inversion is added. A vector model combines its three Cartesian components. The published `sensitivity` fields are this weighted norm; magnetic runs from before 19 October 2026 hold the unweighted norm.
 
 - **Cutoff modes** (`doi_sensitivity_mode`, with `doi_sensitivity_cutoff` in percent):
   - `percentile`: the cell's rank among the cells of the assessed core.
@@ -162,7 +162,7 @@ Every magnetic model (scalar and MVI) and every DC/IP model (2.5-D sections and 
   A cell is constrained when its score reaches the cutoff. The scale comes from the assessed core: the survey footprint within the core depth for magnetics, and the inverted core under the electrodes for DC/IP. Padding therefore cannot move it.
 - **Scale of the index.** The index uses the reference-model DOI's scale: 0 is most sensitive, 1 least, and the cutoff falls exactly on `doi_threshold`. `index <= threshold` therefore reads the same for both DOIs.
 - **Choosing the method.** `doi_method` is set in the magnetic campaign settings and in the IP inversion settings:
-  - `reference_pair` (default): the Oldenburg & Li (1999) pair runs where it ran before, that is where `depth_of_investigation` (magnetics) or `doi` (IP) enables it.
+  - `reference_pair` (default): the Oldenburg & Li (1999) pair, described below, runs where it ran before, that is where `depth_of_investigation` (magnetics) or `doi` (IP) enables it.
   - `both`: the pair runs whatever that switch says.
   - `sensitivity`: the pair never runs.
 - **Which DOI judges a model.** Its reference pair where a usable pair exists, otherwise its sensitivity DOI.
@@ -176,26 +176,32 @@ Every magnetic model (scalar and MVI) and every DC/IP model (2.5-D sections and 
   - A magnetic member's sensitivity DOI is exactly the base model's: the forward operator is linear and a member scales every uncertainty by one factor.
   - IP members keep their own DOI (`sensitivity_doi_{ip,dc}_index_member_NN`), because each member's Jacobian follows the conductivity it recovered.
   - `drilling.calculate` judges members against their sensitivity DOI and judges a base model with no members against its judged DOI. Runs from before October 2026 fall back to the reference-pair fields they hold.
-- **Calibration (October 2026).** The default cut, `log_percent` at 50 %, was chosen against the sealed reference-model DOIs of the twelfth-of-October Zuun IP lines: 17 DC and IP sections from ZN-L1 to ZN-L9; the ZN-L8 IP pair was unusable. Every mode and a sweep of cutoffs were scored by volume-weighted Cohen's kappa over each section's core.
-  - Agreement is weak for every choice. The pooled optimum is broad, with these peaks:
+- **The reference-model pair** ([reference_doi.py](src/mining_pipeline/core/reference_doi.py)) follows Oldenburg & Li (1999). Each of the following is needed for the index to mean what it says; synthetic surveys with known answers showed what goes wrong without it. Median-removed data, the smallness weight `alpha_s`, the starting model, the threshold sense and the size of the reference values were tested and do not matter.
+  - **No sensitivity weighting.** The production fits weight each cell's regularisation, and with it the reference model's pull, by that cell's sensitivity. Where the data are blind the reference would then be as weak as the data, and the pair would never fall back to it: on a drone survey (lines 50 m apart, 30 m clearance, one shallow and one deep body) a weighted pair called 9 % of the top 50 m constrained and 55 % of 200-250 m. Depth weighting in its place does the same. Both fits of the pair therefore run without sensitivity weighting.
+  - **One trade-off.** Two fits cooled separately stop up to a cooling step apart, and their difference then mixes a change of smoothness into what the index attributes to the data. The first fit is cooled to the target misfit, and both fits then converge from its model at the trade-off it reached (`ObjectiveSettled`, stopping when the objective changes by under 0.1 % in an iteration). A fit at a fixed trade-off may stop at its iteration budget while it still fits, as Skarn MAG_B01 does after 25 iterations at NRMS 0.52. A trade-off fit that never reaches its target refuses the pair; the walking block GROUND_B01 is refused this way.
+  - **Scaled to the bottom of the mesh** (Oldenburg & Li's equations 6 and 7). The ratio at the bottom of the mesh under the survey must exceed 0.2, otherwise the reference does not govern the deep model and the pair is refused. The index is divided by that ratio, so it reaches 1 at depth.
+  - **A depth, not a cell property.** A smooth regulariser makes the pair's difference oscillate with depth: for a linear problem it is one minus the resolution of a uniform shift. The two fits cross again below ground they disagree about and leave thin bands that look constrained; the exact linear solution of a synthetic IP line shows the same bands, so they belong to the method, not to the solver. Below the first constrained cell of each column, no cell is taken to be better constrained than the ground above it (`depth_envelope`).
+  - **IP references close to the background.** With both fits at one trade-off, IP references a factor of 3 or 2 from the background leave the far reference's fit at NRMS 1.54 on ZN-L7. The IP fit is linear in chargeability, so the index does not depend on how far apart the references are. Chargeability uses `doi_ip_reference_factor` 1.5 and conductivity `doi_reference_factor` 2.
+- **Validation of the pair.**
+  - Synthetic drone survey, share of each depth band constrained (0-50 / 50-100 / 100-150 / 150-200 / 200-250 m / padding): 0.71 / 0.36 / 0.17 / 0.07 / 0.00 / 0.00. The shallow body is 96 % constrained.
+  - Synthetic pole-pole line (electrodes 50 m apart, separations to 400 m), bands 0-25 / 25-50 / 50-100 / 100-150 / 150-200 / 200-280 / 280-600 m: DC 0.19 / 0.31 / 0.09 / 0.05 / 0.15 / 0.00 / 0.00; IP 0.35 / 0.52 / 0.10 / 0.00 / 0.00 / 0.00 / 0.00. Padding 0.00 (DC) and 0.01 (IP).
+  - Skarn MAG_B01 (run `sensitivity-doi-skarn-20261019-fixed3`), bands 0-50 / 50-100 / 100-150 / 150-200 / 200-300 / 300-400 m: 0.87 / 0.60 / 0.31 / 0.11 / 0.02 / 0.01, none of the padding. Constraint is lost at 99 m.
+  - The Zuun IP lines ZN-L1 to ZN-L9 without the ensemble: 0.09-0.16 of the core constrained for IP and 0.05-0.07 for DC, almost all of it in the top 100 m. The ZN-L3 conductivity pair is refused (bottom ratio 0.04), and so are both ZN-L8 pairs, because that line's conductivity fit misses its target.
+- **Calibration (19 October 2026).** The sensitivity DOI is calibrated against the pair, separately per method. Every mode and a sweep of cutoffs were scored by volume-weighted Cohen's kappa over each model's core.
 
-    | Mode | Best cutoff | Pooled kappa |
-    |---|---|---|
-    | `log_percent` | 45-55 % | 0.13 |
-    | `percentile` | 45-60 % | 0.13 |
-    | `percent` | 5 % | 0.13 |
+  | Method | Cases | Default | Kappa | Agreement | Constrained share, sensitivity minus pair |
+  |---|---|---|---|---|---|
+  | Magnetics | Skarn MAG_B01 | `log_percent` 37.5 % | 0.68 | 0.88 | +0.02 |
+  | DC/IP | 15 sections (8 IP, 7 DC), ZN-L1 to ZN-L9 | `log_percent` 62.5 % | 0.34 | 0.86 | +0.05 |
 
-  - `log_percent` 50 has the smallest bias in the constrained fraction (-0.11 against -0.20). IP alone reaches kappa 0.17 at 57 % agreement, DC 0.10 at 65 %. The best cutoff of individual sections ranges from 17.5 % to 67.5 %.
-  - The weak agreement comes from the reference pair. On these lines its constrained fraction hardly falls with depth, and on ZN-L9 it rises from 0.55 at the surface to 0.77 at 350 m.
-  - The magnetic reference pair cannot be calibrated against at all: kappa is about 0 at every cutoff on both sealed Zuun pairs (MAG_B01 of `zuun-mag-whole-20261014-r5`, and the tiled regional run of 13 October) and on three synthetic blocks. Its constrained fraction rises with depth, from 3-4 % in the top 50 m to 43-53 % at 350-400 m. The magnetic default is therefore the IP one.
-  - On MAG_B01 the default reaches about 50 m below ground: a constrained fraction of 0.78 in the top 50 m, and 10 % of the 400 m core. `log_percent` 40 reaches about 75 m.
-  - Scripts and per-section tables are in `C:\MINING_PIPELINE_WORK\nergui_undur\doi_calibration_20261019`.
-- **Cost.** The sensitivity DOI adds no fit. The pair adds two smooth scalar inversions per magnetic block, and two DC plus two IP fits per IP line.
-  - Heseg Uul skarn run `sensitivity-doi-skarn-20261019-both` (`doi_method` `both`), compared with the same data and settings without the pair (scalar 35 s and MVI 97 s for both blocks):
-    - MAG_B01: the pair took 46 s, and it agreed with the sensitivity DOI on 59 % of the core.
-    - GROUND_B01: the pair took 8 s and was not usable, so that block was judged against its sensitivity DOI.
-    - The pair added 54 s to 132 s of inversion.
-  - On the synthetic test line, a 2.5-D DC/IP section took 14.9 s with the pair and 4.5 s without it.
+  - Magnetics: `percentile` 15 % scores the same (0.68). `log_percent` 50, the earlier default, scores 0.54. In each column the edge of the sensitivity mask lies within a median 34 m of the pair's (85 m against 80 m).
+  - DC/IP: `percentile` 60 % scores 0.36 and `percent` 7.5 % 0.35. Per section, kappa runs from 0.11 to 0.54. Chargeability alone peaks at the same 62.5 % (kappa 0.38) and conductivity alone at 60 % (0.29), so one cut serves both. The conductivity pair is the stricter, constraining about 5 % of the core against the sensitivity DOI's 13 %. Per column the mask edges differ by a median 12-37 m; the sensitivity edge lies 35-53 m below ground and the pair's 17-50 m.
+  - Only one usable real magnetic pair exists so far, so the magnetic default rests on one block and the synthetic drone survey.
+  - Scripts and tables are in `C:\MINING_PIPELINE_WORK\nergui_undur\doi_calibration_20261019` (folder `ol` holds the reference-pair work).
+- **Cost.** The sensitivity DOI adds no fit. A magnetic pair is three smooth scalar inversions; a DC/IP pair is three DC and three IP fits per line.
+  - Skarn MAG_B01 pair: 67 s. The base scalar and MVI fits of both blocks take 132 s.
+  - The synthetic test line takes 20 s with the pair and 2.8 s without it.
+  - Converging DC at a fixed trade-off is the slow part: the Zuun lines took 3 to 35 minutes each, run three at a time on a shared machine.
 
 ## Inversion performance decisions
 
@@ -313,7 +319,6 @@ Known gaps not yet fixed. Remove an item when its fix lands.
 - The magnetics QA/QC workbook loses text beyond Excel's 32,767-character cell limit; one whole-area run wrote a 318,334-character cell (`products/magnetics.py`).
 - The magnetic hillshade aspect in `products/magnetic_maps.py` is suspected wrong and has not been re-derived.
 - Each `magnetics.process` configuration caches its MagArrow conversions under its own runs root (`<runs_root>/../cache/magnetics`), so a whole-licence run under `nergui_undur.json` converts again the flights the Zuun runs already converted.
-- The magnetic reference-model DOI pair (`core/magnetics/depth_of_investigation.py`) reports the ground near the surface as unconstrained and deeper ground as more constrained, on real and synthetic blocks alike. On the Zuun IP lines the pair hardly varies with depth. The cause is not established. Suspects are sensitivity-weighted regularisation, which puts the reference term's weight where the data are most sensitive, a uniform background that median-removed data cannot fix, and the small smallness weight (`alpha_s` 0.01). Until this is resolved the sensitivity DOI is the depth measure to read on magnetic models.
 - A whole-area magnetic run (434,638 active cells, kernels on disk) held 19-21 GB private memory during its fits, most of it unattributed; profile it before the next whole-area run on a 32 GB machine. Its ensemble members run one after another and each rebuilds the same kernel.
 - Nergui Undur geology: `Nergui_undur_2026.gpkg` (register input 13) has descriptions shifted against its unit codes, so the southern block stays unknown rock until its attribute table is corrected against the source legend.
 - Nergui Undur magnetics: GROUND_B01 needs a rerun after the GEDTM30 decimetre fix, and 21 MagArrow flights found by the collection audit were never ingested.

@@ -154,7 +154,7 @@ def test_source_cache_lifecycle_preserves_operators_and_model_invalidation(
 
 @pytest.mark.parametrize("loss", ["l2", "huber"])
 @pytest.mark.parametrize("solver_name", ["scipy", "auto"])
-def test_public_six_fits_directives_and_doi_are_byte_identical(
+def test_public_eight_fits_directives_and_doi_are_byte_identical(
     monkeypatch, toy_problem, loss, solver_name
 ):
     from simpeg.electromagnetics.static import induced_polarization as ip
@@ -184,8 +184,8 @@ def test_public_six_fits_directives_and_doi_are_byte_identical(
     fits.clear()
     monkeypatch.setattr(inversion, "simulation_classes", simulation_classes)
     present = inversion.solve_models(mesh, active, survey, ip_survey, frame, frame, settings, 100.0)
-    assert len(fits) == len(previous_fits) == 6
-    assert [kind for kind, _ in fits] == ["dc", "dc", "dc", "ip", "ip", "ip"]
+    assert len(fits) == len(previous_fits) == 8
+    assert [kind for kind, _ in fits] == ["dc"] * 4 + ["ip"] * 4
     for (old_kind, old), (new_kind, new) in zip(previous_fits, fits, strict=True):
         assert old_kind == new_kind
         for name in ("model", "predicted", "sensitivity"):

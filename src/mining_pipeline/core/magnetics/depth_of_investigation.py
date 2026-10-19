@@ -18,6 +18,7 @@ import numpy as np
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.magnetics.model_quality import doi_pair_usable
 from mining_pipeline.core.magnetics.solvers import _iterations, _scalar_inversion
+from mining_pipeline.core.reference_doi import reference_pair_index
 from mining_pipeline.core.sensitivity_doi import doi_agreement, sensitivity_doi_index
 
 ASSESSMENT_REGION = "volume-weighted surveyed footprint within core depth; padding excluded"
@@ -62,17 +63,31 @@ def estimate_scalar_doi(mesh, active, prepared, *, settings, lower, upper, footp
         iterations=max(20, _iterations(settings, 8)),
         lower=lower,
         upper=upper,
-        diagnostics=diagnostics,
     )
-    first = smooth(0.0)
-    reference = _doi_reference(first, settings)
+    # The zero-reference fit is cooled to the target misfit; both fits of the pair then
+    # converge from its model at the trade-off it reached, so they differ only in their
+    # reference (``core/reference_doi.py``).
+    cooled_diagnostics: dict = {}
+    cooled = smooth(0.0, diagnostics=cooled_diagnostics)
+    reference = _doi_reference(cooled, settings)
     metadata["smooth_pair_convergence"] = diagnostics
+    metadata["trade_off_fit"] = cooled_diagnostics
     if reference is None:
         metadata["reason"] = "The smooth model provides no finite nonzero reference scale."
         return {}, metadata
-    second = smooth(reference)
+    cooled_run = cooled_diagnostics["reference_0"]
+    if not doi_pair_usable({"cooled": cooled_run, "same": cooled_run}, len(prepared["observed"])):
+        metadata["reason"] = (
+            "The smooth fit that sets the pair's trade-off did not reach the target misfit "
+            "within its iterations; no DOI field is published."
+        )
+        return {}, metadata
+    beta = cooled_run.get("beta")
+    first = smooth(0.0, diagnostics=diagnostics, beta=beta, initial=cooled)
+    second = smooth(reference, diagnostics=diagnostics, beta=beta, initial=cooled)
     metadata["reference_models_si"] = [0.0, reference]
-    if not doi_pair_usable(diagnostics, len(prepared["observed"])):
+    metadata["trade_off_beta"] = beta
+    if not doi_pair_usable(diagnostics, len(prepared["observed"]), budget_fails=False):
         metadata["reason"] = (
             "The reference pair did not both fit the assigned uncertainties within NRMS 1.2 "
             "without exhausting the iteration budget; no DOI field is published."
@@ -84,7 +99,22 @@ def estimate_scalar_doi(mesh, active, prepared, *, settings, lower, upper, footp
     if not core.any():
         metadata["reason"] = "No active cell is inside the surveyed core."
         return {}, metadata
-    index = depth_of_investigation_index(first, second, 0.0, reference)
+    centres = mesh.cell_centers[active]
+    index, index_record = reference_pair_index(
+        first,
+        second,
+        0.0,
+        reference,
+        centres=centres,
+        widths=mesh.h_gridded[active],
+        depths=depths,
+        survey_columns=_under_footprint(centres, footprint),
+        threshold=settings.doi_threshold,
+    )
+    usable = index_record.pop("usable")
+    metadata.update(index_record)
+    if not usable:
+        return {}, metadata
     cell = float(np.min(mesh.h_gridded[active]))
     summary = doi_depth_summary(
         index[core],
@@ -96,7 +126,11 @@ def estimate_scalar_doi(mesh, active, prepared, *, settings, lower, upper, footp
     metadata.update(
         {
             "status": "ESTIMATED",
-            "method": "Two smooth scalar reference models (Oldenburg & Li 1999)",
+            "method": (
+                "Two smooth scalar reference models without sensitivity weighting at one "
+                "trade-off, scaled to 1 at the bottom of the mesh and enveloped down each "
+                "column (Oldenburg & Li 1999)"
+            ),
             "reference_basis": "configured"
             if settings.doi_reference_susceptibility_si is not None
             else "p90 of smooth zero-reference model",
@@ -108,6 +142,14 @@ def estimate_scalar_doi(mesh, active, prepared, *, settings, lower, upper, footp
         }
     )
     return {"doi_index": index, "depth_below_surface_m": depths}, metadata
+
+
+def _under_footprint(centres, footprint):
+    if footprint is None:
+        return np.ones(len(centres), dtype=bool)
+    from shapely import contains_xy
+
+    return contains_xy(footprint, centres[:, 0], centres[:, 1])
 
 
 def sensitivity_doi(mesh, active, sensitivity, *, settings, depths, core, applies_to):
@@ -201,11 +243,21 @@ def _doi_smooth_run(
     lower: np.ndarray | float,
     upper: np.ndarray | float,
     diagnostics: dict,
+    beta: float | None = None,
+    initial: np.ndarray | None = None,
 ) -> np.ndarray:
     """One smooth (L2) scalar inversion at a fixed reference, for the DOI pair.
 
     Short, unfocused and identical between the two runs apart from the reference, which is the
     only difference the index is entitled to attribute to the data.
+
+    It runs without sensitivity weighting. The weighting multiplies each cell's regularisation,
+    and with it the reference model's pull, by that cell's sensitivity, so where the data are
+    blind the reference is as weak as the data and the two runs stay together instead of
+    falling back to their references. On a synthetic drone survey the weighted pair called 9 %
+    of the top 50 m constrained and 55 % at 200-250 m, the reverse of what the data can see;
+    Oldenburg & Li's index assumes a reference term that holds everywhere. ``beta`` fixes the
+    trade-off the fit converges at; without it the fit cools to the target misfit.
     """
 
     run_diagnostics: dict[str, object] = {}
@@ -216,12 +268,14 @@ def _doi_smooth_run(
         diagnostics=run_diagnostics,
         settings=settings,
         reference_model=np.full(count, doi_reference),
-        initial_model=np.full(count, max(doi_reference, 1e-4)),
+        initial_model=np.full(count, max(doi_reference, 1e-4)) if initial is None else initial,
         norms=(2.0, 2.0, 2.0, 2.0),
         irls_iterations=0,
         max_iterations=iterations,
         lower=lower,
         upper=upper,
+        sensitivity_weighting=False,
+        beta=beta,
     )
     diagnostics[f"reference_{doi_reference:g}"] = run_diagnostics
     return model

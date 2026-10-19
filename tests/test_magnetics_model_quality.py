@@ -92,6 +92,10 @@ def test_doi_pair_requires_both_fits_and_unexhausted_budgets():
     assert not doi_pair_usable({"a": good, "b": {**good, "phi_d": 2000.0}}, 100)
     assert not doi_pair_usable({"a": good, "b": {**good, "iteration_limit_reached": True}}, 100)
     assert not doi_pair_usable({"a": good}, 100)
+    # A pair converging at a fixed trade-off may stop at its budget while it still fits.
+    assert doi_pair_usable(
+        {"a": good, "b": {**good, "iteration_limit_reached": True}}, 100, budget_fails=False
+    )
 
 
 @pytest.mark.parametrize(("phi_d", "stopped", "beta"), [(200.0, False, 5.0), (105.0, True, 10.0)])
@@ -131,22 +135,30 @@ def test_doi_weights_octree_cell_volume_and_includes_last_depth_bin():
 def test_scalar_doi_excludes_padding_and_withholds_an_underfit_pair(monkeypatch, underfit):
     from shapely.geometry import box
 
-    def smooth(mesh, active, prepared, reference, *, diagnostics, **kwargs):
-        diagnostics[str(reference)] = {
+    runs = []
+
+    def smooth(mesh, active, prepared, reference, *, diagnostics, beta=None, **kwargs):
+        runs.append((reference, beta))
+        diagnostics[f"reference_{reference:g}"] = {
             "phi_d": 100.0 if underfit else 4.0,
             "iteration_limit_reached": False,
+            "beta": 3.0,
         }
-        return np.array([0.01, 0.01]) + np.array([0.0, reference])
+        # Agrees at the top of the column, follows the reference at its bottom and in padding.
+        return np.full(4, 0.01) + reference * np.array([0.0, 0.3, 1.0, 1.0])
 
     monkeypatch.setattr(doi, "_doi_smooth_run", smooth)
+    # A column of three 10 m cells under the survey and one padding cell beside it.
     mesh = SimpleNamespace(
-        cell_centers=np.array([[0.0, 0.0, -5.0], [100.0, 0.0, -5.0]]),
-        h_gridded=np.array([[10.0, 10.0, 10.0], [80.0, 80.0, 80.0]]),
+        cell_centers=np.array(
+            [[0.0, 0.0, -5.0], [0.0, 0.0, -15.0], [0.0, 0.0, -25.0], [100.0, 0.0, -5.0]]
+        ),
+        h_gridded=np.array([[10.0] * 3] * 3 + [[80.0] * 3]),
     )
     prepared = {"observed": np.zeros(4), "topography": np.array([[0.0, 0.0, 0.0]])}
     fields, metadata = doi.estimate_scalar_doi(
         mesh,
-        np.array([True, True]),
+        np.ones(4, dtype=bool),
         prepared,
         settings=CampaignSettings(target_epsg=32649, depth_of_investigation=True),
         lower=0.0,
@@ -155,11 +167,17 @@ def test_scalar_doi_excludes_padding_and_withholds_an_underfit_pair(monkeypatch,
         core_depth_m=20.0,
     )
     if underfit:
+        # A trade-off that never fitted the data makes no pair, so the pair is not run.
+        assert runs == [(0.0, None)]
         assert fields == {} and metadata["status"] == "NOT_ESTIMATED"
     else:
-        assert metadata["constrained_fraction"] == 1.0
-        assert metadata["doi_depth_m"] is None
-        assert fields["doi_index"].tolist() == pytest.approx([0.0, 1.0])
+        # The zero-reference fit is cooled, then both fits converge at the trade-off it reached.
+        assert runs == [(0.0, None), (0.0, 3.0), (0.01, 3.0)]
+        assert metadata["bottom_ratio"] == pytest.approx(1.0)
+        assert fields["doi_index"].tolist() == pytest.approx([0.0, 0.3, 1.0, 1.0])
+        # Only the core counts: half its volume is constrained, and constraint is lost at 10 m.
+        assert metadata["constrained_fraction"] == pytest.approx(0.5)
+        assert metadata["doi_depth_m"] == 10.0
 
 
 def _block_record(**overrides):

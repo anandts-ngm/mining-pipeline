@@ -30,9 +30,10 @@ import math
 import numpy as np
 
 __all__ = [
-    "DEFAULT_CUTOFF",
     "DEFAULT_MODE",
     "DOI_METHODS",
+    "ELECTRICAL_CUTOFF",
+    "MAGNETIC_CUTOFF",
     "METHOD",
     "SENSITIVITY_DOI_MODES",
     "doi_agreement",
@@ -44,10 +45,11 @@ SENSITIVITY_DOI_MODES = ("percentile", "percent", "log_percent")
 #: Which depth of investigation an inversion runs: the reference-model pair where its switch
 #: enables it, the pair whatever the switch says, or the sensitivity DOI alone.
 DOI_METHODS = ("reference_pair", "both", "sensitivity")
-#: The default cut, chosen against the reference-model DOI of the Zuun IP lines; see the
-#: "Depth of investigation" section of architecture.md for the calibration.
+#: The default cuts, each calibrated against the reference-model DOI of its own method on
+#: the Zuun surveys; see the "Depth of investigation" section of architecture.md.
 DEFAULT_MODE = "log_percent"
-DEFAULT_CUTOFF = 50.0
+MAGNETIC_CUTOFF = 37.5
+ELECTRICAL_CUTOFF = 62.5
 METHOD = "Data-weighted Jacobian sensitivity per unit cell volume (Christiansen & Auken 2012)"
 
 

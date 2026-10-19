@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from mining_pipeline.core.sensitivity_doi import (
-    DEFAULT_CUTOFF,
     DEFAULT_MODE,
     DOI_METHODS,
+    ELECTRICAL_CUTOFF,
     validate_sensitivity_doi,
 )
 
@@ -46,8 +46,10 @@ def _validate(settings, dimension):
         raise ValueError("eta_upper must be between zero and one")
     if settings.conductivity_min >= settings.conductivity_max:
         raise ValueError("conductivity_min must be below conductivity_max")
-    if not math.isfinite(settings.doi_reference_factor) or settings.doi_reference_factor <= 1:
-        raise ValueError("doi_reference_factor must exceed one")
+    for name in ("doi_reference_factor", "doi_ip_reference_factor"):
+        factor = getattr(settings, name)
+        if not math.isfinite(factor) or factor <= 1:
+            raise ValueError(f"{name} must exceed one")
     if not 0 < settings.doi_threshold < 1:
         raise ValueError("doi_threshold must be between zero and one")
     if settings.doi_method not in DOI_METHODS:
@@ -131,7 +133,13 @@ class InversionSettings:
     conductivity_max: float = 10.0
     regularization_alpha_s: float = 1e-2
     regularization_lengths: tuple[float, ...] = (1.0, 1.0)
-    doi_reference_factor: float = 3.0
+    #: Conductivity references of the reference-model DOI pair: the background times and over this.
+    doi_reference_factor: float = 2.0
+    #: Chargeability references of the pair. The IP fit is linear in chargeability, so its index
+    #: does not depend on how far apart the pair is; a closer pair keeps the fit with the far
+    #: reference inside the misfit tolerance at the shared trade-off (on ZN-L7 a factor of 2
+    #: left it at NRMS 1.54, 1.5 at 0.96).
+    doi_ip_reference_factor: float = 1.5
     doi_threshold: float = DOI_DISPLAY_THRESHOLD
     #: Which depth of investigation is run. The sensitivity DOI (``core/sensitivity_doi.py``)
     #: costs no inversion and is always written for DC and IP. ``reference_pair`` also runs the
@@ -140,7 +148,7 @@ class InversionSettings:
     #: is usable, else against its sensitivity DOI.
     doi_method: str = "reference_pair"
     doi_sensitivity_mode: str = DEFAULT_MODE
-    doi_sensitivity_cutoff: float = DEFAULT_CUTOFF
+    doi_sensitivity_cutoff: float = ELECTRICAL_CUTOFF
     #: A cell is "chargeable" above this many mV/V, or above the model's P90 if that is higher.
     chargeable_min_mv_v: float = 8.0
     #: Sensitivity-ensemble members solved at once, each in its own single-threaded process.

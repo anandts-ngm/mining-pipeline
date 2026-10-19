@@ -71,9 +71,12 @@ def toy_models(monkeypatch):
         assert np.isfinite(result.dc.sensitivity).all()
         assert np.isfinite(result.ip.sensitivity).all()
         if doi:
-            assert result.doi_metadata["dc"]["usable"]
-            assert result.doi_metadata["ip"]["usable"]
-            assert np.isfinite(result.dc_doi).all() and np.isfinite(result.ip_doi).all()
+            # Three readings determine both cells, so neither pair falls back to its references
+            # anywhere and Oldenburg & Li's bottom-of-mesh test refuses it.
+            for name in ("dc", "ip"):
+                record = result.doi_metadata[name]
+                assert not record["usable"] and record["bottom_ratio"] < 0.2
+            assert np.isnan(result.dc_doi).all() and np.isnan(result.ip_doi).all()
         else:
             assert np.isnan(result.dc_doi).all() and np.isnan(result.ip_doi).all()
         return result, alive_at_ip_allocation[-1]

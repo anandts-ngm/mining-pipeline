@@ -11,9 +11,9 @@ from typing import Any
 
 from mining_pipeline.core.output_profile import OutputProfile
 from mining_pipeline.core.sensitivity_doi import (
-    DEFAULT_CUTOFF,
     DEFAULT_MODE,
     DOI_METHODS,
+    MAGNETIC_CUTOFF,
     validate_sensitivity_doi,
 )
 
@@ -142,7 +142,7 @@ class CampaignSettings:
     #: How the sensitivity DOI cuts the data-weighted sensitivity: ``percentile``, ``percent``
     #: or ``log_percent`` of the assessed core's values, at ``doi_sensitivity_cutoff`` percent.
     doi_sensitivity_mode: str = DEFAULT_MODE
-    doi_sensitivity_cutoff: float = DEFAULT_CUTOFF
+    doi_sensitivity_cutoff: float = MAGNETIC_CUTOFF
     #: How observations are thinned before inversion. ``index`` keeps every n-th record of the
     #: ordered survey (the historical behaviour); ``block`` averages readings into mesh-cell
     #: sized bins so every line contributes and high-frequency noise is reduced before fitting.

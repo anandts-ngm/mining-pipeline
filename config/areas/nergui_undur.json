@@ -167,7 +167,7 @@
       "conductivity_max": 10.0,
       "regularization_alpha_s": 0.01,
       "doi": true,
-      "doi_reference_factor": 3.0,
+      "doi_reference_factor": 2.0,
       "doi_threshold": 0.4,
       "sensitivity_ensemble": false,
       "chargeable_min_mv_v": 8.0,

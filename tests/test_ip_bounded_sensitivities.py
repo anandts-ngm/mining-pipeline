@@ -173,7 +173,7 @@ def test_bounded_jacobian_products_diagonal_and_derivative_match_pinned_solver(
 
 @pytest.mark.parametrize("loss", ["l2", "huber"])
 @pytest.mark.parametrize("solver_name", ["scipy", "auto"])
-def test_public_six_fits_and_distinct_doi_match_dense(
+def test_public_eight_fits_and_distinct_doi_match_dense(
     toy_problem, monkeypatch, tmp_path, loss, solver_name
 ):
     from mining_pipeline.core.ip import inversion
@@ -209,8 +209,10 @@ def test_public_six_fits_and_distinct_doi_match_dense(
         ),
         100.0,
     )
-    assert [kind for kind, _ in fits] == ["dc", "dc", "dc", "ip", "ip", "ip"]
-    assert len(expected_fits) == 6
+    # Base fit, then the reference pair: one fit cooled for the shared trade-off and the two
+    # fits converged at it.
+    assert [kind for kind, _ in fits] == ["dc"] * 4 + ["ip"] * 4
+    assert len(expected_fits) == 8
     for index, ((old_kind, old), (new_kind, new)) in enumerate(
         zip(expected_fits, fits, strict=True)
     ):

@@ -9,8 +9,9 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.sensitivity_doi import (
-    DEFAULT_CUTOFF,
     DEFAULT_MODE,
+    ELECTRICAL_CUTOFF,
+    MAGNETIC_CUTOFF,
     doi_agreement,
     sensitivity_doi_index,
 )
@@ -82,7 +83,7 @@ def test_invalid_cuts_are_refused(mode, cutoff, threshold):
 
 
 def test_nothing_sensitive_is_not_estimated_rather_than_constrained():
-    index, record = _index(np.zeros(4), mode=DEFAULT_MODE, cutoff=DEFAULT_CUTOFF)
+    index, record = _index(np.zeros(4), mode=DEFAULT_MODE, cutoff=MAGNETIC_CUTOFF)
     assert record["status"] == "NOT_ESTIMATED" and np.isnan(index).all()
 
 
@@ -144,7 +145,7 @@ def test_a_uniform_survey_is_constrained_from_the_top_down():
         sensitivity,
         mesh.cell_volumes,
         mode=DEFAULT_MODE,
-        cutoff=DEFAULT_CUTOFF,
+        cutoff=MAGNETIC_CUTOFF,
         threshold=0.2,
         population=core,
     )
@@ -242,7 +243,7 @@ def test_the_reference_pair_runs_only_where_the_method_asks_for_it(monkeypatch):
             assert fields == {} and record["status"] == "NOT_REQUESTED"
     defaults = CampaignSettings(target_epsg=32649)
     assert (defaults.doi_method, defaults.doi_sensitivity_mode) == ("reference_pair", DEFAULT_MODE)
-    assert defaults.doi_sensitivity_cutoff == DEFAULT_CUTOFF
+    assert defaults.doi_sensitivity_cutoff == MAGNETIC_CUTOFF
     invalid: tuple[dict[str, Any], ...] = (
         {"doi_method": "pair"},
         {"doi_sensitivity_mode": "decibel"},
@@ -261,7 +262,7 @@ def test_ip_settings_choose_the_doi_method():
     assert InversionSettings(doi=False).reference_pair_requested is False
     assert InversionSettings(doi=False, doi_method="both").reference_pair_requested is True
     assert InversionSettings(doi_method="sensitivity").reference_pair_requested is False
-    assert Settings3D(doi_sensitivity_mode="percentile").doi_sensitivity_cutoff == DEFAULT_CUTOFF
+    assert Settings3D(doi_sensitivity_mode="percentile").doi_sensitivity_cutoff == ELECTRICAL_CUTOFF
     invalid: tuple[dict[str, Any], ...] = (
         {"doi_method": "reference"},
         {"doi_sensitivity_mode": "linear"},
@@ -527,7 +528,7 @@ def test_a_magnetic_run_gives_both_models_their_own_doi(tmp_path, monkeypatch):
         cells = pv.read(model).cell_data
         record = metadata[record_key]
         assert record["status"] == "ESTIMATED" and record["basis"] == "sensitivity"
-        assert record["mode"] == DEFAULT_MODE and record["cutoff_percent"] == DEFAULT_CUTOFF
+        assert record["mode"] == DEFAULT_MODE and record["cutoff_percent"] == MAGNETIC_CUTOFF
         assert {"doi_index", "sensitivity_doi_index", "depth_below_surface_m"} <= set(cells)
         doi = np.asarray(cells["doi_index"])
         np.testing.assert_array_equal(doi, np.asarray(cells["sensitivity_doi_index"]))

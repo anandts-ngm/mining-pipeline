@@ -14,6 +14,7 @@ import numpy as np
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
 from .contracts import Ip3DResult, Settings3D
+from .depth_of_investigation import DoiGeometry
 from .geometry import (
     chainage_mapper,
     classify_array,
@@ -355,10 +356,10 @@ def _invert_lines_3d(
     ground = np.asarray(terrain_of(centres[:, 0], centres[:, 1]), dtype=float)
     depth_below = ground - centres[:, 2]
     hull = MultiPoint([tuple(p) for p in electrodes[:, :2]]).convex_hull.buffer(2 * spacing)
-    in_core_active = (depth_below[active] >= 0) & (depth_below[active] <= depth)
     from shapely import contains_xy
 
-    in_core_active &= contains_xy(hull, centres[active, 0], centres[active, 1])
+    under_electrodes = contains_xy(hull, centres[active, 0], centres[active, 1])
+    in_core_active = (depth_below[active] >= 0) & (depth_below[active] <= depth) & under_electrodes
 
     fitted = solve_models(
         mesh,
@@ -370,7 +371,11 @@ def _invert_lines_3d(
         settings,
         background_rho,
         checkpoint_dir=checkpoint_root / "IP_3D",
-        assessed_core=in_core_active,
+        doi_geometry=DoiGeometry(
+            core=in_core_active,
+            depths=depth_below[active],
+            survey_columns=under_electrodes,
+        ),
     )
     sigma, eta = np.exp(fitted.dc.model), fitted.ip.model
     eta_sparse = fitted.sparse_ip.model if fitted.sparse_ip is not None else None

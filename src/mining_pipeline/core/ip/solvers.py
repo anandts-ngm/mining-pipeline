@@ -57,8 +57,27 @@ def fit_metrics(observed, predicted, uncertainty, *, iterations, limit, settings
 
 
 def solve(
-    simulation, observed, mesh, active, reference, settings, *, kind, initial=None, sparse=False
+    simulation,
+    observed,
+    mesh,
+    active,
+    reference,
+    settings,
+    *,
+    kind,
+    initial=None,
+    sparse=False,
+    sensitivity_weighting=True,
+    beta=None,
 ):
+    """One DC or IP fit to the configured misfit target.
+
+    ``sensitivity_weighting`` scales the regularisation by each cell's sensitivity; the
+    depth-of-investigation reference pairs run without it (``inversion.solve_models``).
+    ``beta`` fixes the trade-off instead of cooling it to the target misfit, and the fit runs
+    until its objective stops changing.
+    """
+
     from simpeg import (
         directives,
         inverse_problem,
@@ -67,7 +86,7 @@ def solve(
         regularization,
     )
 
-    from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
+    from mining_pipeline.core.magnetics.regularization import ObjectiveSettled, TargetMisfitIRLS
     from mining_pipeline.core.simpeg_runtime import (
         cache_constant_derivatives,
         without_evaluation_gc,
@@ -113,7 +132,9 @@ def solve(
         tolF=1e-10,
         eps=1e-12,
     )
-    problem = inverse_problem.BaseInvProblem(misfit, reg, opt)
+    problem = inverse_problem.BaseInvProblem(
+        misfit, reg, opt, **({"beta": float(beta)} if beta is not None else {})
+    )
 
     class IterationHistory(directives.SaveOutputEveryIteration):
         def endIter(self):
@@ -130,6 +151,8 @@ def solve(
     schedule = (
         [TargetMisfitIRLS(max_irls_iterations=10, f_min_change=1e-3, chifact_target=1.0)]
         if sparse
+        else [ObjectiveSettled()]
+        if beta is not None
         else [
             directives.BetaSchedule(coolingFactor=2.0, coolingRate=1),
             directives.TargetMisfit(chifact=1.0),
@@ -138,8 +161,20 @@ def solve(
     runner = inversion.BaseInversion(
         problem,
         directiveList=[
-            directives.UpdateSensitivityWeights(every_iteration=kind == "dc", threshold_value=0.05),
-            directives.BetaEstimate_ByEig(beta0_ratio=10.0, random_seed=0),
+            *(
+                [
+                    directives.UpdateSensitivityWeights(
+                        every_iteration=kind == "dc", threshold_value=0.05
+                    )
+                ]
+                if sensitivity_weighting
+                else []
+            ),
+            *(
+                [directives.BetaEstimate_ByEig(beta0_ratio=10.0, random_seed=0)]
+                if beta is None
+                else []
+            ),
             *schedule,
             directives.UpdatePreconditioner(),
             history,

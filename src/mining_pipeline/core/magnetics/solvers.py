@@ -166,6 +166,8 @@ def _scalar_inversion(
     max_iterations: int | None = None,
     lower=0.0,
     upper=1.0,
+    sensitivity_weighting: bool = True,
+    beta: float | None = None,
 ):
     tiles, entries = _forward_plan(mesh, active, prepared, settings, 1)
     storage = sensitivity_storage(
@@ -188,6 +190,8 @@ def _scalar_inversion(
             max_iterations=max_iterations,
             lower=lower,
             upper=upper,
+            sensitivity_weighting=sensitivity_weighting,
+            beta=beta,
         )
     if diagnostics is not None:
         diagnostics.update(storage)
@@ -210,13 +214,18 @@ def _scalar_fit(
     max_iterations,
     lower,
     upper,
+    sensitivity_weighting=True,
+    beta=None,
 ):
     """Scalar susceptibility inversion.
 
     ``norms`` of 1 (default) give the focused production model; ``norms`` of 2 with
     ``irls_iterations=0`` give a smooth model cooled to the target misfit, which is what the
     depth-of-investigation pair needs. ``lower`` and ``upper`` may be per-cell arrays from
-    petrophysical constraints.
+    petrophysical constraints. ``sensitivity_weighting`` scales the regularisation by each
+    cell's sensitivity, so the model can place sources at depth; the depth-of-investigation
+    pair runs without it. ``beta`` fixes the trade-off instead of cooling it to the target
+    misfit, and the fit runs until its objective settles.
     """
 
     from simpeg import (
@@ -231,7 +240,7 @@ def _scalar_fit(
     from simpeg.potential_fields import magnetics
 
     # SimPEG's problem/directive cycles can otherwise retain the previous scope's dense kernel.
-    from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
+    from mining_pipeline.core.magnetics.regularization import ObjectiveSettled, TargetMisfitIRLS
     from mining_pipeline.core.simpeg_runtime import (
         cache_constant_derivatives,
         without_evaluation_gc,
@@ -281,10 +290,14 @@ def _scalar_fit(
         upper=upper,
         **_optimizer_options(settings, vector=False),
     )
-    problem = inverse_problem.BaseInvProblem(misfit, regularizer, optimizer)
+    problem = inverse_problem.BaseInvProblem(
+        misfit, regularizer, optimizer, **({"beta": float(beta)} if beta is not None else {})
+    )
     irls = _irls_iterations(settings, 2) if irls_iterations is None else int(irls_iterations)
     history = directives.SaveOutputEveryIteration(on_disk=False)
-    if irls > 0:
+    if beta is not None:
+        schedule = [ObjectiveSettled()]
+    elif irls > 0:
         schedule = [TargetMisfitIRLS(max_irls_iterations=irls, f_min_change=1e-3)]
     else:
         # Smooth: cool beta until the target misfit is met, then stop.
@@ -295,8 +308,12 @@ def _scalar_fit(
     runner = inversion.BaseInversion(
         problem,
         directiveList=[
-            directives.UpdateSensitivityWeights(),
-            directives.BetaEstimate_ByEig(beta0_ratio=2.0, random_seed=0),
+            *([directives.UpdateSensitivityWeights()] if sensitivity_weighting else []),
+            *(
+                [directives.BetaEstimate_ByEig(beta0_ratio=2.0, random_seed=0)]
+                if beta is None
+                else []
+            ),
             *schedule,
             directives.UpdatePreconditioner(),
             history,

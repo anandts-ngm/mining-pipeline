@@ -53,8 +53,20 @@ def fit_quality(
 
 
 def doi_pair_usable(
-    diagnostics: dict, observations: int, *, maximum_nrms: float = MAXIMUM_NRMS
+    diagnostics: dict,
+    observations: int,
+    *,
+    maximum_nrms: float = MAXIMUM_NRMS,
+    budget_fails: bool = True,
 ) -> bool:
+    """Whether both fits of a reference pair fit their data.
+
+    A fit cooled to the target misfit that exhausted its iterations never reached it. A pair
+    converging at a fixed trade-off (``budget_fails=False``) may stop at its budget while its
+    objective still creeps; the bottom-of-mesh scaling absorbs a reference not yet fully reached
+    there, and refuses the pair where it was not reached at all.
+    """
+
     if len(diagnostics) != 2 or observations < 1:
         return False
     for run in diagnostics.values():
@@ -64,7 +76,7 @@ def doi_pair_usable(
             or not np.isfinite(phi_d)
             or phi_d < 0
             or np.sqrt(phi_d / observations) > maximum_nrms
-            or run.get("iteration_limit_reached", True)
+            or (budget_fails and run.get("iteration_limit_reached", True))
         ):
             return False
     return True

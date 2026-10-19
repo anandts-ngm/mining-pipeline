@@ -6,13 +6,14 @@ import gc
 import weakref
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
 import numpy as np
 
 from mining_pipeline.core.sensitivity_doi import sensitivity_doi_index
 
-from .depth_of_investigation import reference_pair
+from .depth_of_investigation import DoiGeometry, reference_pair
 from .quality import _ip_standard_deviation, dc_standard_deviation
 from .resources import admit_sensitivities
 from .simulations import simulation_classes
@@ -54,6 +55,24 @@ class ElectricalModels:
         return pair, None
 
 
+def _reference_pair(run, first, second):
+    """The two reference fits at one trade-off, so they differ only in their reference.
+
+    The first fit cools its trade-off to the target misfit; both fits then converge from its
+    model at the trade-off it stopped at (``core/reference_doi.py`` explains why). Returns the
+    two fits and the cooled fit's record. ``run(value, stage, **options)`` runs one fit.
+    """
+
+    (first_stage, first_value), (second_stage, second_value) = first, second
+    cooled = run(first_value, first_stage + "_cooled")
+    beta = cooled.metadata["beta"]
+    return (
+        run(first_value, first_stage, beta=beta, initial=cooled.model),
+        run(second_value, second_stage, beta=beta, initial=cooled.model),
+        cooled.metadata,
+    )
+
+
 def _close_sensitivities(reference):
     simulation = reference()
     if simulation is not None:
@@ -71,12 +90,13 @@ def solve_models(
     background_rho,
     *,
     checkpoint_dir=None,
-    assessed_core=None,
+    doi_geometry: DoiGeometry | None = None,
 ):
     """DC conductivity, then IP chargeability, each with its depths of investigation.
 
-    ``assessed_core`` selects the active cells that set the sensitivity DOI's scale, normally
-    the inverted core under the electrodes; every active cell is assessed when it is absent.
+    ``doi_geometry`` says where the DOIs are read: the assessed core that sets the sensitivity
+    DOI's scale, depth below the surface and the cells beneath the survey. Without it every
+    active cell counts and depth is measured from the top of the active mesh.
     """
 
     resolved_settings, storage = admit_sensitivities(mesh, active, survey, ip_survey, settings)
@@ -94,7 +114,7 @@ def solve_models(
             resources=resources,
             requested_settings=settings,
             storage=storage,
-            assessed_core=assessed_core,
+            doi_geometry=doi_geometry,
         )
     return replace(fitted, resources=storage)
 
@@ -113,11 +133,13 @@ def _solve_models(
     resources,
     requested_settings,
     storage,
-    assessed_core,
+    doi_geometry,
 ):
     from simpeg import data, maps
 
     from .checkpoints import cached_fit, fingerprint
+
+    doi_geometry = doi_geometry or DoiGeometry.whole(mesh, active)
     from .linear_solver import select_solver
 
     key = (
@@ -167,13 +189,27 @@ def _solve_models(
     dc_std = dc_std * settings.uncertainty_scale
     dc_data = data.Data(survey, dobs=frame["r_ohm"].to_numpy(float), standard_deviation=dc_std)
 
-    def run_dc(rho, stage, sim=sim, dc_data=dc_data):
+    # The reference pairs run without sensitivity weighting (``reference=True``): the weighting
+    # scales each cell's regularisation, and with it the reference model's pull, by the cell's
+    # sensitivity, so the reference would be as weak as the data where the data are blind and
+    # the pair would not fall back to its references there. Oldenburg & Li's index needs a
+    # reference term that holds everywhere.
+    def run_dc(rho, stage, *, reference=False, beta=None, initial=None, sim=sim, dc_data=dc_data):
         return cached_fit(
             checkpoint_dir,
             key,
             stage,
             lambda: solve(
-                sim, dc_data, mesh, active, np.full(count, np.log(1 / rho)), settings, kind="dc"
+                sim,
+                dc_data,
+                mesh,
+                active,
+                np.full(count, np.log(1 / rho)),
+                settings,
+                kind="dc",
+                initial=initial,
+                sensitivity_weighting=not reference,
+                beta=beta,
             ),
         )
 
@@ -186,7 +222,21 @@ def _solve_models(
             mode=settings.doi_sensitivity_mode,
             cutoff=settings.doi_sensitivity_cutoff,
             threshold=settings.doi_threshold,
-            population=assessed_core,
+            population=doi_geometry.core,
+        )
+
+    def doi_pair(low, high, low_ref, high_ref, quantity, trade_off):
+        return reference_pair(
+            low,
+            high,
+            low_ref,
+            high_ref,
+            quantity=quantity,
+            trade_off=trade_off,
+            geometry=doi_geometry,
+            centres=mesh.cell_centers[active],
+            widths=mesh.h_gridded[active],
+            threshold=settings.doi_threshold,
         )
 
     dc_result = run_dc(background_rho, "dc")
@@ -200,10 +250,13 @@ def _solve_models(
     if settings.reference_pair_requested:
         factor = settings.doi_reference_factor
         low_ref, high_ref = np.log(1 / (background_rho * factor)), np.log(factor / background_rho)
-        low = run_dc(background_rho * factor, "dc_reference_low")
-        high = run_dc(background_rho / factor, "dc_reference_high")
-        dc_doi, doi_meta["dc"] = reference_pair(
-            low, high, low_ref, high_ref, quantity="log_conductivity"
+        low, high, trade_off = _reference_pair(
+            partial(run_dc, reference=True),
+            ("dc_reference_low", background_rho * factor),
+            ("dc_reference_high", background_rho / factor),
+        )
+        dc_doi, doi_meta["dc"] = doi_pair(
+            low, high, low_ref, high_ref, "log_conductivity", trade_off
         )
         del low, high
     if bounded:
@@ -262,7 +315,7 @@ def _solve_models(
         resources.callback(_close_sensitivities, weakref.ref(simulation))
     ip_data = data.Data(ip_survey, dobs=eta_obs, standard_deviation=eta_std)
 
-    def run_ip(reference, stage, *, sparse=False, initial=None):
+    def run_ip(value, stage, *, sparse=False, initial=None, reference=False, beta=None):
         return cached_fit(
             checkpoint_dir,
             key,
@@ -272,11 +325,13 @@ def _solve_models(
                 ip_data,
                 mesh,
                 active,
-                np.full(count, reference),
+                np.full(count, value),
                 settings,
                 kind="ip",
                 sparse=sparse,
                 initial=initial,
+                sensitivity_weighting=not reference,
+                beta=beta,
             ),
         )
 
@@ -288,12 +343,14 @@ def _solve_models(
         else None
     )
     if settings.reference_pair_requested:
-        low_ref = background / settings.doi_reference_factor
-        high_ref = min(background * settings.doi_reference_factor, settings.eta_upper * 0.9)
-        low, high = run_ip(low_ref, "ip_reference_low"), run_ip(high_ref, "ip_reference_high")
-        ip_doi, doi_meta["ip"] = reference_pair(
-            low, high, low_ref, high_ref, quantity="chargeability"
+        low_ref = background / settings.doi_ip_reference_factor
+        high_ref = min(background * settings.doi_ip_reference_factor, settings.eta_upper * 0.9)
+        low, high, trade_off = _reference_pair(
+            partial(run_ip, reference=True),
+            ("ip_reference_low", low_ref),
+            ("ip_reference_high", high_ref),
         )
+        ip_doi, doi_meta["ip"] = doi_pair(low, high, low_ref, high_ref, "chargeability", trade_off)
         doi_meta["ip"]["conductivity_fit_status"] = dc_result.metadata["status"]
         if dc_result.metadata["status"] != "FIT_TARGET_REACHED":
             ip_doi[:] = np.nan
@@ -331,7 +388,7 @@ def _solve_models(
             background_rho,
             baseline=result,
             checkpoint_dir=checkpoint_dir,
-            assessed_core=assessed_core,
+            doi_geometry=doi_geometry,
         )
         result = replace(result, ensemble_fields=fields, ensemble_metadata=metadata)
     return result

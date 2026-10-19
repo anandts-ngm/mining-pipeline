@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from .contracts import InversionSettings, LineInversion
+from .depth_of_investigation import DoiGeometry
 from .geometry import classify_array, drape_readings, next_power_of_two, pseudo_positions
 from .inversion import solve_models
 from .iris_binary import REMOTE_M
@@ -143,7 +144,11 @@ def invert_line(
         settings,
         background_rho,
         checkpoint_dir=checkpoint_dir,
-        assessed_core=in_core,
+        doi_geometry=DoiGeometry(
+            core=in_core,
+            depths=ground - centres[:, 1],
+            survey_columns=(centres[:, 0] >= x_min) & (centres[:, 0] <= x_max),
+        ),
     )
     sigma, eta = np.exp(fitted.dc.model), fitted.ip.model
     attach_fit(frame, fitted, draped.ip_indices, draped.geometric_factors)

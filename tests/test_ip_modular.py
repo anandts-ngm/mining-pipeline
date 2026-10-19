@@ -11,7 +11,11 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.ip.contracts import InversionSettings, Settings3D
-from mining_pipeline.core.ip.depth_of_investigation import reference_pair, volume_fraction
+from mining_pipeline.core.ip.depth_of_investigation import (
+    DoiGeometry,
+    reference_pair,
+    volume_fraction,
+)
 from mining_pipeline.core.ip.geometry import build_dc_survey, geometric_factor, ip_survey_from
 from mining_pipeline.core.ip.misfit import HuberDataMisfit
 from mining_pipeline.core.ip.quality import assess_readings, dc_standard_deviation
@@ -240,12 +244,23 @@ def test_reference_comparison_is_unavailable_if_either_fit_fails():
         {"status": "FIT_TARGET_REACHED", "phi_d": 2.0, "target_phi_d": 2},
     )
     bad = replace(good, metadata={**good.metadata, "status": "ITERATION_LIMIT"})
-    values, meta = reference_pair(good, bad, 0, 2, quantity="chargeability")
+    # Two cells stacked under the line; the lower one is the bottom of the mesh.
+    column = {
+        "geometry": DoiGeometry(
+            core=np.ones(2, bool), depths=np.array([5.0, 15.0]), survey_columns=np.ones(2, bool)
+        ),
+        "centres": np.array([[0.0, -5.0], [0.0, -15.0]]),
+        "widths": np.full((2, 2), 10.0),
+        "threshold": 0.4,
+    }
+    values, meta = reference_pair(good, bad, 0, 2, quantity="chargeability", **column)
     assert np.isnan(values).all() and not meta["usable"]
     values, meta = reference_pair(
-        good, replace(good, model=np.array([1.2, 3.0])), 0, 2, quantity="chargeability"
+        good, replace(good, model=np.array([1.2, 3.0])), 0, 2, quantity="chargeability", **column
     )
-    np.testing.assert_allclose(values, [0.1, 0.5])
+    # Raw ratios 0.1 and 0.5, scaled so the bottom of the mesh reads 1.
+    np.testing.assert_allclose(values, [0.2, 1.0])
+    assert meta["bottom_ratio"] == pytest.approx(0.5)
     assert volume_fraction(values, np.ones(2, bool), [1, 9], 0.4) == pytest.approx(0.1)
 
 
