@@ -964,6 +964,77 @@ def _orthogonal_fit(x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
     return float(slope), float(mean_y - slope * mean_x)
 
 
+def overlap_pairs(first, second, *, radius_m: float, height_tolerance_m: float | None = None):
+    """Each reading of ``second`` paired with the nearest reading of ``first`` within ``radius_m``.
+
+    Each survey's value is its levelled field where it has one. Returns one row per pair:
+    the readings' positions in their own frames (``first_index``, ``second_index``), their
+    horizontal ``distance_m``, ``height_separation_m`` (``second`` less ``first``; NaN where a
+    height is unknown), the pair's midpoint and both values. With ``height_tolerance_m``, pairs
+    further apart in height than that, or of unknown height, are left out.
+    """
+
+    import pandas as pd
+    from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]
+
+    columns = [
+        "first_index",
+        "second_index",
+        "distance_m",
+        "height_separation_m",
+        "easting_m",
+        "northing_m",
+        "first_nt",
+        "second_nt",
+    ]
+    if first is None or second is None or not len(first) or not len(second):
+        return pd.DataFrame(columns=columns)
+    tree = cKDTree(np.column_stack((first["easting_m"], first["northing_m"])))
+    distance, index = tree.query(
+        np.column_stack((second["easting_m"], second["northing_m"])),
+        distance_upper_bound=radius_m,
+    )
+    close = np.isfinite(distance) & (distance <= radius_m)
+    first_index, second_index = index[close], np.flatnonzero(close)
+    pairs = pd.DataFrame(
+        {
+            "first_index": first_index,
+            "second_index": second_index,
+            "distance_m": distance[close],
+            "height_separation_m": _reading_heights(second)[second_index]
+            - _reading_heights(first)[first_index],
+            "easting_m": 0.5
+            * (
+                first["easting_m"].to_numpy(float)[first_index]
+                + second["easting_m"].to_numpy(float)[second_index]
+            ),
+            "northing_m": 0.5
+            * (
+                first["northing_m"].to_numpy(float)[first_index]
+                + second["northing_m"].to_numpy(float)[second_index]
+            ),
+            "first_nt": _survey_values(first)[first_index],
+            "second_nt": _survey_values(second)[second_index],
+        },
+        columns=columns,
+    )
+    if height_tolerance_m is not None:
+        pairs = pairs.loc[pairs["height_separation_m"].abs().le(height_tolerance_m)]
+    return pairs.reset_index(drop=True)
+
+
+def _survey_values(frame) -> np.ndarray:
+    column = "levelled_nt" if "levelled_nt" in frame else "tmi_anomaly_nt"
+    return frame[column].to_numpy(float)
+
+
+def _reading_heights(frame) -> np.ndarray:
+    for column in (READING_ELEVATION, "gps_altitude_m"):
+        if column in frame:
+            return frame[column].to_numpy(float)
+    return np.full(len(frame), np.nan)
+
+
 def overlap_agreement(airborne, ground, *, radius_m: float = 25.0, min_pairs: int = 20):
     """Compare two surveys where they sample the same ground, as offset and as gain.
 
@@ -971,20 +1042,17 @@ def overlap_agreement(airborne, ground, *, radius_m: float = 25.0, min_pairs: in
     median check has always used, so a campaign that reported no overlap still reports none.
     """
 
-    if airborne is None or ground is None or not len(airborne) or not len(ground):
+    pairs = overlap_pairs(airborne, ground, radius_m=radius_m)
+    if len(pairs) < min_pairs:
         return None
-    import numpy as np
-    from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]
+    return pair_agreement(pairs["first_nt"], pairs["second_nt"], min_pairs=min_pairs)
 
-    column = "levelled_nt" if "levelled_nt" in ground else "tmi_anomaly_nt"
-    air_column = "levelled_nt" if "levelled_nt" in airborne else "tmi_anomaly_nt"
-    tree = cKDTree(np.column_stack((airborne["easting_m"], airborne["northing_m"])))
-    distance, index = tree.query(np.column_stack((ground["easting_m"], ground["northing_m"])))
-    close = distance <= radius_m
-    if close.sum() < min_pairs:
-        return None
-    air = airborne[air_column].to_numpy(float)[index[close]]
-    gnd = ground[column].to_numpy(float)[close]
+
+def pair_agreement(first, second, *, min_pairs: int = 20):
+    """:class:`OverlapAgreement` of paired values of two surveys; ``None`` below ``min_pairs``."""
+
+    air = np.asarray(first, dtype=float)
+    gnd = np.asarray(second, dtype=float)
     both = np.isfinite(air) & np.isfinite(gnd)
     if both.sum() < min_pairs:
         return None

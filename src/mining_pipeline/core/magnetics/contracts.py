@@ -77,6 +77,16 @@ class CampaignSettings:
     #: many times their RMS uncertainty, which counts sensor noise and the field's change over
     #: the two readings' height separation.
     crossover_uncertainty_factor: float = 3.0
+    #: Parts of a block's crossover network that no crossover joins are tied through readings of
+    #: the two parts within this horizontal distance of each other (and within
+    #: ``crossover_height_tolerance_m`` in height).
+    overlap_tie_radius_m: float = 25.0
+    #: The fewest pairs of lines, one from each part, an overlap tie needs to be accepted.
+    overlap_tie_min_line_pairs: int = 3
+    #: Microlevel the production lines no tie crosses, in blocks whose levelling passed.
+    microlevel_untied_lines: bool = True
+    #: The largest correction microlevelling may make to one reading.
+    microlevel_limit_nt: float = 20.0
     upward_continuations_m: tuple[float, ...] = (25.0, 50.0, 100.0)
     inversion_mode: str = "auto"
     target_depth_m: float = 250.0
@@ -210,6 +220,23 @@ class CampaignSettings:
             raise MagneticCampaignError(
                 "crossover height tolerance must be a finite, non-negative height"
             )
+        for name in ("overlap_tie_radius_m", "microlevel_limit_nt"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, Real)
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise MagneticCampaignError(f"{name} must be positive and finite")
+        if (
+            isinstance(self.overlap_tie_min_line_pairs, bool)
+            or not isinstance(self.overlap_tie_min_line_pairs, Integral)
+            or self.overlap_tie_min_line_pairs < 1
+        ):
+            raise MagneticCampaignError("overlap_tie_min_line_pairs must be a positive integer")
+        if not isinstance(self.microlevel_untied_lines, bool):
+            raise MagneticCampaignError("microlevel_untied_lines must be boolean")
         if (
             isinstance(self.max_inversion_observations, bool)
             or not isinstance(self.max_inversion_observations, Integral)

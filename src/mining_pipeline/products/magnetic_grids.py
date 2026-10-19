@@ -412,7 +412,10 @@ def _render_sheet(
         f"Reference: {product.reference}.",
         *scope.notes,
     ]
-    _wrapped(figure, notes, x=0.71, y=0.335, width=64, bottom=0.075, size=7)
+    # About 58 characters of the sheet font at 7 pt span the column from x=0.71 to the page
+    # edge; line identifiers and figures are wider than average text, and a wider wrap ran
+    # them off the sheet.
+    _wrapped(figure, notes, x=0.71, y=0.335, width=58, bottom=0.075, size=7)
     figure.text(0.04, 0.035, footer, fontsize=7.5, color="#333333")
     figure.text(0.96, 0.035, status_note, fontsize=7.5, color="#333333", ha="right")
     destination.unlink(missing_ok=True)

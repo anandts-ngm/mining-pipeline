@@ -84,7 +84,7 @@ def prepare_survey(
             selection_metrics=selection_metrics,
             dem_path=dem_path if dem_path is not None and dem_path.is_file() else None,
         )
-        axis = _dominant_axis(lines)
+        axis = dominant_axis(lines)
         normalized_tie_points = None
     else:
         observations, lines, normalized_tie_points = _normalized_geometry(
@@ -110,7 +110,7 @@ def prepare_survey(
         )
         observations = pd.concat([observations, assigned], ignore_index=True)
         lines = pd.concat([lines, assigned_lines], ignore_index=True)
-        axis = _dominant_axis(lines)
+        axis = dominant_axis(lines)
     from mining_pipeline.core.magnetics.normalization import SCHEMA_VERSION
 
     point_records[:] = [r for r in normalized.records if Path(r["source"]) in inputs.point_survey]
@@ -494,7 +494,7 @@ def _assign_spatial_blocks(lines, *, maximum_distance_m: float):
     result["cross_coordinate_m"] = np.nan
     for _block_id, indices in result.groupby("block_id", sort=False).groups.items():
         part = result.loc[indices]
-        axis = math.radians(_dominant_axis(part))
+        axis = math.radians(dominant_axis(part))
         normal = np.array((-math.cos(axis), math.sin(axis)))
         centres = np.column_stack((part.geometry.centroid.x, part.geometry.centroid.y))
         result.loc[indices, "cross_coordinate_m"] = centres @ normal
@@ -520,7 +520,7 @@ def _classify_line_roles(lines, tolerance_deg: float):
     result = lines.copy()
     result["line_role"] = "production"
     for _block_id, part in result.groupby("block_id", sort=False):
-        axis = _dominant_axis(part)
+        axis = dominant_axis(part)
         delta = np.abs(((part["azimuth_deg"].to_numpy(float) - axis + 90.0) % 180.0) - 90.0)
         ties = np.abs(delta - 90.0) <= tolerance_deg
         if ties.any() and not ties.all():
@@ -595,7 +595,9 @@ def _line_tie_crossovers(lines, observations, *, height_tolerance_m: float, star
     return ties, crossovers
 
 
-def _dominant_axis(lines) -> float:
+def dominant_axis(lines) -> float:
+    """The length-weighted axis of the lines' azimuths, in degrees from north in [0, 180)."""
+
     angles = np.radians(lines["azimuth_deg"].to_numpy(float) % 180.0) * 2.0
     weights = lines["length_m"].to_numpy(float)
     value = math.atan2(

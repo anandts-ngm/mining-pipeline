@@ -345,6 +345,9 @@ def process_campaign(
         observations, _levelling_evidence(crossovers), base=base, base_complete=base_complete
     )
     state.metrics.update(level_metrics)
+    observations, level_offsets, overlap = _join_network_parts(
+        observations, crossovers, level_offsets, lines, settings
+    )
     observations["uncertainty_nt"] = corrections.observation_uncertainty(
         observations,
         base_nt=_finite_or(state.metrics.get("base_noise_nt"), 1.0),
@@ -373,16 +376,35 @@ def process_campaign(
         )
 
     grid_terrain = _grid_terrain(dem_path, target_epsg, settings)
-    grids, transform, cv_rows, grid_metrics, grid_surface = (
-        interpretation.build_interpretation_grids(
-            observations,
+
+    def grid(readings):
+        return interpretation.build_interpretation_grids(
+            readings,
             lines,
             coverage,
             settings,
             induced_magnetization_supported=induced_magnetization_supported,
             terrain_of=grid_terrain,
         )
+
+    grids, transform, cv_rows, grid_metrics, grid_surface = grid(observations)
+    observations, level_offsets, overlap, microlevelled, regrid = _refine_levelling(
+        observations,
+        crossovers,
+        level_offsets,
+        overlap,
+        lines,
+        coverage,
+        grids=grids,
+        transform=transform,
+        settings=settings,
     )
+    if regrid:
+        first_field = grids["residual_tmi"]
+        grids, transform, cv_rows, grid_metrics, grid_surface = grid(observations)
+        state.metrics.update(
+            _regrid_change(first_field, grids["residual_tmi"], transform, observations)
+        )
     state.metrics.update(grid_metrics)
     state.checks["rtp_assumption_supported"] = induced_magnetization_supported
     crossovers, lines, coverage, level_notes = _accept_levelling(
@@ -396,6 +418,8 @@ def process_campaign(
         settings=settings,
         comparable=base is None or base_complete,
         reason=level_reason,
+        overlap=overlap,
+        microlevelled=microlevelled,
     )
     production = (
         production_geometry_valid
@@ -1808,6 +1832,148 @@ def _level_survey(observations, crossovers, *, base, base_complete: bool):
     return solved, offsets, metrics, ""
 
 
+def _join_network_parts(observations, crossovers, offsets, lines, settings):
+    """Tie the parts of each block's crossover network through their overlap, before gridding.
+
+    Only a network the crossover levelling was applied to has parts to join. Every join with
+    enough line and reading pairs is applied here, its parts shifted by the median of its
+    ties (:func:`corrections.join_parts`); whether it is accepted is decided once the grid
+    exists (:func:`_refine_levelling`), as for the crossovers. Returns ``(observations,
+    offsets, overlap)``, ``overlap`` being ``None`` when nothing was levelled.
+    """
+
+    if not offsets:
+        return observations, offsets, None
+    overlap = corrections.overlap_ties(
+        observations,
+        _levelling_evidence(crossovers),
+        lines,
+        radius_m=settings.overlap_tie_radius_m,
+        height_tolerance_m=settings.crossover_height_tolerance_m,
+        min_line_pairs=settings.overlap_tie_min_line_pairs,
+    )
+    return corrections.join_parts(observations, offsets, overlap, accepted_only=False)
+
+
+def _refine_levelling(
+    observations, crossovers, offsets, overlap, lines, coverage, *, grids, transform, settings
+):
+    """Accept or undo the overlap joins, and microlevel the untied lines, from the first grid.
+
+    A join's ties are judged with the gradients of the grid it was applied to
+    (:func:`corrections.accept_overlap_ties`), against the tolerance the block's crossover
+    misfit is held to on the same grid; a join not accepted is undone, and each of its parts
+    keeps its own level.
+
+    A production line no tie crosses keeps the level it was flown at, and shows as a stripe
+    when that level differs from its tied neighbours'. Where the block's levelling passed, the
+    grid's line-parallel corrugation (:func:`corrections.decorrugation_noise`) is removed from
+    the readings of those lines and of no other (:func:`corrections.microlevel_lines`). A block
+    whose levelling failed, or that no tie crosses, has no tied neighbour to bring a line to.
+    The corrugation is taken from the first grid even where a join is then undone: the step a
+    join leaves runs across the lines, which the filter does not pass.
+
+    Returns ``(observations, offsets, overlap, microlevelled, regrid)``: ``microlevelled`` holds
+    one record per microlevelled line, and ``regrid`` says whether the readings changed.
+    """
+
+    observations = observations.copy()
+    observations["microlevel_nt"] = 0.0
+    if not offsets:
+        return observations, offsets, overlap, [], False
+    factor = float(settings.crossover_uncertainty_factor)
+    evidence = _levelling_evidence(crossovers)
+    evidence = corrections.add_height_uncertainty(
+        evidence,
+        anomalies.grid_values_at(
+            grids["first_vertical_derivative"], transform, evidence.geometry.x, evidence.geometry.y
+        ),
+    )
+    evidence["residual_after_nt"] = corrections.crossover_residuals_after(evidence, offsets)
+    _status, blocks = corrections.levelling_verdicts(evidence, lines, uncertainty_factor=factor)
+    regrid = False
+    if overlap is not None and overlap.joins:
+
+        def gradient(name):
+            return anomalies.grid_values_at(
+                grids[name], transform, overlap.ties["easting_m"], overlap.ties["northing_m"]
+            )
+
+        overlap = corrections.accept_overlap_ties(
+            overlap,
+            vertical_gradient_nt_per_m=gradient("first_vertical_derivative"),
+            horizontal_gradient_nt_per_m=gradient("horizontal_gradient"),
+            uncertainty_factor=factor,
+            block_tolerance_nt={block["block_id"]: block["tolerance_nt"] for block in blocks},
+        )
+        if any(join["applied"] and not join["accepted"] for join in overlap.joins):
+            observations, offsets, overlap = corrections.join_parts(
+                observations, offsets, overlap, accepted_only=True
+            )
+            regrid = True
+    microlevelled: list[dict] = []
+    if not settings.microlevel_untied_lines:
+        return observations, offsets, overlap, microlevelled, regrid
+    spacing = (
+        {
+            str(block_id): float(value)
+            for block_id, value in zip(
+                coverage["block_id"], coverage["line_spacing_m"], strict=True
+            )
+        }
+        if "line_spacing_m" in coverage
+        else {}
+    )
+    for block in blocks:
+        own = lines.loc[lines["block_id"].astype(str).eq(block["block_id"])]
+        production = own.loc[own["line_role"].eq("production")] if "line_role" in own else own
+        untied = sorted(set(block["untied_lines"]) & set(production["line_id"].astype(str)))
+        line_spacing = spacing.get(block["block_id"], float("nan"))
+        if (
+            not untied
+            or block["verdict"]
+            not in {corrections.LEVEL_ACCEPTED, corrections.LEVEL_PARTLY_ACCEPTED}
+            or not np.isfinite(line_spacing)
+        ):
+            continue
+        noise = corrections.decorrugation_noise(
+            grids["residual_tmi"],
+            settings.grid_spacing_m,
+            azimuth_deg=qaqc.dominant_axis(production),
+            line_spacing_m=line_spacing,
+        )
+        observations, records = corrections.microlevel_lines(
+            observations, noise, transform, line_ids=untied, limit_nt=settings.microlevel_limit_nt
+        )
+        microlevelled.extend({"block_id": block["block_id"], **record} for record in records)
+        regrid = regrid or bool(records)
+    return observations, offsets, overlap, microlevelled, regrid
+
+
+def _regrid_change(before, after, transform, observations) -> dict[str, float]:
+    """How far regridding moved the field under the readings microlevelling left alone.
+
+    Those readings are unchanged, so the grid under them moves only where a microlevelled
+    line's stripe had spread into its neighbours, or where an overlap join was undone.
+    """
+
+    untouched = observations.loc[observations["microlevel_nt"].eq(0.0)]
+    change = np.abs(
+        anomalies.grid_values_at(after, transform, untouched["easting_m"], untouched["northing_m"])
+        - anomalies.grid_values_at(
+            before, transform, untouched["easting_m"], untouched["northing_m"]
+        )
+    )
+    change = change[np.isfinite(change)]
+    if not change.size:
+        return {}
+    return {
+        "regrid_change_untouched_median_nt": float(np.median(change)),
+        "regrid_change_untouched_p95_nt": float(np.percentile(change, 95)),
+        "regrid_change_untouched_max_nt": float(np.max(change)),
+    }
+
+
 _LEVEL_WORDS = {
     corrections.LEVEL_ACCEPTED: "accepted",
     corrections.LEVEL_PARTLY_ACCEPTED: "partly accepted",
@@ -1828,6 +1994,8 @@ def _accept_levelling(
     settings,
     comparable: bool,
     reason: str,
+    overlap=None,
+    microlevelled=(),
 ):
     """Whether the levelled field is accepted, line by line and block by block.
 
@@ -1840,9 +2008,11 @@ def _accept_levelling(
     than at each reading's own height, and the Fourier derivative treats the draped grid as
     level. ``comparable`` is false when the two sides of a crossover were not corrected alike.
 
-    The verdicts of :func:`corrections.levelling_verdicts` go to the flight lines, the survey
-    coverage, the metrics and the checks. A survey not wholly accepted gets a data-gap sentence,
-    and each block a map-sheet note.
+    Network parts joined by an accepted overlap tie (``overlap``, from
+    :func:`_refine_levelling`) count as one network. The verdicts of
+    :func:`corrections.levelling_verdicts`, the overlap joins and the ``microlevelled`` lines go
+    to the flight lines, the survey coverage, the metrics and the checks. A survey not wholly
+    accepted gets a data-gap sentence, and each block a map-sheet note.
 
     Returns ``(crossovers, lines, coverage, notes)``: ``notes`` maps each block to its sheet
     note, and ``""`` to the merged field's note when the survey is not wholly accepted.
@@ -1858,10 +2028,26 @@ def _accept_levelling(
         crossovers["residual_after_nt"] = corrections.crossover_residuals_after(crossovers, offsets)
     evidence = _levelling_evidence(crossovers) if comparable else crossovers.iloc[:0]
     factor = float(settings.crossover_uncertainty_factor)
-    status, blocks = corrections.levelling_verdicts(evidence, lines, uncertainty_factor=factor)
+    status, blocks = corrections.levelling_verdicts(
+        evidence,
+        lines,
+        uncertainty_factor=factor,
+        joins=None if overlap is None else overlap.accepted_ties(),
+    )
     beyond = _beyond_height_tolerance(crossovers, lines)
+    joins = [] if overlap is None else overlap.joins
     for block in blocks:
         block["beyond_height_tolerance"] = beyond.get(block["block_id"], 0)
+        block["overlap_joins"] = [
+            _overlap_record(join, overlap, lines)
+            for join in joins
+            if join["block_id"] == block["block_id"]
+        ]
+        block["microlevelled_lines"] = [
+            {key: value for key, value in record.items() if key != "block_id"}
+            for record in microlevelled
+            if record["block_id"] == block["block_id"]
+        ]
     verdict = corrections.campaign_level_verdict(blocks)
     levelled = verdict in {corrections.LEVEL_ACCEPTED, corrections.LEVEL_PARTLY_ACCEPTED}
     complete = bool(blocks) and all(
@@ -1873,6 +2059,17 @@ def _accept_levelling(
     for column in status.columns:
         lines[column] = identifiers.map(status[column]).to_numpy()
     lines["line_level_offset_nt"] = [float(offsets.get(line, 0.0)) for line in lines["line_id"]]
+    part_of = {} if overlap is None else overlap.part_of()
+    shifts = {} if overlap is None else overlap.shifts
+    lines["level_part_offset_nt"] = [
+        float(shifts.get(part_of.get(line, 0), 0.0)) for line in identifiers
+    ]
+    micro = {record["line_id"]: record for record in microlevelled}
+    lines["microlevelled"] = identifiers.isin(micro).to_numpy()
+    for column in ("microlevel_nt", "microlevel_max_abs_nt", "microlevel_limited_fraction"):
+        lines[column] = [
+            float(micro[line][column]) if line in micro else float("nan") for line in identifiers
+        ]
     by_block = {block["block_id"]: block for block in blocks}
     coverage = coverage.copy()
     records = [by_block.get(str(block_id), {}) for block_id in coverage["block_id"]]
@@ -1883,6 +2080,17 @@ def _accept_levelling(
         ",".join(record.get("untied_lines", ())) for record in records
     ]
     coverage["level_network_parts"] = [record.get("network_parts", 0) for record in records]
+    coverage["level_overlap_joins"] = [
+        "; ".join(_overlap_clause(join) for join in record.get("overlap_joins", ()))
+        for record in records
+    ]
+    coverage["level_microlevelled_lines"] = [
+        ", ".join(
+            f"{line['line_id']} {line['microlevel_nt']:+.2f} nT"
+            for line in record.get("microlevelled_lines", ())
+        )
+        for record in records
+    ]
     coverage["level_crossovers"] = [record.get("crossovers", 0) for record in records]
     for column, key in (
         ("level_rms_before_nt", "rms_before_nt"),
@@ -1903,18 +2111,7 @@ def _accept_levelling(
             "level_network_complete": complete,
             "level_tied_lines": int(sum(block["tied_lines"] for block in blocks)),
             "level_untied_lines": ",".join(untied),
-            "level_blocks": json.dumps(
-                [
-                    {
-                        key: (
-                            None if isinstance(value, float) and not np.isfinite(value) else value
-                        )
-                        for key, value in block.items()
-                    }
-                    for block in blocks
-                ],
-                sort_keys=True,
-            ),
+            "level_blocks": json.dumps([_finite_json(block) for block in blocks], sort_keys=True),
             "crossover_uncertainty_rms_nt": column_rms("uncertainty_nt"),
             "crossover_noise_uncertainty_rms_nt": column_rms("noise_uncertainty_nt"),
             "crossover_height_uncertainty_rms_nt": column_rms("height_uncertainty_nt"),
@@ -1928,6 +2125,10 @@ def _accept_levelling(
             ),
             "level_tolerance_nt": factor * column_rms("uncertainty_nt"),
             "crossovers_beyond_height_tolerance": int(sum(beyond.values())),
+            "level_overlap_joined": int(sum(join.get("accepted", False) for join in joins)),
+            "level_microlevelled_lines": ",".join(record["line_id"] for record in microlevelled),
+            "microlevel_limit_nt": float(settings.microlevel_limit_nt),
+            "microlevel_method": corrections.MICROLEVEL_METHOD,
         }
     )
     state.checks["tie_line_network_complete"] = complete
@@ -1957,8 +2158,17 @@ def _accept_levelling(
         for block in blocks
     }
     if verdict != corrections.LEVEL_ACCEPTED:
-        notes[""] = f"Tie-line levelling {_LEVEL_WORDS[verdict]}" + (
-            f"; lines without a tie keep their own level: {', '.join(untied)}." if untied else "."
+        micro = [record["line_id"] for record in microlevelled]
+        own_level = [line for line in untied if line not in micro]
+        notes[""] = (
+            f"Tie-line levelling {_LEVEL_WORDS[verdict]}"
+            + (f"; lines without a tie microlevelled: {', '.join(micro)}" if micro else "")
+            + (
+                f"; lines without a tie keep their own level: {', '.join(own_level)}"
+                if own_level
+                else ""
+            )
+            + "."
         )
     return crossovers, lines, coverage, notes
 
@@ -1985,15 +2195,26 @@ def _level_account(block, settings) -> str:
         f"{settings.crossover_uncertainty_factor:g} times the {block['uncertainty_rms_nt']:.2f} nT "
         "crossover uncertainty of sensor noise and height separation"
     ]
-    untied = block["untied_lines"]
+    microlevelled = {line["line_id"]: line for line in block.get("microlevelled_lines", ())}
+    untied = [line for line in block["untied_lines"] if line not in microlevelled]
+    if microlevelled:
+        findings.append(
+            f"{len(microlevelled)} line(s) no tie crosses are microlevelled, removing a median "
+            + ", ".join(
+                f"{record['microlevel_nt']:+.2f} nT from {line}"
+                for line, record in microlevelled.items()
+            )
+            + f" (at most {settings.microlevel_limit_nt:g} nT a reading)"
+        )
     if untied:
         findings.append(
             f"{len(untied)} line(s) no tie crosses keep their own level ({', '.join(untied)})"
         )
+    findings.extend(_overlap_clause(join) for join in block.get("overlap_joins", ()))
     if block["network_parts"] > 1:
         findings.append(
-            f"the network falls into {block['network_parts']} parts that no crossover joins, "
-            "each levelled about its own mean (ties "
+            f"the network falls into {block['network_parts']} parts that nothing joins, "
+            "each levelled about its own mean as a separate sub-block (ties "
             + " | ".join(", ".join(ties) for ties in block["part_ties"])
             + ")"
         )
@@ -2003,6 +2224,90 @@ def _level_account(block, settings) -> str:
             f"{settings.crossover_height_tolerance_m:g} m height tolerance are QA only"
         )
     return "; ".join(findings)
+
+
+def _overlap_record(join, overlap, lines) -> dict:
+    """An overlap join with the tie lines of its two parts and its line-pair ties."""
+
+    roles = (
+        dict(zip(lines["line_id"].astype(str), lines["line_role"].astype(str), strict=True))
+        if "line_role" in lines
+        else {}
+    )
+
+    def ties_of(number):
+        part = overlap.parts[number - 1]
+        return [line for line in part if roles.get(line) == "tie"] or part
+
+    own = overlap.ties.loc[
+        overlap.ties["part_a"].eq(join["part_a"]) & overlap.ties["part_b"].eq(join["part_b"])
+    ]
+    columns = [
+        column
+        for column in (
+            "line_a",
+            "line_b",
+            "pairs",
+            "residual_nt",
+            "residual_after_nt",
+            "uncertainty_nt",
+            "distance_m",
+            "height_separation_m",
+        )
+        if column in own
+    ]
+    return {
+        **join,
+        "ties_a": ties_of(join["part_a"]),
+        "ties_b": ties_of(join["part_b"]),
+        "shift_a_nt": float(overlap.shifts.get(join["part_a"], 0.0)),
+        "shift_b_nt": float(overlap.shifts.get(join["part_b"], 0.0)),
+        "line_pair_ties": own[columns].to_dict("records"),
+    }
+
+
+def _overlap_clause(join) -> str:
+    """One overlap join in words: the parts, the offset found, and whether it joined them."""
+
+    offset = join["offset_nt"]
+    measured = (
+        f"the first reads {abs(offset):.2f} ± {join['standard_error_nt']:.2f} nT "
+        f"{'lower' if offset < 0 else 'higher'} on {join['line_pairs']} line pairs "
+        f"({join['pairs']} reading pairs"
+    )
+    parts = f"the parts tied by {', '.join(join['ties_a'])} and by {', '.join(join['ties_b'])}"
+    if join.get("accepted"):
+        return (
+            f"{parts} are joined through their overlap: {measured}; misfit RMS "
+            f"{join['rms_after_nt']:.2f} nT, tolerance {join['tolerance_nt']:.2f} nT)"
+        )
+    if not join["sufficient"]:
+        reason = "too few line or reading pairs"
+    elif not join.get("rms_after_nt", float("nan")) <= join.get("tolerance_nt", float("nan")):
+        reason = (
+            f"misfit RMS {join.get('rms_after_nt', float('nan')):.2f} nT beyond "
+            f"{join.get('tolerance_nt', float('nan')):.2f} nT"
+        )
+    else:
+        reason = (
+            "standard error beyond the "
+            f"{join.get('block_tolerance_nt', float('nan')):.2f} nT levelling tolerance"
+        )
+    return f"{parts} overlap but are not joined ({reason}): {measured})"
+
+
+def _finite_json(value):
+    """``value`` with non-finite floats as ``None`` and NumPy scalars as Python ones, for JSON."""
+
+    if isinstance(value, dict):
+        return {str(key): _finite_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_json(item) for item in value]
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float) and not np.isfinite(value):
+        return None
+    return value
 
 
 def _finite_or(value, default: float) -> float:

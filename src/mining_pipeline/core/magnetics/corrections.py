@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -513,24 +515,47 @@ def level_lines(observations, crossovers):
         result["line_level_offset_nt"] = 0.0
         result["levelled_nt"] = result["tmi_anomaly_nt"]
         return result, {}
-    line_ids = sorted(set(crossovers["line_a"]) | set(crossovers["line_b"]))
-    lookup = {line_id: index for index, line_id in enumerate(line_ids)}
-    matrix = np.zeros((len(crossovers) + 1, len(line_ids)), dtype=float)
-    values = np.zeros(len(crossovers) + 1, dtype=float)
-    weights = np.ones(len(crossovers) + 1, dtype=float)
-    for row_index, row in enumerate(crossovers.itertuples()):
-        matrix[row_index, lookup[row.line_a]] = 1.0
-        matrix[row_index, lookup[row.line_b]] = -1.0
-        values[row_index] = -float(row.residual_nt)
-        weights[row_index] = 1.0 / max(float(getattr(row, "uncertainty_nt", 1.0)), 0.01)
-    matrix[-1, :] = 1.0
-    weights[-1] = 10.0
-    weighted = matrix * weights[:, None]
-    solved, *_ = np.linalg.lstsq(weighted, values * weights, rcond=None)
-    offsets = {line_id: float(solved[index]) for line_id, index in lookup.items()}
+    offsets = solve_offsets(
+        crossovers["line_a"],
+        crossovers["line_b"],
+        crossovers["residual_nt"],
+        crossovers.get("uncertainty_nt", 1.0),
+    )
     result["line_level_offset_nt"] = result["line_id"].map(offsets).fillna(0.0)
     result["levelled_nt"] = result["tmi_anomaly_nt"] + result["line_level_offset_nt"]
     return result, offsets
+
+
+def solve_offsets(first, second, residuals, uncertainties, *, sizes=None) -> dict[str, float]:
+    """Additive offsets that remove a set of measured differences, weighted by uncertainty.
+
+    Each ``residuals[i]`` is ``first[i]`` less ``second[i]``. The differences fix only the gaps
+    between the things they connect, so each connected part is held to a zero mean, every
+    member counted ``sizes[member]`` times (once by default).
+    """
+
+    first = [str(item) for item in first]
+    second = [str(item) for item in second]
+    residuals = np.asarray(residuals, dtype=float)
+    uncertainties = np.broadcast_to(np.asarray(uncertainties, dtype=float), residuals.shape)
+    parts = network_parts({"line_a": first, "line_b": second})
+    members = sorted(member for part in parts for member in part)
+    lookup = {member: index for index, member in enumerate(members)}
+    rows = len(residuals) + len(parts)
+    matrix = np.zeros((rows, len(members)), dtype=float)
+    values = np.zeros(rows, dtype=float)
+    weights = np.ones(rows, dtype=float)
+    for row_index, (left, right) in enumerate(zip(first, second, strict=True)):
+        matrix[row_index, lookup[left]] = 1.0
+        matrix[row_index, lookup[right]] = -1.0
+        values[row_index] = -residuals[row_index]
+        weights[row_index] = 1.0 / max(float(uncertainties[row_index]), 0.01)
+    for row_index, part in enumerate(parts, start=len(residuals)):
+        for member in part:
+            matrix[row_index, lookup[member]] = float((sizes or {}).get(member, 1.0))
+        weights[row_index] = 10.0
+    solved, *_ = np.linalg.lstsq(matrix * weights[:, None], values * weights, rcond=None)
+    return {member: float(solved[index]) for member, index in lookup.items()}
 
 
 def crossover_residuals_after(crossovers, offsets) -> np.ndarray:
@@ -609,19 +634,21 @@ def network_parts(crossovers) -> list[list[str]]:
     return sorted(parts, key=lambda part: (-len(part), part[0]))
 
 
-def levelling_verdicts(crossovers, lines, *, uncertainty_factor: float):
+def levelling_verdicts(crossovers, lines, *, uncertainty_factor: float, joins=None):
     """Each line's place in the levelling network and each survey block's verdict.
 
     ``crossovers`` are the levelling evidence, with ``residual_after_nt`` (the misfit left in the
     delivered field) and the uncertainty terms of :func:`add_height_uncertainty`. ``lines``
     carries ``line_id`` and ``block_id``. A crossover belongs to the block of its production
-    line (``line_a``).
+    line (``line_a``). ``joins`` holds the line pairs (``line_a``, ``line_b``) of accepted
+    overlap ties (:func:`accept_overlap_ties`): they connect network parts as a crossover
+    would, but their misfit is judged with the overlap, not counted with the crossovers'.
 
     A block whose crossovers keep a misfit within ``uncertainty_factor`` times their RMS
     uncertainty is accepted when one connected network ties every one of its lines. It is
     partly accepted when some lines are untied, or when its network falls into parts that no
-    crossover joins: each such line and each part keeps its own mean level, so the levels
-    between them are the survey's own. A misfit beyond the tolerance rejects the block, and a
+    crossover or accepted overlap tie joins: each such line and each part keeps its own mean
+    level, so the levels between them are the survey's own. A misfit beyond the tolerance rejects the block, and a
     block no crossover reaches is not levelled.
 
     Returns ``(line_status, blocks)``: a frame indexed by ``line_id`` with ``level_status``
@@ -633,7 +660,10 @@ def levelling_verdicts(crossovers, lines, *, uncertainty_factor: float):
 
     if crossovers.empty:
         crossovers = pd.DataFrame(columns=["line_a", "line_b"])
-    parts = network_parts(crossovers)
+    links = crossovers[["line_a", "line_b"]]
+    if joins is not None and len(joins):
+        links = pd.concat([links, joins[["line_a", "line_b"]]], ignore_index=True)
+    parts = network_parts(links)
     part_of = {line: index for index, part in enumerate(parts, start=1) for line in part}
     block_of = dict(zip(lines["line_id"].astype(str), lines["block_id"].astype(str), strict=True))
     production = crossovers["line_a"].astype(str)
@@ -716,6 +746,386 @@ def campaign_level_verdict(blocks) -> str:
     if verdicts == {LEVEL_ACCEPTED}:
         return LEVEL_ACCEPTED
     return LEVEL_PARTLY_ACCEPTED
+
+
+#: An overlap tie needs at least this many reading pairs, the bar the airborne-ground overlap
+#: comparison sets (:func:`interpretation.overlap_agreement`).
+MIN_OVERLAP_READING_PAIRS = 20
+
+#: The standard error of a median is this factor times the spread's standard deviation over the
+#: square root of the count, for normally distributed values.
+_MEDIAN_STANDARD_ERROR = math.sqrt(math.pi / 2.0)
+
+
+@dataclass(frozen=True)
+class NetworkOverlap:
+    """How the parts of each block's crossover network overlap, and the shift each part took.
+
+    ``parts`` are the crossover network's parts in :func:`network_parts` order, numbered from 1.
+    ``ties`` has one row per pair of lines from two parts, ``joins`` one record per pair of
+    parts that overlap (:func:`overlap_ties`). ``shifts`` maps a part to the level shift
+    :func:`join_parts` applied to it.
+    """
+
+    parts: list[list[str]]
+    ties: Any
+    joins: list[dict]
+    shifts: dict[int, float] = field(default_factory=dict)
+
+    def part_of(self) -> dict[str, int]:
+        return {line: number for number, part in enumerate(self.parts, start=1) for line in part}
+
+    def accepted_ties(self):
+        """The line pairs of accepted joins, which connect network parts like crossovers."""
+
+        accepted = {(join["part_a"], join["part_b"]) for join in self.joins if join.get("accepted")}
+        if not accepted or self.ties.empty:
+            return self.ties.iloc[:0]
+        keys = list(zip(self.ties["part_a"], self.ties["part_b"], strict=True))
+        return self.ties.loc[[key in accepted for key in keys]]
+
+
+def overlap_ties(
+    observations,
+    crossovers,
+    lines,
+    *,
+    radius_m: float,
+    height_tolerance_m: float,
+    min_line_pairs: int,
+) -> NetworkOverlap:
+    """Where the parts of each block's crossover network overlap, and their level difference.
+
+    Crossovers fix the levels within a part of the network but say nothing about how two parts
+    that no crossover joins sit against each other. Readings of the two parts taken close
+    together do: each reading of the later part is paired with the nearest reading of the
+    earlier within ``radius_m`` and ``height_tolerance_m``, by the survey-overlap pairing
+    (:func:`interpretation.overlap_pairs`). Readings along one pair of lines share that pair's
+    level errors, so each pair of lines is one tie, as one crossover is, and its residual is the
+    median difference of its readings.
+
+    ``ties`` has one row per line pair: ``block_id``, ``part_a`` and ``part_b``, ``line_a`` (in
+    ``part_a``) and ``line_b``, ``pairs``, ``residual_nt`` (``line_a`` less ``line_b``), the
+    median horizontal ``distance_m`` and absolute ``height_separation_m``, the median midpoint
+    and ``noise_uncertainty_nt``, the two readings' sensor noise combined. ``joins`` has one
+    record per pair of parts that overlap: ``offset_nt``, the median of its ties' residuals
+    (part ``a`` less part ``b``); ``spread_nt``, their scaled median absolute deviation;
+    ``standard_error_nt`` of the median from that spread; the reading pairs' gain fit
+    (:func:`interpretation.pair_agreement`); and ``sufficient``, whether it holds at least
+    ``min_line_pairs`` line pairs and :data:`MIN_OVERLAP_READING_PAIRS` reading pairs.
+    """
+
+    import pandas as pd
+
+    from mining_pipeline.core.magnetics.interpretation import overlap_pairs, pair_agreement
+
+    parts = network_parts(crossovers) if not crossovers.empty else []
+    block_of = dict(zip(lines["line_id"].astype(str), lines["block_id"].astype(str), strict=True))
+    line_ids = observations["line_id"].astype(str)
+    columns = [
+        "block_id",
+        "part_a",
+        "part_b",
+        "line_a",
+        "line_b",
+        "pairs",
+        "residual_nt",
+        "distance_m",
+        "height_separation_m",
+        "easting_m",
+        "northing_m",
+        "noise_uncertainty_nt",
+    ]
+    rows: list[dict] = []
+    joins: list[dict] = []
+    numbered = list(enumerate(parts, start=1))
+    for first_number, first_part in numbered:
+        for second_number, second_part in numbered[first_number:]:
+            block = block_of.get(first_part[0])
+            if block is None or block != block_of.get(second_part[0]):
+                continue
+            first = observations.loc[line_ids.isin(first_part).to_numpy()]
+            second = observations.loc[line_ids.isin(second_part).to_numpy()]
+            pairs = overlap_pairs(
+                first, second, radius_m=radius_m, height_tolerance_m=height_tolerance_m
+            )
+            if pairs.empty:
+                continue
+            noise = np.hypot(
+                _sensor_noise(first)[pairs["first_index"]],
+                _sensor_noise(second)[pairs["second_index"]],
+            )
+            frame = pairs.assign(
+                line_a=first["line_id"].astype(str).to_numpy()[pairs["first_index"]],
+                line_b=second["line_id"].astype(str).to_numpy()[pairs["second_index"]],
+                difference_nt=pairs["first_nt"] - pairs["second_nt"],
+                height_nt=pairs["height_separation_m"].abs(),
+                noise_sq=noise**2,
+            )
+            line_pairs = (
+                frame.groupby(["line_a", "line_b"], sort=True)
+                .agg(
+                    pairs=("difference_nt", "size"),
+                    residual_nt=("difference_nt", "median"),
+                    distance_m=("distance_m", "median"),
+                    height_separation_m=("height_nt", "median"),
+                    easting_m=("easting_m", "median"),
+                    northing_m=("northing_m", "median"),
+                    noise_sq=("noise_sq", "mean"),
+                )
+                .reset_index()
+            )
+            line_pairs["noise_uncertainty_nt"] = np.sqrt(line_pairs.pop("noise_sq"))
+            rows.extend(
+                {"block_id": block, "part_a": first_number, "part_b": second_number, **record}
+                for record in line_pairs.to_dict("records")
+            )
+            residuals = line_pairs["residual_nt"].to_numpy(float)
+            offset = float(np.median(residuals))
+            spread = 1.4826 * float(np.median(np.abs(residuals - offset)))
+            agreement = pair_agreement(
+                pairs["second_nt"], pairs["first_nt"], min_pairs=MIN_OVERLAP_READING_PAIRS
+            )
+            joins.append(
+                {
+                    "block_id": block,
+                    "part_a": first_number,
+                    "part_b": second_number,
+                    "line_pairs": len(line_pairs),
+                    "pairs": len(pairs),
+                    "offset_nt": offset,
+                    "spread_nt": spread,
+                    "standard_error_nt": _MEDIAN_STANDARD_ERROR
+                    * spread
+                    / math.sqrt(len(residuals)),
+                    "reading_median_nt": None
+                    if agreement is None
+                    else agreement.median_difference_nt,
+                    "gain": None if agreement is None else agreement.gain,
+                    "prefers_gain": bool(agreement is not None and agreement.prefers_gain),
+                    "sufficient": len(line_pairs) >= min_line_pairs
+                    and len(pairs) >= MIN_OVERLAP_READING_PAIRS,
+                }
+            )
+    return NetworkOverlap(parts=parts, ties=pd.DataFrame(rows, columns=columns), joins=joins)
+
+
+def _sensor_noise(frame) -> np.ndarray:
+    values = frame["sensor_noise_nt"] if "sensor_noise_nt" in frame else np.ones(len(frame))
+    return np.nan_to_num(np.asarray(values, dtype=float), nan=1.0)
+
+
+def join_parts(observations, offsets, overlap: NetworkOverlap, *, accepted_only: bool):
+    """Shift the parts that overlap ties join so their overlap agrees.
+
+    The joins used are the sufficient ones, or only the accepted ones with ``accepted_only``.
+    Each is a measured difference between two parts, weighted by its standard error, and the
+    parts it connects are shifted together as :func:`solve_offsets` shifts lines. A joined
+    network keeps the mean level of its lines, each part weighing as many lines as it holds;
+    a part no join reaches keeps its own level. The shift is added to the line offsets of the
+    crossover levelling and to the levelled readings, replacing any shift applied before.
+
+    Returns ``(observations, offsets, overlap)``, with each join marked ``applied``.
+    """
+
+    used = [
+        join
+        for join in overlap.joins
+        if join["sufficient"] and (join.get("accepted", False) or not accepted_only)
+    ]
+    shifts = (
+        {
+            int(part): shift
+            for part, shift in solve_offsets(
+                [join["part_a"] for join in used],
+                [join["part_b"] for join in used],
+                [join["offset_nt"] for join in used],
+                [join["standard_error_nt"] for join in used],
+                sizes={str(number): len(part) for number, part in enumerate(overlap.parts, 1)},
+            ).items()
+        }
+        if used
+        else {}
+    )
+    change = {
+        line: shifts.get(number, 0.0) - overlap.shifts.get(number, 0.0)
+        for line, number in overlap.part_of().items()
+    }
+    result = observations.copy()
+    step = result["line_id"].astype(str).map(change).fillna(0.0).to_numpy(float)
+    result["line_level_offset_nt"] = result["line_level_offset_nt"] + step
+    result["levelled_nt"] = result["levelled_nt"] + step
+    offsets = {line: float(value + change.get(line, 0.0)) for line, value in offsets.items()}
+    applied = {id(join) for join in used}
+    joins = [{**join, "applied": id(join) in applied} for join in overlap.joins]
+    return result, offsets, replace(overlap, joins=joins, shifts=shifts)
+
+
+def accept_overlap_ties(
+    overlap: NetworkOverlap,
+    *,
+    vertical_gradient_nt_per_m,
+    horizontal_gradient_nt_per_m,
+    uncertainty_factor: float,
+    block_tolerance_nt: dict[str, float],
+) -> NetworkOverlap:
+    """Whether each overlap join is accepted, judged as the crossover levelling is judged.
+
+    A tie's two readings are up to the pairing radius apart across the ground and up to the
+    height tolerance apart in height, so its uncertainty adds to the sensor noise the field's
+    change over both: the absolute vertical gradient times the height separation, as for a
+    crossover (:func:`add_height_uncertainty`), and the horizontal gradient (THDR) times the
+    horizontal distance. The gradients are those of the grid at the tie, given one value per
+    tie. A join is accepted when it is sufficient, when the misfit left at its ties after the
+    shifts is within ``uncertainty_factor`` times their RMS uncertainty, and when the standard
+    error of its offset is within ``block_tolerance_nt``, the tolerance the block's crossover
+    misfit is held to. The standard error is that of a median of the ties, from their spread or
+    from their RMS uncertainty, whichever is larger.
+    """
+
+    ties = overlap.ties.copy()
+    noise = ties["noise_uncertainty_nt"].to_numpy(float)
+    vertical = np.abs(np.asarray(vertical_gradient_nt_per_m, dtype=float)) * ties[
+        "height_separation_m"
+    ].to_numpy(float)
+    horizontal = np.abs(np.asarray(horizontal_gradient_nt_per_m, dtype=float)) * ties[
+        "distance_m"
+    ].to_numpy(float)
+    ties["height_uncertainty_nt"] = vertical
+    ties["distance_uncertainty_nt"] = horizontal
+    ties["uncertainty_nt"] = np.sqrt(
+        noise**2 + np.nan_to_num(vertical) ** 2 + np.nan_to_num(horizontal) ** 2
+    )
+    ties["residual_after_nt"] = ties["residual_nt"].to_numpy(float) + np.array(
+        [
+            overlap.shifts.get(int(first), 0.0) - overlap.shifts.get(int(second), 0.0)
+            for first, second in zip(ties["part_a"], ties["part_b"], strict=True)
+        ],
+        dtype=float,
+    )
+    joins = []
+    for join in overlap.joins:
+        own = ties.loc[ties["part_a"].eq(join["part_a"]) & ties["part_b"].eq(join["part_b"])]
+        uncertainty = rms(own["uncertainty_nt"])
+        standard_error = (
+            _MEDIAN_STANDARD_ERROR * max(join["spread_nt"], uncertainty) / math.sqrt(len(own))
+        )
+        record = {
+            **join,
+            "rms_after_nt": rms(own["residual_after_nt"]),
+            "uncertainty_rms_nt": uncertainty,
+            "tolerance_nt": uncertainty_factor * uncertainty,
+            "standard_error_nt": standard_error,
+            "block_tolerance_nt": float(block_tolerance_nt.get(join["block_id"], float("nan"))),
+        }
+        record["accepted"] = bool(
+            join["sufficient"]
+            and record["rms_after_nt"] <= record["tolerance_nt"]
+            and standard_error <= record["block_tolerance_nt"]
+        )
+        joins.append(record)
+    return replace(overlap, ties=ties, joins=joins)
+
+
+#: Microlevelling's across-line high-pass cuts at this many line spacings, so a level error on
+#: one or two adjacent lines passes and a broader anomaly does not.
+DECORRUGATION_ACROSS_LINE_SPACINGS = 4.0
+#: Its along-line low-pass cuts at this many line spacings: a line's level error is constant or
+#: drifts slowly along it, while an anomaly the line crosses is shorter.
+DECORRUGATION_ALONG_LINE_SPACINGS = 10.0
+#: Order of the two Butterworth responses.
+DECORRUGATION_ORDER = 4
+MICROLEVEL_METHOD = (
+    f"directional decorrugation of the gridded field (Minty 1991): Butterworth order "
+    f"{DECORRUGATION_ORDER}, high-pass across the lines at {DECORRUGATION_ACROSS_LINE_SPACINGS:g} "
+    f"line spacings and low-pass along them at {DECORRUGATION_ALONG_LINE_SPACINGS:g}; the "
+    "corrugation in each reading's cell is subtracted from the lines no tie crosses only, "
+    "limited in amplitude, and the field regridded"
+)
+
+
+def decorrugation_noise(grid, spacing_m: float, *, azimuth_deg: float, line_spacing_m: float):
+    """The corrugation of a gridded field along flight lines of ``azimuth_deg`` (Minty 1991).
+
+    A level error on a flight line puts a stripe in the grid that is narrow across the lines
+    and long along them. A Butterworth high-pass across the lines and a low-pass along them
+    keep that stripe and little else. ``grid`` is south row first; its blank cells are filled
+    with the nearest value and the grid is mirrored at its edges before the transform, so
+    neither a blank nor an edge is a step parallel to the lines. Returns the corrugation on the
+    grid's cells, NaN where the grid is blank.
+    """
+
+    from scipy import ndimage
+
+    values = np.asarray(grid, dtype=float)
+    finite = np.isfinite(values)
+    if not finite.any():
+        return np.full(values.shape, np.nan)
+    nearest = ndimage.distance_transform_edt(~finite, return_distances=False, return_indices=True)
+    filled = values[tuple(nearest)]
+    width = math.ceil(DECORRUGATION_ALONG_LINE_SPACINGS * line_spacing_m / spacing_m)
+    pad = (width, width)
+    padded = np.pad(filled - float(filled.mean()), width, mode="symmetric")
+    k_north = 2 * np.pi * np.fft.fftfreq(padded.shape[0], d=spacing_m)[:, None]
+    k_east = 2 * np.pi * np.fft.fftfreq(padded.shape[1], d=spacing_m)[None, :]
+    azimuth = math.radians(azimuth_deg)
+    along = np.abs(k_east * math.sin(azimuth) + k_north * math.cos(azimuth))
+    across = np.abs(-k_east * math.cos(azimuth) + k_north * math.sin(azimuth))
+    across_cut = 2 * np.pi / (DECORRUGATION_ACROSS_LINE_SPACINGS * line_spacing_m)
+    along_cut = 2 * np.pi / (DECORRUGATION_ALONG_LINE_SPACINGS * line_spacing_m)
+    order = 2 * DECORRUGATION_ORDER
+    with np.errstate(divide="ignore"):
+        high_pass = 1.0 / np.sqrt(1.0 + (across_cut / across) ** order)
+    response = np.where(across > 0, high_pass, 0.0) / np.sqrt(1.0 + (along / along_cut) ** order)
+    noise = np.fft.ifft2(np.fft.fft2(padded) * response).real
+    noise = noise[pad[0] : pad[0] + values.shape[0], pad[1] : pad[1] + values.shape[1]]
+    return np.where(finite, noise, np.nan)
+
+
+def microlevel_lines(observations, noise, transform, *, line_ids, limit_nt: float):
+    """Remove the gridded corrugation (:func:`decorrugation_noise`) from the lines named.
+
+    Each reading of ``line_ids`` gives up the corrugation in its grid cell, limited to
+    ``limit_nt`` either way so a line-parallel anomaly cannot be removed beyond that; every
+    other reading is left exactly as it was. The correction is ``microlevel_nt`` on the
+    readings, subtracted from ``levelled_nt``. Returns ``(observations, records)``, one record
+    per line: ``microlevel_nt`` (the median removed), ``microlevel_max_abs_nt`` and
+    ``microlevel_limited_fraction``, the share of its readings held at the limit.
+    """
+
+    from mining_pipeline.core.magnetics.anomalies import grid_values_at
+
+    result = observations.copy()
+    if "microlevel_nt" not in result:
+        result["microlevel_nt"] = 0.0
+    names = {str(line) for line in line_ids}
+    chosen = result["line_id"].astype(str).isin(names).to_numpy()
+    sampled = grid_values_at(
+        noise,
+        transform,
+        result["easting_m"].to_numpy(float)[chosen],
+        result["northing_m"].to_numpy(float)[chosen],
+    )
+    correction = np.clip(np.nan_to_num(sampled, nan=0.0), -limit_nt, limit_nt)
+    limited = np.abs(np.nan_to_num(sampled, nan=0.0)) > limit_nt
+    result.loc[chosen, "microlevel_nt"] = correction
+    result.loc[chosen, "levelled_nt"] = result.loc[chosen, "levelled_nt"] - correction
+    selected = result["line_id"].astype(str).to_numpy()[chosen]
+    records = []
+    for line in sorted(names):
+        own = selected == line
+        if not own.any():
+            continue
+        records.append(
+            {
+                "line_id": line,
+                "readings": int(own.sum()),
+                "microlevel_nt": float(np.median(correction[own])),
+                "microlevel_max_abs_nt": float(np.max(np.abs(correction[own]))),
+                "microlevel_limited_fraction": float(np.mean(limited[own])),
+            }
+        )
+    return result, records
 
 
 def correct_crossover_residuals(crossovers, base, compensation_paths, settings):
