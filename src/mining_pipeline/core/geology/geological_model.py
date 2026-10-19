@@ -27,7 +27,9 @@ import dataclasses
 import json
 import math
 import re
+import tempfile
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -2111,6 +2113,29 @@ def _hex(colour) -> str:
     return "#" + "".join(f"{int(round(v * 255)):02x}" for v in colour)
 
 
+@contextmanager
+def _private_weight_cache():
+    """Give one GemPy solve a weight-cache folder of its own, removed afterwards.
+
+    GemPy writes every solve's weights to ``<temp>/gempy_cache/<project>.<group>.pkl`` whatever
+    its cache mode, and prunes that folder on each solve. The folder is shared by every process
+    of the user, so two processes solving at once (a test worker beside a pipeline run) collide
+    on Windows file locks. Each model here is solved once, so nothing is lost by not sharing.
+    """
+
+    from gempy_engine.modules.weights_cache.weights_cache_interface import WeightCache
+
+    shared = WeightCache.initialize_cache_dir
+    with tempfile.TemporaryDirectory(prefix="gempy_cache_") as folder:
+        WeightCache.initialize_cache_dir = staticmethod(  # ty: ignore[invalid-assignment]
+            lambda disk_cache_dir=None: shared(disk_cache_dir or folder)
+        )
+        try:
+            yield
+        finally:
+            WeightCache.initialize_cache_dir = shared
+
+
 def _compute(units, contacts, orientations, extent, resolution, topography_xyz, backend="numpy"):
     """Run GemPy on the bedrock units: one ERODE group per unit, youngest first, oldest as basement.
 
@@ -2179,7 +2204,8 @@ def _compute(units, contacts, orientations, extent, resolution, topography_xyz, 
         )
     elif backend != "numpy":
         raise ValueError(f"unknown GemPy backend {backend!r}: use numpy or pytorch")
-    solution = gp.compute_model(model, engine_config=config)
+    with _private_weight_cache():
+        solution = gp.compute_model(model, engine_config=config)
     values = model.grid.regular_grid.values  # (n, 3) cell centres
     n_cells = len(values)
     lith = np.asarray(solution.raw_arrays.lith_block, dtype=float)[:n_cells]

@@ -347,6 +347,47 @@ def test_a_mapped_intrusion_persists_and_dips_outward_at_depth(tmp_path):
         assert np.dot(outward, [np.sin(azimuth), np.cos(azimuth)]) > 0
 
 
+def test_a_solve_writes_nothing_to_gempys_shared_weight_cache(tmp_path, monkeypatch):
+    """Concurrent processes shared GemPy's weight files under the temp folder and collided."""
+
+    import tempfile
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    pytest.importorskip("gempy")
+    shared = tmp_path / "temp"
+    shared.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(shared))
+    west, east = (
+        box(BLOCK[0] - 600, BLOCK[1] - 600, 600_600.0, BLOCK[3] + 600),
+        box(600_600.0, BLOCK[1] - 600, BLOCK[2] + 600, BLOCK[3] + 600),
+    )
+    geology = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "Индекс": ["γJ", "D₂"],
+            "age_value": ["Jurassic", "Middle Devonian"],
+            "utga_description": ["Боржин интрузив", "Занар, элсэн чулуу"],
+        },
+        geometry=[west, east],
+        crs=f"EPSG:{EPSG}",
+    )
+    model = gm.build_geological_model(
+        geology,
+        tmp_path / "out",
+        data_prefix="Cache",
+        target_epsg=EPSG,
+        extent_xy=BLOCK,
+        terrain_of=_terrain,
+        settings=gm.ModelSettings(
+            cell_m=100.0, margin_m=200.0, depth_m=300.0, contact_spacing_m=80.0, scenarios=False
+        ),
+    )
+    assert model is not None
+    assert not list(shared.rglob("*.pkl"))
+    assert not (shared / "gempy_cache").exists()
+
+
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
     pytest.importorskip("gempy")
