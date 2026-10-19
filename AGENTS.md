@@ -10,7 +10,9 @@
 
 ## Repository workflow
 
-- Read and follow [architecture.md](architecture.md) before changing source adapters, data contracts, scientific processing, module boundaries or shared interfaces. It defines the general-purpose design, canonical data flow and module extension rules. Keep it updated when those architectural decisions change.
+- Read and follow [architecture.md](architecture.md) before changing source adapters, data contracts, scientific processing, module boundaries or shared interfaces. It defines the general-purpose design, canonical data flow and module extension rules.
+
+- Update architecture.md in the same change whenever you add, remove or rename an operation, phase, product, input, setting or default; change a data contract, scientific method, processing convention or module boundary; or retire a feature. Describe the code as it now is rather than its history, and move or remove items in its open-items list when they are resolved or newly found. A change is not complete until architecture.md matches it.
 
 - For code changes, run linting, formatting checks and type checking using the project's pinned development environment. Fix diagnostics introduced by the change and report any remaining failures; do not weaken checks merely to make them pass. Use focused checks during development and run these repository checks before completion:
 
