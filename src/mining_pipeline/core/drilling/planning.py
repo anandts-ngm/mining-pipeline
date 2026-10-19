@@ -3,11 +3,19 @@
 ``directions``, ``collar_slopes`` and ``trajectories_below_terrain`` are shared trajectory
 geometry. The realisation search scores every rig-compatible design aimed at a target region
 against the plausible models and ranks the designs over a sweep of trade-offs.
+
+A target region's shape (:func:`region_geometry`) decides how it should be crossed. Through a
+tabular target, a hole's length times the sine of its crossing angle is the true thickness
+whatever the angle, so target metres alone cannot tell a hole across the plane from one
+running down it; a declared crossing weight adds the preference for high-angle crossings to
+the swept trade-offs. A volume target has no plane to cross, and the longest intersection is
+the aim.
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -71,6 +79,175 @@ def region_orientations(model, cells: np.ndarray, *, minimum_cells: int = 6):
         if orientation.shape_class.startswith("tabular"):
             normals[r] = axes[2]
     return normals
+
+
+@dataclass(frozen=True)
+class RegionGeometry:
+    """A target region's shape and, for a tabular one, the plane a hole should cross.
+
+    ``axes`` are the region's principal axes, longest first, from its cells weighted by mean
+    belief, and ``spans_m`` its extent along them. ``normal`` is the upward unit normal of the
+    best-fit plane (``None`` for a volume). ``plane_spread_deg_p50`` and ``_p90`` are how far
+    the planes of the realisations whose own target in the region is tabular lie from it;
+    ``planar_realisations`` is the weighted share of those realisations. A ``declared`` plane
+    comes from the specification's structural data instead of the realisations.
+    """
+
+    region_id: str
+    shape: str
+    shape_class: str
+    centroid: np.ndarray
+    axes: np.ndarray
+    spans_m: np.ndarray
+    length_to_width: float
+    width_to_thickness: float
+    normal: np.ndarray | None
+    plane_spread_deg_p50: float
+    plane_spread_deg_p90: float
+    planar_realisations: float
+    declared: bool
+    basis: str
+
+    def attitude(self) -> tuple[float, float, float]:
+        """Strike (right-hand rule), dip and dip azimuth of the plane, NaN for a volume."""
+
+        if self.normal is None:
+            nan = float("nan")
+            return nan, nan, nan
+        normal = self.normal if self.normal[2] >= 0 else -self.normal
+        dip = math.degrees(math.acos(min(1.0, abs(float(normal[2])))))
+        dip_azimuth = math.degrees(math.atan2(float(normal[0]), float(normal[1]))) % 360.0
+        return (dip_azimuth - 90.0) % 360.0, dip, dip_azimuth
+
+    def as_record(self) -> dict:
+        strike, dip, dip_azimuth = self.attitude()
+        return {
+            "region_id": self.region_id,
+            "shape": self.shape,
+            "shape_class": self.shape_class,
+            "centroid_easting": float(self.centroid[0]),
+            "centroid_northing": float(self.centroid[1]),
+            "centroid_elevation_m": float(self.centroid[2]),
+            "span_long_m": float(self.spans_m[0]),
+            "span_intermediate_m": float(self.spans_m[1]),
+            "span_short_m": float(self.spans_m[2]),
+            "length_to_width": self.length_to_width,
+            "width_to_thickness": self.width_to_thickness,
+            "strike_deg": strike,
+            "dip_deg": dip,
+            "dip_azimuth_deg": dip_azimuth,
+            "plane_spread_deg_p50": self.plane_spread_deg_p50,
+            "plane_spread_deg_p90": self.plane_spread_deg_p90,
+            "planar_realisations": self.planar_realisations,
+            "declared_plane": self.declared,
+            "basis": self.basis,
+        }
+
+
+def region_geometry(
+    model,
+    region_id: str,
+    cells: np.ndarray,
+    *,
+    normals: np.ndarray | None = None,
+    declared: dict | None = None,
+) -> RegionGeometry:
+    """The region's principal axes, its shape and, if tabular, its best-fit plane.
+
+    The axes are those of the region's cells weighted by mean belief, and the shape follows the
+    rule bodies are classed by elsewhere (``target_geometry.orientation_of``): tabular where
+    the intermediate span is at least three times the shortest. The plane's uncertainty is the
+    spread of the planes the individual realisations make in the region (``normals``, from
+    :func:`region_orientations`). A ``declared`` plane (``dip_azimuth_deg``, ``dip_deg``,
+    ``basis``) from mapped structure overrides the shape and plane.
+    """
+
+    from mining_pipeline.core.interpretation.target_sources import plane_normal
+
+    cells = np.asarray(cells)
+    centres = model.centres()[cells]
+    belief = np.clip(np.asarray(model.belief_mean, dtype=float)[cells], 0.0, None)
+    weights = belief if belief.sum() > 0 else np.ones(len(cells))
+    axes, extents, centroid = target_geometry.principal_frame(centres, weights)
+    orientation = target_geometry.orientation_of(axes, extents, cell=model.grid.cell)
+    spans = np.asarray(extents, dtype=float) + model.grid.cell * np.abs(axes).sum(axis=1)
+    if normals is None:
+        normals = region_orientations(model, cells)
+    planar = np.isfinite(normals[:, 0])
+    basis = "belief-weighted principal axes of the region's cells"
+    if declared is not None:
+        normal = plane_normal(float(declared["dip_azimuth_deg"]), float(declared["dip_deg"]))
+        shape, shape_class = "tabular", "tabular (declared plane)"
+        basis = str(declared.get("basis", "declared plane"))
+    elif orientation.shape_class.startswith("tabular"):
+        normal = axes[2] if axes[2][2] >= 0 else -axes[2]
+        shape, shape_class = "tabular", orientation.shape_class
+    else:
+        normal, shape, shape_class = None, "volume", orientation.shape_class
+    spread = [float("nan"), float("nan")]
+    if normal is not None and planar.any():
+        angles = np.degrees(np.arccos(np.clip(np.abs(normals[planar] @ normal), 0.0, 1.0)))
+        spread = _weighted_quantiles(angles, model.weights[planar], (0.5, 0.9))
+    return RegionGeometry(
+        region_id=region_id,
+        shape=shape,
+        shape_class=shape_class,
+        centroid=centroid,
+        axes=axes,
+        spans_m=spans,
+        length_to_width=orientation.length_to_width,
+        width_to_thickness=orientation.width_to_thickness,
+        normal=None if normal is None else np.asarray(normal, dtype=float),
+        plane_spread_deg_p50=spread[0],
+        plane_spread_deg_p90=spread[1],
+        planar_realisations=float(model.weights @ planar),
+        declared=declared is not None,
+        basis=basis,
+    )
+
+
+def _crossing(geometry: RegionGeometry | None, normals, vector, metres, weights) -> dict:
+    """Crossing angle, true-thickness factor and true thickness of one design, and its penalty.
+
+    Each realisation is crossed at the angle to its own plane where its target in the region is
+    tabular, else to the region's plane (always the region's where that plane is declared). The
+    penalty, one minus the expected sine of the crossing angle, is zero for a volume target.
+    """
+
+    nan = float("nan")
+    if geometry is None or geometry.normal is None:
+        return {
+            "target_shape": "volume" if geometry is None else geometry.shape,
+            "crossing_angle_deg": nan,
+            "crossing_angle_deg_p10": nan,
+            "crossing_angle_deg_p90": nan,
+            "true_thickness_factor": nan,
+            "true_thickness_m_p10": nan,
+            "true_thickness_m_p50": nan,
+            "true_thickness_m_p90": nan,
+            "crossing_penalty": 0.0,
+        }
+    region_factor = abs(float(geometry.normal @ vector))
+    own = np.abs(normals @ vector)
+    factors = (
+        np.full(len(weights), region_factor)
+        if geometry.declared
+        else np.where(np.isfinite(own), own, region_factor)
+    )
+    angles = np.degrees(np.arcsin(np.clip(factors, 0.0, 1.0)))
+    angle_q = _weighted_quantiles(angles, weights, (0.1, 0.9))
+    thickness_q = _weighted_quantiles(metres * factors, weights, (0.1, 0.5, 0.9))
+    return {
+        "target_shape": geometry.shape,
+        "crossing_angle_deg": math.degrees(math.asin(min(1.0, region_factor))),
+        "crossing_angle_deg_p10": angle_q[0],
+        "crossing_angle_deg_p90": angle_q[1],
+        "true_thickness_factor": region_factor,
+        "true_thickness_m_p10": thickness_q[0],
+        "true_thickness_m_p50": thickness_q[1],
+        "true_thickness_m_p90": thickness_q[2],
+        "crossing_penalty": float(1.0 - weights @ factors),
+    }
 
 
 def admit_regions(
@@ -180,13 +357,17 @@ def _weighted_quantiles(values, weights, quantiles):
     ]
 
 
-def evaluate_path(model, collar, vector, length, region_mask, normals, search, *, rng):
+def evaluate_path(
+    model, collar, vector, length, region_mask, normals, search, *, rng, geometry=None
+):
     """Everything the realisations predict for one complete hole design.
 
     Target metres are counted only inside the region the hole is aimed at; the true-width
     factor ``|d . n|`` applies where that realisation's target is planar. The predicted log is
     the geological class and target flag in each ``bin_m`` bin, the outcome over which the
-    expected information gain about the competing interpretations is computed.
+    expected information gain about the competing interpretations is computed. With the
+    region's ``geometry`` the design also carries its crossing angle, true thickness and
+    crossing penalty (:func:`_crossing`).
     """
 
     from mining_pipeline.core.drilling.information import expected_information_gain
@@ -261,6 +442,7 @@ def evaluate_path(model, collar, vector, length, region_mask, normals, search, *
         "path_conflict_mean": float(np.mean(model.conflict_mean[safe][inside]))
         if inside.any()
         else float("nan"),
+        **_crossing(geometry, normals, vector, metres, w),
         "source_balance": support,
         "outcome": outcome.astype(np.int16),
         "categories": categories,
@@ -282,6 +464,10 @@ def search_region(
 
     Screening uses persistence along the path, which is the exact expected target length over
     the realisations, so no design is dropped for a reason the full evaluation would reverse.
+    With crossing weights declared, a tabular region is screened on what its ranking weighs
+    instead: the expected length times the sine of the crossing angle (true thickness) and the
+    largest crossing penalty. Screening on length alone would keep only the holes running down
+    the plane, and the ranking could never choose a hole across it.
     """
 
     from scipy.spatial import KDTree
@@ -331,6 +517,12 @@ def search_region(
     )
     if not len(starts):
         return pd.DataFrame(), {}
+    if "normals" not in region:
+        region["normals"] = region_orientations(model, np.flatnonzero(mask))
+    normals = region["normals"]
+    if "geometry" not in region:
+        region["geometry"] = region_geometry(model, region["region_id"], cells, normals=normals)
+    geometry = region["geometry"]
     expected = np.zeros(len(starts))
     regional = np.where(mask, model.persistence, 0.0)
     for start in range(0, len(starts), 4096):
@@ -343,7 +535,12 @@ def search_region(
         expected[start:stop] = (
             np.where(valid, regional[np.maximum(index, 0)], 0.0).sum(axis=1) * search.step_m
         )
-    order = np.argsort(-expected, kind="stable")
+    score = expected
+    crossing = tuple(search.crossing_weights)
+    if crossing and geometry.normal is not None:
+        sine = np.abs(vectors @ geometry.normal)
+        score = expected * sine / search.reference_target_m - max(crossing) * (1.0 - sine)
+    order = np.argsort(-score, kind="stable")
     order = order[expected[order] > 0][: search.screen_paths * 4]
     tree = None
     if existing is not None and len(existing):
@@ -367,8 +564,17 @@ def search_region(
             nearest, _ = tree.query(points)
             if float(nearest.min()) < search.minimum_separation_m:
                 continue
-        normals = region.setdefault("normals", region_orientations(model, np.flatnonzero(mask)))
-        scored = evaluate_path(model, collar, vector, length, mask, normals, search, rng=rng)
+        scored = evaluate_path(
+            model,
+            collar,
+            vector,
+            length,
+            mask,
+            normals,
+            search,
+            rng=rng,
+            geometry=geometry,
+        )
         azimuth = float(math.degrees(math.atan2(vector[0], vector[1])) % 360.0)
         design_id = f"{region['region_id']}-{len(rows) + 1:04d}"
         outcomes[design_id] = scored.pop("outcome")
@@ -417,26 +623,36 @@ def pareto_front(
 def rank_designs(table, search):
     """Utility under every swept trade-off, and how often each design stays in the top ``k``.
 
-    ``U = E[true width]/m_ref + lambda * EIG - mu * length/L_ref``. The swept weights are
-    reported with the result; no single pair is privileged.
+    ``U = E[true width]/m_ref + lambda * EIG - mu * length/L_ref - kappa * crossing penalty``,
+    where the crossing penalty (one minus the expected sine of the crossing angle) is zero for
+    volume targets and ``kappa`` is swept only when ``crossing_weights`` are declared. The
+    swept weights are reported with the result; no single combination is privileged.
     """
 
     frame = table.copy()
     if frame.empty:
         return frame
-    frame["pareto_optimal"] = pareto_front(frame)
+    crossing = tuple(search.crossing_weights)
+    frame["pareto_optimal"] = (
+        pareto_front(frame, minimise=("planned_depth_m", "crossing_penalty"))
+        if crossing
+        else pareto_front(frame)
+    )
     in_top = np.zeros(len(frame))
     utilities = []
     for lam in search.information_weights:
         for mu in search.length_weights:
-            utility = (
-                frame["expected_true_width_m"] / search.reference_target_m
-                + lam * frame["information_gain_nats"]
-                - mu * frame["planned_depth_m"] / search.reference_length_m
-            )
-            utilities.append(utility.to_numpy())
-            ranks = (-utility).rank(method="min").to_numpy()
-            in_top += ranks <= search.top_k
+            for kappa in crossing or (0.0,):
+                utility = (
+                    frame["expected_true_width_m"] / search.reference_target_m
+                    + lam * frame["information_gain_nats"]
+                    - mu * frame["planned_depth_m"] / search.reference_length_m
+                )
+                if kappa:
+                    utility = utility - kappa * frame["crossing_penalty"]
+                utilities.append(utility.to_numpy())
+                ranks = (-utility).rank(method="min").to_numpy()
+                in_top += ranks <= search.top_k
     frame["top_k_share"] = in_top / len(utilities)
     frame["utility_median"] = np.median(np.vstack(utilities), axis=0)
     return frame.sort_values(
@@ -446,14 +662,24 @@ def rank_designs(table, search):
 
 
 def select_programme(
-    ranked, outcomes, model, search, *, rng, information_weight=1.0, length_weight=1.0
+    ranked,
+    outcomes,
+    model,
+    search,
+    *,
+    rng,
+    information_weight=1.0,
+    length_weight=1.0,
+    crossing_weight=None,
 ):
     """Greedy sequential choice of holes by marginal utility, information counted jointly.
 
     Each step adds the design with the largest ``E[true width]/m_ref + lambda * [I(K; Y_S, Y_h)
-    - I(K; Y_S)] - mu * length/L_ref``, never within the minimum separation of a chosen hole.
-    Information already bought by earlier holes is not paid for twice; greedy selection is
-    within a constant factor of the best set because information gain is submodular.
+    - I(K; Y_S)] - mu * length/L_ref - kappa * crossing penalty``, never within the minimum
+    separation of a chosen hole. ``kappa`` defaults to one when crossing weights are declared,
+    like the other weights, and to zero otherwise. Information already bought by earlier holes
+    is not paid for twice; greedy selection is within a constant factor of the best set because
+    information gain is submodular.
     """
 
     from mining_pipeline.core.drilling.information import (
@@ -463,6 +689,8 @@ def select_programme(
 
     if ranked.empty:
         return ranked
+    if crossing_weight is None:
+        crossing_weight = 1.0 if tuple(search.crossing_weights) else 0.0
     categories = (len(model.class_names) + 1) * 2
     chosen: list[dict] = []
     chosen_paths: list[np.ndarray] = []
@@ -498,6 +726,8 @@ def select_programme(
                 + information_weight * (information - current_information)
                 - length_weight * row["planned_depth_m"] / search.reference_length_m
             )
+            if crossing_weight:
+                gain -= crossing_weight * row["crossing_penalty"]
             if gain > best_gain:
                 best, best_gain, best_information = row, gain, information
         if best is None:
@@ -561,4 +791,8 @@ def deviation_intervals(model, row, region_mask, search, *, rng):
             out[f"deviated_{name}_p{q}"] = value
     lateral = np.linalg.norm(paths[:, -1, :2] - paths[:, -1, :2].mean(axis=0), axis=1)
     out["toe_lateral_spread_p90_m"] = float(np.percentile(lateral, 90))
+    factor = float(row.get("true_thickness_factor", float("nan")))
+    if math.isfinite(factor):
+        for q in (10, 50, 90):
+            out[f"deviated_true_thickness_m_p{q}"] = out[f"deviated_target_m_p{q}"] * factor
     return out

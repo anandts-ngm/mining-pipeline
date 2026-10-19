@@ -43,6 +43,8 @@ class TrajectorySearch:
     and ``length_weights`` are the trade-offs swept when ranking: every option is ranked under
     each pair, and how often it stays near the top is reported, because no single exchange rate
     between metres of target, information and drilling cost is defensible on its own.
+    ``crossing_weights`` add the penalty for crossing a tabular target at a low angle to that
+    sweep; left empty, the crossing angle is reported but does not rank.
     """
 
     core_size: str = "HQ"
@@ -62,6 +64,7 @@ class TrajectorySearch:
     information_samples: int = 512
     information_weights: tuple[float, ...] = (0.0, 0.5, 1.0, 2.0)
     length_weights: tuple[float, ...] = (0.5, 1.0, 2.0)
+    crossing_weights: tuple[float, ...] = ()
     reference_target_m: float = 50.0
     reference_length_m: float = 300.0
     top_k: int = 3
@@ -95,5 +98,7 @@ class TrajectorySearch:
             raise ValueError("logging error must lie in (0, 0.5)")
         if self.initial_holes < 1 or self.reserve_holes < 0 or self.top_k < 1:
             raise ValueError("positive initial hole and top-k counts and nonnegative reserves")
+        if any(not math.isfinite(v) or v < 0 for v in self.crossing_weights):
+            raise ValueError("crossing weights must be finite and nonnegative")
         if not is_file_safe_hole_id(self.hole_id_prefix):
             raise ValueError("hole_id_prefix must be file-safe")

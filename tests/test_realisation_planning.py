@@ -223,3 +223,156 @@ def test_every_region_is_searched_or_excluded_with_its_reason():
     rows = table.set_index("region_id")
     assert rows.loc["TV01", "status"] == "beyond_budget"
     assert "budget is 1" in rows.loc["TV01", "reason"]
+
+
+def _slab_model(thickness_m=50.0, dip_deg=45.0):
+    """A target slab dipping east through (500, 500, 300) in every realisation."""
+
+    east, north, up = np.meshgrid(*GRID.centres(), indexing="ij")
+    below = (up < GROUND).ravel()
+    normal = np.array([np.sin(np.radians(dip_deg)), 0.0, np.cos(np.radians(dip_deg))])
+    across = (np.stack([east - 500, north - 500, up - 300], -1) @ normal).ravel()
+    slab = (
+        (np.abs(across) <= thickness_m / 2)
+        & (np.abs(north.ravel() - 500) <= 150)
+        & (np.abs(east.ravel() - 500) <= 200)
+        & below
+    )
+    empty = np.zeros(GRID.count)
+    geology = SourceModel(
+        "geology", [BeliefLayer("g", "geology", "volume", empty, empty)], np.ones(1), ["g"]
+    )
+    evidence = BeliefLayer(
+        "slab", "ip", "volume", np.where(slab, 0.9, 0.0), np.where(below & ~slab, 0.9, 0.0)
+    )
+    ip = SourceModel("ip", [evidence], np.ones(1), ["slab"])
+    return build_realisations(
+        GRID,
+        below_ground=below,
+        geology=geology,
+        classes=np.zeros((1, GRID.count), np.int8),
+        class_names=("rock",),
+        sources=[ip],
+        count=16,
+        belief_threshold=0.5,
+        rng=np.random.default_rng(0),
+    )
+
+
+def _search_slab(model, region, **overrides):
+    search = _search(screen_paths=200, **overrides)
+    designs, outcomes = search_region(
+        model,
+        dict(region),
+        terrain=_terrain,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        rng=np.random.default_rng(1),
+    )
+    return search, rank_designs(designs, search), outcomes
+
+
+def test_a_tabular_region_has_its_plane_and_a_declared_plane_overrides_it():
+    from mining_pipeline.core.drilling.planning import region_geometry
+
+    model = _slab_model()
+    regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
+    geometry = region_geometry(model, "TV01", regions[0]["cells"])
+    strike, dip, dip_azimuth = geometry.attitude()
+    assert geometry.shape == "tabular"
+    assert dip == pytest.approx(45.0, abs=3.0)
+    assert dip_azimuth == pytest.approx(90.0, abs=3.0)
+    assert strike == pytest.approx(0.0, abs=3.0)
+    # Every realisation holds the same slab, so the planes agree exactly.
+    assert geometry.plane_spread_deg_p90 == pytest.approx(0.0, abs=1e-6)
+    declared = region_geometry(
+        model,
+        "TV01",
+        regions[0]["cells"],
+        declared={"dip_azimuth_deg": 270.0, "dip_deg": 80.0, "basis": "mapped fault"},
+    )
+    assert declared.declared and declared.basis == "mapped fault"
+    assert declared.attitude()[1:] == pytest.approx((80.0, 270.0))
+
+    equant = _model()
+    blocks, _ = target_regions(equant, persistence_threshold=0.5, minimum_cells=4)
+    assert region_geometry(equant, "TV01", blocks[0]["cells"]).shape == "volume"
+
+
+def test_a_dipping_tabular_target_is_crossed_near_perpendicular_and_reports_true_thickness():
+    model = _slab_model()
+    regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
+    _, plain, _ = _search_slab(model, regions[0])
+    search, crossing, outcomes = _search_slab(model, regions[0], crossing_weights=(0.5, 1.0, 2.0))
+    # Length times the sine of the crossing angle is the same thickness whatever the angle, so
+    # without a crossing weight the best designs run obliquely down the plane.
+    assert plain.crossing_angle_deg.iloc[0] < 45.0
+    best = crossing.iloc[0]
+    assert best["crossing_angle_deg"] > 75.0
+    assert best["crossing_penalty"] < 0.05
+    assert best["true_thickness_factor"] == pytest.approx(
+        np.sin(np.radians(best["crossing_angle_deg"]))
+    )
+    # T_true = L sin(theta): every design crossing the 50 m slab completely reports about 50 m,
+    # within the one-cell staircase of the voxelised slab, at whatever angle it crosses.
+    full = crossing[crossing.crossing_angle_deg >= 45.0]
+    assert len(full) > 5
+    assert np.allclose(full.true_thickness_m_p50, full.target_m_p50 * full.true_thickness_factor)
+    assert (abs(full.true_thickness_m_p50 - 50.0) <= GRID.cell).all()
+    programme = select_programme(crossing, outcomes, model, search, rng=np.random.default_rng(2))
+    assert (programme.crossing_angle_deg > 75.0).all()
+
+
+def test_an_equant_target_carries_no_crossing_penalty_and_ranks_as_before():
+    model = _model()
+    regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
+    search = _search()
+    designs, outcomes = search_region(
+        model,
+        regions[0],
+        terrain=_terrain,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        rng=np.random.default_rng(1),
+    )
+    assert (designs.target_shape == "volume").all()
+    assert (designs.crossing_penalty == 0.0).all()
+    assert designs.crossing_angle_deg.isna().all()
+    crossing = _search(crossing_weights=(0.5, 1.0, 2.0))
+    plain_rank = rank_designs(designs, search)
+    crossing_rank = rank_designs(designs, crossing)
+    columns = ["design_id", "pareto_optimal", "top_k_share", "utility_median"]
+    assert plain_rank[columns].equals(crossing_rank[columns])
+    plain = select_programme(plain_rank, outcomes, model, search, rng=np.random.default_rng(2))
+    weighed = select_programme(
+        crossing_rank, outcomes, model, crossing, rng=np.random.default_rng(2)
+    )
+    assert plain.design_id.tolist() == weighed.design_id.tolist()
+
+
+def test_the_crossing_trade_off_is_swept_with_the_others():
+    import pandas as pd
+
+    table = pd.DataFrame(
+        {
+            "design_id": ["oblique", "across"],
+            "expected_true_width_m": [60.0, 50.0],
+            "information_gain_nats": [0.1, 0.1],
+            "planned_depth_m": [300.0, 300.0],
+            "crossing_penalty": [0.5, 0.0],
+        }
+    )
+    search = _search(
+        information_weights=(0.0,), length_weights=(1.0,), crossing_weights=(0.0, 1.0), top_k=1
+    )
+    ranked = rank_designs(table, search).set_index("design_id")
+    # Each wins under one crossing weight: neither dominates, and each tops half the sweep.
+    assert ranked.pareto_optimal.all()
+    assert ranked.top_k_share.tolist() == [0.5, 0.5]
+    without = rank_designs(
+        table, _search(information_weights=(0.0,), length_weights=(1.0,), top_k=1)
+    )
+    assert without.design_id.iloc[0] == "oblique"
+    assert without.set_index("design_id").top_k_share.to_dict() == {"oblique": 1.0, "across": 0.0}

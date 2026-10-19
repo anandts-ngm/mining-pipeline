@@ -8,7 +8,8 @@ The stages run in order and each writes its tables before the next starts:
 3. geophysics - every accepted inversion ensemble member resampled to one voxel grid;
 4. surface - indicator kriging of the surface screening geochemistry;
 5. targets - realisations of combined belief, persistent target volumes;
-6. designs - complete trajectories searched, ranked and assembled into a programme;
+6. designs - each target region's shape, complete trajectories searched, ranked and assembled
+   into a programme;
 7. hold-out - predictions of withheld holes, written before they are scored.
 
 The science lives in ``core`` (hole evidence, the geology ensemble, geophysical members, surface
@@ -479,7 +480,12 @@ def target_model(
 def design_programme(
     ctx: Context, holes: HoleEvidence, targets: dict[str, Any], *, label: str = ""
 ):
-    """Complete trajectories searched per target region, ranked, and assembled into a programme."""
+    """Complete trajectories searched per target region, ranked, and assembled into a programme.
+
+    Every searched region's shape is recorded (``Target_Geometry.csv``): tabular regions carry
+    a best-fit plane, from the realisations or declared by ``designs.geometry.plane``, and each
+    design its crossing angle and true thickness.
+    """
 
     import geopandas as gpd
 
@@ -488,6 +494,7 @@ def design_programme(
         admit_regions,
         deviation_intervals,
         rank_designs,
+        region_geometry,
         search_region,
         select_programme,
     )
@@ -541,6 +548,12 @@ def design_programme(
         budget=spec.get("search_budget_regions"),
     )
     trench_targets = coverage.region_id[coverage.status == "trench_target"].tolist()
+    plane = spec.get("geometry", {}).get("plane")
+    for region in drill_regions:
+        if plane is not None and region["region_id"] in plane.get("regions", [region["region_id"]]):
+            region["geometry"] = region_geometry(
+                model, region["region_id"], region["cells"], declared=plane
+            )
     for region in drill_regions:
         designs, outcomes = search_region(
             model,
@@ -563,6 +576,15 @@ def design_programme(
                 "no collar and path satisfies the boundary, slope, rig and separation limits"
             )
     coverage.to_csv(out / "Search_Coverage.csv", index=False)
+    pd.DataFrame(
+        [
+            (
+                region.get("geometry")
+                or region_geometry(model, region["region_id"], region["cells"])
+            ).as_record()
+            for region in drill_regions
+        ]
+    ).to_csv(out / "Target_Geometry.csv", index=False)
     if not all_designs:
         _json(out / "Designs_Summary.json", {"designs": 0, "notes": ctx.notes})
         return {"programme": pd.DataFrame(), "designs": pd.DataFrame(), "coverage": coverage}
