@@ -1,0 +1,23 @@
+{
+  "schema_version": "3.0.0",
+  "extends": "nergui_undur",
+  "survey_area": {
+    "name": "Khargant",
+    "slug": "khargant"
+  },
+  "known_gaps": [
+    "Only the geophysics is configured for this area: the MagArrow Khargant 1 and Khargant 2 blocks and IP lines HRG-1 and HRG-2. Geology and geochemistry phases read the licence-wide sources.",
+    "The IP lines do not follow the 2026-09-11 plan (KHARGANT_HRG_IP_PLAN.csv): HRG-1 lies about 100 m north of its planned line and starts about 880 m further west, HRG-2 lies about 1.2 km north of its planned line, and planned line HRG-3 was not delivered."
+  ],
+  "paths": {
+    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
+    "phase11_magnetic_source": [
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection/Khargant 1",
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection/Khargant 2"
+    ],
+    "phase11_ip_source": [
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.2 IP & Resistivity/01. Raw Data Collection/Harganat-IP/HRG-1",
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.2 IP & Resistivity/01. Raw Data Collection/Harganat-IP/HRG-2"
+    ]
+  }
+}

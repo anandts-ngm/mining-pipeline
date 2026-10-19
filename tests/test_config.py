@@ -491,6 +491,7 @@ def test_drone_imagery_path_resolves_from_project_base(project):
         ("nergui_undur-sant", "No chain-of-custody record exists", 5),
         ("nergui_undur-urtiin_gol", "NU26-UT grid series", 2),
         ("nergui_undur-kheseg_uul", "155 soil samples were submitted to SGS", 3),
+        ("nergui_undur-khargant", "planned line HRG-3 was not delivered", 2),
         (
             "nergui_undur-zuun",
             "returned laboratory assays matching the 269-sample Zuun submission",
