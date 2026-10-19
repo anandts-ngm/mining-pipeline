@@ -2,7 +2,9 @@
 
 Each member keeps where it may be trusted: a 2.5-D section only beside its own line and above
 its depth of investigation, a magnetic model only inside its core, its depth-of-investigation
-threshold and its sensitivity floor. Ground no member can see stays unsupported.
+threshold and its sensitivity floor. Ground no member can see stays unsupported. Members never
+ran a reference-model pair of their own, so where a run wrote sensitivity DOIs a member is
+judged against its sensitivity DOI.
 """
 
 from __future__ import annotations
@@ -79,7 +81,7 @@ def ip_section_members(
     below = (centres[:, 2] < ground_of_cells(grid, ground)).ravel()
     lateral_limit = float(spec["lateral_support_m"])
     doi_limit = float(spec["doi_threshold"])
-    per_line: list[tuple[np.ndarray, np.ndarray, list[np.ndarray], np.ndarray]] = []
+    per_line: list[tuple[np.ndarray, np.ndarray, list[np.ndarray], list[np.ndarray]]] = []
     lines_used = []
     footprints = []
     for pattern in spec["section_models"]:
@@ -118,21 +120,36 @@ def ip_section_members(
             inside = (
                 gap <= np.maximum(model.cell_m.to_numpy(float)[nearest], 1.0) * 1.5 + lateral_limit
             )
-            section_ok = (
-                model.in_core.astype(bool).to_numpy()
-                & (model.doi_ip_index.to_numpy(float) <= doi_limit)
-                & (model.doi_dc_index.to_numpy(float) <= doi_limit)
-            )
+            in_core = model.in_core.astype(bool).to_numpy()
+
+            def section_ok(ip_column, dc_column, model=model, in_core=in_core):
+                return (
+                    in_core
+                    & (model[ip_column].to_numpy(float) <= doi_limit)
+                    & (model[dc_column].to_numpy(float) <= doi_limit)
+                )
+
+            # A member is judged against its own sensitivity DOI where the run wrote one; older
+            # runs hold only the base model's DOI, which every member then shares.
+            supports = []
+            for item in accepted_members:
+                suffix = item["member_field_suffix"]
+                own = (f"sensitivity_doi_ip_index_{suffix}", f"sensitivity_doi_dc_index_{suffix}")
+                supports.append(
+                    section_ok(*own)
+                    if all(column in model for column in own)
+                    else section_ok("doi_ip_index", "doi_dc_index")
+                )
             ranks = [
                 within_line_ranks(
                     model[f"chargeability_mv_v_{item['member_field_suffix']}"].to_numpy(float),
-                    section_ok,
+                    ok,
                 )
-                for item in accepted_members
+                for item, ok in zip(accepted_members, supports, strict=True)
             ]
             cells = np.flatnonzero(near)[inside]
             picked = nearest[inside]
-            per_line.append((cells, picked, ranks, section_ok))
+            per_line.append((cells, picked, ranks, supports))
             lines_used.append({"line_id": line_id, "members": len(ranks), "fit": fit})
     # Lines are independent inversions, so an option pairs one accepted member of every line;
     # a line with fewer accepted members cycles through them rather than dropping out.
@@ -141,10 +158,10 @@ def ip_section_members(
     for number in range(options):
         value = np.full(grid.count, np.nan)
         support = np.zeros(grid.count, dtype=bool)
-        for cells, picked, ranks, section_ok in per_line:
+        for cells, picked, ranks, supports in per_line:
             chosen = ranks[number % len(ranks)]
             value[cells] = chosen[picked]
-            support[cells] = section_ok[picked] & np.isfinite(chosen[picked])
+            support[cells] = supports[number % len(supports)][picked] & np.isfinite(chosen[picked])
         grid_members.append(GridMember(f"ip-option-{number + 1:02d}", value, support))
     return {"members": grid_members, "lines": lines_used, "footprints": footprints}
 
@@ -159,10 +176,11 @@ def magnetic_members(
     """Every accepted magnetic ensemble member resampled onto the grid with its support.
 
     A cell is supported where it lies inside the inversion's core, below ground, above the
-    stated depth limit, inside the scalar depth-of-investigation threshold and above the
-    sensitivity floor. The scalar DOI is applied to the vector models too: no vector DOI exists,
-    and the scalar one is the only measure of reference-model dependence the run provides.
-    ``spec`` is the specification's ``geophysics.magnetics`` block.
+    stated depth limit, inside the depth-of-investigation threshold and above the sensitivity
+    floor. Every model is judged against its own DOI: members against the sensitivity DOI, a
+    base model without members against the DOI its run judged it by. Runs from before the
+    sensitivity DOI hold only the scalar reference-model DOI, which ``doi_from_replace`` lends
+    to their vector models. ``spec`` is the specification's ``geophysics.magnetics`` block.
     """
 
     import glob
@@ -183,13 +201,21 @@ def magnetic_members(
             safe = np.maximum(index, 0)
             support = inside & (depth > 0) & (depth <= float(spec["maximum_depth_m"]))
             doi_mesh = mesh
-            if item.get("doi_from_replace"):
+            own_doi = {"doi_index", "sensitivity_doi_index"} & set(mesh.cell_data.keys())
+            if item.get("doi_from_replace") and not own_doi:
                 old, new = item["doi_from_replace"]
                 doi_path = Path(path.replace(old, new))
                 doi_mesh = pv.read(doi_path) if doi_path.is_file() else mesh
-            if "doi_index" in doi_mesh.cell_data:
-                doi = np.asarray(doi_mesh.cell_data["doi_index"], dtype=float)
-                support &= np.where(inside, doi[safe] <= float(spec["doi_threshold"]), False)
+            doi_masks = {
+                name: np.where(
+                    inside,
+                    np.asarray(doi_mesh.cell_data[name], dtype=float)[safe]
+                    <= float(spec["doi_threshold"]),
+                    False,
+                )
+                for name in ("doi_index", "sensitivity_doi_index")
+                if name in doi_mesh.cell_data
+            }
             sensitivity_field = item.get("sensitivity_field")
             if sensitivity_field and sensitivity_field in mesh.cell_data:
                 sensitivity = np.asarray(mesh.cell_data[sensitivity_field], dtype=float)
@@ -200,6 +226,18 @@ def magnetic_members(
             fields = sorted(
                 name for name in mesh.cell_data if name.startswith(f"{item['quantity']}_member_")
             ) or [item["quantity"]]
+            # The base model is judged against its own DOI (the reference pair where one was
+            # usable). No member had a reference pair of its own, so members are judged against
+            # the sensitivity DOI, which a linear inversion shares with every member.
+            members = fields != [item["quantity"]]
+            preference = (
+                ("sensitivity_doi_index", "doi_index")
+                if members
+                else ("doi_index", "sensitivity_doi_index")
+            )
+            doi_field = next((name for name in preference if name in doi_masks), None)
+            if doi_field is not None:
+                support = support & doi_masks[doi_field]
             for name in fields:
                 values = np.where(
                     inside, np.asarray(mesh.cell_data[name], dtype=float)[safe], np.nan
@@ -220,6 +258,8 @@ def magnetic_members(
                     "kind": item["kind"],
                     "members": len(fields),
                     "supported_cells": int(support.sum()),
+                    "doi_field": doi_field,
+                    "doi_borrowed": doi_mesh is not mesh,
                 }
             )
     out: dict[str, list] = {"scalar": [], "mvi": []}

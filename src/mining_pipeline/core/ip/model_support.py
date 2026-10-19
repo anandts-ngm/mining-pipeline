@@ -8,6 +8,10 @@ state to decide whether it may use them.
 
 A DOI that was switched off in the settings is a configuration choice rather than a failure. Its
 targets stay usable, and say that their depth support was not assessed.
+
+Since the sensitivity DOI exists, every run has one: a chargeability model is judged against its
+reference-model pair where that pair is usable, else against its sensitivity DOI, and the record
+names which.
 """
 
 from __future__ import annotations
@@ -31,11 +35,14 @@ __all__ = [
     "ModelSupport",
     "electrical_model_support",
     "electrical_cell_support",
+    "ip_doi_basis",
     "recorded_doi_threshold",
 ]
 
 _DOI_BASIS = {
     "computed": "IP DOI computed.",
+    "computed_reference_pair": "IP judged against its reference-model DOI.",
+    "computed_sensitivity": "IP judged against its sensitivity DOI.",
     "disabled": "DOI was disabled in the settings, so depth support was not assessed.",
     "resistivity_only": (
         "the record predates the separate IP DOI, so only a resistivity DOI was computed."
@@ -74,13 +81,41 @@ def electrical_model_support(metadata: Mapping) -> ModelSupport:
             decision_use=DIAGNOSTIC_ONLY,
             decision_basis="; ".join(problems) + ". Drawn for diagnosis, not for decisions.",
         )
+    basis = ip_doi_basis(metadata)
+    depth = _DOI_BASIS[f"computed_{basis}" if doi_state == "computed" and basis else doi_state]
+    pair = (metadata.get("depth_of_investigation") or {}).get("ip")
+    if (
+        basis == "sensitivity"
+        and isinstance(pair, Mapping)
+        and pair.get("method") != "not computed"
+    ):
+        reason = pair.get("reason") or _reference_failure(pair.get("runs"))
+        depth += " The requested reference pair was not usable" + (
+            f" ({reason})." if reason else "."
+        )
     return ModelSupport(
         fit_status=fit_status,
         doi_state=doi_state,
         decision_use=DECISION_ELIGIBLE,
-        decision_basis=f"DC and IP fits reached their target; {_DOI_BASIS[doi_state]}"
+        decision_basis=f"DC and IP fits reached their target; {depth}"
         + (" " + " ".join(spatial_notes) if spatial_notes else ""),
     )
+
+
+def ip_doi_basis(metadata: Mapping) -> str | None:
+    """Which DOI the chargeability was judged against, or ``None`` when it has none.
+
+    Records from before the sensitivity DOI name no basis; their usable IP DOI was a pair.
+    """
+
+    record = metadata.get("depth_of_investigation")
+    if not isinstance(record, Mapping):
+        return None
+    bases = record.get("basis")
+    if isinstance(bases, Mapping) and bases.get("ip") in ("reference_pair", "sensitivity"):
+        return str(bases["ip"])
+    ip = record.get("ip")
+    return "reference_pair" if isinstance(ip, Mapping) and ip.get("usable") is True else None
 
 
 def _spatial_geometry(metadata: Mapping) -> tuple[list[str], list[str]]:
@@ -193,7 +228,7 @@ def _doi_state(metadata: Mapping) -> tuple[str, str]:
     if not isinstance(ip, Mapping):
         # Records from before the separate conditional IP DOI hold one resistivity DOI.
         return ("resistivity_only", "") if record.get("method") else ("unrecorded", "")
-    if ip.get("usable") is True:
+    if ip_doi_basis(metadata) is not None:
         return "computed", ""
     settings = metadata.get("settings")
     requested = settings.get("doi") if isinstance(settings, Mapping) else None

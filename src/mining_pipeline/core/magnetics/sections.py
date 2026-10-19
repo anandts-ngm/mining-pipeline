@@ -173,14 +173,26 @@ def sample_section(
     return distance, elevations, values
 
 
+#: Where each model's DOI grid is loaded, keyed by the quantity it belongs to.
+DOI_GRIDS = {"susceptibility": "doi_index", "mvi_amplitude": "mvi_doi_index"}
+
+
 def load_scope_grids(scope_dir: Path, *, epsg: int, terrain_of, cutoff_percentile: float | None):
-    """Regular grids of susceptibility, MVI amplitude and DOI index for a scope, cutoff applied."""
+    """Regular grids of susceptibility, MVI amplitude and each model's DOI index for a scope.
+
+    A model's DOI grid is the one it was judged against, with that DOI's threshold and basis.
+    An MVI model's own DOI counts only where its record says it was estimated: older runs
+    estimated none, and a ``doi_index`` array in their MVI file is not one.
+    """
 
     import pyvista as pv
+
+    from mining_pipeline.core.magnetics.model_quality import magnetic_doi_basis
 
     scope_dir = Path(scope_dir)
     scope = scope_dir.name
     result: dict[str, Any] = {}
+    metadata = bodies.scope_metadata(scope_dir)
     for stem, array_name, quantity in (
         ("Scalar_Susceptibility_Model", "susceptibility_si", "susceptibility"),
         ("MVI_Sparse_Spherical_Model", "magnetization_amplitude_si", "mvi_amplitude"),
@@ -206,22 +218,25 @@ def load_scope_grids(scope_dir: Path, *, epsg: int, terrain_of, cutoff_percentil
         grid, origin, spacing = bodies.build_regular_grid(centres, widths, values, cell=cell)
         grid = bodies.mask_above_terrain(grid, origin, spacing, terrain_of)
         result[quantity] = {"grid": grid, "origin": origin, "cell": spacing}
-        if quantity == "susceptibility" and "doi_index" in model.cell_data:
-            doi_values = np.asarray(model.cell_data["doi_index"], dtype=float)
-            doi_grid, doi_origin, doi_cell = bodies.build_regular_grid(
-                centres, widths, doi_values, cell=cell
-            )
-            threshold = (
-                bodies.scope_metadata(scope_dir)
-                .get("depth_of_investigation", {})
-                .get("threshold", 0.2)
-            )
-            result["doi_index"] = {
-                "grid": doi_grid,
-                "origin": doi_origin,
-                "cell": doi_cell,
-                "threshold": threshold,
-            }
+        kind = "scalar" if quantity == "susceptibility" else "mvi"
+        basis = magnetic_doi_basis(metadata, kind)
+        # A scalar file's DOI predates any record of its basis in the oldest runs.
+        if "doi_index" not in model.cell_data or (basis is None and kind == "mvi"):
+            continue
+        doi_values = np.asarray(model.cell_data["doi_index"], dtype=float)
+        doi_grid, doi_origin, doi_cell = bodies.build_regular_grid(
+            centres, widths, doi_values, cell=cell
+        )
+        record = metadata.get(
+            "depth_of_investigation" if kind == "scalar" else "mvi_depth_of_investigation", {}
+        )
+        result[DOI_GRIDS[quantity]] = {
+            "grid": doi_grid,
+            "origin": doi_origin,
+            "cell": doi_cell,
+            "threshold": record.get("threshold", 0.2),
+            "basis": basis or "reference_pair",
+        }
     return result
 
 

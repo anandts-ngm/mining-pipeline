@@ -91,5 +91,10 @@ def run(mesh, active, prepared, settings, *, scalar, vector, baseline_quality, s
     return fields, {
         "members": records,
         "outcomes": status,
-        "interpretation": "Nine deterministic error-scale/regularization-length scenarios; not posterior uncertainty. Mesh, acquisition and forward physics fixed. Scalar reference-model DOI is not vector DOI.",
+        "interpretation": "Nine deterministic error-scale/regularization-length scenarios; not posterior uncertainty. Mesh, acquisition and forward physics fixed.",
+        # The forward operator is linear and a member scales every uncertainty by one factor,
+        # which the normalised index cancels, so no member needs its own DOI field.
+        "depth_of_investigation": "Members are judged against the sensitivity DOI "
+        "(sensitivity_doi_index), which is the same for every member as for the base model; "
+        "the reference-model pair describes the base model only.",
     }

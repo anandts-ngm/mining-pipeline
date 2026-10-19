@@ -216,12 +216,20 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
         "easting",
         "northing",
     } <= set(cells.columns)
+    # Each quantity is judged against its reference pair where the pair is usable, else against
+    # its sensitivity DOI, which every run writes and the record names.
+    doi = line.metadata["depth_of_investigation"]
     for quantity in ("dc", "ip"):
         index = cells[f"doi_{quantity}_index"]
-        if line.metadata["depth_of_investigation"][quantity]["usable"]:
-            assert index.between(0, 1).all()
+        sensitivity = cells[f"sensitivity_doi_{quantity}_index"]
+        assert index.between(0, 1).all() and sensitivity.between(0, 1).all()
+        assert doi["sensitivity"][quantity]["status"] == "ESTIMATED"
+        if doi[quantity]["usable"]:
+            assert doi["basis"][quantity] == "reference_pair"
+            assert set(doi["agreement"][quantity]) >= {"agreeing_fraction"}
         else:
-            assert index.isna().all()
+            assert doi["basis"][quantity] == "sensitivity"
+            assert index.equals(sensitivity)
     # The conductive, chargeable block sits under chainage 150-250 m: that is where the model is
     # most conductive and most chargeable within the depth of investigation.
     constrained = cells[cells["depth_m"] > 15.0]

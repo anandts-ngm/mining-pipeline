@@ -10,6 +10,12 @@ from pathlib import Path
 from typing import Any
 
 from mining_pipeline.core.output_profile import OutputProfile
+from mining_pipeline.core.sensitivity_doi import (
+    DEFAULT_CUTOFF,
+    DEFAULT_MODE,
+    DOI_METHODS,
+    validate_sensitivity_doi,
+)
 
 
 class MagneticCampaignError(RuntimeError):
@@ -124,7 +130,19 @@ class CampaignSettings:
     #: index saturates at 1 everywhere for that reason alone.
     doi_reference_susceptibility_si: float | None = None
     #: A cell whose normalised model difference exceeds this is "not constrained by the data".
+    #: The sensitivity DOI is placed on the same scale, so the threshold reads the same for both.
     doi_threshold: float = 0.2
+    #: Which depth of investigation is run. The sensitivity DOI (``core/sensitivity_doi.py``)
+    #: costs no inversion and is always written beside the scalar and MVI models.
+    #: ``reference_pair`` also runs the Oldenburg & Li pair where ``depth_of_investigation``
+    #: asks for it, ``both`` runs the pair whatever that switch says, and ``sensitivity`` never
+    #: runs it. A model is judged against the pair where a usable pair exists, else against the
+    #: sensitivity DOI.
+    doi_method: str = "reference_pair"
+    #: How the sensitivity DOI cuts the data-weighted sensitivity: ``percentile``, ``percent``
+    #: or ``log_percent`` of the assessed core's values, at ``doi_sensitivity_cutoff`` percent.
+    doi_sensitivity_mode: str = DEFAULT_MODE
+    doi_sensitivity_cutoff: float = DEFAULT_CUTOFF
     #: How observations are thinned before inversion. ``index`` keeps every n-th record of the
     #: ordered survey (the historical behaviour); ``block`` averages readings into mesh-cell
     #: sized bins so every line contributes and high-frequency noise is reduced before fitting.
@@ -334,6 +352,24 @@ class CampaignSettings:
             )
         if not isinstance(self.inversion_validate_original_response, bool):
             raise MagneticCampaignError("inversion_validate_original_response must be boolean")
+        if self.doi_method not in DOI_METHODS:
+            raise MagneticCampaignError(f"doi_method must be one of {', '.join(DOI_METHODS)}")
+        if (
+            isinstance(self.doi_threshold, bool)
+            or not isinstance(self.doi_threshold, Real)
+            or not 0 < self.doi_threshold < 1
+        ):
+            raise MagneticCampaignError("doi_threshold must be between zero and one")
+        try:
+            validate_sensitivity_doi(self.doi_sensitivity_mode, self.doi_sensitivity_cutoff)
+        except (TypeError, ValueError) as exc:
+            raise MagneticCampaignError(str(exc)) from exc
+
+    @property
+    def reference_pair_requested(self) -> bool:
+        return self.doi_method == "both" or (
+            self.doi_method == "reference_pair" and bool(self.depth_of_investigation)
+        )
 
     def to_dict(self):
         document = {

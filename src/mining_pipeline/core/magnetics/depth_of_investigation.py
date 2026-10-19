@@ -1,4 +1,12 @@
-"""Scalar reference-model depth-of-investigation analysis."""
+"""Depth of investigation of the magnetic models.
+
+Two measures. The Oldenburg & Li (1999) reference-model pair re-runs the scalar inversion twice
+and reads where the data, rather than the reference, decide the model. The sensitivity DOI
+(``core/sensitivity_doi.py``) reads the same question from the data-weighted Jacobian the fit
+already holds, so it costs nothing and applies to the MVI model as well. Each model is judged
+against the pair where a usable pair exists and against the sensitivity DOI otherwise, and its
+record says which.
+"""
 
 from __future__ import annotations
 
@@ -10,17 +18,39 @@ import numpy as np
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.magnetics.model_quality import doi_pair_usable
 from mining_pipeline.core.magnetics.solvers import _iterations, _scalar_inversion
+from mining_pipeline.core.sensitivity_doi import doi_agreement, sensitivity_doi_index
+
+ASSESSMENT_REGION = "volume-weighted surveyed footprint within core depth; padding excluded"
+
+
+def assessment_region(mesh, active, prepared, *, footprint, core_depth_m):
+    """Depth below the surface of every active cell, and the core a DOI is assessed over.
+
+    The core is the ground below the surface, within the core depth and under the surveyed
+    footprint: padding cells describe the mesh, not the survey.
+    """
+
+    from scipy.interpolate import NearestNDInterpolator
+    from shapely import contains_xy
+
+    centres = mesh.cell_centers[active]
+    topography = np.asarray(prepared["topography"], float)
+    surface = NearestNDInterpolator(topography[:, :2], topography[:, 2])(centres[:, :2])
+    depths = surface - centres[:, 2]
+    core = np.isfinite(depths) & (depths >= 0) & (depths <= core_depth_m)
+    if footprint is not None:
+        core &= contains_xy(footprint, centres[:, 0], centres[:, 1])
+    return depths, core
 
 
 def estimate_scalar_doi(mesh, active, prepared, *, settings, lower, upper, footprint, core_depth_m):
     metadata = {
         "status": "NOT_ESTIMATED",
         "applies_to": "scalar susceptibility only",
-        "available_proxy": "Jacobian sensitivity",
         "display_min_sensitivity_percentile": settings.voxel_min_sensitivity_percentile,
     }
-    if not settings.depth_of_investigation:
-        return {}, metadata
+    if not settings.reference_pair_requested:
+        return {}, {**metadata, "status": "NOT_REQUESTED"}
     diagnostics: dict = {}
     smooth = functools.partial(
         _doi_smooth_run,
@@ -48,16 +78,9 @@ def estimate_scalar_doi(mesh, active, prepared, *, settings, lower, upper, footp
             "without exhausting the iteration budget; no DOI field is published."
         )
         return {}, metadata
-    from scipy.interpolate import NearestNDInterpolator
-    from shapely import contains_xy
-
-    centres = mesh.cell_centers[active]
-    topography = np.asarray(prepared["topography"], float)
-    surface = NearestNDInterpolator(topography[:, :2], topography[:, 2])(centres[:, :2])
-    depths = surface - centres[:, 2]
-    core = np.isfinite(depths) & (depths >= 0) & (depths <= core_depth_m)
-    if footprint is not None:
-        core &= contains_xy(footprint, centres[:, 0], centres[:, 1])
+    depths, core = assessment_region(
+        mesh, active, prepared, footprint=footprint, core_depth_m=core_depth_m
+    )
     if not core.any():
         metadata["reason"] = "No active cell is inside the surveyed core."
         return {}, metadata
@@ -79,12 +102,91 @@ def estimate_scalar_doi(mesh, active, prepared, *, settings, lower, upper, footp
             else "p90 of smooth zero-reference model",
             "threshold": settings.doi_threshold,
             **summary,
-            "assessment_region": "volume-weighted surveyed footprint within core depth; padding excluded",
+            "assessment_region": ASSESSMENT_REGION,
             "depth_bin_m": cell,
             "reading": "Reference-model sensitivity, not a probability. Null depth means no threshold crossing within the assessed core; not unlimited depth resolution.",
         }
     )
     return {"doi_index": index, "depth_below_surface_m": depths}, metadata
+
+
+def sensitivity_doi(mesh, active, sensitivity, *, settings, depths, core, applies_to):
+    """A model's sensitivity DOI index and record, scaled and summarised over ``core``.
+
+    ``sensitivity`` is the model's data-weighted Jacobian column norm per active cell.
+    """
+
+    record: dict = {"applies_to": applies_to}
+    if not np.asarray(core, bool).any():
+        index = np.full(int(np.asarray(active).sum()), np.nan)
+        return index, {
+            **record,
+            "status": "NOT_ESTIMATED",
+            "reason": "No active cell is inside the surveyed core.",
+        }
+    volumes = np.prod(mesh.h_gridded[active], axis=1)
+    index, measured = sensitivity_doi_index(
+        sensitivity,
+        volumes,
+        mode=settings.doi_sensitivity_mode,
+        cutoff=settings.doi_sensitivity_cutoff,
+        threshold=settings.doi_threshold,
+        population=core,
+    )
+    record.update(measured)
+    if record["status"] == "ESTIMATED":
+        cell = float(np.min(mesh.h_gridded[active]))
+        record.update(
+            doi_depth_summary(
+                index[core],
+                depths[core],
+                threshold=settings.doi_threshold,
+                bin_m=cell,
+                weights=volumes[core],
+            ),
+            assessment_region=ASSESSMENT_REGION,
+            depth_bin_m=cell,
+        )
+    return index, record
+
+
+def judged_doi(pair, sensitivity, *, settings, volumes, core):
+    """The DOI a model is judged against, with the record saying which.
+
+    ``pair`` is the reference-pair fields and record (no ``doi_index`` field when the pair was
+    not run or not usable) and ``sensitivity`` the sensitivity index and record. A usable pair
+    is the stricter test of the model's own regularisation and wins; the sensitivity DOI stands
+    in wherever there is none. The record's top level is that of the DOI the model is judged
+    against, as consumers have always read it, with ``basis`` naming it; the other one sits
+    beside it, and so does their agreement when both exist.
+    """
+
+    pair_fields, pair_record = pair
+    index, sensitivity_record = sensitivity
+    fields: dict[str, np.ndarray] = {}
+    if sensitivity_record.get("status") == "ESTIMATED":
+        fields["sensitivity_doi_index"] = index
+    shared = {"doi_method": settings.doi_method, "sensitivity": sensitivity_record}
+    if "doi_index" in pair_fields:
+        fields["doi_index"] = pair_fields["doi_index"]
+        record = {**pair_record, "basis": "reference_pair", **shared}
+        if "sensitivity_doi_index" in fields:
+            record["agreement"] = doi_agreement(
+                pair_fields["doi_index"],
+                index,
+                threshold=settings.doi_threshold,
+                weights=volumes,
+                mask=core,
+            )
+        return fields, record
+    if "sensitivity_doi_index" in fields:
+        fields["doi_index"] = index
+    return fields, {
+        **sensitivity_record,
+        "basis": "sensitivity" if fields else None,
+        "reference_pair": pair_record,
+        **shared,
+    }
 
 
 def _doi_smooth_run(

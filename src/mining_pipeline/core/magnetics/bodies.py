@@ -190,6 +190,9 @@ class IsoBody:
     #: drawn at 0.09 is nine parts regularisation to one part measurement, and every product
     #: that tabulates bodies should say so rather than let the shell imply otherwise.
     doi_constrained_fraction: float = float("nan")
+    #: Which DOI that fraction was judged against: ``reference_pair`` (Oldenburg & Li) or
+    #: ``sensitivity`` (Christiansen & Auken); empty where there was none.
+    doi_basis: str = ""
 
 
 def constrained_fraction(grid, doi_grid, level: float, threshold: float) -> float:
@@ -735,6 +738,7 @@ def write_scope_bodies(
     inducing_field: tuple[float, float, float] | None = None,
     doi_index=None,
     doi_threshold: float = 0.2,
+    doi_basis: Mapping[str, str | None] | None = None,
     level_unit: str = "SI",
     model_support: Mapping[str, ModelSupport] | None = None,
 ) -> tuple[Path, ...]:
@@ -755,7 +759,8 @@ def write_scope_bodies(
     every part of a magnetisation-amplitude body its mean direction. ``doi_index`` with
     ``doi_threshold`` records, per body, the fraction of the ground it encloses that the data
     constrain - reported, never used to trim the shell, because where the magnetisation was
-    inferred to go is itself a thing a reader needs to see.
+    inferred to go is itself a thing a reader needs to see. ``doi_basis`` per quantity names
+    the DOI that fraction was judged against.
     """
 
     import pandas as pd
@@ -789,7 +794,10 @@ def write_scope_bodies(
         if finite.size < 8:
             continue
         grid, origin, spacing = build_regular_grid(centres, widths, values, cell=cell)
-        quantity_doi = doi_index.get(quantity) if isinstance(doi_index, dict) else doi_index
+        quantity_doi = doi_index.get(quantity) if isinstance(doi_index, Mapping) else doi_index
+        quantity_basis = (
+            str((doi_basis or {}).get(quantity) or "") if quantity_doi is not None else ""
+        )
         doi_grid = (
             None
             if quantity_doi is None
@@ -872,6 +880,7 @@ def write_scope_bodies(
                 level_kind=level_kind,
                 body=stem,
                 doi_constrained_fraction=constrained,
+                doi_basis=quantity_basis,
                 **support.fields(),
             )
             footprint_frames.append(footprint)
@@ -890,6 +899,7 @@ def write_scope_bodies(
                 elevation_bottom_m=float(points[:, 2].min()),
                 depth_to_top_m=depth_to_top,
                 doi_constrained_fraction=constrained,
+                doi_basis=quantity_basis,
                 centroid_easting_m=float(points[:, 0].mean()),
                 centroid_northing_m=float(points[:, 1].mean()),
                 centroid_elevation_m=float(points[:, 2].mean()),
@@ -1152,15 +1162,13 @@ def load_parts(directory: Path) -> pd.DataFrame:
         if parts.empty:
             continue
         parts["ply_path"] = parts["body"].map(ply_by_body)
-        if "doi_constrained_fraction" in surfaces.columns:
-            # A part inherits its body's constrained share, so a reader of the part can see how
-            # much of it the data actually resolved.
-            parts["doi_constrained_fraction"] = parts["body"].map(
-                {
-                    str(record["body"]): record.get("doi_constrained_fraction")
-                    for record in _records(surfaces)
-                }
-            )
+        for column in ("doi_constrained_fraction", "doi_basis"):
+            if column in surfaces.columns:
+                # A part inherits its body's constrained share, and the DOI it was judged
+                # against, so a reader of the part can see how much of it the data resolved.
+                parts[column] = parts["body"].map(
+                    {str(record["body"]): record.get(column) for record in _records(surfaces)}
+                )
         parts["part_id"] = [_part_id(record) for record in _records(parts)]
         frames.append(parts)
     if not frames:
@@ -1388,10 +1396,19 @@ def block_summaries(
         # A block's surfaces are grouped under this record in the scene, so the share of the
         # model the data actually constrain belongs here rather than only in a metrics file.
         # A reader who sees bodies and no such number will read the shells as measured.
-        constrained = metrics.get(f"{scope}_doi_constrained_fraction")
-        if isinstance(constrained, int | float) and math.isfinite(float(constrained)):
-            depth = metrics.get(f"{scope}_doi_depth_m")
-            fact = f"Scalar reference-model DOI: {100 * float(constrained):.0f}% of the scalar core volume below the threshold"
+        doi_facts = []
+        for prefix, title, model in (("doi", "Scalar", "scalar"), ("mvi_doi", "MVI", "MVI")):
+            constrained = metrics.get(f"{scope}_{prefix}_constrained_fraction")
+            if not isinstance(constrained, int | float) or not math.isfinite(float(constrained)):
+                continue
+            # Metrics written before the sensitivity DOI name no basis: the reference pair.
+            basis = metrics.get(f"{scope}_{prefix}_basis", "reference_pair")
+            kind = "sensitivity" if basis == "sensitivity" else "reference-model"
+            depth = metrics.get(f"{scope}_{prefix}_depth_m")
+            fact = (
+                f"{title} {kind} DOI: {100 * float(constrained):.0f}% of the {model} core "
+                "volume below the threshold"
+            )
             if isinstance(depth, int | float) and math.isfinite(float(depth)):
                 # The depth is the top of the first bin where under half the cells are
                 # constrained. Zero means that is already true at the surface, and reporting
@@ -1401,7 +1418,10 @@ def block_summaries(
                     if float(depth) <= 0.0
                     else f", to about {float(depth):,.0f} m"
                 )
-            facts.append(fact + "; vector DOI not estimated")
+            doi_facts.append(fact)
+        if len(doi_facts) == 1 and doi_facts[0].startswith("Scalar"):
+            doi_facts[0] += "; vector DOI not estimated"
+        facts.extend(doi_facts)
         facts.append(
             f"E {bounds[0] / 1000:.1f}-{bounds[2] / 1000:.1f} km, "
             f"N {bounds[1] / 1000:.1f}-{bounds[3] / 1000:.1f} km"

@@ -8,6 +8,13 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, ClassVar
 
+from mining_pipeline.core.sensitivity_doi import (
+    DEFAULT_CUTOFF,
+    DEFAULT_MODE,
+    DOI_METHODS,
+    validate_sensitivity_doi,
+)
+
 DOI_DISPLAY_THRESHOLD = 0.4
 
 
@@ -43,6 +50,9 @@ def _validate(settings, dimension):
         raise ValueError("doi_reference_factor must exceed one")
     if not 0 < settings.doi_threshold < 1:
         raise ValueError("doi_threshold must be between zero and one")
+    if settings.doi_method not in DOI_METHODS:
+        raise ValueError(f"doi_method must be one of {', '.join(DOI_METHODS)}")
+    validate_sensitivity_doi(settings.doi_sensitivity_mode, settings.doi_sensitivity_cutoff)
     if settings.max_iterations < 1 or settings.max_cg_iterations < 1:
         raise ValueError("iteration limits must be positive")
     if (
@@ -123,6 +133,14 @@ class InversionSettings:
     regularization_lengths: tuple[float, ...] = (1.0, 1.0)
     doi_reference_factor: float = 3.0
     doi_threshold: float = DOI_DISPLAY_THRESHOLD
+    #: Which depth of investigation is run. The sensitivity DOI (``core/sensitivity_doi.py``)
+    #: costs no inversion and is always written for DC and IP. ``reference_pair`` also runs the
+    #: reference pairs where ``doi`` asks for them, ``both`` runs them whatever ``doi`` says, and
+    #: ``sensitivity`` never runs them. Each quantity is judged against its pair where the pair
+    #: is usable, else against its sensitivity DOI.
+    doi_method: str = "reference_pair"
+    doi_sensitivity_mode: str = DEFAULT_MODE
+    doi_sensitivity_cutoff: float = DEFAULT_CUTOFF
     #: A cell is "chargeable" above this many mV/V, or above the model's P90 if that is higher.
     chargeable_min_mv_v: float = 8.0
     #: Sensitivity-ensemble members solved at once, each in its own single-threaded process.
@@ -141,6 +159,10 @@ class InversionSettings:
 
     def __post_init__(self):
         _validate(self, self.dimension)
+
+    @property
+    def reference_pair_requested(self) -> bool:
+        return self.doi_method == "both" or (self.doi_method == "reference_pair" and self.doi)
 
 
 #: Settings that only shape products made from a fitted section, never the fit itself. A

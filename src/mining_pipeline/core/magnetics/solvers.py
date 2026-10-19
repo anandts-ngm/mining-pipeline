@@ -306,13 +306,27 @@ def _scalar_fit(
     with without_evaluation_gc():
         model = runner.run(start)
     predicted = _restore_order(simulation.dpred(model), order)
-    sensitivity = np.sqrt(np.maximum(simulation.getJtJdiag(model), 0.0))
+    sensitivity = _weighted_sensitivity(simulation, model, misfit)
     if diagnostics is not None:
         diagnostics.update(_optimizer_diagnostics(optimizer, problem))
         diagnostics.update(storage)
         diagnostics["norms"] = [float(value) for value in norms]
         diagnostics["history"] = _history(history)
     return model, predicted, sensitivity
+
+
+def _weighted_sensitivity(simulation, model, misfit, *, components: int = 1) -> np.ndarray:
+    """Each cell's Jacobian column norm with every reading divided by its uncertainty.
+
+    These are the weights the misfit and the sensitivity weighting already use, so the diagonal
+    comes from the solver's cache rather than from another pass over the kernel. A vector
+    model's three Cartesian components are combined per cell.
+    """
+
+    diagonal = np.maximum(simulation.getJtJdiag(model, W=misfit.W), 0.0)
+    if components > 1:
+        diagonal = diagonal.reshape((-1, components), order="F").sum(axis=1)
+    return np.sqrt(diagonal)
 
 
 def _history(directive) -> dict[str, list[float]]:
@@ -442,9 +456,7 @@ def _vector_fit(
         cartesian = runner.run(np.full(3 * count, 1e-4))
     cartesian_diagnostics = _optimizer_diagnostics(optimizer, problem)
     # Cartesian derivatives share physical units; spherical amplitude and angle derivatives do not.
-    sensitivity = np.sqrt(
-        np.maximum(simulation.getJtJdiag(cartesian), 0.0).reshape((count, 3), order="F").sum(axis=1)
-    )
+    sensitivity = _weighted_sensitivity(simulation, cartesian, misfit, components=3)
     beta = problem.beta
     spherical_map = maps.SphericalSystem()
     start = utils.mat_utils.cartesian2spherical(cartesian.reshape((count, 3), order="F")).reshape(

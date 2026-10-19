@@ -25,9 +25,15 @@ CELL_LAYER = "ip_model_cell"
 STRIP_LAYER = "ip_depth_strip"
 CAVEAT = (
     "2.5-D DC conductivity followed by linearized IP chargeability with fixed conductivity. "
-    "DC and IP have separate reference-model DOI indices. IP DOI is conditional on conductivity; "
-    "neither index measures resolution or proves continuity between lines. Pseudodepth is schematic."
+    "DC and IP have separate DOI indices, from reference models or from the data-weighted "
+    "sensitivity. IP DOI is conditional on conductivity; neither index measures resolution or "
+    "proves continuity between lines. Pseudodepth is schematic."
 )
+#: The ``doi_support`` a chargeable zone states, by the DOI its cells were judged against.
+ZONE_DOI_SUPPORT = {
+    "reference_pair": "within_conditional_ip_doi",
+    "sensitivity": "within_ip_sensitivity_doi",
+}
 
 
 def invert_line(
@@ -118,6 +124,15 @@ def invert_line(
     frame, order, background_rho = draped.readings, draped.order, draped.background_rho
     notes.extend(draped.notes)
 
+    # Model cells inside the core: under the line, down to the modelled depth.
+    centres = mesh.cell_centers[active]
+    widths = mesh.h_gridded[active]
+    ground = ground_of(centres[:, 0])
+    in_core = (
+        (centres[:, 0] >= x_min - 2 * spacing)
+        & (centres[:, 0] <= x_max + 2 * spacing)
+        & (centres[:, 1] >= ground - depth)
+    )
     fitted = solve_models(
         mesh,
         active,
@@ -128,6 +143,7 @@ def invert_line(
         settings,
         background_rho,
         checkpoint_dir=checkpoint_dir,
+        assessed_core=in_core,
     )
     sigma, eta = np.exp(fitted.dc.model), fitted.ip.model
     attach_fit(frame, fitted, draped.ip_indices, draped.geometric_factors)
@@ -140,15 +156,8 @@ def invert_line(
     )
     frame.insert(0, "line_id", line_id)
 
-    # Model cells inside the core: under the line, down to the modelled depth.
-    centres = mesh.cell_centers[active]
-    widths = mesh.h_gridded[active]
-    ground = ground_of(centres[:, 0])
-    in_core = (
-        (centres[:, 0] >= x_min - 2 * spacing)
-        & (centres[:, 0] <= x_max + 2 * spacing)
-        & (centres[:, 1] >= ground - depth)
-    )
+    dc_doi, _dc_basis = fitted.judged_doi("dc")
+    ip_doi, ip_basis = fitted.judged_doi("ip")
     cells = pd.DataFrame(
         {
             "line_id": line_id,
@@ -161,9 +170,11 @@ def invert_line(
             "chargeability_mv_v": eta * 1000.0,
             "sensitivity_dc": fitted.dc.sensitivity,
             "sensitivity_ip": fitted.ip.sensitivity,
-            "doi_index": fitted.ip_doi,
-            "doi_ip_index": fitted.ip_doi,
-            "doi_dc_index": fitted.dc_doi,
+            "doi_index": ip_doi,
+            "doi_ip_index": ip_doi,
+            "doi_dc_index": dc_doi,
+            "sensitivity_doi_ip_index": _or_nan(fitted.ip_sensitivity_doi, n_active),
+            "sensitivity_doi_dc_index": _or_nan(fitted.dc_sensitivity_doi, n_active),
             "in_core": in_core,
         }
     )
@@ -173,7 +184,7 @@ def invert_line(
         cells[quantity] = values
     cells = cells[in_core].reset_index(drop=True)
     add_conductivity_scaled(cells)
-    zones, threshold = chargeable_zones(cells, settings)
+    zones, threshold = chargeable_zones(cells, settings, doi_basis=ip_basis)
     metadata = {
         "line_id": line_id,
         "array": array,
@@ -217,11 +228,14 @@ def invert_line(
     )
 
 
-def chargeable_zones(cells, settings: InversionSettings = InversionSettings()):
+def chargeable_zones(
+    cells, settings: InversionSettings = InversionSettings(), *, doi_basis="reference_pair"
+):
     """Connected runs of chargeable, data-constrained cells along the line, as a table.
 
     A zone is a contiguous stretch of chainage whose column holds at least one cell above the
     threshold and inside the depth of investigation; its depth range is that of those cells.
+    ``doi_basis`` names the DOI the cells' ``doi_index`` holds.
     """
 
     import pandas as pd
@@ -260,10 +274,16 @@ def chargeable_zones(cells, settings: InversionSettings = InversionSettings()):
                 "resistivity_median_ohm_m": float(group["resistivity_ohm_m"].median()),
                 "cells": int(len(group)),
                 "threshold_mv_v": threshold,
-                "doi_support": "within_conditional_ip_doi" if assessed else "unknown",
+                "doi_support": ZONE_DOI_SUPPORT.get(str(doi_basis), "unknown")
+                if assessed
+                else "unknown",
             }
         )
     return pd.DataFrame(rows), threshold
+
+
+def _or_nan(values, count: int) -> np.ndarray:
+    return np.full(count, np.nan) if values is None else values
 
 
 # --------------------------------------------------------------------------- products

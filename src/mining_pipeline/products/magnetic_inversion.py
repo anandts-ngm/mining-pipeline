@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
 
 from mining_pipeline.core.body_model_support import body_model_support
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+from mining_pipeline.core.magnetics.model_quality import magnetic_doi_basis
 from mining_pipeline.core.magnetics.numerical_inversion import _full_model, _terrain_values
 from mining_pipeline.core.output_profile import OutputProfile
 
@@ -35,6 +37,10 @@ def _write_qgis_products(
 ) -> tuple[Path, ...]:
     if scope_geometry is None or scope_geometry.is_empty:
         scope_geometry = frame.geometry.union_all().convex_hull
+    # Each body quantity's DOI, keyed as the bodies are; a bare array is the scalar model's.
+    if doi_index is not None and not isinstance(doi_index, Mapping):
+        doi_index = {"susceptibility": doi_index}
+    doi_index = dict(doi_index or {})
     mvi_amplitude = None if vector is None else np.linalg.norm(vector, axis=1)
     outputs = []
     if OutputProfile(settings.output_profile) == OutputProfile.TECHNICAL:
@@ -133,8 +139,14 @@ def _write_qgis_products(
                 absolute_levels_si=settings.body_absolute_levels_si,
                 vector_components=vector,
                 inducing_field=inducing_field,
-                doi_index={"susceptibility": doi_index} if doi_index is not None else None,
+                doi_index=doi_index or None,
                 doi_threshold=float(settings.doi_threshold),
+                doi_basis={
+                    quantity: magnetic_doi_basis(
+                        qualification_metadata, "scalar" if quantity == "susceptibility" else "mvi"
+                    )
+                    for quantity in doi_index
+                },
                 model_support={
                     quantity: body_model_support(qualification_metadata, quantity)
                     for quantity in quantities
@@ -297,8 +309,13 @@ def _write_voxel_geopackage(
     values["scalar_sensitivity_percentile"] = (
         pd.Series(scalar_sensitivity[selected]).rank(method="average", pct=True).to_numpy() * 100.0
     )
-    if doi_index is not None:
-        values["scalar_doi_index"] = np.asarray(doi_index, dtype=float)[selected]
+    for quantity, column in (
+        ("susceptibility", "scalar_doi_index"),
+        ("mvi_amplitude", "mvi_doi_index"),
+    ):
+        quantity_doi = (doi_index or {}).get(quantity)
+        if quantity_doi is not None:
+            values[column] = np.asarray(quantity_doi, dtype=float)[selected]
     if vector is not None and vector_sensitivity is not None:
         amplitude = np.linalg.norm(vector, axis=1)
         values.update(

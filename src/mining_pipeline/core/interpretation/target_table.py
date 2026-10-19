@@ -31,7 +31,10 @@ import numpy as np
 from mining_pipeline.core.datasets.scientific_contract import SpatialDeclaration
 from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
-from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
+from mining_pipeline.core.magnetics.model_quality import (
+    magnetic_doi_basis,
+    magnetic_model_support,
+)
 
 __all__ = ["BodyCells", "CampaignTargets", "discover_blocks", "interpret_campaign", "target_row"]
 
@@ -280,12 +283,11 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
     meta = json.loads(
         (directory / f"block_{block}_Inversion_Metadata_v01.json").read_text(encoding="utf-8")
     )
-    doi_threshold = float(meta["depth_of_investigation"].get("threshold", 0.2))
     core_depth = float(meta["mesh"].get("depth_core_m", 250.0))
 
-    # The scalar model is the only one that carries per-cell depth below surface, and both
-    # models are the same TreeMesh, so the MVI borrows it rather than re-deriving depth from
-    # a DEM that would not agree with the mesh the inversion was actually built on.
+    # Older runs wrote per-cell depth below surface into the scalar model only. Both models
+    # are the same TreeMesh, so an MVI without it borrows the scalar's rather than re-deriving
+    # depth from a DEM that would not agree with the mesh the inversion was built on.
     scalar_centres, _widths, scalar_arrays = _mesh(
         directory / f"block_{block}_Scalar_Susceptibility_Model_v01.vtu"
     )
@@ -311,14 +313,20 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
                     "so depth below ground cannot be established"
                 )
             depth = scalar_arrays["depth_below_surface_m"]
+        # Each model is masked by the DOI it was judged against; older MVI records have none.
+        kind = tag.casefold()
+        doi_basis = magnetic_doi_basis(meta, kind)
+        doi_record = meta.get(
+            "depth_of_investigation" if kind == "scalar" else "mvi_depth_of_investigation"
+        )
         found, found_masks, lattice, found_facts = _targets_for_model(
             centres=centres,
             widths=widths,
             values=arrays[array_name],
             depth=depth,
             sensitivity=arrays.get("sensitivity"),
-            doi=arrays.get("doi_index"),
-            doi_threshold=doi_threshold,
+            doi=arrays.get("doi_index") if doi_basis is not None else None,
+            doi_threshold=float((doi_record or {}).get("threshold", 0.2)),
             core_depth=core_depth,
             scope=block,
             tag=tag,
@@ -328,11 +336,13 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
             prefix=f"{block_prefix(block)}-{tag}-",
             depth_caveat=tg.MAGNETIC_DEPTH_CAVEAT,
         )
+        if found_facts is not None:
+            found_facts["doi_basis"] = doi_basis if found_facts["doi_applied"] else None
         if lattice is None or found_facts is None:
             if found_facts is not None:
                 facts[f"{block}:{tag}"] = found_facts
             continue
-        support = magnetic_model_support(meta, tag.casefold()).fields()
+        support = magnetic_model_support(meta, kind).fields()
         qualification: tuple[str, ...] = ()
         if tag == "SCALAR":
             assumption = meta.get("scalar_assumption") or (
@@ -373,6 +383,7 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
 
     from mining_pipeline.core.ip.model_support import (
         electrical_model_support,
+        ip_doi_basis,
         recorded_doi_threshold,
     )
 
@@ -439,6 +450,7 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
     facts["chargeable_threshold_mv_v"] = meta.get("chargeable_threshold_mv_v")
     facts["lines"] = [line.get("line_id") for line in meta.get("lines", [])]
     facts["model_support"] = support.fields()
+    facts["doi_basis"] = ip_doi_basis(meta) if facts["doi_applied"] else None
     facts["horizontal_core_applied"] = core_mask is not None
     key = f"{IP3D_SCOPE}:{IP3D_TAG}"
     return (
@@ -566,6 +578,7 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
     from mining_pipeline.core.ip.model_support import (
         electrical_cell_support,
         electrical_model_support,
+        ip_doi_basis,
         recorded_doi_threshold,
     )
     from mining_pipeline.core.ip.storage import read_collection
@@ -731,6 +744,7 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
                 else None,
                 "threshold_status": "recorded" if threshold is not None else "unassessed",
                 "doi_threshold": held_threshold,
+                "doi_basis": ip_doi_basis(line.metadata) if state.doi_state == "computed" else None,
                 "finite_model_cells": int(finite.sum()),
                 "finite_model_basis": "Finite along_m, elevation_m and chargeability values in the section plane.",
                 "model_geometry_status": "complete"

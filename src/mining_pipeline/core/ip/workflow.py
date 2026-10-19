@@ -19,7 +19,7 @@ from .inversion_2d import (
     ZONE_LAYER,
     invert_line,
 )
-from .model_support import electrical_model_support
+from .model_support import electrical_model_support, ip_doi_basis
 from .readers import read_elrec_bin, receiver_file
 from .section_products import classify, depth_strips, resistivity_split, strip_geometries
 from .storage import MANIFEST, publish_collection, verify_collection
@@ -260,6 +260,7 @@ def _invert_delivered_lines(
                 "doi_constrained_fraction": result.metadata["depth_of_investigation"][
                     "constrained_fraction_of_core"
                 ],
+                "doi_basis": ip_doi_basis(result.metadata),
                 "chargeable_zones": int(len(result.zones)),
                 "chargeable_threshold_mv_v": result.metadata["chargeable_zones"]["threshold_mv_v"],
                 "resistivity_split_ohm_m": split["resistivity_split_ohm_m"],

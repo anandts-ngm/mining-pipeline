@@ -80,8 +80,16 @@ def test_parallel_ensemble_members_reproduce_the_serial_members(tmp_path):
         )
         cells[workers] = result.cells
 
+    # Two models and, because each member's Jacobian follows the conductivity it recovered, a
+    # DC and an IP sensitivity DOI per member.
     members = [column for column in cells[1] if "_member_" in column]
-    assert len(members) == 2 * 9
+    assert len(members) == 4 * 9
+    assert {column.rsplit("_member_", 1)[0] for column in members} == {
+        "chargeability_mv_v",
+        "resistivity_ohm_m",
+        "sensitivity_doi_ip_index",
+        "sensitivity_doi_dc_index",
+    }
     for column in members:
         assert np.allclose(cells[1][column], cells[3][column], rtol=1e-10, equal_nan=True)
 

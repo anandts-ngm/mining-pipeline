@@ -28,18 +28,25 @@ def _fit_fact(name, result):
 
 def _doi_facts(metadata):
     paragraphs = []
+    record = metadata.get("depth_of_investigation", {})
+    bases = record.get("basis") if isinstance(record.get("basis"), dict) else {}
     for quantity in ("dc", "ip"):
-        result = metadata.get("depth_of_investigation", {}).get(quantity, {})
+        result = record.get(quantity, {})
         state = "available" if result.get("usable") else "unavailable"
         runs = result.get("runs", {})
         details = "; ".join(
             f"{name} reference: {fit['status']}, objective nRMS {fit['objective_normalised_rms']:.3f}"
             for name, fit in runs.items()
         )
+        judged = {
+            "reference_pair": " Judged against the reference-model DOI.",
+            "sensitivity": " Judged against the sensitivity DOI.",
+        }.get(str(bases.get(quantity)), "")
         paragraphs.append(
-            f"{quantity.upper()} DOI {state}. "
+            f"{quantity.upper()} reference-model DOI {state}. "
             + (details + ". " if details else "")
             + result.get("reason", "")
+            + judged
         )
     return paragraphs
 
@@ -357,7 +364,7 @@ def _write_delivery(
     facts.extend(_repeat_fact(record) for record in getattr(support, "repeats", ()))
     facts += [
         "nRMS uses exactly the solver's per-reading uncertainties. For Huber loss, fit status uses the robust objective; ordinary nRMS is still reported. A numerical fit is not geological validation.",
-        "Separate DC and IP DOI indices describe reference-model dependence. IP DOI is conditional on conductivity; it is unavailable when conductivity or reference fits are inadequate. Neither index proves resolution, depth accuracy, or continuity between lines.",
+        "Separate DC and IP DOI indices describe reference-model dependence where a usable reference pair was run, and data-weighted sensitivity otherwise (Christiansen & Auken 2012). IP DOI is conditional on conductivity; its reference pair is unavailable when conductivity or reference fits are inadequate. Neither index proves resolution, depth accuracy, or continuity between lines.",
         "Reference: Li & Oldenburg (2000), 3-D inversion of induced polarization data, Geophysics 65, 1931-1945; doi:10.1190/1.1444877. This implements the two-stage DC-to-IP approach through SimPEG. RES2DINV / RES3DINV remain comparison references; numerical equivalence has not been established.",
     ]
     if reciprocity:

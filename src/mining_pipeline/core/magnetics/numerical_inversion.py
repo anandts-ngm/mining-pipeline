@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib.metadata import version as package_version
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import numpy as np
@@ -14,7 +15,12 @@ import numpy as np
 from mining_pipeline.core.magnetics import cache, units
 from mining_pipeline.core.magnetics import constraints as constraint_models
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
-from mining_pipeline.core.magnetics.depth_of_investigation import estimate_scalar_doi
+from mining_pipeline.core.magnetics.depth_of_investigation import (
+    assessment_region,
+    estimate_scalar_doi,
+    judged_doi,
+    sensitivity_doi,
+)
 from mining_pipeline.core.magnetics.field_basis import uniform_grid_field
 from mining_pipeline.core.magnetics.model_quality import fit_quality
 from mining_pipeline.core.magnetics.response_validation import (
@@ -202,8 +208,12 @@ def run_inversions(
             lower=bound_lower,
             upper=bound_upper,
         )
-        scalar_fields = {"susceptibility_si": scalar_model, "sensitivity": scalar_sensitivity}
-        doi_fields, doi_metadata = estimate_scalar_doi(
+        depths, core = assessment_region(
+            mesh, active, prepared, footprint=scope_geometry, core_depth_m=depth
+        )
+        volumes = np.prod(mesh.h_gridded[active], axis=1)
+        started = perf_counter()
+        pair_fields, pair_metadata = estimate_scalar_doi(
             mesh,
             active,
             prepared,
@@ -213,10 +223,30 @@ def run_inversions(
             footprint=scope_geometry,
             core_depth_m=depth,
         )
-        scalar_fields.update(doi_fields)
-        if doi_metadata["status"] == "ESTIMATED":
-            metrics[f"{scope}_doi_constrained_fraction"] = doi_metadata["constrained_fraction"]
-            metrics[f"{scope}_doi_depth_m"] = doi_metadata["doi_depth_m"]
+        if settings.reference_pair_requested:
+            pair_metadata["elapsed_seconds"] = perf_counter() - started
+        doi_fields, doi_metadata = judged_doi(
+            (pair_fields, pair_metadata),
+            sensitivity_doi(
+                mesh,
+                active,
+                scalar_sensitivity,
+                settings=settings,
+                depths=depths,
+                core=core,
+                applies_to="scalar susceptibility",
+            ),
+            settings=settings,
+            volumes=volumes,
+            core=core,
+        )
+        scalar_fields = {
+            "susceptibility_si": scalar_model,
+            "sensitivity": scalar_sensitivity,
+            **doi_fields,
+            "depth_below_surface_m": depths,
+        }
+        _doi_metrics(metrics, f"{scope}_doi", doi_metadata)
         scalar_path = _write_model(
             mesh,
             active,
@@ -243,6 +273,11 @@ def run_inversions(
         vector_nrms = None
         mvi_products = None
         vector_diagnostics: dict[str, object] = {}
+        mvi_doi_fields: dict[str, np.ndarray] = {}
+        mvi_doi_metadata: dict[str, object] = {
+            "status": "NOT_ESTIMATED",
+            "reason": "No MVI model was run.",
+        }
         if mode in {"auto", "both"}:
             vector, vector_predicted, vector_sensitivity = _vector_inversion(
                 mesh,
@@ -265,6 +300,29 @@ def run_inversions(
                 else float("nan")
             )
             metrics[f"{scope}_mvi_perpendicular_fraction_p90"] = perpendicular_fraction
+            mvi_doi_fields, mvi_doi_metadata = judged_doi(
+                (
+                    {},
+                    {
+                        "status": "NOT_ESTIMATED",
+                        "reason": "The reference-model pair is run for the scalar model; it "
+                        "does not establish the vector model's resolution.",
+                    },
+                ),
+                sensitivity_doi(
+                    mesh,
+                    active,
+                    vector_sensitivity,
+                    settings=settings,
+                    depths=depths,
+                    core=core,
+                    applies_to="MVI magnetisation, three Cartesian components combined",
+                ),
+                settings=settings,
+                volumes=volumes,
+                core=core,
+            )
+            _doi_metrics(metrics, f"{scope}_mvi_doi", mvi_doi_metadata)
             vector_path = _write_model(
                 mesh,
                 active,
@@ -281,6 +339,8 @@ def run_inversions(
                     "magnetization_declination_deg": mvi_products["declination_deg"],
                     "transverse_ratio": mvi_products["transverse_ratio"],
                     "sensitivity": vector_sensitivity,
+                    **mvi_doi_fields,
+                    "depth_below_surface_m": depths,
                 },
                 scope_dir / f"{scope}_MVI_Sparse_Spherical_Model_v01.vtu",
                 settings.target_epsg,
@@ -355,8 +415,19 @@ def run_inversions(
             context,
             mvi_products=mvi_products,
             inducing_field=inducing_field,
-            doi_index=scalar_fields.get("doi_index"),
-            model_metadata={"model_quality": quality, "depth_of_investigation": doi_metadata},
+            doi_index={
+                quantity: fields["doi_index"]
+                for quantity, fields in (
+                    ("susceptibility", scalar_fields),
+                    ("mvi_amplitude", mvi_doi_fields),
+                )
+                if "doi_index" in fields
+            },
+            model_metadata={
+                "model_quality": quality,
+                "depth_of_investigation": doi_metadata,
+                "mvi_depth_of_investigation": mvi_doi_metadata,
+            },
         )
         outputs.extend(qgis_outputs)
         walked_scope = scope.startswith(GROUND_SCOPE_PREFIX)
@@ -459,7 +530,8 @@ def run_inversions(
                     "forward_physics": {
                         "method": "Linear prism TMI projection in the inducing field direction",
                         "self_demagnetization": "not modelled",
-                        "vector_sensitivity": "Cartesian Jacobian column norm combined over three components; not a resolution estimate",
+                        "sensitivity": "Jacobian column norm with each reading divided by its uncertainty; not a resolution estimate",
+                        "vector_sensitivity": "the same, combined over the three Cartesian components",
                     },
                     "uncertainty": context.get(
                         "inversion_uncertainty_basis",
@@ -471,10 +543,7 @@ def run_inversions(
                     "scalar_assumption": "induced magnetization parallel to IGRF-14",
                     "mvi": "Cartesian smooth start followed by sparse spherical inversion",
                     "depth_of_investigation": doi_metadata,
-                    "mvi_depth_of_investigation": {
-                        "status": "NOT_ESTIMATED",
-                        "reason": "Scalar reference-model DOI does not establish vector-model resolution.",
-                    },
+                    "mvi_depth_of_investigation": mvi_doi_metadata,
                     "regularization": {
                         "scalar": {
                             "model_bounds_si": [
@@ -533,6 +602,13 @@ def run_inversions(
                 cache.seal_scope(scope_dir, prepared_sha256=prepared_hash, identity=identity)
             )
     return tuple(outputs), metrics
+
+
+def _doi_metrics(metrics: dict, prefix: str, record: dict) -> None:
+    if record.get("status") == "ESTIMATED":
+        metrics[f"{prefix}_constrained_fraction"] = record["constrained_fraction"]
+        metrics[f"{prefix}_depth_m"] = record["doi_depth_m"]
+        metrics[f"{prefix}_basis"] = str(record["basis"])
 
 
 #: Scope names of the walked blocks: ``ground.py`` names them ``GROUND-B<n>``.

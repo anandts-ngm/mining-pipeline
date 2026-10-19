@@ -664,6 +664,7 @@ def _qc_page(scope, label, frame, metadata, history_path, fit_key, subtitle, pag
         f"({metadata.get('uncertainty', 'basis not recorded')}). Mesh: {metadata.get('active_cells', 0):,} active "
         f"octree cells, base cell {metadata.get('base_cell_m', float('nan')):.1f} m, core depth {metadata.get('depth_core_m', float('nan')):.0f} m.",
         f"Depth of investigation: {doi.get('status', 'NOT COMPUTED')}"
+        + (f" ({_DOI_KIND[doi['basis']]})" if doi.get("basis") in _DOI_KIND else "")
         + (
             f", threshold {doi['threshold']:g}, DOI depth " + (depth_label)
             if doi.get("threshold") is not None
@@ -741,6 +742,26 @@ def _scope_for(line: section_module.SectionLine, scopes: dict[str, dict[str, Any
     return next(iter(scopes))
 
 
+_DOI_KIND = {"reference_pair": "reference-model DOI", "sensitivity": "sensitivity DOI"}
+
+
+def _doi_hatching_note(loaded: dict) -> str:
+    """What the hatching on each model's section shows, or that it has none."""
+
+    notes = []
+    for quantity, title in (("susceptibility", "Scalar"), ("mvi_amplitude", "Vector")):
+        doi = loaded.get(section_module.DOI_GRIDS[quantity]) if quantity in loaded else None
+        notes.append(
+            f"{title} hatching: {_DOI_KIND.get(doi.get('basis'), 'DOI')} above "
+            f"{float(doi.get('threshold', 0.2)):g}."
+            if doi is not None
+            else f"{title} DOI is not estimated."
+        )
+    if len(notes) == 2 and all(note.endswith("not estimated.") for note in notes):
+        return "Scalar and vector DOI are not estimated for this section."
+    return " ".join(notes)
+
+
 def _log_limits(grid: np.ndarray) -> tuple[float, float]:
     finite = grid[np.isfinite(grid) & (grid > 0)]
     if finite.size == 0:
@@ -786,7 +807,11 @@ def _section_page(
         if np.isfinite(ground).any()
         else float(max(q["origin"][2] + q["grid"].shape[0] * q["cell"] for q in loaded.values()))
     ) + 20.0
-    z_bottom = min(q["origin"][2] for name, q in loaded.items() if name != "doi_index")
+    z_bottom = min(
+        q["origin"][2]
+        for name, q in loaded.items()
+        if name not in section_module.DOI_GRIDS.values()
+    )
     # Show the inverted core plus a margin, not the padding cells below it.
     window = (core_depth_m + 150.0) if core_depth_m > 0 else 900.0
     z_bottom = max(z_bottom, z_top - 20.0 - window)
@@ -800,8 +825,6 @@ def _section_page(
         if name in loaded
     ]
     sy = (slots[0][1] - slots[0][0]) / (z_top - z_bottom)
-    doi = loaded.get("doi_index")
-    doi_threshold = float(doi.get("threshold", 0.2)) if doi is not None else 0.2
     holes = [h for h in (section_module.project_hole(c, line) for c in drill_holes) if h]
     for slot_index, (bottom, top) in enumerate(slots):
         if slot_index >= len(quantities):
@@ -829,7 +852,9 @@ def _section_page(
             ("q", f"{left:.2f} {bottom:.2f} {right - left:.2f} {top - bottom:.2f} re W n")
         )
         content.extend(_place(image_name, left, img_y, right - left, img_h))
-        if doi is not None and name == "susceptibility":
+        doi = loaded.get(section_module.DOI_GRIDS[name])
+        if doi is not None:
+            doi_threshold = float(doi.get("threshold", 0.2))
             _d, d_elev, d_values = section_module.sample_section(
                 doi["grid"], doi["origin"], doi["cell"], line, step_m=step
             )
@@ -1027,11 +1052,7 @@ def _section_page(
         f"Colour: log10 effective susceptibility (SI); cells with sensitivity below P{cutoff_percentile:g} are blanked."
         if cutoff_percentile
         else "Colour: log10 effective susceptibility (SI).",
-        (
-            f"Scalar hatching: reference-model DOI above {doi_threshold:g}. Vector DOI is not estimated."
-            if doi is not None
-            else "Scalar and vector DOI are not estimated for this section."
-        ),
+        _doi_hatching_note(loaded),
         "Black: ground.",
         *(
             (
@@ -1400,8 +1421,10 @@ def _ip_fit_page(line, subtitle: str, page_number: int) -> pdf_map.PdfPage:
         )
     dc, ipm, doi = meta.get("dc", {}), meta.get("ip", {}), meta.get("depth_of_investigation", {})
     fraction = doi.get("constrained_fraction_of_core")
+    bases = doi.get("basis") if isinstance(doi.get("basis"), dict) else {}
     doi_text = (
-        f"{fraction:.0%} of core volume inside conditional IP DOI"
+        f"{fraction:.0%} of core volume inside conditional IP "
+        + _DOI_KIND.get(str(bases.get("ip")), "DOI")
         if fraction is not None
         else "conditional IP DOI unavailable"
     )

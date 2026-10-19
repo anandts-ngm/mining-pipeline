@@ -1,0 +1,178 @@
+"""Depth of investigation from the data-weighted Jacobian (Christiansen & Auken 2012).
+
+A cell is constrained by the data where the readings, each weighted by its own uncertainty, are
+sensitive to it: ``||j|| = sqrt(sum_n (J_nj / sigma_n)^2)``. Divided by the cell's volume, the
+measure describes the ground rather than the size of the cell that discretises it; on an octree
+the coarse cells at depth would otherwise look more sensitive than the fine cells above them.
+
+The cutoff follows the three modes of Mira Geoscience's simpeg-drivers sensitivity-cutoff
+application. Each mode scores a cell from 0 (least sensitive) to 1 (most sensitive) against the
+cells of the assessed core, and a cell is constrained when its score reaches ``cutoff`` percent:
+
+- ``percentile``: the cell's rank among the core's values;
+- ``percent``: its position between the core's smallest and largest value;
+- ``log_percent``: the same position in log10 of the values, so the cutoff reads as a share
+  of the decades the sensitivity spans.
+
+The published index is the score turned round and placed on the reference-model DOI's scale:
+0 most sensitive, 1 least, and the cutoff lands exactly on the threshold the reference-model
+DOI uses. ``index <= threshold`` then means "constrained by the data" for either DOI, so every
+consumer reads both the same way.
+
+The index needs no inversion beyond the one it describes. It measures how strongly the data see
+a cell, not how well the model there is resolved or whether another model would fit as well.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+__all__ = [
+    "DEFAULT_CUTOFF",
+    "DEFAULT_MODE",
+    "DOI_METHODS",
+    "METHOD",
+    "SENSITIVITY_DOI_MODES",
+    "doi_agreement",
+    "sensitivity_doi_index",
+    "validate_sensitivity_doi",
+]
+
+SENSITIVITY_DOI_MODES = ("percentile", "percent", "log_percent")
+#: Which depth of investigation an inversion runs: the reference-model pair where its switch
+#: enables it, the pair whatever the switch says, or the sensitivity DOI alone.
+DOI_METHODS = ("reference_pair", "both", "sensitivity")
+#: The default cut, chosen against the reference-model DOI of the Zuun IP lines; see the
+#: "Depth of investigation" section of architecture.md for the calibration.
+DEFAULT_MODE = "log_percent"
+DEFAULT_CUTOFF = 50.0
+METHOD = "Data-weighted Jacobian sensitivity per unit cell volume (Christiansen & Auken 2012)"
+
+
+def validate_sensitivity_doi(mode: str, cutoff: float) -> None:
+    if mode not in SENSITIVITY_DOI_MODES:
+        raise ValueError(f"sensitivity DOI mode must be one of {', '.join(SENSITIVITY_DOI_MODES)}")
+    if isinstance(cutoff, bool) or not math.isfinite(cutoff) or not 0 < cutoff < 100:
+        raise ValueError("sensitivity DOI cutoff must be a percentage between zero and 100")
+
+
+def sensitivity_doi_index(
+    sensitivity,
+    volumes,
+    *,
+    mode: str,
+    cutoff: float,
+    threshold: float,
+    population=None,
+) -> tuple[np.ndarray, dict]:
+    """Per-cell sensitivity DOI index and the record of how it was formed.
+
+    ``sensitivity`` is the data-weighted Jacobian column norm of each cell, combined over the
+    cell's parameters (``sqrt`` of the diagonal of ``J.T W.T W J`` with ``W = diag(1 / sigma)``);
+    ``volumes`` are the cell volumes (areas on a 2-D mesh). ``population`` selects the cells
+    that set the scale, normally the assessed core: padding cells far outside the survey would
+    otherwise move the percentile and the range with the mesh rather than with the data. Every
+    cell is scored against that scale, and cells outside its range are clipped to 0 or 1.
+
+    Cells with zero sensitivity are unconstrained (index 1), as in the reference application;
+    non-finite inputs give NaN.
+    """
+
+    validate_sensitivity_doi(mode, cutoff)
+    if not math.isfinite(threshold) or not 0 < threshold < 1:
+        raise ValueError("sensitivity DOI threshold must be between zero and one")
+    norm = np.asarray(sensitivity, dtype=float)
+    volumes = np.asarray(volumes, dtype=float)
+    if norm.shape != volumes.shape or norm.ndim != 1:
+        raise ValueError("sensitivity and cell volumes must be matching vectors")
+    if not (np.isfinite(volumes) & (volumes > 0)).all():
+        raise ValueError("cell volumes must be positive and finite")
+    selected = np.ones(norm.shape, bool) if population is None else np.asarray(population, bool)
+    if selected.shape != norm.shape:
+        raise ValueError("the scale population must select from the same cells")
+    density = norm / volumes
+    finite = np.isfinite(density)
+    scale = density[selected & finite & (density > 0)]
+    record = {
+        "method": METHOD,
+        "measure": "sqrt(sum over readings of (dF_n/dm_j / sigma_n)^2) / cell volume",
+        "mode": mode,
+        "cutoff_percent": float(cutoff),
+        "threshold": float(threshold),
+        "scale_cells": int(scale.size),
+        "reading": (
+            "0 most sensitive, 1 least; index <= threshold is constrained by the data. "
+            "Sensitivity is not resolution: it says the data see a cell, not that its value "
+            "is unique."
+        ),
+    }
+    index = np.full(norm.shape, np.nan)
+    if not scale.size:
+        return index, {**record, "status": "NOT_ESTIMATED", "reason": "no cell is sensitive"}
+    score = _score(density, scale, mode)
+    fraction = float(cutoff) / 100.0
+    index[finite] = np.where(
+        score[finite] >= fraction,
+        threshold * (1.0 - score[finite]) / (1.0 - fraction),
+        threshold + (1.0 - threshold) * (fraction - score[finite]) / fraction,
+    )
+    return index, {
+        **record,
+        "status": "ESTIMATED",
+        "cutoff_sensitivity_per_unit_volume": _cutoff_value(scale, mode, fraction),
+    }
+
+
+def _score(density, scale, mode):
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if mode == "percentile":
+            ordered = np.sort(scale)
+            ranks = np.linspace(0.0, 1.0, ordered.size) if ordered.size > 1 else np.ones(1)
+            # The inverse of numpy's linear percentile: a value equal to percentile(q) scores
+            # exactly q / 100.
+            score = np.interp(density, ordered, ranks)
+        else:
+            transform = np.log10 if mode == "log_percent" else np.asarray
+            values = transform(np.where(density > 0, density, np.nan))
+            low, high = transform(np.array([scale.min(), scale.max()]))
+            score = (values - low) / (high - low) if high > low else np.ones_like(values)
+            score = np.where(density > 0, score, 0.0)
+    return np.where(np.isfinite(density), np.clip(score, 0.0, 1.0), np.nan)
+
+
+def _cutoff_value(scale, mode, fraction):
+    if mode == "percentile":
+        return float(np.percentile(scale, fraction * 100.0))
+    if mode == "log_percent":
+        low, high = np.log10(scale.min()), np.log10(scale.max())
+        return float(10 ** (low + fraction * (high - low)))
+    return float(scale.min() + fraction * (scale.max() - scale.min()))
+
+
+def doi_agreement(reference, sensitivity, *, threshold: float, weights=None, mask=None) -> dict:
+    """How far two DOI indices on the same threshold agree about which cells are constrained.
+
+    Shares are of the weighted cells (volumes, normally) where both indices are finite.
+    """
+
+    reference = np.asarray(reference, dtype=float)
+    sensitivity = np.asarray(sensitivity, dtype=float)
+    weights = np.ones_like(reference) if weights is None else np.asarray(weights, dtype=float)
+    valid = np.isfinite(reference) & np.isfinite(sensitivity) & (weights > 0)
+    if mask is not None:
+        valid &= np.asarray(mask, bool)
+    if not valid.any():
+        return {"assessed_cells": 0}
+    a = reference[valid] <= threshold
+    b = sensitivity[valid] <= threshold
+    w = weights[valid] / weights[valid].sum()
+    return {
+        "assessed_cells": int(valid.sum()),
+        "agreeing_fraction": float(w[a == b].sum()),
+        "reference_pair_constrained_fraction": float(w[a].sum()),
+        "sensitivity_constrained_fraction": float(w[b].sum()),
+        "constrained_by_reference_pair_only_fraction": float(w[a & ~b].sum()),
+        "constrained_by_sensitivity_only_fraction": float(w[b & ~a].sum()),
+    }

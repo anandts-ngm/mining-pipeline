@@ -76,9 +76,11 @@ _MODEL_LABEL = {"scalar": "scalar susceptibility", "mvi": "MVI"}
 def magnetic_model_support(metadata: Mapping, kind: str) -> ModelSupport:
     """Read a magnetic block's decision state for its ``scalar`` or ``mvi`` model.
 
-    The scalar depth of investigation comes from a pair of smooth scalar inversions. It does not
-    establish a vector model's resolution, so the MVI's depth support is never assessed; like a
-    DOI switched off in the settings that is a stated limit, not a failure.
+    Each model's depth support is the DOI its record was judged against: the scalar model's
+    reference-model pair where a usable one was run, else its sensitivity DOI; the MVI model's
+    own sensitivity DOI. Records written before the sensitivity DOI existed assessed no MVI
+    depth support, and like a DOI switched off in the settings that is a stated limit, not a
+    failure.
     """
 
     label = _MODEL_LABEL[kind]
@@ -104,14 +106,17 @@ def magnetic_model_support(metadata: Mapping, kind: str) -> ModelSupport:
             decision_use=DIAGNOSTIC_ONLY,
             decision_basis="; ".join(problems) + ". Drawn for diagnosis, not for decisions.",
         )
-    depth = {
-        "computed": "scalar DOI computed.",
-        "disabled": "DOI was disabled in the settings, so depth support was not assessed.",
-        "not_estimated": (
-            "the scalar reference-model DOI does not establish vector-model resolution, so "
-            "depth support was not assessed."
-        ),
-    }[doi_state]
+    depth = (
+        _computed_depth(metadata, kind)
+        if doi_state == "computed"
+        else {
+            "disabled": "DOI was disabled in the settings, so depth support was not assessed.",
+            "not_estimated": (
+                "the scalar reference-model DOI does not establish vector-model resolution, so "
+                "depth support was not assessed."
+            ),
+        }[doi_state]
+    )
     return ModelSupport(
         fit_status=fit_status,
         doi_state=doi_state,
@@ -149,13 +154,45 @@ def _magnetic_fit(metadata: Mapping, kind: str) -> tuple[str, bool]:
     return ("MISFIT_ABOVE_TARGET" if nrms > MAXIMUM_NRMS else FIT_TARGET_REACHED), True
 
 
+_BASIS_LABEL = {
+    "reference_pair": "reference-model DOI (Oldenburg & Li)",
+    "sensitivity": "sensitivity DOI",
+}
+_DOI_RECORD = {"scalar": "depth_of_investigation", "mvi": "mvi_depth_of_investigation"}
+
+
+def magnetic_doi_basis(metadata: Mapping, kind: str) -> str | None:
+    """Which DOI a magnetic model was judged against, or ``None`` when it has none.
+
+    Records from before the sensitivity DOI name no basis; their only estimated DOI was the
+    scalar reference-model pair.
+    """
+
+    record = metadata.get(_DOI_RECORD[kind])
+    if not isinstance(record, Mapping) or record.get("status") != "ESTIMATED":
+        return None
+    basis = record.get("basis")
+    if basis in _BASIS_LABEL:
+        return str(basis)
+    return "reference_pair" if kind == "scalar" else None
+
+
+def _computed_depth(metadata: Mapping, kind: str) -> str:
+    basis = magnetic_doi_basis(metadata, kind)
+    text = f"judged against its {_BASIS_LABEL[str(basis)]}."
+    pair = metadata.get(_DOI_RECORD[kind], {}).get("reference_pair")
+    if kind == "scalar" and isinstance(pair, Mapping) and pair.get("reason"):
+        text += f" The requested reference pair was not usable: {pair['reason']}"
+    return text
+
+
 def _magnetic_doi(metadata: Mapping, kind: str) -> tuple[str, str]:
+    record = metadata.get(_DOI_RECORD[kind])
+    if magnetic_doi_basis(metadata, kind) is not None:
+        return "computed", ""
     if kind == "mvi":
         return "not_estimated", ""
-    record = metadata.get("depth_of_investigation")
     if not isinstance(record, Mapping):
         return "unrecorded", ""
-    if record.get("status") == "ESTIMATED":
-        return "computed", ""
     # A requested estimate that failed says why; one switched off in the settings does not.
     return ("failed", str(record["reason"])) if record.get("reason") else ("disabled", "")

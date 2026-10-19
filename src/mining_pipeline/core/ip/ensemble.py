@@ -15,7 +15,8 @@ def summarize(models, records):
         "accepted_members": sum(accepted),
         "total_members": len(records),
         "complete": len(records) == 9 and all(accepted),
-        "interpretation": "Deterministic scenario range, not posterior uncertainty or a probability. Mesh, data selection and physical forward assumptions are fixed; each member recovers its own DC background before IP. DOI remains the baseline reference-model diagnostic.",
+        "interpretation": "Deterministic scenario range, not posterior uncertainty or a probability. Mesh, data selection and physical forward assumptions are fixed; each member recovers its own DC background before IP.",
+        "depth_of_investigation": "No member runs a reference-model pair. Each accepted member keeps its own DC and IP sensitivity DOI (sensitivity_doi_{dc,ip}_index_member_NN), because its Jacobian depends on the conductivity it recovered; the reference-model DOI describes the base model only.",
     }
     fields = {}
     if metadata["complete"]:
@@ -28,8 +29,9 @@ def summarize(models, records):
     for number, (item, record) in enumerate(zip(models, records, strict=True), start=1):
         record["member_field_suffix"] = f"member_{number:02d}" if record["accepted"] else None
         if record["accepted"]:
-            for name in ("chargeability_mv_v", "resistivity_ohm_m"):
-                fields[f"{name}_member_{number:02d}"] = item[name]
+            for name, values in item.items():
+                if values is not None:
+                    fields[f"{name}_member_{number:02d}"] = values
     return fields, metadata
 
 
@@ -49,6 +51,7 @@ def _solve_member(arguments):
         scenario,
         background_rho,
         checkpoint_dir,
+        assessed_core,
         (number, noise, length),
     ) = arguments
     logging.getLogger(__name__).info(
@@ -68,6 +71,7 @@ def _solve_member(arguments):
         scenario,
         background_rho,
         checkpoint_dir=checkpoint_dir,
+        assessed_core=assessed_core,
     )
     return fit, perf_counter() - start
 
@@ -110,6 +114,7 @@ def run(
     *,
     baseline,
     checkpoint_dir,
+    assessed_core=None,
 ):
     members = []
     for noise in (0.75, 1.0, 1.5):
@@ -117,7 +122,7 @@ def run(
             scenario = replace(
                 settings,
                 sensitivity_ensemble=False,
-                doi=False,
+                doi_method="sensitivity",
                 sparse_ip=False,
                 uncertainty_scale=settings.uncertainty_scale * noise,
                 regularization_lengths=tuple(v * length for v in settings.regularization_lengths),
@@ -134,6 +139,7 @@ def run(
             scenario,
             background_rho,
             checkpoint_dir,
+            assessed_core,
             (number, noise, length),
         )
         for number, (noise, length, scenario) in enumerate(members, start=1)
@@ -163,6 +169,8 @@ def run(
             {
                 "resistivity_ohm_m": np.exp(-fit.dc.model),
                 "chargeability_mv_v": fit.ip.model * 1000,
+                "sensitivity_doi_dc_index": fit.dc_sensitivity_doi,
+                "sensitivity_doi_ip_index": fit.ip_sensitivity_doi,
             }
         )
     return summarize(models, records)

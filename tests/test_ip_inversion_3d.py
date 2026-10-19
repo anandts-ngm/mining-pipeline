@@ -317,12 +317,16 @@ def test_the_target_table_reads_the_3d_chargeability_scope_with_the_electrical_c
     assert set(masks) == {t.target_id for t in targets}
     assert list(lattices) == ["IP_3D:IP3D"]
     assert facts["IP_3D:IP3D"]["lines"] == ["T1", "T2"]
-    # Twelve iterations with DOI switched off: the record, not the table, decides decision use.
-    recorded = json.loads(
+    # Twelve iterations with the reference pair switched off: the model is judged against its
+    # sensitivity DOI, and the record, not the table, decides decision use.
+    metadata = json.loads(
         (out / "inversion" / "IP_3D" / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8")
-    )["model_support"]
-    assert recorded["doi_state"] == "disabled"
+    )
+    recorded = metadata["model_support"]
+    assert recorded["doi_state"] == "computed"
+    assert metadata["depth_of_investigation"]["basis"]["ip"] == "sensitivity"
     assert facts["IP_3D:IP3D"]["model_support"] == recorded
     if targets:
         assert {t.decision_use for t in targets} == {recorded["decision_use"]}
-    assert facts["IP_3D:IP3D"]["doi_applied"] is False
+    assert facts["IP_3D:IP3D"]["doi_applied"] is True
+    assert facts["IP_3D:IP3D"]["doi_basis"] == "sensitivity"

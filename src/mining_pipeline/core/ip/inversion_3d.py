@@ -351,6 +351,15 @@ def _invert_lines_3d(
     frame, background_rho = draped.readings, draped.background_rho
     notes.extend(draped.notes)
 
+    centres = mesh.cell_centers
+    ground = np.asarray(terrain_of(centres[:, 0], centres[:, 1]), dtype=float)
+    depth_below = ground - centres[:, 2]
+    hull = MultiPoint([tuple(p) for p in electrodes[:, :2]]).convex_hull.buffer(2 * spacing)
+    in_core_active = (depth_below[active] >= 0) & (depth_below[active] <= depth)
+    from shapely import contains_xy
+
+    in_core_active &= contains_xy(hull, centres[active, 0], centres[active, 1])
+
     fitted = solve_models(
         mesh,
         active,
@@ -361,11 +370,13 @@ def _invert_lines_3d(
         settings,
         background_rho,
         checkpoint_dir=checkpoint_root / "IP_3D",
+        assessed_core=in_core_active,
     )
     sigma, eta = np.exp(fitted.dc.model), fitted.ip.model
     eta_sparse = fitted.sparse_ip.model if fitted.sparse_ip is not None else None
     sensitivity_dc, sensitivity_ip = fitted.dc.sensitivity, fitted.ip.sensitivity
-    doi = fitted.ip_doi
+    dc_doi, _dc_basis = fitted.judged_doi("dc")
+    doi, ip_basis = fitted.judged_doi("ip")
     attach_fit(frame, fitted, draped.ip_indices, draped.geometric_factors)
     dc_rms = fitted.dc.metadata["normalised_rms"]
     ip_rms = fitted.ip.metadata["normalised_rms"]
@@ -373,15 +384,6 @@ def _invert_lines_3d(
     frame.to_parquet(data_path, index=False)
 
     # ------------------------------------------------------------------ model on the mesh
-    centres = mesh.cell_centers
-    ground = np.asarray(terrain_of(centres[:, 0], centres[:, 1]), dtype=float)
-    depth_below = ground - centres[:, 2]
-    hull = MultiPoint([tuple(p) for p in electrodes[:, :2]]).convex_hull.buffer(2 * spacing)
-    in_core_active = (depth_below[active] >= 0) & (depth_below[active] <= depth)
-    from shapely import contains_xy
-
-    in_core_active &= contains_xy(hull, centres[active, 0], centres[active, 1])
-
     def full(values: np.ndarray, fill=np.nan) -> np.ndarray:
         out = np.full(mesh.nC, fill, dtype=float)
         out[active] = values
@@ -394,8 +396,16 @@ def _invert_lines_3d(
         "sensitivity": full(sensitivity_ip),
         "sensitivity_dc": full(sensitivity_dc),
         "doi_index": full(doi),
-        "doi_ip_index": full(fitted.ip_doi),
-        "doi_dc_index": full(fitted.dc_doi),
+        "doi_ip_index": full(doi),
+        "doi_dc_index": full(dc_doi),
+        **{
+            f"sensitivity_doi_{quantity}_index": full(values)
+            for quantity, values in (
+                ("ip", fitted.ip_sensitivity_doi),
+                ("dc", fitted.dc_sensitivity_doi),
+            )
+            if values is not None
+        },
         "depth_below_surface_m": np.where(active, depth_below, np.nan),
         "in_core": full(in_core_active.astype(float), 0.0),
     }
@@ -441,6 +451,7 @@ def _invert_lines_3d(
         absolute_levels_si=(threshold,),
         doi_index=doi if np.isfinite(doi).any() else None,
         doi_threshold=settings.doi_threshold,
+        doi_basis={"chargeability": ip_basis},
         level_unit="mV/V",
         model_support={
             "chargeability": electrical_model_support(
@@ -500,6 +511,11 @@ def _invert_lines_3d(
             "doi_index": models["doi_index"][core],
             "doi_dc_index": models["doi_dc_index"][core],
             "doi_ip_index": models["doi_ip_index"][core],
+            **{
+                name: models[name][core]
+                for name in ("sensitivity_doi_ip_index", "sensitivity_doi_dc_index")
+                if name in models
+            },
         }
     )
     if eta_sparse is not None:

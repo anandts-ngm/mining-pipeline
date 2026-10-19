@@ -6,7 +6,14 @@ from dataclasses import asdict
 
 import numpy as np
 
+from mining_pipeline.core.sensitivity_doi import doi_agreement
+
 from .depth_of_investigation import volume_fraction
+
+_DOI_METHODS = {
+    "reference_pair": "reference-model comparison",
+    "sensitivity": "data-weighted sensitivity (Christiansen & Auken 2012)",
+}
 
 
 def attach_fit(frame, models, ip_indices, geometric_factors):
@@ -40,17 +47,45 @@ def inversion_metadata(models, settings, background_rho, core, volumes):
             versions[package] = version(package)
         except PackageNotFoundError:
             continue
+    judged = {quantity: models.judged_doi(quantity) for quantity in ("dc", "ip")}
+    bases = {quantity: basis for quantity, (_values, basis) in judged.items()}
     doi = {
         **models.doi_metadata,
         "threshold": settings.doi_threshold,
-        "method": "Separate DC and conditional IP reference-model comparisons",
+        "method": (
+            "Separate DC and conditional IP reference-model comparisons"
+            if set(bases.values()) == {"reference_pair"}
+            else "; ".join(
+                f"{quantity.upper()}: {_DOI_METHODS.get(str(basis), 'not estimated')}"
+                for quantity, basis in bases.items()
+            )
+        ),
+        "doi_method": settings.doi_method,
+        "basis": bases,
+        "sensitivity": models.sensitivity_doi_metadata,
         "constrained_fraction_of_core": volume_fraction(
-            models.ip_doi, core, volumes, settings.doi_threshold
+            judged["ip"][0], core, volumes, settings.doi_threshold
         ),
         "dc_constrained_fraction_of_core": volume_fraction(
-            models.dc_doi, core, volumes, settings.doi_threshold
+            judged["dc"][0], core, volumes, settings.doi_threshold
         ),
     }
+    agreement = {
+        quantity: doi_agreement(
+            values,
+            sensitivity,
+            threshold=settings.doi_threshold,
+            weights=volumes,
+            mask=core,
+        )
+        for quantity, (values, basis), sensitivity in (
+            ("dc", judged["dc"], models.dc_sensitivity_doi),
+            ("ip", judged["ip"], models.ip_sensitivity_doi),
+        )
+        if basis == "reference_pair" and sensitivity is not None
+    }
+    if agreement:
+        doi["agreement"] = agreement
     return {
         "sensitivity_ensemble": models.ensemble_metadata,
         "software_versions": versions,
@@ -76,8 +111,9 @@ def inversion_metadata(models, settings, background_rho, core, volumes):
         "depth_of_investigation": doi,
         "interpretation_limits": [
             "A reference-model DOI index is a regularization-sensitivity diagnostic, not a resolution or uniqueness test.",
+            "A sensitivity DOI says how strongly the data see a cell, not that its value is unique.",
             "IP DOI is conditional on the recovered conductivity. Conductivity uncertainty is not propagated.",
-            "Sparse-model DOI is not estimated; the separate smooth-model DOI must not be attributed to it.",
+            "The reference-model DOI is the smooth chargeability model's; it must not be attributed to the sparse model. The IP sensitivity DOI holds for both, because the conductivity is fixed and the IP Jacobian is the same.",
             "Inter-line continuity requires geological corroboration and survey-specific resolution experiments.",
         ],
     }

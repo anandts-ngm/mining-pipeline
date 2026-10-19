@@ -10,6 +10,8 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.sensitivity_doi import sensitivity_doi_index
+
 from .depth_of_investigation import reference_pair
 from .quality import _ip_standard_deviation, dc_standard_deviation
 from .resources import admit_sensitivities
@@ -31,6 +33,25 @@ class ElectricalModels:
     ensemble_fields: dict[str, np.ndarray] | None = None
     ensemble_metadata: dict | None = None
     resources: dict = field(default_factory=dict)
+    dc_sensitivity_doi: np.ndarray | None = None
+    ip_sensitivity_doi: np.ndarray | None = None
+    sensitivity_doi_metadata: dict[str, Any] = field(default_factory=dict)
+
+    def judged_doi(self, quantity: str) -> tuple[np.ndarray, str | None]:
+        """The DOI ``quantity`` (``dc`` or ``ip``) is judged against, and which one it is.
+
+        A usable reference pair is the stricter test of the model's own regularisation and
+        wins; the sensitivity DOI stands in wherever there is none.
+        """
+
+        pair = self.dc_doi if quantity == "dc" else self.ip_doi
+        if self.doi_metadata.get(quantity, {}).get("usable"):
+            return pair, "reference_pair"
+        sensitivity = self.dc_sensitivity_doi if quantity == "dc" else self.ip_sensitivity_doi
+        record = self.sensitivity_doi_metadata.get(quantity, {})
+        if sensitivity is not None and record.get("status") == "ESTIMATED":
+            return sensitivity, "sensitivity"
+        return pair, None
 
 
 def _close_sensitivities(reference):
@@ -50,7 +71,14 @@ def solve_models(
     background_rho,
     *,
     checkpoint_dir=None,
+    assessed_core=None,
 ):
+    """DC conductivity, then IP chargeability, each with its depths of investigation.
+
+    ``assessed_core`` selects the active cells that set the sensitivity DOI's scale, normally
+    the inverted core under the electrodes; every active cell is assessed when it is absent.
+    """
+
     resolved_settings, storage = admit_sensitivities(mesh, active, survey, ip_survey, settings)
     with ExitStack() as resources:
         fitted = _solve_models(
@@ -66,6 +94,7 @@ def solve_models(
             resources=resources,
             requested_settings=settings,
             storage=storage,
+            assessed_core=assessed_core,
         )
     return replace(fitted, resources=storage)
 
@@ -84,6 +113,7 @@ def _solve_models(
     resources,
     requested_settings,
     storage,
+    assessed_core,
 ):
     from simpeg import data, maps
 
@@ -147,13 +177,27 @@ def _solve_models(
             ),
         )
 
+    volumes = mesh.cell_volumes[active]
+
+    def sensitivity_doi(result):
+        return sensitivity_doi_index(
+            result.sensitivity,
+            volumes,
+            mode=settings.doi_sensitivity_mode,
+            cutoff=settings.doi_sensitivity_cutoff,
+            threshold=settings.doi_threshold,
+            population=assessed_core,
+        )
+
     dc_result = run_dc(background_rho, "dc")
+    dc_sensitivity_doi, dc_sensitivity_record = sensitivity_doi(dc_result)
+    sensitivity_records = {"dc": dc_sensitivity_record}
     dc_doi, ip_doi = np.full(count, np.nan), np.full(count, np.nan)
     doi_meta: dict[str, Any] = {
         "dc": {"usable": False, "method": "not computed"},
         "ip": {"usable": False, "method": "not computed"},
     }
-    if settings.doi:
+    if settings.reference_pair_requested:
         factor = settings.doi_reference_factor
         low_ref, high_ref = np.log(1 / (background_rho * factor)), np.log(factor / background_rho)
         low = run_dc(background_rho * factor, "dc_reference_low")
@@ -189,7 +233,20 @@ def _solve_models(
             },
         )
         return ElectricalModels(
-            dc_result, absent, None, dc_doi, ip_doi, doi_meta, dc_std, eta_std, floor
+            dc_result,
+            absent,
+            None,
+            dc_doi,
+            ip_doi,
+            doi_meta,
+            dc_std,
+            eta_std,
+            floor,
+            dc_sensitivity_doi=dc_sensitivity_doi,
+            sensitivity_doi_metadata={
+                **sensitivity_records,
+                "ip": {"status": "NOT_ESTIMATED", "reason": "no IP readings"},
+            },
         )
     background = float(np.clip(np.median(eta_obs), 1e-4, settings.eta_upper / 2))
     simulation = ip_cls(
@@ -224,12 +281,13 @@ def _solve_models(
         )
 
     ip_result = run_ip(background, "ip")
+    ip_sensitivity_doi, sensitivity_records["ip"] = sensitivity_doi(ip_result)
     sparse_result = (
         run_ip(background, "ip_sparse", sparse=True, initial=ip_result.model)
         if settings.sparse_ip
         else None
     )
-    if settings.doi:
+    if settings.reference_pair_requested:
         low_ref = background / settings.doi_reference_factor
         high_ref = min(background * settings.doi_reference_factor, settings.eta_upper * 0.9)
         low, high = run_ip(low_ref, "ip_reference_low"), run_ip(high_ref, "ip_reference_high")
@@ -254,6 +312,9 @@ def _solve_models(
         eta_std,
         floor,
         resources=storage,
+        dc_sensitivity_doi=dc_sensitivity_doi,
+        ip_sensitivity_doi=ip_sensitivity_doi,
+        sensitivity_doi_metadata=sensitivity_records,
     )
     if settings.sensitivity_ensemble:
         from .ensemble import run
@@ -270,6 +331,7 @@ def _solve_models(
             background_rho,
             baseline=result,
             checkpoint_dir=checkpoint_dir,
+            assessed_core=assessed_core,
         )
         result = replace(result, ensemble_fields=fields, ensemble_metadata=metadata)
     return result

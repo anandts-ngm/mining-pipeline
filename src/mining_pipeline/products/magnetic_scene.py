@@ -109,6 +109,7 @@ def write_scene_html(
                 # included; a p97 core sits where the data are and scores far higher. The
                 # reader picking a body off this list needs that body's number, not the block's.
                 "doi_constrained_fraction": body.get("doi_constrained_fraction"),
+                "doi_basis": body.get("doi_basis") or None,
                 "render_method": body.get("render_method"),
                 "boundary_closure": body.get("boundary_closure"),
                 "display_cell_m": body.get("display_cell_m"),
