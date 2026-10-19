@@ -133,10 +133,10 @@ GRID_PRODUCTS: tuple[GridProduct, ...] = (
         "Relative pseudo-gravity",
         "nT·m",
         "Inverse Fourier transform of RTP(k)/|k|: the reduced-to-pole field integrated once "
-        "vertically (Poisson's relation), with the zero wavenumber set to zero. Proportional to "
-        "the gravity of sources whose density follows their magnetisation, by a factor that "
-        "needs a density/magnetisation ratio; none is assumed, so this is not mGal. Its level "
-        "is zero-mean within each grid and is not comparable between blocks",
+        "vertically (Poisson's relation), zero wavenumber set to zero. Proportional to the "
+        "gravity of sources whose density follows their magnetisation; no density/magnetisation "
+        "ratio is assumed, so not mGal. Zero-mean within each grid, so levels are not "
+        "comparable between grids",
         "Baranov (1957) Geophysics 22:359-383; " + BLAKELY_1995,
     ),
 )

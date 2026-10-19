@@ -552,13 +552,27 @@ def _format(value) -> str:
 def _wrapped(
     figure, notes, *, x: float, y: float, width: int, bottom: float, size: float = 7.5
 ) -> None:
-    """Notes from ``y`` down, wrapped to ``width`` characters; whatever reaches ``bottom`` stops."""
+    """Notes from ``y`` down to ``bottom``, wrapped to ``width`` characters at ``size``.
 
-    step = size * 1.45 / (SHEET_SIZE_IN[1] * 72)
-    for note in notes:
-        for line in textwrap.wrap(str(note), width):
-            if y < bottom:
-                return
-            figure.text(x, y, line, fontsize=size, va="top", color="#222222")
-            y -= step
-        y -= step * 0.5
+    Notes that would run past ``bottom`` are set smaller, with proportionally more characters
+    to a line so the column keeps its width, as the PDF figure notes are. A caveat then stays
+    whole on the sheet; only what does not fit at the smallest size is cut, and the cut is
+    marked.
+    """
+
+    for scale in (1.0, 0.92, 0.85, 0.78):
+        step = size * scale * 1.45 / (SHEET_SIZE_IN[1] * 72)
+        # Each line with the height it takes: half a line more after the end of every note.
+        lines = [
+            (line, step * (1.5 if index == len(block) - 1 else 1.0))
+            for block in (textwrap.wrap(str(note), round(width / scale)) for note in notes)
+            for index, line in enumerate(block)
+        ]
+        if y - sum(height for _line, height in lines) + step * 0.5 >= bottom:
+            break
+    for position, (line, height) in enumerate(lines):
+        if y - step < bottom:
+            break
+        cut = position + 1 < len(lines) and y - step - height < bottom
+        figure.text(x, y, "..." if cut else line, fontsize=size * scale, va="top", color="#222222")
+        y -= height
