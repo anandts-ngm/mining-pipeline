@@ -11,11 +11,18 @@ from .iris_binary import REMOTE_M
 from .model_support import electrical_model_support
 from .quality import assess_readings, qc_summary
 from .results import attach_fit, inversion_metadata
+from .section_products import (
+    METAL_FACTOR,
+    NORMALIZED_CHARGEABILITY,
+    add_conductivity_scaled,
+    chargeable_threshold,
+)
 
 IP_INVERSION_SUFFIX = "_Phase11_IP_Inversion"
 LINE_LAYER = "ip_inversion_line"
 ZONE_LAYER = "ip_chargeable_zone"
 CELL_LAYER = "ip_model_cell"
+STRIP_LAYER = "ip_depth_strip"
 CAVEAT = (
     "2.5-D DC conductivity followed by linearized IP chargeability with fixed conductivity. "
     "DC and IP have separate reference-model DOI indices. IP DOI is conditional on conductivity; "
@@ -165,6 +172,7 @@ def invert_line(
     for quantity, values in (fitted.ensemble_fields or {}).items():
         cells[quantity] = values
     cells = cells[in_core].reset_index(drop=True)
+    add_conductivity_scaled(cells)
     zones, threshold = chargeable_zones(cells, settings)
     metadata = {
         "line_id": line_id,
@@ -184,6 +192,10 @@ def invert_line(
         **inversion_metadata(fitted, settings, background_rho, in_core, mesh.cell_volumes[active]),
         "qc": qc_summary(qc),
         "chargeable_zones": {"threshold_mv_v": threshold, "count": int(len(zones))},
+        "derived_quantities": {
+            "normalized_chargeability": NORMALIZED_CHARGEABILITY,
+            "metal_factor": METAL_FACTOR,
+        },
         "caveat": CAVEAT,
         "notes": notes,
     }
@@ -219,12 +231,7 @@ def chargeable_zones(cells, settings: InversionSettings = InversionSettings()):
     assessed = np.isfinite(cells["doi_index"]).any()
     good = cells[cells["doi_index"] <= settings.doi_threshold] if assessed else cells
     good = good[np.isfinite(good["chargeability_mv_v"])]
-    values = good["chargeability_mv_v"].to_numpy(float) if len(good) else np.array([])
-    threshold = (
-        float(max(settings.chargeable_min_mv_v, np.percentile(values, 90)))
-        if values.size
-        else settings.chargeable_min_mv_v
-    )
+    threshold = chargeable_threshold(cells, settings)
     hot = good[good["chargeability_mv_v"] >= threshold]
     if not len(hot):
         return pd.DataFrame(), threshold

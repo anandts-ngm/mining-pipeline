@@ -52,7 +52,16 @@ def writer_stub(monkeypatch):
             line_id,
             "pole-pole",
             pd.DataFrame({"pseudo_x_m": [25.0]}),
-            pd.DataFrame({"along_m": [25.0], "depth_m": [10.0]}),
+            pd.DataFrame(
+                {
+                    "along_m": [25.0],
+                    "depth_m": [10.0],
+                    "elevation_m": [990.0],
+                    "cell_m": [10.0],
+                    "resistivity_ohm_m": [100.0],
+                    "chargeability_mv_v": [5.0],
+                }
+            ),
             pd.DataFrame(),
             {
                 "line_id": line_id,

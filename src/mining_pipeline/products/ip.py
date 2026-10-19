@@ -44,6 +44,27 @@ def _doi_facts(metadata):
     return paragraphs
 
 
+def _class_fact(line_id, record):
+    """The class-section rule of one line and how many of its cells fell in each class."""
+
+    from mining_pipeline.core.ip.section_products import IP_CLASSES
+
+    split = record.get("resistivity_split_ohm_m")
+    counts = record.get("cells", {})
+    return (
+        f"{line_id}: class section - chargeable from {record['chargeable_threshold_mv_v']:.1f} "
+        f"mV/V, weakly chargeable from {record['weakly_chargeable_threshold_mv_v']:.1f} mV/V, "
+        + (
+            f"conductive below {split:.0f} ohm m ({record.get('resistivity_split_basis', '')}); "
+            if split is not None
+            else "no resistivity split (no cell inside the resistivity DOI); "
+        )
+        + "cells: "
+        + ", ".join(f"{label} {counts.get(key, 0)}" for key, label in IP_CLASSES)
+        + "."
+    )
+
+
 def _repeat_fact(record):
     resistance = record["resistance_relative_difference"]
     chargeability = record["chargeability_difference_mv_v"]
@@ -312,9 +333,25 @@ def _write_delivery(
             "Model depths use this terrain assumption; it does not establish surveyed collar elevations."
         )
         facts.extend(item.metadata.get("interpretation_limits", []))
+        if item.metadata.get("class_section"):
+            facts.append(_class_fact(item.line_id, item.metadata["class_section"]))
         scenario_facts, scenario_rows = _ensemble_summary(item.metadata, item.line_id)
         facts.extend(scenario_facts)
         ensemble_rows.extend(scenario_rows)
+    derived = next(
+        (
+            item.metadata["derived_quantities"]
+            for item in (sections.lines if sections else ())
+            if item.metadata.get("derived_quantities")
+        ),
+        None,
+    )
+    if derived:
+        normalized, metal = derived["normalized_chargeability"], derived["metal_factor"]
+        facts.append(
+            f"Normalized chargeability ({normalized['unit']}): {normalized['definition']} "
+            f"{normalized['reference']} Metal factor: {metal['definition']} {metal['conventions']}"
+        )
     facts.extend(_repeat_fact(record) for record in getattr(support, "repeats", ()))
     facts += [
         "nRMS uses exactly the solver's per-reading uncertainties. For Huber loss, fit status uses the robust objective; ordinary nRMS is still reported. A numerical fit is not geological validation.",

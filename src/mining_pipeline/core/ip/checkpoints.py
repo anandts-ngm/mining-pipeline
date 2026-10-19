@@ -19,11 +19,13 @@ import numpy as np
 from mining_pipeline.core.datasets.code_identity import scoped_code_digest
 from mining_pipeline.core.datasets.directory_transaction import destination_lock
 
+from .contracts import PRODUCT_ONLY_SETTINGS
 from .solvers import FitResult
 
 
 def fingerprint(settings, arrays, frames=()):
-    digest = hashlib.sha256(json.dumps(asdict(settings), sort_keys=True).encode())
+    fitted = {k: v for k, v in asdict(settings).items() if k not in PRODUCT_ONLY_SETTINGS}
+    digest = hashlib.sha256(json.dumps(fitted, sort_keys=True).encode())
     digest.update(scoped_code_digest(("mining_pipeline.core.ip.inversion",)).encode())
     for package in (
         "simpeg",

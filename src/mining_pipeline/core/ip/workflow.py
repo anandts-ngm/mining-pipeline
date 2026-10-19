@@ -11,9 +11,17 @@ import numpy as np
 
 from .contracts import InversionSettings, IpInversionSupport, LineInversion
 from .geometry import chainage_mapper
-from .inversion_2d import CELL_LAYER, IP_INVERSION_SUFFIX, LINE_LAYER, ZONE_LAYER, invert_line
+from .inversion_2d import (
+    CELL_LAYER,
+    IP_INVERSION_SUFFIX,
+    LINE_LAYER,
+    STRIP_LAYER,
+    ZONE_LAYER,
+    invert_line,
+)
 from .model_support import electrical_model_support
 from .readers import read_elrec_bin, receiver_file
+from .section_products import classify, depth_strips, resistivity_split, strip_geometries
 from .storage import MANIFEST, publish_collection, verify_collection
 from .survey import station_geometry
 
@@ -86,6 +94,8 @@ def _invert_delivered_lines(
     line_rows = []
     zone_frames = []
     cell_frames = []
+    strip_frames = []
+    inverted = []
     tokens = [_token(str(value)) for value in ip_support.lines["line_id"]]
     if any(not token for token in tokens) or len(set(tokens)) != len(tokens):
         raise ValueError("IP line identifiers collide in output filenames")
@@ -142,6 +152,47 @@ def _invert_delivered_lines(
         if terrain_source is not None:
             result.metadata["terrain_source"] = terrain_source
         results.append(result)
+        inverted.append((line, result, mapper, chain, topo))
+    # The class section's resistivity split belongs to the lines inverted together, so every
+    # line is inverted before any is classified.
+    split = resistivity_split(((r.line_id, r.cells) for r in results), settings)
+    for line, result, mapper, chain, topo in inverted:
+        line_id = result.line_id
+        result.metadata["class_section"] = {
+            **classify(
+                result.cells,
+                threshold_mv_v=result.metadata["chargeable_zones"]["threshold_mv_v"],
+                split_ohm_m=split["resistivity_split_ohm_m"],
+                settings=settings,
+            ),
+            "resistivity_split_basis": split["basis"],
+            "resistivity_split_lines": split["lines"],
+        }
+        strips = depth_strips(
+            result.cells,
+            lambda x, topo=topo: np.interp(x, topo[:, 0], topo[:, 1]),
+            chainage_range=(float(chain[0]), float(chain[-1])),
+            depths_m=settings.strip_depths_m,
+        )
+        result.metadata["depth_strips"] = {
+            "layer": STRIP_LAYER,
+            "depths_m": list(settings.strip_depths_m),
+            "strips": int(len(strips)),
+            "method": (
+                "The section cut at each depth below its own ground and followed along the "
+                "surveyed line; each strip carries one model cell's values, with no "
+                "interpolation between cells or between lines."
+            ),
+        }
+        if len(strips):
+            strips.insert(0, "line_id", line_id)
+            strip_frames.append(
+                gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                    strips,
+                    geometry=strip_geometries(strips, mapper, chain),
+                    crs=f"EPSG:{target_epsg}",
+                )
+            )
         stem = output_dir / f"{data_prefix}{IP_INVERSION_SUFFIX}_{_token(line_id)}"
         e, n, _z = mapper(result.cells["along_m"].to_numpy(float))
         result.cells["easting"], result.cells["northing"] = e, n
@@ -211,6 +262,7 @@ def _invert_delivered_lines(
                 ],
                 "chargeable_zones": int(len(result.zones)),
                 "chargeable_threshold_mv_v": result.metadata["chargeable_zones"]["threshold_mv_v"],
+                "resistivity_split_ohm_m": split["resistivity_split_ohm_m"],
                 **{
                     key: value
                     for key, value in electrical_model_support(result.metadata).fields().items()
@@ -249,6 +301,16 @@ def _invert_delivered_lines(
         package,
         CELL_LAYER,
     )
+    if strip_frames:
+        vector_io.write_layer(
+            gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                pd.concat(strip_frames, ignore_index=True),
+                geometry="geometry",
+                crs=f"EPSG:{target_epsg}",
+            ),
+            package,
+            STRIP_LAYER,
+        )
     outputs.append(package)
     return IpInversionSupport(lines=tuple(results), geopackage=package, outputs=tuple(outputs))
 

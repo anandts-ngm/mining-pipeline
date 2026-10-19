@@ -118,8 +118,25 @@ _LOG = frozenset(
         "rho_a_ohm_m",
         "rho_a_predicted_ohm_m",
         "conductivity_s_m",
+        # Chargeability over resistivity spans as many decades as resistivity does.
+        "normalized_chargeability",
+        "normalized_chargeability_ms_m",
+        "metal_factor",
     }
 )
+
+#: Colours of the DC/IP resistivity-chargeability class section, keyed by the classes of
+#: ``core/ip/section_products.IP_CLASSES``. They come from the same muted family as the
+#: categorical geological legends (``core/geology/geology_legend.py``): the strongest class takes
+#: the legends' coincidence red, the quiet classes their neutral greys, so a class reads as an
+#: interpretation category beside the geology rather than as a value on a ramp.
+IP_CLASS_COLOURS = {
+    "chargeable_conductive": "#bd3b59",
+    "chargeable_resistive": "#ed9b45",
+    "weakly_chargeable": "#efc345",
+    "low_barren": "#ddd8ca",
+    "unconstrained": "#9e9e9e",
+}
 
 
 def quantity_style(

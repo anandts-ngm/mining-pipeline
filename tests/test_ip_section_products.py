@@ -1,0 +1,166 @@
+"""Conductivity-scaled quantities, the class section and the depth strips of a 2.5-D section."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.core.ip import section_products
+from mining_pipeline.core.ip.contracts import InversionSettings
+
+
+def _cells(**columns):
+    base = {
+        "line_id": "L",
+        "along_m": [0.0, 10.0, 20.0, 30.0, 40.0],
+        "elevation_m": 95.0,
+        "depth_m": 5.0,
+        "cell_m": 10.0,
+        "resistivity_ohm_m": [50.0, 400.0, 50.0, 400.0, 50.0],
+        "chargeability_mv_v": [12.0, 12.0, 5.0, 2.0, 30.0],
+        "doi_index": [0.1, 0.1, 0.1, 0.1, 0.9],
+        "doi_dc_index": 0.1,
+    }
+    return pd.DataFrame({**base, **columns})
+
+
+def test_normalized_chargeability_and_metal_factor_follow_their_definitions():
+    cells = _cells(resistivity_ohm_m=[50.0, 400.0, 0.0, 400.0, 50.0])
+    section_products.add_conductivity_scaled(cells)
+    # 12 mV/V over 50 ohm m is 0.24 mS/m; the metal factor is the same ratio times 1000.
+    assert cells.loc[0, "normalized_chargeability_ms_m"] == pytest.approx(0.24)
+    assert cells.loc[0, "metal_factor"] == pytest.approx(240.0)
+    assert np.isnan(cells.loc[2, "normalized_chargeability_ms_m"])
+
+
+def test_cells_are_classed_by_the_zone_threshold_the_split_and_the_doi():
+    cells = _cells()
+    settings = InversionSettings()
+    threshold = section_products.chargeable_threshold(cells, settings)
+    # P90 of the four cells inside the IP DOI is 12, above the 8 mV/V floor.
+    assert threshold == pytest.approx(12.0)
+    record = section_products.classify(
+        cells, threshold_mv_v=threshold, split_ohm_m=100.0, settings=settings
+    )
+    assert cells["ip_class"].tolist() == [
+        "chargeable_conductive",
+        "chargeable_resistive",
+        "low_barren",
+        "low_barren",
+        "unconstrained",  # 30 mV/V, but outside the IP depth of investigation
+    ]
+    assert record["weakly_chargeable_threshold_mv_v"] == pytest.approx(6.0)
+    assert record["cells"]["low_barren"] == 2 and record["cells"]["weakly_chargeable"] == 0
+
+    weak = replace(settings, weakly_chargeable_fraction=0.4)
+    section_products.classify(cells, threshold_mv_v=threshold, split_ohm_m=100.0, settings=weak)
+    assert cells.loc[2, "ip_class"] == "weakly_chargeable"
+
+    # A cell outside the resistivity DOI is unconstrained too, and so is every cell when no
+    # resistivity split could be derived.
+    cells.loc[0, "doi_dc_index"] = 0.9
+    section_products.classify(cells, threshold_mv_v=threshold, split_ohm_m=100.0, settings=settings)
+    assert cells.loc[0, "ip_class"] == "unconstrained"
+    section_products.classify(cells, threshold_mv_v=threshold, split_ohm_m=None, settings=settings)
+    assert set(cells["ip_class"]) == {"unconstrained"}
+
+
+def test_the_resistivity_split_is_shared_by_the_lines_inverted_together_or_declared():
+    settings = InversionSettings()
+    fine = _cells(resistivity_ohm_m=[10.0] * 5, cell_m=1.0)
+    coarse = _cells(resistivity_ohm_m=[1000.0] * 5, cell_m=10.0, doi_dc_index=[0.1] * 4 + [0.9])
+    derived = section_products.resistivity_split([("A", fine), ("B", coarse)], settings)
+    # Five small cells cannot outvote four large ones: the median is area-weighted.
+    assert derived["resistivity_split_ohm_m"] == 1000.0
+    assert derived["lines"] == ["A", "B"] and "area-weighted median" in derived["basis"]
+    declared = section_products.resistivity_split(
+        [("A", fine)], replace(settings, resistivity_split_ohm_m=250.0)
+    )
+    assert declared["resistivity_split_ohm_m"] == 250.0 and declared["basis"].startswith("declared")
+    outside = section_products.resistivity_split([("A", _cells(doi_dc_index=0.9))], settings)
+    assert outside["resistivity_split_ohm_m"] is None
+
+
+def test_depth_strips_follow_the_cut_through_the_cells_without_interpolating():
+    # Two rows of 20 m cells under flat ground at 100 m: centres at 90 m and 70 m.
+    along = np.arange(10.0, 100.0, 20.0)
+    cells = pd.DataFrame(
+        {
+            "along_m": np.r_[along, along],
+            "elevation_m": np.r_[np.full(5, 90.0), np.full(5, 70.0)],
+            "cell_m": 20.0,
+            "chargeability_mv_v": np.r_[np.arange(5.0), 10 + np.arange(5.0)],
+            "resistivity_ohm_m": 100.0,
+            "normalized_chargeability_ms_m": 0.1,
+            "metal_factor": 100.0,
+            "ip_class": "low_barren",
+            "doi_index": 0.2,
+            "doi_dc_index": 0.2,
+        }
+    )
+    strips = section_products.depth_strips(
+        cells, lambda x: np.full_like(x, 100.0), chainage_range=(0.0, 100.0), depths_m=(5, 25, 60)
+    )
+    shallow = strips[strips["depth_m"] == 5]
+    assert shallow["chargeability_mv_v"].tolist() == [0.0, 1.0, 2.0, 3.0, 4.0]
+    assert shallow["along_from_m"].tolist() == pytest.approx([0.0, 20.0, 40.0, 60.0, 80.0])
+    assert shallow["along_to_m"].tolist() == pytest.approx([20.0, 40.0, 60.0, 80.0, 100.0])
+    assert strips[strips["depth_m"] == 25]["chargeability_mv_v"].tolist() == [10, 11, 12, 13, 14]
+    # 60 m is below the modelled core: no cell, no strip.
+    assert set(strips["depth_m"]) == {5, 25}
+
+    # On ground falling eastward the cut leaves the upper row 75 m along, inside the cell
+    # centred at 70 m, so that cell's column gives two strips and the lower one starts there.
+    sloping = section_products.depth_strips(
+        cells, lambda x: 100.0 - 0.2 * x, chainage_range=(0.0, 100.0), depths_m=(5,)
+    )
+    assert sloping["chargeability_mv_v"].tolist() == [0.0, 1.0, 2.0, 3.0, 13.0, 14.0]
+    assert sloping.iloc[4]["along_from_m"] == pytest.approx(75.0)
+    assert sloping.iloc[4]["along_to_m"] == pytest.approx(80.0)
+
+    from shapely.geometry import LineString
+
+    mapper = lambda x: (500_000.0 + np.asarray(x), 5_000_000.0 + 0 * np.asarray(x), None)  # noqa: E731
+    geometries = section_products.strip_geometries(shallow, mapper, [0.0, 50.0, 100.0])
+    assert geometries[2] == LineString([(500_040.0, 5e6), (500_050.0, 5e6), (500_060.0, 5e6)])
+
+
+def test_the_class_palette_and_scales_are_registered_in_the_shared_scheme():
+    from mining_pipeline.products import color_ramps
+
+    assert set(color_ramps.IP_CLASS_COLOURS) == {key for key, _ in section_products.IP_CLASSES}
+    for quantity in ("normalized_chargeability_ms_m", "metal_factor"):
+        style = color_ramps.quantity_style(quantity, unit="mS/m")
+        assert (style.ramp, style.normalization) == ("sequential", "log")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"weakly_chargeable_fraction": 1.0},
+        {"resistivity_split_ohm_m": -5.0},
+        {"strip_depths_m": ()},
+        {"strip_depths_m": (50.0, 50.0)},
+    ],
+)
+def test_invalid_section_product_settings_are_rejected(kwargs):
+    with pytest.raises(ValueError):
+        InversionSettings(**kwargs)
+
+
+def test_section_product_settings_do_not_invalidate_a_fit():
+    from mining_pipeline.core.ip.checkpoints import fingerprint
+
+    base = InversionSettings()
+    key = fingerprint(base, [np.zeros(2)])
+    for changed in (
+        replace(base, strip_depths_m=(25.0,)),
+        replace(base, resistivity_split_ohm_m=300.0),
+        replace(base, weakly_chargeable_fraction=0.3),
+        replace(base, chargeable_min_mv_v=5.0),
+    ):
+        assert fingerprint(changed, [np.zeros(2)]) == key
+    assert fingerprint(replace(base, data_loss="huber"), [np.zeros(2)]) != key

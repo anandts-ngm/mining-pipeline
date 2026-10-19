@@ -69,6 +69,18 @@ def _validate(settings, dimension):
         not math.isfinite(x) or x <= 0 for x in settings.regularization_lengths
     ):
         raise ValueError("regularization_lengths must contain one positive scale per dimension")
+    if not 0 < settings.weakly_chargeable_fraction < 1:
+        raise ValueError("weakly_chargeable_fraction must be between zero and one")
+    split = settings.resistivity_split_ohm_m
+    if split is not None and (isinstance(split, bool) or not math.isfinite(split) or split <= 0):
+        raise ValueError("resistivity_split_ohm_m must be finite and positive when declared")
+    depths = settings.strip_depths_m
+    if (
+        not depths
+        or any(not math.isfinite(depth) or depth <= 0 for depth in depths)
+        or len(set(depths)) != len(depths)
+    ):
+        raise ValueError("strip_depths_m must hold distinct finite positive depths")
 
 
 @dataclass(frozen=True)
@@ -116,9 +128,31 @@ class InversionSettings:
     #: Sensitivity-ensemble members solved at once, each in its own single-threaded process.
     #: Members are independent, so the result is the same whatever the count.
     ensemble_workers: int = 1
+    #: In the class section a cell is weakly chargeable from this fraction of the chargeable
+    #: threshold up to the threshold, and low (barren) below it.
+    weakly_chargeable_fraction: float = 0.5
+    #: Resistivity separating conductive from resistive chargeable cells in the class section.
+    #: Unset, it is derived from the lines inverted together: the area-weighted median
+    #: resistivity of their DC-constrained cells. An area declares it so runs of single lines
+    #: classify alike.
+    resistivity_split_ohm_m: float | None = None
+    #: Depths below surface at which each section is cut into plan-map strips.
+    strip_depths_m: tuple[float, ...] = (50.0, 100.0, 150.0, 200.0)
 
     def __post_init__(self):
         _validate(self, self.dimension)
+
+
+#: Settings that only shape products made from a fitted section, never the fit itself. A
+#: checkpointed fit does not depend on them, so changing one reuses the fit.
+PRODUCT_ONLY_SETTINGS = frozenset(
+    {
+        "chargeable_min_mv_v",
+        "weakly_chargeable_fraction",
+        "resistivity_split_ohm_m",
+        "strip_depths_m",
+    }
+)
 
 
 def section_settings(declared: Mapping[str, Any]) -> InversionSettings:

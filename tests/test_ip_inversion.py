@@ -251,6 +251,7 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
         "ip_inversion_line",
         "ip_chargeable_zone",
         "ip_model_cell",
+        "ip_depth_strip",
     }
     loaded = workflow.load_ip_inversion(out, "XV_Test")
     assert (
@@ -264,6 +265,77 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
     assert workflow.load_ip_inversion(out, "nobody") is None
     history = line.metadata["dc"]["history"]
     assert len(history["phi_d"]) == line.metadata["dc"]["iterations"] >= 1
+
+
+def test_each_section_carries_conductivity_scaled_quantities_and_a_class(inverted):
+    from mining_pipeline.core.ip.section_products import IP_CLASSES, doi_constrained
+
+    result, _out, _stations = inverted
+    line = result.lines[0]
+    cells = line.cells
+    np.testing.assert_allclose(
+        cells["normalized_chargeability_ms_m"],
+        cells["chargeability_mv_v"] / cells["resistivity_ohm_m"],
+    )
+    np.testing.assert_allclose(
+        cells["metal_factor"], 1000.0 * cells["normalized_chargeability_ms_m"]
+    )
+    derived = line.metadata["derived_quantities"]
+    assert derived["normalized_chargeability"]["unit"] == "mS/m"
+    assert "Slater" in derived["normalized_chargeability"]["reference"]
+    assert "Conventions differ" in derived["metal_factor"]["conventions"]
+
+    record = line.metadata["class_section"]
+    threshold = record["chargeable_threshold_mv_v"]
+    assert threshold == line.metadata["chargeable_zones"]["threshold_mv_v"]
+    assert record["weakly_chargeable_threshold_mv_v"] == pytest.approx(threshold / 2)
+    settings = InversionSettings()
+    # The split is the area-weighted median resistivity inside this run's resistivity DOI.
+    inside = doi_constrained(cells, settings.doi_threshold, quantities=("dc",))
+    values = cells.loc[inside, "resistivity_ohm_m"].to_numpy()
+    weights = cells.loc[inside, "cell_m"].to_numpy() ** 2
+    order = np.argsort(values)
+    cumulative = np.cumsum(weights[order])
+    expected = values[order][np.searchsorted(cumulative, cumulative[-1] / 2)]
+    split = record["resistivity_split_ohm_m"]
+    assert split == pytest.approx(expected) and record["resistivity_split_lines"] == ["T1"]
+    assert set(cells["ip_class"]) <= {key for key, _label in IP_CLASSES}
+    assert sum(record["cells"].values()) == len(cells)
+    constrained = doi_constrained(cells, settings.doi_threshold)
+    assert (cells.loc[~constrained, "ip_class"] == "unconstrained").all()
+    chargeable = constrained & (cells["chargeability_mv_v"] >= threshold)
+    assert (
+        cells.loc[chargeable & (cells["resistivity_ohm_m"] < split), "ip_class"]
+        == "chargeable_conductive"
+    ).all()
+
+
+def test_depth_strips_carry_the_cell_the_cut_passes_through(inverted):
+    import geopandas as gpd
+
+    result, _out, stations = inverted
+    cells = result.lines[0].cells
+    strips = gpd.read_file(result.geopackage, layer="ip_depth_strip")
+    assert strips.crs.to_epsg() == EPSG and set(strips.geom_type) == {"LineString"}
+    depth_core = result.lines[0].metadata["mesh"]["depth_m"]
+    assert set(strips["depth_m"]) == {d for d in (50.0, 100.0, 150.0, 200.0) if d < depth_core}
+    start, end = float(stations["station_m"].min()), float(stations["station_m"].max())
+    for _depth, strip in strips.groupby("depth_m"):
+        strip = strip.sort_values("along_from_m")
+        # The strips of one depth tile the line, end to end, without gaps or overlaps.
+        assert strip["along_from_m"].iloc[0] == pytest.approx(start)
+        assert strip["along_to_m"].iloc[-1] == pytest.approx(end)
+        np.testing.assert_allclose(strip["along_from_m"].iloc[1:], strip["along_to_m"].iloc[:-1])
+        for row in strip.itertuples():
+            # Each strip holds the values of one model cell that the cut passes through.
+            match = cells[
+                np.isclose(cells["chargeability_mv_v"], row.chargeability_mv_v)
+                & np.isclose(cells["resistivity_ohm_m"], row.resistivity_ohm_m)
+            ]
+            assert len(match) >= 1 and row.ip_class in set(match["ip_class"])
+            middle = (row.along_from_m + row.along_to_m) / 2
+            assert (np.abs(match["along_m"] - middle) <= match["cell_m"] / 2 + 1e-6).any()
+            assert row.geometry.length == pytest.approx(row.along_to_m - row.along_from_m)
 
 
 def test_sheets_and_project_layers_read_the_inversion(inverted):
@@ -282,14 +354,41 @@ def test_sheets_and_project_layers_read_the_inversion(inverted):
     assert qc.ip_inversion_pages(None, "s", 1) == []
 
     layers = magnetic_products._ip_inversion_qgis_layers(out / "p.qgz", out, "XV_Test")
+    sections = [layer for layer in layers if layer.group == magnetic_products.IP_INVERSION_GROUP]
+    strips = [layer for layer in layers if layer.group == magnetic_products.IP_STRIP_GROUP]
+    assert len(sections) + len(strips) == len(layers)
     # Named per line, so the layer panel says which line a section belongs to.
-    assert [layer.name for layer in layers] == [
+    assert [layer.name for layer in sections] == [
         "T1 - inverted IP line (fit)",
         "T1 - chargeable zone (inverted; inspect DOI support)",
         "T1 - IP model cell (resistivity, chargeability, DOI)",
     ]
-    assert all(layer.subset_string == "\"line_id\" = 'T1'" for layer in layers)
-    assert all(layer.group == magnetic_products.IP_INVERSION_GROUP for layer in layers)
+    assert all(layer.subset_string == "\"line_id\" = 'T1'" for layer in sections)
+    assert "NC [%" in sections[2].map_tip and 'class [% "ip_class" %]' in sections[2].map_tip
+    # The strips are plan maps: one depth per map, the class first, then each value ramp.
+    assert [layer.name for layer in strips[:5]] == [
+        "IP 50 m below surface - resistivity-chargeability class",
+        "IP 50 m below surface - chargeability (mV/V)",
+        "IP 50 m below surface - resistivity (ohm m)",
+        "IP 50 m below surface - normalized chargeability (mS/m)",
+        "IP 50 m below surface - metal factor (1000 (mV/V)/(ohm m))",
+    ]
+    assert {layer.subset_string for layer in strips} == {'"depth_m" = 50', '"depth_m" = 100'}
+    assert [layer.name for layer in strips if layer.visible] == [
+        "IP 100 m below surface - resistivity-chargeability class"
+    ]
+    class_style = strips[0].renderer_qml
+    assert class_style is not None and 'attr="ip_class"' in class_style
+    assert 'value="chargeable_conductive"' in class_style and "189,59,89" in class_style
+    resistivity_style = strips[2].renderer_qml
+    assert resistivity_style is not None and "graduatedSymbol" in resistivity_style
+    from mining_pipeline.products import qgis_project
+
+    project = qgis_project.write_layered_qgz(
+        out / "p.qgz", epsg=EPSG, title="IP", layers=list(layers)
+    )
+    written = {layer["name"] for layer in qgis_project.read_qgz_layers(project)}
+    assert {layer.name for layer in layers} <= written
     assert magnetic_products._ip_inversion_qgis_layers(out / "p.qgz", out / "none", "x") == ()
 
 

@@ -780,6 +780,7 @@ DELIVERED_GROUP = "Delivered interpretation"
 EULER_GROUP = "Euler depth solutions (independent of the inversion)"
 SECTIONS_GROUP = "Model sections"
 IP_INVERSION_GROUP = "IP inversion (SimPEG 2.5-D, pipeline)"
+IP_STRIP_GROUP = "IP depth strips (2.5-D sections, plan view)"
 GEOMODEL_GROUP = "Geological model (GemPy, pipeline)"
 DRILL_HOLES_GROUP = "Drill holes"
 
@@ -999,19 +1000,171 @@ def _ip_inversion_qgis_layers_in_collection(project_path, scope, prefix):
                 'up to [% round("chargeability_max_mv_v", 1) %] mV/V, resistivity ~[% round("resistivity_median_ohm_m") %] ohm-m; DOI support [% "doi_support" %]'
             ),
         ),
-        ip_inversion.CELL_LAYER: _per_line_style(
+        ip_inversion.CELL_LAYER: lambda entry, produced: _per_line_style(
             package,
             "IP model cell (resistivity, chargeability, DOI)",
             symbol=qgis_project.point_symbol("60,20,140,160", 1.0),
             map_tip=(
                 '[% "line_id" %] chainage [% round("along_m") %] m, depth [% round("depth_m") %] m: '
-                '[% round("resistivity_ohm_m") %] ohm-m, [% round("chargeability_mv_v", 1) %] mV/V, DOI [% round("doi_index", 2) %]'
+                '[% round("resistivity_ohm_m") %] ohm-m, [% round("chargeability_mv_v", 1) %] mV/V'
+                + _derived_tip(package, ip_inversion.CELL_LAYER)
+                + ', DOI [% round("doi_index", 2) %]'
             ),
             visible=False,
-        ),
+        )(entry, produced),
     }
+    per_line = tuple(styles)
+    styles[ip_inversion.STRIP_LAYER] = lambda entry, produced: _ip_strip_style(
+        package, ip_inversion.STRIP_LAYER
+    )(entry, produced)
     pairs = _package_entries(project_path, package, IP_INVERSION_GROUP, styles)
-    return _by_line(pairs, tuple(styles))
+    return _by_line(pairs, per_line)
+
+
+def _derived_tip(package: Path, layer_name: str) -> str:
+    """Map-tip text for the conductivity-scaled fields and the class, where the layer has them."""
+
+    fields = set(vector_io.layer_info(package, layer_name).fields)
+    parts = []
+    if "normalized_chargeability_ms_m" in fields:
+        parts.append('NC [% round("normalized_chargeability_ms_m", 4) %] mS/m')
+    if "metal_factor" in fields:
+        parts.append('MF [% round("metal_factor", 1) %]')
+    if "ip_class" in fields:
+        parts.append('class [% "ip_class" %]')
+    return "".join(f", {part}" for part in parts)
+
+
+#: Strip quantities drawn on a value ramp: field, colour-scheme quantity, unit, layer label and
+#: legend decimals.
+_STRIP_QUANTITIES = (
+    ("chargeability_mv_v", "chargeability", "mV/V", "chargeability", 1),
+    ("resistivity_ohm_m", "resistivity_ohm_m", "ohm m", "resistivity", 0),
+    (
+        "normalized_chargeability_ms_m",
+        "normalized_chargeability_ms_m",
+        "mS/m",
+        "normalized chargeability",
+        4,
+    ),
+    ("metal_factor", "metal_factor", "1000 (mV/V)/(ohm m)", "metal factor", 1),
+)
+
+
+def _scaled_line_qml(field: str, values, quantity: str, unit: str, decimals: int) -> str:
+    """A graduated line renderer on the shared scheme's scale for ``quantity``.
+
+    Classes span the scale's display limits evenly in its normalization (logarithmic for
+    resistivity and the conductivity-scaled quantities), and the outer classes reach the data's
+    extremes so a value beyond the stretch saturates rather than vanishing.
+    """
+
+    scale = color_ramps.resolve_scale(color_ramps.quantity_style(quantity, unit=unit), values)
+    if scale.normalization == "log":
+        edges = np.geomspace(scale.minimum, scale.maximum, 15)
+        midpoints = np.sqrt(edges[:-1] * edges[1:])
+    else:
+        edges = np.linspace(scale.minimum, scale.maximum, 15)
+        midpoints = (edges[:-1] + edges[1:]) / 2.0
+    finite = np.asarray(values, dtype=float)
+    finite = finite[np.isfinite(finite)]
+    if scale.normalization == "log":
+        finite = finite[finite > 0]
+    if finite.size:
+        edges[0] = min(edges[0], float(finite.min()))
+        edges[-1] = max(edges[-1], float(finite.max()))
+    symbols = []
+    for position in np.ma.getdata(color_ramps.normalize(midpoints, scale)):
+        red, green, blue = color_ramps.sample(scale.palette, float(position))
+        symbols.append(
+            qgis_project.line_symbol(
+                f"{round(red * 255)},{round(green * 255)},{round(blue * 255)},255", 1.4
+            )
+        )
+    return qgis_project.graduated_qml(
+        field, edges.tolist(), symbols, geometry_type=1, label_precision=decimals
+    )
+
+
+def _ip_class_qml() -> str:
+    from mining_pipeline.core.ip.section_products import CLASS_FIELD, IP_CLASSES
+
+    return qgis_project.categorized_qml(
+        CLASS_FIELD,
+        [
+            (
+                key,
+                label,
+                qgis_project.line_symbol(
+                    _rgb_text(color_ramps.hex_to_rgb(color_ramps.IP_CLASS_COLOURS[key])) + ",255",
+                    1.6,
+                ),
+            )
+            for key, label in IP_CLASSES
+        ],
+        geometry_type=1,
+    )
+
+
+def _ip_strip_style(package: Path, layer_name: str, *, shown_depth_m: float = 100.0):
+    """The depth strips as plan maps, one depth at a time: the class, then each value ramp.
+
+    Every depth of a quantity shares one scale pooled over all depths and lines, so a colour
+    means the same value on every map. The class map nearest ``shown_depth_m`` opens ticked.
+    """
+
+    frame = vector_io.read_attributes(package, layer_name)
+    depths = sorted({float(value) for value in frame["depth_m"]}) if len(frame) else []
+    shown = min(depths, key=lambda depth: abs(depth - shown_depth_m)) if depths else None
+    tip = (
+        '[% "line_id" %] [% "depth_m" %] m below surface, chainage [% round("along_from_m") %]-'
+        '[% round("along_to_m") %] m: [% round("chargeability_mv_v", 1) %] mV/V, '
+        '[% round("resistivity_ohm_m") %] ohm-m, NC [% round("normalized_chargeability_ms_m", 4) %] '
+        'mS/m, MF [% round("metal_factor", 1) %], class [% "ip_class" %], IP DOI '
+        '[% round("doi_index", 2) %]'
+    )
+    ramps = [
+        (
+            label,
+            unit,
+            _scaled_line_qml(field, frame[field].to_numpy(float), quantity, unit, decimals),
+        )
+        for field, quantity, unit, label, decimals in _STRIP_QUANTITIES
+        if field in frame
+    ]
+
+    def style(entry, _produced):
+        entries = []
+        for depth in depths:
+            common = {
+                "group": IP_STRIP_GROUP,
+                "subset_string": f'"depth_m" = {depth:g}',
+                "read_only": True,
+                "map_tip": tip,
+                "symbol": None,
+            }
+            entries.append(
+                replace(
+                    entry,
+                    name=f"IP {depth:g} m below surface - resistivity-chargeability class",
+                    renderer_qml=_ip_class_qml(),
+                    visible=depth == shown,
+                    **common,
+                )
+            )
+            entries.extend(
+                replace(
+                    entry,
+                    name=f"IP {depth:g} m below surface - {label} ({unit})",
+                    renderer_qml=qml,
+                    visible=False,
+                    **common,
+                )
+                for label, unit, qml in ramps
+            )
+        return entries
+
+    return style
 
 
 IP_3D_GROUP = "IP inversion 3-D (SimPEG joint octree, pipeline)"
