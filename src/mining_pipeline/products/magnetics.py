@@ -84,6 +84,7 @@ def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
             if name == "first_vertical_derivative"
             else "",
             "dem_vertical_offset_m": str(state.metrics.get("dem_vertical_offset_m", 0.0)),
+            **microlevel_tags(state.metrics),
         }
         if name in _RTP_GRIDS and state.metrics.get("rtp_field_basis"):
             tags.update(
@@ -103,6 +104,18 @@ def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
             )
         )
     return tuple(outputs)
+
+
+def microlevel_tags(metrics, *, prefix: str = "") -> dict[str, str]:
+    """Which lines the gridded field was microlevelled on, and the caveat when all were."""
+
+    tags = {
+        f"{prefix}microlevelling": str(metrics.get("microlevel_scope", "none")),
+        f"{prefix}microlevelled_lines": str(metrics.get("level_microlevelled_lines", "")),
+    }
+    if metrics.get("microlevel_warning"):
+        tags[f"{prefix}microlevel_warning"] = str(metrics["microlevel_warning"])
+    return tags
 
 
 def write_ground_rasters(output_dir, prefix, epsg, ground, settings):

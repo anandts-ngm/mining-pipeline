@@ -793,6 +793,7 @@ def overlap_ties(
     radius_m: float,
     height_tolerance_m: float,
     min_line_pairs: int,
+    min_reading_pairs: int = 1,
 ) -> NetworkOverlap:
     """Where the parts of each block's crossover network overlap, and their level difference.
 
@@ -802,17 +803,19 @@ def overlap_ties(
     earlier within ``radius_m`` and ``height_tolerance_m``, by the survey-overlap pairing
     (:func:`interpretation.overlap_pairs`). Readings along one pair of lines share that pair's
     level errors, so each pair of lines is one tie, as one crossover is, and its residual is the
-    median difference of its readings.
+    median difference of its readings. A line pair with fewer than ``min_reading_pairs`` reading
+    pairs touches the other part at a point or two, and one reading beside an anomaly would then
+    stand for the whole pair; it is set aside and counted in ``line_pairs_set_aside``.
 
-    ``ties`` has one row per line pair: ``block_id``, ``part_a`` and ``part_b``, ``line_a`` (in
+    ``ties`` has one row per counted line pair: ``block_id``, ``part_a`` and ``part_b``, ``line_a`` (in
     ``part_a``) and ``line_b``, ``pairs``, ``residual_nt`` (``line_a`` less ``line_b``), the
     median horizontal ``distance_m`` and absolute ``height_separation_m``, the median midpoint
     and ``noise_uncertainty_nt``, the two readings' sensor noise combined. ``joins`` has one
     record per pair of parts that overlap: ``offset_nt``, the median of its ties' residuals
     (part ``a`` less part ``b``); ``spread_nt``, their scaled median absolute deviation;
-    ``standard_error_nt`` of the median from that spread; the reading pairs' gain fit
+    ``standard_error_nt`` of the median from that spread; the counted reading pairs' gain fit
     (:func:`interpretation.pair_agreement`); and ``sufficient``, whether it holds at least
-    ``min_line_pairs`` line pairs and :data:`MIN_OVERLAP_READING_PAIRS` reading pairs.
+    ``min_line_pairs`` counted line pairs and :data:`MIN_OVERLAP_READING_PAIRS` reading pairs.
     """
 
     import pandas as pd
@@ -876,15 +879,27 @@ def overlap_ties(
                 .reset_index()
             )
             line_pairs["noise_uncertainty_nt"] = np.sqrt(line_pairs.pop("noise_sq"))
+            counted = line_pairs["pairs"].ge(min_reading_pairs).to_numpy()
+            set_aside = line_pairs.loc[~counted]
+            line_pairs = line_pairs.loc[counted]
+            kept = frame.set_index(["line_a", "line_b"]).index.isin(
+                list(zip(line_pairs["line_a"], line_pairs["line_b"], strict=True))
+            )
             rows.extend(
                 {"block_id": block, "part_a": first_number, "part_b": second_number, **record}
                 for record in line_pairs.to_dict("records")
             )
             residuals = line_pairs["residual_nt"].to_numpy(float)
-            offset = float(np.median(residuals))
-            spread = 1.4826 * float(np.median(np.abs(residuals - offset)))
+            offset = float(np.median(residuals)) if residuals.size else float("nan")
+            spread = (
+                1.4826 * float(np.median(np.abs(residuals - offset)))
+                if residuals.size
+                else float("nan")
+            )
             agreement = pair_agreement(
-                pairs["second_nt"], pairs["first_nt"], min_pairs=MIN_OVERLAP_READING_PAIRS
+                frame.loc[kept, "second_nt"],
+                frame.loc[kept, "first_nt"],
+                min_pairs=MIN_OVERLAP_READING_PAIRS,
             )
             joins.append(
                 {
@@ -892,19 +907,21 @@ def overlap_ties(
                     "part_a": first_number,
                     "part_b": second_number,
                     "line_pairs": len(line_pairs),
-                    "pairs": len(pairs),
+                    "pairs": int(kept.sum()),
+                    "line_pairs_set_aside": len(set_aside),
+                    "pairs_set_aside": int(set_aside["pairs"].sum()),
                     "offset_nt": offset,
                     "spread_nt": spread,
                     "standard_error_nt": _MEDIAN_STANDARD_ERROR
                     * spread
-                    / math.sqrt(len(residuals)),
+                    / math.sqrt(max(len(residuals), 1)),
                     "reading_median_nt": None
                     if agreement is None
                     else agreement.median_difference_nt,
                     "gain": None if agreement is None else agreement.gain,
                     "prefers_gain": bool(agreement is not None and agreement.prefers_gain),
                     "sufficient": len(line_pairs) >= min_line_pairs
-                    and len(pairs) >= MIN_OVERLAP_READING_PAIRS,
+                    and int(kept.sum()) >= MIN_OVERLAP_READING_PAIRS,
                 }
             )
     return NetworkOverlap(parts=parts, ties=pd.DataFrame(rows, columns=columns), joins=joins)
@@ -1008,7 +1025,9 @@ def accept_overlap_ties(
         own = ties.loc[ties["part_a"].eq(join["part_a"]) & ties["part_b"].eq(join["part_b"])]
         uncertainty = rms(own["uncertainty_nt"])
         standard_error = (
-            _MEDIAN_STANDARD_ERROR * max(join["spread_nt"], uncertainty) / math.sqrt(len(own))
+            _MEDIAN_STANDARD_ERROR
+            * max(join["spread_nt"], uncertainty)
+            / math.sqrt(max(len(own), 1))
         )
         record = {
             **join,
@@ -1039,8 +1058,16 @@ MICROLEVEL_METHOD = (
     f"directional decorrugation of the gridded field (Minty 1991): Butterworth order "
     f"{DECORRUGATION_ORDER}, high-pass across the lines at {DECORRUGATION_ACROSS_LINE_SPACINGS:g} "
     f"line spacings and low-pass along them at {DECORRUGATION_ALONG_LINE_SPACINGS:g}; the "
-    "corrugation in each reading's cell is subtracted from the lines no tie crosses only, "
-    "limited in amplitude, and the field regridded"
+    "corrugation in each reading's cell is subtracted from the lines no tie crosses (every "
+    "production line when microlevel_all_lines is set), in passes with a regrid after each "
+    "until a line's median change falls below microlevel_convergence_nt or the pass limit, "
+    "the accumulated correction limited in amplitude"
+)
+#: The caveat every product carries when all lines, tied ones included, are microlevelled.
+MICROLEVEL_ALL_LINES_WARNING = (
+    "every production line is microlevelled (opt-in microlevel_all_lines): the decorrugation "
+    "removes anything narrow across the lines and long along them, so real geology parallel "
+    "to the flight lines can be suppressed"
 )
 
 
@@ -1082,15 +1109,17 @@ def decorrugation_noise(grid, spacing_m: float, *, azimuth_deg: float, line_spac
     return np.where(finite, noise, np.nan)
 
 
-def microlevel_lines(observations, noise, transform, *, line_ids, limit_nt: float):
-    """Remove the gridded corrugation (:func:`decorrugation_noise`) from the lines named.
+def microlevel_pass(
+    observations, noise, transform, *, line_ids, limit_nt: float, min_change_nt: float = 0.0
+):
+    """One microlevelling pass: remove the gridded corrugation (:func:`decorrugation_noise`).
 
-    Each reading of ``line_ids`` gives up the corrugation in its grid cell, limited to
-    ``limit_nt`` either way so a line-parallel anomaly cannot be removed beyond that; every
-    other reading is left exactly as it was. The correction is ``microlevel_nt`` on the
-    readings, subtracted from ``levelled_nt``. Returns ``(observations, records)``, one record
-    per line: ``microlevel_nt`` (the median removed), ``microlevel_max_abs_nt`` and
-    ``microlevel_limited_fraction``, the share of its readings held at the limit.
+    Each reading of ``line_ids`` gives up the corrugation in its grid cell. The correction
+    accumulates over passes in ``microlevel_nt``, subtracted from ``levelled_nt``, and is held
+    within ``limit_nt`` either way, so a line-parallel anomaly cannot be removed beyond that.
+    A line whose median change in this pass would be below ``min_change_nt`` has converged and
+    is left as it is, and every reading of another line is left exactly as it was. Returns
+    ``(observations, changes)``: the median change of each line corrected in this pass.
     """
 
     from mining_pipeline.core.magnetics.anomalies import grid_values_at
@@ -1098,34 +1127,68 @@ def microlevel_lines(observations, noise, transform, *, line_ids, limit_nt: floa
     result = observations.copy()
     if "microlevel_nt" not in result:
         result["microlevel_nt"] = 0.0
-    names = {str(line) for line in line_ids}
-    chosen = result["line_id"].astype(str).isin(names).to_numpy()
+    line_of = result["line_id"].astype(str).to_numpy()
+    names = sorted({str(line) for line in line_ids})
+    chosen = np.isin(line_of, names)
     sampled = grid_values_at(
         noise,
         transform,
         result["easting_m"].to_numpy(float)[chosen],
         result["northing_m"].to_numpy(float)[chosen],
     )
-    correction = np.clip(np.nan_to_num(sampled, nan=0.0), -limit_nt, limit_nt)
-    limited = np.abs(np.nan_to_num(sampled, nan=0.0)) > limit_nt
-    result.loc[chosen, "microlevel_nt"] = correction
-    result.loc[chosen, "levelled_nt"] = result.loc[chosen, "levelled_nt"] - correction
-    selected = result["line_id"].astype(str).to_numpy()[chosen]
-    records = []
-    for line in sorted(names):
+    total = result["microlevel_nt"].to_numpy(float).copy()
+    levelled = result["levelled_nt"].to_numpy(float).copy()
+    before = total[chosen]
+    after = np.clip(before + np.nan_to_num(sampled, nan=0.0), -limit_nt, limit_nt)
+    step = after - before
+    selected = line_of[chosen]
+    applied = np.zeros(selected.size, dtype=bool)
+    changes: dict[str, float] = {}
+    for line in names:
         own = selected == line
         if not own.any():
+            continue
+        change = float(np.median(step[own]))
+        if abs(change) < min_change_nt:
+            continue
+        changes[line] = change
+        applied |= own
+    positions = np.flatnonzero(chosen)[applied]
+    total[positions] = after[applied]
+    levelled[positions] -= step[applied]
+    result["microlevel_nt"] = total
+    result["levelled_nt"] = levelled
+    return result, changes
+
+
+def microlevel_summary(observations, line_ids, *, limit_nt: float) -> list[dict]:
+    """Per line of ``line_ids``, the correction microlevelling left on its readings.
+
+    ``microlevel_nt`` is the median correction, ``microlevel_max_abs_nt`` the largest, and
+    ``microlevel_limited_fraction`` the share of readings held at ``limit_nt``.
+    """
+
+    line_of = observations["line_id"].astype(str).to_numpy()
+    total = (
+        observations["microlevel_nt"].to_numpy(float)
+        if "microlevel_nt" in observations
+        else np.zeros(len(observations))
+    )
+    records = []
+    for line in sorted({str(line) for line in line_ids}):
+        own = total[line_of == line]
+        if not own.size:
             continue
         records.append(
             {
                 "line_id": line,
-                "readings": int(own.sum()),
-                "microlevel_nt": float(np.median(correction[own])),
-                "microlevel_max_abs_nt": float(np.max(np.abs(correction[own]))),
-                "microlevel_limited_fraction": float(np.mean(limited[own])),
+                "readings": int(own.size),
+                "microlevel_nt": float(np.median(own)),
+                "microlevel_max_abs_nt": float(np.max(np.abs(own))),
+                "microlevel_limited_fraction": float(np.mean(np.abs(own) >= limit_nt - 1e-9)),
             }
         )
-    return result, records
+    return records
 
 
 def correct_crossover_residuals(crossovers, base, compensation_paths, settings):

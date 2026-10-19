@@ -387,24 +387,21 @@ def process_campaign(
             terrain_of=grid_terrain,
         )
 
-    grids, transform, cv_rows, grid_metrics, grid_surface = grid(observations)
-    observations, level_offsets, overlap, microlevelled, regrid = _refine_levelling(
-        observations,
-        crossovers,
-        level_offsets,
-        overlap,
-        lines,
-        coverage,
-        grids=grids,
-        transform=transform,
-        settings=settings,
-    )
-    if regrid:
-        first_field = grids["residual_tmi"]
-        grids, transform, cv_rows, grid_metrics, grid_surface = grid(observations)
-        state.metrics.update(
-            _regrid_change(first_field, grids["residual_tmi"], transform, observations)
+    observations, level_offsets, overlap, gridded, microlevelled, regrid_metrics = (
+        _refine_levelling(
+            observations,
+            crossovers,
+            level_offsets,
+            overlap,
+            lines,
+            coverage,
+            gridded=grid(observations),
+            settings=settings,
+            regrid=grid,
         )
+    )
+    grids, transform, cv_rows, grid_metrics, grid_surface = gridded
+    state.metrics.update(regrid_metrics)
     state.metrics.update(grid_metrics)
     state.checks["rtp_assumption_supported"] = induced_magnetization_supported
     crossovers, lines, coverage, level_notes = _accept_levelling(
@@ -552,6 +549,7 @@ def process_campaign(
             merged, observations, ground_observations, settings
         )
         merged["metrics"].update(merged_grid_metrics)
+        merged["metrics"].update(products.microlevel_tags(state.metrics, prefix="merged_"))
         merged_rasters = magnetic_maps.write_merged_rasters(
             output_dir, data_prefix, target_epsg, merged, merged_grids
         )
@@ -1851,48 +1849,47 @@ def _join_network_parts(observations, crossovers, offsets, lines, settings):
         radius_m=settings.overlap_tie_radius_m,
         height_tolerance_m=settings.crossover_height_tolerance_m,
         min_line_pairs=settings.overlap_tie_min_line_pairs,
+        min_reading_pairs=settings.overlap_tie_min_reading_pairs,
     )
     return corrections.join_parts(observations, offsets, overlap, accepted_only=False)
 
 
 def _refine_levelling(
-    observations, crossovers, offsets, overlap, lines, coverage, *, grids, transform, settings
+    observations, crossovers, offsets, overlap, lines, coverage, *, gridded, settings, regrid
 ):
-    """Accept or undo the overlap joins, and microlevel the untied lines, from the first grid.
+    """Accept or undo the overlap joins and microlevel lines, once the field is gridded.
 
-    A join's ties are judged with the gradients of the grid it was applied to
-    (:func:`corrections.accept_overlap_ties`), against the tolerance the block's crossover
-    misfit is held to on the same grid; a join not accepted is undone, and each of its parts
-    keeps its own level.
+    ``gridded`` is :func:`interpretation.build_interpretation_grids`'s result for
+    ``observations``, and ``regrid`` grids changed readings again. A join's ties are judged
+    with the gradients of the grid it was applied to (:func:`corrections.accept_overlap_ties`),
+    against the tolerance the block's crossover misfit is held to on the same grid; a join not
+    accepted is undone, each of its parts keeping its own level, and the field is regridded.
+    Lines are then microlevelled (:func:`_microlevel`).
 
-    A production line no tie crosses keeps the level it was flown at, and shows as a stripe
-    when that level differs from its tied neighbours'. Where the block's levelling passed, the
-    grid's line-parallel corrugation (:func:`corrections.decorrugation_noise`) is removed from
-    the readings of those lines and of no other (:func:`corrections.microlevel_lines`). A block
-    whose levelling failed, or that no tie crosses, has no tied neighbour to bring a line to.
-    The corrugation is taken from the first grid even where a join is then undone: the step a
-    join leaves runs across the lines, which the filter does not pass.
-
-    Returns ``(observations, offsets, overlap, microlevelled, regrid)``: ``microlevelled`` holds
-    one record per microlevelled line, and ``regrid`` says whether the readings changed.
+    Returns ``(observations, offsets, overlap, gridded, microlevelled, metrics)``:
+    ``microlevelled`` holds one record per microlevelled line, and ``metrics`` how far the
+    final grid moved from the first under the readings microlevelling left alone.
     """
 
     observations = observations.copy()
     observations["microlevel_nt"] = 0.0
-    if not offsets:
-        return observations, offsets, overlap, [], False
+    first_field = gridded[0]["residual_tmi"]
     factor = float(settings.crossover_uncertainty_factor)
-    evidence = _levelling_evidence(crossovers)
-    evidence = corrections.add_height_uncertainty(
-        evidence,
-        anomalies.grid_values_at(
-            grids["first_vertical_derivative"], transform, evidence.geometry.x, evidence.geometry.y
-        ),
-    )
-    evidence["residual_after_nt"] = corrections.crossover_residuals_after(evidence, offsets)
+    evidence = _levelling_evidence(crossovers) if offsets else crossovers.iloc[:0]
+    if not evidence.empty:
+        evidence = corrections.add_height_uncertainty(
+            evidence,
+            anomalies.grid_values_at(
+                gridded[0]["first_vertical_derivative"],
+                gridded[1],
+                evidence.geometry.x,
+                evidence.geometry.y,
+            ),
+        )
+        evidence["residual_after_nt"] = corrections.crossover_residuals_after(evidence, offsets)
     _status, blocks = corrections.levelling_verdicts(evidence, lines, uncertainty_factor=factor)
-    regrid = False
     if overlap is not None and overlap.joins:
+        grids, transform = gridded[0], gridded[1]
 
         def gradient(name):
             return anomalies.grid_values_at(
@@ -1910,44 +1907,145 @@ def _refine_levelling(
             observations, offsets, overlap = corrections.join_parts(
                 observations, offsets, overlap, accepted_only=True
             )
-            regrid = True
-    microlevelled: list[dict] = []
-    if not settings.microlevel_untied_lines:
-        return observations, offsets, overlap, microlevelled, regrid
-    spacing = (
-        {
-            str(block_id): float(value)
-            for block_id, value in zip(
-                coverage["block_id"], coverage["line_spacing_m"], strict=True
-            )
-        }
-        if "line_spacing_m" in coverage
-        else {}
+            gridded = regrid(observations)
+    observations, gridded, microlevelled = _microlevel(
+        observations, lines, coverage, blocks, gridded, settings=settings, regrid=regrid
     )
+    final_field = gridded[0]["residual_tmi"]
+    metrics = (
+        {}
+        if final_field is first_field
+        else _regrid_change(first_field, final_field, gridded[1], observations)
+    )
+    return observations, offsets, overlap, gridded, microlevelled, metrics
+
+
+def _microlevel_targets(lines, coverage, blocks, settings) -> list[dict]:
+    """The lines of each block to microlevel, with the block's line direction and spacing.
+
+    Untied production lines are chosen in a block whose levelling passed: a block whose
+    levelling failed, or that no tie crosses, has no tied neighbour to bring a line to. With
+    ``microlevel_all_lines`` every production line of every block is chosen. The filter needs
+    parallel flight lines a measured spacing apart, so all-valid surveys are not microlevelled.
+    """
+
+    if settings.survey_selection != "production_lines" or "line_spacing_m" not in coverage:
+        return []
+    spacing = {
+        str(block_id): float(value)
+        for block_id, value in zip(coverage["block_id"], coverage["line_spacing_m"], strict=True)
+    }
+    passed = {corrections.LEVEL_ACCEPTED, corrections.LEVEL_PARTLY_ACCEPTED}
+    targets = []
     for block in blocks:
         own = lines.loc[lines["block_id"].astype(str).eq(block["block_id"])]
         production = own.loc[own["line_role"].eq("production")] if "line_role" in own else own
-        untied = sorted(set(block["untied_lines"]) & set(production["line_id"].astype(str)))
         line_spacing = spacing.get(block["block_id"], float("nan"))
-        if (
-            not untied
-            or block["verdict"]
-            not in {corrections.LEVEL_ACCEPTED, corrections.LEVEL_PARTLY_ACCEPTED}
-            or not np.isfinite(line_spacing)
-        ):
+        if production.empty or not np.isfinite(line_spacing):
+            continue
+        identifiers = set(production["line_id"].astype(str))
+        untied = set(block["untied_lines"]) & identifiers
+        if settings.microlevel_all_lines:
+            chosen = identifiers
+        elif settings.microlevel_untied_lines and block["verdict"] in passed:
+            chosen = untied
+        else:
+            continue
+        if chosen:
+            targets.append(
+                {
+                    "block_id": block["block_id"],
+                    "lines": sorted(chosen),
+                    "untied": untied,
+                    "azimuth_deg": qaqc.dominant_axis(production),
+                    "line_spacing_m": line_spacing,
+                }
+            )
+    return targets
+
+
+def _microlevel(observations, lines, coverage, blocks, gridded, *, settings, regrid):
+    """Microlevel lines in passes until each has converged or the pass limit is reached.
+
+    A production line no tie crosses keeps the level it was flown at, and shows as a stripe
+    when that level differs from its tied neighbours'. Each pass removes the grid's
+    line-parallel corrugation (:func:`corrections.decorrugation_noise`) from the chosen lines
+    (:func:`_microlevel_targets`) and from no others (:func:`corrections.microlevel_pass`), and
+    the field is regridded. One pass removes only part of a line's level error, because the
+    equivalent-source grid spreads a single line's offset over about two line spacings and the
+    across-line high-pass keeps only its narrow part; the next pass finds part of the rest. A
+    line stops once its median change falls below ``microlevel_convergence_nt``, and no line
+    takes more than ``microlevel_max_passes`` passes or more than ``microlevel_limit_nt`` in all.
+
+    Returns ``(observations, gridded, records)``, one record per line corrected: its block and
+    scope (``untied``, or ``all`` for a tied line under ``microlevel_all_lines``), the summary
+    of :func:`corrections.microlevel_summary`, the passes it took with each pass's median
+    change, and the median corrugation left on it in the final grid.
+    """
+
+    targets = _microlevel_targets(lines, coverage, blocks, settings)
+    history: dict[str, list[float]] = {line: [] for target in targets for line in target["lines"]}
+    active = set(history)
+    for _pass in range(settings.microlevel_max_passes if targets else 0):
+        grids, transform = gridded[0], gridded[1]
+        corrected = False
+        for target in targets:
+            chosen = [line for line in target["lines"] if line in active]
+            if not chosen:
+                continue
+            noise = corrections.decorrugation_noise(
+                grids["residual_tmi"],
+                settings.grid_spacing_m,
+                azimuth_deg=target["azimuth_deg"],
+                line_spacing_m=target["line_spacing_m"],
+            )
+            observations, changes = corrections.microlevel_pass(
+                observations,
+                noise,
+                transform,
+                line_ids=chosen,
+                limit_nt=settings.microlevel_limit_nt,
+                min_change_nt=settings.microlevel_convergence_nt,
+            )
+            for line in chosen:
+                if line in changes:
+                    history[line].append(changes[line])
+                else:
+                    active.discard(line)
+            corrected = corrected or bool(changes)
+        if not corrected:
+            break
+        gridded = regrid(observations)
+    records = []
+    for target in targets:
+        done = [line for line in target["lines"] if history[line]]
+        if not done:
             continue
         noise = corrections.decorrugation_noise(
-            grids["residual_tmi"],
+            gridded[0]["residual_tmi"],
             settings.grid_spacing_m,
-            azimuth_deg=qaqc.dominant_axis(production),
-            line_spacing_m=line_spacing,
+            azimuth_deg=target["azimuth_deg"],
+            line_spacing_m=target["line_spacing_m"],
         )
-        observations, records = corrections.microlevel_lines(
-            observations, noise, transform, line_ids=untied, limit_nt=settings.microlevel_limit_nt
-        )
-        microlevelled.extend({"block_id": block["block_id"], **record} for record in records)
-        regrid = regrid or bool(records)
-    return observations, offsets, overlap, microlevelled, regrid
+        for record in corrections.microlevel_summary(
+            observations, done, limit_nt=settings.microlevel_limit_nt
+        ):
+            line = record["line_id"]
+            own = observations.loc[observations["line_id"].astype(str).eq(line)]
+            left = anomalies.grid_values_at(noise, gridded[1], own["easting_m"], own["northing_m"])
+            records.append(
+                {
+                    "block_id": target["block_id"],
+                    "scope": "untied" if line in target["untied"] else "all",
+                    **record,
+                    "microlevel_passes": len(history[line]),
+                    "microlevel_pass_nt": history[line],
+                    "microlevel_remaining_nt": float(np.nanmedian(left))
+                    if np.isfinite(left).any()
+                    else float("nan"),
+                }
+            )
+    return observations, gridded, records
 
 
 def _regrid_change(before, after, transform, observations) -> dict[str, float]:
@@ -2066,10 +2164,27 @@ def _accept_levelling(
     ]
     micro = {record["line_id"]: record for record in microlevelled}
     lines["microlevelled"] = identifiers.isin(micro).to_numpy()
-    for column in ("microlevel_nt", "microlevel_max_abs_nt", "microlevel_limited_fraction"):
+    lines["microlevel_scope"] = [
+        micro[line]["scope"] if line in micro else "" for line in identifiers
+    ]
+    for column in (
+        "microlevel_nt",
+        "microlevel_max_abs_nt",
+        "microlevel_limited_fraction",
+        "microlevel_remaining_nt",
+    ):
         lines[column] = [
             float(micro[line][column]) if line in micro else float("nan") for line in identifiers
         ]
+    lines["microlevel_passes"] = [
+        int(micro[line]["microlevel_passes"]) if line in micro else 0 for line in identifiers
+    ]
+    lines["microlevel_pass_nt"] = [
+        ", ".join(f"{value:+.2f}" for value in micro[line]["microlevel_pass_nt"])
+        if line in micro
+        else ""
+        for line in identifiers
+    ]
     by_block = {block["block_id"]: block for block in blocks}
     coverage = coverage.copy()
     records = [by_block.get(str(block_id), {}) for block_id in coverage["block_id"]]
@@ -2088,7 +2203,12 @@ def _accept_levelling(
         ", ".join(
             f"{line['line_id']} {line['microlevel_nt']:+.2f} nT"
             for line in record.get("microlevelled_lines", ())
+            if line["scope"] == "untied"
         )
+        for record in records
+    ]
+    coverage["level_microlevelled_all_lines"] = [
+        any(line["scope"] == "all" for line in record.get("microlevelled_lines", ()))
         for record in records
     ]
     coverage["level_crossovers"] = [record.get("crossovers", 0) for record in records]
@@ -2104,6 +2224,8 @@ def _accept_levelling(
 
     gradient = corrections.finite_column(evidence, "vertical_gradient_nt_per_m")
     untied = [line for block in blocks for line in block["untied_lines"]]
+    everything = any(record["scope"] == "all" for record in microlevelled)
+    scope = "all lines (opt-in)" if everything else "untied lines" if microlevelled else "none"
     state.metrics.update(
         {
             "level_verdict": verdict,
@@ -2127,10 +2249,19 @@ def _accept_levelling(
             "crossovers_beyond_height_tolerance": int(sum(beyond.values())),
             "level_overlap_joined": int(sum(join.get("accepted", False) for join in joins)),
             "level_microlevelled_lines": ",".join(record["line_id"] for record in microlevelled),
+            "microlevel_scope": scope,
+            "microlevel_passes": max(
+                (record["microlevel_passes"] for record in microlevelled), default=0
+            ),
+            "microlevel_max_passes": int(settings.microlevel_max_passes),
+            "microlevel_convergence_nt": float(settings.microlevel_convergence_nt),
             "microlevel_limit_nt": float(settings.microlevel_limit_nt),
             "microlevel_method": corrections.MICROLEVEL_METHOD,
         }
     )
+    if everything:
+        state.metrics["microlevel_warning"] = corrections.MICROLEVEL_ALL_LINES_WARNING
+        state.gaps.append(f"Microlevelling: {corrections.MICROLEVEL_ALL_LINES_WARNING}.")
     state.checks["tie_line_network_complete"] = complete
     state.checks["tie_line_leveling_passed"] = levelled
     if levelled:
@@ -2150,15 +2281,21 @@ def _accept_levelling(
         )
     if sentences:
         state.gaps.append(" ".join(sentences))
+    warning = f" Note: {corrections.MICROLEVEL_ALL_LINES_WARNING}."
     notes = {
         block["block_id"]: (
             f"Tie-line levelling {_LEVEL_WORDS[block['verdict']]}: "
             f"{_level_account(block, settings)}."
+            + (
+                warning
+                if any(line["scope"] == "all" for line in block["microlevelled_lines"])
+                else ""
+            )
         )
         for block in blocks
     }
-    if verdict != corrections.LEVEL_ACCEPTED:
-        micro = [record["line_id"] for record in microlevelled]
+    if verdict != corrections.LEVEL_ACCEPTED or everything:
+        micro = [record["line_id"] for record in microlevelled if record["line_id"] in untied]
         own_level = [line for line in untied if line not in micro]
         notes[""] = (
             f"Tie-line levelling {_LEVEL_WORDS[verdict]}"
@@ -2169,6 +2306,7 @@ def _accept_levelling(
                 else ""
             )
             + "."
+            + (warning if everything else "")
         )
     return crossovers, lines, coverage, notes
 
@@ -2195,11 +2333,17 @@ def _level_account(block, settings) -> str:
         f"{settings.crossover_uncertainty_factor:g} times the {block['uncertainty_rms_nt']:.2f} nT "
         "crossover uncertainty of sensor noise and height separation"
     ]
-    microlevelled = {line["line_id"]: line for line in block.get("microlevelled_lines", ())}
+    microlevelled = {
+        line["line_id"]: line
+        for line in block.get("microlevelled_lines", ())
+        if line["line_id"] in block["untied_lines"]
+    }
     untied = [line for line in block["untied_lines"] if line not in microlevelled]
     if microlevelled:
+        passes = max(record["microlevel_passes"] for record in microlevelled.values())
         findings.append(
-            f"{len(microlevelled)} line(s) no tie crosses are microlevelled, removing a median "
+            f"{len(microlevelled)} line(s) no tie crosses are microlevelled in up to {passes} "
+            "pass(es), removing a median "
             + ", ".join(
                 f"{record['microlevel_nt']:+.2f} nT from {line}"
                 for line, record in microlevelled.items()

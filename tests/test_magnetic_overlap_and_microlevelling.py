@@ -10,7 +10,6 @@ from affine import Affine
 from shapely.geometry import LineString, Point
 
 from mining_pipeline.core.magnetics import corrections
-from mining_pipeline.core.magnetics.anomalies import grid_values_at
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, ProcessingState
 
 EPSG = 32649
@@ -22,18 +21,21 @@ def _field(x, y):
     return 0.004 * (x - X0) + 0.01 * (y - Y0) + 3.0 * np.sin((x - X0) / 200.0)
 
 
-def _two_halves(*, offset=6.0, untied_stripe=0.0):
+def _two_halves(*, offset=6.0, untied_stripe=0.0, late_spike=0.0):
     """A block flown in two halves end to end, each tied by its own tie and by no crossover.
 
     The western lines end at 1000 m and the eastern ones start 6 m further on and 12 m to the
     south, the way the two halves of Khargant 1 abut. The eastern half reads ``offset`` higher.
-    With ``untied_stripe``, a fifth western line no tie crosses reads that much higher.
+    With ``untied_stripe``, a fifth western line no tie crosses reads that much higher. With
+    ``late_spike``, E3 starts 18 m on instead, so only two of its readings come within 25 m of
+    W3, and both read ``late_spike`` higher, as beside an anomaly.
     """
 
     rows, lines = [], []
 
     def line(line_id, role, xs, ys, bias):
-        for x, y in zip(xs, ys, strict=True):
+        biases = np.broadcast_to(np.asarray(bias, dtype=float), np.shape(xs))
+        for x, y, reading_bias in zip(xs, ys, biases, strict=True):
             rows.append(
                 {
                     "line_id": line_id,
@@ -42,7 +44,7 @@ def _two_halves(*, offset=6.0, untied_stripe=0.0):
                     "northing_m": y,
                     "gps_altitude_m": 1030.0,
                     "sensor_noise_nt": 0.1,
-                    "tmi_anomaly_nt": _field(x, y) + bias,
+                    "tmi_anomaly_nt": _field(x, y) + reading_bias,
                 }
             )
         lines.append(
@@ -61,7 +63,12 @@ def _two_halves(*, offset=6.0, untied_stripe=0.0):
     for index in range(4):
         y = Y0 + SPACING * index
         line(f"W{index}", "production", west, np.full(west.size, y), 0.0)
-        line(f"E{index}", "production", east, np.full(east.size, y - 12.0), offset)
+        if late_spike and index == 3:
+            late = east[east >= X0 + 1018.0]
+            spike = np.where(late <= X0 + 1020.0, late_spike, 0.0)
+            line("E3", "production", late, np.full(late.size, y - 12.0), offset + spike)
+        else:
+            line(f"E{index}", "production", east, np.full(east.size, y - 12.0), offset)
     if untied_stripe:
         line("W4", "production", west, np.full(west.size, Y0 + 4 * SPACING), untied_stripe)
     ys = np.arange(Y0 - 50.0, Y0 + 350.0 + 1e-6, 2.0)
@@ -109,7 +116,7 @@ def _seam_difference(observations):
     )
 
 
-def _overlap(observations, lines, crossovers, *, min_line_pairs=3):
+def _overlap(observations, lines, crossovers, *, min_line_pairs=3, min_reading_pairs=5):
     return corrections.overlap_ties(
         observations,
         crossovers,
@@ -117,6 +124,7 @@ def _overlap(observations, lines, crossovers, *, min_line_pairs=3):
         radius_m=25.0,
         height_tolerance_m=5.0,
         min_line_pairs=min_line_pairs,
+        min_reading_pairs=min_reading_pairs,
     )
 
 
@@ -216,6 +224,25 @@ def test_an_overlap_too_thin_or_too_uncertain_leaves_each_part_its_own_level():
     assert judged.accepted_ties().empty
 
 
+def test_a_line_pair_that_touches_at_two_readings_does_not_count_as_a_tie():
+    observations, lines, crossovers = _two_halves(offset=6.0, late_spike=-30.0)
+    levelled, _offsets = corrections.level_lines(observations, crossovers)
+
+    every = _overlap(levelled, lines, crossovers, min_reading_pairs=1)
+    counted = _overlap(levelled, lines, crossovers)
+
+    [loose] = every.joins
+    [strict] = counted.joins
+    assert loose["line_pairs"] == 4 and loose["line_pairs_set_aside"] == 0
+    assert every.ties.set_index("line_a").loc["E3", "pairs"] == 2
+    # Two readings beside an anomaly would make one of four ties 30 nT out.
+    assert every.ties.set_index("line_a").loc["E3", "residual_nt"] == pytest.approx(-24.0, abs=0.5)
+    assert strict["line_pairs"] == 3 and "E3" not in set(counted.ties.line_a)
+    assert strict["line_pairs_set_aside"] == 1 and strict["pairs_set_aside"] == 2
+    assert strict["pairs"] == loose["pairs"] - 2
+    assert strict["offset_nt"] == pytest.approx(6.0, abs=0.3)
+
+
 def _stripe_grid(*, azimuth_deg, amplitude, spacing=10.0, line_spacing=50.0):
     """A smooth field with one line-parallel stripe through the grid's centre, south row first."""
 
@@ -255,20 +282,30 @@ def test_decorrugation_keeps_a_line_parallel_stripe_and_little_else():
     ).all()
 
 
-def test_microlevelling_corrects_only_the_lines_named_and_within_its_limit():
+def test_microlevelling_accumulates_over_passes_within_its_limit_on_the_lines_named():
     observations, _lines, _crossovers = _two_halves(offset=0.0, untied_stripe=5.0)
     observations["levelled_nt"] = observations["tmi_anomaly_nt"]
-    noise = np.full((50, 220), 30.0)
+    noise = np.full((50, 220), 12.0)
     transform = Affine(10.0, 0.0, X0 - 50.0, 0.0, -10.0, Y0 + 450.0)
 
-    result, [record] = corrections.microlevel_lines(
-        observations, noise, transform, line_ids=["W4"], limit_nt=20.0
+    once, first = corrections.microlevel_pass(
+        observations, noise, transform, line_ids=["W4"], limit_nt=20.0, min_change_nt=0.1
+    )
+    twice, second = corrections.microlevel_pass(
+        once, noise, transform, line_ids=["W4"], limit_nt=20.0, min_change_nt=0.1
+    )
+    held, third = corrections.microlevel_pass(
+        twice, noise, transform, line_ids=["W4"], limit_nt=20.0, min_change_nt=0.1
     )
 
-    others = ~result.line_id.eq("W4")
-    pd.testing.assert_series_equal(result.levelled_nt[others], observations.levelled_nt[others])
-    assert (result.microlevel_nt[others] == 0.0).all()
-    np.testing.assert_allclose(result.microlevel_nt[~others], 20.0)
+    # 12 nT, then the 8 nT the limit leaves, then nothing: the line has converged.
+    assert first == {"W4": pytest.approx(12.0)} and second == {"W4": pytest.approx(8.0)}
+    assert third == {}
+    others = ~held.line_id.eq("W4")
+    pd.testing.assert_series_equal(held.levelled_nt[others], observations.levelled_nt[others])
+    assert (held.microlevel_nt[others] == 0.0).all()
+    np.testing.assert_allclose(held.levelled_nt[~others], observations.levelled_nt[~others] - 20.0)
+    [record] = corrections.microlevel_summary(held, ["W4"], limit_nt=20.0)
     assert record["line_id"] == "W4" and record["microlevel_nt"] == pytest.approx(20.0)
     assert record["microlevel_limited_fraction"] == pytest.approx(1.0)
 
@@ -292,41 +329,59 @@ def test_campaign_joins_halves_microlevels_the_untied_line_and_reports_both():
     eastings = transform.c + (np.arange(columns) + 0.5) * spacing
     northings = transform.f - rows * spacing + (np.arange(rows) + 0.5) * spacing
     xx, yy = np.meshgrid(eastings, northings)
-    stripe = (
-        5.0 * 0.8 * np.exp(-((yy - (Y0 + 4 * SPACING)) ** 2) / (2 * 35.0**2)) * (xx <= X0 + 1000)
-    )
-    grids = {
-        "residual_tmi": _field(xx, yy) + stripe,
-        "first_vertical_derivative": np.full((rows, columns), 0.1),
-        "horizontal_gradient": np.full((rows, columns), 0.02),
-    }
+    profile = np.exp(-((yy - (Y0 + 4 * SPACING)) ** 2) / (2 * 35.0**2)) * (xx <= X0 + 1000)
+    regrids = []
+
+    def grid(readings):
+        """A stand-in gridder: W4's remaining offset as a stripe 0.8 of it at the line."""
+
+        regrids.append(readings)
+        own = readings.loc[readings.line_id.eq("W4")]
+        left = float(np.median(own.levelled_nt - _field(own.easting_m, own.northing_m)))
+        grids = {
+            "residual_tmi": _field(xx, yy) + 0.8 * left * profile,
+            "first_vertical_derivative": np.full((rows, columns), 0.1),
+            "horizontal_gradient": np.full((rows, columns), 0.02),
+        }
+        return grids, transform, [], {}, None
+
     coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"block_id": ["MAG-B01"], "line_spacing_m": [SPACING]},
         geometry=[lines.union_all().buffer(70.0)],
         crs=EPSG,
     )
 
-    refined, offsets, overlap, microlevelled, regrid = _refine_levelling(
+    refined, offsets, overlap, gridded, microlevelled, metrics = _refine_levelling(
         joined,
         crossovers,
         offsets,
         overlap,
         lines,
         coverage,
-        grids=grids,
-        transform=transform,
+        gridded=grid(joined),
         settings=settings,
+        regrid=grid,
     )
 
-    assert regrid and overlap.joins[0]["accepted"]
+    assert overlap.joins[0]["accepted"]
     [record] = microlevelled
-    assert record["line_id"] == "W4" and record["block_id"] == "MAG-B01"
-    assert 1.0 < record["microlevel_nt"] < 5.0
+    assert record["line_id"] == "W4" and record["scope"] == "untied"
+    # Each pass finds part of what is left, so the passes shrink and the total approaches 5 nT.
+    assert record["microlevel_passes"] == 3 and len(regrids) == 4
+    steps = record["microlevel_pass_nt"]
+    assert steps[0] > steps[1] > steps[2] > 0
+    assert record["microlevel_nt"] == pytest.approx(sum(steps), abs=0.05)
+    assert 3.5 < record["microlevel_nt"] < 5.0
+    assert abs(record["microlevel_remaining_nt"]) < steps[2]
     tied = ~refined.line_id.eq("W4")
     np.testing.assert_array_equal(refined.levelled_nt[tied], joined.levelled_nt[tied])
     np.testing.assert_allclose(
         refined.levelled_nt[~tied], joined.levelled_nt[~tied] - refined.microlevel_nt[~tied]
     )
+    # Under the untouched readings the grid moves only where W4's stripe reached: the end of
+    # the western tie 50 m from it.
+    assert metrics["regrid_change_untouched_median_nt"] < 0.01
+    assert 0.0 < metrics["regrid_change_untouched_max_nt"] < 0.8 * record["microlevel_nt"]
 
     state = ProcessingState()
     _crossovers, lines, coverage, notes = _accept_levelling(
@@ -335,7 +390,7 @@ def test_campaign_joins_halves_microlevels_the_untied_line_and_reports_both():
         offsets,
         lines,
         coverage,
-        vertical_gradient=grids["first_vertical_derivative"],
+        vertical_gradient=gridded[0]["first_vertical_derivative"],
         transform=transform,
         settings=settings,
         comparable=True,
@@ -350,6 +405,9 @@ def test_campaign_joins_halves_microlevels_the_untied_line_and_reports_both():
     )
     assert by_line.loc["W4", "microlevelled"] and not by_line.loc["W0", "microlevelled"]
     assert by_line.loc["W4", "microlevel_nt"] == pytest.approx(record["microlevel_nt"])
+    assert by_line.loc["W4", "microlevel_passes"] == 3
+    assert by_line.loc["W4", "microlevel_pass_nt"].count(",") == 2
+    assert by_line.loc["W4", "microlevel_scope"] == "untied"
     assert np.isnan(by_line.loc["W0", "microlevel_nt"])
     assert by_line.loc["W4", "level_status"] == corrections.LEVEL_UNTIED
     assert coverage.level_network_parts.tolist() == [1]
@@ -357,31 +415,27 @@ def test_campaign_joins_halves_microlevels_the_untied_line_and_reports_both():
         "the parts tied by TE and by TW are joined through their overlap"
     )
     assert coverage.level_microlevelled_lines.iloc[0].startswith("W4 +")
+    assert not coverage.level_microlevelled_all_lines.iloc[0]
     assert state.metrics["level_overlap_joined"] == 1
     assert state.metrics["level_microlevelled_lines"] == "W4"
+    assert state.metrics["microlevel_scope"] == "untied lines"
+    assert state.metrics["microlevel_passes"] == 3
+    assert "microlevel_warning" not in state.metrics
     assert state.metrics["level_verdict"] == corrections.LEVEL_PARTLY_ACCEPTED
     assert state.checks["tie_line_leveling_passed"]
     assert "joined through their overlap" in notes["MAG-B01"]
-    assert "are microlevelled" in notes["MAG-B01"] and "nT from W4" in notes["MAG-B01"]
+    assert "microlevelled in up to 3 pass(es)" in notes["MAG-B01"]
+    assert "nT from W4" in notes["MAG-B01"]
     assert "microlevelled: W4" in notes[""]
 
 
-def test_microlevelling_a_gridded_survey_reduces_an_untied_lines_stripe():
-    """Through the equivalent-source gridder: one pass removes much of an 8 nT line offset.
+def _gridded_survey(offset=8.0, spacing=50.0, count=9):
+    """Nine 50 m-spaced lines over a smooth anomaly; L4 alone reads ``offset`` higher."""
 
-    A single line's offset reaches the grid as a stripe about as wide as the line spacing,
-    and the across-line high-pass keeps only part of it, so one pass removes part of the
-    offset rather than all of it; what is removed comes off that line alone.
-    """
-
-    from mining_pipeline.core.magnetics.interpretation import build_interpretation_grids
-
-    spacing, count, offset = 50.0, 9, 8.0
     xs = np.arange(X0, X0 + 900.0, 6.0)
     rows, lines = [], []
     for index in range(count):
         y = Y0 + index * spacing
-        bias = offset if index == 4 else 0.0
         rows.extend(
             {
                 "line_id": f"L{index}",
@@ -391,7 +445,7 @@ def test_microlevelling_a_gridded_survey_reduces_an_untied_lines_stripe():
                 "gps_altitude_m": 1030.0,
                 "levelled_nt": 50.0 * np.exp(-((x - X0 - 400.0) ** 2 + (y - Y0 - 150.0) ** 2) / 2e4)
                 + _field(x, y)
-                + bias,
+                + (offset if index == 4 else 0.0),
                 "igrf_inclination_deg": 20.0,
                 "igrf_declination_deg": 0.0,
             }
@@ -401,6 +455,9 @@ def test_microlevelling_a_gridded_survey_reduces_an_untied_lines_stripe():
             {
                 "line_id": f"L{index}",
                 "block_id": "MAG-B01",
+                "line_role": "production",
+                "azimuth_deg": 90.0,
+                "length_m": float(xs[-1] - xs[0]),
                 "geometry": LineString([(X0, y), (xs[-1], y)]),
             }
         )
@@ -414,34 +471,117 @@ def test_microlevelling_a_gridded_survey_reduces_an_untied_lines_stripe():
         geometry=[lines.union_all().buffer(35.0)],
         crs=EPSG,
     )
-    settings = CampaignSettings(target_epsg=EPSG, lolo_max_lines=3)
+    return observations, lines, coverage
 
-    def stripe(readings):
-        grids, transform, *_ = build_interpretation_grids(
-            readings, lines, coverage, settings, induced_magnetization_supported=False
+
+def test_iterated_microlevelling_of_a_gridded_survey_approaches_the_true_offset():
+    """Through the equivalent-source gridder, passes remove nearly all of an 8 nT offset.
+
+    A single line's offset reaches the grid as a stripe about as wide as two line spacings, and
+    the across-line high-pass keeps only its narrow part, so one pass removes about half of
+    the offset. Each further pass finds part of what is left; what is removed comes off that
+    line alone.
+    """
+
+    from mining_pipeline.core.magnetics.interpretation import build_interpretation_grids
+    from mining_pipeline.engine.workflows.magnetics import _microlevel
+
+    offset = 8.0
+    observations, lines, coverage = _gridded_survey(offset)
+    blocks = [{"block_id": "MAG-B01", "untied_lines": ["L4"], "verdict": "partly_accepted"}]
+
+    def run(passes):
+        settings = CampaignSettings(
+            target_epsg=EPSG, lolo_max_lines=3, microlevel_max_passes=passes
         )
-        noise = corrections.decorrugation_noise(
-            grids["residual_tmi"], settings.grid_spacing_m, azimuth_deg=90.0, line_spacing_m=spacing
+
+        def grid(readings):
+            return build_interpretation_grids(
+                readings, lines, coverage, settings, induced_magnetization_supported=False
+            )
+
+        return _microlevel(
+            observations.assign(microlevel_nt=0.0),
+            lines,
+            coverage,
+            blocks,
+            grid(observations),
+            settings=settings,
+            regrid=grid,
         )
-        return noise, transform
 
-    noise, transform = stripe(observations)
-    microlevelled, [record] = corrections.microlevel_lines(
-        observations, noise, transform, line_ids=["L4"], limit_nt=settings.microlevel_limit_nt
+    single, _gridded, [once] = run(1)
+    iterated, _gridded, [record] = run(3)
+
+    assert 0.35 * offset < once["microlevel_nt"] < 0.7 * offset
+    assert record["microlevel_passes"] == 3
+    steps = record["microlevel_pass_nt"]
+    assert steps[0] == pytest.approx(once["microlevel_nt"], rel=1e-6)
+    assert steps[0] > steps[1] > steps[2] > 0
+    assert record["microlevel_nt"] > 0.85 * offset
+    assert abs(record["microlevel_remaining_nt"]) < abs(once["microlevel_remaining_nt"])
+    others = ~iterated.line_id.eq("L4")
+    np.testing.assert_array_equal(iterated.levelled_nt[others], observations.levelled_nt[others])
+
+
+def test_microlevelling_every_line_is_opt_in_and_flagged():
+    from mining_pipeline.engine.workflows.magnetics import _accept_levelling, _microlevel
+
+    observations, lines, coverage = _gridded_survey()
+    observations = observations.assign(microlevel_nt=0.0)
+    blocks = [{"block_id": "MAG-B01", "untied_lines": [], "verdict": "accepted"}]
+    grids = {
+        "residual_tmi": np.zeros((60, 100)),
+        "first_vertical_derivative": np.zeros((60, 100)),
+    }
+    transform = Affine(10.0, 0.0, X0 - 50.0, 0.0, -10.0, Y0 + 550.0)
+    grids["residual_tmi"][23:27, :] = 3.0
+    gridded = (grids, transform, [], {}, None)
+
+    def grid(readings):
+        return ({**grids, "residual_tmi": np.zeros((60, 100))}, *gridded[1:])
+
+    default = CampaignSettings(target_epsg=EPSG)
+    _same, _gridded, none = _microlevel(
+        observations, lines, coverage, blocks, gridded, settings=default, regrid=grid
     )
-    after, _transform = stripe(microlevelled)
+    assert none == []
 
-    assert 0.35 * offset < record["microlevel_nt"] < offset
-    others = ~microlevelled.line_id.eq("L4")
-    np.testing.assert_array_equal(
-        microlevelled.levelled_nt[others], observations.levelled_nt[others]
+    everything = CampaignSettings(target_epsg=EPSG, microlevel_all_lines=True)
+    result, _gridded, records = _microlevel(
+        observations, lines, coverage, blocks, gridded, settings=everything, regrid=grid
     )
 
-    def on_line(grid, line_id):
-        own = observations.loc[observations.line_id.eq(line_id)]
-        return float(np.median(grid_values_at(grid, transform, own.easting_m, own.northing_m)))
+    assert records and {record["scope"] for record in records} == {"all"}
+    assert "L4" in {record["line_id"] for record in records}
+    state = ProcessingState()
+    _crossovers, lines, coverage, notes = _accept_levelling(
+        state,
+        pd.DataFrame(columns=["line_a", "line_b"]),
+        {},
+        lines,
+        coverage,
+        vertical_gradient=grids["first_vertical_derivative"],
+        transform=transform,
+        settings=everything,
+        comparable=True,
+        reason="",
+        microlevelled=records,
+    )
 
-    assert abs(on_line(after, "L4")) < 0.6 * abs(on_line(noise, "L4"))
+    assert state.metrics["microlevel_scope"] == "all lines (opt-in)"
+    assert "geology parallel" in str(state.metrics["microlevel_warning"])
+    assert any("geology parallel" in gap for gap in state.gaps)
+    assert "geology parallel" in notes["MAG-B01"] and "geology parallel" in notes[""]
+    assert coverage.level_microlevelled_all_lines.tolist() == [True]
+    assert lines.set_index("line_id").loc["L4", "microlevel_scope"] == "all"
+
+    from mining_pipeline.products.magnetics import microlevel_tags
+
+    tags = microlevel_tags(state.metrics)
+    assert tags["microlevelling"] == "all lines (opt-in)"
+    assert "geology parallel" in tags["microlevel_warning"]
+    assert microlevel_tags({}) == {"microlevelling": "none", "microlevelled_lines": ""}
 
 
 def test_a_join_not_accepted_is_reported_with_its_reason_and_the_settings_are_checked():

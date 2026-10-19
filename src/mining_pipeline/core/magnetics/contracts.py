@@ -83,10 +83,19 @@ class CampaignSettings:
     overlap_tie_radius_m: float = 25.0
     #: The fewest pairs of lines, one from each part, an overlap tie needs to be accepted.
     overlap_tie_min_line_pairs: int = 3
+    #: The fewest reading pairs a pair of lines needs to count as one of those ties.
+    overlap_tie_min_reading_pairs: int = 5
     #: Microlevel the production lines no tie crosses, in blocks whose levelling passed.
     microlevel_untied_lines: bool = True
-    #: The largest correction microlevelling may make to one reading.
+    #: Microlevel every production line, tied ones included. Off by default: it removes real
+    #: geology parallel to the flight lines along with their level errors.
+    microlevel_all_lines: bool = False
+    #: The largest correction microlevelling may make to one reading, over all its passes.
     microlevel_limit_nt: float = 20.0
+    #: Microlevelling repeats, regridding after each pass, until a line's median change falls
+    #: below ``microlevel_convergence_nt`` or ``microlevel_max_passes`` passes have run.
+    microlevel_max_passes: int = 3
+    microlevel_convergence_nt: float = 0.1
     upward_continuations_m: tuple[float, ...] = (25.0, 50.0, 100.0)
     inversion_mode: str = "auto"
     target_depth_m: float = 250.0
@@ -220,7 +229,7 @@ class CampaignSettings:
             raise MagneticCampaignError(
                 "crossover height tolerance must be a finite, non-negative height"
             )
-        for name in ("overlap_tie_radius_m", "microlevel_limit_nt"):
+        for name in ("overlap_tie_radius_m", "microlevel_limit_nt", "microlevel_convergence_nt"):
             value = getattr(self, name)
             if (
                 isinstance(value, bool)
@@ -229,14 +238,17 @@ class CampaignSettings:
                 or value <= 0
             ):
                 raise MagneticCampaignError(f"{name} must be positive and finite")
-        if (
-            isinstance(self.overlap_tie_min_line_pairs, bool)
-            or not isinstance(self.overlap_tie_min_line_pairs, Integral)
-            or self.overlap_tie_min_line_pairs < 1
+        for name in (
+            "overlap_tie_min_line_pairs",
+            "overlap_tie_min_reading_pairs",
+            "microlevel_max_passes",
         ):
-            raise MagneticCampaignError("overlap_tie_min_line_pairs must be a positive integer")
-        if not isinstance(self.microlevel_untied_lines, bool):
-            raise MagneticCampaignError("microlevel_untied_lines must be boolean")
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
+                raise MagneticCampaignError(f"{name} must be a positive integer")
+        for name in ("microlevel_untied_lines", "microlevel_all_lines"):
+            if not isinstance(getattr(self, name), bool):
+                raise MagneticCampaignError(f"{name} must be boolean")
         if (
             isinstance(self.max_inversion_observations, bool)
             or not isinstance(self.max_inversion_observations, Integral)
