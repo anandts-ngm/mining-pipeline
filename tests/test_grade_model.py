@@ -286,6 +286,29 @@ def test_a_hole_reports_where_a_cutoff_is_expected_and_its_true_thickness():
     assert run.probability_min >= 0.5
 
 
+def test_an_inclined_hole_reports_vertical_depths_and_its_angle_to_the_vein():
+    from mining_pipeline.core.drilling.planning import directions
+
+    models, _ = fit_grade_models(_settings(), _evidence(), terrain=_terrain)
+    # Drilled west at 60 degrees from (560, 425), against the vein's eastward dip: it meets
+    # the mid-plane 146.6 m down the hole, 127 m below the collar.
+    direction = directions(270.0, 60.0)
+    edges = np.arange(0.0, 251.0, 10.0)
+    centres = (edges[:-1] + edges[1:]) / 2.0
+    path = np.array([560.0, 425.0, GROUND]) + centres[:, None] * direction
+    grades = path_grades(models, path[None], edges)
+    runs = grade_intervals(grades, models, probability=0.5, direction=direction)
+    run = runs[(runs.element == "Ag") & (runs.cutoff == 10.0)].iloc[0]
+    assert run.from_m <= 146.6 <= run.to_m
+    sine = np.sin(np.radians(60.0))
+    assert run.vertical_from_m == pytest.approx(run.from_m * sine)
+    assert run.vertical_to_m == pytest.approx(run.to_m * sine)
+    assert f"({run.from_m * sine:.0f} to {run.to_m * sine:.0f} m vertical)" in run.statement
+    # The hole and the vein's normal (sin 60, 0, cos 60) meet at 60 degrees to the plane.
+    assert run.crossing_angle_deg == pytest.approx(60.0)
+    assert run.true_thickness_m == pytest.approx(run.length_m * sine)
+
+
 def test_every_hold_out_fold_refits_the_grade_model_without_its_hole(monkeypatch, tmp_path):
     from mining_pipeline.core.interpretation import evidence_sources
     from mining_pipeline.core.interpretation.target_model import SourceModel
@@ -383,12 +406,19 @@ def test_designs_carry_metres_above_each_cutoff_and_programme_holes_their_interv
         "dip_deg": -90.0,
         "planned_depth_m": 255.0,
     }
-    bins, totals = drill_targeting.design_grades(grade, pd.DataFrame([design]), search)
+    bins, totals, intervals = drill_targeting.design_grades(
+        grade, pd.DataFrame([design]), search, probability=0.5
+    )
     assert bins.to_m.max() == 255.0
     assert (bins.design_id == "TV01-0001").all()
     metres = totals.set_index("design_id").loc["TV01-0001"]
     assert 20.0 < metres["grade_Ag_m_above_10"] < 70.0
     assert metres["grade_Ag_m_above_30"] < metres["grade_Ag_m_above_10"]
+    # Every ranked option carries its own intervals; a vertical hole's depths are vertical.
+    option = intervals[(intervals.design_id == "TV01-0001") & (intervals.cutoff == 10.0)]
+    assert len(option) == 1
+    assert option.iloc[0].from_m <= 98.0 <= option.iloc[0].to_m
+    assert option.iloc[0].vertical_from_m == pytest.approx(option.iloc[0].from_m)
     row = dict(design, drill_hole_id="ZDH-01", programme_rank=1)
     per_bin, runs = drill_targeting.programme_grades(ctx, grade, row, search, index=1)
     again, _ = drill_targeting.programme_grades(ctx, grade, row, search, index=1)

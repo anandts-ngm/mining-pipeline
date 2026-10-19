@@ -81,6 +81,30 @@ def region_orientations(model, cells: np.ndarray, *, minimum_cells: int = 6):
     return normals
 
 
+#: The columns of :meth:`RegionGeometry.as_record`, so a run with no region still writes them.
+REGION_GEOMETRY_COLUMNS = (
+    "region_id",
+    "shape",
+    "shape_class",
+    "centroid_easting",
+    "centroid_northing",
+    "centroid_elevation_m",
+    "span_long_m",
+    "span_intermediate_m",
+    "span_short_m",
+    "length_to_width",
+    "width_to_thickness",
+    "strike_deg",
+    "dip_deg",
+    "dip_azimuth_deg",
+    "plane_spread_deg_p50",
+    "plane_spread_deg_p90",
+    "planar_realisations",
+    "declared_plane",
+    "basis",
+)
+
+
 @dataclass(frozen=True)
 class RegionGeometry:
     """A target region's shape and, for a tabular one, the plane a hole should cross.
@@ -306,7 +330,16 @@ def admit_regions(
                 f"ranked {rank} of {len(candidates)} by expected persistent volume; the declared "
                 f"search budget is {budget} regions"
             )
-    return searched, pd.DataFrame(rows)
+    columns = [
+        "region_id",
+        "cells",
+        "deep_cells",
+        "expected_target_cells",
+        "priority_rank",
+        "status",
+        "reason",
+    ]
+    return searched, pd.DataFrame(rows, columns=columns)
 
 
 def _dilate(mask: np.ndarray, cells: int) -> np.ndarray:

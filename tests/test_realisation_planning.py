@@ -4,6 +4,7 @@ from shapely.geometry import box
 
 from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
 from mining_pipeline.core.drilling.planning import (
+    REGION_GEOMETRY_COLUMNS,
     admit_regions,
     deviation_intervals,
     rank_designs,
@@ -109,6 +110,19 @@ def test_realisations_keep_the_stratified_option_shares_and_find_the_coincidence
     assert first["evidence_ip"] == "supports"
     assert 200 <= first["centroid_elevation_m"] <= 350
     assert first["persistence_mean"] > 0.5
+
+
+def test_no_persistent_ground_gives_no_region_but_headed_tables():
+    # Evidence that never makes a persistent target is a result, not a failure: the designs
+    # stage must still read the empty tables by their columns.
+    model = _model()
+    regions, table = target_regions(model, persistence_threshold=1.01, minimum_cells=4)
+    assert regions == []
+    assert table.empty and {"region_id", "persistence_mean", "evidence_ip"} <= set(table)
+    depth = np.full(GRID.count, 100.0)
+    searched, coverage = admit_regions(regions, model, depth, minimum_depth_m=30.0, minimum_cells=8)
+    assert searched == []
+    assert coverage.region_id[coverage.status == "trench_target"].tolist() == []
 
 
 def test_search_scores_complete_designs_and_the_programme_respects_separation():
@@ -294,6 +308,8 @@ def test_a_tabular_region_has_its_plane_and_a_declared_plane_overrides_it():
     )
     assert declared.declared and declared.basis == "mapped fault"
     assert declared.attitude()[1:] == pytest.approx((80.0, 270.0))
+    # A run with no region writes these columns, so they must be what a record carries.
+    assert tuple(declared.as_record()) == REGION_GEOMETRY_COLUMNS
 
     equant = _model()
     blocks, _ = target_regions(equant, persistence_threshold=0.5, minimum_cells=4)

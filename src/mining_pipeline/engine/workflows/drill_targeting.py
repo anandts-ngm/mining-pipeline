@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -108,12 +108,14 @@ def build_grid(ctx: Context) -> None:
             else None
         )
         footprints = [_declared_footprint(item, spec) for item in declared["footprints"]]
+        window = declared.get("window")
         area, records = evidence_extent(
             footprints,
             epsg=epsg,
             resolve=ctx.path,
             buffer_m=float(declared["buffer_m"]),
             boundary=boundary,
+            window=shapely.box(*window["bounds"]) if window else None,
         )
         out = ctx.stage("00_extent")
         gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
@@ -126,6 +128,7 @@ def build_grid(ctx: Context) -> None:
                 "bounds": list(area.bounds),
                 "buffer_m": float(declared["buffer_m"]),
                 "clipped_to_boundary": boundary is not None,
+                "window": window,
                 "footprints": records,
                 "basis": declared.get("basis", ""),
             },
@@ -549,16 +552,21 @@ def _straight_bins(row: dict, bin_m: float) -> tuple[np.ndarray, np.ndarray]:
     return edges, directions(float(row["azimuth_deg"]), -float(row["dip_deg"]))
 
 
-def design_grades(grade, designs: pd.DataFrame, search) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Predicted grades per bin along every design's planned path, and metres above each cutoff.
+def design_grades(
+    grade, designs: pd.DataFrame, search, *, probability: float
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Predicted grades along every design's planned path: per bin, as metres above each
+    cutoff, and as the intervals where a cutoff is exceeded with at least ``probability``.
 
-    Returns the per-bin table and one row per design with, for every element and cutoff, the
-    expected metres above the cutoff: the sum over bins of their length times its exceedance.
+    Returns the per-bin table; one row per design with, for every element and cutoff, the
+    expected metres above the cutoff (the sum over bins of their length times its
+    exceedance); and every design's intervals with their along-hole and vertical depths,
+    crossing angle and true thickness, so each ranked option can be read without the programme.
     """
 
-    from mining_pipeline.core.drilling.grade_model import path_grades
+    from mining_pipeline.core.drilling.grade_model import grade_intervals, path_grades
 
-    tables, totals = [], []
+    tables, totals, runs = [], [], []
     for row in designs.to_dict("records"):
         edges, vector = _straight_bins(row, search.bin_m)
         collar = np.array([row["easting"], row["northing"], row["rl_m"]], dtype=float)
@@ -573,7 +581,16 @@ def design_grades(grade, designs: pd.DataFrame, search) -> tuple[pd.DataFrame, p
                 )
         totals.append(total)
         tables.append(table.assign(design_id=row["design_id"]))
-    return pd.concat(tables, ignore_index=True), pd.DataFrame(totals)
+        runs.append(
+            grade_intervals(table, grade.models, probability=probability, direction=vector).assign(
+                design_id=row["design_id"]
+            )
+        )
+    return (
+        pd.concat(tables, ignore_index=True),
+        pd.DataFrame(totals),
+        pd.concat(runs, ignore_index=True),
+    )
 
 
 def programme_grades(ctx: Context, grade, row: dict, search, *, index: int):
@@ -628,6 +645,7 @@ def design_programme(
 
     from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
     from mining_pipeline.core.drilling.planning import (
+        REGION_GEOMETRY_COLUMNS,
         admit_regions,
         deviation_intervals,
         rank_designs,
@@ -720,7 +738,8 @@ def design_programme(
                 or region_geometry(model, region["region_id"], region["cells"])
             ).as_record()
             for region in drill_regions
-        ]
+        ],
+        columns=list(REGION_GEOMETRY_COLUMNS),
     ).to_csv(out / "Target_Geometry.csv", index=False)
     if not all_designs:
         _json(out / "Designs_Summary.json", {"designs": 0, "notes": ctx.notes})
@@ -728,8 +747,14 @@ def design_programme(
     pooled = rank_designs(pd.concat(all_designs, ignore_index=True), search)
     grade = targets.get("grade")
     if grade is not None and grade.models:
-        option_grades, totals = design_grades(grade, pooled, search)
+        option_grades, totals, option_runs = design_grades(
+            grade,
+            pooled,
+            search,
+            probability=float(ctx.spec["grade_model"].get("interval_probability", 0.5)),
+        )
         option_grades.to_csv(out / "Design_Option_Grades.csv", index=False)
+        option_runs.to_csv(out / "Design_Option_Grade_Intervals.csv", index=False)
         pooled = pooled.merge(totals, on="design_id", how="left")
     pooled.to_csv(out / "Design_Options.csv", index=False)
     programme = select_programme(pooled, all_outcomes, model, search, rng=ctx.rng)
@@ -1040,6 +1065,23 @@ def _with_overrides(spec: dict[str, Any], overrides: dict[str, Any]) -> dict[str
     return out
 
 
+def variant_context(ctx: Context, variant: dict[str, Any], *, index: int, root: Path) -> Context:
+    """The run's context under one sensitivity variant's overrides.
+
+    The variant keeps everything the run built (terrain, grid, ground, analysis extent, active
+    cells), so only the overridden choice differs; collars stay confined to the same extent. It
+    has its own output folder, generator and notes.
+    """
+
+    return replace(
+        ctx,
+        spec=_with_overrides(ctx.spec, variant["overrides"]),
+        output=root / variant["name"],
+        rng=_fold_rng(ctx, 41, index),
+        notes=[],
+    )
+
+
 def sensitivity_runs(ctx, holes: HoleEvidence, base: dict[str, Any], geophysics, surface):
     """Declared variants of the evidence settings, each recalculated and compared with the base.
 
@@ -1060,16 +1102,7 @@ def sensitivity_runs(ctx, holes: HoleEvidence, base: dict[str, Any], geophysics,
     base_table = base["holdout"]["table"]
     for index, variant in enumerate(variants):
         name = variant["name"]
-        variant_ctx = Context(
-            spec=_with_overrides(ctx.spec, variant["overrides"]),
-            spec_dir=ctx.spec_dir,
-            output=root / name,
-            rng=_fold_rng(ctx, 41, index),
-            terrain=ctx.terrain,
-            grid=ctx.grid,
-            ground=ctx.ground,
-            active=ctx.active,
-        )
+        variant_ctx = variant_context(ctx, variant, index=index, root=root)
         variant_ctx.output.mkdir(parents=True, exist_ok=True)
         shared = shared_evidence(variant_ctx, holes, base["geology"], geophysics, surface)
         targets = target_model(variant_ctx, holes, shared, rng=variant_ctx.rng)

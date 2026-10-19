@@ -43,3 +43,29 @@ def test_a_footprint_outside_the_boundary_is_an_error(tmp_path):
             buffer_m=10.0,
             boundary=box(0, 0, 100, 100),
         )
+
+
+def test_a_study_window_narrows_the_extent_but_never_widens_it(tmp_path):
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["line"]}, geometry=[LineString([(0, 500), (2000, 500)])], crs=32649
+    ).to_file(tmp_path / "line.gpkg", layer="lines", driver="GPKG")
+    footprint = {"vector": "line.gpkg", "layer": "lines"}
+    extent, records = evidence_extent(
+        [footprint],
+        epsg=32649,
+        resolve=lambda value: tmp_path / value,
+        buffer_m=100.0,
+        window=box(-500, 0, 1200, 1000),
+    )
+    # Clipped to the window along the line, but not widened across it: ground the line's
+    # buffer does not reach stays outside.
+    assert extent.bounds == pytest.approx((-100.0, 400.0, 1200.0, 600.0))
+    assert records[0]["area_only_this_footprint_m2"] == pytest.approx(extent.area)
+    with pytest.raises(ValueError, match="inside the study window"):
+        evidence_extent(
+            [footprint],
+            epsg=32649,
+            resolve=lambda value: tmp_path / value,
+            buffer_m=100.0,
+            window=box(5000, 5000, 6000, 6000),
+        )

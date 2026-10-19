@@ -73,8 +73,12 @@ def evidence_extent(
     resolve: Callable[[Any], Path],
     buffer_m: float,
     boundary=None,
+    window=None,
 ):
-    """Union of the buffered footprints, clipped to ``boundary`` when one is given.
+    """Union of the buffered footprints, clipped to ``boundary`` and ``window`` when given.
+
+    ``window`` is a declared study area, such as a corridor along one survey line: it can only
+    narrow the extent, so ground inside it that no footprint reaches stays outside.
 
     Returns the extent and one record per footprint: what it is, its area and how much of the
     extent it alone accounts for.
@@ -100,6 +104,10 @@ def evidence_extent(
         extent = extent.intersection(boundary)
     if extent.is_empty:
         raise ValueError("the declared footprints do not reach inside the boundary")
+    if window is not None:
+        extent = extent.intersection(window)
+        if extent.is_empty:
+            raise ValueError("the declared footprints do not reach inside the study window")
     for record, shape in zip(records, shapes, strict=True):
         others = (
             shapely.union_all([s for s in shapes if s is not shape]) if len(shapes) > 1 else None

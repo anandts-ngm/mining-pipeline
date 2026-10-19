@@ -364,4 +364,24 @@ def target_regions(
                 **{f"evidence_{name}": state for name, state in evidence.items()},
             }
         )
-    return regions, pd.DataFrame(rows)
+    columns = [
+        "region_id",
+        "cells",
+        "volume_m3",
+        "centroid_easting",
+        "centroid_northing",
+        "centroid_elevation_m",
+        "elevation_p10_m",
+        "elevation_p50_m",
+        "elevation_p90_m",
+        "persistence_mean",
+        "persistence_max",
+        "belief_mean",
+        "plausibility_mean",
+        "conflict_mean",
+        "sources_supporting",
+        "sources_opposing",
+        "sources_unknown",
+        *(f"evidence_{name}" for name in model.source_target_mean),
+    ]
+    return regions, pd.DataFrame(rows, columns=columns)

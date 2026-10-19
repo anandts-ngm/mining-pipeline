@@ -514,12 +514,15 @@ def grade_intervals(
     exceedance over the run and its weakest bin beside it. The grade is continuous along the
     plane of the element's range ellipsoid (the mineralised structure), so for a hole running in
     ``direction`` (east, north, up) the crossing angle is the angle to that plane, its sine the
-    true-thickness factor and the run's length times that factor its true thickness.
+    true-thickness factor and the run's length times that factor its true thickness. A straight
+    hole in that direction reaches each depth along it at that depth times the downward part of
+    the direction below its collar, given as the run's vertical depths.
     """
 
     rows = []
     starts = grades.from_m.to_numpy(float)
     ends = grades.to_m.to_numpy(float)
+    downward = abs(float(direction[2])) if direction is not None else float("nan")
     for element, model in models.items():
         factor = float("nan")
         if direction is not None and model.model.anisotropy is not None:
@@ -547,6 +550,8 @@ def grade_intervals(
                         "cutoff": cutoff,
                         "from_m": float(starts[index]),
                         "to_m": float(ends[stop]),
+                        "vertical_from_m": float(starts[index]) * downward,
+                        "vertical_to_m": float(ends[stop]) * downward,
                         "length_m": length,
                         "probability_mean": mean_chance,
                         "probability_min": float(chance[run].min()),
@@ -558,8 +563,14 @@ def grade_intervals(
                         "true_thickness_m": length * factor,
                         "statement": (
                             f"{element} above {cutoff:g} {model.unit} expected from "
-                            f"{starts[index]:g} to {ends[stop]:g} m with probability "
-                            f"{mean_chance:.2f}"
+                            f"{starts[index]:g} to {ends[stop]:g} m"
+                            + (
+                                f" ({starts[index] * downward:.0f} to "
+                                f"{ends[stop] * downward:.0f} m vertical)"
+                                if math.isfinite(downward)
+                                else ""
+                            )
+                            + f" with probability {mean_chance:.2f}"
                         ),
                     }
                 )
@@ -570,6 +581,8 @@ def grade_intervals(
         "cutoff",
         "from_m",
         "to_m",
+        "vertical_from_m",
+        "vertical_to_m",
         "length_m",
         "probability_mean",
         "probability_min",

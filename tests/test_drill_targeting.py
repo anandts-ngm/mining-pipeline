@@ -180,3 +180,30 @@ def test_missing_inputs_stop_the_calculation_before_it_starts(tmp_path):
     (tmp_path / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
     with pytest.raises(FileNotFoundError, match="absent.tif"):
         source_paths(spec, tmp_path)
+
+
+def test_a_sensitivity_variant_keeps_the_extent_its_collars_are_confined_to(tmp_path):
+    from shapely.geometry import box
+
+    from mining_pipeline.engine.workflows.drill_targeting import Context, variant_context
+
+    spec = {"seed": 3, "targets": {"belief_threshold": 0.5}}
+    ctx = Context(
+        spec=spec,
+        spec_dir=tmp_path,
+        output=tmp_path / "run",
+        rng=np.random.default_rng(0),
+        extent=box(0, 0, 100, 100),
+        active=np.ones(8, dtype=bool),
+    )
+    ctx.notes.append("base note")
+    variant = {"name": "cutoff_0.3", "overrides": {"targets.belief_threshold": 0.3}}
+    changed = variant_context(ctx, variant, index=0, root=tmp_path / "sensitivity")
+    # Designs confine collars to the licence inside the analysis extent, so a variant that
+    # lost the extent would find no collar at all.
+    assert changed.extent is ctx.extent
+    assert changed.active is ctx.active
+    assert changed.spec["targets"]["belief_threshold"] == 0.3
+    assert spec["targets"]["belief_threshold"] == 0.5
+    assert changed.output == tmp_path / "sensitivity" / "cutoff_0.3"
+    assert changed.notes == [] and changed.rng is not ctx.rng
