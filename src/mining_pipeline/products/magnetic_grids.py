@@ -182,14 +182,24 @@ class SheetScope:
 
 
 def block_scopes(
-    grids, transform, coverage, *, label: str, notes: Sequence[str] = ()
+    grids,
+    transform,
+    coverage,
+    *,
+    label: str,
+    notes: Sequence[str] = (),
+    block_notes: Mapping[str, str] | None = None,
 ) -> list[SheetScope]:
-    """One scope per block of ``coverage`` (a ``block_id`` polygon layer) over shared grids."""
+    """One scope per block of ``coverage`` (a ``block_id`` polygon layer) over shared grids.
+
+    ``notes`` go on every block's sheets, and ``block_notes`` on the named block's only.
+    """
 
     if coverage is None or not len(coverage) or not grids:
         return []
     scopes = []
     for block_id, part in coverage.groupby("block_id", sort=True):
+        own = (block_notes or {}).get(str(block_id))
         scopes.append(
             SheetScope(
                 key=str(block_id),
@@ -197,7 +207,7 @@ def block_scopes(
                 grids=grids,
                 transform=transform,
                 outline=part.geometry.union_all(),
-                notes=tuple(notes),
+                notes=(*notes, *((own,) if own else ())),
             )
         )
     return scopes

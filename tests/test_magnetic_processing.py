@@ -17,7 +17,6 @@ from mining_pipeline.core.magnetics.contracts import (
     CampaignStatus,
 )
 from mining_pipeline.core.magnetics.corrections import (
-    _level_network_complete,
     apply_base_correction,
     apply_vendor_compensation,
     igrf14,
@@ -572,12 +571,14 @@ def test_line_out_rmse_is_pooled_over_squared_residual_energy():
     assert metrics["lolo_mean_line_rmse_nt"] == pytest.approx(4.5)
 
 
-def test_level_network_requires_every_production_line_in_one_component():
-    disconnected = pd.DataFrame({"line_a": ["L1", "L2"], "line_b": ["T1", "T2"]})
+def test_level_network_parts_are_the_connected_components_of_the_crossovers():
+    from mining_pipeline.core.magnetics.corrections import network_parts
+
+    disconnected = pd.DataFrame({"line_a": ["L1", "L2", "L3"], "line_b": ["T1", "T2", "T2"]})
     connected = pd.DataFrame({"line_a": ["L1", "L2"], "line_b": ["T1", "T1"]})
 
-    assert not _level_network_complete(disconnected, {"L1", "L2"})
-    assert _level_network_complete(connected, {"L1", "L2"})
+    assert network_parts(disconnected) == [["L2", "L3", "T2"], ["L1", "T1"]]
+    assert network_parts(connected) == [["L1", "L2", "T1"]]
 
 
 def test_gsm19w_base_copies_do_not_invent_a_clock_alignment(tmp_path):

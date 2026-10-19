@@ -73,6 +73,9 @@ class CampaignSettings:
     base_gap_floor_s: float = 10.0
     base_gap_ceiling_s: float = 60.0
     navigation_tolerance_s: float = 1.0
+    #: A block's levelling is accepted when the misfit left at its crossovers is within this
+    #: many times their RMS uncertainty, which counts sensor noise and the field's change over
+    #: the two readings' height separation.
     crossover_uncertainty_factor: float = 3.0
     upward_continuations_m: tuple[float, ...] = (25.0, 50.0, 100.0)
     inversion_mode: str = "auto"

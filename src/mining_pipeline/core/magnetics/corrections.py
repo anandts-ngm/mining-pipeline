@@ -499,18 +499,20 @@ def heading_diagnostic(frame) -> dict[str, float | int]:
     }
 
 
-def level_lines(observations, crossovers, settings: CampaignSettings):
-    """Solve additive line offsets from crossover residuals."""
+def level_lines(observations, crossovers):
+    """Additive line offsets from crossover residuals, each weighted by its uncertainty.
 
+    Returns the readings with ``line_level_offset_nt`` and ``levelled_nt``, and the offset of
+    every line the crossovers reach. Crossovers fix only the differences between lines, so each
+    connected part of the network is levelled about its own mean: a part keeps the mean level
+    the survey recorded, and a line no crossover reaches keeps its own level.
+    """
+
+    result = observations.copy()
     if crossovers.empty:
-        return observations.copy(), {
-            "levelled": False,
-            "crossover_count": 0,
-            "level_network_complete": False,
-            "levelled_production_lines": 0,
-        }
-    production_lines = {str(value) for value in observations["line_id"].unique()}
-    network_complete = _level_network_complete(crossovers, production_lines)
+        result["line_level_offset_nt"] = 0.0
+        result["levelled_nt"] = result["tmi_anomaly_nt"]
+        return result, {}
     line_ids = sorted(set(crossovers["line_a"]) | set(crossovers["line_b"]))
     lookup = {line_id: index for index, line_id in enumerate(line_ids)}
     matrix = np.zeros((len(crossovers) + 1, len(line_ids)), dtype=float)
@@ -524,60 +526,196 @@ def level_lines(observations, crossovers, settings: CampaignSettings):
     matrix[-1, :] = 1.0
     weights[-1] = 10.0
     weighted = matrix * weights[:, None]
-    offsets, *_ = np.linalg.lstsq(weighted, values * weights, rcond=None)
-    before = crossovers["residual_nt"].to_numpy(float)
-    after = before + np.array(
-        [
-            offsets[lookup[a]] - offsets[lookup[b]]
-            for a, b in zip(crossovers["line_a"], crossovers["line_b"], strict=True)
-        ]
-    )
-    before_rmse = float(np.sqrt(np.mean(np.square(before))))
-    after_rmse = float(np.sqrt(np.mean(np.square(after))))
-    combined_uncertainty = float(np.sqrt(np.mean(np.square(crossovers["uncertainty_nt"]))))
-    passed = (
-        network_complete
-        and production_lines.issubset(line_ids)
-        and after_rmse < before_rmse
-        and after_rmse <= settings.crossover_uncertainty_factor * combined_uncertainty
-    )
-    result = observations.copy()
-    result["line_level_offset_nt"] = (
-        result["line_id"]
-        .map({line_id: float(offsets[index]) for line_id, index in lookup.items()})
-        .fillna(0.0)
-    )
+    solved, *_ = np.linalg.lstsq(weighted, values * weights, rcond=None)
+    offsets = {line_id: float(solved[index]) for line_id, index in lookup.items()}
+    result["line_level_offset_nt"] = result["line_id"].map(offsets).fillna(0.0)
     result["levelled_nt"] = result["tmi_anomaly_nt"] + result["line_level_offset_nt"]
-    return result, {
-        "levelled": passed,
-        "crossover_count": len(crossovers),
-        "level_network_complete": network_complete,
-        "levelled_production_lines": len(production_lines & set(line_ids)),
-        "crossover_rmse_before_nt": before_rmse,
-        "crossover_rmse_after_nt": after_rmse,
-        "combined_line_uncertainty_nt": combined_uncertainty,
-    }
+    return result, offsets
 
 
-def _level_network_complete(crossovers, production_lines: set[str]) -> bool:
-    if not production_lines:
-        return False
+def crossover_residuals_after(crossovers, offsets) -> np.ndarray:
+    """Each crossover's residual once both of its lines carry their offsets."""
+
+    return crossovers["residual_nt"].to_numpy(float) + np.array(
+        [
+            offsets.get(line, 0.0) - offsets.get(tie, 0.0)
+            for line, tie in zip(crossovers["line_a"], crossovers["line_b"], strict=True)
+        ],
+        dtype=float,
+    )
+
+
+def rms(values) -> float:
+    values = np.asarray(values, dtype=float)
+    return float(np.sqrt(np.mean(np.square(values)))) if values.size else float("nan")
+
+
+def add_height_uncertainty(crossovers, vertical_gradient_nt_per_m):
+    """Each crossover's uncertainty with the field's change between its two reading heights.
+
+    The two readings at a crossover may be up to ``crossover_height_tolerance_m`` apart in
+    height, and the field differs between them by about the local vertical gradient times that
+    separation. The term is added in quadrature to the sensor-noise term the crossover was built
+    with (``noise_uncertainty_nt``). Where no gradient or height is known at a crossover, the
+    noise term stands alone and ``uncertainty_basis`` says so.
+    """
+
+    result = crossovers.copy()
+    noise = result["noise_uncertainty_nt"].to_numpy(float)
+    gradient = np.abs(np.asarray(vertical_gradient_nt_per_m, dtype=float))
+    height = gradient * result["height_separation_m"].to_numpy(float)
+    known = np.isfinite(height)
+    result["vertical_gradient_nt_per_m"] = gradient
+    result["height_uncertainty_nt"] = height
+    result["uncertainty_nt"] = np.hypot(noise, np.where(known, height, 0.0))
+    result["uncertainty_basis"] = np.where(
+        known,
+        "interpolated sensor noise and vertical gradient times height separation; "
+        "interpolation and position uncertainty unquantified",
+        "interpolated sensor noise only: no vertical gradient or height at the crossover",
+    )
+    return result
+
+
+LEVEL_ACCEPTED = "accepted"
+LEVEL_PARTLY_ACCEPTED = "partly_accepted"
+LEVEL_REJECTED = "rejected"
+LEVEL_NOT_LEVELLED = "not_levelled"
+LEVEL_UNTIED = "untied"
+
+
+def network_parts(crossovers) -> list[list[str]]:
+    """The lines of each connected part of the crossover network, largest part first."""
+
     adjacency: dict[str, set[str]] = {}
     for left, right in zip(crossovers["line_a"], crossovers["line_b"], strict=True):
         left, right = str(left), str(right)
         adjacency.setdefault(left, set()).add(right)
         adjacency.setdefault(right, set()).add(left)
-    if not production_lines.issubset(adjacency):
-        return False
-    pending = [next(iter(production_lines))]
+    parts: list[list[str]] = []
     reached: set[str] = set()
-    while pending:
-        node = pending.pop()
-        if node in reached:
+    for start in sorted(adjacency):
+        if start in reached:
             continue
-        reached.add(node)
-        pending.extend(adjacency.get(node, ()))
-    return production_lines.issubset(reached)
+        part: set[str] = set()
+        pending = [start]
+        while pending:
+            node = pending.pop()
+            if node not in part:
+                part.add(node)
+                pending.extend(adjacency[node])
+        reached |= part
+        parts.append(sorted(part))
+    return sorted(parts, key=lambda part: (-len(part), part[0]))
+
+
+def levelling_verdicts(crossovers, lines, *, uncertainty_factor: float):
+    """Each line's place in the levelling network and each survey block's verdict.
+
+    ``crossovers`` are the levelling evidence, with ``residual_after_nt`` (the misfit left in the
+    delivered field) and the uncertainty terms of :func:`add_height_uncertainty`. ``lines``
+    carries ``line_id`` and ``block_id``. A crossover belongs to the block of its production
+    line (``line_a``).
+
+    A block whose crossovers keep a misfit within ``uncertainty_factor`` times their RMS
+    uncertainty is accepted when one connected network ties every one of its lines. It is
+    partly accepted when some lines are untied, or when its network falls into parts that no
+    crossover joins: each such line and each part keeps its own mean level, so the levels
+    between them are the survey's own. A misfit beyond the tolerance rejects the block, and a
+    block no crossover reaches is not levelled.
+
+    Returns ``(line_status, blocks)``: a frame indexed by ``line_id`` with ``level_status``
+    (accepted, rejected or untied), ``level_network_part`` (0 when untied) and
+    ``level_crossovers``, and one record per block.
+    """
+
+    import pandas as pd
+
+    if crossovers.empty:
+        crossovers = pd.DataFrame(columns=["line_a", "line_b"])
+    parts = network_parts(crossovers)
+    part_of = {line: index for index, part in enumerate(parts, start=1) for line in part}
+    block_of = dict(zip(lines["line_id"].astype(str), lines["block_id"].astype(str), strict=True))
+    production = crossovers["line_a"].astype(str)
+    ties = crossovers["line_b"].astype(str)
+    crossover_block = production.map(block_of).fillna(ties.map(block_of))
+    counts = pd.concat([production, ties]).value_counts()
+    blocks = []
+    verdict_of: dict[str, str] = {}
+    for block_id, block_lines in lines.groupby(lines["block_id"].astype(str), sort=True):
+        identifiers = sorted(block_lines["line_id"].astype(str))
+        own = crossover_block.eq(block_id).to_numpy()
+        evidence = crossovers.loc[own]
+        untied = [line for line in identifiers if line not in part_of]
+        block_parts = sorted({part_of[line] for line in identifiers if line in part_of})
+        record = {
+            "block_id": block_id,
+            "crossovers": len(evidence),
+            "lines": len(identifiers),
+            "tied_lines": len(identifiers) - len(untied),
+            "untied_lines": untied,
+            "network_parts": len(block_parts),
+            "part_ties": [
+                sorted(set(ties[own][production[own].map(part_of).eq(part)]))
+                for part in block_parts
+            ],
+            "rms_before_nt": rms(finite_column(evidence, "residual_nt")),
+            "rms_after_nt": rms(finite_column(evidence, "residual_after_nt")),
+            "uncertainty_rms_nt": rms(finite_column(evidence, "uncertainty_nt")),
+            "noise_uncertainty_rms_nt": rms(finite_column(evidence, "noise_uncertainty_nt")),
+            "height_uncertainty_rms_nt": rms(finite_column(evidence, "height_uncertainty_nt")),
+        }
+        record["tolerance_nt"] = uncertainty_factor * record["uncertainty_rms_nt"]
+        if evidence.empty:
+            verdict = LEVEL_NOT_LEVELLED
+        elif not record["rms_after_nt"] <= record["tolerance_nt"]:
+            verdict = LEVEL_REJECTED
+        elif untied or len(block_parts) > 1:
+            verdict = LEVEL_PARTLY_ACCEPTED
+        else:
+            verdict = LEVEL_ACCEPTED
+        record["verdict"] = verdict
+        verdict_of[block_id] = verdict
+        blocks.append(record)
+    identifiers = lines["line_id"].astype(str).tolist()
+    passed = [
+        verdict_of[block_of[line]] in {LEVEL_ACCEPTED, LEVEL_PARTLY_ACCEPTED}
+        for line in identifiers
+    ]
+    status = pd.DataFrame(
+        {
+            "level_status": [
+                LEVEL_UNTIED
+                if line not in part_of
+                else (LEVEL_ACCEPTED if accepted else LEVEL_REJECTED)
+                for line, accepted in zip(identifiers, passed, strict=True)
+            ],
+            "level_network_part": [part_of.get(line, 0) for line in identifiers],
+            "level_crossovers": [int(counts.get(line, 0)) for line in identifiers],
+        },
+        index=pd.Index(identifiers, name="line_id"),
+    )
+    return status, blocks
+
+
+def finite_column(frame, column: str) -> np.ndarray:
+    """The finite values of ``column``; none when the frame does not carry it."""
+
+    values = frame[column].to_numpy(float) if column in frame else np.array([], dtype=float)
+    return values[np.isfinite(values)]
+
+
+def campaign_level_verdict(blocks) -> str:
+    """One verdict for the survey from its blocks' verdicts."""
+
+    verdicts = {block["verdict"] for block in blocks}
+    if LEVEL_REJECTED in verdicts:
+        return LEVEL_REJECTED
+    if not verdicts or verdicts == {LEVEL_NOT_LEVELLED}:
+        return LEVEL_NOT_LEVELLED
+    if verdicts == {LEVEL_ACCEPTED}:
+        return LEVEL_ACCEPTED
+    return LEVEL_PARTLY_ACCEPTED
 
 
 def correct_crossover_residuals(crossovers, base, compensation_paths, settings):

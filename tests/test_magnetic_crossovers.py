@@ -88,17 +88,16 @@ def test_geometric_crossovers_preserve_affine_field_and_recover_relative_bias(na
     np.testing.assert_allclose(crossovers.residual_nt, biases, atol=1e-7)
     np.testing.assert_allclose(crossovers.geometry.y, 5_500_000, atol=1e-8)
     assert not crossovers.qa_only.any()
-    result, metrics = corrections.level_lines(
-        observations, crossovers, CampaignSettings(target_epsg=32649)
-    )
+    result, solved = corrections.level_lines(observations, crossovers)
     offsets = result.groupby("line_id").line_level_offset_nt.first()
     assert float(offsets.loc["L0"] - offsets.loc["L1"]) == pytest.approx(
         biases[1] - biases[0], abs=1e-7
     )
-    assert metrics["level_network_complete"]
-    if any(biases):
-        assert metrics["levelled"]
-    else:
+    assert len(corrections.network_parts(crossovers)) == 1
+    np.testing.assert_allclose(
+        corrections.crossover_residuals_after(crossovers, solved), 0, atol=1e-7
+    )
+    if not any(biases):
         np.testing.assert_allclose(offsets, 0, atol=1e-7)
 
 
@@ -240,32 +239,201 @@ def test_levelling_runs_without_vendor_compensation_and_recovers_line_offsets():
     _, crossovers = qaqc._line_tie_crossovers(
         lines, readings, height_tolerance_m=5.0, start_index=0
     )
-    settings = CampaignSettings(target_epsg=32649)
-    levelled, metrics, gap = _level_survey(
-        readings, crossovers, settings, base=None, base_complete=False
+    levelled, offsets, metrics, reason = _level_survey(
+        readings, crossovers, base=None, base_complete=False
     )
 
-    assert metrics["level_applied"] and metrics["levelled"] and gap == ""
+    assert metrics["level_applied"] and reason == ""
     assert metrics["crossover_rmse_after_nt"] < metrics["crossover_rmse_before_nt"]
-    offsets = levelled.groupby("line_id").line_level_offset_nt.first()
-    assert float(offsets["L0"] - offsets["L1"]) == pytest.approx(-7.0, abs=1e-6)
+    by_line = levelled.groupby("line_id").line_level_offset_nt.first()
+    assert float(by_line["L0"] - by_line["L1"]) == pytest.approx(-7.0, abs=1e-6)
+    assert by_line.to_dict() == pytest.approx(offsets)
     # A line no tie crosses keeps its own level; the rest are still levelled.
     stray = readings.loc[readings.line_id.eq("L1")].assign(line_id="L9", tmi_anomaly_nt=50.0)
     stray.geometry = stray.geometry.translate(xoff=5_000.0)
     with_stray = gpd.GeoDataFrame(pd.concat([readings, stray], ignore_index=True), crs=32649)  # ty: ignore[no-matching-overload]
-    partly, reach, note = _level_survey(
-        with_stray, crossovers, settings, base=None, base_complete=False
+    partly, _offsets, reach, note = _level_survey(
+        with_stray, crossovers, base=None, base_complete=False
     )
-    assert reach["level_applied"] and not reach["levelled"]
-    assert reach["level_unreached_lines"] == "L9" and "L9" in note
+    assert reach["level_applied"] and note == ""
     assert (partly.loc[partly.line_id.eq("L9"), "line_level_offset_nt"] == 0).all()
     # A base record covering only part of the survey stops it: the two sides of a crossover
     # would not be corrected alike.
-    unlevelled, partial, reason = _level_survey(
-        readings, crossovers, settings, base=pd.DataFrame({"mag_nt": [1.0]}), base_complete=False
+    unlevelled, none, partial, reason = _level_survey(
+        readings, crossovers, base=pd.DataFrame({"mag_nt": [1.0]}), base_complete=False
     )
-    assert not partial["level_applied"] and "base record" in reason
+    assert not partial["level_applied"] and "base record" in reason and none == {}
     np.testing.assert_array_equal(unlevelled.levelled_nt, unlevelled.tmi_anomaly_nt)
+
+
+def _network(pairs, residual_after, *, noise=0.1, separation=3.0, gradient=0.0):
+    """Crossovers of production line and tie ``pairs`` with the misfit left after levelling."""
+
+    count = len(pairs)
+    crossovers = pd.DataFrame(
+        {
+            "line_a": [line for line, _tie in pairs],
+            "line_b": [tie for _line, tie in pairs],
+            "residual_nt": np.full(count, 10.0),
+            "residual_after_nt": np.resize(np.asarray(residual_after, dtype=float), count),
+            "uncertainty_nt": np.full(count, noise),
+            "noise_uncertainty_nt": np.full(count, noise),
+            "height_separation_m": np.full(count, separation),
+        }
+    )
+    return corrections.add_height_uncertainty(crossovers, np.full(count, gradient))
+
+
+def _block(*line_ids, block_id="MAG-B01"):
+    return pd.DataFrame({"line_id": list(line_ids), "block_id": block_id})
+
+
+def test_a_crossover_uncertainty_adds_the_field_change_between_its_two_heights():
+    crossovers = _network([("L1", "T1"), ("L2", "T1")], [0.0], noise=0.1, gradient=-0.5)
+
+    np.testing.assert_allclose(crossovers.vertical_gradient_nt_per_m, 0.5)
+    np.testing.assert_allclose(crossovers.height_uncertainty_nt, 1.5)
+    np.testing.assert_allclose(crossovers.uncertainty_nt, np.hypot(0.1, 1.5))
+    assert crossovers.uncertainty_basis.str.contains("height separation").all()
+    unknown = corrections.add_height_uncertainty(
+        crossovers.assign(height_separation_m=[2.0, np.nan]), [np.nan, 0.5]
+    )
+    np.testing.assert_allclose(unknown.uncertainty_nt, 0.1)
+    assert unknown.uncertainty_basis.str.contains("noise only").all()
+
+
+def test_the_height_term_decides_whether_a_drape_flown_network_is_accepted():
+    pairs = [("L1", "T1"), ("L2", "T1"), ("L1", "T2"), ("L2", "T2")]
+    lines = _block("L1", "L2", "T1", "T2")
+    noise_only = _network(pairs, [0.9, -0.9], gradient=0.0)
+    with_height = _network(pairs, [0.9, -0.9], gradient=0.5)
+
+    _status, [rejected] = corrections.levelling_verdicts(noise_only, lines, uncertainty_factor=3)
+    status, [accepted] = corrections.levelling_verdicts(with_height, lines, uncertainty_factor=3)
+
+    # 0.9 nT left at the crossovers is thirty times the 0.1 nT sensor noise, but well within
+    # what 3 m of height at 0.5 nT/m does to the field.
+    assert rejected["verdict"] == corrections.LEVEL_REJECTED
+    assert rejected["tolerance_nt"] == pytest.approx(0.3)
+    assert accepted["verdict"] == corrections.LEVEL_ACCEPTED
+    assert accepted["tolerance_nt"] == pytest.approx(3 * np.hypot(0.1, 1.5))
+    assert accepted["rms_after_nt"] == pytest.approx(0.9)
+    assert set(status.level_status) == {corrections.LEVEL_ACCEPTED}
+    assert set(_status.level_status) == {corrections.LEVEL_REJECTED}
+
+
+def test_untied_lines_and_unjoined_network_parts_make_a_block_partly_accepted():
+    pairs = [("L1", "T1"), ("L2", "T1"), ("L3", "T2"), ("L4", "T2")]
+    lines = pd.concat(
+        [_block("L1", "L2", "L3", "L4", "L5", "T1", "T2"), _block("L6", block_id="MAG-B02")]
+    )
+
+    status, blocks = corrections.levelling_verdicts(
+        _network(pairs, [0.05]), lines, uncertainty_factor=3
+    )
+
+    first, second = blocks
+    assert first["verdict"] == corrections.LEVEL_PARTLY_ACCEPTED
+    assert first["untied_lines"] == ["L5"] and first["tied_lines"] == 6
+    assert first["network_parts"] == 2 and first["part_ties"] == [["T1"], ["T2"]]
+    assert second["verdict"] == corrections.LEVEL_NOT_LEVELLED and second["crossovers"] == 0
+    assert status.loc["L5", "level_status"] == "untied"
+    assert status.loc["L5", "level_network_part"] == 0
+    assert status.loc[["L1", "L3"], "level_status"].tolist() == ["accepted", "accepted"]
+    assert status.loc[["L1", "L3"], "level_network_part"].tolist() == [1, 2]
+    assert status.loc["T1", "level_crossovers"] == 2
+    assert corrections.campaign_level_verdict(blocks) == corrections.LEVEL_PARTLY_ACCEPTED
+    joined, [whole] = corrections.levelling_verdicts(
+        _network([*pairs, ("L2", "T2"), ("L5", "T2")], [0.05]),
+        _block("L1", "L2", "L3", "L4", "L5", "T1", "T2"),
+        uncertainty_factor=3,
+    )
+    assert whole["verdict"] == corrections.LEVEL_ACCEPTED and whole["network_parts"] == 1
+    assert joined.level_network_part.eq(1).all()
+
+
+def test_survey_level_verdict_from_block_verdicts():
+    verdict = corrections.campaign_level_verdict
+    accepted, partly, rejected, none = (
+        {"verdict": value}
+        for value in (
+            corrections.LEVEL_ACCEPTED,
+            corrections.LEVEL_PARTLY_ACCEPTED,
+            corrections.LEVEL_REJECTED,
+            corrections.LEVEL_NOT_LEVELLED,
+        )
+    )
+    assert verdict([accepted, accepted]) == corrections.LEVEL_ACCEPTED
+    assert verdict([accepted, none]) == corrections.LEVEL_PARTLY_ACCEPTED
+    assert verdict([accepted, partly]) == corrections.LEVEL_PARTLY_ACCEPTED
+    assert verdict([partly, rejected]) == corrections.LEVEL_REJECTED
+    assert verdict([none]) == verdict([]) == corrections.LEVEL_NOT_LEVELLED
+
+
+def test_levelling_acceptance_flags_untied_lines_on_lines_coverage_metrics_and_sheets():
+    from affine import Affine
+
+    from mining_pipeline.core.magnetics.contracts import ProcessingState
+    from mining_pipeline.engine.workflows.magnetics import _accept_levelling, _level_survey
+
+    readings, lines = _with_tie_line(tie_height=1003.0)
+    stray = lines.iloc[[0]].assign(line_id="L9")
+    stray.geometry = stray.geometry.translate(xoff=5_000.0)
+    lines = gpd.GeoDataFrame(pd.concat([lines, stray], ignore_index=True), crs=32649)  # ty: ignore[no-matching-overload]
+    _, crossovers = qaqc._line_tie_crossovers(
+        lines, readings, height_tolerance_m=5.0, start_index=0
+    )
+    beyond = crossovers.iloc[[0]].assign(
+        crossover_id="MAG-X099", qa_only=True, support_status="different_height_comparison"
+    )
+    crossovers = gpd.GeoDataFrame(pd.concat([crossovers, beyond], ignore_index=True), crs=32649)  # ty: ignore[no-matching-overload]
+    _, offsets, _, reason = _level_survey(
+        readings, crossovers.loc[~crossovers.qa_only], base=None, base_complete=False
+    )
+    coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"block_id": ["MAG-B01"]}, geometry=[box(499_700, 5_499_800, 500_300, 5_500_200)], crs=32649
+    )
+    # The south-first grid's dT/dz is 0.2 nT/m, the synthetic field's own gradient.
+    transform = Affine(10.0, 0.0, 499_700.0, 0.0, -10.0, 5_500_200.0)
+    state = ProcessingState()
+
+    crossovers, lines, coverage, notes = _accept_levelling(
+        state,
+        crossovers,
+        offsets,
+        lines,
+        coverage,
+        vertical_gradient=np.full((40, 60), -0.2),
+        transform=transform,
+        settings=CampaignSettings(target_epsg=32649),
+        comparable=True,
+        reason=reason,
+    )
+
+    np.testing.assert_allclose(crossovers.vertical_gradient_nt_per_m, 0.2)
+    np.testing.assert_allclose(crossovers.height_uncertainty_nt, 0.6)
+    np.testing.assert_allclose(crossovers.residual_after_nt.iloc[:2], 0.0, atol=1e-6)
+    by_line = lines.set_index("line_id")
+    assert by_line.level_status.to_dict() == {
+        "L0": "accepted",
+        "L1": "accepted",
+        "T": "accepted",
+        "L9": "untied",
+    }
+    assert by_line.loc["L9", "line_level_offset_nt"] == 0.0
+    assert coverage.level_verdict.tolist() == [corrections.LEVEL_PARTLY_ACCEPTED]
+    assert coverage.level_untied_lines.tolist() == ["L9"]
+    assert state.metrics["level_verdict"] == corrections.LEVEL_PARTLY_ACCEPTED
+    assert state.metrics["level_untied_lines"] == "L9"
+    assert state.metrics["crossovers_beyond_height_tolerance"] == 1
+    assert state.checks["tie_line_leveling_passed"]
+    assert not state.checks["tie_line_network_complete"]
+    assert state.stage.value == "LEVELLED"
+    [gap] = state.gaps
+    assert gap.startswith("Tie-line levelling partly accepted: MAG-B01: 2 crossovers")
+    assert "1 line(s) no tie crosses keep their own level (L9)" in gap
+    assert "1 crossover(s) beyond the 5 m height tolerance are QA only" in gap
+    assert "L9" in notes["MAG-B01"] and "L9" in notes[""]
 
 
 def test_crossover_residuals_are_corrected_alike_without_vendor_compensation():

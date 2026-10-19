@@ -982,3 +982,19 @@ def test_a_decimated_image_still_covers_the_ground_it_is_drawn_over():
     # A block with nothing in it stays empty.
     empty = np.full((3, 3), np.nan)
     assert np.isnan(magnetic_maps._block_mean(empty, 3)[0, 0])
+
+
+def test_grid_values_are_read_from_the_cell_holding_each_point_of_a_south_first_grid():
+    grid = np.arange(np.prod(SHAPE), dtype=float).reshape(SHAPE)
+    eastings, northings = anomalies.grid_axes(SHAPE, TRANSFORM)
+
+    values = anomalies.grid_values_at(
+        grid,
+        TRANSFORM,
+        [eastings[2], eastings[-1] + 0.4 * TRANSFORM.a, eastings[0] - TRANSFORM.a, np.nan],
+        [northings[0], northings[-1], northings[3], northings[3]],
+    )
+
+    # Row 0 is the southern row; points off the grid or without a position read NaN.
+    np.testing.assert_array_equal(values[:2], [grid[0, 2], grid[-1, -1]])
+    assert np.isnan(values[2:]).all()

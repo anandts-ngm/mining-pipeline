@@ -449,3 +449,25 @@ def test_equivalent_sources_sit_at_least_one_line_spacing_below_the_readings():
     assert interpretation.equivalent_source_depth(settings, 90.9) == pytest.approx(90.9)
     assert interpretation.equivalent_source_depth(settings, 12.0) == 20.0
     assert interpretation.equivalent_source_depth(settings, float("nan")) == 20.0
+
+
+def test_a_block_note_goes_on_that_blocks_sheets_only():
+    import geopandas as gpd
+    from affine import Affine
+    from shapely.geometry import box
+
+    coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"block_id": ["MAG-B01", "MAG-B02"]}, geometry=[box(0, 0, 1, 1), box(2, 0, 3, 1)], crs=EPSG
+    )
+
+    first, second = magnetic_grids.block_scopes(
+        {"residual_tmi": np.zeros((2, 2))},
+        Affine(1.0, 0.0, 0.0, 0.0, -1.0, 2.0),
+        coverage,
+        label="Airborne block",
+        notes=("Shared.",),
+        block_notes={"MAG-B01": "Tie-line levelling partly accepted."},
+    )
+
+    assert first.notes == ("Shared.", "Tie-line levelling partly accepted.")
+    assert second.notes == ("Shared.",)

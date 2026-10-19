@@ -58,6 +58,23 @@ def grid_axes(shape: tuple[int, int], transform) -> tuple[np.ndarray, np.ndarray
     return eastings, northings
 
 
+def grid_values_at(grid: np.ndarray, transform, eastings, northings) -> np.ndarray:
+    """The value of the cell holding each point of a south-first grid; NaN off the grid."""
+
+    rows, columns = grid.shape
+    spacing = float(transform.a)
+    x = np.asarray(eastings, dtype=float)
+    y = np.asarray(northings, dtype=float)
+    finite = np.isfinite(x) & np.isfinite(y)
+    column = np.floor((np.where(finite, x, transform.c) - transform.c) / spacing).astype(int)
+    ymin = transform.f + transform.e * rows
+    row = np.floor((np.where(finite, y, ymin) - ymin) / spacing).astype(int)
+    inside = finite & (column >= 0) & (column < columns) & (row >= 0) & (row < rows)
+    values = np.full(x.shape, np.nan)
+    values[inside] = grid[row[inside], column[inside]]
+    return values
+
+
 def pick_anomalies(
     grids: dict[str, np.ndarray],
     transform,

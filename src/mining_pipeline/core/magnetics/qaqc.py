@@ -37,6 +37,7 @@ _CROSSOVER_COLUMNS = [
     "tie_mag_nt",
     "residual_nt",
     "uncertainty_nt",
+    "noise_uncertainty_nt",
     "qa_only",
     "line_timestamp_utc",
     "tie_timestamp_utc",
@@ -1097,8 +1098,9 @@ def _geometric_crossovers(
                     "tie_interpolation_span_m": tie_span,
                     "height_separation_m": separation,
                     "support_status": support,
-                    "uncertainty_basis": "interpolated sensor noise; interpolation, position "
-                    "and height-separation uncertainty unquantified",
+                    "uncertainty_basis": "interpolated sensor noise; interpolation and "
+                    "position uncertainty unquantified; the height-separation term is added "
+                    "once the levelled field's vertical gradient is known",
                 }
             )
             rows.append(row)
@@ -1117,6 +1119,7 @@ def _crossover_row(identifier, line_id, tie_id, line_point, tie_point, uncertain
         "tie_mag_nt": tie_mag,
         "residual_nt": line_mag - tie_mag,
         "uncertainty_nt": uncertainty,
+        "noise_uncertainty_nt": uncertainty,
         "qa_only": qa_only,
         "line_timestamp_utc": _value(line_point, "timestamp_utc", "timestamp"),
         "tie_timestamp_utc": _value(tie_point, "timestamp_utc", "timestamp"),

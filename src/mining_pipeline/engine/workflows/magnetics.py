@@ -341,21 +341,10 @@ def process_campaign(
         crossovers = corrections.correct_crossover_residuals(
             crossovers, base, inputs.vendor_compensation, settings
         )
-    authoritative_crossovers = (
-        crossovers.loc[~crossovers["qa_only"]].copy()
-        if not crossovers.empty and "qa_only" in crossovers
-        else crossovers.copy()
-    )
-    observations, level_metrics, level_gap = _level_survey(
-        observations, authoritative_crossovers, settings, base=base, base_complete=base_complete
+    observations, level_offsets, level_metrics, level_reason = _level_survey(
+        observations, _levelling_evidence(crossovers), base=base, base_complete=base_complete
     )
     state.metrics.update(level_metrics)
-    state.checks["tie_line_network_complete"] = bool(level_metrics["level_network_complete"])
-    state.checks["tie_line_leveling_passed"] = bool(level_metrics["levelled"])
-    if level_metrics["levelled"]:
-        state.advance(CampaignStage.LEVELLED)
-    if level_gap:
-        state.gaps.append(level_gap)
     observations["uncertainty_nt"] = corrections.observation_uncertainty(
         observations,
         base_nt=_finite_or(state.metrics.get("base_noise_nt"), 1.0),
@@ -383,16 +372,6 @@ def process_campaign(
             "unvalidated."
         )
 
-    production = (
-        production_geometry_valid
-        and bool(state.checks["sensor_qaqc_valid"])
-        and compensated
-        and base_complete
-        and bool(level_metrics["levelled"])
-        and terrain_complete
-    )
-    if production:
-        state.status = CampaignStatus.PRODUCTION
     grid_terrain = _grid_terrain(dem_path, target_epsg, settings)
     grids, transform, cv_rows, grid_metrics, grid_surface = (
         interpretation.build_interpretation_grids(
@@ -406,6 +385,28 @@ def process_campaign(
     )
     state.metrics.update(grid_metrics)
     state.checks["rtp_assumption_supported"] = induced_magnetization_supported
+    crossovers, lines, coverage, level_notes = _accept_levelling(
+        state,
+        crossovers,
+        level_offsets,
+        lines,
+        coverage,
+        vertical_gradient=grids["first_vertical_derivative"],
+        transform=transform,
+        settings=settings,
+        comparable=base is None or base_complete,
+        reason=level_reason,
+    )
+    production = (
+        production_geometry_valid
+        and bool(state.checks["sensor_qaqc_valid"])
+        and compensated
+        and base_complete
+        and bool(state.checks["tie_line_leveling_passed"])
+        and terrain_complete
+    )
+    if production:
+        state.status = CampaignStatus.PRODUCTION
     state.advance(CampaignStage.INTERPRETATION_READY)
     terrain_of = bodies.terrain_sampler(
         dem_path,
@@ -812,13 +813,16 @@ def process_campaign(
         boundary=boundary,
         state=state,
         scopes=[
-            *_merged_sheet_scopes(merged, merged_grids, merged_outline),
+            *_merged_sheet_scopes(
+                merged, merged_grids, merged_outline, level_note=level_notes.get("")
+            ),
             *magnetic_grids.block_scopes(
                 grids,
                 transform,
                 coverage,
                 label="Airborne block",
                 notes=(_prediction_note(grid_metrics),),
+                block_notes=level_notes,
             ),
             *_ground_sheet_scopes(ground_campaign),
         ],
@@ -1416,7 +1420,9 @@ def _measured_spacing(coverage) -> float | None:
     return float(np.median(values)) if values.size else None
 
 
-def _merged_sheet_scopes(merged, merged_grids, outline) -> list[magnetic_grids.SheetScope]:
+def _merged_sheet_scopes(
+    merged, merged_grids, outline, *, level_note: str | None = None
+) -> list[magnetic_grids.SheetScope]:
     if merged is None or not merged_grids or outline is None:
         return []
     metrics = merged["metrics"]
@@ -1447,6 +1453,7 @@ def _merged_sheet_scopes(merged, merged_grids, outline) -> list[magnetic_grids.S
                     _prediction_note(metrics, prefix="merged_"),
                     MERGED_FILL_NOTE,
                     inferred,
+                    level_note,
                 )
                 if note
             ),
@@ -1744,7 +1751,15 @@ def _drape_terrain_fallback(
     return observations, recovered.path
 
 
-def _level_survey(observations, crossovers, settings, *, base, base_complete: bool):
+def _levelling_evidence(crossovers):
+    """The crossovers that count as levelling evidence; QA-only ones stay in the record only."""
+
+    if crossovers.empty or "qa_only" not in crossovers:
+        return crossovers.copy()
+    return crossovers.loc[~crossovers["qa_only"].astype(bool)].copy()
+
+
+def _level_survey(observations, crossovers, *, base, base_complete: bool):
     """Tie-line levelling of the survey, applied wherever its crossover network reaches.
 
     Vendor heading compensation is not a prerequisite: the crossovers are compared with the same
@@ -1752,80 +1767,242 @@ def _level_survey(observations, crossovers, settings, *, base, base_complete: bo
     required is that both sides are corrected alike, so a base record covering only part of the
     survey stops it. The offsets are applied when they reduce the crossover misfit. A line no
     tie crosses has no offset to solve and keeps its own level; each part of the network is
-    levelled about its own mean, so it stays at the level the survey recorded. Whether the
-    result meets the acceptance rule of :func:`corrections.level_lines` (every line connected,
-    misfit within the crossover uncertainty) is a separate statement, recorded as ``levelled``.
+    levelled about its own mean, so it stays at the level the survey recorded.
 
-    Returns ``(observations, metrics, gap)``, where ``gap`` is the sentence the campaign records
-    when the levelling is not accepted, or an empty string.
+    The offsets are solved before the grids exist, so each crossover is weighted by its sensor
+    noise alone. Whether the result is accepted is decided once the levelled field's vertical
+    gradient is known (:func:`_accept_levelling`).
+
+    Returns ``(observations, offsets, metrics, reason)``. ``offsets`` is empty when nothing was
+    applied, and ``reason`` then says why.
     """
 
     unlevelled = observations.copy()
     unlevelled["line_level_offset_nt"] = 0.0
     unlevelled["levelled_nt"] = unlevelled["tmi_anomaly_nt"]
-    metrics: dict[str, object] = {
-        "levelled": False,
-        "level_applied": False,
-        "crossover_count": len(crossovers),
-        "level_network_complete": False,
-        "levelled_production_lines": 0,
-    }
+    metrics: dict[str, object] = {"level_applied": False, "crossover_count": len(crossovers)}
     if crossovers.empty:
         return (
             unlevelled,
+            {},
             metrics,
-            "No tie-line levelling: no crossover between a tie and a production line holds "
-            "readings at a common position within the height tolerance.",
+            "no crossover between a tie and a production line holds readings at a common "
+            "position within the height tolerance",
         )
     if base is not None and not base_complete:
         return (
             unlevelled,
+            {},
             metrics,
-            "No tie-line levelling: the base record covers only part of the survey, so the "
-            "crossovers and the readings cannot be corrected alike.",
+            "the base record covers only part of the survey, so the crossovers and the readings "
+            "cannot be corrected alike",
         )
-    solved, solution = corrections.level_lines(observations, crossovers, settings)
-    before = float(solution.get("crossover_rmse_before_nt", float("nan")))
-    after = float(solution.get("crossover_rmse_after_nt", float("nan")))
-    applied = bool(after < before)
-    reached = set(crossovers["line_a"].astype(str)) | set(crossovers["line_b"].astype(str))
-    unreached = sorted({str(line) for line in observations["line_id"].unique()} - reached)
-    metrics.update(solution)
-    metrics["level_applied"] = applied
-    metrics["level_unreached_lines"] = ",".join(unreached)
-    summary = (
-        f"{len(crossovers)} crossovers, misfit RMS {before:.2f} nT before and {after:.2f} nT "
-        "after levelling"
+    solved, offsets = corrections.level_lines(observations, crossovers)
+    before = corrections.rms(crossovers["residual_nt"])
+    after = corrections.rms(corrections.crossover_residuals_after(crossovers, offsets))
+    metrics["crossover_rmse_before_nt"] = before
+    metrics["crossover_rmse_after_nt"] = after
+    if not after < before:
+        return unlevelled, {}, metrics, "the solved offsets do not reduce the crossover misfit"
+    metrics["level_applied"] = True
+    return solved, offsets, metrics, ""
+
+
+_LEVEL_WORDS = {
+    corrections.LEVEL_ACCEPTED: "accepted",
+    corrections.LEVEL_PARTLY_ACCEPTED: "partly accepted",
+    corrections.LEVEL_REJECTED: "rejected",
+    corrections.LEVEL_NOT_LEVELLED: "not levelled",
+}
+
+
+def _accept_levelling(
+    state,
+    crossovers,
+    offsets,
+    lines,
+    coverage,
+    *,
+    vertical_gradient,
+    transform,
+    settings,
+    comparable: bool,
+    reason: str,
+):
+    """Whether the levelled field is accepted, line by line and block by block.
+
+    A crossover compares two readings up to ``crossover_height_tolerance_m`` apart in height, so
+    its uncertainty adds the field's change over that separation to the sensor noise: the
+    absolute first vertical derivative of the gridded field in the crossover's cell times the
+    height separation (:func:`corrections.add_height_uncertainty`). The derivative is the
+    levelled field's, because the stripes of an unlevelled field would raise it by themselves.
+    It is the gradient on the grid's prediction surface, at the block's median clearance rather
+    than at each reading's own height, and the Fourier derivative treats the draped grid as
+    level. ``comparable`` is false when the two sides of a crossover were not corrected alike.
+
+    The verdicts of :func:`corrections.levelling_verdicts` go to the flight lines, the survey
+    coverage, the metrics and the checks. A survey not wholly accepted gets a data-gap sentence,
+    and each block a map-sheet note.
+
+    Returns ``(crossovers, lines, coverage, notes)``: ``notes`` maps each block to its sheet
+    note, and ``""`` to the merged field's note when the survey is not wholly accepted.
+    """
+
+    if not crossovers.empty:
+        crossovers = corrections.add_height_uncertainty(
+            crossovers,
+            anomalies.grid_values_at(
+                vertical_gradient, transform, crossovers.geometry.x, crossovers.geometry.y
+            ),
+        )
+        crossovers["residual_after_nt"] = corrections.crossover_residuals_after(crossovers, offsets)
+    evidence = _levelling_evidence(crossovers) if comparable else crossovers.iloc[:0]
+    factor = float(settings.crossover_uncertainty_factor)
+    status, blocks = corrections.levelling_verdicts(evidence, lines, uncertainty_factor=factor)
+    beyond = _beyond_height_tolerance(crossovers, lines)
+    for block in blocks:
+        block["beyond_height_tolerance"] = beyond.get(block["block_id"], 0)
+    verdict = corrections.campaign_level_verdict(blocks)
+    levelled = verdict in {corrections.LEVEL_ACCEPTED, corrections.LEVEL_PARTLY_ACCEPTED}
+    complete = bool(blocks) and all(
+        not block["untied_lines"] and block["network_parts"] == 1 for block in blocks
     )
-    if not applied:
-        return (
-            unlevelled,
-            metrics,
-            f"No tie-line levelling applied ({summary}): the solved offsets do not reduce the "
-            "crossover misfit.",
-        )
-    if solution["levelled"]:
-        return solved, metrics, ""
-    reasons = []
-    if unreached:
-        reasons.append(
-            f"{len(unreached)} line(s) no tie crosses keep their own level ({', '.join(unreached)})"
-        )
-    tolerance = settings.crossover_uncertainty_factor * float(
-        solution["combined_line_uncertainty_nt"]
+
+    lines = lines.copy()
+    identifiers = lines["line_id"].astype(str)
+    for column in status.columns:
+        lines[column] = identifiers.map(status[column]).to_numpy()
+    lines["line_level_offset_nt"] = [float(offsets.get(line, 0.0)) for line in lines["line_id"]]
+    by_block = {block["block_id"]: block for block in blocks}
+    coverage = coverage.copy()
+    records = [by_block.get(str(block_id), {}) for block_id in coverage["block_id"]]
+    coverage["level_verdict"] = [
+        record.get("verdict", corrections.LEVEL_NOT_LEVELLED) for record in records
+    ]
+    coverage["level_untied_lines"] = [
+        ",".join(record.get("untied_lines", ())) for record in records
+    ]
+    coverage["level_network_parts"] = [record.get("network_parts", 0) for record in records]
+    coverage["level_crossovers"] = [record.get("crossovers", 0) for record in records]
+    for column, key in (
+        ("level_rms_before_nt", "rms_before_nt"),
+        ("level_rms_after_nt", "rms_after_nt"),
+        ("level_tolerance_nt", "tolerance_nt"),
+    ):
+        coverage[column] = [float(record.get(key, float("nan"))) for record in records]
+
+    def column_rms(name):
+        return corrections.rms(corrections.finite_column(evidence, name))
+
+    gradient = corrections.finite_column(evidence, "vertical_gradient_nt_per_m")
+    untied = [line for block in blocks for line in block["untied_lines"]]
+    state.metrics.update(
+        {
+            "level_verdict": verdict,
+            "levelled": levelled,
+            "level_network_complete": complete,
+            "level_tied_lines": int(sum(block["tied_lines"] for block in blocks)),
+            "level_untied_lines": ",".join(untied),
+            "level_blocks": json.dumps(
+                [
+                    {
+                        key: (
+                            None if isinstance(value, float) and not np.isfinite(value) else value
+                        )
+                        for key, value in block.items()
+                    }
+                    for block in blocks
+                ],
+                sort_keys=True,
+            ),
+            "crossover_uncertainty_rms_nt": column_rms("uncertainty_nt"),
+            "crossover_noise_uncertainty_rms_nt": column_rms("noise_uncertainty_nt"),
+            "crossover_height_uncertainty_rms_nt": column_rms("height_uncertainty_nt"),
+            "crossover_vertical_gradient_median_nt_per_m": (
+                float(np.median(gradient)) if gradient.size else float("nan")
+            ),
+            "crossover_uncertainty_basis": (
+                "sensor noise interpolated to each crossover, and the absolute first vertical "
+                "derivative of the levelled field's grid at the crossover times the two "
+                "readings' height separation, added in quadrature"
+            ),
+            "level_tolerance_nt": factor * column_rms("uncertainty_nt"),
+            "crossovers_beyond_height_tolerance": int(sum(beyond.values())),
+        }
     )
-    if after > tolerance:
-        reasons.append(
-            f"the misfit after levelling exceeds {settings.crossover_uncertainty_factor:g} "
-            f"times the crossover uncertainty ({tolerance:.2f} nT), which counts sensor noise only"
+    state.checks["tie_line_network_complete"] = complete
+    state.checks["tie_line_leveling_passed"] = levelled
+    if levelled:
+        state.advance(CampaignStage.LEVELLED)
+    sentences = []
+    if reason:
+        sentences.append(f"No tie-line levelling offsets applied: {reason}.")
+    if verdict != corrections.LEVEL_ACCEPTED and not evidence.empty:
+        sentences.append(
+            f"Tie-line levelling {_LEVEL_WORDS[verdict]}: "
+            + "; ".join(
+                f"{block['block_id']}: {_level_account(block, settings)}"
+                for block in blocks
+                if block["verdict"] != corrections.LEVEL_ACCEPTED
+            )
+            + "."
         )
-    return (
-        solved,
-        metrics,
-        f"Tie-line levelling applied ({summary}) but not accepted for production: "
-        + "; ".join(reasons or ["the acceptance rule was not met"])
-        + ".",
-    )
+    if sentences:
+        state.gaps.append(" ".join(sentences))
+    notes = {
+        block["block_id"]: (
+            f"Tie-line levelling {_LEVEL_WORDS[block['verdict']]}: "
+            f"{_level_account(block, settings)}."
+        )
+        for block in blocks
+    }
+    if verdict != corrections.LEVEL_ACCEPTED:
+        notes[""] = f"Tie-line levelling {_LEVEL_WORDS[verdict]}" + (
+            f"; lines without a tie keep their own level: {', '.join(untied)}." if untied else "."
+        )
+    return crossovers, lines, coverage, notes
+
+
+def _beyond_height_tolerance(crossovers, lines) -> dict[str, int]:
+    """Per block, the crossovers the height tolerance keeps out of the levelling evidence."""
+
+    if crossovers.empty or "support_status" not in crossovers:
+        return {}
+    block_of = dict(zip(lines["line_id"].astype(str), lines["block_id"].astype(str), strict=True))
+    beyond = crossovers.loc[crossovers["support_status"].eq("different_height_comparison")]
+    return beyond["line_a"].astype(str).map(block_of).value_counts().to_dict()
+
+
+def _level_account(block, settings) -> str:
+    """A block's levelling in clauses: its misfit against the tolerance, then what it lacks."""
+
+    if not block["crossovers"]:
+        return "no tie crosses it, so every line keeps its own level"
+    within = "within" if block["rms_after_nt"] <= block["tolerance_nt"] else "beyond"
+    findings = [
+        f"{block['crossovers']} crossovers, misfit RMS {block['rms_before_nt']:.2f} nT before and "
+        f"{block['rms_after_nt']:.2f} nT after levelling, {within} "
+        f"{settings.crossover_uncertainty_factor:g} times the {block['uncertainty_rms_nt']:.2f} nT "
+        "crossover uncertainty of sensor noise and height separation"
+    ]
+    untied = block["untied_lines"]
+    if untied:
+        findings.append(
+            f"{len(untied)} line(s) no tie crosses keep their own level ({', '.join(untied)})"
+        )
+    if block["network_parts"] > 1:
+        findings.append(
+            f"the network falls into {block['network_parts']} parts that no crossover joins, "
+            "each levelled about its own mean (ties "
+            + " | ".join(", ".join(ties) for ties in block["part_ties"])
+            + ")"
+        )
+    if block["beyond_height_tolerance"]:
+        findings.append(
+            f"{block['beyond_height_tolerance']} crossover(s) beyond the "
+            f"{settings.crossover_height_tolerance_m:g} m height tolerance are QA only"
+        )
+    return "; ".join(findings)
 
 
 def _finite_or(value, default: float) -> float:
