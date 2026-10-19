@@ -7,7 +7,7 @@ from itertools import combinations
 
 import numpy as np
 
-from .iris_binary import FULL_SCALE_CHARGEABILITY_MV_V
+from .iris_binary import CHARGEABILITY_LIMITS_MV_V
 
 MONOTONE_FRACTION_FLOOR = 0.5
 
@@ -132,12 +132,14 @@ def dc_standard_deviation(frame, settings):
 
 
 def full_scale_chargeability(frame) -> np.ndarray:
-    """Readings at the receiver's recording ceiling, which mark an overload the flag can miss."""
+    """Readings at either limit of the receiver's range, an overload the flag can miss."""
 
     if "m_mv_v" not in frame:
         return np.zeros(len(frame), bool)
-    # The ceiling is stored as float32, which reads back as 999.98999.
-    return np.abs(frame["m_mv_v"].to_numpy(float)) >= FULL_SCALE_CHARGEABILITY_MV_V - 0.005
+    lower, upper = CHARGEABILITY_LIMITS_MV_V
+    values = frame["m_mv_v"].to_numpy(float)
+    # The limits are stored as float32, which reads back as -299.98999 and 999.98999.
+    return (values <= lower + 0.005) | (values >= upper - 0.005)
 
 
 def assess_readings(readings, settings):
@@ -152,7 +154,7 @@ def assess_readings(readings, settings):
         if "overload" in frame
         else np.zeros(len(frame), bool)
     )
-    # The primary voltage of a reading whose decay hit the ceiling was taken in the same
+    # The primary voltage of a reading whose decay hit a limit was taken in the same
     # overloaded cycle, so its resistance is excluded with its chargeability.
     full_scale = full_scale_chargeability(frame) & ~overload
     valid_dc &= ~overload & ~full_scale
@@ -189,18 +191,22 @@ def assess_readings(readings, settings):
         )
         coincident |= ~remote & (distance2 <= 1e-12)
     valid_dc &= ~coincident
-    valid_ip = valid_dc & np.isfinite(frame["m_mv_v"].to_numpy(float))
     low_voltage = np.zeros(len(frame), bool)
     if "vp_mv" in frame:
         voltage = np.abs(frame["vp_mv"].to_numpy(float))
-        low_voltage = ~np.isfinite(voltage) | (voltage <= settings.minimum_primary_voltage_mv)
-        valid_ip &= ~low_voltage
+        low_voltage = np.isfinite(voltage) & (voltage <= settings.minimum_primary_voltage_mv)
+        # The resistance is this voltage over the current, so a voltage too small to trust
+        # removes the resistance with the chargeability. Sant ST-L1's eight readings below 1 mV
+        # give 0.006 to 2.6 ohm m on a line that reads about 200 ohm m elsewhere.
+        valid_dc &= np.isfinite(voltage) & ~low_voltage
+    valid_ip = valid_dc & np.isfinite(frame["m_mv_v"].to_numpy(float))
     frame["use_dc"], frame["use_ip"] = valid_dc, valid_ip
     frame["qc_reason"] = np.where(
         ~valid_dc,
         "invalid_dc_or_geometry",
-        np.where(~valid_ip, "invalid_ip_or_primary_voltage", ""),
+        np.where(~valid_ip, "invalid_chargeability", ""),
     )
+    frame.loc[low_voltage, "qc_reason"] = "primary_voltage_below_minimum"
     frame.loc[overload, "qc_reason"] = "receiver_overload"
     frame.loc[full_scale, "qc_reason"] = "chargeability_full_scale"
     frame.loc[coincident, "qc_reason"] = "coincident_electrodes"
@@ -244,8 +250,10 @@ def qc_summary(frame):
             for reason, count in sorted(reasons[reasons != ""].value_counts().items())
         },
         "policy": (
-            "Invalid numerical data/geometry, receiver overload and chargeability at the "
-            f"receiver's {FULL_SCALE_CHARGEABILITY_MV_V} mV/V ceiling excluded; decay warnings "
-            "retained with increased IP uncertainty; negative values alone are not rejected."
+            "Invalid numerical data/geometry, primary voltages at or below the minimum, receiver "
+            "overload and chargeability at either limit of the receiver's "
+            f"{CHARGEABILITY_LIMITS_MV_V[0]} to {CHARGEABILITY_LIMITS_MV_V[1]} mV/V range "
+            "excluded; decay warnings retained with increased IP uncertainty; negative values "
+            "alone are not rejected."
         ),
     }

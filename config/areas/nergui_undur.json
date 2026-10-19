@@ -159,7 +159,7 @@
       "ip_relative_error": 0.03,
       "ip_noise_floor_mv_v": 0.2,
       "decay_warning_error_factor": 3.0,
-      "minimum_primary_voltage_mv": 0.0,
+      "minimum_primary_voltage_mv": 1.0,
       "maximum_nrms": 1.2,
       "max_iterations": 40,
       "eta_upper": 0.5,

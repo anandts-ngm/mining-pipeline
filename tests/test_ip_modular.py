@@ -134,14 +134,12 @@ def test_qc_retains_negative_measurements_and_preserves_dc_when_ip_invalid():
     assert result.use_ip.tolist() == [True, False, False, True]
     assert result.loc[0, "ip_error_factor"] == 3
     assert result.loc[0, "m_mv_v"] == -2
-    assert result.loc[1, "qc_reason"] == "invalid_ip_or_primary_voltage"
+    assert result.loc[1, "qc_reason"] == "invalid_chargeability"
     assert result.loc[2, "qc_reason"] == "receiver_overload"
 
 
-def test_a_full_scale_chargeability_without_the_overload_flag_is_excluded_as_an_overload(
-    tmp_path,
-):
-    """ST-L1 reading 17 at Nergui Undur: 999.99 mV/V, zero deviation, and a clear flag byte."""
+def test_chargeability_at_either_receiver_limit_is_excluded_as_an_overload(tmp_path):
+    """ST-L1 readings 17 and 14 at Nergui Undur: 999.99 and -299.99 mV/V, q = 0, flag clear."""
 
     from mining_pipeline.core.ip.quality import qc_summary
     from mining_pipeline.core.ip.readers import read_elrec_bin
@@ -153,7 +151,16 @@ def test_a_full_scale_chargeability_without_the_overload_flag_is_excluded_as_an_
         [
             {**common, "x_a": 0.0, "x_m": 50.0, "vp_mv": 120.0, "rho": 200.0, "m": 7.0},
             {**common, "x_a": 0.0, "x_m": 100.0, "vp_mv": 0.08, "rho": 0.2, "m": 999.99, "q": 0.0},
-            {**common, "x_a": 0.0, "x_m": 150.0, "vp_mv": 0.9, "rho": 2.6, "m": -299.99, "q": 0.0},
+            {**common, "x_a": 0.0, "x_m": 150.0, "vp_mv": 0.24, "rho": 0.3, "m": -299.99, "q": 0.0},
+            {
+                **common,
+                "x_a": 0.0,
+                "x_m": 200.0,
+                "vp_mv": 0.74,
+                "rho": 2.3,
+                "m": -255.95,
+                "q": 31.4,
+            },
             {
                 **common,
                 "x_a": 50.0,
@@ -166,28 +173,50 @@ def test_a_full_scale_chargeability_without_the_overload_flag_is_excluded_as_an_
         ],
     )
     _instrument, readings = read_elrec_bin(tmp_path / "ST-T1.bin")
-    # The receiver flags an overload in bit 3 of its status byte; the full-scale reading is clear.
-    assert readings["overload"].tolist() == [False, False, False, True]
+    # The receiver flags an overload in bit 3 of its status byte; the full-scale readings are clear.
+    assert readings["overload"].tolist() == [False, False, False, False, True]
     assert readings.loc[1, "m_mv_v"] == pytest.approx(999.99, abs=1e-3)
+    assert readings.loc[2, "m_mv_v"] == pytest.approx(-299.99, abs=1e-3)
 
     result = assess_readings(readings, InversionSettings())
 
-    assert result.use_dc.tolist() == [True, False, True, False]
-    assert result.use_ip.tolist() == [True, False, True, False]
-    # A large negative value below the ceiling is kept, with its decay-shape warning.
+    assert result.use_dc.tolist() == [True, False, False, True, False]
+    assert result.use_ip.tolist() == [True, False, False, True, False]
+    # A large negative value inside the range is kept, with its decay-shape warning.
     assert result.qc_reason.tolist() == [
         "",
+        "chargeability_full_scale",
         "chargeability_full_scale",
         "decay_shape_warning_downweighted",
         "receiver_overload",
     ]
     summary = qc_summary(result)
     assert summary["readings_by_reason"] == {
-        "chargeability_full_scale": 1,
+        "chargeability_full_scale": 2,
         "decay_shape_warning_downweighted": 1,
         "receiver_overload": 1,
     }
-    assert summary["dc_used"] == 2 and "999.99 mV/V ceiling" in summary["policy"]
+    assert summary["dc_used"] == 2 and "-299.99 to 999.99 mV/V" in summary["policy"]
+
+
+def test_a_primary_voltage_below_the_minimum_removes_the_resistance_and_the_chargeability():
+    frame = mixed_readings()
+    frame["vp_mv"] = [120.0, 0.9, 1.0, np.nan]
+    frame["m_mv_v"] = [5.0, 6.0, 999.99, 8.0]
+
+    result = assess_readings(frame, InversionSettings(minimum_primary_voltage_mv=1.0))
+
+    assert result.use_dc.tolist() == [True, False, False, False]
+    assert result.use_ip.tolist() == [True, False, False, False]
+    # The more specific reason wins: the receiver limit says more than the low voltage.
+    assert result.qc_reason.tolist() == [
+        "",
+        "primary_voltage_below_minimum",
+        "chargeability_full_scale",
+        "invalid_dc_or_geometry",
+    ]
+    standard = assess_readings(frame, InversionSettings())
+    assert standard.use_dc.tolist() == [True, True, False, False]
 
 
 def test_unknown_q_units_do_not_change_chargeability_errors():

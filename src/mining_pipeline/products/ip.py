@@ -239,7 +239,7 @@ def _write_delivery(
     import pandas as pd
     import rasterio
 
-    from mining_pipeline.core.ip.iris_binary import FULL_SCALE_CHARGEABILITY_MV_V
+    from mining_pipeline.core.ip.iris_binary import CHARGEABILITY_LIMITS_MV_V
     from mining_pipeline.core.ip.reciprocity import reciprocal_diagnostics
     from mining_pipeline.core.ip.storage import MANIFEST, collection_scope, verify_collection
     from mining_pipeline.core.ip.workflow import load_ip_inversion
@@ -314,10 +314,12 @@ def _write_delivery(
         + ". Vertical coordinates are displayed in metres; no vertical-datum transformation was applied.",
         "Method: DC voltage/current data recover bounded log-conductivity. Linearized IP then recovers intrinsic chargeability with that conductivity fixed. Chargeability is inverted as a fraction and displayed in mV/V.",
         "The per-reading QC files retain all observations and exclusion reasons. Readings the "
-        f"receiver flagged as overloaded, and readings at its {FULL_SCALE_CHARGEABILITY_MV_V} mV/V "
-        "chargeability ceiling (which arrive without the flag), are excluded. Decay-shape warnings "
-        "increase IP uncertainty; negative measurements alone are retained. Unknown receiver q "
-        "units are not treated as mV/V errors.",
+        "receiver flagged as overloaded, readings at either limit of its "
+        f"{CHARGEABILITY_LIMITS_MV_V[0]} to {CHARGEABILITY_LIMITS_MV_V[1]} mV/V chargeability "
+        "range (which arrive without the flag) and readings at or below the minimum primary "
+        "voltage are excluded. Decay-shape warnings increase IP uncertainty; negative "
+        "measurements alone are retained. Unknown receiver q units are not treated as mV/V "
+        "errors.",
         "The inversion fits integrated apparent chargeability. Decay windows support QC; full waveform/spectral IP inversion and electromagnetic-coupling separation are not implemented.",
     ]
     ensemble_rows = []
