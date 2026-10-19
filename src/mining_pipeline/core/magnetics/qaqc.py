@@ -25,6 +25,8 @@ from mining_pipeline.core.magnetics.processing import (
     _sample_raster,
     _survey_axis,
     _true_groups,
+    blanking_distances,
+    measured_line_spacing,
 )
 
 _CROSSOVER_COLUMNS = [
@@ -161,30 +163,51 @@ def prepare_survey(
     observations["sensor_noise_nt"] = observations["line_id"].map(
         lines.set_index("line_id")["noise_100hz_nt"]
     )
+    production_lines = lines.loc[lines["line_role"].ne("tie")] if "line_role" in lines else lines
     if normalized_tie_points is None:
         ties, crossovers = _tie_crossovers(
             source_frames,
             {} if settings.survey_selection == "all_valid" else gps_frames,
-            lines,
+            production_lines,
             observations,
             source_axes,
             settings,
         )
     else:
-        ties, crossovers = _normalized_tie_crossovers(normalized_tie_points, lines, observations)
+        ties, crossovers = _normalized_tie_crossovers(
+            normalized_tie_points,
+            production_lines,
+            observations,
+            height_tolerance_m=settings.crossover_height_tolerance_m,
+        )
         if has_acquisition and source_frames:
             import pandas as pd
 
             native_ties, native_crossovers = _tie_crossovers(
                 source_frames,
                 {} if settings.survey_selection == "all_valid" else gps_frames,
-                lines,
+                production_lines,
                 observations,
                 source_axes,
                 settings,
             )
             ties = pd.concat([native_ties, ties], ignore_index=True)
             crossovers = pd.concat([native_crossovers, crossovers], ignore_index=True)
+    if "line_role" in lines and lines["line_role"].eq("tie").any():
+        import pandas as pd
+
+        line_ties, line_crossovers = _line_tie_crossovers(
+            lines,
+            observations,
+            height_tolerance_m=settings.crossover_height_tolerance_m,
+            start_index=len(crossovers),
+        )
+        ties = pd.concat([ties, line_ties], ignore_index=True) if len(ties) else line_ties
+        crossovers = (
+            pd.concat([crossovers, line_crossovers], ignore_index=True)
+            if len(crossovers)
+            else line_crossovers
+        )
     legacy = LineDetectionSettings(
         target_epsg=settings.target_epsg,
         production_speed_min_knots=settings.production_speed_min_knots,
@@ -194,7 +217,17 @@ def prepare_survey(
         line_min_length_m=settings.line_min_length_m,
         line_buffer_m=settings.line_buffer_m,
     )
-    coverage, gaps = _coverage_layers(lines, boundary_union, legacy)
+    # Acquisition-path centroids are not flight lines, so an all-valid survey has no spacing.
+    spacing = (
+        measured_line_spacing(lines) if settings.survey_selection == "production_lines" else {}
+    )
+    blanking = blanking_distances(
+        lines["block_id"],
+        spacing,
+        configured_m=settings.grid_blanking_distance_m,
+        floor_m=settings.line_buffer_m,
+    )
+    coverage, gaps = _coverage_layers(lines, boundary_union, legacy, blanking)
     coverage["coverage_status"] = "OBSERVED"
     metrics = {
         "survey_selection": settings.survey_selection,
@@ -223,6 +256,10 @@ def prepare_survey(
             else {}
         ),
         "qa_tie_count": len(ties),
+        "tie_lines_from_block_directions": (
+            int(lines["line_role"].eq("tie").sum()) if "line_role" in lines else 0
+        ),
+        "grid_blanking_by_block": json.dumps(blanking, sort_keys=True),
         "point_survey_input_rows": sum(r["rows"] for r in point_records),
         "point_survey_native_duplicates": sum(r["native_duplicates"] for r in point_records),
         "point_survey_duplicate_rows": sum(r["point_duplicates"] for r in point_records),
@@ -323,6 +360,7 @@ def _native_geometry(
                 crs=f"EPSG:{settings.target_epsg}",
             )
             lines = _assign_spatial_blocks(lines, maximum_distance_m=settings.line_buffer_m * 3.25)
+            lines = _classify_line_roles(lines, settings.line_heading_tolerance_deg)
             observations = _production_observations(
                 frames,
                 gps,
@@ -463,6 +501,97 @@ def _assign_spatial_blocks(lines, *, maximum_distance_m: float):
     result["line_id"] = [f"MAG-L{index:03d}" for index in range(1, len(result) + 1)]
     result["spacing_from_previous_m"] = result.groupby("block_id")["cross_coordinate_m"].diff()
     return result
+
+
+def _classify_line_roles(lines, tolerance_deg: float):
+    """Mark each block's lines ``production`` or ``tie`` from the block's own line directions.
+
+    Each flight's heading axis is found from that flight alone, so a flight that carries only
+    tie lines makes them its production lines, and the block's ties are then never looked for.
+    The block decides instead: its length-weighted dominant direction is production, and lines
+    within ``tolerance_deg`` of the perpendicular are ties. Doubling the angles makes the two
+    directions cancel rather than average, so the dominant axis stays on the production lines
+    whenever they are the longer set. Ties keep their readings in the grid; they become the
+    levelling network's cross lines, and only production lines measure the line spacing,
+    which is recomputed here without them.
+    """
+
+    result = lines.copy()
+    result["line_role"] = "production"
+    for _block_id, part in result.groupby("block_id", sort=False):
+        axis = _dominant_axis(part)
+        delta = np.abs(((part["azimuth_deg"].to_numpy(float) - axis + 90.0) % 180.0) - 90.0)
+        ties = np.abs(delta - 90.0) <= tolerance_deg
+        if ties.any() and not ties.all():
+            result.loc[part.index[ties], "line_role"] = "tie"
+    production = result["line_role"].eq("production")
+    result["spacing_from_previous_m"] = np.nan
+    ordered = result.loc[production].sort_values(["block_id", "cross_coordinate_m"])
+    result.loc[ordered.index, "spacing_from_previous_m"] = ordered.groupby("block_id")[
+        "cross_coordinate_m"
+    ].diff()
+    return result
+
+
+def _line_tie_crossovers(lines, observations, *, height_tolerance_m: float, start_index: int):
+    """Ties and crossovers from the tie-role lines of :func:`_classify_line_roles`.
+
+    Each tie is crossed with the production lines of its own block, from the readings both
+    lines hold at the crossing, as a tie found in a flight's GPS track is.
+    """
+
+    import geopandas as gpd
+
+    tie_rows = []
+    rows: list[dict] = []
+    production = lines.loc[lines["line_role"].ne("tie")]
+    for tie in lines.loc[lines["line_role"].eq("tie")].itertuples():
+        points = observations.loc[observations["line_id"].eq(tie.line_id)]
+        crossed = production.loc[production["block_id"].eq(tie.block_id)]
+        rows.extend(
+            _geometric_crossovers(
+                str(tie.line_id),
+                points,
+                crossed,
+                observations,
+                False,
+                start_index + len(rows),
+                height_tolerance_m=height_tolerance_m,
+            )
+        )
+        tie_rows.append(
+            {
+                "tie_id": str(tie.line_id),
+                "source_stem": str(tie.source_stem),
+                "start_utc": tie.start_utc,
+                "end_utc": tie.end_utc,
+                "length_m": float(tie.length_m),
+                "production_lines_crossed": int(
+                    sum(tie.geometry.intersects(item) for item in crossed.geometry)
+                ),
+                "qa_only": False,
+                "geometry": tie.geometry,
+            }
+        )
+    ties = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        tie_rows,
+        columns=[
+            "tie_id",
+            "source_stem",
+            "start_utc",
+            "end_utc",
+            "length_m",
+            "production_lines_crossed",
+            "qa_only",
+            "geometry",
+        ],
+        geometry="geometry",
+        crs=lines.crs,
+    )
+    crossovers = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        rows, columns=_CROSSOVER_COLUMNS, geometry="geometry", crs=lines.crs
+    )
+    return ties, crossovers
 
 
 def _dominant_axis(lines) -> float:
@@ -632,7 +761,7 @@ def _normalized_geometry(
     return observations, lines, tie_points
 
 
-def _normalized_tie_crossovers(tie_points, lines, observations):
+def _normalized_tie_crossovers(tie_points, lines, observations, *, height_tolerance_m=0.0):
     import geopandas as gpd
     from shapely.geometry import LineString
 
@@ -658,7 +787,13 @@ def _normalized_tie_crossovers(tie_points, lines, observations):
         )
         crossover_rows.extend(
             _geometric_crossovers(
-                str(tie_id), points, lines, observations, False, len(crossover_rows)
+                str(tie_id),
+                points,
+                lines,
+                observations,
+                False,
+                len(crossover_rows),
+                height_tolerance_m=height_tolerance_m,
             )
         )
     ties = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
@@ -807,7 +942,17 @@ def _tie_crossovers(frames, gps_frames, lines, observations, source_axes, settin
             geometry=gpd.points_from_xy(frame["Longitude"], frame["Latitude"]),
             crs="EPSG:4326",
         ).to_crs(lines.crs)
-        rows.extend(_geometric_crossovers(tie_id, points, lines, observations, qa_only, len(rows)))
+        rows.extend(
+            _geometric_crossovers(
+                tie_id,
+                points,
+                lines,
+                observations,
+                qa_only,
+                len(rows),
+                height_tolerance_m=float(getattr(settings, "crossover_height_tolerance_m", 0.0)),
+            )
+        )
     crossovers = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         rows,
         columns=_CROSSOVER_COLUMNS,
@@ -875,7 +1020,23 @@ def _interpolate_crossover(profile, position, inverse):
     return pd.Series(row), float(span), (1 - fraction) ** 2 + fraction**2
 
 
-def _geometric_crossovers(tie_id, tie_points, lines, observations, qa_only, start_index):
+#: How close a crossing must lie to the line's stored geometry to count as on the line. The
+#: stored line is rebuilt from the flight's GPS track and clipped to the licence, and it sits
+#: centimetres off the polyline of the line's own readings; a crossing in a clipped-out gap is
+#: metres away from it.
+_ON_LINE_TOLERANCE_M = 0.1
+
+
+def _geometric_crossovers(
+    tie_id, tie_points, lines, observations, qa_only, start_index, *, height_tolerance_m=0.0
+):
+    """Crossovers of one tie with ``lines``, each compared at a common position.
+
+    Two readings at one position but different heights see different fields. A crossover counts
+    as levelling evidence only when the heights agree to within ``height_tolerance_m``; beyond
+    it, or with a height unknown, it is kept for QA only.
+    """
+
     from pyproj import Transformer
 
     tie_profile = _crossover_profile(tie_points)
@@ -902,7 +1063,7 @@ def _geometric_crossovers(tie_id, tie_points, lines, observations, qa_only, star
             if (
                 position.is_empty
                 or position.geom_type != "Point"
-                or line.geometry.distance(position) > 1e-6
+                or line.geometry.distance(position) > _ON_LINE_TOLERANCE_M
             ):
                 continue
             line_point, line_span, line_weight = _interpolate_crossover(profile, position, inverse)
@@ -910,10 +1071,12 @@ def _geometric_crossovers(tie_id, tie_points, lines, observations, qa_only, star
             separation = abs(line_point.gps_altitude_m - tie_point.gps_altitude_m)
             if not np.isfinite(separation):
                 support = "unknown_height_comparison"
-            elif separation > 1e-6:
-                support = "different_height_comparison"
-            else:
+            elif separation <= 1e-6:
                 support = "common_position_and_height"
+            elif separation <= height_tolerance_m:
+                support = "height_within_tolerance"
+            else:
+                support = "different_height_comparison"
             line_noise = float(getattr(line, "noise_100hz_nt", np.nan))
             uncertainty = math.sqrt(
                 np.nan_to_num(line_noise, nan=1.0) ** 2 * line_weight
@@ -926,7 +1089,7 @@ def _geometric_crossovers(tie_id, tie_points, lines, observations, qa_only, star
                 line_point,
                 tie_point,
                 max(uncertainty, 0.01),
-                qa_only or support != "common_position_and_height",
+                qa_only or support not in {"common_position_and_height", "height_within_tolerance"},
             )
             row.update(
                 {
@@ -934,7 +1097,8 @@ def _geometric_crossovers(tie_id, tie_points, lines, observations, qa_only, star
                     "tie_interpolation_span_m": tie_span,
                     "height_separation_m": separation,
                     "support_status": support,
-                    "uncertainty_basis": "interpolated sensor noise; interpolation and position uncertainty unquantified",
+                    "uncertainty_basis": "interpolated sensor noise; interpolation, position "
+                    "and height-separation uncertainty unquantified",
                 }
             )
             rows.append(row)

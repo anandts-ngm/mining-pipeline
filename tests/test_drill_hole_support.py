@@ -367,6 +367,36 @@ def test_the_magnetic_operation_binds_the_specification_and_its_hole_files(proje
     assert recorded["resolved_inputs"]["drill_spec"] == str(spec)
 
 
+def _bury_a_dipole(package):
+    """Replace the fixture's readings with the field of a dipole 80 m under the survey centre.
+
+    The Euler sheet that carries the collars needs depths that sit below ground; the fixture's
+    own field is a sinusoid in reading order with no source to find.
+    """
+
+    hm = pytest.importorskip("harmonica")
+    from pyproj import Transformer
+
+    from tests.test_mag_drape_terrain import EPSG as SURVEY_EPSG
+    from tests.test_mag_drape_terrain import _ground
+
+    readings = gpd.read_file(package, layer="readings")
+    x, y = Transformer.from_crs(4326, SURVEY_EPSG, always_xy=True).transform(
+        readings["Longitude"].to_numpy(float), readings["Latitude"].to_numpy(float)
+    )
+    centre = (450_095.0, 5_100_045.0)
+    depth = float(_ground(*centre)) - 80.0
+    unit = np.array([0.0, np.cos(np.radians(65.0)), -np.sin(np.radians(65.0))])
+    field = hm.dipole_magnetic(
+        (x, y, readings["Altitude"].to_numpy(float)),
+        (centre[0], centre[1], depth),
+        unit * 2.0e7,
+        field="b",
+    )
+    readings["Mag"] = 58_000.0 + hm.total_field_anomaly(field, 65.0, 0.0)
+    readings.to_file(package, layer="readings", driver="GPKG")
+
+
 def test_a_campaign_draws_its_drill_holes_and_without_them_is_unchanged(tmp_path):
     from mining_pipeline.core.magnetics.contracts import CampaignSettings
     from mining_pipeline.engine.workflows.magnetics import process_campaign
@@ -375,6 +405,7 @@ def test_a_campaign_draws_its_drill_holes_and_without_them_is_unchanged(tmp_path
     from tests.test_mag_drape_terrain import _survey
 
     source, boundary, dem = _survey(tmp_path, draped=True)
+    _bury_a_dipole(source / "points.gpkg")
     spec = write_drill_specification(
         tmp_path / "drilling", epsg=SURVEY_EPSG, origin=(450_000.0, 5_100_000.0)
     )

@@ -99,7 +99,7 @@ def test_a_thin_block_is_skipped_and_the_healthy_blocks_still_grid():
     )
     settings = CampaignSettings(target_epsg=EPSG)
 
-    grids, _transform, _cv, metrics = build_interpretation_grids(
+    grids, _transform, _cv, metrics, _surface = build_interpretation_grids(
         observations, lines, coverage, settings, induced_magnetization_supported=False
     )
 

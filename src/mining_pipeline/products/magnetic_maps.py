@@ -118,9 +118,7 @@ def write_essential_maps(output_dir, prefix, campaign_package, rasters):
     for source in measured:
         with rasterio.open(source) as dataset:
             values = dataset.read(1, masked=True).filled(np.nan)
-        scale = color_ramps.resolve_scale(
-            color_ramps.quantity_style("magnetic_residual", unit="nT"), values
-        )
+        scale = color_ramps.resolve_scale(magnetic_grids.style("residual_tmi"), values)
         scales.append({"source": source.name, "color_scale": scale.as_dict()})
         layers.append(
             qgis_project.QgzLayer(
@@ -209,7 +207,7 @@ def write_maps(output_dir, prefix, campaign_package, rasters, *, max_gap_m=120.0
             values, transform, coverage, max_gap_m=max_gap_m, smoothing_m=smoothing_m
         )
         scale = color_ramps.resolve_scale(
-            color_ramps.quantity_style("rtp" if is_rtp else "magnetic_residual", unit="nT"), values
+            magnetic_grids.style("reduced_to_pole" if is_rtp else "residual_tmi"), values
         )
         lower, upper = scale.minimum, scale.maximum
         ramp = scale.palette
@@ -381,7 +379,7 @@ def write_maps(output_dir, prefix, campaign_package, rasters, *, max_gap_m=120.0
         name = f"{scope}_measured_lines"
         vector_io.write_layer(segments, package, name)
         scale = color_ramps.resolve_scale(
-            color_ramps.quantity_style("magnetic_residual", unit="nT"),
+            magnetic_grids.style("residual_tmi"),
             segments["anomaly_nt"].to_numpy(),
         )
         observed_scale = next(
@@ -677,7 +675,7 @@ def write_merged_raster(
         ) as dataset:
             dataset.write(array, 1)
             dataset.update_tags(
-                **magnetic_grids.grid_tags(name),
+                **magnetic_grids.grid_tags(name, field),
                 grid_method="Harmonica EquivalentSources, merged residual-field fit",
                 # A source campaign's readiness does not qualify the combined interpolation.
                 campaign_status="PROVISIONAL_NON_SCORING",

@@ -581,7 +581,12 @@ def _level_network_complete(crossovers, production_lines: set[str]) -> bool:
 
 
 def correct_crossover_residuals(crossovers, base, compensation_paths, settings):
-    """Apply the same production corrections to both sides of each crossover."""
+    """Apply the same production corrections to both sides of each crossover.
+
+    Vendor platform compensation is applied when it was supplied and otherwise left out, as it
+    is from the readings themselves: the residual then compares the two sides exactly as the
+    levelled observations will be compared.
+    """
 
     import pandas as pd
 
@@ -612,9 +617,7 @@ def correct_crossover_residuals(crossovers, base, compensation_paths, settings):
     frame["timestamp_utc"] = pd.to_datetime(
         frame["timestamp_utc"], utc=True, errors="coerce", format="mixed"
     )
-    corrected, supplied, _diagnostic = apply_vendor_compensation(frame, compensation_paths)
-    if not supplied:
-        raise MagneticCampaignError("crossover leveling requires vendor compensation")
+    corrected, _supplied, _diagnostic = apply_vendor_compensation(frame, compensation_paths)
     field = igrf14(corrected)
     corrected = pd.concat((corrected, field), axis=1)
     corrected, metrics = apply_base_correction(corrected, base, settings)

@@ -116,25 +116,34 @@ def colour_description(name: str) -> str:
     quantity_style = style(name)
     fixed = color_ramps.physical_limits(quantity_of(name))
     palette = color_ramps.PALETTE_NAMES[quantity_style.ramp]
-    if quantity_style.normalization == "symmetric":
-        shape = "diverging, symmetric about zero"
-    else:
-        shape = "sequential"
+    shape = {
+        "symmetric": "diverging, centred on zero",
+        "centred": "diverging, centred on the median of the values drawn",
+    }.get(quantity_style.normalization, "sequential")
     stretch = (
         f"fixed physical range {fixed[0]:g} to {fixed[1]:g}"
         if fixed is not None
         else "2nd-98th percentile of the values drawn"
-        + (", widened to be symmetric about zero" if shape.startswith("diverging") else "")
+        + (", widened to be symmetric about the centre" if shape.startswith("diverging") else "")
     )
     return f"{palette} ({shape}); {stretch}; shared colour scheme {color_ramps.STYLE_VERSION}"
 
 
-def grid_tags(name: str) -> dict[str, str]:
-    """The standard GeoTIFF tags describing grid ``name``: quantity, unit, method and style."""
+def grid_tags(name: str, values=None) -> dict[str, str]:
+    """The standard GeoTIFF tags describing grid ``name``: quantity, unit, method and style.
+
+    With ``values`` a median-centred grid also records the centre its colours are drawn about;
+    the values themselves are not shifted.
+    """
 
     product = grid_product(name)
     quantity_style = style(name)
     fixed = color_ramps.physical_limits(quantity_of(name))
+    centre = {}
+    if quantity_style.normalization == "centred" and values is not None:
+        centre_value = scale(name, values).center
+        if centre_value is not None:
+            centre = {"colour_center": f"{centre_value:.6g}", "colour_center_basis": "median"}
     return {
         "product": product.name,
         "quantity": product.title,
@@ -149,6 +158,7 @@ def grid_tags(name: str) -> dict[str, str]:
         ),
         "colour_style": colour_description(name),
         "colour_style_version": color_ramps.STYLE_VERSION,
+        **centre,
     }
 
 
@@ -524,8 +534,13 @@ def _colour_bar(figure, colour_scale: color_ramps.ColorScale, product: GridProdu
     bar.set_xticks([])
     bar.yaxis.tick_right()
     bar.yaxis.set_label_position("right")
-    bar.yaxis.set_major_locator(MaxNLocator(nbins=8, symmetric=colour_scale.minimum < 0))
+    bar.yaxis.set_major_locator(
+        MaxNLocator(nbins=8, symmetric=colour_scale.normalization == "symmetric")
+    )
     bar.set_ylim(colour_scale.minimum, colour_scale.maximum)
+    centre = colour_scale.center
+    if centre is not None:
+        bar.axhline(centre, color="black", lw=0.8)
     bar.tick_params(labelsize=7.5)
     bar.set_title(f"{product.title} ({product.unit})", fontsize=8.5, loc="left", pad=8)
     source = (
@@ -535,7 +550,10 @@ def _colour_bar(figure, colour_scale: color_ramps.ColorScale, product: GridProdu
     )
     stretch = f"Stretch: {colour_scale.limits_basis}."
     palette = f"Colours: {colour_description(product.name)}."
-    _wrapped(figure, [stretch, palette, source], x=0.805, y=0.86, width=30, bottom=0.48, size=7)
+    notes = [stretch, palette, source]
+    if centre is not None:
+        notes.insert(0, f"Centred on median {_format(centre)} {product.unit} (line on the bar).")
+    _wrapped(figure, notes, x=0.805, y=0.86, width=30, bottom=0.48, size=7)
 
 
 def _format(value) -> str:

@@ -50,6 +50,19 @@ def _write_grid(destination, epsg, values, transform, tags):
     return destination
 
 
+def _surface_tags(metrics, *, prefix: str = "") -> dict[str, str]:
+    """The tags saying what surface a grid was predicted on, from its gridding metrics."""
+
+    return {
+        "prediction_surface": str(metrics.get(f"{prefix}prediction_surface", "constant elevation")),
+        "prediction_height_m": str(metrics.get(f"{prefix}prediction_height_m", "")),
+        "prediction_clearance_m": str(metrics.get(f"{prefix}prediction_clearance_m", "")),
+        "prediction_surface_caveat": str(
+            metrics.get(f"{prefix}prediction_surface_caveat", PREDICTION_SURFACE_CAVEAT)
+        ),
+    }
+
+
 #: Grids computed from the reduced-to-pole field, which carry the inducing direction it used.
 _RTP_GRIDS = frozenset({"reduced_to_pole", "pseudo_gravity"})
 
@@ -64,11 +77,10 @@ def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
             "grid_method": "Harmonica EquivalentSources",
             "grid_spacing_m": str(settings.grid_spacing_m),
             "igrf_model": "IGRF-14",
-            **magnetic_grids.grid_tags(name),
-            "prediction_surface": "constant elevation",
-            "prediction_height_m": str(state.metrics.get("prediction_height_m", "")),
-            "prediction_surface_caveat": PREDICTION_SURFACE_CAVEAT,
-            "vertical_derivative_direction": "upward-positive"
+            **magnetic_grids.grid_tags(name, grids[name]),
+            **_surface_tags(state.metrics),
+            "grid_blanking_by_block": str(state.metrics.get("grid_blanking_by_block", "")),
+            "vertical_derivative_direction": "downward-positive"
             if name == "first_vertical_derivative"
             else "",
             "dem_vertical_offset_m": str(state.metrics.get("dem_vertical_offset_m", 0.0)),
@@ -105,11 +117,10 @@ def write_ground_rasters(output_dir, prefix, epsg, ground, settings):
             "grid_method": "Harmonica EquivalentSources",
             "grid_spacing_m": str(settings.grid_spacing_m),
             "igrf_model": "IGRF-14",
-            **magnetic_grids.grid_tags(name),
-            "prediction_surface": "constant elevation",
-            "prediction_height_m": str(ground.metrics.get("grid_prediction_height_m", "")),
-            "prediction_surface_caveat": PREDICTION_SURFACE_CAVEAT,
-            "vertical_derivative_direction": "upward-positive"
+            **magnetic_grids.grid_tags(name, values),
+            **_surface_tags(ground.metrics, prefix="grid_"),
+            "grid_blanking_by_block": str(ground.metrics.get("grid_blanking_by_block", "")),
+            "vertical_derivative_direction": "downward-positive"
             if name == "first_vertical_derivative"
             else "",
         }
@@ -511,10 +522,10 @@ def _qgis_raster_layer(project_path, raster, *, group, visible, role=None):
 
 
 def _grid_role(raster: Path) -> str:
-    """``signed`` for a campaign grid drawn about zero, ``magnitude`` for every other one."""
+    """``signed`` for a campaign grid drawn on the diverging palette, ``magnitude`` otherwise."""
 
     name = magnetic_grids.product_of(raster)
-    if name is not None and magnetic_grids.style(name).normalization == "symmetric":
+    if name is not None and magnetic_grids.style(name).ramp == "diverging":
         return "signed"
     return "magnitude"
 

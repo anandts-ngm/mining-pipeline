@@ -12,19 +12,34 @@ import numpy as np
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.magnetics.field_basis import grid_declination
 
-#: Every gridded field here is an equivalent-source prediction at one constant elevation at or
-#: above the highest reading, so the readings taken lower down are in effect upward-continued.
+#: Without a terrain model a grid is predicted at one constant elevation at or above the
+#: highest reading, so the readings taken lower down are in effect upward-continued.
 PREDICTION_SURFACE_CAVEAT = (
     "Gridded by equivalent sources onto one constant-elevation surface above every reading, "
     "so the field is upward-continued relative to the lower readings and the shortest "
     "wavelengths they recorded are smoothed; the grid is not the field at each reading's height."
 )
+#: With a terrain model a grid is predicted on the terrain-draped surface the survey was flown
+#: or walked on, which is the standard reading of a draped survey.
+DRAPED_SURFACE_CAVEAT = (
+    "Gridded by equivalent sources onto a terrain-draped surface: the DEM smoothed over its own "
+    "cell size, plus the block's median terrain clearance (the sensor height for walked "
+    "blocks). Readings taken higher or lower than that clearance are continued to it by the "
+    "equivalent-source model. The Fourier derivatives, reduction to the pole, pseudo-gravity "
+    "and upward continuations treat the draped grid as if it were level, the standard "
+    "approximation for draped data, which holds where the terrain varies slowly against the "
+    "anomaly wavelengths."
+)
+#: The column a reading's modelled elevation is taken from when present. A walked reading is
+#: placed at the terrain plus the sensor height rather than at its handheld GPS altitude, whose
+#: metre-scale noise would put the sensor below ground on one reading and metres up on the next.
+READING_ELEVATION = "reading_elevation_m"
 
 #: How the products of :func:`derivative_products` are computed, for the raster tags.
 FOURIER_METHOD = (
     "Fourier operator on the grid with its mean removed, zero-padded by up to 64 cells a side "
     "and unpadded after; the mean is added back to the reduction to the pole and the upward "
-    "continuations only"
+    "continuations only; a terrain-draped grid is treated as level"
 )
 GRADIENT_METHOD = (
     "horizontal derivatives by central differences; vertical derivative by Fourier operator "
@@ -72,16 +87,17 @@ GRID_PRODUCTS: tuple[GridProduct, ...] = (
         "first_vertical_derivative",
         "First vertical derivative",
         "nT/m",
-        "dT/dz of the residual field, upward-positive (Fourier -|k| filter): negative over "
-        "sources magnetised along the field",
+        "dT/dz of the residual field with z positive downward (Fourier |k| filter): positive "
+        "over sources magnetised along the field, the usual exploration convention",
         BLAKELY_1995,
     ),
     GridProduct(
         "second_vertical_derivative",
         "Second vertical derivative",
         "nT/m²",
-        "d2T/dz2 of the residual field (Fourier |k|^2 filter); the same taken upward or downward, "
-        "and equal to -(d2T/dx2 + d2T/dy2) by Laplace's equation",
+        "d2T/dz2 of the residual field (Fourier |k|^2 filter): positive over sources "
+        "magnetised along the field, the same taken upward or downward, and equal to "
+        "-(d2T/dx2 + d2T/dy2) by Laplace's equation",
         BLAKELY_1995,
     ),
     GridProduct(
@@ -106,8 +122,8 @@ GRID_PRODUCTS: tuple[GridProduct, ...] = (
         "tilt_derivative",
         "Tilt derivative",
         "degrees",
-        "TDR = atan2(dT/dz, THDR) of the residual field with dT/dz upward-positive, -90 to 90 "
-        "degrees: negative over sources magnetised along the field, zero near their edges",
+        "TDR = atan2(dT/dz, THDR) of the residual field with z positive downward, -90 to 90 "
+        "degrees: positive over sources magnetised along the field, zero near their edges",
         "Miller & Singh (1994) J. Appl. Geophys. 32:213-217",
         GRADIENT_METHOD,
     ),
@@ -193,6 +209,10 @@ def derivative_products(
     datum - upward continuation and reduction to the pole - and not to the derivatives, which
     are differences and have none.
 
+    The vertical derivatives and the tilt follow the exploration convention: z positive
+    downward, so they are positive over a source magnetised along the field. Harmonica's
+    derivative is upward, and its sign is reversed here once for all of them.
+
     The edge detectors share one set of derivatives. The tilt derivative (Miller & Singh 1994)
     is zero over source edges; the horizontal tilt angle TDX (Cooper & Cowan 2006) and the
     theta map (Wijns et al. 2005) peak there instead, at 90 degrees and 1, and differ only in
@@ -223,7 +243,7 @@ def derivative_products(
         warnings.filterwarnings("ignore", category=FutureWarning, module=r"harmonica|xrft")
         derivative_x = hm.derivative_easting(padded)
         derivative_y = hm.derivative_northing(padded)
-        derivative_z = hm.derivative_upward(padded)
+        derivative_z = -hm.derivative_upward(padded)
         horizontal = np.sqrt(derivative_x**2 + derivative_y**2)
         amplitude = np.sqrt(horizontal**2 + derivative_z**2)
         products = {"residual_tmi": data}
@@ -239,7 +259,7 @@ def derivative_products(
                 "second_vertical_derivative": unpad(hm.derivative_upward(padded, order=2)),
                 "horizontal_gradient": unpad(horizontal),
                 "analytic_signal": unpad(amplitude),
-                # The same arctangent harmonica's tilt_angle takes, without recomputing the
+                # Harmonica's tilt_angle with the downward derivative, without recomputing the
                 # three derivatives it shares with the products around it.
                 "tilt_derivative": np.degrees(unpad(np.arctan2(derivative_z, horizontal))),
                 "horizontal_tilt_angle": np.degrees(
@@ -384,18 +404,36 @@ def build_interpretation_grids(
     settings: CampaignSettings,
     *,
     induced_magnetization_supported: bool,
+    terrain_of=None,
+    clearance_m: float | None = None,
 ):
+    """The derivative suite of every survey block, predicted on the block's own surface.
+
+    With ``terrain_of`` (the campaign terrain sampler, in the readings' vertical frame) a block
+    is predicted on the terrain-draped surface :func:`prediction_surface` builds, at the
+    block's median terrain clearance (``agl_m``), or at ``clearance_m`` when given (the sensor
+    height of a walked block). Without it every block is predicted at one constant elevation
+    above the highest reading. Each block reaches its coverage polygon, whose buffer is the
+    block's blanking distance.
+
+    Returns ``(grids, transform, cv_rows, metrics, surface)``: ``surface`` is the elevation each
+    gridded cell was predicted at, south row first like the grids.
+    """
+
     import rasterio.features
     import xarray as xr
     from affine import Affine
     from shapely.geometry import mapping
 
     spacing = settings.grid_spacing_m
+    reach = _block_reach(coverage, settings)
+    line_spacing = _block_line_spacing(coverage)
+    widest = max(reach.values(), default=settings.line_buffer_m)
     xmin, ymin, xmax, ymax = lines.total_bounds
-    xmin = math.floor((xmin - settings.line_buffer_m) / spacing) * spacing
-    ymin = math.floor((ymin - settings.line_buffer_m) / spacing) * spacing
-    xmax = math.ceil((xmax + settings.line_buffer_m) / spacing) * spacing
-    ymax = math.ceil((ymax + settings.line_buffer_m) / spacing) * spacing
+    xmin = math.floor((xmin - widest) / spacing) * spacing
+    ymin = math.floor((ymin - widest) / spacing) * spacing
+    xmax = math.ceil((xmax + widest) / spacing) * spacing
+    ymax = math.ceil((ymax + widest) / spacing) * spacing
     eastings = np.arange(xmin + spacing / 2, xmax, spacing)
     northings = np.arange(ymin + spacing / 2, ymax, spacing)
     if not eastings.size or not northings.size:
@@ -407,7 +445,10 @@ def build_interpretation_grids(
     rtp_computed = abs(inclination_median) >= float(settings.reduced_to_pole_min_inclination_deg)
     names = derivative_product_names(settings.upward_continuations_m, reduced_to_pole=rtp_computed)
     grids = {name: np.full((len(northings), len(eastings)), np.nan, dtype=float) for name in names}
+    surface = np.full((len(northings), len(eastings)), np.nan, dtype=float)
     prediction_height = _prediction_height(observations)
+    clearances: dict[str, float] = {}
+    raised_nodes = 0
     cv_rows: list[dict[str, float | str | int]] = []
     parameter_selection = []
     field_basis = []
@@ -425,19 +466,18 @@ def build_interpretation_grids(
             skipped_blocks.append(str(block_id))
             continue
         parameters, diagnostics, validation = select_equivalent_source_parameters(
-            block, value_column, settings
+            block, value_column, settings, line_spacing.get(str(block_id))
         )
         parameter_selection.append({"block_id": str(block_id), **diagnostics})
         cv_rows.extend(validation)
         gridder = _gridder(len(reduced), settings, **parameters)
         bounds = block_lines.total_bounds
+        block_reach = reach.get(str(block_id), settings.line_buffer_m)
         x_index = np.flatnonzero(
-            (eastings >= bounds[0] - settings.line_buffer_m)
-            & (eastings <= bounds[2] + settings.line_buffer_m)
+            (eastings >= bounds[0] - block_reach) & (eastings <= bounds[2] + block_reach)
         )
         y_index = np.flatnonzero(
-            (northings >= bounds[1] - settings.line_buffer_m)
-            & (northings <= bounds[3] + settings.line_buffer_m)
+            (northings >= bounds[1] - block_reach) & (northings <= bounds[3] + block_reach)
         )
         block_x, block_y = eastings[x_index], northings[y_index]
         xx, yy = np.meshgrid(block_x, block_y)
@@ -449,7 +489,21 @@ def build_interpretation_grids(
             ),
             reduced["field_nt"].to_numpy(),
         )
-        predicted = gridder.predict((xx, yy, np.full_like(xx, prediction_height)))
+        clearance = _block_clearance(block, clearance_m) if terrain_of is not None else None
+        if clearance is None:
+            elevation = np.full_like(xx, prediction_height)
+        else:
+            clearances[str(block_id)] = clearance
+            elevation, raised = prediction_surface(
+                xx,
+                yy,
+                terrain_of=terrain_of,
+                clearance_m=clearance,
+                readings=reduced,
+                source_depth_m=float(parameters["depth"]),
+            )
+            raised_nodes += raised
+        predicted = gridder.predict((xx, yy, elevation))
         data = xr.DataArray(
             predicted,
             coords={"northing": block_y, "easting": block_x},
@@ -490,6 +544,9 @@ def build_interpretation_grids(
             target = grids[name][selection]
             target[mask] = array[mask]
             grids[name][selection] = target
+        target = surface[selection]
+        target[mask] = elevation[mask]
+        surface[selection] = target
         gridded_blocks += 1
     if not gridded_blocks:
         raise MagneticCampaignError(
@@ -502,8 +559,15 @@ def build_interpretation_grids(
     metrics["equivalent_source_parameter_selection"] = json.dumps(
         parameter_selection, sort_keys=True
     )
-    metrics["prediction_height_m"] = prediction_height
-    metrics["prediction_surface_caveat"] = PREDICTION_SURFACE_CAVEAT
+    draped = bool(clearances)
+    metrics["prediction_surface"] = "terrain-draped" if draped else "constant elevation"
+    metrics["prediction_height_m"] = float("nan") if draped else prediction_height
+    metrics["prediction_clearance_m"] = json.dumps(clearances, sort_keys=True)
+    metrics["prediction_surface_raised_nodes"] = int(raised_nodes)
+    metrics["prediction_surface_caveat"] = (
+        DRAPED_SURFACE_CAVEAT if draped else PREDICTION_SURFACE_CAVEAT
+    )
+    metrics["grid_blanking_distance_m"] = json.dumps(reach, sort_keys=True)
     metrics["grid_spacing_m"] = spacing
     metrics["rtp_computed"] = bool(rtp_computed)
     metrics["rtp_inclination_deg"] = inclination_median
@@ -518,7 +582,78 @@ def build_interpretation_grids(
             MIN_REDUCED_READINGS_FOR_GRID,
             ", ".join(skipped_blocks),
         )
-    return grids, transform, cv_rows, metrics
+    return grids, transform, cv_rows, metrics, surface
+
+
+def prediction_surface(xx, yy, *, terrain_of, clearance_m: float, readings, source_depth_m):
+    """Elevations to predict an equivalent-source grid at: smoothed terrain plus a clearance.
+
+    The terrain is sampled at every node and smoothed with a Gaussian of the terrain model's own
+    cell size, because a nearest-cell sample of a 30 m DEM on a 10 m grid is a staircase whose
+    steps would print into every derivative. Where the surface would come within half the
+    source depth of the equivalent sources under the nearest reading (a reading flown far above
+    the median clearance, over a valley), it is raised to that level: below it the prediction
+    approaches a source and stops being a smooth continuation. Returns ``(elevation, raised)``,
+    ``raised`` counting the nodes lifted.
+    """
+
+    from scipy import ndimage
+    from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]
+
+    terrain = np.asarray(terrain_of(xx, yy), dtype=float)
+    finite = np.isfinite(terrain)
+    if not finite.any():
+        raise MagneticCampaignError("the terrain model covers no node of the grid")
+    spacing = float(abs(xx[0, 1] - xx[0, 0])) if xx.shape[1] > 1 else 1.0
+    sigma = float(getattr(terrain_of, "resolution_m", spacing) or spacing) / spacing
+    weights = ndimage.gaussian_filter(finite.astype(float), sigma, mode="nearest")
+    smoothed = ndimage.gaussian_filter(np.where(finite, terrain, 0.0), sigma, mode="nearest")
+    terrain = np.where(weights > 0, smoothed / np.maximum(weights, 1e-12), np.nan)
+    elevation = terrain + float(clearance_m)
+    tree = cKDTree(np.column_stack((readings["easting_m"], readings["northing_m"])))
+    _distance, nearest = tree.query(np.column_stack((xx.ravel(), yy.ravel())))
+    floor = (readings["altitude_m"].to_numpy(float)[nearest] - 0.5 * source_depth_m).reshape(
+        xx.shape
+    )
+    raised = np.isfinite(elevation) & (elevation < floor)
+    elevation = np.where(raised | ~np.isfinite(elevation), floor, elevation)
+    return elevation, int(raised.sum())
+
+
+def _block_clearance(block, clearance_m: float | None) -> float | None:
+    """A block's prediction clearance: ``clearance_m``, or its readings' median terrain clearance."""
+
+    if clearance_m is not None:
+        return float(clearance_m)
+    if "agl_m" not in block:
+        return None
+    agl = block["agl_m"].to_numpy(float)
+    agl = agl[np.isfinite(agl)]
+    return float(np.median(agl)) if agl.size else None
+
+
+def _block_line_spacing(coverage) -> dict[str, float]:
+    """Each block's measured production-line spacing, where the coverage layer records one."""
+
+    if coverage is None or "line_spacing_m" not in coverage:
+        return {}
+    return {
+        str(block_id): float(value)
+        for block_id, value in zip(coverage["block_id"], coverage["line_spacing_m"], strict=True)
+        if np.isfinite(float(value))
+    }
+
+
+def _block_reach(coverage, settings: CampaignSettings) -> dict[str, float]:
+    """How far each block's grid extends from its lines: the block's coverage buffer."""
+
+    if coverage is None or "buffer_m" not in coverage:
+        return {}
+    return {
+        str(block_id): float(buffer_m)
+        for block_id, buffer_m in zip(coverage["block_id"], coverage["buffer_m"], strict=True)
+        if np.isfinite(float(buffer_m))
+    }
 
 
 def build_merged_field(
@@ -529,6 +664,7 @@ def build_merged_field(
     *,
     nominal_spacing_m: float | None = None,
     source_depth_m: float | None = None,
+    terrain_of=None,
 ):
     """One continuous residual field from both systems, gap-free over ``mask_geometry``.
 
@@ -536,9 +672,13 @@ def build_merged_field(
     magnetometer at about 1 m. Mosaicking their separate grids would put a false step along the
     seam, because the closer sensor sees short wavelengths the aircraft cannot. Instead every
     reading from both systems is block-reduced and fed, at its own true elevation, into a single
-    equivalent-source model, which is then predicted onto one grid at one constant height. The
-    differing heights are handled by the forward model rather than by a levelling fudge, so the
-    result is seamless by construction and fills the space between lines by interpolation.
+    equivalent-source model, which is then predicted onto one surface. The differing heights are
+    handled by the forward model rather than by a levelling fudge, so the result is seamless by
+    construction and fills the space between lines by interpolation.
+
+    With ``terrain_of`` that surface is the terrain draped at the airborne readings' median
+    clearance (the ground sensor height when only the walking survey is present), as
+    :func:`prediction_surface` builds it; without it, one constant height above every reading.
 
     ``mask_geometry`` is the area to render, normally the union of both coverages with interior
     holes closed. Because prediction is defined everywhere, the returned ``distance_m`` grid gives
@@ -578,7 +718,18 @@ def build_merged_field(
 
     altitude = reduced["altitude_m"].to_numpy(float)
     prediction_height = math.ceil(float(np.nanmax(altitude)) / 10.0) * 10.0
-    gridder = _gridder(len(reduced), settings, depth=source_depth_m)
+    clearance = None
+    if terrain_of is not None:
+        clearance = (
+            _block_clearance(airborne, None)
+            if airborne is not None and len(airborne)
+            else float(settings.ground_sensor_height_m)
+        )
+    gridder = _gridder(
+        len(reduced),
+        settings,
+        depth=source_depth_m or equivalent_source_depth(settings, nominal_spacing_m),
+    )
     gridder.fit(
         (reduced["easting_m"].to_numpy(), reduced["northing_m"].to_numpy(), altitude),
         reduced["field_nt"].to_numpy(),
@@ -597,9 +748,20 @@ def build_merged_field(
     # ground nobody surveyed, and an equivalent source costs the same per cell either way:
     # at Nergui Undur the box is 2.1 million cells and the surveyed part a tenth of that.
     field = np.full(xx.shape, np.nan)
+    elevation = np.full(xx.shape, float(prediction_height))
+    raised = 0
+    if clearance is not None:
+        elevation, raised = prediction_surface(
+            xx,
+            yy,
+            terrain_of=terrain_of,
+            clearance_m=clearance,
+            readings=reduced,
+            source_depth_m=float(gridder.depth),
+        )
     if mask.any():
         field[mask] = np.asarray(
-            gridder.predict((xx[mask], yy[mask], np.full(int(mask.sum()), prediction_height))),
+            gridder.predict((xx[mask], yy[mask], elevation[mask])),
             dtype=float,
         )
 
@@ -617,8 +779,15 @@ def build_merged_field(
     cell_ha = spacing * spacing / 1e4
     inferred_fraction = float(beyond.sum() / rendered) if rendered else float("nan")
     metrics: dict[str, float | int | str] = {
-        "merged_prediction_height_m": prediction_height,
-        "merged_prediction_surface_caveat": PREDICTION_SURFACE_CAVEAT,
+        "merged_prediction_surface": "constant elevation"
+        if clearance is None
+        else "terrain-draped",
+        "merged_prediction_height_m": prediction_height if clearance is None else float("nan"),
+        "merged_prediction_clearance_m": float("nan") if clearance is None else clearance,
+        "merged_prediction_surface_raised_nodes": int(raised),
+        "merged_prediction_surface_caveat": (
+            PREDICTION_SURFACE_CAVEAT if clearance is None else DRAPED_SURFACE_CAVEAT
+        ),
         "merged_grid_spacing_m": spacing,
         "merged_bins_total": int(len(reduced)),
         "merged_bins_airborne": int(counts.get("airborne", 0)),
@@ -649,6 +818,7 @@ def build_merged_field(
         metrics.update(agreement.as_metrics())
     return {
         "field": field,
+        "surface": np.where(mask, elevation, np.nan),
         "distance_m": distance_m,
         "inferred": inferred,
         "transform": transform,
@@ -851,12 +1021,13 @@ def _block_reduce(block, value_column: str, spacing: float):
     frame = block.copy()
     frame["bin_x"] = np.floor(frame["easting_m"] / spacing) * spacing
     frame["bin_y"] = np.floor(frame["northing_m"] / spacing) * spacing
+    elevation = READING_ELEVATION if READING_ELEVATION in frame else "gps_altitude_m"
     return (
         frame.groupby(["bin_x", "bin_y"], as_index=False)
         .agg(
             easting_m=("easting_m", "median"),
             northing_m=("northing_m", "median"),
-            altitude_m=("gps_altitude_m", "median"),
+            altitude_m=(elevation, "median"),
             field_nt=(value_column, "median"),
         )
         .dropna()
@@ -941,9 +1112,28 @@ def _leave_one_line_out(
     return rows
 
 
-def select_equivalent_source_parameters(block, value_column, settings):
-    """Select on held-out lines; reserve separate lines for reporting predictive error."""
-    baseline = {"depth": max(settings.grid_spacing_m * 2.0, 20.0), "damping": 1.0}
+def equivalent_source_depth(settings: CampaignSettings, line_spacing_m=None) -> float:
+    """How far below the readings the equivalent sources sit, before any parameter search.
+
+    At least two grid cells, and at least the measured line spacing: sources shallower than the
+    across-line spacing each answer for their own line and ring in the gaps between lines, and
+    a grid predicted near the flying height (a draped grid) then shows every flight line as a
+    stripe in its derivatives.
+    """
+
+    depth = max(settings.grid_spacing_m * 2.0, 20.0)
+    if line_spacing_m is not None and np.isfinite(float(line_spacing_m)):
+        depth = max(depth, float(line_spacing_m))
+    return depth
+
+
+def select_equivalent_source_parameters(block, value_column, settings, line_spacing_m=None):
+    """Select on held-out lines; reserve separate lines for reporting predictive error.
+
+    The baseline depth is :func:`equivalent_source_depth` for the block's ``line_spacing_m``;
+    the search, when enabled, scales it.
+    """
+    baseline = {"depth": equivalent_source_depth(settings, line_spacing_m), "damping": 1.0}
     lines = sorted(block.line_id.unique())
     limit = settings.equivalent_source_tuning_observation_limit
     status = "FIXED_PARAMETERS"
@@ -1003,7 +1193,7 @@ def select_equivalent_source_parameters(block, value_column, settings):
     return (
         baseline,
         {"status": status, "selected": baseline},
-        _leave_one_line_out(block, value_column, settings),
+        _leave_one_line_out(block, value_column, settings, **baseline),
     )
 
 
@@ -1021,7 +1211,8 @@ def _cv_metrics(rows) -> dict[str, float | int]:
 
 
 def _prediction_height(observations) -> float:
-    altitude = observations["gps_altitude_m"].to_numpy(float)
+    column = READING_ELEVATION if READING_ELEVATION in observations else "gps_altitude_m"
+    altitude = observations[column].to_numpy(float)
     finite = altitude[np.isfinite(altitude)]
     if not finite.size:
         raise MagneticCampaignError("a common observation elevation needs valid survey altitude")

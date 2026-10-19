@@ -62,18 +62,25 @@ STRETCH_PERCENTILES = (2.0, 98.0)
 
 @dataclass(frozen=True)
 class QuantityStyle:
+    """How one quantity is coloured.
+
+    ``symmetric`` centres a diverging palette on physical zero. ``centred`` centres it on a
+    stated value instead, the median of what is drawn, for a field whose zero is a reference
+    model's level rather than the local background (see :data:`_DATUM_CENTRED`).
+    """
+
     quantity: str
     ramp: str
-    normalization: Literal["linear", "symmetric", "log", "cyclic"]
+    normalization: Literal["linear", "symmetric", "centred", "log", "cyclic"]
     unit: str = "unrecorded"
 
     def __post_init__(self):
         if not self.quantity or not self.unit or self.ramp not in RAMPS:
             raise ValueError("quantity, unit and a registered palette are required")
-        if self.normalization not in {"linear", "symmetric", "log", "cyclic"}:
+        if self.normalization not in {"linear", "symmetric", "centred", "log", "cyclic"}:
             raise ValueError("unsupported colour normalization")
-        if self.normalization == "symmetric" and self.ramp != "diverging":
-            raise ValueError("signed zero-centred quantities require a diverging palette")
+        if self.normalization in {"symmetric", "centred"} and self.ramp != "diverging":
+            raise ValueError("centred quantities require a diverging palette")
 
 
 _SIGNED = frozenset(
@@ -89,11 +96,8 @@ _SIGNED = frozenset(
         "ip_normalised_residual",
         "magnetic_anomaly",
         "tmi_anomaly",
-        "residual_tmi",
         "rtp",
         "rtp_anomaly",
-        "reduced_to_pole",
-        "upward_continuation",
         "first_vertical_derivative",
         "vertical_derivative",
         "1vd",
@@ -115,6 +119,12 @@ _SIGNED = frozenset(
         "elevation_difference",
     }
 )
+#: Magnetic fields that keep a datum: the residual after IGRF removal, its reduction to the pole
+#: and its upward continuations. Their zero is the reference model's level, and the regional
+#: field it leaves can put a whole block tens of nanotesla below it, so a zero-centred palette
+#: would draw the block in one half of the ramp. They are centred on the median of what is
+#: drawn instead; the values are unchanged and the centre is stated with the scale.
+_DATUM_CENTRED = frozenset({"residual_tmi", "reduced_to_pole", "upward_continuation"})
 _LOG = frozenset(
     {
         "resistivity",
@@ -171,6 +181,8 @@ def quantity_style(
     quantity: str, *, unit: str = "unrecorded", signed: bool | None = None
 ) -> QuantityStyle:
     key = _quantity_key(quantity)
+    if signed is None and key in _DATUM_CENTRED:
+        return QuantityStyle(quantity, "diverging", "centred", unit)
     if signed is True or signed is None and key in _SIGNED:
         return QuantityStyle(quantity, "diverging", "symmetric", unit)
     if key in _LOG:
@@ -198,6 +210,8 @@ class ColorScale:
     finite_count: int
     masked_count: int
     nonpositive_count: int = 0
+    #: The value the diverging palette's neutral middle stands for, on a ``centred`` scale.
+    center: float | None = None
 
     def __post_init__(self):
         if (
@@ -210,6 +224,14 @@ class ColorScale:
             raise ValueError("logarithmic colour limits must be positive")
         if self.normalization == "symmetric" and self.minimum != -self.maximum:
             raise ValueError("signed comparison limits must be symmetric about zero")
+        if self.normalization == "centred":
+            if self.center is None or not math.isfinite(self.center):
+                raise ValueError("a centred colour scale needs a finite centre")
+            middle = (self.minimum + self.maximum) / 2.0
+            if abs(middle - self.center) > 1e-9 * max(1.0, abs(self.maximum - self.minimum)):
+                raise ValueError("centred colour limits must be symmetric about the centre")
+        elif self.center is not None:
+            raise ValueError("only a centred colour scale records a centre")
         if min(self.finite_count, self.masked_count, self.nonpositive_count) < 0:
             raise ValueError("colour scale counts cannot be negative")
 
@@ -243,7 +265,7 @@ class ColorScale:
             "normalization": self.normalization,
             "minimum": self.minimum,
             "maximum": self.maximum,
-            "center": 0.0 if self.normalization == "symmetric" else None,
+            "center": 0.0 if self.normalization == "symmetric" else self.center,
             "source_minimum": self.source_minimum,
             "source_maximum": self.source_maximum,
             "limits_basis": self.limits_basis,
@@ -277,6 +299,7 @@ def color_scale_from_dict(record: dict) -> ColorScale:
         record["finite_count"],
         record["masked_count"],
         record.get("nonpositive_count", 0),
+        record.get("center") if record["normalization"] == "centred" else None,
     )
     if record != result.as_dict():
         raise ValueError("colour scale metadata differs from its declared palette or normalization")
@@ -284,8 +307,19 @@ def color_scale_from_dict(record: dict) -> ColorScale:
 
 
 def resolve_scale(
-    style: QuantityStyle, values, *, comparison_values=(), limits: tuple[float, float] | None = None
+    style: QuantityStyle,
+    values,
+    *,
+    comparison_values=(),
+    limits: tuple[float, float] | None = None,
+    center: float | None = None,
 ) -> ColorScale:
+    """The colour scale of ``values`` (and any ``comparison_values``) under ``style``.
+
+    A ``centred`` style is centred on ``center`` when given and otherwise on the median of the
+    finite values, and spans the 2nd-98th percentiles widened to be symmetric about it.
+    """
+
     arrays = [
         np.ma.masked_invalid(np.ma.asarray(item, dtype=float)).ravel()
         for item in (values, *comparison_values)
@@ -309,12 +343,22 @@ def resolve_scale(
     elif not valid.size:
         low, high = (
             (-1.0, 1.0)
-            if style.normalization == "symmetric"
+            if style.normalization in {"symmetric", "centred"}
             else (1.0, 10.0)
             if style.normalization == "log"
             else (0.0, 1.0)
         )
         basis = "empty valid support; placeholder limits only"
+    elif style.normalization == "centred":
+        middle = float(np.median(valid)) if center is None else float(center)
+        p_low, p_high = (float(v) for v in np.percentile(valid, STRETCH_PERCENTILES))
+        half = max(abs(p_low - middle), abs(p_high - middle)) or max(abs(middle), 1.0) * 1e-6
+        low, high = middle - half, middle + half
+        basis = (
+            f"2nd-98th percentiles widened to be symmetric about the "
+            f"{'median' if center is None else 'stated centre'} ({middle:.4g} {style.unit}); "
+            "outside values saturate"
+        )
     else:
         low, high = stretch_limits(
             valid, "signed" if style.normalization == "symmetric" else "magnitude"
@@ -334,6 +378,7 @@ def resolve_scale(
         int(valid.size),
         int(masked),
         nonpositive,
+        (low + high) / 2.0 if style.normalization == "centred" else None,
     )
 
 

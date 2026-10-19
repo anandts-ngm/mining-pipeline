@@ -56,6 +56,15 @@ class CampaignSettings:
     line_min_duration_s: float = 240.0
     line_min_length_m: float = 900.0
     line_buffer_m: float = 35.0
+    #: How far a block's grid reaches from its production lines. Unset, it is
+    #: ``GRID_BLANKING_SPACING_FRACTION`` of the block's measured line spacing, so the space
+    #: between adjacent lines is gridded; ``line_buffer_m`` remains the floor and the fallback
+    #: where no spacing can be measured.
+    grid_blanking_distance_m: float | None = None
+    #: Largest height difference between a line and a tie at their crossing for the crossover to
+    #: count as levelling evidence. A drape-flown UAV never crosses itself at exactly the same
+    #: height; a larger separation compares two different fields and stays QA-only.
+    crossover_height_tolerance_m: float = 5.0
     survey_selection: str = "production_lines"
     #: An optional acquisition-quality exclusion, not a classifier of ground activity.
     minimum_terrain_clearance_m: float = 0.0
@@ -187,6 +196,17 @@ class CampaignSettings:
             not math.isfinite(self.map_support_distance_m) or self.map_support_distance_m <= 0
         ):
             raise MagneticCampaignError("map support distance must be positive and finite")
+        if self.grid_blanking_distance_m is not None and (
+            not math.isfinite(self.grid_blanking_distance_m) or self.grid_blanking_distance_m <= 0
+        ):
+            raise MagneticCampaignError("grid blanking distance must be positive and finite")
+        if (
+            not math.isfinite(self.crossover_height_tolerance_m)
+            or self.crossover_height_tolerance_m < 0
+        ):
+            raise MagneticCampaignError(
+                "crossover height tolerance must be a finite, non-negative height"
+            )
         if (
             isinstance(self.max_inversion_observations, bool)
             or not isinstance(self.max_inversion_observations, Integral)

@@ -104,7 +104,7 @@ def test_solutions_get_ground_depths_and_are_written_read_and_matched_to_picks(t
 
     field, derivative_up, eastings, northings = _dipole_grid(60.0)
     frame = euler.solutions_for_grids(
-        {"residual_tmi": field, "first_vertical_derivative": derivative_up},
+        {"residual_tmi": field, "first_vertical_derivative": -derivative_up},
         eastings,
         northings,
         plane_elevation_m=1_080.0,
@@ -445,7 +445,7 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
 
     field, derivative_up, eastings, northings = _dipole_grid(60.0)
     solutions = euler.solutions_for_grids(
-        {"residual_tmi": field, "first_vertical_derivative": derivative_up},
+        {"residual_tmi": field, "first_vertical_derivative": -derivative_up},
         eastings + 684_400.0,
         northings + 5_450_300.0,
         plane_elevation_m=1_040.0,

@@ -635,13 +635,84 @@ def _buffer_survey_paths(geometries, distance_m):
     return union_all(buffers)
 
 
-def _coverage_layers(lines, boundary_union, settings):
+#: How far a block's grid reaches from its lines, as a fraction of the block's line spacing. Past
+#: half a spacing, so the ground between two adjacent lines is gridded from both of them; short
+#: of a whole spacing, so a block's edge is not extended a full line beyond its last line.
+GRID_BLANKING_SPACING_FRACTION = 0.7
+
+
+def measured_line_spacing(lines) -> dict[str, float]:
+    """Each block's production-line spacing, from the lines' cross-axis coordinates.
+
+    Lines flown twice, or overlapping where two flights meet, sit much closer together than the
+    spacing. Differences shorter than half the block's upper-quartile difference are taken as
+    those repeats and left out; the median of the rest is the spacing. Tie lines (``line_role``
+    ``tie``) run across the others and are not part of it. A block with fewer than two
+    production lines, or lines without a cross coordinate, has no measurable spacing.
+    """
+
+    spacing: dict[str, float] = {}
+    if "cross_coordinate_m" not in lines:
+        return spacing
+    for block_id, part in lines.groupby("block_id"):
+        if "line_role" in part:
+            part = part[part["line_role"].ne("tie")]
+        cross = np.sort(part["cross_coordinate_m"].dropna().to_numpy(float))
+        differences = np.diff(cross)
+        if not differences.size:
+            continue
+        kept = differences[differences >= 0.5 * float(np.percentile(differences, 75))]
+        if kept.size and float(np.median(kept)) > 0:
+            spacing[str(block_id)] = float(np.median(kept))
+    return spacing
+
+
+def blanking_distances(
+    block_ids, spacing: dict[str, float], *, configured_m: float | None, floor_m: float
+) -> dict[str, dict]:
+    """Per block: the measured line spacing, the grid blanking distance and how it was chosen.
+
+    The distance is :data:`GRID_BLANKING_SPACING_FRACTION` of the block's ``spacing``, never less
+    than ``floor_m`` (the configured line buffer); an explicitly configured distance overrides
+    it. A block without a measured spacing takes the floor.
+    """
+
+    result: dict[str, dict] = {}
+    for block_id in sorted({str(value) for value in block_ids}):
+        measured = spacing.get(block_id)
+        if configured_m is not None:
+            distance, basis = float(configured_m), "configured grid_blanking_distance_m"
+        elif measured is not None:
+            distance = max(float(floor_m), GRID_BLANKING_SPACING_FRACTION * measured)
+            basis = (
+                f"{GRID_BLANKING_SPACING_FRACTION:g} x measured production-line spacing "
+                f"({measured:.1f} m), at least the {floor_m:g} m line buffer"
+            )
+        else:
+            distance, basis = float(floor_m), "line buffer; no line spacing could be measured"
+        result[block_id] = {
+            "line_spacing_m": float(measured) if measured is not None else float("nan"),
+            "blanking_distance_m": distance,
+            "blanking_basis": basis,
+        }
+    return result
+
+
+def _coverage_layers(lines, boundary_union, settings, distances: dict[str, dict] | None = None):
+    """Each block's coverage polygon and the gaps between blocks.
+
+    A block's polygon is its lines buffered by the block's blanking distance from
+    :func:`blanking_distances` when given, and by ``settings.line_buffer_m`` otherwise.
+    """
+
     import geopandas as gpd
 
     rows: list[dict[str, Any]] = []
     gap_rows: list[dict[str, Any]] = []
     for block_id, block_lines in lines.groupby("block_id"):
-        buffered = _buffer_survey_paths(block_lines.geometry, settings.line_buffer_m)
+        blanking = (distances or {}).get(str(block_id), {})
+        buffer_m = float(blanking.get("blanking_distance_m", settings.line_buffer_m))
+        buffered = _buffer_survey_paths(block_lines.geometry, buffer_m)
         geometry = buffered.intersection(boundary_union)
         if geometry.is_empty:
             # A block flown wholly outside the licence contributes no in-licence coverage.
@@ -663,14 +734,24 @@ def _coverage_layers(lines, boundary_union, settings):
             {
                 "block_id": block_id,
                 "line_count": len(block_lines),
-                "buffer_m": settings.line_buffer_m,
+                "buffer_m": buffer_m,
+                "line_spacing_m": float(blanking.get("line_spacing_m", float("nan"))),
+                "buffer_basis": str(blanking.get("blanking_basis", "line buffer")),
                 "coverage_status": "LOCAL_QUALITATIVE_ONLY",
                 "geometry": geometry,
             }
         )
     coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         rows,
-        columns=["block_id", "line_count", "buffer_m", "coverage_status", "geometry"],
+        columns=[
+            "block_id",
+            "line_count",
+            "buffer_m",
+            "line_spacing_m",
+            "buffer_basis",
+            "coverage_status",
+            "geometry",
+        ],
         geometry="geometry",
         crs=lines.crs,
     )

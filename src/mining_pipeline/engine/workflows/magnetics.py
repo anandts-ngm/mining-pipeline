@@ -337,7 +337,7 @@ def process_campaign(
             "No same-time base magnetometer record was supplied; diurnal correction is unavailable."
         )
 
-    if base_complete and compensated and base is not None and not crossovers.empty:
+    if base_complete and base is not None and not crossovers.empty:
         crossovers = corrections.correct_crossover_residuals(
             crossovers, base, inputs.vendor_compensation, settings
         )
@@ -346,28 +346,16 @@ def process_campaign(
         if not crossovers.empty and "qa_only" in crossovers
         else crossovers.copy()
     )
-    level_metrics = {
-        "levelled": False,
-        "crossover_count": len(authoritative_crossovers),
-        "level_network_complete": False,
-        "levelled_production_lines": 0,
-    }
-    if base_complete and compensated:
-        observations, level_metrics = corrections.level_lines(
-            observations, authoritative_crossovers, settings
-        )
-    else:
-        observations["line_level_offset_nt"] = 0.0
-        observations["levelled_nt"] = observations["tmi_anomaly_nt"]
+    observations, level_metrics, level_gap = _level_survey(
+        observations, authoritative_crossovers, settings, base=base, base_complete=base_complete
+    )
     state.metrics.update(level_metrics)
     state.checks["tie_line_network_complete"] = bool(level_metrics["level_network_complete"])
     state.checks["tie_line_leveling_passed"] = bool(level_metrics["levelled"])
     if level_metrics["levelled"]:
         state.advance(CampaignStage.LEVELLED)
-    else:
-        state.gaps.append(
-            "No accepted tie-line leveling solution is available for the retained production lines."
-        )
+    if level_gap:
+        state.gaps.append(level_gap)
     observations["uncertainty_nt"] = corrections.observation_uncertainty(
         observations,
         base_nt=_finite_or(state.metrics.get("base_noise_nt"), 1.0),
@@ -405,12 +393,16 @@ def process_campaign(
     )
     if production:
         state.status = CampaignStatus.PRODUCTION
-    grids, transform, cv_rows, grid_metrics = interpretation.build_interpretation_grids(
-        observations,
-        lines,
-        coverage,
-        settings,
-        induced_magnetization_supported=induced_magnetization_supported,
+    grid_terrain = _grid_terrain(dem_path, target_epsg, settings)
+    grids, transform, cv_rows, grid_metrics, grid_surface = (
+        interpretation.build_interpretation_grids(
+            observations,
+            lines,
+            coverage,
+            settings,
+            induced_magnetization_supported=induced_magnetization_supported,
+            terrain_of=grid_terrain,
+        )
     )
     state.metrics.update(grid_metrics)
     state.checks["rtp_assumption_supported"] = induced_magnetization_supported
@@ -437,7 +429,7 @@ def process_campaign(
         output_dir,
         data_prefix=data_prefix,
         target_epsg=target_epsg,
-        plane_elevation_m=float(grid_metrics["prediction_height_m"]),
+        plane_elevation_m=grid_surface,
         terrain_of=terrain_of,
         settings=settings,
         state=state,
@@ -484,6 +476,7 @@ def process_campaign(
             boundary=boundary,
             settings=settings,
             cache_root=output_dir / ".normalized",
+            terrain_of=grid_terrain,
         )
         state.checks["ground_campaign_processed"] = True
         state.metrics["ground_lines"] = len(ground_campaign.lines)
@@ -527,12 +520,8 @@ def process_campaign(
             ground_observations,
             merged_outline,
             settings,
-            nominal_spacing_m=(
-                float(lines["spacing_from_previous_m"].dropna().median())
-                if "spacing_from_previous_m" in lines
-                and lines["spacing_from_previous_m"].notna().any()
-                else None
-            ),
+            nominal_spacing_m=_measured_spacing(coverage),
+            terrain_of=grid_terrain,
         )
         merged_grids, merged_grid_metrics = interpretation.merged_derivative_products(
             merged, observations, ground_observations, settings
@@ -829,7 +818,7 @@ def process_campaign(
                 transform,
                 coverage,
                 label="Airborne block",
-                notes=(_prediction_note(grid_metrics.get("prediction_height_m")),),
+                notes=(_prediction_note(grid_metrics),),
             ),
             *_ground_sheet_scopes(ground_campaign),
         ],
@@ -1046,6 +1035,7 @@ def _process_ground_only_campaign(
         boundary=boundary,
         settings=settings,
         cache_root=output_dir / ".normalized",
+        terrain_of=_grid_terrain(dem_path, target_epsg, settings),
     )
     observations = ground_campaign.observations
     lines = ground_campaign.lines
@@ -1374,17 +1364,56 @@ MERGED_FILL_NOTE = (
 )
 
 
-def _prediction_note(height_m) -> str:
-    """The sheet note saying at what height a gridded field stands."""
+def _prediction_note(metrics, *, prefix: str = "") -> str:
+    """The sheet note saying on what surface a gridded field was predicted.
 
-    try:
-        height = float(height_m)
-    except TypeError, ValueError:
+    ``prefix`` selects the merged (``merged_``) or walked (``grid_``) field's own metrics.
+    """
+
+    if metrics.get(f"{prefix}prediction_surface") == "terrain-draped":
+        clearance = metrics.get(f"{prefix}prediction_clearance_m")
+        if isinstance(clearance, str):
+            values = list(json.loads(clearance).values()) if clearance else []
+            clearance = float(np.median(values)) if values else float("nan")
+        return (
+            "Equivalent-source grid predicted on the terrain draped "
+            f"{_finite_or(clearance, float('nan')):,.0f} m above the smoothed DEM (the median "
+            "clearance); derivatives treat the draped grid as level."
+        )
+    height = _finite_or(metrics.get(f"{prefix}prediction_height_m"), float("nan"))
+    if not np.isfinite(height):
         return interpretation.PREDICTION_SURFACE_CAVEAT
     return (
         f"Equivalent-source grid predicted at a constant {height:,.0f} m elevation, above every "
         "reading, so lower readings are in effect upward-continued."
     )
+
+
+def _grid_terrain(dem_path, epsg: int, settings: CampaignSettings):
+    """The terrain the grids are draped on, in the readings' vertical frame; None without a DEM.
+
+    Off the DEM it returns no value rather than a stand-in elevation, so a draped surface there
+    follows the readings instead of a flat plane.
+    """
+
+    if dem_path is None or not Path(dem_path).is_file():
+        return None
+    return bodies.terrain_sampler(
+        Path(dem_path),
+        epsg=epsg,
+        fallback_elevation=float("nan"),
+        vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
+    )
+
+
+def _measured_spacing(coverage) -> float | None:
+    """The campaign's production-line spacing: the median of its blocks' measured spacings."""
+
+    if coverage is None or "line_spacing_m" not in coverage:
+        return None
+    values = coverage["line_spacing_m"].to_numpy(float)
+    values = values[np.isfinite(values)]
+    return float(np.median(values)) if values.size else None
 
 
 def _merged_sheet_scopes(merged, merged_grids, outline) -> list[magnetic_grids.SheetScope]:
@@ -1415,7 +1444,7 @@ def _merged_sheet_scopes(merged, merged_grids, outline) -> list[magnetic_grids.S
             notes=tuple(
                 note
                 for note in (
-                    _prediction_note(metrics.get("merged_prediction_height_m")),
+                    _prediction_note(metrics, prefix="merged_"),
                     MERGED_FILL_NOTE,
                     inferred,
                 )
@@ -1434,7 +1463,7 @@ def _ground_sheet_scopes(ground_campaign) -> list[magnetic_grids.SheetScope]:
         ground_campaign.transform,
         ground_campaign.coverage,
         label="Ground walking block",
-        notes=(_prediction_note(ground_campaign.metrics.get("grid_prediction_height_m")),),
+        notes=(_prediction_note(ground_campaign.metrics, prefix="grid_"),),
     )
 
 
@@ -1713,6 +1742,90 @@ def _drape_terrain_fallback(
         "there carry that uncertainty."
     )
     return observations, recovered.path
+
+
+def _level_survey(observations, crossovers, settings, *, base, base_complete: bool):
+    """Tie-line levelling of the survey, applied wherever its crossover network reaches.
+
+    Vendor heading compensation is not a prerequisite: the crossovers are compared with the same
+    corrections as the readings, so the line offsets they give are the readings' own. What is
+    required is that both sides are corrected alike, so a base record covering only part of the
+    survey stops it. The offsets are applied when they reduce the crossover misfit. A line no
+    tie crosses has no offset to solve and keeps its own level; each part of the network is
+    levelled about its own mean, so it stays at the level the survey recorded. Whether the
+    result meets the acceptance rule of :func:`corrections.level_lines` (every line connected,
+    misfit within the crossover uncertainty) is a separate statement, recorded as ``levelled``.
+
+    Returns ``(observations, metrics, gap)``, where ``gap`` is the sentence the campaign records
+    when the levelling is not accepted, or an empty string.
+    """
+
+    unlevelled = observations.copy()
+    unlevelled["line_level_offset_nt"] = 0.0
+    unlevelled["levelled_nt"] = unlevelled["tmi_anomaly_nt"]
+    metrics: dict[str, object] = {
+        "levelled": False,
+        "level_applied": False,
+        "crossover_count": len(crossovers),
+        "level_network_complete": False,
+        "levelled_production_lines": 0,
+    }
+    if crossovers.empty:
+        return (
+            unlevelled,
+            metrics,
+            "No tie-line levelling: no crossover between a tie and a production line holds "
+            "readings at a common position within the height tolerance.",
+        )
+    if base is not None and not base_complete:
+        return (
+            unlevelled,
+            metrics,
+            "No tie-line levelling: the base record covers only part of the survey, so the "
+            "crossovers and the readings cannot be corrected alike.",
+        )
+    solved, solution = corrections.level_lines(observations, crossovers, settings)
+    before = float(solution.get("crossover_rmse_before_nt", float("nan")))
+    after = float(solution.get("crossover_rmse_after_nt", float("nan")))
+    applied = bool(after < before)
+    reached = set(crossovers["line_a"].astype(str)) | set(crossovers["line_b"].astype(str))
+    unreached = sorted({str(line) for line in observations["line_id"].unique()} - reached)
+    metrics.update(solution)
+    metrics["level_applied"] = applied
+    metrics["level_unreached_lines"] = ",".join(unreached)
+    summary = (
+        f"{len(crossovers)} crossovers, misfit RMS {before:.2f} nT before and {after:.2f} nT "
+        "after levelling"
+    )
+    if not applied:
+        return (
+            unlevelled,
+            metrics,
+            f"No tie-line levelling applied ({summary}): the solved offsets do not reduce the "
+            "crossover misfit.",
+        )
+    if solution["levelled"]:
+        return solved, metrics, ""
+    reasons = []
+    if unreached:
+        reasons.append(
+            f"{len(unreached)} line(s) no tie crosses keep their own level ({', '.join(unreached)})"
+        )
+    tolerance = settings.crossover_uncertainty_factor * float(
+        solution["combined_line_uncertainty_nt"]
+    )
+    if after > tolerance:
+        reasons.append(
+            f"the misfit after levelling exceeds {settings.crossover_uncertainty_factor:g} "
+            f"times the crossover uncertainty ({tolerance:.2f} nT), which counts sensor noise only"
+        )
+    return (
+        solved,
+        metrics,
+        f"Tie-line levelling applied ({summary}) but not accepted for production: "
+        + "; ".join(reasons or ["the acceptance rule was not met"])
+        + ".",
+    )
 
 
 def _finite_or(value, default: float) -> float:

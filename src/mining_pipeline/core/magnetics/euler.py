@@ -144,15 +144,22 @@ def solutions_for_grids(
     eastings: np.ndarray,
     northings: np.ndarray,
     *,
-    plane_elevation_m: float,
+    plane_elevation_m: float | np.ndarray,
     terrain_of,
     structural_indices=(1.0, 2.0, 3.0),
     window_cells: int = 11,
 ):
     """Euler solutions for every structural index as one GeoDataFrame-ready table.
 
-    Depth below ground uses the ground directly above each solution; depth below the observation
-    plane is kept as well because that is what the equation delivered.
+    The grids' ``first_vertical_derivative`` is positive downward (positive over a source), so
+    its negative is the upward derivative :func:`euler_solutions` takes.
+
+    ``plane_elevation_m`` is the elevation the grids were predicted at: one value for a
+    constant-elevation grid, or the grid of predicted elevations for a terrain-draped one, read
+    at the cell under each solution. The equation itself treats the observation surface as
+    level, the usual approximation for draped data. Depth below ground uses the ground directly
+    above each solution; depth below the observation surface is kept as well because that is
+    what the equation delivered.
     """
 
     import pandas as pd
@@ -166,7 +173,7 @@ def solutions_for_grids(
             grids["residual_tmi"],
             eastings,
             northings,
-            vertical_derivative_up=grids["first_vertical_derivative"],
+            vertical_derivative_up=-np.asarray(grids["first_vertical_derivative"], dtype=float),
             structural_index=float(index),
             settings=settings,
         ):
@@ -177,11 +184,18 @@ def solutions_for_grids(
     ground = np.asarray(
         terrain_of(frame["easting"].to_numpy(float), frame["northing"].to_numpy(float)), dtype=float
     )
-    source_elevation = float(plane_elevation_m) - frame["depth_below_plane_m"].to_numpy(float)
+    plane = _plane_at(
+        plane_elevation_m,
+        frame["easting"].to_numpy(float),
+        frame["northing"].to_numpy(float),
+        eastings,
+        northings,
+    )
+    source_elevation = plane - frame["depth_below_plane_m"].to_numpy(float)
     frame["source_elevation_m"] = source_elevation
     frame["ground_elevation_m"] = ground
     frame["depth_below_ground_m"] = ground - source_elevation
-    frame["plane_elevation_m"] = float(plane_elevation_m)
+    frame["plane_elevation_m"] = plane
     # A source the equation places above the ground, or within one cell of it, is a fit to
     # noise rather than a body.
     cell = float(abs(eastings[1] - eastings[0])) if len(eastings) > 1 else 0.0
@@ -191,6 +205,20 @@ def solutions_for_grids(
         for v in frame["structural_index"].to_numpy(float)
     ]
     return frame
+
+
+def _plane_at(plane_elevation_m, x, y, eastings, northings) -> np.ndarray:
+    """The observation-surface elevation at each solution: a constant, or its nearest cell."""
+
+    surface = np.asarray(plane_elevation_m, dtype=float)
+    if surface.ndim == 0:
+        return np.full(len(x), float(surface))
+    cell = float(eastings[1] - eastings[0]) if len(eastings) > 1 else 1.0
+    columns = np.clip(np.rint((x - eastings[0]) / cell).astype(int), 0, len(eastings) - 1)
+    rows = np.clip(np.rint((y - northings[0]) / cell).astype(int), 0, len(northings) - 1)
+    values = surface[rows, columns]
+    # A solution can sit over a cell the grid left blank; the median surface stands in there.
+    return np.where(np.isfinite(values), values, float(np.nanmedian(surface)))
 
 
 def write_euler_solutions(output_dir: Path, prefix: str, epsg: int, frame) -> Path | None:

@@ -20,6 +20,8 @@ from mining_pipeline.core.magnetics.processing import (
     _detect_production_lines,
     _fourth_difference_noise,
     _survey_axis,
+    blanking_distances,
+    measured_line_spacing,
 )
 
 
@@ -35,6 +37,8 @@ class GroundCampaign:
     source_files: tuple[Path, ...]
     #: Coverage-gap polygons from the line buffers; kept so a ground-only campaign can publish them.
     coverage_gaps: Any = None
+    #: The elevation each grid cell was predicted at, south row first like the grids.
+    prediction_surface: Any = None
 
 
 #: Firmware v7 writes ``/X Y elevation nT sq …`` on line 4; v9 adds ``/UTC`` and a UTM-zone line and
@@ -246,7 +250,16 @@ def process_ground_campaign(
     boundary,
     settings: CampaignSettings,
     cache_root: Path | None = None,
+    terrain_of=None,
 ) -> GroundCampaign:
+    """Reconstruct, correct and grid a GSM-19W walking survey.
+
+    With ``terrain_of`` (the campaign terrain in the readings' vertical frame) each reading is
+    modelled at the terrain plus ``settings.ground_sensor_height_m``, the sensor on its staff,
+    and the grids are predicted on that same draped surface; off the terrain model a reading
+    keeps its GPS altitude.
+    """
+
     import geopandas as gpd
     import pandas as pd
     from pyproj import Transformer
@@ -478,7 +491,13 @@ def process_ground_campaign(
         "sensor/base noise and 1 nT model proxy",
         "sensor/base noise and 1 nT model proxy; diurnal variability unquantified",
     )
-    coverage, coverage_gaps = _coverage_layers(lines, boundary_union, ground_settings)
+    blanking = blanking_distances(
+        lines["block_id"],
+        measured_line_spacing(lines),
+        configured_m=settings.grid_blanking_distance_m,
+        floor_m=ground_settings.line_buffer_m,
+    )
+    coverage, coverage_gaps = _coverage_layers(lines, boundary_union, ground_settings, blanking)
     corrected_by_block = points.groupby("block_id")["diurnal_correction_applied"].mean()
     fraction = coverage["block_id"].map(corrected_by_block)
     coverage["coverage_status"] = np.select(
@@ -486,13 +505,25 @@ def process_ground_campaign(
         ("GROUND_BASE_CORRECTED_PROVISIONAL", "GROUND_BASE_PARTIAL_PROVISIONAL"),
         default="GROUND_BASE_UNAVAILABLE_PROVISIONAL",
     )
+    if terrain_of is not None:
+        terrain = np.asarray(
+            terrain_of(points["easting_m"].to_numpy(float), points["northing_m"].to_numpy(float)),
+            dtype=float,
+        )
+        points[interpretation.READING_ELEVATION] = np.where(
+            np.isfinite(terrain),
+            terrain + float(settings.ground_sensor_height_m),
+            points["gps_altitude_m"].to_numpy(float),
+        )
     grid_settings = replace(settings, line_buffer_m=30.0, inversion_mode="off")
-    grids, transform, _cv_rows, grid_metrics = interpretation.build_interpretation_grids(
+    grids, transform, _cv_rows, grid_metrics, surface = interpretation.build_interpretation_grids(
         points,
         lines,
         coverage,
         grid_settings,
         induced_magnetization_supported=False,
+        terrain_of=terrain_of,
+        clearance_m=float(settings.ground_sensor_height_m),
     )
 
     comparable = points[["instrument_corrected_nt", "diurnal_corrected_nt"]].dropna()
@@ -528,6 +559,7 @@ def process_ground_campaign(
         "stage": "BASE_CORRECTED" if base_complete else "QA_VALID",
         **base_metrics,
         **{f"grid_{key}": value for key, value in grid_metrics.items()},
+        "grid_blanking_by_block": json.dumps(blanking, sort_keys=True),
     }
     points = points.drop(columns=["_line_index", "_along_m"], errors="ignore")
     return GroundCampaign(
@@ -540,6 +572,7 @@ def process_ground_campaign(
         gaps=tuple(gaps),
         source_files=paths,
         coverage_gaps=coverage_gaps,
+        prediction_surface=surface,
     )
 
 

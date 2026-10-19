@@ -93,7 +93,9 @@ def test_second_vertical_derivative_matches_differences_of_the_first_between_hei
     above = interpretation.derivative_products(_prism_field(step, top=-60.0))
     below = interpretation.derivative_products(_prism_field(-step, top=-60.0))
     here = interpretation.derivative_products(_prism_field(0.0, top=-60.0))
-    finite_difference = (
+    # The first derivative is taken downward, so the difference upward between heights is minus
+    # the second derivative.
+    finite_difference = -(
         np.asarray(above["first_vertical_derivative"])
         - np.asarray(below["first_vertical_derivative"])
     ) / (2 * step)
@@ -172,15 +174,124 @@ def test_merged_derivatives_keep_the_merged_outline_and_reduce_to_the_pole():
     )
 
 
+def test_vertical_derivatives_and_tilt_are_positive_over_the_source_and_tilt_zero_at_edges():
+    products = interpretation.derivative_products(_prism_field(top=-60.0))
+    eastings, _ = _axes()
+    centre = len(eastings) // 2
+    first = np.asarray(products["first_vertical_derivative"])[centre]
+    second = np.asarray(products["second_vertical_derivative"])[centre]
+    tilt = np.asarray(products["tilt_derivative"])[centre]
+    over = np.abs(eastings) < EDGE / 2
+
+    assert (first[over] > 0).all() and (tilt[over] > 0).all()
+    assert second[centre] > 0
+    # Over the edge the tilt crosses zero; outside the body it is negative.
+    for half in (slice(0, centre), slice(centre, None)):
+        crossing = eastings[half][np.argmin(np.abs(tilt[half]))]
+        assert abs(abs(crossing) - EDGE) <= 3 * SPACING
+    assert tilt[np.abs(eastings) > EDGE + 150].max() < 0
+
+
+def test_euler_depths_are_unchanged_by_the_downward_derivative_convention():
+    from mining_pipeline.core.magnetics import euler
+
+    hm = pytest.importorskip("harmonica")
+    field = _dipole_field(depth=80.0)
+    products = interpretation.derivative_products(field)
+    eastings, northings = _axes()
+    terrain = lambda e, n: np.zeros(np.shape(e))  # noqa: E731
+    convention = euler.solutions_for_grids(
+        {name: np.asarray(products[name]) for name in products},
+        eastings,
+        northings,
+        plane_elevation_m=0.0,
+        terrain_of=terrain,
+        structural_indices=(3.0,),
+    )
+    # The same solutions from harmonica's upward derivative passed straight to the solver.
+    upward = np.asarray(hm.derivative_upward(field))
+    direct = euler.euler_solutions(
+        np.asarray(field), eastings, northings, vertical_derivative_up=upward, structural_index=3.0
+    )
+    assert len(convention) == len(direct) > 0
+    np.testing.assert_allclose(
+        np.sort(convention["depth_below_plane_m"]),
+        np.sort([row["depth_below_plane_m"] for row in direct]),
+        rtol=0.05,
+    )
+    assert float(convention["depth_below_plane_m"].median()) == pytest.approx(80.0, rel=0.2)
+
+
+def test_euler_reads_a_draped_surface_under_each_solution():
+    from mining_pipeline.core.magnetics import euler
+
+    field = _dipole_field(depth=80.0, centre=(-200.0, 0.0)) + _dipole_field(
+        depth=80.0, centre=(200.0, 0.0)
+    )
+    products = interpretation.derivative_products(field)
+    eastings, northings = _axes()
+    surface = np.full(np.shape(field), 1_000.0)
+    surface[:, eastings > 0] = 1_050.0
+    solutions = euler.solutions_for_grids(
+        {name: np.asarray(products[name]) for name in products},
+        eastings,
+        northings,
+        plane_elevation_m=surface,
+        terrain_of=lambda e, n: np.full(np.shape(e), 995.0),
+        structural_indices=(3.0,),
+    )
+    east = solutions["easting"].to_numpy(float) > 5
+    west = solutions["easting"].to_numpy(float) < -5
+    assert east.any() and west.any()
+    assert (solutions.loc[east, "plane_elevation_m"] == 1_050.0).all()
+    assert (solutions.loc[west, "plane_elevation_m"] == 1_000.0).all()
+    np.testing.assert_allclose(
+        solutions["source_elevation_m"],
+        solutions["plane_elevation_m"] - solutions["depth_below_plane_m"],
+    )
+
+
+def test_a_draped_surface_follows_smoothed_terrain_and_stays_above_the_sources():
+    import pandas as pd
+
+    eastings = np.arange(5.0, 400.0, 10.0)
+    xx, yy = np.meshgrid(eastings, eastings)
+
+    def terrain(e, n):
+        # A 30 m staircase, as a nearest-cell sample of a 30 m DEM would give.
+        return 1_000.0 + 10.0 * np.floor(np.asarray(e) / 30.0)
+
+    terrain.resolution_m = 30.0  # ty: ignore[unresolved-attribute]
+    readings = pd.DataFrame(
+        {
+            "easting_m": [100.0, 300.0],
+            "northing_m": [200.0, 200.0],
+            # The second reading was flown 120 m above the ground, over a valley.
+            "altitude_m": [terrain(100.0, 0) + 30.0, terrain(300.0, 0) + 120.0],
+        }
+    )
+    elevation, raised = interpretation.prediction_surface(
+        xx, yy, terrain_of=terrain, clearance_m=30.0, readings=readings, source_depth_m=40.0
+    )
+    steps = np.diff(elevation[20, :15])
+    assert steps.max() < 10.0, "the staircase is smoothed"
+    assert raised > 0
+    floor = readings["altitude_m"].iloc[1] - 20.0
+    assert (elevation[:, eastings > 250] >= floor - 1e-9).all()
+    assert np.allclose(
+        elevation[:, 10:13] - (1_000.0 + 10.0 * np.floor(xx[:, 10:13] / 30)), 30, atol=6
+    )
+
+
 @pytest.mark.parametrize(
     ("name", "normalization", "limits"),
     [
-        ("residual_tmi", "symmetric", None),
-        ("reduced_to_pole", "symmetric", None),
+        ("residual_tmi", "centred", None),
+        ("reduced_to_pole", "centred", None),
         ("first_vertical_derivative", "symmetric", None),
         ("second_vertical_derivative", "symmetric", None),
         ("pseudo_gravity", "symmetric", None),
-        ("upward_50m", "symmetric", None),
+        ("upward_50m", "centred", None),
         ("horizontal_gradient", "linear", None),
         ("analytic_signal", "linear", None),
         ("tilt_derivative", "symmetric", (-90.0, 90.0)),
@@ -193,7 +304,11 @@ def test_every_grid_has_a_registered_colour_style(name, normalization, limits):
     scale = magnetic_grids.scale(name, values)
 
     assert scale.normalization == normalization
-    assert scale.palette == ("diverging" if normalization == "symmetric" else "sequential")
+    assert scale.palette == ("sequential" if normalization == "linear" else "diverging")
+    if normalization == "centred":
+        centre = float(scale.center or 0.0)
+        assert centre == pytest.approx(float(np.median(values)))
+        assert scale.maximum - centre == pytest.approx(centre - scale.minimum)
     assert scale.unit == interpretation.grid_product(name).unit
     if limits is not None:
         assert (scale.minimum, scale.maximum) == limits
@@ -201,6 +316,24 @@ def test_every_grid_has_a_registered_colour_style(name, normalization, limits):
     else:
         assert "percentile" in scale.limits_basis
     assert color_ramps.color_scale_from_dict(scale.as_dict()) == scale
+
+
+def test_fields_with_a_datum_are_centred_on_their_median_and_say_so():
+    values = np.linspace(-160.0, -25.0, 200)
+    scale = magnetic_grids.scale("residual_tmi", values)
+    assert scale.center == pytest.approx(float(np.median(values)))
+    assert "median" in scale.limits_basis and f"{scale.center:.4g}" in scale.limits_basis
+    # The neutral colour lands on the median, not on zero, and the data are not shifted.
+    middle = color_ramps.colourize([scale.center], scale)[0, :3]
+    np.testing.assert_array_equal(middle, color_ramps.lut("diverging", 257)[128])
+    assert scale.as_dict()["center"] == scale.center
+    tags = magnetic_grids.grid_tags("residual_tmi", values)
+    assert float(tags["colour_center"]) == pytest.approx(scale.center)
+    assert "colour_center" not in magnetic_grids.grid_tags("first_vertical_derivative", values)
+    # The QGIS style carries the same scale.
+    from mining_pipeline.products import qgis_project
+
+    assert qgis_project.style_from_scale(scale).color_scale == scale
 
 
 def test_grid_tags_state_quantity_unit_definition_reference_and_style():
@@ -306,3 +439,13 @@ def test_map_sheets_are_a4_pngs_with_the_shared_colour_bar(tmp_path):
         expected_top, expected_bottom = ramp[-1], ramp[0]
         assert np.abs(pixels[top, column] - expected_top).max() <= 6
         assert np.abs(pixels[bottom, column] - expected_bottom).max() <= 6
+
+
+def test_equivalent_sources_sit_at_least_one_line_spacing_below_the_readings():
+    from mining_pipeline.core.magnetics.contracts import CampaignSettings
+
+    settings = CampaignSettings(target_epsg=EPSG)
+    assert interpretation.equivalent_source_depth(settings) == 20.0
+    assert interpretation.equivalent_source_depth(settings, 90.9) == pytest.approx(90.9)
+    assert interpretation.equivalent_source_depth(settings, 12.0) == 20.0
+    assert interpretation.equivalent_source_depth(settings, float("nan")) == 20.0

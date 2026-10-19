@@ -248,7 +248,7 @@ def test_rtp_filter_receives_grid_direction_and_preserves_geographic_source(monk
         return original(data, inclination=inclination, declination=declination)
 
     monkeypatch.setattr(hm, "reduction_to_pole", filter_in_grid_coordinates)
-    grids, _transform, _cv, metrics = interpretation.build_interpretation_grids(
+    grids, _transform, _cv, metrics, _surface = interpretation.build_interpretation_grids(
         frame,
         lines,
         coverage,
