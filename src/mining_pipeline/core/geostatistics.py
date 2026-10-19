@@ -1,12 +1,19 @@
-"""Variograms and kriging of point observations in the plane.
+"""Variograms and kriging of point observations, in the plane or in three dimensions.
 
 Every estimate carries its kriging variance, and every fitted model records the pairs it rests
 on. A kriging variance describes the spread implied by the fitted covariance model; it is not a
 measured confidence interval, and it is only as good as the stationarity assumption behind it.
+
+In three dimensions a covariance may be geometrically anisotropic: its ranges form an ellipsoid
+(:class:`Anisotropy`), and every distance is measured after rotating into the ellipsoid's axes
+and stretching them to its major range, so one isotropic model serves every direction. Skewed
+values such as grades are kriged as normal scores (:class:`NormalScore`); the kriged mean and
+variance of a score then give the probability of exceeding a cutoff.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass
 from typing import Literal
@@ -14,11 +21,14 @@ from typing import Literal
 import numpy as np
 
 __all__ = [
+    "Anisotropy",
     "CovarianceModel",
     "KrigingResult",
+    "NormalScore",
     "censored_indicator",
     "cross_validate",
     "experimental_variogram",
+    "fit_anisotropic_variogram",
     "fit_variogram",
     "krige",
     "wendland",
@@ -30,8 +40,9 @@ Kind = Literal["spherical", "exponential", "gaussian", "wendland"]
 def wendland(distance, radius: float) -> np.ndarray:
     """Wendland's C2 correlation: one at zero, zero with zero slope at ``radius``.
 
-    It is positive definite in the plane and compactly supported, so a system built from it
-    is solvable and an estimate returns smoothly to the mean at the edge of every point's reach.
+    It is positive definite in up to three dimensions and compactly supported, so a system built
+    from it is solvable and an estimate returns smoothly to the mean at the edge of every point's
+    reach.
     """
 
     s = np.clip(np.asarray(distance, dtype=float) / radius, 0.0, 1.0)
@@ -54,17 +65,81 @@ def _correlation(kind: Kind, distance, range_m: float) -> np.ndarray:
 
 
 @dataclass(frozen=True)
+class Anisotropy:
+    """A range ellipsoid whose major and semi-major axes lie in a plane and minor axis across it.
+
+    The plane dips ``dip_deg`` towards ``dip_azimuth_deg``: the attitude of the structure along
+    which values stay continuous. The major axis lies in that plane at ``pitch_deg`` from the
+    strike direction (right-hand rule, strike = dip azimuth - 90) towards down-dip, so a pitch of
+    0 runs along strike and 90 straight down dip. ``semi_major_ratio`` and ``minor_ratio`` are
+    the semi-major and minor ranges as fractions of the major range.
+    """
+
+    dip_azimuth_deg: float
+    dip_deg: float
+    pitch_deg: float = 0.0
+    semi_major_ratio: float = 1.0
+    minor_ratio: float = 1.0
+
+    def __post_init__(self) -> None:
+        values = (
+            self.dip_azimuth_deg,
+            self.dip_deg,
+            self.pitch_deg,
+            self.semi_major_ratio,
+            self.minor_ratio,
+        )
+        if not all(math.isfinite(v) for v in values):
+            raise ValueError("anisotropy angles and ratios must be finite")
+        if not 0.0 <= self.dip_deg <= 90.0:
+            raise ValueError("an anisotropy plane dips between 0 and 90 degrees")
+        if self.semi_major_ratio <= 0 or self.minor_ratio <= 0:
+            raise ValueError("anisotropy ratios must be positive")
+
+    def axes(self) -> np.ndarray:
+        """(3, 3) unit vectors (east, north, up) of the major, semi-major and minor axes."""
+
+        a, d, p = (math.radians(v) for v in (self.dip_azimuth_deg, self.dip_deg, self.pitch_deg))
+        strike = np.array([-math.cos(a), math.sin(a), 0.0])
+        down_dip = np.array([math.cos(d) * math.sin(a), math.cos(d) * math.cos(a), -math.sin(d)])
+        normal = np.array([math.sin(d) * math.sin(a), math.sin(d) * math.cos(a), math.cos(d)])
+        major = math.cos(p) * strike + math.sin(p) * down_dip
+        semi_major = -math.sin(p) * strike + math.cos(p) * down_dip
+        return np.stack((major, semi_major, normal))
+
+    def major_trend_plunge(self) -> tuple[float, float]:
+        """Compass trend and downward plunge of the major axis, in degrees."""
+
+        major = self.axes()[0]
+        if major[2] > 0:
+            major = -major
+        trend = round(math.degrees(math.atan2(float(major[0]), float(major[1]))), 9) % 360.0
+        return trend, abs(math.degrees(math.asin(min(1.0, -float(major[2])))))
+
+    def isotropic(self, xyz) -> np.ndarray:
+        """Coordinates in which the ellipsoid is a sphere with the major range."""
+
+        points = np.asarray(xyz, dtype=float)
+        if points.shape[-1] != 3:
+            raise ValueError("an anisotropic covariance needs three-dimensional points")
+        stretch = np.array([1.0, self.semi_major_ratio, self.minor_ratio])
+        return (points @ self.axes().T) / stretch
+
+
+@dataclass(frozen=True)
 class CovarianceModel:
-    """A stationary isotropic covariance: a nugget plus one structured component.
+    """A stationary covariance: a nugget plus one structured component.
 
     ``nugget`` is the variance with no spatial continuity, which includes measurement error.
     ``sill`` is the structured (partial) sill, so the total variance is ``nugget + sill``.
+    ``range_m`` is the range in every direction, or with an ``anisotropy`` the major range.
     """
 
     kind: Kind
     sill: float
     range_m: float
     nugget: float = 0.0
+    anisotropy: Anisotropy | None = None
 
     def __post_init__(self) -> None:
         values = (self.sill, self.range_m, self.nugget)
@@ -79,6 +154,37 @@ class CovarianceModel:
     def total(self) -> float:
         return self.sill + self.nugget
 
+    @property
+    def ranges_m(self) -> tuple[float, float, float]:
+        """Major, semi-major and minor ranges (all equal without an anisotropy)."""
+
+        if self.anisotropy is None:
+            return (self.range_m, self.range_m, self.range_m)
+        return (
+            self.range_m,
+            self.range_m * self.anisotropy.semi_major_ratio,
+            self.range_m * self.anisotropy.minor_ratio,
+        )
+
+    @property
+    def compact(self) -> bool:
+        """Whether the correlation is exactly zero beyond the range."""
+
+        return self.kind in ("spherical", "wendland")
+
+    def isotropic(self, points) -> np.ndarray:
+        """Point coordinates in the space where this covariance depends on distance alone."""
+
+        points = np.asarray(points, dtype=float)
+        return points if self.anisotropy is None else self.anisotropy.isotropic(points)
+
+    def lags(self, a, b) -> np.ndarray:
+        """Distances between two point sets, measured in the covariance's isotropic space."""
+
+        from scipy.spatial.distance import cdist
+
+        return cdist(self.isotropic(a), self.isotropic(b))
+
     def covariance(self, distance) -> np.ndarray:
         h = np.asarray(distance, dtype=float)
         return self.sill * _correlation(self.kind, h, self.range_m) + self.nugget * (h == 0)
@@ -88,8 +194,20 @@ class CovarianceModel:
         return self.total - self.covariance(h)
 
 
-def experimental_variogram(xy, values, *, lag_m: float, max_distance_m: float):
-    """Matheron's estimator on equal lags: half the mean squared difference of point pairs."""
+def experimental_variogram(
+    xy,
+    values,
+    *,
+    lag_m: float,
+    max_distance_m: float,
+    direction=None,
+    tolerance_deg: float = 22.5,
+):
+    """Matheron's estimator on equal lags: half the mean squared difference of point pairs.
+
+    With a ``direction`` only pairs whose separation lies within ``tolerance_deg`` of it, either
+    way along it, are counted: a directional variogram along one axis of an anisotropy.
+    """
 
     import pandas as pd
     from scipy.spatial.distance import pdist
@@ -102,8 +220,23 @@ def experimental_variogram(xy, values, *, lag_m: float, max_distance_m: float):
         raise ValueError("an experimental variogram needs at least three finite observations")
     if not (lag_m > 0 and max_distance_m > lag_m):
         raise ValueError("lag must be positive and smaller than the maximum distance")
-    distance = pdist(points)
-    squared = pdist(z[:, None], metric="sqeuclidean")
+    if direction is None:
+        distance = pdist(points)
+        squared = pdist(z[:, None], metric="sqeuclidean")
+    else:
+        axis = np.asarray(direction, dtype=float)
+        if axis.shape != (points.shape[1],) or not np.linalg.norm(axis) > 0:
+            raise ValueError("a variogram direction is one nonzero vector in the points' space")
+        first, second = np.triu_indices(len(z), k=1)
+        separation = points[second] - points[first]
+        distance = np.linalg.norm(separation, axis=1)
+        alignment = np.abs(separation @ (axis / np.linalg.norm(axis)))
+        # Co-located pairs have no direction, so they belong to no directional variogram.
+        within = (distance > 0) & (
+            alignment >= distance * math.cos(math.radians(float(tolerance_deg)))
+        )
+        distance = distance[within]
+        squared = (z[second] - z[first])[within] ** 2
     bins = np.arange(0.0, max_distance_m + lag_m, lag_m)
     index = np.digitize(distance, bins) - 1
     rows = []
@@ -168,6 +301,100 @@ def fit_variogram(
     return CovarianceModel(kind, sill, range_m, nugget)
 
 
+def fit_anisotropic_variogram(
+    experimentals,
+    anisotropy: Anisotropy,
+    ranges_m,
+    *,
+    kind: Kind = "spherical",
+    nugget_floor: float = 0.0,
+    minimum_pairs: int = 30,
+    minimum_lags: int = 3,
+    total: float | None = None,
+) -> tuple[CovarianceModel, tuple[str, str, str]] | None:
+    """One nugget and sill with a range along each axis of an anisotropy, by weighted least squares.
+
+    ``experimentals`` are the directional variograms along the anisotropy's major, semi-major
+    and minor axes (``None`` where none was computed) and ``ranges_m`` the declared ranges. An
+    axis with fewer than ``minimum_lags`` lags of ``minimum_pairs`` pairs keeps its declared
+    range; the others are fitted together with Cressie's weights. A known ``total`` variance
+    (one, for normal scores) fixes the sill at ``total - nugget``. Returns the model and whether
+    each axis's range was ``"fitted"`` or ``"declared"``, or ``None`` when no axis has enough
+    pairs. The orientation itself is never fitted.
+    """
+
+    from scipy.optimize import least_squares
+
+    declared = [float(v) for v in ranges_m]
+    if len(declared) != 3 or not all(math.isfinite(v) and v > 0 for v in declared):
+        raise ValueError("an anisotropic fit needs three positive declared ranges")
+    chosen = []
+    for k, table in enumerate(experimentals):
+        if table is None:
+            continue
+        table = table[table["pairs"] >= minimum_pairs]
+        if len(table) >= minimum_lags:
+            chosen.append((k, table))
+    if not chosen:
+        return None
+    fitted = [k for k, _ in chosen]
+    lags = [table["lag_m"].to_numpy(float) for _, table in chosen]
+    gammas = [table["gamma"].to_numpy(float) for _, table in chosen]
+    weights = [np.sqrt(table["pairs"].to_numpy(float)) for _, table in chosen]
+    floor = max(float(nugget_floor), 0.0)
+    largest = max(max(float(np.max(g)) for g in gammas), floor * 1.01, 1e-12)
+    low = [float(h.min()) for h in lags]
+    high = [float(h.max()) * 3.0 for h in lags]
+    if total is not None and not floor < float(total):
+        raise ValueError("the nugget floor must lie below the known total variance")
+
+    def split(parameters) -> tuple[float, float, list[float]]:
+        if total is None:
+            nugget, sill, *fitted_ranges = parameters
+        else:
+            nugget, *fitted_ranges = parameters
+            sill = float(total) - nugget
+        out = list(declared)
+        for k, value in zip(fitted, fitted_ranges, strict=True):
+            out[k] = float(value)
+        return float(nugget), max(float(sill), 0.0), out
+
+    def residuals(parameters):
+        nugget, sill, ranges = split(parameters)
+        out = []
+        for k, h, gamma, weight in zip(fitted, lags, gammas, weights, strict=True):
+            model = CovarianceModel(kind, sill, ranges[k], nugget)
+            predicted = np.maximum(model.variogram(h), 1e-12)
+            out.append(weight * (gamma / predicted - 1.0))
+        return np.concatenate(out)
+
+    first = [min(max(declared[k], lo), hi) for k, lo, hi in zip(fitted, low, high, strict=True)]
+    if total is None:
+        start = [max(floor, 0.1 * largest), max(0.9 * largest - floor, 1e-9), *first]
+        lower = [floor, 0.0, *low]
+        upper = [max(largest * 2.0, floor * 1.01 + 1e-12), largest * 4.0, *high]
+    else:
+        ceiling = float(total) * (1.0 - 1e-6)
+        start = [min(max(floor, 0.1 * float(total)), ceiling * 0.999), *first]
+        lower = [floor, *low]
+        upper = [ceiling, *high]
+    solution = least_squares(
+        residuals, x0=np.asarray(start), bounds=(np.asarray(lower), np.asarray(upper))
+    )
+    nugget, sill, (major, semi, minor) = split(solution.x)
+    shaped = dataclasses.replace(
+        anisotropy, semi_major_ratio=semi / major, minor_ratio=minor / major
+    )
+    major_status, semi_status, minor_status = (
+        "fitted" if k in fitted else "declared" for k in range(3)
+    )
+    return CovarianceModel(kind, max(sill, 1e-12), major, nugget, shaped), (
+        major_status,
+        semi_status,
+        minor_status,
+    )
+
+
 @dataclass(frozen=True)
 class KrigingResult:
     estimate: np.ndarray
@@ -177,16 +404,16 @@ class KrigingResult:
     relative_variance: np.ndarray
 
 
-def _system(points, model: CovarianceModel, ordinary: bool) -> np.ndarray:
-    from scipy.spatial.distance import cdist
-
+def _system(points, model: CovarianceModel, ordinary: bool, error_variance=None) -> np.ndarray:
     # Measurement error is independent between readings, so the nugget sits on the diagonal
     # only; two distinct readings at one location share the structured part, not the noise.
     # Putting it on every zero distance would make co-located readings identical rows.
-    distance = cdist(points, points)
+    distance = model.lags(points, points)
     covariance = model.sill * _correlation(model.kind, distance, model.range_m) + model.nugget * (
         np.eye(len(points))
     )
+    if error_variance is not None:
+        covariance = covariance + np.diag(error_variance)
     if not ordinary:
         return covariance
     n = len(points)
@@ -206,19 +433,27 @@ def krige(
     mean: float | None = None,
     filter_nugget: bool = True,
     batch: int = 20000,
+    error_variance=None,
 ) -> KrigingResult:
     """Ordinary (unknown constant mean) or simple (supplied mean) kriging at ``targets``.
 
     ``filter_nugget`` estimates the noise-free signal: the target covariance excludes the nugget,
     so an estimate at a sampled location is not forced through one noisy reading.
+    ``error_variance`` gives each reading its own measurement-error variance on top of the
+    nugget, so a less certain reading weighs less without changing the covariance model.
     """
 
     from scipy.linalg import lu_factor, lu_solve
-    from scipy.spatial.distance import cdist
 
     points = np.asarray(xy, dtype=float)
     z = np.asarray(values, dtype=float)
     keep = np.isfinite(points).all(axis=1) & np.isfinite(z)
+    errors = None
+    if error_variance is not None:
+        errors = np.broadcast_to(np.asarray(error_variance, dtype=float), z.shape)
+        if not (np.isfinite(errors[keep]).all() and (errors[keep] >= 0).all()):
+            raise ValueError("measurement-error variances must be finite and nonnegative")
+        errors = errors[keep]
     points, z = points[keep], z[keep]
     query = np.atleast_2d(np.asarray(targets, dtype=float))
     if not len(z):
@@ -226,13 +461,13 @@ def krige(
     if not ordinary and mean is None:
         raise ValueError("simple kriging needs the supplied mean")
     n = len(z)
-    factor = lu_factor(_system(points, model, ordinary))
+    factor = lu_factor(_system(points, model, ordinary, errors))
     estimate = np.empty(len(query))
     variance = np.empty(len(query))
     signal = model.sill if filter_nugget else model.total
     for start in range(0, len(query), batch):
         chunk = query[start : start + batch]
-        distance = cdist(points, chunk)
+        distance = model.lags(points, chunk)
         k = model.sill * _correlation(model.kind, distance, model.range_m)
         if not filter_nugget:
             k = k + model.nugget * (distance == 0)
@@ -308,3 +543,145 @@ def censored_indicator(values, threshold: float, *, detection_limits=None, censo
     result = np.where(flags, np.nan, result)
     result[known_below] = 0.0
     return result
+
+
+def _tail_slope(values: np.ndarray, scores: np.ndarray) -> float:
+    """Least-squares slope of ln(value) against score, zero where it cannot be taken."""
+
+    if len(values) < 2 or (values <= 0).any() or np.ptp(scores) <= 0:
+        return 0.0
+    return max(float(np.polyfit(scores, np.log(values), 1)[0]), 0.0)
+
+
+@dataclass(frozen=True)
+class NormalScore:
+    """A monotone map between values and standard normal scores, fitted to a sample.
+
+    Each distinct value takes the score of the middle of its share of the weighted cumulative
+    distribution, so tied values (a detection limit, a rounded reading) share one score. Between
+    the data the map is linear. Beyond the smallest and largest datum it continues the trend of
+    the outer tenth of the data in the logarithm of the value, so a cutoff above every datum
+    still has a small exceedance rather than none and values stay positive below the smallest.
+    """
+
+    values: np.ndarray
+    scores: np.ndarray
+    lower_slope: float
+    upper_slope: float
+
+    @classmethod
+    def fit(cls, values, weights=None) -> NormalScore:
+        from scipy.stats import norm
+
+        v = np.asarray(values, dtype=float).reshape(-1)
+        w = np.ones(len(v)) if weights is None else np.asarray(weights, dtype=float).reshape(-1)
+        if w.shape != v.shape:
+            raise ValueError("one weight per value")
+        keep = np.isfinite(v) & np.isfinite(w) & (w > 0)
+        v, w = v[keep], w[keep]
+        order = np.argsort(v, kind="stable")
+        v, w = v[order], w[order]
+        distinct, first = np.unique(v, return_index=True)
+        if len(distinct) < 2:
+            raise ValueError("a normal-score transform needs at least two distinct values")
+        cumulative = np.cumsum(w) / w.sum()
+        end = cumulative[np.append(first[1:], len(v)) - 1]
+        start = np.append(0.0, end[:-1])
+        scores = norm.ppf((start + end) / 2.0)
+        tail = max(2, math.ceil(len(distinct) / 10))
+        return cls(
+            distinct,
+            scores,
+            _tail_slope(distinct[:tail], scores[:tail]),
+            _tail_slope(distinct[-tail:], scores[-tail:]),
+        )
+
+    def forward(self, values) -> np.ndarray:
+        """Scores of values, held within eight standard deviations of zero.
+
+        Eight standard deviations leave about 1e-15 of probability beyond them, so the limit
+        changes no probability while keeping a zero grade or an open upper bound finite.
+        """
+
+        v = np.asarray(values, dtype=float)
+        y = np.interp(v, self.values, self.scores)
+        low, high = self.values[0], self.values[-1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            if self.upper_slope > 0:
+                y = np.where(v > high, self.scores[-1] + np.log(v / high) / self.upper_slope, y)
+            if self.lower_slope > 0:
+                below = self.scores[0] + np.log(np.maximum(v, 0.0) / low) / self.lower_slope
+                y = np.where(v < low, below, y)
+        return np.where(np.isnan(v), np.nan, np.clip(y, -8.0, 8.0))
+
+    def back(self, scores) -> np.ndarray:
+        """Values of scores: the inverse of :meth:`forward`."""
+
+        y = np.asarray(scores, dtype=float)
+        v = np.interp(y, self.scores, self.values)
+        with np.errstate(over="ignore"):
+            v = np.where(
+                y > self.scores[-1],
+                self.values[-1] * np.exp(self.upper_slope * (y - self.scores[-1])),
+                v,
+            )
+            v = np.where(
+                y < self.scores[0],
+                self.values[0] * np.exp(self.lower_slope * (y - self.scores[0])),
+                v,
+            )
+        return v
+
+    def interval(self, lower, upper) -> tuple[np.ndarray, np.ndarray]:
+        """Mean and variance of a standard normal score known only to lie between two values.
+
+        A reading below its detection limit lies between zero (or the analysed part of a
+        composite) and the limit. Its score is the standard normal truncated to that interval,
+        so it enters a kriging system at the interval's mean with the interval's variance as
+        extra measurement error. A reading with equal bounds is a point with no extra variance;
+        an unknown upper bound is open-ended.
+        """
+
+        from scipy.stats import norm
+
+        upper = np.asarray(upper, dtype=float)
+        a = self.forward(np.asarray(lower, dtype=float))
+        b = np.maximum(a, self.forward(np.where(np.isnan(upper), np.inf, upper)))
+        mass = norm.cdf(b) - norm.cdf(a)
+        pa, pb = norm.pdf(a), norm.pdf(b)
+        # Equal bounds, or bounds so far into one tail that no probability lies between them,
+        # make the interval a point for every practical purpose.
+        point = ~(mass > 1e-12) | ((b - a) <= 1e-12)
+        safe = np.where(point, 1.0, mass)
+        mean = np.where(point, (a + b) / 2.0, (pa - pb) / safe)
+        variance = np.where(point, 0.0, 1.0 + (a * pa - b * pb) / safe - mean**2)
+        return mean, np.clip(variance, 0.0, 1.0)
+
+    def exceedance(self, cutoff: float, mean, variance) -> np.ndarray:
+        """P(value > cutoff) for scores distributed N(mean, variance)."""
+
+        from scipy.stats import norm
+
+        level = float(self.forward(np.asarray(float(cutoff))))
+        m = np.asarray(mean, dtype=float)
+        sd = np.sqrt(np.maximum(np.asarray(variance, dtype=float), 0.0))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            z = (level - m) / sd
+        return np.where(sd > 0, norm.sf(z), (m > level).astype(float))
+
+    def quantile(self, probability: float, mean, variance) -> np.ndarray:
+        """The value at ``probability`` of N(mean, variance) scores."""
+
+        from scipy.stats import norm
+
+        sd = np.sqrt(np.maximum(np.asarray(variance, dtype=float), 0.0))
+        return self.back(np.asarray(mean, dtype=float) + sd * norm.ppf(probability))
+
+    def expected(self, mean, variance, *, nodes: int = 40) -> np.ndarray:
+        """E[value] for scores distributed N(mean, variance), by Gauss-Hermite quadrature."""
+
+        x, w = np.polynomial.hermite_e.hermegauss(nodes)
+        w = w / w.sum()
+        m = np.asarray(mean, dtype=float)[..., None]
+        sd = np.sqrt(np.maximum(np.asarray(variance, dtype=float), 0.0))[..., None]
+        return self.back(m + sd * x) @ w

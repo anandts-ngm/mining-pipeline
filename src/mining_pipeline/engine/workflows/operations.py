@@ -107,6 +107,7 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
             "equipment",
             "geology",
             "geophysics",
+            "grade_model",
             "grid",
             "holdout",
             "holes",

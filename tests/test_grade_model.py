@@ -1,0 +1,399 @@
+import dataclasses
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.core.drilling.grade_model import (
+    fit_grade_models,
+    grade_data,
+    grade_intervals,
+    path_grades,
+)
+from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
+from mining_pipeline.core.drilling.positions import HolePosition
+from mining_pipeline.core.interpretation.evidence_sources import drilled_sources, grade_evidence
+from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+GROUND = 1000.0
+GRID = VoxelGrid(origin=(300.0, 200.0, 650.0), cell=25.0, shape=(16, 24, 14))
+# A vein dipping 60 degrees east, 20 m thick, through (500, 500, 850).
+NORMAL = np.array([np.sin(np.radians(60.0)), 0.0, np.cos(np.radians(60.0))])
+CENTRE = np.array([500.0, 500.0, 850.0])
+HOLES = {
+    "H1": (440.0, 350.0),
+    "H2": (470.0, 500.0),
+    "H3": (500.0, 650.0),
+    "H4": (440.0, 650.0),
+    "H5": (470.0, 350.0),
+    "H6": (500.0, 350.0),
+}
+
+
+def _terrain(easting, northing):
+    return np.full(np.broadcast(np.asarray(easting), np.asarray(northing)).shape, GROUND)
+
+
+def _evidence(holes=HOLES, *, seed=0, censored_holes=(), limit=0.5):
+    """Vertical holes with 4 m Ag composites: about 50 g/t in the vein, about 1 g/t outside.
+
+    Holes in ``censored_holes`` are screened with a detection ``limit``: every composite there
+    reads zero below it.
+    """
+
+    rng = np.random.default_rng(seed)
+    records, rows = [], []
+    for hole, (x, y) in holes.items():
+        records.append(
+            {
+                "position": HolePosition(hole, x, y, 0.0, 0.0, 0.0, 0.0, 90.0, 260.0, None, "test"),
+                "role": "historical",
+            }
+        )
+        for start in np.arange(0.0, 260.0, 4.0):
+            point = np.array([x, y, GROUND - start - 2.0])
+            inside = abs(float((point - CENTRE) @ NORMAL)) <= 10.0
+            value = (50.0 if inside else 1.0) * float(np.exp(rng.normal(0.0, 0.3)))
+            screened = hole in censored_holes
+            rows.append(
+                {
+                    "hole_id": hole,
+                    "from_m": start,
+                    "to_m": start + 4.0,
+                    "value": 0.0 if screened else value,
+                    "reliability": 0.35 if screened else 0.75,
+                    "element": "Ag",
+                    "source": "core pXRF" if screened else "assay",
+                    "censored": 1.0 if screened else 0.0,
+                    "censored_bound": limit if screened else 0.0,
+                }
+            )
+    composites = pd.DataFrame(rows)
+    analyses = composites[["hole_id", "element", "source"]].assign(unit="g/t")
+    return HoleEvidence(
+        records=records,
+        holes=pd.DataFrame(),
+        classes=pd.DataFrame(),
+        analyses=analyses,
+        composites=composites,
+        rules=(),
+    )
+
+
+def _settings(**variogram):
+    return {
+        "sources": ["assay", "core pXRF"],
+        "elements": {"Ag": {"cutoffs": [10.0, 30.0], "target_cutoff": 10.0}},
+        "anisotropy": {
+            "dip_azimuth_deg": 90.0,
+            "dip_deg": 60.0,
+            "pitch_deg": 0.0,
+            "ranges_m": [300.0, 200.0, 20.0],
+        },
+        "variogram": {"kind": "spherical", "fit": False, "nugget": 0.2, **variogram},
+        "minimum_data": 10,
+        "interval_probability": 0.5,
+    }
+
+
+def _on_vein(x, y):
+    """The point of the vein's mid-plane below (x, y)."""
+
+    z = CENTRE[2] - NORMAL[0] * (x - CENTRE[0]) / NORMAL[2]
+    return np.array([x, y, z])
+
+
+def test_grades_continue_along_the_vein_and_not_across_it():
+    models, summary = fit_grade_models(_settings(), _evidence(), terrain=_terrain)
+    model = models["Ag"]
+    assert summary["Ag"]["status"] == "estimated"
+    assert summary["Ag"]["variogram"]["status"] == "declared fallback"
+    between = _on_vein(470.0, 425.0)
+    across = between + 45.0 * NORMAL
+    far = np.array([900.0, 900.0, 700.0])
+    mean, variance = model.predict(np.stack([between, across, far]))
+    chance = model.transform.exceedance(10.0, mean, variance)
+    assert chance[0] > 0.8
+    assert chance[1] < 0.2
+    # Beyond the reach of every composite the model knows only the global distribution.
+    assert mean[2] == 0.0
+    assert variance[2] == pytest.approx(model.model.total)
+    assert model.information(variance)[2] == 0.0
+    described = model.describe(mean, variance)
+    assert described["p10"][0] < described["p50"][0] < described["p90"][0]
+    assert described["mean"][0] > 10.0 > described["mean"][1]
+
+
+def test_a_model_fitted_without_a_hole_never_saw_its_composites():
+    evidence = _evidence()
+    without, _ = fit_grade_models(_settings(), evidence, terrain=_terrain, exclude_holes=("H2",))
+    dropped = dataclasses.replace(
+        evidence,
+        records=[r for r in evidence.records if r["position"].hole_id != "H2"],
+        composites=evidence.composites[evidence.composites.hole_id != "H2"],
+        analyses=evidence.analyses[evidence.analyses.hole_id != "H2"],
+    )
+    reference, _ = fit_grade_models(_settings(), dropped, terrain=_terrain)
+    assert "H2" not in without["Ag"].holes
+    assert np.array_equal(without["Ag"].transform.values, reference["Ag"].transform.values)
+    assert np.array_equal(without["Ag"].scores, reference["Ag"].scores)
+    assert without["Ag"].model == reference["Ag"].model
+    below = np.ones(GRID.count, dtype=bool)
+    fold = grade_evidence(
+        {"grade_model": _settings(), "targets": {"sources": {"grade_model": {"reliability": 0.6}}}},
+        evidence,
+        GRID,
+        terrain=_terrain,
+        below=below,
+        exclude_holes=("H2",),
+    )
+    clean = grade_evidence(
+        {"grade_model": _settings(), "targets": {"sources": {"grade_model": {"reliability": 0.6}}}},
+        dropped,
+        GRID,
+        terrain=_terrain,
+        below=below,
+    )
+    assert np.array_equal(fold.source.layer(0).target, clean.source.layer(0).target)
+    assert np.array_equal(fold.source.layer(0).against, clean.source.layer(0).against)
+
+
+def test_a_composite_below_a_high_limit_stays_uncertain_about_the_cutoff():
+    low_limit = grade_data(
+        _evidence(censored_holes=("H2",), limit=0.5), _settings(), terrain=_terrain
+    )
+    screened = low_limit[low_limit.hole_id == "H2"]
+    assert (screened.lower == 0.0).all() and (screened.upper == 0.5).all()
+    models, _ = fit_grade_models(
+        _settings(), _evidence(censored_holes=("H2",), limit=0.5), terrain=_terrain
+    )
+    high, _ = fit_grade_models(
+        _settings(), _evidence(censored_holes=("H2",), limit=200.0), terrain=_terrain
+    )
+    at = models["Ag"].hole == "H2"
+    # Below 0.5 g/t is known to be far below 10 g/t; below 200 g/t says almost nothing.
+    assert models["Ag"].scores[at].max() < high["Ag"].scores[at].min()
+    assert models["Ag"].error_variance[at].mean() < high["Ag"].error_variance[at].mean()
+    position = _on_vein(470.0, 500.0)
+    known = models["Ag"].transform.exceedance(10.0, *models["Ag"].predict(position[None]))
+    unsure = high["Ag"].transform.exceedance(10.0, *high["Ag"].predict(position[None]))
+    assert known[0] < 0.2 < unsure[0]
+
+
+def test_too_few_pairs_fall_back_to_the_declared_model_and_say_so():
+    _, summary = fit_grade_models(
+        _settings(fit=True, minimum_pairs=10_000), _evidence(), terrain=_terrain
+    )
+    variogram = summary["Ag"]["variogram"]
+    assert variogram["status"] == "declared fallback"
+    assert "no axis has" in variogram["basis"]
+    assert variogram["nugget"] == pytest.approx(0.2)
+    assert variogram["ranges_m"] == pytest.approx([300.0, 200.0, 20.0])
+    _, fitted = fit_grade_models(
+        _settings(fit=True, minimum_pairs=5), _evidence(), terrain=_terrain
+    )
+    assert fitted["Ag"]["variogram"]["status"] == "fitted"
+    assert "fitted" in fitted["Ag"]["variogram"]["range_status"].values()
+    _, sparse = fit_grade_models(_settings(), _evidence({"H1": HOLES["H1"]}), terrain=_terrain)
+    assert sparse["Ag"]["status"] in {"estimated", "unsupported"}
+
+
+def test_calibration_support_never_kriges_an_interval_from_its_own_hole():
+    from mining_pipeline.core.interpretation.target_model import grid_cell_index
+
+    evidence = _evidence({"H2": HOLES["H2"], "far": (780.0, 300.0)})
+    intervals = evidence.composites[["hole_id", "from_m", "to_m"]].copy()
+    centres = np.column_stack(
+        [
+            np.full(len(intervals), 0.0),
+            np.full(len(intervals), 0.0),
+            GROUND - (intervals.from_m + intervals.to_m).to_numpy(float) / 2.0,
+        ]
+    )
+    for hole, (x, y) in {"H2": HOLES["H2"], "far": (780.0, 300.0)}.items():
+        chosen = (intervals.hole_id == hole).to_numpy()
+        centres[chosen, 0], centres[chosen, 1] = x, y
+    cells = grid_cell_index(GRID, centres)[:, None]
+    spec = {
+        "grade_model": _settings(),
+        "targets": {"sources": {"grade_model": {"reliability": 0.6, "fit_prior_count": 10}}},
+    }
+    result = grade_evidence(
+        spec,
+        evidence,
+        GRID,
+        terrain=_terrain,
+        below=np.ones(GRID.count, dtype=bool),
+        intervals=intervals,
+        cells=cells,
+    )
+    assert result.support is not None
+    layer = result.source.layer(0)
+    own = layer.target[cells[:, 0]] / 0.6
+    # Kriged with its own hole, the vein in H2 is all but certain; the other hole is out of
+    # reach, so without its own hole no interval has any support.
+    assert own[(intervals.hole_id == "H2").to_numpy()].max() > 0.3
+    assert np.all(result.support == 0.0)
+
+
+def test_the_grade_model_and_a_downhole_group_cannot_read_the_same_analyses():
+    spec = {
+        "grade_model": _settings(),
+        "targets": {
+            "sources": {
+                "downhole": {
+                    "groups": {"drilled": ["assay"]},
+                    "elements": {"Ag": {"threshold": 10.0, "width_log10": 0.25}},
+                    "position_draws": 4,
+                }
+            }
+        },
+    }
+    with pytest.raises(ValueError, match="cannot corroborate itself"):
+        drilled_sources(
+            spec,
+            _evidence(),
+            GRID,
+            terrain=_terrain,
+            resolve=lambda value: value,
+            rng=np.random.default_rng(0),
+        )
+
+
+def test_a_hole_reports_where_a_cutoff_is_expected_and_its_true_thickness():
+    models, _ = fit_grade_models(_settings(), _evidence(), terrain=_terrain)
+    edges = np.arange(0.0, 261.0, 10.0)
+    centres = (edges[:-1] + edges[1:]) / 2.0
+    # A new vertical hole between H2 and H5, along strike from both.
+    path = np.column_stack(
+        (np.full(len(centres), 470.0), np.full(len(centres), 425.0), GROUND - centres)
+    )
+    grades = path_grades(models, path[None], edges)
+    deviated = path_grades(models, np.stack([path, path + [5.0, 0.0, 0.0]]), edges)
+    assert len(grades) == len(deviated) == len(centres)
+    runs = grade_intervals(grades, models, probability=0.5, direction=np.array([0.0, 0.0, -1.0]))
+    above = runs[(runs.element == "Ag") & (runs.cutoff == 10.0)]
+    assert len(above) == 1
+    run = above.iloc[0]
+    # The vein's mid-plane lies 98 m down this hole, and the hole cuts it 40 m long.
+    assert run.from_m <= 98.0 <= run.to_m
+    assert 20.0 <= run.length_m <= 70.0
+    # A vertical hole meets a plane dipping 60 degrees at 30 degrees.
+    assert run.crossing_angle_deg == pytest.approx(30.0)
+    assert run.true_thickness_factor == pytest.approx(0.5)
+    assert run.true_thickness_m == pytest.approx(run.length_m * 0.5)
+    assert run.statement.startswith("Ag above 10 g/t expected from")
+    assert run.probability_min >= 0.5
+
+
+def test_every_hold_out_fold_refits_the_grade_model_without_its_hole(monkeypatch, tmp_path):
+    from mining_pipeline.core.interpretation import evidence_sources
+    from mining_pipeline.core.interpretation.target_model import SourceModel
+    from mining_pipeline.core.interpretation.volume_stack import BeliefLayer
+    from mining_pipeline.engine.workflows import drill_targeting
+
+    evidence = _evidence()
+    seen = []
+    original = evidence_sources.grade_evidence
+
+    def recording(spec, holes, grid, **options):
+        result = original(spec, holes, grid, **options)
+        seen.append(
+            (tuple(options["exclude_holes"]), {h for m in result.models.values() for h in m.holes})
+        )
+        return result
+
+    monkeypatch.setattr(evidence_sources, "grade_evidence", recording)
+    spec = {
+        "seed": 3,
+        "grade_model": _settings(),
+        "targets": {
+            "realisations": 8,
+            "belief_threshold": 0.5,
+            "persistence_threshold": 0.5,
+            "minimum_cells": 2,
+            "sources": {
+                "downhole": {
+                    "groups": {},
+                    "elements": {"Ag": {"threshold": 10.0, "width_log10": 0.25}},
+                },
+                "grade_model": {"reliability": 0.6, "fit_prior_count": 10},
+            },
+        },
+        "holdout": {"fold_realisations": 4, "position_draws": 2, "workers": 2},
+    }
+    ctx = drill_targeting.Context(
+        spec=spec,
+        spec_dir=tmp_path,
+        output=tmp_path,
+        rng=np.random.default_rng(0),
+        terrain=_terrain,
+        grid=GRID,
+    )
+    empty = np.zeros(GRID.count)
+    geology = SourceModel(
+        "geology", [BeliefLayer("g", "geology", "volume", empty, empty)], np.ones(1), ["g"]
+    )
+    intervals = evidence_sources.outcome_intervals(
+        evidence,
+        {"sources": spec["targets"]["sources"], "calibration": {"outcome_sources": ["assay"]}},
+    )
+    cells = evidence_sources.interval_cells(
+        evidence, intervals, GRID, terrain=_terrain, draws=2, rng=np.random.default_rng(1)
+    )
+    shared = drill_targeting.SharedEvidence(
+        geology={"classes": np.zeros((1, GRID.count), dtype=np.int8)},
+        geology_layer=geology,
+        fixed=[],
+        depth=np.ones(GRID.count),
+        below=np.ones(GRID.count, dtype=bool),
+        intervals=intervals,
+        cells=cells,
+    )
+    table = drill_targeting.holdout_predictions(ctx, evidence, shared)
+    assert sorted(table.hole_id.unique()) == sorted(HOLES)
+    assert sorted(excluded for excluded, _ in seen) == [(hole,) for hole in sorted(HOLES)]
+    for excluded, used in seen:
+        assert not set(excluded) & used
+        assert used == set(HOLES) - set(excluded)
+    assert "reliability_grade_model" in table
+
+
+def test_designs_carry_metres_above_each_cutoff_and_programme_holes_their_intervals(tmp_path):
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+    from mining_pipeline.engine.workflows import drill_targeting
+
+    models, _ = fit_grade_models(_settings(), _evidence(), terrain=_terrain)
+    grade = SimpleNamespace(models=models)
+    ctx = drill_targeting.Context(
+        spec={"seed": 5, "grade_model": _settings()},
+        spec_dir=tmp_path,
+        output=tmp_path,
+        rng=np.random.default_rng(0),
+    )
+    search = TrajectorySearch(deviation_draws=8)
+    design = {
+        "design_id": "TV01-0001",
+        "easting": 470.0,
+        "northing": 425.0,
+        "rl_m": GROUND,
+        "azimuth_deg": 0.0,
+        "dip_deg": -90.0,
+        "planned_depth_m": 255.0,
+    }
+    bins, totals = drill_targeting.design_grades(grade, pd.DataFrame([design]), search)
+    assert bins.to_m.max() == 255.0
+    assert (bins.design_id == "TV01-0001").all()
+    metres = totals.set_index("design_id").loc["TV01-0001"]
+    assert 20.0 < metres["grade_Ag_m_above_10"] < 70.0
+    assert metres["grade_Ag_m_above_30"] < metres["grade_Ag_m_above_10"]
+    row = dict(design, drill_hole_id="ZDH-01", programme_rank=1)
+    per_bin, runs = drill_targeting.programme_grades(ctx, grade, row, search, index=1)
+    again, _ = drill_targeting.programme_grades(ctx, grade, row, search, index=1)
+    assert per_bin.equals(again)
+    assert (per_bin.drill_hole_id == "ZDH-01").all()
+    above = runs[runs.cutoff == 10.0]
+    assert len(above) == 1
+    assert above.iloc[0].from_m <= 98.0 <= above.iloc[0].to_m

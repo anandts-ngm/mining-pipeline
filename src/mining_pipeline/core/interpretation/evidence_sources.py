@@ -1,15 +1,17 @@
 """Independent evidence sources for target modelling, built from declared evidence.
 
 Sources fall in two kinds. Geology, geophysics and surface screening do not depend on which
-drilled hole is withheld, so they are built once (:func:`fixed_sources`). Drilled analyses and
-logged or trenched structure lose a held-out hole's own observations, so they are rebuilt per
-hold-out fold (:func:`drilled_sources`). Every reliability, threshold and option comes from the
+drilled hole is withheld, so they are built once (:func:`fixed_sources`). Drilled analyses,
+the grade model kriged from them and logged or trenched structure lose a held-out hole's own
+observations, so they are rebuilt per hold-out fold (:func:`drilled_sources`,
+:func:`grade_evidence`). Every reliability, threshold and option comes from the
 specification's ``targets.sources`` block.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -23,11 +25,13 @@ from mining_pipeline.core.interpretation.target_model import SourceModel, grid_c
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
 __all__ = [
+    "GradeEvidence",
     "calibrated_sources",
     "downhole_favour",
     "drilled_sources",
     "fixed_sources",
     "geology_source",
+    "grade_evidence",
     "merged_source",
     "outcome_intervals",
     "source_spec_key",
@@ -334,6 +338,17 @@ def drilled_sources(
     sources: list[SourceModel] = []
     tables: dict[str, pd.DataFrame] = {}
     downhole_spec = sources_spec["downhole"]
+    if "grade_model" in spec:
+        kriged = set(spec["grade_model"]["sources"])
+        twice = sorted(
+            name for name, groups in downhole_spec["groups"].items() if kriged & set(groups)
+        )
+        if twice:
+            raise ValueError(
+                f"downhole groups {twice} read analyses the grade model also reads; one survey "
+                "cannot corroborate itself, so drop them from targets.sources.downhole.groups "
+                "or their sources from grade_model.sources"
+            )
     composites_table = holes.composites
     composites_table = composites_table[~composites_table.hole_id.isin(excluded)]
     for name, source_names in downhole_spec["groups"].items():
@@ -387,3 +402,105 @@ def drilled_sources(
             )
         tables["Structure_Zones"] = zone_table
     return sources, tables
+
+
+@dataclass
+class GradeEvidence:
+    """The grade model's belief source and what it was built from.
+
+    ``models`` are the fitted element models, ``summary`` their records, ``grid`` (only when
+    asked for) each element's description on every cell, and ``support`` the source's support
+    at the outcome intervals with each interval's own hole left out of the kriging, per unit
+    reliability (``None`` unless the source declares a fitted reliability).
+    """
+
+    source: SourceModel
+    models: dict[str, Any]
+    summary: dict[str, Any]
+    grid: dict[str, dict[str, np.ndarray]] = field(default_factory=dict)
+    support: np.ndarray | None = None
+
+
+def grade_evidence(
+    spec: dict[str, Any],
+    holes: HoleEvidence,
+    grid: VoxelGrid,
+    *,
+    terrain,
+    below: np.ndarray,
+    exclude_holes: Iterable[str] = (),
+    intervals: pd.DataFrame | None = None,
+    cells: np.ndarray | None = None,
+    describe: bool = False,
+) -> GradeEvidence:
+    """The grade model fitted without ``exclude_holes``, as an evidence source.
+
+    ``spec`` is the whole specification: the model is declared by ``grade_model`` and the
+    source by ``targets.sources.grade_model``. Every cell in ``below`` is predicted. A grade
+    model built from a hole's composites predicts that hole's intervals almost perfectly, so a
+    reliability fitted on them would grade the model on its own data; where the source declares
+    ``fit_prior_count`` its support at each outcome interval is therefore predicted with that
+    interval's hole left out, and handed to :func:`calibrated_sources` as measured support.
+    """
+
+    from mining_pipeline.core.drilling.grade_model import fit_grade_models
+    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
+    from mining_pipeline.core.interpretation.target_sources import grade_source
+
+    settings = spec["grade_model"]
+    source_spec = spec["targets"]["sources"]["grade_model"]
+    excluded = {str(h) for h in exclude_holes}
+    models, summary = fit_grade_models(settings, holes, terrain=terrain, exclude_holes=excluded)
+    elements = list(settings["elements"])
+    active = np.flatnonzero(np.asarray(below, dtype=bool).reshape(-1))
+    centres = cell_centres(grid)
+    information = np.zeros((len(elements), grid.count))
+    probability = np.zeros((len(elements), grid.count))
+    described: dict[str, dict[str, np.ndarray]] = {}
+    for index, element in enumerate(elements):
+        model = models.get(element)
+        if model is None:
+            continue
+        mean, variance = model.predict(centres[active])
+        information[index, active] = model.information(variance)
+        probability[index, active] = model.transform.exceedance(model.target_cutoff, mean, variance)
+        if describe:
+            described[element] = {}
+            for name, values in model.describe(mean, variance).items():
+                full = np.full(grid.count, np.nan, dtype=np.float32)
+                full[active] = values
+                described[element][name] = full
+    reliability = float(source_spec["reliability"])
+    source = grade_source(
+        "grade_model", information=information, probability=probability, reliability=reliability
+    )
+    support = None
+    if (
+        source_spec.get("fit_prior_count") is not None
+        and intervals is not None
+        and len(intervals)
+        and cells is not None
+    ):
+        support = np.zeros(len(intervals))
+        inside_ground = np.asarray(below, dtype=bool).reshape(-1)
+        for hole, rows in intervals.groupby("hole_id").indices.items():
+            if str(hole) in excluded:
+                continue
+            draws = np.asarray(cells)[rows]
+            inside = draws >= 0
+            safe = np.where(inside, draws, 0)
+            inside &= inside_ground[safe]
+            points = centres[safe.reshape(-1)]
+            mass = np.zeros(points.shape[0])
+            for element in elements:
+                model = models.get(element)
+                if model is None:
+                    continue
+                mean, variance = model.predict(points, exclude_holes=(str(hole),))
+                mass = np.maximum(
+                    mass,
+                    model.information(variance)
+                    * model.transform.exceedance(model.target_cutoff, mean, variance),
+                )
+            support[rows] = np.where(inside, mass.reshape(draws.shape), 0.0).mean(axis=1)
+    return GradeEvidence(source, models, summary, described, support)

@@ -30,7 +30,7 @@ from mining_pipeline.core.drilling.hole_evidence import (
     class_rules,
     read_hole_evidence,
 )
-from mining_pipeline.core.drilling.positions import HolePosition, position_draws
+from mining_pipeline.core.drilling.positions import HolePosition, nominal_positions
 
 __all__ = [
     "DrillHoleSupport",
@@ -120,21 +120,11 @@ def load_specification(path: Path, *, epsg: int) -> dict[str, Any]:
 def nominal_path(position: HolePosition, terrain) -> np.ndarray:
     """Collar and toe of a hole's nominal path as a (2, 3) array.
 
-    It is the draw :func:`position_draws` makes when the hole has no uncertainty: the declared
-    collar on ``terrain`` and the declared azimuth and dip, which is the path
-    ``drilling.calculate`` scatters its plausible positions around.
+    It is the path ``drilling.calculate`` scatters its plausible positions around
+    (:func:`nominal_positions`).
     """
 
-    certain = dataclasses.replace(
-        position, sd_easting_m=0.0, sd_northing_m=0.0, sd_elevation_m=0.0, deviation=None
-    )
-    return position_draws(
-        certain,
-        [0.0, position.length_m],
-        terrain=terrain,
-        draws=1,
-        rng=np.random.default_rng(0),
-    )[0]
+    return nominal_positions(position, [0.0, position.length_m], terrain=terrain)
 
 
 def path_basis(position: HolePosition) -> str:

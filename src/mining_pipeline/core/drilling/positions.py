@@ -9,6 +9,7 @@ from those give an ensemble of plausible positions for every logged or sampled d
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass
 
@@ -21,7 +22,7 @@ from mining_pipeline.core.drilling.trajectories import (
 )
 from mining_pipeline.core.spatial.control_correction import PlanarCorrection
 
-__all__ = ["HolePosition", "control_matched_positions", "position_draws"]
+__all__ = ["HolePosition", "control_matched_positions", "nominal_positions", "position_draws"]
 
 
 @dataclass(frozen=True)
@@ -122,3 +123,18 @@ def position_draws(hole: HolePosition, depths, *, terrain, draws: int, rng) -> n
             hole.azimuth_deg, hole.dip_deg, hole.length_m, hole.deviation, draws=draws, rng=rng
         )
     return desurvey(collars, md, azimuth, dip, requested)
+
+
+def nominal_positions(hole: HolePosition, depths, *, terrain) -> np.ndarray:
+    """(len(depths), 3) positions on the hole's nominal path.
+
+    It is the draw :func:`position_draws` makes when the hole has no uncertainty: the declared
+    collar on ``terrain`` followed in the declared azimuth and dip, the path the plausible
+    positions scatter around.
+    """
+
+    certain = dataclasses.replace(
+        hole, sd_easting_m=0.0, sd_northing_m=0.0, sd_elevation_m=0.0, deviation=None
+    )
+    paths = position_draws(certain, depths, terrain=terrain, draws=1, rng=np.random.default_rng(0))
+    return paths[0]

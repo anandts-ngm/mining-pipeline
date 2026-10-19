@@ -25,6 +25,7 @@ __all__ = [
     "depth_below_ground",
     "downhole_source",
     "geophysical_source",
+    "grade_source",
     "halo_values",
     "host_rock_source",
     "plane_normal",
@@ -221,6 +222,34 @@ def surface_source(
         np.ones(len(decay_lengths_m)),
         [f"decay {float(length):g} m" for length in decay_lengths_m],
     )
+
+
+def grade_source(
+    name: str,
+    *,
+    information: np.ndarray,
+    probability: np.ndarray,
+    reliability: float,
+) -> SourceModel:
+    """Kriged grades: each element's chance of exceeding its cutoff, committed as far as known.
+
+    ``information`` and ``probability`` are (elements, cells): one minus each element's relative
+    kriging variance, and its probability of exceeding its target cutoff. The target is any
+    element above its cutoff, so the target mass is the largest ``information * probability``.
+    Ground is against the target only where every element is below its cutoff, so the mass
+    against is the smallest ``information * (1 - probability)``: an element the data do not
+    reach leaves that open rather than counting as below. Where no data reach, nothing is
+    committed.
+    """
+
+    known = np.clip(np.asarray(information, dtype=float), 0.0, 1.0)
+    chance = np.clip(np.asarray(probability, dtype=float), 0.0, 1.0)
+    if known.shape != chance.shape or known.ndim != 2 or not known.shape[0]:
+        raise ValueError(f"{name}: one information and probability row per element")
+    target = reliability * (known * chance).max(axis=0)
+    against = reliability * (known * (1.0 - chance)).min(axis=0)
+    layer = BeliefLayer(f"{name}:kriged grade", name, "volume", target, against)
+    return SourceModel(name, [layer], np.ones(1), ["kriged grade"])
 
 
 def downhole_source(

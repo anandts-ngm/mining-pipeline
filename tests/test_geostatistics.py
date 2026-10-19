@@ -2,10 +2,13 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.geostatistics import (
+    Anisotropy,
     CovarianceModel,
+    NormalScore,
     censored_indicator,
     cross_validate,
     experimental_variogram,
+    fit_anisotropic_variogram,
     fit_variogram,
     krige,
 )
@@ -117,3 +120,154 @@ def test_censored_readings_are_zero_only_when_their_limit_rules_out_exceeding():
     assert indicator[2] == 0.0
     assert np.isnan(indicator[3])
     assert np.isnan(indicator[4])
+
+
+def test_the_ellipsoid_axes_follow_the_declared_plane_and_pitch():
+    # A plane dipping 60 degrees east: strike north, normal leaning east and up.
+    down_dip = Anisotropy(dip_azimuth_deg=90.0, dip_deg=60.0, pitch_deg=90.0)
+    major, _, minor = down_dip.axes()
+    assert major == pytest.approx([0.5, 0.0, -np.sqrt(3) / 2], abs=1e-12)
+    assert minor == pytest.approx([np.sqrt(3) / 2, 0.0, 0.5], abs=1e-12)
+    assert down_dip.major_trend_plunge() == pytest.approx((90.0, 60.0))
+    along_strike = Anisotropy(dip_azimuth_deg=90.0, dip_deg=60.0, pitch_deg=0.0)
+    assert along_strike.major_trend_plunge() == pytest.approx((0.0, 0.0), abs=1e-9)
+    assert np.allclose(along_strike.axes() @ along_strike.axes().T, np.eye(3), atol=1e-12)
+
+
+def test_an_anisotropic_covariance_reaches_along_the_plane_but_not_across_it():
+    anisotropy = Anisotropy(90.0, 60.0, 90.0, semi_major_ratio=0.5, minor_ratio=0.1)
+    model = CovarianceModel("spherical", 1.0, 200.0, anisotropy=anisotropy)
+    assert model.ranges_m == pytest.approx((200.0, 100.0, 20.0))
+    origin = np.zeros((1, 3))
+    major, semi_major, minor = anisotropy.axes()
+    distances = model.lags(origin, np.stack([150 * major, 150 * semi_major, 150 * minor]))[0]
+    covariance = model.covariance(distances)
+    assert covariance[0] > 0.0
+    assert covariance[1] == 0.0
+    assert covariance[2] == 0.0
+    assert model.lags(origin, [10 * minor])[0, 0] == pytest.approx(100.0)
+
+
+def test_the_same_kriging_serves_the_plane_and_the_volume():
+    rng = np.random.default_rng(8)
+    plane = rng.uniform(0, 500, size=(40, 2))
+    values = rng.normal(size=40)
+    targets = rng.uniform(0, 500, size=(25, 2))
+    model = CovarianceModel("exponential", 1.0, 200.0, nugget=0.2)
+    flat = krige(plane, values, targets, model)
+    lifted_points = np.column_stack((plane, np.zeros(40)))
+    lifted_targets = np.column_stack((targets, np.zeros(25)))
+    volume = krige(lifted_points, values, lifted_targets, model)
+    assert np.allclose(flat.estimate, volume.estimate)
+    assert np.allclose(flat.variance, volume.variance)
+    # An ellipsoid with every range equal is the isotropic model in any orientation.
+    sphere = CovarianceModel(
+        "exponential", 1.0, 200.0, nugget=0.2, anisotropy=Anisotropy(37.0, 52.0, 18.0)
+    )
+    turned = krige(lifted_points, values, lifted_targets, sphere)
+    assert np.allclose(turned.estimate, flat.estimate)
+    assert np.allclose(turned.variance, flat.variance)
+
+
+def test_a_reading_with_more_error_weighs_less():
+    points = np.array([[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]])
+    model = CovarianceModel("spherical", 1.0, 100.0)
+    target = [[10.0, 0.0, 0.0]]
+    even = krige(points, [2.0, 0.0], target, model, ordinary=False, mean=0.0)
+    uneven = krige(
+        points, [2.0, 0.0], target, model, ordinary=False, mean=0.0, error_variance=[1.0, 0.0]
+    )
+    assert uneven.estimate[0] < even.estimate[0]
+    assert uneven.variance[0] > even.variance[0]
+
+
+def test_a_directional_variogram_counts_only_pairs_along_its_direction():
+    # Two vertical strings 300 m apart: every vertical pair lies within one string.
+    z = np.arange(0.0, 100.0, 5.0)
+    points = np.vstack([np.column_stack((np.full(20, x), np.zeros(20), z)) for x in (0.0, 300.0)])
+    values = np.concatenate([np.sin(z / 30.0), np.sin(z / 30.0) + 5.0])
+    vertical = experimental_variogram(
+        points, values, lag_m=10.0, max_distance_m=100.0, direction=[0.0, 0.0, 1.0]
+    )
+    across = experimental_variogram(
+        points, values, lag_m=50.0, max_distance_m=400.0, direction=[1.0, 0.0, 0.0]
+    )
+    # Pairs within each string up to 100 m apart; the 95 m pairs fall in the last lag.
+    assert vertical.pairs.sum() == 2 * sum(20 - k for k in range(1, 20))
+    assert vertical.gamma.max() < 1.0
+    assert across.lag_m.min() > 250.0
+    assert across.gamma.min() > 10.0
+
+
+def test_an_anisotropic_fit_recovers_ranges_with_pairs_and_keeps_the_rest_declared():
+    rng = np.random.default_rng(21)
+    anisotropy = Anisotropy(90.0, 90.0, 90.0)
+    truth = CovarianceModel("spherical", 0.7, 120.0, 0.3)
+    holes = rng.uniform(0, 2000, size=(12, 2))
+    depth = np.arange(0.0, 300.0, 6.0)
+    points = np.vstack(
+        [
+            np.column_stack((np.full(len(depth), x), np.full(len(depth), y), -depth))
+            for x, y in holes
+        ]
+    )
+    values = _field(truth, points, seed=22)
+    tables = [
+        experimental_variogram(points, values, lag_m=12.0, max_distance_m=240.0, direction=axis)
+        for axis in anisotropy.axes()
+    ]
+    tables[1] = None
+    fit = fit_anisotropic_variogram(
+        tables, anisotropy, (100.0, 400.0, 25.0), kind="spherical", total=1.0
+    )
+    assert fit is not None
+    fitted, status = fit
+    # The major axis is vertical and runs down the holes; the others see no pairs.
+    assert status == ("fitted", "declared", "declared")
+    assert fitted.nugget + fitted.sill == pytest.approx(1.0)
+    assert 80.0 < fitted.range_m < 180.0
+    assert fitted.ranges_m[1:] == pytest.approx((400.0, 25.0))
+    assert fit_anisotropic_variogram([None, None, None], anisotropy, (1.0, 1.0, 1.0)) is None
+
+
+def test_normal_scores_round_trip_and_tied_values_share_one_score():
+    values = np.array([0.5, 0.5, 0.5, 1.0, 2.0, 4.0, 8.0, 30.0])
+    transform = NormalScore.fit(values)
+    scores = transform.forward(values)
+    assert scores[0] == scores[1] == scores[2]
+    assert np.all(np.diff(transform.scores) > 0)
+    assert transform.back(transform.forward(values)) == pytest.approx(values)
+    # Beyond the data the tails continue in the logarithm: positive, finite and monotone.
+    assert 0.0 < transform.back(-6.0) < 0.5
+    assert transform.back(6.0) > 30.0
+    assert transform.forward(1000.0) > transform.forward(100.0) > transform.forward(30.0)
+
+
+def test_a_censored_reading_is_uncertain_about_a_cutoff_below_its_limit():
+    rng = np.random.default_rng(4)
+    transform = NormalScore.fit(np.exp(rng.normal(size=400)))
+    # Below a limit of 0.2 a reading is known to be low; below a limit of 5 it may still lie
+    # above a cutoff of 1, so it is far less certain.
+    low_mean, low_variance = transform.interval([0.0], [0.2])
+    _, wide_variance = transform.interval([0.0], [5.0])
+    assert low_mean[0] < transform.forward(0.2)
+    assert low_variance[0] < wide_variance[0] < 1.0
+    point_mean, point_variance = transform.interval([2.0], [2.0])
+    assert point_mean[0] == pytest.approx(transform.forward(2.0))
+    assert point_variance[0] == 0.0
+    open_mean, open_variance = transform.interval([0.0], [np.nan])
+    assert open_mean[0] == pytest.approx(0.0, abs=1e-9)
+    assert open_variance[0] == pytest.approx(1.0)
+
+
+def test_exceedance_quantiles_and_expected_value_agree_with_the_transform():
+    rng = np.random.default_rng(9)
+    sample = np.exp(rng.normal(size=2000))
+    transform = NormalScore.fit(sample)
+    assert transform.exceedance(1.0, 0.0, 1.0) == pytest.approx(np.mean(sample > 1.0), abs=0.02)
+    assert transform.quantile(0.9, 0.0, 1.0) == pytest.approx(np.quantile(sample, 0.9), rel=0.05)
+    assert transform.expected(0.0, 1.0) == pytest.approx(sample.mean(), rel=0.05)
+    # With no spread left the exceedance is certain on one side of the cutoff.
+    level = float(transform.forward(1.0))
+    assert transform.exceedance(1.0, level + 0.1, 0.0) == 1.0
+    assert transform.exceedance(1.0, level - 0.1, 0.0) == 0.0

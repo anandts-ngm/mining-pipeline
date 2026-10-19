@@ -7,14 +7,16 @@ The stages run in order and each writes its tables before the next starts:
 2. geology - a jointly sampled ensemble of geological models weighted by the logs;
 3. geophysics - every accepted inversion ensemble member resampled to one voxel grid;
 4. surface - indicator kriging of the surface screening geochemistry;
-5. targets - realisations of combined belief, persistent target volumes;
+5. targets - realisations of combined belief, persistent target volumes, with the 3-D grade
+   model of the drilled analyses as a source when the specification declares one;
 6. designs - each target region's shape, complete trajectories searched, ranked and assembled
-   into a programme;
+   into a programme, with predicted grades along every design;
 7. hold-out - predictions of withheld holes, written before they are scored.
 
 The science lives in ``core`` (hole evidence, the geology ensemble, geophysical members, surface
-indicators, evidence sources, target model, trajectory planning and validation); this module
-resolves the specification, runs the stages in order and records what was done.
+indicators, the grade model, evidence sources, target model, trajectory planning and
+validation); this module resolves the specification, runs the stages in order and records what
+was done.
 """
 
 from __future__ import annotations
@@ -340,6 +342,40 @@ def shared_evidence(ctx: Context, holes: HoleEvidence, geology, geophysics, surf
     return SharedEvidence(geology, geology_layer, fixed, depth, below, intervals, cells, support)
 
 
+def _write_grade(out: Path, grade, source_spec: dict[str, Any]) -> None:
+    """The grade model's record: summary, variograms, the data it used and its grids."""
+
+    _json(
+        out / "Grade_Model_Summary.json",
+        {
+            "elements": grade.summary,
+            "source": source_spec,
+            "basis": "Normal-score simple kriging per element: P(grade > cutoff) is the chance that a composite drilled at that point, of the data's average quality, exceeds the cutoff under the multi-Gaussian model. The source commits it in proportion to how far the data reduce the kriging variance.",
+        },
+    )
+    for element, model in grade.models.items():
+        model.variograms.to_csv(out / f"Grade_{element}_Variogram.csv", index=False)
+        pd.DataFrame(
+            {
+                "hole_id": model.hole,
+                "easting": model.xyz[:, 0],
+                "northing": model.xyz[:, 1],
+                "elevation": model.xyz[:, 2],
+                "score": model.scores,
+                "error_variance": model.error_variance,
+            }
+        ).to_csv(out / f"Grade_{element}_Data.csv", index=False)
+    if grade.grid:
+        np.savez_compressed(
+            out / "Grade_Model.npz",
+            **{
+                f"{element}_{name}": values
+                for element, arrays in grade.grid.items()
+                for name, values in arrays.items()
+            },
+        )
+
+
 def target_model(
     ctx: Context,
     holes: HoleEvidence,
@@ -355,12 +391,15 @@ def target_model(
     """Realisations of combined belief and the persistent target volumes they define.
 
     Sources that declare ``fit_prior_count`` are discounted to the reliability measured on the
-    drilled intervals of holes outside ``exclude_holes``.
+    drilled intervals of holes outside ``exclude_holes``. A declared grade model is refitted
+    from the holes outside ``exclude_holes``, so a withheld hole never shapes the grades it is
+    tested against.
     """
 
     from mining_pipeline.core.interpretation.evidence_sources import (
         calibrated_sources,
         drilled_sources,
+        grade_evidence,
     )
     from mining_pipeline.core.interpretation.target_model import build_realisations, target_regions
 
@@ -378,13 +417,30 @@ def target_model(
         rng=rng,
         exclude_holes=exclude_holes,
     )
+    measured = dict(shared.support)
+    grade = None
+    if "grade_model" in ctx.spec:
+        grade = grade_evidence(
+            ctx.spec,
+            holes,
+            grid,
+            terrain=ctx.terrain,
+            below=shared.below,
+            exclude_holes=exclude_holes,
+            intervals=shared.intervals,
+            cells=shared.cells,
+            describe=write and not tuple(exclude_holes),
+        )
+        drilled.append(grade.source)
+        if grade.support is not None:
+            measured[grade.source.name] = grade.support
     sources, fits = calibrated_sources(
         [*shared.fixed, *drilled],
         sources_spec,
         shared.intervals,
         shared.cells,
         exclude_holes=exclude_holes,
-        measured=shared.support,
+        measured=measured,
     )
     geology_layer = shared.geology_layer
     if geology_weights is not None:
@@ -394,6 +450,8 @@ def target_model(
     if write:
         for name, table in tables.items():
             table.to_csv(out / f"{name}.csv", index=False)
+        if grade is not None:
+            _write_grade(out, grade, sources_spec["grade_model"])
     model = build_realisations(
         grid,
         below_ground=shared.below,
@@ -427,6 +485,7 @@ def target_model(
             "summary": {},
             "fits": fits,
             "attainable": attainable,
+            "grade": grade,
         }
     table.to_csv(out / "Target_Regions.csv", index=False)
     np.savez_compressed(
@@ -463,6 +522,8 @@ def target_model(
         "attainable_basis": "The largest target mass each source committed in any cell of any realisation, against the belief cutoff: a source below the cutoff can only make a target together with others.",
         "basis": "Persistence is the share of the stated plausible realisations in which a cell's combined belief reaches the threshold; it is not a probability of mineralisation.",
     }
+    if grade is not None:
+        summary["grade_model"] = grade.summary
     _json(out / "Target_Summary.json", summary)
     return {
         "model": model,
@@ -471,10 +532,85 @@ def target_model(
         "summary": summary,
         "fits": fits,
         "attainable": attainable,
+        "grade": grade,
     }
 
 
 # --------------------------------------------------------------------------- stage 6: designs
+
+
+def _straight_bins(row: dict, bin_m: float) -> tuple[np.ndarray, np.ndarray]:
+    """Bin edges along a design and its direction (east, north, up)."""
+
+    from mining_pipeline.core.drilling.planning import directions
+
+    length = float(row["planned_depth_m"])
+    edges = np.append(np.arange(0.0, length, bin_m), length)
+    return edges, directions(float(row["azimuth_deg"]), -float(row["dip_deg"]))
+
+
+def design_grades(grade, designs: pd.DataFrame, search) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Predicted grades per bin along every design's planned path, and metres above each cutoff.
+
+    Returns the per-bin table and one row per design with, for every element and cutoff, the
+    expected metres above the cutoff: the sum over bins of their length times its exceedance.
+    """
+
+    from mining_pipeline.core.drilling.grade_model import path_grades
+
+    tables, totals = [], []
+    for row in designs.to_dict("records"):
+        edges, vector = _straight_bins(row, search.bin_m)
+        collar = np.array([row["easting"], row["northing"], row["rl_m"]], dtype=float)
+        centres = (edges[:-1] + edges[1:]) / 2.0
+        table = path_grades(grade.models, (collar + centres[:, None] * vector)[None], edges)
+        lengths = np.diff(edges)
+        total = {"design_id": row["design_id"]}
+        for element, model in grade.models.items():
+            for cutoff in model.cutoffs:
+                total[f"grade_{element}_m_above_{cutoff:g}"] = float(
+                    lengths @ table[f"{element}_p_above_{cutoff:g}"].to_numpy(float)
+                )
+        totals.append(total)
+        tables.append(table.assign(design_id=row["design_id"]))
+    return pd.concat(tables, ignore_index=True), pd.DataFrame(totals)
+
+
+def programme_grades(ctx: Context, grade, row: dict, search, *, index: int):
+    """Predicted grades per bin along a programme hole over its plausible deviated paths, and the
+    runs where each cutoff is exceeded with the declared probability."""
+
+    from mining_pipeline.core.drilling.grade_model import grade_intervals, path_grades
+    from mining_pipeline.core.drilling.trajectories import (
+        DeviationModel,
+        desurvey,
+        deviation_draws,
+    )
+
+    edges, vector = _straight_bins(row, search.bin_m)
+    centres = (edges[:-1] + edges[1:]) / 2.0
+    # A generator of its own, so adding grades leaves every other draw of the run unchanged.
+    rng = np.random.default_rng((ctx.seed, 51, index))
+    draws = search.deviation_draws
+    md, azimuth, dip = deviation_draws(
+        row["azimuth_deg"],
+        -row["dip_deg"],
+        row["planned_depth_m"],
+        DeviationModel(search.sd_azimuth_deg_per_100m, search.sd_dip_deg_per_100m),
+        draws=draws,
+        rng=rng,
+    )
+    collars = np.tile([row["easting"], row["northing"], row["rl_m"]], (draws, 1)).astype(float)
+    collars[:, :2] += rng.normal(0.0, search.setout_sd_m, (draws, 2))
+    table = path_grades(grade.models, desurvey(collars, md, azimuth, dip, centres), edges)
+    runs = grade_intervals(
+        table,
+        grade.models,
+        probability=float(ctx.spec["grade_model"].get("interval_probability", 0.5)),
+        direction=vector,
+    )
+    hole = {"drill_hole_id": row["drill_hole_id"], "design_id": row["design_id"]}
+    return table.assign(**hole), runs.assign(**hole)
 
 
 def design_programme(
@@ -484,7 +620,8 @@ def design_programme(
 
     Every searched region's shape is recorded (``Target_Geometry.csv``): tabular regions carry
     a best-fit plane, from the realisations or declared by ``designs.geometry.plane``, and each
-    design its crossing angle and true thickness.
+    design its crossing angle and true thickness. With a grade model, every design carries its
+    predicted grades and each programme hole the intervals expected above each cutoff.
     """
 
     import geopandas as gpd
@@ -589,15 +726,24 @@ def design_programme(
         _json(out / "Designs_Summary.json", {"designs": 0, "notes": ctx.notes})
         return {"programme": pd.DataFrame(), "designs": pd.DataFrame(), "coverage": coverage}
     pooled = rank_designs(pd.concat(all_designs, ignore_index=True), search)
+    grade = targets.get("grade")
+    if grade is not None and grade.models:
+        option_grades, totals = design_grades(grade, pooled, search)
+        option_grades.to_csv(out / "Design_Option_Grades.csv", index=False)
+        pooled = pooled.merge(totals, on="design_id", how="left")
     pooled.to_csv(out / "Design_Options.csv", index=False)
     programme = select_programme(pooled, all_outcomes, model, search, rng=ctx.rng)
     region_cells = {r["region_id"]: r["cells"] for r in drill_regions}
-    rows, logs = [], []
+    rows, logs, grade_bins, grade_runs = [], [], [], []
     for row in programme.to_dict("records"):
         mask = np.zeros(model.grid.count, dtype=bool)
         mask[region_cells[row["region_id"]]] = True
         row.update(deviation_intervals(model, row, mask, search, rng=ctx.rng))
         rows.append(row)
+        if grade is not None and grade.models:
+            bins, runs = programme_grades(ctx, grade, row, search, index=int(row["programme_rank"]))
+            grade_bins.append(bins)
+            grade_runs.append(runs)
         outcome = all_outcomes[row["design_id"]]
         classes = outcome // 2
         flags = outcome % 2
@@ -614,6 +760,11 @@ def design_programme(
     programme = pd.DataFrame(rows)
     programme.to_csv(out / "Drill_Programme.csv", index=False)
     pd.DataFrame(logs).to_csv(out / "Predicted_Logs.csv", index=False)
+    if grade_bins:
+        pd.concat(grade_bins, ignore_index=True).to_csv(out / "Predicted_Grades.csv", index=False)
+        pd.concat(grade_runs, ignore_index=True).to_csv(
+            out / "Predicted_Grade_Intervals.csv", index=False
+        )
     _json(
         out / "Designs_Summary.json",
         {
@@ -716,6 +867,14 @@ def blind_hole_test(ctx, holes: HoleEvidence, shared: SharedEvidence, *, hole_id
             entry[f"class_{rule.name}"] = float(model.weights @ (classes == c).mean(axis=1))
         forecast_rows.append(entry)
     forecast = pd.DataFrame(forecast_rows)
+    grade = blind.get("grade")
+    if grade is not None and grade.models:
+        from mining_pipeline.core.drilling.grade_model import path_grades
+        from mining_pipeline.core.drilling.positions import nominal_positions
+
+        path = nominal_positions(position, centres, terrain=ctx.terrain)
+        grades = path_grades(grade.models, path[None], edges)
+        forecast = pd.concat([forecast, grades.drop(columns=["from_m", "to_m"])], axis=1)
     forecast.to_csv(out / f"Model_Prognosis_{hole_id}.csv", index=False)
 
     # Only now the hole's own record: logged class and screened target per bin.

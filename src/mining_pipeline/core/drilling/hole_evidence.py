@@ -38,6 +38,12 @@ class HoleEvidence:
     a recent hole, its declaration under ``spec``. ``classes`` are logged intervals with their
     class index and full description; ``analyses`` are individual values and ``composites``
     their fixed-length composites, each with a reliability.
+
+    A reading below detection is kept as a zero ``value`` with ``censored`` set and its
+    ``detection_limit`` (in the value's unit) beside it. In a composite, ``censored`` is the
+    share of the analysed length below detection and ``censored_bound`` that share times the
+    limits, so the composite's true value lies between ``value`` and ``value + censored_bound``
+    (unbounded above where a limit was not recorded).
     """
 
     records: list[dict[str, Any]]
@@ -313,13 +319,23 @@ def read_hole_evidence(
         ["hole_id", "element", "source"]
     ):
         block = block.sort_values("from_m").drop_duplicates(["from_m", "to_m"])
+        censored = block.censored.astype(bool)
+        block = block.assign(
+            censored=censored.astype(float),
+            censored_bound=block.detection_limit.where(censored, 0.0),
+        )
         table = composites(
             block,
-            columns=["value", "reliability"],
+            columns=["value", "reliability", "censored", "censored_bound"],
             length_m=length,
             minimum_coverage=float(analysis["minimum_coverage"]),
         )
         table = table[table.value.notna()]
+        # A limit missing from part of a composite leaves its upper bound open, not lower.
+        open_bound = table.censored_bound_coverage < table.value_coverage
+        table = table.assign(censored_bound=table.censored_bound.where(~open_bound, np.nan)).drop(
+            columns=["censored_coverage", "censored_bound_coverage"]
+        )
         composite_rows.append(table.assign(element=element, source=source))
     composited = pd.concat(composite_rows, ignore_index=True) if composite_rows else pd.DataFrame()
     summary = {
@@ -403,6 +419,8 @@ def _historical_analyses(samples: pd.DataFrame, analysis: dict[str, Any]) -> lis
                             "flagged": flagged,
                             "reliability": reliability,
                             "source": "historical analysis",
+                            "censored": False,
+                            "detection_limit": float("nan"),
                         }
                     )
     return rows
@@ -438,17 +456,22 @@ def _core_pxrf_analyses(records, *, resolve, notes, sample_depth) -> list[dict]:
             )
             for element, rule in recent["pxrf_elements"].items():
                 chosen = results[(results.element == element) & ~results.missing.astype(bool)]
-                # A reading below detection is a measured low, kept as zero; a missing channel
-                # was never measured and is dropped above.
+                # A reading below detection is a measured low, kept as zero with its limit; a
+                # missing channel was never measured and is dropped above.
+                below = chosen.censored.astype(bool).to_numpy()
                 values = np.where(
-                    chosen.censored.astype(bool).to_numpy(),
+                    below,
                     0.0,
                     pd.to_numeric(chosen.concentration_ppm, errors="coerce").to_numpy(float),
                 )
-                for sample_id, value, sample_at in zip(
+                limits = pd.to_numeric(chosen.detection_limit_ppm, errors="coerce").to_numpy(float)
+                factor = float(rule.get("factor", 1.0))
+                for sample_id, value, sample_at, censored, limit in zip(
                     chosen.sample_code.astype(str),
                     values,
                     chosen.depth_m.to_numpy(float),
+                    below,
+                    limits,
                     strict=True,
                 ):
                     if not math.isfinite(value):
@@ -460,13 +483,15 @@ def _core_pxrf_analyses(records, *, resolve, notes, sample_depth) -> list[dict]:
                             "from_m": sample_at - recent["pxrf_support_m"] / 2,
                             "to_m": sample_at + recent["pxrf_support_m"] / 2,
                             "element": element,
-                            "value": value * float(rule.get("factor", 1.0)),
+                            "value": value * factor,
                             "unit": rule["unit"],
                             "method": "core pXRF screening",
                             "checked": False,
                             "flagged": False,
                             "reliability": float(rule["reliability"]),
                             "source": recent.get("pxrf_source", "recent core pXRF"),
+                            "censored": bool(censored),
+                            "detection_limit": limit * factor if censored else float("nan"),
                         }
                     )
     return rows
