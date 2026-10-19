@@ -158,6 +158,44 @@ def test_a_model_fitted_without_a_hole_never_saw_its_composites():
     assert np.array_equal(fold.source.layer(0).against, clean.source.layer(0).against)
 
 
+def test_ground_the_assays_do_not_inform_gets_no_grade_and_no_belief():
+    settings = _settings()
+    models, summary = fit_grade_models(settings, _evidence(), terrain=_terrain)
+    assert summary["Ag"]["informed_relative_variance"] == 0.75
+    # A hole well away from every composite: the model would only return the share of the
+    # data above 10 g/t, so it reports nothing, and none of its metres count above a cutoff.
+    edges = np.arange(0.0, 101.0, 10.0)
+    centres = (edges[:-1] + edges[1:]) / 2.0
+    far = np.column_stack((np.full(10, 650.0), np.full(10, 750.0), GROUND - centres))
+    grades = path_grades(models, far[None], edges)
+    assert not grades.Ag_informed.any()
+    assert grades[["Ag_mean", "Ag_p10", "Ag_p50", "Ag_p90", "Ag_p_above_10"]].isna().all().all()
+    assert (grades.Ag_relative_variance > 0.75).all()
+    assert grade_intervals(grades, models, probability=0.0).empty
+    near = path_grades(models, _on_vein(470.0, 425.0)[None, None], [0.0, 10.0])
+    assert near.Ag_informed.all() and near.Ag_p_above_10.notna().all()
+
+    evidence = grade_evidence(
+        {"grade_model": settings, "targets": {"sources": {"grade_model": {"reliability": 0.6}}}},
+        _evidence(),
+        GRID,
+        terrain=_terrain,
+        below=np.ones(GRID.count, dtype=bool),
+        describe=True,
+    )
+    layer = evidence.source.layer(0)
+    relative = evidence.grid["Ag"]["relative_variance"]
+    informed = evidence.grid["Ag"]["informed"] == 1.0
+    assert np.array_equal(informed, relative <= 0.75)
+    # Cells within the covariance's reach but beyond the limit used to commit a little mass.
+    weak = ~informed & (relative < 0.99)
+    assert weak.any()
+    assert (layer.target[~informed] == 0).all() and (layer.against[~informed] == 0).all()
+    assert (layer.target[informed] + layer.against[informed] > 0).all()
+    # The grid itself keeps the prior beside the mask.
+    assert np.isfinite(evidence.grid["Ag"]["p_above_10"][~informed]).all()
+
+
 def test_a_composite_below_a_high_limit_stays_uncertain_about_the_cutoff():
     low_limit = grade_data(
         _evidence(censored_holes=("H2",), limit=0.5), _settings(), terrain=_terrain
@@ -414,6 +452,10 @@ def test_designs_carry_metres_above_each_cutoff_and_programme_holes_their_interv
     metres = totals.set_index("design_id").loc["TV01-0001"]
     assert 20.0 < metres["grade_Ag_m_above_10"] < 70.0
     assert metres["grade_Ag_m_above_30"] < metres["grade_Ag_m_above_10"]
+    # Only the metres the assays inform can count above a cutoff; between these holes, all do.
+    informed_length = (bins.to_m - bins.from_m)[bins.Ag_informed].sum()
+    assert metres["grade_Ag_informed_m"] == pytest.approx(informed_length) == 255.0
+    assert metres["grade_Ag_m_above_10"] <= metres["grade_Ag_informed_m"]
     # Every ranked option carries its own intervals; a vertical hole's depths are vertical.
     option = intervals[(intervals.design_id == "TV01-0001") & (intervals.cutoff == 10.0)]
     assert len(option) == 1

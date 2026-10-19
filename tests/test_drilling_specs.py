@@ -12,7 +12,8 @@ import pytest
 
 from mining_pipeline.core.drilling.contracts import TrajectorySearch
 from mining_pipeline.core.geostatistics import Anisotropy
-from mining_pipeline.engine.workflows.drill_targeting import _with_overrides
+from mining_pipeline.core.interpretation.geophysical_members import MEMBER_DOI_CHOICES
+from mining_pipeline.engine.workflows.drill_targeting import _with_overrides, variant_rebuilds
 from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS
 
 SPECS = sorted((Path(__file__).resolve().parents[1] / "config" / "drilling").glob("*.json"))
@@ -50,8 +51,14 @@ def test_a_drill_specification_is_consistent(path):
             ranges[2] / ranges[0],
         )
         assert 0.0 <= grade["variogram"]["nugget"] < 1.0
+        assert 0.0 < grade.get("informed_relative_variance", 0.75) < 1.0
+    assert spec["geophysics"]["ip"].get("member_doi", "member_sensitivity") in MEMBER_DOI_CHOICES
     for variant in spec.get("sensitivity", {}).get("variants", []):
-        _with_overrides(spec, variant["overrides"])
+        changed = _with_overrides(spec, variant["overrides"])
+        variant_rebuilds(variant["overrides"])
+        assert changed["geophysics"]["ip"].get("member_doi", "member_sensitivity") in (
+            MEMBER_DOI_CHOICES
+        )
 
 
 def test_the_zn_l5_target_plane_is_the_grade_continuity_plane():
@@ -67,3 +74,11 @@ def test_the_zn_l5_target_plane_is_the_grade_continuity_plane():
     orientation = spec["grade_model"]["anisotropy"]
     assert plane["dip_azimuth_deg"] == orientation["dip_azimuth_deg"]
     assert plane["dip_deg"] == orientation["dip_deg"]
+    # The study judges IP members by the base model's DOI and tests the default beside it.
+    assert spec["geophysics"]["ip"]["member_doi"] == "base_judged"
+    switched = [
+        variant
+        for variant in spec["sensitivity"]["variants"]
+        if variant["overrides"].get("geophysics.ip.member_doi") == "member_sensitivity"
+    ]
+    assert len(switched) == 1

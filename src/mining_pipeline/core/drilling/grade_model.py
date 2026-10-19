@@ -27,6 +27,13 @@ Every declared element's composites (from the declared analysis sources) become 
 * Kriging. Simple kriging of the scores (mean zero) gives the conditional mean and variance of
   the score of a composite drilled at a point, of the data's average quality. The expected
   grade, its P10 to P90 and the probability of exceeding each declared cutoff follow from it.
+* Reach. Far from the composites simple kriging returns the declustered distribution of the
+  data themselves. Where the analysed holes were chosen because they were mineralised, that
+  prior says nothing about untested ground: in the ZN-L5 corridor silver was assayed only in
+  DH-3694-26, and its prior puts 41 % of any hole above 10 g/t. A point is therefore informed
+  only where its relative variance is at most ``informed_relative_variance``. Elsewhere grades
+  along holes carry no prediction, and the point gives the target neither belief nor
+  disbelief.
 
 A model holds only the holes it was fitted from; a hold-out fitting without a hole never sees
 its composites. Predictions can leave further holes out (:meth:`ElementModel.predict`) with
@@ -67,10 +74,23 @@ __all__ = [
 
 AXES = ("major", "semi_major", "minor")
 
+#: The largest relative variance at which the assays still inform a point. One minus the
+#: relative variance is the variance of the kriged estimate itself, so at 0.75 the estimate
+#: varies a third as much as what stays unknown, as it would from one nugget-free composite
+#: correlated 0.5 with the point. On the ZN-L5 data, cells kept by it move P(Ag > 10 g/t) a
+#: median 0.31 from the prior share, cells at 0.75-0.9 only 0.17 and cells above 0.9 only
+#: 0.05, so a looser limit would sum mostly the prior along a hole. It lies above the fitted
+#: Cu and Mo nuggets (0.42-0.46), so those stay informed within about 40 m of their composites.
+INFORMED_RELATIVE_VARIANCE = 0.75
+
 
 @dataclass
 class ElementModel:
-    """One element's fitted transform and covariance with the composites they were fitted to."""
+    """One element's fitted transform and covariance with the composites they were fitted to.
+
+    ``informed_relative_variance`` is the largest relative variance at which the composites
+    still inform a point (:data:`INFORMED_RELATIVE_VARIANCE`).
+    """
 
     element: str
     unit: str
@@ -84,6 +104,7 @@ class ElementModel:
     hole: np.ndarray
     summary: dict[str, Any] = field(default_factory=dict)
     variograms: pd.DataFrame = field(default_factory=pd.DataFrame)
+    informed_relative_variance: float = INFORMED_RELATIVE_VARIANCE
 
     @property
     def holes(self) -> tuple[str, ...]:
@@ -134,13 +155,21 @@ class ElementModel:
             variance[near] = result.variance + self.model.nugget
         return mean, variance
 
-    def information(self, variance) -> np.ndarray:
-        """One minus the relative kriging variance: zero where the data say nothing new."""
+    def informed(self, variance) -> np.ndarray:
+        """Whether the composites inform a point: its relative variance is at most the limit."""
 
-        return np.clip(1.0 - np.asarray(variance, dtype=float) / self.model.total, 0.0, 1.0)
+        relative = np.asarray(variance, dtype=float) / self.model.total
+        return relative <= self.informed_relative_variance
+
+    def information(self, variance) -> np.ndarray:
+        """One minus the relative kriging variance where the composites inform a point, else 0."""
+
+        known = np.clip(1.0 - np.asarray(variance, dtype=float) / self.model.total, 0.0, 1.0)
+        return np.where(self.informed(variance), known, 0.0)
 
     def describe(self, mean, variance) -> dict[str, np.ndarray]:
-        """Expected grade, P10/P50/P90, kriging variance and the exceedance of every cutoff."""
+        """Expected grade, P10/P50/P90, kriging variance, the exceedance of every cutoff and
+        whether the point is informed, everywhere: a grid keeps the prior beside its mask."""
 
         out = {
             "mean": self.transform.expected(mean, variance),
@@ -149,6 +178,7 @@ class ElementModel:
             "p90": self.transform.quantile(0.9, mean, variance),
             "kriging_variance": np.asarray(variance, dtype=float),
             "relative_variance": np.asarray(variance, dtype=float) / self.model.total,
+            "informed": self.informed(variance).astype(float),
         }
         for cutoff in self.cutoffs:
             out[f"p_above_{cutoff:g}"] = self.transform.exceedance(cutoff, mean, variance)
@@ -257,6 +287,9 @@ def _fit_element(
         "anisotropy": {**settings["anisotropy"], **declared.get("anisotropy", {})},
         "variogram": {**settings["variogram"], **declared.get("variogram", {})},
     }
+    informed_limit = float(merged.get("informed_relative_variance", INFORMED_RELATIVE_VARIANCE))
+    if not 0.0 < informed_limit < 1.0:
+        raise ValueError(f"grade_model {element}: informed_relative_variance lies in (0, 1)")
     detected = data.censored.to_numpy(float) <= 0.0
     summary: dict[str, Any] = {
         "unit": unit,
@@ -267,6 +300,7 @@ def _fit_element(
         "composites_by_source": {str(k): int(v) for k, v in data.source.value_counts().items()},
         "cutoffs": list(cutoffs),
         "target_cutoff": target_cutoff,
+        "informed_relative_variance": informed_limit,
     }
     minimum = int(merged.get("minimum_data", 10))
     lower = data.lower.to_numpy(float)
@@ -402,6 +436,7 @@ def _fit_element(
             data.hole_id.astype(str).to_numpy(),
             summary,
             experimental,
+            informed_limit,
         ),
         summary,
     )
@@ -474,6 +509,10 @@ def path_grades(models: dict[str, ElementModel], paths: np.ndarray, edges) -> pd
     ``edges`` the bins' measured depths. Each bin's exceedances and expected grade are averaged
     over the draws, and its P10 to P90 are quantiles of the draws' pooled distribution, so the
     spread includes where the hole may actually run as well as what the data leave open.
+
+    A bin is informed (``<element>_informed``) where its relative variance, averaged over the
+    draws, is within the model's limit. An uninformed bin carries no grade, quantile or
+    exceedance, only its kriging variance: there the model would return the prior.
     """
 
     points = np.asarray(paths, dtype=float)
@@ -483,21 +522,27 @@ def path_grades(models: dict[str, ElementModel], paths: np.ndarray, edges) -> pd
     for element, model in models.items():
         mean, variance = model.predict(points.reshape(-1, 3))
         mean, variance = mean.reshape(draws, bins), variance.reshape(draws, bins)
+        informed = model.informed(variance.mean(axis=0))
+
+        def known(values, informed=informed):
+            return np.where(informed, values, np.nan)
+
         if draws == 1:
             quantiles = [model.transform.quantile(p, mean[0], variance[0]) for p in (0.1, 0.5, 0.9)]
         else:
             quantiles = model.transform.back(
                 _mixture_quantiles(mean, np.sqrt(variance), (0.1, 0.5, 0.9))
             )
-        table[f"{element}_mean"] = model.transform.expected(mean, variance).mean(axis=0)
+        table[f"{element}_informed"] = informed
+        table[f"{element}_mean"] = known(model.transform.expected(mean, variance).mean(axis=0))
         for name, row in zip(("p10", "p50", "p90"), quantiles, strict=True):
-            table[f"{element}_{name}"] = row
+            table[f"{element}_{name}"] = known(row)
         table[f"{element}_kriging_variance"] = variance.mean(axis=0)
         table[f"{element}_relative_variance"] = variance.mean(axis=0) / model.model.total
         for cutoff in model.cutoffs:
-            table[f"{element}_p_above_{cutoff:g}"] = model.transform.exceedance(
-                cutoff, mean, variance
-            ).mean(axis=0)
+            table[f"{element}_p_above_{cutoff:g}"] = known(
+                model.transform.exceedance(cutoff, mean, variance).mean(axis=0)
+            )
     return pd.DataFrame(table)
 
 
@@ -511,7 +556,8 @@ def grade_intervals(
     """Runs of bins where a cutoff is exceeded with at least ``probability``.
 
     Each row reads "element above the cutoff from A to B m with probability p", with p the mean
-    exceedance over the run and its weakest bin beside it. The grade is continuous along the
+    exceedance over the run and its weakest bin beside it. A bin the composites do not inform
+    has no exceedance, so it never joins a run. The grade is continuous along the
     plane of the element's range ellipsoid (the mineralised structure), so for a hole running in
     ``direction`` (east, north, up) the crossing angle is the angle to that plane, its sine the
     true-thickness factor and the run's length times that factor its true thickness. A straight

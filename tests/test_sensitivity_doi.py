@@ -540,7 +540,13 @@ def test_a_magnetic_run_gives_both_models_their_own_doi(tmp_path, monkeypatch):
     assert "elapsed_seconds" not in metadata["depth_of_investigation"]["reference_pair"]
 
 
-def test_ip_section_members_are_judged_against_their_own_sensitivity_doi(tmp_path):
+def _ip_members(tmp_path, **declared):
+    """Two accepted members of one section, judged as ``declared`` says.
+
+    The base model's reference pair calls every cell constrained; member 1's own sensitivity
+    DOI calls none of the section constrained for IP, and member 2 has no DOI of its own.
+    """
+
     import pandas as pd
 
     from mining_pipeline.core.interpretation.geophysical_members import ip_section_members
@@ -579,18 +585,38 @@ def test_ip_section_members_are_judged_against_their_own_sensitivity_doi(tmp_pat
         encoding="utf-8",
     )
     grid = VoxelGrid(origin=(0.0, 0.0, -40.0), cell=10.0, shape=(4, 1, 4))
-    found = ip_section_members(
+    return ip_section_members(
         {
             "section_models": ["*_Model_v01.parquet"],
             "lateral_support_m": 20.0,
             "doi_threshold": 0.4,
+            **declared,
         },
         grid,
         np.zeros((4, 1)),
         resolve=lambda pattern: tmp_path / pattern,
         notes=[],
     )
+
+
+def test_ip_section_members_are_judged_against_their_own_sensitivity_doi(tmp_path):
+    found = _ip_members(tmp_path)
     first, second = found["members"]
     assert not first.supported.any()
     # Member 2 has no DOI of its own, so it shares the base model's.
     assert second.supported.all()
+    (line,) = found["lines"]
+    assert line["member_doi"] == "member_sensitivity"
+    assert line["judged_by"] == ["base model's judged DOI", "member sensitivity DOI"]
+    assert line["supported_section_cells_per_member"] == [0, 16]
+
+
+def test_ip_section_members_can_be_judged_by_the_base_models_doi(tmp_path):
+    found = _ip_members(tmp_path, member_doi="base_judged")
+    # Every member now takes the base model's reference pair, whatever its own DOI says.
+    assert all(member.supported.all() for member in found["members"])
+    (line,) = found["lines"]
+    assert line["member_doi"] == "base_judged"
+    assert line["judged_by"] == ["base model's judged DOI"]
+    with pytest.raises(ValueError, match="member_doi"):
+        _ip_members(tmp_path, member_doi="reference")

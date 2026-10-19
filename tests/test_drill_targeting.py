@@ -207,3 +207,15 @@ def test_a_sensitivity_variant_keeps_the_extent_its_collars_are_confined_to(tmp_
     assert spec["targets"]["belief_threshold"] == 0.5
     assert changed.output == tmp_path / "sensitivity" / "cutoff_0.3"
     assert changed.notes == [] and changed.rng is not ctx.rng
+
+
+def test_a_variant_rebuilds_what_it_overrides_and_cannot_override_shared_stages():
+    from mining_pipeline.engine.workflows.drill_targeting import variant_rebuilds
+
+    assert variant_rebuilds({"targets.belief_threshold": 0.3}) == set()
+    # The run builds its geophysical members once; a variant changing how IP members are
+    # judged must build its own, or the override would be silently ignored.
+    assert variant_rebuilds({"geophysics.ip.member_doi": "member_sensitivity"}) == {"geophysics"}
+    assert variant_rebuilds({"surface.lag_m": 25.0, "structure.observations": []}) == {"surface"}
+    with pytest.raises(ValueError, match="grid"):
+        variant_rebuilds({"grid.cell_m": 50.0})

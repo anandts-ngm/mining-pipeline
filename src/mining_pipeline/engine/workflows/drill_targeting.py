@@ -558,10 +558,12 @@ def design_grades(
     """Predicted grades along every design's planned path: per bin, as metres above each
     cutoff, and as the intervals where a cutoff is exceeded with at least ``probability``.
 
-    Returns the per-bin table; one row per design with, for every element and cutoff, the
-    expected metres above the cutoff (the sum over bins of their length times its
+    Returns the per-bin table; one row per design with, for every element, the metres the
+    composites inform (``grade_<element>_informed_m``) and for every cutoff the expected
+    metres above it within them (the sum over informed bins of their length times its
     exceedance); and every design's intervals with their along-hole and vertical depths,
     crossing angle and true thickness, so each ranked option can be read without the programme.
+    Uninformed metres count towards no cutoff: there the model would only return its prior.
     """
 
     from mining_pipeline.core.drilling.grade_model import grade_intervals, path_grades
@@ -575,9 +577,12 @@ def design_grades(
         lengths = np.diff(edges)
         total = {"design_id": row["design_id"]}
         for element, model in grade.models.items():
+            informed = table[f"{element}_informed"].to_numpy(bool)
+            total[f"grade_{element}_informed_m"] = float(lengths[informed].sum())
             for cutoff in model.cutoffs:
+                chance = table[f"{element}_p_above_{cutoff:g}"].to_numpy(float)
                 total[f"grade_{element}_m_above_{cutoff:g}"] = float(
-                    lengths @ table[f"{element}_p_above_{cutoff:g}"].to_numpy(float)
+                    lengths[informed] @ chance[informed]
                 )
         totals.append(total)
         tables.append(table.assign(design_id=row["design_id"]))
@@ -1065,6 +1070,29 @@ def _with_overrides(spec: dict[str, Any], overrides: dict[str, Any]) -> dict[str
     return out
 
 
+#: Specification blocks built once per run and shared by every sensitivity variant. A variant
+#: that overrode one would silently run on the base run's version, so it is refused.
+_SHARED_BLOCKS = ("terrain", "epsg", "grid", "holes", "geology")
+#: Blocks a variant rebuilds for itself when it overrides them.
+_REBUILT_BLOCKS = ("geophysics", "surface")
+
+
+def variant_rebuilds(overrides: dict[str, Any]) -> set[str]:
+    """The run-wide stages a variant must rebuild (``geophysics``, ``surface``) for its overrides.
+
+    Targets, designs, the grade model, structure and the hold-out are rebuilt by every variant
+    anyway. Overriding a block every variant shares (the grid, holes or geology) is an error.
+    """
+
+    blocks = {dotted.split(".", 1)[0] for dotted in overrides}
+    shared = sorted(blocks.intersection(_SHARED_BLOCKS))
+    if shared:
+        raise ValueError(
+            f"sensitivity variants cannot override {shared}: they are built once and shared"
+        )
+    return blocks.intersection(_REBUILT_BLOCKS)
+
+
 def variant_context(ctx: Context, variant: dict[str, Any], *, index: int, root: Path) -> Context:
     """The run's context under one sensitivity variant's overrides.
 
@@ -1097,14 +1125,18 @@ def sensitivity_runs(ctx, holes: HoleEvidence, base: dict[str, Any], geophysics,
     variants = ctx.spec.get("sensitivity", {}).get("variants", [])
     if not variants:
         return []
+    # Refuse a variant that cannot take effect before any variant runs.
+    rebuilds = [variant_rebuilds(variant["overrides"]) for variant in variants]
     root = ctx.stage("08_sensitivity")
     rows = []
     base_table = base["holdout"]["table"]
-    for index, variant in enumerate(variants):
+    for index, (variant, rebuild) in enumerate(zip(variants, rebuilds, strict=True)):
         name = variant["name"]
         variant_ctx = variant_context(ctx, variant, index=index, root=root)
         variant_ctx.output.mkdir(parents=True, exist_ok=True)
-        shared = shared_evidence(variant_ctx, holes, base["geology"], geophysics, surface)
+        own_geophysics = geophysical_members(variant_ctx) if "geophysics" in rebuild else geophysics
+        own_surface = surface_geochemistry(variant_ctx) if "surface" in rebuild else surface
+        shared = shared_evidence(variant_ctx, holes, base["geology"], own_geophysics, own_surface)
         targets = target_model(variant_ctx, holes, shared, rng=variant_ctx.rng)
         designs = design_programme(variant_ctx, holes, targets)
         holdout = historical_holdout(
@@ -1131,6 +1163,11 @@ def sensitivity_runs(ctx, holes: HoleEvidence, base: dict[str, Any], geophysics,
                 "basis": variant.get("basis", ""),
                 "regions": int(targets["summary"]["regions"]),
                 "programme_regions": " ".join(programme.region_id) if len(programme) else "",
+                "ip_members_judged_by": "; ".join(
+                    sorted(
+                        {by for line in own_geophysics["ip"]["lines"] for by in line["judged_by"]}
+                    )
+                ),
                 "roc_auc_pooled": holdout["summary"].get("roc_auc_pooled"),
                 "roc_auc_within_hole": holdout["summary"].get("roc_auc_within_hole"),
                 "gain_over_base": paired.get("gain"),

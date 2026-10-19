@@ -4,7 +4,8 @@ Each member keeps where it may be trusted: a 2.5-D section only beside its own l
 its depth of investigation, a magnetic model only inside its core, its depth-of-investigation
 threshold and its sensitivity floor. Ground no member can see stays unsupported. Members never
 ran a reference-model pair of their own, so where a run wrote sensitivity DOIs a member is
-judged against its sensitivity DOI.
+judged against its sensitivity DOI, unless the specification declares that IP members take
+the base model's judged DOI instead (``geophysics.ip.member_doi``).
 """
 
 from __future__ import annotations
@@ -21,12 +22,20 @@ from mining_pipeline.core.interpretation.target_sources import GridMember
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
 __all__ = [
+    "MEMBER_DOI_CHOICES",
     "cell_centres",
     "ground_of_cells",
     "ip_section_members",
     "magnetic_members",
     "within_line_ranks",
 ]
+
+#: Which depth of investigation judges an IP section member: its own sensitivity DOI
+#: (``member_sensitivity``, the default), or the DOI the run judged the base model by, the
+#: reference pair where usable (``base_judged``). The two can disagree widely on one line, and
+#: the sensitivity DOI's IP calibration is weak (kappa 0.34), so a study may declare which it
+#: trusts and test the other as a sensitivity variant.
+MEMBER_DOI_CHOICES = ("member_sensitivity", "base_judged")
 
 
 def cell_centres(grid: VoxelGrid) -> np.ndarray:
@@ -67,7 +76,8 @@ def ip_section_members(
     lateral distance stay unsupported. Chargeability is replaced by its rank within the line and
     member: lines whose instruments state no chargeability unit, or whose levels differ, are then
     compared on where a cell stands in its own line, not on absolute numbers. ``spec`` is the
-    specification's ``geophysics.ip`` block.
+    specification's ``geophysics.ip`` block; its ``member_doi`` (:data:`MEMBER_DOI_CHOICES`)
+    says which depth of investigation judges the members.
     """
 
     import glob
@@ -81,6 +91,9 @@ def ip_section_members(
     below = (centres[:, 2] < ground_of_cells(grid, ground)).ravel()
     lateral_limit = float(spec["lateral_support_m"])
     doi_limit = float(spec["doi_threshold"])
+    member_doi = str(spec.get("member_doi", "member_sensitivity"))
+    if member_doi not in MEMBER_DOI_CHOICES:
+        raise ValueError(f"geophysics.ip.member_doi must be one of {MEMBER_DOI_CHOICES}")
     per_line: list[tuple[np.ndarray, np.ndarray, list[np.ndarray], list[np.ndarray]]] = []
     lines_used = []
     footprints = []
@@ -129,17 +142,23 @@ def ip_section_members(
                     & (model[dc_column].to_numpy(float) <= doi_limit)
                 )
 
-            # A member is judged against its own sensitivity DOI where the run wrote one; older
-            # runs hold only the base model's DOI, which every member then shares.
-            supports = []
+            # With member_sensitivity a member is judged against its own sensitivity DOI where
+            # the run wrote one; older runs hold only the base model's DOI, which every member
+            # then shares. With base_judged every member takes the DOI the run judged the base
+            # model by (the reference pair where usable).
+            supports, judged_by = [], set()
             for item in accepted_members:
                 suffix = item["member_field_suffix"]
                 own = (f"sensitivity_doi_ip_index_{suffix}", f"sensitivity_doi_dc_index_{suffix}")
-                supports.append(
-                    section_ok(*own)
-                    if all(column in model for column in own)
-                    else section_ok("doi_ip_index", "doi_dc_index")
+                columns = (
+                    own
+                    if member_doi == "member_sensitivity" and all(c in model for c in own)
+                    else ("doi_ip_index", "doi_dc_index")
                 )
+                judged_by.add(
+                    "member sensitivity DOI" if columns == own else "base model's judged DOI"
+                )
+                supports.append(section_ok(*columns))
             ranks = [
                 within_line_ranks(
                     model[f"chargeability_mv_v_{item['member_field_suffix']}"].to_numpy(float),
@@ -150,7 +169,17 @@ def ip_section_members(
             cells = np.flatnonzero(near)[inside]
             picked = nearest[inside]
             per_line.append((cells, picked, ranks, supports))
-            lines_used.append({"line_id": line_id, "members": len(ranks), "fit": fit})
+            lines_used.append(
+                {
+                    "line_id": line_id,
+                    "members": len(ranks),
+                    "fit": fit,
+                    "member_doi": member_doi,
+                    "judged_by": sorted(judged_by),
+                    "base_doi_basis": (meta.get("depth_of_investigation") or {}).get("basis"),
+                    "supported_section_cells_per_member": [int(ok.sum()) for ok in supports],
+                }
+            )
     # Lines are independent inversions, so an option pairs one accepted member of every line;
     # a line with fewer accepted members cycles through them rather than dropping out.
     options = max((len(ranks) for _, _, ranks, _ in per_line), default=0)

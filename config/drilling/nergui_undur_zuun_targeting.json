@@ -108,11 +108,11 @@
         },
         "log_source": "2026 log",
         "pxrf_source": "2026 core pXRF",
-        "pxrf_id_token": "ZHDH2601",
+        "pxrf_id_token": "2601",
         "pxrf_support_m": 0.5,
+        "pxrf_basis": "Readings are matched on '2601' because the 66.1-109.4 m file writes the hole as 'ZHDH-2601'; matching on 'ZHDH2601' dropped all 45 of its readings. No other hole numbered 2601 appears in these files. The 0.2 m re-read of 66.8-89.0 m (NU26-ZHDH2601-(66.8m_89.0m_0.2m).csv) is not listed. With one 0.5 m support per reading its readings overlap each other and the 1 m file's, and compositing withholds overlapping intervals, so listing it would withhold 66-92 m altogether.",
         "core_pxrf": [
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(66.1m_109.4m_1m).csv",
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(66.8m_89.0m_0.2m).csv",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(89.5m_124.0m_0.5m).csv",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(295m-302.5m, 318.5m-355.0m-0.5m).csv",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(304m_318m).xlsx",
