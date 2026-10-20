@@ -74,11 +74,11 @@ def test_the_zn_l5_target_plane_is_the_grade_continuity_plane():
     orientation = spec["grade_model"]["anisotropy"]
     assert plane["dip_azimuth_deg"] == orientation["dip_azimuth_deg"]
     assert plane["dip_deg"] == orientation["dip_deg"]
-    # The study judges IP members by their own sensitivity DOI and tests the base model's beside it.
-    assert spec["geophysics"]["ip"]["member_doi"] == "member_sensitivity"
-    switched = [
-        variant
+    # The study judges IP members by the chargeability pair and tests the other two choices beside it.
+    assert spec["geophysics"]["ip"]["member_doi"] == "base_judged_ip"
+    switched = sorted(
+        variant["overrides"]["geophysics.ip.member_doi"]
         for variant in spec["sensitivity"]["variants"]
-        if variant["overrides"].get("geophysics.ip.member_doi") == "base_judged"
-    ]
-    assert len(switched) == 1
+        if "geophysics.ip.member_doi" in variant["overrides"]
+    )
+    assert switched == ["base_judged", "member_sensitivity"]
