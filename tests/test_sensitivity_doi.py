@@ -540,11 +540,12 @@ def test_a_magnetic_run_gives_both_models_their_own_doi(tmp_path, monkeypatch):
     assert "elapsed_seconds" not in metadata["depth_of_investigation"]["reference_pair"]
 
 
-def _ip_members(tmp_path, **declared):
+def _ip_members(tmp_path, base_dc_index=0.1, **declared):
     """Two accepted members of one section, judged as ``declared`` says.
 
-    The base model's reference pair calls every cell constrained; member 1's own sensitivity
-    DOI calls none of the section constrained for IP, and member 2 has no DOI of its own.
+    The base model's reference pair calls every cell constrained for chargeability, and for
+    conductivity unless ``base_dc_index`` says otherwise; member 1's own sensitivity DOI calls
+    none of the section constrained for IP, and member 2 has no DOI of its own.
     """
 
     import pandas as pd
@@ -564,7 +565,7 @@ def _ip_members(tmp_path, **declared):
             "in_core": True,
             # The base model's reference pair says every cell is constrained.
             "doi_ip_index": 0.1,
-            "doi_dc_index": 0.1,
+            "doi_dc_index": base_dc_index,
             "chargeability_mv_v_member_01": along.ravel(),
             "chargeability_mv_v_member_02": along.ravel(),
             # Member 1 recovered a conductivity under which the data see none of the section.
@@ -620,3 +621,14 @@ def test_ip_section_members_can_be_judged_by_the_base_models_doi(tmp_path):
     assert line["judged_by"] == ["base model's judged DOI"]
     with pytest.raises(ValueError, match="member_doi"):
         _ip_members(tmp_path, member_doi="reference")
+
+
+def test_ip_section_members_can_be_judged_by_the_base_chargeability_doi_alone(tmp_path):
+    # The conductivity pair calls the whole section unconstrained; the chargeability pair does not.
+    both = _ip_members(tmp_path, base_dc_index=0.9, member_doi="base_judged")
+    assert not any(member.supported.any() for member in both["members"])
+    alone = _ip_members(tmp_path, base_dc_index=0.9, member_doi="base_judged_ip")
+    assert all(member.supported.all() for member in alone["members"])
+    (line,) = alone["lines"]
+    assert line["member_doi"] == "base_judged_ip"
+    assert line["judged_by"] == ["base model's judged chargeability DOI"]

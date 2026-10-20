@@ -32,10 +32,13 @@ __all__ = [
 
 #: Which depth of investigation judges an IP section member: its own sensitivity DOI
 #: (``member_sensitivity``, the default), or the DOI the run judged the base model by, the
-#: reference pair where usable (``base_judged``). The two can disagree widely on one line, and
-#: the sensitivity DOI's IP calibration is weak (kappa 0.34), so a study may declare which it
-#: trusts and test the other as a sensitivity variant.
-MEMBER_DOI_CHOICES = ("member_sensitivity", "base_judged")
+#: reference pair where usable, either for chargeability and conductivity both
+#: (``base_judged``) or for chargeability alone (``base_judged_ip``). A member contributes only
+#: its chargeability, and the conductivity pair can call ground unconstrained that the
+#: chargeability pair resolves, so a study may judge chargeability by its own DOI. The choices
+#: can disagree widely on one line, and the sensitivity DOI's IP calibration is weak (kappa
+#: 0.34), so a study declares which it trusts and tests the others as sensitivity variants.
+MEMBER_DOI_CHOICES = ("member_sensitivity", "base_judged", "base_judged_ip")
 
 
 def cell_centres(grid: VoxelGrid) -> np.ndarray:
@@ -136,28 +139,27 @@ def ip_section_members(
             in_core = model.in_core.astype(bool).to_numpy()
 
             def section_ok(ip_column, dc_column, model=model, in_core=in_core):
-                return (
-                    in_core
-                    & (model[ip_column].to_numpy(float) <= doi_limit)
-                    & (model[dc_column].to_numpy(float) <= doi_limit)
-                )
+                ok = in_core & (model[ip_column].to_numpy(float) <= doi_limit)
+                if dc_column is not None:
+                    ok &= model[dc_column].to_numpy(float) <= doi_limit
+                return ok
 
             # With member_sensitivity a member is judged against its own sensitivity DOI where
             # the run wrote one; older runs hold only the base model's DOI, which every member
             # then shares. With base_judged every member takes the DOI the run judged the base
-            # model by (the reference pair where usable).
+            # model by (the reference pair where usable), and with base_judged_ip only that
+            # DOI's chargeability index.
             supports, judged_by = [], set()
             for item in accepted_members:
                 suffix = item["member_field_suffix"]
                 own = (f"sensitivity_doi_ip_index_{suffix}", f"sensitivity_doi_dc_index_{suffix}")
-                columns = (
-                    own
-                    if member_doi == "member_sensitivity" and all(c in model for c in own)
-                    else ("doi_ip_index", "doi_dc_index")
-                )
-                judged_by.add(
-                    "member sensitivity DOI" if columns == own else "base model's judged DOI"
-                )
+                if member_doi == "base_judged_ip":
+                    columns, label = ("doi_ip_index", None), "base model's judged chargeability DOI"
+                elif member_doi == "member_sensitivity" and all(c in model for c in own):
+                    columns, label = own, "member sensitivity DOI"
+                else:
+                    columns, label = ("doi_ip_index", "doi_dc_index"), "base model's judged DOI"
+                judged_by.add(label)
                 supports.append(section_ok(*columns))
             ranks = [
                 within_line_ranks(
