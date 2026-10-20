@@ -12,7 +12,14 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from mining_pipeline.core.reference_doi import depth_envelope, reference_pair_index
+from mining_pipeline.core.reference_doi import (
+    PAIR_NRMS_TOLERANCE,
+    TRADE_OFF_FITS,
+    depth_envelope,
+    pair_misfit,
+    reference_pair_index,
+    trade_off_at_target,
+)
 
 #: Depth bands that each hold cells of both test meshes, which coarsen downwards.
 BANDS = ((0, 50), (50, 80), (80, 120), (120, 250))
@@ -57,6 +64,43 @@ def test_the_index_is_scaled_to_the_bottom_of_the_mesh_or_refused():
         reference_pair_index(
             np.zeros(3), np.zeros(3), 1.0, 1.0, survey_columns=np.ones(3, bool), **common
         )
+
+
+def test_the_trade_off_is_moved_until_the_converged_fit_sits_at_the_target():
+    # A cooled fit stops as soon as its misfit drops below the target; converged at that
+    # trade-off it overfits. As on the ZN-L3 DC line, the misfit stays near 0.67 over four
+    # decades of trade-off before it rises to the target, here at beta 0.03.
+    tried = []
+
+    def converge(beta, model):
+        tried.append(beta)
+        return f"fit at {beta:g}", 100.0 * (0.45 + beta / 0.055), model, True
+
+    beta, fit, record = trade_off_at_target(converge, 4.19e-6, np.zeros(2), target_phi=100.0)
+    assert record["reached"] and abs(np.sqrt(0.45 + beta / 0.055) - 1.0) <= 0.05
+    assert fit == f"fit at {beta:g}" and len(tried) <= TRADE_OFF_FITS
+    assert [entry["beta"] for entry in record["fits"]] == pytest.approx(tried)
+
+    def stuck(beta, model):
+        return "stuck", 25.0, model, True
+
+    beta, fit, record = trade_off_at_target(stuck, 1.0, np.zeros(2), target_phi=100.0)
+    assert not record["reached"] and len(record["fits"]) == TRADE_OFF_FITS
+
+    def unsettled(beta, model):
+        return "at its budget", 100.0, model, False
+
+    # At the target misfit every time, but stopped by its iteration budget every time.
+    beta, fit, record = trade_off_at_target(unsettled, 1.0, np.zeros(2), target_phi=100.0)
+    assert not record["reached"] and not any(entry["settled"] for entry in record["fits"])
+
+
+def test_two_fits_at_different_misfits_are_not_compared():
+    assert pair_misfit(0.98, 1.03)["comparable"]
+    record = pair_misfit(0.95, 0.95 + 2 * PAIR_NRMS_TOLERANCE)
+    assert not record["comparable"]
+    assert record["difference"] == pytest.approx(2 * PAIR_NRMS_TOLERANCE)
+    assert record["first_normalised_rms"] == 0.95
 
 
 def _profile(depth, volumes, index, under, threshold):
@@ -228,8 +272,12 @@ def _pole_pole_line():
         mesh, survey=ip_survey, sigma=sigma, etaMap=maps.IdentityMap(mesh)
     ).dpred(eta)
     rng = np.random.default_rng(4)
-    volts = volts * (1 + 0.02 * rng.standard_normal(volts.size))
-    chargeability = chargeability + 0.0005 * rng.standard_normal(chargeability.size)
+    # Noise as large as the uncertainties the inversion assigns, so the target misfit is the
+    # misfit the data support.
+    volts = volts * (1 + 0.05 * rng.standard_normal(volts.size))
+    chargeability = chargeability + (0.03 * np.abs(chargeability) + 0.0002) * rng.standard_normal(
+        chargeability.size
+    )
     readings = pd.DataFrame(
         [
             {
@@ -281,6 +329,10 @@ def test_the_dc_and_ip_pairs_see_a_pole_pole_line_from_the_top_down(monkeypatch)
     )
     record = result.metadata["depth_of_investigation"]
     assert record["basis"] == {"dc": "reference_pair", "ip": "reference_pair"}
+    # Both fits of each pair sit at the target misfit, not below it.
+    for quantity in ("dc", "ip"):
+        for fit in record[quantity]["runs"].values():
+            assert abs(fit["objective_normalised_rms"] - 1.0) <= 0.15
     mesh, active, fitted = captured["mesh"], captured["active"], captured["fitted"]
     centres = mesh.cell_centers[active]
     depth = ground - centres[:, 1]

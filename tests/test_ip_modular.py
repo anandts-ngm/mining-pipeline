@@ -261,7 +261,28 @@ def test_reference_comparison_is_unavailable_if_either_fit_fails():
     # Raw ratios 0.1 and 0.5, scaled so the bottom of the mesh reads 1.
     np.testing.assert_allclose(values, [0.2, 1.0])
     assert meta["bottom_ratio"] == pytest.approx(0.5)
+    assert meta["pair_misfit"]["comparable"]
     assert volume_fraction(values, np.ones(2, bool), [1, 9], 0.4) == pytest.approx(0.1)
+    # Two fits that end at materially different misfits, or a trade-off search that never
+    # reached the target, make no pair; both misfits are recorded either way.
+    worse = replace(
+        good,
+        model=np.array([1.2, 3.0]),
+        metadata={**good.metadata, "phi_d": 2.0 * 1.15**2, "objective_normalised_rms": 1.15},
+    )
+    values, meta = reference_pair(good, worse, 0, 2, quantity="chargeability", **column)
+    assert np.isnan(values).all() and not meta["usable"] and "1.00 and 1.15" in meta["reason"]
+    assert meta["pair_misfit"]["second_normalised_rms"] == 1.15
+    values, meta = reference_pair(
+        good,
+        replace(good, model=np.array([1.2, 3.0])),
+        0,
+        2,
+        quantity="chargeability",
+        trade_off={"reached": False},
+        **column,
+    )
+    assert not meta["usable"] and "target misfit" in meta["reason"]
 
 
 def test_huber_gradient_and_outlier_influence():

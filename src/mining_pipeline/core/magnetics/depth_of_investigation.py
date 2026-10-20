@@ -18,7 +18,12 @@ import numpy as np
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.magnetics.model_quality import doi_pair_usable
 from mining_pipeline.core.magnetics.solvers import _iterations, _scalar_inversion
-from mining_pipeline.core.reference_doi import reference_pair_index
+from mining_pipeline.core.reference_doi import (
+    PAIR_NRMS_TOLERANCE,
+    pair_misfit,
+    reference_pair_index,
+    trade_off_at_target,
+)
 from mining_pipeline.core.sensitivity_doi import doi_agreement, sensitivity_doi_index
 
 ASSESSMENT_REGION = "volume-weighted surveyed footprint within core depth; padding excluded"
@@ -53,6 +58,9 @@ def estimate_scalar_doi(mesh, active, prepared, *, settings, lower, upper, footp
     if not settings.reference_pair_requested:
         return {}, {**metadata, "status": "NOT_REQUESTED"}
     diagnostics: dict = {}
+    # Twice a production fit's budget: at a fixed trade-off the bounded fit's misfit creeps
+    # (``solvers._scalar_fit``), and on Skarn MAG_B01 most fits near the target still moved by
+    # over 0.1 % an iteration after 25.
     smooth = functools.partial(
         _doi_smooth_run,
         mesh,
@@ -60,37 +68,75 @@ def estimate_scalar_doi(mesh, active, prepared, *, settings, lower, upper, footp
         prepared,
         settings=settings,
         count=int(active.sum()),
-        iterations=max(20, _iterations(settings, 8)),
+        iterations=max(50, 2 * _iterations(settings, 8)),
         lower=lower,
         upper=upper,
     )
-    # The zero-reference fit is cooled to the target misfit; both fits of the pair then
-    # converge from its model at the trade-off it reached, so they differ only in their
-    # reference (``core/reference_doi.py``).
+    # Each fit of the pair converges at the trade-off that puts it at the target misfit; the
+    # zero-reference fit starts from a cooled fit, the other from it (``core/reference_doi.py``).
+    observations = len(prepared["observed"])
     cooled_diagnostics: dict = {}
     cooled = smooth(0.0, diagnostics=cooled_diagnostics)
-    reference = _doi_reference(cooled, settings)
     metadata["smooth_pair_convergence"] = diagnostics
-    metadata["trade_off_fit"] = cooled_diagnostics
-    if reference is None:
-        metadata["reason"] = "The smooth model provides no finite nonzero reference scale."
-        return {}, metadata
     cooled_run = cooled_diagnostics["reference_0"]
-    if not doi_pair_usable({"cooled": cooled_run, "same": cooled_run}, len(prepared["observed"])):
+    metadata["trade_off"] = {
+        "cooled": {key: cooled_run.get(key) for key in ("beta", "iterations", "phi_d")}
+    }
+    if not doi_pair_usable({"cooled": cooled_run, "same": cooled_run}, observations):
         metadata["reason"] = (
             "The smooth fit that sets the pair's trade-off did not reach the target misfit "
             "within its iterations; no DOI field is published."
         )
         return {}, metadata
-    beta = cooled_run.get("beta")
-    first = smooth(0.0, diagnostics=diagnostics, beta=beta, initial=cooled)
-    second = smooth(reference, diagnostics=diagnostics, beta=beta, initial=cooled)
+
+    def at_target(doi_reference, beta, initial):
+        def converge(trial, model):
+            run: dict = {}
+            fitted = smooth(doi_reference, diagnostics=run, beta=trial, initial=model)
+            record = run[f"reference_{doi_reference:g}"]
+            settled = not record.get("iteration_limit_reached", False)
+            return (record, fitted), record.get("phi_d", np.nan), fitted, settled
+
+        return trade_off_at_target(converge, beta, initial, target_phi=observations)
+
+    first_beta, fitted, search = at_target(0.0, cooled_run.get("beta"), cooled)
+    metadata["trade_off"]["first"] = {"beta": first_beta, **search}
+    if not search["reached"] or fitted is None:
+        metadata["reason"] = (
+            "No trade-off brought the converged zero-reference fit to the target misfit; no DOI "
+            "field is published."
+        )
+        return {}, metadata
+    diagnostics["reference_0"], first = fitted
+    reference = _doi_reference(first, settings)
+    if reference is None:
+        metadata["reason"] = "The smooth model provides no finite nonzero reference scale."
+        return {}, metadata
     metadata["reference_models_si"] = [0.0, reference]
-    metadata["trade_off_beta"] = beta
-    if not doi_pair_usable(diagnostics, len(prepared["observed"]), budget_fails=False):
+    second_beta, fitted, search = at_target(reference, first_beta, first)
+    metadata["trade_off"]["second"] = {"beta": second_beta, **search}
+    if not search["reached"] or fitted is None:
+        metadata["reason"] = (
+            "No trade-off brought the converged reference fit to the target misfit; no DOI "
+            "field is published."
+        )
+        return {}, metadata
+    diagnostics[f"reference_{reference:g}"], second = fitted
+    nrms = [
+        float(np.sqrt(max(float(run.get("phi_d") or np.nan), 0.0) / observations))
+        for run in diagnostics.values()
+    ]
+    metadata["pair_misfit"] = pair_misfit(*nrms)
+    if not doi_pair_usable(diagnostics, observations):
         metadata["reason"] = (
             "The reference pair did not both fit the assigned uncertainties within NRMS 1.2 "
             "without exhausting the iteration budget; no DOI field is published."
+        )
+        return {}, metadata
+    if not metadata["pair_misfit"]["comparable"]:
+        metadata["reason"] = (
+            f"The two reference fits end at normalised misfits {nrms[0]:.2f} and {nrms[1]:.2f}, "
+            f"more than {PAIR_NRMS_TOLERANCE} apart; no DOI field is published."
         )
         return {}, metadata
     depths, core = assessment_region(
@@ -127,9 +173,9 @@ def estimate_scalar_doi(mesh, active, prepared, *, settings, lower, upper, footp
         {
             "status": "ESTIMATED",
             "method": (
-                "Two smooth scalar reference models without sensitivity weighting at one "
-                "trade-off, scaled to 1 at the bottom of the mesh and enveloped down each "
-                "column (Oldenburg & Li 1999)"
+                "Two smooth scalar reference models without sensitivity weighting, each "
+                "converged at the target misfit, scaled to 1 at the bottom of the mesh and "
+                "enveloped down each column (Oldenburg & Li 1999)"
             ),
             "reference_basis": "configured"
             if settings.doi_reference_susceptibility_si is not None

@@ -57,14 +57,11 @@ def doi_pair_usable(
     observations: int,
     *,
     maximum_nrms: float = MAXIMUM_NRMS,
-    budget_fails: bool = True,
 ) -> bool:
-    """Whether both fits of a reference pair fit their data.
+    """Whether both fits of a reference pair fit their data without exhausting their budget.
 
-    A fit cooled to the target misfit that exhausted its iterations never reached it. A pair
-    converging at a fixed trade-off (``budget_fails=False``) may stop at its budget while its
-    objective still creeps; the bottom-of-mesh scaling absorbs a reference not yet fully reached
-    there, and refuses the pair where it was not reached at all.
+    A fit cooled to the target misfit that exhausted its iterations never reached it, and a fit
+    at a fixed trade-off that exhausted them never settled at the misfit that trade-off gives.
     """
 
     if len(diagnostics) != 2 or observations < 1:
@@ -76,7 +73,7 @@ def doi_pair_usable(
             or not np.isfinite(phi_d)
             or phi_d < 0
             or np.sqrt(phi_d / observations) > maximum_nrms
-            or (budget_fails and run.get("iteration_limit_reached", True))
+            or run.get("iteration_limit_reached", True)
         ):
             return False
     return True

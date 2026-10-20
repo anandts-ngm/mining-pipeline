@@ -10,6 +10,7 @@ from mining_pipeline.core.magnetics import constraints, units
 from mining_pipeline.core.magnetics import depth_of_investigation as doi
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
 from mining_pipeline.core.magnetics.model_quality import doi_pair_usable, fit_quality
+from mining_pipeline.core.reference_doi import TRADE_OFF_FITS
 
 
 @pytest.mark.parametrize(
@@ -92,10 +93,6 @@ def test_doi_pair_requires_both_fits_and_unexhausted_budgets():
     assert not doi_pair_usable({"a": good, "b": {**good, "phi_d": 2000.0}}, 100)
     assert not doi_pair_usable({"a": good, "b": {**good, "iteration_limit_reached": True}}, 100)
     assert not doi_pair_usable({"a": good}, 100)
-    # A pair converging at a fixed trade-off may stop at its budget while it still fits.
-    assert doi_pair_usable(
-        {"a": good, "b": {**good, "iteration_limit_reached": True}}, 100, budget_fails=False
-    )
 
 
 @pytest.mark.parametrize(("phi_d", "stopped", "beta"), [(200.0, False, 5.0), (105.0, True, 10.0)])
@@ -131,7 +128,7 @@ def test_doi_weights_octree_cell_volume_and_includes_last_depth_bin():
     assert result["doi_depth_m"] == 20.0
 
 
-@pytest.mark.parametrize("underfit", [False, True])
+@pytest.mark.parametrize("underfit", [None, "cooled", "reference"])
 def test_scalar_doi_excludes_padding_and_withholds_an_underfit_pair(monkeypatch, underfit):
     from shapely.geometry import box
 
@@ -139,8 +136,9 @@ def test_scalar_doi_excludes_padding_and_withholds_an_underfit_pair(monkeypatch,
 
     def smooth(mesh, active, prepared, reference, *, diagnostics, beta=None, **kwargs):
         runs.append((reference, beta))
+        misfit = underfit == "cooled" or (underfit == "reference" and reference > 0)
         diagnostics[f"reference_{reference:g}"] = {
-            "phi_d": 100.0 if underfit else 4.0,
+            "phi_d": 100.0 if misfit else 4.0,
             "iteration_limit_reached": False,
             "beta": 3.0,
         }
@@ -166,18 +164,46 @@ def test_scalar_doi_excludes_padding_and_withholds_an_underfit_pair(monkeypatch,
         footprint=box(-10.0, -10.0, 10.0, 10.0),
         core_depth_m=20.0,
     )
-    if underfit:
+    if underfit == "cooled":
         # A trade-off that never fitted the data makes no pair, so the pair is not run.
         assert runs == [(0.0, None)]
         assert fields == {} and metadata["status"] == "NOT_ESTIMATED"
+    elif underfit == "reference":
+        # The reference fit spends every trial trade-off without reaching the target misfit.
+        assert len(metadata["trade_off"]["second"]["fits"]) == TRADE_OFF_FITS
+        assert fields == {} and metadata["status"] == "NOT_ESTIMATED"
+        assert "converged reference fit" in metadata["reason"]
     else:
-        # The zero-reference fit is cooled, then both fits converge at the trade-off it reached.
-        assert runs == [(0.0, None), (0.0, 3.0), (0.01, 3.0)]
+        # The zero-reference fit is cooled; each fit then converges at the trade-off that puts
+        # it at the target misfit, which these stand-in fits reach at the first one tried.
+        assert runs == [(0.0, None), (0.0, pytest.approx(3.0)), (0.01, pytest.approx(3.0))]
         assert metadata["bottom_ratio"] == pytest.approx(1.0)
         assert fields["doi_index"].tolist() == pytest.approx([0.0, 0.3, 1.0, 1.0])
         # Only the core counts: half its volume is constrained, and constraint is lost at 10 m.
         assert metadata["constrained_fraction"] == pytest.approx(0.5)
         assert metadata["doi_depth_m"] == 10.0
+
+
+def test_a_fixed_trade_off_fit_stops_only_once_its_data_misfit_settles():
+    from mining_pipeline.core.magnetics.regularization import ObjectiveSettled
+
+    problem = SimpleNamespace(beta=1.0, phi_d=0.0, phi_m=0.0, opt=SimpleNamespace())
+    directive = ObjectiveSettled()
+    directive._inversion = SimpleNamespace(invProb=problem)
+    directive.initialize()
+    stops = []
+    # The regularisation is most of the objective: the objective changes by under 0.1 % while
+    # the data misfit swings by a third, and only the last two iterations settle both.
+    for phi_d, phi_m in (
+        (4400.0, 450000.0),
+        (6100.0, 448000.0),
+        (3900.0, 450100.0),
+        (3910.0, 450050.0),
+    ):
+        problem.phi_d, problem.phi_m, problem.opt.stopNextIteration = phi_d, phi_m, False
+        directive.endIter()
+        stops.append(problem.opt.stopNextIteration)
+    assert stops == [False, False, False, True]
 
 
 def _block_record(**overrides):

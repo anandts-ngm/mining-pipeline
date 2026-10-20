@@ -12,12 +12,19 @@ production fits are not built that way:
   data's own, so where the data are blind the reference is as weak as the data and the pair
   never falls back to it. On a synthetic drone survey the weighted pair called 9 % of the top
   50 m constrained and 55 % at 200-250 m.
-- **One trade-off.** Cooled separately, the two fits stop at trade-offs up to a cooling step
-  apart, and their difference then mixes a change of smoothness into what the index attributes
-  to the data. The zero- or low-reference fit is cooled to the target misfit, and both fits
-  then converge from its model at the trade-off it reached
-  (``regularization.ObjectiveSettled``). They may stop at their iteration budget while the
-  objective still creeps; the scaling below absorbs a reference not yet fully reached at depth.
+- **Both fits converged at the target misfit.** Oldenburg & Li compare two fits that each
+  reproduce the data to the target misfit. A fit cooled to the target stops as soon as its
+  misfit first drops below it, before its model has settled, and the trade-off it stops at is
+  too small: converged there, a fit overfits (the ZN-L5 DC pair ended at normalised misfits
+  0.42 and 0.33), and the two fits of a pair overfit by different amounts, so their difference
+  is largest where the data are most sensitive and the shallow ground reads as unconstrained.
+  Each fit therefore converges at a fixed trade-off (``regularization.ObjectiveSettled``, which
+  waits for the data misfit as well as the objective to settle) that is moved until the
+  converged fit sits at the target misfit (:func:`trade_off_at_target`), separately for each
+  fit, since the reference changes the misfit a trade-off converges to. A fit stopped by its
+  iteration budget has not settled and cannot end that search. A fit that never reaches the
+  target, or a pair whose two fits end more than ``PAIR_NRMS_TOLERANCE`` apart in normalised
+  misfit (:func:`pair_misfit`), makes no index.
 - **Scaled to the bottom of the mesh** (Oldenburg & Li's equations 6 and 7). The ratio at the
   bottom of the mesh under the survey, ``R_b``, is where the reference must have taken over.
   Below 0.2 the reference did not hold there and the pair says nothing; otherwise the index is
@@ -37,12 +44,113 @@ import numpy as np
 
 __all__ = [
     "BOTTOM_RATIO_MINIMUM",
+    "PAIR_NRMS_TOLERANCE",
+    "TARGET_NRMS_TOLERANCE",
+    "TRADE_OFF_FITS",
     "depth_envelope",
+    "pair_misfit",
     "reference_pair_index",
+    "trade_off_at_target",
 ]
 
 #: Oldenburg & Li's test that the reference model still governs the bottom of the mesh.
 BOTTOM_RATIO_MINIMUM = 0.2
+#: How close to 1 the converged smooth fit's normalised misfit must come for its trade-off to
+#: be the pair's.
+TARGET_NRMS_TOLERANCE = 0.05
+#: Largest difference in normalised misfit between the two fits of a usable pair.
+PAIR_NRMS_TOLERANCE = 0.1
+#: Converged fits the trade-off search may spend before it gives up.
+TRADE_OFF_FITS = 8
+
+
+def trade_off_at_target(
+    converge,
+    beta: float,
+    initial,
+    *,
+    target_phi: float,
+    tolerance: float = TARGET_NRMS_TOLERANCE,
+    max_fits: int = TRADE_OFF_FITS,
+):
+    """The trade-off at which the converged smooth fit sits at the target misfit.
+
+    ``beta`` and ``initial`` come from a fit cooled to the target misfit. That fit stops as
+    soon as its misfit first drops below the target, before its model has converged, so the
+    same trade-off converged gives a misfit well under the target: on ZN-L5 the cooled DC fit
+    stopped at NRMS 0.87 and converged at its trade-off at 0.42. ``converge(beta, initial)``
+    converges one fit at a fixed trade-off from the model ``initial`` and returns
+    ``(fit, phi_d, model, settled)``; a fit that stopped at its iteration budget is not
+    settled, and its misfit guides the search but cannot end it.
+
+    The search moves the trade-off in log space along the slope of log misfit against log
+    trade-off between its last two fits until it has fits on both sides of the target, then
+    interpolates between the closest of them, and stops when the normalised misfit is within
+    ``tolerance`` of 1. Returns ``(beta, fit, record)``; the record says whether the target was
+    reached and lists every fit, and without the target it names the closest fit.
+    """
+
+    history: list[dict] = []
+    below = above = None  # (log beta, log nrms) of the closest fits each side of the target
+    previous = None
+    log_beta = math.log(beta)
+    best = None
+    for _ in range(max_fits):
+        fit, phi, model, settled = converge(math.exp(log_beta), initial)
+        nrms = math.sqrt(max(float(phi), 0.0) / float(target_phi))
+        history.append(
+            {"beta": math.exp(log_beta), "normalised_rms": nrms, "settled": bool(settled)}
+        )
+        if not math.isfinite(nrms) or nrms <= 0.0:
+            break
+        if best is None or abs(math.log(nrms)) < abs(math.log(best[2])):
+            best = (math.exp(log_beta), fit, nrms)
+        if settled and abs(nrms - 1.0) <= tolerance:
+            return math.exp(log_beta), fit, {"reached": True, "fits": history}
+        initial = model
+        point = (log_beta, math.log(nrms))
+        if point[1] < 0 and (below is None or point[0] > below[0]):
+            below = point
+        if point[1] > 0 and (above is None or point[0] < above[0]):
+            above = point
+        if below is not None and above is not None:
+            # Interpolation on a curved misfit can creep along one end of the bracket, so the
+            # next fit stays at least a tenth of the bracket away from either end.
+            fraction = min(max(-below[1] / (above[1] - below[1]), 0.1), 0.9)
+            log_beta = below[0] + fraction * (above[0] - below[0])
+        else:
+            slope = 0.5
+            if previous is not None and previous[0] != point[0]:
+                slope = (point[1] - previous[1]) / (point[0] - previous[0])
+            # Overfitting fits sit on a nearly flat stretch of the misfit (on the Zuun DC lines
+            # it rose by under 0.15 in log misfit per unit of log trade-off), so a shallow
+            # slope is followed with a long step, and a slope that two noisy fits make
+            # implausible is clipped. No step leaves the last trade-off by more than a factor
+            # of 100.
+            slope = min(max(slope, 0.05), 2.0)
+            log_beta = point[0] + min(max(-point[1] / slope, -math.log(100.0)), math.log(100.0))
+        previous = point
+    if best is None:
+        return beta, None, {"reached": False, "fits": history}
+    return best[0], best[1], {"reached": False, "fits": history}
+
+
+def pair_misfit(first_nrms: float, second_nrms: float) -> dict:
+    """Both fits' final normalised misfits and whether they are close enough to compare.
+
+    Oldenburg & Li compare two fits that sit at the same misfit. Where the two differ by more
+    than ``PAIR_NRMS_TOLERANCE``, part of their model difference is fit, not reference, and
+    lands where the data are most sensitive.
+    """
+
+    difference = abs(float(first_nrms) - float(second_nrms))
+    return {
+        "first_normalised_rms": float(first_nrms),
+        "second_normalised_rms": float(second_nrms),
+        "difference": difference,
+        "tolerance": PAIR_NRMS_TOLERANCE,
+        "comparable": bool(math.isfinite(difference) and difference <= PAIR_NRMS_TOLERANCE),
+    }
 
 
 def reference_pair_index(

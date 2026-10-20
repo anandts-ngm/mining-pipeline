@@ -296,7 +296,10 @@ def _scalar_fit(
     irls = _irls_iterations(settings, 2) if irls_iterations is None else int(irls_iterations)
     history = directives.SaveOutputEveryIteration(on_disk=False)
     if beta is not None:
-        schedule = [ObjectiveSettled()]
+        # A bounded magnetic fit at a fixed trade-off creeps: the Skarn MAG_B01 zero-reference
+        # fit's misfit fell from NRMS 1.00 to 0.76 over 116 iterations by changes of about
+        # 0.25 % each, which a 1 % test stops at once.
+        schedule = [ObjectiveSettled(misfit_change=1e-3)]
     elif irls > 0:
         schedule = [TargetMisfitIRLS(max_irls_iterations=irls, f_min_change=1e-3)]
     else:

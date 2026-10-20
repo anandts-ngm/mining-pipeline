@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.reference_doi import TRADE_OFF_FITS, trade_off_at_target
 from mining_pipeline.core.sensitivity_doi import sensitivity_doi_index
 
 from .depth_of_investigation import DoiGeometry, reference_pair
@@ -56,20 +57,47 @@ class ElectricalModels:
 
 
 def _reference_pair(run, first, second):
-    """The two reference fits at one trade-off, so they differ only in their reference.
+    """The two reference fits, each converged at the trade-off that puts it at the target misfit.
 
-    The first fit cools its trade-off to the target misfit; both fits then converge from its
-    model at the trade-off it stopped at (``core/reference_doi.py`` explains why). Returns the
-    two fits and the cooled fit's record. ``run(value, stage, **options)`` runs one fit.
+    The first fit cools its trade-off to the target misfit; its trade-off is then moved until
+    the converged fit sits at the target. The second fit starts from that model and trade-off
+    and is moved the same way (``core/reference_doi.py`` explains why). Returns the two fits
+    and the record of how each trade-off was found. ``run(value, stage, **options)`` runs one
+    fit.
     """
 
     (first_stage, first_value), (second_stage, second_value) = first, second
     cooled = run(first_value, first_stage + "_cooled")
-    beta = cooled.metadata["beta"]
+    target = cooled.metadata["target_phi_d"]
+
+    def at_target(value, stage, beta, initial):
+        steps = iter(range(1, TRADE_OFF_FITS + 1))
+
+        def converge(trial, model):
+            fit = run(value, f"{stage}_trade_off_{next(steps)}", beta=trial, initial=model)
+            settled = not fit.metadata.get("iteration_limit_reached", False)
+            return fit, fit.metadata["phi_d"], fit.model, settled
+
+        return trade_off_at_target(converge, beta, initial, target_phi=target)
+
+    first_beta, first_fit, first_search = at_target(
+        first_value, first_stage, cooled.metadata["beta"], cooled.model
+    )
+    first_fit = first_fit if first_fit is not None else cooled
+    second_beta, second_fit, second_search = at_target(
+        second_value, second_stage, first_beta, first_fit.model
+    )
+    if second_fit is None:
+        second_fit = run(second_value, second_stage, beta=first_beta, initial=first_fit.model)
     return (
-        run(first_value, first_stage, beta=beta, initial=cooled.model),
-        run(second_value, second_stage, beta=beta, initial=cooled.model),
-        cooled.metadata,
+        first_fit,
+        second_fit,
+        {
+            "cooled": {key: cooled.metadata.get(key) for key in ("status", "beta", "iterations")},
+            "reached": bool(first_search["reached"] and second_search["reached"]),
+            "first": {"beta": first_beta, **first_search},
+            "second": {"beta": second_beta, **second_search},
+        },
     )
 
 

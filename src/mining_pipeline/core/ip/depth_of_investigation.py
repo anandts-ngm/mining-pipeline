@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from mining_pipeline.core.reference_doi import reference_pair_index
+from mining_pipeline.core.reference_doi import pair_misfit, reference_pair_index
 
 
 @dataclass(frozen=True)
@@ -47,8 +47,9 @@ def reference_pair(
 ):
     """The reference-model DOI of one quantity and its record.
 
-    ``trade_off`` is the record of the fit cooled to the target misfit whose trade-off both
-    fits of the pair converged at; a trade-off that never fitted the data makes no pair.
+    ``trade_off`` records how each fit's trade-off was searched for: a fit whose converged
+    misfit no trade-off brought to the target, or two fits that end at materially different
+    misfits, make no pair.
     """
 
     difference = abs(float(reference_high) - float(reference_low))
@@ -56,12 +57,16 @@ def reference_pair(
         r.metadata["status"] == "FIT_TARGET_REACHED" for r in (low, high)
     )
     reason = None
-    if trade_off is not None and trade_off.get("status") != "FIT_TARGET_REACHED":
+    if trade_off is not None and not trade_off.get("reached"):
         usable = False
-        reason = "the fit that set the pair's trade-off did not reach the target misfit"
-    if usable:
-        phi = [r.metadata["phi_d"] / r.metadata["target_phi_d"] for r in (low, high)]
-        usable = abs(phi[0] - phi[1]) <= 0.75
+        reason = "no trade-off brought the converged smooth fit to the target misfit"
+    misfit = pair_misfit(*(_objective_nrms(fit.metadata) for fit in (low, high)))
+    if usable and not misfit["comparable"]:
+        usable = False
+        reason = (
+            f"the two fits end at normalised misfits {misfit['first_normalised_rms']:.2f} and "
+            f"{misfit['second_normalised_rms']:.2f}, more than {misfit['tolerance']} apart"
+        )
     values = np.full_like(low.model, np.nan)
     index_record: dict = {}
     if usable:
@@ -81,19 +86,27 @@ def reference_pair(
         "quantity": quantity,
         "usable": bool(usable),
         "method": (
-            "Two smooth reference inversions without sensitivity weighting at one trade-off; "
-            "absolute model difference over reference difference, scaled to 1 at the bottom of "
-            "the mesh and enveloped down each column (Oldenburg & Li 1999)."
+            "Two smooth reference inversions without sensitivity weighting, each converged at "
+            "the target misfit; absolute model difference over reference difference, scaled to "
+            "1 at the bottom of the mesh and enveloped down each column (Oldenburg & Li 1999)."
         ),
         "reference_low": float(reference_low),
         "reference_high": float(reference_high),
         "runs": {"low": low.metadata, "high": high.metadata},
-        "trade_off_beta": None if trade_off is None else trade_off.get("beta"),
+        "pair_misfit": misfit,
+        "trade_off": trade_off,
         **({"reason": reason} if reason else {}),
         "limitation": "Reference-model dependence is not a resolution estimate or posterior uncertainty. IP DOI is conditional on the recovered conductivity.",
         **{key: value for key, value in index_record.items() if key != "usable"},
     }
     return values, record
+
+
+def _objective_nrms(metadata) -> float:
+    recorded = metadata.get("objective_normalised_rms")
+    if recorded is not None:
+        return float(recorded)
+    return float(np.sqrt(metadata["phi_d"] / metadata["target_phi_d"]))
 
 
 def volume_fraction(index, mask, volumes, threshold):
