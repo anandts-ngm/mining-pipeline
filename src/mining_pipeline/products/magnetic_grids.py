@@ -10,9 +10,7 @@ derives nothing.
 from __future__ import annotations
 
 import json
-import math
 import re
-import textwrap
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -26,20 +24,20 @@ from mining_pipeline.core.magnetics.interpretation import (
     GridProduct,
     grid_product,
 )
-from mining_pipeline.products import color_ramps, pdf_map
+from mining_pipeline.products import color_ramps, map_sheets
+from mining_pipeline.products.map_sheets import (
+    BACKGROUND,
+    BOUNDARY_COLOUR,
+    SHEET_DPI,
+    SHEET_SIZE_IN,
+)
 
-#: A4 landscape at 200 dots per inch.
-SHEET_SIZE_IN = (11.69, 8.27)
-SHEET_DPI = 200
 #: The footer's reading of the campaign status, which the run's own status word would not give.
 SHEET_STATUS = {
     "PRODUCTION": "Production campaign grids; magnetic interpretation remains non-unique.",
 }
 SHEET_FOOTER = "Provisional, non-scoring magnetic interpretation."
-BOUNDARY_COLOUR = "#bf0d0d"
 COVERAGE_COLOUR = "#1f2a5a"
-#: The map panel's background where a grid has no value, as on the PDF map sheets.
-BACKGROUND = "#f7f7f7"
 
 _FILE_NAME = re.compile(r"_(upward_\d+m)_v01\.tif$")
 
@@ -385,16 +383,18 @@ def _render_sheet(
         zorder=1,
     )
     for geometry in boundary:
-        _draw_outline(axes, geometry, colour=BOUNDARY_COLOUR, width=1.3, dashes=(5, 3))
+        map_sheets.draw_outline(axes, geometry, colour=BOUNDARY_COLOUR, width=1.3, dashes=(5, 3))
     # Only the outer edge: a flown block's coverage is a strip per line, and outlining every
     # strip would bury the grid it frames.
-    _draw_outline(axes, _exterior(scope.outline), colour=COVERAGE_COLOUR, width=0.9)
+    map_sheets.draw_outline(
+        axes, map_sheets.exterior(scope.outline), colour=COVERAGE_COLOUR, width=0.9
+    )
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
     axes.set_aspect("equal", adjustable="box", anchor="C")
-    _graticule(axes, frame, epsg)
-    _scale_bar(axes, frame)
-    _north_arrow(figure)
+    map_sheets.graticule(axes, frame, epsg)
+    map_sheets.scale_bar(axes, frame)
+    map_sheets.north_arrow(figure)
 
     _colour_bar(figure, colour_scale, product)
     figure.legend(
@@ -415,195 +415,32 @@ def _render_sheet(
     # About 58 characters of the sheet font at 7 pt span the column from x=0.71 to the page
     # edge; line identifiers and figures are wider than average text, and a wider wrap ran
     # them off the sheet.
-    _wrapped(figure, notes, x=0.71, y=0.335, width=58, bottom=0.075, size=7)
+    map_sheets.wrapped(figure, notes, x=0.71, y=0.335, width=58, bottom=0.075, size=7)
     figure.text(0.04, 0.035, footer, fontsize=7.5, color="#333333")
     figure.text(0.96, 0.035, status_note, fontsize=7.5, color="#333333", ha="right")
     destination.unlink(missing_ok=True)
     figure.savefig(destination, dpi=SHEET_DPI, facecolor="white")
 
 
-def _exterior(geometry):
-    """``geometry`` with its holes closed, so only its outer edge is drawn."""
-
-    from shapely.geometry import MultiPolygon, Polygon
-
-    if isinstance(geometry, Polygon):
-        return Polygon(geometry.exterior)
-    if isinstance(geometry, MultiPolygon):
-        return MultiPolygon([Polygon(part.exterior) for part in geometry.geoms])
-    return geometry
-
-
-def _draw_outline(axes, geometry, *, colour: str, width: float, dashes=None) -> None:
-    from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon
-
-    if geometry is None or geometry.is_empty:
-        return
-    if isinstance(geometry, Polygon):
-        rings = [geometry.exterior, *geometry.interiors]
-    elif isinstance(geometry, MultiPolygon):
-        rings = [ring for part in geometry.geoms for ring in (part.exterior, *part.interiors)]
-    elif isinstance(geometry, LineString):
-        rings = [geometry]
-    elif isinstance(geometry, MultiLineString):
-        rings = list(geometry.geoms)
-    else:
-        return
-    for ring in rings:
-        x, y = ring.xy
-        line = axes.plot(x, y, color=colour, lw=width, zorder=3)[0]
-        if dashes is not None:
-            line.set_dashes(dashes)
-
-
-def _graticule(axes, frame, epsg: int) -> None:
-    """Grid lines and coordinate labels at the interval the PDF map sheets use."""
-
-    interval = pdf_map.nice_distance(max(frame[1] - frame[0], frame[3] - frame[2]) / 6)
-    eastings = np.arange(math.ceil(frame[0] / interval), math.floor(frame[1] / interval) + 1)
-    northings = np.arange(math.ceil(frame[2] / interval), math.floor(frame[3] / interval) + 1)
-    axes.set_xticks(eastings * interval, [f"{value * interval:.0f} E" for value in eastings])
-    axes.set_yticks(northings * interval, [f"{value * interval:.0f} N" for value in northings])
-    axes.tick_params(labelsize=7, length=3)
-    for label in axes.get_yticklabels():
-        label.set_rotation(90)
-        label.set_verticalalignment("center")
-    axes.grid(color="#9a9a9a", lw=0.35, alpha=0.6, zorder=2)
-    axes.set_axisbelow(False)
-    axes.set_xlabel(f"Easting (m), EPSG:{epsg}", fontsize=7.5)
-    axes.set_ylabel("Northing (m)", fontsize=7.5)
-
-
-def _scale_bar(axes, frame) -> None:
-    from matplotlib.patches import Rectangle
-
-    span = max(frame[1] - frame[0], frame[3] - frame[2])
-    distance = pdf_map.nice_distance(span / 5)
-    x0 = frame[0] + (frame[1] - frame[0]) * 0.04
-    y0 = frame[2] + (frame[3] - frame[2]) * 0.04
-    height = span * 0.008
-    axes.add_patch(
-        Rectangle(
-            (x0 - span * 0.01, y0 - span * 0.022),
-            distance + span * 0.05,
-            height + span * 0.04,
-            facecolor="white",
-            alpha=0.8,
-            edgecolor="none",
-            zorder=4,
-        )
-    )
-    for index in range(4):
-        axes.add_patch(
-            Rectangle(
-                (x0 + index * distance / 4, y0),
-                distance / 4,
-                height,
-                facecolor="black" if index % 2 == 0 else "white",
-                edgecolor="black",
-                lw=0.6,
-                zorder=5,
-            )
-        )
-    for offset, text in ((0.0, "0"), (distance, pdf_map.format_distance(distance))):
-        axes.text(x0 + offset, y0 - span * 0.004, text, fontsize=7, ha="center", va="top", zorder=5)
-
-
-def _north_arrow(figure) -> None:
-    """A grid-north arrow in the side panel, clear of the data it would otherwise cover."""
-
-    from matplotlib.patches import Polygon
-
-    x, y, height = 0.935, 0.375, 0.07
-    half_width = height * 0.3 * SHEET_SIZE_IN[1] / SHEET_SIZE_IN[0]
-    figure.add_artist(
-        Polygon(
-            [(x, y + height), (x - half_width, y), (x, y + height * 0.25), (x + half_width, y)],
-            closed=True,
-            transform=figure.transFigure,
-            facecolor="black",
-            edgecolor="black",
-            lw=0.6,
-        )
-    )
-    figure.text(x, y + height * 1.08, "N", ha="center", va="bottom", fontsize=12, weight="bold")
-    figure.text(x, y - 0.008, "grid north", ha="center", va="top", fontsize=6.5)
-
-
 def _colour_bar(figure, colour_scale: color_ramps.ColorScale, product: GridProduct) -> None:
     """The ramp exactly as the map was coloured, labelled in the product's unit."""
 
-    from matplotlib.ticker import MaxNLocator
-
-    bar = figure.add_axes((0.715, 0.48, 0.028, 0.38))
-    ramp = np.linspace(colour_scale.minimum, colour_scale.maximum, 257)[::-1, None]
-    bar.imshow(
-        color_ramps.colourize(ramp, colour_scale),
-        extent=(0.0, 1.0, colour_scale.minimum, colour_scale.maximum),
-        origin="upper",
-        aspect="auto",
-        interpolation="nearest",
+    map_sheets.ramp_bar(
+        figure,
+        colour_scale,
+        (0.715, 0.48, 0.028, 0.38),
+        title=f"{product.title} ({product.unit})",
     )
-    bar.set_xticks([])
-    bar.yaxis.tick_right()
-    bar.yaxis.set_label_position("right")
-    bar.yaxis.set_major_locator(
-        MaxNLocator(nbins=8, symmetric=colour_scale.normalization == "symmetric")
-    )
-    bar.set_ylim(colour_scale.minimum, colour_scale.maximum)
-    centre = colour_scale.center
-    if centre is not None:
-        bar.axhline(centre, color="black", lw=0.8)
-    bar.tick_params(labelsize=7.5)
-    bar.set_title(f"{product.title} ({product.unit})", fontsize=8.5, loc="left", pad=8)
-    source = (
-        f"Cells drawn: {colour_scale.finite_count:,}; values "
-        f"{_format(colour_scale.source_minimum)} to {_format(colour_scale.source_maximum)} "
-        f"{product.unit}"
-    )
+    low = map_sheets.format_value(colour_scale.source_minimum)
+    high = map_sheets.format_value(colour_scale.source_maximum)
+    source = f"Cells drawn: {colour_scale.finite_count:,}; values {low} to {high} {product.unit}"
     stretch = f"Stretch: {colour_scale.limits_basis}."
     palette = f"Colours: {colour_description(product.name)}."
     notes = [stretch, palette, source]
+    centre = colour_scale.center
     if centre is not None:
-        notes.insert(0, f"Centred on median {_format(centre)} {product.unit} (line on the bar).")
-    _wrapped(figure, notes, x=0.805, y=0.86, width=30, bottom=0.48, size=7)
-
-
-def _format(value) -> str:
-    if value is None or not math.isfinite(float(value)):
-        return "n/a"
-    magnitude = abs(float(value))
-    if magnitude >= 100:
-        return f"{float(value):,.0f}"
-    if magnitude >= 1:
-        return f"{float(value):.2f}"
-    return f"{float(value):.3g}"
-
-
-def _wrapped(
-    figure, notes, *, x: float, y: float, width: int, bottom: float, size: float = 7.5
-) -> None:
-    """Notes from ``y`` down to ``bottom``, wrapped to ``width`` characters at ``size``.
-
-    Notes that would run past ``bottom`` are set smaller, with proportionally more characters
-    to a line so the column keeps its width, as the PDF figure notes are. A caveat then stays
-    whole on the sheet; only what does not fit at the smallest size is cut, and the cut is
-    marked.
-    """
-
-    for scale in (1.0, 0.92, 0.85, 0.78):
-        step = size * scale * 1.45 / (SHEET_SIZE_IN[1] * 72)
-        # Each line with the height it takes: half a line more after the end of every note.
-        lines = [
-            (line, step * (1.5 if index == len(block) - 1 else 1.0))
-            for block in (textwrap.wrap(str(note), round(width / scale)) for note in notes)
-            for index, line in enumerate(block)
-        ]
-        if y - sum(height for _line, height in lines) + step * 0.5 >= bottom:
-            break
-    for position, (line, height) in enumerate(lines):
-        if y - step < bottom:
-            break
-        cut = position + 1 < len(lines) and y - step - height < bottom
-        figure.text(x, y, "..." if cut else line, fontsize=size * scale, va="top", color="#222222")
-        y -= height
+        notes.insert(
+            0,
+            f"Centred on median {map_sheets.format_value(centre)} {product.unit} (line on the bar).",
+        )
+    map_sheets.wrapped(figure, notes, x=0.805, y=0.86, width=30, bottom=0.48, size=7)

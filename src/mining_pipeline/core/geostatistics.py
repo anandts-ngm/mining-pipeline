@@ -261,12 +261,15 @@ def fit_variogram(
     kind: Kind = "spherical",
     nugget_floor: float = 0.0,
     minimum_pairs: int = 30,
+    total: float | None = None,
 ) -> CovarianceModel:
     """Cressie's weighted least squares: lags weighted by pair count over the model squared.
 
     ``nugget_floor`` holds the nugget at or above an independently measured variance, such as
     the repeat precision of the instrument, so the fit cannot claim the data are more precise
-    than their own repeats.
+    than their own repeats. A known ``total`` variance (one, for normal scores) fixes the sill
+    at ``total - nugget``, as :func:`fit_anisotropic_variogram` does, so only the nugget share
+    and the range are fitted.
     """
 
     from scipy.optimize import least_squares
@@ -280,7 +283,29 @@ def fit_variogram(
     gamma = table["gamma"].to_numpy(float)
     pairs = table["pairs"].to_numpy(float)
     floor = max(float(nugget_floor), 0.0)
-    total = max(float(np.max(gamma)), floor * 1.01, 1e-12)
+    if total is not None:
+        known = float(total)
+        if not floor < known:
+            raise ValueError("the nugget floor must lie below the known total variance")
+        ceiling = known * (1.0 - 1e-6)
+
+        def fixed(parameters):
+            nugget, range_m = parameters
+            model = CovarianceModel(kind, max(known - nugget, 0.0), range_m, nugget)
+            predicted = np.maximum(model.variogram(h), 1e-12)
+            return np.sqrt(pairs) * (gamma / predicted - 1.0)
+
+        solution = least_squares(
+            fixed,
+            x0=np.asarray([min(max(floor, 0.1 * known), ceiling * 0.999), float(np.median(h))]),
+            bounds=(
+                np.asarray([floor, float(h.min())]),
+                np.asarray([ceiling, float(h.max()) * 3.0]),
+            ),
+        )
+        nugget, range_m = (float(v) for v in solution.x)
+        return CovarianceModel(kind, max(known - nugget, 1e-12), range_m, nugget)
+    largest = max(float(np.max(gamma)), floor * 1.01, 1e-12)
 
     def residuals(parameters):
         nugget, sill, range_m = parameters
@@ -288,13 +313,15 @@ def fit_variogram(
         predicted = np.maximum(model.variogram(h), 1e-12)
         return np.sqrt(pairs) * (gamma / predicted - 1.0)
 
-    start = (max(floor, 0.1 * total), max(0.9 * total - floor, 1e-9), float(np.median(h)))
+    start = (max(floor, 0.1 * largest), max(0.9 * largest - floor, 1e-9), float(np.median(h)))
     solution = least_squares(
         residuals,
         x0=np.asarray(start),
         bounds=(
             np.asarray([floor, 0.0, float(h.min())]),
-            np.asarray([max(total * 2.0, floor * 1.01 + 1e-12), total * 4.0, float(h.max()) * 3.0]),
+            np.asarray(
+                [max(largest * 2.0, floor * 1.01 + 1e-12), largest * 4.0, float(h.max()) * 3.0]
+            ),
         ),
     )
     nugget, sill, range_m = (float(v) for v in solution.x)

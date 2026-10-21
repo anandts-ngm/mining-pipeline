@@ -135,6 +135,27 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
             "rock_classes",
         }
     ),
+    "interpretation.geochemical-zonation": frozenset(
+        {
+            "affinity",
+            "boundary",
+            "calibration",
+            "epsg",
+            "grid",
+            "hole_sources",
+            "holes",
+            "hypothesis",
+            "input_root",
+            "limits",
+            "log_classes",
+            "project",
+            "pxrf_spec",
+            "quantities",
+            "surface",
+            "terrain",
+            "trenches",
+        }
+    ),
     "interpretation.geological-mapping": frozenset(
         {
             "analysis_boundary",
@@ -452,6 +473,11 @@ class OperationPhase(Phase):
                     "mining_pipeline.core.ip.campaign",
                 ),
                 "pxrf.process": ("mining_pipeline.products.pxrf",),
+                "interpretation.geochemical-zonation": (
+                    "mining_pipeline.core.geochemistry.zonation",
+                    "mining_pipeline.core.geochemistry.zonation_sources",
+                    "mining_pipeline.products.geochemical_zonation",
+                ),
                 "terrain.process": ("mining_pipeline.products.terrain",),
                 "remote-sensing.review": ("mining_pipeline.products.qgis_project",),
             }.get(operation.id, ()),
@@ -535,10 +561,8 @@ class OperationPhase(Phase):
                 )
             return _resolve(value, native_path.parent)
 
-        if identifier == "drilling.calculate":
-            return _module("engine.workflows.drill_targeting").source_paths(
-                spec, native_path.parent
-            )
+        if identifier in {"drilling.calculate", "interpretation.geochemical-zonation"}:
+            return _module(self.operation.module).source_paths(spec, native_path.parent)
         if identifier == "interpretation.body-inventory":
             return _module("engine.workflows.body_inventory").source_paths(spec, native_path.parent)
         if identifier in {"remote-sensing.process", "terrain.process"}:
@@ -984,6 +1008,16 @@ def _execute(operation, ctx, output):
         return function(operation.source_spec, output, **params)
     if identifier in {"interpretation.geological-mapping", "interpretation.body-inventory"}:
         return function(operation.source_spec, output, **params)
+    if identifier == "interpretation.geochemical-zonation":
+        if params:
+            raise ValueError("geochemical zonation options belong in its native source_spec")
+        return function(
+            operation.source_spec,
+            output,
+            data_prefix=cfg.data_prefix,
+            project_name=cfg.project.name,
+            run_id=ctx.run_id,
+        )
     if identifier == "remote-sensing.review":
         if params:
             raise ValueError("remote-sensing.review takes its runs as inputs and no parameters")

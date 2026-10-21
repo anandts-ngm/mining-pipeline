@@ -1262,20 +1262,12 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     surface = spec.get("surface")
     if surface:
         from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import load_spec
-        from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import resolve as resolve_pxrf
+        from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import campaign_source_paths
 
         campaign_path = resolve(surface["pxrf_spec"])
         found.append(campaign_path)
         campaign = load_spec(campaign_path, input_root=resolve(surface["input_root"]))
-        for population in campaign.populations:
-            if population.id != surface["population"]:
-                continue
-            found.extend(resolve_pxrf(campaign, source.path) for source in population.sources)
-            for table in (population.control_register, population.reference_samples):
-                if table is not None:
-                    found.append(resolve_pxrf(campaign, table.path))
-        if campaign.certificates is not None:
-            found.append(resolve_pxrf(campaign, campaign.certificates.path))
+        found.extend(campaign_source_paths(campaign, {surface["population"]}))
     geophysics = spec.get("geophysics", {})
     for pattern in geophysics.get("ip", {}).get("section_models", []):
         for path in sorted(glob.glob(str(resolve(pattern)))):

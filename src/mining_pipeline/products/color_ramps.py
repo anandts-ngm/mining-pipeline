@@ -117,6 +117,10 @@ _SIGNED = frozenset(
         "local_relief",
         "topographic_position_index",
         "elevation_difference",
+        # Kriged normal scores are zero at the population's declustered median; the zonation
+        # proximity index averages them, signed so that positive reads proximal.
+        "normal_score",
+        "proximity_index",
     }
 )
 #: Magnetic fields that keep a datum: the residual after IGRF removal, its reduction to the pole
@@ -139,6 +143,11 @@ _LOG = frozenset(
         "normalized_chargeability",
         "normalized_chargeability_ms_m",
         "metal_factor",
+        # Geochemical concentrations and element ratios are skewed over decades, so equal steps
+        # of colour are equal factors of the value.
+        "concentration",
+        "concentration_ppm",
+        "element_ratio",
     }
 )
 
@@ -157,12 +166,15 @@ IP_CLASS_COLOURS = {
 
 
 #: Quantities confined to a fixed interval by their definition, displayed on that interval
-#: rather than on a stretch of their values so every sheet of one quantity reads alike. The
-#: three magnetic edge detectors: angles in degrees, and a cosine.
+#: rather than on a stretch of their values so every sheet of one quantity reads alike: the
+#: three magnetic edge detectors (angles in degrees, and a cosine), a probability and a
+#: kriging variance relative to its model's sill.
 PHYSICAL_LIMITS: dict[str, tuple[float, float]] = {
     "tilt_derivative": (-90.0, 90.0),
     "horizontal_tilt_angle": (0.0, 90.0),
     "theta_map": (0.0, 1.0),
+    "exceedance_probability": (0.0, 1.0),
+    "relative_kriging_variance": (0.0, 1.0),
 }
 PHYSICAL_LIMITS_BASIS = "fixed physical range of the quantity; outside values saturate"
 

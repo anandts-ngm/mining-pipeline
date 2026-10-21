@@ -1,0 +1,716 @@
+"""Metal zonation surfaces and their proximal direction, from screening and assay geochemistry.
+
+A magmatic-hydrothermal system zones outwards from its source: molybdenum, copper and tungsten
+lie nearest the intrusion, zinc beyond them, and lead with silver furthest out. Ratios of metals
+that travel together (Cu/Zn, Mo/Cu, Zn/Pb, Ag/Pb) follow that zoning more closely than any single
+concentration does, because dilution, the regolith and an instrument's scale move both metals of
+a ratio alike. This module maps declared ratios and single elements across a sampled area with
+their uncertainty, and summarises which way the declared proximal side lies.
+
+Five judgements carry the method.
+
+* **Censoring.** A reading below detection lies between zero and its limit. A ratio with a
+  censored element is a bound (:func:`core.interpretation.fractionation.ratio_table`): a limit in
+  the denominator makes the true ratio larger, one in the numerator smaller. A bound enters the
+  interpolation as the interval it is; a ratio with two limits, or with an element that was not
+  analysed, is absent. Nothing is computed from a zero.
+* **Transform.** Concentrations and their ratios are skewed, so a quantity is kriged as normal
+  scores (:class:`~mining_pipeline.core.geostatistics.NormalScore`) fitted to its measured values
+  with cell declustering. A bound enters as the standard normal truncated to its interval, at the
+  interval's mean with the interval's variance as extra error, as the drilled grade model does
+  in three dimensions. One variogram of the scores, with its sill fixed at one, serves the median
+  and the P10 and P90 alike.
+* **Sparse elements.** Where too few values are measured to describe a distribution (portable
+  XRF reads W, Sn and Bi below detection almost everywhere), the element is mapped instead as the
+  probability of exceeding a level, by indicator kriging: a reading whose limit lies under the
+  level counts as below it, one whose limit lies above it is unknown rather than zero.
+* **Reach.** A cell is mapped only within ``reach_m`` of a sample of the quantity and where the
+  kriging leaves at most ``informed_relative_variance`` of the spatial variance unexplained.
+  Between sampled areas the surfaces stay blank rather than interpolated.
+* **Populations.** Each instrument and sample medium is its own population, with its own
+  transform and variogram. Soil read by one portable XRF, core read by another and a laboratory
+  assay do not share a scale, and their biases on certified material differ by element, so the
+  caller keeps them apart.
+
+The proximity index averages the kriged scores of the quantities with a declared proximal side,
+each signed so that positive reads proximal, over the quantities mapped at a cell. It is a
+display summary of declared readings, not a probability or a measured distance to a source.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import numpy as np
+import pandas as pd
+
+from mining_pipeline.core.geostatistics import (
+    CovarianceModel,
+    Kind,
+    NormalScore,
+    censored_indicator,
+    cross_validate,
+    experimental_variogram,
+    fit_variogram,
+    krige,
+)
+from mining_pipeline.core.interpretation.fractionation import ratio_table
+
+__all__ = [
+    "PopulationZonation",
+    "Quantity",
+    "Surface",
+    "SurfaceSettings",
+    "grid_axes",
+    "map_quantity",
+    "nearest_spacing",
+    "proximal_highs",
+    "proximal_vector",
+    "proximity_index",
+    "quantity_bounds",
+    "state_counts",
+    "vector_lattice",
+]
+
+#: States a quantity's value can be in at a sample, as :func:`quantity_bounds` reports them.
+STATES = ("measured", "lower", "upper", "indeterminate", "absent")
+
+
+@dataclass(frozen=True)
+class _Pair:
+    name: str
+    numerator: str
+    denominator: str
+
+
+@dataclass(frozen=True)
+class Quantity:
+    """One declared zonation quantity: a ratio of two elements or a single element.
+
+    ``proximal`` says which way the quantity reads towards the source in the declared model of
+    the system (``high`` or ``low``), or ``None`` where no direction is claimed. ``level_ppm`` is
+    the level a single element is mapped against when it is too sparse for a distribution.
+    """
+
+    name: str
+    numerator: str | None = None
+    denominator: str | None = None
+    element: str | None = None
+    proximal: Literal["high", "low"] | None = None
+    level_ppm: float | None = None
+    basis: str = ""
+
+    def __post_init__(self) -> None:
+        ratio = self.numerator is not None and self.denominator is not None
+        single = self.element is not None
+        if ratio == single or (not ratio and (self.numerator or self.denominator)):
+            raise ValueError(
+                f"{self.name}: declare either a numerator and denominator or one element"
+            )
+        if self.proximal not in (None, "high", "low"):
+            raise ValueError(f"{self.name}: proximal is high, low or absent")
+        if self.level_ppm is not None and not self.level_ppm > 0:
+            raise ValueError(f"{self.name}: an indicator level must be positive")
+
+    @property
+    def kind(self) -> Literal["ratio", "element"]:
+        return "ratio" if self.element is None else "element"
+
+    @property
+    def elements(self) -> tuple[str, ...]:
+        if self.element is not None:
+            return (self.element,)
+        assert self.numerator is not None and self.denominator is not None
+        return (self.numerator, self.denominator)
+
+    @property
+    def unit(self) -> str:
+        return "ratio" if self.kind == "ratio" else "ppm"
+
+    @property
+    def label(self) -> str:
+        return self.element if self.element else f"{self.numerator}/{self.denominator}"
+
+    @property
+    def sign(self) -> int:
+        return {"high": 1, "low": -1}.get(self.proximal or "", 0)
+
+
+@dataclass(frozen=True)
+class SurfaceSettings:
+    """How a population's surfaces are gridded and where they stop."""
+
+    cell_m: float = 25.0
+    reach_m: float = 150.0
+    informed_relative_variance: float = 0.75
+    lag_m: float = 50.0
+    max_lag_m: float = 1500.0
+    variogram: Kind = "spherical"
+    minimum_pairs: int = 30
+    minimum_measured: int = 30
+    declustering_cell_m: float | None = None
+    vector_step_cells: int = 4
+
+    def __post_init__(self) -> None:
+        if not (self.cell_m > 0 and self.reach_m > 0 and self.lag_m > 0):
+            raise ValueError("cell size, reach and lag must be positive")
+        if not 0.0 < self.informed_relative_variance < 1.0:
+            raise ValueError("informed_relative_variance lies in (0, 1)")
+        if self.max_lag_m <= self.lag_m:
+            raise ValueError("the longest variogram lag must exceed one lag")
+        if self.minimum_measured < 3 or self.minimum_pairs < 1 or self.vector_step_cells < 1:
+            raise ValueError("minimum counts and the vector step must be positive")
+
+
+@dataclass
+class Surface:
+    """A quantity mapped over one population's grid, or the reason it was not.
+
+    ``layers`` hold ``(rows, columns)`` arrays on the grid's cell centres, south row first.
+    Normal-score surfaces carry ``p10``, ``p50``, ``p90``, ``score`` and ``relative_variance``;
+    indicator surfaces carry ``probability`` and ``relative_variance``. ``informed`` marks the
+    cells the data reach; every layer is NaN elsewhere.
+    """
+
+    quantity: Quantity
+    method: Literal["normal_score", "indicator", "none"]
+    status: str
+    summary: dict[str, Any] = field(default_factory=dict)
+    layers: dict[str, np.ndarray] = field(default_factory=dict)
+    informed: np.ndarray | None = None
+    variogram: pd.DataFrame = field(default_factory=pd.DataFrame)
+    cross_validation: pd.DataFrame = field(default_factory=pd.DataFrame)
+
+    @property
+    def mapped(self) -> bool:
+        return self.informed is not None and bool(self.informed.any())
+
+
+@dataclass
+class PopulationZonation:
+    """One surface population mapped: its samples, surfaces, proximity index and vectors.
+
+    ``points`` holds one row per sample with each element's value (a censored value is its
+    limit) and each quantity's ``_value``, ``_lower``, ``_upper`` and ``_state``. Grids lie on
+    the cell centres ``xs`` by ``ys``, south row first. ``vectors`` is the
+    :func:`vector_lattice` of the proximity index.
+    """
+
+    id: str
+    label: str
+    medium: str
+    instrument: str
+    points: pd.DataFrame
+    xs: np.ndarray
+    ys: np.ndarray
+    surfaces: list[Surface]
+    index: np.ndarray
+    index_count: np.ndarray
+    index_quantities: tuple[str, ...]
+    vectors: pd.DataFrame
+    settings: SurfaceSettings
+    summary: dict[str, Any] = field(default_factory=dict)
+
+
+def nearest_spacing(xy) -> float:
+    """The median distance from each located sample to its nearest neighbour: the station spacing."""
+
+    from scipy.spatial import KDTree
+
+    points = np.asarray(xy, dtype=float)
+    points = points[np.isfinite(points).all(axis=1)]
+    if len(points) < 2:
+        raise ValueError("a station spacing needs at least two located samples")
+    distance, _ = KDTree(points).query(points, k=2)
+    spacing = float(np.median(distance[:, 1]))
+    if not spacing > 0:
+        raise ValueError("located samples share one position; no station spacing")
+    return spacing
+
+
+def quantity_bounds(wide: pd.DataFrame, quantity: Quantity) -> pd.DataFrame:
+    """Per sample: the quantity's value, the interval holding its true value, and its state.
+
+    ``wide`` is a :func:`~mining_pipeline.core.interpretation.fractionation.wide_values` table in
+    which a censored value is its limit. A measured value is its own interval. A ratio bounded
+    below (``lower``) lies between its value and infinity, one bounded above (``upper``) between
+    zero and its value; a censored element lies between zero and its limit. Indeterminate and
+    absent values carry no interval.
+    """
+
+    index = wide.index
+    out = pd.DataFrame(
+        {"value": np.nan, "lower": np.nan, "upper": np.nan, "state": "absent"}, index=index
+    )
+    if quantity.numerator is not None and quantity.denominator is not None:
+        pair = _Pair(quantity.name, quantity.numerator, quantity.denominator)
+        table = ratio_table(wide, [pair])
+        if quantity.name not in table:
+            return out
+        value = table[quantity.name].astype(float)
+        measured = table[f"{quantity.name}_measured"].astype(bool)
+        bound = table[f"{quantity.name}_bound"]
+        out["value"] = value
+        out.loc[measured, "state"] = "measured"
+        out.loc[measured, "lower"] = value[measured]
+        out.loc[measured, "upper"] = value[measured]
+        lower = bound.eq("lower").fillna(False).astype(bool) & value.notna()
+        out.loc[lower, "state"] = "lower"
+        out.loc[lower, "lower"] = value[lower]
+        upper = bound.eq("upper").fillna(False).astype(bool) & value.notna()
+        out.loc[upper, "state"] = "upper"
+        out.loc[upper, "lower"] = 0.0
+        out.loc[upper, "upper"] = value[upper]
+        out.loc[bound.eq("indeterminate").fillna(False).astype(bool), "state"] = "indeterminate"
+        return out
+    element = quantity.element
+    assert element is not None
+    if element not in wide["value"].columns:
+        return out
+    value = pd.to_numeric(wide["value"][element], errors="coerce")
+    censored = wide["censored"][element].astype(bool)
+    over = wide["over_limit"][element].astype(bool)
+    present = ~wide["missing"][element].astype(bool) & value.notna() & value.ge(0)
+    out["value"] = value.where(present)
+    measured = present & ~censored & ~over & value.gt(0)
+    out.loc[measured, ["lower", "upper"]] = np.column_stack([value[measured]] * 2)
+    out.loc[measured, "state"] = "measured"
+    below = present & censored & value.gt(0)
+    out.loc[below, "lower"] = 0.0
+    out.loc[below, "upper"] = value[below]
+    out.loc[below, "state"] = "upper"
+    above = present & over & ~censored
+    out.loc[above, "lower"] = value[above]
+    out.loc[above, "state"] = "lower"
+    return out
+
+
+def grid_axes(xy, settings: SurfaceSettings) -> tuple[np.ndarray, np.ndarray]:
+    """Cell-centre eastings and northings covering the samples and their reach.
+
+    The edges are snapped to whole cells so that grids of one cell size line up.
+    """
+
+    points = np.asarray(xy, dtype=float)
+    points = points[np.isfinite(points).all(axis=1)]
+    if not len(points):
+        raise ValueError("a grid needs at least one located sample")
+    cell = settings.cell_m
+    low = np.floor((points.min(axis=0) - settings.reach_m) / cell) * cell
+    high = np.ceil((points.max(axis=0) + settings.reach_m) / cell) * cell
+    xs = np.arange(low[0] + cell / 2, high[0], cell)
+    ys = np.arange(low[1] + cell / 2, high[1], cell)
+    return xs, ys
+
+
+def _declustering_weights(xy: np.ndarray, cell_m: float | None) -> np.ndarray:
+    """Each sample's weight is one over the count of samples sharing its declustering cell."""
+
+    if not cell_m:
+        return np.ones(len(xy))
+    keys = np.floor(xy / float(cell_m)).astype(np.int64)
+    _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
+    return 1.0 / counts[inverse.reshape(-1)]
+
+
+def _reach(xy: np.ndarray, targets: np.ndarray, reach_m: float) -> np.ndarray:
+    from scipy.spatial import KDTree
+
+    distance, _ = KDTree(xy).query(targets, k=1, distance_upper_bound=reach_m)
+    return np.isfinite(distance)
+
+
+def _counts(bounds: pd.DataFrame) -> dict[str, int]:
+    return {state: int(bounds["state"].eq(state).sum()) for state in STATES}
+
+
+def map_quantity(
+    xy,
+    bounds: pd.DataFrame,
+    quantity: Quantity,
+    settings: SurfaceSettings,
+    xs: np.ndarray,
+    ys: np.ndarray,
+) -> Surface:
+    """Krige one quantity of one population onto the grid ``xs`` by ``ys``, with its uncertainty.
+
+    ``bounds`` is :func:`quantity_bounds` for the samples at ``xy``. A quantity with at least
+    ``minimum_measured`` measured values and two distinct ones is kriged as normal scores; a
+    single element short of that, with a declared ``level_ppm``, is kriged as the probability of
+    exceeding it. Anything else, or a variogram the data cannot support, is reported unmapped.
+    """
+
+    points = np.asarray(xy, dtype=float)
+    located = np.isfinite(points).all(axis=1)
+    counts = _counts(bounds[located])
+    summary: dict[str, Any] = {
+        "quantity": quantity.name,
+        "label": quantity.label,
+        "unit": quantity.unit,
+        "proximal": quantity.proximal,
+        "basis": quantity.basis,
+        "samples_by_state": counts,
+        "unlocated_samples": int((~located).sum()),
+    }
+    lower = bounds["lower"].to_numpy(float)
+    upper = bounds["upper"].to_numpy(float)
+    measured = located & bounds["state"].eq("measured").to_numpy()
+    if measured.sum() >= settings.minimum_measured and len(np.unique(lower[measured])) >= 2:
+        return _normal_score_surface(
+            points, located, lower, upper, measured, quantity, settings, xs, ys, summary
+        )
+    if quantity.kind == "element" and quantity.level_ppm is not None:
+        return _indicator_surface(points, located, bounds, quantity, settings, xs, ys, summary)
+    reason = (
+        f"{int(measured.sum())} measured values; at least {settings.minimum_measured} "
+        "with two distinct values are needed for a distribution"
+    )
+    if quantity.kind == "element":
+        reason += ", and no indicator level is declared"
+    summary.update(status="unmapped", reason=reason)
+    return Surface(quantity, "none", "unmapped", summary)
+
+
+def _targets(xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+    grid_x, grid_y = np.meshgrid(xs, ys)
+    return np.column_stack([grid_x.ravel(), grid_y.ravel()])
+
+
+def _fit(points, values, settings: SurfaceSettings, *, total: float | None):
+    experimental = experimental_variogram(
+        points, values, lag_m=settings.lag_m, max_distance_m=settings.max_lag_m
+    )
+    try:
+        model = fit_variogram(
+            experimental,
+            kind=settings.variogram,
+            minimum_pairs=settings.minimum_pairs,
+            total=total,
+        )
+    except ValueError as exc:
+        return experimental, None, str(exc)
+    if model.sill <= 1e-6 * model.total:
+        return experimental, None, "the fitted variogram is pure nugget: no spatial structure"
+    return experimental, model, ""
+
+
+def _variogram_record(model: CovarianceModel) -> dict[str, Any]:
+    return {
+        "kind": model.kind,
+        "nugget": model.nugget,
+        "sill": model.sill,
+        "range_m": model.range_m,
+        "nugget_share": model.nugget / model.total,
+    }
+
+
+def _normal_score_surface(
+    points, located, lower, upper, measured, quantity, settings, xs, ys, summary
+) -> Surface:
+    weights = _declustering_weights(points[measured], settings.declustering_cell_m)
+    transform = NormalScore.fit(lower[measured], weights)
+    usable = located & (np.isfinite(lower) | np.isfinite(upper))
+    low = np.where(np.isfinite(lower), lower, 0.0)
+    scores, censor_variance = transform.interval(low[usable], upper[usable])
+    xy = points[usable]
+    is_measured = measured[usable]
+    experimental, model, failure = _fit(xy[is_measured], scores[is_measured], settings, total=1.0)
+    summary["transform"] = {
+        "basis": "normal scores of the measured values, cell-declustered",
+        "declustering_cell_m": settings.declustering_cell_m,
+        "measured": int(is_measured.sum()),
+        "bounded": int((~is_measured).sum()),
+        "minimum": float(transform.values[0]),
+        "maximum": float(transform.values[-1]),
+        "declustered_median": float(transform.back(np.asarray(0.0))),
+    }
+    if model is None:
+        summary.update(status="unmapped", reason=f"variogram: {failure}")
+        return Surface(quantity, "none", "unmapped", summary, variogram=experimental)
+    targets = _targets(xs, ys)
+    result = krige(
+        xy,
+        scores,
+        targets,
+        model,
+        ordinary=False,
+        mean=0.0,
+        error_variance=censor_variance,
+        batch=4000,
+    )
+    # The signal's relative variance decides where the data reach; a new sample there would
+    # also carry the nugget, so the quantiles use the signal and nugget variance together.
+    sample_variance = result.variance + model.nugget
+    reached = _reach(xy, targets, settings.reach_m)
+    informed = reached & (result.relative_variance <= settings.informed_relative_variance)
+    shape = (len(ys), len(xs))
+    layers = {
+        "score": result.estimate,
+        "p10": transform.quantile(0.1, result.estimate, sample_variance),
+        "p50": transform.quantile(0.5, result.estimate, sample_variance),
+        "p90": transform.quantile(0.9, result.estimate, sample_variance),
+        "relative_variance": result.relative_variance,
+    }
+    layers = {
+        name: np.where(informed, value, np.nan).reshape(shape) for name, value in layers.items()
+    }
+    cv = cross_validate(xy[is_measured], scores[is_measured], model)
+    mse = float(np.mean(cv.error**2))
+    summary.update(
+        status="mapped",
+        method="normal-score simple kriging",
+        variogram=_variogram_record(model),
+        cross_validation={
+            "basis": "leave-one-out ordinary kriging of the measured scores (Dubrule 1983)",
+            "mean_squared_error": mse,
+            "score_variance": float(np.var(scores[is_measured])),
+            "skill": 1.0 - mse / max(float(np.var(scores[is_measured])), 1e-12),
+            "standardised_error_variance": float(np.var(cv.standardised_error)),
+        },
+        informed_cells=int(informed.sum()),
+        grid_cells=int(informed.size),
+        reach_m=settings.reach_m,
+        informed_relative_variance=settings.informed_relative_variance,
+    )
+    return Surface(
+        quantity,
+        "normal_score",
+        "mapped",
+        summary,
+        layers,
+        informed.reshape(shape),
+        experimental.assign(model_gamma=model.variogram(experimental.lag_m.to_numpy(float))),
+        cv,
+    )
+
+
+def _indicator_surface(points, located, bounds, quantity, settings, xs, ys, summary) -> Surface:
+    level = float(quantity.level_ppm or 0.0)
+    state = bounds["state"]
+    values = np.where(state.eq("measured"), bounds["lower"], np.nan)
+    censored = state.eq("upper").to_numpy()
+    limits = np.where(censored, bounds["upper"], np.nan)
+    indicator = censored_indicator(values, level, detection_limits=limits, censored=censored)
+    keep = located & np.isfinite(indicator)
+    xy, z = points[keep], indicator[keep]
+    summary["indicator"] = {
+        "level_ppm": level,
+        "known": int(keep.sum()),
+        "above_level": int(z.sum()),
+        "unknown_limits_above_level": int((located & censored & ~np.isfinite(indicator)).sum()),
+    }
+    if len(z) < 3 or not 0 < z.sum() < len(z):
+        summary.update(
+            status="unmapped",
+            reason="every known reading lies on one side of the level"
+            if len(z) >= 3
+            else "fewer than three readings are known to lie above or below the level",
+        )
+        return Surface(quantity, "none", "unmapped", summary)
+    experimental, model, failure = _fit(xy, z, settings, total=None)
+    if model is None:
+        summary.update(status="unmapped", reason=f"variogram: {failure}")
+        return Surface(quantity, "none", "unmapped", summary, variogram=experimental)
+    targets = _targets(xs, ys)
+    result = krige(xy, z, targets, model, batch=4000)
+    reached = _reach(xy, targets, settings.reach_m)
+    informed = reached & (result.relative_variance <= settings.informed_relative_variance)
+    shape = (len(ys), len(xs))
+    layers = {
+        "probability": np.clip(result.estimate, 0.0, 1.0),
+        "relative_variance": result.relative_variance,
+    }
+    layers = {
+        name: np.where(informed, value, np.nan).reshape(shape) for name, value in layers.items()
+    }
+    cv = cross_validate(xy, z, model)
+    summary.update(
+        status="mapped",
+        method=f"indicator kriging of P({quantity.label} > {level:g} ppm)",
+        variogram=_variogram_record(model),
+        cross_validation={
+            "basis": "leave-one-out ordinary kriging of the indicators (Dubrule 1983)",
+            "brier": float(np.mean((np.clip(cv.predicted, 0, 1) - cv.observed) ** 2)),
+            "brier_climatology": float(np.mean((z.mean() - z) ** 2)),
+        },
+        informed_cells=int(informed.sum()),
+        grid_cells=int(informed.size),
+        reach_m=settings.reach_m,
+        informed_relative_variance=settings.informed_relative_variance,
+    )
+    return Surface(
+        quantity,
+        "indicator",
+        "mapped",
+        summary,
+        layers,
+        informed.reshape(shape),
+        experimental.assign(model_gamma=model.variogram(experimental.lag_m.to_numpy(float))),
+        cv,
+    )
+
+
+def proximity_index(
+    surfaces: Sequence[Surface], *, minimum_quantities: int = 2, minimum_skill: float = 0.0
+) -> tuple[np.ndarray, np.ndarray, tuple[str, ...]]:
+    """Mean signed score of the mapped quantities that declare a proximal side, per cell.
+
+    Each normal-score surface's kriged score is multiplied by its quantity's sign, so positive
+    reads proximal by every declared reading alike, and averaged over the quantities mapped at a
+    cell. A surface whose leave-one-out skill (the share of a withheld sample's score variance
+    the kriging explains) is below ``minimum_skill`` is left out: it is mostly nugget, and its
+    highs and lows would steer the index with noise. Cells where fewer than
+    ``minimum_quantities`` contribute are blank. Returns the index, the count of contributing
+    quantities and their names.
+    """
+
+    chosen = [
+        surface
+        for surface in surfaces
+        if surface.method == "normal_score"
+        and surface.mapped
+        and surface.quantity.sign
+        and surface.summary.get("cross_validation", {}).get("skill", 0.0) >= minimum_skill
+    ]
+    if not chosen:
+        return np.empty((0, 0)), np.empty((0, 0), dtype=int), ()
+    stack = np.stack([s.quantity.sign * s.layers["score"] for s in chosen])
+    finite = np.isfinite(stack)
+    count = finite.sum(axis=0)
+    total = np.where(finite, stack, 0.0).sum(axis=0)
+    index = np.where(count >= minimum_quantities, total / np.maximum(count, 1), np.nan)
+    return index, count, tuple(s.quantity.name for s in chosen)
+
+
+def _gradients(field_values: np.ndarray, xs: np.ndarray, ys: np.ndarray):
+    # A difference across a blank neighbour is NaN, so only cells whose neighbours are mapped
+    # carry a gradient and no direction is inferred across unsampled ground.
+    gy, gx = np.gradient(field_values, ys, xs)
+    return gx, gy
+
+
+def proximal_highs(
+    field_values: np.ndarray,
+    xs: np.ndarray,
+    ys: np.ndarray,
+    *,
+    top_share: float = 0.1,
+    minimum_cells: int = 4,
+) -> list[dict[str, Any]]:
+    """The separate areas where a signed surface is in its highest ``top_share``, highest first.
+
+    A zoned field can have several proximal centres, and one centroid of all its highest cells
+    would fall between them, on ground that is not high at all. Each connected group of at least
+    ``minimum_cells`` highest cells is therefore reported on its own: its centroid, its area, and
+    where and how high its peak is.
+    """
+
+    from scipy import ndimage
+
+    mapped = np.isfinite(field_values)
+    if not mapped.any():
+        return []
+    level = float(np.quantile(field_values[mapped], 1.0 - top_share))
+    labels, count = ndimage.label(mapped & (field_values >= level))
+    grid_x, grid_y = np.meshgrid(xs, ys)
+    cell_area = (
+        float(abs((xs[1] - xs[0]) * (ys[1] - ys[0]))) if len(xs) > 1 and len(ys) > 1 else 0.0
+    )
+    highs: list[dict[str, Any]] = []
+    for label in range(1, count + 1):
+        member = labels == label
+        cells = int(member.sum())
+        if cells < minimum_cells:
+            continue
+        values = np.where(member, field_values, -np.inf)
+        peak = np.unravel_index(int(np.argmax(values)), values.shape)
+        highs.append(
+            {
+                "centroid": [float(grid_x[member].mean()), float(grid_y[member].mean())],
+                "peak": [float(grid_x[peak]), float(grid_y[peak])],
+                "peak_value": float(field_values[peak]),
+                "cells": cells,
+                "area_ha": cells * cell_area / 10_000.0,
+            }
+        )
+    highs.sort(key=lambda item: -float(item["peak_value"]))
+    for rank, item in enumerate(highs, start=1):
+        item["rank"] = rank
+    return highs
+
+
+def proximal_vector(
+    field_values: np.ndarray, xs: np.ndarray, ys: np.ndarray, *, top_share: float = 0.1
+) -> dict[str, Any]:
+    """Which way a signed surface rises on average, and its separate proximal highs.
+
+    ``field_values`` is positive towards the proximal side (a signed score or the proximity
+    index). The mean gradient over the mapped cells gives a compass azimuth; its consistency is
+    the length of the mean gradient over the mean gradient length (one when every cell points
+    the same way, near zero when directions cancel, as they do around several separate highs).
+    The highs are :func:`proximal_highs`.
+    """
+
+    gx, gy = _gradients(field_values, xs, ys)
+    ok = np.isfinite(gx) & np.isfinite(gy)
+    mapped = np.isfinite(field_values)
+    record: dict[str, Any] = {
+        "mapped_cells": int(mapped.sum()),
+        "gradient_cells": int(ok.sum()),
+        "top_share": top_share,
+        "highs": proximal_highs(field_values, xs, ys, top_share=top_share),
+    }
+    if not ok.any():
+        record.update(azimuth_deg=None, consistency=None)
+        return record
+    mean_x, mean_y = float(gx[ok].mean()), float(gy[ok].mean())
+    length = float(np.hypot(gx[ok], gy[ok]).mean())
+    record.update(
+        azimuth_deg=round(math.degrees(math.atan2(mean_x, mean_y)) % 360.0, 1),
+        consistency=float(np.hypot(mean_x, mean_y) / length) if length > 0 else 0.0,
+    )
+    return record
+
+
+def vector_lattice(
+    field_values: np.ndarray, xs: np.ndarray, ys: np.ndarray, *, step: int
+) -> pd.DataFrame:
+    """Unit gradient directions of a signed surface on every ``step``-th mapped cell.
+
+    The arrows point up the surface, towards the proximal side; ``strength`` is the gradient's
+    length in surface units per metre, so faint arrows can be told from steep ones.
+    """
+
+    gx, gy = _gradients(field_values, xs, ys)
+    rows = []
+    for row in range(0, len(ys), step):
+        for column in range(0, len(xs), step):
+            dx, dy = gx[row, column], gy[row, column]
+            strength = math.hypot(dx, dy) if np.isfinite(dx) and np.isfinite(dy) else math.nan
+            if not strength > 0:
+                continue
+            rows.append(
+                {
+                    "easting": float(xs[column]),
+                    "northing": float(ys[row]),
+                    "dx": float(dx / strength),
+                    "dy": float(dy / strength),
+                    "strength": strength,
+                    "azimuth_deg": round(math.degrees(math.atan2(dx, dy)) % 360.0, 1),
+                }
+            )
+    return pd.DataFrame(
+        rows, columns=["easting", "northing", "dx", "dy", "strength", "azimuth_deg"]
+    )
+
+
+def state_counts(bounds: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
+    """Per quantity: how many samples are measured, bounded, indeterminate or absent."""
+
+    return pd.DataFrame(
+        [{"quantity": name, **_counts(frame)} for name, frame in bounds.items()],
+        columns=["quantity", *STATES],
+    )

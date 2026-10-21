@@ -32,6 +32,29 @@ def resolve(spec: CampaignSpec, path: Path) -> Path:
     return path.resolve() if path.is_absolute() else (spec.input_root / path).resolve()
 
 
+def campaign_source_paths(spec: CampaignSpec, population_ids) -> list[Path]:
+    """Every file the named populations read, with the campaign's certificates.
+
+    A consumer of a few populations binds exactly these, not the whole campaign's sources.
+    """
+
+    wanted = set(population_ids)
+    unknown = wanted - {population.id for population in spec.populations}
+    if unknown:
+        raise ValueError(f"the pXRF campaign has no population(s) {sorted(unknown)}")
+    found = []
+    for population in spec.populations:
+        if population.id not in wanted:
+            continue
+        found.extend(resolve(spec, source.path) for source in population.sources)
+        for declared in (population.control_register, population.reference_samples):
+            if declared is not None:
+                found.append(resolve(spec, declared.path))
+    if spec.certificates is not None:
+        found.append(resolve(spec, spec.certificates.path))
+    return found
+
+
 def table(spec: CampaignSpec, source: TableSource) -> pd.DataFrame:
     path = resolve(spec, source.path)
     frame = (

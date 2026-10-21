@@ -339,6 +339,15 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         ("lab_root", "samples"),
     ),
     ScientificOperation(
+        "interpretation.geochemical-zonation",
+        "07",
+        "engine.workflows.geochemical_zonation",
+        "execute",
+        (),
+        True,
+        required_outputs=("*_Geochemical_Zonation_Summary.json", "*_Geochemical_Zonation.gpkg"),
+    ),
+    ScientificOperation(
         "interpretation.sample-elements",
         "07",
         "core.interpretation.sample_elements",
