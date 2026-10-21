@@ -36,6 +36,63 @@ def test_an_interval_takes_its_strongest_metal_with_that_metal_reliability():
     assert favour[1] == pytest.approx(0.5)
 
 
+def test_a_reading_below_detection_leaves_the_interval_open_up_to_its_limit():
+    from mining_pipeline.core.interpretation.evidence_sources import outcome_known
+
+    table = pd.DataFrame(
+        {
+            "hole_id": ["A"] * 5,
+            "from_m": [0.0, 4.0, 8.0, 8.0, 12.0],
+            "to_m": [4.0, 8.0, 12.0, 12.0, 16.0],
+            "element": ["Mo", "Mo", "Mo", "Cu", "Mo"],
+            # 0-4 m: below a 0.04 % limit, above the 0.01 % threshold. 4-8 m: below a 0.001 %
+            # limit. 8-12 m: Mo open, but Cu above its threshold. 12-16 m: limit unrecorded.
+            "value": [0.0, 0.0, 0.0, 0.5, 0.0],
+            "censored_bound": [0.04, 0.001, 0.04, 0.0, np.nan],
+            "reliability": [0.35] * 5,
+        }
+    )
+    result = downhole_favour(table, ELEMENTS).sort_values("from_m").reset_index(drop=True)
+    assert result.favour.tolist()[:2] == [0.0, 0.0]
+    assert result.favour_upper[0] > 0.9 and result.favour_upper[1] < 0.1
+    assert result.favour[2] > 0.9
+    assert result.favour_upper[3] == 1.0
+    assert outcome_known(result, 0.5)[[1, 2]].tolist() == [0.0, 1.0]
+    assert np.isnan(outcome_known(result, 0.5)[[0, 3]]).all()
+
+
+def test_an_open_interval_neither_calibrates_nor_tests_a_source():
+    from mining_pipeline.core.interpretation.evidence_sources import outcome_intervals
+
+    composites = pd.DataFrame(
+        {
+            "hole_id": ["A", "A", "A"],
+            "from_m": [0.0, 4.0, 8.0],
+            "to_m": [4.0, 8.0, 12.0],
+            "element": ["Mo", "Mo", "Mo"],
+            "value": [0.0, 0.0, 0.05],
+            "censored_bound": [0.04, 0.001, 0.0],
+            "reliability": [0.35] * 3,
+            "source": ["2026 core pXRF"] * 3,
+        }
+    )
+    holes = HoleEvidence(
+        records=[],
+        holes=pd.DataFrame(),
+        classes=pd.DataFrame(),
+        analyses=pd.DataFrame(),
+        composites=composites,
+        rules=(),
+    )
+    spec = {
+        "calibration": {"outcome_sources": ["2026 core pXRF"]},
+        "sources": {"downhole": {"elements": ELEMENTS}},
+    }
+    intervals = outcome_intervals(holes, spec)
+    assert intervals.from_m.tolist() == [4.0, 8.0]
+    assert intervals.mineralised.tolist() == [False, True]
+
+
 def test_an_unconfigured_element_never_counts_as_evidence():
     table = pd.DataFrame(
         {

@@ -260,6 +260,7 @@ def downhole_source(
     favour: np.ndarray,
     reliability: np.ndarray,
     continuity_m: Sequence[float] = (0.0,),
+    favour_upper: np.ndarray | None = None,
 ) -> SourceModel:
     """Downhole samples whose positions are uncertain, as layers of averaged masses.
 
@@ -270,6 +271,11 @@ def downhole_source(
     put it there; within a cell, samples are averaged, so a hole cannot corroborate itself, and
     a cell only partly occupied commits only that share.
 
+    A value partly below detection only bounds the favour: ``favour`` is what the measured value
+    supports and ``favour_upper`` (``favour`` when absent) what the value could reach. The target
+    takes ``favour`` and the mass against takes one minus ``favour_upper``, so the range between
+    them stays uncommitted.
+
     How far a drilled interval speaks for the ground around it is not known, so each value of
     ``continuity_m`` is a competing option: the sample's share tapers to zero at that distance
     (a compact Wendland kernel), and zero keeps it to the cells it occupies.
@@ -278,6 +284,8 @@ def downhole_source(
     from mining_pipeline.core.geostatistics import wendland
 
     draws = np.asarray(cell_draws)
+    favour = np.asarray(favour, dtype=float)
+    upper = favour if favour_upper is None else np.maximum(np.asarray(favour_upper, float), favour)
     count = grid.count
     per_draw = 1.0 / draws.shape[1]
     occupied = [
@@ -309,7 +317,7 @@ def downhole_source(
             np.add.at(occupancy, flat.ravel(), share.ravel())
             np.add.at(target, flat.ravel(), (share * reliability[sample] * favour[sample]).ravel())
             np.add.at(
-                against, flat.ravel(), (share * reliability[sample] * (1 - favour[sample])).ravel()
+                against, flat.ravel(), (share * reliability[sample] * (1 - upper[sample])).ravel()
             )
         # Share-weighted mean of the samples in a cell, times how fully they occupy it.
         seen = occupancy > 0

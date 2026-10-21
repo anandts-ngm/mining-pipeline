@@ -275,7 +275,10 @@ def _trenches(spec: dict[str, Any], resolve, epsg: int, bounds):
     import geopandas as gpd
     from shapely.geometry import box
 
-    declared = (spec.get("structure") or {}).get("trench_centrelines")
+    from mining_pipeline.core.drilling.trench_panels import panel_trenches
+
+    structure = spec.get("structure") or {}
+    declared = structure.get("trench_centrelines")
     if not declared:
         return None
     frame = gpd.read_file(resolve(declared["path"]), layer=declared.get("layer"))
@@ -283,17 +286,40 @@ def _trenches(spec: dict[str, Any], resolve, epsg: int, bounds):
         frame = frame[frame.status.isin(declared["statuses"])]
     if frame.crs is not None:
         frame = frame.to_crs(epsg)
-    frame = frame[frame.geometry.notna() & frame.geometry.intersects(box(*bounds))]
-    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+    table = pd.DataFrame(
         {
             "trench_id": frame.hole_id.astype(str).to_numpy(),
             "status": frame.status.astype(str).to_numpy() if "status" in frame else "",
             "sd_m": frame.sd_m.to_numpy(float) if "sd_m" in frame else math.nan,
-            "length_m": frame.geometry.length.to_numpy(float),
-        },
-        geometry=frame.geometry.to_numpy(),
-        crs=f"EPSG:{epsg}",
+        }
     )
+    geometry = list(frame.geometry.to_numpy())
+    if structure.get("trench_panels"):
+        fitted, _ = panel_trenches(
+            structure["trench_panels"],
+            resolve=resolve,
+            maximum_gap_m=float(structure["maximum_gap_m"]),
+            epsg=epsg,
+        )
+        table = pd.concat(
+            [
+                table,
+                pd.DataFrame(
+                    {
+                        "trench_id": [trench.trench_id for trench in fitted],
+                        "status": "FITTED TO WALL PANELS",
+                        "sd_m": [trench.sd_m for trench in fitted],
+                    }
+                ),
+            ],
+            ignore_index=True,
+        )
+        geometry += [trench.line for trench in fitted]
+    lines = gpd.GeoDataFrame(table, geometry=geometry, crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
+    lines = lines[lines.geometry.notna() & lines.geometry.intersects(box(*bounds))]
+    return lines.assign(length_m=lines.geometry.length.to_numpy(float))[
+        ["trench_id", "status", "sd_m", "length_m", "geometry"]
+    ].reset_index(drop=True)
 
 
 def write_drill_hole_package(

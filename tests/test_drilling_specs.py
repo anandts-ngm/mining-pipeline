@@ -30,6 +30,16 @@ def test_a_drill_specification_is_consistent(path):
         assert xmin < xmax and ymin < ymax
     downhole = spec["targets"]["sources"]["downhole"]
     assert downhole["elements"], "outcome intervals and blind tests are scored on these levels"
+    for recent in spec["holes"].get("recent", []):
+        if recent.get("core_pxrf"):
+            # Each reading stands for the core halfway to its neighbours, up to this spacing.
+            assert "pxrf_support_m" not in recent
+            assert recent["pxrf_maximum_spacing_m"] > 0
+    panels = spec.get("structure", {}).get("trench_panels")
+    if panels:
+        assert {"path", "layer", "text_columns", "zones", "depth_m", "position_sd_m"} <= set(panels)
+        assert panels["maximum_residual_m"] > 0
+        assert set(panels["zones"]) & set(spec["structure"]["trench_zones"])
     if "grade_model" in spec:
         grade = spec["grade_model"]
         assert "grade_model" in spec["targets"]["sources"]

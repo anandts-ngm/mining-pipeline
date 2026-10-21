@@ -18,7 +18,7 @@ from mining_pipeline.core.drilling import interval_logs, trajectories
 from mining_pipeline.core.drilling.interval_logs import LogChannel, PointChannel, build_scene_logs
 from mining_pipeline.core.magnetics import bodies
 from mining_pipeline.products.scene_assets import write_scene_document
-from mining_pipeline.products.scene_update import rebase_scene_links
+from mining_pipeline.products.scene_update import copy_scene_links
 
 
 class SurveyStation(BaseModel):
@@ -223,7 +223,9 @@ def execute(
     )
     original_scene = sha256_value(scene)
     input_hash = sha256_file(scene_path)
-    scene = rebase_scene_links(scene, scene_path.parent, output.parent)
+    # Written to another folder, the scene takes copies of everything it links to, so the
+    # export does not depend on the folder it came from.
+    scene, linked = copy_scene_links(scene, scene_path.parent, output.parent)
     if specification:
         _apply_spec(
             scene, LogSpecification.model_validate_json(specification.read_text(encoding="utf8"))
@@ -272,6 +274,7 @@ def execute(
         "coordinate_mode": scene.get("coordinate_mode", "projected"),
         "issues": logs["issues"],
         "core_collections": scene.get("core_collections", []),
+        "linked_assets_sha256": linked,
         "specification_sha256": sha256_file(specification) if specification else None,
         "processing": "Drill interval and point-observation display only; existing inversion and geological model geometry retained",
         "software": {name: version(name) for name in ("mining-pipeline", "numpy", "pydantic")},
@@ -284,6 +287,7 @@ def execute(
                 Path(bodies.__file__),
                 Path(__file__).parents[2] / "products" / "scene_browser.py",
                 Path(__file__).parents[2] / "products" / "scene_assets.py",
+                Path(__file__).parents[2] / "products" / "scene_update.py",
                 Path(__file__).parents[2] / "core" / "datasets" / "scene_transport.py",
                 Path(__file__).parents[2] / "products" / "scene_asset_loader.js",
                 Path(__file__).parents[2] / "products" / "scene_drill_logs.js",

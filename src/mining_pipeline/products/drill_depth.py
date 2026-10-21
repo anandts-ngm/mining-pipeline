@@ -8,6 +8,22 @@ import numpy as np
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 
 
+def interval_path(profile, start_m: float, end_m: float) -> tuple[np.ndarray, np.ndarray]:
+    """Section coordinates of the trajectory from ``start_m`` to ``end_m`` measured depth.
+
+    The interval follows every profile sample between its ends, so on a curved hole it stays on
+    the trajectory instead of cutting the chord between its end points.
+    """
+
+    md = profile.downhole_m.to_numpy(float)
+    inside = md[(md > start_m) & (md < end_m)]
+    depths = np.concatenate(([start_m], inside, [end_m]))
+    return (
+        np.interp(depths, md, profile.horizontal_offset_m.to_numpy(float)),
+        np.interp(depths, md, profile.elevation_m.to_numpy(float)),
+    )
+
+
 def write_section(output, hole, profile, *, reported_depth_m=None, intersections=(), notes=()):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -29,9 +45,7 @@ def write_section(output, hole, profile, *, reported_depth_m=None, intersections
     colors = {"ip": "#8237ad", "magnetic": "#197fbc"}
     for interval in intersections:
         start, end = interval["from_m"], interval["to_m"]
-        md = [start, end]
-        xx = np.interp(md, profile.downhole_m, x)
-        zz = np.interp(md, profile.downhole_m, z)
+        xx, zz = interval_path(profile, start, end)
         color = colors.get(interval.get("family"), "#b58a27")
         ax.plot(
             xx,
