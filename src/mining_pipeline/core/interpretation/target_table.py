@@ -36,7 +36,14 @@ from mining_pipeline.core.magnetics.model_quality import (
     magnetic_model_support,
 )
 
-__all__ = ["BodyCells", "CampaignTargets", "discover_blocks", "interpret_campaign", "target_row"]
+__all__ = [
+    "BodyCells",
+    "CampaignTargets",
+    "discover_blocks",
+    "interpret_campaign",
+    "mesh_cells",
+    "target_row",
+]
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +70,9 @@ QUANTITIES = (
 )
 
 
-def _mesh(path: Path):
+def mesh_cells(path: Path):
+    """Cell centres, cubic cell widths and every cell array of a model written as VTU."""
+
     import pyvista as pv
 
     mesh = pv.read(path)
@@ -288,7 +297,7 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
     # Older runs wrote per-cell depth below surface into the scalar model only. Both models
     # are the same TreeMesh, so an MVI without it borrows the scalar's rather than re-deriving
     # depth from a DEM that would not agree with the mesh the inversion was built on.
-    scalar_centres, _widths, scalar_arrays = _mesh(
+    scalar_centres, _widths, scalar_arrays = mesh_cells(
         directory / f"block_{block}_Scalar_Susceptibility_Model_v01.vtu"
     )
 
@@ -301,7 +310,7 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
         if not path.is_file():
             log.info("%s %s: no %s, skipped", block, tag, path.name)
             continue
-        centres, widths, arrays = _mesh(path)
+        centres, widths, arrays = mesh_cells(path)
         if array_name not in arrays:
             log.info("%s %s: no %s array, skipped", block, tag, array_name)
             continue
@@ -399,7 +408,7 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
     core_depth = float(
         meta.get("depth_core_m") or (meta.get("mesh") or {}).get("depth_core_m", 300.0)
     )
-    centres, widths, arrays = _mesh(model)
+    centres, widths, arrays = mesh_cells(model)
     core_mask = arrays.get("in_core")
     if core_mask is None and meta.get("footprint_wkt"):
         from shapely import contains_xy, from_wkt

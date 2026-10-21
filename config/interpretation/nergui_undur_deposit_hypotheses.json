@@ -1,0 +1,163 @@
+{
+  "schema": "mining-pipeline.deposit-hypotheses.v1",
+  "project": "Nergui Undur",
+  "status": "Declared judgement of 2026-10-21. Every prior and likelihood below is a stated belief about how often each deposit model shows each geophysical and geochemical signature, not a frequency measured at Nergui Undur. Revise them as drilling tests bodies.",
+  "basis": "Nergui Undur reads as one zoned magmatic-hydrothermal system: a porphyry Mo-Cu stockwork at Zamt (historical holes C19-C23), an Fe-Zn skarn belt mapped in trenches TR2601-TR2609 and cut by DTDH2602, granite with about 0.02 % Mo at 244-264 m in DTDH2602 that may be an intrusion beneath the skarn, and DH-3694-26 (C26) with 45.1 m at 65.6 g/t Ag open at depth, a possible distal Ag-Pb-Zn halo. A body is scored against each deposit model this system could contain, and against a barren lithology, because most magnetic and chargeable bodies in any survey are rock units rather than deposits. The likelihoods describe the recovered, smoothed inversion body, not the deposit itself: a smooth inversion rounds thin bodies and spreads compact ones, so the shape likelihoods are deliberately less sharp than the geological models.",
+  "references": [
+    "Sillitoe, R.H. (2010). Porphyry copper systems. Economic Geology 105(1), 3-41.",
+    "Meinert, L.D., Dipple, G.M. and Nicolescu, S. (2005). World skarn deposits. Economic Geology 100th Anniversary Volume, 299-336.",
+    "Clark, D.A. (2014). Magnetic effects of hydrothermal alteration in porphyry copper and iron-oxide copper-gold systems: a review. Tectonophysics 624-625, 46-65.",
+    "Ishihara, S. (1977). The magnetite-series and ilmenite-series granitic rocks. Mining Geology 27, 293-305.",
+    "Sinclair, W.D. (2007). Porphyry deposits. In Goodfellow, W.D. (ed.), Mineral Deposits of Canada, GAC Mineral Deposits Division Special Publication 5, 223-243.",
+    "Beaudoin, G. and Sangster, D.F. (1992). A descriptive model for silver-lead-zinc veins in clastic metasedimentary terranes. Economic Geology 87, 1005-1021.",
+    "Taylor, R.G. (1979). Geology of Tin Deposits. Elsevier, Amsterdam.",
+    "Seigel, H.O., Nabighian, M., Parasnis, D.S. and Vozoff, K. (2007). The early history of the induced polarization method. The Leading Edge 26(3), 312-321."
+  ],
+  "hypotheses": {
+    "porphyry_stockwork": {
+      "label": "Porphyry Mo-Cu stockwork",
+      "prior": 0.15,
+      "prior_basis": "The Zamt stockwork (C19-C23) is a porphyry Mo-Cu system inside the licence, so porphyry ground is expected, but it is one centre among the bodies the surveys draw.",
+      "expected": {
+        "geometry": "An equant to cylindrical stockwork several hundred metres to kilometres across, open at depth; recovered as a volume or a steep pipe.",
+        "magnetic": "Magnetite-bearing potassic core where preserved; magnetite destroyed in the phyllic shell, so often a moderate high flanked or replaced by a low, or a magnetic shell beside a demagnetised core.",
+        "ip": "A pyrite halo, chargeable and commonly resistive where silicified (quartz-sericite-pyrite), forming an annulus beside the core.",
+        "elements": "Mo and Cu, with W and Bi; Ag, Zn and Pb in the distal halo."
+      }
+    },
+    "skarn_lens": {
+      "label": "Skarn lens (Fe-Zn)",
+      "prior": 0.25,
+      "prior_basis": "The Fe-Zn skarn belt is mapped in TR2601-TR2609 and drilled in DTDH2602, and most of the Zuun magnetic anomalies lie along it.",
+      "expected": {
+        "geometry": "Lenses and sheets along intrusive contacts and favourable beds, tabular with the attitude of the contact, a few hundred metres long.",
+        "magnetic": "Strong where magnetite-rich (Fe skarn); weaker where pyrrhotite or sphalerite dominate.",
+        "ip": "Chargeable and conductive where sulphides (sphalerite, pyrrhotite, pyrite, chalcopyrite) accompany the magnetite.",
+        "elements": "Zn and Fe, with Cu, Pb, Ag, and W or Mo near the intrusion."
+      }
+    },
+    "buried_intrusion": {
+      "label": "Buried intrusion (cupola)",
+      "prior": 0.15,
+      "prior_basis": "DTDH2602 enters granite carrying about 0.02 % Mo at 244-264 m, below the skarn, so an intrusion beneath the belt is a live possibility.",
+      "expected": {
+        "geometry": "A broad, equant body whose top lies below cover or below the skarn, continuing beyond the depth the data resolve.",
+        "magnetic": "A broad moderate high for a magnetite-series granite; weak or absent for an ilmenite-series granite.",
+        "ip": "The intrusion itself weakly chargeable; a pyrite halo in its roof or beside it.",
+        "elements": "Mo, W and Bi in its cupola; little Ag, Zn or Pb."
+      }
+    },
+    "ag_base_metal_vein": {
+      "label": "Ag-base-metal vein or replacement",
+      "prior": 0.1,
+      "prior_basis": "DH-3694-26 (C26) carries 45.1 m at 65.6 g/t Ag open at depth, 1.57 km from any magnetic body; a distal Ag-Pb-Zn halo of the system is the reading it suggests.",
+      "expected": {
+        "geometry": "Steep veins and breccias, narrow but long along strike; flat mantos where replacement follows beds.",
+        "magnetic": "Little or no magnetite; alteration destroys it, so a low or nothing, at most a magnetic body beside the vein.",
+        "ip": "Chargeable where sulphides are abundant, conductive in massive veins, resistive in silicified selvages.",
+        "elements": "Ag, Pb and Zn, with Mn, Sb and some Cu."
+      }
+    },
+    "greisen": {
+      "label": "Greisen",
+      "prior": 0.05,
+      "prior_basis": "No tin or tungsten has been reported at Nergui Undur, but a granite cupola could carry greisen; the prior is kept small and open.",
+      "expected": {
+        "geometry": "A small cupola top, pipe or sheeted zone, often flat-lying under the granite roof.",
+        "magnetic": "Non-magnetic: greisens form in reduced, ilmenite-series granites and destroy magnetite.",
+        "ip": "Chargeable and resistive where quartz-muscovite greisen carries disseminated sulphide.",
+        "elements": "Sn, W, Mo and Bi, with F and Li."
+      }
+    },
+    "barren_lithology": {
+      "label": "Barren rock unit",
+      "prior": 0.3,
+      "prior_basis": "Most magnetic bodies are magnetite-bearing volcanic, intrusive or sedimentary units, and most chargeable bodies graphitic or pyritic sediments, with no ore system; this is the alternative every deposit model must beat.",
+      "expected": {
+        "geometry": "Any shape: dykes and beds tabular, flows and stocks broad.",
+        "magnetic": "Anything from strong (mafic rock, magnetite-rich volcanics) to absent.",
+        "ip": "Usually not chargeable; graphitic or pyritic sediments chargeable and conductive.",
+        "elements": "No element above its fence."
+      }
+    }
+  },
+  "evidence": {
+    "shape": {
+      "definition": "The shape class of a 3-D body from the principal axes of its cells: tabular where the intermediate span is at least three times the shortest (split by dip), rod-like where the longest span is at least three times the intermediate, otherwise a volume. Not observed for a 2.5-D zone.",
+      "cuts": {"steep_from_deg": 60.0, "flat_below_deg": 30.0},
+      "basis": "Porphyry stockworks and intrusions are equant to cylindrical (Sillitoe 2010; Sinclair 2007); skarns follow contacts and beds (Meinert et al. 2005); veins are steep sheets and mantos flat ones (Beaudoin and Sangster 1992); greisens sit as cupola tops, pipes and flat sheets under the roof (Taylor 1979). Rock units take any shape.",
+      "likelihood": {
+        "porphyry_stockwork": {"tabular_steep": 0.15, "tabular_moderate": 0.1, "tabular_flat": 0.05, "rod": 0.25, "volume": 0.45},
+        "skarn_lens": {"tabular_steep": 0.25, "tabular_moderate": 0.3, "tabular_flat": 0.15, "rod": 0.1, "volume": 0.2},
+        "buried_intrusion": {"tabular_steep": 0.05, "tabular_moderate": 0.1, "tabular_flat": 0.15, "rod": 0.15, "volume": 0.55},
+        "ag_base_metal_vein": {"tabular_steep": 0.5, "tabular_moderate": 0.2, "tabular_flat": 0.1, "rod": 0.1, "volume": 0.1},
+        "greisen": {"tabular_steep": 0.15, "tabular_moderate": 0.15, "tabular_flat": 0.2, "rod": 0.2, "volume": 0.3},
+        "barren_lithology": {"tabular_steep": 0.25, "tabular_moderate": 0.2, "tabular_flat": 0.2, "rod": 0.1, "volume": 0.25}
+      }
+    },
+    "size": {
+      "definition": "The plan length of a 3-D body, its longest principal span. Not observed for a 2.5-D zone, whose width along its line depends on the angle the line crosses it at.",
+      "cuts": {"small_below_m": 250.0, "large_from_m": 750.0},
+      "basis": "Porphyry systems and intrusions span about a kilometre or more (Sillitoe 2010); skarn lenses a few hundred metres; veins and greisens are narrow, so their recovered bodies are small even where the structure is long.",
+      "likelihood": {
+        "porphyry_stockwork": {"small": 0.1, "medium": 0.35, "large": 0.55},
+        "skarn_lens": {"small": 0.3, "medium": 0.5, "large": 0.2},
+        "buried_intrusion": {"small": 0.1, "medium": 0.3, "large": 0.6},
+        "ag_base_metal_vein": {"small": 0.4, "medium": 0.45, "large": 0.15},
+        "greisen": {"small": 0.5, "medium": 0.4, "large": 0.1},
+        "barren_lithology": {"small": 0.35, "medium": 0.35, "large": 0.3}
+      }
+    },
+    "top": {
+      "definition": "The depth to the body's top below the local ground: near the surface or buried.",
+      "cuts": {"buried_from_m": 30.0},
+      "basis": "The Zamt stockwork, the skarn trenches and the C26 silver all reach the present surface or near it, while the Mo-bearing granite is first met at 244 m; a cupola or buried intrusion is expected below cover. Rock units are as likely either way.",
+      "likelihood": {
+        "porphyry_stockwork": {"near_surface": 0.6, "buried": 0.4},
+        "skarn_lens": {"near_surface": 0.6, "buried": 0.4},
+        "buried_intrusion": {"near_surface": 0.2, "buried": 0.8},
+        "ag_base_metal_vein": {"near_surface": 0.65, "buried": 0.35},
+        "greisen": {"near_surface": 0.35, "buried": 0.65},
+        "barren_lithology": {"near_surface": 0.5, "buried": 0.5}
+      }
+    },
+    "magnetic": {
+      "definition": "For a magnetic body: strong where it reaches the 97th percentile of its model's interpretable cells, else moderate. For a chargeable body: the strength of a magnetic body it overlaps, adjacent where one lies within the adjacency distance, absent where the magnetic models constrain the ground near it and draw no body.",
+      "basis": "Magnetite skarns are the most magnetic ore bodies (Meinert et al. 2005); porphyry potassic cores keep magnetite while their phyllic shells destroy it (Clark 2014); magnetite-series granites are magnetic and ilmenite-series granites, the hosts of greisens, are not (Ishihara 1977); vein alteration destroys magnetite; magnetic rock units are common.",
+      "likelihood": {
+        "porphyry_stockwork": {"strong": 0.2, "moderate": 0.25, "adjacent": 0.25, "absent": 0.3},
+        "skarn_lens": {"strong": 0.5, "moderate": 0.3, "adjacent": 0.1, "absent": 0.1},
+        "buried_intrusion": {"strong": 0.25, "moderate": 0.4, "adjacent": 0.15, "absent": 0.2},
+        "ag_base_metal_vein": {"strong": 0.05, "moderate": 0.15, "adjacent": 0.3, "absent": 0.5},
+        "greisen": {"strong": 0.05, "moderate": 0.15, "adjacent": 0.25, "absent": 0.55},
+        "barren_lithology": {"strong": 0.3, "moderate": 0.35, "adjacent": 0.1, "absent": 0.25}
+      }
+    },
+    "ip": {
+      "definition": "For a chargeable body: conductive or resistive by its median resistivity against the inventory's resistivity split (both where it has no resistivity). For a magnetic body: the type of a chargeable body it overlaps, adjacent where one lies within the adjacency distance, not chargeable where the IP models constrain the ground near it and draw no body.",
+      "basis": "Disseminated and connected sulphides are what IP responds to (Seigel et al. 2007): porphyry pyrite halos are chargeable and often silicified (Sillitoe 2010); sulphide-bearing skarns and veins are chargeable and conductive; intrusions themselves respond weakly; greisens carry disseminated sulphide in resistive quartz-muscovite rock; most rock units are not chargeable, graphitic and pyritic sediments being the conductive exception.",
+      "likelihood": {
+        "porphyry_stockwork": {"chargeable_conductive": 0.25, "chargeable_resistive": 0.4, "adjacent_chargeable": 0.25, "not_chargeable": 0.1},
+        "skarn_lens": {"chargeable_conductive": 0.45, "chargeable_resistive": 0.15, "adjacent_chargeable": 0.2, "not_chargeable": 0.2},
+        "buried_intrusion": {"chargeable_conductive": 0.1, "chargeable_resistive": 0.15, "adjacent_chargeable": 0.3, "not_chargeable": 0.45},
+        "ag_base_metal_vein": {"chargeable_conductive": 0.35, "chargeable_resistive": 0.3, "adjacent_chargeable": 0.2, "not_chargeable": 0.15},
+        "greisen": {"chargeable_conductive": 0.1, "chargeable_resistive": 0.3, "adjacent_chargeable": 0.2, "not_chargeable": 0.4},
+        "barren_lithology": {"chargeable_conductive": 0.2, "chargeable_resistive": 0.1, "adjacent_chargeable": 0.1, "not_chargeable": 0.6}
+      }
+    }
+  },
+  "elements": {
+    "definition": "Whether a drilled composite within the inventory's reach of the body carries the element above its declared fence; an element below detection with a limit above its fence, or not analysed nearby, is not observed.",
+    "basis": "The element associations of each deposit model (Sillitoe 2010; Meinert et al. 2005; Beaudoin and Sangster 1992; Taylor 1979), stated as the chance that a hole through such a body finds the element above its fence. A barren unit rarely carries any element above a fence.",
+    "anomalous_likelihood": {
+      "Cu": {"porphyry_stockwork": 0.7, "skarn_lens": 0.5, "buried_intrusion": 0.25, "ag_base_metal_vein": 0.3, "greisen": 0.2, "barren_lithology": 0.05},
+      "Mo": {"porphyry_stockwork": 0.8, "skarn_lens": 0.2, "buried_intrusion": 0.6, "ag_base_metal_vein": 0.1, "greisen": 0.5, "barren_lithology": 0.05},
+      "Ag": {"porphyry_stockwork": 0.3, "skarn_lens": 0.4, "buried_intrusion": 0.1, "ag_base_metal_vein": 0.85, "greisen": 0.1, "barren_lithology": 0.05},
+      "Zn": {"porphyry_stockwork": 0.2, "skarn_lens": 0.8, "buried_intrusion": 0.1, "ag_base_metal_vein": 0.7, "greisen": 0.15, "barren_lithology": 0.05},
+      "Pb": {"porphyry_stockwork": 0.2, "skarn_lens": 0.5, "buried_intrusion": 0.1, "ag_base_metal_vein": 0.75, "greisen": 0.1, "barren_lithology": 0.05},
+      "W": {"porphyry_stockwork": 0.3, "skarn_lens": 0.3, "buried_intrusion": 0.4, "ag_base_metal_vein": 0.05, "greisen": 0.8, "barren_lithology": 0.02},
+      "Sn": {"porphyry_stockwork": 0.1, "skarn_lens": 0.15, "buried_intrusion": 0.2, "ag_base_metal_vein": 0.1, "greisen": 0.8, "barren_lithology": 0.02},
+      "Bi": {"porphyry_stockwork": 0.3, "skarn_lens": 0.3, "buried_intrusion": 0.4, "ag_base_metal_vein": 0.2, "greisen": 0.6, "barren_lithology": 0.02}
+    }
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "project": "Nergui Undur - Zuun",
+  "epsg": 32649,
+  "magnetics": {
+    "scopes": [
+      {
+        "scope": "block_GROUND_B01",
+        "scalar": "C:/MINING_PIPELINE_WORK/nergui_undur/r5_sensitivity_doi_20261019/inversion/block_GROUND_B01/block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu",
+        "mvi": "C:/MINING_PIPELINE_WORK/nergui_undur/r5_sensitivity_doi_20261019/inversion/block_GROUND_B01/block_GROUND_B01_MVI_Sparse_Spherical_Model_v01.vtu",
+        "metadata": "C:/MINING_PIPELINE_WORK/nergui_undur/zuun/work/runs/zuun-mag-whole-20261014-r5/phases/11/scientific/inversion/block_GROUND_B01/block_GROUND_B01_Inversion_Metadata_v01.json",
+        "reference_pair": {
+          "usable": false,
+          "basis": "r5's (zuun-mag-whole-20261014-r5) reference pair for this block did not both fit within NRMS 1.2, so r5 published no DOI field; the copies carry the sensitivity DOI today's code would judge the model by (r5_sensitivity_doi_record.json, derive_r5_sensitivity_doi.py)."
+        }
+      },
+      {
+        "scope": "block_MAG_B01",
+        "scalar": "C:/MINING_PIPELINE_WORK/nergui_undur/r5_sensitivity_doi_20261019/inversion/block_MAG_B01/block_MAG_B01_Scalar_Susceptibility_Model_v01.vtu",
+        "mvi": "C:/MINING_PIPELINE_WORK/nergui_undur/r5_sensitivity_doi_20261019/inversion/block_MAG_B01/block_MAG_B01_MVI_Sparse_Spherical_Model_v01.vtu",
+        "metadata": "C:/MINING_PIPELINE_WORK/nergui_undur/zuun/work/runs/zuun-mag-whole-20261014-r5/phases/11/scientific/inversion/block_MAG_B01/block_MAG_B01_Inversion_Metadata_v01.json",
+        "reference_pair": {
+          "usable": false,
+          "basis": "r5 (zuun-mag-whole-20261014-r5) wrote its reference pair with the code before the 19 October 2026 fix, which called deep ground constrained and shallow ground not; the copies replace doi_index with the sensitivity DOI today's code would judge the model by (r5_sensitivity_doi_record.json, derive_r5_sensitivity_doi.py)."
+        }
+      }
+    ],
+    "basis": "The whole-Zuun magnetic models of run zuun-mag-whole-20261014-r5 (airborne block MAG_B01 and walking block GROUND_B01, scalar and MVI, nine ensemble members each where the run kept them), read from the copies that carry the corrected sensitivity DOI; r5 itself is untouched. Neither block has a usable reference pair, so the DOI family of variants is empty for them and the inventory says so. The walking block is listed first: where it overlaps the airborne model its finer model supplies the susceptibility the rock classes read, as in the drill specifications."
+  },
+  "ip": {
+    "section_models": [
+      "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l1-20261021/nergui_undur/zuun/work/runs/zuun-ip-l1-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+      "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l2-20261021/nergui_undur/zuun/work/runs/zuun-ip-l2-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+      "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l3-20261021/nergui_undur/zuun/work/runs/zuun-ip-l3-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+      "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l4-20261021/nergui_undur/zuun/work/runs/zuun-ip-l4-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+      "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l5-20261020/nergui_undur/zuun/work/runs/zuun-ip-l5-20261020/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+      "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l6-20261021/nergui_undur/zuun/work/runs/zuun-ip-l6-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+      "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l7-20261021/nergui_undur/zuun/work/runs/zuun-ip-l7-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+      "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l8-20261021/nergui_undur/zuun/work/runs/zuun-ip-l8-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+      "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l9-20261021/nergui_undur/zuun/work/runs/zuun-ip-l9-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet"
+    ],
+    "basis": "The Zuun IP lines under the IP standard of 2026-10-19 with both reference-pair fits converged at the target misfit and a nine-member sensitivity ensemble: ZN-L5 from run zuun-ip-l5-20261020 and the other eight lines from their 2026-10-21 re-inversions. A line whose run has not written its model is not read, and the inventory lists every pattern with the files it matched. There is no 3-D IP model of Zuun."
+  },
+  "relation": {
+    "adjacent_distance_m": 100.0,
+    "basis": "two electrode spacings of the 50 m Zuun arrays: within it neither model separates two bodies, since a 2.5-D line still senses ground about three spacings beside it and a magnetic body's edge moves by one to two 25 m cells across its cutoffs"
+  },
+  "rock_classes": {
+    "magnetic_models": ["SCALAR"],
+    "resistivity_split_ohm_m": null,
+    "basis": "Scalar susceptibility is read beside chargeability and resistivity because it is the quantity a rock's magnetite content sets directly; the MVI amplitude carries remanence as well. One resistivity split serves every line, the area-weighted median resistivity inside the resistivity DOI of all lines read, so the lines are classed alike."
+  },
+  "geochemistry": {
+    "drill_spec": "../drilling/nergui_undur_zuun_targeting.json",
+    "reach_m": 50.0,
+    "fences": {
+      "Cu": {"threshold": 0.1, "unit": "%"},
+      "Mo": {"threshold": 0.01, "unit": "%"},
+      "Ag": {"threshold": 10.0, "unit": "g/t"},
+      "Zn": {"threshold": 0.5, "unit": "%"},
+      "Pb": {"threshold": 0.2, "unit": "%"}
+    },
+    "basis": "The composites drilling.calculate builds from the Zuun drilling specification's holes, at the middle of each interval on the hole's nominal path. A composite speaks for a body within 50 m of its cells: twice the 25 m model cell, and about the position scatter of the historical collars after their field correction. The fences are the follow-up levels the drill studies use (Mo 0.01 %, Ag 10 g/t) and conventional anomaly levels for Cu, Zn and Pb; the specification analyses only Cu, Mo and Ag, so Zn and Pb stay unobserved."
+  },
+  "hypotheses": "nergui_undur_deposit_hypotheses.json"
+}

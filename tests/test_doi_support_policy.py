@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from mining_pipeline.core.interpretation.target_geometry import _measure
+from mining_pipeline.core.interpretation.target_geometry import measure_body
 from mining_pipeline.core.magnetics.bodies import constrained_fraction
 from mining_pipeline.core.model_support import doi_supported_fraction
 
@@ -25,7 +25,7 @@ def test_both_body_paths_preserve_unknown_and_count_all_enclosed_cells(indices, 
     grid = np.ones((2, 2, 2))
     doi = np.asarray(indices).reshape(grid.shape)
     displayed = constrained_fraction(grid, doi, 0.5, 0.2)
-    target = _measure(
+    target = measure_body(
         grid.astype(bool),
         grid,
         origin=(0, 0, 0),
@@ -49,7 +49,7 @@ def test_doi_in_cells_outside_the_body_cannot_improve_its_support():
     doi = np.zeros_like(grid)
     doi[1] = 0.9
     displayed = constrained_fraction(grid, doi, 0.5, 0.2)
-    target = _measure(
+    target = measure_body(
         grid.astype(bool),
         grid,
         origin=(0, 0, 0),
