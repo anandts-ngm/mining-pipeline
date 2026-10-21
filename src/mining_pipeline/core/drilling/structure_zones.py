@@ -2,7 +2,9 @@
 
 Each zone keeps the path it was observed along (down the hole, along the trench floor), so its
 true thickness across any sampled plane follows from that direction rather than from the
-apparent length logged.
+apparent length logged. Trench zones come from the digitized historical interval tables and from
+trenches logged as QField wall panels (:mod:`~mining_pipeline.core.drilling.trench_panels`),
+which are placed the same way.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ def crush_zones(
     resolve: Callable[[Any], Path],
     seed: int,
     exclude_holes: Iterable[str] = (),
+    epsg: int | None = None,
 ):
     """Observed crush zones, the measured attitude population, and a table of every zone.
 
@@ -40,13 +43,16 @@ def crush_zones(
     ``located_length_m`` is taken as the zone itself; a longer one only says crushing occurs
     somewhere in it, so the crushed part is drawn per realisation. Trench zones are the declared
     zone codes of the trench interval tables, placed by chainage along peg-fitted centre-lines,
-    with their drawn bounds. Holes in ``exclude_holes`` contribute nothing, so a held-out
-    hole's own zones cannot predict its own analyses.
+    with their drawn bounds, and the zones of the trenches ``trench_panels`` declares, placed by
+    chainage along centre-lines fitted to their panel points (in ``epsg`` where given). Holes in
+    ``exclude_holes`` contribute nothing, so a held-out hole's own zones cannot predict its own
+    analyses.
     """
 
     import geopandas as gpd
 
     from mining_pipeline.core.drilling.logged_holes import token_intervals
+    from mining_pipeline.core.drilling.trench_panels import panel_trenches
     from mining_pipeline.core.drilling.trench_tables import (
         measured_attitudes,
         read_trench_logs,
@@ -119,13 +125,44 @@ def crush_zones(
     lines_spec = spec["trench_centrelines"]
     lines = gpd.read_file(resolve(lines_spec["path"]), layer=lines_spec["layer"])
     lines = lines[lines.status.isin(lines_spec["statuses"])].set_index("hole_id")
+    # Each placed trench: its log, the centre-line its chainage runs along, the line's position
+    # uncertainty, how far below ground its zones lie and how it was placed.
+    placed = []
+    for log in logs:
+        if log.trench_id in lines.index:
+            line = lines.loc[log.trench_id]
+            placed.append(
+                (
+                    log,
+                    line.geometry,
+                    float(line.sd_m),
+                    float(spec["trench_depth_m"]),
+                    f"interval table on a peg-fitted centre-line ({line.status})",
+                )
+            )
+    panels_spec = spec.get("trench_panels")
+    if panels_spec is not None:
+        trenches, _ = panel_trenches(
+            panels_spec, resolve=resolve, maximum_gap_m=float(spec["maximum_gap_m"]), epsg=epsg
+        )
+        logs = [*logs, *(trench.log for trench in trenches)]
+        placed += [
+            (
+                trench.log,
+                trench.line,
+                trench.sd_m,
+                float(panels_spec["depth_m"]),
+                f"wall panels on a centre-line fitted to {trench.panels} panel points "
+                f"(RMS {trench.fit.rms_m:.1f} m)",
+            )
+            for trench in trenches
+        ]
     attitude_types = spec["attitude_types"]
-    depth_below_ground = float(spec["trench_depth_m"])
-    for log in logs if "trenches" in observed else ():
-        if log.trench_id not in lines.index or log.zones.empty:
+    for log, geometry, sd_m, depth_below_ground, placement in (
+        placed if "trenches" in observed else ()
+    ):
+        if log.zones.empty:
             continue
-        line = lines.loc[log.trench_id]
-        geometry = line.geometry
         crushed = log.zones[log.zones.ZONE.isin(spec["trench_zones"])]
         for start, end in crushed[["FROM", "TO"]].to_numpy(float):
             chainage = np.linspace(start, end, max(2, math.ceil((end - start) / _STEP_M) + 1))
@@ -148,7 +185,7 @@ def crush_zones(
                 CrushZone(
                     points,
                     chainage,
-                    float(line.sd_m),
+                    sd_m,
                     f"trench {log.trench_id}",
                     True,
                     *(attitude or (None, None)),
@@ -165,9 +202,10 @@ def crush_zones(
                     "x": float(points[:, 0].mean()),
                     "y": float(points[:, 1].mean()),
                     "z": float(points[:, 2].mean()),
-                    "position_sd_m": float(line.sd_m),
+                    "position_sd_m": sd_m,
                     "dip_azimuth_deg": attitude[0] if attitude else None,
                     "dip_deg": attitude[1] if attitude else None,
+                    "placement": placement,
                 }
             )
     attitudes = measured_attitudes(logs, types=attitude_types)

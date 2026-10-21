@@ -87,3 +87,25 @@ def test_depth_operation_no_longer_accepts_photo_predictions():
     assert "photo_predictions" not in operation_spec("drilling.depth").input_keys
     with pytest.raises(ValueError, match="unknown scientific workflow"):
         operation_spec("drilling.predict-core")
+
+
+def test_an_interval_on_a_curved_hole_follows_the_trajectory_not_its_chord():
+    from mining_pipeline.products.drill_depth import interval_path
+
+    # A hole bending on a 100 m radius: at measured depth s it is 100 sin(s/100) out and
+    # 100 (1 - cos(s/100)) down.
+    md = np.linspace(0.0, 150.0, 61)
+    profile = pd.DataFrame(
+        {
+            "downhole_m": md,
+            "horizontal_offset_m": 100.0 * np.sin(md / 100.0),
+            "elevation_m": 1000.0 - 100.0 * (1.0 - np.cos(md / 100.0)),
+        }
+    )
+    x, z = interval_path(profile, 31.0, 119.0)
+    assert (x[0], x[-1]) == pytest.approx((100 * math.sin(0.31), 100 * math.sin(1.19)), rel=1e-3)
+    # Every interior sample lies on the arc, so the drawn interval keeps the hole's curvature
+    # instead of the straight chord, which passes up to 9.5 m from the hole here.
+    radius = np.hypot(x, z - 900.0)
+    assert len(x) == 37
+    assert radius == pytest.approx(np.full(len(x), 100.0), rel=2e-3)

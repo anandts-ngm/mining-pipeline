@@ -10,6 +10,7 @@ specification's ``targets.sources`` block.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,6 +35,7 @@ __all__ = [
     "grade_evidence",
     "merged_source",
     "outcome_intervals",
+    "outcome_known",
     "source_spec_key",
 ]
 
@@ -58,11 +60,12 @@ def outcome_intervals(holes: HoleEvidence, spec: dict[str, Any]) -> pd.DataFrame
     composites_table = holes.composites
     chosen = composites_table[composites_table.source.isin(sources)]
     intervals = downhole_favour(chosen, spec["sources"]["downhole"]["elements"])
-    intervals = intervals.reset_index(drop=True)
     if len(intervals):
-        threshold = float(calibration.get("outcome_favour", 0.5))
-        intervals["mineralised"] = intervals.favour >= threshold
-    return intervals
+        # An interval whose readings below detection leave the outcome level open is neither
+        # mineralised nor barren, so it can neither calibrate a source nor test one.
+        known = outcome_known(intervals, float(calibration.get("outcome_favour", 0.5)))
+        intervals = intervals[np.isfinite(known)].assign(mineralised=known[np.isfinite(known)] > 0)
+    return intervals.reset_index(drop=True)
 
 
 def measured_support(
@@ -146,17 +149,35 @@ def merged_source(name, parts) -> SourceModel:
 
 
 def downhole_favour(table, elements: dict[str, Any]) -> pd.DataFrame:
-    """Per composited interval: the strongest favour among its target metals and its reliability."""
+    """Per composited interval: how strongly its target metals favour the target, and reliability.
+
+    A composite partly below detection lies between ``value`` and ``value + censored_bound``
+    (unbounded where a limit is unknown), so its favour is a range too. ``favour`` is the
+    strongest favour of the measured values, read as the lower bound, and ``favour_upper`` the
+    strongest favour the metals could reach. A reading below a detection limit that lies above the
+    threshold therefore leaves the interval open between the two instead of counting against the
+    target. ``reliability`` is that of the metal setting ``favour``.
+    """
 
     rows = []
+    bounded = "censored_bound" in table
     for (hole, start, end), block in table.groupby(["hole_id", "from_m", "to_m"]):
-        best, reliability = -1.0, 0.0
+        best, upper, reliability = -1.0, -1.0, 0.0
         for row in block.itertuples():
             rule = elements.get(row.element)
             if rule is None:
                 continue
             value = float(favour([row.value], rule["threshold"], rule["width_log10"])[0])
-            if np.isfinite(value) and value > best:
+            if not np.isfinite(value):
+                continue
+            bound = float(row.censored_bound) if bounded else 0.0
+            reach = (
+                1.0
+                if math.isnan(bound)
+                else float(favour([row.value + bound], rule["threshold"], rule["width_log10"])[0])
+            )
+            upper = max(upper, reach)
+            if value > best:
                 best, reliability = value, float(row.reliability)
         if best >= 0:
             rows.append(
@@ -165,10 +186,21 @@ def downhole_favour(table, elements: dict[str, Any]) -> pd.DataFrame:
                     "from_m": start,
                     "to_m": end,
                     "favour": best,
+                    "favour_upper": max(upper, best),
                     "reliability": reliability,
                 }
             )
     return pd.DataFrame(rows)
+
+
+def outcome_known(intervals: pd.DataFrame, threshold: float) -> np.ndarray:
+    """Per interval: 1 at or above ``threshold``, 0 known below it, NaN where it stays open."""
+
+    if not len(intervals):
+        return np.zeros(0)
+    lower = intervals.favour.to_numpy(float)
+    upper = intervals.favour_upper.to_numpy(float) if "favour_upper" in intervals else lower.copy()
+    return np.where(lower >= threshold, 1.0, np.where(upper < threshold, 0.0, np.nan))
 
 
 def interval_cells(holes: HoleEvidence, table, grid: VoxelGrid, *, terrain, draws: int, rng):
@@ -370,6 +402,7 @@ def drilled_sources(
                 grid,
                 cell_draws=cells,
                 favour=intervals.favour.to_numpy(float),
+                favour_upper=intervals.favour_upper.to_numpy(float),
                 reliability=intervals.reliability.to_numpy(float),
                 continuity_m=[float(v) for v in downhole_spec.get("continuity_m", [0.0])],
             )
@@ -384,6 +417,7 @@ def drilled_sources(
             resolve=resolve,
             seed=int(spec.get("seed", 20261012)),
             exclude_holes=excluded,
+            epsg=int(spec["epsg"]) if "epsg" in spec else None,
         )
         if zones:
             sources.append(

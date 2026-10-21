@@ -1,10 +1,13 @@
-"""Fixed-length composites of downhole intervals.
+"""Fixed-length composites of downhole intervals, and the core that point readings stand for.
 
 An interval table is a set of lengths down a hole, not points, and its samples rarely share one
 length. Composites put every hole on the same support - fixed lengths from the collar down -
 with a length-weighted value and the share of each composite that was actually analysed, so an
 unanalysed stretch is never averaged in as zero. Intervals with invalid depths, no hole identity
 or an overlap with another interval of the same hole are withheld rather than guessed at.
+
+Readings taken at points down the core (field pXRF) have no interval of their own; each is given
+the stretch of core it stands for by :func:`point_supports` before it is composited.
 """
 
 from __future__ import annotations
@@ -15,7 +18,47 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["composites"]
+__all__ = ["composites", "point_supports"]
+
+
+def point_supports(depths, *, maximum_spacing_m: float) -> tuple[np.ndarray, np.ndarray]:
+    """The stretch of core each point reading stands for: ``(from_m, to_m)`` in input order.
+
+    A reading stands for the core nearer to it than to any other reading, so it reaches halfway
+    to each neighbour, and readings taken at different spacings, or a dense re-read over sparse
+    readings, tile the core without overlapping. Where readings share a depth they share its
+    stretch in equal parts. A gap wider than ``maximum_spacing_m`` is core nobody read: on that
+    side a reading reaches only as far as on its other side, and a reading with no neighbour
+    within the spacing stands for ``maximum_spacing_m`` of core centred on it.
+    """
+
+    if not maximum_spacing_m > 0:
+        raise ValueError("the largest reading spacing must be positive")
+    depth = np.asarray(depths, dtype=float)
+    if depth.ndim != 1 or not np.isfinite(depth).all() or (depth < 0).any():
+        raise ValueError("reading depths must be finite and not negative")
+    if not len(depth):
+        return np.zeros(0), np.zeros(0)
+    distinct, slot = np.unique(depth, return_inverse=True)
+    gap = np.diff(distinct)
+    # A tolerance keeps a spacing written as 1.0 m from reading as a gap after rounding.
+    read = gap <= maximum_spacing_m * (1 + 1e-9)
+    below = np.full(len(distinct), np.nan)
+    above = np.full(len(distinct), np.nan)
+    below[1:] = np.where(read, gap / 2, np.nan)
+    above[:-1] = np.where(read, gap / 2, np.nan)
+    below, above = np.where(np.isnan(below), above, below), np.where(np.isnan(above), below, above)
+    below = np.where(np.isnan(below), maximum_spacing_m / 2, below)
+    above = np.where(np.isnan(above), maximum_spacing_m / 2, above)
+    start = np.maximum(distinct - below, 0.0)
+    end = distinct + above
+    sharing = np.bincount(slot, minlength=len(distinct))
+    order = np.argsort(slot, kind="stable")
+    rank = np.empty(len(depth), dtype=int)
+    rank[order] = np.arange(len(depth)) - np.repeat(np.cumsum(sharing) - sharing, sharing)
+    share = (end - start)[slot] / sharing[slot]
+    first = start[slot] + rank * share
+    return first, first + share
 
 
 def _number(value: Any) -> float:

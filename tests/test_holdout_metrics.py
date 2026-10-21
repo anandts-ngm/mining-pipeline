@@ -35,3 +35,19 @@ def test_a_paired_comparison_resamples_holes_together():
     assert better["share_of_draws_with_gain"] == pytest.approx(1.0)
     with pytest.raises(ValueError, match="same held-out intervals"):
         paired_holdout_comparison(baseline, baseline[:3], labels, groups)
+
+
+def test_a_bin_reached_only_by_open_composites_is_analysed_but_not_observed():
+    from mining_pipeline.core.drilling.validation import binned_outcomes
+
+    centres = np.arange(5.0, 40.0, 10.0)
+    observed, analysed = binned_outcomes(
+        [[0.0, 4.0], [10.0, 14.0], [16.0, 20.0], [20.0, 24.0]],
+        [0.0, np.nan, 1.0, np.nan],
+        centres,
+        step=10.0,
+    )
+    # 5 m: known below; 15 m: an open composite and one at the level; 25 m: open only.
+    assert observed[:2].tolist() == [0.0, 1.0]
+    assert np.isnan(observed[2:]).all()
+    assert analysed.tolist() == [True, True, True, False]

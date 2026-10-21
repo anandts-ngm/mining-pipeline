@@ -2,7 +2,48 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.drilling.drillholes import composites
+from mining_pipeline.core.drilling.drillholes import composites, point_supports
+
+
+def test_readings_at_different_spacings_tile_the_core_halfway_to_their_neighbours():
+    sparse = [10.0, 11.0, 12.0, 13.0, 14.0]
+    dense = [11.2, 11.4, 11.6, 11.8]
+    start, end = point_supports(sparse + dense, maximum_spacing_m=1.0)
+    order = np.argsort(sparse + dense)
+    # Sorted by depth the stretches meet end to end: no overlap and no gap.
+    assert np.allclose(start[order][1:], end[order][:-1])
+    assert (start[0], end[0]) == pytest.approx((9.5, 10.5))
+    # The 11 m reading of the sparse file reaches only halfway to the re-read's 11.2 m.
+    assert (start[1], end[1]) == pytest.approx((10.5, 11.1))
+    assert (start[5], end[5]) == pytest.approx((11.1, 11.3))
+
+
+def test_core_beyond_the_widest_spacing_is_unread_and_shared_depths_split_their_core():
+    start, end = point_supports([20.0, 20.5, 23.0, 30.0, 30.0], maximum_spacing_m=1.0)
+    # The 2.5 m gap is unread: each side reaches as far as on its other side.
+    assert (start[1], end[1]) == pytest.approx((20.25, 20.75))
+    assert (start[2], end[2]) == pytest.approx((22.5, 23.5))
+    # Two readings at 30 m with no neighbour share the 1 m they stand for.
+    assert (start[3], end[3], start[4], end[4]) == pytest.approx((29.5, 30.0, 30.0, 30.5))
+
+
+def test_a_re_read_over_sparse_readings_composites_without_withholding_either():
+    sparse = np.arange(0.5, 8.0, 1.0)
+    dense = np.array([4.25, 4.75, 5.25, 5.75])
+    start, end = point_supports(np.concatenate((sparse, dense)), maximum_spacing_m=1.0)
+    intervals = pd.DataFrame(
+        {
+            "hole_id": "A",
+            "from_m": start,
+            "to_m": end,
+            "cu_pct": np.r_[np.full(len(sparse), 1.0), np.full(len(dense), 3.0)],
+        }
+    )
+    table = composites(intervals, columns=["cu_pct"], length_m=4.0, minimum_coverage=0.5)
+    assert table.cu_pct_coverage.tolist() == pytest.approx([1.0, 1.0])
+    # Inside 4-8 m the re-read stands for 1.625 m (halfway to the readings either side of
+    # each of its four) and the sparse readings for the other 2.375 m.
+    assert table.cu_pct.tolist()[1] == pytest.approx((3.0 * 1.625 + 1.0 * 2.375) / 4.0)
 
 
 def test_composites_are_length_weighted_and_never_average_in_unanalysed_ground():

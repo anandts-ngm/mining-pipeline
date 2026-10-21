@@ -283,3 +283,67 @@ def test_core_catalogue_is_portable_and_does_not_attach_to_proposed_hole(tmp_pat
     (catalogue / "Core_Interval_Logs.json").write_text("{}")
     with pytest.raises(ValueError, match="republish"):
         execute(source, output, core_photos=[catalogue])
+
+
+def test_a_scene_exported_to_another_folder_takes_copies_of_everything_it_links_to(tmp_path):
+    import shutil
+    from urllib.parse import unquote, urlsplit
+
+    from PIL import Image
+
+    from mining_pipeline.engine.workflows.core_logging import execute as core_photos
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    Image.new("RGB", (100, 200), "grey").save(raw / "core.jpg")
+    catalogue = tmp_path / "catalogue"
+    core_photos(raw, catalogue, hole_id="H1")
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "body.vtu").write_bytes(b"model bytes")
+    delivery = tmp_path / "delivery"
+    (delivery / "docs").mkdir(parents=True)
+    (delivery / "docs" / "H1 log.pdf").write_bytes(b"log bytes")
+    scene = scene_with_logs([{"from_m": 1, "to_m": 5, "value": 2}])
+    scene["bodies"] = [{"authoritative_vtu": {"path": "../models/body.vtu", "sha256": "0" * 64}}]
+    scene["drill_documents"] = [{"url": "docs/H1%20log.pdf#page=2"}]
+    source = delivery / "source.html"
+    source.write_text(
+        '<script id="scene" type="application/json">' + json.dumps(scene) + "</script>",
+        encoding="utf8",
+    )
+    published = delivery / "scene.html"
+    execute(source, published, core_photos=[catalogue])
+    handover = tmp_path / "handover" / "scene.html"
+
+    report = execute(published, handover)
+
+    # The export stands alone: with the folders it came from gone, every link still resolves.
+    shutil.rmtree(delivery)
+    shutil.rmtree(models)
+    page = handover.read_text(encoding="utf8")
+    document = SceneDocument(page)
+    exported = json.loads(page[document.start : document.end])
+    links = {
+        "collection": exported["core_collections"][0]["url"],
+        "hole photos": exported["drillholes"][0]["core_photos"],
+        "document": exported["drill_documents"][0]["url"],
+        "model": exported["bodies"][0]["authoritative_vtu"]["path"],
+    }
+    targets = {name: handover.parent / unquote(urlsplit(link).path) for name, link in links.items()}
+    assert all(target.is_file() for target in targets.values())
+    assert targets["document"].read_bytes() == b"log bytes"
+    assert urlsplit(links["document"]).fragment == "page=2"
+    assert targets["model"].read_bytes() == b"model bytes"
+    assert links["model"].startswith("Linked_Assets/")
+    # A core-photo page brings every file its portable manifest lists.
+    portable = json.loads(
+        (targets["collection"].parent / "Portable_Photo_Manifest.json").read_text()
+    )
+    for name in portable["files"]:
+        assert (targets["collection"].parent / name).is_file()
+    assert set(report["linked_assets_sha256"]) >= {
+        "docs/H1 log.pdf",
+        links["model"],
+        unquote(urlsplit(links["collection"]).path),
+    }

@@ -843,9 +843,14 @@ def blind_hole_test(ctx, holes: HoleEvidence, shared: SharedEvidence, *, hole_id
     the comparison is made, so the comparison cannot shape it.
     """
 
-    from mining_pipeline.core.drilling.validation import brier_score, interval_iou, log_score
+    from mining_pipeline.core.drilling.validation import (
+        binned_outcomes,
+        brier_score,
+        interval_iou,
+        log_score,
+    )
     from mining_pipeline.core.geology.scenario_weighting import posterior_weights
-    from mining_pipeline.core.interpretation.evidence_sources import downhole_favour
+    from mining_pipeline.core.interpretation.evidence_sources import downhole_favour, outcome_known
 
     out = ctx.stage("07_holdout")
     spec = ctx.spec["holdout"]
@@ -918,10 +923,12 @@ def blind_hole_test(ctx, holes: HoleEvidence, shared: SharedEvidence, *, hole_id
         composites_table[composites_table.hole_id == hole_id],
         ctx.spec["targets"]["sources"]["downhole"]["elements"],
     )
-    observed_target = np.full(len(centres), np.nan)
-    for start, end, value in analyses[["from_m", "to_m", "favour"]].to_numpy(float):
-        hit = (centres >= start - step / 2) & (centres < end + step / 2)
-        observed_target[hit] = np.fmax(observed_target[hit], float(value >= 0.5))
+    observed_target, analysed = binned_outcomes(
+        analyses[["from_m", "to_m"]].to_numpy(float) if len(analyses) else np.zeros((0, 2)),
+        outcome_known(analyses, 0.5),
+        centres,
+        step=step,
+    )
     class_columns = [f"class_{rule.name}" for rule in rules]
     known = observed_class >= 0
     probabilities = forecast[class_columns].to_numpy(float)
@@ -935,6 +942,8 @@ def blind_hole_test(ctx, holes: HoleEvidence, shared: SharedEvidence, *, hole_id
         )
         scores["class_log_score"] = log_score(probabilities[known], observed_class[known])
     measured = np.isfinite(observed_target)
+    scores["measured_bins"] = int(measured.sum())
+    scores["open_bins"] = int((analysed & ~measured).sum())
     if measured.any():
         predicted = forecast.target_fraction.to_numpy(float)
         truth = observed_target[measured]
@@ -956,7 +965,6 @@ def blind_hole_test(ctx, holes: HoleEvidence, shared: SharedEvidence, *, hole_id
         scores["target_interval_iou"] = interval_iou(
             spans((predicted >= 0.5) & measured), spans(observed_target == 1)
         )
-        scores["measured_bins"] = int(measured.sum())
         scores["observed_target_bins"] = int(np.nansum(observed_target))
     scores["reliability_fits"] = [fit.as_record() for fit in blind["fits"]]
     _json(out / f"Blind_Test_{hole_id}.json", scores)
@@ -1210,6 +1218,10 @@ def hole_source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     structure = spec.get("structure")
     if structure:
         found.append(resolve(structure["trench_centrelines"]["path"]))
+        if structure.get("trench_panels"):
+            from mining_pipeline.core.drilling.trench_panels import panel_source_files
+
+            found.extend(panel_source_files(structure["trench_panels"], resolve))
     return list(dict.fromkeys(path.resolve() for path in found))
 
 

@@ -427,16 +427,30 @@ def _historical_analyses(samples: pd.DataFrame, analysis: dict[str, Any]) -> lis
 
 
 def _core_pxrf_analyses(records, *, resolve, notes, sample_depth) -> list[dict]:
-    """Recent core screening readings at the depth written in each sample ID."""
+    """Recent core screening readings at the depth written in each sample ID.
 
+    Each reading stands for the core halfway to its neighbouring readings of the same hole and
+    element, whichever file they come from (:func:`point_supports`), so files read at different
+    spacings and re-reads of the same core tile the hole instead of overlapping.
+    """
+
+    from mining_pipeline.core.drilling.drillholes import point_supports
     from mining_pipeline.core.geochemistry.pxrf_readers import PXRFError, read_vanta_export
 
     rows = []
     for record in records:
         recent = record.get("spec")
-        if not recent:
+        if not recent or not recent.get("core_pxrf"):
             continue
-        for path in recent.get("core_pxrf", []):
+        if "pxrf_support_m" in recent:
+            raise ValueError(
+                f"{recent['hole_id']}: pxrf_support_m is replaced by pxrf_maximum_spacing_m, the "
+                "widest spacing at which the core was read; each reading now stands for the core "
+                "halfway to its neighbours"
+            )
+        spacing = float(recent["pxrf_maximum_spacing_m"])
+        hole_rows: list[dict] = []
+        for path in recent["core_pxrf"]:
             try:
                 export = read_vanta_export(resolve(path))
             except PXRFError as exc:
@@ -476,12 +490,12 @@ def _core_pxrf_analyses(records, *, resolve, notes, sample_depth) -> list[dict]:
                 ):
                     if not math.isfinite(value):
                         continue
-                    rows.append(
+                    hole_rows.append(
                         {
                             "hole_id": recent["hole_id"],
                             "sample_id": sample_id,
-                            "from_m": sample_at - recent["pxrf_support_m"] / 2,
-                            "to_m": sample_at + recent["pxrf_support_m"] / 2,
+                            "source_file": Path(path).name,
+                            "depth_m": sample_at,
                             "element": element,
                             "value": value * factor,
                             "unit": rule["unit"],
@@ -494,4 +508,12 @@ def _core_pxrf_analyses(records, *, resolve, notes, sample_depth) -> list[dict]:
                             "detection_limit": limit * factor if censored else float("nan"),
                         }
                     )
+        for element in dict.fromkeys(row["element"] for row in hole_rows):
+            chosen_rows = [row for row in hole_rows if row["element"] == element]
+            starts, ends = point_supports(
+                [row["depth_m"] for row in chosen_rows], maximum_spacing_m=spacing
+            )
+            for row, start, end in zip(chosen_rows, starts, ends, strict=True):
+                row["from_m"], row["to_m"] = float(start), float(end)
+        rows.extend(hole_rows)
     return rows

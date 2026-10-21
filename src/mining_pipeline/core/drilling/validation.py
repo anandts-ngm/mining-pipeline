@@ -35,6 +35,26 @@ def log_score(probabilities, observed, *, floor: float = 1e-6) -> float:
     return float(-np.mean(np.log(np.maximum(p[np.arange(len(y)), y], floor))))
 
 
+def binned_outcomes(intervals, outcomes, centres, *, step: float):
+    """The observed outcome in each bin of a hole, and which bins any analysis reached.
+
+    ``intervals`` are (N, 2) depths, ``outcomes`` (N,) 1 at the outcome level, 0 known below it
+    and NaN where readings below detection leave it open; ``centres`` are the bin centres
+    ``step`` apart. A bin takes the highest known outcome of the intervals reaching it and stays
+    NaN where only open intervals do: an open interval is analysed but not an observation.
+    """
+
+    centres = np.asarray(centres, dtype=float)
+    observed = np.full(len(centres), np.nan)
+    analysed = np.zeros(len(centres), dtype=bool)
+    for (start, end), value in zip(np.reshape(intervals, (-1, 2)), outcomes, strict=True):
+        hit = (centres >= start - step / 2) & (centres < end + step / 2)
+        analysed |= hit
+        if not np.isnan(value):
+            observed[hit] = np.fmax(observed[hit], value)
+    return observed, analysed
+
+
 def interval_iou(predicted, observed) -> float:
     """Intersection over union of two sets of downhole intervals, by length.
 
