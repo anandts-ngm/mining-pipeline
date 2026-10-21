@@ -97,13 +97,25 @@ def gsm_header_date(line: str) -> datetime | None:
         raise MagneticCampaignError(f"invalid GSM-19 acquisition date in header: {text!r}") from exc
 
 
+#: How far into a file the GSM-19W ``/time nT sq`` header is looked for. A base record downloaded
+#: from the instrument opens with the directory of every file in its memory, so the header moves
+#: down as the memory fills: line 8 on 15 October 2026 at Nergui Undur, line 101 on 19 October with
+#: 40 files stored. Up to 999 files, at two or three lines each, stay within this.
+_GSM_HEADER_SEARCH_LINES = 5_000
+
+
 def _is_gsm19w(path: Path) -> bool:
     if path.suffix.casefold() == ".bas":
         return True
-    with path.open("r", encoding="utf-8-sig", errors="replace") as source:
-        header = "".join(source.readline() for _ in range(64))
     # The ``/time nT sq`` header is distinctive on its own; the ``/Gem Systems`` banner may be lost.
-    return re.search(r"(?im)^/time\s+nT\s+sq", header) is not None
+    header = re.compile(r"(?i)^/time\s+nT\s+sq")
+    with path.open("r", encoding="utf-8-sig", errors="replace") as source:
+        for number, line in enumerate(source):
+            if number >= _GSM_HEADER_SEARCH_LINES:
+                break
+            if header.match(line):
+                return True
+    return False
 
 
 _PATH_DATE = re.compile(r"(20\d\d)[._-](\d{2})[._-](\d{2})")

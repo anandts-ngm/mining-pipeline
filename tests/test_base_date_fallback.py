@@ -40,3 +40,30 @@ def test_no_date_anywhere_is_still_an_error(tmp_path):
     assert base_readers.gsm_date_from_path(Path(path)) is None
     with pytest.raises(MagneticCampaignError, match="no date in its folder or file name"):
         corrections.parse_base_files((path,))
+
+
+def test_a_base_record_behind_a_long_memory_directory_is_still_read(tmp_path):
+    """The instrument lists every file in its memory before the readings; with 40 files stored
+    (Khargant 2, 19 October 2026) the ``/time nT sq`` header sat on line 101."""
+
+    directory = "".join(
+        f"{number:03d}       .b   0005716 19   X  2026 000000.0 001E11D0\n"
+        for number in range(1, 41)
+    )
+    path = tmp_path / "2026.10.19" / "Proton Magnetometer-10.19.txt"
+    path.parent.mkdir()
+    path.write_text(
+        "Gem Systems GSM-19T 1104708 BL45 10 III 2023 Canada\n"
+        + directory * 2
+        + "006.0% mag\n094.0% free\n\n"
+        + "/Gem Systems GSM-19T 1104708 v7.0 4 X 2023 M t-e2.v7 \n"
+        + "/ID 1 file 40      .b   19  X 26\n"
+        + ROWS,
+        encoding="utf-8",
+    )
+
+    frame = corrections.parse_base_files((path,))
+
+    assert len(frame) == 2
+    assert frame["timestamp_utc"].iloc[0] == datetime(2026, 10, 19, 1, 26, 12, tzinfo=UTC)
+    assert "no dated /ID header" not in frame["base_time_basis"].iloc[0]
