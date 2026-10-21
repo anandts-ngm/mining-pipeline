@@ -27,7 +27,13 @@ from mining_pipeline.core.drilling.logged_holes import (
 from mining_pipeline.core.drilling.positions import HolePosition, control_matched_positions
 from mining_pipeline.core.drilling.trajectories import DeviationModel
 
-__all__ = ["HoleEvidence", "class_rules", "read_hole_evidence"]
+__all__ = [
+    "HoleEvidence",
+    "class_rules",
+    "method_precedence",
+    "preferred_analyses",
+    "read_hole_evidence",
+]
 
 
 @dataclass
@@ -37,7 +43,9 @@ class HoleEvidence:
     ``records`` hold each hole's :class:`HolePosition` under ``position``, its ``role`` and, for
     a recent hole, its declaration under ``spec``. ``classes`` are logged intervals with their
     class index and full description; ``analyses`` are individual values and ``composites``
-    their fixed-length composites, each with a reliability.
+    their fixed-length composites, each with a reliability. Where a sample interval was analysed
+    by several methods only the declared preferred one is composited (:func:`preferred_analyses`);
+    ``composited`` marks the analyses that entered.
 
     A reading below detection is kept as a zero ``value`` with ``censored`` set and its
     ``detection_limit`` (in the value's unit) beside it. In a composite, ``censored`` is the
@@ -69,6 +77,48 @@ def class_rules(items) -> tuple[ClassRule, ...]:
             map_codes=tuple(item.get("map_codes", ())),
         )
         for item in items
+    )
+
+
+def method_precedence(analysis: dict[str, Any]) -> tuple[str, ...]:
+    """The declared order in which analytical methods are preferred, checked against the columns.
+
+    ``analysis`` is the ``holes.historical.analyses`` block. An element read from columns of more
+    than one method needs every one of them in ``method_precedence``: which analysis of a sample
+    counts must be a declared choice, never the order the columns happen to be listed in.
+    """
+
+    precedence = tuple(analysis.get("method_precedence", ()))
+    for element, rule in analysis["elements"].items():
+        methods = {item["method"] for item in rule["columns"]}
+        missing = sorted(methods - set(precedence))
+        if len(methods) > 1 and missing:
+            raise ValueError(
+                f"{element} is analysed by {sorted(methods)}; declare their order in "
+                f"holes.historical.analyses.method_precedence (missing {missing})"
+            )
+    return precedence
+
+
+def preferred_analyses(analyses: pd.DataFrame, precedence) -> pd.DataFrame:
+    """One analysis per hole, element, source and interval: that of the most preferred method.
+
+    A sample interval analysed by several methods (a chemical and a spectral reading of one
+    pulp) keeps the method earliest in ``precedence``; another method's value enters only where
+    the preferred one gave none. Methods not in ``precedence`` come after those that are. Within
+    one method the first analysis in input order is kept, and the result is sorted by depth with
+    a stable sort, so the choice never depends on how a sort happens to order equal depths.
+    """
+
+    if analyses.empty:
+        return analyses
+    rank = {method: index for index, method in enumerate(precedence)}
+    ranked = analyses.assign(_rank=analyses.method.map(rank).fillna(len(rank)).to_numpy(float))
+    ranked = ranked.sort_values(
+        ["hole_id", "element", "source", "from_m", "to_m", "_rank"], kind="stable"
+    )
+    return ranked.drop_duplicates(["hole_id", "element", "source", "from_m", "to_m"]).drop(
+        columns="_rank"
     )
 
 
@@ -308,17 +358,17 @@ def read_hole_evidence(
             )
     classes = pd.DataFrame(class_rows)
 
+    analysis = historical["analyses"]
+    precedence = method_precedence(analysis)
     analyses = pd.DataFrame(
-        _historical_analyses(samples[samples.hole_id.isin(included)], historical["analyses"])
+        _historical_analyses(samples[samples.hole_id.isin(included)], analysis)
         + _core_pxrf_analyses(records, resolve=resolve, notes=notes, sample_depth=sample_depth)
     )
-    analysis = historical["analyses"]
+    preferred = preferred_analyses(analyses[analyses.reliability > 0], precedence)
+    analyses = analyses.assign(composited=analyses.index.isin(preferred.index))
     length = float(analysis["composite_length_m"])
     composite_rows = []
-    for (_hole, element, source), block in analyses[analyses.reliability > 0].groupby(
-        ["hole_id", "element", "source"]
-    ):
-        block = block.sort_values("from_m").drop_duplicates(["from_m", "to_m"])
+    for (_hole, element, source), block in preferred.groupby(["hole_id", "element", "source"]):
         censored = block.censored.astype(bool)
         block = block.assign(
             censored=censored.astype(float),
@@ -356,6 +406,7 @@ def read_hole_evidence(
         "unclassified_intervals": int((classes.class_index < 0).sum()) if len(classes) else 0,
         "analyses": len(analyses),
         "withheld_analyses": int(analyses.flagged.sum()) if len(analyses) else 0,
+        "superseded_analyses": int(len(analyses[analyses.reliability > 0]) - len(preferred)),
         "composites": len(composited),
     }
     return HoleEvidence(

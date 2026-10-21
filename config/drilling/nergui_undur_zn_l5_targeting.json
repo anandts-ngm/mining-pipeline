@@ -60,6 +60,7 @@
       "analyses": {
         "composite_length_m": 4.0,
         "minimum_coverage": 0.5,
+        "method_precedence": ["historical chemical", "historical spectral"],
         "elements": {
           "Cu": {
             "unit": "%",
@@ -91,7 +92,7 @@
             {"tokens": ["БАГА ИТГЭЛЦЭЛТЭЙ"], "factor": 0.4},
             {"tokens": ["дунд зэргийн итгэлцэлтэй", "тулгахыг зөвлөж"], "factor": 0.7}
           ],
-          "basis": "Register QA notes: values checked against the original image keep their method weight; unchecked readings are discounted by the transcriber's stated confidence; unreadable or interpolated values are withheld. Spectral and chemical columns are separate analyses of the same pulp and are composited as separate sources only through their method weight. The register holds no Pb or Zn for DH-3694-26, -27 or -30."
+          "basis": "Register QA notes: values checked against the original image keep their method weight; unchecked readings are discounted by the transcriber's stated confidence; unreadable or interpolated values are withheld. Spectral and chemical columns are separate analyses of the same pulp. Where a sample has both, the chemical (quantitative) value is composited (method_precedence), and the spectral value enters only where no usable chemical value was read. The register holds no Pb or Zn for DH-3694-26, -27 or -30."
         }
       }
     },
@@ -260,7 +261,7 @@
       "depth_m": 2.0,
       "position_sd_m": 5.0,
       "maximum_residual_m": 15.0,
-      "basis": "ZHTR2601 is QField trench TR26-ZH-TR01, logged as 1 m panels of its lower wall in five returns (2026-10-13 to 10-18) over chainage 0-201 m, which runs east from the west end. Only the folders of those returns are read, so the DT trenches' returns beside them are not inputs of this study. The panels are merged across the returns, each panel's latest edit kept (191 panels). The nine panels saved on 10-18 without a trench id or chainage (about chainage 171-178 m, sediment over granodiorite) cannot be placed and are not read. A panel whose wall description names a fault ('хагарал', 'тектоник'), mylonite ('милонит', and the misspelling 'мелонит'), breccia ('брекчи') or crushing ('бутар') is crushed rock, and such panels within 2 m of each other are one zone: 36-40 m (clayey gouge, 'tectonic flour or mylonite', logged as ending at 39.7 m), 116-119 m (tectonic fault, mylonitised) and 124-126 m (fault, mylonite). The strongly broken granite at 85-100 m ('тасралтгүй эвдрэлд хүчтэй орсон') is not counted as crushed. The centre-line is fitted to the panel GPS points with chainage as metres along it (RMS 1.0 m, azimuth 90 degrees); panels more than 15 m (three times the phone GPS error) from where their chainage puts them would be left out, and none is. The line is placed to the phone GPS's 5 m. The faults are logged 1.8-2.7 m down a wall 2.0-2.9 m high, so the zones lie 2 m below ground. No attitude was measured (the wall_spot table is empty), so each zone borrows its attitude from the measured population like the zones cut by core."
+      "basis": "ZHTR2601 is QField trench TR26-ZH-TR01, logged as 1 m panels of its lower wall in five returns (2026-10-13 to 10-18) over chainage 0-201 m, which runs east from the west end. Only the folders of those returns are read, so the DT trenches' returns beside them are not inputs of this study. The panels are merged across the returns, each panel's latest edit kept (191 panels). The nine panels saved on 10-18 without a trench id or chainage (about chainage 171-178 m, sediment over granodiorite) cannot be placed and are not read. A panel whose wall description names a fault ('хагарал', 'тектоник'), mylonite ('милонит', and the misspelling 'мелонит'), breccia ('брекчи') or crushing ('бутар') is crushed rock, and such panels within 2 m of each other are one zone: 36-40 m (clayey gouge, 'tectonic flour or mylonite', logged as ending at 39.7 m), 116-119 m (tectonic fault, mylonitised) and 124-126 m (fault, mylonite). The strongly broken granite at 85-100 m ('тасралтгүй эвдрэлд хүчтэй орсон') is not counted as crushed: only intervals the geologist named as fault, breccia, mylonite or crushing count as zones, and broken ground is not one of them. The centre-line is fitted to the panel GPS points with chainage as metres along it (RMS 1.0 m, azimuth 90 degrees); panels more than 15 m (three times the phone GPS error) from where their chainage puts them would be left out, and none is. The line is placed to the phone GPS's 5 m. The faults are logged 1.8-2.7 m down a wall 2.0-2.9 m high, so the zones lie 2 m below ground. No attitude was measured (the wall_spot table is empty), so each zone borrows its attitude from the measured population like the zones cut by core."
     },
     "observations": ["holes", "trenches"],
     "trench_zones": ["CRUSH"],

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from mining_pipeline.core.drilling.contracts import TrajectorySearch
+from mining_pipeline.core.drilling.hole_evidence import method_precedence
 from mining_pipeline.core.geostatistics import Anisotropy
 from mining_pipeline.core.interpretation.geophysical_members import MEMBER_DOI_CHOICES
 from mining_pipeline.engine.workflows.drill_targeting import _with_overrides, variant_rebuilds
@@ -30,6 +31,8 @@ def test_a_drill_specification_is_consistent(path):
         assert xmin < xmax and ymin < ymax
     downhole = spec["targets"]["sources"]["downhole"]
     assert downhole["elements"], "outcome intervals and blind tests are scored on these levels"
+    # Which of a sample's analyses counts is declared, not left to column order.
+    method_precedence(spec["holes"]["historical"]["analyses"])
     for recent in spec["holes"].get("recent", []):
         if recent.get("core_pxrf"):
             # Each reading stands for the core halfway to its neighbours, up to this spacing.

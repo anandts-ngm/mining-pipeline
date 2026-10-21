@@ -55,6 +55,7 @@
       "analyses": {
         "composite_length_m": 4.0,
         "minimum_coverage": 0.5,
+        "method_precedence": ["historical chemical", "historical spectral"],
         "elements": {
           "Cu": {
             "unit": "%",
@@ -86,7 +87,7 @@
             {"tokens": ["БАГА ИТГЭЛЦЭЛТЭЙ"], "factor": 0.4},
             {"tokens": ["дунд зэргийн итгэлцэлтэй", "тулгахыг зөвлөж"], "factor": 0.7}
           ],
-          "basis": "Register QA notes: values checked against the original image keep their method weight; unchecked readings are discounted by the transcriber's stated confidence; unreadable or interpolated values are withheld. Spectral and chemical columns are separate analyses of the same pulp and are composited as separate sources only through their method weight."
+          "basis": "Register QA notes: values checked against the original image keep their method weight; unchecked readings are discounted by the transcriber's stated confidence; unreadable or interpolated values are withheld. Spectral and chemical columns are separate analyses of the same pulp. Where a sample has both, the chemical (quantitative) value is composited (method_precedence), and the spectral value enters only where no usable chemical value was read."
         }
       }
     },
