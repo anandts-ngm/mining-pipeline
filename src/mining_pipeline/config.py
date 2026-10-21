@@ -569,6 +569,24 @@ class ProjectConfig(BaseModel):
         return self._resolve(self.paths.runs_root)
 
     @property
+    def cache_root(self) -> Path:
+        """Content-addressed caches shared by a licence and every survey area inside it.
+
+        A cache entry is keyed by the content of what it was made from and of the code that made
+        it, never by the configuration that asked for it. Under a pipeline work root a survey
+        area's runs sit beneath its licence's directory (`storage_path`), so the cache sits beside
+        the licence's runs and the licence and all its areas reuse one another's entries. An exact
+        work root or project root names one area's workspace alone and keeps the cache beside
+        its runs, as does a configured `runs_root`, which the areas inherit from the licence.
+        """
+
+        if not os.environ.get(WORK_ROOT_ENV) and not os.environ.get(PROJECT_ROOT_ENV):
+            base = os.environ.get(PIPELINE_WORK_ROOT_ENV)
+            if base:
+                return Path(base).expanduser() / self.project.storage_slug / "work" / "cache"
+        return self.runs_root.parent / "cache"
+
+    @property
     def phase05_source_root(self) -> Path | None:
         """The drone photogrammetry pipeline's terrain delivery adopted by Phase 05."""
 

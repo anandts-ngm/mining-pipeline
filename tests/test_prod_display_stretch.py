@@ -80,10 +80,11 @@ def _plane(rows: int, columns: int, slope: tuple[float, float]) -> np.ndarray:
 def _bright_slope() -> tuple[float, float]:
     """A sunlit plane whose hillshade lands exactly on the atlas background grey."""
 
-    # Elevation falling along both rows and columns is the orientation this hillshade lights
-    # brightest; some steepness of it shades to exactly the background grey.
+    # On a north-up grid, elevation rising along both rows (southward) and columns (eastward) is a
+    # slope facing north-west, which the default 315-degree light shades brightest; some steepness
+    # of it shades to exactly the background grey.
     for gradient in np.linspace(0.01, 2.0, 2000):
-        slope = (-gradient, -gradient)
+        slope = (gradient, gradient)
         shade = magnetic_maps._hillshade(_plane(8, 8, slope), 20.0)[4, 4]
         if round(120 + shade * 135) == magnetic_maps.BACKGROUND[0]:
             return slope
@@ -119,6 +120,66 @@ def test_dem_hillshade_drape_is_transparent_only_where_the_dem_has_no_data(tmp_p
     assert (covered[..., :3] == magnetic_maps.BACKGROUND).all(axis=2).any()
     assert (covered[..., 3] == 255).all()
     assert (rgba[:, :25, 3] == 0).all()
+
+
+def _sloping_dem(path, *, rises_towards: str) -> None:
+    """A north-up GeoTIFF on 20 m cells: a plane rising 0.5 m per metre both along the east and
+    along the north component of one diagonal compass point, a 35.3-degree slope."""
+
+    east, north = {"south-east": (1.0, -1.0), "north-west": (-1.0, 1.0)}[rises_towards]
+    rows, columns = np.mgrid[:40, :40]
+    # Row 0 is the northern edge, so northing falls as the row index grows.
+    elevation = 2_000.0 + 0.5 * 20.0 * (east * columns - north * rows)
+    _write_test_raster(
+        path,
+        width=40,
+        height=40,
+        count=1,
+        dtype="float32",
+        crs=f"EPSG:{EPSG}",
+        transform=Affine(20.0, 0.0, 500_000.0, 0.0, -20.0, 5_000_800.0),
+        nodata=np.nan,
+        values=elevation.astype("float32"),
+        indexes=1,
+    )
+
+
+def test_dem_underlay_lights_the_slope_facing_the_light(tmp_path):
+    """Lit from the north-west at 45 degrees, a 35.3-degree slope facing north-west is bright.
+
+    Its normal is 9.7 degrees from the light, so its illumination is cos(9.7) = 0.986; the
+    opposite slope gets cos(80.3) = 0.169. The atlas once swapped the gradient's east and north
+    components, which lit the map from the south-east and inverted the relief.
+    """
+
+    extent = magnetic_maps._Bounds(500_000.0, 5_000_000.0, 500_800.0, 5_000_800.0)
+    grey = {}
+    for facing, rises in (("north-west", "south-east"), ("south-east", "north-west")):
+        path = tmp_path / f"faces_{facing}.tif"
+        _sloping_dem(path, rises_towards=rises)
+        image = magnetic_maps._underlay_image(
+            magnetic_maps.AtlasContext(dem=path), extent, EPSG, pixels=40
+        )
+        assert image is not None
+        rgb = np.frombuffer(image.rgb, dtype=np.uint8).reshape(image.height, image.width, 3)
+        grey[facing] = int(np.median(rgb[5:-5, 5:-5, 0]))
+    expected = {"north-west": 0.986, "south-east": 0.169}
+    for facing, shade in expected.items():
+        assert grey[facing] == pytest.approx(120 + 135 * shade, abs=1.0)
+
+
+@pytest.mark.parametrize("azimuth", [0.0, 45.0, 90.0, 135.0, 225.0, 315.0])
+def test_atlas_and_terrain_hillshades_shade_one_surface_alike(azimuth):
+    """The atlas underlay and the terrain stack (drill packages) use one illumination."""
+
+    from mining_pipeline.core.terrain import dem
+
+    rows, columns = np.mgrid[:30, :30]
+    elevation = 1_000.0 + 40.0 * np.sin(columns / 4.0) * np.cos(rows / 6.0) + 3.0 * rows
+    atlas = magnetic_maps._hillshade(elevation, 10.0, azimuth=azimuth)
+    terrain = dem.hillshade(elevation, 10.0, 10.0, azimuth=azimuth).astype(float) / 255.0
+    inner = (slice(1, -1), slice(1, -1))
+    assert np.abs(atlas[inner] - terrain[inner]).max() <= 1.0 / 255.0 + 1e-9
 
 
 def test_campaign_magnitudes_take_the_magnitude_ramp():

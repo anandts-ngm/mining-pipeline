@@ -82,3 +82,20 @@ def test_terrain_stack_remasks_nodata(tmp_path):
             assert band.mask[masked_idx].all(), f"{key} did not re-mask the nodata block"
             # valid data must survive elsewhere (the whole raster is not masked away)
             assert not band.mask.all()
+
+
+def test_terrain_stack_refuses_a_grid_that_is_not_north_up(tmp_path):
+    """The gradients take rows as pointing south; a south-up grid would light the wrong slopes."""
+    import pytest
+    from affine import Affine
+
+    z = np.fromfunction(lambda r, c: (r + c).astype("float64"), (16, 16))
+    south_up = write_raster(
+        tmp_path / "south_up.tif",
+        z,
+        dtype="float32",
+        crs="EPSG:32647",
+        transform=Affine(30.0, 0.0, 300000.0, 0.0, 30.0, 5100000.0),
+    )
+    with pytest.raises(stack.TerrainStackError, match="north-up"):
+        stack.write_terrain_stack(south_up, {"hillshade_315": tmp_path / "shade.tif"}, workers=1)

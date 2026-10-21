@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
+from mining_pipeline.config import load_config
 
 runner = CliRunner()
 
@@ -220,6 +221,8 @@ def test_magnetic_controls_preserve_physical_settings(configured_commands, monke
     assert settings.target_depth_m == 250
     assert not settings.vertical_reference_validated
     assert not settings.sensor_qaqc_validated
+    # Conversions go to the cache the licence and its areas share, not one per configuration.
+    assert received["cache_root"] == load_config(config).cache_root / "magnetics"
 
 
 @pytest.mark.parametrize(

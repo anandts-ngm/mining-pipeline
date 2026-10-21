@@ -351,6 +351,87 @@ def _case_insensitive_unique(frame):
     return frame.drop(columns=dropped)
 
 
+#: The most characters an Excel cell holds. openpyxl cuts a longer string to this length without
+#: a word, so the workbook must never hand it one.
+EXCEL_CELL_CHARACTERS = 32_767
+#: The sheet holding, in parts, every text too long for its own cell.
+LONG_TEXT_SHEET = "long_text"
+
+
+def _excel_length(text: str) -> int:
+    """Excel counts UTF-16 code units, so a character beyond the BMP counts twice."""
+
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _cell_parts(text: str) -> list[str]:
+    parts: list[str] = []
+    current: list[str] = []
+    length = 0
+    for character in text:
+        width = 2 if ord(character) > 0xFFFF else 1
+        if length + width > EXCEL_CELL_CHARACTERS:
+            parts.append("".join(current))
+            current, length = [], 0
+        current.append(character)
+        length += width
+    parts.append("".join(current))
+    return parts
+
+
+def spill_long_text(tables):
+    """Move every text too long for an Excel cell to the long-text sheet, whole and in order.
+
+    The cell keeps a note of how long the text is and where it went. The long-text sheet gives
+    each such text as consecutive rows (`part` 1 to `parts`) under the sheet and cell it came
+    from, so joining one cell's parts in order gives back exactly the original text. One
+    whole-area run wrote a 318,334-character list of normalized sources into a single summary
+    cell, and every character past the limit was lost.
+    """
+
+    import pandas as pd
+    from openpyxl.utils import get_column_letter
+
+    rows = []
+    spilled = {}
+    for sheet_name, frame in tables.items():
+        replaced = None
+        for column_index, column in enumerate(frame.columns):
+            values = frame[column]
+            if values.dtype != object and not isinstance(values.dtype, pd.StringDtype):
+                continue
+            for row_index, value in enumerate(values):
+                if not isinstance(value, str) or _excel_length(value) <= EXCEL_CELL_CHARACTERS:
+                    continue
+                if replaced is None:
+                    replaced = frame.copy()
+                cell = f"{get_column_letter(column_index + 1)}{row_index + 2}"
+                parts = _cell_parts(value)
+                # The row's first cell names it (the metric, the line), unless it is the text.
+                key = frame.iloc[row_index, 0] if column_index else None
+                rows.extend(
+                    {
+                        "sheet": sheet_name,
+                        "cell": cell,
+                        "row_key": None if key is None or pd.isna(key) else str(key),
+                        "column": str(column),
+                        "characters": len(value),
+                        "part": number,
+                        "parts": len(parts),
+                        "text": part,
+                    }
+                    for number, part in enumerate(parts, start=1)
+                )
+                replaced.iloc[row_index, column_index] = (
+                    f"[{len(value):,} characters, more than one cell holds: the full text is in "
+                    f"{len(parts)} parts on sheet {LONG_TEXT_SHEET}, under {sheet_name}!{cell}]"
+                )
+        spilled[sheet_name] = frame if replaced is None else replaced
+    if rows:
+        spilled[LONG_TEXT_SHEET] = pd.DataFrame(rows)
+    return spilled
+
+
 def write_workbook(output_dir, prefix, state, lines, crossovers, cv_rows, provenance, ground=None):
     import pandas as pd
 
@@ -385,6 +466,7 @@ def write_workbook(output_dir, prefix, state, lines, crossovers, cv_rows, proven
                 "ground_data_gaps": pd.DataFrame({"data_gap": ground.gaps}),
             }
         )
+    tables = spill_long_text(tables)
     with pd.ExcelWriter(path, engine="openpyxl") as workbook:
         for sheet_name, frame in tables.items():
             frame.to_excel(workbook, sheet_name=sheet_name, index=False)
@@ -426,6 +508,7 @@ def _style_qaqc_workbook(workbook, tables):
         "end_utc": 24,
         "line_id": 14,
         "block_id": 14,
+        "text": 110,
     }
     for sheet_name, frame in tables.items():
         sheet = workbook.sheets[sheet_name]
@@ -466,6 +549,7 @@ def _style_qaqc_workbook(workbook, tables):
                 "cache_metadata",
                 "processing_disposition",
                 "line_acceptance",
+                "text",
             }
             for cell in sheet[excel_column][1:]:
                 cell.alignment = Alignment(vertical="top", wrap_text=wrap_text)
@@ -493,6 +577,13 @@ def _style_qaqc_workbook(workbook, tables):
         if sheet_name == "source_provenance":
             for row_index in range(1, len(frame) + 1):
                 sheet.row_dimensions[row_index + 1].height = 45
+        if sheet_name == LONG_TEXT_SHEET:
+            # A part can begin anywhere in its text, "=" included, and openpyxl stores a string
+            # starting with "=" as a formula.
+            text_column = get_column_letter(list(frame.columns).index("text") + 1)
+            for cell in sheet[text_column][1:]:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
         if sheet_name == "processing_checks" and len(frame):
             sheet.conditional_formatting.add(
                 f"B2:B{len(frame) + 1}",

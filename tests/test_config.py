@@ -18,6 +18,7 @@ from mining_pipeline.config import (
     WORK_ROOT_ENV,
     Phase05SurveyConfig,
     ProjectMeta,
+    SurveyArea,
     load_config,
 )
 from mining_pipeline.core.datasets.paths import PHASE_DIRS
@@ -359,6 +360,26 @@ def test_generic_bases_namespace_storage_by_project(project, monkeypatch):
     assert config.project_root == work_base / "buduunkhad"
     assert config.raw_root == work_base / "buduunkhad" / "raw"
     assert config.runs_root == work_base / "buduunkhad" / "work" / "runs"
+
+
+def test_a_survey_area_shares_its_licence_cache(project, monkeypatch):
+    """Caches are keyed by content, so a licence and its areas keep one, beside the licence's runs."""
+
+    config, _register, tmp_path = project
+    area = config.model_copy(update={"survey_area": SurveyArea(name="Zuun", slug="zuun")})
+    assert area.cache_root == config.cache_root == config.runs_root.parent / "cache"
+
+    work_base = tmp_path / "pipeline-work"
+    monkeypatch.setenv(PIPELINE_WORK_ROOT_ENV, str(work_base))
+    assert area.runs_root == work_base / "buduunkhad" / "zuun" / "work" / "runs"
+    assert config.runs_root == work_base / "buduunkhad" / "work" / "runs"
+    assert area.cache_root == config.cache_root == work_base / "buduunkhad" / "work" / "cache"
+
+    # An exact work root or project root names one workspace alone.
+    monkeypatch.setenv(PROJECT_ROOT_ENV, str(tmp_path / "zuun-project"))
+    assert area.cache_root == tmp_path / "zuun-project" / "work" / "cache"
+    monkeypatch.setenv(WORK_ROOT_ENV, str(tmp_path / "exact"))
+    assert area.cache_root == tmp_path / "exact" / "cache"
 
 
 def test_generic_work_base_isolates_multiple_exploration_areas(project, monkeypatch):

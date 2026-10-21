@@ -865,7 +865,7 @@ def _execute(operation, ctx, output):
         return function(
             **common,
             atlas_context=operation.magnetic_context(),
-            cache_root=cfg.runs_root.parent / "cache" / "magnetics",
+            cache_root=cfg.cache_root / "magnetics",
             settings=contracts.CampaignSettings(**settings),
             ip_station_options=params.pop("ip_station_options", cfg.ip_survey.station_options()),
             ip_section_settings=_module("core.ip.contracts").section_settings(

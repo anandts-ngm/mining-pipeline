@@ -176,11 +176,12 @@ def test_malformed_numeric_age_is_unassessed_instead_of_an_invented_point(text):
 
 
 def test_miaolingian_matches_the_versioned_primary_chart():
-    # ICS v2023/09, https://stratigraphy.org/ICSchart/ChronostratChart2023-09.pdf
+    # ICS v2026/06, https://stratigraphy.org/ICSchart/ChronostratChart2026-06.pdf: the base of the
+    # Wuliuan moved from ~509 to ~506.5 Ma in v2024/12.
     middle, early = chrono.read_age("Middle Cambrian"), chrono.read_age("Early Cambrian")
     assert middle is not None and early is not None
-    assert middle.interval_ma == (497.0, 509.0)
-    assert early.interval_ma == (509.0, 538.8)
+    assert middle.interval_ma == (497.0, 506.5)
+    assert early.interval_ma == (506.5, 538.8)
 
 
 def _geology():

@@ -8,10 +8,14 @@ the older one. Terms are matched here as whole words or word stems (Mongolian an
 their period names), the longest phrase winning at each position, and every match in the text is
 kept, so a legend that spans two periods gives the union of both.
 
-Boundaries are the ICS chart v2023/09 (Cohen et al. 2013, updated). The informal Precambrian runs
-from the base of the Cambrian to the age of the Earth. The Carboniferous carries the Russian and
-Mongolian three-fold subdivision used on Mongolian maps (lower = Mississippian, middle =
-Bashkirian-Moscovian, upper = Kasimovian-Gzhelian) beside the two ICS subperiods.
+Boundaries are the ICS chart v2026/06 (Cohen, Harper, Gibbard & Car 2025, updated; CHART_URL),
+whose change log (CHANGE_LOG_URL) lists every age moved since v2023/09: the v2024/12 resync with
+the Geologic Time Scale 2020 and the v2026/06 Anisian, Olenekian and Wuchiapingian ages. The
+informal Precambrian runs from the base of the Cambrian to the age of the Earth. The
+Carboniferous carries the Russian and Mongolian three-fold subdivision used on Mongolian maps
+(lower = Mississippian, middle = Bashkirian-Moscovian, upper = Kasimovian-Gzhelian) beside the
+two ICS subperiods. The Silurian carries the same maps' two-fold subdivision (lower = Llandovery
+and Wenlock, upper = Ludlow and Pridoli).
 """
 
 from __future__ import annotations
@@ -20,7 +24,9 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-CHART = "ICS International Chronostratigraphic Chart v2023/09"
+CHART = "ICS International Chronostratigraphic Chart v2026/06"
+CHART_URL = "https://stratigraphy.org/ICSchart/ChronostratChart2026-06.pdf"
+CHANGE_LOG_URL = "https://stratigraphy.org/ICSchart/ChangeLog2012-2026.txt"
 COLOUR_REFERENCE = "https://stratigraphy.org/ICSchart/CGMW_ICS_colour_codes.xlsx"
 COLOUR_REFERENCE_SHA256 = "d44337cd068c518288a939038201dae4b76d00ea7d02c8f9e42753a02b76bb20"
 
@@ -45,38 +51,39 @@ class _Unit:
 
 
 #: Youngest first. RGB codes follow the CGMW/ICS workbook modified 2022-02-09,
-#: pinned by COLOUR_REFERENCE_SHA256. Regional subdivisions without a matching
+#: pinned by COLOUR_REFERENCE_SHA256; the workbook ICS distributes with v2026/06 has the same
+#: hash, so the colours did not change with the ages. Regional subdivisions without a matching
 #: chart unit retain the parent colour; their labels still distinguish their ages.
 _UNITS: tuple[_Unit, ...] = (
     _Unit("Holocene", 0.0, 0.0117, (("holocene",), ("голоцен",)), "#FEEBD2"),
     _Unit("Pleistocene", 0.0117, 2.58, (("pleistocene",), ("плейстоцен",)), "#FFEFAF"),
     _Unit("Quaternary", 0.0, 2.58, (("quaternary",), ("дөрөвдөгч",), ("четвертичн",)), "#F9F97F"),
     _Unit("Pliocene", 2.58, 5.333, (("pliocene",), ("плиоцен",)), "#FFFF99"),
-    _Unit("Miocene", 5.333, 23.03, (("miocene",), ("миоцен",)), "#FFFF00"),
-    _Unit("Neogene", 2.58, 23.03, (("neogene",), ("неоген",)), "#FFE619"),
-    _Unit("Oligocene", 23.03, 33.9, (("oligocene",), ("олигоцен",)), "#FEC07A"),
+    _Unit("Miocene", 5.333, 23.04, (("miocene",), ("миоцен",)), "#FFFF00"),
+    _Unit("Neogene", 2.58, 23.04, (("neogene",), ("неоген",)), "#FFE619"),
+    _Unit("Oligocene", 23.04, 33.9, (("oligocene",), ("олигоцен",)), "#FEC07A"),
     _Unit("Eocene", 33.9, 56.0, (("eocene",), ("эоцен",)), "#FDB46C"),
     _Unit("Paleocene", 56.0, 66.0, (("paleocene",), ("palaeocene",), ("палеоцен",)), "#FDA75F"),
-    _Unit("Paleogene", 23.03, 66.0, (("paleogene",), ("palaeogene",), ("палеоген",)), "#FD9A52"),
+    _Unit("Paleogene", 23.04, 66.0, (("paleogene",), ("palaeogene",), ("палеоген",)), "#FD9A52"),
     _Unit(
         "Cretaceous",
         66.0,
-        145.0,
+        143.1,
         (("cretaceous",), ("цэрд",), ("мелов",)),
         "#7FC64E",
         (
             ("late", "Late Cretaceous", 66.0, 100.5, "#A6D84A"),
-            ("early", "Early Cretaceous", 100.5, 145.0, "#8CCD57"),
+            ("early", "Early Cretaceous", 100.5, 143.1, "#8CCD57"),
         ),
     ),
     _Unit(
         "Jurassic",
-        145.0,
+        143.1,
         201.4,
         (("jurassic",), ("юра",), ("юри",), ("юрск",)),
         "#34B2C9",
         (
-            ("late", "Late Jurassic", 145.0, 161.5, "#B3E3EE"),
+            ("late", "Late Jurassic", 143.1, 161.5, "#B3E3EE"),
             ("middle", "Middle Jurassic", 161.5, 174.7, "#80CFD8"),
             ("early", "Early Jurassic", 174.7, 201.4, "#42AED0"),
         ),
@@ -89,8 +96,8 @@ _UNITS: tuple[_Unit, ...] = (
         "#812B92",
         (
             ("late", "Late Triassic", 201.4, 237.0, "#BD8CC3"),
-            ("middle", "Middle Triassic", 237.0, 247.2, "#B168B1"),
-            ("early", "Early Triassic", 247.2, 251.902, "#983999"),
+            ("middle", "Middle Triassic", 237.0, 247.0, "#B168B1"),
+            ("early", "Early Triassic", 247.0, 251.902, "#983999"),
         ),
     ),
     _Unit(
@@ -100,73 +107,73 @@ _UNITS: tuple[_Unit, ...] = (
         (("permian",), ("перм",)),
         "#F04028",
         (
-            ("late", "Late Permian (Lopingian)", 251.902, 259.51, "#FBA794"),
-            ("middle", "Middle Permian (Guadalupian)", 259.51, 273.01, "#FB745C"),
-            ("early", "Early Permian (Cisuralian)", 273.01, 298.9, "#EF5845"),
+            ("late", "Late Permian (Lopingian)", 251.902, 259.857, "#FBA794"),
+            ("middle", "Middle Permian (Guadalupian)", 259.857, 274.4, "#FB745C"),
+            ("early", "Early Permian (Cisuralian)", 274.4, 298.9, "#EF5845"),
         ),
     ),
-    _Unit("Lopingian", 251.902, 259.51, (("lopingian",),), "#FBA794"),
-    _Unit("Guadalupian", 259.51, 273.01, (("guadalupian",),), "#FB745C"),
-    _Unit("Cisuralian", 273.01, 298.9, (("cisuralian",),), "#EF5845"),
+    _Unit("Lopingian", 251.902, 259.857, (("lopingian",),), "#FBA794"),
+    _Unit("Guadalupian", 259.857, 274.4, (("guadalupian",),), "#FB745C"),
+    _Unit("Cisuralian", 274.4, 298.9, (("cisuralian",),), "#EF5845"),
     _Unit(
         "Carboniferous",
         298.9,
-        358.9,
+        358.86,
         (("carboniferous",), ("карбон",), ("каменноуголь",)),
         "#67A599",
         (
             ("late", "Late Carboniferous", 298.9, 307.0, None),
-            ("middle", "Middle Carboniferous", 307.0, 323.2, None),
-            ("early", "Early Carboniferous", 323.2, 358.9, "#678F66"),
+            ("middle", "Middle Carboniferous", 307.0, 323.4, None),
+            ("early", "Early Carboniferous", 323.4, 358.86, "#678F66"),
         ),
     ),
-    _Unit("Pennsylvanian", 298.9, 323.2, (("pennsylvanian",),), "#7EBCC6"),
-    _Unit("Mississippian", 323.2, 358.9, (("mississippian",),), "#678F66"),
+    _Unit("Pennsylvanian", 298.9, 323.4, (("pennsylvanian",),), "#7EBCC6"),
+    _Unit("Mississippian", 323.4, 358.86, (("mississippian",),), "#678F66"),
     _Unit(
         "Devonian",
-        358.9,
-        419.2,
+        358.86,
+        419.62,
         (("devonian",), ("девон",)),
         "#CB8C37",
         (
-            ("late", "Late Devonian", 358.9, 382.7, "#F1E19D"),
-            ("middle", "Middle Devonian", 382.7, 393.3, "#F1C868"),
-            ("early", "Early Devonian", 393.3, 419.2, "#E5AC4D"),
+            ("late", "Late Devonian", 358.86, 382.31, "#F1E19D"),
+            ("middle", "Middle Devonian", 382.31, 393.47, "#F1C868"),
+            ("early", "Early Devonian", 393.47, 419.62, "#E5AC4D"),
         ),
     ),
     _Unit(
         "Silurian",
-        419.2,
-        443.8,
+        419.62,
+        443.1,
         (("silurian",), ("силур",)),
         "#B3E1B6",
         (
-            ("late", "Late Silurian", 419.2, 427.4, None),
-            ("early", "Early Silurian", 427.4, 443.8, None),
+            ("late", "Late Silurian", 419.62, 426.7, None),
+            ("early", "Early Silurian", 426.7, 443.1, None),
         ),
     ),
     _Unit(
         "Ordovician",
-        443.8,
-        485.4,
+        443.1,
+        486.85,
         (("ordovician",), ("ордовик",)),
         "#009270",
         (
-            ("late", "Late Ordovician", 443.8, 458.4, "#7FCA93"),
-            ("middle", "Middle Ordovician", 458.4, 470.0, "#4DB47E"),
-            ("early", "Early Ordovician", 470.0, 485.4, "#1A9D6F"),
+            ("late", "Late Ordovician", 443.1, 458.2, "#7FCA93"),
+            ("middle", "Middle Ordovician", 458.2, 471.3, "#4DB47E"),
+            ("early", "Early Ordovician", 471.3, 486.85, "#1A9D6F"),
         ),
     ),
     _Unit(
         "Cambrian",
-        485.4,
+        486.85,
         538.8,
         (("cambrian",), ("кембри",)),
         "#7FA056",
         (
-            ("late", "Late Cambrian (Furongian)", 485.4, 497.0, "#B3E095"),
-            ("middle", "Middle Cambrian (Miaolingian)", 497.0, 509.0, "#A6CF86"),
-            ("early", "Early Cambrian", 509.0, 538.8, None),
+            ("late", "Late Cambrian (Furongian)", 486.85, 497.0, "#B3E095"),
+            ("middle", "Middle Cambrian (Miaolingian)", 497.0, 506.5, "#A6CF86"),
+            ("early", "Early Cambrian", 506.5, 538.8, None),
         ),
     ),
     _Unit(

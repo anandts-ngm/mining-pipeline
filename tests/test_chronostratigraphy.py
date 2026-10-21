@@ -7,7 +7,7 @@ import pytest
 from mining_pipeline.core.geology import chronostratigraphy as chrono
 
 PRECAMBRIAN = (538.8, 4567.0)
-CAMBRIAN = (485.4, 538.8)
+CAMBRIAN = (486.85, 538.8)
 
 
 def _read(text) -> chrono.AgeReading:
@@ -48,25 +48,61 @@ def test_a_word_that_merely_starts_with_pre_is_not_precambrian():
 @pytest.mark.parametrize(
     ("text", "interval"),
     [
-        ("Middle Devonian", (382.7, 393.3)),
-        ("Дунд девон", (382.7, 393.3)),
-        ("среднедевонский", (382.7, 393.3)),
-        ("Early Permian", (273.01, 298.9)),
-        ("Доод пермийн настай", (273.01, 298.9)),
-        ("Lower Permian", (273.01, 298.9)),
-        ("Jurassic", (145.0, 201.4)),
-        ("Юрагийн настай интрузив", (145.0, 201.4)),
-        ("Юрийн", (145.0, 201.4)),
+        ("Middle Devonian", (382.31, 393.47)),
+        ("Дунд девон", (382.31, 393.47)),
+        ("среднедевонский", (382.31, 393.47)),
+        ("Early Permian", (274.4, 298.9)),
+        ("Доод пермийн настай", (274.4, 298.9)),
+        ("Lower Permian", (274.4, 298.9)),
+        ("Jurassic", (143.1, 201.4)),
+        ("Юрагийн настай интрузив", (143.1, 201.4)),
+        ("Юрийн", (143.1, 201.4)),
         ("Quaternary", (0.0, 2.58)),
         ("Дөрөвдөгч", (0.0, 2.58)),
         ("Proterozoic", (538.8, 2500.0)),
         ("Neoproterozoic", (538.8, 1000.0)),
-        ("Средний карбон", (307.0, 323.2)),
+        ("Средний карбон", (307.0, 323.4)),
     ],
 )
 def test_terms_in_three_languages_read_as_their_chart_interval(text, interval):
     reading = chrono.read_age(text)
     assert reading is not None and reading.interval_ma == interval
+
+
+#: Each boundary the table uses that moved after v2023/09, at its v2026/06 value
+#: (https://stratigraphy.org/ICSchart/ChronostratChart2026-06.pdf; the change log
+#: https://stratigraphy.org/ICSchart/ChangeLog2012-2026.txt gives the earlier values in brackets).
+#: The base of a unit is the base of its oldest stage.
+@pytest.mark.parametrize(
+    ("text", "interval"),
+    [
+        ("Miocene", (5.333, 23.04)),  # base Aquitanian (23.03)
+        ("Oligocene", (23.04, 33.9)),
+        ("Cretaceous", (66.0, 143.1)),  # base Berriasian (145.0)
+        ("Late Jurassic", (143.1, 161.5)),
+        ("Middle Triassic", (237.0, 247.0)),  # base Anisian (247.2, then 246.7 in v2024/12)
+        ("Early Triassic", (247.0, 251.902)),
+        ("Lopingian", (251.902, 259.857)),  # base Wuchiapingian (259.51)
+        ("Guadalupian", (259.857, 274.4)),  # base Roadian (273.01)
+        ("Cisuralian", (274.4, 298.9)),
+        ("Pennsylvanian", (298.9, 323.4)),  # base Bashkirian (323.2)
+        ("Mississippian", (323.4, 358.86)),  # base Tournaisian (358.9)
+        ("Late Devonian", (358.86, 382.31)),  # base Frasnian (382.7)
+        ("Middle Devonian", (382.31, 393.47)),  # base Eifelian (393.3)
+        ("Early Devonian", (393.47, 419.62)),  # base Lochkovian (419.2)
+        ("Upper Silurian", (419.62, 426.7)),  # base Gorstian, the Ludlow (427.4)
+        ("Lower Silurian", (426.7, 443.1)),  # base Rhuddanian (443.8)
+        ("Late Ordovician", (443.1, 458.2)),  # base Sandbian (458.4)
+        ("Middle Ordovician", (458.2, 471.3)),  # base Dapingian (470.0)
+        ("Early Ordovician", (471.3, 486.85)),  # base Tremadocian (485.4)
+        ("Late Cambrian", (486.85, 497.0)),
+        ("Middle Cambrian", (497.0, 506.5)),  # base Wuliuan (~509)
+        ("Early Cambrian", (506.5, 538.8)),
+    ],
+)
+def test_boundaries_follow_the_v2026_06_chart(text, interval):
+    assert chrono.CHART.endswith("v2026/06")
+    assert _read(text).interval_ma == interval
 
 
 @pytest.mark.parametrize(
@@ -82,7 +118,7 @@ def test_a_list_of_qualifiers_applies_each_to_the_period():
     reading = chrono.read_age("Early-Middle Jurassic")
     assert reading is not None and reading.interval_ma == (161.5, 201.4)
     assert set(reading.terms) == {"Early Jurassic", "Middle Jurassic"}
-    assert _read("Доод ба дунд девон").interval_ma == (382.7, 419.2)
+    assert _read("Доод ба дунд девон").interval_ma == (382.31, 419.62)
 
 
 @pytest.mark.parametrize("text", ["", None, "Formation X", "J3-K1", "nan"])

@@ -17,6 +17,7 @@ import numpy as np
 from mining_pipeline.core.magnetics import cartography
 from mining_pipeline.core.magnetics.anomalies import PICK_COLUMNS
 from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.core.terrain import dem
 from mining_pipeline.products import color_ramps, magnetic_grids, pdf_map, qgis_project
 
 MAX_IMAGE_PIXELS = 1400
@@ -882,14 +883,18 @@ def _raster_to_frame(
 def _hillshade(
     elevation: np.ndarray, cell: float, *, azimuth: float = 315.0, altitude: float = 45.0
 ):
+    """Illumination, 0 to 1, of a north-up elevation grid (row 0 is the northern edge).
+
+    This is the terrain stack's illumination (`dem.illumination_cosine`: the light's compass
+    azimuth from north and its altitude above the horizon), so a slope reads the same on a map
+    sheet as on the terrain products. The grid is padded with its own edge values first: the
+    gradient needs every neighbour of a cell, and the underlay must reach the edge of the frame.
+    """
+
     filled = np.where(np.isfinite(elevation), elevation, np.nanmedian(elevation))
-    dy, dx = np.gradient(filled, cell)
-    slope = np.arctan(np.hypot(dx, dy))
-    aspect = np.arctan2(-dx, dy)
-    az = math.radians(360.0 - azimuth + 90.0)
-    alt = math.radians(altitude)
-    shade = np.sin(alt) * np.cos(slope) + np.cos(alt) * np.sin(slope) * np.cos(az - aspect)
-    return np.clip(shade, 0.0, 1.0)
+    padded = np.pad(filled, 1, mode="edge")
+    shade = dem.illumination_cosine(padded, cell, cell, azimuth=azimuth, altitude=altitude)
+    return np.clip(shade.filled(np.nan)[1:-1, 1:-1], 0.0, 1.0)
 
 
 def _underlay_image(context: AtlasContext, frame, epsg: int, *, pixels: int = CONTEXT_PIXELS):
@@ -1099,7 +1104,6 @@ def _render_image(
     vmax: float,
     *,
     opacity: float | None = None,
-    shade: np.ndarray | None = None,
 ) -> pdf_map.PdfImage:
     array = np.asarray(top_first, dtype=float)
     step = max(1, int(math.ceil(max(array.shape) / MAX_IMAGE_PIXELS)))
@@ -1109,8 +1113,6 @@ def _render_image(
         # slides the image against everything else on the sheet by up to a cell. Blocks tile the
         # extent exactly however ragged the last one is.
         array = _block_mean(array, step)
-        if shade is not None:
-            shade = _block_mean(np.asarray(shade, dtype=float), step)
     lookup = _ramp(ramp)
     scaled = (array - vmin) / (vmax - vmin if vmax > vmin else 1.0)
     index = np.clip(np.round(scaled * 255.0), 0, 255)
@@ -1118,10 +1120,6 @@ def _render_image(
     rgb = np.empty((*array.shape, 3), dtype=np.uint8)
     rgb[...] = BACKGROUND
     rgb[finite] = lookup[index[finite].astype(int)]
-    if shade is not None:
-        factor = 0.55 + 0.45 * np.clip(np.asarray(shade, dtype=float), 0.0, 1.0)
-        shaded = np.clip(rgb.astype(float) * factor[..., None], 0, 255).astype(np.uint8)
-        rgb[finite] = shaded[finite]
     alpha = None
     if opacity is not None:
         alpha = np.where(finite, int(round(opacity * 255)), 0).astype(np.uint8).tobytes()

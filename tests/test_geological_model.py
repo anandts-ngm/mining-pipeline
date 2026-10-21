@@ -88,8 +88,8 @@ def test_units_contacts_orientations_and_logs_are_classified():
     assert [u.kind for u in units] == ["cover", "intrusive", "sediment"]
     assert [u.key for u in units] == ["Q4", "gpJ", "D2"]
     # Ages are the chart intervals the legend names, not a representative point age.
-    assert units[1].age_interval_ma == (145.0, 201.4)
-    assert units[2].age_interval_ma == (382.7, 393.3)
+    assert units[1].age_interval_ma == (143.1, 201.4)
+    assert units[2].age_interval_ma == (382.31, 393.47)
     assert units[2].age_term == "Middle Devonian" and units[2].age_source == "Middle Devonian"
     contacts = gm.sample_contacts(units, polygons, _terrain)
     # The cover is a thickness layer and the basement has no surface: only the intrusion has one.
@@ -161,7 +161,7 @@ def test_precambrian_is_not_read_as_cambrian():
     )
     assert units[0].code == "B"  # the only Cambrian unit is the youngest of the three
     by_code = {unit.code: unit for unit in units}
-    assert by_code["B"].age_interval_ma == (485.4, 538.8)
+    assert by_code["B"].age_interval_ma == (486.85, 538.8)
     assert by_code["A"].age_interval_ma == by_code["C"].age_interval_ma == (538.8, 4567.0)
     assert by_code["A"].age_term == "Precambrian" and by_code["A"].age_source == "Precambrian"
     assert by_code["C"].age_source == "Докембрий"
@@ -483,7 +483,7 @@ def test_model_records_its_assumptions_and_their_sensitivity(built):
     rows = {row["code"]: row for row in manifest["units"]}
     intrusion, basement, cover = rows["γπJ"], rows["D₂"], rows["Q₄"]
     assert intrusion["age_source"] == "Jurassic" and intrusion["age_term"] == "Jurassic"
-    assert (intrusion["age_younger_ma"], intrusion["age_older_ma"]) == (145.0, 201.4)
+    assert (intrusion["age_younger_ma"], intrusion["age_older_ma"]) == (143.1, 201.4)
     assert (
         "outward" in intrusion["orientation_basis"] and "assumed" in intrusion["orientation_basis"]
     )
@@ -536,7 +536,7 @@ def test_model_records_its_assumptions_and_their_sensitivity(built):
     assert "3 logged holes were compared" in manifest["caveat"]
     assert "3 qualified held-out cover predictions were evaluated" in manifest["caveat"]
     reloaded = gm.load_geological_model(_out, "XV_Test")
-    assert reloaded is not None and reloaded.units[1].age_interval_ma == (145.0, 201.4)
+    assert reloaded is not None and reloaded.units[1].age_interval_ma == (143.1, 201.4)
 
 
 def test_overlapping_or_unknown_ages_leave_the_order_to_a_scenario():
@@ -704,7 +704,7 @@ def test_an_unknown_age_stays_unknown_and_its_place_is_labelled_assumed():
     assert by_code["A"].age_interval_ma is None and not math.isfinite(by_code["A"].age_ma)
     assert "assumed" in by_code["A"].stack_basis and "unknown" in by_code["A"].stack_basis
     assert by_code["A"].age_label == "age unknown"
-    assert by_code["B"].age_label == "Devonian, 419.2-358.9 Ma"
+    assert by_code["B"].age_label == "Devonian, 419.62-358.86 Ma"
 
 
 def test_the_model_map_sheet_keeps_long_ages_and_notes_on_the_page(built, tmp_path):

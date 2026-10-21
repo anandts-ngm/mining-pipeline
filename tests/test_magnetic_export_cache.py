@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import geopandas
@@ -59,6 +62,28 @@ def test_repeated_native_names_keep_distinct_values(tmp_path, conversion_inputs)
     for exports in (ten, hundred):
         assert len(set(exports)) == 2
         assert [acquisition.read_export(path).mag_nt.iloc[0] for path in exports] == [59100, 59120]
+
+
+def test_runs_sharing_the_cache_convert_a_flight_once(tmp_path, monkeypatch, conversion_inputs):
+    """Two runs needing one flight at once: one converts, the other waits and reuses it."""
+
+    sources, converter, calls = conversion_inputs
+    convert = acquisition._run_converter
+    started = threading.Event()
+
+    def slow(converter, source, output, rate):
+        started.set()
+        time.sleep(0.2)
+        convert(converter, source, output, rate)
+
+    monkeypatch.setattr(acquisition, "_run_converter", slow)
+    cache = tmp_path / "shared-cache"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(_exports, sources[:1], cache, converter)
+        assert started.wait(5)
+        second = pool.submit(_exports, sources[:1], cache, converter)
+        assert first.result() == second.result()
+    assert sorted(rate for _source, rate in calls) == [10, 100, 1000]
 
 
 @pytest.mark.parametrize("changed", ["source", "converter"])

@@ -269,6 +269,15 @@ def write_terrain_stack(
 
         # Verify the parent once, rather than rehashing its entire payload for each window.
         validate_terrain_source(source)
+        # The gradients (`dem._horn_gradients`) take the row index as pointing south. A rotated
+        # or south-up grid would turn every hillshade, aspect and curvature the wrong way round
+        # while still looking plausible, so it is refused instead.
+        affine = source.transform
+        if affine.b != 0 or affine.d != 0 or affine.a <= 0 or affine.e >= 0:
+            raise TerrainStackError(
+                f"terrain derivatives need a north-up, unrotated grid: {source_dem.name} has "
+                f"transform {tuple(affine)[:6]}"
+            )
         target = source if delivered is None else delivered
         column0, row0 = (0, 0) if delivered is None else _grid_offset(source, delivered)
         xres, yres = abs(float(source.res[0])), abs(float(source.res[1]))

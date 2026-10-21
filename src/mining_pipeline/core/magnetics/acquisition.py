@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from mining_pipeline.core.datasets.directory_transaction import destination_lock
 from mining_pipeline.core.datasets.paths import as_roots as as_roots
 from mining_pipeline.core.magnetics.contracts import (
     CampaignInputs,
@@ -25,6 +26,9 @@ from mining_pipeline.core.magnetics.processing import (
 
 #: MagArrow flights converted at once (external converter processes, one per flight).
 CONVERTER_WORKERS = 4
+#: How long a run waits for another to finish converting the flight it needs. One flight's three
+#: exports take minutes; the lock is released when its holder ends, however it ends.
+CONVERSION_LOCK_SECONDS = 3600.0
 _DATA_SUFFIXES = frozenset({".magdata", ".bas", ".csv", ".txt", ".parquet"})
 _REPORT_SUFFIXES = frozenset({".docx", ".pdf"})
 _REGENERABLE_NAMES = ("_10hz", "_100hz", "_1000hz", "susceptib", "petrophys", "constraint")
@@ -336,8 +340,17 @@ def _cache_native_file(
         parquet_1000hz=directory / "survey_1000hz.parquet",
         metadata=directory / "cache.json",
     )
-    if not refresh and _cache_is_valid(result):
-        return result
+    # Every configuration of a licence shares this cache (`ProjectConfig.cache_root`), so two runs
+    # can need one flight at once. One converts while the other waits and then reuses the export;
+    # converting side by side, the second would replace files the first is reading.
+    with destination_lock(directory, wait_seconds=CONVERSION_LOCK_SECONDS):
+        if not refresh and _cache_is_valid(result):
+            return result
+        _convert_native_file(source, converter, result)
+    return result
+
+
+def _convert_native_file(source: Path, converter: Path, result: ExportSet) -> None:
     _run_converter(converter, source, result.csv_10hz, 10)
     for rate, destination in ((100, result.parquet_100hz), (1000, result.parquet_1000hz)):
         _convert_to_parquet(converter, source, destination, rate)
@@ -345,10 +358,10 @@ def _cache_native_file(
         "format_version": "1.0.0",
         "created_at": datetime.now(UTC).isoformat(),
         "source": str(source.resolve()),
-        "source_sha256": source_hash,
+        "source_sha256": result.source_sha256,
         "source_size": source.stat().st_size,
         "converter": str(converter.resolve()),
-        "converter_sha256": converter_hash,
+        "converter_sha256": result.converter_sha256,
         "artifacts": {
             "10_hz_csv": {"path": result.csv_10hz.name, "sha256": sha256(result.csv_10hz)},
             "100_hz_parquet": {
@@ -362,7 +375,6 @@ def _cache_native_file(
         },
     }
     _atomic_json(result.metadata, payload)
-    return result
 
 
 def _cache_is_valid(result: ExportSet) -> bool:
