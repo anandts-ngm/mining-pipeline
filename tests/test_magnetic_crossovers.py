@@ -239,9 +239,7 @@ def test_levelling_runs_without_vendor_compensation_and_recovers_line_offsets():
     _, crossovers = qaqc._line_tie_crossovers(
         lines, readings, height_tolerance_m=5.0, start_index=0
     )
-    levelled, offsets, metrics, reason = _level_survey(
-        readings, crossovers, base=None, base_complete=False
-    )
+    levelled, offsets, metrics, reason = _level_survey(readings, crossovers)
 
     assert metrics["level_applied"] and reason == ""
     assert metrics["crossover_rmse_after_nt"] < metrics["crossover_rmse_before_nt"]
@@ -252,18 +250,9 @@ def test_levelling_runs_without_vendor_compensation_and_recovers_line_offsets():
     stray = readings.loc[readings.line_id.eq("L1")].assign(line_id="L9", tmi_anomaly_nt=50.0)
     stray.geometry = stray.geometry.translate(xoff=5_000.0)
     with_stray = gpd.GeoDataFrame(pd.concat([readings, stray], ignore_index=True), crs=32649)  # ty: ignore[no-matching-overload]
-    partly, _offsets, reach, note = _level_survey(
-        with_stray, crossovers, base=None, base_complete=False
-    )
+    partly, _offsets, reach, note = _level_survey(with_stray, crossovers)
     assert reach["level_applied"] and note == ""
     assert (partly.loc[partly.line_id.eq("L9"), "line_level_offset_nt"] == 0).all()
-    # A base record covering only part of the survey stops it: the two sides of a crossover
-    # would not be corrected alike.
-    unlevelled, none, partial, reason = _level_survey(
-        readings, crossovers, base=pd.DataFrame({"mag_nt": [1.0]}), base_complete=False
-    )
-    assert not partial["level_applied"] and "base record" in reason and none == {}
-    np.testing.assert_array_equal(unlevelled.levelled_nt, unlevelled.tmi_anomaly_nt)
 
 
 def _network(pairs, residual_after, *, noise=0.1, separation=3.0, gradient=0.0):
@@ -387,9 +376,7 @@ def test_levelling_acceptance_flags_untied_lines_on_lines_coverage_metrics_and_s
         crossover_id="MAG-X099", qa_only=True, support_status="different_height_comparison"
     )
     crossovers = gpd.GeoDataFrame(pd.concat([crossovers, beyond], ignore_index=True), crs=32649)  # ty: ignore[no-matching-overload]
-    _, offsets, _, reason = _level_survey(
-        readings, crossovers.loc[~crossovers.qa_only], base=None, base_complete=False
-    )
+    _, offsets, _, reason = _level_survey(readings, crossovers.loc[~crossovers.qa_only])
     coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"block_id": ["MAG-B01"]}, geometry=[box(499_700, 5_499_800, 500_300, 5_500_200)], crs=32649
     )
@@ -406,7 +393,6 @@ def test_levelling_acceptance_flags_untied_lines_on_lines_coverage_metrics_and_s
         vertical_gradient=np.full((40, 60), -0.2),
         transform=transform,
         settings=CampaignSettings(target_epsg=32649),
-        comparable=True,
         reason=reason,
     )
 
@@ -452,6 +438,57 @@ def test_crossover_residuals_are_corrected_alike_without_vendor_compensation():
     )
     assert corrected.production_corrections_applied.all()
     assert np.isfinite(corrected.residual_nt).all()
+
+
+def test_a_crossover_side_outside_the_base_record_keeps_its_measured_field():
+    """A partial base record corrects each crossover side as it corrects a reading then.
+
+    The production sides were flown 100-111 s into the day and the tie 0-48 s. A base record
+    covering only 60-140 s corrects the production sides and leaves the tie sides measured, as
+    it leaves the tie's readings, so levelling can still compare them like for like.
+    """
+
+    readings, lines = _with_tie_line(tie_height=1003.0)
+    _, crossovers = qaqc._line_tie_crossovers(
+        lines, readings, height_tolerance_m=5.0, start_index=0
+    )
+    settings = CampaignSettings(target_epsg=32649)
+    seconds = np.arange(0.0, 141.0, 5.0)
+
+    def base(start_s):
+        kept = seconds >= start_s
+        return pd.DataFrame(
+            {
+                "timestamp_utc": pd.Timestamp("2026-08-01T00:00:00Z")
+                + pd.to_timedelta(seconds[kept], unit="s"),
+                "mag_nt": 59_000.0 + 0.5 * seconds[kept],
+            }
+        )
+
+    measured = corrections.correct_crossover_residuals(crossovers, None, (), settings)
+    partial = corrections.correct_crossover_residuals(crossovers, base(60.0), (), settings)
+    complete = corrections.correct_crossover_residuals(crossovers, base(0.0), (), settings)
+
+    assert partial.production_corrections_applied.all()
+    line_time = (
+        pd.to_datetime(crossovers.line_timestamp_utc, utc=True, format="mixed")
+        - pd.Timestamp("2026-08-01T00:00:00Z")
+    ).dt.total_seconds()
+    tie_time = (
+        pd.to_datetime(crossovers.tie_timestamp_utc, utc=True, format="mixed")
+        - pd.Timestamp("2026-08-01T00:00:00Z")
+    ).dt.total_seconds()
+    reference = 59_000.0 + 0.5 * float(np.median(seconds[seconds >= 60.0]))
+    np.testing.assert_allclose(
+        partial.residual_nt,
+        measured.residual_nt - (59_000.0 + 0.5 * line_time - reference),
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        complete.residual_nt,
+        measured.residual_nt - 0.5 * (line_time - tie_time),
+        atol=1e-6,
+    )
 
 
 def test_a_blocks_perpendicular_lines_become_its_ties_and_leave_its_spacing():

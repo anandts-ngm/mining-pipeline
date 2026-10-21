@@ -393,7 +393,6 @@ def test_campaign_joins_halves_microlevels_the_untied_line_and_reports_both():
         vertical_gradient=gridded[0]["first_vertical_derivative"],
         transform=transform,
         settings=settings,
-        comparable=True,
         reason="",
         overlap=overlap,
         microlevelled=microlevelled,
@@ -564,7 +563,6 @@ def test_microlevelling_every_line_is_opt_in_and_flagged():
         vertical_gradient=grids["first_vertical_derivative"],
         transform=transform,
         settings=everything,
-        comparable=True,
         reason="",
         microlevelled=records,
     )

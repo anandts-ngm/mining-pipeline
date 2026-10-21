@@ -337,12 +337,12 @@ def process_campaign(
             "No same-time base magnetometer record was supplied; diurnal correction is unavailable."
         )
 
-    if base_complete and base is not None and not crossovers.empty:
+    if base is not None and not crossovers.empty:
         crossovers = corrections.correct_crossover_residuals(
             crossovers, base, inputs.vendor_compensation, settings
         )
     observations, level_offsets, level_metrics, level_reason = _level_survey(
-        observations, _levelling_evidence(crossovers), base=base, base_complete=base_complete
+        observations, _levelling_evidence(crossovers)
     )
     state.metrics.update(level_metrics)
     observations, level_offsets, overlap = _join_network_parts(
@@ -413,7 +413,6 @@ def process_campaign(
         vertical_gradient=grids["first_vertical_derivative"],
         transform=transform,
         settings=settings,
-        comparable=base is None or base_complete,
         reason=level_reason,
         overlap=overlap,
         microlevelled=microlevelled,
@@ -544,6 +543,10 @@ def process_campaign(
             settings,
             nominal_spacing_m=_measured_spacing(coverage),
             terrain_of=grid_terrain,
+            spacing_lines={
+                "airborne": lines,
+                "ground": None if ground_campaign is None else ground_campaign.lines,
+            },
         )
         merged_grids, merged_grid_metrics = interpretation.merged_derivative_products(
             merged, observations, ground_observations, settings
@@ -1781,15 +1784,18 @@ def _levelling_evidence(crossovers):
     return crossovers.loc[~crossovers["qa_only"].astype(bool)].copy()
 
 
-def _level_survey(observations, crossovers, *, base, base_complete: bool):
+def _level_survey(observations, crossovers):
     """Tie-line levelling of the survey, applied wherever its crossover network reaches.
 
     Vendor heading compensation is not a prerequisite: the crossovers are compared with the same
-    corrections as the readings, so the line offsets they give are the readings' own. What is
-    required is that both sides are corrected alike, so a base record covering only part of the
-    survey stops it. The offsets are applied when they reduce the crossover misfit. A line no
-    tie crosses has no offset to solve and keeps its own level; each part of the network is
-    levelled about its own mean, so it stays at the level the survey recorded.
+    corrections as the readings (:func:`corrections.correct_crossover_residuals`), so the line
+    offsets they give are the readings' own. That holds where the base record covers only part
+    of the survey too, because each side of a crossover is base-corrected exactly when a reading
+    taken at its time is; a line flown outside the base record keeps its diurnal variation, and
+    its offset absorbs the level part of it. The offsets are applied when they reduce the
+    crossover misfit. A line no tie crosses has no offset to solve and keeps its own level; each
+    part of the network is levelled about its own mean, so it stays at the level the survey
+    recorded.
 
     The offsets are solved before the grids exist, so each crossover is weighted by its sensor
     noise alone. Whether the result is accepted is decided once the levelled field's vertical
@@ -1810,14 +1816,6 @@ def _level_survey(observations, crossovers, *, base, base_complete: bool):
             metrics,
             "no crossover between a tie and a production line holds readings at a common "
             "position within the height tolerance",
-        )
-    if base is not None and not base_complete:
-        return (
-            unlevelled,
-            {},
-            metrics,
-            "the base record covers only part of the survey, so the crossovers and the readings "
-            "cannot be corrected alike",
         )
     solved, offsets = corrections.level_lines(observations, crossovers)
     before = corrections.rms(crossovers["residual_nt"])
@@ -2090,7 +2088,6 @@ def _accept_levelling(
     vertical_gradient,
     transform,
     settings,
-    comparable: bool,
     reason: str,
     overlap=None,
     microlevelled=(),
@@ -2104,7 +2101,7 @@ def _accept_levelling(
     levelled field's, because the stripes of an unlevelled field would raise it by themselves.
     It is the gradient on the grid's prediction surface, at the block's median clearance rather
     than at each reading's own height, and the Fourier derivative treats the draped grid as
-    level. ``comparable`` is false when the two sides of a crossover were not corrected alike.
+    level.
 
     Network parts joined by an accepted overlap tie (``overlap``, from
     :func:`_refine_levelling`) count as one network. The verdicts of
@@ -2124,7 +2121,7 @@ def _accept_levelling(
             ),
         )
         crossovers["residual_after_nt"] = corrections.crossover_residuals_after(crossovers, offsets)
-    evidence = _levelling_evidence(crossovers) if comparable else crossovers.iloc[:0]
+    evidence = _levelling_evidence(crossovers)
     factor = float(settings.crossover_uncertainty_factor)
     status, blocks = corrections.levelling_verdicts(
         evidence,

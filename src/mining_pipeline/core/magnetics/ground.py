@@ -20,8 +20,7 @@ from mining_pipeline.core.magnetics.processing import (
     _detect_production_lines,
     _fourth_difference_noise,
     _survey_axis,
-    blanking_distances,
-    measured_line_spacing,
+    assign_blanking,
 )
 
 
@@ -491,9 +490,8 @@ def process_ground_campaign(
         "sensor/base noise and 1 nT model proxy",
         "sensor/base noise and 1 nT model proxy; diurnal variability unquantified",
     )
-    blanking = blanking_distances(
-        lines["block_id"],
-        measured_line_spacing(lines),
+    lines, blanking = assign_blanking(
+        lines,
         configured_m=settings.grid_blanking_distance_m,
         floor_m=ground_settings.line_buffer_m,
     )

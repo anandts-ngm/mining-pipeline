@@ -647,78 +647,314 @@ def _buffer_survey_paths(geometries, distance_m):
 GRID_BLANKING_SPACING_FRACTION = 0.7
 
 
-def measured_line_spacing(lines) -> dict[str, float]:
-    """Each block's production-line spacing, from the lines' cross-axis coordinates.
+def dominant_axis(lines) -> float:
+    """The length-weighted axis of the lines' azimuths, in degrees from north in [0, 180)."""
 
-    Lines flown twice, or overlapping where two flights meet, sit much closer together than the
-    spacing. Differences shorter than half the block's upper-quartile difference are taken as
-    those repeats and left out; the median of the rest is the spacing. Tie lines (``line_role``
-    ``tie``) run across the others and are not part of it. A block with fewer than two
-    production lines, or lines without a cross coordinate, has no measurable spacing.
+    angles = np.radians(lines["azimuth_deg"].to_numpy(float) % 180.0) * 2.0
+    weights = lines["length_m"].to_numpy(float)
+    value = math.atan2(
+        float(np.sum(weights * np.sin(angles))), float(np.sum(weights * np.cos(angles)))
+    )
+    return float(math.degrees(value) / 2.0 % 180.0)
+
+
+#: Length of the pieces a line's spacing is measured in (:func:`line_spacings`). Short enough
+#: that an infill covering part of a line, or a neighbour flown a few degrees off the block's
+#: axis, is seen where it is; long enough that every piece holds many readings.
+SPACING_PIECE_M = 100.0
+#: A line's spacing is at most this multiple of the spacings of the lines it was measured
+#: against. A line flown alone beyond a gap, or at the edge of its block beside one, would
+#: otherwise take the gap as its spacing and be gridded far out over ground nobody flew.
+SPACING_NEIGHBOUR_LIMIT = 1.5
+
+
+def line_spacings(lines) -> np.ndarray:
+    """Each production line's own spacing: how far it lies from the lines flown beside it.
+
+    One block can join areas flown at different spacings, side by side or one inside another
+    (an infill between earlier lines), and at axes a few degrees apart. Sorting all of a block's
+    cross-axis coordinates together does not give its spacing then, because lines kilometres
+    apart along the axis interleave in that order. The spacing is measured instead along each
+    line, in pieces of :data:`SPACING_PIECE_M`. A piece's neighbours are the pieces of the
+    block's other production lines that overlap more than half of it along the block's axis,
+    each taken at the piece's own position along the axis. On each side the nearest neighbour
+    counts, passing over any closer than half its own gap to the next one out: those are the
+    same line flown again, or two flights overlapping where they meet. The piece's spacing is
+    the nearer of its two sides, so a line beside a missing line still has the spacing of the
+    lines it was flown with, and the gap stays a gap. The line's spacing is the length-weighted median of its
+    pieces', so neither its ends, where the lines beside it stop short and the nearest neighbour
+    is far, nor an infill over less than half of it sets it. An infill over more than half of a
+    line does set the whole line's spacing. A gap is not a spacing either: a line is held to
+    :data:`SPACING_NEIGHBOUR_LIMIT` times the spacing of the lines its pieces were measured
+    against. Ties (``line_role`` ``tie``) and lines with nothing alongside are NaN. Returns
+    values in the order of ``lines``.
     """
 
-    spacing: dict[str, float] = {}
-    if "cross_coordinate_m" not in lines:
-        return spacing
-    for block_id, part in lines.groupby("block_id"):
-        if "line_role" in part:
-            part = part[part["line_role"].ne("tie")]
-        cross = np.sort(part["cross_coordinate_m"].dropna().to_numpy(float))
-        differences = np.diff(cross)
-        if not differences.size:
+    from shapely import get_coordinates
+
+    values = np.full(len(lines), np.nan)
+    if not len(lines) or "block_id" not in lines:
+        return values
+    production = (
+        lines["line_role"].ne("tie").to_numpy()
+        if "line_role" in lines
+        else np.ones(len(lines), bool)
+    )
+    for positions in lines.groupby("block_id").indices.values():
+        positions = positions[production[positions]]
+        if positions.size < 2:
             continue
-        kept = differences[differences >= 0.5 * float(np.percentile(differences, 75))]
-        if kept.size and float(np.median(kept)) > 0:
-            spacing[str(block_id)] = float(np.median(kept))
+        part = lines.iloc[positions]
+        axis = math.radians(dominant_axis(part))
+        along = np.array((math.sin(axis), math.cos(axis)))
+        normal = np.array((-math.cos(axis), math.sin(axis)))
+        owner, first, last = [], [], []
+        for index, geometry in enumerate(part.geometry):
+            coordinates = get_coordinates(geometry)
+            if len(coordinates) < 2:
+                continue
+            travelled = np.r_[0.0, np.cumsum(np.hypot(*np.diff(coordinates, axis=0).T))]
+            cuts = np.searchsorted(
+                travelled, np.arange(0.0, travelled[-1], SPACING_PIECE_M), side="left"
+            )
+            breaks = np.unique(np.r_[cuts, len(coordinates) - 1])
+            for begin, finish in zip(breaks[:-1], breaks[1:], strict=True):
+                owner.append(index)
+                first.append(coordinates[begin])
+                last.append(coordinates[finish])
+        if not owner:
+            continue
+        owner_index = np.asarray(owner)
+        a0, a1 = np.asarray(first) @ along, np.asarray(last) @ along
+        c0, c1 = np.asarray(first) @ normal, np.asarray(last) @ normal
+        low, high = np.minimum(a0, a1), np.maximum(a0, a1)
+        reach = np.where(a1 != a0, a1 - a0, 1.0)
+        slant = np.abs(a1 - a0) / np.maximum(np.hypot(a1 - a0, c1 - c0), 1e-9)
+        piece = np.full(owner_index.size, np.nan)
+        neighbour = np.full(owner_index.size, -1)
+        for index in range(owner_index.size):
+            width = high[index] - low[index]
+            if width <= 0:
+                continue
+            middle = 0.5 * (low[index] + high[index])
+            overlap = np.minimum(high[index], high) - np.maximum(low[index], low)
+            alongside = (overlap > 0.5 * width) & (owner_index != owner_index[index])
+            if not alongside.any():
+                continue
+            fraction = (middle - a0) / reach
+            cross = np.where(a1 != a0, c0 + (c1 - c0) * fraction, 0.5 * (c0 + c1))
+            # Taken at one position along the axis, the cross-axis gap between two parallel lines
+            # flown at an angle to the axis is their spacing divided by that angle's cosine.
+            offsets = (cross[alongside] - cross[index]) * slant[index]
+            piece[index] = _piece_spacing(offsets[offsets > 0], -offsets[offsets < 0])
+            if np.isfinite(piece[index]):
+                nearest = np.argmin(np.abs(np.abs(offsets) - piece[index]))
+                neighbour[index] = owner_index[alongside][nearest]
+        width = high - low
+        own = np.full(len(part), np.nan)
+        for index in np.unique(owner_index):
+            measured = (owner_index == index) & np.isfinite(piece)
+            if measured.any():
+                own[index] = _weighted_median(piece[measured], width[measured])
+        for index in np.unique(owner_index):
+            measured = (owner_index == index) & (neighbour >= 0)
+            beside = own[neighbour[measured]]
+            known = np.isfinite(beside)
+            if np.isfinite(own[index]) and known.any():
+                limit = SPACING_NEIGHBOUR_LIMIT * _weighted_median(
+                    beside[known], width[measured][known]
+                )
+                own[index] = min(own[index], limit)
+        values[positions] = own
+    return values
+
+
+def _piece_spacing(above: np.ndarray, below: np.ndarray) -> float:
+    """The nearer side's spacing, from the distances to the neighbours on each side.
+
+    On a side with several neighbours, any closer than half its gap to the next one out is a
+    repeat. A side with a single neighbour cannot be judged that way; it counts as a repeat
+    when it is closer than half the other side's spacing (a line flown twice at the edge of its
+    block).
+    """
+
+    sides = [_nearest_beyond_repeats(side) for side in (above, below) if side.size]
+    if len(sides) == 2:
+        (first, judged_first), (second, judged_second) = sides
+        if not judged_first and first < 0.5 * second:
+            return second
+        if not judged_second and second < 0.5 * first:
+            return first
+    return min((value for value, _judged in sides), default=float("nan"))
+
+
+def _nearest_beyond_repeats(distances: np.ndarray) -> tuple[float, bool]:
+    """The nearest distance that is not a repeat, and whether there was a farther one to judge by."""
+
+    ordered = np.sort(distances)
+    index = 0
+    while index + 1 < ordered.size and ordered[index] < 0.5 * (ordered[index + 1] - ordered[index]):
+        index += 1
+    return float(ordered[index]), ordered.size > 1
+
+
+def measured_line_spacing(lines) -> dict[str, float]:
+    """Each block's production-line spacing: the length-weighted median of its lines' own.
+
+    The lines' own spacings are the ``line_spacing_m`` column when present and
+    :func:`line_spacings` otherwise. A block none of whose lines has a spacing is left out.
+    """
+
+    own = (
+        lines["line_spacing_m"].to_numpy(float)
+        if "line_spacing_m" in lines
+        else line_spacings(lines)
+    )
+    lengths = lines.geometry.length.to_numpy(float)
+    spacing: dict[str, float] = {}
+    for block_id, positions in lines.groupby("block_id").indices.items():
+        values, weights = own[positions], lengths[positions]
+        finite = np.isfinite(values) & (values > 0)
+        if finite.any():
+            spacing[str(block_id)] = _weighted_median(values[finite], weights[finite])
     return spacing
 
 
+def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
+    order = np.argsort(values)
+    cumulative = np.cumsum(weights[order])
+    if not cumulative[-1] > 0:
+        return float(np.median(values))
+    return float(values[order][np.searchsorted(cumulative, 0.5 * cumulative[-1])])
+
+
 def blanking_distances(
-    block_ids, spacing: dict[str, float], *, configured_m: float | None, floor_m: float
+    block_ids,
+    spacing: dict[str, float],
+    *,
+    configured_m: float | None,
+    floor_m: float,
+    line_spacing=None,
 ) -> dict[str, dict]:
     """Per block: the measured line spacing, the grid blanking distance and how it was chosen.
 
     The distance is :data:`GRID_BLANKING_SPACING_FRACTION` of the block's ``spacing``, never less
     than ``floor_m`` (the configured line buffer); an explicitly configured distance overrides
-    it. A block without a measured spacing takes the floor.
+    it. A block without a measured spacing takes the floor. Given each line's own spacing
+    (``line_spacing``, in the order of ``block_ids``), the record also carries the range of its
+    lines' spacings and the widest of their distances (``blanking_distance_max_m``), which is how
+    far the block's grid has to reach.
     """
 
+    blocks = np.asarray([str(value) for value in block_ids], dtype=object)
+    own = None if line_spacing is None else np.asarray(line_spacing, dtype=float)
     result: dict[str, dict] = {}
-    for block_id in sorted({str(value) for value in block_ids}):
+    for block_id in sorted(set(blocks)):
         measured = spacing.get(block_id)
+        spread = np.array([])
+        if own is not None:
+            spread = own[(blocks == block_id) & np.isfinite(own)]
         if configured_m is not None:
             distance, basis = float(configured_m), "configured grid_blanking_distance_m"
         elif measured is not None:
             distance = max(float(floor_m), GRID_BLANKING_SPACING_FRACTION * measured)
-            basis = (
-                f"{GRID_BLANKING_SPACING_FRACTION:g} x measured production-line spacing "
-                f"({measured:.1f} m), at least the {floor_m:g} m line buffer"
-            )
+            if spread.size and spread.max() > 1.25 * spread.min():
+                basis = (
+                    f"{GRID_BLANKING_SPACING_FRACTION:g} x each production line's own spacing "
+                    f"({spread.min():.0f}-{spread.max():.0f} m, length-weighted median "
+                    f"{measured:.1f} m), at least the {floor_m:g} m line buffer"
+                )
+            else:
+                basis = (
+                    f"{GRID_BLANKING_SPACING_FRACTION:g} x measured production-line spacing "
+                    f"({measured:.1f} m), at least the {floor_m:g} m line buffer"
+                )
         else:
             distance, basis = float(floor_m), "line buffer; no line spacing could be measured"
+        widest = distance
+        if configured_m is None and spread.size:
+            widest = max(
+                distance, float(floor_m), GRID_BLANKING_SPACING_FRACTION * float(spread.max())
+            )
         result[block_id] = {
             "line_spacing_m": float(measured) if measured is not None else float("nan"),
+            "line_spacing_min_m": float(spread.min()) if spread.size else float("nan"),
+            "line_spacing_max_m": float(spread.max()) if spread.size else float("nan"),
             "blanking_distance_m": distance,
+            "blanking_distance_max_m": widest,
             "blanking_basis": basis,
         }
     return result
 
 
+def assign_blanking(lines, *, configured_m: float | None, floor_m: float, measure: bool = True):
+    """Each line's own spacing and blanking distance, and each block's blanking record.
+
+    Adds ``line_spacing_m`` (:func:`line_spacings`) and ``blanking_distance_m`` to a copy of
+    ``lines``: a production line with a spacing of its own is buffered by
+    :data:`GRID_BLANKING_SPACING_FRACTION` of it, never less than ``floor_m``; a tie, or a line
+    with nothing alongside, takes its block's distance; a configured distance applies to every
+    line. ``measure`` false (survey paths that are not flight lines) leaves every spacing
+    unmeasured and every line at the floor. Returns ``(lines, blanking)``, ``blanking`` from
+    :func:`blanking_distances`.
+    """
+
+    result = lines.copy()
+    own = line_spacings(result) if measure else np.full(len(result), np.nan)
+    result["line_spacing_m"] = own
+    blanking = blanking_distances(
+        result["block_id"],
+        measured_line_spacing(result) if measure else {},
+        configured_m=configured_m,
+        floor_m=floor_m,
+        line_spacing=own,
+    )
+    block_distance = (
+        result["block_id"]
+        .astype(str)
+        .map({block: record["blanking_distance_m"] for block, record in blanking.items()})
+        .to_numpy(float)
+    )
+    if configured_m is not None:
+        distance = np.full(len(result), float(configured_m))
+    else:
+        distance = np.where(
+            np.isfinite(own),
+            np.maximum(float(floor_m), GRID_BLANKING_SPACING_FRACTION * np.nan_to_num(own)),
+            block_distance,
+        )
+    result["blanking_distance_m"] = distance
+    return result, blanking
+
+
 def _coverage_layers(lines, boundary_union, settings, distances: dict[str, dict] | None = None):
     """Each block's coverage polygon and the gaps between blocks.
 
-    A block's polygon is its lines buffered by the block's blanking distance from
-    :func:`blanking_distances` when given, and by ``settings.line_buffer_m`` otherwise.
+    A block's polygon is its lines buffered each by its own ``blanking_distance_m`` when the
+    lines carry one (:func:`assign_blanking`), else by the block's blanking distance from
+    :func:`blanking_distances` when given, and by ``settings.line_buffer_m`` otherwise. The
+    recorded ``buffer_m`` is the widest buffer, how far the block's grid has to reach.
     """
 
     import geopandas as gpd
+    import shapely
 
     rows: list[dict[str, Any]] = []
     gap_rows: list[dict[str, Any]] = []
     for block_id, block_lines in lines.groupby("block_id"):
         blanking = (distances or {}).get(str(block_id), {})
         buffer_m = float(blanking.get("blanking_distance_m", settings.line_buffer_m))
-        buffered = _buffer_survey_paths(block_lines.geometry, buffer_m)
+        if "blanking_distance_m" in block_lines:
+            own = block_lines["blanking_distance_m"].to_numpy(float).round(1)
+            buffer_m = float(own.max())
+            buffered = shapely.union_all(
+                [
+                    _buffer_survey_paths(block_lines.geometry[own == value], float(value))
+                    for value in np.unique(own)
+                ]
+            )
+        else:
+            buffered = _buffer_survey_paths(block_lines.geometry, buffer_m)
         geometry = buffered.intersection(boundary_union)
         if geometry.is_empty:
             # A block flown wholly outside the licence contributes no in-licence coverage.

@@ -1195,8 +1195,10 @@ def correct_crossover_residuals(crossovers, base, compensation_paths, settings):
     """Apply the same production corrections to both sides of each crossover.
 
     Vendor platform compensation is applied when it was supplied and otherwise left out, as it
-    is from the readings themselves: the residual then compares the two sides exactly as the
-    levelled observations will be compared.
+    is from the readings themselves. The base correction is the readings' own
+    (:func:`apply_optional_base_correction`): a side whose time the base record covers is
+    corrected and one outside it keeps its measured field, as a reading taken then does. The
+    residual then compares the two sides exactly as the levelled observations will be compared.
     """
 
     import pandas as pd
@@ -1231,10 +1233,8 @@ def correct_crossover_residuals(crossovers, base, compensation_paths, settings):
     corrected, _supplied, _diagnostic = apply_vendor_compensation(frame, compensation_paths)
     field = igrf14(corrected)
     corrected = pd.concat((corrected, field), axis=1)
-    corrected, metrics = apply_base_correction(corrected, base, settings)
-    if metrics["base_coverage_fraction"] != 1.0:
-        raise MagneticCampaignError("base data do not cover all crossover times")
-    corrected["tmi_anomaly_nt"] = corrected["diurnal_corrected_nt"] - corrected["igrf_total_nt"]
+    corrected, _metrics = apply_optional_base_correction(corrected, base, settings)
+    corrected["tmi_anomaly_nt"] = corrected["interpretation_field_nt"] - corrected["igrf_total_nt"]
     pivot = corrected.pivot(index="crossover_id", columns="side", values="tmi_anomaly_nt")
     updated = result["crossover_id"].map((pivot["line"] - pivot["tie"]).to_dict())
     result.loc[updated.notna(), "residual_nt"] = updated.dropna()

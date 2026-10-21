@@ -25,8 +25,8 @@ from mining_pipeline.core.magnetics.processing import (
     _sample_raster,
     _survey_axis,
     _true_groups,
-    blanking_distances,
-    measured_line_spacing,
+    assign_blanking,
+    dominant_axis,
 )
 
 _CROSSOVER_COLUMNS = [
@@ -219,14 +219,11 @@ def prepare_survey(
         line_buffer_m=settings.line_buffer_m,
     )
     # Acquisition-path centroids are not flight lines, so an all-valid survey has no spacing.
-    spacing = (
-        measured_line_spacing(lines) if settings.survey_selection == "production_lines" else {}
-    )
-    blanking = blanking_distances(
-        lines["block_id"],
-        spacing,
+    lines, blanking = assign_blanking(
+        lines,
         configured_m=settings.grid_blanking_distance_m,
         floor_m=settings.line_buffer_m,
+        measure=settings.survey_selection == "production_lines",
     )
     coverage, gaps = _coverage_layers(lines, boundary_union, legacy, blanking)
     coverage["coverage_status"] = "OBSERVED"
@@ -593,17 +590,6 @@ def _line_tie_crossovers(lines, observations, *, height_tolerance_m: float, star
         rows, columns=_CROSSOVER_COLUMNS, geometry="geometry", crs=lines.crs
     )
     return ties, crossovers
-
-
-def dominant_axis(lines) -> float:
-    """The length-weighted axis of the lines' azimuths, in degrees from north in [0, 180)."""
-
-    angles = np.radians(lines["azimuth_deg"].to_numpy(float) % 180.0) * 2.0
-    weights = lines["length_m"].to_numpy(float)
-    value = math.atan2(
-        float(np.sum(weights * np.sin(angles))), float(np.sum(weights * np.cos(angles)))
-    )
-    return float(math.degrees(value) / 2.0 % 180.0)
 
 
 def _cluster_axial_angles(values: np.ndarray) -> tuple[float, ...]:

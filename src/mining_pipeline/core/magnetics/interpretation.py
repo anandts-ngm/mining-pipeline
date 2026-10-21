@@ -465,12 +465,14 @@ def build_interpretation_grids(
             # is recorded as ungridded, which is a different statement from "gridded and empty".
             skipped_blocks.append(str(block_id))
             continue
+        depth_scale = source_depth_scale(
+            {"": block_lines}, line_spacing.get(str(block_id)), settings
+        )
         parameters, diagnostics, validation = select_equivalent_source_parameters(
-            block, value_column, settings, line_spacing.get(str(block_id))
+            block, value_column, settings, line_spacing.get(str(block_id)), depth_scale
         )
         parameter_selection.append({"block_id": str(block_id), **diagnostics})
         cv_rows.extend(validation)
-        gridder = _gridder(len(reduced), settings, **parameters)
         bounds = block_lines.total_bounds
         block_reach = reach.get(str(block_id), settings.line_buffer_m)
         x_index = np.flatnonzero(
@@ -481,14 +483,7 @@ def build_interpretation_grids(
         )
         block_x, block_y = eastings[x_index], northings[y_index]
         xx, yy = np.meshgrid(block_x, block_y)
-        gridder.fit(
-            (
-                reduced["easting_m"].to_numpy(),
-                reduced["northing_m"].to_numpy(),
-                reduced["altitude_m"].to_numpy(),
-            ),
-            reduced["field_nt"].to_numpy(),
-        )
+        gridder = _fit_sources(reduced, settings, depth_scale=depth_scale, **parameters)
         clearance = _block_clearance(block, clearance_m) if terrain_of is not None else None
         if clearance is None:
             elevation = np.full_like(xx, prediction_height)
@@ -500,7 +495,7 @@ def build_interpretation_grids(
                 terrain_of=terrain_of,
                 clearance_m=clearance,
                 readings=reduced,
-                source_depth_m=float(parameters["depth"]),
+                source_depth_m=source_depths(reduced, parameters["depth"], depth_scale),
             )
             raised_nodes += raised
         predicted = gridder.predict((xx, yy, elevation))
@@ -593,8 +588,9 @@ def prediction_surface(xx, yy, *, terrain_of, clearance_m: float, readings, sour
     steps would print into every derivative. Where the surface would come within half the
     source depth of the equivalent sources under the nearest reading (a reading flown far above
     the median clearance, over a valley), it is raised to that level: below it the prediction
-    approaches a source and stops being a smooth continuation. Returns ``(elevation, raised)``,
-    ``raised`` counting the nodes lifted.
+    approaches a source and stops being a smooth continuation. ``source_depth_m`` is one depth
+    or one per reading (:func:`source_depths`). Returns ``(elevation, raised)``, ``raised``
+    counting the nodes lifted.
     """
 
     from scipy import ndimage
@@ -612,7 +608,8 @@ def prediction_surface(xx, yy, *, terrain_of, clearance_m: float, readings, sour
     elevation = terrain + float(clearance_m)
     tree = cKDTree(np.column_stack((readings["easting_m"], readings["northing_m"])))
     _distance, nearest = tree.query(np.column_stack((xx.ravel(), yy.ravel())))
-    floor = (readings["altitude_m"].to_numpy(float)[nearest] - 0.5 * source_depth_m).reshape(
+    depths = np.broadcast_to(np.asarray(source_depth_m, dtype=float), (len(readings),))
+    floor = (readings["altitude_m"].to_numpy(float)[nearest] - 0.5 * depths[nearest]).reshape(
         xx.shape
     )
     raised = np.isfinite(elevation) & (elevation < floor)
@@ -665,6 +662,7 @@ def build_merged_field(
     nominal_spacing_m: float | None = None,
     source_depth_m: float | None = None,
     terrain_of=None,
+    spacing_lines: dict | None = None,
 ):
     """One continuous residual field from both systems, gap-free over ``mask_geometry``.
 
@@ -679,6 +677,10 @@ def build_merged_field(
     With ``terrain_of`` that surface is the terrain draped at the airborne readings' median
     clearance (the ground sensor height when only the walking survey is present), as
     :func:`prediction_surface` builds it; without it, one constant height above every reading.
+
+    ``spacing_lines`` maps ``"airborne"`` and ``"ground"`` to each survey's lines with their own
+    spacings; each reading's source then sits at its own line spacing (:func:`source_depth_scale`)
+    rather than at the one nominal depth.
 
     ``mask_geometry`` is the area to render, normally the union of both coverages with interior
     holes closed. Because prediction is defined everywhere, the returned ``distance_m`` grid gives
@@ -725,15 +727,13 @@ def build_merged_field(
             if airborne is not None and len(airborne)
             else float(settings.ground_sensor_height_m)
         )
-    gridder = _gridder(
-        len(reduced),
-        settings,
-        depth=source_depth_m or equivalent_source_depth(settings, nominal_spacing_m),
+    depth = source_depth_m or equivalent_source_depth(settings, nominal_spacing_m)
+    depth_scale = (
+        source_depth_scale(spacing_lines, nominal_spacing_m, settings)
+        if spacing_lines and not source_depth_m
+        else None
     )
-    gridder.fit(
-        (reduced["easting_m"].to_numpy(), reduced["northing_m"].to_numpy(), altitude),
-        reduced["field_nt"].to_numpy(),
-    )
+    gridder = _fit_sources(reduced, settings, depth=depth, depth_scale=depth_scale)
     transform = Affine(spacing, 0, xmin, 0, -spacing, ymax)
     mask = np.flipud(
         rasterio.features.rasterize(
@@ -757,7 +757,7 @@ def build_merged_field(
             terrain_of=terrain_of,
             clearance_m=clearance,
             readings=reduced,
-            source_depth_m=float(gridder.depth),
+            source_depth_m=source_depths(reduced, depth, depth_scale),
         )
     if mask.any():
         field[mask] = np.asarray(
@@ -1103,13 +1103,19 @@ def _block_reduce(block, value_column: str, spacing: float):
 
 
 def _gridder(
-    count: int, settings: CampaignSettings, *, depth: float | None = None, damping: float = 1.0
+    count: int,
+    settings: CampaignSettings,
+    *,
+    depth: float | None = None,
+    damping: float = 1.0,
+    points=None,
 ):
     """An equivalent-source gridder.
 
     ``depth`` is where the source layer sits below the observations. Sources shallower than the
     across-line spacing ring between lines and stripe the map along them, so a merged product
-    covering wider gaps sets it from the line spacing rather than the grid cell.
+    covering wider gaps sets it from the line spacing rather than the grid cell. ``points``
+    places the sources explicitly instead (:func:`_fit_sources`), and ``depth`` is then unused.
     """
 
     import harmonica as hm
@@ -1119,6 +1125,7 @@ def _gridder(
         "damping": damping,
         "block_size": settings.grid_spacing_m,
         "parallel": False,
+        "points": points,
     }
     if count > 2_500:
         return hm.EquivalentSourcesGB(
@@ -1129,8 +1136,109 @@ def _gridder(
     return hm.EquivalentSources(**common)
 
 
+def _fit_sources(
+    reduced, settings: CampaignSettings, *, depth: float, damping: float = 1.0, depth_scale=None
+):
+    """An equivalent-source model fitted to block-reduced readings.
+
+    Without ``depth_scale`` every source sits ``depth`` below its reading. With it (a
+    :func:`source_depth_scale`), each sits ``depth`` times the scale at its reading: the block's
+    depth follows its representative line spacing, and the scale carries it to each reading's own
+    line spacing, so the sources under a closely spaced infill are shallower than those under
+    the widely spaced lines beside it. The readings are already reduced to one per grid cell,
+    which is where the gridder would otherwise place its sources.
+    """
+
+    x = reduced["easting_m"].to_numpy(float)
+    y = reduced["northing_m"].to_numpy(float)
+    z = reduced["altitude_m"].to_numpy(float)
+    points = None
+    if depth_scale is not None:
+        points = (x, y, z - source_depths(reduced, depth, depth_scale))
+    gridder = _gridder(len(reduced), settings, depth=depth, damping=damping, points=points)
+    gridder.fit((x, y, z), reduced["field_nt"].to_numpy(float))
+    return gridder
+
+
+def source_depths(reduced, depth: float, depth_scale=None) -> np.ndarray:
+    """How far below each block-reduced reading its equivalent source sits (:func:`_fit_sources`)."""
+
+    if depth_scale is None:
+        return np.full(len(reduced), float(depth))
+    return float(depth) * depth_scale(reduced)
+
+
+def source_depth_scale(
+    lines_by_survey: dict, representative_m: float | None, settings: CampaignSettings
+):
+    """Each reading's equivalent-source depth relative to its block's, from its own line spacing.
+
+    ``lines_by_survey`` maps a survey label (the reduced readings' ``source`` column, or ``""``
+    for a block's own readings) to its lines with their own spacings (``line_spacing_m``, from
+    ``processing.line_spacings``). A reading takes the spacing of the production line nearest
+    to it; its scale is that spacing over ``representative_m``, each first raised to the
+    shallowest depth :func:`equivalent_source_depth` allows. A block whose lines all share one
+    spacing keeps a scale of about one. Returns ``None`` when there is nothing to scale by.
+    """
+
+    from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]
+    from shapely import get_coordinates
+
+    if representative_m is None or not np.isfinite(float(representative_m)):
+        return None
+    reference = equivalent_source_depth(settings, representative_m)
+    floor = equivalent_source_depth(settings)
+    trees: dict[str, tuple] = {}
+    for survey, lines in lines_by_survey.items():
+        if lines is None or not len(lines) or "line_spacing_m" not in lines:
+            continue
+        own = lines["line_spacing_m"].to_numpy(float)
+        keep = np.isfinite(own)
+        if "line_role" in lines:
+            keep &= lines["line_role"].ne("tie").to_numpy()
+        if not keep.any():
+            continue
+        vertices, values = [], []
+        for geometry, spacing in zip(lines.geometry[keep], own[keep], strict=True):
+            coordinates = get_coordinates(geometry)
+            vertices.append(coordinates)
+            values.append(np.full(len(coordinates), max(floor, float(spacing)) / reference))
+        trees[str(survey)] = (cKDTree(np.vstack(vertices)), np.concatenate(values))
+    if not trees:
+        return None
+
+    def scale(reduced) -> np.ndarray:
+        result = np.ones(len(reduced))
+        labels = (
+            reduced["source"].astype(str).to_numpy()
+            if "source" in reduced
+            else np.full(len(reduced), "", dtype=object)
+        )
+        positions = np.column_stack(
+            (reduced["easting_m"].to_numpy(float), reduced["northing_m"].to_numpy(float))
+        )
+        for survey in np.unique(labels):
+            entry = trees.get(str(survey)) or trees.get("")
+            if entry is None:
+                continue
+            tree, values = entry
+            rows = labels == survey
+            _distance, nearest = tree.query(positions[rows])
+            result[rows] = values[nearest]
+        return result
+
+    return scale
+
+
 def _leave_one_line_out(
-    block, value_column: str, settings: CampaignSettings, *, line_ids=None, depth=None, damping=1.0
+    block,
+    value_column: str,
+    settings: CampaignSettings,
+    *,
+    line_ids=None,
+    depth=None,
+    damping=1.0,
+    depth_scale=None,
 ):
     rows: list[dict[str, float | str | int]] = []
     explicit_lines = line_ids is not None
@@ -1152,14 +1260,12 @@ def _leave_one_line_out(
         )
         if len(train) < 20 or test.empty:
             continue
-        gridder = _gridder(len(train), settings, depth=depth, damping=damping)
-        gridder.fit(
-            (
-                train["easting_m"].to_numpy(float),
-                train["northing_m"].to_numpy(float),
-                train["altitude_m"].to_numpy(float),
-            ),
-            train["field_nt"].to_numpy(float),
+        gridder = _fit_sources(
+            train,
+            settings,
+            depth=depth or equivalent_source_depth(settings),
+            damping=damping,
+            depth_scale=depth_scale,
         )
         predicted = gridder.predict(
             (
@@ -1195,11 +1301,14 @@ def equivalent_source_depth(settings: CampaignSettings, line_spacing_m=None) -> 
     return depth
 
 
-def select_equivalent_source_parameters(block, value_column, settings, line_spacing_m=None):
+def select_equivalent_source_parameters(
+    block, value_column, settings, line_spacing_m=None, depth_scale=None
+):
     """Select on held-out lines; reserve separate lines for reporting predictive error.
 
     The baseline depth is :func:`equivalent_source_depth` for the block's ``line_spacing_m``;
-    the search, when enabled, scales it.
+    the search, when enabled, scales it. ``depth_scale`` (:func:`source_depth_scale`) carries
+    every depth tried to each reading's own line spacing.
     """
     baseline = {"depth": equivalent_source_depth(settings, line_spacing_m), "damping": 1.0}
     lines = sorted(block.line_id.unique())
@@ -1228,7 +1337,13 @@ def select_equivalent_source_parameters(block, value_column, settings, line_spac
             trials = []
             for depth, damping in sorted(candidates):
                 rows = _leave_one_line_out(
-                    training, value_column, settings, line_ids=tuning, depth=depth, damping=damping
+                    training,
+                    value_column,
+                    settings,
+                    line_ids=tuning,
+                    depth=depth,
+                    damping=damping,
+                    depth_scale=depth_scale,
                 )
                 error = _cv_metrics(rows)["lolo_rmse_nt"]
                 trials.append(
@@ -1243,7 +1358,12 @@ def select_equivalent_source_parameters(block, value_column, settings, line_spac
                 best = min(successful, key=lambda trial: trial["tuning_rmse_nt"])
                 parameters = {key: best[key] for key in ("depth", "damping")}
                 validation = _leave_one_line_out(
-                    block, value_column, settings, line_ids=assessment, **parameters
+                    block,
+                    value_column,
+                    settings,
+                    line_ids=assessment,
+                    depth_scale=depth_scale,
+                    **parameters,
                 )
                 return (
                     parameters,
@@ -1261,7 +1381,7 @@ def select_equivalent_source_parameters(block, value_column, settings, line_spac
     return (
         baseline,
         {"status": status, "selected": baseline},
-        _leave_one_line_out(block, value_column, settings, **baseline),
+        _leave_one_line_out(block, value_column, settings, depth_scale=depth_scale, **baseline),
     )
 
 
