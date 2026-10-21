@@ -338,7 +338,7 @@ def _quantity_sheet(
         inset_scale = color_ramps.resolve_scale(
             _style(quantity, "relative_variance"), surface.layers["relative_variance"]
         )
-        inset = _map_axes(figure, (0.60, 0.40, 0.24, 0.24), frame, context["epsg"], labels=False)
+        inset = _map_axes(figure, (0.60, 0.40, 0.21, 0.24), frame, context["epsg"], labels=False)
         inset.imshow(
             color_ramps.colourize(np.flipud(surface.layers["relative_variance"]), inset_scale),
             extent=extent, origin="upper", interpolation="nearest", zorder=1,
@@ -346,7 +346,7 @@ def _quantity_sheet(
         for geometry in context["overlays"]["boundary"]:
             map_sheets.draw_outline(inset, geometry, colour=map_sheets.BOUNDARY_COLOUR, width=0.6)
         inset.set_title("Relative kriging variance", fontsize=7.5, loc="left")
-        map_sheets.ramp_bar(figure, inset_scale, (0.855, 0.40, 0.01, 0.24), title="", size=6.5)
+        map_sheets.ramp_bar(figure, inset_scale, (0.822, 0.40, 0.01, 0.24), title="", size=6.5)
         record["uncertainty_scale"] = inset_scale.as_dict() | {"palette_stops": None}
     figure.legend(
         handles=_legend_handles(
@@ -354,7 +354,7 @@ def _quantity_sheet(
             traces=bool(len(context["overlays"]["traces"])),
             trenches=bool(len(context["overlays"]["trench_lines"])),
         ),
-        loc="upper left", bbox_to_anchor=(0.872, 0.645), fontsize=6.5, frameon=False,
+        loc="upper left", bbox_to_anchor=(0.873, 0.645), fontsize=6.5, frameon=False,
     )  # fmt: skip
     map_sheets.wrapped(
         figure, _surface_notes(surface, population), x=0.60, y=0.36, width=88, bottom=0.07,
