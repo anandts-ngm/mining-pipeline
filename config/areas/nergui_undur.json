@@ -160,6 +160,13 @@
       "ip_noise_floor_mv_v": 0.2,
       "decay_warning_error_factor": 3.0,
       "minimum_primary_voltage_mv": 1.0,
+      "excluded_injections": [
+        {
+          "line": "HRG-1",
+          "current_electrodes_m": [100.0, 150.0, 200.0, 250.0, 300.0, 350.0],
+          "reason": "Khargant HRG-1, the session of 7 October 2026 08:51-11:16 between an overnight break and a 34-minute one: at every common potential electrode its pole-pole apparent resistivities are 2.39-2.44 times lower than the injection at A = 50 m and 2.0-2.3 times lower than the one at A = 400 m, a factor constant over every separation, while every other step between neighbouring injections has a median of 0.80-1.27 and the chargeabilities run on without a step. The transmitter current is typed in (rounded to 50 mA, transmitter voltage recorded as 0), and HRG-2 395 m north reads like the neighbouring sessions. A mistyped current cannot be corrected without assuming its value, so the session's resistances and chargeabilities are both set aside (owner decision 2026-10-21)."
+        }
+      ],
       "maximum_nrms": 1.2,
       "max_iterations": 40,
       "eta_upper": 0.5,

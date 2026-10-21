@@ -18,7 +18,7 @@ from mining_pipeline.core.ip.depth_of_investigation import (
 )
 from mining_pipeline.core.ip.geometry import build_dc_survey, geometric_factor, ip_survey_from
 from mining_pipeline.core.ip.misfit import HuberDataMisfit
-from mining_pipeline.core.ip.quality import assess_readings, dc_standard_deviation
+from mining_pipeline.core.ip.quality import assess_readings, dc_standard_deviation, qc_summary
 from mining_pipeline.core.ip.solvers import FitResult, fit_metrics
 from tests.helpers.ip import mixed_readings
 
@@ -221,6 +221,52 @@ def test_a_primary_voltage_below_the_minimum_removes_the_resistance_and_the_char
     ]
     standard = assess_readings(frame, InversionSettings())
     assert standard.use_dc.tolist() == [True, True, False, False]
+
+
+def test_a_declared_injection_loses_its_resistances_and_chargeabilities_with_its_reason():
+    from mining_pipeline.core.ip.checkpoints import fingerprint
+    from mining_pipeline.core.ip.contracts import section_settings
+
+    declared = {
+        "excluded_injections": [
+            {"line": "HRG-1", "current_electrodes_m": [20], "reason": "current mistyped"}
+        ]
+    }
+    settings = section_settings(declared)
+    assert settings.excluded_injections[0].current_electrodes_m == (20.0,)
+    assert fingerprint(settings, {}) != fingerprint(InversionSettings(), {})
+
+    result = assess_readings(mixed_readings(), settings, line_id="HRG-1")
+    assert result.use_dc.tolist() == [True, True, True, False]
+    assert result.use_ip.tolist() == [True, True, True, False]
+    assert result.qc_reason.tolist()[-1] == "declared_exclusion"
+    assert result.declared_exclusion_reason.tolist() == ["", "", "", "current mistyped"]
+    summary = qc_summary(result)
+    assert summary["readings_by_reason"] == {"declared_exclusion": 1}
+    assert summary["declared_exclusions"] == [
+        {"lines": [], "current_electrodes_m": [20.0], "readings": 1, "reason": "current mistyped"}
+    ]
+
+    # Another line's readings are untouched, and in a frame of several lines each reading's own
+    # line decides.
+    other = assess_readings(mixed_readings(), settings, line_id="HRG-2")
+    assert other.use_dc.all() and not other.declared_exclusion_reason.any()
+    lines = pd.concat([mixed_readings().assign(line_id=name) for name in ("HRG-1", "HRG-2")])
+    joint = assess_readings(lines, settings)
+    assert joint.use_dc.tolist() == [True, True, True, False] + [True] * 4
+    assert qc_summary(joint)["declared_exclusions"][0]["lines"] == ["HRG-1"]
+
+
+def test_a_declared_injection_the_line_does_not_have_is_an_error():
+    from mining_pipeline.core.ip.contracts import ExcludedInjection
+
+    settings = InversionSettings(
+        excluded_injections=(ExcludedInjection("HRG-1", (35.0,), "current mistyped"),)
+    )
+    with pytest.raises(ValueError, match="no reading has its current electrode at 35 m"):
+        assess_readings(mixed_readings(), settings, line_id="HRG-1")
+    with pytest.raises(ValueError, match="states its reason"):
+        ExcludedInjection("HRG-1", (0.0,), "")
 
 
 def test_unknown_q_units_do_not_change_chargeability_errors():

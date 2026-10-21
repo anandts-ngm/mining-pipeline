@@ -142,8 +142,45 @@ def full_scale_chargeability(frame) -> np.ndarray:
     return (values <= lower + 0.005) | (values >= upper - 0.005)
 
 
-def assess_readings(readings, settings):
-    """Record QC decisions for every datum; decay-shape warnings increase IP uncertainty."""
+def declared_exclusions(frame, settings, line_id=None):
+    """Readings whose current injection is excluded by declaration, and each one's reason.
+
+    A reading belongs to the line in its ``line_id`` column, or to ``line_id`` when the frame
+    holds one line. Its injection is matched by the chainage of current electrode A.
+    """
+
+    excluded = np.zeros(len(frame), bool)
+    reasons = np.full(len(frame), "", dtype=object)
+    if not settings.excluded_injections:
+        return excluded, reasons
+    lines = (
+        frame["line_id"].astype(str).to_numpy()
+        if "line_id" in frame
+        else np.full(len(frame), "" if line_id is None else str(line_id), dtype=object)
+    )
+    current = frame["x_a"].to_numpy(float)
+    for declaration in settings.excluded_injections:
+        own = lines == declaration.line
+        if not own.any():
+            continue
+        for position in declaration.current_electrodes_m:
+            matched = own & np.isclose(current, position, rtol=0.0, atol=0.01)
+            if not matched.any():
+                raise ValueError(
+                    f"{declaration.line}: no reading has its current electrode at "
+                    f"{position:g} m, so the declared exclusion does not describe this line"
+                )
+            excluded |= matched
+            reasons[matched] = declaration.reason
+    return excluded, reasons
+
+
+def assess_readings(readings, settings, *, line_id=None):
+    """Record QC decisions for every datum; decay-shape warnings increase IP uncertainty.
+
+    ``line_id`` names the line of a frame without a ``line_id`` column, for the declared
+    exclusions (`InversionSettings.excluded_injections`).
+    """
     frame = readings.copy().reset_index(drop=True)
     valid_dc = np.isfinite(frame["r_ohm"].to_numpy(float))
     if "iab_ma" in frame:
@@ -199,6 +236,8 @@ def assess_readings(readings, settings):
         # removes the resistance with the chargeability. Sant ST-L1's eight readings below 1 mV
         # give 0.006 to 2.6 ohm m on a line that reads about 200 ohm m elsewhere.
         valid_dc &= np.isfinite(voltage) & ~low_voltage
+    declared, declared_reasons = declared_exclusions(frame, settings, line_id)
+    valid_dc &= ~declared
     valid_ip = valid_dc & np.isfinite(frame["m_mv_v"].to_numpy(float))
     frame["use_dc"], frame["use_ip"] = valid_dc, valid_ip
     frame["qc_reason"] = np.where(
@@ -210,6 +249,8 @@ def assess_readings(readings, settings):
     frame.loc[overload, "qc_reason"] = "receiver_overload"
     frame.loc[full_scale, "qc_reason"] = "chargeability_full_scale"
     frame.loc[coincident, "qc_reason"] = "coincident_electrodes"
+    frame.loc[declared, "qc_reason"] = "declared_exclusion"
+    frame["declared_exclusion_reason"] = declared_reasons
     frame["decay_assessed"] = False
     frame["decay_warning"] = False
     if "window_m_mv_v" in frame:
@@ -239,6 +280,20 @@ def assess_readings(readings, settings):
 
 def qc_summary(frame):
     reasons = frame["qc_reason"].astype(str)
+    declared = []
+    if "declared_exclusion_reason" in frame:
+        excluded = frame[reasons == "declared_exclusion"]
+        for reason, group in excluded.groupby("declared_exclusion_reason", sort=False):
+            declared.append(
+                {
+                    "lines": (
+                        sorted(group["line_id"].astype(str).unique()) if "line_id" in group else []
+                    ),
+                    "current_electrodes_m": sorted(float(x) for x in group["x_a"].unique()),
+                    "readings": len(group),
+                    "reason": str(reason),
+                }
+            )
     return {
         "input_readings": len(frame),
         "dc_used": int(frame["use_dc"].sum()),
@@ -249,11 +304,13 @@ def qc_summary(frame):
             str(reason): int(count)
             for reason, count in sorted(reasons[reasons != ""].value_counts().items())
         },
+        "declared_exclusions": declared,
         "policy": (
             "Invalid numerical data/geometry, primary voltages at or below the minimum, receiver "
-            "overload and chargeability at either limit of the receiver's "
-            f"{CHARGEABILITY_LIMITS_MV_V[0]} to {CHARGEABILITY_LIMITS_MV_V[1]} mV/V range "
-            "excluded; decay warnings retained with increased IP uncertainty; negative values "
-            "alone are not rejected."
+            "overload, chargeability at either limit of the receiver's "
+            f"{CHARGEABILITY_LIMITS_MV_V[0]} to {CHARGEABILITY_LIMITS_MV_V[1]} mV/V range and "
+            "injections excluded by declaration, with their stated reason, are excluded; decay "
+            "warnings retained with increased IP uncertainty; negative values alone are not "
+            "rejected."
         ),
     }

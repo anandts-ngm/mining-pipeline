@@ -57,7 +57,7 @@ def invert_line(
     from discretize import TreeMesh
     from discretize.utils import active_from_xyz, refine_tree_xyz
 
-    qc = assess_readings(readings, settings)
+    qc = assess_readings(readings, settings, line_id=line_id)
     frame = qc[qc["use_dc"]].copy().reset_index(drop=True)
     if frame.empty:
         raise ValueError(f"{line_id}: no valid DC observations after QC")

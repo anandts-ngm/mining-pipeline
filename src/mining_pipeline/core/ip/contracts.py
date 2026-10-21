@@ -96,6 +96,30 @@ def _validate(settings, dimension):
 
 
 @dataclass(frozen=True)
+class ExcludedInjection:
+    """Current injections of one line whose readings are set aside by declaration.
+
+    An injection is named by the chainage of its current electrode A on the line. Every reading
+    taken with it loses both its resistance and its chargeability; the readings stay in the QC
+    table with `qc_reason` ``declared_exclusion`` and this reason, which states the evidence.
+    """
+
+    line: str
+    current_electrodes_m: tuple[float, ...]
+    reason: str
+
+    def __post_init__(self):
+        if not isinstance(self.line, str) or not self.line.strip():
+            raise ValueError("an excluded injection names its line")
+        if not isinstance(self.reason, str) or not self.reason.strip():
+            raise ValueError(f"{self.line}: an excluded injection states its reason")
+        positions = tuple(float(value) for value in self.current_electrodes_m)
+        if not positions or not all(math.isfinite(value) for value in positions):
+            raise ValueError(f"{self.line}: excluded injections need finite A chainages")
+        object.__setattr__(self, "current_electrodes_m", positions)
+
+
+@dataclass(frozen=True)
 class InversionSettings:
     #: Spatial dimensions the regularization lengths and sparse norms describe.
     dimension: ClassVar[int] = 2
@@ -128,6 +152,10 @@ class InversionSettings:
     decay_warning_error_factor: float = 3.0
     maximum_nrms: float = 1.2
     minimum_primary_voltage_mv: float = 0.0
+    #: Injections whose readings QC sets aside by declaration (`ExcludedInjection`), such as a
+    #: session whose typed-in current was wrong. A declaration that matches no reading of its
+    #: line when that line is assessed is an error, never a silent no-op.
+    excluded_injections: tuple[ExcludedInjection, ...] = ()
     eta_upper: float = 0.5
     conductivity_min: float = 1e-5
     conductivity_max: float = 10.0
@@ -166,6 +194,15 @@ class InversionSettings:
     strip_depths_m: tuple[float, ...] = (50.0, 100.0, 150.0, 200.0)
 
     def __post_init__(self):
+        # Declarations arrive as JSON objects from a configuration or a recorded run.
+        object.__setattr__(
+            self,
+            "excluded_injections",
+            tuple(
+                item if isinstance(item, ExcludedInjection) else ExcludedInjection(**item)
+                for item in self.excluded_injections
+            ),
+        )
         _validate(self, self.dimension)
 
     @property
