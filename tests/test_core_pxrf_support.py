@@ -52,7 +52,7 @@ def test_a_dense_re_read_and_sparse_readings_tile_the_core_and_keep_their_limits
         "sparse.csv": _export([66.0, 67.0, 68.0, 69.0], below=(67.0,)),
         "dense.csv": _export([66.8, 67.0, 67.2]),
     }
-    monkeypatch.setattr(pxrf_readers, "read_vanta_export", lambda path: exports[path.name])
+    monkeypatch.setattr(pxrf_readers, "read_vanta_export", lambda path, **_: exports[path.name])
     rows = hole_evidence._core_pxrf_analyses(
         [_recent()], resolve=Path, notes=[], sample_depth=sample_depth
     )
@@ -72,8 +72,66 @@ def test_a_dense_re_read_and_sparse_readings_tile_the_core_and_keep_their_limits
 
 
 def test_a_specification_still_giving_one_support_per_reading_is_refused(monkeypatch):
-    monkeypatch.setattr(pxrf_readers, "read_vanta_export", lambda path: _export([1.0]))
+    monkeypatch.setattr(pxrf_readers, "read_vanta_export", lambda path, **_: _export([1.0]))
     with pytest.raises(ValueError, match="pxrf_maximum_spacing_m"):
         hole_evidence._core_pxrf_analyses(
             [_recent(pxrf_support_m=0.5)], resolve=Path, notes=[], sample_depth=sample_depth
+        )
+
+
+def test_a_consolidated_workbook_adds_only_the_core_its_declared_window_covers(tmp_path):
+    # A field team's consolidated workbook opens on a summary sheet and repeats readings that
+    # the separate exports already hold. Read from its readings sheet within a depth window, it
+    # adds only the core no other listed file read.
+    # The third shot at 2.1 m reads no iron: it missed the core, so its 9 % Mo is not a grade.
+    readings = pd.DataFrame(
+        {
+            "Instrument Serial Num": [801119] * 5,
+            "Reading #": [1, 2, 3, 4, 5],
+            "Units": ["PPM"] * 5,
+            "Sample ID": [f"ZHDH2601-{depth:05.1f}" for depth in (1.1, 2.1, 2.1, 66.1, 67.1)],
+            "Mo Concentration": [120.0, 130.0, 90000.0, 900.0, 910.0],
+            "Mo Error1s": [10.0, 10.0, 28000.0, 10.0, 10.0],
+            "Fe Concentration": [15000.0, 16000.0, "<LOD", 17000.0, 18000.0],
+            "Fe Error1s": [100.0] * 5,
+        }
+    )
+    consolidated = tmp_path / "consolidated.xlsx"
+    with pd.ExcelWriter(consolidated) as writer:
+        pd.DataFrame({"summary": ["0-377 m"]}).to_excel(writer, sheet_name="Summary", index=False)
+        readings.to_excel(writer, sheet_name="Readings", index=False)
+    separate = tmp_path / "separate.xlsx"
+    readings.iloc[3:].to_excel(separate, index=False)
+    window = {"path": str(consolidated), "sheet": "Readings", "depth_range_m": [0, 66]}
+    notes = []
+    rows = pd.DataFrame(
+        hole_evidence._core_pxrf_analyses(
+            [_recent(core_pxrf=[str(separate), window], pxrf_rock_element="Fe")],
+            resolve=Path,
+            notes=notes,
+            sample_depth=sample_depth,
+        )
+    )
+    assert sorted(zip(rows.depth_m, rows.source_file, strict=True)) == [
+        (1.1, "consolidated.xlsx"),
+        (2.1, "consolidated.xlsx"),
+        (66.1, "separate.xlsx"),
+        (67.1, "separate.xlsx"),
+    ]
+    assert rows.value.max() == pytest.approx(0.091)
+    assert notes == [
+        "ZHDH2601 core pXRF consolidated.xlsx: 1 shot(s) without Fe above detection left out at 2.1 m"
+    ]
+    with pytest.raises(pxrf_readers.PXRFError, match="no sheet 'Vanta'"):
+        pxrf_readers.read_vanta_export(consolidated, sheet="Vanta")
+
+
+def test_a_core_pxrf_object_with_an_unknown_key_or_an_empty_window_is_refused():
+    with pytest.raises(ValueError, match="takes path, sheet and depth_range_m"):
+        hole_evidence.core_pxrf_sources(
+            _recent(core_pxrf=[{"path": "a.xlsx", "depth_from_m": 0}])["spec"]
+        )
+    with pytest.raises(ValueError, match="shallower to a deeper"):
+        hole_evidence.core_pxrf_sources(
+            _recent(core_pxrf=[{"path": "a.xlsx", "depth_range_m": [66, 0]}])["spec"]
         )

@@ -111,14 +111,17 @@
         "pxrf_source": "2026 core pXRF",
         "pxrf_id_token": "2601",
         "pxrf_maximum_spacing_m": 1.0,
-        "pxrf_basis": "Readings are matched on '2601' because the 66.1-109.4 m file writes the hole as 'ZHDH-2601'; matching on 'ZHDH2601' dropped all 45 of its readings. No other hole numbered 2601 appears in these files. The files read the core every 1 m, 0.5 m and, in the re-read of 66.8-89.0 m (NU26-ZHDH2601-(66.8m_89.0m_0.2m).csv), 0.2 m. Each reading stands for the core halfway to its neighbouring readings of any file, so the files tile the core instead of overlapping; a gap wider than 1 m, the widest spacing read, is unread core.",
+        "pxrf_rock_element": "Fe",
+        "pxrf_basis": "Readings are matched on '2601' because the 66.1-109.4 m file writes the hole as 'ZHDH-2601'; matching on 'ZHDH2601' dropped all 45 of its readings. No other hole numbered 2601 appears in these files. The files read the core every 1 m, 0.5 m and, in the re-read of 66.8-89.0 m (NU26-ZHDH2601-(66.8m_89.0m_0.2m).csv), 0.2 m. Each reading stands for the core halfway to its neighbouring readings of any file, so the files tile the core instead of overlapping; a gap wider than 1 m, the widest spacing read, is unread core. NU26_ZHDH2601_124-202, 353-377m.xlsx (pulled 2026-10-21) reads 124-202 m and 353-377 m every 1 m and closes the two gaps the earlier files left. The field team's consolidated workbook ZHDH2601_Vanta_0-377m_Consolidated.xlsx repeats every Vanta shot of the hole on its sheet 'Vanta_0-377m'; only its shots from 1 m to 66 m are read (depth_range_m), because no other file holds them and the rest repeat the listed files. Its four shots at 0 m (the collar surface) and one labelled 0.2 m, which the workbook flags as possibly 66.8 m, fall outside that range. A shot with Fe below detection did not read core (pxrf_rock_element): the 11.1 m shot of 2026-10-04 10:54 read Cu 9.2 +- 2.8 % with Fe, Zn and Pb below detection and was re-shot 14 s later at 61 ppm Cu, and the 110.9 m shot read nothing above detection; both are left out. Core pXRF now covers 1-377 m, apart from 69.4-70.8, 72.4-73.4 and 302.8-303.8 m where neighbouring readings are more than 1 m apart. Mo is detected at 0.27 % at 52.1 m (with 0.14 % Cu), 0.25 % at 361 m and 0.054 % at 183 m; most other Mo readings are below limits of about 0.04-0.07 %. The hole has no laboratory assays.",
         "core_pxrf": [
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(66.1m_109.4m_1m).csv",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(66.8m_89.0m_0.2m).csv",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(89.5m_124.0m_0.5m).csv",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(295m-302.5m, 318.5m-355.0m-0.5m).csv",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(304m_318m).xlsx",
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/ZHDH2601_Vanta_pXRF_203-241 (1m), 242-295 (0.5m).xlsx"
+          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/ZHDH2601_Vanta_pXRF_203-241 (1m), 242-295 (0.5m).xlsx",
+          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26_ZHDH2601_124-202, 353-377m.xlsx",
+          {"path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/ZHDH2601_Vanta_0-377m_Consolidated.xlsx", "sheet": "Vanta_0-377m", "depth_range_m": [1.0, 66.0]}
         ],
         "pxrf_elements": {
           "Cu": {"unit": "%", "factor": 0.0001, "reliability": 0.35},
@@ -138,6 +141,7 @@
         "pxrf_source": "2026 core pXRF",
         "pxrf_id_token": "2602",
         "pxrf_maximum_spacing_m": 0.5,
+        "pxrf_rock_element": "Fe",
         "core_pxrf": [
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2602/08. Field Working Products/Core pXRF/DTDH2602_Core_pXRF_Vanta-(121-165.5).xlsx",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2602/08. Field Working Products/Core pXRF/DTDH2602_Core_pXRF_Vanta-(170-196m).xlsx",
@@ -147,6 +151,78 @@
           "Cu": {"unit": "%", "factor": 0.0001, "reliability": 0.35},
           "Mo": {"unit": "%", "factor": 0.0001, "reliability": 0.35}
         }
+      },
+      {
+        "hole_id": "DTDH2601",
+        "role": "recent",
+        "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR.xlsx",
+        "collar_sheet": "DTDH collar",
+        "length_m": 221.4,
+        "position_sd_m": 5.0,
+        "elevation_sd_m": 3.0,
+        "position_basis": "The collar register (NUDH_COLLAR.xlsx of 2026-10-20) gives 686451.796/5452041.372/973.84 to the millimetre, 38 m from the planned DDH-2601 set-out at the west end of TR2601 (NU26_DT_drillholes.xlsx), so it is where the hole was drilled, but the register names no survey method; it is taken to 5 m. No downhole survey. End of hole 221.4 m in the register and in the interval log, whose lengths add up to it over 61 core boxes.",
+        "deviation": {"sd_azimuth_deg_per_100m": 2.0, "sd_dip_deg_per_100m": 1.0},
+        "geology_log": {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2601/04. Geological Logging/DTDH2601_Geological_Log.xlsx",
+          "sheet": "Interval log",
+          "text_columns": ["Lithology", "Description (transcribed from the field log)"]
+        },
+        "log_source": "2026 log",
+        "log_basis": "The interval log transcribed from the field sheets: soil to 0.7 m, then granite, skarn and granodiorite to 221.4 m, read from its lithology and description. The core pXRF of this hole was read with a Bruker instrument (DTDH2601_Bruker_0-221.4m.xlsx and three part files) in wt. % without concentration and error column pairs, which the core pXRF reader does not take, so the hole gives no analyses."
+      },
+      {
+        "hole_id": "DTDH2603",
+        "role": "recent",
+        "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR.xlsx",
+        "collar_sheet": "DTDH collar",
+        "length_m": 258.4,
+        "position_sd_m": 5.0,
+        "elevation_sd_m": 3.0,
+        "position_basis": "The collar register (NUDH_COLLAR.xlsx of 2026-10-20) gives 686385.076/5452435.888/958.76 to the millimetre, 71 m west of the planned DDH-2603 set-out at the west end of TR2603 (NU26_DT_drillholes.xlsx), so it is where the hole was drilled, but the register names no survey method; it is taken to 5 m. No downhole survey. End of hole 258.4 m in the register and in the interval log (75 core boxes).",
+        "deviation": {"sd_azimuth_deg_per_100m": 2.0, "sd_dip_deg_per_100m": 1.0},
+        "geology_log": {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2603/04. Geological Logging/DTDH2603_Geological_Log.xlsx",
+          "sheet": "Interval log",
+          "text_columns": ["Lithology", "Description (transcribed from the field log)"]
+        },
+        "log_source": "2026 log",
+        "pxrf_source": "2026 core pXRF",
+        "pxrf_id_token": "2603",
+        "pxrf_maximum_spacing_m": 1.0,
+        "pxrf_rock_element": "Fe",
+        "core_pxrf": [
+          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2603/08. Field Working Products/Core pXRF/chemistry-801119-2026-10-15-13-17-42.csv",
+          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2603/08. Field Working Products/Core pXRF/NU26_DTDH2603_92-153, 243-258.4m.xlsx"
+        ],
+        "pxrf_elements": {
+          "Cu": {"unit": "%", "factor": 0.0001, "reliability": 0.35},
+          "Mo": {"unit": "%", "factor": 0.0001, "reliability": 0.35}
+        },
+        "pxrf_basis": "Readings are matched on '2603'. The Vanta CSV chemistry-801119-2026-10-15-13-17-42.csv reads 159-195 m every 0.5 m and NU26_DTDH2603_92-153, 243-258.4m.xlsx (pulled 2026-10-21) reads 92-153 m and 243-258.4 m every 1 m, so core pXRF covers 92-153, 159-195 and 243-258 m; 0-92 m and 195-243 m were not read. The Google Sheet copy of the CSV edited on 2026-10-15 (exported 2026-10-19 as ODS) is not read; the CSV is the instrument's own export. A shot with Fe below detection would be left out; none is. Every Mo reading is below its detection limit (about 0.07 %), which leaves the 0.01 % follow-up level open. Cu reaches 0.076 % at 244 m and is otherwise below 0.012 %."
+      },
+      {
+        "hole_id": "DTDH2605",
+        "role": "recent",
+        "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR.xlsx",
+        "collar_sheet": "DTDH collar",
+        "length_m": 200.4,
+        "position_sd_m": 10.0,
+        "elevation_sd_m": 5.0,
+        "position_basis": "Rounded collar coordinates (686254/5450911/975) read as the planned set-out, not a survey. No log and no downhole survey. End of hole 200.4 m in the collar register of 2026-10-20 (it said 200 m on 2026-10-19), and the core pXRF reads to 200.4 m.",
+        "deviation": {"sd_azimuth_deg_per_100m": 2.0, "sd_dip_deg_per_100m": 1.0},
+        "pxrf_source": "2026 core pXRF",
+        "pxrf_id_token": "2605",
+        "pxrf_maximum_spacing_m": 1.0,
+        "pxrf_rock_element": "Fe",
+        "core_pxrf": [
+          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2605/08. Field Working Products/Core pXRF/DTDH2605_Vanta_3.4-142.4_153.4-200.4.xlsx",
+          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2605/08. Field Working Products/Core pXRF/DTDH2605_Vanta_143.4-152.4m"
+        ],
+        "pxrf_elements": {
+          "Cu": {"unit": "%", "factor": 0.0001, "reliability": 0.35},
+          "Mo": {"unit": "%", "factor": 0.0001, "reliability": 0.35}
+        },
+        "pxrf_basis": "Readings are matched on '2605'. DTDH2605_Vanta_3.4-142.4_153.4-200.4.xlsx and DTDH2605_Vanta_143.4-152.4m (an Excel workbook saved without an extension) read the core every 1 m from 3.4 m to 200.4 m. Five repeat shots are written with a count after the depth (181.4-1, 121.4-1, 91.4-1, 61.4-1 and 31.4-1) and share their depth's core with the first shot. The consolidated workbook DTDH2605_Vanta_Consolidated_0-200m.xlsx repeats these readings in another layout and is not read. Cu reaches 0.039 % (37.4 m); Mo is detected in five readings, at most 0.009 %, and is otherwise below limits of about 0.07 %."
       }
     ]
   },
@@ -344,11 +420,9 @@
     "minimum_target_depth_m": 30.0,
     "designs_per_region": 60,
     "context_holes": [
-      {"hole_id": "DTDH2601", "easting": 686451.796, "northing": 5452041.372, "azimuth_deg": 88.0, "dip_deg": 60.0, "length_m": 221.4, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): drilled to 221.4 m, 2026-10-10 to 10-14; kept clear of"},
-      {"hole_id": "DTDH2603", "easting": 686385.076, "northing": 5452435.888, "azimuth_deg": 89.0, "dip_deg": 60.0, "length_m": 258.4, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): drilled to 258.4 m, 2026-10-10 to 10-15; kept clear of"},
-      {"hole_id": "DTDH2605", "easting": 686254.0, "northing": 5450911.0, "azimuth_deg": 109.0, "dip_deg": 60.0, "length_m": 200.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): drilled to 200.0 m, 2026-10-14 to 10-16; kept clear of"},
-      {"hole_id": "DTDH2606", "easting": 686151.98, "northing": 5450727.71, "azimuth_deg": 110.0, "dip_deg": 60.0, "length_m": 150.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): started 2026-10-16, finished 10-19, drilled depth not recorded, planned 150 m used; kept clear of"},
-      {"hole_id": "ZHDH2602", "easting": 686280.0, "northing": 5453249.0, "azimuth_deg": 88.0, "dip_deg": 60.0, "length_m": 420.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): started 2026-10-15 on rig C-1800, at least 266 m on 2026-10-18 and still drilling (shift reports also call it ZHDH2612 and, from 2026-10-18, DTDH2602; resolved in 0.10 Hole_ID_Alias_Decisions_2026-10-19.csv), planned 420 m used; collar RL not recorded; kept clear of"}
+      {"hole_id": "DTDH2606", "easting": 686151.98, "northing": 5450727.71, "azimuth_deg": 110.0, "dip_deg": 60.0, "length_m": 161.4, "basis": "NUDH_COLLAR.xlsx DTDH and NU_DH collar sheets (2026-10-20 copy): drilled to 161.4 m, 2026-10-16 to 10-19, collar RL 971.2; no log or core pXRF yet; kept clear of"},
+      {"hole_id": "ZHDH2602", "easting": 686280.0, "northing": 5453249.0, "azimuth_deg": 88.0, "dip_deg": 60.0, "length_m": 420.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-20 copy): started 2026-10-15 on rig C-1800 and still drilling; the shift report of 2026-10-19 (day shift) reached 287 m. Shift reports also call it ZHDH2612 and, from 2026-10-18, DTDH2602 (resolved in 0.10 Hole_ID_Alias_Decisions_2026-10-19.csv). The planned 420 m is used; collar RL not recorded; kept clear of"},
+      {"hole_id": "ZHDH2603", "easting": 684071.45, "northing": 5453270.72, "azimuth_deg": 90.55, "dip_deg": 65.0, "length_m": 350.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-20 copy): started 2026-10-19 on rig CSD-1300 at 14.4 m by the end of that day shift (shift report of 2026-10-19); the planned 350 m is used; collar RL not recorded; kept clear of"}
     ]
   },
   "holdout": {

@@ -314,6 +314,12 @@ def read_depth_log(path: Path, sheet: str):
     table = table[
         table["from_m"].notna() & table["to_m"].notna() & (table["to_m"] > table["from_m"])
     ]
+    # A logged interval cannot contain every other one. A row that does is the sheet's own check
+    # that the intervals add up to the hole (the 2026 interval logs end with one); read as an
+    # interval it would lay one description over the whole hole.
+    whole = (table["from_m"] <= table["from_m"].min()) & (table["to_m"] >= table["to_m"].max())
+    if whole.sum() < len(table):
+        table = table[~whole]
     table["source_sheet"] = sheet
     table["source_row"] = table.index.to_numpy() + header + 2
     return table.reset_index(drop=True)
@@ -323,12 +329,18 @@ def sample_depth(sample_id) -> float | None:
     """Downhole depth written at the end of a core sample ID, e.g. ``NU26-ZHDH2601-295.5``.
 
     Core pXRF exports carry depth only inside the ID. The last number after the final hyphen is
-    the depth; an ID without one gives ``None`` rather than a guessed depth.
+    the depth; an ID without one gives ``None`` rather than a guessed depth. A repeat shot is
+    written with its count after the depth (``NU26-DTDH2605-181.4-1``), so a short whole number
+    following a decimal depth is that count, not the depth.
     """
 
     if sample_id is None:
         return None
-    match = re.search(r"-(\d+(?:\.\d+)?)\s*$", str(sample_id).strip())
+    text = str(sample_id).strip()
+    repeat = re.search(r"-(\d+\.\d+)-\d{1,2}\s*$", text)
+    if repeat:
+        return float(repeat.group(1))
+    match = re.search(r"-(\d+(?:\.\d+)?)\s*$", text)
     return float(match.group(1)) if match else None
 
 

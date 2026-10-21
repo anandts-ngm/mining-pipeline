@@ -30,7 +30,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
+from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, core_pxrf_sources
 from mining_pipeline.core.drilling.positions import HolePosition, position_draws
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
@@ -1225,7 +1225,7 @@ def hole_source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
         found.append(resolve(recent["collar_workbook"]))
         if recent.get("geology_log"):
             found.append(resolve(recent["geology_log"]["path"]))
-        found.extend(resolve(path) for path in recent.get("core_pxrf", []))
+        found.extend(resolve(source.path) for source in core_pxrf_sources(recent))
     structure = spec.get("structure")
     if structure:
         found.append(resolve(structure["trench_centrelines"]["path"]))

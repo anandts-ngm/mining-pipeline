@@ -28,12 +28,65 @@ from mining_pipeline.core.drilling.positions import HolePosition, control_matche
 from mining_pipeline.core.drilling.trajectories import DeviationModel
 
 __all__ = [
+    "CorePXRFSource",
     "HoleEvidence",
     "class_rules",
+    "core_pxrf_sources",
     "method_precedence",
     "preferred_analyses",
     "read_hole_evidence",
 ]
+
+
+@dataclass(frozen=True)
+class CorePXRFSource:
+    """One declared core pXRF workbook of a recent hole.
+
+    ``sheet`` names the sheet that holds the readings where it is not the first: a field team's
+    consolidated workbook opens on a summary. ``depth_range_m`` keeps only readings from its
+    first depth up to (not including) its second, so a workbook that repeats readings other
+    listed files already hold can add just the core those files never read.
+    """
+
+    path: Any
+    sheet: str | None = None
+    depth_range_m: tuple[float, float] | None = None
+
+    def keeps(self, depth: float) -> bool:
+        if self.depth_range_m is None:
+            return True
+        start, end = self.depth_range_m
+        return start <= depth < end
+
+
+def core_pxrf_sources(recent: dict[str, Any]) -> list[CorePXRFSource]:
+    """A recent hole's ``core_pxrf`` entries, each a path or an object.
+
+    An object takes ``path`` and optionally ``sheet`` and ``depth_range_m`` (``[from, to]``).
+    """
+
+    sources = []
+    for entry in recent.get("core_pxrf", []):
+        if not isinstance(entry, dict):
+            sources.append(CorePXRFSource(entry))
+            continue
+        unknown = set(entry) - {"path", "sheet", "depth_range_m"}
+        if unknown or "path" not in entry:
+            raise ValueError(
+                f"{recent.get('hole_id')}: a core_pxrf object takes path, sheet and "
+                f"depth_range_m; got {sorted(entry)}"
+            )
+        window = entry.get("depth_range_m")
+        if window is not None:
+            start, end = (float(value) for value in window)
+            if not (math.isfinite(start) and math.isfinite(end) and start < end):
+                raise ValueError(
+                    f"{recent.get('hole_id')}: depth_range_m must run from a shallower to a "
+                    f"deeper depth; got {window}"
+                )
+            window = (start, end)
+        sources.append(CorePXRFSource(entry["path"], entry.get("sheet"), window))
+    return sources
 
 
 @dataclass
@@ -501,9 +554,10 @@ def _core_pxrf_analyses(records, *, resolve, notes, sample_depth) -> list[dict]:
             )
         spacing = float(recent["pxrf_maximum_spacing_m"])
         hole_rows: list[dict] = []
-        for path in recent["core_pxrf"]:
+        for source in core_pxrf_sources(recent):
+            path = source.path
             try:
-                export = read_vanta_export(resolve(path))
+                export = read_vanta_export(resolve(path), sheet=source.sheet)
             except PXRFError as exc:
                 notes.append(f"{recent['hole_id']} core pXRF {Path(path).name}: {exc}")
                 continue
@@ -515,7 +569,26 @@ def _core_pxrf_analyses(records, *, resolve, notes, sample_depth) -> list[dict]:
                 .astype(str)
                 .str.contains(recent["pxrf_id_token"], regex=False)
             )
-            keep = field_rows[belongs & depth.notna()].assign(depth_m=depth)
+            within = [pd.notna(value) and source.keeps(float(value)) for value in depth]
+            keep = field_rows[belongs & np.array(within, dtype=bool)].assign(depth_m=depth)
+            rock = recent.get("pxrf_rock_element")
+            if rock:
+                # Every rock carries this element above the instrument's limit, so a shot that
+                # reads it below detection did not read core (a misfire or a shot into air)
+                # and its other values are not grades either.
+                read_rock = export.results[
+                    (export.results.element == rock)
+                    & ~export.results.missing.astype(bool)
+                    & ~export.results.censored.astype(bool)
+                ].reading_key
+                misfired = keep[~keep.reading_key.isin(read_rock)]
+                if len(misfired):
+                    notes.append(
+                        f"{recent['hole_id']} core pXRF {Path(path).name}: "
+                        f"{len(misfired)} shot(s) without {rock} above detection left out at "
+                        f"{', '.join(f'{d:g}' for d in misfired.depth_m)} m"
+                    )
+                keep = keep[keep.reading_key.isin(read_rock)]
             results = export.results.merge(
                 keep[["reading_key", "depth_m", "sample_code"]], on="reading_key"
             )

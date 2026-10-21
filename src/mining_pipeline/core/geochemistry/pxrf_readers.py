@@ -478,11 +478,15 @@ def without_repeated_headers(frame):
     return frame.loc[~repeated]
 
 
-def _read_frame(path: Path):
+def _read_frame(path: Path, sheet: str | None = None):
+    """The readings table of a CSV export or of a workbook's first (or named) sheet."""
+
     import pandas as pd
 
     try:
         if path.suffix.casefold() == ".csv":
+            if sheet is not None:
+                raise PXRFError(f"{path.name} is a CSV export and has no sheet {sheet!r}")
             with path.open(encoding="utf-8-sig") as source:
                 first = source.readline().strip()
             separator = first[4:] if first.casefold().startswith("sep=") else ","
@@ -503,10 +507,15 @@ def _read_frame(path: Path):
                 )
             )
         with pd.ExcelFile(path) as workbook:
-            sheet = workbook.sheet_names[0]
+            names = [str(name) for name in workbook.sheet_names]
+            if sheet is not None and sheet not in names:
+                raise PXRFError(f"pXRF workbook {path.name} has no sheet {sheet!r}; it has {names}")
+            chosen = names[0] if sheet is None else sheet
             return without_repeated_headers(
-                _source_frame(pd.read_excel(workbook, sheet_name=sheet), sheet)
+                _source_frame(pd.read_excel(workbook, sheet_name=chosen), chosen)
             )
+    except PXRFError:
+        raise
     except Exception as exc:  # noqa: BLE001 - surfaced as a phase-level data error
         raise PXRFError(f"cannot read pXRF workbook {path.name}: {exc}") from exc
 
@@ -542,13 +551,19 @@ def _base_readings(frame, path: Path, meta: dict[str, str]):
     return readings
 
 
-def read_vanta_export(path: str | Path, *, projected_epsg: int | None = None) -> VantaExport:
-    """Parse a raw Vanta workbook - the ``<El> Concentration`` / ``<El> Error1s`` dialect."""
+def read_vanta_export(
+    path: str | Path, *, projected_epsg: int | None = None, sheet: str | None = None
+) -> VantaExport:
+    """Parse a raw Vanta workbook - the ``<El> Concentration`` / ``<El> Error1s`` dialect.
+
+    The readings are on the first sheet unless ``sheet`` names another, as in a consolidated
+    workbook that opens on a summary.
+    """
 
     import pandas as pd
 
     path = Path(path)
-    frame = _read_frame(path)
+    frame = _read_frame(path, sheet)
     if frame.empty:
         raise PXRFError(f"pXRF workbook {path.name} holds no readings")
 

@@ -116,13 +116,16 @@
         "pxrf_source": "2026 core pXRF",
         "pxrf_id_token": "2601",
         "pxrf_maximum_spacing_m": 1.0,
+        "pxrf_rock_element": "Fe",
         "core_pxrf": [
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(66.1m_109.4m_1m).csv",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(66.8m_89.0m_0.2m).csv",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(89.5m_124.0m_0.5m).csv",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(295m-302.5m, 318.5m-355.0m-0.5m).csv",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(304m_318m).xlsx",
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/ZHDH2601_Vanta_pXRF_203-241 (1m), 242-295 (0.5m).xlsx"
+          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/ZHDH2601_Vanta_pXRF_203-241 (1m), 242-295 (0.5m).xlsx",
+          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26_ZHDH2601_124-202, 353-377m.xlsx",
+          {"path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/ZHDH2601_Vanta_0-377m_Consolidated.xlsx", "sheet": "Vanta_0-377m", "depth_range_m": [1.0, 66.0]}
         ],
         "pxrf_elements": {
           "Cu": {"unit": "%", "factor": 0.0001, "reliability": 0.35},
@@ -130,7 +133,7 @@
           "Zn": {"unit": "%", "factor": 0.0001, "reliability": 0.35},
           "Pb": {"unit": "%", "factor": 0.0001, "reliability": 0.35}
         },
-        "pxrf_basis": "Readings are matched on '2601' because the 66.1-109.4 m file writes the hole as 'ZHDH-2601'; matching on 'ZHDH2601' dropped all 45 of its readings, over the clay-gouge fault zone at 66.0-71.1 m among others. No other hole numbered 2601 appears in these files. Zn and Pb are read because the files carry them, at background levels (up to 494 ppm Zn and 534 ppm Pb), so they are recorded with the analyses but not modelled (grade_model.basis). Ag is not read: the instrument reads 6-10 ppm Ag on the 21F blank, which is the level of the 10 g/t cutoff. The files read the core every 1 m, 0.5 m and, in the re-read of 66.8-89.0 m (NU26-ZHDH2601-(66.8m_89.0m_0.2m).csv), 0.2 m. Each reading stands for the core halfway to its neighbouring readings of any file, so the files tile the core instead of overlapping, and the re-read shares 66.8-89.0 m with the 1 m readings in proportion to how densely each read it. A gap wider than 1 m, the widest spacing read, is unread core. Three files are not used. NU26-ZHDH2601-(302.5M-318.0m-0.5m).csv repeats the readings of the (304m_318m) workbook and adds corrupt rows (Cu at 11 %, Ag at 37 %). The two Bruker workbooks (2.0-65.2 m, in wt. %) have no concentration and error column pairs the reader takes. Core pXRF therefore covers 66-124 m and 203-355 m. Above 66 m, 124-203 m and below 355 m nothing has been read, and the hole has no laboratory assays."
+        "pxrf_basis": "Readings are matched on '2601' because the 66.1-109.4 m file writes the hole as 'ZHDH-2601'; matching on 'ZHDH2601' dropped all 45 of its readings, over the clay-gouge fault zone at 66.0-71.1 m among others. No other hole numbered 2601 appears in these files. Zn and Pb are read because the files carry them, at background levels (up to 524 ppm Zn and 899 ppm Pb), so they are recorded with the analyses but not modelled (grade_model.basis). Ag is not read: the instrument reads 6-10 ppm Ag on the 21F blank, which is the level of the 10 g/t cutoff. The files read the core every 1 m, 0.5 m and, in the re-read of 66.8-89.0 m (NU26-ZHDH2601-(66.8m_89.0m_0.2m).csv), 0.2 m. Each reading stands for the core halfway to its neighbouring readings of any file, so the files tile the core instead of overlapping, and the re-read shares 66.8-89.0 m with the 1 m readings in proportion to how densely each read it. A gap wider than 1 m, the widest spacing read, is unread core. Three of the earlier files are not used. NU26-ZHDH2601-(302.5M-318.0m-0.5m).csv repeats the readings of the (304m_318m) workbook and adds corrupt rows (Cu at 11 %, Ag at 37 %). The two Bruker workbooks (2.0-65.2 m, in wt. %) have no concentration and error column pairs the reader takes. NU26_ZHDH2601_124-202, 353-377m.xlsx (pulled 2026-10-21) reads 124-202 m and 353-377 m every 1 m and closes the two gaps the earlier files left. The field team's consolidated workbook ZHDH2601_Vanta_0-377m_Consolidated.xlsx repeats every Vanta shot of the hole on its sheet 'Vanta_0-377m'; only its shots from 1 m to 66 m are read (depth_range_m), because no other file holds them and the rest repeat the listed files. Its four shots at 0 m (the collar surface) and one labelled 0.2 m, which the workbook flags as possibly 66.8 m, fall outside that range. A shot with Fe below detection did not read core (pxrf_rock_element): the 11.1 m shot of 2026-10-04 10:54 read Cu 9.2 +- 2.8 % with Fe, Zn and Pb below detection and was re-shot 14 s later at 61 ppm Cu, and the 110.9 m shot read nothing above detection; both are left out. Core pXRF now covers 1-377 m, apart from 69.4-70.8, 72.4-73.4 and 302.8-303.8 m where neighbouring readings are more than 1 m apart. Mo is detected at 0.27 % at 52.1 m (with 0.14 % Cu), 0.25 % at 361 m and 0.054 % at 183 m; most other Mo readings are below limits of about 0.04-0.07 %. The hole has no laboratory assays."
       },
       {
         "hole_id": "DTDH2602",
@@ -145,6 +148,7 @@
         "pxrf_source": "2026 core pXRF",
         "pxrf_id_token": "2602",
         "pxrf_maximum_spacing_m": 0.5,
+        "pxrf_rock_element": "Fe",
         "core_pxrf": [
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2602/08. Field Working Products/Core pXRF/DTDH2602_Core_pXRF_Vanta-(121-165.5).xlsx",
           "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2602/08. Field Working Products/Core pXRF/DTDH2602_Core_pXRF_Vanta-(170-196m).xlsx",
@@ -154,6 +158,78 @@
           "Cu": {"unit": "%", "factor": 0.0001, "reliability": 0.35},
           "Mo": {"unit": "%", "factor": 0.0001, "reliability": 0.35}
         }
+      },
+      {
+        "hole_id": "DTDH2601",
+        "role": "recent",
+        "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR.xlsx",
+        "collar_sheet": "DTDH collar",
+        "length_m": 221.4,
+        "position_sd_m": 5.0,
+        "elevation_sd_m": 3.0,
+        "position_basis": "The collar register (NUDH_COLLAR.xlsx of 2026-10-20) gives 686451.796/5452041.372/973.84 to the millimetre, 38 m from the planned DDH-2601 set-out at the west end of TR2601 (NU26_DT_drillholes.xlsx), so it is where the hole was drilled, but the register names no survey method; it is taken to 5 m. No downhole survey. End of hole 221.4 m in the register and in the interval log, whose lengths add up to it over 61 core boxes. It lies outside the ZN-L5 window. It is kept, as DTDH2602 is, so that this specification narrows the whole-Zuun one rather than editing its evidence; its logged contacts and composites can reach the corridor only through the geological models and the grade model's transform and variogram.",
+        "deviation": {"sd_azimuth_deg_per_100m": 2.0, "sd_dip_deg_per_100m": 1.0},
+        "geology_log": {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2601/04. Geological Logging/DTDH2601_Geological_Log.xlsx",
+          "sheet": "Interval log",
+          "text_columns": ["Lithology", "Description (transcribed from the field log)"]
+        },
+        "log_source": "2026 log",
+        "log_basis": "The interval log transcribed from the field sheets: soil to 0.7 m, then granite, skarn and granodiorite to 221.4 m, read from its lithology and description. The core pXRF of this hole was read with a Bruker instrument (DTDH2601_Bruker_0-221.4m.xlsx and three part files) in wt. % without concentration and error column pairs, which the core pXRF reader does not take, so the hole gives no analyses."
+      },
+      {
+        "hole_id": "DTDH2603",
+        "role": "recent",
+        "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR.xlsx",
+        "collar_sheet": "DTDH collar",
+        "length_m": 258.4,
+        "position_sd_m": 5.0,
+        "elevation_sd_m": 3.0,
+        "position_basis": "The collar register (NUDH_COLLAR.xlsx of 2026-10-20) gives 686385.076/5452435.888/958.76 to the millimetre, 71 m west of the planned DDH-2603 set-out at the west end of TR2603 (NU26_DT_drillholes.xlsx), so it is where the hole was drilled, but the register names no survey method; it is taken to 5 m. No downhole survey. End of hole 258.4 m in the register and in the interval log (75 core boxes). It lies outside the ZN-L5 window. It is kept, as DTDH2602 is, so that this specification narrows the whole-Zuun one rather than editing its evidence; its logged contacts and composites can reach the corridor only through the geological models and the grade model's transform and variogram.",
+        "deviation": {"sd_azimuth_deg_per_100m": 2.0, "sd_dip_deg_per_100m": 1.0},
+        "geology_log": {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2603/04. Geological Logging/DTDH2603_Geological_Log.xlsx",
+          "sheet": "Interval log",
+          "text_columns": ["Lithology", "Description (transcribed from the field log)"]
+        },
+        "log_source": "2026 log",
+        "pxrf_source": "2026 core pXRF",
+        "pxrf_id_token": "2603",
+        "pxrf_maximum_spacing_m": 1.0,
+        "pxrf_rock_element": "Fe",
+        "core_pxrf": [
+          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2603/08. Field Working Products/Core pXRF/chemistry-801119-2026-10-15-13-17-42.csv",
+          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2603/08. Field Working Products/Core pXRF/NU26_DTDH2603_92-153, 243-258.4m.xlsx"
+        ],
+        "pxrf_elements": {
+          "Cu": {"unit": "%", "factor": 0.0001, "reliability": 0.35},
+          "Mo": {"unit": "%", "factor": 0.0001, "reliability": 0.35}
+        },
+        "pxrf_basis": "Readings are matched on '2603'. The Vanta CSV chemistry-801119-2026-10-15-13-17-42.csv reads 159-195 m every 0.5 m and NU26_DTDH2603_92-153, 243-258.4m.xlsx (pulled 2026-10-21) reads 92-153 m and 243-258.4 m every 1 m, so core pXRF covers 92-153, 159-195 and 243-258 m; 0-92 m and 195-243 m were not read. The Google Sheet copy of the CSV edited on 2026-10-15 (exported 2026-10-19 as ODS) is not read; the CSV is the instrument's own export. A shot with Fe below detection would be left out; none is. Every Mo reading is below its detection limit (about 0.07 %), which leaves the 0.01 % follow-up level open. Cu reaches 0.076 % at 244 m and is otherwise below 0.012 %."
+      },
+      {
+        "hole_id": "DTDH2605",
+        "role": "recent",
+        "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR.xlsx",
+        "collar_sheet": "DTDH collar",
+        "length_m": 200.4,
+        "position_sd_m": 10.0,
+        "elevation_sd_m": 5.0,
+        "position_basis": "Rounded collar coordinates (686254/5450911/975) read as the planned set-out, not a survey. No log and no downhole survey. End of hole 200.4 m in the collar register of 2026-10-20 (it said 200 m on 2026-10-19), and the core pXRF reads to 200.4 m. It lies outside the ZN-L5 window. It is kept, as DTDH2602 is, so that this specification narrows the whole-Zuun one rather than editing its evidence; its logged contacts and composites can reach the corridor only through the geological models and the grade model's transform and variogram.",
+        "deviation": {"sd_azimuth_deg_per_100m": 2.0, "sd_dip_deg_per_100m": 1.0},
+        "pxrf_source": "2026 core pXRF",
+        "pxrf_id_token": "2605",
+        "pxrf_maximum_spacing_m": 1.0,
+        "pxrf_rock_element": "Fe",
+        "core_pxrf": [
+          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2605/08. Field Working Products/Core pXRF/DTDH2605_Vanta_3.4-142.4_153.4-200.4.xlsx",
+          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2605/08. Field Working Products/Core pXRF/DTDH2605_Vanta_143.4-152.4m"
+        ],
+        "pxrf_elements": {
+          "Cu": {"unit": "%", "factor": 0.0001, "reliability": 0.35},
+          "Mo": {"unit": "%", "factor": 0.0001, "reliability": 0.35}
+        },
+        "pxrf_basis": "Readings are matched on '2605'. DTDH2605_Vanta_3.4-142.4_153.4-200.4.xlsx and DTDH2605_Vanta_143.4-152.4m (an Excel workbook saved without an extension) read the core every 1 m from 3.4 m to 200.4 m. Five repeat shots are written with a count after the depth (181.4-1, 121.4-1, 91.4-1, 61.4-1 and 31.4-1) and share their depth's core with the first shot. The consolidated workbook DTDH2605_Vanta_Consolidated_0-200m.xlsx repeats these readings in another layout and is not read. Cu reaches 0.039 % (37.4 m); Mo is detected in five readings, at most 0.009 %, and is otherwise below limits of about 0.07 %."
       }
     ]
   },
@@ -253,7 +329,7 @@
     },
     "trench_panels": {
       "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/7. Trenching/01. Field Data Acquisition/2026/Whole Area/02. Trench Execution & Field Returns/01. QField Returns",
-      "glob": ["*ZHTR2601*/**/NU_wall_panel.gpkg", "NU26-ZH-TR-01/**/NU_wall_panel.gpkg"],
+      "glob": ["*ZHTR2601*/**/NU_wall_panel.gpkg", "NU26-ZH-TR-01/20261016_ZHTR2601-CH-58-101/**/NU_wall_panel.gpkg", "NU26-ZH-TR-01/20261017_ET_TR/**/NU_wall_panel.gpkg", "NU26-ZH-TR-01/20261018_ZHTR2601_102-129, 151-180/**/NU_wall_panel.gpkg", "NU26-ZH-TR-01/20261019_ET_CH201-227, 277-310m/**/NU_wall_panel.gpkg", "NU26-ZH-TR-01/20261020_ET_CH310-320m/**/NU_wall_panel.gpkg", "NU26-ZH-TR-01/20261020_ZHTR2601_322-336/**/NU_wall_panel.gpkg"],
       "layer": "wall_panel",
       "trench_ids": ["TR26-ZH-TR01"],
       "text_columns": ["notes"],
@@ -261,7 +337,7 @@
       "depth_m": 2.0,
       "position_sd_m": 5.0,
       "maximum_residual_m": 15.0,
-      "basis": "ZHTR2601 is QField trench TR26-ZH-TR01, logged as 1 m panels of its lower wall in five returns (2026-10-13 to 10-18) over chainage 0-201 m, which runs east from the west end. Only the folders of those returns are read, so the DT trenches' returns beside them are not inputs of this study. The panels are merged across the returns, each panel's latest edit kept (191 panels). The nine panels saved on 10-18 without a trench id or chainage (about chainage 171-178 m, sediment over granodiorite) cannot be placed and are not read. A panel whose wall description names a fault ('хагарал', 'тектоник'), mylonite ('милонит', and the misspelling 'мелонит'), breccia ('брекчи') or crushing ('бутар') is crushed rock, and such panels within 2 m of each other are one zone: 36-40 m (clayey gouge, 'tectonic flour or mylonite', logged as ending at 39.7 m), 116-119 m (tectonic fault, mylonitised) and 124-126 m (fault, mylonite). The strongly broken granite at 85-100 m ('тасралтгүй эвдрэлд хүчтэй орсон') is not counted as crushed: only intervals the geologist named as fault, breccia, mylonite or crushing count as zones, and broken ground is not one of them. The centre-line is fitted to the panel GPS points with chainage as metres along it (RMS 1.0 m, azimuth 90 degrees); panels more than 15 m (three times the phone GPS error) from where their chainage puts them would be left out, and none is. The line is placed to the phone GPS's 5 m. The faults are logged 1.8-2.7 m down a wall 2.0-2.9 m high, so the zones lie 2 m below ground. No attitude was measured (the wall_spot table is empty), so each zone borrows its attitude from the measured population like the zones cut by core."
+      "basis": "ZHTR2601 is QField trench TR26-ZH-TR01, logged as 1 m panels of its wall in returns of 2026-10-13 to 10-20 over chainage 0-336 m, which runs east from the west end. Only those returns are read, named one by one, so the DT trenches' returns beside them and the ZHTR2602 return Drive files in the same folder (20261020_ZHTR2602_40-48) are not inputs of this study. The return 20261019_ZHTR2601-CH227-276, 321m is not read either: its GeoPackage holds no panels and its -wal file was written against another state of the database (opening the two together fails on a trigger that already exists), so chainage 226-276 m has no readable log. The panels are merged across the eight readable returns, each panel's latest edit kept (275 panels from 321 versions). The nine panels saved on 10-18 without a trench id or chainage (about chainage 171-178 m, sediment over granodiorite) cannot be placed and are not read, and 100-101 m and 320-321 m were not logged. A panel whose wall description names a fault ('хагарал', 'тектоник'), mylonite ('милонит', and the misspelling 'мелонит'), breccia ('брекчи') or crushing ('бутар') is crushed rock, and such panels within 2 m of each other are one zone: 36-40 m (clayey gouge, 'tectonic flour or mylonite', logged as ending at 39.7 m), 116-119 m (tectonic fault, mylonitised), 124-126 m (fault, mylonite), 203-204 m (a fault written as dipping 75 degrees towards 059) and 207-210 m (parallel faults at 207.5-209.7 m written as dipping 80 degrees towards 140, 'a graben-like structure'). The strongly broken granite at 85-100 m ('тасралтгүй эвдрэлд хүчтэй орсон') is not counted as crushed: only intervals the geologist named as fault, breccia, mylonite or crushing count as zones, and broken ground is not one of them. The centre-line is fitted to the panel GPS points with chainage as metres along it (RMS 1.1 m, azimuth 90 degrees); panels more than 15 m (three times the phone GPS error) from where their chainage puts them would be left out, and none is. The line is placed to the phone GPS's 5 m. The faults of 36-126 m are logged 1.8-2.7 m down a wall 2.0-2.9 m high, and the crew of 2026-10-19 logs the wall from its floor up with bedrock in its lowest metre, so the zones lie 2 m below ground. The two attitudes written in the panel notes are not read and the wall_spot table is empty, so each zone borrows its attitude from the measured population like the zones cut by core."
     },
     "observations": ["holes", "trenches"],
     "trench_zones": ["CRUSH"],
@@ -273,7 +349,7 @@
     "attitude_types": ["fault", "zone_edge"],
     "attitude_tolerance_m": 5.0,
     "minimum_half_width_m": 12.5,
-    "basis": "Crushed, brecciated, cataclastic and mylonitic zones are where the Cu-Mo-Ag was found (half of the composites in them reach the follow-up level against about a twelfth elsewhere). Holes give the zones from their logged descriptions; the 1980s trenches K-18 to K-29 give them from the digitized interval tables, placed along centre-lines fitted to the survey pegs, about 1.2 m deep (header trench depths 0.75-1.68 m). In this corridor that is K-29 (30.8 m of crushed rock) and K-18 (8.4 m), both PROVISIONAL (placed to about 25 m E and 11 m N). A trench zone takes the attitude of a confidently drawn fault within 5 m of it; zones cut by unoriented core borrow attitudes from the population of confidently drawn faults. Zones narrower than a model cell are widened to half a 25 m cell. A zone's thickness across each sampled plane is its observed span projected on the plane's normal, so metres logged down a hole oblique to a fault are not taken for its thickness. Hole spans of up to 10 m are the crushed zone itself (the 2026 log and the short historical entries name the zone); longer historical entries describe a rock unit with crushing somewhere in it, so the crushed part's position and length inside the span are drawn per realisation. ZHTR2601's faults (36-40, 116-119 and 124-126 m chainage) come from its QField wall-panel descriptions, placed by chainage along a centre-line fitted to the panel points (trench_panels.basis); none has a measured attitude."
+    "basis": "Crushed, brecciated, cataclastic and mylonitic zones are where the Cu-Mo-Ag was found (half of the composites in them reach the follow-up level against about a twelfth elsewhere). Holes give the zones from their logged descriptions; the 1980s trenches K-18 to K-29 give them from the digitized interval tables, placed along centre-lines fitted to the survey pegs, about 1.2 m deep (header trench depths 0.75-1.68 m). In this corridor that is K-29 (30.8 m of crushed rock) and K-18 (8.4 m), both PROVISIONAL (placed to about 25 m E and 11 m N). A trench zone takes the attitude of a confidently drawn fault within 5 m of it; zones cut by unoriented core borrow attitudes from the population of confidently drawn faults. Zones narrower than a model cell are widened to half a 25 m cell. A zone's thickness across each sampled plane is its observed span projected on the plane's normal, so metres logged down a hole oblique to a fault are not taken for its thickness. Hole spans of up to 10 m are the crushed zone itself (the 2026 log and the short historical entries name the zone); longer historical entries describe a rock unit with crushing somewhere in it, so the crushed part's position and length inside the span are drawn per realisation. ZHTR2601's faults (36-40, 116-119, 124-126, 203-204 and 207-210 m chainage) come from its QField wall-panel descriptions, placed by chainage along a centre-line fitted to the panel points (trench_panels.basis); none has a measured attitude."
   },
   "grade_model": {
     "sources": ["historical analysis", "2026 core pXRF"],
@@ -305,7 +381,7 @@
       "basis": "Ranges are fitted from directional variograms of the normal scores along each axis of the ellipsoid that has at least 3 lags of 30 pairs; other axes keep their declared range. The four holes in the corridor are 380-1400 m apart, so only the down-dip axis (down the holes) can be fitted. The 0.35 nugget is used only when no axis can be fitted. It is the short-lag semivariance of Cu scores measured on the Zuun holes (about 0.36). In this corridor even silver, analysed only in DH-3694-26, has enough down-hole pairs to be fitted. Its range and nugget then describe that one hole: on the data of 2026-10-19, a 39 m range with no nugget."
     },
     "interval_probability": 0.5,
-    "basis": "Ag, Mo and Cu are kriged from the historical register analyses (Ag by fire assay only) and the 2026 ZHDH2601 core pXRF, at the cutoffs the owner agreed: Ag 10, 30 and 60 g/t, Mo 0.01 and 0.03 %, Cu 0.1 and 0.3 %, with the follow-up levels 10 g/t, 0.01 % and 0.1 % as the target cutoffs. A pXRF Mo reading below its detection limit (about 0.04-0.07 %) enters as an interval reaching up to that limit. The limit is above the 0.01 % cutoff, so such a reading leaves the cutoff open rather than counting as barren. Zn and Pb are not modelled. In this corridor only ZHDH2601's core pXRF carries them, all at background (Zn at most 0.05 %, Pb at most 0.05 %), and the three historical holes were never analysed for them. No cutoff has been agreed for them. A model of them would therefore know Zn and Pb only beside one hole. Because ground counts against the target only where every modelled metal is known to be below its cutoff, adding Zn and Pb would also take away what the drilled Cu, Mo and Ag say against the target around DH-3694-26, -27 and -30. K-18, K-29 and ZHTR2601 have channel-sample numbers but no analyses, so they cannot enter."
+    "basis": "Ag, Mo and Cu are kriged from the historical register analyses (Ag by fire assay only) and the 2026 core pXRF of ZHDH2601 (and, outside the window, DTDH2602, DTDH2603 and DTDH2605), at the cutoffs the owner agreed: Ag 10, 30 and 60 g/t, Mo 0.01 and 0.03 %, Cu 0.1 and 0.3 %, with the follow-up levels 10 g/t, 0.01 % and 0.1 % as the target cutoffs. A pXRF Mo reading below its detection limit (about 0.04-0.07 %) enters as an interval reaching up to that limit. The limit is above the 0.01 % cutoff, so such a reading leaves the cutoff open rather than counting as barren. Zn and Pb are not modelled. In this corridor only ZHDH2601's core pXRF carries them, all at background (Zn at most 0.05 %, Pb at most 0.09 %), and the three historical holes were never analysed for them. No cutoff has been agreed for them. A model of them would therefore know Zn and Pb only beside one hole. Because ground counts against the target only where every modelled metal is known to be below its cutoff, adding Zn and Pb would also take away what the drilled Cu, Mo and Ag say against the target around DH-3694-26, -27 and -30. K-18, K-29 and ZHTR2601 have channel-sample numbers but no analyses, so they cannot enter."
   },
   "targets": {
     "realisations": 512,
@@ -395,11 +471,9 @@
     "minimum_target_depth_m": 30.0,
     "designs_per_region": 60,
     "context_holes": [
-      {"hole_id": "DTDH2601", "easting": 686451.796, "northing": 5452041.372, "azimuth_deg": 88.0, "dip_deg": 60.0, "length_m": 221.4, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): drilled to 221.4 m, 2026-10-10 to 10-14; kept clear of"},
-      {"hole_id": "DTDH2603", "easting": 686385.076, "northing": 5452435.888, "azimuth_deg": 89.0, "dip_deg": 60.0, "length_m": 258.4, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): drilled to 258.4 m, 2026-10-10 to 10-15; kept clear of"},
-      {"hole_id": "DTDH2605", "easting": 686254.0, "northing": 5450911.0, "azimuth_deg": 109.0, "dip_deg": 60.0, "length_m": 200.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): drilled to 200.0 m, 2026-10-14 to 10-16; kept clear of"},
-      {"hole_id": "DTDH2606", "easting": 686151.98, "northing": 5450727.71, "azimuth_deg": 110.0, "dip_deg": 60.0, "length_m": 150.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): started 2026-10-16, finished 10-19, drilled depth not recorded, planned 150 m used; kept clear of"},
-      {"hole_id": "ZHDH2602", "easting": 686280.0, "northing": 5453249.0, "azimuth_deg": 88.0, "dip_deg": 60.0, "length_m": 420.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-19 copy): started 2026-10-15 on rig C-1800, at least 266 m on 2026-10-18 and still drilling (shift reports also call it ZHDH2612 and, from 2026-10-18, DTDH2602; resolved in 0.10 Hole_ID_Alias_Decisions_2026-10-19.csv), planned 420 m used; collar RL not recorded; kept clear of"},
+      {"hole_id": "DTDH2606", "easting": 686151.98, "northing": 5450727.71, "azimuth_deg": 110.0, "dip_deg": 60.0, "length_m": 161.4, "basis": "NUDH_COLLAR.xlsx DTDH and NU_DH collar sheets (2026-10-20 copy): drilled to 161.4 m, 2026-10-16 to 10-19, collar RL 971.2; no log or core pXRF yet; kept clear of"},
+      {"hole_id": "ZHDH2602", "easting": 686280.0, "northing": 5453249.0, "azimuth_deg": 88.0, "dip_deg": 60.0, "length_m": 420.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-20 copy): started 2026-10-15 on rig C-1800 and still drilling; the shift report of 2026-10-19 (day shift) reached 287 m. Shift reports also call it ZHDH2612 and, from 2026-10-18, DTDH2602 (resolved in 0.10 Hole_ID_Alias_Decisions_2026-10-19.csv). The planned 420 m is used; collar RL not recorded; kept clear of"},
+      {"hole_id": "ZHDH2603", "easting": 684071.45, "northing": 5453270.72, "azimuth_deg": 90.55, "dip_deg": 65.0, "length_m": 350.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-20 copy): started 2026-10-19 on rig CSD-1300 at 14.4 m by the end of that day shift (shift report of 2026-10-19); the planned 350 m is used; collar RL not recorded; kept clear of"},
       {"hole_id": "ODH-685297", "easting": 685297.161, "northing": 5452485.049, "azimuth_deg": 0.0, "dip_deg": 90.0, "length_m": 300.0, "basis": "Unidentified old drill site at the 2026-10-13 survey point labelled C27 and the 2026-09-12 placemark 'DH' (sump, white clay sludge, core-box fragments, strongly magnetic core), ZN-L5 station 1859, 70 m north of the line. The owner's decision of 2026-10-19 keeps it as context, not as a 1982 hole. Its depth and direction are unknown, so a vertical 300 m path is assumed; kept clear of"}
     ]
   },
@@ -433,8 +507,8 @@
   "limits": [
     "Historical collars are map positions corrected by field-located holes; holes without a field fix carry the leave-one-out scatter of that correction as their position uncertainty. DH-3694-27 is placed by its 2026 field placemark, as the owner decided on 2026-10-19.",
     "No hole in Zuun has a downhole survey; every trajectory below the collar is a random-walk distribution about its nominal direction.",
-    "No laboratory assay of a 2026 Zuun sample has been returned; surface and core pXRF are screening evidence only. ZHDH2601's core pXRF covers 66-124 m and 203-355 m only.",
-    "ZHTR2601, K-18 and K-29 have channel-sample numbers but no analyses, and ZHTR2601 has no structural measurements; the trench samples enter nothing, and the trenches enter only through their crush zones in the structural source (ZHTR2601's read from its wall-panel descriptions).",
+    "No laboratory assay of a 2026 Zuun sample has been returned; surface and core pXRF are screening evidence only. ZHDH2601's core pXRF covers 1-377 m apart from three gaps of 1-1.4 m; DTDH2601's core was read only with a Bruker instrument in a layout the reader does not take.",
+    "ZHTR2601, K-18 and K-29 have channel-sample numbers but no analyses, and ZHTR2601's only attitudes are two written in its panel notes, which are not read; the trench samples enter nothing, and the trenches enter only through their crush zones in the structural source (ZHTR2601's read from its wall-panel descriptions).",
     "The orientation of the grade continuity and of the target plane is declared from trench fault attitudes, not fitted; the E-W trenches under-sample structures striking along them.",
     "Au was never analysed in the historical Zuun holes; absence of Au values is not absence of gold."
   ]

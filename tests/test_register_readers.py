@@ -36,10 +36,31 @@ def test_depth_logs_find_their_header_below_titles(tmp_path):
     assert table[["from_m", "to_m"]].to_numpy().tolist() == [[0.0, 2.1]]
 
 
+def test_a_depth_logs_closing_total_row_is_not_read_as_an_interval(tmp_path):
+    # The 2026 interval logs close with a row checking that the intervals add up to the hole.
+    path = tmp_path / "log.xlsx"
+    rows = [
+        ["From\n(m)", "To\n(m)", "Code", "Lithology"],
+        [0.0, 0.7, "SOIL", "Soil cover"],
+        [0.7, 221.4, "GR", "Granite"],
+        [0.0, 221.4, None, "Total"],
+    ]
+    pd.DataFrame(rows).to_excel(path, sheet_name="Interval log", header=False, index=False)
+    table = read_depth_log(path, "Interval log")
+    assert table.Lithology.tolist() == ["Soil cover", "Granite"]
+    # A log of one interval is that interval, not a total.
+    single = tmp_path / "single.xlsx"
+    pd.DataFrame(rows[:2]).to_excel(single, sheet_name="Log", header=False, index=False)
+    assert read_depth_log(single, "Log")[["from_m", "to_m"]].to_numpy().tolist() == [[0.0, 0.7]]
+
+
 def test_core_sample_depth_is_read_from_the_end_of_the_id():
     assert sample_depth("NU26-ZHDH2601-295.5") == 295.5
     assert sample_depth("DTDH-2602-002.4") == 2.4
     assert sample_depth("21F") is None
+    # A repeat shot carries its count after the depth.
+    assert sample_depth("NU26-DTDH2605-181.4-1") == 181.4
+    assert sample_depth("NU26-DTDH2605-3.4") == 3.4
 
 
 def test_lithology_rows_shifted_into_the_thickness_column_are_realigned(tmp_path):
