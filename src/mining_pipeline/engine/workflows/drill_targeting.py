@@ -746,6 +746,17 @@ def design_programme(
         ],
         columns=list(REGION_GEOMETRY_COLUMNS),
     ).to_csv(out / "Target_Geometry.csv", index=False)
+    inventory = ctx.spec["geophysics"].get("body_inventory")
+    if inventory:
+        from mining_pipeline.core.interpretation.body_inventory import bodies_in_regions
+        from mining_pipeline.products.body_inventory import read_inventory_cells
+
+        bodies_in_regions(
+            read_inventory_cells(ctx.path(inventory["path"])),
+            {region["region_id"]: region["cells"] for region in targets["regions"]},
+            model.grid,
+            reach_m=float(inventory.get("reach_m", 0.0)),
+        ).to_csv(out / "Target_Bodies.csv", index=False)
     if not all_designs:
         _json(out / "Designs_Summary.json", {"designs": 0, "notes": ctx.notes})
         return {"programme": pd.DataFrame(), "designs": pd.DataFrame(), "coverage": coverage}
@@ -1272,6 +1283,13 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
             found.append(Path(path.replace("_Model_v01.parquet", "_Metadata_v01.json")))
     for item in geophysics.get("magnetics", {}).get("models", []):
         found.extend(Path(path) for path in sorted(glob.glob(str(resolve(item["pattern"])))))
+    inventory = geophysics.get("body_inventory")
+    if inventory:
+        from mining_pipeline.products.body_inventory import CELLS, MANIFEST
+
+        folder = resolve(inventory["path"])
+        folder = folder if folder.is_dir() else folder.parent
+        found.extend((folder / CELLS, folder / MANIFEST))
     structure = spec.get("structure")
     if structure:
         found.extend(sorted(resolve(structure["trench_tables"]).glob("*/csv/*.csv")))

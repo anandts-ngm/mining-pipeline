@@ -47,10 +47,16 @@ __all__ = [
     "VolumeTarget",
     "connected_bodies",
     "ip_line_relation",
+    "mean_thickness_across",
+    "measure_body",
+    "measure_section",
     "orientation_of",
     "overlaps_with_sections",
+    "paint_section",
     "principal_frame",
+    "section_regions",
     "section_targets",
+    "threshold_extent_record",
     "volume_targets",
 ]
 
@@ -454,6 +460,28 @@ def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) 
     )
 
 
+def mean_thickness_across(points: np.ndarray, normal: np.ndarray, cell: float) -> float:
+    """Mean thickness of a voxel body across a plane: its volume over its area on the plane.
+
+    The cell centres are projected onto the plane and counted in squares one cell wide, so
+    the area is the body's shadow on its own plane. Dividing the volume by it gives the mean
+    distance through the body along ``normal``. The extent along the normal would instead be
+    set by the single thickest place, which for a curved or irregular sheet is several times
+    its typical thickness.
+    """
+
+    cloud = np.asarray(points, dtype=float)
+    unit = np.asarray(normal, dtype=float)
+    unit = unit / np.linalg.norm(unit)
+    helper = np.array([1.0, 0.0, 0.0]) if abs(unit[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    first = np.cross(unit, helper)
+    first /= np.linalg.norm(first)
+    second = np.cross(unit, first)
+    squares = np.floor(np.column_stack((cloud @ first, cloud @ second)) / float(cell))
+    occupied = len(np.unique(squares, axis=0))
+    return float(len(cloud) * cell / occupied) if occupied else float("nan")
+
+
 def _depth_geometry(
     points: np.ndarray,
     cell: float,
@@ -589,7 +617,7 @@ def _terrain_reference_problem(
     return None
 
 
-def _measure(
+def measure_body(
     mask: np.ndarray,
     grid: np.ndarray,
     *,
@@ -796,7 +824,7 @@ def volume_targets(
     brackets = [float(value) for value in bracket]
     targets: list[VolumeTarget] = []
     for rank, mask in enumerate(bodies, start=1):
-        measured = _measure(
+        measured = measure_body(
             mask,
             grid,
             origin=origin,
@@ -819,7 +847,7 @@ def volume_targets(
                 for candidate in connected_bodies(grid, other, min_cells=1):
                     if _contains(candidate, grid, origin, cell, measured):
                         alternates.append(
-                            _measure(
+                            measure_body(
                                 candidate,
                                 grid,
                                 origin=origin,
@@ -841,7 +869,7 @@ def volume_targets(
                     continue
                 if finite:
                     bands[name] = (min(finite), max(finite))
-        threshold_extent = _threshold_extent_qualification(bands)
+        threshold_extent = threshold_extent_record(bands)
         targets.append(
             VolumeTarget(
                 target_id=f"{prefix}{rank:02d}",
@@ -865,7 +893,9 @@ def volume_targets(
     return targets
 
 
-def _threshold_extent_qualification(bands: dict[str, tuple[float, float]]) -> dict[str, Any]:
+def threshold_extent_record(bands: dict[str, tuple[float, float]]) -> dict[str, Any]:
+    """Whether a body is separable at its threshold, from its volume span across the cutoffs."""
+
     volume = bands.get("volume_m3")
     if volume is None or not all(math.isfinite(value) for value in volume) or volume[0] <= 0:
         return {}
@@ -892,7 +922,7 @@ def _contains(mask: np.ndarray, grid: np.ndarray, origin, cell: float, measured:
     return bool(mask[iz, iy, ix])
 
 
-def _paint_section(frame, columns: Sequence[str]) -> tuple[dict, np.ndarray, np.ndarray, float]:
+def paint_section(frame, columns: Sequence[str]) -> tuple[dict, np.ndarray, np.ndarray, float]:
     """Paint a multi-resolution section onto a regular (elevation, along) lattice.
 
     A 2.5-D DC/IP mesh refines towards the electrodes, so its cells are 12.5, 25 and 50 m in
@@ -942,7 +972,7 @@ def _paint_section(frame, columns: Sequence[str]) -> tuple[dict, np.ndarray, np.
     return painted, along_axis, elevation_axis, cell
 
 
-def _section_regions(plane, level: float, min_cells: int):
+def section_regions(plane, level: float, min_cells: int):
     """Connected in-plane regions at or above ``level``, largest first. Edge connectivity."""
 
     from scipy import ndimage
@@ -957,7 +987,7 @@ def _section_regions(plane, level: float, min_cells: int):
     return found
 
 
-def _measure_section(
+def measure_section(
     mask: np.ndarray,
     painted: dict,
     along_axis: np.ndarray,
@@ -1073,12 +1103,12 @@ def section_targets(
     if frame.empty:
         return []
     wanted = (quantity, "easting", "northing", "depth_m", "doi_index", "resistivity_ohm_m")
-    painted, along_axis, elevation_axis, cell = _paint_section(frame, wanted)
+    painted, along_axis, elevation_axis, cell = paint_section(frame, wanted)
     min_cells = max(1, int(round(float(min_area_m2) / cell**2)))
 
     records: list[tuple[dict, dict]] = []
-    for mask in _section_regions(painted[quantity], float(level), min_cells):
-        measured = _measure_section(
+    for mask in section_regions(painted[quantity], float(level), min_cells):
+        measured = measure_section(
             mask,
             painted,
             along_axis,
@@ -1095,10 +1125,10 @@ def section_targets(
         )
         alternates = []
         for other in bracket:
-            for candidate in _section_regions(painted[quantity], float(other), 1):
+            for candidate in section_regions(painted[quantity], float(other), 1):
                 if candidate[peak]:
                     alternates.append(
-                        _measure_section(
+                        measure_section(
                             candidate,
                             painted,
                             along_axis,

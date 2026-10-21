@@ -123,6 +123,18 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
             "vertical_datum",
         }
     ),
+    "interpretation.body-inventory": frozenset(
+        {
+            "epsg",
+            "geochemistry",
+            "hypotheses",
+            "ip",
+            "magnetics",
+            "project",
+            "relation",
+            "rock_classes",
+        }
+    ),
     "interpretation.geological-mapping": frozenset(
         {
             "analysis_boundary",
@@ -527,6 +539,8 @@ class OperationPhase(Phase):
             return _module("engine.workflows.drill_targeting").source_paths(
                 spec, native_path.parent
             )
+        if identifier == "interpretation.body-inventory":
+            return _module("engine.workflows.body_inventory").source_paths(spec, native_path.parent)
         if identifier in {"remote-sensing.process", "terrain.process"}:
             return list(_module(self.operation.module).source_paths(spec, base=native_path.parent))
         path_fields = {
@@ -968,7 +982,7 @@ def _execute(operation, ctx, output):
             _clone(operation, previous / "02_geology", output / "02_geology")
             params.setdefault("reuse", ("geology",))
         return function(operation.source_spec, output, **params)
-    if identifier == "interpretation.geological-mapping":
+    if identifier in {"interpretation.geological-mapping", "interpretation.body-inventory"}:
         return function(operation.source_spec, output, **params)
     if identifier == "remote-sensing.review":
         if params:

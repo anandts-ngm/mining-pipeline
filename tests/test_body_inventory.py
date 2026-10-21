@@ -1,0 +1,745 @@
+"""The body inventory: geometry as ranges, planes, magnetic-IP relations, rock classes, hypotheses."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.core.interpretation import body_inventory as inventory
+
+EPSG = 32649
+CELL = 25.0
+ORIGIN = (600_000.0, 5_000_000.0, 300.0)
+SHAPE_XYZ = (32, 24, 16)
+TOP = ORIGIN[2] + SHAPE_XYZ[2] * CELL
+CENTRE = np.array([ORIGIN[0] + 16 * CELL, ORIGIN[1] + 12 * CELL, ORIGIN[2] + 8 * CELL], dtype=float)
+
+
+def _normal(dip_deg: float, dip_azimuth_deg: float) -> np.ndarray:
+    dip, azimuth = np.radians(dip_deg), np.radians(dip_azimuth_deg)
+    return np.array(
+        [np.sin(dip) * np.sin(azimuth), np.sin(dip) * np.cos(azimuth), np.cos(dip)], dtype=float
+    )
+
+
+def _slab_values(
+    centres: np.ndarray,
+    *,
+    dip_deg: float = 45.0,
+    dip_azimuth_deg: float = 90.0,
+    thickness_m: float = 100.0,
+    shift_east_m: float = 0.0,
+) -> np.ndarray:
+    """A sheet of constant susceptibility in a halo that fades away from it.
+
+    The sheet is constant so that the 90th percentile of the interpretable cells falls exactly on
+    it; the halo makes the 80th percentile reach beyond it, as a smooth inversion does.
+    """
+
+    offset = (centres - CENTRE - np.array([shift_east_m, 0.0, 0.0])) @ _normal(
+        dip_deg, dip_azimuth_deg
+    )
+    along_strike = np.abs(centres[:, 1] - CENTRE[1]) <= 275.0
+    halo = 0.02 * np.exp(-(np.abs(offset) - thickness_m / 2.0) / 50.0)
+    values = np.where(along_strike, np.minimum(halo, 0.02), 0.001)
+    return np.where(along_strike & (np.abs(offset) <= thickness_m / 2.0), 0.05, values)
+
+
+def _write_scope(
+    root: Path,
+    scope: str = "block_MAG_B01",
+    *,
+    members: dict[str, Callable[[np.ndarray], np.ndarray]] | None = None,
+    sensitivity_doi=None,
+    reference_pair: bool = True,
+    values=None,
+    constrained_m: float = 300.0,
+) -> dict[str, Path]:
+    import pyvista as pv
+
+    folder = root / "inversion" / scope
+    folder.mkdir(parents=True, exist_ok=True)
+    grid = pv.ImageData(
+        dimensions=tuple(n + 1 for n in SHAPE_XYZ), spacing=(CELL, CELL, CELL), origin=ORIGIN
+    )
+    centres = np.asarray(grid.cell_centers().points, dtype=float)
+    offset = np.abs((centres - CENTRE) @ _normal(45.0, 90.0))
+    susceptibility = _slab_values(centres) if values is None else values(centres)
+    grid.cell_data["susceptibility_si"] = susceptibility
+    grid.cell_data["depth_below_surface_m"] = TOP - centres[:, 2]
+    grid.cell_data["sensitivity"] = np.ones(len(centres))
+    # Only ground near the sheet is constrained; at 300 m the sheet is about a sixth of the
+    # cells the body is cut from.
+    pair = np.where(offset <= constrained_m, 0.1, 0.9)
+    grid.cell_data["doi_index"] = pair
+    grid.cell_data["sensitivity_doi_index"] = (
+        pair if sensitivity_doi is None else sensitivity_doi(centres)
+    )
+    for name, member in (members or {}).items():
+        grid.cell_data[f"susceptibility_si_{name}"] = member(centres)
+    path = folder / f"{scope}_Scalar_Susceptibility_Model_v01.vtu"
+    grid.cast_to_unstructured_grid().save(str(path))
+    metadata = {
+        "mesh": {"depth_core_m": 400.0},
+        "depth_of_investigation": {
+            "status": "ESTIMATED",
+            "threshold": 0.2,
+            "basis": "reference_pair" if reference_pair else "sensitivity",
+        },
+        "model_quality": {"scalar": {"status": "FIT_TARGET_REACHED"}},
+        "scalar_assumption": "induced magnetization parallel to IGRF-14",
+    }
+    meta = folder / f"{scope}_Inversion_Metadata_v01.json"
+    meta.write_text(json.dumps(metadata), encoding="utf-8")
+    return {"scalar": path, "metadata": meta}
+
+
+def _models(paths: dict[str, Path], **kwargs) -> list[inventory.VolumeModel]:
+    metadata = json.loads(paths["metadata"].read_text(encoding="utf-8"))
+    return inventory.magnetic_models(
+        "block_MAG_B01", {"scalar": paths["scalar"]}, metadata, **kwargs
+    )
+
+
+def test_a_dipping_sheet_gets_its_dip_and_its_true_thickness(tmp_path):
+    (model,) = _models(_write_scope(tmp_path))
+    result = inventory.volume_inventory(model)
+    body = result.bodies[0]
+    assert body.body_id == "B01-SCALAR-01"
+    assert body.attitude["shape"] == "tabular"
+    assert body.attitude["dip_deg"] == pytest.approx(45.0, abs=4.0)
+    assert body.attitude["dip_azimuth_deg"] == pytest.approx(90.0, abs=4.0)
+    # A 100 m sheet: the mean thickness across its own plane, not the extent along the normal.
+    assert body.attitude["true_thickness_m"] == pytest.approx(100.0, rel=0.2)
+    assert body.ranges["true_thickness_m"]["base"] == body.attitude["true_thickness_m"]
+    assert "own best-fit plane" in body.attitude["basis"]
+
+
+def test_a_horizontal_sheet_is_exactly_as_thick_as_its_layers(tmp_path):
+    def sheet(centres):
+        # Cell centres 12.5 and 37.5 m either side of the sheet centre: four 25 m layers.
+        layer = np.abs(centres[:, 2] - CENTRE[2]) <= 40.0
+        lateral = (np.abs(centres[:, 0] - CENTRE[0]) <= 300) & (
+            np.abs(centres[:, 1] - CENTRE[1]) <= 200
+        )
+        return np.where(layer & lateral, 0.05, 0.001)
+
+    (model,) = _models(_write_scope(tmp_path, values=sheet))
+    body = inventory.volume_inventory(model).bodies[0]
+    assert body.attitude["dip_deg"] == pytest.approx(0.0, abs=1e-6)
+    assert body.attitude["true_thickness_m"] == pytest.approx(100.0)
+
+
+def test_the_base_bodies_are_the_interpreted_body_tables_bodies(tmp_path):
+    from mining_pipeline.core.interpretation import target_table
+
+    paths = _write_scope(tmp_path)
+    (model,) = _models(paths)
+    bodies = inventory.volume_inventory(model).bodies
+    targets, _masks, _lattices, _facts = target_table._volume_targets_for(tmp_path, "MAG_B01")
+    scalar = [target for target in targets if "-SCALAR-" in target.target_id]
+    assert [body.body_id for body in bodies] == [target.target_id for target in scalar]
+    for body, target in zip(bodies, scalar, strict=True):
+        assert body.record["depth_to_top_m"] == pytest.approx(target.depth_to_top_m)
+        assert body.ranges["length_m"]["base"] == pytest.approx(target.length_m)
+        assert body.record["centroid_easting_m"] == pytest.approx(target.centroid_easting_m)
+
+
+def test_every_variant_family_widens_the_range_it_moves(tmp_path):
+    def shifted(metres):
+        return lambda centres: _slab_values(centres, shift_east_m=metres)
+
+    lower_half = lambda centres: np.where(centres[:, 2] >= CENTRE[2], 0.1, 0.9)  # noqa: E731
+    paths = _write_scope(
+        tmp_path,
+        members={
+            "member_01": lambda centres: 1.05 * _slab_values(centres),
+            "member_02": shifted(50.0),
+            # Moved far beyond the base sheet: the body is not in this member at all.
+            "member_03": shifted(450.0),
+        },
+        sensitivity_doi=lower_half,
+    )
+    (model,) = _models(paths)
+    result = inventory.volume_inventory(model)
+    body = result.bodies[0]
+    families = {item["family"] for item in body.variants}
+    assert families == {"cutoff", "doi", "member"}
+    absent = [item for item in body.variants if not item["present"]]
+    assert [item["name"] for item in absent] == ["member 03"]
+    present = [item for item in body.variants if item["present"]]
+    assert len(present) == len(body.variants) - 1
+    bottom = body.ranges["depth_to_bottom_m"]
+    # The sensitivity DOI here constrains only the upper half, so that family lifts the base.
+    assert bottom["families"]["doi"][1] < bottom["base"]
+    assert bottom["low"] <= bottom["families"]["doi"][0]
+    # The looser cutoff takes in the halo, so the sheet thickens.
+    width = body.ranges["true_thickness_m"]
+    assert width["families"]["cutoff"][1] > width["base"]
+    centroid_shift = body.ranges["elevation_top_m"]["families"]["member"]
+    assert centroid_shift[0] <= centroid_shift[1]
+    assert body.attitude["plane_spread_deg_p90"] is not None
+
+
+def test_no_body_record_carries_a_volume_or_a_resource_figure(tmp_path):
+    (model,) = _models(_write_scope(tmp_path))
+    body = inventory.volume_inventory(model).bodies[0]
+    keys = {*body.record, *(key for item in body.variants for key in item), *body.ranges}
+    assert not [key for key in keys if "volume_m3" in key or "tonn" in key or "grade" in key]
+    assert body.record["threshold_extent_status"] in {"unresolved", "below_large_change_criterion"}
+
+
+def test_a_scope_that_declares_its_reference_pair_unusable_is_judged_by_sensitivity(tmp_path):
+    paths = _write_scope(tmp_path)
+    (model,) = _models(
+        paths, reference_pair={"usable": False, "basis": "rewritten after its record"}
+    )
+    assert model.judged == "sensitivity"
+    assert set(model.dois) == {"sensitivity"}
+    assert "rewritten after its record" in model.support.decision_basis
+    (default,) = _models(paths)
+    assert default.judged == "reference_pair"
+    assert set(default.dois) == {"reference_pair", "sensitivity"}
+
+
+# --------------------------------------------------------------------------- the whole inventory
+
+HYPOTHESES = (
+    Path(__file__).resolve().parents[1]
+    / "config"
+    / "interpretation"
+    / "nergui_undur_deposit_hypotheses.json"
+)
+SECTION_CELL = 12.5
+#: Chargeable bands at signed distances from the magnetic sheet's mid-plane: one inside the
+#: sheet, one just beyond it, one in ground the magnetic model constrains but far from the
+#: sheet, and one in ground it does not constrain at all.
+ZONES = {
+    "overlapping": (-40.0, 40.0, 20.0, 100.0),
+    "adjacent": (105.0, 140.0, 18.0, 1000.0),
+    "separate": (-235.0, -195.0, 16.0, 300.0),
+    "untested": (-480.0, -330.0, 15.0, 300.0),
+}
+
+
+def _write_section(root: Path, *, line_id: str = "T-L1") -> Path:
+    folder = root / "ip"
+    folder.mkdir(parents=True, exist_ok=True)
+    along, elevation = np.meshgrid(
+        np.arange(SECTION_CELL / 2, 800.0, SECTION_CELL),
+        np.arange(ORIGIN[2] + SECTION_CELL / 2, TOP, SECTION_CELL),
+    )
+    along, elevation = along.ravel(), elevation.ravel()
+    easting = ORIGIN[0] + along
+    northing = np.full(along.shape, CENTRE[1])
+    offset = (np.column_stack((easting, northing, elevation)) - CENTRE) @ _normal(45.0, 90.0)
+    charge = np.full(along.shape, 2.0)
+    resistivity = np.full(along.shape, 300.0)
+    for low, high, value, rho in ZONES.values():
+        inside = (offset >= low) & (offset <= high)
+        charge[inside] = value
+        resistivity[inside] = rho
+    shallow = np.where(elevation >= 450.0, 0.1, 0.9)
+    frame = pd.DataFrame(
+        {
+            "line_id": line_id,
+            "along_m": along,
+            "elevation_m": elevation,
+            "depth_m": TOP - elevation,
+            "cell_m": SECTION_CELL,
+            "resistivity_ohm_m": resistivity,
+            "chargeability_mv_v": charge,
+            "doi_index": 0.1,
+            "doi_ip_index": 0.1,
+            "doi_dc_index": 0.1,
+            "sensitivity_doi_ip_index": shallow,
+            "sensitivity_doi_dc_index": shallow,
+            "in_core": True,
+            "easting": easting,
+            "northing": northing,
+            "chargeability_mv_v_member_01": 1.1 * charge,
+            "resistivity_ohm_m_member_01": resistivity,
+            "sensitivity_doi_ip_index_member_01": 0.1,
+            "sensitivity_doi_dc_index_member_01": 0.1,
+        }
+    )
+    model = folder / f"Test_IP_Inversion_{line_id.replace('-', '_')}_Model_v01.parquet"
+    frame.to_parquet(model)
+    pair = {"usable": True, "method": "reference pair"}
+    metadata = {
+        "line_id": line_id,
+        "electrode_spacing_m": 25.0,
+        "dc": {"status": "FIT_TARGET_REACHED"},
+        "ip": {"status": "FIT_TARGET_REACHED"},
+        "settings": {"doi": True, "chargeable_min_mv_v": 8.0},
+        "depth_of_investigation": {
+            "dc": pair,
+            "ip": pair,
+            "threshold": 0.4,
+            "basis": {"dc": "reference_pair", "ip": "reference_pair"},
+        },
+        "chargeable_zones": {"threshold_mv_v": 10.0},
+        "class_section": {"resistivity_split_ohm_m": 500.0},
+        "sensitivity_ensemble": {
+            "members": [{"accepted": True, "member_field_suffix": "member_01"}]
+        },
+    }
+    Path(str(model).replace("_Model_v01.parquet", "_Metadata_v01.json")).write_text(
+        json.dumps(metadata), encoding="utf-8"
+    )
+    return model
+
+
+def _spec(root: Path, *, geochemistry: dict | None = None) -> Path:
+    paths = _write_scope(root, constrained_m=150.0)
+    section = _write_section(root)
+    spec = {
+        "project": "Test",
+        "epsg": EPSG,
+        "magnetics": {
+            "scopes": [
+                {
+                    "scope": "block_MAG_B01",
+                    "scalar": str(paths["scalar"]),
+                    "metadata": str(paths["metadata"]),
+                }
+            ],
+            "basis": "synthetic sheet",
+        },
+        "ip": {
+            "section_models": [str(section.parent / "*_Model_v01.parquet")],
+            "basis": "synthetic line",
+        },
+        "relation": {"adjacent_distance_m": 100.0, "basis": "four electrode spacings"},
+        "rock_classes": {"magnetic_models": ["SCALAR"], "basis": "scalar susceptibility"},
+        "hypotheses": str(HYPOTHESES),
+    }
+    if geochemistry is not None:
+        spec["geochemistry"] = geochemistry
+    path = root / "inventory.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def built(tmp_path):
+    from mining_pipeline.engine.workflows.body_inventory import execute
+
+    output = tmp_path / "out"
+    result = execute(_spec(tmp_path), output)
+    manifest = json.loads((output / "Body_Inventory.json").read_text(encoding="utf-8"))
+    table = pd.read_csv(output / "Body_Inventory.csv")
+    return result, manifest, table, output
+
+
+def _zone_at(manifest, offset_low: float, offset_high: float) -> dict:
+    for body in manifest["bodies"]:
+        record = body["record"]
+        if body["kind"] != "2.5-D section":
+            continue
+        point = np.array(
+            [
+                record["centroid_easting_m"],
+                record["centroid_northing_m"],
+                record["centroid_elevation_m"],
+            ]
+        )
+        offset = float((point - CENTRE) @ _normal(45.0, 90.0))
+        if offset_low - 15.0 <= offset <= offset_high + 15.0:
+            return body
+    raise AssertionError(f"no zone between {offset_low} and {offset_high} m")
+
+
+def test_each_body_says_how_it_stands_to_the_other_method(built):
+    _result, manifest, _table, _output = built
+    sheet = next(body for body in manifest["bodies"] if body["body_id"] == "B01-SCALAR-01")
+    assert sheet["relation"]["relation"] == "overlapping"
+    for name, (low, high, _value, _rho) in ZONES.items():
+        assert _zone_at(manifest, low, high)["relation"]["relation"] == name, name
+    adjacent = _zone_at(manifest, *ZONES["adjacent"][:2])["relation"]
+    assert 0.0 < adjacent["gap_m"] <= 100.0
+    assert "100 m" in manifest["relation_rule"]
+    assert "four electrode spacings" in manifest["relation_rule"]
+
+
+def test_rock_classes_join_the_magnetic_model_to_the_section(built):
+    _result, manifest, _table, output = built
+    import geopandas as gpd
+
+    cells = gpd.read_file(output / "Body_Inventory.gpkg", layer="rock_class_cells")
+    found = set(cells["rock_class"])
+    assert {"magnetite_sulphide", "magnetite_skarn", "silicified_disseminated"} <= found
+    assert "unconstrained" in found
+    sheet = next(body for body in manifest["bodies"] if body["body_id"] == "B01-SCALAR-01")
+    shares = sheet["rock_classes"]["shares"]
+    assert shares["magnetite_sulphide"] > 0 and shares["magnetite_skarn"] > 0
+    assert sum(shares.values()) == pytest.approx(1.0)
+    adjacent = _zone_at(manifest, *ZONES["adjacent"][:2])
+    assert adjacent["rock_classes"]["dominant"] == "silicified_disseminated"
+    meanings = {item["key"]: item["meaning"] for item in manifest["rock_classes"]["classes"]}
+    assert "sulphide" in meanings["silicified_disseminated"]
+
+
+def test_the_sheet_is_scored_as_a_skarn_by_the_declared_hypotheses(built):
+    _result, manifest, table, _output = built
+    sheet = next(body for body in manifest["bodies"] if body["body_id"] == "B01-SCALAR-01")
+    scored = sheet["hypotheses"]
+    assert scored["top"] == "skarn_lens"
+    assert sum(scored["probabilities"].values()) == pytest.approx(1.0)
+    assert scored["contributions"]["ip"]["observed"] == ["chargeable_conductive"]
+    low, high = scored["variant_span"]["skarn_lens"]
+    assert low <= scored["probabilities"]["skarn_lens"] <= high
+    row = table.set_index("body_id").loc["B01-SCALAR-01"]
+    assert row["top_hypothesis"] == "skarn_lens"
+    assert "Skarn lens" in row["hypothesis_summary"]
+    untested = _zone_at(manifest, *ZONES["untested"][:2])
+    # No magnetic model reaches it, so its magnetic evidence is left out, not scored as absent.
+    assert "magnetic" not in untested["hypotheses"]["contributions"]
+
+
+def test_the_product_has_one_sheet_per_body_and_no_resource_figure(built):
+    result, manifest, table, output = built
+    assert result["bodies"] == len(manifest["bodies"]) == len(table)
+    bundle = json.loads((output / "Body_Inventory_Scientific_Figures.json").read_text("utf-8"))
+    assert len(bundle["pages"]) == len(table)
+    forbidden = ("volume_m3", "tonn", "grade", "density", "resource")
+    columns = [column for column in table.columns if column != "no_resource_statement"]
+    assert not [column for column in columns if any(word in column for word in forbidden)]
+    import pyogrio
+
+    layers = {name for name, _kind in pyogrio.list_layers(output / "Body_Inventory.gpkg")}
+    assert {"volume_bodies", "section_zones", "body_variants", "body_relations"} <= layers
+    variants = pyogrio.read_dataframe(output / "Body_Inventory.gpkg", layer="body_variants")
+    assert not [column for column in variants.columns if "volume" in column]
+    cells = pd.read_parquet(output / "Body_Inventory_Cells.parquet")
+    assert set(cells["body_id"]) == set(table["body_id"])
+    patterns = manifest["sources"]["ip_section_patterns"]
+    assert len(patterns) == 1 and len(patterns[0]["matched"]) == 1
+
+
+def test_a_section_zone_carries_its_doi_and_member_spread(built):
+    _result, manifest, _table, _output = built
+    zone = _zone_at(manifest, *ZONES["overlapping"][:2])
+    families = {variant["family"] for variant in zone["variants"]}
+    assert families == {"cutoff", "doi", "member"}
+    bottom = zone["ranges"]["depth_to_bottom_m"]
+    # The sensitivity DOI here stops at 450 m elevation, so that family lifts the zone's base.
+    assert bottom["families"]["doi"][0] < bottom["base"]
+    assert zone["attitude"]["shape"] == "section"
+    assert "length_m" not in zone["ranges"]
+
+
+# --------------------------------------------------------------------------- the pieces
+
+
+def _hypothesis_document() -> dict:
+    return json.loads(HYPOTHESES.read_text(encoding="utf-8"))
+
+
+def test_the_declared_hypotheses_are_proper_and_every_number_has_its_basis():
+    from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
+
+    model = hypotheses.load_hypotheses(HYPOTHESES)
+    assert set(model.keys) == {
+        "porphyry_stockwork",
+        "skarn_lens",
+        "buried_intrusion",
+        "ag_base_metal_vein",
+        "greisen",
+        "barren_lithology",
+    }
+    assert sum(model.priors.values()) == pytest.approx(1.0)
+    for name, levels in hypotheses.EVIDENCE.items():
+        for key in model.keys:
+            assert sum(model.likelihoods[name][key][level] for level in levels) == pytest.approx(1)
+    for key, item in model.hypotheses.items():
+        assert item["prior_basis"] and set(item["expected"]) >= {"geometry", "magnetic", "ip"}, key
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda doc: doc["hypotheses"]["greisen"].update(prior=0.5), "priors sum"),
+        (lambda doc: doc["hypotheses"]["greisen"].pop("prior_basis"), "prior_basis"),
+        (lambda doc: doc["evidence"]["shape"].pop("basis"), "no basis"),
+        (
+            lambda doc: doc["evidence"]["ip"]["likelihood"]["greisen"].update(not_chargeable=0.9),
+            "sums to",
+        ),
+        (lambda doc: doc["evidence"]["size"]["cuts"].pop("small_below_m"), "small_below_m"),
+    ],
+)
+def test_an_improper_or_unexplained_hypothesis_table_is_refused(change, message):
+    from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
+
+    document = _hypothesis_document()
+    change(document)
+    with pytest.raises(ValueError, match=message):
+        hypotheses.hypotheses_from(document)
+
+
+def test_unobserved_evidence_is_left_out_and_partial_evidence_sums_its_levels():
+    from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
+
+    model = hypotheses.load_hypotheses(HYPOTHESES)
+    prior = hypotheses.posterior(model, {"shape": None, "ip": None}, {"Mo": None})
+    assert prior["probabilities"] == pytest.approx(model.priors)
+    assert prior["contributions"] == {}
+    both = hypotheses.posterior(
+        model, {"ip": ("chargeable_conductive", "chargeable_resistive")}, {}
+    )
+    expected = {
+        key: model.priors[key]
+        * (
+            model.likelihoods["ip"][key]["chargeable_conductive"]
+            + model.likelihoods["ip"][key]["chargeable_resistive"]
+        )
+        for key in model.keys
+    }
+    total = sum(expected.values())
+    assert both["probabilities"] == pytest.approx({k: v / total for k, v in expected.items()})
+    molybdenum = hypotheses.posterior(model, {}, {"Mo": True})
+    assert molybdenum["probabilities"]["porphyry_stockwork"] > model.priors["porphyry_stockwork"]
+    assert molybdenum["contributions"]["element Mo"]["relative"]["porphyry_stockwork"] > 1.0
+
+
+def test_elements_near_a_body_are_stated_by_fence_never_by_grade():
+    from mining_pipeline.core.interpretation import body_geochemistry
+
+    composites = pd.DataFrame(
+        {
+            "hole_id": ["H1", "H1", "H1", "H2", "H3"],
+            "from_m": [0.0, 4.0, 8.0, 0.0, 0.0],
+            "to_m": [4.0, 8.0, 12.0, 4.0, 4.0],
+            "element": ["Mo", "Mo", "Cu", "Ag", "Mo"],
+            "source": "lab",
+            "value": [0.03, 0.02, 0.01, 0.0, 0.5],
+            "censored_bound": [0.0, 0.0, 0.0, 20.0, 0.0],
+            "unit": ["%", "%", "%", "g/t", "%"],
+            "easting": [0.0, 0.0, 0.0, 10.0, 5000.0],
+            "northing": 0.0,
+            "elevation_m": 0.0,
+        }
+    )
+    fences = {
+        "Mo": {"threshold": 0.01, "unit": "%"},
+        "Cu": {"threshold": 0.1, "unit": "%"},
+        "Ag": {"threshold": 10.0, "unit": "g/t"},
+        "Zn": {"threshold": 0.5, "unit": "%"},
+    }
+    states = body_geochemistry.element_states(
+        composites, np.zeros((1, 3)), 25.0, reach_m=50.0, fences=fences
+    )
+    assert states["Mo"]["state"] == "anomalous"
+    assert states["Mo"]["intervals"] == ["H1 0-8 m"]
+    assert states["Cu"]["state"] == "below"
+    # Below detection with a limit above the fence: neither anomalous nor below it.
+    assert states["Ag"]["state"] == "open"
+    assert states["Zn"]["state"] is None
+    assert body_geochemistry.element_evidence(states) == {
+        "Mo": True,
+        "Cu": False,
+        "Ag": None,
+        "Zn": None,
+    }
+    text = body_geochemistry.association_text(states)
+    assert "Mo above 0.01 % in H1 0-8 m" in text and "0.03" not in text
+    with pytest.raises(ValueError, match="ppm"):
+        body_geochemistry.element_states(
+            composites.assign(unit="ppm"),
+            np.zeros((1, 3)),
+            25.0,
+            reach_m=50.0,
+            fences={"Mo": {"threshold": 0.01, "unit": "%"}},
+        )
+
+
+def test_every_rock_class_follows_from_its_three_cuts():
+    from mining_pipeline.core.interpretation.rock_classes import classify
+
+    charge = np.array([20, 2, 20, 20, 20, 2, 20])
+    resistivity = np.array([100, 100, 100, 1000, 100, 100, 100])
+    kappa = np.array([0.05, 0.05, 0.001, 0.001, 0.001, 0.001, 0.05])
+    ip = np.array([True, True, True, True, True, True, False])
+    dc = np.array([True, True, True, True, False, True, True])
+    classes = classify(
+        charge,
+        resistivity,
+        kappa,
+        ip_constrained=ip,
+        dc_constrained=dc,
+        magnetic_constrained=np.ones(7, bool),
+        chargeable_mv_v=10.0,
+        split_ohm_m=500.0,
+        magnetic_level=0.04,
+    )
+    assert classes.tolist() == [
+        "magnetite_sulphide",
+        "magnetite_skarn",
+        "sulphide_rich",
+        "silicified_disseminated",
+        "chargeable_unresolved",
+        "background",
+        "unconstrained",
+    ]
+
+
+def test_a_drill_region_lists_the_inventory_bodies_it_meets():
+    from mining_pipeline.core.interpretation.body_inventory import bodies_in_regions
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+    grid = VoxelGrid(origin=(0.0, 0.0, 0.0), cell=10.0, shape=(10, 10, 10))
+    cells = pd.DataFrame(
+        {
+            "body_id": ["A", "A", "B"],
+            "kind": "3-D volume",
+            "easting": [5.0, 15.0, 85.0],
+            "northing": [5.0, 5.0, 5.0],
+            "elevation_m": [5.0, 5.0, 5.0],
+        }
+    )
+    cells.attrs["bodies"] = {"A": {"top_hypothesis": "skarn_lens", "relation": "overlapping"}}
+    region = np.array([(0 * 10 + 0) * 10 + 0])
+    table = bodies_in_regions(cells, {"R1": region}, grid, reach_m=80.0)
+    rows = table.set_index("body_id")
+    assert rows.loc["A", "shared_cells"] == 1
+    assert rows.loc["A", "body_share_in_region"] == pytest.approx(0.5)
+    assert rows.loc["A", "top_hypothesis"] == "skarn_lens"
+    assert rows.loc["B", "shared_cells"] == 0
+    assert rows.loc["B", "gap_m"] == pytest.approx(75.0)
+    assert bodies_in_regions(cells, {"R1": region}, grid, reach_m=0.0)["body_id"].tolist() == ["A"]
+
+
+def test_drilling_reads_the_inventory_product_with_its_body_summaries(built):
+    from mining_pipeline.products.body_inventory import read_inventory_cells
+
+    _result, manifest, _table, output = built
+    for path in (output, output / "Body_Inventory.json", output / "Body_Inventory_Cells.parquet"):
+        cells = read_inventory_cells(path)
+        assert set(cells.attrs["bodies"]) == {body["body_id"] for body in manifest["bodies"]}
+    assert cells.attrs["bodies"]["B01-SCALAR-01"]["top_hypothesis"] == "skarn_lens"
+
+
+def test_the_checked_in_inventory_specifications_name_only_read_keys():
+    from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
+    from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS
+
+    folder = Path(__file__).resolve().parents[1] / "config" / "interpretation"
+    specs = sorted(folder.glob("*_body_inventory.json"))
+    assert specs
+    for path in specs:
+        spec = json.loads(path.read_text(encoding="utf-8"))
+        assert set(spec) <= _NATIVE_SPEC_KEYS["interpretation.body-inventory"]
+        hypotheses.load_hypotheses(path.parent / spec["hypotheses"])
+        assert spec["relation"]["basis"] and spec["relation"]["adjacent_distance_m"] > 0
+        for scope in spec["magnetics"]["scopes"]:
+            pair = scope.get("reference_pair")
+            assert pair is None or pair["basis"]
+
+
+def test_the_operation_binds_every_file_its_specification_reads(project, tmp_path):
+    from mining_pipeline.engine.workflows.operations import resolve_operation
+
+    cfg, register, work = project
+    spec = _spec(tmp_path)
+    invocation = work / "operation.json"
+    invocation.write_text(json.dumps({"source_spec": str(spec)}), encoding="utf-8")
+    operation = resolve_operation("interpretation.body-inventory", invocation)
+    operation.bind_context(cfg, register)
+    bound = {Path(item.path).resolve() for item in operation.input_candidates() if item.path}
+    declared = json.loads(spec.read_text(encoding="utf-8"))
+    assert Path(declared["magnetics"]["scopes"][0]["scalar"]).resolve() in bound
+    assert Path(declared["magnetics"]["scopes"][0]["metadata"]).resolve() in bound
+    assert HYPOTHESES.resolve() in bound
+    assert any(path.name.endswith("_Metadata_v01.json") and "IP" in path.name for path in bound)
+    declared["unread"] = True
+    spec.write_text(json.dumps(declared), encoding="utf-8")
+    with pytest.raises(ValueError, match="unread"):
+        resolve_operation("interpretation.body-inventory", invocation)
+
+
+def test_a_3d_chargeability_body_is_drawn_and_related_like_a_magnetic_one(tmp_path):
+    import pyvista as pv
+
+    from mining_pipeline.core.interpretation.body_relations import RelationRule, relate_bodies
+
+    folder = tmp_path / "inversion" / "IP_3D"
+    folder.mkdir(parents=True)
+    grid = pv.ImageData(
+        dimensions=tuple(n + 1 for n in SHAPE_XYZ), spacing=(CELL, CELL, CELL), origin=ORIGIN
+    )
+    centres = np.asarray(grid.cell_centers().points, dtype=float)
+    offset = (centres - CENTRE) @ _normal(45.0, 90.0)
+    near = np.abs(offset) <= 300.0
+    grid.cell_data["chargeability_mv_v"] = np.where(np.abs(offset) <= 40.0, 25.0, 2.0)
+    grid.cell_data["depth_below_surface_m"] = TOP - centres[:, 2]
+    grid.cell_data["in_core"] = near.astype(float)
+    grid.cell_data["sensitivity"] = np.ones(len(centres))
+    grid.cell_data["doi_ip_index"] = np.full(len(centres), 0.1)
+    grid.cell_data["sensitivity_doi_ip_index"] = np.where(centres[:, 2] >= CENTRE[2], 0.1, 0.9)
+    model_path = folder / "IP_3D_Chargeability_Model_v01.vtu"
+    grid.cast_to_unstructured_grid().save(str(model_path))
+    pair = {"usable": True, "method": "reference pair"}
+    metadata = {
+        "scope": "IP_3D",
+        "dc": {"status": "FIT_TARGET_REACHED"},
+        "ip": {"status": "FIT_TARGET_REACHED"},
+        "settings": {"doi": True},
+        "depth_of_investigation": {
+            "dc": pair,
+            "ip": pair,
+            "threshold": 0.4,
+            "basis": {"dc": "reference_pair", "ip": "reference_pair"},
+        },
+        "depth_core_m": 400.0,
+        "lines": [],
+    }
+    volume = inventory.ip_volume_model(model_path, metadata)
+    assert volume is not None
+    assert volume.judged == "reference_pair" and set(volume.dois) == {
+        "reference_pair",
+        "sensitivity",
+    }
+    electrical = inventory.volume_inventory(volume)
+    body = electrical.bodies[0]
+    assert body.body_id == "IP3D-01" and body.method == "electrical"
+    assert body.record["depth_caveat"].startswith("DC/IP inversion")
+    assert {item["family"] for item in body.variants} == {"cutoff", "doi"}
+    (magnetic_model,) = _models(_write_scope(tmp_path))
+    magnetic = inventory.volume_inventory(magnetic_model)
+    pairs, relations = relate_bodies(
+        [magnetic], [electrical], RelationRule(adjacent_distance_m=50.0, basis="test")
+    )
+    assert relations["IP3D-01"]["relation"] == "overlapping"
+    assert relations["B01-SCALAR-01"]["partners"] == ["IP3D-01"]
+    assert pairs[0]["shared_ip_cells"] > 0
+
+
+def test_a_body_cut_off_by_its_depth_of_investigation_gets_no_plane(tmp_path):
+    from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
+
+    def broad(centres):
+        lateral = (np.abs(centres[:, 0] - CENTRE[0]) <= 300) & (
+            np.abs(centres[:, 1] - CENTRE[1]) <= 200
+        )
+        return np.where(lateral & (centres[:, 2] >= 400.0), 0.05, 0.001)
+
+    def upper_half(centres):
+        return np.where(centres[:, 2] >= 500.0, 0.1, 0.9)
+
+    paths = _write_scope(tmp_path, values=broad, sensitivity_doi=upper_half)
+    (model,) = _models(paths, reference_pair={"usable": False, "basis": "test"})
+    body = inventory.volume_inventory(model).bodies[0]
+    attitude = body.attitude
+    # The sheet runs on below 500 m, but the data stop seeing there: its flat base and its
+    # thickness are those of the depth of investigation.
+    assert attitude["open_at_depth"] and attitude["base_open_fraction"] == pytest.approx(1.0)
+    assert attitude["shape"] == "open"
+    assert attitude["dip_deg"] is None and attitude["true_thickness_m"] is None
+    assert "open at depth" in attitude["basis"]
+    assert hypotheses.shape_level(attitude["shape"], attitude["shape_class"], None, {}) is None
