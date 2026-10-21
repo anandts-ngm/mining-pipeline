@@ -1,4 +1,4 @@
-"""The body inventory product: one table, one GeoPackage, one manifest and one sheet per body.
+"""The body inventory product: one table, one GeoPackage, one manifest and the report sheets.
 
 ``Body_Inventory.csv`` has one row per body with every geometric quantity as its base value and
 the lowest and highest value over the variants, the plane of a tabular body, the relation to
@@ -9,7 +9,9 @@ variant (``body_variants``), every overlapping or adjacent pair (``body_relation
 classed IP section cell (``rock_class_cells``). ``Body_Inventory_Cells.parquet`` holds each
 body's cell centres, the cells ``drilling.calculate`` reads to find the bodies inside a target
 region. ``Body_Inventory.json`` holds everything with its basis, and
-``Body_Inventory_Scientific_Figures.json`` one sheet per body for the run report.
+``Body_Inventory_Scientific_Figures.json`` one sheet for each body the declared sheet rule
+selects (``sheet`` in the table and the manifest says why), for the run report. Every other
+body is in the table, the GeoPackage and the cells alone.
 
 Nothing written here multiplies a body by a density or a grade.
 """
@@ -28,6 +30,7 @@ import numpy as np
 from mining_pipeline.core.interpretation.body_inventory import (
     NO_RESOURCE_STATEMENT,
     json_safe,
+    persistence,
     plan_footprint,
     plan_trace,
 )
@@ -117,7 +120,7 @@ def inventory_row(item: Mapping[str, Any], hypothesis_keys: Sequence[str]) -> di
     row.update(
         variants=len(body.variants),
         variants_present=len(present),
-        persistence=len(present) / len(body.variants) if body.variants else None,
+        persistence=persistence(body),
         variants_merged=sum(1 for variant in present if variant.get("merged_with")),
         variants_absent="; ".join(
             variant["name"] for variant in body.variants if not variant.get("present")
@@ -149,6 +152,7 @@ def inventory_row(item: Mapping[str, Any], hypothesis_keys: Sequence[str]) -> di
         element_association=item.get("element_association"),
         depth_caveat=record.get("depth_caveat"),
         qualification=" ".join(str(text) for text in record.get("qualification", ()) or ()),
+        sheet="; ".join(item.get("sheet") or ()),
         no_resource_statement=NO_RESOURCE_STATEMENT,
     )
     return row
@@ -205,6 +209,7 @@ def write_inventory(
     output.mkdir(parents=True, exist_ok=True)
     hypothesis_keys = tuple(document["hypotheses"]["document"]["hypotheses"])
     rows = [inventory_row(item, hypothesis_keys) for item in assessed]
+    sheeted = [item for item in assessed if item.get("sheet")]
     table = pd.DataFrame(rows)
     table.to_csv(output / TABLE, index=False)
     written: list[Path] = [output / TABLE]
@@ -294,7 +299,18 @@ def write_inventory(
     manifest = {
         "schema": SCHEMA,
         **document,
-        "files": {"table": TABLE, "geopackage": PACKAGE, "cells": CELLS, "sheets": FIGURES},
+        "files": {
+            "table": TABLE,
+            "geopackage": PACKAGE,
+            "cells": CELLS,
+            "sheets": FIGURES if sheeted else None,
+        },
+        "sheets": {
+            **document.get("sheet_rule", {}),
+            "count": len(sheeted),
+            "bodies": {item["body"].body_id: item["sheet"] for item in sheeted},
+            "without_sheet": len(assessed) - len(sheeted),
+        },
         "variant_families": {
             "cutoff": "the level moved to the 80th and 95th percentiles (sections: 0.8 and 1.2 times the chargeable threshold)",
             "doi": "the other depth-of-investigation measure, at the base level",
@@ -314,6 +330,7 @@ def write_inventory(
                 "element_association": item["element_association"],
                 "observations": item["observations"],
                 "hypotheses": item["hypotheses"],
+                "sheet": item["sheet"],
             }
             for item in assessed
         ],
@@ -324,7 +341,7 @@ def write_inventory(
         json.dumps(json_safe(manifest), indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )
     written.append(output / MANIFEST)
-    pages = [_sheet(item, document, number) for number, item in enumerate(assessed, start=1)]
+    pages = [_sheet(item, document, number) for number, item in enumerate(sheeted, start=1)]
     if pages:
         written.extend(
             pdf_map.write_figure_bundle(
