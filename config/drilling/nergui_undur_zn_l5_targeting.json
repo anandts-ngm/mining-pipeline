@@ -246,16 +246,8 @@
       "minimum_unit_area_ha": 5.0,
       "support_buffer_m": 250.0,
       "support_basis": "The map covers 681,462-687,581 E, 5,449,719-5,454,426 N; farther than 250 m (ten cells) from any mapped polygon the models only extrapolate, so the rock class there is unknown.",
-      "minimum_unit_basis": "At 50 m cells a unit needs about 20 cell columns (5 ha) to shape the model; smaller units (thin dykes, a 3.4 ha volcanic sliver) are left out rather than let the oldest of them become the basement under the whole block. Their outcrops remain in the map and in the logs."
-    }, {
-      "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/03_Geology/03_Digitized_Geology/Nergui_undur_2026.gpkg",
-      "layer": "Nergui_undur_geology",
-      "code_column": "utga_code",
-      "name_column": "lithology_description",
-      "age_tokens": [["Q₄", "Quaternary"], ["K₁dz", "Early Cretaceous"], ["J₃-K₁cc", "Late Jurassic - Early Cretaceous"], ["γπJ", "Jurassic"], ["γT", "Triassic"], ["γP", "Permian"], ["P₁gd", "Early Permian"], ["D₂", "Middle Devonian"]],
-      "minimum_unit_area_ha": 5.0,
-      "support_buffer_m": 250.0,
-      "source_basis": "Register input 13 (sha256 72eb4d08...e782), the licence-wide digitisation of the F-3694 schematic geological map. Its unit codes and Mongolian descriptions agree unit by unit with the map legend (1.4 Historical & Legacy Data/01. Source Materials/3694/Original Scans/Well/Scan/Гео зураг таних тэмдэг.pdf) and the 1984 1:50,000 map 931.tif, and are what is read; its English lithology_value and rock_type_value columns are guesses from the raw codes and are not. Listed after the Heseg Uul master, it fills only the ground the master has no polygon on (owner decision 2026-10-21): south of 5,449,719 N and around the master."
+      "minimum_unit_basis": "At 50 m cells a unit needs about 20 cell columns (5 ha) to shape the model; smaller units (thin dykes, a 3.4 ha volcanic sliver) are left out rather than let the oldest of them become the basement under the whole block. Their outcrops remain in the map and in the logs.",
+      "source_basis": "The ZN-L5 corridor lies inside this map, so it is the only source. Listing register input 13 (Nergui_undur_2026.gpkg) after it, as the whole-Zuun specification does, fills no ground here but makes that map's oldest unit (P₁gd) the basement under the whole block, so volcanic rock is modelled under the master's γP granite and DH-3694-27 stops agreeing with its log (owner decision 2026-10-22)."
     }],
     "classes": [
       {"name": "cover", "tokens": ["почв", "отложен", "residual soil", "дресв", "щебен", "песок", "песк", "sand"], "exclude": ["выветрел", "weathered"], "map_codes": ["Q"]},

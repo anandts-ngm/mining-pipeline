@@ -109,14 +109,17 @@ MASTER_MAP_UNITS = {
 }
 
 
-@pytest.mark.parametrize("name", ["nergui_undur_zuun_targeting", "nergui_undur_zn_l5_targeting"])
-def test_the_licence_map_fills_the_zuun_studies_beyond_the_master(name):
+def test_the_licence_map_fills_the_whole_zuun_study_beyond_the_master():
     from mining_pipeline.core.drilling.hole_evidence import class_rules
     from mining_pipeline.core.drilling.logged_holes import classify_map_code
     from mining_pipeline.core.geology import chronostratigraphy
     from mining_pipeline.core.geology.drill_ensemble import map_sources
 
-    spec = json.loads(next(path for path in SPECS if path.stem == name).read_text(encoding="utf-8"))
+    spec = json.loads(
+        next(path for path in SPECS if path.stem == "nergui_undur_zuun_targeting").read_text(
+            encoding="utf-8"
+        )
+    )
     master, licence = map_sources(spec["geology"]["map"])
     assert master["path"].endswith("HesegUul_Geology_MASTER_v3.gpkg")
     assert licence["path"].endswith("Nergui_undur_2026.gpkg")
@@ -132,6 +135,26 @@ def test_the_licence_map_fills_the_zuun_studies_beyond_the_master(name):
         term = next(term for token, term in licence["age_tokens"] if token in code)
         reading = chronostratigraphy.read_age(term)
         assert reading is not None and reading.interval_ma == interval, code
+    for code, expected in MASTER_MAP_UNITS.items():
+        assert names[classify_map_code(code, rules)] == expected, code
+
+
+def test_the_zn_l5_study_reads_the_master_map_alone():
+    # Its corridor lies inside the master, so the licence map would fill no ground there; listed
+    # after the master it would only make its oldest unit the basement under the master's granite.
+    from mining_pipeline.core.drilling.hole_evidence import class_rules
+    from mining_pipeline.core.drilling.logged_holes import classify_map_code
+    from mining_pipeline.core.geology.drill_ensemble import map_sources
+
+    spec = json.loads(
+        next(path for path in SPECS if path.stem == "nergui_undur_zn_l5_targeting").read_text(
+            encoding="utf-8"
+        )
+    )
+    (master,) = map_sources(spec["geology"]["map"])
+    assert master["path"].endswith("HesegUul_Geology_MASTER_v3.gpkg")
+    rules = class_rules(spec["geology"]["classes"])
+    names = [rule.name for rule in rules]
     for code, expected in MASTER_MAP_UNITS.items():
         assert names[classify_map_code(code, rules)] == expected, code
 
