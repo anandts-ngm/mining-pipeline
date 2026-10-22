@@ -43,7 +43,8 @@ def crush_zones(
     ``located_length_m`` is taken as the zone itself; a longer one only says crushing occurs
     somewhere in it, so the crushed part is drawn per realisation. Trench zones are the declared
     zone codes of the trench interval tables, placed by chainage along peg-fitted centre-lines,
-    with their drawn bounds, and the zones of the trenches ``trench_panels`` declares, placed by
+    with their drawn bounds and their drawn bearings turned by the declared
+    ``trench_azimuth_correction_deg`` where there is one, and the zones of the trenches ``trench_panels`` declares, placed by
     chainage along centre-lines fitted to their panel points (in ``epsg`` where given). Holes in
     ``exclude_holes`` contribute nothing, so a held-out hole's own zones cannot predict its own
     analyses.
@@ -56,6 +57,7 @@ def crush_zones(
     from mining_pipeline.core.drilling.trench_tables import (
         measured_attitudes,
         read_trench_logs,
+        rotated_bearings,
         zone_attitude,
     )
     from mining_pipeline.core.interpretation.target_sources import CrushZone
@@ -122,6 +124,11 @@ def crush_zones(
                 }
             )
     logs = read_trench_logs(resolve(spec["trench_tables"]))
+    # Only the interval tables' drawn bearings are turned. The wall-panel trenches below carry
+    # no attitudes, and their centre-lines are fitted to GPS points already in grid coordinates.
+    correction = spec.get("trench_azimuth_correction_deg")
+    if correction is not None:
+        logs = rotated_bearings(logs, float(correction))
     lines_spec = spec["trench_centrelines"]
     lines = gpd.read_file(resolve(lines_spec["path"]), layer=lines_spec["layer"])
     lines = lines[lines.status.isin(lines_spec["statuses"])].set_index("hole_id")

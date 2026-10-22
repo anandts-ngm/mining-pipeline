@@ -115,7 +115,7 @@ def test_line_ranks_ignore_unsupported_cells():
     assert ranks[[1, 3, 0]].tolist() == pytest.approx([1 / 3, 2 / 3, 1.0])
 
 
-def _structure_context(tmp_path):
+def _structure_context(tmp_path, **structure_changes):
     import geopandas as gpd
     from shapely.geometry import LineString
 
@@ -159,6 +159,7 @@ def _structure_context(tmp_path):
         "position_draws": 8,
         "attitude_types": ["fault"],
         "attitude_tolerance_m": 5.0,
+        **structure_changes,
     }
 
     def hole(hole_id, easting):
@@ -219,6 +220,38 @@ def test_crush_zones_come_from_logged_holes_and_placed_trenches_and_respect_a_ho
 
     held_out, _, _ = run(exclude_holes=("DH-2",))
     assert sorted(zone.group for zone in held_out) == ["DH-1", "trench K-1"]
+
+
+def test_a_declared_azimuth_correction_turns_every_drawn_trench_bearing_to_grid(tmp_path):
+    from mining_pipeline.core.drilling.trench_tables import read_trench_logs, rotated_bearings
+
+    # Magnetic bearings with a declination of -6.75 and a grid convergence of +1.93 degrees:
+    # 80 drawn becomes 71.32 on the grid, and 5 drawn wraps round to 356.32.
+    run = _structure_context(tmp_path, trench_azimuth_correction_deg=-8.68)
+    zones, attitudes, table = run()
+    trench_zone = {zone.group: zone for zone in zones}["trench K-1"]
+    assert (trench_zone.dip_azimuth_deg, trench_zone.dip_deg) == pytest.approx((71.32, 70.0))
+    assert attitudes == pytest.approx(np.array([[71.32, 70.0], [91.32, 65.0]] * 2))
+    trench_row = table[table.source == "trench"].iloc[0]
+    assert (trench_row.dip_azimuth_deg, trench_row.dip_deg) == pytest.approx((71.32, 70.0))
+    # Hole zones carry no drawn bearing and are placed exactly as without the correction.
+    _, _, plain = _structure_context(tmp_path / "plain")()
+    columns = ["group", "from_m", "to_m", "x", "y", "z"]
+    holes_only = table[table.source == "hole"][columns].reset_index(drop=True)
+    pd.testing.assert_frame_equal(
+        holes_only, plain[plain.source == "hole"][columns].reset_index(drop=True)
+    )
+
+    logs = read_trench_logs(tmp_path / "tables")
+    logs[0].structures.loc[0, "AZ"] = 5.0
+    turned = rotated_bearings(logs, -8.68)
+    assert turned[0].structures.AZ.tolist() == pytest.approx([356.32, 91.32])
+    assert turned[0].structures.DIP.tolist() == [70.0, 65.0]
+    assert turned[0].azimuth_deg == pytest.approx(261.32)
+    # The logs read are left as they were.
+    assert logs[0].structures.AZ.tolist() == [5.0, 100.0]
+    with pytest.raises(ValueError, match="finite angle"):
+        rotated_bearings(logs, float("nan"))
 
 
 def test_missing_inputs_stop_the_calculation_before_it_starts(tmp_path):

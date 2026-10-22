@@ -4,18 +4,28 @@ Each trench folder holds ``csv/<ID>_COLLAR.csv`` (length and azimuth), ``_ZONE.c
 such as crushed rock between chainages along the trench) and ``_STRUCT.csv`` (contacts and
 faults where they meet the trench, with the dip azimuth and dip drawn beside them and a
 confidence flag). Chainage is metres along the trench from its first point. The tables carry no
-coordinates; the trench is placed by a separate centre-line.
+coordinates; the trench is placed by a separate centre-line. The bearings are as drawn; where
+they were taken against another north than the grid the centre-lines use (a compass's magnetic
+north), :func:`rotated_bearings` turns them to grid.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-__all__ = ["TrenchLog", "measured_attitudes", "read_trench_logs", "zone_attitude"]
+__all__ = [
+    "TrenchLog",
+    "measured_attitudes",
+    "read_trench_logs",
+    "rotated_bearings",
+    "zone_attitude",
+]
 
 
 @dataclass(frozen=True)
@@ -60,6 +70,32 @@ def read_trench_logs(root) -> list[TrenchLog]:
             )
         )
     return logs
+
+
+def rotated_bearings(logs, correction_deg: float) -> list[TrenchLog]:
+    """The logs with every drawn bearing turned by ``correction_deg`` (clockwise positive).
+
+    A drawn dip azimuth and the trench's drawn azimuth both turn; the dip does not. Turning the
+    dip azimuth turns the strike with it, since the strike is always 90 degrees from it. Bearings
+    taken against magnetic north reach grid north by adding the declination of the day they were
+    taken and subtracting the grid's meridian convergence.
+    """
+
+    if not math.isfinite(correction_deg):
+        raise ValueError("a trench azimuth correction must be a finite angle in degrees")
+    turned = []
+    for log in logs:
+        structures = log.structures.copy()
+        if "AZ" in structures:
+            structures["AZ"] = (structures["AZ"] + correction_deg) % 360.0
+        turned.append(
+            dataclasses.replace(
+                log,
+                azimuth_deg=(log.azimuth_deg + correction_deg) % 360.0,
+                structures=structures,
+            )
+        )
+    return turned
 
 
 def _confident(structures: pd.DataFrame, types) -> pd.DataFrame:
