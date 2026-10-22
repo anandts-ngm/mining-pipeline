@@ -18,7 +18,8 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.magnetics import base_readers, corrections
-from mining_pipeline.core.magnetics.acquisition import _is_gsm_base_station, discover_campaign
+from mining_pipeline.core.magnetics.acquisition import discover_campaign
+from mining_pipeline.core.magnetics.base_readers import has_gsm19w_header
 from mining_pipeline.core.magnetics.contracts import (
     CampaignSettings,
     CampaignStage,
@@ -180,7 +181,7 @@ def test_both_firmware_headers_and_a_truncated_base_are_recognised(ground_only_r
 
     assert is_gsm_walking_survey(v7) and is_gsm_walking_survey(v9)
     assert not is_gsm_walking_survey(base)
-    assert _is_gsm_base_station(base) and not _is_gsm_base_station(v9)
+    assert has_gsm19w_header(base) and not has_gsm19w_header(v9)
 
     frame = _parse_gsm_walking_file(v9)
     assert frame["declared_utm_zone"].eq("47T").all()

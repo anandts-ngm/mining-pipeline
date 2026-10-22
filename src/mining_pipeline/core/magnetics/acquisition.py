@@ -13,6 +13,7 @@ from pathlib import Path
 
 from mining_pipeline.core.datasets.directory_transaction import destination_lock
 from mining_pipeline.core.datasets.paths import as_roots as as_roots
+from mining_pipeline.core.magnetics.base_readers import has_gsm19w_header
 from mining_pipeline.core.magnetics.contracts import (
     CampaignInputs,
     ExportSet,
@@ -127,7 +128,7 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
             if is_gsm_walking_survey(path):
                 ground_survey.append(path)
                 continue
-            if _is_gsm_base_station(path):
+            if has_gsm19w_header(path):
                 base.append(path)
                 continue
             if is_delivered_processing_table(path):
@@ -279,18 +280,6 @@ def _is_located_table(path: Path) -> bool:
         ):
             return True
     return False
-
-
-def _is_gsm_base_station(path: Path) -> bool:
-    """Recognize stationary GEM files from their format, not only their filename."""
-    try:
-        with path.open("r", encoding="utf-8-sig", errors="replace") as source:
-            header = "".join(source.readline() for _ in range(64))
-    except OSError:
-        return False
-    # The ``/time nT sq`` column header is distinctive on its own; a file that lost its
-    # ``/Gem Systems`` banner (seen in the field) must still be recognised as a base record.
-    return bool(re.search(r"(?im)^/time\s+nT\s+sq\s*$", header))
 
 
 def build_export_cache(

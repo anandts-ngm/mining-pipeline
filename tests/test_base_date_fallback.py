@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from mining_pipeline.core.magnetics import base_readers, corrections
+from mining_pipeline.core.magnetics.acquisition import discover_campaign
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 
 ROWS = "/time nT sq \n012612.0  59157.20 99 \n012616.0  59158.74 99 \n"
@@ -42,9 +43,10 @@ def test_no_date_anywhere_is_still_an_error(tmp_path):
         corrections.parse_base_files((path,))
 
 
-def test_a_base_record_behind_a_long_memory_directory_is_still_read(tmp_path):
+def test_a_base_record_behind_a_long_memory_directory_is_found_and_read(tmp_path):
     """The instrument lists every file in its memory before the readings; with 40 files stored
-    (Khargant 2, 19 October 2026) the ``/time nT sq`` header sat on line 101."""
+    (Khargant 2, 19 October 2026) the ``/time nT sq`` header sat on line 101. Its name carries
+    no base token, so discovery has to recognise it by that header too."""
 
     directory = "".join(
         f"{number:03d}       .b   0005716 19   X  2026 000000.0 001E11D0\n"
@@ -62,8 +64,12 @@ def test_a_base_record_behind_a_long_memory_directory_is_still_read(tmp_path):
         encoding="utf-8",
     )
 
-    frame = corrections.parse_base_files((path,))
+    (path.parent / "SRVY0-ACQU22.magdata").write_bytes(b"MagArrow")
 
+    inputs = discover_campaign(tmp_path)
+    frame = corrections.parse_base_files(inputs.base)
+
+    assert inputs.base == (path,)
     assert len(frame) == 2
     assert frame["timestamp_utc"].iloc[0] == datetime(2026, 10, 19, 1, 26, 12, tzinfo=UTC)
     assert "no dated /ID header" not in frame["base_time_basis"].iloc[0]

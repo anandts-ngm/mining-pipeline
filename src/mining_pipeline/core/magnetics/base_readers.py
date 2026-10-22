@@ -104,18 +104,28 @@ def gsm_header_date(line: str) -> datetime | None:
 _GSM_HEADER_SEARCH_LINES = 5_000
 
 
-def _is_gsm19w(path: Path) -> bool:
-    if path.suffix.casefold() == ".bas":
-        return True
-    # The ``/time nT sq`` header is distinctive on its own; the ``/Gem Systems`` banner may be lost.
-    header = re.compile(r"(?i)^/time\s+nT\s+sq")
-    with path.open("r", encoding="utf-8-sig", errors="replace") as source:
-        for number, line in enumerate(source):
-            if number >= _GSM_HEADER_SEARCH_LINES:
-                break
-            if header.match(line):
-                return True
+def has_gsm19w_header(path: Path) -> bool:
+    """Whether a text file is a stationary GEM GSM-19W record: its ``/time nT sq`` column header.
+
+    The header is distinctive on its own; a file that lost its ``/Gem Systems`` banner (seen in
+    the field) is still a base record. Campaign discovery and the base reader both ask this.
+    """
+
+    header = re.compile(r"(?i)^/time\s+nT\s+sq\s*$")
+    try:
+        with path.open("r", encoding="utf-8-sig", errors="replace") as source:
+            for number, line in enumerate(source):
+                if number >= _GSM_HEADER_SEARCH_LINES:
+                    break
+                if header.match(line):
+                    return True
+    except OSError:
+        return False
     return False
+
+
+def _is_gsm19w(path: Path) -> bool:
+    return path.suffix.casefold() == ".bas" or has_gsm19w_header(path)
 
 
 _PATH_DATE = re.compile(r"(20\d\d)[._-](\d{2})[._-](\d{2})")
