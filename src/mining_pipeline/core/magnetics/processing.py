@@ -182,7 +182,13 @@ def _run_converter(converter: Path, source: Path, output: Path, rate_hz: int) ->
     if private_runtime.is_dir():
         env["DOTNET_ROOT"] = str(private_runtime)
         env["PATH"] = str(private_runtime) + os.pathsep + env.get("PATH", "")
-    with tempfile.TemporaryDirectory(prefix=".magarrow-", dir=output.parent) as temporary:
+    with tempfile.TemporaryDirectory(
+        prefix=".magarrow-", dir=output.parent, ignore_cleanup_errors=True
+    ) as temporary:
+        # The converter writes a working SQLite copy of each flight (a GUID-named .dbt of
+        # 30-60 MB) to the system temp folder and never deletes it; one survey's conversions
+        # left 46 GB there. Pointing its temp folder here removes them with this directory.
+        env["TMP"] = env["TEMP"] = temporary
         staged = Path(temporary) / output.name
         command = [
             str(converter),

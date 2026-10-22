@@ -160,3 +160,35 @@ def test_campaign_reuses_its_native_conversion_cache(
     calls.clear()
     campaign()
     assert not calls
+
+
+def test_the_converter_working_files_are_removed_with_its_temporary_folder(tmp_path, monkeypatch):
+    seen = {}
+
+    def converter_run(command, *, env, **_options):
+        seen["temp"] = (env["TEMP"], env["TMP"])
+        # The real converter leaves a working copy of each flight in its temp folder.
+        working = os.path.join(env["TEMP"], "62e278ea-97fb-4eed-84da-e57219a025d0.dbt")
+        with open(working, "wb") as handle:
+            handle.write(b"SQLite format 3\x00")
+        staged = next(argument for argument in command if argument.startswith("output="))
+        with open(staged.removeprefix("output="), "w", encoding="utf8") as handle:
+            handle.write(
+                "Counter,Date,Time,Latitude,Longitude,Altitude,Mag,MagValid\n"
+                "0,2026/08/01,00:00:00.000,49.2,113.5,1000,59000,1\n"
+            )
+        return processing.subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(processing.subprocess, "run", converter_run)
+    monkeypatch.setattr(processing, "_validate_export", lambda path: None)
+    output = tmp_path / "cache" / "survey_10hz.csv"
+    processing._run_converter(
+        tmp_path / "MagArrowConverter.exe", tmp_path / "f.magdata", output, 10
+    )
+
+    temp, tmp = seen["temp"]
+    assert temp == tmp
+    assert os.path.dirname(temp) == str(output.parent)
+    assert output.is_file()
+    assert not os.path.exists(temp)
+    assert [path.name for path in output.parent.iterdir()] == [output.name]
