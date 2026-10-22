@@ -454,9 +454,29 @@ def build_interpretation_grids(
     field_basis = []
     skipped_blocks: list[str] = []
     gridded_blocks = 0
+    value_column = "levelled_nt" if "levelled_nt" in observations else "tmi_anomaly_nt"
+    # Only the columns gridding reads are taken per block. A whole-licence survey holds millions
+    # of readings with dozens of columns, and a full copy of its largest block (3.1 million rows
+    # at Nergui Undur) ran a microlevelling regrid out of memory.
+    columns = [
+        name
+        for name in (
+            "block_id",
+            "line_id",
+            "easting_m",
+            "northing_m",
+            "gps_altitude_m",
+            READING_ELEVATION,
+            "agl_m",
+            "igrf_declination_deg",
+            "igrf_inclination_deg",
+            value_column,
+            getattr(observations, "active_geometry_name", None) or "geometry",
+        )
+        if name in observations
+    ]
     for block_id, block_lines in lines.groupby("block_id"):
-        block = observations[observations["block_id"].eq(block_id)].copy()
-        value_column = "levelled_nt" if "levelled_nt" in block else "tmi_anomaly_nt"
+        block = observations.loc[observations["block_id"].eq(block_id), columns]
         reduced = _block_reduce(block, value_column, spacing)
         if len(reduced) < MIN_REDUCED_READINGS_FOR_GRID:
             # A survey is not one tidy rectangle. Separate areas, an aborted flight, a strip flown
