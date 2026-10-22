@@ -317,6 +317,11 @@ def _spec(root: Path, *, geochemistry: dict | None = None) -> Path:
         },
         "relation": {"adjacent_distance_m": 100.0, "basis": "four electrode spacings"},
         "rock_classes": {"magnetic_models": ["SCALAR"], "basis": "scalar susceptibility"},
+        "sheets": {
+            "minimum_persistence": 1.0,
+            "decision_use": ["eligible"],
+            "basis": "every variant draws it, or it may carry a decision",
+        },
         "hypotheses": str(HYPOTHESES),
     }
     if geochemistry is not None:
@@ -406,7 +411,7 @@ def test_the_product_has_one_sheet_per_body_and_no_resource_figure(built):
     result, manifest, table, output = built
     assert result["bodies"] == len(manifest["bodies"]) == len(table)
     bundle = json.loads((output / "Body_Inventory_Scientific_Figures.json").read_text("utf-8"))
-    assert len(bundle["pages"]) == len(table)
+    assert len(bundle["pages"]) == manifest["sheets"]["count"] == len(table)
     forbidden = ("volume_m3", "tonn", "grade", "density", "resource")
     columns = [column for column in table.columns if column != "no_resource_statement"]
     assert not [column for column in columns if any(word in column for word in forbidden)]
@@ -743,3 +748,75 @@ def test_a_body_cut_off_by_its_depth_of_investigation_gets_no_plane(tmp_path):
     assert attitude["dip_deg"] is None and attitude["true_thickness_m"] is None
     assert "open at depth" in attitude["basis"]
     assert hypotheses.shape_level(attitude["shape"], attitude["shape_class"], None, {}) is None
+
+
+def test_only_persistent_or_decision_eligible_bodies_get_a_sheet(tmp_path):
+    from mining_pipeline.engine.workflows.body_inventory import execute
+
+    spec = _spec(tmp_path)
+    # The line misses its resistivity fit, so its zones can carry no decision: only those
+    # every variant draws keep a sheet. The magnetic model fits and stays eligible.
+    for path in (tmp_path / "ip").glob("*_Metadata_v01.json"):
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+        metadata["dc"]["status"] = "MISFIT_ABOVE_TARGET"
+        path.write_text(json.dumps(metadata), encoding="utf-8")
+    output = tmp_path / "out"
+    result = execute(spec, output)
+    manifest = json.loads((output / "Body_Inventory.json").read_text(encoding="utf-8"))
+    table = pd.read_csv(output / "Body_Inventory.csv", keep_default_na=False)
+    sheets = manifest["sheets"]
+    assert sheets["minimum_persistence"] == 1.0 and sheets["decision_use"] == ["eligible"]
+    assert "may carry a decision" in sheets["statement"]
+    selected = sheets["bodies"]
+    assert result["sheets"] == sheets["count"] == len(selected)
+    assert 0 < len(selected) < len(table)
+    assert sheets["without_sheet"] == len(table) - len(selected)
+    for row in table.to_dict("records"):
+        reasons = selected.get(row["body_id"], [])
+        assert row["sheet"] == "; ".join(reasons)
+        persistent = float(row["persistence"]) == 1.0
+        eligible = row["decision_use"] == "eligible"
+        assert bool(reasons) == (persistent or eligible), row["body_id"]
+        if persistent:
+            assert any(reason.startswith("persistent") for reason in reasons)
+        if eligible:
+            assert "decision use eligible" in reasons
+    # A zone a variant removes and whose line is diagnostic only: in the table, no sheet.
+    left_out = table[table["sheet"] == ""]
+    assert (left_out["decision_use"] == "diagnostic_only").all()
+    assert (left_out["persistence"].astype(float) < 1.0).all()
+    bundle = json.loads((output / "Body_Inventory_Scientific_Figures.json").read_text("utf-8"))
+    assert len(bundle["pages"]) == len(selected)
+    cells = pd.read_parquet(output / "Body_Inventory_Cells.parquet")
+    assert set(cells["body_id"]) == set(table["body_id"])
+
+
+def test_a_sheet_rule_needs_a_proper_share_and_its_basis():
+    from mining_pipeline.core.interpretation.body_assessment import SheetRule
+
+    with pytest.raises(ValueError, match="minimum_persistence"):
+        SheetRule(minimum_persistence=0.0, decision_uses=("eligible",), basis="b")
+    with pytest.raises(ValueError, match="basis"):
+        SheetRule(minimum_persistence=1.0, decision_uses=("eligible",), basis=" ")
+    rule = SheetRule.from_spec(
+        {"minimum_persistence": 0.75, "decision_use": ["eligible"], "basis": "b"}
+    )
+    body = inventory.InventoryBody(
+        body_id="X",
+        kind="3-D volume",
+        method="magnetic",
+        model_key="k",
+        model="MVI",
+        scope="s",
+        record={"decision_use": "diagnostic_only"},
+        variants=[{"present": True}] * 3 + [{"present": False}],
+        ranges={},
+        points=np.zeros((1, 3)),
+        cell=25.0,
+    )
+    assert inventory.persistence(body) == 0.75
+    assert rule.reasons(body) == ["persistent: present in 3 of 4 variants"]
+    body.variants = [{"present": True}, {"present": False}]
+    assert rule.reasons(body) == []
+    body.record["decision_use"] = "eligible"
+    assert rule.reasons(body) == ["decision use eligible"]

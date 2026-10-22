@@ -61,5 +61,10 @@
     },
     "basis": "The composites drilling.calculate builds from the Zuun drilling specification's holes, at the middle of each interval on the hole's nominal path. A composite speaks for a body within 50 m of its cells: twice the 25 m model cell, and about the position scatter of the historical collars after their field correction. The fences are the follow-up levels the drill studies use (Mo 0.01 %, Ag 10 g/t) and conventional anomaly levels for Cu, Zn and Pb; the specification analyses only Cu, Mo and Ag, so Zn and Pb stay unobserved."
   },
+  "sheets": {
+    "minimum_persistence": 1.0,
+    "decision_use": ["eligible"],
+    "basis": "A body every declared variant draws (the 80th and 95th percentile cutoffs, or 0.8 and 1.2 times a line's chargeable threshold; the other DOI measure; every accepted ensemble member) does not depend on any one of those choices, and a body whose model may carry a drill decision is one a drill programme can act on. A body that one variant removes and whose model is diagnostic only is a candidate for neither, so it stays in the table, the GeoPackage and the cells without a report sheet."
+  },
   "hypotheses": "nergui_undur_deposit_hypotheses.json"
 }

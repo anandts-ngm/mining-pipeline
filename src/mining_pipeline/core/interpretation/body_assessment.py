@@ -6,18 +6,78 @@ chargeability and conductivity or the chargeable body it meets (``body_relations
 classes of the IP section cells it holds (``rock_classes``), and which elements the composites
 near it carry above their fences (``body_geochemistry``). The levels and the posterior come from
 ``deposit_hypotheses``; nothing here holds a probability.
+
+Every body stays in the inventory's table, GeoPackage and cells. Only a body the declared
+:class:`SheetRule` selects, one that persists across the variants or whose model may carry a
+drill decision, also gets a report sheet, and the reason is recorded with it.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from mining_pipeline.core.interpretation import body_geochemistry, rock_classes
 from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
-from mining_pipeline.core.interpretation.body_inventory import InventoryBody, ModelBodies
+from mining_pipeline.core.interpretation.body_inventory import (
+    InventoryBody,
+    ModelBodies,
+    persistence,
+)
 
-__all__ = ["assess_bodies", "body_observations"]
+__all__ = ["SheetRule", "assess_bodies", "body_observations"]
+
+
+@dataclass(frozen=True)
+class SheetRule:
+    """Which bodies get a report sheet: those that persist, and those fit for a drill decision.
+
+    A body persists where its share of the variants it is present in (:func:`persistence`)
+    reaches ``minimum_persistence``; a body is fit for a decision where its model's decision use
+    is one of ``decision_uses``. Either earns a sheet, and the reasons travel with the body.
+    """
+
+    minimum_persistence: float
+    decision_uses: tuple[str, ...]
+    basis: str
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.minimum_persistence <= 1.0:
+            raise ValueError("sheets.minimum_persistence must lie in (0, 1]")
+        if not self.basis.strip():
+            raise ValueError("the sheet rule needs its basis")
+
+    @classmethod
+    def from_spec(cls, spec: Mapping[str, Any]) -> SheetRule:
+        return cls(
+            minimum_persistence=float(spec["minimum_persistence"]),
+            decision_uses=tuple(str(use) for use in spec["decision_use"]),
+            basis=str(spec.get("basis", "")),
+        )
+
+    def reasons(self, body: InventoryBody) -> list[str]:
+        found = []
+        share = persistence(body)
+        present = sum(1 for variant in body.variants if variant.get("present"))
+        if share is not None and share >= self.minimum_persistence - 1e-9:
+            found.append(f"persistent: present in {present} of {len(body.variants)} variants")
+        use = str(body.record.get("decision_use") or "")
+        if use in self.decision_uses:
+            found.append(f"decision use {use}")
+        return found
+
+    def statement(self) -> str:
+        share = (
+            "every variant"
+            if math.isclose(self.minimum_persistence, 1.0)
+            else f"at least {100 * self.minimum_persistence:g} % of the variants"
+        )
+        return (
+            f"a sheet for a body present in {share}, or whose decision use is "
+            f"{' or '.join(self.decision_uses)} ({self.basis})"
+        )
 
 
 def _conductive(record: Mapping[str, Any], split: float | None) -> bool | None:
@@ -105,11 +165,13 @@ def assess_bodies(
     reach_m: float,
     split_ohm_m: float | None,
     model: hypotheses.HypothesisModel,
+    sheets: SheetRule,
 ) -> list[dict[str, Any]]:
     """Every body with its relation, rock classes, element association and posterior.
 
     The posterior is also scored on every geometry variant the body is present in, with the
-    relation, classes and elements held, and its spread is kept beside it.
+    relation, classes and elements held, and its spread is kept beside it. ``sheet`` lists why
+    the body gets a report sheet, and is empty where it gets none.
     """
 
     lattices = {result.key: result for result in results}
@@ -159,6 +221,7 @@ def assess_bodies(
                 else "no drilling specification declared",
                 "observations": observed,
                 "hypotheses": scored,
+                "sheet": sheets.reasons(body),
             }
         )
     return assessed

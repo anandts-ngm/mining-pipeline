@@ -133,6 +133,7 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
             "project",
             "relation",
             "rock_classes",
+            "sheets",
         }
     ),
     "interpretation.geochemical-zonation": frozenset(

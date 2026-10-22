@@ -127,7 +127,7 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
     import pandas as pd
 
     from mining_pipeline.core.interpretation import deposit_hypotheses, rock_classes
-    from mining_pipeline.core.interpretation.body_assessment import assess_bodies
+    from mining_pipeline.core.interpretation.body_assessment import SheetRule, assess_bodies
     from mining_pipeline.core.interpretation.body_relations import RelationRule, relate_bodies
     from mining_pipeline.products import body_inventory as product
 
@@ -142,6 +142,7 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
     magnetic_results = [result for _model, result in magnetic]
     results = [*magnetic_results, *electrical]
     rule = RelationRule(**spec["relation"])
+    sheets = SheetRule.from_spec(spec["sheets"])
     pairs, relations = relate_bodies(magnetic_results, electrical, rule)
 
     declared = spec.get("rock_classes", {})
@@ -166,6 +167,7 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
         reach_m=reach,
         split_ohm_m=split["resistivity_split_ohm_m"],
         model=hypotheses,
+        sheets=sheets,
     )
     document = {
         "project": spec.get("project", ""),
@@ -203,6 +205,12 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
             "composites_read": 0 if composites is None else int(len(composites)),
         },
         "hypotheses": {"path": str(hypotheses.path), "document": hypotheses.document},
+        "sheet_rule": {
+            "minimum_persistence": sheets.minimum_persistence,
+            "decision_use": list(sheets.decision_uses),
+            "basis": sheets.basis,
+            "statement": sheets.statement(),
+        },
         "models": [inventory.json_safe(result.facts) for result in results],
         "notes": notes,
     }
@@ -213,6 +221,7 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
         "bodies": len(assessed),
         "magnetic_bodies": sum(1 for item in assessed if item["body"].method == "magnetic"),
         "chargeable_bodies": sum(1 for item in assessed if item["body"].method == "electrical"),
+        "sheets": sum(1 for item in assessed if item["sheet"]),
         "magnetic_ip_pairs": len(pairs),
         "outputs": [path.name for path in written if path.parent == output],
         "sheet_images": sum(1 for path in written if path.parent != output),

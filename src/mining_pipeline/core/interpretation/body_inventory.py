@@ -72,6 +72,7 @@ __all__ = [
     "json_safe",
     "magnetic_models",
     "open_base_fraction",
+    "persistence",
     "plan_footprint",
     "plan_trace",
     "section_doi",
@@ -647,6 +648,14 @@ def _matched(labels: np.ndarray, peak: tuple[int, ...], base_mask: np.ndarray) -
     if not shared.size:
         return 0
     return int(np.argmax(np.bincount(shared)))
+
+
+def persistence(body: InventoryBody) -> float | None:
+    """The share of a body's variants it is present in, ``None`` where it has no variant."""
+
+    if not body.variants:
+        return None
+    return sum(1 for variant in body.variants if variant.get("present")) / len(body.variants)
 
 
 def _upward_normal(dip_deg: float, dip_azimuth_deg: float) -> np.ndarray:
