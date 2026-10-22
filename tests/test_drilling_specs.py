@@ -172,14 +172,7 @@ SHALLOWEST_INCLINATION_DEG = 60.0
     "stem",
     [
         "nergui_undur_zuun_targeting",
-        pytest.param(
-            "nergui_undur_zn_l5_targeting",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="the ZN-L5 specification still searches -45 and -50 degrees; remove this "
-                "mark when it is limited to -60",
-            ),
-        ),
+        "nergui_undur_zn_l5_targeting",
     ],
 )
 def test_no_design_is_flatter_than_the_drillers_accept(stem):
