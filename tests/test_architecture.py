@@ -71,6 +71,7 @@ def test_raw_acquisition_readers_do_not_import_normalization_or_workflows():
         *SRC.glob("core/geochemistry/*_readers.py"),
         *SRC.glob("core/drilling/*_readers.py"),
         *SRC.glob("core/magnetics/*_readers.py"),
+        *SRC.glob("core/radiometrics/*_readers.py"),
         SRC / "core/ip/iris_binary.py",
     ]
     for path in paths:

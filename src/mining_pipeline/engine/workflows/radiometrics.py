@@ -1,0 +1,229 @@
+"""Ingest a gamma-ray spectrometry campaign: normalize every recording and recover the onboard analysis.
+
+This workflow only orchestrates. Decoding, normalization and the operator fit live in
+``core/radiometrics``; this module copies each normalized recording into the run with its
+scientific contract and writes the campaign inventory and the operator report.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import shapely
+from pyproj import Transformer
+
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.radiometrics import fsa_operator, normalization
+from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
+from mining_pipeline.strict_json import dump_json
+
+LIMITATIONS = (
+    "Onboard activity concentrations come from the instrument's encrypted calibration file; the "
+    "unit's calibration report is not held, so absolute values are unverified.",
+    "Nothing here corrects for flying height, background, cosmic radiation, radon or terrain.",
+    "The recovered operator reproduces the onboard analysis; it does not validate it.",
+)
+
+
+def _utc(milliseconds: float) -> str | None:
+    if not np.isfinite(milliseconds):
+        return None
+    return pd.Timestamp(int(milliseconds), unit="ms", tz="UTC").isoformat()
+
+
+def _inside_share(gnss: pd.DataFrame, boundary, target_epsg: int) -> float | None:
+    fixes = gnss[gnss.fix_valid.astype(bool)]
+    if boundary is None or fixes.empty:
+        return None
+    transformer = Transformer.from_crs(4326, target_epsg, always_xy=True)
+    x, y = transformer.transform(
+        fixes.longitude_deg.to_numpy(dtype=float), fixes.latitude_deg.to_numpy(dtype=float)
+    )
+    area = shapely.union_all(boundary.geometry.to_numpy())
+    return float(np.mean(shapely.contains_xy(area, x, y)))
+
+
+def _copy_dataset(data, destination: Path) -> None:
+    destination.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(data.directory / "dataset.json", destination / "dataset.json")
+    for item in data.manifest["tables"].values():
+        shutil.copyfile(data.directory / item["file"], destination / item["file"])
+
+
+def _operator_residuals(fit, analysis: pd.DataFrame) -> dict:
+    """Median |onboard - recovered| / reported sigma per nuclide for one recording.
+
+    The segment's operator is fitted on every record, so this is not a held-out test; it shows
+    whether one recording departs from the analysis the rest of its segment shares.
+    """
+
+    valid = analysis[analysis.analysis_valid.astype(bool)]
+    if valid.empty:
+        return {}
+    predicted = fit.apply(
+        fsa_operator.stabilised_counts(valid), valid.livetime_s.to_numpy(dtype=float)
+    )
+    row = {}
+    for index, output in enumerate(fit.outputs):
+        sigma = valid[fsa_operator.ONBOARD_OUTPUTS[output]].to_numpy(dtype=float)
+        residual = np.abs(valid[output].to_numpy(dtype=float) - predicted[:, index]) / sigma
+        row[f"operator_residual_over_sigma_{output.split('_')[0]}"] = float(np.median(residual))
+    return row
+
+
+def _recording_row(recording, contract, boundary, target_epsg) -> dict:
+    data, metadata = recording.data, recording.metadata
+    spectra, analysis = data.tables["spectra"], data.tables["analysis"]
+    gnss, laser = data.tables["gnss"], data.tables["laser"]
+    stamps = pd.to_numeric(spectra.unit_time_ms, errors="coerce").to_numpy(
+        dtype=float, na_value=np.nan
+    )
+    decoding, quality = metadata["decoding"], metadata["quality"]
+    return {
+        "first_unit_time_utc": _utc(np.nanmin(stamps)) if len(stamps) else None,
+        "last_unit_time_utc": _utc(np.nanmax(stamps)) if len(stamps) else None,
+        "spectra": len(spectra),
+        "analyses": len(analysis),
+        "gnss_fixes": len(gnss),
+        "gnss_fixes_valid": quality["gnss_fixes_valid"],
+        "laser_ranges": len(laser),
+        "laser_ranges_valid": quality["laser_ranges_valid"],
+        "laser_median_range_m": float(laser.range_m[laser.range_valid.astype(bool)].median())
+        if quality["laser_ranges_valid"]
+        else None,
+        "spectra_invalid": quality["spectra_invalid"],
+        "analysis_invalid": quality["analysis_invalid"],
+        "analysis_unlinked": quality["analysis_unlinked"],
+        "nul_padding_bytes": decoding["nul_padding_bytes"],
+        "unparsed_lines": len(decoding["unparsed_lines"]),
+        "unparsed_before_last_line": decoding["unparsed_before_last_line"],
+        "gps_minus_unit_clock_ms": quality["gps_minus_unit_clock_ms"].get("median"),
+        "fixes_inside_boundary_share": _inside_share(gnss, boundary, target_epsg),
+        "contract_fingerprint": contract.fingerprint(),
+    }
+
+
+def process_campaign(
+    source_roots: tuple[Path, ...],
+    output_dir: Path,
+    *,
+    project_name: str,
+    data_prefix: str,
+    target_epsg: int,
+    boundary=None,
+    run_id: str | None = None,
+    cache_root: Path | None = None,
+    settings: RadiometricSettings | None = None,
+) -> dict:
+    """Normalize, inventory and describe one gamma-ray spectrometry campaign."""
+
+    settings = settings or RadiometricSettings()
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    campaign = normalization.normalize_campaign(source_roots, cache_root=cache_root)
+    if not campaign.recordings:
+        raise ValueError("no mDOS recording with observations was found under the source roots")
+    segments: dict[str, dict] = {}
+    rows_by_path = {row["path"]: dict(row) for row in campaign.inventory}
+    for recording in campaign.recordings:
+        key = normalization.segment_key(recording.metadata)
+        segment = next(
+            (name for name, item in segments.items() if item["key"] == key),
+            None,
+        )
+        if segment is None:
+            segment = f"S{len(segments) + 1:02d}"
+            segments[segment] = {"key": key, "recordings": []}
+        segments[segment]["recordings"].append(recording)
+        contract = normalization.scientific_contract(recording.data)
+        folder = output_dir / "normalized" / recording.path.stem
+        _copy_dataset(recording.data, folder)
+        atomic_bytes(
+            folder / "scientific_contract.json",
+            contract.model_dump_json(indent=2).encode("utf8"),
+        )
+        rows_by_path[str(recording.path)].update(
+            segment=segment,
+            normalized_folder=folder.relative_to(output_dir).as_posix(),
+            **_recording_row(recording, contract, boundary, target_epsg),
+        )
+    operator_report = {}
+    for name, segment in segments.items():
+        fit = fsa_operator.fit_operator(
+            [(item.path.name, item.data.tables["analysis"]) for item in segment["recordings"]],
+            min_records=settings.operator_min_records,
+            min_r2=settings.operator_min_r2,
+            max_residual_sigma=settings.operator_max_residual_sigma,
+        )
+        if fit.weights.size:
+            weights = pd.DataFrame(fit.weights[:, :-1].T, columns=list(fit.outputs))
+            weights.insert(0, "bin_lower_kev", fit.bin_lower_kev)
+            weights.loc[len(weights)] = [np.nan, *fit.weights[:, -1]]
+            weights.insert(0, "term", ["rate"] * (len(weights) - 1) + ["intercept"])
+            weights.to_csv(
+                output_dir / f"{data_prefix}_Phase11_Radiometric_Operator_{name}.csv", index=False
+            )
+        if fit.weights.size:
+            for item in segment["recordings"]:
+                rows_by_path[str(item.path)].update(
+                    _operator_residuals(fit, item.data.tables["analysis"])
+                )
+        operator_report[name] = {
+            "key": segment["key"],
+            "recordings": [item.path.name for item in segment["recordings"]],
+            "status": fit.status,
+            "records": fit.records,
+            "train_recordings": list(fit.train_recordings),
+            "test_recordings": list(fit.test_recordings),
+            "metrics": fit.metrics,
+        }
+    atomic_bytes(
+        output_dir / f"{data_prefix}_Phase11_Radiometric_Operator.json",
+        dump_json(
+            {
+                "method": "least-squares regression of each onboard output on the stabilised "
+                "count rates per 10 keV bin plus an intercept; recordings alternately split "
+                "into training and held-out halves; published weights refitted on all records",
+                "acceptance": {
+                    "min_r2": settings.operator_min_r2,
+                    "max_median_residual_over_sigma": settings.operator_max_residual_sigma,
+                    "decided_by": ["k40_bq_kg", "u238_bq_kg", "th232_bq_kg"],
+                },
+                "segments": operator_report,
+            }
+        ).encode("utf8"),
+    )
+    inventory = pd.DataFrame(list(rows_by_path.values()))
+    inventory.to_csv(output_dir / f"{data_prefix}_Phase11_Radiometric_Recordings.csv", index=False)
+    statuses = inventory.status.value_counts().to_dict()
+    normalized = inventory[inventory.status == "normalized"]
+    summary = {
+        "project": project_name,
+        "run_id": run_id,
+        "source_roots": [str(Path(root)) for root in source_roots],
+        "files": len(inventory),
+        "files_by_status": {str(key): int(value) for key, value in statuses.items()},
+        "recordings": len(campaign.recordings),
+        "exports": int(normalized.export.nunique()),
+        "spectra": int(normalized.spectra.sum()),
+        "analyses": int(normalized.analyses.sum()),
+        "gnss_fixes_valid": int(normalized.gnss_fixes_valid.sum()),
+        "laser_ranges_valid": int(normalized.laser_ranges_valid.sum()),
+        "unparsed_lines": int(normalized.unparsed_lines.sum()),
+        "unparsed_before_last_line": int(normalized.unparsed_before_last_line.sum()),
+        "analysis_unlinked": int(normalized.analysis_unlinked.sum()),
+        "segments": {
+            name: {"recordings": len(item["recordings"]), "operator": item["status"]}
+            for name, item in operator_report.items()
+        },
+        "settings": settings.model_dump(),
+        "limitations": list(LIMITATIONS),
+    }
+    atomic_bytes(
+        output_dir / f"{data_prefix}_Phase11_Radiometric_Ingest.json",
+        dump_json(summary).encode("utf8"),
+    )
+    return summary

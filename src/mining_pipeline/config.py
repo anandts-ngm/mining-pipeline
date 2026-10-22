@@ -268,6 +268,8 @@ class PathsConfig(BaseModel):
     #: IP operations; one folder, or a list when the campaign is delivered in several.
     phase11_magnetic_source: Path | list[Path] | None = None
     phase11_ip_source: Path | list[Path] | None = None
+    #: Gamma-ray spectrometer recordings consumed by radiometrics.process; one folder or a list.
+    phase11_radiometric_source: Path | list[Path] | None = None
 
 
 class RegisterConfig(BaseModel):
@@ -676,6 +678,16 @@ class ProjectConfig(BaseModel):
             return tuple(Path(item).expanduser() for item in items)
         value = os.environ.get(PHASE11_MAGNETIC_SOURCE_ROOT_ENV)
         return (Path(value).expanduser(),) if value else ()
+
+    @property
+    def phase11_radiometric_roots(self) -> tuple[Path, ...]:
+        """Every configured gamma-ray spectrometry source folder, in declaration order."""
+
+        configured = self.paths.phase11_radiometric_source
+        if configured is None:
+            return ()
+        items = configured if isinstance(configured, list) else [configured]
+        return tuple(Path(item).expanduser() for item in items)
 
     @property
     def phase11_ip_roots(self) -> tuple[Path, ...]:

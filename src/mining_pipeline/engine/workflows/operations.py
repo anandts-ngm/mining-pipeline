@@ -211,6 +211,22 @@ def _module(name):
     return import_module("mining_pipeline." + name)
 
 
+def registered_boundary_path(config, register) -> Path:
+    """The licence boundary the configuration names, resolved as the run's inputs bind it."""
+
+    from mining_pipeline.core.datasets import raw_guard
+
+    record = next((item for item in register if item.no == config.boundary.input_no), None)
+    if record is None:
+        raise ValueError("the configured boundary input is absent from the register")
+    path = raw_guard.registered_input_index(config.raw_root, [record]).get(record.filename)
+    if path is None:
+        raise ValueError(
+            f"registered boundary does not resolve under {config.raw_root}: {record.filename}"
+        )
+    return path
+
+
 def _resolve(value, parent):
     path = Path(value).expanduser()
     return (path if path.is_absolute() else parent / path).resolve()
@@ -474,6 +490,12 @@ class OperationPhase(Phase):
                     "mining_pipeline.core.ip.campaign",
                 ),
                 "pxrf.process": ("mining_pipeline.products.pxrf",),
+                "radiometrics.process": (
+                    "mining_pipeline.core.radiometrics.medusa_readers",
+                    "mining_pipeline.core.radiometrics.normalization",
+                    "mining_pipeline.core.radiometrics.fsa_operator",
+                    "mining_pipeline.core.radiometrics.contracts",
+                ),
                 "interpretation.geochemical-zonation": (
                     "mining_pipeline.core.geochemistry.zonation",
                     "mining_pipeline.core.geochemistry.zonation_sources",
@@ -509,6 +531,12 @@ class OperationPhase(Phase):
                 else config.phase11_magnetic_roots
             )
             self.inputs.setdefault("source_roots", list(roots))
+        if identifier == "radiometrics.process":
+            self.inputs.setdefault(
+                "source_roots", [str(path) for path in config.phase11_radiometric_roots]
+            )
+            if "boundary" not in self.inputs:
+                self.inputs["boundary"] = str(registered_boundary_path(config, register))
         if identifier == "magnetics.process":
             if any(key not in self.inputs for key in ("boundary", "dem")):
                 boundary, dem = _module(
@@ -913,6 +941,23 @@ def _execute(operation, ctx, output):
             ip_delivery=operation.path("ip_delivery", optional=True),
             drill_spec=operation.path("drill_spec", optional=True),
             **params,
+        )
+    if identifier == "radiometrics.process":
+        settings = _module("core.radiometrics.contracts").RadiometricSettings(
+            **params.pop("settings", {})
+        )
+        if params:
+            raise ValueError(f"radiometrics.process takes only settings, not {sorted(params)}")
+        return function(
+            tuple(operation.paths("source_roots")),
+            output,
+            project_name=cfg.project.name,
+            data_prefix=cfg.data_prefix,
+            target_epsg=cfg.target_epsg,
+            boundary=_boundary(operation),
+            run_id=ctx.run_id,
+            cache_root=cfg.cache_root / "radiometrics",
+            settings=settings,
         )
     if identifier == "ip.process":
         previous = operation.path("previous_delivery", optional=True)

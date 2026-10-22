@@ -276,6 +276,14 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         "ip.process", "11", "core.ip.campaign", "process", ("source_roots", "previous_delivery")
     ),
     ScientificOperation(
+        "radiometrics.process",
+        "11",
+        "engine.workflows.radiometrics",
+        "process_campaign",
+        ("source_roots", "boundary"),
+        required_outputs=("*_Phase11_Radiometric_Ingest.json",),
+    ),
+    ScientificOperation(
         "ip.report",
         "11",
         "products.ip",
