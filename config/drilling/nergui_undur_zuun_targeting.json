@@ -230,7 +230,7 @@
   },
   "geology": {
     "model_prefix": "Zuun",
-    "map": {
+    "map": [{
       "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.4 Historical & Legacy Data/02. Georeferencing, Digitization & QA-QC/3694/Digitization/Geology/HesegUul_Geology_MASTER_v3.gpkg",
       "layer": "Х",
       "code_column": "LEG_CODE",
@@ -240,13 +240,23 @@
       "support_buffer_m": 250.0,
       "support_basis": "The map covers 681,462-687,581 E, 5,449,719-5,454,426 N; farther than 250 m (ten cells) from any mapped polygon the models only extrapolate, so the rock class there is unknown.",
       "minimum_unit_basis": "At 50 m cells a unit needs about 20 cell columns (5 ha) to shape the model; smaller units (thin dykes, a 3.4 ha volcanic sliver) are left out rather than let the oldest of them become the basement under the whole block. Their outcrops remain in the map and in the logs."
-    },
+    }, {
+      "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/03_Geology/03_Digitized_Geology/Nergui_undur_2026.gpkg",
+      "layer": "Nergui_undur_geology",
+      "code_column": "utga_code",
+      "name_column": "lithology_description",
+      "age_tokens": [["Q₄", "Quaternary"], ["K₁dz", "Early Cretaceous"], ["J₃-K₁cc", "Late Jurassic - Early Cretaceous"], ["γπJ", "Jurassic"], ["γT", "Triassic"], ["γP", "Permian"], ["P₁gd", "Early Permian"], ["D₂", "Middle Devonian"]],
+      "minimum_unit_area_ha": 5.0,
+      "support_buffer_m": 250.0,
+      "source_basis": "Register input 13 (sha256 72eb4d08...e782), the licence-wide digitisation of the F-3694 schematic geological map. Its unit codes and Mongolian descriptions agree unit by unit with the map legend (1.4 Historical & Legacy Data/01. Source Materials/3694/Original Scans/Well/Scan/Гео зураг таних тэмдэг.pdf) and the 1984 1:50,000 map 931.tif, and are what is read; its English lithology_value and rock_type_value columns are guesses from the raw codes and are not. Listed after the Heseg Uul master, it fills only the ground the master has no polygon on (owner decision 2026-10-21): south of 5,449,719 N and around the master."
+    }],
     "classes": [
       {"name": "cover", "tokens": ["почв", "отложен", "residual soil", "дресв", "щебен", "песок", "песк", "sand"], "exclude": ["выветрел", "weathered"], "map_codes": ["Q"]},
       {"name": "jurassic_intrusive", "tokens": ["порфир", "граносиенит", "сиенит", "лампрофир", "porphyr"], "exclude": ["порфировидн"], "map_codes": ["ξ", "πJ", "γJ"]},
       {"name": "granodiorite", "tokens": ["гранодиорит", "granodiorite", "GdBX"], "map_codes": ["γδ"]},
-      {"name": "granite", "tokens": ["гранит", "granite"], "map_codes": ["γP"]},
-      {"name": "volcanic", "tokens": ["липарит", "риолит", "дацит", "туф", "лав"], "map_codes": ["λζ"]}
+      {"name": "granite", "tokens": ["гранит", "granite"], "map_codes": ["γP", "γT"]},
+      {"name": "volcanic", "tokens": ["липарит", "риолит", "дацит", "туф", "лав", "базальт", "андезит", "basalt", "andesite"], "map_codes": ["λζ", "P₁gd", "J₃-K₁cc"]},
+      {"name": "sedimentary", "tokens": ["песчаник", "алевролит", "конгломерат", "известняк", "мергел", "sandstone", "siltstone", "conglomerate", "limestone", "marl"], "map_codes": ["D₂", "K₁dz"]}
     ],
     "model_settings": {
       "cell_m": 50.0,

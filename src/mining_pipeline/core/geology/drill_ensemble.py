@@ -20,30 +20,99 @@ from mining_pipeline.core.drilling.logged_holes import ClassRule, classify_map_c
 from mining_pipeline.core.drilling.positions import position_draws
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
-__all__ = ["geology_ensemble", "logged_unit_contacts", "map_frame", "model_drill_logs"]
+__all__ = [
+    "geology_ensemble",
+    "logged_unit_contacts",
+    "map_frame",
+    "map_reach",
+    "map_sources",
+    "model_drill_logs",
+    "supported_extent",
+]
 
 
-def map_frame(spec: dict[str, Any], extent, *, epsg: int, resolve, notes: list[str]):
+#: The keys every map source declares.
+MAP_SOURCE_KEYS = frozenset({"path", "layer", "code_column", "name_column", "age_tokens"})
+
+
+def map_sources(spec, *, required=MAP_SOURCE_KEYS) -> list[dict[str, Any]]:
+    """The ``geology.map`` declaration as an ordered list of map sources, first first.
+
+    One source may be declared on its own. Each source names its file, layer and columns, and
+    the age tokens of its own code system; a caller that only lists the files read requires
+    ``{"path"}``. Either every source states its ``support_buffer_m`` or none does, because the
+    unknown-rock mask is drawn around all of them together.
+    """
+
+    sources = list(spec) if isinstance(spec, list | tuple) else [spec]
+    if not sources:
+        raise ValueError("geology.map names no map source")
+    for index, source in enumerate(sources):
+        if not isinstance(source, dict):
+            raise ValueError(f"geology.map source {index + 1} is not an object")
+        missing = set(required) - set(source)
+        if missing:
+            raise ValueError(f"geology.map source {index + 1} must declare {sorted(missing)}")
+    if len({"support_buffer_m" in source for source in sources}) > 1:
+        raise ValueError("either every geology.map source declares support_buffer_m or none does")
+    return sources
+
+
+def map_frame(spec, extent, *, epsg: int, resolve, notes: list[str]):
     """The geological map as the model reads it: a code, an age term and a description.
 
-    ``spec`` is the ``geology.map`` block; ``extent`` is (xmin, ymin, xmax, ymax).
+    ``spec`` is the ``geology.map`` block, one map source or an ordered list of them; ``extent``
+    is (xmin, ymin, xmax, ymax). A later source fills only the ground no earlier source has a
+    polygon on, so where two maps overlap the earlier one wins outright: its units are never
+    mixed with the later map's there. Each polygon keeps the source it came from
+    (``map_source``, its position in the list from 1) and that source's ``support_buffer_m``.
     """
 
     import geopandas as gpd
+    import pandas as pd
+    import shapely
     from shapely.geometry import box
 
-    frame = gpd.read_file(resolve(spec["path"]), layer=spec["layer"]).to_crs(int(epsg))
-    frame = frame[frame.intersects(box(*extent))].copy()
-    uncoded = frame[spec["code_column"]].isna()
+    frames = []
+    covered = None
+    for number, source in enumerate(map_sources(spec), start=1):
+        frame = gpd.read_file(resolve(source["path"]), layer=source["layer"]).to_crs(int(epsg))
+        frame = frame[frame.intersects(box(*extent))].copy()
+        # The source's whole outline, coded or not and however small its units: a polygon
+        # the model leaves out is still ground this map has drawn.
+        outline = shapely.union_all(frame.geometry.to_numpy())
+        own = _source_frame(source, frame, notes, prefix=f"map {number}: " if number > 1 else "")
+        if covered is not None:
+            own = own.assign(geometry=own.geometry.difference(covered))
+            own = own[~own.geometry.is_empty]
+            notes.append(
+                f"map {number} ({Path(str(source['path'])).name}) fills "
+                f"{own.geometry.area.sum() / 1e4:,.0f} ha where no earlier map has a polygon"
+            )
+        own = _without_small_units(own, source, notes)
+        own["map_source"] = number
+        own["support_buffer_m"] = float(source.get("support_buffer_m", np.nan))
+        frames.append(own)
+        covered = outline if covered is None else shapely.union(covered, outline)
+    out = pd.concat(frames, ignore_index=True)
+    return gpd.GeoDataFrame(out, geometry="geometry", crs=frames[0].crs)  # ty: ignore[no-matching-overload]
+
+
+def _source_frame(source: dict[str, Any], frame, notes: list[str], *, prefix: str):
+    import geopandas as gpd
+
+    uncoded = frame[source["code_column"]].isna()
     if uncoded.any():
-        notes.append(f"{int(uncoded.sum())} map polygons carry no unit code and are not modelled")
+        notes.append(
+            f"{prefix}{int(uncoded.sum())} map polygons carry no unit code and are not modelled"
+        )
         frame = frame[~uncoded]
     # A "[?]" legend match stays its own code: those polygons were not confidently assigned to
     # the unit, and folding them in would lend that unit their description.
-    codes = frame[spec["code_column"]].astype(str).str.strip()
+    codes = frame[source["code_column"]].astype(str).str.strip()
 
     def age(code: str) -> str:
-        for token, term in spec["age_tokens"]:
+        for token, term in source["age_tokens"]:
             if token in code:
                 return term
         return ""
@@ -52,24 +121,54 @@ def map_frame(spec: dict[str, Any], extent, *, epsg: int, resolve, notes: list[s
         {
             "code": codes,
             "age_value": [age(code) for code in codes],
-            "lithology_description": frame[spec["name_column"]].astype(str),
+            "lithology_description": frame[source["name_column"]].astype(str),
         },
         geometry=frame.geometry.to_numpy(),
         crs=frame.crs,
     )
-    out = out[out.geometry.notna() & ~out.geometry.is_empty]
+    return out[out.geometry.notna() & ~out.geometry.is_empty]
+
+
+def _without_small_units(frame, source: dict[str, Any], notes: list[str]):
     # A unit smaller than the model can resolve cannot shape it, and the oldest unit becomes
     # the basement that fills the block's base: a few hectares of outcrop must not do that.
-    minimum = float(spec.get("minimum_unit_area_ha", 0.0)) * 1e4
-    area = out.geometry.area.groupby(out.code).sum()
+    minimum = float(source.get("minimum_unit_area_ha", 0.0)) * 1e4
+    area = frame.geometry.area.groupby(frame.code).sum()
     small = sorted(code for code, value in area.items() if value < minimum)
     if small:
         notes.append(
             "map units below the resolvable area left out of the geological model: "
             + ", ".join(f"{code} ({area[code] / 1e4:.1f} ha)" for code in small)
         )
-        out = out[~out.code.isin(small)]
-    return out
+        frame = frame[~frame.code.isin(small)]
+    return frame
+
+
+def map_reach(geology) -> np.ndarray | None:
+    """Each polygon's support buffer, or None when the map declares none."""
+
+    if "support_buffer_m" not in geology or not len(geology):
+        return None
+    reach = geology["support_buffer_m"].to_numpy(float)
+    return None if np.isnan(reach).all() else reach
+
+
+def supported_extent(geology, extent):
+    """``extent`` cut to the mapped ground and its support buffers, the only ground modelled.
+
+    Rock beyond the map's reach is reported unknown, so the models need not be built there:
+    computing them over unmapped ground only costs time.
+    """
+
+    import shapely
+
+    reach = map_reach(geology)
+    if reach is None:
+        return extent
+    mx0, my0, mx1, my1 = shapely.union_all(
+        shapely.buffer(geology.geometry.to_numpy(), reach)
+    ).bounds
+    return (max(extent[0], mx0), max(extent[1], my0), min(extent[2], mx1), min(extent[3], my1))
 
 
 def logged_unit_contacts(
@@ -148,9 +247,10 @@ def logged_unit_contacts(
     return pd.DataFrame(rows)
 
 
-def beyond_map(geology, points, reach_m: float) -> np.ndarray:
-    """Which points lie farther than ``reach_m`` from every mapped polygon.
+def beyond_map(geology, points, reach_m) -> np.ndarray:
+    """Which points lie farther than its reach from every mapped polygon.
 
+    ``reach_m`` is one distance or one per polygon (each map source's own support buffer).
     Beyond the mapped ground a geological model only extrapolates the map's units, so what
     rock is there is unknown rather than whatever the interpolation reaches.
     """
@@ -158,7 +258,8 @@ def beyond_map(geology, points, reach_m: float) -> np.ndarray:
     import shapely
 
     xy = np.asarray(points, dtype=float)
-    mapped = shapely.union_all(geology.geometry.to_numpy()).buffer(float(reach_m))
+    reach = np.broadcast_to(np.asarray(reach_m, dtype=float), (len(geology),))
+    mapped = shapely.union_all(shapely.buffer(geology.geometry.to_numpy(), reach))
     return ~shapely.contains_xy(mapped, xy[:, 0], xy[:, 1])
 
 
@@ -261,18 +362,8 @@ def geology_ensemble(
         resolve=resolve,
         notes=notes,
     )
-    reach = spec["map"].get("support_buffer_m")
-    model_extent = extent
-    if reach is not None:
-        # Rock beyond the map's reach is reported unknown, so the models need not be built
-        # there: computing them over unmapped ground only costs time.
-        mx0, my0, mx1, my1 = (float(v) for v in geology.total_bounds)
-        model_extent = (
-            max(extent[0], mx0 - float(reach)),
-            max(extent[1], my0 - float(reach)),
-            min(extent[2], mx1 + float(reach)),
-            min(extent[3], my1 + float(reach)),
-        )
+    reach = map_reach(geology)
+    model_extent = supported_extent(geology, extent)
     logs = holes.classes.rename(columns={"text": "description"})
     unit_contacts = logged_unit_contacts(
         spec.get("logged_contacts"), holes, geology, rules, terrain=terrain, blind_holes=blind
@@ -445,10 +536,11 @@ def geology_ensemble(
     target_flat = lookup(centres)
     target_classes = np.stack([classes_of(name, target_flat).astype(np.int8) for name in fields])
     if reach is not None:
-        unmapped = beyond_map(geology, centres, float(reach))
+        unmapped = beyond_map(geology, centres, reach)
         target_classes[:, unmapped] = OUTSIDE
+        buffers = " or ".join(f"{value:g}" for value in sorted(set(reach.tolist())))
         notes.append(
-            f"{float(unmapped.mean()):.0%} of the grid lies farther than {float(reach):g} m from "
+            f"{float(unmapped.mean()):.0%} of the grid lies farther than {buffers} m from "
             "the geological map; its rock class is unknown"
         )
     np.savez_compressed(

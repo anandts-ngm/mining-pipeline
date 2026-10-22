@@ -2587,27 +2587,18 @@ def _geological_model_support(
         return None
     declared = getattr(settings, "scene_geology_map", None)
     if declared is not None:
-        from mining_pipeline.core.geology.drill_ensemble import map_frame
-
         xmin, ymin, xmax, ymax = (float(v) for v in extent_xy)
-        geology = map_frame(
+        geology = drill_ensemble.map_frame(
             declared,
             (xmin - 2000.0, ymin - 2000.0, xmax + 2000.0, ymax + 2000.0),
             epsg=target_epsg,
             resolve=Path,
             notes=state.gaps,
         )
-        reach = declared.get("support_buffer_m")
-        if reach is not None and len(geology):
+        if len(geology):
             # Beyond the map's reach the model would only extrapolate its units, so it is
             # built over the mapped ground and drawn there.
-            mx0, my0, mx1, my1 = (float(v) for v in geology.total_bounds)
-            extent_xy = (
-                max(xmin, mx0 - float(reach)),
-                max(ymin, my0 - float(reach)),
-                min(xmax, mx1 + float(reach)),
-                min(ymax, my1 + float(reach)),
-            )
+            extent_xy = drill_ensemble.supported_extent(geology, (xmin, ymin, xmax, ymax))
     else:
         geology = magnetic_maps.geology_frame(atlas_context)
     if geology is None:

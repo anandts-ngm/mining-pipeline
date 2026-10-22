@@ -1258,7 +1258,11 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     else:
         found.append(resolve(extent))
     found.extend(hole_source_paths(spec, base))
-    found.append(resolve(spec["geology"]["map"]["path"]))
+    from mining_pipeline.core.geology.drill_ensemble import map_sources
+
+    found.extend(
+        resolve(source["path"]) for source in map_sources(spec["geology"]["map"], required={"path"})
+    )
     surface = spec.get("surface")
     if surface:
         from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import load_spec

@@ -74,6 +74,68 @@ def test_a_drill_specification_is_consistent(path):
         )
 
 
+#: The units of register input 13 (Nergui_undur_2026.gpkg) by code, with the class and age the
+#: F-3694 legend gives them: Q4 cover; K1dz Zuunbayan sandstone, conglomerate, clay and marl;
+#: J3-K1cc Tsagaantsav amygdaloidal basalt, andesite-basalt and their tuffs; gpJ syenite and
+#: granite to quartz porphyries; gT grey biotite granite (phase II); gP pink pegmatoid biotite
+#: granite; P1gd Gazar rhyolite and dacite lavas and tuffs; D2 shale, sandstone, siltstone,
+#: tuffaceous sandstone and limestone.
+LICENCE_MAP_UNITS = {
+    "Q₄": ("cover", (0.0, 2.58)),
+    "K₁dz": ("sedimentary", (100.5, 143.1)),
+    "J₃-K₁cc": ("volcanic", (100.5, 161.5)),
+    "γπJ": ("jurassic_intrusive", (143.1, 201.4)),
+    "γT": ("granite", (201.4, 251.902)),
+    "γP": ("granite", (251.902, 298.9)),
+    "P₁gd": ("volcanic", (274.4, 298.9)),
+    "D₂": ("sedimentary", (382.31, 393.47)),
+}
+#: Every unit code of HesegUul_Geology_MASTER_v3.gpkg and the class it has always taken.
+MASTER_MAP_UNITS = {
+    "Q_IV": "cover",
+    "Q_IV э": "cover",
+    "qδπJ": "jurassic_intrusive",
+    "qπJ": "jurassic_intrusive",
+    "βπJ": "jurassic_intrusive",
+    "γJ": "jurassic_intrusive",
+    "γP": "granite",
+    "γδT": "granodiorite",
+    "γξJ": "jurassic_intrusive",
+    "γξπJ": "jurassic_intrusive",
+    "γπJ": "jurassic_intrusive",
+    "δπJ": "jurassic_intrusive",
+    "δπJ [?]": "jurassic_intrusive",
+    "λζP1gd": "volcanic",
+}
+
+
+@pytest.mark.parametrize("name", ["nergui_undur_zuun_targeting", "nergui_undur_zn_l5_targeting"])
+def test_the_licence_map_fills_the_zuun_studies_beyond_the_master(name):
+    from mining_pipeline.core.drilling.hole_evidence import class_rules
+    from mining_pipeline.core.drilling.logged_holes import classify_map_code
+    from mining_pipeline.core.geology import chronostratigraphy
+    from mining_pipeline.core.geology.drill_ensemble import map_sources
+
+    spec = json.loads(next(path for path in SPECS if path.stem == name).read_text(encoding="utf-8"))
+    master, licence = map_sources(spec["geology"]["map"])
+    assert master["path"].endswith("HesegUul_Geology_MASTER_v3.gpkg")
+    assert licence["path"].endswith("Nergui_undur_2026.gpkg")
+    # The codes and Mongolian legend descriptions, never the English guesses beside them.
+    assert (licence["code_column"], licence["name_column"]) == (
+        "utga_code",
+        "lithology_description",
+    )
+    rules = class_rules(spec["geology"]["classes"])
+    names = [rule.name for rule in rules]
+    for code, (expected, interval) in LICENCE_MAP_UNITS.items():
+        assert names[classify_map_code(code, rules)] == expected, code
+        term = next(term for token, term in licence["age_tokens"] if token in code)
+        reading = chronostratigraphy.read_age(term)
+        assert reading is not None and reading.interval_ma == interval, code
+    for code, expected in MASTER_MAP_UNITS.items():
+        assert names[classify_map_code(code, rules)] == expected, code
+
+
 def test_the_zn_l5_target_plane_is_the_grade_continuity_plane():
     # Grade intervals report their crossing angle to the grade model's plane and designs to
     # the declared target plane; one structural reading must give both, or a hole would be

@@ -199,23 +199,26 @@ class CampaignSettings:
     #: display support only: no inversion, body or drill calculation reads it.
     scene_geology: bool = True
     #: The geological map that model is built from, declared like the drill calculation's
-    #: ``geology.map`` (path, layer, code_column, name_column, age_tokens, optionally
-    #: minimum_unit_area_ha). Without it the largest registered polygon layer with a unit-code
-    #: column is used, which can pick a coarser or less reliable map than the one intended.
-    scene_geology_map: dict | None = None
+    #: ``geology.map``: one map source (path, layer, code_column, name_column, age_tokens,
+    #: optionally minimum_unit_area_ha and support_buffer_m) or an ordered list of them, each
+    #: filling only where no earlier one has a polygon. Without it the largest registered polygon
+    #: layer with a unit-code column is used, which can pick a coarser or less reliable map than
+    #: the one intended.
+    scene_geology_map: dict | list | None = None
 
     output_profile: str = OutputProfile.ESSENTIALS
 
     def __post_init__(self):
         OutputProfile(self.output_profile)
         if self.scene_geology_map is not None:
-            missing = {"path", "layer", "code_column", "name_column", "age_tokens"} - set(
-                self.scene_geology_map
-            )
-            if missing:
+            from mining_pipeline.core.geology.drill_ensemble import map_sources
+
+            try:
+                map_sources(self.scene_geology_map)
+            except ValueError as exc:
                 raise MagneticCampaignError(
-                    f"scene_geology_map must declare {sorted(missing)}, as geology.map does"
-                )
+                    f"scene_geology_map is declared as geology.map is: {exc}"
+                ) from exc
         if self.survey_selection not in {"production_lines", "all_valid"}:
             raise MagneticCampaignError(f"Unsupported survey selection: {self.survey_selection!r}")
         if not math.isfinite(self.minimum_terrain_clearance_m) or (
