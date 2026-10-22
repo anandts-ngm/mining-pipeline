@@ -163,6 +163,35 @@ def _spec(stem):
     return json.loads(next(path for path in SPECS if path.stem == stem).read_text(encoding="utf-8"))
 
 
+#: The drill supervisor and drillers accept no hole flatter than 60 degrees below horizontal
+#: (confirmed 2026-10-21): flatter holes risk technical failure and breakage.
+SHALLOWEST_INCLINATION_DEG = 60.0
+
+
+@pytest.mark.parametrize(
+    "stem",
+    [
+        "nergui_undur_zuun_targeting",
+        pytest.param(
+            "nergui_undur_zn_l5_targeting",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="the ZN-L5 specification still searches -45 and -50 degrees; remove this "
+                "mark when it is limited to -60",
+            ),
+        ),
+    ],
+)
+def test_no_design_is_flatter_than_the_drillers_accept(stem):
+    spec = _spec(stem)
+    choices = [spec] + [
+        _with_overrides(spec, variant["overrides"])
+        for variant in spec.get("sensitivity", {}).get("variants", [])
+    ]
+    for choice in choices:
+        assert min(choice["designs"]["search"]["inclinations_deg"]) >= SHALLOWEST_INCLINATION_DEG
+
+
 def _without_basis(block):
     return {key: value for key, value in block.items() if not key.endswith("basis")}
 

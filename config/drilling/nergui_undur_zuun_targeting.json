@@ -440,7 +440,7 @@
       "core_size": "HQ",
       "collar_spacing_m": 25.0,
       "azimuth_step_deg": 10.0,
-      "inclinations_deg": [45, 50, 55, 60, 65, 70, 75, 80, 85, 90],
+      "inclinations_deg": [60, 65, 70, 75, 80, 85, 90],
       "step_m": 2.5,
       "bin_m": 10.0,
       "tail_m": 30.0,
@@ -466,7 +466,7 @@
       "sd_dip_deg_per_100m": 1.0,
       "setout_sd_m": 2.0,
       "hole_id_prefix": "ZDH",
-      "basis": "Rig: Bright Core C1300/C1800G, 45-90 deg inclination, HQ; slope at most 15 deg over 25 m; 50 m from any existing hole; 10 m logging bins with a 10% misread rate; trade-offs between target metres, information and metres drilled are swept, not fixed. The crossing penalty, one minus the sine of a design's angle to the target plane, is swept with weights 0.5, 1 and 2. Without it, ranking on true-width metres cannot tell a hole across a steep zone from one running down it."
+      "basis": "Rig: Bright Core C1300/C1800G, HQ; the shallowest inclination the drill supervisor and drillers accept is −60° (confirmed 2026-10-21), so designs range −60° to −90°. Slope at most 15 deg over 25 m; 50 m from any existing hole; 10 m logging bins with a 10% misread rate; trade-offs between target metres, information and metres drilled are swept, not fixed. The crossing penalty, one minus the sine of a design's angle to the target plane, is swept with weights 0.5, 1 and 2. Without it, ranking on true-width metres cannot tell a hole across a steep zone from one running down it."
     },
     "geometry": {
       "plane": {
