@@ -7,7 +7,9 @@ unanalysed stretch is never averaged in as zero. Intervals with invalid depths, 
 or an overlap with another interval of the same hole are withheld rather than guessed at.
 
 Readings taken at points down the core (field pXRF) have no interval of their own; each is given
-the stretch of core it stands for by :func:`point_supports` before it is composited.
+the stretch of core it stands for by :func:`point_supports` before it is composited. An interval
+or reading recorded below the bottom of its hole is named by :func:`beyond_recorded_depth` so
+that it can be set aside rather than composited.
 """
 
 from __future__ import annotations
@@ -18,7 +20,59 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["composites", "point_supports"]
+__all__ = ["beyond_recorded_depth", "composites", "point_supports"]
+
+
+def beyond_recorded_depth(
+    intervals,
+    depths,
+    *,
+    hole_column: str = "hole_id",
+    from_column: str = "from_m",
+    to_column: str = "to_m",
+    point_column: str | None = None,
+):
+    """Why each row lies below the bottom of its hole, or an empty string where it does not.
+
+    ``depths`` maps a hole to its recorded depth. An interval that starts or ends below it
+    cannot be where its record says (a transcription error in either), so it must not be
+    composited. A row with a value in ``point_column`` is a point reading and is judged by that
+    depth alone: the stretch of core it is later given reaches halfway to its neighbours and is
+    not part of the record. Holes without a recorded depth, and depths that are not numbers,
+    are not judged here.
+    """
+
+    import pandas as pd
+
+    frame = pd.DataFrame(intervals)
+    if frame.empty:
+        return pd.Series("", index=frame.index, dtype=object)
+
+    def numbers(column):
+        if column is None or column not in frame:
+            return pd.Series(np.nan, index=frame.index)
+        return pd.to_numeric(frame[column], errors="coerce")
+
+    bottom = frame[hole_column].map(lambda hole: depths.get(hole, np.nan)).astype(float)
+    start, end, point = numbers(from_column), numbers(to_column), numbers(point_column)
+    reasons = pd.Series("", index=frame.index, dtype=object)
+    for index in frame.index:
+        limit = bottom[index]
+        if not math.isfinite(limit):
+            continue
+        if math.isfinite(point[index]):
+            if point[index] > limit:
+                reasons[index] = (
+                    f"read at {point[index]:g} m, below the hole's recorded depth of {limit:g} m"
+                )
+            continue
+        where = "starts" if start[index] > limit else "ends" if end[index] > limit else ""
+        if where:
+            reasons[index] = (
+                f"{start[index]:g}-{end[index]:g} m {where} below the hole's recorded depth "
+                f"of {limit:g} m"
+            )
+    return reasons
 
 
 def point_supports(depths, *, maximum_spacing_m: float) -> tuple[np.ndarray, np.ndarray]:

@@ -56,7 +56,8 @@ def test_a_dense_re_read_and_sparse_readings_tile_the_core_and_keep_their_limits
     rows = hole_evidence._core_pxrf_analyses(
         [_recent()], resolve=Path, notes=[], sample_depth=sample_depth
     )
-    table = pd.DataFrame(rows).sort_values(["from_m", "to_m"])
+    table = hole_evidence.point_supported(pd.DataFrame(rows), {"ZHDH2601": 1.0})
+    table = table.sort_values(["from_m", "to_m"])
     # Each stretch begins where the one above ends: nothing overlaps, so nothing is withheld.
     assert table.from_m.iloc[1:].tolist() == pytest.approx(table.to_m.iloc[:-1].tolist())
     # The top reading reaches as far up as it reaches down, to halfway to 66.8 m.
@@ -69,6 +70,26 @@ def test_a_dense_re_read_and_sparse_readings_tile_the_core_and_keep_their_limits
     )
     censored = table[table.censored]
     assert censored.value.tolist() == [0.0] and censored.detection_limit.tolist() == [0.04]
+
+
+def test_a_reading_below_the_bottom_of_the_hole_is_set_aside_before_the_core_is_shared(
+    monkeypatch,
+):
+    from mining_pipeline.core.drilling.drillholes import beyond_recorded_depth
+
+    exports = {"sparse.csv": _export([66.0, 67.0, 68.0, 69.0, 69.8]), "dense.csv": _export([])}
+    monkeypatch.setattr(pxrf_readers, "read_vanta_export", lambda path, **_: exports[path.name])
+    rows = pd.DataFrame(
+        hole_evidence._core_pxrf_analyses(
+            [_recent()], resolve=Path, notes=[], sample_depth=sample_depth
+        )
+    )
+    reasons = beyond_recorded_depth(rows, {"ZHDH2601": 69.0}, point_column="depth_m")
+    assert reasons.tolist()[:4] == [""] * 4
+    assert reasons.iloc[4] == "read at 69.8 m, below the hole's recorded depth of 69 m"
+    table = hole_evidence.point_supported(rows[reasons.eq("")], {"ZHDH2601": 1.0})
+    # The last kept reading reaches as far down as it reaches up, not halfway to 69.8 m.
+    assert table.to_m.max() == pytest.approx(69.5)
 
 
 def test_a_specification_still_giving_one_support_per_reading_is_refused(monkeypatch):

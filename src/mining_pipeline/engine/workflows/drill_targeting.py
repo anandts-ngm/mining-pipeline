@@ -185,6 +185,7 @@ def prepare_holes(ctx: Context) -> HoleEvidence:
     holes.holes.to_csv(out / "Holes.csv", index=False)
     holes.classes.to_csv(out / "Logged_Classes.csv", index=False)
     holes.analyses.to_csv(out / "Analyses.csv", index=False)
+    holes.set_aside.to_csv(out / "Analyses_QC.csv", index=False)
     holes.composites.to_csv(out / "Composites.csv", index=False)
     _json(out / "Holes_Summary.json", {**holes.summary, "notes": ctx.notes})
     return holes
@@ -1220,7 +1221,10 @@ def hole_source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     historical = spec["holes"]["historical"]
     found = [resolve(historical["register_workbook"])]
     found.extend(resolve(item["path"]) for item in historical["map_positions"])
-    found.append(resolve(historical["field_controls"]["path"]))
+    controls = historical["field_controls"]
+    found.extend(
+        resolve(item["path"]) for item in ([controls] if isinstance(controls, dict) else controls)
+    )
     for recent in spec["holes"].get("recent", []):
         found.append(resolve(recent["collar_workbook"]))
         if recent.get("geology_log"):

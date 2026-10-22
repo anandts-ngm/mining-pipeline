@@ -1,10 +1,12 @@
 """Drilled evidence for target modelling: aligned collars, classified logs and composites.
 
-The adapter reads the declared historical register, its map positions and field controls,
-and any recent holes, and returns them in one canonical form: each hole as a
-:class:`HolePosition` with its uncertainty, every logged interval with its class, and the
-composited analyses with their reliability. What is read and how it is weighted is declared in
-the specification; nothing here names a project.
+The adapter reads the declared historical register, its map positions and the field-located
+collars of its ordered collar sources, and any recent holes, and returns them in one canonical
+form: each hole as a :class:`HolePosition` with its uncertainty and the source that placed it,
+every logged interval with its class, and the composited analyses with their reliability. An
+analysed interval that lies below the bottom of its hole is set aside before compositing and
+listed with the reason. What is read and how it is weighted is declared in the specification;
+nothing here names a project.
 """
 
 from __future__ import annotations
@@ -28,14 +30,173 @@ from mining_pipeline.core.drilling.positions import HolePosition, control_matche
 from mining_pipeline.core.drilling.trajectories import DeviationModel
 
 __all__ = [
+    "CollarSource",
     "CorePXRFSource",
     "HoleEvidence",
     "class_rules",
+    "collar_sources",
     "core_pxrf_sources",
     "method_precedence",
     "preferred_analyses",
     "read_hole_evidence",
 ]
+
+#: ``position_source`` of a historical hole no collar source located.
+CORRECTED_MAP_POSITION = "corrected map position"
+
+
+@dataclass(frozen=True)
+class CollarSource:
+    """One declared layer of field-located historical collars.
+
+    A row whose ``name_column`` matches ``name_pattern`` locates the hole the pattern's first
+    group numbers. Its accuracy is the row's ``accuracy_column`` or, for a layer that records
+    none, the declared ``accuracy_m``. ``excluded`` names holes (by hole id) this source must
+    not place, each with the reason; such a hole falls through to the next source or, failing
+    that, to its corrected map position.
+    """
+
+    label: str
+    path: Any
+    layer: str | None
+    name_column: str
+    name_pattern: str
+    accuracy_column: str | None
+    accuracy_m: float | None
+    excluded: dict[str, str]
+
+
+_COLLAR_SOURCE_KEYS = {
+    "label",
+    "path",
+    "layer",
+    "name_column",
+    "name_pattern",
+    "accuracy_column",
+    "accuracy_m",
+    "exclude",
+    "basis",
+}
+
+
+def collar_sources(historical: dict[str, Any]) -> list[CollarSource]:
+    """The ``field_controls`` of a historical block as ordered collar sources.
+
+    ``field_controls`` is one source or a list of them, in order of authority: the first source
+    that locates a hole places it. Each source takes ``path``, ``name_pattern``, either
+    ``accuracy_column`` or ``accuracy_m``, and optionally ``layer``, ``name_column`` (default
+    ``name``), ``label`` (default the file and layer), ``exclude`` (hole id to reason) and
+    ``basis``.
+    """
+
+    declared = historical["field_controls"]
+    entries = [declared] if isinstance(declared, dict) else list(declared)
+    if not entries:
+        raise ValueError("holes.historical.field_controls names no collar source")
+    sources = []
+    for entry in entries:
+        unknown = set(entry) - _COLLAR_SOURCE_KEYS
+        if unknown or not {"path", "name_pattern"} <= set(entry):
+            raise ValueError(
+                f"a collar source takes path, name_pattern and {sorted(_COLLAR_SOURCE_KEYS)}; "
+                f"got {sorted(entry)}"
+            )
+        if ("accuracy_column" in entry) == ("accuracy_m" in entry):
+            raise ValueError(
+                f"collar source {entry['path']}: declare either accuracy_column or accuracy_m"
+            )
+        accuracy = entry.get("accuracy_m")
+        if accuracy is not None and not (math.isfinite(float(accuracy)) and float(accuracy) >= 0):
+            raise ValueError(f"collar source {entry['path']}: accuracy_m must be a length")
+        excluded = {
+            str(hole): str(reason).strip() for hole, reason in entry.get("exclude", {}).items()
+        }
+        if any(not reason for reason in excluded.values()):
+            raise ValueError(f"collar source {entry['path']}: every exclusion needs its reason")
+        layer = entry.get("layer")
+        label = entry.get("label") or Path(entry["path"]).name + (f":{layer}" if layer else "")
+        sources.append(
+            CollarSource(
+                label=str(label),
+                path=entry["path"],
+                layer=layer,
+                name_column=str(entry.get("name_column", "name")),
+                name_pattern=str(entry["name_pattern"]),
+                accuracy_column=entry.get("accuracy_column"),
+                accuracy_m=None if accuracy is None else float(accuracy),
+                excluded=excluded,
+            )
+        )
+    labels = [source.label for source in sources]
+    if len(set(labels)) != len(labels):
+        raise ValueError(f"collar sources need distinct labels; got {labels}")
+    return sources
+
+
+def _field_fixes(
+    sources: Sequence[CollarSource],
+    *,
+    read: Callable[[CollarSource], Any],
+    prefix: str,
+    map_positions: dict[str, tuple[float, float]],
+) -> tuple[dict[str, tuple[float, float, float]], dict[str, str], list[dict[str, Any]]]:
+    """Each located hole's fix from the first source that locates it.
+
+    Returns the fixes (``hole -> (easting, northing, accuracy)``), the label of the source that
+    placed each hole, and a record per source of the holes it placed, the holes an earlier
+    source had already placed and the holes it was told not to place.
+    """
+
+    fixes: dict[str, tuple[float, float, float]] = {}
+    placed_by: dict[str, str] = {}
+    records = []
+    for source in sources:
+        frame = read(source)
+        located, placed, superseded, excluded = set(), [], [], set()
+        for row in frame.to_dict("records"):
+            matched = re.fullmatch(
+                source.name_pattern, str(row.get(source.name_column, "")).strip()
+            )
+            if not matched:
+                continue
+            hole = f"{prefix}{int(matched.group(1))}"
+            if hole in source.excluded:
+                excluded.add(hole)
+                continue
+            accuracy = _number(
+                source.accuracy_m
+                if source.accuracy_column is None
+                else row.get(source.accuracy_column)
+            )
+            if hole not in map_positions or not math.isfinite(accuracy):
+                continue
+            if hole in located:
+                raise ValueError(f"collar source {source.label} locates {hole} more than once")
+            located.add(hole)
+            if hole in fixes:
+                superseded.append(hole)
+                continue
+            fixes[hole] = (float(row["geometry"].x), float(row["geometry"].y), accuracy)
+            placed_by[hole] = source.label
+            placed.append(hole)
+        # An exclusion that matches nothing would silently do nothing, most likely because the
+        # hole id is mistyped, so it stops the read instead.
+        unmatched = sorted(set(source.excluded) - excluded)
+        if unmatched:
+            raise ValueError(
+                f"collar source {source.label} excludes {unmatched}, which it does not locate"
+            )
+        records.append(
+            {
+                "source": source.label,
+                "path": str(source.path),
+                "layer": source.layer,
+                "placed": sorted(placed),
+                "superseded": sorted(superseded),
+                "excluded": {hole: source.excluded[hole] for hole in sorted(excluded)},
+            }
+        )
+    return fixes, placed_by, records
 
 
 @dataclass(frozen=True)
@@ -105,6 +266,10 @@ class HoleEvidence:
     share of the analysed length below detection and ``censored_bound`` that share times the
     limits, so the composite's true value lies between ``value`` and ``value + censored_bound``
     (unbounded above where a limit was not recorded).
+
+    ``set_aside`` lists, one row per sample, the analysed intervals left out of ``analyses``
+    before compositing, with the ``reason``: an interval that starts or ends below its hole's
+    recorded depth cannot lie where its record says.
     """
 
     records: list[dict[str, Any]]
@@ -114,6 +279,7 @@ class HoleEvidence:
     composites: pd.DataFrame
     rules: tuple[ClassRule, ...]
     summary: dict[str, Any] = field(default_factory=dict)
+    set_aside: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     def positions(self) -> dict[str, HolePosition]:
         return {record["position"].hole_id: record["position"] for record in self.records}
@@ -200,7 +366,7 @@ def read_hole_evidence(
 
     import geopandas as gpd
 
-    from mining_pipeline.core.drilling.drillholes import composites
+    from mining_pipeline.core.drilling.drillholes import beyond_recorded_depth, composites
     from mining_pipeline.core.drilling.normalization import read_register
     from mining_pipeline.core.drilling.register_readers import (
         hole_number,
@@ -241,25 +407,26 @@ def read_hole_evidence(
                 if math.isfinite(depth) and depth > 0:
                     map_depths[hole] = depth
 
-    controls_spec = historical["field_controls"]
-    placemarks = gpd.read_file(resolve(controls_spec["path"]), layer=controls_spec["layer"]).to_crs(
-        epsg
+    field_positions, placed_by, source_records = _field_fixes(
+        collar_sources(historical),
+        read=lambda source: gpd.read_file(resolve(source.path), layer=source.layer).to_crs(epsg),
+        prefix=prefix,
+        map_positions=map_positions,
     )
-    pattern = controls_spec["name_pattern"]
-    field_positions: dict[str, tuple[float, float, float]] = {}
-    for row in placemarks.to_dict("records"):
-        matched = re.fullmatch(pattern, str(row.get("name", "")).strip())
-        if not matched:
-            continue
-        accuracy = pd.to_numeric(row.get(controls_spec["accuracy_column"]), errors="coerce")
-        hole = f"{prefix}{int(matched.group(1))}"
-        if hole in map_positions and pd.notna(accuracy):
-            field_positions[hole] = (
-                float(row["geometry"].x),
-                float(row["geometry"].y),
-                float(accuracy),
-            )
-    paired = sorted(field_positions)
+    # A hole whose own map position is known to be wrong still stands at its field fix, but
+    # its map-to-field offset measures that one error rather than the map's georeference, so it
+    # is left out of the correction every other hole's map position receives.
+    not_controls = {
+        str(hole): str(reason).strip()
+        for hole, reason in historical.get("correction_exclusions", {}).items()
+    }
+    unlocated = sorted(set(not_controls) - set(field_positions))
+    if unlocated or any(not reason for reason in not_controls.values()):
+        raise ValueError(
+            "holes.historical.correction_exclusions names field-located holes, each with its "
+            f"reason; {unlocated or 'a reason is empty'}"
+        )
+    paired = sorted(set(field_positions) - set(not_controls))
     correction = fit_planar_correction(
         np.array([map_positions[h] for h in paired]),
         np.array([field_positions[h][:2] for h in paired]),
@@ -275,6 +442,7 @@ def read_hole_evidence(
         field_positions,
         correction,
         identification_sd_m=float(historical["identification_sd_m"]),
+        sources=placed_by,
     )
     # Evidence is taken from the whole analysis grid, including ground just outside the
     # licence; only proposed collars are confined to the licence.
@@ -325,6 +493,8 @@ def read_hole_evidence(
                 "map_easting": map_positions[hole][0],
                 "map_northing": map_positions[hole][1],
                 "field_controlled": hole in field_positions,
+                "position_source": placed_by.get(hole, CORRECTED_MAP_POSITION),
+                "correction_control": hole in paired,
                 "length_m": length,
                 "position_basis": position.basis,
             }
@@ -364,6 +534,7 @@ def read_hole_evidence(
                 "northing": position.northing,
                 "sd_easting_m": position.sd_easting_m,
                 "sd_northing_m": position.sd_northing_m,
+                "position_source": f"{Path(recent['collar_workbook']).name}:{recent['collar_sheet']}",
                 "length_m": length,
                 "position_basis": position.basis,
             }
@@ -413,9 +584,24 @@ def read_hole_evidence(
 
     analysis = historical["analyses"]
     precedence = method_precedence(analysis)
-    analyses = pd.DataFrame(
+    readings = pd.DataFrame(
         _historical_analyses(samples[samples.hole_id.isin(included)], analysis)
         + _core_pxrf_analyses(records, resolve=resolve, notes=notes, sample_depth=sample_depth)
+    )
+    lengths = {record["position"].hole_id: record["position"].length_m for record in records}
+    reasons = beyond_recorded_depth(
+        readings, lengths, point_column="depth_m" if "depth_m" in readings else None
+    )
+    set_aside = _set_aside_samples(readings[reasons.ne("")], reasons, lengths)
+    # Point readings are given the core they stand for only once those below the bottom of the
+    # hole are gone, so no kept reading reaches halfway towards one that cannot be there.
+    analyses = point_supported(
+        readings[reasons.eq("")].reset_index(drop=True),
+        {
+            record["spec"]["hole_id"]: float(record["spec"]["pxrf_maximum_spacing_m"])
+            for record in records
+            if record.get("spec", {}).get("core_pxrf")
+        },
     )
     preferred = preferred_analyses(analyses[analyses.reliability > 0], precedence)
     analyses = analyses.assign(composited=analyses.index.isin(preferred.index))
@@ -447,12 +633,14 @@ def read_hole_evidence(
             "parameters": correction.parameters,
             "controls": correction.controls,
             "control_holes": paired,
+            "excluded_controls": not_controls,
             "residual_rms_m": correction.residual_rms_m,
             "prediction_sd_m": correction.prediction_sd_m,
             "loo_rms_m": correction.loo_rms_m,
             "alternative": {"model": alternative.model, "loo_rms_m": alternative.loo_rms_m},
-            "basis": "field GPS fixes of historical holes against their digitised map positions",
+            "basis": "field fixes of historical holes against their digitised map positions",
         },
+        "collar_sources": source_records,
         "holes": len(holes),
         "historical_holes": int((holes.role == "historical").sum()),
         "logged_intervals": len(classes),
@@ -460,6 +648,8 @@ def read_hole_evidence(
         "analyses": len(analyses),
         "withheld_analyses": int(analyses.flagged.sum()) if len(analyses) else 0,
         "superseded_analyses": int(len(analyses[analyses.reliability > 0]) - len(preferred)),
+        "set_aside_analyses": int(reasons.ne("").sum()),
+        "set_aside_samples": len(set_aside),
         "composites": len(composited),
     }
     return HoleEvidence(
@@ -470,7 +660,69 @@ def read_hole_evidence(
         composites=composited,
         rules=tuple(rules),
         summary=summary,
+        set_aside=set_aside,
     )
+
+
+#: Columns of :attr:`HoleEvidence.set_aside`, one row per sample interval left out.
+SET_ASIDE_COLUMNS = [
+    "hole_id",
+    "source",
+    "sample_id",
+    "from_m",
+    "to_m",
+    "depth_m",
+    "hole_length_m",
+    "elements",
+    "analyses",
+    "reason",
+]
+
+
+def _set_aside_samples(rows: pd.DataFrame, reasons: pd.Series, lengths) -> pd.DataFrame:
+    """One row per sample interval set aside: its id, interval, hole depth, elements and reason."""
+
+    if rows.empty:
+        return pd.DataFrame(columns=SET_ASIDE_COLUMNS)
+    rows = rows.assign(
+        reason=reasons.loc[rows.index],
+        depth_m=rows.get("depth_m", np.nan),
+        sample_id=rows["sample_id"].astype(str),
+    )
+    keys = ["hole_id", "source", "sample_id", "from_m", "to_m", "depth_m", "reason"]
+    table = (
+        rows.groupby(keys, dropna=False, sort=False)
+        .agg(
+            elements=("element", lambda values: ", ".join(dict.fromkeys(values))),
+            analyses=("element", "size"),
+        )
+        .reset_index()
+    )
+    table["hole_length_m"] = table.hole_id.map(lengths)
+    return table[SET_ASIDE_COLUMNS]
+
+
+def point_supported(analyses: pd.DataFrame, spacing_by_hole: dict[str, float]) -> pd.DataFrame:
+    """Point readings given the stretch of core each stands for; interval rows unchanged.
+
+    A row with a ``depth_m`` is a point reading. Within each hole and element it reaches
+    halfway to its neighbouring readings, whichever file they come from, and no farther than
+    the hole's declared widest reading spacing (:func:`~.drillholes.point_supports`).
+    """
+
+    from mining_pipeline.core.drilling.drillholes import point_supports
+
+    if analyses.empty or "depth_m" not in analyses:
+        return analyses
+    analyses = analyses.copy()
+    points = analyses[analyses.depth_m.notna()]
+    for (hole, _element), block in points.groupby(["hole_id", "element"], sort=False):
+        starts, ends = point_supports(
+            block.depth_m.to_numpy(float), maximum_spacing_m=spacing_by_hole[str(hole)]
+        )
+        analyses.loc[block.index, "from_m"] = starts
+        analyses.loc[block.index, "to_m"] = ends
+    return analyses
 
 
 def _historical_analyses(samples: pd.DataFrame, analysis: dict[str, Any]) -> list[dict]:
@@ -538,12 +790,11 @@ def _historical_analyses(samples: pd.DataFrame, analysis: dict[str, Any]) -> lis
 def _core_pxrf_analyses(records, *, resolve, notes, sample_depth) -> list[dict]:
     """Recent core screening readings at the depth written in each sample ID.
 
-    Each reading stands for the core halfway to its neighbouring readings of the same hole and
-    element, whichever file they come from (:func:`point_supports`), so files read at different
-    spacings and re-reads of the same core tile the hole instead of overlapping.
+    The readings are points (``depth_m``); :func:`point_supported` later gives each the core it
+    stands for, so files read at different spacings and re-reads of the same core tile the
+    hole instead of overlapping.
     """
 
-    from mining_pipeline.core.drilling.drillholes import point_supports
     from mining_pipeline.core.geochemistry.pxrf_readers import PXRFError, read_vanta_export
 
     rows = []
@@ -557,7 +808,6 @@ def _core_pxrf_analyses(records, *, resolve, notes, sample_depth) -> list[dict]:
                 "widest spacing at which the core was read; each reading now stands for the core "
                 "halfway to its neighbours"
             )
-        spacing = float(recent["pxrf_maximum_spacing_m"])
         hole_rows: list[dict] = []
         for source in core_pxrf_sources(recent):
             path = source.path
@@ -637,12 +887,5 @@ def _core_pxrf_analyses(records, *, resolve, notes, sample_depth) -> list[dict]:
                             "detection_limit": limit * factor if censored else float("nan"),
                         }
                     )
-        for element in dict.fromkeys(row["element"] for row in hole_rows):
-            chosen_rows = [row for row in hole_rows if row["element"] == element]
-            starts, ends = point_supports(
-                [row["depth_m"] for row in chosen_rows], maximum_spacing_m=spacing
-            )
-            for row, start, end in zip(chosen_rows, starts, ends, strict=True):
-                row["from_m"], row["to_m"] = float(start), float(end)
         rows.extend(hole_rows)
     return rows

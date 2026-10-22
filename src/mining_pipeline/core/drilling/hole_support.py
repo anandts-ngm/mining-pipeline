@@ -219,6 +219,7 @@ def read_drill_holes(
                 "field_controlled": bool(row.get("field_controlled", False))
                 if historical
                 else False,
+                "position_source": str(row.get("position_source", "")),
                 "map_easting": map_e,
                 "map_northing": map_n,
                 "map_shift_m": math.hypot(position.easting - map_e, position.northing - map_n),

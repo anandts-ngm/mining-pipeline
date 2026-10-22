@@ -56,28 +56,32 @@ def control_matched_positions(
     correction: PlanarCorrection,
     *,
     identification_sd_m: float,
+    sources: dict[str, str] | None = None,
 ) -> dict[str, tuple[float, float, float, float, str]]:
     """Best collar estimate per hole: the field fix where there is one, else the corrected map.
 
     ``field_positions`` maps a hole to ``(easting, northing, stated accuracy)``. A field fix is
     trusted to its stated accuracy combined with ``identification_sd_m``, the chance the point
     marks the hole site rather than its exact casing. Any other hole takes the map position
-    corrected by ``correction`` with its leave-one-out scatter per axis.
+    corrected by ``correction`` with its leave-one-out scatter per axis. ``sources`` names, per
+    hole, the collar source its fix came from, and the basis says so.
 
     Returns ``hole -> (easting, northing, sd_easting, sd_northing, basis)``.
     """
 
+    sources = sources or {}
     out = {}
     for hole, (x, y) in map_positions.items():
         if hole in field_positions:
             fx, fy, accuracy = field_positions[hole]
             sd = math.hypot(float(accuracy), identification_sd_m)
+            origin = f" from {sources[hole]}" if hole in sources else ""
             out[hole] = (
                 float(fx),
                 float(fy),
                 sd,
                 sd,
-                f"field GPS fix ({float(accuracy):g} m stated accuracy, "
+                f"field GPS fix{origin} ({float(accuracy):g} m stated accuracy, "
                 f"{identification_sd_m:g} m site identification)",
             )
             continue
