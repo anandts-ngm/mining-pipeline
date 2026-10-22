@@ -159,15 +159,20 @@ def test_the_zn_l5_study_reads_the_master_map_alone():
         assert names[classify_map_code(code, rules)] == expected, code
 
 
-def test_the_zn_l5_target_plane_is_the_grade_continuity_plane():
+def _spec(stem):
+    return json.loads(next(path for path in SPECS if path.stem == stem).read_text(encoding="utf-8"))
+
+
+def _without_basis(block):
+    return {key: value for key, value in block.items() if not key.endswith("basis")}
+
+
+@pytest.mark.parametrize("stem", ["nergui_undur_zn_l5_targeting", "nergui_undur_zuun_targeting"])
+def test_a_zuun_target_plane_is_the_grade_continuity_plane(stem):
     # Grade intervals report their crossing angle to the grade model's plane and designs to
     # the declared target plane; one structural reading must give both, or a hole would be
     # ranked on one angle and reported on another.
-    spec = json.loads(
-        next(path for path in SPECS if path.stem == "nergui_undur_zn_l5_targeting").read_text(
-            encoding="utf-8"
-        )
-    )
+    spec = _spec(stem)
     plane = spec["designs"]["geometry"]["plane"]
     orientation = spec["grade_model"]["anisotropy"]
     assert plane["dip_azimuth_deg"] == orientation["dip_azimuth_deg"]
@@ -180,3 +185,45 @@ def test_the_zn_l5_target_plane_is_the_grade_continuity_plane():
         if "geophysics.ip.member_doi" in variant["overrides"]
     )
     assert switched == ["base_judged", "member_sensitivity"]
+
+
+def test_the_whole_zuun_study_reads_the_inputs_and_method_of_the_zn_l5_study():
+    import re
+
+    spec, l5 = _spec("nergui_undur_zuun_targeting"), _spec("nergui_undur_zn_l5_targeting")
+    geophysics = spec["geophysics"]
+    # One run per line under the IP standard with both pair fits at the target misfit: ZN-L5's
+    # run is the corridor study's own, the other eight lines were re-inverted on 21 October.
+    runs = sorted(
+        run
+        for pattern in geophysics["ip"]["section_models"]
+        for run in re.findall(r"/zuun-ip-l(\d)-(\d{8})/", pattern)
+    )
+    assert runs == [(str(line), "20261020" if line == 5 else "20261021") for line in range(1, 10)]
+    assert l5["geophysics"]["ip"]["section_models"][0] in geophysics["ip"]["section_models"]
+    # The r5 magnetics from the copies with the corrected DOI, read exactly as the corridor
+    # study reads them: every model carries its own DOI, so none borrows the scalar one.
+    assert geophysics["magnetics"]["models"] == l5["geophysics"]["magnetics"]["models"]
+    assert all(
+        "r5_sensitivity_doi_20261019" in item["pattern"] and "doi_from_replace" not in item
+        for item in geophysics["magnetics"]["models"]
+    )
+    # The sealed body inventory relates targets to bodies within two grid cells.
+    inventory = geophysics["body_inventory"]
+    assert "/zuun-body-inventory-20261022-r2/" in inventory["path"]
+    assert inventory["reach_m"] == 2 * spec["grid"]["cell_m"]
+    # Drilled grades enter through the grade model alone, by the corridor study's method.
+    assert spec["targets"]["sources"]["downhole"]["groups"] == {}
+    assert _without_basis(spec["targets"]["sources"]["grade_model"]) == _without_basis(
+        l5["targets"]["sources"]["grade_model"]
+    )
+
+    def method(grade):
+        blocks = {name: _without_basis(grade[name]) for name in ("anisotropy", "variogram")}
+        return _without_basis(grade) | blocks
+
+    assert method(spec["grade_model"]) == method(l5["grade_model"])
+    assert set(spec["grade_model"]["sources"]) == {"historical analysis", "2026 core pXRF"}
+    assert spec["grade_model"]["variogram"]["fit"] is True
+    variants = {variant["name"] for variant in spec["sensitivity"]["variants"]}
+    assert {"grade_across_plane_60m", "realisation_planes"} <= variants

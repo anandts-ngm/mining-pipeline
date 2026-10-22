@@ -42,7 +42,8 @@
         "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/00. Pre-Drill Planning & Readiness/NU26_ZamtHundii_planned_trench_drill.gpkg",
         "layer": "field_placemarks_2026",
         "name_pattern": "C(\\d+)",
-        "accuracy_column": "accuracy_m"
+        "accuracy_column": "accuracy_m",
+        "basis": "The 2026 field placemarks of found historical collars correct the map positions. DH-3694-27 (C27) therefore sits at its 2026-09-08 placemark, 685130.0/5452388.9. The owner chose that position on 2026-10-19 (0.10 Historical_Collar_Position_Decisions_2026-10-19.csv), and it agrees with the register grid and the 1984 map to within 15 m. The point labelled C27 in the 2026-10-13 collar survey lies 192 m to the north-east. It is an unidentified, probably recent, drill site, so it is not used as C27; designs keep clear of it as a context hole (designs.context_holes)."
       },
       "correction_model": "translation",
       "identification_sd_m": 5.0,
@@ -306,29 +307,36 @@
   "geophysics": {
     "ip": {
       "section_models": [
-        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l1/nergui_undur/zuun/work/runs/zuun-ip-l1-20261012/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
-        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l2/nergui_undur/zuun/work/runs/zuun-ip-l2-20261012/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
-        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l3-huber/nergui_undur/zuun/work/runs/zuun-ip-l3-huber-20261012/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
-        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l4/nergui_undur/zuun/work/runs/zuun-ip-l4-20261012/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
-        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l5-huber/nergui_undur/zuun/work/runs/zuun-ip-l5-huber-20261012/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
-        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l6/nergui_undur/zuun/work/runs/zuun-ip-l6-20261012/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
-        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l7/nergui_undur/zuun/work/runs/zuun-ip-l7-20261012/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
-        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l8/nergui_undur/zuun/work/runs/zuun-ip-l8-20261012/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
-        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l9/nergui_undur/zuun/work/runs/zuun-ip-l9-20261012/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet"
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l1-20261021/nergui_undur/zuun/work/runs/zuun-ip-l1-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l2-20261021/nergui_undur/zuun/work/runs/zuun-ip-l2-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l3-20261021/nergui_undur/zuun/work/runs/zuun-ip-l3-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l4-20261021/nergui_undur/zuun/work/runs/zuun-ip-l4-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l5-20261020/nergui_undur/zuun/work/runs/zuun-ip-l5-20261020/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l6-20261021/nergui_undur/zuun/work/runs/zuun-ip-l6-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l7-20261021/nergui_undur/zuun/work/runs/zuun-ip-l7-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l8-20261021/nergui_undur/zuun/work/runs/zuun-ip-l8-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l9-20261021/nergui_undur/zuun/work/runs/zuun-ip-l9-20261021/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet"
       ],
       "lateral_support_m": 50.0,
       "doi_threshold": 0.4,
-      "basis": "A 2.5-D section is a statement about ground beneath its own line; it supports cells within one electrode spacing (50 m) of the line and nothing between lines. Cells whose DC or IP reference-model DOI exceeds 0.4 are reference-dependent and unsupported. One run per line; ZN-L3 and ZN-L5 use the robust (Huber) reruns because their least-squares fits stalled at NRMS 1.4-1.8 with the regularisation driven to zero, the signature of a few inconsistent readings rather than of the ground."
+      "member_doi": "base_judged_ip",
+      "member_doi_basis": "Every member is judged by the base model's chargeability reference-pair DOI (doi_ip_index) alone, as in the ZN-L5 study. A member contributes only its chargeability, and on every Zuun line the conductivity pair calls much of the ground unconstrained that the chargeability pair resolves. On the nine production models the IP pair constrains 0.26-0.58 of the core at 0-50 m, 0.13-0.43 at 50-100 m, 0.05-0.27 at 100-150 m and 0.03-0.12 at 150-200 m; the eight usable DC pairs constrain 0.19-0.35, 0.02-0.15, 0-0.07 and 0-0.03. The sensitivity DOI constrains 0.74-0.94 of the top 50 m and only 0.01-0.09 of 50-100 m on eight lines; ZN-L3's reaches deeper (0.64 at 50-100 m, 0.42 at 100-150 m for chargeability). A pole-pole array with separations up to the 450-500 m these runs record has a median depth of investigation of about 0.35 times the separation, 160-175 m (Edwards 1977), which only the IP pair approaches. ZN-L8's conductivity pair misses its target and that line's DC index is its sensitivity DOI, which this choice does not read, so ZN-L8 is judged like the other lines. The variants ip_member_sensitivity_doi and ip_base_judged_doi show the answer under the members' own sensitivity DOI and under both pair indices.",
+      "basis": "A 2.5-D section is a statement about the ground beneath its own line. It supports cells within one electrode spacing (50 m) of the line and nothing between lines. Each line is the run of the IP standard of 2026-10-19 with both reference-pair fits converged at the target misfit (Huber loss, the negative full-scale and 1 mV minimum-primary exclusions, the corrected reference-model DOI, a sensitivity DOI on every model and a nine-member sensitivity ensemble): ZN-L5 is run zuun-ip-l5-20261020, the ZN-L5 study's line, and ZN-L1 to ZN-L4 and ZN-L6 to ZN-L9 are runs zuun-ip-l<N>-20261021. Every base fit reaches its target; the Huber objective's NRMS for DC and IP is 0.83 and 0.59 on ZN-L1, 0.98 and 0.84 on ZN-L2, 0.99 and 0.92 on ZN-L3, 0.93 and 0.98 on ZN-L4, 0.96 and 0.75 on ZN-L5, 0.90 and 0.78 on ZN-L6, 0.80 and 0.81 on ZN-L7, 1.19 and 0.71 on ZN-L8 and 0.94 and 0.40 on ZN-L9. The chargeability pair is usable on all nine lines, its two fits ending at NRMS 0.96-1.05. The conductivity pair is usable on eight; ZN-L8's is refused because no trade-off brought its converged fit to the target (both fits end at NRMS 1.09), and four of its nine ensemble members (the three at 0.75 times the assumed error and one at half the regularisation length) miss their fit, so it contributes five members. Every other line contributes all nine. ZN-L3's record keeps it diagnostic only because its station geometry is ambiguous at chainages -150 and -100 m; the section reader does not read that flag, so ZN-L3 is used as it was before. Each ensemble member is judged by the DOI member_doi names (member_doi_basis). A cell whose index exceeds 0.4 is not constrained by the data and gives no support."
     },
     "magnetics": {
       "models": [
-        {"pattern": "C:/MINING_PIPELINE_WORK/nergui_undur/zuun/work/runs/zuun-mag-whole-20261014-r5/phases/11/scientific/inversion/*/*_Scalar_Susceptibility_Model_v01.vtu", "quantity": "susceptibility_si", "kind": "scalar", "sensitivity_field": "sensitivity"},
-        {"pattern": "C:/MINING_PIPELINE_WORK/nergui_undur/zuun/work/runs/zuun-mag-whole-20261014-r5/phases/11/scientific/inversion/*/*_MVI_Sparse_Spherical_Model_v01.vtu", "quantity": "magnetization_amplitude_si", "kind": "mvi", "sensitivity_field": "sensitivity", "doi_from_replace": ["MVI_Sparse_Spherical_Model", "Scalar_Susceptibility_Model"]}
+        {"pattern": "C:/MINING_PIPELINE_WORK/nergui_undur/r5_sensitivity_doi_20261019/inversion/*/*_Scalar_Susceptibility_Model_v01.vtu", "quantity": "susceptibility_si", "kind": "scalar", "sensitivity_field": "sensitivity"},
+        {"pattern": "C:/MINING_PIPELINE_WORK/nergui_undur/r5_sensitivity_doi_20261019/inversion/*/*_MVI_Sparse_Spherical_Model_v01.vtu", "quantity": "magnetization_amplitude_si", "kind": "mvi", "sensitivity_field": "sensitivity"}
       ],
       "maximum_depth_m": 400.0,
       "doi_threshold": 0.2,
       "sensitivity_percentile": 25.0,
-      "basis": "Oldenburg and Li reference-model DOI at the 0.2 convention; cells below the 25th sensitivity percentile are what the regularisation, not the data, decided. MVI has no DOI of its own, so the scalar DOI of the same block is applied to it. Run zuun-mag-whole-20261014-r5 covers every Zuun MagArrow flight inside the licence (the earlier runs were clipped to a hand-drawn northern polygon and lost more than half the readings) and its walking block is inverted on GEDTM30 read in metres. Both scopes are members of one magnetics source; where the walking block overlaps the airborne model, the walking block's finer model keeps the cell."
+      "basis": "The models of run zuun-mag-whole-20261014-r5, which covers every Zuun MagArrow flight inside the licence (the earlier runs were clipped to a hand-drawn northern polygon and lost more than half the readings) and inverts its walking block on GEDTM30 read in metres. They are read from copies that carry a corrected depth of investigation (r5 itself is untouched; the method and checksums are in r5_sensitivity_doi_record.json beside the copies, made by derive_r5_sensitivity_doi.py). The reference-model DOI r5 wrote came from the faulty pair code, so each copy instead carries the sensitivity DOI that today's code would judge it by: how strongly the readings see each cell, cut at the calibrated 37.5 % log-percent point of the cells 0-400 m below the block's coverage, read at the 0.2 threshold. It also stands in the doi_index field, and every scalar and MVI model and ensemble member has its own, so no vector model borrows the scalar DOI. The airborne block's DOI is exact, because every r5 reading carried the same 2 nT uncertainty and the cut does not change when all uncertainties scale together; the walking block's (2.0-2.6 nT) is a close approximation. Under the airborne block's coverage the data constrain 99.8 % of the top 50 m, 86 % of 50-100 m, 8 % of 100-150 m and nothing deeper (scalar model; the MVI model 100, 85, 6 and 0 %); under the walking block 100, 92, 3 and 0 %. Cells below the 25th percentile of the sensitivity are also left unsupported. Both scopes are members of one magnetics source, and where the walking block overlaps the airborne model, the walking block's finer model keeps the cell."
+    },
+    "body_inventory": {
+      "path": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/body-inventory-zuun-20261021/nergui_undur/zuun/work/runs/zuun-body-inventory-20261022-r2/phases/11/scientific",
+      "reach_m": 50.0,
+      "basis": "Sealed body inventory zuun-body-inventory-20261022-r2 (r5 magnetics with the corrected DOI, the nine Zuun IP lines of 20-21 October 2026). Target_Bodies.csv lists the bodies each target region contains or lies within 50 m of, two 25 m grid cells; it relates targets to bodies and adds no evidence to them."
     }
   },
   "structure": {
@@ -349,6 +357,38 @@
     "attitude_tolerance_m": 5.0,
     "minimum_half_width_m": 12.5,
     "basis": "Crushed, brecciated, cataclastic and mylonitic zones are where the Cu-Mo-Ag was found (half of the composites in them reach the follow-up level against about a twelfth elsewhere). Holes give the zones from their logged descriptions; the 1980s trenches K-18 to K-29 give them from the digitized interval tables, placed along centre-lines fitted to the survey pegs, about 1.2 m deep (header trench depths 0.75-1.68 m). A trench zone takes the attitude of a confidently drawn fault within 5 m of it; zones cut by unoriented core borrow attitudes from the population of confidently drawn faults. Zones narrower than a model cell are widened to half a 25 m cell. A zone's thickness across each sampled plane is its observed span projected on the plane's normal, so metres logged down a hole oblique to a fault are not taken for its thickness. Hole spans of up to 10 m are the crushed zone itself (the 2026 log and the short historical entries name the zone); longer historical entries describe a rock unit with crushing somewhere in it, so the crushed part's position and length inside the span are drawn per realisation."
+  },
+  "grade_model": {
+    "sources": ["historical analysis", "2026 core pXRF"],
+    "elements": {
+      "Ag": {"cutoffs": [10.0, 30.0, 60.0], "target_cutoff": 10.0},
+      "Mo": {"cutoffs": [0.01, 0.03], "target_cutoff": 0.01},
+      "Cu": {"cutoffs": [0.1, 0.3], "target_cutoff": 0.1}
+    },
+    "declustering_cell_m": 50.0,
+    "minimum_data": 10,
+    "informed_relative_variance": 0.75,
+    "informed_basis": "Far from the composites, the kriging returns the declustered distribution of the data themselves. Across Zuun silver was fire-assayed only in DH-3694-25 and DH-3694-26 (55 composites), holes assayed for silver because they were mineralised; declustered, 48 % of those composites are at or above 10 g/t, so that prior would credit any hole anywhere in Zuun with about half of its length above 10 g/t and a mean near 34 g/t. The rule the ZN-L5 study set for DH-3694-26 alone therefore holds for the whole area: a point counts as informed only where its relative variance is at most 0.75, i.e. the composites explain at least a quarter of the variance of a composite drilled there; for one nugget-free composite that is a correlation of 0.5. Elsewhere it carries no grade, no exceedance and no belief either way. On the data of 2026-10-21 this keeps Ag within about 60 m of the two silver holes' composites, Mo within about 130 m of its composites (its down-hole range is long) and Cu within about 50 m, since the limit lies above the fitted Cu and Mo nuggets (0.35-0.36). Cells within 15 m of a composite reach a relative variance of 0.21 for Ag and 0.44-0.45 for Mo and Cu. About 1,000 cells are informed for Mo, 500 for Cu and a few tens for Ag, all beside drilled holes, out of 2.4 million cells below ground: the grade model speaks only where the holes are.",
+    "anisotropy": {
+      "dip_azimuth_deg": 263.0,
+      "dip_deg": 81.0,
+      "pitch_deg": 90.0,
+      "ranges_m": [200.0, 200.0, 30.0],
+      "basis": "The plane of greatest continuity is the attitude of the structure that carries the grade. It is the principal plane of the 103 confidently drawn fault and zone-edge attitudes in the K-trenches, the population the structural source samples: dip 81 degrees towards 263, so N-S striking and steep. 83 of the 103 strike within 30 degrees of north-south, and 72 dip west. The plane holds up on two checks. Weighting each attitude for the E-W trenches it was seen in (Terzaghi, capped at 75 degrees) gives 75 towards 258, and K-18 and K-29 alone give 83 towards 272. Structures that strike along the trenches are rarely seen in them, so an E-W set cannot be excluded. The attitudes were measured in the central Zuun K-trenches (K-18 to K-29); no structural attitude has been measured elsewhere in Zuun, so the same plane is applied across the whole area as a declared assumption, the plane the ZN-L5 study uses. The major axis runs down dip (pitch 90 degrees), within 9 degrees of the vertical historical holes. Its 200 m declared range is the down-hole Cu range measured on the Zuun holes, and it is fitted where enough pairs exist. Along strike nothing is measured, so the same 200 m is declared. Across the plane the range is 30 m: the crushed and faulted zones the trenches and holes cross are 2-31 m wide (ZHTR2601 faults 2-4 m, K-18 8.4 m and K-29 30.8 m of crush), and DH-3694-26's 45 m of Ag down a vertical hole is 7-22 m thick across a plane dipping 60-81 degrees."
+    },
+    "variogram": {
+      "kind": "spherical",
+      "fit": true,
+      "nugget": 0.35,
+      "tolerance_deg": 22.5,
+      "lags_m": [20.0, 20.0, 5.0],
+      "max_distances_m": [400.0, 400.0, 60.0],
+      "minimum_pairs": 30,
+      "minimum_lags": 3,
+      "basis": "Ranges are fitted from directional variograms of the normal scores along each axis of the ellipsoid that has at least 3 lags of 30 pairs; other axes keep their declared range. The analysed holes are at least 198 m apart (the closest pairs are DTDH2602 and DTDH2603, 198 m, and DH-3694-15 and DH-3694-39, 200 m; most are 300 m or more), so only the down-dip axis, down the holes, can be fitted; along strike Cu has 436 pairs but not three lags of 30. On the data of 2026-10-21 the fits are: Cu, 194.5 m with a nugget of 0.36 over 20 holes; Mo, 587 m with a nugget of 0.35 over 20 holes, longer than the 400 m longest lag because Mo scores still rise slowly 400 m down a hole; and Ag, 29 m with no nugget, from DH-3694-25 and DH-3694-26 alone, so its range and nugget describe those two holes. The 0.35 nugget is used only when no axis can be fitted. It is the short-lag semivariance of Cu scores measured on the Zuun holes (about 0.36)."
+    },
+    "interval_probability": 0.5,
+    "basis": "Ag, Mo and Cu are kriged from the historical register analyses (Ag by fire assay only, which reaches DH-3694-25 and DH-3694-26) and the 2026 core pXRF of ZHDH2601, DTDH2602, DTDH2603 and DTDH2605, at the cutoffs the owner agreed for the ZN-L5 study: Ag 10, 30 and 60 g/t, Mo 0.01 and 0.03 %, Cu 0.1 and 0.3 %, with the follow-up levels 10 g/t, 0.01 % and 0.1 % as the target cutoffs. A pXRF Mo reading below its detection limit (about 0.04-0.07 %) enters as an interval reaching up to that limit. The limit is above the 0.01 % cutoff, so such a reading leaves the cutoff open rather than counting as barren. On the data of 2026-10-21 the Cu composites reach at most 0.11 %, so Cu is above its 0.1 % cutoff almost nowhere and mainly says where the ground is below it. Zn and Pb are not read or modelled: no cutoff has been agreed for them, and because ground counts against the target only where every modelled metal is known to be below its cutoff, a metal known only beside a few holes would take away what the drilled Cu, Mo and Ag say against the target there. The K-trenches and the 2026 trenches have channel-sample numbers but no analyses, so they cannot enter."
   },
   "targets": {
     "realisations": 512,
@@ -376,17 +416,15 @@
       },
       "surface": {"reliability": 0.4, "fit_prior_count": 20, "decay_lengths_m": [0.0, 100.0, 250.0], "basis": "Soil Cu screening; whether a surface anomaly reflects mineralisation at depth is itself uncertain, so it is carried down its column with no, short and long decay as competing assumptions."},
       "downhole": {
-        "position_draws": 32,
-        "continuity_m": [0.0, 50.0, 100.0],
-        "continuity_basis": "How far a drilled interval speaks for the ground around it is unknown here (no variogram of downhole grades can be fitted from 16 vertical holes 300-600 m apart). Stockwork Cu-Mo grade typically stays continuous over tens to about a hundred metres, so the interval alone, 50 m and 100 m are carried as equally weighted competing options.",
         "elements": {
           "Cu": {"threshold": 0.1, "width_log10": 0.25},
           "Mo": {"threshold": 0.01, "width_log10": 0.25},
           "Ag": {"threshold": 10.0, "width_log10": 0.25}
         },
-        "groups": {"historical_drilling": ["historical analysis"], "recent_core_pxrf": ["2026 core pXRF"]},
-        "basis": "Cu 0.1%, Mo 0.01% and Ag 10 g/t are the levels at which a drilled interval would be followed up; each interval takes the strongest of its metals, and its method and verification set its reliability."
+        "groups": {},
+        "basis": "Cu 0.1%, Mo 0.01% and Ag 10 g/t are the levels at which a drilled interval would be followed up; each interval takes the strongest of its metals. These levels define which historical composites count as mineralised for calibration and the hold-out, and how ZHDH2601's blind test is scored. The drilled analyses enter the targets only through the grade model, which reads both the historical analyses and the 2026 core pXRF. A downhole group reading either would let one survey corroborate itself, so there are no groups; the earlier groups, which spread each interval over 0, 50 or 100 m around its hole, are replaced by the grade model's kriged continuity. A composite whose Mo readings are below detection limits above 0.01 % stays open: it is neither at the follow-up level nor below it in the blind test."
       },
+      "grade_model": {"reliability": 0.6, "fit_prior_count": 20, "basis": "Kriged drilled grades are the most direct evidence, but their continuity away from the holes rests on a declared orientation and declared ranges, so the declared reliability is 0.6. This is about what a verified historical chemical composite carried as a downhole source (0.75 x 0.85). It is refitted on support kriged without each interval's own hole. The analysed holes lie at least 198 m apart, far beyond the 30 m across-plane range, and on the data of 2026-10-21 no composite is informed by another hole, so no interval has such support and the declared value stands."},
       "structure": {
         "reliability": 0.5,
         "attitude_sd_deg": 7.5,
@@ -416,6 +454,7 @@
       "information_samples": 256,
       "information_weights": [0.0, 0.5, 1.0, 2.0],
       "length_weights": [0.5, 1.0, 2.0],
+      "crossing_weights": [0.5, 1.0, 2.0],
       "reference_target_m": 50.0,
       "reference_length_m": 300.0,
       "top_k": 3,
@@ -427,14 +466,22 @@
       "sd_dip_deg_per_100m": 1.0,
       "setout_sd_m": 2.0,
       "hole_id_prefix": "ZDH",
-      "basis": "Rig: Bright Core C1300/C1800G, 45-90 deg inclination, HQ; slope at most 15 deg over 25 m; 50 m from any existing hole; 10 m logging bins with a 10% misread rate; trade-offs between target metres, information and metres drilled are swept, not fixed."
+      "basis": "Rig: Bright Core C1300/C1800G, 45-90 deg inclination, HQ; slope at most 15 deg over 25 m; 50 m from any existing hole; 10 m logging bins with a 10% misread rate; trade-offs between target metres, information and metres drilled are swept, not fixed. The crossing penalty, one minus the sine of a design's angle to the target plane, is swept with weights 0.5, 1 and 2. Without it, ranking on true-width metres cannot tell a hole across a steep zone from one running down it."
+    },
+    "geometry": {
+      "plane": {
+        "dip_azimuth_deg": 263.0,
+        "dip_deg": 81.0,
+        "basis": "Every target region is crossed as a steep N-S zone dipping 81 degrees towards 263, the principal plane of the confidently drawn K-trench fault and zone-edge attitudes (grade_model.anisotropy.basis), which is also the plane of the grade model's range ellipsoid. The attitudes were measured in the central Zuun K-trenches; applying them across Zuun is a declared assumption. The planes the realisations themselves make would mostly describe the survey, not the ground: IP supports only a 100 m strip along each E-W line, so a region drawn from a line is an E-W slab whose plane is the line itself, and crossing that slab would favour holes drilled across the line rather than along it. The variant realisation_planes crosses each region as the realisations shape it."
+      }
     },
     "minimum_target_depth_m": 30.0,
     "designs_per_region": 60,
     "context_holes": [
       {"hole_id": "DTDH2606", "easting": 686151.98, "northing": 5450727.71, "azimuth_deg": 110.0, "dip_deg": 60.0, "length_m": 161.4, "basis": "NUDH_COLLAR.xlsx DTDH and NU_DH collar sheets (2026-10-20 copy): drilled to 161.4 m, 2026-10-16 to 10-19, collar RL 971.2; no log or core pXRF yet; kept clear of"},
       {"hole_id": "ZHDH2602", "easting": 686280.0, "northing": 5453249.0, "azimuth_deg": 88.0, "dip_deg": 60.0, "length_m": 420.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-20 copy): started 2026-10-15 on rig C-1800 and still drilling; the shift report of 2026-10-19 (day shift) reached 287 m. Shift reports also call it ZHDH2612 and, from 2026-10-18, DTDH2602 (resolved in 0.10 Hole_ID_Alias_Decisions_2026-10-19.csv). The planned 420 m is used; collar RL not recorded; kept clear of"},
-      {"hole_id": "ZHDH2603", "easting": 684071.45, "northing": 5453270.72, "azimuth_deg": 90.55, "dip_deg": 65.0, "length_m": 350.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-20 copy): started 2026-10-19 on rig CSD-1300 at 14.4 m by the end of that day shift (shift report of 2026-10-19); the planned 350 m is used; collar RL not recorded; kept clear of"}
+      {"hole_id": "ZHDH2603", "easting": 684071.45, "northing": 5453270.72, "azimuth_deg": 90.55, "dip_deg": 65.0, "length_m": 350.0, "basis": "NUDH_COLLAR.xlsx NU_DH collar sheet (2026-10-20 copy): started 2026-10-19 on rig CSD-1300 at 14.4 m by the end of that day shift (shift report of 2026-10-19); the planned 350 m is used; collar RL not recorded; kept clear of"},
+      {"hole_id": "ODH-685297", "easting": 685297.161, "northing": 5452485.049, "azimuth_deg": 0.0, "dip_deg": 90.0, "length_m": 300.0, "basis": "Unidentified old drill site at the 2026-10-13 survey point labelled C27 and the 2026-09-12 placemark 'DH' (sump, white clay sludge, core-box fragments, strongly magnetic core), ZN-L5 station 1859, 70 m north of the line. The owner's decision of 2026-10-19 keeps it as context, not as a 1982 hole (holes.historical.field_controls.basis). Its depth and direction are unknown, so a vertical 300 m path is assumed; kept clear of"}
     ]
   },
   "holdout": {
@@ -445,7 +492,7 @@
     "position_draws": 16,
     "workers": 4,
     "bootstrap_draws": 2000,
-    "basis": "ZHDH2601 is predicted from everything except its own log and core pXRF and scored against them; each historical hole's analyses are withheld in turn and the rest of the evidence is asked to rank its mineralised intervals above its barren ones. Pooled and within-hole ROC-AUC are reported with 90% intervals from 2,000 bootstraps over holes. Four folds run side by side; each has its own generator, so the result is the same with any number."
+    "basis": "ZHDH2601 is predicted from everything except its own log and core pXRF, the grade model refitted without it, and scored against them; each historical hole's analyses are withheld in turn and the rest of the evidence is asked to rank its mineralised intervals above its barren ones. Pooled and within-hole ROC-AUC are reported with 90% intervals from 2,000 bootstraps over holes. Four folds run side by side; each has its own generator, so the result is the same with any number."
   },
   "sensitivity": {
     "variants": [
@@ -456,7 +503,11 @@
       {"name": "structure_trenches_only", "overrides": {"structure.observations": ["trenches"]}, "basis": "Only the trench crush zones: whether the logged hole zones carry the structural signal."},
       {"name": "structure_holes_only", "overrides": {"structure.observations": ["holes"]}, "basis": "Only the logged hole crush zones: whether the trenches add to them."},
       {"name": "ip_at_tested_level", "overrides": {"targets.sources.ip.reliability": 0.25}, "basis": "The IP lines reach almost none of the drilled intervals, so drilling cannot check IP's declared 0.6 and the fit keeps it. 0.25 is about what structure, the best-tested source, earns; it shows how much of the programme rests on the untested IP judgement."},
-      {"name": "declared_reliabilities", "overrides": {"targets.sources.ip.fit_prior_count": null, "targets.sources.magnetics.fit_prior_count": null, "targets.sources.surface.fit_prior_count": null, "targets.sources.structure.fit_prior_count": null}, "basis": "Every source at its declared reliability, nothing fitted, to show what the fits change."}
+      {"name": "declared_reliabilities", "overrides": {"targets.sources.ip.fit_prior_count": null, "targets.sources.magnetics.fit_prior_count": null, "targets.sources.surface.fit_prior_count": null, "targets.sources.structure.fit_prior_count": null, "targets.sources.grade_model.fit_prior_count": null}, "basis": "Every source at its declared reliability, nothing fitted, to show what the fits change."},
+      {"name": "grade_across_plane_60m", "overrides": {"grade_model.anisotropy.ranges_m": [200.0, 200.0, 60.0]}, "basis": "Grades that continue 60 m across the structure instead of 30 m. The across-plane range cannot be fitted from vertical holes this far apart, and it decides how far each hole's grades reach east and west."},
+      {"name": "realisation_planes", "overrides": {"designs.geometry.plane": null}, "basis": "Each target region crossed as the realisations shape it, with no declared plane, to show how much the ranking of designs owes to the steep N-S plane."},
+      {"name": "ip_member_sensitivity_doi", "overrides": {"geophysics.ip.member_doi": "member_sensitivity"}, "basis": "Every IP member judged by its own sensitivity DOI, the pipeline default, which supports most of the top 50 m and almost nothing below it on eight of the nine lines (geophysics.ip.member_doi_basis)."},
+      {"name": "ip_base_judged_doi", "overrides": {"geophysics.ip.member_doi": "base_judged"}, "basis": "Every IP member judged by both the chargeability and the conductivity indices of the base model's judged DOI; the conductivity pair is the stricter on every line where it is usable (geophysics.ip.member_doi_basis)."}
     ],
     "basis": "Each variant changes one declared choice, rebuilds the targets and the programme, and repeats the hold-out on the same withheld intervals, paired with the base run."
   },
@@ -464,6 +515,7 @@
     "Historical collars are map positions corrected by field-located holes; holes without a field fix carry the leave-one-out scatter of that correction as their position uncertainty.",
     "No hole in Zuun has a downhole survey; every trajectory below the collar is a random-walk distribution about its nominal direction.",
     "No laboratory assay of a 2026 Zuun sample has been returned; surface and core pXRF are screening evidence only.",
+    "The orientation of the grade continuity and of the target plane is declared from the central Zuun K-trench fault attitudes and applied across Zuun, not fitted; the E-W trenches under-sample structures striking along them.",
     "Au was never analysed in the historical Zuun holes; absence of Au values is not absence of gold."
   ]
 }
