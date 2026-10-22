@@ -371,14 +371,29 @@ def apply_base_correction(observations, base, settings: CampaignSettings):
     left = np.clip(insertion - 1, 0, len(base_time) - 1)
     right = np.clip(insertion, 0, len(base_time) - 1)
     covered = exact | (interior & ((base_time[right] - base_time[left]) <= maximum_gap))
-    interpolated = np.full(len(observations), np.nan, dtype=float)
-    interpolated[covered] = np.interp(
-        survey_time[covered], base_time, base["mag_nt"].to_numpy(float)
+    field = base["mag_nt"].to_numpy(float)
+    # A base station set up somewhere else reads a different steady field: at Nergui Undur the
+    # day medians run from 58,958 to 59,369 nT, and on 18 September two records of one day
+    # differ by 230 nT. Only the change in time is diurnal, so each record is taken about its
+    # own median, the level where its station stood; one level for every record would shift each
+    # day's readings by its station's local anomaly.
+    levels = (
+        base.groupby("base_source")["mag_nt"].transform("median").to_numpy(float)
+        if "base_source" in base
+        else np.full(len(base), float(np.median(field)))
     )
-    reference = float(np.median(base["mag_nt"]))
+    interpolated = np.full(len(observations), np.nan, dtype=float)
+    interpolated[covered] = np.interp(survey_time[covered], base_time, field)
+    variation = np.full(len(observations), np.nan, dtype=float)
+    variation[covered] = np.interp(survey_time[covered], base_time, field - levels)
+    record_levels = (
+        base.groupby("base_source")["mag_nt"].median()
+        if "base_source" in base
+        else pd.Series({"base": float(np.median(field))})
+    )
     result = observations.copy()
     result["base_mag_nt"] = interpolated
-    result["diurnal_variation_nt"] = interpolated - reference
+    result["diurnal_variation_nt"] = variation
     result["diurnal_corrected_nt"] = (
         result["platform_corrected_nt"] - result["diurnal_variation_nt"]
     )
@@ -390,7 +405,12 @@ def apply_base_correction(observations, base, settings: CampaignSettings):
         "base_cadence_s": cadence,
         "base_max_interpolation_gap_s": maximum_gap,
         "base_coverage_fraction": float(np.mean(covered)),
-        "base_reference_nt": reference,
+        "base_reference_nt": float(np.median(record_levels.to_numpy(float))),
+        "base_reference_basis": "each base record's own median, the field where its station stood",
+        "base_record_levels_nt": json.dumps(
+            {str(source): round(float(level), 2) for source, level in record_levels.items()},
+            sort_keys=True,
+        ),
         "base_noise_nt": _robust_noise(base["mag_nt"].to_numpy(float)),
         "base_source_count": len(sources.split(";")) if sources != "unspecified" else 0,
         "base_time_basis": basis,

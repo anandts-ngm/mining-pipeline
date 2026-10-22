@@ -1,4 +1,5 @@
 import hashlib
+import json
 import shutil
 from datetime import timedelta, timezone
 from pathlib import Path
@@ -232,3 +233,34 @@ def test_an_undatable_base_copy_is_set_aside_without_losing_the_dated_one(tmp_pa
     assert base.attrs["base_qc"]["base_sources_rejected"] == 1
     with pytest.raises(MagneticCampaignError, match="no dated /ID header"):
         parse_base_files((undated,))
+
+
+def test_each_base_record_is_taken_about_the_level_its_station_stood_at(tmp_path):
+    """Two days' base records from stations 300 nT apart correct only the change in time.
+
+    One level for both would shift the first day's readings up and the second day's down by
+    half the difference between the two stations' local fields.
+    """
+
+    ramp = np.linspace(0.0, 20.0, 600)
+    first = _gsm(tmp_path / "2026.09.01" / "base_a.txt", 59_000.0 + ramp, day=1)
+    second = _gsm(tmp_path / "2026.09.02" / "base_b.txt", 59_300.0 - ramp, day=2)
+    base = parse_base_files((first, second))
+    readings = pd.DataFrame(
+        {
+            "timestamp_utc": pd.to_datetime(
+                ["2026-09-01T00:05:00Z", "2026-09-02T00:05:00Z"], utc=True
+            ),
+            "platform_corrected_nt": [58_900.0, 58_900.0],
+        }
+    )
+
+    corrected, metrics = apply_base_correction(readings, base, CampaignSettings(target_epsg=32649))
+
+    # 300 s into each 600 s record the station has moved 10 nT, to its own median.
+    np.testing.assert_allclose(corrected["diurnal_variation_nt"], [0.0, 0.0], atol=0.05)
+    np.testing.assert_allclose(corrected["diurnal_corrected_nt"], 58_900.0, atol=0.05)
+    np.testing.assert_allclose(corrected["base_mag_nt"], [59_010.0, 59_290.0], atol=0.05)
+    levels = json.loads(metrics["base_record_levels_nt"])
+    assert levels == pytest.approx({"base_a.txt": 59_010.0, "base_b.txt": 59_290.0}, abs=0.05)
+    assert metrics["base_reference_nt"] == pytest.approx(59_150.0, abs=0.05)
