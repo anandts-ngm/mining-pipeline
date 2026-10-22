@@ -74,6 +74,8 @@
           "Ag": {
             "unit": "g/t",
             "requires_order_token": ["Ag(пробирный)", "Ag(г/т)"],
+            "excludes_order_token": ["Ag(спектр)"],
+            "basis": "Ag is read by fire assay only, and only for holes whose register analysis order names a fire assay or Ag in g/t. The register keeps one Ag column. DH-3694-1's order names a spectral Ag (in per cent) beside its fire assay, and that column holds the spectral result (0.00002-0.0015 %), which read as g/t would be 10,000 times too small; a hole whose order names a spectral Ag is therefore not read for Ag. DH-3694-20 names only a spectral Ag and was already left out.",
             "columns": [
               {"column": "ag_gpt", "method": "historical fire assay", "method_weight": 0.75}
             ]

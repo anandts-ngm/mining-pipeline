@@ -4,7 +4,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.drilling.hole_evidence import method_precedence, preferred_analyses
+from mining_pipeline.core.drilling.hole_evidence import (
+    _historical_analyses,
+    method_precedence,
+    preferred_analyses,
+)
 
 PRECEDENCE = ("historical chemical", "historical spectral")
 
@@ -61,3 +65,39 @@ def test_which_method_counts_must_be_declared_not_left_to_column_order():
     with pytest.raises(ValueError, match="method_precedence"):
         method_precedence(analysis)
     assert method_precedence(dict(analysis, method_precedence=list(PRECEDENCE))) == PRECEDENCE
+
+
+def test_a_per_cent_spectral_silver_cannot_enter_as_a_fire_assay_in_grams_per_tonne():
+    # DH-3694-1's register order names a spectral Ag beside a fire assay, and its one Ag column
+    # holds the spectral result in per cent; read as g/t it would be 10,000 times too small.
+    samples = pd.DataFrame(
+        {
+            "hole_id": ["DH-3694-1", "DH-3694-26"],
+            "sample_id": ["1-1", "26-1"],
+            "from_m": [0.0, 89.3],
+            "to_m": [2.0, 93.3],
+            "ag_gpt": [0.0015, 65.6],
+            "column_order": ["Mo|Cu|Pb|Ag(спектр); Au|Ag(пробирный)", "Mo|Cu|Au(г/т)|Ag(г/т)"],
+        }
+    )
+    analysis = {
+        "elements": {
+            "Ag": {
+                "unit": "g/t",
+                "requires_order_token": ["Ag(пробирный)", "Ag(г/т)"],
+                "excludes_order_token": ["Ag(спектр)"],
+                "columns": [
+                    {"column": "ag_gpt", "method": "historical fire assay", "method_weight": 0.75}
+                ],
+            }
+        },
+        "verification_tiers": {
+            "default": 0.85,
+            "checked_tokens": [],
+            "withheld_tokens": [],
+            "notes": [],
+        },
+    }
+    rows = pd.DataFrame(_historical_analyses(samples, analysis))
+    assert rows.hole_id.tolist() == ["DH-3694-26"]
+    assert rows.value.tolist() == [65.6]

@@ -486,6 +486,11 @@ def _historical_analyses(samples: pd.DataFrame, analysis: dict[str, Any]) -> lis
                 token in order for token in rule["requires_order_token"]
             ):
                 continue
+            # The register keeps one column per element. Where a hole's analysis order also names
+            # a method the rule must not read (a spectral Ag, in per cent, beside a fire assay),
+            # that one column may hold the other method's value, so the element is not read.
+            if any(token in order for token in rule.get("excludes_order_token", ())):
+                continue
             for item in columns:
                 values = pd.to_numeric(block[item["column"]], errors="coerce") * float(
                     item.get("factor", 1.0)
