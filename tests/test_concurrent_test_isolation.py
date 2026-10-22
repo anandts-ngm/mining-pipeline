@@ -73,3 +73,35 @@ def test_two_concurrent_pytest_sessions_keep_owned_temporary_roots(
     (coordination / "release-a").write_text("release", encoding="utf-8")
     first_stdout, first_stderr = first.communicate(timeout=30)
     assert first.returncode == 0, first_stdout + first_stderr
+
+
+def test_a_new_session_removes_only_the_roots_of_ended_sessions(tmp_path: Path) -> None:
+    from tests import conftest
+
+    ended = subprocess.run(
+        [sys.executable, "-c", "import os; print(os.getpid())"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    ended_pid = int(ended.stdout)
+    running = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        roots = {
+            "ended basetemp": tmp_path / f"pt{ended_pid:x}",
+            "ended short root": tmp_path / f"s{ended_pid:x}",
+            "running basetemp": tmp_path / f"pt{running.pid:x}",
+            "this session": tmp_path / f"pt{os.getpid():x}",
+            "not a session root": tmp_path / "keep-me",
+        }
+        for root in roots.values():
+            (root / "popen-gw0").mkdir(parents=True)
+        removed = conftest._prune_finished_sessions(tmp_path)
+    finally:
+        running.kill()
+        running.wait()
+
+    assert sorted(removed) == sorted([roots["ended basetemp"], roots["ended short root"]])
+    assert not roots["ended basetemp"].exists() and not roots["ended short root"].exists()
+    for name in ("running basetemp", "this session", "not a session root"):
+        assert roots[name].is_dir(), name

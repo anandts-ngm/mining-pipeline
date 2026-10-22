@@ -12,6 +12,7 @@ import _socket
 import http.client
 import json
 import os
+import re
 import shutil
 import socket
 import tempfile
@@ -127,6 +128,60 @@ def _restore_network_originals() -> None:
 
 #: Short root for every temporary tree the suite creates, pytest's own included.
 _TEST_BASE_ROOT = Path.home() / ".bkt_tests"
+#: A session's roots under _TEST_BASE_ROOT: its basetemp ``pt<pid>`` and its short-path root
+#: ``s<pid>``, keyed by the hexadecimal id of the process that made them.
+_SESSION_ROOT_NAME = re.compile(r"(?:pt|s)([0-9a-f]+)")
+
+
+def _process_running(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            # Access denied means the process exists but belongs to someone else.
+            return ctypes.get_last_error() == 5
+        try:
+            code = wintypes.DWORD()
+            kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _prune_finished_sessions(root: Path) -> list[Path]:
+    """Remove the temporary roots of pytest sessions whose process has ended.
+
+    pytest rotates its default temp root, but not an explicitly given basetemp, and each
+    session's basetemp here is its own ``pt<pid>`` so concurrent sessions cannot clear each
+    other's. Nothing else removes them, and they reached about 100 GB of the system drive.
+    A root is removed only once the process that made it is gone, so a session still running
+    beside this one keeps its trees; a reused process id only delays a removal.
+    """
+
+    removed = []
+    if not root.is_dir():
+        return removed
+    for path in root.iterdir():
+        match = _SESSION_ROOT_NAME.fullmatch(path.name)
+        if match is None or not path.is_dir():
+            continue
+        pid = int(match.group(1), 16)
+        if pid == os.getpid() or _process_running(pid):
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        removed.append(path)
+    return removed
+
 
 # Activate while conftest itself is importing, before application or test modules load.
 _install_network_denial()
@@ -146,6 +201,8 @@ def pytest_configure(config) -> None:
     global _CONFIGURE_DEPTH
     _CONFIGURE_DEPTH += 1
     _install_network_denial()
+    if not hasattr(config, "workerinput"):
+        _prune_finished_sessions(_TEST_BASE_ROOT)
     if config.option.basetemp is None:
         # Keyed by process, exactly as _SESSION_BASE is. pytest clears an explicitly given
         # basetemp when a session starts, so a fixed shared path lets two concurrent sessions
