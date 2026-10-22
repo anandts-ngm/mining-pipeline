@@ -16,6 +16,14 @@ def _wait_for(path: Path, *, timeout_seconds: float = 20.0) -> None:
     raise AssertionError(f"timed out waiting for {path.name}")
 
 
+def _signal(path: Path, text: str) -> None:
+    # The other process waits for the file to exist and then reads it, so it must never see the
+    # file before its text is in it: write it beside the target and rename it into place.
+    staged = path.with_name(path.name + ".partial")
+    staged.write_text(text, encoding="utf-8")
+    os.replace(staged, path)
+
+
 def test_two_concurrent_pytest_sessions_keep_owned_temporary_roots(
     project,
     tmp_path: Path,
@@ -27,7 +35,7 @@ def test_two_concurrent_pytest_sessions_keep_owned_temporary_roots(
         coordination = Path(coordination_value)
         owner = work / f"owner-{probe_id}.txt"
         owner.write_text(probe_id, encoding="utf-8")
-        (coordination / f"ready-{probe_id}").write_text(str(work), encoding="utf-8")
+        _signal(coordination / f"ready-{probe_id}", str(work))
         _wait_for(coordination / "ready-a")
         _wait_for(coordination / "ready-b")
         assert owner.read_text(encoding="utf-8") == probe_id
@@ -37,12 +45,13 @@ def test_two_concurrent_pytest_sessions_keep_owned_temporary_roots(
         assert owner.read_text(encoding="utf-8") == "a"
         owner.write_text("a-after-b-teardown", encoding="utf-8")
         assert owner.read_text(encoding="utf-8") == "a-after-b-teardown"
-        (coordination / "a-survived").write_text(str(owner), encoding="utf-8")
+        _signal(coordination / "a-survived", str(owner))
         _wait_for(coordination / "release-a")
         return
 
     repository = Path(__file__).resolve().parents[1]
     test_file = Path(__file__).resolve()
+    probe_test = "test_two_concurrent_pytest_sessions_keep_owned_temporary_roots"
     coordination = tmp_path / "coordination"
     coordination.mkdir()
     base_env = os.environ.copy()
@@ -52,7 +61,7 @@ def test_two_concurrent_pytest_sessions_keep_owned_temporary_roots(
     def start(probe: str) -> subprocess.Popen[str]:
         env = base_env | {"MINING_PIPELINE_CONCURRENT_PROBE_ID": probe}
         return subprocess.Popen(
-            [sys.executable, "-m", "pytest", "-q", str(test_file)],
+            [sys.executable, "-m", "pytest", "-q", f"{test_file}::{probe_test}"],
             cwd=repository,
             env=env,
             stdout=subprocess.PIPE,
@@ -66,11 +75,11 @@ def test_two_concurrent_pytest_sessions_keep_owned_temporary_roots(
     _wait_for(coordination / "ready-b")
     second_stdout, second_stderr = second.communicate(timeout=30)
     assert second.returncode == 0, second_stdout + second_stderr
-    (coordination / "b-terminated").write_text("reaped", encoding="utf-8")
+    _signal(coordination / "b-terminated", "reaped")
     _wait_for(coordination / "a-survived")
     owner = Path((coordination / "a-survived").read_text(encoding="utf-8"))
     assert owner.read_text(encoding="utf-8") == "a-after-b-teardown"
-    (coordination / "release-a").write_text("release", encoding="utf-8")
+    _signal(coordination / "release-a", "release")
     first_stdout, first_stderr = first.communicate(timeout=30)
     assert first.returncode == 0, first_stdout + first_stderr
 
