@@ -131,9 +131,17 @@ def test_level_errors_follow_the_offset_covariance_and_omega_where_unlevelled():
     assert (coefficient == 1.0).all() and set(groups) == {"A|as flown", "B|as flown", "C|as flown"}
     assert np.diag(covariance.to_numpy()) == pytest.approx(np.full(3, 0.05**2))
     assert basis.startswith("not levelled") and "68%" in basis
+    # An estimate the optimiser left just above zero, which the data cannot tell from zero, is zero.
+    stalled = {**unlevelled, "omega": 7e-8, "likelihood_ratio_omega_zero": 2e-9}
+    _, _, covariance, basis = gridding.level_errors(eu, "eu_ppm", "eu_ppm_levelled", stalled)
+    assert np.diag(covariance.to_numpy()) == pytest.approx(np.full(3, 0.05**2))
+    assert "68%" in basis
     # A quantity that is not levelled but has an estimate uses it, as a levelled one does.
     _, _, covariance, _ = gridding.level_errors(
-        eu, "eu_ppm", "eu_ppm_levelled", {**unlevelled, "omega": 0.02}
+        eu,
+        "eu_ppm",
+        "eu_ppm_levelled",
+        {**unlevelled, "omega": 0.02, "likelihood_ratio_omega_zero": 2.6},
     )
     assert np.diag(covariance.to_numpy()) == pytest.approx(np.full(3, 0.02**2))
     unknown = {"scale": "log", "applied": False, "omega": None, "omega_interval_68": None}
@@ -327,3 +335,11 @@ def test_blocks_that_share_ground_are_compared_on_it():
     k = pair["quantities"]["k_pct"]
     assert k["interval_95"][0] < 1.0 < k["interval_95"][1]
     assert abs(k["median_ratio"] - 1) < 0.05
+
+    # Resampling a single line of the first block only repeats it, so it gives no interval.
+    block = records.line_id.map(dict(zip(lines.line_id, lines.block_id, strict=True)))
+    one_line = records[block == "RAD-B01"].line_id.value_counts().index[0]
+    single = records[(block != "RAD-B01") | (records.line_id == one_line)]
+    pair = gridding.block_agreement(single, lines, SETTINGS)[0]
+    assert pair["lines"] == 1
+    assert pair["quantities"]["k_pct"]["interval_95"] is None

@@ -240,17 +240,24 @@ def fit_model(xy, values, random_variance, settings: RadiometricSettings, rng):
     }
 
 
+#: A likelihood ratio for omega = 0 below this is rounding, not evidence of flight levels (eU's
+#: omega on Artsat came out at 7e-8, with a ratio of 2e-9).
+ZERO_ESTIMATE_RATIO = 1e-6
+
+
 def as_flown_spread(entry: dict) -> tuple[float | None, str]:
     """The level uncertainty of a flight kept at its level as flown, and its basis.
 
     Omega's estimate where it is above zero, otherwise the upper end of omega's 68% interval
-    (about one sigma), since the estimate can be zero without the levels being known. The same
-    basis serves a levelled quantity and one that is not levelled. None where flight levels
-    cannot be identified.
+    (about one sigma), since the estimate can be zero without the levels being known. The
+    optimiser stops just short of a zero estimate, so an estimate whose likelihood ratio against
+    zero is below ``ZERO_ESTIMATE_RATIO`` counts as zero. The same basis serves a levelled
+    quantity and one that is not levelled. None where flight levels cannot be identified.
     """
 
     omega = entry.get("omega")
-    if omega:
+    ratio = entry.get("likelihood_ratio_omega_zero")
+    if omega and (ratio is None or ratio >= ZERO_ESTIMATE_RATIO):
         return float(omega), "omega, the fitted spread of flight levels"
     interval = entry.get("omega_interval_68") or (None, None)
     if interval[1] is None:
@@ -326,13 +333,19 @@ def _validation(xy, values, random_variance, lines_of, model, other_sigma) -> di
     }
 
 
+#: The fewest lines of the first block over which block agreement is given an interval.
+AGREEMENT_MIN_LINES = 3
+
+
 def block_agreement(records: pd.DataFrame, lines, settings: RadiometricSettings) -> list[dict]:
     """How each pair of blocks agrees on the ground they share.
 
     Each accepted record of one block is paired with the nearest accepted record of the other
     within ``block_agreement_distance_m``. Per quantity the median ratio of the first block's
     levelled value to the second's is reported with a 95% bootstrap interval over the first
-    block's lines (records along a line are not independent), and the median difference of
+    block's lines (records along a line are not independent; with fewer than
+    ``AGREEMENT_MIN_LINES`` lines there is no interval, as resampling one line only repeats it),
+    and the median difference of
     their equivalent clearances, since a height-normalisation bias would show as a ratio that
     follows it. Days flown apart are not tied by crossovers, so this is the only evidence that
     blocks flown on different days share a level.
@@ -382,7 +395,9 @@ def block_agreement(records: pd.DataFrame, lines, settings: RadiometricSettings)
                 if usable.sum() < 10:
                     continue
                 draws = []
-                for _ in range(settings.bootstrap_samples):
+                for _ in range(
+                    settings.bootstrap_samples if len(unique) >= AGREEMENT_MIN_LINES else 0
+                ):
                     pick = np.concatenate(
                         [members[line] for line in rng.choice(unique, len(unique))]
                     )
