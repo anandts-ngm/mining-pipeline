@@ -268,8 +268,8 @@ def _render(
     )
     notes = [
         *notes,
-        "Values are relative: the onboard calibration is unverified and no background, cosmic, "
-        "radon or terrain correction is applied. Height-normalised to the reference clearance.",
+        "Values are relative: calibration unverified; no background, cosmic, radon or terrain "
+        "correction; normalised to the reference clearance.",
         f"Stretch: {colour_scale.limits_basis}.",
     ]
     map_sheets.wrapped(figure, notes, x=0.71, y=0.335, width=58, bottom=0.075, size=7)

@@ -73,16 +73,19 @@ def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
     tags = {}
     for quantity, (_column, unit) in gridding.GRIDDED.items():
         entry = report["quantities"].get(levelled[quantity], {})
-        verdicts = "; ".join(
-            f"{block['block_id']} {block['verdict']}" for block in entry.get("blocks", [])
-        )
+        by_verdict: dict[str, list[str]] = {}
+        for block in entry.get("blocks", []):
+            by_verdict.setdefault(str(block["verdict"]).replace("_", " "), []).append(
+                str(block["block_id"])
+            )
+        verdicts = "; ".join(f"{verdict}: {', '.join(ids)}" for verdict, ids in by_verdict.items())
         tags[quantity] = {
             **common,
             "quantity": quantity,
             "unit": unit,
             "levelling": (
-                "levelled by flight where the block passed; records of untied flights or of "
-                f"blocks that did not pass keep their level as flown (blocks: {verdicts})"
+                f"by flight where the block passed ({verdicts}); untied flights and blocks that "
+                "did not pass keep their level as flown"
             )
             if entry.get("applied")
             else "not levelled",
