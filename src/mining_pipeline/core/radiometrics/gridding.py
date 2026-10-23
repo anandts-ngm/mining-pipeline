@@ -27,7 +27,12 @@ Each cell carries these uncertainties beside the estimate:
   ``floor_sigma``, which are separate errors; missing where ``level_sigma`` is. It is cautious: the
   variogram of values that are partly unlevelled already holds some of the level variance, and
   the level sigma adds it again. Leaving lines out measures how cautious
-  (``rms_error_over_total_sigma``).
+  (``rms_error_over_total_sigma``). It is the uncertainty of an absolute value;
+- ``anomaly_sigma``: ``kriging_sigma`` and ``level_sigma`` combined, without the floor; missing
+  where ``level_sigma`` is. The floor is one error shared by every record of a block, so it moves
+  the whole block's surface together and cancels when one place is compared with another. This
+  is the uncertainty that judges whether a place stands out from its surroundings; where it
+  dominates (eU, eTh on the 2026 Artsat survey) the total would hide anomalies the data resolve.
 The height coefficient's uncertainty and the calibration's are common to the whole survey and
 stay in the corrections ledger, not in the grids.
 
@@ -71,6 +76,7 @@ LAYERS = (
     "level_sigma",
     "floor_sigma",
     "total_sigma",
+    "anomaly_sigma",
 )
 #: The unlevelled columns ratios are formed from: a ratio needs both its values treated alike,
 #: and with one levelled and the other not it would carry the levelled one's flight offsets.
@@ -449,10 +455,13 @@ def ratios(grids: Grids) -> dict[str, dict[str, np.ndarray]]:
     """Each ratio's estimate and relative sigma, from the unlevelled grids.
 
     Both grids come from the same block at every cell (``Grids.owner``). The relative sigma
-    combines the two grids' relative kriging and floor sigmas as if independent; their level
-    sigmas are left out, because a level factor shared by a flight's quantities cancels in the
-    ratio. The onboard analysis correlates the nuclides' counting errors (on the 2026 Artsat
-    survey U with Th about -0.65 and K with U -0.41), which widens eU/eTh and eU/K beyond it.
+    combines the two grids' relative kriging sigmas as if independent, for comparing one place
+    with another as ``anomaly_sigma`` does for a quantity. The counting floors are left out: each
+    is one error shared by a block's records, so it scales the block's whole ratio surface and
+    cancels between places. The level sigmas are left out too, because a level factor shared by
+    a flight's quantities cancels in the ratio. The onboard analysis correlates the nuclides'
+    counting errors (on the 2026 Artsat survey U with Th about -0.65 and K with U -0.41), which
+    widens eU/eTh and eU/K beyond it.
     """
 
     def unlevelled(quantity: str) -> dict[str, np.ndarray]:
@@ -465,13 +474,23 @@ def ratios(grids: Grids) -> dict[str, dict[str, np.ndarray]]:
             usable = (bottom["estimate"] > 0) & (top["estimate"] > 0)
             estimate = np.where(usable, top["estimate"] / bottom["estimate"], np.nan)
             relative = np.sqrt(
-                sum(
-                    (part[layer] / part["estimate"]) ** 2
-                    for part in (top, bottom)
-                    for layer in ("kriging_sigma", "floor_sigma")
-                )
+                sum((part["kriging_sigma"] / part["estimate"]) ** 2 for part in (top, bottom))
             )
         out[name] = {"estimate": estimate, "relative_sigma": np.where(usable, relative, np.nan)}
+    return out
+
+
+def median_relative_sigmas(layers: dict[str, np.ndarray]) -> dict[str, float | None]:
+    """Each sigma layer's median share of the estimate, over the cells that have both."""
+
+    out: dict[str, float | None] = {}
+    for name, sigma in layers.items():
+        if name == "estimate":
+            continue
+        with np.errstate(divide="ignore", invalid="ignore"):
+            share = np.abs(sigma / layers["estimate"])
+        finite = share[np.isfinite(share)]
+        out[name] = float(np.median(finite)) if finite.size else None
     return out
 
 
@@ -595,6 +614,7 @@ def grid(
             target["total_sigma"][cells] = np.sqrt(
                 kriging_sigma**2 + level_sigma**2 + result.propagated["floor"] ** 2
             )
+            target["anomaly_sigma"][cells] = np.sqrt(kriging_sigma**2 + level_sigma**2)
             entry = {
                 "gridded": True,
                 "unit": unit,

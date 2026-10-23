@@ -4,7 +4,7 @@ This workflow only orchestrates. Decoding, normalization, the operator fit, reco
 quality control, height normalisation, unit conversion, survey lines and flight levelling live in
 ``core/radiometrics``; this module copies each normalized recording into the run with its
 scientific contract, writes the campaign inventory and the operator report, and hands the
-processed records, lines and crossovers to ``products``.
+processed records, lines, crossovers, grids and map sheets to ``products``.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from mining_pipeline.core.radiometrics import (
 )
 from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
 from mining_pipeline.core.radiometrics.lines import survey_lines_of
+from mining_pipeline.products.radiometric_sheets import write_map_sheets
 from mining_pipeline.products.radiometrics import (
     write_grids,
     write_lines,
@@ -85,9 +86,11 @@ def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
             )
             if entry.get("applied")
             else "not levelled",
-            "uncertainty": "total_sigma combines kriging_sigma (which holds the random counting "
-            "error, shown alone as counting_sigma), level_sigma and floor_sigma in quadrature; it "
-            "is cautious (see rms_error_over_total_sigma in the grids report)",
+            "uncertainty": "anomaly_sigma combines kriging_sigma (which holds the random counting "
+            "error, shown alone as counting_sigma) and level_sigma, and judges whether a place "
+            "stands out from others; total_sigma adds floor_sigma, one error shared by a block's "
+            "records that cancels between places, and is the uncertainty of an absolute value; "
+            "it is cautious (see rms_error_over_total_sigma in the grids report)",
             "level_sigma_basis": (
                 "offset covariance of the flights levelled together; levels kept as flown: "
                 if entry.get("applied")
@@ -108,9 +111,10 @@ def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
             "quantity": ratio,
             "unit": unit,
             "levelling": f"from the unlevelled pair ({numerator}, {denominator})",
-            "relative_sigma": "the two grids' relative kriging and floor sigmas combined as if "
-            "independent; a flight's shared level factor cancels in the ratio; the onboard "
-            "analysis correlates the nuclides",
+            "relative_sigma": "the two grids' relative kriging sigmas combined as if "
+            "independent, for comparing places; the counting floors and a flight's shared level "
+            "factor are common to a block and cancel between places; the onboard analysis "
+            "correlates the nuclides",
         }
     for name in ("eu_ppm", "eu_ppm_unlevelled", "eu_eth_ratio", "eu_k_ratio"):
         tags[name]["qualifier"] = "radon-uncorrected; context only"
@@ -358,10 +362,33 @@ def process_campaign(
     )
     tags = _grid_tags(report, settings)
     write_grids(output_dir, data_prefix, grids, target_epsg, tags)
+    agreement = gridding.block_agreement(levelled, survey, settings)
+    ratio_grids = gridding.ratios(grids) if grids.layers else {}
+    sheets: list[Path] = []
     if grids.layers:
-        write_ratio_grids(
-            output_dir, data_prefix, gridding.ratios(grids), grids.frame, target_epsg, tags
+        write_ratio_grids(output_dir, data_prefix, ratio_grids, grids.frame, target_epsg, tags)
+        sheets = write_map_sheets(
+            output_dir,
+            data_prefix,
+            grids,
+            ratio_grids,
+            boundary=boundary,
+            dem_path=dem_path,
+            epsg=target_epsg,
+            tags=tags,
+            title=f"{project_name}: drone gamma-ray spectrometry",
+            agreement=agreement,
         )
+    median_relative = {
+        quantity: gridding.median_relative_sigmas(grids.layers[quantity])
+        for quantity in gridding.GRIDDED
+        if quantity in grids.layers
+    }
+    for name, layers in ratio_grids.items():
+        finite = layers["relative_sigma"][np.isfinite(layers["relative_sigma"])]
+        median_relative[name] = {
+            "relative_sigma": float(np.median(finite)) if finite.size else None
+        }
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Grids.json",
         dump_json(
@@ -376,7 +403,11 @@ def process_campaign(
                         "epsg": target_epsg,
                     },
                     "blocks": grids.blocks,
-                    "block_agreement": gridding.block_agreement(levelled, survey, settings),
+                    "block_agreement": agreement,
+                    "median_relative_sigma": median_relative,
+                    "sigma_use": "anomaly_sigma (and a ratio's relative_sigma) judges whether a "
+                    "place stands out from others; total_sigma is the uncertainty of an "
+                    "absolute value",
                 }
             )
         ).encode("utf8"),
@@ -438,6 +469,7 @@ def process_campaign(
         else record.get("reason")
         for block, record in grids.blocks.items()
     }
+    summary["sheets"] = [path.relative_to(output_dir).as_posix() for path in sheets]
     summary["levelling"] = {
         name: {"applied": entry.get("applied"), "verdict": entry.get("verdict")}
         for name, entry in report["quantities"].items()

@@ -247,6 +247,8 @@ def test_radiometrics_operation_ingests_a_campaign(project):
     ]
     # A hovering synthetic campaign has no line records, so nothing is accepted or normalised.
     assert ingest["records"]["accepted"] == 0
+    # Nothing is gridded without line records, so no map sheet is drawn.
+    assert ingest["sheets"] == []
     levelling = json.loads(
         (output / f"{prefix}_Phase11_Radiometric_Levelling.json").read_text("utf8")
     )
