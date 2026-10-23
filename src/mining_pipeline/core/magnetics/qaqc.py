@@ -27,10 +27,12 @@ from mining_pipeline.core.magnetics.processing import (
     _true_groups,
 )
 from mining_pipeline.core.survey_lines import (
+    Track,
     assign_blanking,
     classify_line_roles,
     cluster_axial_angles,
     dominant_axis,
+    track_crossings,
 )
 
 _CROSSOVER_COLUMNS = [
@@ -912,8 +914,9 @@ def _tie_crossovers(frames, gps_frames, lines, observations, source_axes, settin
 
 
 def _crossover_profile(points):
+    """A line's readings in time order with their track, or ``None`` when it crosses nothing."""
+
     import pandas as pd
-    from shapely.geometry import LineString
 
     aliases = {
         "timestamp": "timestamp_utc",
@@ -929,27 +932,23 @@ def _crossover_profile(points):
     points = points.sort_values("timestamp_utc")
     if len(points) < 2 or points["timestamp_utc"].isna().any():
         return None
-    xy = np.column_stack((points.geometry.x, points.geometry.y))
-    if not np.isfinite(xy).all() or not np.isfinite(points["mag_nt"].to_numpy(float)).all():
+    if not np.isfinite(points["mag_nt"].to_numpy(float)).all():
         return None
-    distance = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
-    geometry = LineString(xy)
-    # A self-crossing path has more than one acquisition time at the same position.
-    if distance[-1] <= 0 or not geometry.is_simple:
+    track = Track(points.geometry.x, points.geometry.y)
+    if track.path is None:
         return None
-    return points, geometry, distance
+    return points, track
 
 
-def _interpolate_crossover(profile, position, inverse):
+def _interpolate_crossover(profile, side, position, inverse):
+    """The readings interpolated to ``position``, which lies at ``side`` along the profile."""
+
     import pandas as pd
 
-    points, geometry, distance = profile
-    along = geometry.project(position)
-    right = int(np.clip(np.searchsorted(distance, along, side="right"), 1, len(points) - 1))
-    left = right - 1
-    span = distance[right] - distance[left]
-    fraction = float((along - distance[left]) / span) if span > 0 else 0.0
-    first, second = points.iloc[left], points.iloc[right]
+    points, track = profile
+    left, fraction = side.segment, side.fraction
+    span = track.travelled[left + 1] - track.travelled[left]
+    first, second = points.iloc[left], points.iloc[left + 1]
     moment = first.timestamp_utc + (second.timestamp_utc - first.timestamp_utc) * fraction
     longitude, latitude = inverse.transform(position.x, position.y)
     row = {
@@ -987,6 +986,7 @@ def _geometric_crossovers(
     """
 
     from pyproj import Transformer
+    from shapely.geometry import Point
 
     tie_profile = _crossover_profile(tie_points)
     if tie_profile is None:
@@ -998,25 +998,16 @@ def _geometric_crossovers(
         profile = _crossover_profile(observations.loc[observations["line_id"].eq(line.line_id)])
         if profile is None:
             continue
-        intersection = profile[1].intersection(tie_profile[1])
-        positions = (
-            [intersection]
-            if intersection.geom_type == "Point"
-            else (
-                list(intersection.geoms)
-                if intersection.geom_type in {"MultiPoint", "GeometryCollection"}
-                else []
-            )
-        )
-        for position in positions:
-            if (
-                position.is_empty
-                or position.geom_type != "Point"
-                or line.geometry.distance(position) > _ON_LINE_TOLERANCE_M
-            ):
+        for crossing in track_crossings(profile[1], tie_profile[1]):
+            position = Point(crossing.x, crossing.y)
+            if line.geometry.distance(position) > _ON_LINE_TOLERANCE_M:
                 continue
-            line_point, line_span, line_weight = _interpolate_crossover(profile, position, inverse)
-            tie_point, tie_span, tie_weight = _interpolate_crossover(tie_profile, position, inverse)
+            line_point, line_span, line_weight = _interpolate_crossover(
+                profile, crossing.first, position, inverse
+            )
+            tie_point, tie_span, tie_weight = _interpolate_crossover(
+                tie_profile, crossing.second, position, inverse
+            )
             separation = abs(line_point.gps_altitude_m - tie_point.gps_altitude_m)
             if not np.isfinite(separation):
                 support = "unknown_height_comparison"

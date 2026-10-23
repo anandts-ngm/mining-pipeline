@@ -110,6 +110,121 @@ def test_blanking_follows_each_lines_spacing_and_ties_take_their_blocks():
     assert "no line spacing" in record["A"]["blanking_basis"]
 
 
+def _along_x():
+    x = np.arange(0.0, 101.0, 10.0)
+    return survey_lines.Track(x, np.zeros_like(x), 100.0 + 0.1 * x)
+
+
+def test_a_crossing_is_located_on_each_track_with_its_height_difference():
+    y = np.array([-48.0, -28.0, -8.0, 12.0, 32.0, 52.0])
+    across = survey_lines.Track(np.full(y.size, 37.0), y, np.full(y.size, 103.0))
+
+    [crossing] = survey_lines.track_crossings(_along_x(), across)
+
+    assert (crossing.x, crossing.y) == pytest.approx((37.0, 0.0))
+    first, second = crossing.first, crossing.second
+    assert (first.segment, first.nearest) == (3, 4)
+    assert first.fraction == pytest.approx(0.7) and first.position == pytest.approx(3.7)
+    assert first.distance_m == pytest.approx(3.0)
+    assert (second.segment, second.nearest) == (2, 2)
+    assert second.position == pytest.approx(2.4) and second.distance_m == pytest.approx(8.0)
+    assert crossing.height_difference_m == pytest.approx(103.7 - 103.0)
+
+    [reverse] = survey_lines.track_crossings(across, _along_x())
+    assert reverse.first == second and reverse.second == first
+    assert reverse.height_difference_m == pytest.approx(-0.7)
+
+
+def test_tracks_that_do_not_cross_or_cross_themselves_give_no_crossing():
+    y = np.linspace(-50.0, 50.0, 6)
+    assert survey_lines.track_crossings(_along_x(), survey_lines.Track(np.full(6, 150.0), y)) == []
+
+    loop = survey_lines.Track([20.0, 60.0, 40.0, 40.0], [-20.0, -20.0, -40.0, 30.0])
+    assert loop.path is None
+    assert survey_lines.track_crossings(_along_x(), loop) == []
+    still = survey_lines.Track([40.0, 40.0, 40.0], [0.0, 0.0, 0.0])
+    assert still.path is None
+    assert survey_lines.Track([1.0], [2.0]).path is None
+    assert survey_lines.Track([0.0, np.nan], [0.0, 1.0]).path is None
+
+
+def test_a_track_crossing_twice_gives_both_crossings_and_no_height_without_heights():
+    turn = survey_lines.Track([20.0, 20.0, 60.0, 60.0], [-30.0, 30.0, 30.0, -30.0])
+
+    crossings = sorted(survey_lines.track_crossings(_along_x(), turn), key=lambda item: item.x)
+
+    assert [(item.x, item.y) for item in crossings] == pytest.approx([(20.0, 0.0), (60.0, 0.0)])
+    assert [item.first.position for item in crossings] == pytest.approx([2.0, 6.0])
+    assert [item.first.distance_m for item in crossings] == pytest.approx([0.0, 0.0])
+    assert [item.second.position for item in crossings] == pytest.approx([0.5, 2.5])
+    assert [item.second.nearest for item in crossings] == [0, 2]
+    assert all(np.isnan(item.height_difference_m) for item in crossings)
+
+
+def test_a_crossing_at_a_record_takes_that_records_height_alone():
+    heights = np.full(11, np.nan)
+    heights[4] = 104.0
+    x = np.arange(0.0, 101.0, 10.0)
+    line = survey_lines.Track(x, np.zeros_like(x), heights)
+    tie = survey_lines.Track([40.0, 40.0], [-10.0, 10.0], [100.0, 102.0])
+
+    [crossing] = survey_lines.track_crossings(line, tie)
+
+    assert crossing.first.fraction in (0.0, 1.0)
+    assert crossing.first.nearest == 4 and crossing.first.distance_m == pytest.approx(0.0)
+    assert crossing.height_difference_m == pytest.approx(104.0 - 101.0)
+
+
+def test_each_tie_is_crossed_with_the_production_lines_of_its_own_block():
+    rows = []
+    for block, x0 in (("A", 0.0), ("B", 0.0)):
+        for x in (x0, x0 + 50.0):
+            rows += [
+                {"line": f"{block}{x:g}", "east": x, "north": y, "alt": 100.0, "t": y}
+                for y in np.arange(0.0, 101.0, 10.0)
+            ]
+        rows += [
+            {"line": f"{block}T", "east": e, "north": 45.0, "alt": 101.0, "t": e}
+            for e in np.arange(-25.0, 71.0, 10.0)
+        ]
+    records = pd.DataFrame(rows).sample(frac=1.0, random_state=3)
+    records.index = [f"r{index}" for index in range(len(records))]
+    lines = pd.DataFrame(
+        {
+            "line_id": ["A0", "A50", "AT", "B0", "B50", "BT"],
+            "block_id": ["A", "A", "A", "B", "B", "B"],
+            "line_role": ["production", "production", "tie"] * 2,
+        }
+    )
+
+    crossings = survey_lines.tie_crossings(
+        records,
+        lines,
+        x_column="east",
+        y_column="north",
+        z_column="alt",
+        time_column="t",
+        line_column="line",
+    )
+
+    assert sorted(zip(crossings.line_id, crossings.tie_id, strict=True)) == [
+        ("A0", "AT"),
+        ("A50", "AT"),
+        ("B0", "BT"),
+        ("B50", "BT"),
+    ]
+    np.testing.assert_allclose(crossings.y, 45.0)
+    np.testing.assert_allclose(crossings.line_position, 4.5)
+    np.testing.assert_allclose(crossings.line_distance_m, 5.0)
+    np.testing.assert_allclose(crossings.height_difference_m, -1.0)
+    first = crossings.loc[crossings.line_id.eq("A50")].iloc[0]
+    nearest = records.loc[first.line_record]
+    assert (nearest.line, nearest.north) == ("A50", 40.0)
+    # Half way between two tie records, the earlier one is the nearest.
+    assert records.loc[first.tie_record, "east"] == 45.0
+    assert first.tie_distance_m == pytest.approx(5.0)
+
+
 def test_offsets_are_unit_free_and_hold_each_network_part_to_its_mean():
     offsets = survey_lines.solve_offsets(
         ["P1", "P2", "Q1"], ["T", "T", "U"], [0.2, -0.1, 0.05], [0.01, 0.01, 0.01]

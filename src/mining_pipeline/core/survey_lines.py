@@ -4,15 +4,16 @@ A line frame is a GeoDataFrame with one row per survey line: its LineString geom
 ``azimuth_deg`` (degrees clockwise from north) and ``length_m``, the ``block_id`` of the survey
 block it belongs to and, once classified, its ``line_role`` (``production`` or ``tie``).
 Classifying roles also reads ``cross_coordinate_m``, each line's position across its block's
-axis. Nothing here reads a sensor's columns: levelling reads residual and uncertainty columns
-named by a unit suffix, so magnetic (``nt``) and gamma-ray (for example ``ln``) surveys share
-one implementation.
+axis. Nothing here reads a sensor's columns. Crossings are found from record positions alone,
+and levelling reads residual and uncertainty columns named by a unit suffix, so magnetic
+(``nt``) and gamma-ray (for example ``ln``) surveys share one implementation.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -25,6 +26,9 @@ __all__ = [
     "LEVEL_UNTIED",
     "SPACING_NEIGHBOUR_LIMIT",
     "SPACING_PIECE_M",
+    "CrossingSide",
+    "Track",
+    "TrackCrossing",
     "assign_blanking",
     "blanking_distances",
     "campaign_level_verdict",
@@ -39,6 +43,8 @@ __all__ = [
     "network_parts",
     "rms",
     "solve_offsets",
+    "tie_crossings",
+    "track_crossings",
 ]
 
 
@@ -378,6 +384,233 @@ def assign_blanking(lines, *, configured_m: float | None, floor_m: float, measur
         )
     result["blanking_distance_m"] = distance
     return result, blanking
+
+
+class Track:
+    """One track's records in acquisition order: positions in metres and, optionally, heights.
+
+    ``x`` and ``y`` are projected coordinates; ``z`` is each record's height, in a vertical
+    datum shared with the tracks it is crossed with. ``travelled`` is the distance along the
+    track to each record, and ``path`` the polyline through the records. A track crosses
+    nothing (``path`` is ``None``) when it has fewer than two records, a coordinate that is not
+    finite, no length, or a path that crosses itself. A path that crosses itself was at one
+    position at two times, so a crossing there would have no single place on the track.
+    """
+
+    def __init__(self, x, y, z=None):
+        from shapely.geometry import LineString
+
+        self.x = np.asarray(x, dtype=float)
+        self.y = np.asarray(y, dtype=float)
+        self.z = None if z is None else np.asarray(z, dtype=float)
+        if self.x.ndim != 1 or self.x.shape != self.y.shape:
+            raise ValueError("a track's x and y must be one-dimensional and of equal length")
+        if self.z is not None and self.z.shape != self.x.shape:
+            raise ValueError("a track's z must have one height per record")
+        xy = np.column_stack((self.x, self.y))
+        self.travelled = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
+        self.path = None
+        if len(xy) >= 2 and np.isfinite(xy).all() and self.travelled[-1] > 0:
+            path = LineString(xy)
+            if path.is_simple:
+                self.path = path
+
+    def _side(self, point, along: float) -> CrossingSide:
+        """Where ``point``, ``along`` metres along the track's path, lies among its records."""
+
+        right = np.searchsorted(self.travelled, along, side="right")
+        right = int(np.clip(right, 1, self.x.size - 1))
+        left = right - 1
+        span = self.travelled[right] - self.travelled[left]
+        fraction = float((along - self.travelled[left]) / span) if span > 0 else 0.0
+        nearest = left if fraction <= 0.5 else right
+        return CrossingSide(
+            segment=left,
+            fraction=fraction,
+            nearest=nearest,
+            distance_m=float(math.hypot(point.x - self.x[nearest], point.y - self.y[nearest])),
+        )
+
+    def height_at(self, side: CrossingSide) -> float:
+        """The track's height at a crossing, interpolated along the crossing's segment.
+
+        A crossing exactly at a record takes that record's height alone, so a neighbour without
+        a height does not take it away. NaN without heights.
+        """
+
+        if self.z is None:
+            return float("nan")
+        first, second = float(self.z[side.segment]), float(self.z[side.segment + 1])
+        if side.fraction == 0 or side.fraction == 1:
+            return first if side.fraction == 0 else second
+        return first + side.fraction * (second - first)
+
+
+@dataclass(frozen=True)
+class CrossingSide:
+    """Where a crossing lies on one track.
+
+    The crossing is ``fraction`` (0 to 1) of the way along the segment from record ``segment``
+    to record ``segment + 1``. ``nearest`` is the nearer of those two records (the earlier one
+    at half way) and ``distance_m`` the horizontal distance from the crossing to it.
+    """
+
+    segment: int
+    fraction: float
+    nearest: int
+    distance_m: float
+
+    @property
+    def position(self) -> float:
+        """The crossing in record units: ``segment`` plus ``fraction``."""
+
+        return self.segment + self.fraction
+
+
+@dataclass(frozen=True)
+class TrackCrossing:
+    """A point where two tracks cross, and where it lies on each of them.
+
+    ``height_difference_m`` is the first track's height less the second's at the crossing, NaN
+    unless both tracks carry heights.
+    """
+
+    x: float
+    y: float
+    first: CrossingSide
+    second: CrossingSide
+    height_difference_m: float
+
+
+def track_crossings(first: Track, second: Track) -> list[TrackCrossing]:
+    """Every point where the two tracks' record paths cross, in the order shapely gives them.
+
+    The paths are the polylines through each track's records. A stretch where they run along
+    each other is not a crossing, and a track that crosses nothing (:class:`Track`) gives none.
+    """
+
+    first_path, second_path = first.path, second.path
+    if first_path is None or second_path is None:
+        return []
+    intersection = first_path.intersection(second_path)
+    if intersection.geom_type == "Point":
+        points = [intersection]
+    elif intersection.geom_type in {"MultiPoint", "GeometryCollection"}:
+        points = list(intersection.geoms)
+    else:
+        points = []
+    crossings = []
+    for point in points:
+        if point.is_empty or point.geom_type != "Point":
+            continue
+        on_first = first._side(point, first_path.project(point))
+        on_second = second._side(point, second_path.project(point))
+        crossings.append(
+            TrackCrossing(
+                x=float(point.x),
+                y=float(point.y),
+                first=on_first,
+                second=on_second,
+                height_difference_m=first.height_at(on_first) - second.height_at(on_second),
+            )
+        )
+    return crossings
+
+
+_TIE_CROSSING_COLUMNS = [
+    "line_id",
+    "tie_id",
+    "x",
+    "y",
+    *(
+        f"{side}_{field}"
+        for side in ("line", "tie")
+        for field in ("segment", "fraction", "position", "nearest", "record", "distance_m")
+    ),
+    "height_difference_m",
+]
+
+
+def tie_crossings(
+    records,
+    lines,
+    *,
+    x_column: str,
+    y_column: str,
+    z_column: str | None = None,
+    time_column: str | None = None,
+    line_column: str = "line_id",
+):
+    """Each tie line crossed with every production line of its own block.
+
+    ``lines`` is a line frame with ``line_id``: a line whose ``line_role`` is ``tie`` is a tie
+    and every other line a production line. ``records`` holds the lines' records, each naming
+    its line's ``line_id`` in ``line_column``, at ``x_column`` and ``y_column`` and, with
+    ``z_column``, at that height. A line's records are taken in ``time_column`` order, or in
+    frame order without one.
+
+    Returns a DataFrame with one row per crossing (:func:`track_crossings`, the production
+    line first): the production ``line_id`` and the ``tie_id``, the crossing's ``x`` and
+    ``y``, and for each side (``line_``, ``tie_``) the crossing's ``segment``, ``fraction`` and
+    ``position`` among the line's ordered records, its ``nearest`` record's place in that order
+    and its index label in ``records`` (``record``), and the distance to that record
+    (``distance_m``); and ``height_difference_m``, the production line's height less the tie's.
+    """
+
+    import pandas as pd
+
+    grouped = records.groupby(line_column, sort=False)
+    tracks: dict[str, tuple[Track, pd.Index] | None] = {}
+
+    def track(line_id):
+        if line_id not in tracks:
+            try:
+                part = grouped.get_group(line_id)
+            except KeyError:
+                tracks[line_id] = None
+            else:
+                if time_column is not None:
+                    part = part.sort_values(time_column, kind="stable")
+                heights = None if z_column is None else part[z_column]
+                tracks[line_id] = (Track(part[x_column], part[y_column], heights), part.index)
+        return tracks[line_id]
+
+    def side_values(prefix, side, labels):
+        return {
+            f"{prefix}_segment": side.segment,
+            f"{prefix}_fraction": side.fraction,
+            f"{prefix}_position": side.position,
+            f"{prefix}_nearest": side.nearest,
+            f"{prefix}_record": labels[side.nearest],
+            f"{prefix}_distance_m": side.distance_m,
+        }
+
+    roles = lines["line_role"].astype(str)
+    production = lines.loc[roles.ne("tie")]
+    rows = []
+    for tie_id, block_id in zip(
+        lines.loc[roles.eq("tie"), "line_id"], lines.loc[roles.eq("tie"), "block_id"], strict=True
+    ):
+        tie = track(tie_id)
+        if tie is None:
+            continue
+        for line_id in production.loc[production["block_id"].eq(block_id), "line_id"]:
+            line = track(line_id)
+            if line is None:
+                continue
+            for crossing in track_crossings(line[0], tie[0]):
+                rows.append(
+                    {
+                        "line_id": line_id,
+                        "tie_id": tie_id,
+                        "x": crossing.x,
+                        "y": crossing.y,
+                        **side_values("line", crossing.first, line[1]),
+                        **side_values("tie", crossing.second, tie[1]),
+                        "height_difference_m": crossing.height_difference_m,
+                    }
+                )
+    return pd.DataFrame(rows, columns=_TIE_CROSSING_COLUMNS)
 
 
 def solve_offsets(first, second, residuals, uncertainties, *, sizes=None) -> dict[str, float]:
