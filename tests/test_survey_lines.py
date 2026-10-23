@@ -291,6 +291,46 @@ def test_offsets_are_unit_free_and_hold_each_network_part_to_its_mean():
     ]
 
 
+def test_offsets_with_a_prior_spread_are_the_best_linear_unbiased_prediction():
+    first, second = ["A", "A", "B", "C", "C"], ["B", "C", "D", "D", "B"]
+    residuals = np.array([0.04, -0.02, 0.05, 0.01, -0.03])
+    uncertainties = np.array([0.03, 0.05, 0.04, 0.02, 0.06])
+    spreads = {"A": 0.02, "B": 0.03, "C": 0.025, "D": 0.02}
+
+    offsets = survey_lines.solve_offsets(
+        first, second, residuals, uncertainties, prior_sigma=spreads
+    )
+
+    # Residual = (o[first] - o[second]) + error, so the offsets that remove it are minus the
+    # random effects' prediction: -(D' W D + P)^-1 D' W r.
+    members = ["A", "B", "C", "D"]
+    design = np.zeros((len(first), len(members)))
+    for row, (left, right) in enumerate(zip(first, second, strict=True)):
+        design[row, members.index(left)] += 1.0
+        design[row, members.index(right)] -= 1.0
+    weight = np.diag(1 / uncertainties**2)
+    prior = np.diag([1 / spreads[member] ** 2 for member in members])
+    expected = -np.linalg.solve(design.T @ weight @ design + prior, design.T @ weight @ residuals)
+    assert [offsets[member] for member in members] == pytest.approx(expected.tolist(), abs=1e-12)
+    # The same spread for every member may be given once.
+    common = survey_lines.solve_offsets(first, second, residuals, uncertainties, prior_sigma=0.02)
+    assert common == survey_lines.solve_offsets(
+        first, second, residuals, uncertainties, prior_sigma=dict.fromkeys(members, 0.02)
+    )
+
+
+def test_offsets_without_a_prior_spread_are_unchanged():
+    first, second = ["P1", "P2", "Q1"], ["T", "T", "U"]
+    residuals, uncertainties = [0.2, -0.1, 0.05], [0.01, 0.01, 0.01]
+
+    assert survey_lines.solve_offsets(
+        first, second, residuals, uncertainties, prior_sigma=None
+    ) == survey_lines.solve_offsets(first, second, residuals, uncertainties)
+    # Each part is held to a zero mean only without a prior.
+    exact = survey_lines.solve_offsets(["P"], ["T"], [0.2], [0.01])
+    assert exact == pytest.approx({"P": -0.1, "T": 0.1})
+
+
 def test_levelling_verdicts_in_a_log_unit_report_that_units_figures():
     crossovers = pd.DataFrame(
         {
