@@ -155,9 +155,10 @@ def analysis_records(
         _interpolate(centre + half, fix_times, _float(fixes.longitude_deg), gap),
         _interpolate(centre + half, fix_times, _float(fixes.latitude_deg), gap),
     )
-    speed = np.hypot(np.asarray(after_x) - before_x, np.asarray(after_y) - before_y) / (
-        2 * half / 1000.0
-    )
+    east = np.asarray(after_x) - np.asarray(before_x)
+    north = np.asarray(after_y) - np.asarray(before_y)
+    speed = np.hypot(east, north) / (2 * half / 1000.0)
+    heading = np.degrees(np.arctan2(east, north)) % 360.0
     valid_ranges = laser[laser.range_valid.astype(bool)]
     range_times, ranges = _float(valid_ranges.unit_time_ms), _float(valid_ranges.range_m)
     samples = (
@@ -200,6 +201,7 @@ def analysis_records(
                 centre, fix_times, _float(fixes.orthometric_height_m), gap
             ),
             "horizontal_speed_m_s": speed,
+            "heading_deg": heading,
             "along_track_m": along_track(centre, np.asarray(x), np.asarray(y)),
             "clearance_m": clearance,
             "clearance_samples": clearance_samples.astype(int),

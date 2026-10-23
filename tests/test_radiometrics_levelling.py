@@ -1,0 +1,221 @@
+"""Gamma-ray survey lines, blocks, crossovers and flight levelling on synthetic flights."""
+
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.core.radiometrics import levelling
+from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
+from mining_pipeline.core.radiometrics.lines import survey_lines_of
+
+VALUES = {
+    "k_pct": 1.5,
+    "eth_ppm": 10.0,
+    "tc_cps_at_reference": 160.0,
+    "eu_ppm": 3.0,
+}
+RELATIVE_COUNTING = {"k_pct": 0.10, "eth_ppm": 0.12, "tc_cps_at_reference": 0.04, "eu_ppm": 0.3}
+
+
+def _leg(x0, y0, x1, y1, step_m=12.0) -> pd.DataFrame:
+    count = int(round(math.hypot(x1 - x0, y1 - y0) / step_m)) + 1
+    return pd.DataFrame(
+        {
+            "x": np.linspace(x0, x1, count),
+            "y": np.linspace(y0, y1, count),
+            "heading_deg": math.degrees(math.atan2(x1 - x0, y1 - y0)) % 360,
+            "qc_speed": True,
+        }
+    )
+
+
+def _turn(x, y) -> pd.DataFrame:
+    """Three slow records between legs, which no line may take."""
+
+    return pd.DataFrame({"x": [x] * 3, "y": [y] * 3, "heading_deg": np.nan, "qc_speed": False})
+
+
+def _flight(name: str, legs, *, start_ms: float, level: float = 0.0, rng=None) -> pd.DataFrame:
+    parts = []
+    for leg in legs:
+        parts.append(_leg(*leg))
+        parts.append(_turn(leg[2], leg[3]))
+    frame = pd.concat(parts, ignore_index=True)
+    frame["recording"] = name
+    frame["export"] = name[:8]
+    frame["centre_time_ms"] = start_ms + 3000.0 * np.arange(len(frame))
+    frame["qc_position"] = True
+    frame["clearance_m"] = 30.0
+    frame["accepted"] = frame.qc_speed
+    frame["footprint_clearance_m"] = 30.0
+    frame["air_density_kg_m3"] = 0.95
+    # A smooth ground field, scaled by the flight's level, with counting noise.
+    field = 1 + 0.1 * np.sin(frame.x / 150.0) * np.cos(frame.y / 170.0)
+    for column, value in VALUES.items():
+        relative = RELATIVE_COUNTING[column]
+        noise = 1 + relative * rng.standard_normal(len(frame)) if rng is not None else 1.0
+        scale = math.exp(level) if column != "eu_ppm" else 1.0
+        frame[column] = value * field * scale * noise
+        frame[f"{column}_sigma_counting"] = value * field * scale * relative
+        frame[f"{column}_sigma_height"] = 0.0
+        frame[f"{column}_sigma"] = frame[f"{column}_sigma_counting"]
+    return frame
+
+
+def _survey(levels: dict[str, float], *, seed: int | None = 0) -> pd.DataFrame:
+    """North-south lines 40 m apart flown two to a flight, east-west ties 100 m apart flown two
+    to a flight, and a second, north-east block over the same ground with its own north-west
+    tie. Without a seed the records carry no counting noise."""
+
+    rng = np.random.default_rng(seed) if seed is not None else None
+    flights = []
+    start = 1_790_000_000_000.0
+    for index in range(10):
+        legs = [
+            (80.0 * index, 0.0, 80.0 * index, 600.0),
+            (80.0 * index + 40, 600.0, 80.0 * index + 40, 0.0),
+        ]
+        name = f"P{index:02d}"
+        flights.append(_flight(name, legs, start_ms=start, level=levels.get(name, 0.0), rng=rng))
+        start += 3_600_000
+    for index, y in enumerate((50.0, 250.0, 450.0)):
+        name = f"T{index:02d}"
+        legs = [(-20.0, y, 790.0, y), (790.0, y + 100, -20.0, y + 100)]
+        flights.append(_flight(name, legs, start_ms=start, level=levels.get(name, 0.0), rng=rng))
+        start += 3_600_000
+    north_east = [(200.0 + 40 * i, 0.0 - 40 * i, 600.0 + 40 * i, 400.0 - 40 * i) for i in range(4)]
+    flights.append(_flight("N00", north_east, start_ms=start, rng=rng))
+    start += 3_600_000
+    flights.append(_flight("N01", [(220.0, 380.0, 520.0, 80.0)], start_ms=start, rng=rng))
+    records = pd.concat(flights, ignore_index=True)
+    return records
+
+
+def test_lines_form_blocks_by_direction_before_distance():
+    records = _survey({})
+
+    lines, line_id = survey_lines_of(records, RadiometricSettings(), 32646)
+
+    roles = lines.groupby(["block_id", "line_role"]).size().to_dict()
+    # The north-east block overlaps the north-south one but is its own block with its own tie.
+    assert roles == {
+        ("RAD-B01", "production"): 20,
+        ("RAD-B01", "tie"): 6,
+        ("RAD-B02", "production"): 4,
+        ("RAD-B02", "tie"): 1,
+    }
+    assert line_id[~records.qc_speed].isna().all()
+    first = lines.iloc[0]
+    assert first.length_m == pytest.approx(600.0) and first.straightness == pytest.approx(1.0)
+    assert lines.line_id.is_unique
+
+
+def test_a_crossover_compares_window_means_on_the_log_scale():
+    levels = {"P00": 0.05, "T00": -0.02}
+    records = _survey(levels, seed=None)
+    settings = RadiometricSettings()
+    lines, line_id = survey_lines_of(records, settings, 32646)
+    records["line_id"] = line_id
+
+    table = levelling.crossover_values(records, lines, settings)
+
+    assert set(table.kind) == {"tie", "block"}
+    pair = table[(table.flight_a == "P00") & (table.flight_b == "T00")].iloc[0]
+    # Without noise only the flights' levels and the field's change across the windows remain.
+    assert pair.residual_k_ln == pytest.approx(0.07, abs=0.01)
+    assert pair.residual_eu_ppm == pytest.approx(0.0, abs=0.03)
+    # A window reaches at most halfway to the line's next crossing: the production line's next
+    # tie is 100 m (eight records) on, the tie's next production line 40 m (three records).
+    assert pair.records_a == 7 and pair.records_b == 3
+    used: set[tuple[str, int]] = set()
+    for side in ("a", "b"):
+        for line_id, position, count in zip(
+            table[f"line_{side}"].astype(str),
+            table[f"position_{side}"].to_numpy(dtype=float),
+            table[f"records_{side}"].to_numpy(dtype=int),
+            strict=True,
+        ):
+            centre, half = int(round(float(position))), (int(count) - 1) // 2
+            window = {(line_id, step) for step in range(centre - half, centre + half + 1)}
+            assert not window & used
+            used |= window
+    # Counting sigma of each mean is the records' sigmas summed in quadrature over their count.
+    relative = RELATIVE_COUNTING["k_pct"]
+    assert pair.counting_uncertainty_k_ln == pytest.approx(
+        math.hypot(relative / math.sqrt(7), relative / math.sqrt(3)), rel=0.02
+    )
+
+
+def test_flight_levels_are_found_shrunk_and_applied_only_when_they_help():
+    rng = np.random.default_rng(5)
+    flights = [f"P{index:02d}" for index in range(10)] + [f"T{index:02d}" for index in range(3)]
+    truth = dict(zip(flights, rng.normal(0.0, 0.06, len(flights)), strict=True))
+    records = _survey(truth, seed=1)
+    settings = RadiometricSettings()
+    lines, line_id = survey_lines_of(records, settings, 32646)
+    records["line_id"] = line_id
+    table = levelling.crossover_values(records, lines, settings)
+
+    report = levelling.level(table, lines, settings)
+
+    k = report["quantities"]["k"]
+    assert k["applied"] and k["likelihood_ratio_omega_zero"] > levelling.LIKELIHOOD_RATIO_5_PERCENT
+    assert k["omega_interval_95"][0] < 0.06 < k["omega_interval_95"][1]
+    assert k["held_out"]["misfit_with"] < k["held_out"]["misfit_without"]
+    assert k["misfit_after"] < k["misfit_before"]
+    fitted = np.array([k["offsets"][flight] for flight in flights])
+    true = np.array([truth[flight] for flight in flights])
+    # The offsets remove the levels, so they track minus the truth, up to a common shift.
+    assert np.corrcoef(fitted, -true)[0, 1] > 0.9
+    eu = report["quantities"]["eu"]
+    assert not eu["applied"] and eu["reason"].startswith("eU is assessed")
+    levelled = levelling.apply(records, report)
+    flight = records.recording == "P03"
+    factor = math.exp(k["offsets"]["P03"])
+    assert levelled.loc[flight, "k_pct_levelled"].to_numpy() == pytest.approx(
+        records.loc[flight, "k_pct"].to_numpy() * factor
+    )
+    assert levelled.loc[flight, "k_pct_levelled_sigma"].to_numpy() == pytest.approx(
+        records.loc[flight, "k_pct_sigma"].to_numpy() * factor
+    )
+    assert (levelled.eu_ppm_levelled == records.eu_ppm).all()
+    entry = levelling.ledger_entry(report, settings)
+    assert entry["state"].startswith("applied by flight for K")
+    assert "eU" not in entry["state"]
+
+
+def test_without_flight_levels_nothing_is_applied():
+    records = _survey({}, seed=2)
+    settings = RadiometricSettings()
+    lines, line_id = survey_lines_of(records, settings, 32646)
+    records["line_id"] = line_id
+    table = levelling.crossover_values(records, lines, settings)
+
+    report = levelling.level(table, lines, settings)
+
+    assert not any(entry["applied"] for entry in report["quantities"].values())
+    levelled = levelling.apply(records, report)
+    assert (levelled.k_pct_levelled == records.k_pct).all()
+    assert levelling.ledger_entry(report, settings)["state"] == "assessed, not applied"
+
+
+def test_the_likelihood_recovers_known_spreads():
+    rng = np.random.default_rng(11)
+    flights = [f"F{index}" for index in range(30)]
+    level = rng.normal(0.0, 0.04, len(flights))
+    first = rng.integers(0, len(flights), 800)
+    second = (first + rng.integers(1, len(flights), 800)) % len(flights)
+    counting = np.full(800, 0.04)
+    residuals = level[first] - level[second] + rng.normal(0.0, np.hypot(counting, 0.03))
+    likelihood = levelling._Likelihood(
+        residuals, counting, [flights[i] for i in first], [flights[i] for i in second]
+    )
+
+    best = likelihood.fit()
+
+    assert best.tau == pytest.approx(0.03, rel=0.3)
+    assert best.omega == pytest.approx(0.04, rel=0.3)
+    low, high = likelihood.interval("omega", best)
+    assert low < 0.04 < high and low < best.omega < high
