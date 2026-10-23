@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -234,3 +235,98 @@ def operator_tables(
             frame[sigma_column] = sigma[:, column]
         tables.append((f"recording-{index}", frame))
     return tables, weights, intercept
+
+
+#: Synthetic survey values per record before counting noise, and their relative counting sigma.
+SURVEY_VALUES = {
+    "k_pct": 1.5,
+    "eth_ppm": 10.0,
+    "tc_cps_at_reference": 160.0,
+    "eu_ppm": 3.0,
+}
+SURVEY_RELATIVE_COUNTING = {
+    "k_pct": 0.10,
+    "eth_ppm": 0.12,
+    "tc_cps_at_reference": 0.04,
+    "eu_ppm": 0.3,
+}
+
+
+def survey_leg(x0, y0, x1, y1, step_m=12.0) -> pd.DataFrame:
+    count = int(round(math.hypot(x1 - x0, y1 - y0) / step_m)) + 1
+    return pd.DataFrame(
+        {
+            "x": np.linspace(x0, x1, count),
+            "y": np.linspace(y0, y1, count),
+            "heading_deg": math.degrees(math.atan2(x1 - x0, y1 - y0)) % 360,
+            "qc_speed": True,
+        }
+    )
+
+
+def survey_turn(x, y) -> pd.DataFrame:
+    """Three slow records between legs, which no line may take."""
+
+    return pd.DataFrame({"x": [x] * 3, "y": [y] * 3, "heading_deg": np.nan, "qc_speed": False})
+
+
+def survey_flight(
+    name: str, legs, *, start_ms: float, level: float = 0.0, rng=None
+) -> pd.DataFrame:
+    parts = []
+    for leg in legs:
+        parts.append(survey_leg(*leg))
+        parts.append(survey_turn(leg[2], leg[3]))
+    frame = pd.concat(parts, ignore_index=True)
+    frame["recording"] = name
+    frame["export"] = name[:8]
+    frame["centre_time_ms"] = start_ms + 3000.0 * np.arange(len(frame))
+    frame["qc_position"] = True
+    frame["clearance_m"] = 30.0
+    frame["accepted"] = frame.qc_speed
+    frame["footprint_clearance_m"] = 30.0
+    frame["air_density_kg_m3"] = 0.95
+    # A smooth ground field, scaled by the flight's level, with counting noise.
+    field = 1 + 0.1 * np.sin(frame.x / 150.0) * np.cos(frame.y / 170.0)
+    for column, value in SURVEY_VALUES.items():
+        relative = SURVEY_RELATIVE_COUNTING[column]
+        noise = 1 + relative * rng.standard_normal(len(frame)) if rng is not None else 1.0
+        scale = math.exp(level) if column != "eu_ppm" else 1.0
+        frame[column] = value * field * scale * noise
+        frame[f"{column}_sigma_counting"] = value * field * scale * relative
+        frame[f"{column}_sigma_height"] = 0.0
+        frame[f"{column}_sigma"] = frame[f"{column}_sigma_counting"]
+    return frame
+
+
+def synthetic_survey(levels: dict[str, float], *, seed: int | None = 0) -> pd.DataFrame:
+    """North-south lines 40 m apart flown two to a flight, east-west ties 100 m apart flown two
+    to a flight, and a second, north-east block over the same ground with its own north-west
+    tie. Without a seed the records carry no counting noise."""
+
+    rng = np.random.default_rng(seed) if seed is not None else None
+    flights = []
+    start = 1_790_000_000_000.0
+    for index in range(10):
+        legs = [
+            (80.0 * index, 0.0, 80.0 * index, 600.0),
+            (80.0 * index + 40, 600.0, 80.0 * index + 40, 0.0),
+        ]
+        name = f"P{index:02d}"
+        flights.append(
+            survey_flight(name, legs, start_ms=start, level=levels.get(name, 0.0), rng=rng)
+        )
+        start += 3_600_000
+    for index, y in enumerate((50.0, 250.0, 450.0)):
+        name = f"T{index:02d}"
+        legs = [(-20.0, y, 790.0, y), (790.0, y + 100, -20.0, y + 100)]
+        flights.append(
+            survey_flight(name, legs, start_ms=start, level=levels.get(name, 0.0), rng=rng)
+        )
+        start += 3_600_000
+    north_east = [(200.0 + 40 * i, 0.0 - 40 * i, 600.0 + 40 * i, 400.0 - 40 * i) for i in range(4)]
+    flights.append(survey_flight("N00", north_east, start_ms=start, rng=rng))
+    start += 3_600_000
+    flights.append(survey_flight("N01", [(220.0, 380.0, 520.0, 80.0)], start_ms=start, rng=rng))
+    records = pd.concat(flights, ignore_index=True)
+    return records

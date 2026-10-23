@@ -11,92 +11,15 @@ from mining_pipeline.core.radiometrics import lag, levelling
 from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
 from mining_pipeline.core.radiometrics.lines import survey_lines_of
 from mining_pipeline.strict_json import dump_json, finite_or_none
-
-VALUES = {
-    "k_pct": 1.5,
-    "eth_ppm": 10.0,
-    "tc_cps_at_reference": 160.0,
-    "eu_ppm": 3.0,
-}
-RELATIVE_COUNTING = {"k_pct": 0.10, "eth_ppm": 0.12, "tc_cps_at_reference": 0.04, "eu_ppm": 0.3}
-
-
-def _leg(x0, y0, x1, y1, step_m=12.0) -> pd.DataFrame:
-    count = int(round(math.hypot(x1 - x0, y1 - y0) / step_m)) + 1
-    return pd.DataFrame(
-        {
-            "x": np.linspace(x0, x1, count),
-            "y": np.linspace(y0, y1, count),
-            "heading_deg": math.degrees(math.atan2(x1 - x0, y1 - y0)) % 360,
-            "qc_speed": True,
-        }
-    )
-
-
-def _turn(x, y) -> pd.DataFrame:
-    """Three slow records between legs, which no line may take."""
-
-    return pd.DataFrame({"x": [x] * 3, "y": [y] * 3, "heading_deg": np.nan, "qc_speed": False})
-
-
-def _flight(name: str, legs, *, start_ms: float, level: float = 0.0, rng=None) -> pd.DataFrame:
-    parts = []
-    for leg in legs:
-        parts.append(_leg(*leg))
-        parts.append(_turn(leg[2], leg[3]))
-    frame = pd.concat(parts, ignore_index=True)
-    frame["recording"] = name
-    frame["export"] = name[:8]
-    frame["centre_time_ms"] = start_ms + 3000.0 * np.arange(len(frame))
-    frame["qc_position"] = True
-    frame["clearance_m"] = 30.0
-    frame["accepted"] = frame.qc_speed
-    frame["footprint_clearance_m"] = 30.0
-    frame["air_density_kg_m3"] = 0.95
-    # A smooth ground field, scaled by the flight's level, with counting noise.
-    field = 1 + 0.1 * np.sin(frame.x / 150.0) * np.cos(frame.y / 170.0)
-    for column, value in VALUES.items():
-        relative = RELATIVE_COUNTING[column]
-        noise = 1 + relative * rng.standard_normal(len(frame)) if rng is not None else 1.0
-        scale = math.exp(level) if column != "eu_ppm" else 1.0
-        frame[column] = value * field * scale * noise
-        frame[f"{column}_sigma_counting"] = value * field * scale * relative
-        frame[f"{column}_sigma_height"] = 0.0
-        frame[f"{column}_sigma"] = frame[f"{column}_sigma_counting"]
-    return frame
-
-
-def _survey(levels: dict[str, float], *, seed: int | None = 0) -> pd.DataFrame:
-    """North-south lines 40 m apart flown two to a flight, east-west ties 100 m apart flown two
-    to a flight, and a second, north-east block over the same ground with its own north-west
-    tie. Without a seed the records carry no counting noise."""
-
-    rng = np.random.default_rng(seed) if seed is not None else None
-    flights = []
-    start = 1_790_000_000_000.0
-    for index in range(10):
-        legs = [
-            (80.0 * index, 0.0, 80.0 * index, 600.0),
-            (80.0 * index + 40, 600.0, 80.0 * index + 40, 0.0),
-        ]
-        name = f"P{index:02d}"
-        flights.append(_flight(name, legs, start_ms=start, level=levels.get(name, 0.0), rng=rng))
-        start += 3_600_000
-    for index, y in enumerate((50.0, 250.0, 450.0)):
-        name = f"T{index:02d}"
-        legs = [(-20.0, y, 790.0, y), (790.0, y + 100, -20.0, y + 100)]
-        flights.append(_flight(name, legs, start_ms=start, level=levels.get(name, 0.0), rng=rng))
-        start += 3_600_000
-    north_east = [(200.0 + 40 * i, 0.0 - 40 * i, 600.0 + 40 * i, 400.0 - 40 * i) for i in range(4)]
-    flights.append(_flight("N00", north_east, start_ms=start, rng=rng))
-    start += 3_600_000
-    flights.append(_flight("N01", [(220.0, 380.0, 520.0, 80.0)], start_ms=start, rng=rng))
-    records = pd.concat(flights, ignore_index=True)
-    return records
+from tests.helpers.radiometrics import (
+    SURVEY_RELATIVE_COUNTING,
+    survey_flight,
+    synthetic_survey,
+)
 
 
 def test_lines_form_blocks_by_direction_before_distance():
-    records = _survey({})
+    records = synthetic_survey({})
 
     lines, line_id = survey_lines_of(records, RadiometricSettings(), 32646)
 
@@ -116,7 +39,7 @@ def test_lines_form_blocks_by_direction_before_distance():
 
 def test_a_crossover_compares_window_means_on_the_log_scale():
     levels = {"P00": 0.05, "T00": -0.02}
-    records = _survey(levels, seed=None)
+    records = synthetic_survey(levels, seed=None)
     settings = RadiometricSettings()
     lines, line_id = survey_lines_of(records, settings, 32646)
     records["line_id"] = line_id
@@ -144,7 +67,7 @@ def test_a_crossover_compares_window_means_on_the_log_scale():
             assert not window & used
             used |= window
     # Counting sigma of each mean is the records' sigmas summed in quadrature over their count.
-    relative = RELATIVE_COUNTING["k_pct"]
+    relative = SURVEY_RELATIVE_COUNTING["k_pct"]
     assert pair.counting_uncertainty_k_ln == pytest.approx(
         math.hypot(relative / math.sqrt(7), relative / math.sqrt(3)), rel=0.02
     )
@@ -154,7 +77,7 @@ def test_flight_levels_are_found_shrunk_and_applied_only_when_they_help():
     rng = np.random.default_rng(5)
     flights = [f"P{index:02d}" for index in range(10)] + [f"T{index:02d}" for index in range(3)]
     truth = dict(zip(flights, rng.normal(0.0, 0.06, len(flights)), strict=True))
-    records = _survey(truth, seed=1)
+    records = synthetic_survey(truth, seed=1)
     settings = RadiometricSettings()
     lines, line_id = survey_lines_of(records, settings, 32646)
     records["line_id"] = line_id
@@ -194,7 +117,7 @@ def test_flight_levels_are_found_shrunk_and_applied_only_when_they_help():
 
 
 def test_without_flight_levels_nothing_is_applied():
-    records = _survey({}, seed=2)
+    records = synthetic_survey({}, seed=2)
     settings = RadiometricSettings()
     lines, line_id = survey_lines_of(records, settings, 32646)
     records["line_id"] = line_id
@@ -230,7 +153,7 @@ def test_the_likelihood_recovers_known_spreads():
 
 @pytest.mark.parametrize("true_lag_s", [-1.0, 0.5])
 def test_the_lag_test_finds_a_known_lag_on_lines_flown_both_ways(true_lag_s):
-    records = _survey({}, seed=None)
+    records = synthetic_survey({}, seed=None)
     settings = RadiometricSettings(bootstrap_samples=50)
     lines, line_id = survey_lines_of(records, settings, 32646)
     records["line_id"] = line_id
@@ -257,7 +180,7 @@ def test_the_lag_test_finds_a_known_lag_on_lines_flown_both_ways(true_lag_s):
 
 def test_flight_levels_are_unknown_when_no_crossover_joins_two_flights():
     # One recording flies every line and tie, so every crossover lies within one flight.
-    records = _survey({}, seed=3).assign(recording="ONE")
+    records = synthetic_survey({}, seed=3).assign(recording="ONE")
     settings = RadiometricSettings()
     lines, line_id = survey_lines_of(records, settings, 32646)
     records["line_id"] = line_id
@@ -283,10 +206,10 @@ def test_a_block_no_flight_mostly_flies_keeps_its_own_verdict():
             (80.0 * index, 0.0, 80.0 * index, 600.0),
             (80.0 * index + 40, 600.0, 80.0 * index + 40, 0.0),
         ]
-        flights.append(_flight(f"P{index:02d}", legs, start_ms=start, rng=rng))
+        flights.append(survey_flight(f"P{index:02d}", legs, start_ms=start, rng=rng))
         start += 3_600_000
     flights.append(
-        _flight(
+        survey_flight(
             "T00",
             [(-20.0, 50.0, 330.0, 50.0), (330.0, 450.0, -20.0, 450.0)],
             start_ms=start,
@@ -299,10 +222,10 @@ def test_a_block_no_flight_mostly_flies_keeps_its_own_verdict():
     for index in range(4):
         x = 600.0 + 60.0 * index
         flights.append(
-            _flight(f"P{index:02d}", [(x, 0.0, x + 300.0, 300.0)], start_ms=start, rng=rng)
+            survey_flight(f"P{index:02d}", [(x, 0.0, x + 300.0, 300.0)], start_ms=start, rng=rng)
         )
         start += 3_600_000
-    flights.append(_flight("T00", [(600.0, 300.0, 900.0, 0.0)], start_ms=start, rng=rng))
+    flights.append(survey_flight("T00", [(600.0, 300.0, 900.0, 0.0)], start_ms=start, rng=rng))
     records = pd.concat(flights, ignore_index=True)
     settings = RadiometricSettings()
     lines, line_id = survey_lines_of(records, settings, 32646)
@@ -398,7 +321,7 @@ def test_common_flight_levels_stand_out_from_shared_crossover_noise():
     common = dict(zip(flights, np.random.default_rng(9).normal(0.0, 0.06, 13), strict=True))
     shares = {}
     for label, levels, seed in (("common", common, 5), ("none", {}, 2)):
-        records = _survey(levels, seed=seed)
+        records = synthetic_survey(levels, seed=seed)
         lines, line_id = survey_lines_of(records, settings, 32646)
         records["line_id"] = line_id
         table = levelling.crossover_values(records, lines, settings)
@@ -419,8 +342,8 @@ def test_common_flight_levels_stand_out_from_shared_crossover_noise():
 def test_a_lone_line_is_its_own_unlevelled_block_and_the_report_writes_as_json():
     records = pd.concat(
         [
-            _survey({}, seed=6),
-            _flight("L00", [(5000.0, 0.0, 5000.0, 600.0)], start_ms=1_800_000_000_000.0),
+            synthetic_survey({}, seed=6),
+            survey_flight("L00", [(5000.0, 0.0, 5000.0, 600.0)], start_ms=1_800_000_000_000.0),
         ],
         ignore_index=True,
     )
@@ -447,7 +370,7 @@ def test_crossovers_between_blocks_count_for_both_and_record_status_follows_the_
     rng = np.random.default_rng(5)
     flights = [f"P{index:02d}" for index in range(10)] + [f"T{index:02d}" for index in range(3)]
     truth = dict(zip(flights, rng.normal(0.0, 0.06, len(flights)), strict=True))
-    records = _survey(truth, seed=1)
+    records = synthetic_survey(truth, seed=1)
     settings = RadiometricSettings()
     lines, line_id = survey_lines_of(records, settings, 32646)
     records["line_id"] = line_id
@@ -475,7 +398,7 @@ def test_crossovers_between_blocks_count_for_both_and_record_status_follows_the_
 @pytest.mark.parametrize("seed", [2, 7, 8, 12])
 def test_k_and_eth_offsets_correlate_no_more_than_shared_noise_without_flight_levels(seed):
     settings = RadiometricSettings()
-    records = _survey({}, seed=seed)
+    records = synthetic_survey({}, seed=seed)
     lines, line_id = survey_lines_of(records, settings, 32646)
     records["line_id"] = line_id
     table = levelling.crossover_values(records, lines, settings)

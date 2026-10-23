@@ -1,14 +1,19 @@
-"""Write processed gamma-ray spectrometry records, lines and crossovers: GeoPackages for maps, Parquet for reuse."""
+"""Write processed gamma-ray records, lines, crossovers and grids: GeoPackages, Parquet and GeoTIFFs."""
 
 from __future__ import annotations
 
+import json
+import tempfile
 import warnings
 from pathlib import Path
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.core.spatial import raster_writers, vector_io
+
+NODATA = -9999.0
 
 
 def write_records(
@@ -59,3 +64,78 @@ def write_lines(
     _write_layer(lines, path, "radiometric_lines")
     _write_layer(points, path, "radiometric_crossovers", mode="a")
     return table, path
+
+
+def _write_grid(destination: Path, epsg: int, values: np.ndarray, transform, tags: dict) -> Path:
+    import rasterio
+
+    array = np.asarray(values, dtype="float32").copy()
+    array[~np.isfinite(array)] = NODATA
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        plain = Path(temporary) / "plain.tif"
+        with rasterio.open(
+            plain,
+            "w",
+            driver="GTiff",
+            width=array.shape[1],
+            height=array.shape[0],
+            count=1,
+            dtype="float32",
+            crs=f"EPSG:{epsg}",
+            transform=transform,
+            nodata=NODATA,
+        ) as dataset:
+            dataset.write(array, 1)
+            dataset.update_tags(**{key: str(value) for key, value in tags.items()})
+        destination.unlink(missing_ok=True)
+        raster_writers.write_cog(
+            plain, destination, compress="DEFLATE", predictor="3", overview_resampling="AVERAGE"
+        )
+    return destination
+
+
+def write_grids(
+    output_dir: Path, prefix: str, grids, epsg: int, tags: dict[str, dict]
+) -> list[Path]:
+    """Each gridded quantity's estimate and uncertainty layers as Cloud-Optimised GeoTIFFs.
+
+    ``<prefix>_Phase11_Radiometric_<quantity>_v01.tif`` holds the estimate and
+    ``..._<quantity>_<layer>_v01.tif`` each uncertainty layer; ``..._<quantity>_block_v01.tif``
+    numbers the block each cell came from (``block_codes`` in its tags). The blocks' reach is
+    added to the lines GeoPackage as layer ``radiometric_coverage``.
+    """
+
+    from mining_pipeline.core.radiometrics.gridding import LAYERS
+
+    output_dir = Path(output_dir)
+    transform = grids.frame.transform()
+    codes = {block: code for code, block in enumerate(sorted(grids.coverage.block_id), start=1)}
+    outputs = []
+    for quantity, layers in grids.layers.items():
+        for layer in LAYERS:
+            name = quantity if layer == "estimate" else f"{quantity}_{layer}"
+            outputs.append(
+                _write_grid(
+                    output_dir / f"{prefix}_Phase11_Radiometric_{name}_v01.tif",
+                    epsg,
+                    layers[layer],
+                    transform,
+                    {**tags.get(quantity, {}), "layer": layer},
+                )
+            )
+        block = np.vectorize(lambda value: codes.get(value, np.nan), otypes=[float])(
+            layers["block"]
+        )
+        outputs.append(
+            _write_grid(
+                output_dir / f"{prefix}_Phase11_Radiometric_{quantity}_block_v01.tif",
+                epsg,
+                block,
+                transform,
+                {"layer": "block", "block_codes": json.dumps(codes, sort_keys=True)},
+            )
+        )
+    lines_path = output_dir / f"{prefix}_Phase11_Radiometric_Lines.gpkg"
+    if not grids.coverage.empty and lines_path.is_file():
+        _write_layer(grids.coverage, lines_path, "radiometric_coverage", mode="a")
+    return outputs

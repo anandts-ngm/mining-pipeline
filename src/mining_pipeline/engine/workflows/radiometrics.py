@@ -22,6 +22,7 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.radiometrics import (
     corrections,
     fsa_operator,
+    gridding,
     lag,
     levelling,
     normalization,
@@ -29,7 +30,7 @@ from mining_pipeline.core.radiometrics import (
 )
 from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
 from mining_pipeline.core.radiometrics.lines import survey_lines_of
-from mining_pipeline.products.radiometrics import write_lines, write_records
+from mining_pipeline.products.radiometrics import write_grids, write_lines, write_records
 from mining_pipeline.strict_json import dump_json, finite_or_none
 
 LIMITATIONS = (
@@ -38,9 +39,41 @@ LIMITATIONS = (
     "Height normalisation is relative: values are brought to the reference clearance with a "
     "response measured in the survey. No background, cosmic, radon or terrain correction is applied.",
     "Flights are levelled only against the flights their crossovers connect; levels between "
-    "flights no crossover connects, and so mostly between days, are as flown. Nothing is gridded yet.",
+    "flights no crossover connects, and so mostly between days, are as flown.",
+    "Grids are kriged surfaces of the levelled values at the reference clearance. Their counting "
+    "and level sigmas are carried from the records; the height coefficient's and the "
+    "calibration's uncertainties are common to the survey and are not in them.",
     "The recovered operator reproduces the onboard analysis; it does not validate it.",
 )
+
+
+def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
+    """Raster tags per gridded quantity: what it is, how it was made and what it is not."""
+
+    levelled = {
+        "k_pct": "k",
+        "eu_ppm": "eu",
+        "eth_ppm": "eth",
+        "tc_cps": "tc",
+    }
+    common = {
+        "grid_method": "ordinary kriging, per-record counting variance, nugget less mean "
+        "counting variance, nugget filtered",
+        "grid_cell_m": settings.grid_cell_m,
+        "reference_clearance_m": settings.reference_clearance_m,
+        "values": "relative: onboard calibration unverified; no background, cosmic, radon or "
+        "terrain correction",
+    }
+    tags = {}
+    for quantity, (_column, unit) in gridding.GRIDDED.items():
+        entry = report["quantities"].get(levelled[quantity], {})
+        tags[quantity] = {
+            **common,
+            "quantity": quantity,
+            "unit": unit,
+            "levelling": "levelled by flight" if entry.get("applied") else "not levelled",
+        }
+    return tags
 
 
 def _utc(milliseconds: float) -> str | None:
@@ -268,8 +301,29 @@ def process_campaign(
         report, crossovers, on_lines, permutations=settings.bootstrap_samples, seed=settings.seed
     )
     timing = lag.lag_test(on_lines, survey, settings)
-    write_records(output_dir, data_prefix, levelling.apply(on_lines, report, survey), target_epsg)
+    levelled = levelling.apply(on_lines, report, survey)
+    write_records(output_dir, data_prefix, levelled, target_epsg)
     write_lines(output_dir, data_prefix, survey, crossovers, target_epsg)
+    grids = gridding.grid(levelled, survey, boundary, settings)
+    write_grids(output_dir, data_prefix, grids, target_epsg, _grid_tags(report, settings))
+    atomic_bytes(
+        output_dir / f"{data_prefix}_Phase11_Radiometric_Grids.json",
+        dump_json(
+            finite_or_none(
+                {
+                    "frame": {
+                        "west": grids.frame.west,
+                        "north": grids.frame.north,
+                        "cell_m": grids.frame.cell_m,
+                        "columns": grids.frame.columns,
+                        "rows": grids.frame.rows,
+                        "epsg": target_epsg,
+                    },
+                    "blocks": grids.blocks,
+                }
+            )
+        ).encode("utf8"),
+    )
     replaced = {
         "levelling": levelling.ledger_entry(report, settings),
         "timing and lag": lag.ledger_entry(timing, settings),
@@ -316,6 +370,17 @@ def process_campaign(
     summary["records"] = processed.summary
     summary["lines"] = line_summary
     summary["lag_test"] = timing.get("all_blocks")
+    summary["grids"] = {
+        block: {
+            quantity: entry.get("validation", {}).get("rms_standardised_error")
+            if entry.get("gridded")
+            else entry.get("reason")
+            for quantity, entry in record.get("quantities", {}).items()
+        }
+        if record.get("gridded")
+        else record.get("reason")
+        for block, record in grids.blocks.items()
+    }
     summary["levelling"] = {
         name: {"applied": entry.get("applied"), "verdict": entry.get("verdict")}
         for name, entry in report["quantities"].items()

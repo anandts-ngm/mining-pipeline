@@ -101,6 +101,24 @@ class RadiometricSettings(BaseModel):
     lag_test_range_s: float = Field(default=4.0, gt=0)
     lag_test_step_s: float = Field(default=0.1, gt=0)
     lag_test_min_overlap_m: float = Field(default=200.0, gt=0)
+    #: Grid cell, in metres: about a quarter of the wider block's line spacing (IAEA 1991,
+    #: appendix A.3.4) and well inside the detector's footprint, one size for every block so
+    #: blocks merge.
+    grid_cell_m: float = Field(default=20.0, gt=0)
+    #: Cells reach this far from every line when set; otherwise each line's blanking distance
+    #: (``survey_lines.assign_blanking``), never less than the floor.
+    grid_blanking_distance_m: float | None = Field(default=None, gt=0)
+    grid_blanking_floor_m: float = Field(default=20.0, gt=0)
+    #: A block is gridded with at least this many production lines, and a quantity with at
+    #: least this many usable records in the block.
+    grid_min_production_lines: int = Field(default=3, ge=1)
+    grid_min_records: int = Field(default=50, ge=10)
+    #: The variogram's lag and reach, and the records drawn (seeded) to compute it.
+    variogram_lag_m: float = Field(default=20.0, gt=0)
+    variogram_max_distance_m: float = Field(default=600.0, gt=0)
+    variogram_max_records: int = Field(default=3000, ge=100)
+    #: Judge each block's grid by leaving one line out at a time.
+    grid_validation: bool = True
     #: Activity per unit concentration: IAEA-TECDOC-1363 (313/12.35/4.06) or mDOS (316/12.4/4.07).
     unit_factors: Literal["iaea_tecdoc_1363", "mdos"] = "iaea_tecdoc_1363"
 
