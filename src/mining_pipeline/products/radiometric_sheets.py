@@ -61,37 +61,42 @@ def _terrain_shade(dem_path: Path | None, frame, epsg: int) -> np.ndarray | None
 
 
 def _validation_notes(blocks: dict, quantity: str) -> list[str]:
-    notes = []
+    """One note for every block's leave-one-line-out errors and one for the blocks not gridded."""
+
+    checked, skipped = [], {}
     for block_id, record in sorted(blocks.items()):
-        entry = record.get("quantities", {}).get(quantity, {}) if record.get("gridded") else {}
-        validation = entry.get("validation")
+        if not record.get("gridded"):
+            skipped.setdefault(record.get("reason", "no reason recorded"), []).append(block_id)
+            continue
+        validation = record.get("quantities", {}).get(quantity, {}).get("validation")
         if validation:
             against_total = validation.get("rms_error_over_total_sigma")
-            notes.append(
-                f"{block_id}: leaving one of {validation['lines']} lines out at a time, RMS error "
-                f"{100 * validation['rms_error_relative_to_mean']:.1f}% of the mean, RMS "
-                f"standardised error {validation['rms_standardised_error']:.2f}"
-                + (f" ({against_total:.2f} against the total sigma)." if against_total else ".")
+            checked.append(
+                f"{block_id} ({validation['lines']} lines) error "
+                f"{100 * validation['rms_error_relative_to_mean']:.1f}% of the mean, standardised "
+                f"{validation['rms_standardised_error']:.2f}"
+                + (f" ({against_total:.2f} against the total)" if against_total else "")
             )
-        elif not record.get("gridded"):
-            notes.append(f"{block_id}: not gridded ({record.get('reason', 'no reason recorded')}).")
+    notes = [f"Leaving one line out at a time: {'; '.join(checked)}."] if checked else []
+    notes += [f"Not gridded: {', '.join(ids)} ({reason})." for reason, ids in skipped.items()]
     return notes
 
 
 def _agreement_notes(agreement: list[dict], quantity: str) -> list[str]:
-    notes = []
+    """One note: each pair of blocks' median ratio on the ground they share."""
+
+    pairs = []
     for record in agreement:
         entry = record.get("quantities", {}).get(quantity)
         if not entry:
             continue
         interval = entry.get("interval_95")
-        spread = f", 95% {interval[0]:.2f}-{interval[1]:.2f}" if interval else ", no interval"
+        spread = f"95% {interval[0]:.2f}-{interval[1]:.2f}, " if interval else "no interval, "
         first, second = record["blocks"]
-        notes.append(
-            f"Shared ground: {first} over {second} median ratio {entry['median_ratio']:.2f}"
-            f"{spread} ({record['pairs']} record pairs on {record['lines']} lines)."
+        pairs.append(
+            f"{first}/{second} {entry['median_ratio']:.2f} ({spread}{record['pairs']} pairs)"
         )
-    return notes
+    return [f"Shared ground, median ratio: {'; '.join(pairs)}."] if pairs else []
 
 
 def _percent(value: float | None) -> str:
@@ -107,11 +112,10 @@ def quantity_notes(
     return [
         f"Levelling: {tag.get('levelling', 'not recorded')}.",
         *([f"{tag['qualifier'].capitalize()}."] if "qualifier" in tag else []),
-        f"Comparing places: median uncertainty {_percent(medians.get('anomaly_sigma'))} "
-        "(kriging and flight level; anomaly_sigma). Absolute values: median "
-        f"{_percent(medians.get('total_sigma'))} (total_sigma), which adds a counting floor of "
-        f"about {_percent(medians.get('floor_sigma'))} shared by a block's records; the floor "
-        "cancels between places.",
+        f"Judge anomalies by anomaly_sigma, median {_percent(medians.get('anomaly_sigma'))} "
+        "(kriging and flight level). Absolute values: total_sigma, median "
+        f"{_percent(medians.get('total_sigma'))}, adding a counting floor "
+        f"({_percent(medians.get('floor_sigma'))}) shared by a block that cancels between places.",
         *_validation_notes(blocks, name),
         *_agreement_notes(agreement, name),
     ]
@@ -127,8 +131,9 @@ def ratio_notes(name: str, layers: dict, tag: dict) -> list[str]:
         f"From the unlevelled pair: {TITLES[numerator]} over {TITLES[denominator]}, both kriged "
         "from their unlevelled values, so a level factor a flight shares cancels.",
         *([f"{tag['qualifier'].capitalize()}."] if "qualifier" in tag else []),
-        f"Comparing places: median relative uncertainty {_percent(relative)} (the two grids' "
-        "kriging sigmas; their counting floors and shared flight levels cancel between places).",
+        f"Judge anomalies by the median relative uncertainty, {_percent(relative)} (the two "
+        "grids' kriging sigmas; their counting floors and shared flight levels cancel between "
+        "places).",
     ]
 
 

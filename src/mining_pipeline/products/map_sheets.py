@@ -275,7 +275,10 @@ def raster_to_frame(
     """Reproject/resample the raster's bands onto the frame extent (north-up array).
 
     ``frame`` need only carry ``xmin``/``ymin``/``xmax``/``ymax``: an atlas map frame when drawing
-    a page, or plain bounds when building a scene drape or a map sheet.
+    a page, or plain bounds when building a scene drape or a map sheet. Values are returned in
+    the band's physical units, its stored scale and offset applied: GEDTM30 stores heights as
+    integer decimetres with a scale of 0.1, and read raw it would shade terrain ten times too
+    steep.
     """
 
     import rasterio
@@ -303,7 +306,8 @@ def raster_to_frame(
                 src_nodata=dataset.nodata,
                 resampling=Resampling.bilinear,
             )
-            stack[position] = target
+            scale, offset = dataset.scales[band - 1], dataset.offsets[band - 1]
+            stack[position] = target * scale + offset
     return stack, (cell_x + cell_y) / 2.0
 
 

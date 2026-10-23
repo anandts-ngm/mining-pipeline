@@ -88,10 +88,10 @@ def test_a_quantity_sheet_says_which_sigma_judges_an_anomaly(gridded):
     text = " ".join(notes)
     assert notes[0] == "Levelling: not levelled."
     assert "Radon-uncorrected; context only." in notes
-    assert "Comparing places: median uncertainty" in text and "anomaly_sigma" in text
-    assert "total_sigma" in text and "the floor cancels between places" in text
-    assert "against the total sigma" in text
-    assert "Shared ground: RAD-B01 over RAD-B02 median ratio 1.03, 95% 0.90-1.20" in text
+    assert "Judge anomalies by anomaly_sigma, median" in text
+    assert "Absolute values: total_sigma" in text and "cancels between places" in text
+    assert text.count("Leaving one line out at a time:") == 1 and "against the total" in text
+    assert "Shared ground, median ratio: RAD-B01/RAD-B02 1.03 (95% 0.90-1.20, 40 pairs)." in text
 
 
 def test_a_ratio_sheet_names_its_unlevelled_pair(gridded):
@@ -145,3 +145,35 @@ def test_every_quantity_and_ratio_gets_a_sheet_with_or_without_terrain(gridded, 
         for path in written:
             with Image.open(path) as image:
                 assert image.size[0] > 2000 and image.size[1] > 1500
+
+
+def test_a_scaled_terrain_is_read_in_metres(tmp_path):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.products import map_sheets
+
+    # GEDTM30 stores heights as integer decimetres with a scale of 0.1.
+    path = tmp_path / "decimetres.tif"
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=20,
+        width=20,
+        count=1,
+        dtype="int32",
+        crs="EPSG:32646",
+        transform=from_origin(500000.0, 5100600.0, 30.0, 30.0),
+        nodata=-2147483648,
+    ) as dataset:
+        dataset.write(np.full((20, 20), 19500, dtype="int32"), 1)
+        dataset.scales = (0.1,)
+
+    class Bounds:
+        xmin, ymin, xmax, ymax = 500060.0, 5100060.0, 500540.0, 5100540.0
+
+    stack, cell = map_sheets.raster_to_frame(path, Bounds, 32646, bands=[1], pixels=40)
+
+    assert np.allclose(stack[0], 1950.0)
+    assert cell == pytest.approx(12.0)
