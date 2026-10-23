@@ -239,7 +239,7 @@ def test_processing_flags_converts_and_prepares_log_levelling():
     assert states["radon background"] == "not possible"
     assert states["stripping"] == "not applicable"
     assert states["height"] == "applied"
-    assert states["levelling"] == "prepared, not applied"
+    assert states["levelling"] == "not yet assessed"
     # Declared STP coefficients are scaled to the survey's air density, here 815 hPa and 25 degC.
     to_run = height.air_density(815.0, 25.0) / height.STP_DENSITY
     k, th = processed.responses["k40"], processed.responses["th232"]

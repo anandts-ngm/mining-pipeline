@@ -221,11 +221,9 @@ def _ledger(settings, responses, reference_density) -> tuple[dict, ...]:
         },
         {
             "step": "levelling",
-            "state": "prepared, not applied",
-            "basis": "Natural-log values of K, eTh and total count, with their counting sigma, are "
-            "prepared for flight levelling on the log scale; eU is levelled additively. Accepted "
-            "values at or below zero have no logarithm and are flagged, not dropped. Levelling "
-            "needs the line geometry, which is not yet derived.",
+            "state": "not yet assessed",
+            "basis": "Levelling needs the survey lines and their crossovers; the levelling step "
+            "(core/radiometrics/levelling) replaces this entry once they are found.",
         },
         {
             "step": "terrain",
