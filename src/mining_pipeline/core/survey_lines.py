@@ -125,6 +125,10 @@ SPACING_PIECE_M = 100.0
 #: against. A line flown alone beyond a gap, or at the edge of its block beside one, would
 #: otherwise take the gap as its spacing and be gridded far out over ground nobody flew.
 SPACING_NEIGHBOUR_LIMIT = 1.5
+#: How many of the pieces alongside a piece, nearest across the axis, give the local spacing a
+#: repeat is judged against (:func:`line_spacings`): about two lines either side, so in a block
+#: joining areas flown at different spacings it is the spacing of the piece's own area.
+_LOCAL_SPACING_PIECES = 4
 
 
 def line_spacings(lines) -> np.ndarray:
@@ -137,10 +141,17 @@ def line_spacings(lines) -> np.ndarray:
     line, in pieces of :data:`SPACING_PIECE_M`. A piece's neighbours are the pieces of the
     block's other production lines that overlap more than half of it along the block's axis,
     each taken at the piece's own position along the axis. On each side the nearest neighbour
-    counts, passing over any closer than half its own gap to the next one out: those are the
-    same line flown again, or two flights overlapping where they meet. The piece's spacing is
-    the nearer of its two sides, so a line beside a missing line still has the spacing of the
-    lines it was flown with, and the gap stays a gap. The line's spacing is the length-weighted
+    counts, passing over repeats: the same line flown again, or two flights overlapping where
+    they meet. A repeat lies closer than half its own gap to the next line out on its side, or,
+    alone on its side, closer than half the other side's spacing (a line flown twice at the edge
+    of its block). Either way it also lies closer than half the local spacing, that of the lines
+    flown nearest the piece: the median spacing of the :data:`_LOCAL_SPACING_PIECES` pieces
+    alongside it nearest across the axis, measured first without this test. A gap is what the
+    local spacing guards against. Beside one, a true neighbour is closer than half its gap to
+    the line beyond the gap, and lines at 0, 50, 100 and 250 m would otherwise give the 50 m
+    line a 200 m spacing. The piece's spacing is the nearer of its two sides, so a line beside
+    a missing line still has the spacing of the lines it was flown with, and the gap stays a
+    gap. The line's spacing is the length-weighted
     median of its pieces', so neither its ends, where the lines beside it stop short and the
     nearest neighbour is far, nor an infill over less than half of it sets it. An infill over
     more than half of a line does set the whole line's spacing. A gap is not a spacing either:
@@ -189,15 +200,15 @@ def line_spacings(lines) -> np.ndarray:
         low, high = np.minimum(a0, a1), np.maximum(a0, a1)
         reach = np.where(a1 != a0, a1 - a0, 1.0)
         slant = np.abs(a1 - a0) / np.maximum(np.hypot(a1 - a0, c1 - c0), 1e-9)
-        piece = np.full(owner_index.size, np.nan)
-        neighbour = np.full(owner_index.size, -1)
+        width = high - low
+        found = []
+        first_pass = np.full(owner_index.size, np.nan)
         for index in range(owner_index.size):
-            width = high[index] - low[index]
-            if width <= 0:
+            if width[index] <= 0:
                 continue
             middle = 0.5 * (low[index] + high[index])
             overlap = np.minimum(high[index], high) - np.maximum(low[index], low)
-            alongside = (overlap > 0.5 * width) & (owner_index != owner_index[index])
+            alongside = (overlap > 0.5 * width[index]) & (owner_index != owner_index[index])
             if not alongside.any():
                 continue
             fraction = (middle - a0) / reach
@@ -205,11 +216,16 @@ def line_spacings(lines) -> np.ndarray:
             # Taken at one position along the axis, the cross-axis gap between two parallel lines
             # flown at an angle to the axis is their spacing divided by that angle's cosine.
             offsets = (cross[alongside] - cross[index]) * slant[index]
-            piece[index] = _piece_spacing(offsets[offsets > 0], -offsets[offsets < 0])
+            found.append((index, np.flatnonzero(alongside), offsets))
+            first_pass[index] = _piece_spacing(offsets[offsets > 0], -offsets[offsets < 0])
+        piece = np.full(owner_index.size, np.nan)
+        neighbour = np.full(owner_index.size, -1)
+        for index, others, offsets in found:
+            local = _local_spacing(first_pass, width, others, offsets)
+            piece[index] = _piece_spacing(offsets[offsets > 0], -offsets[offsets < 0], local)
             if np.isfinite(piece[index]):
                 nearest = np.argmin(np.abs(np.abs(offsets) - piece[index]))
-                neighbour[index] = owner_index[alongside][nearest]
-        width = high - low
+                neighbour[index] = owner_index[others[nearest]]
         own = np.full(len(part), np.nan)
         for index in np.unique(owner_index):
             measured = (owner_index == index) & np.isfinite(piece)
@@ -228,33 +244,58 @@ def line_spacings(lines) -> np.ndarray:
     return values
 
 
-def _piece_spacing(above: np.ndarray, below: np.ndarray) -> float:
+def _local_spacing(spacings, widths, others, offsets) -> float:
+    """The spacing of the lines flown nearest a piece, NaN when none of them has one.
+
+    ``others`` are the pieces alongside it and ``offsets`` their distances across the axis; the
+    value is the width-weighted median of ``spacings`` over the nearest of them.
+    """
+
+    known = np.isfinite(spacings[others])
+    if not known.any():
+        return float("nan")
+    order = np.argsort(np.abs(offsets[known]), kind="stable")[:_LOCAL_SPACING_PIECES]
+    nearest = others[known][order]
+    return _weighted_median(spacings[nearest], widths[nearest])
+
+
+def _piece_spacing(above: np.ndarray, below: np.ndarray, local: float = float("nan")) -> float:
     """The nearer side's spacing, from the distances to the neighbours on each side.
 
     On a side with several neighbours, any closer than half its gap to the next one out is a
     repeat. A side with a single neighbour cannot be judged that way; it counts as a repeat
     when it is closer than half the other side's spacing (a line flown twice at the edge of its
-    block).
+    block). Either way a repeat is closer than half the ``local`` spacing when one is known.
     """
 
-    sides = [_nearest_beyond_repeats(side) for side in (above, below) if side.size]
+    sides = [_nearest_beyond_repeats(side, local) for side in (above, below) if side.size]
     if len(sides) == 2:
         (first, judged_first), (second, judged_second) = sides
-        if not judged_first and first < 0.5 * second:
+        if not judged_first and first < 0.5 * second and _within_repeat_reach(first, local):
             return second
-        if not judged_second and second < 0.5 * first:
+        if not judged_second and second < 0.5 * first and _within_repeat_reach(second, local):
             return first
     return min((value for value, _judged in sides), default=float("nan"))
 
 
-def _nearest_beyond_repeats(distances: np.ndarray) -> tuple[float, bool]:
+def _nearest_beyond_repeats(distances: np.ndarray, local: float) -> tuple[float, bool]:
     """The nearest distance that is not a repeat, and whether there was a farther one to judge by."""
 
     ordered = np.sort(distances)
     index = 0
-    while index + 1 < ordered.size and ordered[index] < 0.5 * (ordered[index + 1] - ordered[index]):
+    while (
+        index + 1 < ordered.size
+        and ordered[index] < 0.5 * (ordered[index + 1] - ordered[index])
+        and _within_repeat_reach(ordered[index], local)
+    ):
         index += 1
     return float(ordered[index]), ordered.size > 1
+
+
+def _within_repeat_reach(distance: float, local: float) -> bool:
+    """Whether a neighbour is close enough to be a repeat: within half the local spacing."""
+
+    return math.isnan(local) or distance < 0.5 * local
 
 
 def measured_line_spacing(lines) -> dict[str, float]:

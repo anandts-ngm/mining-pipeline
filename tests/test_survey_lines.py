@@ -79,6 +79,39 @@ def test_spacing_is_measured_along_plain_lines_and_a_gap_is_not_a_spacing():
     assert survey_lines.dominant_axis(lines) == pytest.approx(0.0)
 
 
+def _spacings(offsets):
+    lines = _parallel_block(offsets)
+    return dict(zip(offsets, survey_lines.line_spacings(lines), strict=True))
+
+
+def test_a_neighbour_before_a_gap_is_not_taken_for_a_repeat():
+    # The 50 m line's neighbour at 100 m is closer than half its gap to the line beyond the
+    # gap, at 250 m, but it lies at the spacing the lines around it are flown at.
+    spacing = _spacings((0.0, 50.0, 100.0, 250.0))
+    assert [spacing[x] for x in (0.0, 50.0, 100.0)] == pytest.approx([50.0] * 3)
+    assert spacing[250.0] == pytest.approx(survey_lines.SPACING_NEIGHBOUR_LIMIT * 50.0)
+
+    # At a block's edge the lone neighbour on the other side is not a repeat either.
+    edge = _spacings((0.0, 50.0, 200.0, 250.0, 300.0))
+    assert list(edge.values()) == pytest.approx([50.0] * 5)
+
+
+def test_a_line_flown_again_a_few_metres_off_is_still_a_repeat():
+    spacing = _spacings((0.0, 50.0, 53.0, 100.0, 150.0))
+    assert spacing[50.0] == pytest.approx(50.0)
+    assert spacing[53.0] == pytest.approx(47.0)
+
+    # Every line flown twice, by two flights 6 m apart: no line takes 6 m as its spacing.
+    twice = _spacings(tuple(x + shift for x in (0.0, 100.0, 200.0, 300.0) for shift in (0.0, 6.0)))
+    assert min(twice.values()) == pytest.approx(94.0)
+
+
+def test_an_edge_line_beside_a_gap_is_held_to_its_neighbours_spacing():
+    spacing = _spacings((0.0, 150.0, 200.0, 250.0))
+    assert spacing[0.0] == pytest.approx(survey_lines.SPACING_NEIGHBOUR_LIMIT * 50.0)
+    assert [spacing[x] for x in (150.0, 200.0, 250.0)] == pytest.approx([50.0] * 3)
+
+
 def test_blanking_follows_each_lines_spacing_and_ties_take_their_blocks():
     lines = pd.concat(
         [
