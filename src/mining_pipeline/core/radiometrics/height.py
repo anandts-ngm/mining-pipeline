@@ -13,11 +13,10 @@ The response has two terms, fitted jointly. The footprint clearance is the laser
 along the track over the detector's footprint; its change moves the whole patch of ground the
 detector sees. The local relief is the laser range less that average: a gully or knoll under the
 laser, which moves only the nearest ground and so changes the count less per metre. On the 2026
-Artsat survey, on one fixed set of 231 cells, the footprint term alone or the laser range alone
-missed either the climbs or the spread. The laser range alone gave slopes well below the climbs
-(Th 0.0037 against 0.0072 per metre). The footprint average alone explained less of the
-within-cell spread (total count 15 % against 24 %). Jointly, the footprint term agreed with the
-climbs and the local term was about half of it, with the most spread explained.
+Artsat survey the laser range alone gave slopes below the climbs (total count 0.0048 against
+0.0057 per metre), while the footprint term agreed with them. The local term there was small:
+clear of zero only for the total count, and smaller still on stricter record sets. It is fitted
+and carried with its uncertainty rather than assumed away.
 
 Heights are scaled to the survey's reference air density (from pressure and housing temperature)
 before fitting, so a coefficient reads "per metre at this survey's typical air"; its STP
@@ -33,9 +32,11 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import pandas as pd
 
-#: Specific gas constant of dry air, J/(kg K), and the air density at STP (0 degC, 1013.25 hPa).
+#: Specific gas constant of dry air, J/(kg K).
 _R_DRY_AIR = 287.05
-STP_DENSITY = 1.2929
+#: A 5-95 % bootstrap interval spans this many standard deviations either side of a normal
+#: estimate; half its width over this is the coefficient's one-sigma uncertainty.
+_Z90 = 1.6448536269514722
 
 
 def air_density(pressure_hpa, temperature_c) -> np.ndarray:
@@ -46,6 +47,10 @@ def air_density(pressure_hpa, temperature_c) -> np.ndarray:
         * 100.0
         / (_R_DRY_AIR * (np.asarray(temperature_c, dtype=float) + 273.15))
     )
+
+
+#: Dry-air density at STP (0 degC, 1013.25 hPa).
+STP_DENSITY = float(air_density(1013.25, 0.0))
 
 
 @dataclass(frozen=True)
@@ -63,8 +68,9 @@ class HeightResponse:
     delta_mu_local_per_m: float
     climb_mu_per_m: float
     climb_mu_interval: tuple[float, float]
-    #: The uncertainty carried into normalised values: the largest of the declared floor, the
-    #: fit's interval half-width and the disagreement between the repeated-pass and climb fits.
+    #: The one-sigma uncertainty carried into normalised values: the largest of the declared
+    #: floor, the fit's bootstrap sigma and the disagreement between the repeated-pass and climb
+    #: fits.
     delta_mu_per_m: float
     basis: str
     cells: int = 0
@@ -132,6 +138,7 @@ def repeated_pass_fit(
     *,
     cell_m: float,
     min_records: int,
+    min_passes: int,
     min_spread_m: float,
     samples: int,
     seed: int,
@@ -143,7 +150,9 @@ def repeated_pass_fit(
     (``equivalent_clearance_m``), whose change moves the whole patch the detector sees, and the
     local relief (``local_relief_m``, the laser range less the footprint clearance), a feature
     under the laser that moves only the nearest ground. A cell counts when its records reach
-    ``min_records`` and their laser ranges span at least ``min_spread_m``.
+    ``min_records``, come from at least ``min_passes`` passes and their laser ranges span at
+    least ``min_spread_m``. A pass is a run of a recording's records, in time, inside the cell:
+    one pass over relief changes the ground as well as the height, so it is not a repeat.
     """
 
     usable = records[np.isfinite(records[value]) & (records[value] > 0)]
@@ -158,10 +167,23 @@ def repeated_pass_fit(
         + "_"
         + np.floor(usable.y / cell_m).astype(np.int64).astype(str)
     )
-    grouped = usable.assign(cell=cells.to_numpy())
-    stats = grouped.groupby("cell").laser_m.agg(["size", "min", "max"])
+    grouped = usable.assign(cell=cells.to_numpy()).sort_values(
+        ["recording", "centre_time_ms"], kind="stable"
+    )
+    entered = (grouped.cell != grouped.cell.shift()) | (
+        grouped.recording != grouped.recording.shift()
+    )
+    grouped = grouped.assign(traverse=entered.cumsum())
+    stats = grouped.groupby("cell").agg(
+        size=("laser_m", "size"),
+        low=("laser_m", "min"),
+        high=("laser_m", "max"),
+        passes=("traverse", "nunique"),
+    )
     keep = stats[
-        (stats["size"] >= min_records) & ((stats["max"] - stats["min"]) >= min_spread_m)
+        (stats["size"] >= min_records)
+        & (stats["passes"] >= min_passes)
+        & ((stats["high"] - stats["low"]) >= min_spread_m)
     ].index
     chosen = grouped[grouped.cell.isin(keep) & np.isfinite(grouped.equivalent_clearance_m)]
     empty = {
@@ -219,40 +241,44 @@ def climbs(
 ) -> pd.DataFrame:
     """Readings above each take-off or landing spot, with the spot's on-ground reading.
 
-    A spot is the median position of a recording's first or last run of on-ground records.
-    Readings within ``radius_m`` horizontally of it and above the ground are its climb.
+    A spot is the median position of a run of at least three positioned on-ground records. The
+    airborne records just after the run that stay within ``radius_m`` of the spot are its
+    take-off; those just before it, its landing. Each record joins at most one climb, so a
+    recording that takes off from and lands on the same pad gives two climbs, each against the
+    ground reading taken next to it in time.
     """
 
     rows = []
     for recording, group in records.groupby("recording", sort=False):
         group = group.sort_values("centre_time_ms")
-        on_ground = (group.clearance_m < ground_clearance_m).to_numpy()
-        positioned = np.isfinite(group.x.to_numpy()) & np.isfinite(group.clearance_m.to_numpy())
-        if not (on_ground & positioned).any():
-            continue
-        runs = []
-        index = np.flatnonzero(on_ground & positioned)
-        breaks = np.flatnonzero(np.diff(index) > 1)
-        for part in np.split(index, breaks + 1):
-            if len(part) >= 3:
-                runs.append(part)
-        ends = (
-            [("takeoff", runs[0]), ("landing", runs[-1])]
-            if len(runs) > 1
-            else [("takeoff", run) for run in runs]
-        )
-        for label, run in ends:
+        x, y = group.x.to_numpy(dtype=float), group.y.to_numpy(dtype=float)
+        on_ground = (group.clearance_m.to_numpy(dtype=float) < ground_clearance_m) & np.isfinite(x)
+        index = np.flatnonzero(on_ground)
+        runs = [
+            part
+            for part in np.split(index, np.flatnonzero(np.diff(index) > 1) + 1)
+            if len(part) >= 3
+        ]
+        taken = np.zeros(len(group), dtype=bool)
+        for number, run in enumerate(runs):
             spot = group.iloc[run]
-            sx, sy = float(spot.x.median()), float(spot.y.median())
-            near = np.hypot(group.x - sx, group.y - sy) <= radius_m
-            above = near & (group.clearance_m >= ground_clearance_m)
-            climb = group[above].copy()
-            if climb.empty:
-                continue
-            climb["climb"] = f"{recording}:{label}"
-            for column in ("k40_bq_kg", "u238_bq_kg", "th232_bq_kg", "tc_cps"):
-                climb[f"{column}_ground"] = float(spot[column].mean())
-            rows.append(climb)
+            near = np.hypot(x - np.median(x[run]), y - np.median(y[run])) <= radius_m
+            airborne_near = near & ~on_ground
+            for label, step, edge in (("landing", -1, run[0]), ("takeoff", 1, run[-1])):
+                picked = []
+                position = edge + step
+                while 0 <= position < len(group) and airborne_near[position]:
+                    if not taken[position]:
+                        picked.append(position)
+                    position += step
+                if not picked:
+                    continue
+                taken[picked] = True
+                climb = group.iloc[sorted(picked)].copy()
+                climb["climb"] = f"{recording}:{label}:{number}"
+                for column in ("k40_bq_kg", "u238_bq_kg", "th232_bq_kg", "tc_cps"):
+                    climb[f"{column}_ground"] = float(spot[column].mean())
+                rows.append(climb)
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
 
@@ -268,6 +294,7 @@ def climb_fit(
         return {"mu": float("nan"), "interval": (float("nan"), float("nan")), "climbs": 0}
     inside = climb_records[
         climb_records.clearance_m.between(*window_m)
+        & np.isfinite(climb_records.equivalent_clearance_m)
         & (climb_records[value] > 0)
         & (climb_records[f"{value}_ground"] > 0)
     ]
@@ -333,15 +360,23 @@ def response(
     floor_per_m: float,
     reference_density: float,
     bins: tuple[dict, ...] = (),
-    declared: float | None = None,
+    declared_stp: float | None = None,
 ) -> HeightResponse:
-    """The applied coefficient: declared, else repeated passes, else climbs, else none."""
+    """The applied coefficient: declared, else repeated passes, else climbs, else none.
+
+    A declared coefficient is per metre at STP and is scaled to the reference air density.
+    Interval half-widths enter the uncertainty as one sigma.
+    """
 
     low, high = fit["interval"]
     mu_local = fit.get("mu_local", float("nan"))
     local_low, local_high = fit.get("local_interval", (float("nan"), float("nan")))
-    if declared is not None:
-        mu, basis = float(declared), "declared in the campaign settings; fits reported beside it"
+    if declared_stp is not None:
+        mu = float(declared_stp) * reference_density / STP_DENSITY
+        basis = (
+            "declared at STP in the campaign settings and scaled to the reference air density; "
+            "fits reported beside it"
+        )
     elif np.isfinite(fit["mu"]):
         mu = fit["mu"]
         basis = (
@@ -358,7 +393,7 @@ def response(
         mu, basis = float("nan"), "no repeated passes or climbs to fit; height not normalised"
     spread = [floor_per_m]
     if np.isfinite(low) and np.isfinite(high):
-        spread.append((high - low) / 2)
+        spread.append((high - low) / (2 * _Z90))
     for other in (fit["mu"], climb["mu"]):
         if np.isfinite(other) and np.isfinite(mu):
             spread.append(abs(other - mu))
@@ -369,7 +404,7 @@ def response(
         mu_stp_per_m=float(mu * STP_DENSITY / reference_density),
         mu_local_per_m=float(mu_local) if np.isfinite(mu_local) else 0.0,
         mu_local_interval=(float(local_low), float(local_high)),
-        delta_mu_local_per_m=float((local_high - local_low) / 2)
+        delta_mu_local_per_m=float((local_high - local_low) / (2 * _Z90))
         if np.isfinite(local_low) and np.isfinite(local_high)
         else 0.0,
         climb_mu_per_m=float(climb["mu"]),

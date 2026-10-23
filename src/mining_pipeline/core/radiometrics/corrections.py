@@ -46,7 +46,7 @@ class ProcessedRecords:
 
 
 def footprint_clearance(
-    records: pd.DataFrame, length_m: float, *, min_samples: int = 3
+    records: pd.DataFrame, length_m: float, *, min_speed_m_s: float, min_samples: int = 3
 ) -> np.ndarray:
     """Laser clearance averaged along the track over the detector's footprint.
 
@@ -56,6 +56,11 @@ def footprint_clearance(
     feature and fitting against it flattens the response. The mean valid clearance of the
     records within half the footprint length along the track, either side, is the height the
     detector effectively flies at.
+
+    Only records moving at ``min_speed_m_s`` or faster enter the mean, and only they get one. On
+    the pad, in a vertical climb or hovering, the track does not advance, so those records all
+    sit at one distance along it; they would pull the clearance of the first and last stretch
+    flown towards the ground.
     """
 
     out = np.full(len(records), np.nan)
@@ -63,17 +68,18 @@ def footprint_clearance(
     for _, group in records.groupby("recording", sort=False):
         along = group.along_track_m.to_numpy(dtype=float)
         clearance = group.clearance_m.to_numpy(dtype=float)
-        order = np.argsort(along, kind="stable")
-        along, clearance = along[order], clearance[order]
-        valid = np.isfinite(clearance)
-        sums = np.concatenate([[0.0], np.cumsum(np.where(valid, clearance, 0.0))])
-        counts = np.concatenate([[0], np.cumsum(valid)])
-        start = np.searchsorted(along, along - half, side="left")
-        stop = np.searchsorted(along, along + half, side="right")
-        n = counts[stop] - counts[start]
+        moving = np.isfinite(along) & (
+            group.horizontal_speed_m_s.to_numpy(dtype=float) >= min_speed_m_s
+        )
+        source = moving & np.isfinite(clearance)
+        order = np.argsort(along[source], kind="stable")
+        source_along, source_clearance = along[source][order], clearance[source][order]
+        sums = np.concatenate([[0.0], np.cumsum(source_clearance)])
+        start = np.searchsorted(source_along, along[moving] - half, side="left")
+        stop = np.searchsorted(source_along, along[moving] + half, side="right")
+        n = stop - start
         mean = np.where(n >= min_samples, (sums[stop] - sums[start]) / np.maximum(n, 1), np.nan)
-        positions = group.index.to_numpy()[order]
-        out[records.index.get_indexer(positions)] = mean
+        out[records.index.get_indexer(group.index[moving])] = mean
     return out
 
 
@@ -81,8 +87,10 @@ def quality_flags(records: pd.DataFrame, settings: RadiometricSettings) -> pd.Da
     """Boolean checks per record, the accepted flag and the names of the checks a record fails."""
 
     out = records.copy()
-    out["footprint_clearance_m"] = footprint_clearance(out, settings.clearance_footprint_m)
     low_speed, high_speed = settings.speed_window_m_s
+    out["footprint_clearance_m"] = footprint_clearance(
+        out, settings.clearance_footprint_m, min_speed_m_s=low_speed
+    )
     low_height, high_height = settings.normalisation_window_m
     reference = settings.reference_clearance_m
     checks = {
@@ -90,6 +98,9 @@ def quality_flags(records: pd.DataFrame, settings: RadiometricSettings) -> pd.Da
         & np.isfinite(out.y)
         & (out.horizontal_accuracy_m <= settings.max_horizontal_accuracy_m),
         "qc_speed": out.horizontal_speed_m_s.between(low_speed, high_speed),
+        # Air density scales every clearance, so a record without pressure or temperature
+        # cannot be height-normalised.
+        "qc_air": np.isfinite(out.pressure_hpa) & np.isfinite(out.housing_temperature_c),
         "qc_live_time": (out.livetime_s / out.realtime_s) >= settings.min_live_fraction,
         "qc_counts": out.total_counts >= settings.min_total_counts,
         "qc_linked": out.linked_to_spectra.astype(bool),
@@ -130,7 +141,22 @@ def quality_flags(records: pd.DataFrame, settings: RadiometricSettings) -> pd.Da
 
 def _ledger(settings, responses, reference_density) -> tuple[dict, ...]:
     factors = UNIT_FACTORS[settings.unit_factors]
+    lag = settings.lag_ms
     return (
+        {
+            "step": "timing and lag",
+            "state": "not yet determined (+-0.5 s)" if lag is None else "applied as declared",
+            "basis": "Records sit at the middle of the spectra each analysis summed, on the "
+            "instrument clock"
+            + (
+                ", with no lag. Whether a spectrum's stamp marks the start or the end of its "
+                "second is undocumented, so positions carry up to half a second (about 2 m at "
+                "survey speed) until a lag test on lines flown in opposite directions."
+                if lag is None
+                else f", plus the measured lag of {lag:g} ms."
+            ),
+            "parameters": {"lag_ms": lag},
+        },
         {
             "step": "live time",
             "state": "applied by the instrument",
@@ -153,8 +179,9 @@ def _ledger(settings, responses, reference_density) -> tuple[dict, ...]:
         {
             "step": "aircraft and cosmic background",
             "state": "not possible",
-            "basis": "No high-altitude or over-water calibration flights. The onboard analysis "
-            "subtracts a fixed constant per nuclide; the above-range (cosmic) rate is kept per "
+            "basis": "No high-altitude or over-water calibration flights. The recovered onboard "
+            "operator's small intercepts suggest a fixed background term in the calibration "
+            "file; that is inferred, not documented. The above-range (cosmic) rate is kept per "
             "record as a covariate.",
         },
         {
@@ -197,9 +224,10 @@ def _ledger(settings, responses, reference_density) -> tuple[dict, ...]:
         {
             "step": "levelling",
             "state": "prepared, not applied",
-            "basis": "Natural-log values and their sigma for K, eTh and total count are prepared "
-            "for flight levelling on the log scale; eU is levelled additively. Levelling needs "
-            "the line geometry, which is not yet derived.",
+            "basis": "Natural-log values of K, eTh and total count, with their counting sigma, are "
+            "prepared for flight levelling on the log scale; eU is levelled additively. Accepted "
+            "values at or below zero have no logarithm and are flagged, not dropped. Levelling "
+            "needs the line geometry, which is not yet derived.",
         },
         {
             "step": "terrain",
@@ -248,6 +276,7 @@ def process(records: pd.DataFrame, settings: RadiometricSettings) -> ProcessedRe
             column,
             cell_m=settings.height_cell_m,
             min_records=settings.height_cell_min_records,
+            min_passes=settings.height_cell_min_passes,
             min_spread_m=settings.height_cell_min_spread_m,
             samples=settings.bootstrap_samples,
             seed=settings.seed,
@@ -266,7 +295,7 @@ def process(records: pd.DataFrame, settings: RadiometricSettings) -> ProcessedRe
             floor_per_m=settings.height_mu_floor_per_m,
             reference_density=reference_density,
             bins=height.climb_bins(climb_records, column, fit["mu"], reference),
-            declared=(settings.declared_height_mu_per_m or {}).get(name),
+            declared_stp=(settings.declared_height_mu_stp_per_m or {}).get(name),
         )
     k, th = responses["k40"], responses["th232"]
     u_climb = height.climb_fit(
@@ -338,21 +367,29 @@ def process(records: pd.DataFrame, settings: RadiometricSettings) -> ProcessedRe
     out["tc_cps_at_reference_sigma_height"] = np.where(in_window, result["sigma_height"], np.nan)
     out["tc_cps_at_reference_sigma"] = np.where(in_window, result["sigma"], np.nan)
     # Flight levelling of K, eTh and total count works on the log scale, where a gain-like level
-    # error is an offset; sigma of ln(v) is sigma(v) / v.
+    # error is an offset; sigma of ln(v) is sigma(v) / v. Crossover weights need each record's
+    # own random error, so the counting sigma is used: the height-coefficient term is shared by
+    # records flown at similar heights and the calibration error by all of them. An accepted value
+    # at or below zero has no logarithm; dropping it silently would bias log levelling upward,
+    # so it is flagged for levelling to treat.
     for column in ("k_pct", "eth_ppm", "tc_cps_at_reference"):
         values = out[column].to_numpy(dtype=float)
         positive = values > 0
-        out[f"{column}_ln"] = np.where(positive, np.log(np.where(positive, values, 1.0)), np.nan)
+        safe = np.where(positive, values, 1.0)
+        out[f"{column}_ln"] = np.where(positive, np.log(safe), np.nan)
         out[f"{column}_ln_sigma"] = np.where(
-            positive,
-            out[f"{column}_sigma"].to_numpy(dtype=float) / np.where(positive, values, 1.0),
-            np.nan,
+            positive, out[f"{column}_sigma_counting"].to_numpy(dtype=float) / safe, np.nan
         )
+        out[f"{column}_not_positive"] = out.accepted.to_numpy(dtype=bool) & (values <= 0)
     checks = [name for name in out.columns if name.startswith("qc_") and name != "qc_failed"]
     summary = {
         "records": len(out),
         "accepted": int(out.accepted.sum()),
         "failed_checks": {name.removeprefix("qc_"): int((~out[name]).sum()) for name in checks},
+        "accepted_not_positive": {
+            column: int(out[f"{column}_not_positive"].sum())
+            for column in ("k_pct", "eth_ppm", "tc_cps_at_reference")
+        },
         "reference_air_density_kg_m3": reference_density,
         "climbs": int(climb_records.climb.nunique()) if not climb_records.empty else 0,
         "unit_factors": settings.unit_factors,

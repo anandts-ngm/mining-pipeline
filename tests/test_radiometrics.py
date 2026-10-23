@@ -212,7 +212,8 @@ def test_radiometrics_operation_ingests_a_campaign(project):
     ledger = json.loads(
         (output / f"{prefix}_Phase11_Radiometric_Corrections.json").read_text("utf8")
     )["ledger"]
-    assert [item["step"] for item in ledger][:3] == [
+    assert [item["step"] for item in ledger][:4] == [
+        "timing and lag",
         "live time",
         "energy calibration",
         "noise reduction",

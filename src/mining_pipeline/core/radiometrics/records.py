@@ -65,6 +65,26 @@ def _nearest(times: np.ndarray, source_times: np.ndarray, values: np.ndarray, to
     return out
 
 
+def along_track(times: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Distance flown from the first positioned record, in time order; NaN where unpositioned.
+
+    Across a GNSS gap the step is the straight line between the fixes either side. A straight
+    line is never longer than the path flown, so two records within some distance of each other
+    along the track are at least as close on the ground.
+    """
+
+    order = np.argsort(times, kind="stable")
+    xs, ys = np.asarray(x, dtype=float)[order], np.asarray(y, dtype=float)[order]
+    placed = np.isfinite(xs) & np.isfinite(ys)
+    sorted_along = np.full(len(order), np.nan)
+    if placed.any():
+        steps = np.hypot(np.diff(xs[placed]), np.diff(ys[placed]))
+        sorted_along[placed] = np.concatenate([[0.0], np.cumsum(steps)])
+    out = np.empty(len(order))
+    out[order] = sorted_along
+    return out
+
+
 def window_counts(stabilised: pd.Series, lower_kev: float, upper_kev: float) -> np.ndarray:
     """Counts of the stabilised spectra whose 10 keV bins lie inside [lower, upper) keV."""
 
@@ -161,14 +181,6 @@ def analysis_records(
     livetime = _float(analysis.livetime_s)
     tc_counts = window_counts(analysis.stabilised_spectrum, *TC_WINDOW_KEV)
     accuracy = _nearest(centre, fix_times, _float(fixes.horizontal_accuracy_m), gap)
-    # Distance along the track from the recording's first positioned record; an unpositioned
-    # record keeps the distance reached so far, so a gap does not restart the count.
-    order = np.argsort(centre, kind="stable")
-    steps = np.hypot(
-        np.diff(np.asarray(x, dtype=float)[order]), np.diff(np.asarray(y, dtype=float)[order])
-    )
-    along = np.empty(len(order))
-    along[order] = np.concatenate([[0.0], np.cumsum(np.nan_to_num(steps))]) if len(order) else []
     records = pd.DataFrame(
         {
             "recording": data.metadata["recording"],
@@ -188,7 +200,7 @@ def analysis_records(
                 centre, fix_times, _float(fixes.orthometric_height_m), gap
             ),
             "horizontal_speed_m_s": speed,
-            "along_track_m": along,
+            "along_track_m": along_track(centre, np.asarray(x), np.asarray(y)),
             "clearance_m": clearance,
             "clearance_samples": clearance_samples.astype(int),
             "pressure_hpa": _interpolate(centre, air_times, _float(atmosphere.pressure_hpa), gap),

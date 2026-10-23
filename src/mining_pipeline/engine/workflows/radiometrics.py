@@ -234,7 +234,7 @@ def process_campaign(
             records.analysis_records(
                 item.data,
                 target_epsg=target_epsg,
-                lag_ms=settings.lag_ms,
+                lag_ms=settings.lag_ms or 0.0,
                 position_gap_s=settings.position_gap_s,
             )
             for item in campaign.recordings

@@ -15,6 +15,8 @@ CHANNELS = 16
 STABILISED = 300
 ENCRYPTED_CALIBRATION = "NOT-A-REAL-CALIBRATION"
 START_MS = 1_789_000_000_000
+#: Metres per degree of latitude near 46 deg N on the WGS 84 ellipsoid.
+METRES_PER_DEGREE_LATITUDE = 111_151.0
 
 
 def _line(record: dict) -> str:
@@ -89,11 +91,13 @@ def write_recording(
     k40_unit: str = "Bq/kg",
     unfixed_seconds: int = 1,
     laser: tuple[float, ...] | None = None,
+    north_m_s: float = 0.0,
 ) -> Path:
     """Write a recording: one spectrum, fix, laser range and PTH per second, an analysis per 3 s.
 
     Each analysis record is stamped with the time of the first of the three spectra it sums,
-    as the instrument does, and its total equals their totals.
+    as the instrument does, and its total equals their totals. The fixes hover in one place
+    unless ``north_m_s`` moves them north.
     """
 
     rng = np.random.default_rng(seed)
@@ -127,7 +131,9 @@ def write_recording(
                     "vT": stamp,
                     "v": {
                         "Date": stamp + clock_offset_ms,
-                        "Lat": 46.15 if fixed else 0,
+                        "Lat": 46.15 + north_m_s * second / METRES_PER_DEGREE_LATITUDE
+                        if fixed
+                        else 0,
                         "Lon": 92.5 if fixed else 0,
                         "Height": 2000.0,
                         "HeightMSL": 2050.0,

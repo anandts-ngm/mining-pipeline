@@ -40,22 +40,26 @@ class RadiometricSettings(BaseModel):
     peak_tolerance_kev: float = Field(default=10.0, gt=0)
     #: Longest gap between GNSS fixes or air readings that interpolation may bridge.
     position_gap_s: float = Field(default=2.0, gt=0)
-    #: Added to each record's time before positioning; set by a lag test on opposite lines.
-    lag_ms: float = 0.0
-    #: Ground cells for the repeated-pass height fit, and what a cell needs to count.
+    #: Added to each record's time before positioning, once a lag test on lines flown in opposite
+    #: directions has measured it. Until then records are placed with no lag and the ledger
+    #: records the timing as not yet determined.
+    lag_ms: float | None = None
+    #: Ground cells for the repeated-pass height fit, and what a cell needs to count. A pass is
+    #: one continuous traverse of the cell; one pass over relief is not a repeat of its ground.
     height_cell_m: float = Field(default=40.0, gt=0)
     height_cell_min_records: int = Field(default=4, ge=2)
+    height_cell_min_passes: int = Field(default=2, ge=2)
     height_cell_min_spread_m: float = Field(default=10.0, gt=0)
     #: The smallest height-coefficient uncertainty carried into values, per metre.
     height_mu_floor_per_m: float = Field(default=0.0025, ge=0)
     #: Along-track length over which the laser clearance is averaged: the detector sees ground
     #: over about this distance at survey height, the laser only the point below. On the 2026
-    #: Artsat survey 100 m explained the most within-cell variance of the windows tried (36-180 m).
+    #: Artsat survey 100 m explained the most within-cell variance of the lengths tried (40-180 m).
     clearance_footprint_m: float = Field(default=100.0, gt=0)
-    #: Height coefficients per metre at the reference air density ("k40", "th232", "tc"), used
-    #: instead of the fitted ones, for example from a vendor height library. The fits are still
-    #: made and reported beside them.
-    declared_height_mu_per_m: dict[Literal["k40", "th232", "tc"], float] | None = None
+    #: Height coefficients per metre at STP (0 degC, 1013.25 hPa), as vendor height libraries quote
+    #: them ("k40", "th232", "tc"). They are scaled to the survey's reference air density and used
+    #: instead of the fitted ones; the fits are still made and reported beside them.
+    declared_height_mu_stp_per_m: dict[Literal["k40", "th232", "tc"], float] | None = None
     #: Laser clearance uncertainty, including unmeasured tilt and lever arm.
     laser_sigma_m: float = Field(default=0.5, ge=0)
     #: Climbs: readings within this radius of a take-off or landing spot, fitted in this window.
