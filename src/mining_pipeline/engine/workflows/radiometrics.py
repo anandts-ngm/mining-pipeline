@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -23,6 +24,7 @@ from mining_pipeline.core.radiometrics import (
     corrections,
     fsa_operator,
     gridding,
+    interpretation,
     lag,
     levelling,
     normalization,
@@ -30,10 +32,13 @@ from mining_pipeline.core.radiometrics import (
 )
 from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
 from mining_pipeline.core.radiometrics.lines import survey_lines_of
-from mining_pipeline.products.radiometric_sheets import write_map_sheets
+from mining_pipeline.products.radiometric_sheets import Sheet, write_map_sheets
 from mining_pipeline.products.radiometrics import (
+    qaqc_tables,
     write_grids,
+    write_image,
     write_lines,
+    write_qaqc_workbook,
     write_ratio_grids,
     write_records,
 )
@@ -119,9 +124,195 @@ def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
             "factor are common to a block and cancel between places; the onboard analysis "
             "correlates the nuclides",
         }
-    for name in ("eu_ppm", "eu_ppm_unlevelled", "eu_eth_ratio", "eu_k_ratio"):
+    tags["k_deviation"] = {
+        **common,
+        "quantity": "k_deviation",
+        "unit": "fraction",
+        "levelling": "from the unlevelled pair (k_pct, eth_ppm)",
+        "method": "K_d = (K - K_s) / K_s, K_s = (mean K / mean eTh) * eTh over the gridded cells, "
+        "survey-wide (Saunders et al. 1987)",
+        "sigma": "(1 + K_d) times the two grids' relative kriging sigmas, for comparing places",
+    }
+    tags["f_parameter"] = {
+        **common,
+        "quantity": "f_parameter",
+        "unit": "%",
+        "levelling": "from the unlevelled grids (k_pct, eu_ppm, eth_ppm)",
+        "method": "F = K * eU / eTh (Efimov 1978)",
+        "relative_sigma": "the three grids' relative kriging sigmas combined as if independent",
+    }
+    tags["ternary"] = {
+        **common,
+        "quantity": "ternary",
+        "bands": "red k_pct, green eth_ppm, blue eu_ppm, alpha valid; each stretched between its "
+        "2nd and 98th percentile, from the unlevelled grids",
+    }
+    tags["cs137"] = {
+        "quantity": "cs137",
+        "unit": "Bq/kg",
+        "cell_m": settings.cs137_cell_m,
+        "method": "mean of the accepted records' onboard Cs-137 per cell; standard_error and "
+        "records per cell",
+        "values": "onboard values at flight height, not height-normalised; calibration "
+        "unverified; context for disturbed ground only",
+    }
+    for name in (
+        "eu_ppm",
+        "eu_ppm_unlevelled",
+        "eu_eth_ratio",
+        "eu_k_ratio",
+        "f_parameter",
+        "ternary",
+    ):
         tags[name]["qualifier"] = "radon-uncorrected; context only"
     return tags
+
+
+def _interpretation_products(
+    grids,
+    records: pd.DataFrame,
+    settings: RadiometricSettings,
+    output_dir: Path,
+    prefix: str,
+    epsg: int,
+    tags: dict[str, dict],
+) -> tuple[list[Sheet], dict]:
+    """Write the potassium deviation, the F-parameter, the ternary image and the Cs-137 context,
+    and return their sheets and a summary for the grids report."""
+
+    deviation, deviation_facts = interpretation.potassium_deviation(grids)
+    f_parameter = interpretation.f_parameter(grids)
+    image, limits = interpretation.ternary(grids)
+    cs_frame, cs_layers, cs_summary = interpretation.cs137_context(
+        records, grids.frame, settings.cs137_cell_m, settings.cs137_min_records
+    )
+    write_ratio_grids(
+        output_dir,
+        prefix,
+        {"k_deviation": deviation, "f_parameter": f_parameter},
+        grids.frame,
+        epsg,
+        tags,
+    )
+    write_ratio_grids(output_dir, prefix, {"cs137": cs_layers}, cs_frame, epsg, tags)
+    write_image(output_dir, prefix, "ternary", image, grids.frame, epsg, tags["ternary"])
+
+    def median(values: np.ndarray) -> float | None:
+        finite = values[np.isfinite(values)]
+        return float(np.median(finite)) if finite.size else None
+
+    deviation_sigma = median(deviation["sigma"])
+    f_sigma = median(f_parameter["relative_sigma"])
+    cs_error = median(cs_layers["standard_error"])
+    factor = deviation_facts.get("mean_k_over_mean_eth")
+    sheets = [
+        Sheet(
+            "k_deviation",
+            "fraction",
+            [
+                "Potassium the thorium does not predict: K_d = (K - K_s) / K_s, with K_s = "
+                + (f"{factor:.3f}" if factor is not None else "(mean K / mean eTh)")
+                + " x eTh, the survey's mean K over mean eTh, from the unlevelled pair.",
+                "Positive: potassium added (potassic alteration, or a K-rich rock). Negative: "
+                "potassium removed (argillic or propylitic alteration, or weathering). "
+                "Survey-wide, not per rock unit: no geological units are mapped for this survey.",
+                "Judge anomalies by the median sigma, "
+                + (f"{deviation_sigma:.3f}" if deviation_sigma is not None else "not available")
+                + " (the two grids' kriging sigmas).",
+            ],
+            values=deviation["estimate"],
+            signed=True,
+        ),
+        Sheet(
+            "f_parameter",
+            "%",
+            [
+                "F = K x eU / eTh from the unlevelled grids (Efimov 1978): potassium enrichment "
+                "combined with uranium mobility. Radon-uncorrected; context only. Published "
+                "thresholds depend on the local baseline.",
+                "Median relative uncertainty "
+                + (f"{100 * f_sigma:.1f}%" if f_sigma is not None else "not available")
+                + " (the three grids' kriging sigmas).",
+            ],
+            values=f_parameter["estimate"],
+        ),
+        Sheet(
+            "ternary",
+            "",
+            [
+                "Red potassium, green thorium, blue uranium, from the unlevelled grids, each "
+                "stretched between its 2nd and 98th percentile: "
+                + "; ".join(
+                    f"{name} {item['low']:.3g}-{item['high']:.3g}" for name, item in limits.items()
+                )
+                + ".",
+                "White: all three high. Dark: all three low. Red: potassium rich for its "
+                "thorium and uranium. The blue channel is radon-affected.",
+            ],
+            image=image,
+            legend=[
+                ("#ff0000", "Red: potassium"),
+                ("#00ff00", "Green: thorium"),
+                ("#0000ff", "Blue: uranium (radon-affected)"),
+            ],
+        ),
+        Sheet(
+            "cs137",
+            "Bq/kg",
+            [
+                f"Mean of the accepted records' onboard Cs-137 in {settings.cs137_cell_m:g} m "
+                f"cells with at least {settings.cs137_min_records} records: context for "
+                "disturbed ground (pits, roads, workings), not a gridded quantity.",
+                "Weak signal; median standard error "
+                + (f"{cs_error:.1f} Bq/kg" if cs_error is not None else "not available")
+                + ".",
+            ],
+            values=cs_layers["estimate"],
+            extent=(
+                cs_frame.west,
+                cs_frame.west + cs_frame.columns * cs_frame.cell_m,
+                cs_frame.north - cs_frame.rows * cs_frame.cell_m,
+                cs_frame.north,
+            ),
+            caveat="Values are relative: calibration unverified; onboard values at flight "
+            "height, not height-normalised; no background, cosmic or radon correction.",
+        ),
+    ]
+    summary = {
+        "k_deviation": {**deviation_facts, "median_sigma": deviation_sigma},
+        "f_parameter": {"median_relative_sigma": f_sigma},
+        "ternary": limits,
+        "cs137": {**cs_summary, "median_standard_error_bq_kg": cs_error},
+    }
+    return sheets, summary
+
+
+def _qualifications(report: dict, grids_report: dict) -> list[str]:
+    """The statements the run report gives beside the gamma-ray results."""
+
+    levelled = [
+        name for name, entry in report.get("quantities", {}).items() if entry.get("applied")
+    ]
+    statements = [
+        "Gamma rays come from the top 30-50 cm of the ground: the maps show the surface, not "
+        "the rock at depth.",
+        "Judge anomalies by anomaly_sigma (a ratio's relative_sigma); total_sigma adds a counting "
+        "floor shared by a block, which cancels between places, and serves absolute values.",
+        "Levelled by flight: "
+        + (", ".join(levelled) if levelled else "none")
+        + "; flights no crossover joins, and so mostly days, keep their level as flown.",
+        "eU and every product containing it are radon-uncorrected and context only.",
+        "Ratios, the potassium deviation, the F-parameter and the ternary image come from the "
+        "unlevelled grids, so a level factor a flight's quantities share cancels.",
+        "The potassium deviation is predicted survey-wide, not within rock units.",
+    ]
+    for pair in grids_report.get("block_agreement", []):
+        ratios = ", ".join(
+            f"{quantity} {entry['median_ratio']:.2f}"
+            for quantity, entry in pair.get("quantities", {}).items()
+        )
+        statements.append(f"Blocks {'/'.join(pair['blocks'])} on shared ground: {ratios}.")
+    return statements
 
 
 def _utc(milliseconds: float) -> str | None:
@@ -279,21 +470,20 @@ def process_campaign(
             "test_recordings": list(fit.test_recordings),
             "metrics": fit.metrics,
         }
+    operator_payload = {
+        "method": "least-squares regression of each onboard output on the stabilised "
+        "count rates per 10 keV bin plus an intercept; recordings alternately split "
+        "into training and held-out halves; published weights refitted on all records",
+        "acceptance": {
+            "min_r2": settings.operator_min_r2,
+            "max_median_residual_over_sigma": settings.operator_max_residual_sigma,
+            "decided_by": ["k40_bq_kg", "u238_bq_kg", "th232_bq_kg"],
+        },
+        "segments": operator_report,
+    }
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Operator.json",
-        dump_json(
-            {
-                "method": "least-squares regression of each onboard output on the stabilised "
-                "count rates per 10 keV bin plus an intercept; recordings alternately split "
-                "into training and held-out halves; published weights refitted on all records",
-                "acceptance": {
-                    "min_r2": settings.operator_min_r2,
-                    "max_median_residual_over_sigma": settings.operator_max_residual_sigma,
-                    "decided_by": ["k40_bq_kg", "u238_bq_kg", "th232_bq_kg"],
-                },
-                "segments": operator_report,
-            }
-        ).encode("utf8"),
+        dump_json(operator_payload).encode("utf8"),
     )
     inventory = pd.DataFrame(list(rows_by_path.values()))
     inventory.to_csv(output_dir / f"{data_prefix}_Phase11_Radiometric_Recordings.csv", index=False)
@@ -368,8 +558,12 @@ def process_campaign(
     agreement = gridding.block_agreement(levelled, survey, settings)
     ratio_grids = gridding.ratios(grids) if grids.layers else {}
     sheets: list[Path] = []
+    interpreted: dict = {}
     if grids.layers:
         write_ratio_grids(output_dir, data_prefix, ratio_grids, grids.frame, target_epsg, tags)
+        extra, interpreted = _interpretation_products(
+            grids, levelled, settings, output_dir, data_prefix, target_epsg, tags
+        )
         sheets = write_map_sheets(
             output_dir,
             data_prefix,
@@ -381,6 +575,7 @@ def process_campaign(
             tags=tags,
             title=f"{project_name}: drone gamma-ray spectrometry",
             agreement=agreement,
+            extra=extra,
         )
     median_relative = {
         quantity: gridding.median_relative_sigmas(grids.layers[quantity])
@@ -392,28 +587,30 @@ def process_campaign(
         median_relative[name] = {
             "relative_sigma": float(np.median(finite)) if finite.size else None
         }
+    grids_report = cast(
+        dict,
+        finite_or_none(
+            {
+                "frame": {
+                    "west": grids.frame.west,
+                    "north": grids.frame.north,
+                    "cell_m": grids.frame.cell_m,
+                    "columns": grids.frame.columns,
+                    "rows": grids.frame.rows,
+                    "epsg": target_epsg,
+                },
+                "blocks": grids.blocks,
+                "block_agreement": agreement,
+                "median_relative_sigma": median_relative,
+                "interpretation": interpreted,
+                "sigma_use": "anomaly_sigma (and a ratio's relative_sigma) judges whether a place "
+                "stands out from others; total_sigma is the uncertainty of an absolute value",
+            }
+        ),
+    )
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Grids.json",
-        dump_json(
-            finite_or_none(
-                {
-                    "frame": {
-                        "west": grids.frame.west,
-                        "north": grids.frame.north,
-                        "cell_m": grids.frame.cell_m,
-                        "columns": grids.frame.columns,
-                        "rows": grids.frame.rows,
-                        "epsg": target_epsg,
-                    },
-                    "blocks": grids.blocks,
-                    "block_agreement": agreement,
-                    "median_relative_sigma": median_relative,
-                    "sigma_use": "anomaly_sigma (and a ratio's relative_sigma) judges whether a "
-                    "place stands out from others; total_sigma is the uncertainty of an "
-                    "absolute value",
-                }
-            )
-        ).encode("utf8"),
+        dump_json(grids_report).encode("utf8"),
     )
     replaced = {
         "levelling": levelling.ledger_entry(report, settings),
@@ -438,25 +635,28 @@ def process_campaign(
             str(kind): int(count) for kind, count in crossovers.kind.value_counts().items()
         },
     }
+    corrections_report = cast(
+        dict,
+        finite_or_none(
+            {
+                "ledger": ledger,
+                "height_response": {
+                    name: item.as_dict() for name, item in processed.responses.items()
+                },
+                "records": processed.summary,
+            }
+        ),
+    )
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Corrections.json",
-        dump_json(
-            finite_or_none(
-                {
-                    "ledger": ledger,
-                    "height_response": {
-                        name: item.as_dict() for name, item in processed.responses.items()
-                    },
-                    "records": processed.summary,
-                }
-            )
-        ).encode("utf8"),
+        dump_json(corrections_report).encode("utf8"),
+    )
+    levelling_report = cast(
+        dict, finite_or_none({"lines": line_summary, "lag_test": timing, **report})
     )
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Levelling.json",
-        dump_json(finite_or_none({"lines": line_summary, "lag_test": timing, **report})).encode(
-            "utf8"
-        ),
+        dump_json(levelling_report).encode("utf8"),
     )
     summary["records"] = processed.summary
     summary["lines"] = line_summary
@@ -477,6 +677,22 @@ def process_campaign(
         name: {"applied": entry.get("applied"), "verdict": entry.get("verdict")}
         for name, entry in report["quantities"].items()
     }
+    summary["qualifications"] = _qualifications(report, grids_report) if grids.layers else []
+    workbook = write_qaqc_workbook(
+        output_dir,
+        data_prefix,
+        qaqc_tables(
+            ingest=summary,
+            inventory=inventory,
+            operator=operator_payload,
+            corrections=corrections_report,
+            lines=survey,
+            crossovers=crossovers,
+            levelling=levelling_report,
+            grids=grids_report,
+        ),
+    )
+    summary["qaqc_workbook"] = workbook.name
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Ingest.json",
         dump_json(finite_or_none(summary)).encode("utf8"),

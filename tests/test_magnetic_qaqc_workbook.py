@@ -11,8 +11,9 @@ from shapely.geometry import LineString
 
 from mining_pipeline.core.magnetics.contracts import ProcessingState
 from mining_pipeline.products import magnetics as products
+from mining_pipeline.products import workbooks
 
-LIMIT = products.EXCEL_CELL_CHARACTERS
+LIMIT = workbooks.EXCEL_CELL_CHARACTERS
 
 
 def _workbook(tmp_path, state):
@@ -29,7 +30,7 @@ def _workbook(tmp_path, state):
 
 
 def _rejoined(book, sheet, cell):
-    rows = list(book[products.LONG_TEXT_SHEET].iter_rows(values_only=True))
+    rows = list(book[workbooks.LONG_TEXT_SHEET].iter_rows(values_only=True))
     header, body = rows[0], [dict(zip(rows[0], row, strict=True)) for row in rows[1:]]
     assert header[-1] == "text"
     parts = [row for row in body if row["sheet"] == sheet and row["cell"] == cell]
@@ -55,7 +56,7 @@ def test_a_text_longer_than_a_cell_is_kept_whole_on_the_long_text_sheet(tmp_path
     summary = {row[0]: row[1] for row in book["summary"].iter_rows(min_row=2, values_only=True)}
     assert summary["short"] == "kept in place"
     note = summary["normalized_sources"]
-    assert f"{len(sources):,} characters" in note and products.LONG_TEXT_SHEET in note
+    assert f"{len(sources):,} characters" in note and workbooks.LONG_TEXT_SHEET in note
     row = next(
         index
         for index, cells in enumerate(book["summary"].iter_rows(values_only=True), start=1)
@@ -66,7 +67,7 @@ def test_a_text_longer_than_a_cell_is_kept_whole_on_the_long_text_sheet(tmp_path
 
     assert book["data_gaps"]["A3"].value == "a short gap"
     assert _rejoined(book, "data_gaps", "A2") == gap
-    long_text = book[products.LONG_TEXT_SHEET]
+    long_text = book[workbooks.LONG_TEXT_SHEET]
     second = [row for row in long_text.iter_rows(min_row=2) if row[0].value == "data_gaps"][1]
     assert second[-1].value.startswith("=SUM") and second[-1].data_type == "s"
     keys = {cells[0]: cells[2] for cells in long_text.iter_rows(min_row=2, values_only=True)}
@@ -77,5 +78,5 @@ def test_a_workbook_without_long_text_has_no_long_text_sheet(tmp_path):
     state = ProcessingState()
     state.metrics["short"] = "x" * LIMIT
     book = _workbook(tmp_path, state)
-    assert products.LONG_TEXT_SHEET not in book.sheetnames
+    assert workbooks.LONG_TEXT_SHEET not in book.sheetnames
     assert book["summary"]["B4"].value == "x" * LIMIT

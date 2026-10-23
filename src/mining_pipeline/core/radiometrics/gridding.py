@@ -451,6 +451,13 @@ def unlevelled_inputs(records: pd.DataFrame) -> dict[str, tuple[str, str]]:
     return out
 
 
+def unlevelled_layers(grids: Grids, quantity: str) -> dict[str, np.ndarray]:
+    """A quantity's unlevelled grid: its ``<quantity>_unlevelled`` grid where it was levelled,
+    its own grid where it was not (``unlevelled_inputs``)."""
+
+    return grids.layers.get(f"{quantity}_unlevelled", grids.layers[quantity])
+
+
 def ratios(grids: Grids) -> dict[str, dict[str, np.ndarray]]:
     """Each ratio's estimate and relative sigma, from the unlevelled grids.
 
@@ -464,12 +471,9 @@ def ratios(grids: Grids) -> dict[str, dict[str, np.ndarray]]:
     widens eU/eTh and eU/K beyond it.
     """
 
-    def unlevelled(quantity: str) -> dict[str, np.ndarray]:
-        return grids.layers.get(f"{quantity}_unlevelled", grids.layers[quantity])
-
     out = {}
     for name, (numerator, denominator, _unit) in RATIOS.items():
-        top, bottom = unlevelled(numerator), unlevelled(denominator)
+        top, bottom = unlevelled_layers(grids, numerator), unlevelled_layers(grids, denominator)
         with np.errstate(divide="ignore", invalid="ignore"):
             usable = (bottom["estimate"] > 0) & (top["estimate"] > 0)
             estimate = np.where(usable, top["estimate"] / bottom["estimate"], np.nan)

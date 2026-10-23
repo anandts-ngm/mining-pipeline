@@ -1,4 +1,4 @@
-"""Map sheets of the gamma-ray grids: one A4 PNG per quantity and ratio, over a terrain hillshade.
+"""Map sheets of the gamma-ray grids: one A4 PNG per quantity, ratio and interpretation product.
 
 Each sheet draws one grid on the shared colour scheme (``color_ramps``) over the hillshade of the
 registered terrain (``map_sheets.hillshade``), with the licence boundary, the blocks' reach, grid
@@ -12,6 +12,8 @@ place stands out, ``total_sigma`` for an absolute value (``core/radiometrics/gri
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -27,7 +29,38 @@ TITLES = {
     "k_eth_ratio": "K / eTh",
     "eu_eth_ratio": "eU / eTh",
     "eu_k_ratio": "eU / K",
+    "k_deviation": "Potassium deviation (K_d)",
+    "f_parameter": "F-parameter (K x eU / eTh)",
+    "ternary": "Ternary image: K, eTh, eU",
+    "cs137": "Cs-137, onboard, averaged per cell",
 }
+#: The note every gridded sheet ends with: what its values are not.
+RELATIVE_VALUES = (
+    "Values are relative: calibration unverified; no background, cosmic, radon or terrain "
+    "correction; normalised to the reference clearance."
+)
+
+
+@dataclass(frozen=True)
+class Sheet:
+    """One map sheet: a grid of ``values`` on the shared colour scale, or an RGBA ``image``.
+
+    ``extent`` (west, east, south, north) defaults to the gamma-ray grids' frame; ``signed``
+    draws the values on the diverging scale symmetric about zero; ``caveat`` replaces
+    ``RELATIVE_VALUES``; ``legend`` lists an image's colour channels in place of a colour bar.
+    """
+
+    name: str
+    unit: str
+    notes: list[str]
+    values: np.ndarray | None = None
+    image: np.ndarray | None = None
+    extent: tuple[float, float, float, float] | None = None
+    signed: bool = False
+    caveat: str = RELATIVE_VALUES
+    legend: list[tuple[str, str]] = field(default_factory=list)
+
+
 COVERAGE_COLOUR = "#3b3b3b"
 #: Terrain is resampled to this many pixels across the sheet's frame for its hillshade.
 _TERRAIN_PIXELS = 900
@@ -149,8 +182,9 @@ def write_map_sheets(
     tags: dict[str, dict],
     title: str,
     agreement: list[dict] | None = None,
+    extra: Sequence[Sheet] = (),
 ) -> list[Path]:
-    """One sheet per gridded quantity and ratio in ``sheet_directory``."""
+    """One sheet per gridded quantity, ratio and ``extra`` sheet in ``sheet_directory``."""
 
     directory = sheet_directory(output_dir, prefix)
     directory.mkdir(parents=True, exist_ok=True)
@@ -167,68 +201,80 @@ def write_map_sheets(
     outlines = list(boundary.geometry) if boundary is not None else []
     reach = grids.coverage.union_all() if not grids.coverage.empty else None
     sheets = [
-        (
+        Sheet(
             name,
             unit,
-            grids.layers[name]["estimate"],
             quantity_notes(
                 name, grids.layers[name], tags.get(name, {}), grids.blocks, agreement or []
             ),
+            values=grids.layers[name]["estimate"],
         )
         for name, (_column, unit) in GRIDDED.items()
         if name in grids.layers
     ] + [
-        (name, unit, ratios[name]["estimate"], ratio_notes(name, ratios[name], tags.get(name, {})))
+        Sheet(
+            name,
+            unit,
+            ratio_notes(name, ratios[name], tags.get(name, {})),
+            values=ratios[name]["estimate"],
+        )
         for name, (_numerator, _denominator, unit) in RATIOS.items()
         if name in ratios
     ]
     return [
         _render(
-            directory / f"{prefix}_Radiometric_{name}.png",
-            name,
-            unit,
-            values,
-            extent,
+            directory / f"{prefix}_Radiometric_{sheet.name}.png",
+            sheet,
+            sheet.extent or extent,
             view,
             shade,
             outlines,
             reach,
-            notes,
             title,
             epsg,
         )
-        for name, unit, values, notes in sheets
+        for sheet in [*sheets, *extra]
     ]
 
 
 def _render(
     destination: Path,
-    name: str,
-    unit: str,
-    values: np.ndarray,
+    sheet: Sheet,
     extent,
     view,
     shade,
     outlines,
     reach,
-    notes: list[str],
     title: str,
     epsg: int,
 ) -> Path:
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
     from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
 
-    colour_scale = color_ramps.resolve_scale(color_ramps.quantity_style(name, unit=unit), values)
     figure = Figure(figsize=map_sheets.SHEET_SIZE_IN, dpi=map_sheets.SHEET_DPI, facecolor="white")
     FigureCanvasAgg(figure)
+    heading = TITLES[sheet.name] + (f" ({sheet.unit})" if sheet.unit else "")
     figure.text(0.04, 0.955, title, fontsize=14, fontweight="bold", va="top")
-    figure.text(0.04, 0.915, f"{TITLES[name]} ({unit})", fontsize=12, va="top", color="#222222")
+    figure.text(0.04, 0.915, heading, fontsize=12, va="top", color="#222222")
     axes = figure.add_axes((0.07, 0.11, 0.6, 0.76))
     axes.set_facecolor(map_sheets.BACKGROUND)
     if shade is not None:
         axes.imshow(shade, extent=view, origin="upper", cmap="gray", vmin=0, vmax=1, zorder=0)
-    colours = color_ramps.colourize(values, colour_scale)
+    stretch = None
+    colour_scale = None
+    if sheet.image is not None:
+        colours = sheet.image.copy()
+    else:
+        colour_scale = color_ramps.resolve_scale(
+            color_ramps.quantity_style(
+                sheet.name, unit=sheet.unit, signed=True if sheet.signed else None
+            ),
+            sheet.values,
+        )
+        colours = color_ramps.colourize(sheet.values, colour_scale)
+        stretch = colour_scale.limits_basis
     # The terrain stays readable through the values: colour at about four fifths opacity.
     colours[..., 3] = (colours[..., 3] * 0.82).astype(np.uint8)
     axes.imshow(colours, extent=extent, origin="upper", interpolation="nearest", zorder=1)
@@ -244,9 +290,18 @@ def _render(
     map_sheets.graticule(axes, view, epsg)
     map_sheets.scale_bar(axes, view)
     map_sheets.north_arrow(figure)
-    map_sheets.ramp_bar(
-        figure, colour_scale, (0.715, 0.48, 0.028, 0.38), title=f"{TITLES[name]} ({unit})"
-    )
+    if colour_scale is not None:
+        map_sheets.ramp_bar(figure, colour_scale, (0.715, 0.48, 0.028, 0.38), title=heading)
+    else:
+        figure.legend(
+            handles=[Patch(facecolor=colour, label=label) for colour, label in sheet.legend],
+            loc="upper left",
+            bbox_to_anchor=(0.705, 0.86),
+            fontsize=8,
+            frameon=False,
+            title=heading,
+            title_fontsize=9,
+        )
     figure.legend(
         handles=[
             Line2D(
@@ -266,12 +321,7 @@ def _render(
         fontsize=8,
         frameon=False,
     )
-    notes = [
-        *notes,
-        "Values are relative: calibration unverified; no background, cosmic, radon or terrain "
-        "correction; normalised to the reference clearance.",
-        f"Stretch: {colour_scale.limits_basis}.",
-    ]
+    notes = [*sheet.notes, sheet.caveat, *([f"Stretch: {stretch}."] if stretch else [])]
     map_sheets.wrapped(figure, notes, x=0.71, y=0.335, width=58, bottom=0.075, size=7)
     figure.text(0.04, 0.035, destination.stem, fontsize=7.5, color="#333333")
     destination.unlink(missing_ok=True)

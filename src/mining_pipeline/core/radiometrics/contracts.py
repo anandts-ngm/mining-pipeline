@@ -125,6 +125,10 @@ class RadiometricSettings(BaseModel):
     block_agreement_distance_m: float = Field(default=30.0, gt=0)
     #: Judge each block's grid by leaving one line out at a time.
     grid_validation: bool = True
+    #: Cs-137 is averaged over cells this size, from at least this many accepted records each:
+    #: its signal is weak, so it is context for disturbed ground, not a gridded quantity.
+    cs137_cell_m: float = Field(default=100.0, gt=0)
+    cs137_min_records: int = Field(default=5, ge=2)
     #: Activity per unit concentration: IAEA-TECDOC-1363 (313/12.35/4.06) or mDOS (316/12.4/4.07).
     unit_factors: Literal["iaea_tecdoc_1363", "mdos"] = "iaea_tecdoc_1363"
 
