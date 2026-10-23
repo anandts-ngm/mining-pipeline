@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -163,6 +164,13 @@ def test_campaign_reuses_its_native_conversion_cache(
 
 
 def test_the_converter_working_files_are_removed_with_its_temporary_folder(tmp_path, monkeypatch):
+    """The converter's temp folder is its own, removed when it ends, and short.
+
+    SQLite cannot open a working copy whose path exceeds 260 characters. The export cache sits
+    two hash levels deep under a work root (about 230 characters at Nergui Undur), and a temp
+    folder there failed every conversion of the 2026.10.21 Sant 2 flights.
+    """
+
     seen = {}
 
     def converter_run(command, *, env, **_options):
@@ -181,14 +189,15 @@ def test_the_converter_working_files_are_removed_with_its_temporary_folder(tmp_p
 
     monkeypatch.setattr(processing.subprocess, "run", converter_run)
     monkeypatch.setattr(processing, "_validate_export", lambda path: None)
-    output = tmp_path / "cache" / "survey_10hz.csv"
+    output = tmp_path / "cache" / ("a" * 64) / ("b" * 64) / "survey_10hz.csv"
     processing._run_converter(
         tmp_path / "MagArrowConverter.exe", tmp_path / "f.magdata", output, 10
     )
 
     temp, tmp = seen["temp"]
     assert temp == tmp
-    assert os.path.dirname(temp) == str(output.parent)
+    assert os.path.dirname(temp) == tempfile.gettempdir()
+    assert not temp.startswith(str(tmp_path))
     assert output.is_file()
     assert not os.path.exists(temp)
     assert [path.name for path in output.parent.iterdir()] == [output.name]

@@ -174,13 +174,19 @@ def _run_converter(converter: Path, source: Path, output: Path, rate_hz: int) ->
     if private_runtime.is_dir():
         env["DOTNET_ROOT"] = str(private_runtime)
         env["PATH"] = str(private_runtime) + os.pathsep + env.get("PATH", "")
-    with tempfile.TemporaryDirectory(
-        prefix=".magarrow-", dir=output.parent, ignore_cleanup_errors=True
-    ) as temporary:
+    with (
+        tempfile.TemporaryDirectory(
+            prefix=".magarrow-", dir=output.parent, ignore_cleanup_errors=True
+        ) as temporary,
+        tempfile.TemporaryDirectory(prefix="magarrow-", ignore_cleanup_errors=True) as working,
+    ):
         # The converter writes a working SQLite copy of each flight (a GUID-named .dbt of
-        # 30-60 MB) to the system temp folder and never deletes it; one survey's conversions
-        # left 46 GB there. Pointing its temp folder here removes them with this directory.
-        env["TMP"] = env["TEMP"] = temporary
+        # 30-60 MB) to its temp folder and never deletes it; one survey's conversions left
+        # 46 GB in the system temp folder. Each run gets a private temp folder of its own,
+        # removed when it ends. That folder stays in the system temp folder rather than beside
+        # the export: SQLite cannot open a file whose path is longer than 260 characters, and
+        # the export cache's two hash levels under a work root already reach about 230.
+        env["TMP"] = env["TEMP"] = working
         staged = Path(temporary) / output.name
         command = [
             str(converter),
