@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
@@ -429,6 +429,9 @@ class KrigingResult:
     #: Estimate variance relative to the model's total variance; near one means the data say
     #: nothing more about that location than the global distribution does.
     relative_variance: np.ndarray
+    #: Each requested error term carried through the kriging weights, as a standard deviation
+    #: at every target (``krige``'s ``propagate``); empty unless requested.
+    propagated: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 def _system(points, model: CovarianceModel, ordinary: bool, error_variance=None) -> np.ndarray:
@@ -461,6 +464,7 @@ def krige(
     filter_nugget: bool = True,
     batch: int = 20000,
     error_variance=None,
+    propagate=None,
 ) -> KrigingResult:
     """Ordinary (unknown constant mean) or simple (supplied mean) kriging at ``targets``.
 
@@ -468,6 +472,12 @@ def krige(
     so an estimate at a sampled location is not forced through one noisy reading.
     ``error_variance`` gives each reading its own measurement-error variance on top of the
     nugget, so a less certain reading weighs less without changing the covariance model.
+
+    ``propagate`` maps a name to ``(sigma, groups)``: each reading's error in that term, and
+    either None, when the readings' errors are independent, or each reading's group, when the
+    readings of one group share a single error (one survey flight's level, say). The term at a
+    target is the root of the sum of the squared weighted errors, or with groups of the sum
+    over groups of the squared summed weighted errors, so a shared error is not averaged down.
     """
 
     from scipy.linalg import lu_factor, lu_solve
@@ -481,6 +491,17 @@ def krige(
         if not (np.isfinite(errors[keep]).all() and (errors[keep] >= 0).all()):
             raise ValueError("measurement-error variances must be finite and nonnegative")
         errors = errors[keep]
+    carried = {}
+    for name, (sigma, groups) in (propagate or {}).items():
+        sigma = np.broadcast_to(np.asarray(sigma, dtype=float), z.shape)[keep]
+        if groups is None:
+            carried[name] = (sigma**2, None)
+        else:
+            labels, index = np.unique(np.asarray(groups)[keep], return_inverse=True)
+            members = np.zeros((len(labels), len(sigma)))
+            members[index, np.arange(len(sigma))] = sigma
+            carried[name] = (None, members)
+    propagated = {name: np.empty(len(np.atleast_2d(targets))) for name in carried}
     points, z = points[keep], z[keep]
     query = np.atleast_2d(np.asarray(targets, dtype=float))
     if not len(z):
@@ -509,8 +530,11 @@ def krige(
             assert mean is not None
             estimate[start : start + len(chunk)] = mean + lam.T @ (z - mean)
             variance[start : start + len(chunk)] = signal - np.sum(lam * k, axis=0)
+        for name, (squared, members) in carried.items():
+            term = squared @ lam**2 if members is None else np.sum((members @ lam) ** 2, axis=0)
+            propagated[name][start : start + len(chunk)] = np.sqrt(term)
     variance = np.maximum(variance, 0.0)
-    return KrigingResult(estimate, variance, variance / signal)
+    return KrigingResult(estimate, variance, variance / signal, propagated)
 
 
 def cross_validate(xy, values, model: CovarianceModel):

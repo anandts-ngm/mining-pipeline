@@ -271,3 +271,51 @@ def test_exceedance_quantiles_and_expected_value_agree_with_the_transform():
     level = float(transform.forward(1.0))
     assert transform.exceedance(1.0, level + 0.1, 0.0) == 1.0
     assert transform.exceedance(1.0, level - 0.1, 0.0) == 0.0
+
+
+def test_kriging_carries_independent_and_shared_errors_through_its_weights():
+    rng = np.random.default_rng(3)
+    xy = rng.uniform(0, 500, (60, 2))
+    values = rng.normal(10.0, 1.0, 60)
+    targets = rng.uniform(50, 450, (25, 2))
+    model = CovarianceModel("spherical", sill=1.0, range_m=200.0, nugget=0.1)
+    sigma = np.full(60, 0.3)
+    groups = np.where(xy[:, 0] < 250, "A", "B")
+
+    plain = krige(xy, values, targets, model, error_variance=sigma**2, batch=7)
+    carried = krige(
+        xy,
+        values,
+        targets,
+        model,
+        error_variance=sigma**2,
+        batch=7,
+        propagate={
+            "independent": (sigma, None),
+            "shared": (sigma, np.full(60, "all")),
+            "two": (sigma, groups),
+        },
+    )
+
+    assert np.array_equal(plain.estimate, carried.estimate)
+    assert np.array_equal(plain.variance, carried.variance)
+    assert plain.propagated == {}
+    # Ordinary kriging weights sum to one, so an error every reading shares passes whole.
+    assert carried.propagated["shared"] == pytest.approx(np.full(25, 0.3))
+    # Against the ordinary-kriging weights solved directly: independent errors add in
+    # quadrature over the readings, shared ones within each group first.
+    from scipy.spatial.distance import cdist
+
+    system = np.ones((61, 61))
+    system[:60, :60] = model.covariance(cdist(xy, xy)) + np.diag(sigma**2)
+    system[60, 60] = 0.0
+    # No target sits on a reading, so the targets' covariance carries no nugget.
+    right = np.vstack((model.covariance(cdist(xy, targets)), np.ones((1, 25))))
+    weights = np.linalg.solve(system, right)[:60]
+    assert carried.propagated["independent"] == pytest.approx(
+        0.3 * np.sqrt(np.sum(weights**2, axis=0))
+    )
+    by_group = [weights[groups == name].sum(axis=0) for name in ("A", "B")]
+    assert carried.propagated["two"] == pytest.approx(
+        0.3 * np.sqrt(sum(part**2 for part in by_group))
+    )
