@@ -22,6 +22,7 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.radiometrics import (
     corrections,
     fsa_operator,
+    lag,
     levelling,
     normalization,
     records,
@@ -264,12 +265,14 @@ def process_campaign(
     crossovers = levelling.crossover_values(on_lines, survey, settings)
     report = levelling.level(crossovers, survey, settings)
     report["common_factor"] = levelling.common_factor(report, on_lines)
+    timing = lag.lag_test(on_lines, survey, settings)
     write_records(output_dir, data_prefix, levelling.apply(on_lines, report), target_epsg)
     write_lines(output_dir, data_prefix, survey, crossovers, target_epsg)
-    ledger = [
-        levelling.ledger_entry(report, settings) if item["step"] == "levelling" else item
-        for item in processed.ledger
-    ]
+    replaced = {
+        "levelling": levelling.ledger_entry(report, settings),
+        "timing and lag": lag.ledger_entry(timing, settings),
+    }
+    ledger = [replaced.get(item["step"], item) for item in processed.ledger]
     line_summary = {
         "lines": len(survey),
         "records_on_lines": int(line_of.notna().sum()),
@@ -302,10 +305,11 @@ def process_campaign(
     )
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Levelling.json",
-        dump_json({"lines": line_summary, **report}).encode("utf8"),
+        dump_json({"lines": line_summary, "lag_test": timing, **report}).encode("utf8"),
     )
     summary["records"] = processed.summary
     summary["lines"] = line_summary
+    summary["lag_test"] = timing.get("all_blocks")
     summary["levelling"] = {
         name: {"applied": entry.get("applied"), "verdict": entry.get("verdict")}
         for name, entry in report["quantities"].items()

@@ -220,6 +220,12 @@ def test_radiometrics_operation_ingests_a_campaign(project):
     ]
     # A hovering synthetic campaign has no line records, so nothing is accepted or normalised.
     assert ingest["records"]["accepted"] == 0
+    levelling = json.loads(
+        (output / f"{prefix}_Phase11_Radiometric_Levelling.json").read_text("utf8")
+    )
+    assert levelling["lines"]["lines"] == 0 and levelling["lag_test"]["blocks"] == {}
+    assert (output / f"{prefix}_Phase11_Radiometric_Lines.gpkg").is_file()
+    assert {"line_id", "k_pct_levelled", "level_offset_k"} <= set(table.columns)
     assert cast(dict, result.facts["result"])["recordings"] == 2
     assert all(item.decision is Decision.PASS for item in operation.qaqc(ctx).items)
 

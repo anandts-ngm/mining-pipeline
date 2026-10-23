@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.radiometrics import levelling
+from mining_pipeline.core.radiometrics import lag, levelling
 from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
 from mining_pipeline.core.radiometrics.lines import survey_lines_of
 
@@ -219,3 +219,30 @@ def test_the_likelihood_recovers_known_spreads():
     assert best.omega == pytest.approx(0.04, rel=0.3)
     low, high = likelihood.interval("omega", best)
     assert low < 0.04 < high and low < best.omega < high
+
+
+@pytest.mark.parametrize("true_lag_s", [-1.0, 0.5])
+def test_the_lag_test_finds_a_known_lag_on_lines_flown_both_ways(true_lag_s):
+    records = _survey({}, seed=None)
+    settings = RadiometricSettings(bootstrap_samples=50)
+    lines, line_id = survey_lines_of(records, settings, 32646)
+    records["line_id"] = line_id
+    records["horizontal_speed_m_s"] = 4.0
+    # A sharp east-west ridge crosses every north-south line; each record's value is the ridge at
+    # where it truly was, while its position is where the lag puts it.
+    records["tc_cps_at_reference"] = 160.0 * (
+        1 + 0.3 * np.exp(-(((records.y - 300.0) / 40.0) ** 2))
+    )
+    heading = np.radians(records.heading_deg.fillna(0.0))
+    records["x"] = records.x - np.sin(heading) * 4.0 * true_lag_s
+    records["y"] = records.y - np.cos(heading) * 4.0 * true_lag_s
+
+    result = lag.lag_test(records, lines, settings)
+
+    block = result["blocks"]["RAD-B01"]
+    assert block["pairs"] >= 10
+    assert block["lag_s"] == pytest.approx(true_lag_s, abs=0.11)
+    entry = lag.ledger_entry(result, settings)
+    assert entry["state"] == "measured, not applied"
+    declared = lag.ledger_entry(result, RadiometricSettings(lag_ms=-1000.0))
+    assert declared["state"] == "applied as declared"

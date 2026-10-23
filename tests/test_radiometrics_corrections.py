@@ -124,6 +124,7 @@ def test_a_line_flown_at_the_reference_clearance_is_accepted_and_converted(tmp_p
         np.full(8, 12.0), rel=2e-3
     )
     assert out.accepted.tolist() == [False] + [True] * 8 + [False]
+    assert out.heading_deg.iloc[1:-1].to_numpy() == pytest.approx(np.zeros(8), abs=0.5)
     assert out.k_pct.iloc[1:-1].to_numpy() == pytest.approx(np.full(8, 500.0 / 313))
     assert out.eth_ppm.iloc[1:-1].to_numpy() == pytest.approx(np.full(8, 45.0 / 4.06))
 

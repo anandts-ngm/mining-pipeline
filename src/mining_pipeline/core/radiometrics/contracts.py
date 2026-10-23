@@ -93,6 +93,11 @@ class RadiometricSettings(BaseModel):
     #: is within this factor of its crossovers' RMS uncertainty (counting and spatial).
     levelling_folds: int = Field(default=5, ge=2)
     levelling_tolerance_factor: float = Field(default=3.0, gt=0)
+    #: The lag test tries lags within this many seconds either side of none, in these steps, on
+    #: neighbouring lines flown in opposite directions that overlap by at least this length.
+    lag_test_range_s: float = Field(default=4.0, gt=0)
+    lag_test_step_s: float = Field(default=0.1, gt=0)
+    lag_test_min_overlap_m: float = Field(default=200.0, gt=0)
     #: Activity per unit concentration: IAEA-TECDOC-1363 (313/12.35/4.06) or mDOS (316/12.4/4.07).
     unit_factors: Literal["iaea_tecdoc_1363", "mdos"] = "iaea_tecdoc_1363"
 
