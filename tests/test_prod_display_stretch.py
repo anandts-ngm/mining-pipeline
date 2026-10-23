@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from affine import Affine
 
-from mining_pipeline.products import color_ramps, magnetic_maps, pdf_map
+from mining_pipeline.products import color_ramps, magnetic_maps, map_sheets, pdf_map
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 EPSG = 32647
@@ -85,7 +85,7 @@ def _bright_slope() -> tuple[float, float]:
     # of it shades to exactly the background grey.
     for gradient in np.linspace(0.01, 2.0, 2000):
         slope = (gradient, gradient)
-        shade = magnetic_maps._hillshade(_plane(8, 8, slope), 20.0)[4, 4]
+        shade = map_sheets.hillshade(_plane(8, 8, slope), 20.0)[4, 4]
         if round(120 + shade * 135) == magnetic_maps.BACKGROUND[0]:
             return slope
     raise AssertionError("no plane gives the background grey")
@@ -176,7 +176,7 @@ def test_atlas_and_terrain_hillshades_shade_one_surface_alike(azimuth):
 
     rows, columns = np.mgrid[:30, :30]
     elevation = 1_000.0 + 40.0 * np.sin(columns / 4.0) * np.cos(rows / 6.0) + 3.0 * rows
-    atlas = magnetic_maps._hillshade(elevation, 10.0, azimuth=azimuth)
+    atlas = map_sheets.hillshade(elevation, 10.0, azimuth=azimuth)
     terrain = dem.hillshade(elevation, 10.0, 10.0, azimuth=azimuth).astype(float) / 255.0
     inner = (slice(1, -1), slice(1, -1))
     assert np.abs(atlas[inner] - terrain[inner]).max() <= 1.0 / 255.0 + 1e-9

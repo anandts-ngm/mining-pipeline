@@ -10,7 +10,7 @@ import rasterio
 from affine import Affine
 
 from mining_pipeline.core.magnetics import anomalies
-from mining_pipeline.products import magnetic_maps, pdf_map
+from mining_pipeline.products import magnetic_maps, map_sheets, pdf_map
 from tests.helpers.rasters import write_raster
 
 EPSG = 32647
@@ -538,7 +538,7 @@ def test_raster_to_frame_keeps_north_up_and_east_right(tmp_path):
     with rasterio.open(source) as dataset:
         west, south, east, north = dataset.bounds
     bounds = magnetic_maps._Bounds(west, south, east, north)
-    stack, _cell = magnetic_maps._raster_to_frame(source, bounds, EPSG, bands=[1], pixels=40)
+    stack, _cell = map_sheets.raster_to_frame(source, bounds, EPSG, bands=[1], pixels=40)
     warped = stack[0]
     rows, columns = warped.shape
     north_west = float(np.nanmean(warped[: rows // 4, : columns // 4]))

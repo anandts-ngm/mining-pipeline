@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import math
 import textwrap
+from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 
@@ -25,8 +27,10 @@ __all__ = [
     "exterior",
     "format_value",
     "graticule",
+    "hillshade",
     "north_arrow",
     "plain_log_ticks",
+    "raster_to_frame",
     "ramp_bar",
     "scale_bar",
     "wrapped",
@@ -258,3 +262,65 @@ def wrapped(
         cut = position + 1 < len(lines) and y - step - height < bottom
         figure.text(x, y, "..." if cut else line, fontsize=size * scale, va="top", color="#222222")
         y -= height
+
+
+def raster_to_frame(
+    path: Path,
+    frame,
+    epsg: int,
+    *,
+    bands: Sequence[int],
+    pixels: int,
+):
+    """Reproject/resample the raster's bands onto the frame extent (north-up array).
+
+    ``frame`` need only carry ``xmin``/``ymin``/``xmax``/``ymax``: an atlas map frame when drawing
+    a page, or plain bounds when building a scene drape or a map sheet.
+    """
+
+    import rasterio
+    from affine import Affine
+    from rasterio.enums import Resampling
+    from rasterio.warp import reproject
+
+    span_x = frame.xmax - frame.xmin
+    span_y = frame.ymax - frame.ymin
+    width = int(pixels)
+    height = max(1, int(round(width * span_y / span_x)))
+    cell_x = span_x / width
+    cell_y = span_y / height
+    destination_transform = Affine(cell_x, 0.0, frame.xmin, 0.0, -cell_y, frame.ymax)
+    stack = np.full((len(bands), height, width), np.nan, dtype=float)
+    with rasterio.open(path) as dataset:
+        for position, band in enumerate(bands):
+            target = np.full((height, width), np.nan, dtype="float32")
+            reproject(
+                source=rasterio.band(dataset, band),
+                destination=target,
+                dst_transform=destination_transform,
+                dst_crs=f"EPSG:{epsg}",
+                dst_nodata=np.nan,
+                src_nodata=dataset.nodata,
+                resampling=Resampling.bilinear,
+            )
+            stack[position] = target
+    return stack, (cell_x + cell_y) / 2.0
+
+
+def hillshade(
+    elevation: np.ndarray, cell: float, *, azimuth: float = 315.0, altitude: float = 45.0
+):
+    """Illumination, 0 to 1, of a north-up elevation grid (row 0 is the northern edge).
+
+    This is the terrain stack's illumination (`dem.illumination_cosine`: the light's compass
+    azimuth from north and its altitude above the horizon), so a slope reads the same on a map
+    sheet as on the terrain products. The grid is padded with its own edge values first: the
+    gradient needs every neighbour of a cell, and the underlay must reach the edge of the frame.
+    """
+
+    filled = np.where(np.isfinite(elevation), elevation, np.nanmedian(elevation))
+    padded = np.pad(filled, 1, mode="edge")
+    from mining_pipeline.core.terrain import dem
+
+    shade = dem.illumination_cosine(padded, cell, cell, azimuth=azimuth, altitude=altitude)
+    return np.clip(shade.filled(np.nan)[1:-1, 1:-1], 0.0, 1.0)

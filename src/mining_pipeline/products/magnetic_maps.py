@@ -7,7 +7,6 @@ import math
 import os
 import re
 import tempfile
-from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -17,8 +16,7 @@ import numpy as np
 from mining_pipeline.core.magnetics import cartography
 from mining_pipeline.core.magnetics.anomalies import PICK_COLUMNS
 from mining_pipeline.core.spatial import vector_io
-from mining_pipeline.core.terrain import dem
-from mining_pipeline.products import color_ramps, magnetic_grids, pdf_map, qgis_project
+from mining_pipeline.products import color_ramps, magnetic_grids, map_sheets, pdf_map, qgis_project
 
 MAX_IMAGE_PIXELS = 1400
 
@@ -837,77 +835,17 @@ def _vector_layers(path: Path):
     return [("", gpd.read_file(path))]
 
 
-def _raster_to_frame(
-    path: Path,
-    frame: pdf_map.MapFrame | _Bounds,
-    epsg: int,
-    *,
-    bands: Sequence[int],
-    pixels: int = CONTEXT_PIXELS,
-):
-    """Reproject/resample the raster's bands onto the frame extent (north-up array).
-
-    ``frame`` need only carry ``xmin``/``ymin``/``xmax``/``ymax``: an atlas map frame when drawing
-    a page, a plain :class:`_Bounds` when building a scene drape.
-    """
-
-    import rasterio
-    from affine import Affine
-    from rasterio.enums import Resampling
-    from rasterio.warp import reproject
-
-    span_x = frame.xmax - frame.xmin
-    span_y = frame.ymax - frame.ymin
-    width = int(pixels)
-    height = max(1, int(round(width * span_y / span_x)))
-    cell_x = span_x / width
-    cell_y = span_y / height
-    destination_transform = Affine(cell_x, 0.0, frame.xmin, 0.0, -cell_y, frame.ymax)
-    stack = np.full((len(bands), height, width), np.nan, dtype=float)
-    with rasterio.open(path) as dataset:
-        for position, band in enumerate(bands):
-            target = np.full((height, width), np.nan, dtype="float32")
-            reproject(
-                source=rasterio.band(dataset, band),
-                destination=target,
-                dst_transform=destination_transform,
-                dst_crs=f"EPSG:{epsg}",
-                dst_nodata=np.nan,
-                src_nodata=dataset.nodata,
-                resampling=Resampling.bilinear,
-            )
-            stack[position] = target
-    return stack, (cell_x + cell_y) / 2.0
-
-
-def _hillshade(
-    elevation: np.ndarray, cell: float, *, azimuth: float = 315.0, altitude: float = 45.0
-):
-    """Illumination, 0 to 1, of a north-up elevation grid (row 0 is the northern edge).
-
-    This is the terrain stack's illumination (`dem.illumination_cosine`: the light's compass
-    azimuth from north and its altitude above the horizon), so a slope reads the same on a map
-    sheet as on the terrain products. The grid is padded with its own edge values first: the
-    gradient needs every neighbour of a cell, and the underlay must reach the edge of the frame.
-    """
-
-    filled = np.where(np.isfinite(elevation), elevation, np.nanmedian(elevation))
-    padded = np.pad(filled, 1, mode="edge")
-    shade = dem.illumination_cosine(padded, cell, cell, azimuth=azimuth, altitude=altitude)
-    return np.clip(shade.filled(np.nan)[1:-1, 1:-1], 0.0, 1.0)
-
-
 def _underlay_image(context: AtlasContext, frame, epsg: int, *, pixels: int = CONTEXT_PIXELS):
     if context.dem is None:
         return None
     try:
-        stack, cell = _raster_to_frame(context.dem, frame, epsg, bands=[1], pixels=pixels)
+        stack, cell = map_sheets.raster_to_frame(context.dem, frame, epsg, bands=[1], pixels=pixels)
     except OSError, ValueError:
         return None
     elevation = stack[0]
     if not np.isfinite(elevation).any():
         return None
-    shade = _hillshade(elevation, cell)
+    shade = map_sheets.hillshade(elevation, cell)
     grey = np.clip(np.round(120 + shade * 135), 0, 255).astype(np.uint8)
     valid = np.isfinite(elevation)
     grey[~valid] = BACKGROUND[0]
@@ -926,7 +864,9 @@ def _basemap_image(context: AtlasContext, frame, epsg: int, *, pixels: int = CON
         with rasterio.open(context.basemap) as dataset:
             count = dataset.count
         bands = [1, 2, 3] if count >= 3 else [1]
-        stack, _cell = _raster_to_frame(context.basemap, frame, epsg, bands=bands, pixels=pixels)
+        stack, _cell = map_sheets.raster_to_frame(
+            context.basemap, frame, epsg, bands=bands, pixels=pixels
+        )
     except OSError, ValueError:
         return None
     finite = np.isfinite(stack).all(axis=0)
@@ -953,7 +893,7 @@ def _coverage_alpha(valid: np.ndarray) -> bytes | None:
 
 def _ratio_image(path: Path, frame, epsg: int, *, pixels: int = CONTEXT_PIXELS):
     try:
-        stack, _cell = _raster_to_frame(path, frame, epsg, bands=[1], pixels=pixels)
+        stack, _cell = map_sheets.raster_to_frame(path, frame, epsg, bands=[1], pixels=pixels)
     except OSError, ValueError:
         return None, 0.0, 0.0
     values = stack[0]
