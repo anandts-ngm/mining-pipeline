@@ -14,9 +14,10 @@ pair's mean difference is removed and the squared misfit summed. The same record
 at every lag. Each pair has its own noise (counting, and the ground between the lines), so
 pairs are combined by their profile likelihood with a variance of their own: the estimate
 minimises the sum over pairs of n ln(misfit), n being the records compared. A flat, noisy pair
-then adds little and a sharp one decides. A bootstrap over pairs gives the interval, because
+then adds little and a sharp one decides. A bootstrap over lines gives the interval, because
 records along a line are not independent (the footprint smooths them) and a likelihood interval
-would be too narrow. The total count is used because its counting error is the
+would be too narrow. Lines, not pairs, are drawn: an inner line belongs to two pairs, and drawing
+pairs would treat them as independent. A pair counts as often as both its lines were drawn. The total count is used because its counting error is the
 smallest. Neighbouring lines see the same ground only where the line spacing is well inside the
 detector's footprint, so wide-spaced blocks carry little information and show it in their
 intervals.
@@ -78,6 +79,11 @@ def _shifted(part: pd.DataFrame, lag_s: float, axis_deg: float) -> np.ndarray:
 def _curve(first, second, lags, axis_deg: float, margin_m: float) -> np.ndarray | None:
     """n ln(misfit) of the pair at each lag, n being the records compared."""
 
+    # Only positive values have a logarithm.
+    first = first[first[VALUE] > 0]
+    second = second[second[VALUE] > 0]
+    if len(first) < 10 or len(second) < 2:
+        return None
     along_first = _shifted(first, 0.0, axis_deg)
     along_second = _shifted(second, 0.0, axis_deg)
     compared = (along_first > along_second.min() + margin_m) & (
@@ -95,20 +101,30 @@ def _curve(first, second, lags, axis_deg: float, margin_m: float) -> np.ndarray 
         difference = log_first - np.interp(at_first, at_second[order], log_second[order])
         misfit.append(float(np.sum((difference - difference.mean()) ** 2)))
     # An exact fit, possible only without noise, still has a logarithm.
-    return int(compared.sum()) * np.log(np.maximum(np.asarray(misfit), np.finfo(float).tiny))
+    curve = int(compared.sum()) * np.log(np.maximum(np.asarray(misfit), np.finfo(float).tiny))
+    return curve if np.isfinite(curve).all() else None
 
 
-def _estimate(curves: np.ndarray, lags: np.ndarray, samples: int, seed: int) -> dict:
+def _estimate(curves: np.ndarray, pairs: list[tuple[str, str]], lags, samples, seed) -> dict:
     total = curves.sum(axis=0)
+    lines = sorted({line for pair in pairs for line in pair})
+    index = {line: position for position, line in enumerate(lines)}
+    first = np.array([index[a] for a, _ in pairs])
+    second = np.array([index[b] for _, b in pairs])
     rng = np.random.default_rng(seed)
-    draws = [
-        float(lags[np.argmin(curves[rng.integers(0, len(curves), len(curves))].sum(axis=0))])
-        for _ in range(samples)
-    ]
+    draws = []
+    for _ in range(samples):
+        drawn = np.bincount(rng.integers(0, len(lines), len(lines)), minlength=len(lines))
+        weights = drawn[first] * drawn[second]
+        if weights.any():
+            draws.append(float(lags[np.argmin(weights @ curves)]))
     return {
         "pairs": len(curves),
+        "lines": len(lines),
         "lag_s": float(lags[np.argmin(total)]),
-        "interval_90_s": (float(np.percentile(draws, 5)), float(np.percentile(draws, 95))),
+        "interval_90_s": (float(np.percentile(draws, 5)), float(np.percentile(draws, 95)))
+        if draws
+        else (None, None),
         # Half the drop in the summed n ln(misfit) from no lag: the gain in log-likelihood.
         "log_likelihood_gain_over_no_lag": {
             f"{lag:+.1f}": float((total[np.argmin(np.abs(lags))] - total[index]) / 2)
@@ -135,35 +151,38 @@ def lag_test(records: pd.DataFrame, lines, settings: RadiometricSettings) -> dic
         records.line_id.isin(production.line_id) & records.accepted.astype(bool)
     ].sort_values("centre_time_ms", kind="stable")
     by_line = dict(list(on_lines.groupby("line_id", sort=False)))
-    # Every compared record stays inside the other line's extent at the largest trial shift;
-    # line records fly no faster than the speed window allows.
-    margin = settings.lag_test_range_s * settings.speed_window_m_s[1]
+    # Every compared record stays inside the other line's extent at the largest trial shift,
+    # so the interpolation never holds an end value. The two lines move opposite ways, so they
+    # part by twice the distance flown in the lag, and line records fly no faster than the speed
+    # window allows.
+    margin = 2.0 * settings.lag_test_range_s * settings.speed_window_m_s[1]
     blocks: dict[str, dict] = {}
-    every = []
+    every: list[np.ndarray] = []
+    every_pairs: list[tuple[str, str]] = []
     for block_id, part in production.groupby("block_id", sort=True):
         if block_id not in spacing or not np.isfinite(spacing[block_id]):
             continue
         axis = survey_lines.dominant_axis(part)
-        curves = [
-            curve
-            for first, second in _pairs(
-                part, axis, spacing[block_id], settings.lag_test_min_overlap_m
-            )
-            if first in by_line
-            and second in by_line
-            and (curve := _curve(by_line[first], by_line[second], lags, axis, margin)) is not None
-        ]
+        curves, used = [], []
+        for first, second in _pairs(part, axis, spacing[block_id], settings.lag_test_min_overlap_m):
+            if first not in by_line or second not in by_line:
+                continue
+            curve = _curve(by_line[first], by_line[second], lags, axis, margin)
+            if curve is not None:
+                curves.append(curve)
+                used.append((first, second))
         if not curves:
             continue
         blocks[str(block_id)] = {
             "line_spacing_m": float(spacing[block_id]),
-            **_estimate(np.vstack(curves), lags, settings.bootstrap_samples, settings.seed),
+            **_estimate(np.vstack(curves), used, lags, settings.bootstrap_samples, settings.seed),
         }
         every.extend(curves)
+        every_pairs.extend(used)
     result: dict = {"quantity": VALUE, "blocks": blocks}
     if every:
         result["all_blocks"] = _estimate(
-            np.vstack(every), lags, settings.bootstrap_samples, settings.seed
+            np.vstack(every), every_pairs, lags, settings.bootstrap_samples, settings.seed
         )
     return result
 
@@ -173,11 +192,18 @@ def ledger_entry(result: dict, settings: RadiometricSettings) -> dict:
 
     declared = settings.lag_ms
     overall = result.get("all_blocks")
+    # With a lag declared the records already carry it, so what the test finds is what is left.
+    what = "the lag left after the declared one" if declared is not None else "the lag"
+    low, high = overall["interval_90_s"] if overall else (None, None)
+    interval = (
+        f"bootstrap 90% {low:+.1f} to {high:+.1f} s"
+        if low is not None and high is not None
+        else "no bootstrap interval"
+    )
     measured = (
-        f" The lag test on neighbouring lines flown in opposite directions gives "
-        f"{overall['lag_s']:+.1f} s (bootstrap 90% {overall['interval_90_s'][0]:+.1f} to "
-        f"{overall['interval_90_s'][1]:+.1f} s) over {overall['pairs']} pairs; per block in the "
-        "parameters."
+        f" The lag test on neighbouring lines flown in opposite directions measures {what} as "
+        f"{overall['lag_s']:+.1f} s ({interval}) over {overall['pairs']} pairs of "
+        f"{overall['lines']} lines; per block in the parameters."
         if overall
         else " No neighbouring lines flown in opposite directions were found for a lag test."
     )

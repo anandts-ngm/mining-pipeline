@@ -82,7 +82,10 @@ class RadiometricSettings(BaseModel):
     #: perpendicular are one survey's production lines and ties.
     line_direction_gap_deg: float = Field(default=25.0, gt=0, lt=90)
     line_tie_tolerance_deg: float = Field(default=20.0, gt=0, lt=45)
-    #: Lines of one direction pair this close to each other belong to one block.
+    #: Lines of one direction pair this close to each other belong to one block. It is a
+    #: distance, not a multiple of the line spacing, because spacing is measured within the blocks
+    #: it forms: a survey flown with lines further apart than this needs a larger value, or each
+    #: of its lines becomes a block of its own.
     block_join_distance_m: float = Field(default=200.0, gt=0)
     #: A crossover compares the mean of the accepted records within this many records either side
     #: of the crossing on each line, and needs at least ``crossover_min_records`` on each side.

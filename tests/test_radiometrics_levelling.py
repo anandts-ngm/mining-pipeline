@@ -177,9 +177,14 @@ def test_flight_levels_are_found_shrunk_and_applied_only_when_they_help():
     assert levelled.loc[flight, "k_pct_levelled"].to_numpy() == pytest.approx(
         records.loc[flight, "k_pct"].to_numpy() * factor
     )
+    # The levelled sigma adds the offset's own standard error, in proportion to the value.
+    level = levelled.loc[flight, "k_pct_levelled"].to_numpy() * k["offset_standard_errors"]["P03"]
+    assert levelled.loc[flight, "k_pct_levelled_sigma_level"].to_numpy() == pytest.approx(level)
     assert levelled.loc[flight, "k_pct_levelled_sigma"].to_numpy() == pytest.approx(
-        records.loc[flight, "k_pct_sigma"].to_numpy() * factor
+        np.hypot(records.loc[flight, "k_pct_sigma"].to_numpy() * factor, level)
     )
+    assert 0 < k["offset_standard_errors"]["P03"] < k["omega"]
+    assert (levelled.loc[flight, "level_status_k"] == "levelled").all()
     assert (levelled.eu_ppm_levelled == records.eu_ppm).all()
     entry = levelling.ledger_entry(report, settings)
     assert entry["state"].startswith("applied by flight for K")
@@ -218,7 +223,7 @@ def test_the_likelihood_recovers_known_spreads():
     assert best.tau == pytest.approx(0.03, rel=0.3)
     assert best.omega == pytest.approx(0.04, rel=0.3)
     low, high = likelihood.interval("omega", best)
-    assert low < 0.04 < high and low < best.omega < high
+    assert high is not None and low < 0.04 < high and low < best.omega < high
 
 
 @pytest.mark.parametrize("true_lag_s", [-1.0, 0.5])
@@ -246,3 +251,140 @@ def test_the_lag_test_finds_a_known_lag_on_lines_flown_both_ways(true_lag_s):
     assert entry["state"] == "measured, not applied"
     declared = lag.ledger_entry(result, RadiometricSettings(lag_ms=-1000.0))
     assert declared["state"] == "applied as declared"
+
+
+def test_flight_levels_are_unknown_when_no_crossover_joins_two_flights():
+    # One recording flies every line and tie, so every crossover lies within one flight.
+    records = _survey({}, seed=3).assign(recording="ONE")
+    settings = RadiometricSettings()
+    lines, line_id = survey_lines_of(records, settings, 32646)
+    records["line_id"] = line_id
+    table = levelling.crossover_values(records, lines, settings)
+
+    report = levelling.level(table, lines, settings)
+
+    k = report["quantities"]["k"]
+    assert k["omega"] is None and k["likelihood_ratio_omega_zero"] is None
+    assert not k["applied"] and k["reason"].startswith("flight levels not identifiable")
+    assert k["tau"] >= 0
+    levelled = levelling.apply(records, report)
+    assert (levelled.k_pct_levelled == records.k_pct).all()
+    assert (levelled.level_status_k == "not levelled").all()
+
+
+def test_a_block_no_flight_mostly_flies_keeps_its_own_verdict():
+    rng = np.random.default_rng(4)
+    start = 1_790_000_000_000.0
+    flights = []
+    for index in range(4):
+        legs = [
+            (80.0 * index, 0.0, 80.0 * index, 600.0),
+            (80.0 * index + 40, 600.0, 80.0 * index + 40, 0.0),
+        ]
+        flights.append(_flight(f"P{index:02d}", legs, start_ms=start, rng=rng))
+        start += 3_600_000
+    flights.append(
+        _flight(
+            "T00",
+            [(-20.0, 50.0, 330.0, 50.0), (330.0, 450.0, -20.0, 450.0)],
+            start_ms=start,
+            rng=rng,
+        )
+    )
+    start += 3_600_000
+    # Each north-south flight also flies one short north-east line, and the north-east tie is
+    # flown by the east-west tie's flight, so no flight flies mostly north-east lines.
+    for index in range(4):
+        x = 600.0 + 60.0 * index
+        flights.append(
+            _flight(f"P{index:02d}", [(x, 0.0, x + 300.0, 300.0)], start_ms=start, rng=rng)
+        )
+        start += 3_600_000
+    flights.append(_flight("T00", [(600.0, 300.0, 900.0, 0.0)], start_ms=start, rng=rng))
+    records = pd.concat(flights, ignore_index=True)
+    settings = RadiometricSettings()
+    lines, line_id = survey_lines_of(records, settings, 32646)
+    records["line_id"] = line_id
+    north_east = lines.loc[(lines.azimuth_deg % 180).between(30, 60), "block_id"].unique()
+    table = levelling.crossover_values(records, lines, settings)
+
+    report = levelling.level(table, lines, settings)
+
+    assert len(north_east) == 1
+    verdicts = {block["block_id"]: block for block in report["quantities"]["k"]["blocks"]}
+    assert north_east[0] in verdicts
+    assert verdicts[north_east[0]]["crossovers"] == int((table.block_id == north_east[0]).sum()) > 0
+
+
+def _straight(x0, y0, heading_deg, count, *, start_ms=0.0, step_m=12.0) -> pd.DataFrame:
+    angle = math.radians(heading_deg)
+    distance = step_m * np.arange(count)
+    return pd.DataFrame(
+        {
+            "x": x0 + np.sin(angle) * distance,
+            "y": y0 + np.cos(angle) * distance,
+            "heading_deg": heading_deg % 360,
+            "centre_time_ms": start_ms + 3000.0 * np.arange(count),
+        }
+    )
+
+
+def _track(*parts: pd.DataFrame) -> pd.DataFrame:
+    frame = pd.concat(parts, ignore_index=True)
+    return frame.assign(
+        recording="R",
+        export="R",
+        qc_position=True,
+        qc_speed=True,
+        clearance_m=30.0,
+        accepted=True,
+    )
+
+
+def _split(frame: pd.DataFrame, **settings) -> list[int]:
+    lines, _ = survey_lines_of(frame, RadiometricSettings(**settings), 32646)
+    return sorted(lines.records.tolist())
+
+
+def test_lines_break_at_a_gap_in_time():
+    first = _straight(0.0, 0.0, 0.0, 30)
+    # Seven seconds pass before the next record: more than line_max_gap_s.
+    second = _straight(0.0, 360.0, 0.0, 30, start_ms=float(first.centre_time_ms.iloc[-1]) + 7000)
+
+    assert _split(_track(first, second)) == [30, 30]
+    assert _split(_track(first, second), line_max_gap_s=8.0) == [60]
+
+
+def test_lines_break_where_the_heading_turns_past_the_limit():
+    first = _straight(0.0, 0.0, 0.0, 30)
+    end_x, end_y = float(first.x.iloc[-1]), float(first.y.iloc[-1])
+    times = float(first.centre_time_ms.iloc[-1]) + 3000
+
+    for turn, expected in ((10.0, [60]), (20.0, [30, 30])):
+        second = _straight(end_x, end_y + 12.0, turn, 30, start_ms=times)
+        assert _split(_track(first, second)) == expected
+
+
+def test_a_zigzag_run_is_not_a_line_unless_straightness_allows_it():
+    # Legs of three records at +-30 degrees: within a 70 degree heading limit, but the run's ends
+    # lie only cos(30) = 0.87 of its path apart.
+    heading = np.where((np.arange(48) // 3) % 2 == 0, 30.0, -30.0)
+    zigzag = _track(
+        pd.DataFrame(
+            {
+                "x": np.cumsum(12.0 * np.sin(np.radians(heading))),
+                "y": np.cumsum(12.0 * np.cos(np.radians(heading))),
+                "heading_deg": heading % 360,
+                "centre_time_ms": 3000.0 * np.arange(48),
+            }
+        )
+    )
+
+    assert _split(zigzag, line_heading_break_deg=70.0) == []
+    assert _split(zigzag, line_heading_break_deg=70.0, line_min_straightness=0.8) == [48]
+
+
+def test_a_short_run_is_not_a_line():
+    # Nine records last 24 s, short of line_min_duration_s.
+    assert _split(_track(_straight(0.0, 0.0, 0.0, 9, step_m=25.0))) == []
+    assert _split(_track(_straight(0.0, 0.0, 0.0, 11, step_m=25.0))) == [11]

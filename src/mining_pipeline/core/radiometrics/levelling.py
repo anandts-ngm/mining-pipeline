@@ -207,29 +207,61 @@ class _Fit(NamedTuple):
     negative_log: float
 
 
+#: Below this, a crossover uncertainty counts as this, as ``survey_lines.solve_offsets`` takes it.
+_UNCERTAINTY_FLOOR = 0.01
+
+
 class _Likelihood:
-    """Gaussian likelihood of crossover residuals given flight-level and spatial spreads."""
+    """Gaussian likelihood of crossover residuals given flight-level and spatial spreads.
+
+    Residual = D o + e, with o ~ N(0, omega^2 I) over flights and e ~ N(0, R), R the diagonal of
+    counting variance plus tau^2. The marginal covariance omega^2 D D' + R is handled through
+    the flights' matrix A = D' R^-1 D + I / omega^2 (Woodbury), whose inverse is also the
+    covariance of the flights' predicted offsets.
+    """
 
     def __init__(self, residuals, counting, first, second):
         self.residuals = np.asarray(residuals, dtype=float)
         self.counting2 = np.asarray(counting, dtype=float) ** 2
-        flights = sorted(set(first) | set(second))
-        index = {flight: position for position, flight in enumerate(flights)}
-        design = np.zeros((len(self.residuals), len(flights)))
+        self.flights = sorted(set(first) | set(second))
+        index = {flight: position for position, flight in enumerate(self.flights)}
+        self.design = np.zeros((len(self.residuals), len(self.flights)))
         for row, (a, b) in enumerate(zip(first, second, strict=True)):
-            design[row, index[a]] += 1.0
-            design[row, index[b]] -= 1.0
-        self.gram = design @ design.T
+            self.design[row, index[a]] += 1.0
+            self.design[row, index[b]] -= 1.0
+        # Flight levels are seen only through crossovers joining two flights.
+        self.identifiable = bool(np.any(self.design != 0))
         self.bound = 4.0 * (float(np.std(self.residuals)) or 1e-6) + float(
             np.sqrt(self.counting2.max())
         )
 
+    def _variances(self, tau: float) -> np.ndarray:
+        return np.maximum(self.counting2 + tau**2, _UNCERTAINTY_FLOOR**2)
+
     def negative_log(self, tau: float, omega: float) -> float:
-        covariance = omega**2 * self.gram + np.diag(self.counting2 + tau**2)
-        factor = linalg.cho_factor(covariance, lower=True, check_finite=False)
-        logdet = 2.0 * float(np.sum(np.log(np.diag(factor[0]))))
-        quadratic = float(self.residuals @ linalg.cho_solve(factor, self.residuals))
-        return 0.5 * (logdet + quadratic)
+        variances = self._variances(tau)
+        weighted = self.residuals / variances
+        value = float(np.sum(np.log(variances))) + float(self.residuals @ weighted)
+        if omega > 0 and self.identifiable:
+            precision = self.design.T @ (self.design / variances[:, None])
+            matrix = precision + np.eye(len(self.flights)) / omega**2
+            factor = linalg.cho_factor(matrix, lower=True, check_finite=False)
+            projected = self.design.T @ weighted
+            value += 2 * len(self.flights) * math.log(omega)
+            value += 2.0 * float(np.sum(np.log(np.diag(factor[0]))))
+            value -= float(projected @ linalg.cho_solve(factor, projected))
+        return 0.5 * value
+
+    def standard_errors(self, tau: float, omega: float) -> dict[str, float]:
+        """Each flight's predicted-offset standard error: the root of the diagonal of A^-1."""
+
+        variances = self._variances(tau)
+        precision = self.design.T @ (self.design / variances[:, None])
+        covariance = np.linalg.inv(precision + np.eye(len(self.flights)) / omega**2)
+        return {
+            flight: float(value)
+            for flight, value in zip(self.flights, np.sqrt(np.diag(covariance)), strict=True)
+        }
 
     def _pair(self, which: str, held: float, free: float) -> tuple[float, float]:
         return (held, free) if which == "tau" else (free, held)
@@ -237,6 +269,8 @@ class _Likelihood:
     def profile(self, which: str, held: float) -> _Fit:
         """The best fit with ``which`` (``tau`` or ``omega``) held at ``held``."""
 
+        if which == "tau" and not self.identifiable:
+            return _Fit(held, 0.0, self.negative_log(held, 0.0))
         found = optimize.minimize_scalar(
             lambda free: self.negative_log(*self._pair(which, held, free)),
             bounds=(0.0, self.bound),
@@ -246,8 +280,10 @@ class _Likelihood:
         return _Fit(tau, omega, float(found.fun))
 
     def fit(self) -> _Fit:
-        """Maximum-likelihood tau and omega."""
+        """Maximum-likelihood tau and omega; omega is zero when it cannot be identified."""
 
+        if not self.identifiable:
+            return self.profile("omega", 0.0)
         start = 0.5 * float(np.std(self.residuals))
         found = optimize.minimize(
             lambda value: self.negative_log(abs(value[0]), abs(value[1])),
@@ -264,8 +300,8 @@ class _Likelihood:
         ]
         return min(candidates, key=lambda item: item.negative_log)
 
-    def interval(self, which: str, best: _Fit) -> tuple[float, float]:
-        """95 % profile-likelihood interval of ``which`` (``tau`` or ``omega``)."""
+    def interval(self, which: str, best: _Fit) -> tuple[float, float | None]:
+        """95 % profile-likelihood interval of ``which``; an upper end the data never reach is None."""
 
         value = best.tau if which == "tau" else best.omega
 
@@ -278,98 +314,137 @@ class _Likelihood:
         if value > 0 and excess(0.0) > 0:
             low = float(optimize.brentq(excess, 0.0, value, xtol=1e-7))
         high_bound = max(value, 1e-4) * 2.0
-        while excess(high_bound) < 0 and high_bound < 10.0:
+        while excess(high_bound) < 0:
+            if high_bound > 10.0:
+                return low, None
             high_bound *= 2.0
-        high = float(optimize.brentq(excess, value, high_bound, xtol=1e-7))
-        return low, high
+        return low, float(optimize.brentq(excess, value, high_bound, xtol=1e-7))
 
 
-def _shrunk_offsets(table, unit: str, tau: float, omega: float) -> dict[str, float]:
-    between = table[table.flight_a != table.flight_b]
-    if between.empty or omega <= 0:
-        return {}
-    uncertainty = np.sqrt(
-        between[f"counting_uncertainty_{unit}"].to_numpy(dtype=float) ** 2 + tau**2
+def _between(table: pd.DataFrame) -> pd.DataFrame:
+    return table[table.flight_a != table.flight_b]
+
+
+def _likelihood(table: pd.DataFrame, unit: str) -> _Likelihood:
+    return _Likelihood(
+        table[f"residual_{unit}"],
+        table[f"counting_uncertainty_{unit}"],
+        table.flight_a,
+        table.flight_b,
     )
-    return survey_lines.solve_offsets(
+
+
+def _offsets(table: pd.DataFrame, unit: str, tau: float, omega: float):
+    """Each flight's offset and its standard error, for the flights a crossover joins to another.
+
+    The offsets are the best linear unbiased predictions (``survey_lines.solve_offsets`` with
+    ``prior_sigma`` = omega); they remove the flights' levels. A flight no crossover joins to
+    another flight has none.
+    """
+
+    between = _between(table)
+    if between.empty or not omega:
+        return {}, {}
+    variances = np.maximum(
+        between[f"counting_uncertainty_{unit}"].to_numpy(dtype=float) ** 2 + tau**2,
+        _UNCERTAINTY_FLOOR**2,
+    )
+    offsets = survey_lines.solve_offsets(
         between.flight_a,
         between.flight_b,
         between[f"residual_{unit}"],
-        uncertainty,
+        np.sqrt(variances),
         prior_sigma=omega,
+    )
+    return offsets, _likelihood(between, unit).standard_errors(tau, omega)
+
+
+def _shifts(table: pd.DataFrame, offsets: dict[str, float]) -> np.ndarray:
+    return np.array(
+        [
+            offsets.get(a, 0.0) - offsets.get(b, 0.0)
+            for a, b in zip(table.flight_a, table.flight_b, strict=True)
+        ],
+        dtype=float,
     )
 
 
 def _misfit(table, unit: str, tau: float, offsets: dict[str, float]) -> float:
-    residual = table[f"residual_{unit}"].to_numpy(dtype=float) + np.array(
-        [
-            offsets.get(a, 0.0) - offsets.get(b, 0.0)
-            for a, b in zip(table.flight_a, table.flight_b, strict=True)
-        ]
-    )
+    residual = table[f"residual_{unit}"].to_numpy(dtype=float) + _shifts(table, offsets)
     error = np.sqrt(table[f"counting_uncertainty_{unit}"].to_numpy(dtype=float) ** 2 + tau**2)
     return survey_lines.rms(residual / error)
 
 
 def _held_out(table, unit: str, folds: int, seed: int) -> dict:
-    """Misfit of each fold of crossovers with and without offsets fitted on the other folds."""
+    """Pooled misfit of the between-flight crossovers, each scored by offsets fitted without its fold.
 
+    Only crossovers joining two flights are folded and scored: a crossover within one flight is
+    untouched by any offset, so it would only dilute the comparison. It still helps fit tau in
+    every fold. Tau and omega are refitted in each fold.
+    """
+
+    between = np.flatnonzero((table.flight_a != table.flight_b).to_numpy())
+    if len(between) < folds:
+        return {"folds": 0, "scored": 0, "misfit_without": None, "misfit_with": None}
     rng = np.random.default_rng(seed)
-    assignment = rng.permutation(np.arange(len(table)) % folds)
+    assignment = np.full(len(table), -1)
+    assignment[between] = rng.permutation(np.arange(len(between)) % folds)
     without, with_offsets = [], []
     for fold in range(folds):
         train, test = table[assignment != fold], table[assignment == fold]
-        if test.empty or len(train) < 3:
-            continue
-        fit = _Likelihood(
-            train[f"residual_{unit}"],
-            train[f"counting_uncertainty_{unit}"],
-            train.flight_a,
-            train.flight_b,
-        ).fit()
-        offsets = _shrunk_offsets(train, unit, fit.tau, fit.omega)
+        best = _likelihood(train, unit).fit()
+        offsets, _ = _offsets(train, unit, best.tau, best.omega)
         error = np.sqrt(
-            test[f"counting_uncertainty_{unit}"].to_numpy(dtype=float) ** 2 + fit.tau**2
+            test[f"counting_uncertainty_{unit}"].to_numpy(dtype=float) ** 2 + best.tau**2
         )
         residual = test[f"residual_{unit}"].to_numpy(dtype=float)
-        shift = np.array(
-            [
-                offsets.get(a, 0.0) - offsets.get(b, 0.0)
-                for a, b in zip(test.flight_a, test.flight_b, strict=True)
-            ]
-        )
         without.append(residual / error)
-        with_offsets.append((residual + shift) / error)
-    if not without:
-        return {"folds": 0, "misfit_without": None, "misfit_with": None}
+        with_offsets.append((residual + _shifts(test, offsets)) / error)
     return {
         "folds": folds,
+        "scored": len(between),
         "misfit_without": survey_lines.rms(np.concatenate(without)),
         "misfit_with": survey_lines.rms(np.concatenate(with_offsets)),
     }
 
 
-def flight_frame(lines) -> pd.DataFrame:
-    """One row per flight with lines: ``line_id`` (the flight) and the block it flew most of."""
+def _verdicts(evidence: pd.DataFrame, lines, unit: str, settings) -> list[dict]:
+    """Block verdicts, each block judged on its own crossovers and the flights that fly it.
 
-    longest = lines.groupby(["recording", "block_id"]).length_m.sum().reset_index()
-    longest = longest.sort_values(["recording", "length_m"], ascending=[True, False])
-    first = longest.drop_duplicates("recording")
-    return pd.DataFrame(
-        {"line_id": first.recording.to_numpy(), "block_id": first.block_id.to_numpy()}
-    )
+    A crossover belongs to the block of its first line. A flight can fly lines of several
+    blocks, so each block is judged on its own with the flights that fly it or meet its
+    crossovers.
+    """
+
+    blocks = []
+    for block_id in sorted(lines.block_id.astype(str).unique()):
+        own = evidence[evidence.block_id.astype(str) == block_id]
+        flights = sorted(
+            set(lines.loc[lines.block_id.astype(str) == block_id, "recording"])
+            | set(own.line_a)
+            | set(own.line_b)
+        )
+        frame = pd.DataFrame({"line_id": flights, "block_id": block_id})
+        _status, records = survey_lines.levelling_verdicts(
+            own,
+            frame,
+            unit=unit,
+            uncertainty_factor=settings.levelling_tolerance_factor,
+            uncertainty_terms=("counting", "spatial"),
+        )
+        blocks.extend(records)
+    return blocks
 
 
 def level(table: pd.DataFrame, lines, settings: RadiometricSettings) -> dict:
     """Assess and, where it helps, level each quantity by flight. Returns the levelling report.
 
     The report holds, per quantity, the fitted spreads with their intervals, the likelihood
-    ratio, the held-out misfits, whether offsets are applied, the offsets and the block verdicts
-    from ``survey_lines.levelling_verdicts``.
+    ratio, the held-out misfits, whether offsets are applied, the offsets with their standard
+    errors and the block verdicts from ``survey_lines.levelling_verdicts``.
     """
 
-    flights = flight_frame(lines)
-    report: dict = {"flights": len(flights), "quantities": {}}
+    report: dict = {"flights": int(lines.recording.nunique()), "quantities": {}}
     for name, (_column, _sigma, scale, unit) in QUANTITIES.items():
         usable = table[np.isfinite(table[f"residual_{unit}"])].reset_index(drop=True)
         entry: dict = {"unit": unit, "scale": scale, "crossovers": len(usable)}
@@ -377,32 +452,38 @@ def level(table: pd.DataFrame, lines, settings: RadiometricSettings) -> dict:
             entry.update({"applied": False, "reason": "fewer than three crossovers with values"})
             report["quantities"][name] = entry
             continue
-        likelihood = _Likelihood(
-            usable[f"residual_{unit}"],
-            usable[f"counting_uncertainty_{unit}"],
-            usable.flight_a,
-            usable.flight_b,
-        )
+        likelihood = _likelihood(usable, unit)
         best = likelihood.fit()
-        tau, omega = best.tau, best.omega
-        ratio = 2.0 * (likelihood.profile("omega", 0.0).negative_log - best.negative_log)
-        held_out = _held_out(usable, unit, settings.levelling_folds, settings.seed)
-        offsets = _shrunk_offsets(usable, unit, tau, omega)
+        tau = best.tau
+        if likelihood.identifiable:
+            omega = best.omega
+            ratio = 2.0 * (likelihood.profile("omega", 0.0).negative_log - best.negative_log)
+            omega_interval = likelihood.interval("omega", best)
+            held_out = _held_out(usable, unit, settings.levelling_folds, settings.seed)
+            offsets, errors = _offsets(usable, unit, tau, omega)
+        else:
+            omega, ratio, omega_interval = None, None, None
+            held_out = {"folds": 0, "scored": 0, "misfit_without": None, "misfit_with": None}
+            offsets, errors = {}, {}
+        scored_with, scored_without = held_out["misfit_with"], held_out["misfit_without"]
         improves = (
-            held_out["misfit_with"] is not None
-            and held_out["misfit_with"] < held_out["misfit_without"]
+            scored_with is not None and scored_without is not None and scored_with < scored_without
         )
-        applied = name not in NOT_LEVELLED and ratio > LIKELIHOOD_RATIO_5_PERCENT and improves
-        reason = (
-            "eU is assessed, not levelled: without a radon measurement an eU level cannot be "
-            "told from airborne radon"
-            if name in NOT_LEVELLED
-            else "flight levels significant and held-out misfit reduced"
-            if applied
-            else "flight levels not significant"
-            if ratio <= LIKELIHOOD_RATIO_5_PERCENT
-            else "held-out misfit not reduced"
-        )
+        significant = ratio is not None and ratio > LIKELIHOOD_RATIO_5_PERCENT
+        applied = name not in NOT_LEVELLED and significant and improves
+        if name in NOT_LEVELLED:
+            reason = (
+                "eU is assessed, not levelled: without a radon measurement an eU level cannot be "
+                "told from airborne radon"
+            )
+        elif ratio is None:
+            reason = "flight levels not identifiable: no crossover joins two flights"
+        elif applied:
+            reason = "flight levels significant and pooled held-out misfit reduced"
+        elif not significant:
+            reason = "flight levels not significant"
+        else:
+            reason = "pooled held-out misfit not reduced"
         used = offsets if applied else {}
         evidence = usable.assign(
             line_a=usable.flight_a,
@@ -417,19 +498,13 @@ def level(table: pd.DataFrame, lines, settings: RadiometricSettings) -> dict:
         evidence[f"residual_after_{unit}"] = survey_lines.crossover_residuals_after(
             evidence, used, residual_column=f"residual_{unit}"
         )
-        _status, blocks = survey_lines.levelling_verdicts(
-            evidence,
-            flights,
-            unit=unit,
-            uncertainty_factor=settings.levelling_tolerance_factor,
-            uncertainty_terms=("counting", "spatial"),
-        )
+        blocks = _verdicts(evidence, lines, unit, settings)
         entry.update(
             {
                 "tau": tau,
                 "tau_interval_95": likelihood.interval("tau", best),
                 "omega": omega,
-                "omega_interval_95": likelihood.interval("omega", best),
+                "omega_interval_95": omega_interval,
                 "likelihood_ratio_omega_zero": ratio,
                 "held_out": held_out,
                 "misfit_before": _misfit(usable, unit, tau, {}),
@@ -437,6 +512,7 @@ def level(table: pd.DataFrame, lines, settings: RadiometricSettings) -> dict:
                 "applied": applied,
                 "reason": reason,
                 "offsets": offsets,
+                "offset_standard_errors": errors,
                 "blocks": blocks,
                 "verdict": survey_lines.campaign_level_verdict(blocks),
             }
@@ -445,61 +521,145 @@ def level(table: pd.DataFrame, lines, settings: RadiometricSettings) -> dict:
     return report
 
 
-def common_factor(report: dict, records: pd.DataFrame) -> dict:
-    """How the flights' fitted offsets agree across quantities and follow clearance and air.
+_COMMON = ("k", "eth", "tc")
 
-    A level shared by K, eTh and the total count, and following a flight's clearance or air
-    density, points to a height or density bias that belongs in the height normalisation rather
-    than in levelling.
+
+def common_factor(
+    report: dict, table: pd.DataFrame, records: pd.DataFrame, *, permutations: int, seed: int
+) -> dict:
+    """How the flights' predicted offsets agree across quantities, against what noise alone gives.
+
+    The quantities' crossover residuals share windows, the ground mismatch between the windows
+    and the onboard analysis's counting covariance, so their offsets correlate even without
+    flight levels. The null keeps each crossover's residuals together and shuffles them among
+    the crossovers joining two flights: the offsets predicted from shuffled residuals carry the
+    shared noise but no flight structure. Each correlation is reported with the null's mean and
+    the share of shuffles reaching it. Correlations with each flight's median footprint
+    clearance and air density test for a height or density bias. A quantity whose flight levels
+    are zero or unknown has no offsets and is left out.
     """
 
+    quantities = [
+        name
+        for name in _COMMON
+        if report["quantities"].get(name, {}).get("omega") and report["quantities"][name]["offsets"]
+    ]
+    result: dict = {"quantities": quantities}
+    if len(quantities) < 2:
+        result["correlation"] = None
+        return result
+    units = {name: QUANTITIES[name][3] for name in quantities}
+    between = _between(table)
+    between = between[
+        np.all([np.isfinite(between[f"residual_{unit}"]) for unit in units.values()], axis=0)
+    ].reset_index(drop=True)
+    entries = {name: report["quantities"][name] for name in quantities}
+
+    def predicted(frame: pd.DataFrame) -> pd.DataFrame:
+        columns = {}
+        for name, unit in units.items():
+            offsets, _ = _offsets(frame, unit, entries[name]["tau"], entries[name]["omega"])
+            columns[name] = pd.Series(offsets, dtype=float)
+        return pd.DataFrame(columns).dropna()
+
+    def correlations(frame: pd.DataFrame) -> dict[tuple[str, str], float]:
+        return {
+            (a, b): float(np.corrcoef(frame[a], frame[b])[0, 1])
+            for index, a in enumerate(quantities)
+            for b in quantities[index + 1 :]
+        }
+
+    observed_offsets = predicted(between)
+    observed = correlations(observed_offsets)
+    rng = np.random.default_rng(seed)
+    residual_columns = [f"residual_{unit}" for unit in units.values()] + [
+        f"counting_uncertainty_{unit}" for unit in units.values()
+    ]
+    null: dict[tuple[str, str], list[float]] = {pair: [] for pair in observed}
+    for _ in range(permutations):
+        order = rng.permutation(len(between))
+        shuffled = between.copy()
+        shuffled[residual_columns] = between[residual_columns].to_numpy()[order]
+        for pair, value in correlations(predicted(shuffled)).items():
+            null[pair].append(value)
     accepted = records[records.accepted.astype(bool)]
-    per_flight = pd.DataFrame(
+    flights = observed_offsets.index
+    clearance = accepted.groupby("recording").footprint_clearance_m.median().reindex(flights)
+    density = accepted.groupby("recording").air_density_kg_m3.median().reindex(flights)
+    result.update(
         {
-            name: pd.Series(entry.get("offsets", {}), dtype=float)
-            for name, entry in report["quantities"].items()
-            if name not in NOT_LEVELLED
+            "flights": len(observed_offsets),
+            "permutations": permutations,
+            "correlation": {
+                f"{a}-{b}": {
+                    "observed": value,
+                    "null_mean": float(np.mean(null[(a, b)])),
+                    "share_of_null_at_least_observed": float(
+                        np.mean(np.asarray(null[(a, b)]) >= value)
+                    ),
+                }
+                for (a, b), value in observed.items()
+            },
+            "with_median_footprint_clearance": {
+                name: float(observed_offsets[name].corr(clearance)) for name in quantities
+            },
+            "with_median_air_density": {
+                name: float(observed_offsets[name].corr(density)) for name in quantities
+            },
         }
     )
-    per_flight["median_footprint_clearance_m"] = accepted.groupby(
-        "recording"
-    ).footprint_clearance_m.median()
-    per_flight["median_air_density_kg_m3"] = accepted.groupby(
-        "recording"
-    ).air_density_kg_m3.median()
-    per_flight = per_flight.dropna()
-    if len(per_flight) < 3:
-        return {"flights": len(per_flight), "correlation": None}
-    correlation = per_flight.corr()
-    return {
-        "flights": len(per_flight),
-        "correlation": {
-            row: {column: float(correlation.loc[row, column]) for column in correlation.columns}
-            for row in correlation.index
-        },
-    }
+    return result
 
 
 def apply(records: pd.DataFrame, report: dict) -> pd.DataFrame:
-    """Levelled copies of each quantity: ``<column>_levelled`` with its scaled sigmas.
+    """Levelled copies of each quantity: ``<column>_levelled`` with its sigmas.
 
-    A quantity that is not levelled is copied unchanged, so later steps read one set of columns.
+    A levelled value carries its flight offset's standard error as a further sigma term
+    (``<column>_levelled_sigma_level``), which enters its total sigma. A flight no crossover
+    joins to another flight has no offset: ``level_offset_<quantity>`` is missing, its values
+    keep their level as flown and its level sigma is omega, the spread of flight levels.
+    ``level_status_<quantity>`` says which: ``levelled``, ``untied`` or ``not levelled``. A
+    quantity that is not levelled is copied unchanged, so later steps read one set of columns.
     """
 
     out = records.copy()
     for name, (column, _sigma, scale, _unit) in QUANTITIES.items():
         entry = report["quantities"].get(name, {})
-        offsets = entry.get("offsets", {}) if entry.get("applied") else {}
-        shift = out.recording.map(offsets).fillna(0.0).to_numpy(dtype=float)
-        out[f"level_offset_{name}"] = shift
-        factor = np.exp(shift) if scale == "log" else None
-        for suffix in ("", "_sigma_counting", "_sigma_height", "_sigma"):
-            values = out[f"{column}{suffix}"].to_numpy(dtype=float)
-            if factor is not None:
-                levelled = values * factor
-            else:
-                levelled = values + shift if suffix == "" else values
-            out[f"{column}_levelled{suffix}"] = levelled
+        applied = bool(entry.get("applied"))
+        offsets = entry.get("offsets", {}) if applied else {}
+        errors = entry.get("offset_standard_errors", {}) if applied else {}
+        known = out.recording.map(offsets)
+        out[f"level_offset_{name}"] = known.to_numpy(dtype=float) if applied else 0.0
+        out[f"level_status_{name}"] = (
+            np.where(known.notna(), "levelled", "untied") if applied else "not levelled"
+        )
+        shift = known.fillna(0.0).to_numpy(dtype=float)
+        error = (
+            out.recording.map(errors).fillna(entry.get("omega") or 0.0).to_numpy(dtype=float)
+            if applied
+            else np.zeros(len(out))
+        )
+        values = out[column].to_numpy(dtype=float)
+        if scale == "log":
+            factor = np.exp(shift)
+            levelled = values * factor
+            level_sigma = np.abs(levelled) * error
+            scaled = {
+                suffix: out[f"{column}{suffix}"].to_numpy(dtype=float) * factor
+                for suffix in ("_sigma_counting", "_sigma_height", "_sigma")
+            }
+        else:
+            levelled = values + shift
+            level_sigma = error
+            scaled = {
+                suffix: out[f"{column}{suffix}"].to_numpy(dtype=float)
+                for suffix in ("_sigma_counting", "_sigma_height", "_sigma")
+            }
+        out[f"{column}_levelled"] = levelled
+        out[f"{column}_levelled_sigma_counting"] = scaled["_sigma_counting"]
+        out[f"{column}_levelled_sigma_height"] = scaled["_sigma_height"]
+        out[f"{column}_levelled_sigma_level"] = level_sigma
+        out[f"{column}_levelled_sigma"] = np.hypot(scaled["_sigma"], level_sigma)
     return out
 
 

@@ -264,7 +264,9 @@ def process_campaign(
     )
     crossovers = levelling.crossover_values(on_lines, survey, settings)
     report = levelling.level(crossovers, survey, settings)
-    report["common_factor"] = levelling.common_factor(report, on_lines)
+    report["common_factor"] = levelling.common_factor(
+        report, crossovers, on_lines, permutations=settings.bootstrap_samples, seed=settings.seed
+    )
     timing = lag.lag_test(on_lines, survey, settings)
     write_records(output_dir, data_prefix, levelling.apply(on_lines, report), target_epsg)
     write_lines(output_dir, data_prefix, survey, crossovers, target_epsg)

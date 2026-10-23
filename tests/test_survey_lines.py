@@ -320,15 +320,26 @@ def test_offsets_with_a_prior_spread_are_the_best_linear_unbiased_prediction():
 
 
 def test_offsets_without_a_prior_spread_are_unchanged():
-    first, second = ["P1", "P2", "Q1"], ["T", "T", "U"]
-    residuals, uncertainties = [0.2, -0.1, 0.05], [0.01, 0.01, 0.01]
+    # Inconsistent, unequally weighted differences in two parts, one member counted twice. The
+    # expected offsets are those the solve gave before the prior spread existed.
+    first, second = ["A", "B", "C", "A", "D"], ["B", "C", "A", "C", "E"]
+    residuals = [0.1, 0.05, -0.12, 0.03, 0.2]
+    uncertainties = [0.02, 0.05, 0.03, 0.04, 0.03]
 
-    assert survey_lines.solve_offsets(
-        first, second, residuals, uncertainties, prior_sigma=None
-    ) == survey_lines.solve_offsets(first, second, residuals, uncertainties)
-    # Each part is held to a zero mean only without a prior.
-    exact = survey_lines.solve_offsets(["P"], ["T"], [0.2], [0.01])
-    assert exact == pytest.approx({"P": -0.1, "T": 0.1})
+    offsets = survey_lines.solve_offsets(
+        first, second, residuals, uncertainties, sizes={"B": 2.0}, prior_sigma=None
+    )
+
+    assert offsets == pytest.approx(
+        {
+            "A": -0.07089470655926353,
+            "B": 0.021924626006904473,
+            "C": 0.027045454545454522,
+            "D": -0.09999999999999996,
+            "E": 0.09999999999999998,
+        },
+        abs=1e-15,
+    )
 
 
 def test_levelling_verdicts_in_a_log_unit_report_that_units_figures():
