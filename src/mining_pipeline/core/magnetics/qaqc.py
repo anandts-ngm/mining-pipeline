@@ -18,6 +18,7 @@ from mining_pipeline.core.magnetics.contracts import (
 )
 from mining_pipeline.core.magnetics.processing import (
     LineDetectionSettings,
+    _at_fix_times,
     _coverage_layers,
     _detect_production_lines,
     _fourth_difference_noise,
@@ -870,6 +871,12 @@ def _tie_crossovers(frames, gps_frames, lines, observations, source_axes, settin
                 & raw["MagValid"].eq(1)
                 & raw["Mag"].notna()
             ].copy()
+            # The receiver gives a height once a second and the magnetometer reads ten times a
+            # second, so most readings carry none. Without heights taken at their own times, as
+            # the production lines' readings are, every crossover of a tie flown within a
+            # production flight was kept for QA only: at Sant 2 four of the five ties.
+            if "Altitude" in gps and gps["Altitude"].notna().any() and not part.empty:
+                part["gps_altitude_m"] = _at_fix_times(gps, "Altitude", part["timestamp"])
             tie_samples.append((tie_id, qa_only, part))
     ties = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         tie_rows,

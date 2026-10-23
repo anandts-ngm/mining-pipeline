@@ -57,6 +57,45 @@ def _profiles(*, biases=(0.0, 0.0), tie_height=1000.0, missing_height=False):
     return observations, lines, tie
 
 
+def test_a_tie_flown_within_a_flight_takes_its_heights_between_the_receivers_fixes():
+    """The receiver gives a height once a second and the magnetometer reads ten times a second.
+
+    A tie found within a flight compares its readings at the crossing, and those readings
+    carry no height of their own; taken from the fixes either side, as the production lines'
+    are, the crossover is levelling evidence instead of a QA-only comparison.
+    """
+
+    observations, lines, tie = _profiles(tie_height=1000.0)
+    raw = pd.DataFrame(tie.drop(columns="geometry")).rename(
+        columns={
+            "timestamp_utc": "timestamp",
+            "latitude": "Latitude",
+            "longitude": "Longitude",
+            "gps_altitude_m": "Altitude",
+            "mag_nt": "Mag",
+            "track_deg": "Track",
+        }
+    )
+    raw["Track"] = 90.0
+    raw["SpeedOverGround"] = 6.0
+    raw["MagValid"] = 1
+    raw.loc[[1, 2, 3], "Altitude"] = np.nan
+
+    _, crossovers = qaqc._tie_crossovers(
+        {"source": raw},
+        {"source": raw},
+        lines,
+        observations,
+        0,
+        LineDetectionSettings(target_epsg=32649),
+    )
+
+    assert len(crossovers) == 2
+    np.testing.assert_allclose(crossovers.tie_altitude_m, 1000.0)
+    assert set(crossovers.support_status) == {"common_position_and_height"}
+    assert not crossovers.qa_only.any()
+
+
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("biases", [(0.0, 0.0), (3.0, -4.0)])
 def test_geometric_crossovers_preserve_affine_field_and_recover_relative_bias(native, biases):
