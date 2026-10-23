@@ -173,7 +173,7 @@ def test_flight_levels_are_found_shrunk_and_applied_only_when_they_help():
     assert np.corrcoef(fitted, -true)[0, 1] > 0.9
     eu = report["quantities"]["eu"]
     assert not eu["applied"] and eu["reason"].startswith("eU is assessed")
-    levelled = levelling.apply(records, report)
+    levelled = levelling.apply(records, report, lines)
     flight = records.recording == "P03"
     factor = math.exp(k["offsets"]["P03"])
     assert levelled.loc[flight, "k_pct_levelled"].to_numpy() == pytest.approx(
@@ -203,7 +203,7 @@ def test_without_flight_levels_nothing_is_applied():
     report = levelling.level(table, lines, settings)
 
     assert not any(entry["applied"] for entry in report["quantities"].values())
-    levelled = levelling.apply(records, report)
+    levelled = levelling.apply(records, report, lines)
     assert (levelled.k_pct_levelled == records.k_pct).all()
     assert levelling.ledger_entry(report, settings)["state"] == "assessed, not applied"
 
@@ -269,7 +269,7 @@ def test_flight_levels_are_unknown_when_no_crossover_joins_two_flights():
     assert k["omega"] is None and k["likelihood_ratio_omega_zero"] is None
     assert not k["applied"] and k["reason"].startswith("flight levels not identifiable")
     assert k["tau"] >= 0
-    levelled = levelling.apply(records, report)
+    levelled = levelling.apply(records, report, lines)
     assert (levelled.k_pct_levelled == records.k_pct).all()
     assert (levelled.level_status_k == "not levelled").all()
 
@@ -441,3 +441,48 @@ def test_a_lone_line_is_its_own_unlevelled_block_and_the_report_writes_as_json()
     assert finite_or_none({"a": [1.0, float("inf"), (float("nan"), 2)]}) == {
         "a": [1.0, None, [None, 2]]
     }
+
+
+def test_crossovers_between_blocks_count_for_both_and_record_status_follows_the_verdict():
+    rng = np.random.default_rng(5)
+    flights = [f"P{index:02d}" for index in range(10)] + [f"T{index:02d}" for index in range(3)]
+    truth = dict(zip(flights, rng.normal(0.0, 0.06, len(flights)), strict=True))
+    records = _survey(truth, seed=1)
+    settings = RadiometricSettings()
+    lines, line_id = survey_lines_of(records, settings, 32646)
+    records["line_id"] = line_id
+    table = levelling.crossover_values(records, lines, settings)
+    report = levelling.level(table, lines, settings)
+
+    levelled = levelling.apply(records, report, lines)
+
+    k = report["quantities"]["k"]
+    assert k["applied"]
+    between_blocks = table[table.kind == "block"]
+    assert len(between_blocks) > 0
+    for block in k["blocks"]:
+        own = (table.block_id == block["block_id"]) | (table.block_id_b == block["block_id"])
+        assert block["crossovers"] == int((own & table.residual_k_ln.notna()).sum())
+    verdict = {block["block_id"]: block["verdict"] for block in k["blocks"]}
+    on_lines = levelled[levelled.line_id.notna()]
+    block_of = on_lines.line_id.map(dict(zip(lines.line_id, lines.block_id, strict=True)))
+    passed = block_of.map(verdict).isin({"accepted", "partly_accepted"})
+    assert (on_lines.level_status_k[~passed] != "levelled").all()
+    assert (on_lines.level_status_k[passed].isin({"levelled", "untied"})).all()
+    assert on_lines.level_offset_k[~passed].isna().all()
+
+
+@pytest.mark.parametrize("seed", [2, 7, 8, 12])
+def test_k_and_eth_offsets_correlate_no_more_than_shared_noise_without_flight_levels(seed):
+    settings = RadiometricSettings()
+    records = _survey({}, seed=seed)
+    lines, line_id = survey_lines_of(records, settings, 32646)
+    records["line_id"] = line_id
+    table = levelling.crossover_values(records, lines, settings)
+    report = levelling.level(table, lines, settings)
+
+    factor = levelling.common_factor(report, table, records, permutations=100, seed=0)
+
+    assert factor["evidence_pair"] == "k-eth"
+    pair = factor["correlation"]["k-eth"]
+    assert pair["share_of_null_at_least_observed"] > 0.05

@@ -92,7 +92,7 @@ class RadiometricSettings(BaseModel):
     crossover_half_window_records: int = Field(default=5, ge=0)
     crossover_min_records: int = Field(default=3, ge=1)
     #: Flight offsets are applied only when offsets fitted without each of this many folds of
-    #: crossovers reduce that fold's misfit. A block is accepted when its misfit after levelling
+    #: crossovers lower the held-out misfit, pooled over the folds. A block is accepted when its misfit after levelling
     #: is within this factor of its crossovers' RMS uncertainty (counting and spatial).
     levelling_folds: int = Field(default=5, ge=2)
     levelling_tolerance_factor: float = Field(default=3.0, gt=0)

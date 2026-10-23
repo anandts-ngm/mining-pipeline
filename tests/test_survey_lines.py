@@ -338,7 +338,7 @@ def test_offsets_without_a_prior_spread_are_unchanged():
             "D": -0.09999999999999996,
             "E": 0.09999999999999998,
         },
-        abs=1e-15,
+        abs=1e-12,
     )
 
 

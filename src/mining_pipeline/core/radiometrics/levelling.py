@@ -18,7 +18,8 @@ or noisy crossovers measure.
 
 A quantity is levelled only when the flight levels are significant (the likelihood ratio for
 omega = 0 above the 5 % point of the 50:50 mixture of chi-square with 0 and 1 degrees of
-freedom) and offsets fitted without a fold of crossovers bring that fold's misfit down. eU is
+freedom) and offsets fitted without each fold of crossovers lower the held-out misfit, pooled
+over the folds. eU is
 assessed but never levelled: without a radon measurement, an eU level difference between flights
 cannot be told from a change in airborne radon.
 """
@@ -141,6 +142,7 @@ def crossover_values(records: pd.DataFrame, lines, settings: RadiometricSettings
     table["flight_a"] = table.line_a.map(flight)
     table["flight_b"] = table.line_b.map(flight)
     table["block_id"] = table.line_a.map(block)
+    table["block_id_b"] = table.line_b.map(block)
     ordered = {
         line_id: part.sort_values("centre_time_ms", kind="stable")
         for line_id, part in records[records.line_id.notna()].groupby("line_id", sort=False)
@@ -411,14 +413,18 @@ def _held_out(table, unit: str, folds: int, seed: int) -> dict:
 def _verdicts(evidence: pd.DataFrame, lines, unit: str, settings) -> list[dict]:
     """Block verdicts, each block judged on its own crossovers and the flights that fly it.
 
-    A crossover belongs to the block of its first line. A flight can fly lines of several
+    A crossover is evidence for the blocks of both its lines: one block for a tie, two for lines
+    of different blocks, which tie the blocks together. A flight can fly lines of several
     blocks, so each block is judged on its own with the flights that fly it or meet its
     crossovers.
     """
 
     blocks = []
     for block_id in sorted(lines.block_id.astype(str).unique()):
-        own = evidence[evidence.block_id.astype(str) == block_id]
+        own = evidence[
+            (evidence.block_id.astype(str) == block_id)
+            | (evidence.block_id_b.astype(str) == block_id)
+        ]
         flights = sorted(
             set(lines.loc[lines.block_id.astype(str) == block_id, "recording"])
             | set(own.line_a)
@@ -534,7 +540,12 @@ def common_factor(
     flight levels. The null keeps each crossover's residuals together and shuffles them among
     the crossovers joining two flights: the offsets predicted from shuffled residuals carry the
     shared noise but no flight structure. Each correlation is reported with the null's mean and
-    the share of shuffles reaching it. Correlations with each flight's median footprint
+    the share of shuffles reaching it. The shuffle also breaks the correlation of the ground
+    mismatch among crossovers that share a flight, so the null is too narrow where that mismatch
+    dominates the residuals: for the pairs with the total count, whose counting noise is small.
+    On forty synthetic surveys without flight levels, the K-eTh test fell at or under 5% in 2 of
+    32, about its nominal rate, and the eTh-total-count test in 4 of 33. K with eTh is therefore
+    the pair the evidence rests on (``evidence_pair``). Correlations with each flight's median footprint
     clearance and air density test for a height or density bias. A quantity whose flight levels
     are zero or unknown has no offsets and is left out.
     """
@@ -544,7 +555,7 @@ def common_factor(
         for name in _COMMON
         if report["quantities"].get(name, {}).get("omega") and report["quantities"][name]["offsets"]
     ]
-    result: dict = {"quantities": quantities}
+    result: dict = {"quantities": quantities, "evidence_pair": "k-eth"}
     if len(quantities) < 2:
         result["correlation"] = None
         return result
@@ -625,31 +636,57 @@ def _against_null(observed: float, null: list[float]) -> dict:
     }
 
 
-def apply(records: pd.DataFrame, report: dict) -> pd.DataFrame:
+def apply(records: pd.DataFrame, report: dict, lines) -> pd.DataFrame:
     """Levelled copies of each quantity: ``<column>_levelled`` with its sigmas.
 
-    A levelled value carries its flight offset's standard error as a further sigma term
-    (``<column>_levelled_sigma_level``), which enters its total sigma. A flight no crossover
-    joins to another flight has no offset: ``level_offset_<quantity>`` is missing, its values
-    keep their level as flown and its level sigma is omega, the spread of flight levels.
-    ``level_status_<quantity>`` says which: ``levelled``, ``untied`` or ``not levelled``. A
-    quantity that is not levelled is copied unchanged, so later steps read one set of columns.
+    A record takes its flight's offset only where its block passed levelling (accepted or partly
+    accepted); a record off the lines follows the block its flight flew most of. It then
+    carries the offset's standard error as a further sigma term
+    (``<column>_levelled_sigma_level``), which enters its total sigma. That term is common to
+    every record of the flight, so averaging records does not reduce it. Otherwise the record
+    keeps its level as flown, with omega, the spread of flight levels, as its level sigma, and
+    ``level_status_<quantity>`` says why: ``untied`` (its flight has no offset), ``rejected``
+    or ``not levelled`` (its block's verdict), against ``levelled``. ``level_offset_<quantity>``
+    is the offset applied, missing where none is. A quantity that is not levelled is copied
+    unchanged, so later steps read one set of columns.
     """
 
     out = records.copy()
+    line_block = dict(zip(lines.line_id, lines.block_id, strict=True))
+    flown = lines.groupby(["recording", "block_id"]).length_m.sum().reset_index()
+    flown = flown.sort_values(["recording", "length_m"], ascending=[True, False])
+    main_block = flown.drop_duplicates("recording").set_index("recording").block_id
+    block = out.line_id.map(line_block) if "line_id" in out else pd.Series(pd.NA, index=out.index)
+    block = block.fillna(out.recording.map(main_block))
+    passing = {survey_lines.LEVEL_ACCEPTED, survey_lines.LEVEL_PARTLY_ACCEPTED}
     for name, (column, _sigma, scale, _unit) in QUANTITIES.items():
         entry = report["quantities"].get(name, {})
         applied = bool(entry.get("applied"))
         offsets = entry.get("offsets", {}) if applied else {}
         errors = entry.get("offset_standard_errors", {}) if applied else {}
-        known = out.recording.map(offsets)
-        out[f"level_offset_{name}"] = known.to_numpy(dtype=float) if applied else 0.0
-        out[f"level_status_{name}"] = (
-            np.where(known.notna(), "levelled", "untied") if applied else "not levelled"
-        )
-        shift = known.fillna(0.0).to_numpy(dtype=float)
+        verdict = block.map({item["block_id"]: item["verdict"] for item in entry.get("blocks", [])})
+        known = out.recording.map(offsets).to_numpy(dtype=float)
+        use = applied & verdict.isin(passing).to_numpy() & np.isfinite(known)
+        out[f"level_offset_{name}"] = np.where(use, known, np.nan)
+        if applied:
+            out[f"level_status_{name}"] = np.select(
+                [
+                    use,
+                    verdict.isin(passing).to_numpy() | verdict.isna().to_numpy(),
+                    (verdict == survey_lines.LEVEL_REJECTED).to_numpy(),
+                ],
+                ["levelled", "untied", "rejected"],
+                default="not levelled",
+            )
+        else:
+            out[f"level_status_{name}"] = "not levelled"
+        shift = np.where(use, known, 0.0)
         error = (
-            out.recording.map(errors).fillna(entry.get("omega") or 0.0).to_numpy(dtype=float)
+            np.where(
+                use,
+                out.recording.map(errors).to_numpy(dtype=float),
+                float(entry.get("omega") or 0.0),
+            )
             if applied
             else np.zeros(len(out))
         )
@@ -696,8 +733,9 @@ def ledger_entry(report: dict, settings: RadiometricSettings) -> dict:
         "crossing on each line: on the log scale for K, eTh and total count, additively for eU. "
         "The flight-level and spatial spreads are fitted by maximum likelihood, and the offsets "
         "applied are their best linear unbiased predictions, only where the flight levels are "
-        "significant and offsets fitted without each fold of crossovers reduce that fold's "
-        "misfit. eU is assessed, not levelled. Flights no crossover connects keep their levels "
+        "significant and offsets fitted without each fold of crossovers lower the held-out "
+        "misfit, pooled over the folds. A record takes its flight's offset only where its block "
+        "passed. eU is assessed, not levelled. Flights no crossover connects keep their levels "
         "as flown.",
         "parameters": {
             name: {
