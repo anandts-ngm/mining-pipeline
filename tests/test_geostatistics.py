@@ -353,3 +353,47 @@ def test_leaving_a_group_out_matches_refitting_without_it():
     assert single.error.to_numpy() == pytest.approx(
         cross_validate(xy, values, model).error.to_numpy()
     )
+
+
+def test_correlated_group_errors_are_carried_through_their_covariance():
+    import pandas as pd
+    from scipy.spatial.distance import cdist
+
+    rng = np.random.default_rng(4)
+    xy = rng.uniform(0, 500, (50, 2))
+    values = rng.normal(10.0, 1.0, 50)
+    targets = rng.uniform(50, 450, (20, 2))
+    model = CovarianceModel("spherical", sill=1.0, range_m=200.0, nugget=0.1)
+    groups = np.array(["F1", "F2", "F3", "F4", "F5"])[np.arange(50) % 5]
+    coefficient = rng.uniform(0.5, 1.5, 50)
+    spread = rng.uniform(0.01, 0.03, 5)
+    correlation = 0.9 ** np.abs(np.subtract.outer(np.arange(5), np.arange(5)))
+    covariance = pd.DataFrame(
+        np.outer(spread, spread) * correlation,
+        index=["F1", "F2", "F3", "F4", "F5"],
+        columns=["F1", "F2", "F3", "F4", "F5"],
+    )
+
+    result = krige(
+        xy, values, targets, model, propagate={"level": (coefficient, groups, covariance)}
+    )
+
+    system = np.ones((51, 51))
+    system[:50, :50] = model.covariance(cdist(xy, xy))
+    system[50, 50] = 0.0
+    right = np.vstack((model.covariance(cdist(xy, targets)), np.ones((1, 20))))
+    weights = np.linalg.solve(system, right)[:50]
+    summed = np.vstack(
+        [(weights * coefficient[:, None])[groups == g].sum(axis=0) for g in covariance.index]
+    )
+    expected = np.sqrt(np.einsum("gt,gh,ht->t", summed, covariance.to_numpy(), summed))
+    assert result.propagated["level"] == pytest.approx(expected)
+    # A group the covariance does not name is refused rather than taken as uncorrelated.
+    with pytest.raises(ValueError, match="lacks a group"):
+        krige(
+            xy,
+            values,
+            targets,
+            model,
+            propagate={"level": (coefficient, groups, covariance.iloc[:4, :4])},
+        )

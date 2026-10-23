@@ -473,11 +473,16 @@ def krige(
     ``error_variance`` gives each reading its own measurement-error variance on top of the
     nugget, so a less certain reading weighs less without changing the covariance model.
 
-    ``propagate`` maps a name to ``(sigma, groups)``: each reading's error in that term, and
-    either None, when the readings' errors are independent, or each reading's group, when the
-    readings of one group share a single error (one survey flight's level, say). The term at a
-    target is the root of the sum of the squared weighted errors, or with groups of the sum
-    over groups of the squared summed weighted errors, so a shared error is not averaged down.
+    ``propagate`` maps a name to ``(sigma, groups)`` or ``(sigma, groups, covariance)``: each
+    reading's error in that term, and either None, when the readings' errors are independent,
+    or each reading's group, when the readings of one group share a single error (one survey
+    flight's level, say). The term at a target is the root of the sum of the squared weighted
+    errors, or with groups of the sum over groups of the squared summed weighted errors, so a
+    shared error is not averaged down. A ``covariance`` (a DataFrame indexed both ways by every
+    group label) makes the groups' shared errors correlated: ``sigma`` is then each reading's
+    coefficient on its group's error, the summed weighted coefficients ``w`` of the groups give
+    the term as the root of ``w' C w``, and errors that are correlated between groups (the
+    levels of flights fitted together, say) are not treated as independent.
     """
 
     from scipy.linalg import lu_factor, lu_solve
@@ -492,15 +497,20 @@ def krige(
             raise ValueError("measurement-error variances must be finite and nonnegative")
         errors = errors[keep]
     carried = {}
-    for name, (sigma, groups) in (propagate or {}).items():
+    for name, (sigma, groups, *rest) in (propagate or {}).items():
         sigma = np.broadcast_to(np.asarray(sigma, dtype=float), z.shape)[keep]
         if groups is None:
-            carried[name] = (sigma**2, None)
+            carried[name] = (sigma**2, None, None)
         else:
             labels, index = np.unique(np.asarray(groups)[keep], return_inverse=True)
             members = np.zeros((len(labels), len(sigma)))
             members[index, np.arange(len(sigma))] = sigma
-            carried[name] = (None, members)
+            covariance = None
+            if rest and rest[0] is not None:
+                covariance = rest[0].reindex(index=labels, columns=labels).to_numpy(dtype=float)
+                if not np.isfinite(covariance).all():
+                    raise ValueError(f"the covariance of {name!r} lacks a group of the readings")
+            carried[name] = (None, members, covariance)
     propagated = {name: np.empty(len(np.atleast_2d(targets))) for name in carried}
     points, z = points[keep], z[keep]
     query = np.atleast_2d(np.asarray(targets, dtype=float))
@@ -530,8 +540,14 @@ def krige(
             assert mean is not None
             estimate[start : start + len(chunk)] = mean + lam.T @ (z - mean)
             variance[start : start + len(chunk)] = signal - np.sum(lam * k, axis=0)
-        for name, (squared, members) in carried.items():
-            term = squared @ lam**2 if members is None else np.sum((members @ lam) ** 2, axis=0)
+        for name, (squared, members, covariance) in carried.items():
+            if members is None:
+                term = squared @ lam**2
+            elif covariance is None:
+                term = np.sum((members @ lam) ** 2, axis=0)
+            else:
+                summed = members @ lam
+                term = np.maximum(np.sum((covariance @ summed) * summed, axis=0), 0.0)
             propagated[name][start : start + len(chunk)] = np.sqrt(term)
     variance = np.maximum(variance, 0.0)
     return KrigingResult(estimate, variance, variance / signal, propagated)
