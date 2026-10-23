@@ -59,6 +59,19 @@ class OperatorFit:
         rates = np.atleast_2d(counts) / np.atleast_1d(livetime)[:, None]
         return rates @ self.weights[:, :-1].T + self.weights[:, -1]
 
+    def variance_floor(self, output: str) -> float:
+        """The part of ``output``'s reported variance that does not shrink with counts.
+
+        The reported variance is fitted as ``a`` times the Poisson variance carried through the
+        operator plus a constant ``b`` (``reported_variance_floor``). The constant does not
+        average down over records, so it is a shared error, not counting noise. Zero when the
+        operator was not reproduced, since the Poisson part is then not known.
+        """
+
+        if self.status != "reproduced":
+            return 0.0
+        return float(self.metrics.get(output, {}).get("reported_variance_floor", 0.0))
+
     def covariance(self, counts: np.ndarray, livetime: float) -> np.ndarray:
         """Counting covariance of the outputs for one spectrum, taking each bin as Poisson.
 
@@ -150,6 +163,12 @@ def fit_operator(
         sigma = test_frame[ONBOARD_OUTPUTS[output]].to_numpy(dtype=float)
         propagated = np.sqrt((test_counts * held_weights[index, :-1] ** 2).sum(axis=1)) / livetime
         ratio = sigma / propagated
+        # Reported variance = a * Poisson variance + b; b is held at zero or above.
+        slope, floor = np.linalg.lstsq(
+            np.column_stack((propagated**2, np.ones(len(propagated)))), sigma**2, rcond=None
+        )[0]
+        if floor < 0:
+            slope, floor = float(np.sum(propagated**2 * sigma**2) / np.sum(propagated**4)), 0.0
         metrics[output] = {
             "test_r2": float(1 - residual.var() / observed.var())
             if observed.var() > 0
@@ -160,6 +179,8 @@ def fit_operator(
             "reported_over_poisson_sigma_p05": float(np.percentile(ratio, 5)),
             "reported_over_poisson_sigma_p95": float(np.percentile(ratio, 95)),
             "intercept": float(weights[index, -1]),
+            "reported_variance_scale": float(slope),
+            "reported_variance_floor": float(floor),
         }
     # Cs-137 sits near the noise floor everywhere, so its fit is reported but does not decide
     # whether the analysis is reproduced.

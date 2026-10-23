@@ -155,6 +155,33 @@ def test_operator_recovers_a_known_linear_analysis():
     assert np.sqrt(covariance[0, 0]) == pytest.approx(frame.k40_sigma_bq_kg.iloc[0], rel=1e-6)
 
 
+def test_operator_separates_a_reported_variance_floor_from_counting_noise():
+    tables, _, _ = operator_tables()
+    floors = {"k40_bq_kg": 600.0, "u238_bq_kg": 50.0, "th232_bq_kg": 30.0, "cs137_bq_kg": 0.0}
+    # The reported sigma holds a constant variance beside the Poisson part, as the onboard U-238
+    # and Th-232 sigmas of the 2026 Artsat survey do.
+    padded = [
+        (
+            name,
+            frame.assign(
+                **{
+                    sigma: np.sqrt(frame[sigma] ** 2 + floors[output])
+                    for output, sigma in fsa_operator.ONBOARD_OUTPUTS.items()
+                }
+            ),
+        )
+        for name, frame in tables
+    ]
+
+    fit = fsa_operator.fit_operator(padded, min_records=500)
+
+    for output, floor in floors.items():
+        assert fit.variance_floor(output) == pytest.approx(floor, abs=1e-6 * max(floor, 1.0))
+        assert fit.metrics[output]["reported_variance_scale"] == pytest.approx(1.0, rel=1e-6)
+    plain = fsa_operator.fit_operator(tables, min_records=500)
+    assert plain.variance_floor("k40_bq_kg") == pytest.approx(0.0, abs=1e-6)
+
+
 def test_operator_with_too_few_records_is_not_judged():
     tables, _, _ = operator_tables(recordings=2, records=50)
 

@@ -240,8 +240,20 @@ def _ledger(settings, responses, reference_density) -> tuple[dict, ...]:
     )
 
 
-def process(records: pd.DataFrame, settings: RadiometricSettings) -> ProcessedRecords:
-    """Quality-control, height-normalise and convert one survey's records."""
+def process(
+    records: pd.DataFrame,
+    settings: RadiometricSettings,
+    variance_floors: dict[str, dict[str, float]] | None = None,
+) -> ProcessedRecords:
+    """Quality-control, height-normalise and convert one survey's records.
+
+    ``variance_floors`` gives, per calibration segment and onboard output, the part of the
+    reported variance that does not shrink with counts (``OperatorFit.variance_floor``). Each
+    record carries its root, height-normalised and converted, as
+    ``<product>_sigma_counting_floor``: part of the counting sigma, but an error the records
+    share, so it must not be averaged down. The total count, counted here from the spectrum,
+    has none.
+    """
 
     out = quality_flags(records, settings)
     density = height.air_density(out.pressure_hpa, out.housing_temperature_c)
@@ -330,6 +342,21 @@ def process(records: pd.DataFrame, settings: RadiometricSettings) -> ProcessedRe
         )
         out[f"{product}_sigma_height"] = np.where(in_window, result["sigma_height"] / scale, np.nan)
         out[f"{product}_sigma"] = np.where(in_window, result["sigma"] / scale, np.nan)
+        floor = (
+            out.segment.map(
+                {
+                    segment: float(np.sqrt(values.get(f"{nuclide}_bq_kg", 0.0)))
+                    for segment, values in (variance_floors or {}).items()
+                }
+            )
+            .fillna(0.0)
+            .to_numpy(dtype=float)
+            if "segment" in out
+            else np.zeros(len(out))
+        )
+        out[f"{product}_sigma_counting_floor"] = np.where(
+            in_window, floor * result["factor"] / scale, np.nan
+        )
     result = height.normalise(
         out.tc_cps.to_numpy(dtype=float),
         out.tc_sigma_cps.to_numpy(dtype=float),
@@ -346,6 +373,7 @@ def process(records: pd.DataFrame, settings: RadiometricSettings) -> ProcessedRe
     )
     out["tc_cps_at_reference_sigma_height"] = np.where(in_window, result["sigma_height"], np.nan)
     out["tc_cps_at_reference_sigma"] = np.where(in_window, result["sigma"], np.nan)
+    out["tc_cps_at_reference_sigma_counting_floor"] = np.where(in_window, 0.0, np.nan)
     # Flight levelling of K, eTh and total count works on the log scale, where a gain-like level
     # error is an offset; sigma of ln(v) is sigma(v) / v. Crossover weights need each record's
     # own random error, so the counting sigma is used: the height-coefficient term is shared by

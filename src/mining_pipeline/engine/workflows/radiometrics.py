@@ -67,12 +67,23 @@ def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
     tags = {}
     for quantity, (_column, unit) in gridding.GRIDDED.items():
         entry = report["quantities"].get(levelled[quantity], {})
+        verdicts = "; ".join(
+            f"{block['block_id']} {block['verdict']}" for block in entry.get("blocks", [])
+        )
         tags[quantity] = {
             **common,
             "quantity": quantity,
             "unit": unit,
-            "levelling": "levelled by flight" if entry.get("applied") else "not levelled",
+            "levelling": (
+                "levelled by flight where the block passed; records of untied flights or of "
+                f"blocks that did not pass keep their level as flown (blocks: {verdicts})"
+            )
+            if entry.get("applied")
+            else "not levelled",
+            "uncertainty": "total_sigma combines kriging_sigma (which holds the random counting "
+            "error, shown alone as counting_sigma), level_sigma and floor_sigma in quadrature",
         }
+    tags["eu_ppm"]["qualifier"] = "radon-uncorrected; context only"
     return tags
 
 
@@ -199,6 +210,7 @@ def process_campaign(
             **_recording_row(recording, contract, boundary, target_epsg),
         )
     operator_report = {}
+    variance_floors: dict[str, dict[str, float]] = {}
     for name, segment in segments.items():
         fit = fsa_operator.fit_operator(
             [(item.path.name, item.data.tables["analysis"]) for item in segment["recordings"]],
@@ -219,6 +231,7 @@ def process_campaign(
                 rows_by_path[str(item.path)].update(
                     _operator_residuals(fit, item.data.tables["analysis"])
                 )
+        variance_floors[name] = {output: fit.variance_floor(output) for output in fit.outputs}
         operator_report[name] = {
             "key": segment["key"],
             "recordings": [item.path.name for item in segment["recordings"]],
@@ -286,7 +299,7 @@ def process_campaign(
         ignore_index=True,
     )
     table.insert(2, "segment", table.recording.map(segment_of))
-    processed = corrections.process(table, settings)
+    processed = corrections.process(table, settings, variance_floors)
     survey, line_of = survey_lines_of(processed.records, settings, target_epsg)
     on_lines = processed.records.assign(line_id=line_of)
     on_lines["line_role"] = on_lines.line_id.map(
@@ -304,7 +317,7 @@ def process_campaign(
     levelled = levelling.apply(on_lines, report, survey)
     write_records(output_dir, data_prefix, levelled, target_epsg)
     write_lines(output_dir, data_prefix, survey, crossovers, target_epsg)
-    grids = gridding.grid(levelled, survey, boundary, settings)
+    grids = gridding.grid(levelled, survey, boundary, settings, report)
     write_grids(output_dir, data_prefix, grids, target_epsg, _grid_tags(report, settings))
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Grids.json",

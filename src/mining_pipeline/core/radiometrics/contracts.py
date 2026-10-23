@@ -113,6 +113,10 @@ class RadiometricSettings(BaseModel):
     #: least this many usable records in the block.
     grid_min_production_lines: int = Field(default=3, ge=1)
     grid_min_records: int = Field(default=50, ge=10)
+    #: Dense kriging holds a few square matrices of a block's record count (about 52 bytes per
+    #: squared record at the peak, so about 5 GB at 10,000 records); a block with more is
+    #: refused with the reason rather than exhausting memory.
+    grid_max_block_records: int = Field(default=10000, ge=100)
     #: The variogram's lag and reach, and the records drawn (seeded) to compute it.
     variogram_lag_m: float = Field(default=20.0, gt=0)
     variogram_max_distance_m: float = Field(default=600.0, gt=0)

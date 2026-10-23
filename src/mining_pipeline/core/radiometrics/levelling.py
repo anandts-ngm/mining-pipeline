@@ -254,16 +254,16 @@ class _Likelihood:
             value -= float(projected @ linalg.cho_solve(factor, projected))
         return 0.5 * value
 
-    def standard_errors(self, tau: float, omega: float) -> dict[str, float]:
-        """Each flight's predicted-offset standard error: the root of the diagonal of A^-1."""
+    def offset_covariance(self, tau: float, omega: float) -> np.ndarray:
+        """The covariance of the flights' predicted-offset errors, A^-1, in ``flights`` order.
+
+        Flights joined by crossovers are fitted together, so their errors are correlated; a
+        grid drawing on several flights needs the whole matrix, not its diagonal.
+        """
 
         variances = self._variances(tau)
         precision = self.design.T @ (self.design / variances[:, None])
-        covariance = np.linalg.inv(precision + np.eye(len(self.flights)) / omega**2)
-        return {
-            flight: float(value)
-            for flight, value in zip(self.flights, np.sqrt(np.diag(covariance)), strict=True)
-        }
+        return np.linalg.inv(precision + np.eye(len(self.flights)) / omega**2)
 
     def _pair(self, which: str, held: float, free: float) -> tuple[float, float]:
         return (held, free) if which == "tau" else (free, held)
@@ -337,11 +337,12 @@ def _likelihood(table: pd.DataFrame, unit: str) -> _Likelihood:
 
 
 def _offsets(table: pd.DataFrame, unit: str, tau: float, omega: float):
-    """Each flight's offset and its standard error, for the flights a crossover joins to another.
+    """The offsets of the flights a crossover joins to another, and their errors' covariance.
 
     The offsets are the best linear unbiased predictions (``survey_lines.solve_offsets`` with
-    ``prior_sigma`` = omega); they remove the flights' levels. A flight no crossover joins to
-    another flight has none.
+    ``prior_sigma`` = omega); they remove the flights' levels. The covariance is
+    ``{"flights": [...], "matrix": [[...]]}``. A flight no crossover joins to another flight
+    has neither.
     """
 
     between = _between(table)
@@ -358,7 +359,18 @@ def _offsets(table: pd.DataFrame, unit: str, tau: float, omega: float):
         np.sqrt(variances),
         prior_sigma=omega,
     )
-    return offsets, _likelihood(between, unit).standard_errors(tau, omega)
+    likelihood = _likelihood(between, unit)
+    covariance = likelihood.offset_covariance(tau, omega)
+    return offsets, {"flights": list(likelihood.flights), "matrix": covariance.tolist()}
+
+
+def _standard_errors(covariance: dict) -> dict[str, float]:
+    if not covariance:
+        return {}
+    errors = np.sqrt(np.diag(np.asarray(covariance["matrix"], dtype=float)))
+    return {
+        flight: float(value) for flight, value in zip(covariance["flights"], errors, strict=True)
+    }
 
 
 def _shifts(table: pd.DataFrame, offsets: dict[str, float]) -> np.ndarray:
@@ -466,11 +478,12 @@ def level(table: pd.DataFrame, lines, settings: RadiometricSettings) -> dict:
             ratio = 2.0 * (likelihood.profile("omega", 0.0).negative_log - best.negative_log)
             omega_interval = likelihood.interval("omega", best)
             held_out = _held_out(usable, unit, settings.levelling_folds, settings.seed)
-            offsets, errors = _offsets(usable, unit, tau, omega)
+            offsets, covariance = _offsets(usable, unit, tau, omega)
+            errors = _standard_errors(covariance)
         else:
             omega, ratio, omega_interval = None, None, None
             held_out = {"folds": 0, "scored": 0, "misfit_without": None, "misfit_with": None}
-            offsets, errors = {}, {}
+            offsets, errors, covariance = {}, {}, {}
         scored_with, scored_without = held_out["misfit_with"], held_out["misfit_without"]
         improves = (
             scored_with is not None and scored_without is not None and scored_with < scored_without
@@ -519,6 +532,7 @@ def level(table: pd.DataFrame, lines, settings: RadiometricSettings) -> dict:
                 "reason": reason,
                 "offsets": offsets,
                 "offset_standard_errors": errors,
+                "offset_covariance": covariance,
                 "blocks": blocks,
                 "verdict": survey_lines.campaign_level_verdict(blocks),
             }
@@ -697,17 +711,15 @@ def apply(records: pd.DataFrame, report: dict, lines) -> pd.DataFrame:
             level_sigma = np.abs(levelled) * error
             scaled = {
                 suffix: out[f"{column}{suffix}"].to_numpy(dtype=float) * factor
-                for suffix in ("_sigma_counting", "_sigma_height", "_sigma")
+                for suffix in _SIGMAS
             }
         else:
             levelled = values + shift
             level_sigma = error
-            scaled = {
-                suffix: out[f"{column}{suffix}"].to_numpy(dtype=float)
-                for suffix in ("_sigma_counting", "_sigma_height", "_sigma")
-            }
+            scaled = {suffix: out[f"{column}{suffix}"].to_numpy(dtype=float) for suffix in _SIGMAS}
         out[f"{column}_levelled"] = levelled
         out[f"{column}_levelled_sigma_counting"] = scaled["_sigma_counting"]
+        out[f"{column}_levelled_sigma_counting_floor"] = scaled["_sigma_counting_floor"]
         out[f"{column}_levelled_sigma_height"] = scaled["_sigma_height"]
         out[f"{column}_levelled_sigma_level"] = level_sigma
         out[f"{column}_levelled_sigma"] = np.hypot(scaled["_sigma"], level_sigma)
@@ -715,6 +727,7 @@ def apply(records: pd.DataFrame, report: dict, lines) -> pd.DataFrame:
 
 
 _NAMES = {"k": "K", "eth": "eTh", "tc": "total count", "eu": "eU"}
+_SIGMAS = ("_sigma_counting", "_sigma_counting_floor", "_sigma_height", "_sigma")
 
 
 def ledger_entry(report: dict, settings: RadiometricSettings) -> dict:

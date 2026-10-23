@@ -295,6 +295,7 @@ def survey_flight(
         frame[column] = value * field * scale * noise
         frame[f"{column}_sigma_counting"] = value * field * scale * relative
         frame[f"{column}_sigma_height"] = 0.0
+        frame[f"{column}_sigma_counting_floor"] = 0.0
         frame[f"{column}_sigma"] = frame[f"{column}_sigma_counting"]
     return frame
 

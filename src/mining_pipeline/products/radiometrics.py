@@ -66,7 +66,14 @@ def write_lines(
     return table, path
 
 
-def _write_grid(destination: Path, epsg: int, values: np.ndarray, transform, tags: dict) -> Path:
+def _write_grid(
+    destination: Path,
+    epsg: int,
+    values: np.ndarray,
+    transform,
+    tags: dict,
+    overview_resampling: str = "AVERAGE",
+) -> Path:
     import rasterio
 
     array = np.asarray(values, dtype="float32").copy()
@@ -89,7 +96,11 @@ def _write_grid(destination: Path, epsg: int, values: np.ndarray, transform, tag
             dataset.update_tags(**{key: str(value) for key, value in tags.items()})
         destination.unlink(missing_ok=True)
         raster_writers.write_cog(
-            plain, destination, compress="DEFLATE", predictor="3", overview_resampling="AVERAGE"
+            plain,
+            destination,
+            compress="DEFLATE",
+            predictor="3",
+            overview_resampling=overview_resampling,
         )
     return destination
 
@@ -100,9 +111,10 @@ def write_grids(
     """Each gridded quantity's estimate and uncertainty layers as Cloud-Optimised GeoTIFFs.
 
     ``<prefix>_Phase11_Radiometric_<quantity>_v01.tif`` holds the estimate and
-    ``..._<quantity>_<layer>_v01.tif`` each uncertainty layer; ``..._<quantity>_block_v01.tif``
-    numbers the block each cell came from (``block_codes`` in its tags). The blocks' reach is
-    added to the lines GeoPackage as layer ``radiometric_coverage``.
+    ``..._<quantity>_<layer>_v01.tif`` each uncertainty layer. ``..._block_v01.tif`` numbers
+    the block every quantity's cell came from (``block_codes`` in its tags), with
+    nearest-neighbour overviews so a code is never averaged. The blocks' reach is added to the
+    lines GeoPackage as layer ``radiometric_coverage``.
     """
 
     from mining_pipeline.core.radiometrics.gridding import LAYERS
@@ -123,16 +135,20 @@ def write_grids(
                     {**tags.get(quantity, {}), "layer": layer},
                 )
             )
-        block = np.vectorize(lambda value: codes.get(value, np.nan), otypes=[float])(
-            layers["block"]
-        )
+    if grids.owner.size:
+        block = np.vectorize(lambda value: codes.get(value, np.nan), otypes=[float])(grids.owner)
         outputs.append(
             _write_grid(
-                output_dir / f"{prefix}_Phase11_Radiometric_{quantity}_block_v01.tif",
+                output_dir / f"{prefix}_Phase11_Radiometric_block_v01.tif",
                 epsg,
                 block,
                 transform,
-                {"layer": "block", "block_codes": json.dumps(codes, sort_keys=True)},
+                {
+                    "layer": "block",
+                    "block_codes": json.dumps(codes, sort_keys=True),
+                    "cell_rule": "nearest line where blocks overlap, one block for every quantity",
+                },
+                overview_resampling="NEAREST",
             )
         )
     lines_path = output_dir / f"{prefix}_Phase11_Radiometric_Lines.gpkg"
