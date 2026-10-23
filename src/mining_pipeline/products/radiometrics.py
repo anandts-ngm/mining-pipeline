@@ -155,3 +155,26 @@ def write_grids(
     if not grids.coverage.empty and lines_path.is_file():
         _write_layer(grids.coverage, lines_path, "radiometric_coverage", mode="a")
     return outputs
+
+
+def write_ratio_grids(
+    output_dir: Path, prefix: str, ratios: dict, frame, epsg: int, tags: dict[str, dict]
+) -> list[Path]:
+    """Each ratio's estimate (``..._<ratio>_v01.tif``) and relative sigma
+    (``..._<ratio>_relative_sigma_v01.tif``) as Cloud-Optimised GeoTIFFs."""
+
+    output_dir = Path(output_dir)
+    outputs = []
+    for name, layers in ratios.items():
+        for layer, values in layers.items():
+            stem = name if layer == "estimate" else f"{name}_{layer}"
+            outputs.append(
+                _write_grid(
+                    output_dir / f"{prefix}_Phase11_Radiometric_{stem}_v01.tif",
+                    epsg,
+                    values,
+                    frame.transform(),
+                    {**tags.get(name, {}), "layer": layer},
+                )
+            )
+    return outputs

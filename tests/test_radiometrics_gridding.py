@@ -343,3 +343,28 @@ def test_blocks_that_share_ground_are_compared_on_it():
     pair = gridding.block_agreement(single, lines, SETTINGS)[0]
     assert pair["lines"] == 1
     assert pair["quantities"]["k_pct"]["interval_95"] is None
+
+
+def test_ratios_come_from_the_unlevelled_pair_where_a_flight_factor_cancels():
+    records = synthetic_survey(_truth(), seed=None)
+    for column in ("k_pct", "eu_ppm", "eth_ppm", "tc_cps_at_reference"):
+        records[f"{column}_sigma_counting"] *= 1e-3
+    records, lines, report, _table = _levelled(_truth(), seed=None, records=records)
+    assert report["quantities"]["k"]["applied"] and report["quantities"]["eth"]["applied"]
+    inputs = gridding.unlevelled_inputs(records)
+    # eU is never levelled, so its levelled grid is already the unlevelled one.
+    assert set(inputs) == {"k_pct_unlevelled", "eth_ppm_unlevelled"}
+
+    grids = gridding.grid(records, lines, None, SETTINGS, report, {**gridding.GRIDDED, **inputs})
+    ratios = gridding.ratios(grids)
+
+    # Each flight scales K and eTh by one factor, which cancels in their unlevelled ratio.
+    k_eth = ratios["k_eth_ratio"]["estimate"]
+    covered = np.isfinite(k_eth)
+    assert covered.sum() > 500
+    assert np.mean(np.abs(k_eth[covered] / 0.15 - 1) < 0.03) > 0.95
+    assert (ratios["k_eth_ratio"]["relative_sigma"][covered] > 0).all()
+    assert set(ratios) == set(gridding.RATIOS)
+    # The unlevelled inputs carry the level errors of a quantity that is not levelled.
+    block = next(record for record in grids.blocks.values() if record.get("gridded"))
+    assert block["quantities"]["k_pct_unlevelled"]["level_sigma_basis"].startswith("not levelled")

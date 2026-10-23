@@ -72,6 +72,15 @@ LAYERS = (
     "floor_sigma",
     "total_sigma",
 )
+#: The unlevelled columns ratios are formed from: a ratio needs both its values treated alike,
+#: and with one levelled and the other not it would carry the levelled one's flight offsets.
+UNLEVELLED = {"k_pct": "k_pct", "eu_ppm": "eu_ppm", "eth_ppm": "eth_ppm"}
+#: Ratio -> (numerator, denominator, unit), from the unlevelled grids.
+RATIOS = {
+    "k_eth_ratio": ("k_pct", "eth_ppm", "%/ppm"),
+    "eu_eth_ratio": ("eu_ppm", "eth_ppm", "ppm/ppm"),
+    "eu_k_ratio": ("eu_ppm", "k_pct", "ppm/%"),
+}
 #: Targets kriged at once; bounds the memory of the record-by-target covariance.
 _BATCH = 2000
 #: Peak bytes per squared record in a block: kriging peaked at 51.4 and leave-one-line-out at 41.0
@@ -417,18 +426,73 @@ def block_agreement(records: pd.DataFrame, lines, settings: RadiometricSettings)
     return out
 
 
+def unlevelled_inputs(records: pd.DataFrame) -> dict[str, tuple[str, str]]:
+    """The unlevelled ratio inputs that differ from their levelled grids, to be kriged too.
+
+    Where a quantity is not levelled its levelled grid is the unlevelled one, so only a
+    levelled quantity needs a second grid (``<quantity>_unlevelled``) for the ratios.
+    """
+
+    out = {}
+    for quantity, column in UNLEVELLED.items():
+        levelled = GRIDDED[quantity][0]
+        if not np.array_equal(
+            records[column].to_numpy(dtype=float),
+            records[levelled].to_numpy(dtype=float),
+            equal_nan=True,
+        ):
+            out[f"{quantity}_unlevelled"] = (column, GRIDDED[quantity][1])
+    return out
+
+
+def ratios(grids: Grids) -> dict[str, dict[str, np.ndarray]]:
+    """Each ratio's estimate and relative sigma, from the unlevelled grids.
+
+    Both grids come from the same block at every cell (``Grids.owner``). The relative sigma
+    combines the two grids' relative kriging and floor sigmas as if independent; their level
+    sigmas are left out, because a level factor shared by a flight's quantities cancels in the
+    ratio. The onboard analysis correlates the nuclides' counting errors (on the 2026 Artsat
+    survey U with Th about -0.65 and K with U -0.41), which widens eU/eTh and eU/K beyond it.
+    """
+
+    def unlevelled(quantity: str) -> dict[str, np.ndarray]:
+        return grids.layers.get(f"{quantity}_unlevelled", grids.layers[quantity])
+
+    out = {}
+    for name, (numerator, denominator, _unit) in RATIOS.items():
+        top, bottom = unlevelled(numerator), unlevelled(denominator)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            usable = (bottom["estimate"] > 0) & (top["estimate"] > 0)
+            estimate = np.where(usable, top["estimate"] / bottom["estimate"], np.nan)
+            relative = np.sqrt(
+                sum(
+                    (part[layer] / part["estimate"]) ** 2
+                    for part in (top, bottom)
+                    for layer in ("kriging_sigma", "floor_sigma")
+                )
+            )
+        out[name] = {"estimate": estimate, "relative_sigma": np.where(usable, relative, np.nan)}
+    return out
+
+
 def grid(
     records: pd.DataFrame,
     lines,
     boundary,
     settings: RadiometricSettings,
     levelling: dict | None = None,
+    quantities: dict[str, tuple[str, str]] | None = None,
 ) -> Grids:
     """Krige every griddable block and quantity and merge the blocks into one grid.
 
     ``levelling`` is the levelling report (``levelling.level``), which gives each quantity's
-    flight-level errors; without it no level sigma is carried.
+    flight-level errors; without it no level sigma is carried. ``quantities`` maps a grid to its
+    record column and unit (``GRIDDED`` by default, with ``unlevelled_inputs`` for ratios); an
+    unlevelled input carries the level errors of a quantity that is not levelled, and only the
+    ``GRIDDED`` grids are validated.
     """
+
+    quantities = quantities or GRIDDED
 
     reach, skipped = coverage(lines, boundary, settings)
     line_block = dict(zip(lines.line_id, lines.block_id, strict=True))
@@ -458,11 +522,11 @@ def grid(
     owner = cell_owners(reach, x, y)
     layers = {
         quantity: {name: np.full((frame.rows, frame.columns), np.nan) for name in LAYERS}
-        for quantity in GRIDDED
+        for quantity in quantities
     }
     rng = np.random.default_rng(settings.seed)
     blocks: dict[str, dict] = dict(skipped)
-    quantities = (levelling or {}).get("quantities", {})
+    levelled = (levelling or {}).get("quantities", {})
     for row in reach.itertuples():
         block_id = str(row.block_id)
         cells = owner == block_id
@@ -473,7 +537,7 @@ def grid(
             "cell_rule": CELL_RULE,
             "quantities": {},
         }
-        for quantity, (column, unit) in GRIDDED.items():
+        for quantity, (column, unit) in quantities.items():
             values = part[column].to_numpy(dtype=float)
             counting = part[f"{column}_sigma_counting"].to_numpy(dtype=float)
             floor = part[f"{column}_sigma_counting_floor"].to_numpy(dtype=float)
@@ -498,7 +562,11 @@ def grid(
                 "counting": (np.sqrt(random_variance), None),
                 "floor": (floor, np.zeros(len(values), dtype=int)),
             }
-            level = level_errors(kept, quantity, column, quantities.get(LEVELLING[quantity], {}))
+            base = quantity.removesuffix("_unlevelled")
+            entry = levelled.get(LEVELLING[base], {})
+            if base != quantity:
+                entry = {**entry, "applied": False}
+            level = level_errors(kept, base, column, entry)
             level_basis = level if isinstance(level, str) else level[3]
             record_level = np.full(len(values), np.nan)
             if not isinstance(level, str):
@@ -535,7 +603,7 @@ def grid(
                 "level_sigma_basis": level_basis,
                 "median_floor_sigma": float(np.median(floor)),
             }
-            if settings.grid_validation:
+            if settings.grid_validation and quantity in GRIDDED:
                 entry["validation"] = _validation(
                     xy,
                     values,

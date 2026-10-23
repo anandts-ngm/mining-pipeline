@@ -30,7 +30,12 @@ from mining_pipeline.core.radiometrics import (
 )
 from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
 from mining_pipeline.core.radiometrics.lines import survey_lines_of
-from mining_pipeline.products.radiometrics import write_grids, write_lines, write_records
+from mining_pipeline.products.radiometrics import (
+    write_grids,
+    write_lines,
+    write_ratio_grids,
+    write_records,
+)
 from mining_pipeline.strict_json import dump_json, finite_or_none
 
 LIMITATIONS = (
@@ -90,7 +95,25 @@ def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
             )
             + gridding.as_flown_spread(entry)[1],
         }
-    tags["eu_ppm"]["qualifier"] = "radon-uncorrected; context only"
+    for quantity, (_column, unit) in gridding.GRIDDED.items():
+        tags[f"{quantity}_unlevelled"] = {
+            **common,
+            "quantity": quantity,
+            "unit": unit,
+            "levelling": "not levelled: the input of the ratios",
+        }
+    for ratio, (numerator, denominator, unit) in gridding.RATIOS.items():
+        tags[ratio] = {
+            **common,
+            "quantity": ratio,
+            "unit": unit,
+            "levelling": f"from the unlevelled pair ({numerator}, {denominator})",
+            "relative_sigma": "the two grids' relative kriging and floor sigmas combined as if "
+            "independent; a flight's shared level factor cancels in the ratio; the onboard "
+            "analysis correlates the nuclides",
+        }
+    for name in ("eu_ppm", "eu_ppm_unlevelled", "eu_eth_ratio", "eu_k_ratio"):
+        tags[name]["qualifier"] = "radon-uncorrected; context only"
     return tags
 
 
@@ -324,8 +347,20 @@ def process_campaign(
     levelled = levelling.apply(on_lines, report, survey)
     write_records(output_dir, data_prefix, levelled, target_epsg)
     write_lines(output_dir, data_prefix, survey, crossovers, target_epsg)
-    grids = gridding.grid(levelled, survey, boundary, settings, report)
-    write_grids(output_dir, data_prefix, grids, target_epsg, _grid_tags(report, settings))
+    grids = gridding.grid(
+        levelled,
+        survey,
+        boundary,
+        settings,
+        report,
+        {**gridding.GRIDDED, **gridding.unlevelled_inputs(levelled)},
+    )
+    tags = _grid_tags(report, settings)
+    write_grids(output_dir, data_prefix, grids, target_epsg, tags)
+    if grids.layers:
+        write_ratio_grids(
+            output_dir, data_prefix, gridding.ratios(grids), grids.frame, target_epsg, tags
+        )
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Grids.json",
         dump_json(
