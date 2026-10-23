@@ -92,22 +92,14 @@ def resolve_registered_support_paths(config, register) -> tuple[Path, Path | Non
 
     from mining_pipeline.core.datasets import raw_guard
 
-    boundary_record = next(
-        (record for record in register if record.no == config.boundary.input_no), None
-    )
-    if boundary_record is None:
-        raise MagneticProcessingError("configured boundary input is absent from the register")
-    dem_record = registered_ground_terrain(register)
-    selected = [boundary_record]
-    if dem_record is not None:
-        selected.append(dem_record)
-    index = raw_guard.registered_input_index(config.raw_root, selected)
-    boundary_path = index.get(boundary_record.filename)
-    if boundary_path is None:
-        raise MagneticProcessingError(
-            f"registered boundary does not resolve under {config.raw_root}: "
-            f"{boundary_record.filename}"
-        )
+    try:
+        boundary_record = raw_guard.registered_boundary_record(config, register)
+        dem_record = registered_ground_terrain(register)
+        selected = [boundary_record] if dem_record is None else [boundary_record, dem_record]
+        index = raw_guard.registered_input_index(config.raw_root, selected)
+        boundary_path = raw_guard.registered_boundary_path(config, register, index=index)
+    except raw_guard.RegisteredBoundaryError as error:
+        raise MagneticProcessingError(str(error)) from error
     dem_path = index.get(dem_record.filename) if dem_record is not None else None
     return boundary_path, dem_path
 

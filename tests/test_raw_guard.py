@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -167,6 +168,44 @@ def test_registered_exact_path_resolves_amid_duplicate_basenames(tmp_path):
     )
 
     assert raw_guard.registered_input_index(tmp_path, [record]) == {"license.gpkg": first}
+
+
+def test_the_registered_boundary_resolves_once_for_every_operation(tmp_path):
+    from mining_pipeline.config import InputRecord
+    from mining_pipeline.core.magnetics.processing import (
+        MagneticProcessingError,
+        resolve_registered_support_paths,
+    )
+
+    boundary = tmp_path / "admin" / "license.gpkg"
+    boundary.parent.mkdir()
+    boundary.write_bytes(b"licence polygon")
+    register = [
+        InputRecord(
+            no=7,
+            evidence_group="admin",
+            filename="license.gpkg",
+            file_type="geopackage",
+            primary_phase="01",
+        )
+    ]
+    config = SimpleNamespace(raw_root=tmp_path, boundary=SimpleNamespace(input_no=7))
+
+    assert raw_guard.registered_boundary_path(config, register) == boundary
+    index = raw_guard.registered_input_index(tmp_path, register)
+    assert raw_guard.registered_boundary_path(config, register, index=index) == boundary
+    assert resolve_registered_support_paths(config, register) == (boundary, None)
+
+    absent = SimpleNamespace(raw_root=tmp_path, boundary=SimpleNamespace(input_no=8))
+    with pytest.raises(ValueError, match="the configured boundary input is absent"):
+        raw_guard.registered_boundary_path(absent, register)
+    with pytest.raises(MagneticProcessingError, match="boundary input is absent"):
+        resolve_registered_support_paths(absent, register)
+    boundary.unlink()
+    with pytest.raises(raw_guard.RegisteredBoundaryError, match="does not resolve under"):
+        raw_guard.registered_boundary_path(config, register)
+    with pytest.raises(MagneticProcessingError, match="does not resolve under"):
+        resolve_registered_support_paths(config, register)
 
 
 def test_registered_file_geodatabase_is_one_directory_dataset(tmp_path):

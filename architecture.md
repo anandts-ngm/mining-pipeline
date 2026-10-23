@@ -364,6 +364,7 @@ Portable delivery retains producing-phase and bound-predecessor input ancestry, 
 
 These locations are under `src/mining_pipeline/`, except the repository-level `config/` directory.
 
+- `core/datasets/raw_guard.registered_boundary_path` resolves the licence boundary that `boundary.input_no` names under `config.raw_root`, as the run's inputs bind it. `radiometrics.process` binds its boundary through it, and `magnetics.process` and `ip.process` through `core/magnetics/processing.resolve_registered_support_paths`, which resolves the boundary and the ground terrain in one walk of the archive.
 - Keep scientific calculations in cohesive domain modules. Core code must not depend on orchestration or product rendering; product code must not depend on run contexts or phases.
 - Keep low-level acquisition readers independent of normalization storage and workflows. The domain adapter connects readers to canonical normalization and scientific declarations.
 - Reuse [phase_registry.py](src/mining_pipeline/engine/phase_registry.py) and the existing workflow execution mechanisms. Add capabilities through the established registry rather than a separate execution framework.
@@ -413,4 +414,3 @@ Known gaps not yet fixed. Remove an item when its fix lands.
 - Magnetic levelling removes one constant offset per line. Modelling each line's drift as a smooth Gaussian-process function of time, conditioned on the crossovers, would also remove the drift within a line.
 - Gamma-ray radiometrics stops at ingest (`radiometrics.process`): no height normalisation, levelling, grids or products yet. The Artsat survey's limits stand: an encrypted calibration without its report, no background, cosmic or radon measurements, no reference line, and 49% of the licence flown. The planned corrections, products and terrain-aware inversion are in `C:\MINING_PIPELINE_WORK
 adiometrics_audit_20261021\RADIOMETRICS_PROPOSAL.md`.
-- `engine/workflows/operations.registered_boundary_path` repeats the boundary half of `core/magnetics/processing.resolve_registered_support_paths`; consolidate them when the shared survey-line module takes the generic line and levelling functions out of magnetics.

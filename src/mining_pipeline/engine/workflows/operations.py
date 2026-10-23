@@ -10,6 +10,7 @@ from typing import Annotated, Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from mining_pipeline.core.datasets import raw_guard
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.scene_transport import (
@@ -209,22 +210,6 @@ def _ip_section_overrides(params: dict, *keys: str) -> dict:
 
 def _module(name):
     return import_module("mining_pipeline." + name)
-
-
-def registered_boundary_path(config, register) -> Path:
-    """The licence boundary the configuration names, resolved as the run's inputs bind it."""
-
-    from mining_pipeline.core.datasets import raw_guard
-
-    record = next((item for item in register if item.no == config.boundary.input_no), None)
-    if record is None:
-        raise ValueError("the configured boundary input is absent from the register")
-    path = raw_guard.registered_input_index(config.raw_root, [record]).get(record.filename)
-    if path is None:
-        raise ValueError(
-            f"registered boundary does not resolve under {config.raw_root}: {record.filename}"
-        )
-    return path
 
 
 def _resolve(value, parent):
@@ -536,7 +521,7 @@ class OperationPhase(Phase):
                 "source_roots", [str(path) for path in config.phase11_radiometric_roots]
             )
             if "boundary" not in self.inputs:
-                self.inputs["boundary"] = str(registered_boundary_path(config, register))
+                self.inputs["boundary"] = str(raw_guard.registered_boundary_path(config, register))
         if identifier == "magnetics.process":
             if any(key not in self.inputs for key in ("boundary", "dem")):
                 boundary, dem = _module(

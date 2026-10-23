@@ -50,6 +50,10 @@ class RawIntegrityError(RuntimeError):
     """Raised when a raw file's checksum no longer matches the recorded value."""
 
 
+class RegisteredBoundaryError(ValueError):
+    """The configured licence boundary is not a register row, or is not in the raw archive."""
+
+
 def _is_within(path: Path, root: Path) -> bool:
     try:
         Path(path).resolve().relative_to(Path(root).resolve())
@@ -167,6 +171,38 @@ def registered_input_index(raw_root: Path, records: Collection[InputRecord]) -> 
         if candidate is not None:
             resolved[record.filename] = candidate
     return resolved
+
+
+def registered_boundary_record(config, register: Iterable[InputRecord]) -> InputRecord:
+    """The register row the project configuration names as its licence boundary."""
+
+    record = next((item for item in register if item.no == config.boundary.input_no), None)
+    if record is None:
+        raise RegisteredBoundaryError("the configured boundary input is absent from the register")
+    return record
+
+
+def registered_boundary_path(
+    config,
+    register: Iterable[InputRecord],
+    *,
+    index: Mapping[str, Path] | None = None,
+) -> Path:
+    """The configured licence boundary under ``config.raw_root``, as the run's inputs bind it.
+
+    ``config`` is the project configuration, whose ``boundary.input_no`` names the register row.
+    ``index`` is a :func:`registered_input_index` that holds the boundary's record, given by a
+    caller that resolves other inputs in the same walk of the archive.
+    """
+
+    record = registered_boundary_record(config, register)
+    resolved = registered_input_index(config.raw_root, [record]) if index is None else index
+    path = resolved.get(record.filename)
+    if path is None:
+        raise RegisteredBoundaryError(
+            f"registered boundary does not resolve under {config.raw_root}: {record.filename}"
+        )
+    return path
 
 
 def resolve_registered_input(
