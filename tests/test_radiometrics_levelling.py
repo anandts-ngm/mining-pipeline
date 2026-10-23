@@ -388,3 +388,27 @@ def test_a_short_run_is_not_a_line():
     # Nine records last 24 s, short of line_min_duration_s.
     assert _split(_track(_straight(0.0, 0.0, 0.0, 9, step_m=25.0))) == []
     assert _split(_track(_straight(0.0, 0.0, 0.0, 11, step_m=25.0))) == [11]
+
+
+def test_common_flight_levels_stand_out_from_shared_crossover_noise():
+    settings = RadiometricSettings()
+    flights = [f"P{index:02d}" for index in range(10)] + [f"T{index:02d}" for index in range(3)]
+    common = dict(zip(flights, np.random.default_rng(9).normal(0.0, 0.06, 13), strict=True))
+    shares = {}
+    for label, levels, seed in (("common", common, 5), ("none", {}, 2)):
+        records = _survey(levels, seed=seed)
+        lines, line_id = survey_lines_of(records, settings, 32646)
+        records["line_id"] = line_id
+        table = levelling.crossover_values(records, lines, settings)
+        report = levelling.level(table, lines, settings)
+        factor = levelling.common_factor(report, table, records, permutations=100, seed=0)
+        shares[label] = {
+            pair: entry["share_of_null_at_least_observed"]
+            for pair, entry in factor["correlation"].items()
+        }
+
+    # One level shared by every quantity correlates their offsets beyond what shuffled
+    # crossovers, carrying the same shared noise, give.
+    assert all(share <= 0.05 for share in shares["common"].values())
+    # Without flight levels, K and eTh correlate no more than the shuffles do.
+    assert shares["none"]["k-eth"] > 0.05

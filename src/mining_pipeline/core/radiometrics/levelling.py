@@ -564,7 +564,7 @@ def common_factor(
 
     def correlations(frame: pd.DataFrame) -> dict[tuple[str, str], float]:
         return {
-            (a, b): float(np.corrcoef(frame[a], frame[b])[0, 1])
+            (a, b): _correlation(frame[a], frame[b])
             for index, a in enumerate(quantities)
             for b in quantities[index + 1 :]
         }
@@ -591,24 +591,38 @@ def common_factor(
             "flights": len(observed_offsets),
             "permutations": permutations,
             "correlation": {
-                f"{a}-{b}": {
-                    "observed": value,
-                    "null_mean": float(np.mean(null[(a, b)])),
-                    "share_of_null_at_least_observed": float(
-                        np.mean(np.asarray(null[(a, b)]) >= value)
-                    ),
-                }
-                for (a, b), value in observed.items()
+                f"{a}-{b}": _against_null(value, null[(a, b)]) for (a, b), value in observed.items()
             },
             "with_median_footprint_clearance": {
-                name: float(observed_offsets[name].corr(clearance)) for name in quantities
+                name: _correlation(observed_offsets[name], clearance) for name in quantities
             },
             "with_median_air_density": {
-                name: float(observed_offsets[name].corr(density)) for name in quantities
+                name: _correlation(observed_offsets[name], density) for name in quantities
             },
         }
     )
     return result
+
+
+def _correlation(first: pd.Series, second: pd.Series) -> float:
+    """Pearson correlation over the flights both carry; NaN when either does not vary."""
+
+    both = pd.concat([first, second], axis=1).dropna()
+    if len(both) < 3 or (both.std() <= 0).any():
+        return float("nan")
+    return float(np.corrcoef(both.iloc[:, 0], both.iloc[:, 1])[0, 1])
+
+
+def _against_null(observed: float, null: list[float]) -> dict:
+    finite = np.asarray([value for value in null if np.isfinite(value)])
+    return {
+        "observed": observed,
+        "null_mean": float(finite.mean()) if finite.size else None,
+        "null_shuffles": int(finite.size),
+        "share_of_null_at_least_observed": float(np.mean(finite >= observed))
+        if finite.size and np.isfinite(observed)
+        else None,
+    }
 
 
 def apply(records: pd.DataFrame, report: dict) -> pd.DataFrame:
