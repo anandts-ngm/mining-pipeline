@@ -106,6 +106,20 @@ def test_a_line_flown_again_a_few_metres_off_is_still_a_repeat():
     assert min(twice.values()) == pytest.approx(94.0)
 
 
+def test_an_infill_beside_wider_lines_keeps_its_own_spacing():
+    # The infill's edge line sees the first 100 m line 100 m beyond its neighbour, and that
+    # 100 m line has the infill's edge line beside it; neither takes the other's spacing.
+    offsets = (0.0, 25.0, 50.0, 150.0, 250.0, 350.0)
+    for order in (offsets, offsets[::-1]):
+        spacing = _spacings(order)
+        assert [spacing[x] for x in (0.0, 25.0, 50.0)] == pytest.approx([25.0] * 3)
+        assert [spacing[x] for x in (150.0, 250.0, 350.0)] == pytest.approx([100.0] * 3)
+
+    # A line alone in a gap between areas is still held to its neighbours' spacing.
+    alone = _spacings((0.0, 50.0, 100.0, 300.0, 500.0, 550.0, 600.0))
+    assert alone[300.0] == pytest.approx(survey_lines.SPACING_NEIGHBOUR_LIMIT * 50.0)
+
+
 def test_an_edge_line_beside_a_gap_is_held_to_its_neighbours_spacing():
     spacing = _spacings((0.0, 150.0, 200.0, 250.0))
     assert spacing[0.0] == pytest.approx(survey_lines.SPACING_NEIGHBOUR_LIMIT * 50.0)

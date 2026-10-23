@@ -151,13 +151,21 @@ def line_spacings(lines) -> np.ndarray:
     the line beyond the gap, and lines at 0, 50, 100 and 250 m would otherwise give the 50 m
     line a 200 m spacing. The piece's spacing is the nearer of its two sides, so a line beside
     a missing line still has the spacing of the lines it was flown with, and the gap stays a
-    gap. The line's spacing is the length-weighted
-    median of its pieces', so neither its ends, where the lines beside it stop short and the
-    nearest neighbour is far, nor an infill over less than half of it sets it. An infill over
-    more than half of a line does set the whole line's spacing. A gap is not a spacing either:
-    a line is held to :data:`SPACING_NEIGHBOUR_LIMIT` times the spacing of the lines its pieces
-    were measured against. Ties (``line_role`` ``tie``) and lines with nothing alongside are
-    NaN. Returns values in the order of ``lines``.
+    gap. The line's spacing is the length-weighted median of its pieces', so neither its ends,
+    where the lines beside it stop short and the nearest neighbour is far, nor an infill over
+    less than half of it sets it. An infill over more than half of a line does set the whole
+    line's spacing.
+
+    A gap is not a spacing either: a line is held to :data:`SPACING_NEIGHBOUR_LIMIT` times the
+    spacing of the lines beside it. Each piece is measured against its nearest neighbour on
+    each side, and of those two the more widely spaced line counts. A line alone beyond a gap,
+    or at a block's edge beside one, has only the closer-spaced lines across the gap beside it
+    and is held. A line at the edge of a wider-spaced area beside a closer-spaced one, such as
+    a 100 m line beside a 25 m infill, has a line of its own area on its other side and keeps
+    its spacing. The limit uses every line's spacing before any line is held, so it does not
+    pass from line to line across an area or depend on the order of ``lines``. Ties
+    (``line_role`` ``tie``) and lines with nothing alongside are NaN. Returns values in the
+    order of ``lines``.
     """
 
     from shapely import get_coordinates
@@ -217,30 +225,36 @@ def line_spacings(lines) -> np.ndarray:
             # flown at an angle to the axis is their spacing divided by that angle's cosine.
             offsets = (cross[alongside] - cross[index]) * slant[index]
             found.append((index, np.flatnonzero(alongside), offsets))
-            first_pass[index] = _piece_spacing(offsets[offsets > 0], -offsets[offsets < 0])
+            first_pass[index] = np.fmin(
+                *_side_spacings(offsets[offsets > 0], -offsets[offsets < 0])
+            )
         piece = np.full(owner_index.size, np.nan)
-        neighbour = np.full(owner_index.size, -1)
+        beside = np.full((owner_index.size, 2), -1)
         for index, others, offsets in found:
             local = _local_spacing(first_pass, width, others, offsets)
-            piece[index] = _piece_spacing(offsets[offsets > 0], -offsets[offsets < 0], local)
-            if np.isfinite(piece[index]):
-                nearest = np.argmin(np.abs(np.abs(offsets) - piece[index]))
-                neighbour[index] = owner_index[others[nearest]]
+            sides = _side_spacings(offsets[offsets > 0], -offsets[offsets < 0], local)
+            piece[index] = np.fmin(*sides)
+            for column, (sign, distance) in enumerate(zip((1.0, -1.0), sides, strict=True)):
+                if np.isfinite(distance):
+                    nearest = others[np.flatnonzero(offsets == sign * distance)[0]]
+                    beside[index, column] = owner_index[nearest]
         own = np.full(len(part), np.nan)
         for index in np.unique(owner_index):
             measured = (owner_index == index) & np.isfinite(piece)
             if measured.any():
                 own[index] = _weighted_median(piece[measured], width[measured])
+        held = own.copy()
         for index in np.unique(owner_index):
-            measured = (owner_index == index) & (neighbour >= 0)
-            beside = own[neighbour[measured]]
-            known = np.isfinite(beside)
+            pieces = np.flatnonzero((owner_index == index) & (beside >= 0).any(axis=1))
+            spacing = np.where(beside[pieces] >= 0, own[beside[pieces]], np.nan)
+            wider = np.fmax(spacing[:, 0], spacing[:, 1])
+            known = np.isfinite(wider)
             if np.isfinite(own[index]) and known.any():
                 limit = SPACING_NEIGHBOUR_LIMIT * _weighted_median(
-                    beside[known], width[measured][known]
+                    wider[known], width[pieces][known]
                 )
-                own[index] = min(own[index], limit)
-        values[positions] = own
+                held[index] = min(own[index], limit)
+        values[positions] = held
     return values
 
 
@@ -259,23 +273,31 @@ def _local_spacing(spacings, widths, others, offsets) -> float:
     return _weighted_median(spacings[nearest], widths[nearest])
 
 
-def _piece_spacing(above: np.ndarray, below: np.ndarray, local: float = float("nan")) -> float:
-    """The nearer side's spacing, from the distances to the neighbours on each side.
+def _side_spacings(
+    above: np.ndarray, below: np.ndarray, local: float = float("nan")
+) -> tuple[float, float]:
+    """The distance to the nearest neighbour above and below that is not a repeat.
 
-    On a side with several neighbours, any closer than half its gap to the next one out is a
-    repeat. A side with a single neighbour cannot be judged that way; it counts as a repeat
-    when it is closer than half the other side's spacing (a line flown twice at the edge of its
-    block). Either way a repeat is closer than half the ``local`` spacing when one is known.
+    ``above`` and ``below`` are the distances to the neighbours on each side. On a side with
+    several neighbours, any closer than half its gap to the next one out is a repeat. A side
+    with a single neighbour cannot be judged that way; it counts as a repeat when it is closer
+    than half the other side's spacing (a line flown twice at the edge of its block). Either way
+    a repeat is closer than half the ``local`` spacing when one is known. A side with no
+    neighbour left is NaN.
     """
 
-    sides = [_nearest_beyond_repeats(side, local) for side in (above, below) if side.size]
-    if len(sides) == 2:
-        (first, judged_first), (second, judged_second) = sides
+    upper = _nearest_beyond_repeats(above, local) if above.size else None
+    lower = _nearest_beyond_repeats(below, local) if below.size else None
+    if upper is not None and lower is not None:
+        (first, judged_first), (second, judged_second) = upper, lower
         if not judged_first and first < 0.5 * second and _within_repeat_reach(first, local):
-            return second
+            return float("nan"), second
         if not judged_second and second < 0.5 * first and _within_repeat_reach(second, local):
-            return first
-    return min((value for value, _judged in sides), default=float("nan"))
+            return first, float("nan")
+    return (
+        float("nan") if upper is None else upper[0],
+        float("nan") if lower is None else lower[0],
+    )
 
 
 def _nearest_beyond_repeats(distances: np.ndarray, local: float) -> tuple[float, bool]:
