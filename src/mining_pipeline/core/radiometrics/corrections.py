@@ -174,10 +174,12 @@ def _ledger(settings, responses, reference_density) -> tuple[dict, ...]:
             if all(np.isfinite(item.mu_per_m) for item in responses.values())
             else "not possible for "
             + ", ".join(name for name, item in responses.items() if not np.isfinite(item.mu_per_m)),
-            "basis": "Exponential normalisation to the reference clearance inside the normalisation "
-            "window, with coefficients measured on repeated passes and checked against climbs. "
-            "Clearance is the laser range averaged along the track over the footprint length, "
-            "scaled to the survey's reference air density.",
+            "basis": "Exponential normalisation to the reference clearance, with no local relief, "
+            "inside the normalisation window. Two terms are fitted jointly on repeated passes: "
+            "the footprint clearance (the laser range averaged along the track over the "
+            "footprint length) and the local relief (the laser range less that average). The "
+            "footprint term is checked against climbs. Heights are scaled to the survey's "
+            "reference air density.",
             "parameters": {
                 "reference_clearance_m": settings.reference_clearance_m,
                 "clearance_footprint_m": settings.clearance_footprint_m,
@@ -225,6 +227,12 @@ def process(records: pd.DataFrame, settings: RadiometricSettings) -> ProcessedRe
     )
     out["air_density_kg_m3"] = density
     out["equivalent_clearance_m"] = out.footprint_clearance_m * density / reference_density
+    # A record whose own laser range is missing keeps the footprint clearance alone.
+    out["local_relief_m"] = np.nan_to_num(
+        ((out.clearance_m - out.footprint_clearance_m) * density / reference_density).to_numpy(
+            dtype=float
+        )
+    )
     reference = settings.reference_clearance_m
     climb_records = height.climbs(out, radius_m=settings.climb_radius_m)
     if not climb_records.empty:
@@ -269,11 +277,15 @@ def process(records: pd.DataFrame, settings: RadiometricSettings) -> ProcessedRe
         seed=settings.seed,
     )
     mu_u = U_FROM_K_WEIGHT * k.mu_per_m + (1 - U_FROM_K_WEIGHT) * th.mu_per_m
+    mu_local_u = U_FROM_K_WEIGHT * k.mu_local_per_m + (1 - U_FROM_K_WEIGHT) * th.mu_local_per_m
     responses["u238"] = height.HeightResponse(
         quantity="u238",
         mu_per_m=mu_u,
         mu_interval=(float("nan"), float("nan")),
         mu_stp_per_m=mu_u * height.STP_DENSITY / reference_density,
+        mu_local_per_m=mu_local_u,
+        mu_local_interval=(float("nan"), float("nan")),
+        delta_mu_local_per_m=max(k.delta_mu_local_per_m, th.delta_mu_local_per_m),
         climb_mu_per_m=float(u_climb["mu"]),
         climb_mu_interval=(float(u_climb["interval"][0]), float(u_climb["interval"][1])),
         delta_mu_per_m=max(k.delta_mu_per_m, th.delta_mu_per_m),
@@ -293,6 +305,9 @@ def process(records: pd.DataFrame, settings: RadiometricSettings) -> ProcessedRe
             delta_mu=responses[nuclide].delta_mu_per_m,
             reference_m=reference,
             clearance_sigma_m=clearance_sigma,
+            local_relief_m=out.local_relief_m.to_numpy(dtype=float),
+            mu_local=responses[nuclide].mu_local_per_m,
+            delta_mu_local=responses[nuclide].delta_mu_local_per_m,
         )
         product, _unit = PRODUCTS[nuclide]
         scale = factors[nuclide]
@@ -311,6 +326,9 @@ def process(records: pd.DataFrame, settings: RadiometricSettings) -> ProcessedRe
         delta_mu=responses["tc"].delta_mu_per_m,
         reference_m=reference,
         clearance_sigma_m=clearance_sigma,
+        local_relief_m=out.local_relief_m.to_numpy(dtype=float),
+        mu_local=responses["tc"].mu_local_per_m,
+        delta_mu_local=responses["tc"].delta_mu_local_per_m,
     )
     out["tc_height_factor"] = np.where(in_window, result["factor"], np.nan)
     out["tc_cps_at_reference"] = np.where(in_window, result["value"], np.nan)

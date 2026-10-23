@@ -97,6 +97,43 @@ def test_repeated_passes_and_climbs_recover_a_known_response():
     assert fit["cells"] == 60 and fit["variance_explained"] == pytest.approx(1.0)
 
 
+def test_the_joint_fit_separates_footprint_height_from_local_relief():
+    rng = np.random.default_rng(7)
+    footprint_mu, local_mu = 0.008, 0.004
+    rows = []
+    for cell in range(80):
+        level = rng.uniform(300, 700)
+        for clearance in (18.0, 26.0, 34.0, 42.0):
+            relief = rng.uniform(-6, 6)
+            value = level * np.exp(-footprint_mu * clearance - local_mu * relief)
+            rows.append((40.0 * cell + 5, 5.0, clearance, relief, value))
+    frame = pd.DataFrame(
+        rows, columns=["x", "y", "equivalent_clearance_m", "local_relief_m", "tc_cps"]
+    )
+
+    fit = height.repeated_pass_fit(
+        frame, "tc_cps", cell_m=40.0, min_records=4, min_spread_m=10.0, samples=0, seed=0
+    )
+
+    assert fit["mu"] == pytest.approx(footprint_mu, rel=1e-9)
+    assert fit["mu_local"] == pytest.approx(local_mu, rel=1e-9)
+    result = height.normalise(
+        np.array([400.0]),
+        np.array([20.0]),
+        np.array([30.0]),
+        mu=footprint_mu,
+        delta_mu=0.0,
+        reference_m=30.0,
+        clearance_sigma_m=0.0,
+        local_relief_m=np.array([5.0]),
+        mu_local=local_mu,
+        delta_mu_local=0.001,
+    )
+    # At the reference clearance only the local relief is removed.
+    assert result["value"][0] == pytest.approx(400 * np.exp(local_mu * 5))
+    assert result["sigma_height"][0] == pytest.approx(result["value"][0] * 0.001 * 5)
+
+
 def test_normalisation_carries_counting_and_height_uncertainty():
     result = height.normalise(
         np.array([400.0]),
