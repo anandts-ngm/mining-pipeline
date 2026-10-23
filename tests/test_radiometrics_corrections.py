@@ -20,6 +20,10 @@ PASS_COLUMNS = ["x", "y", "recording", "centre_time_ms"]
 
 
 def _cell_fit(frame: pd.DataFrame, value: str, *, samples: int) -> dict:
+    """The repeated-pass fit with the laser range taken as the footprint clearance unless given."""
+
+    if "clearance_m" not in frame:
+        frame = frame.assign(clearance_m=frame.equivalent_clearance_m)
     return height.repeated_pass_fit(
         frame,
         value,
@@ -154,39 +158,21 @@ def test_repeated_passes_and_climbs_recover_a_known_response():
     assert fit["cells"] == 60 and fit["variance_explained"] == pytest.approx(1.0)
 
 
-def test_the_joint_fit_separates_footprint_height_from_local_relief():
-    rng = np.random.default_rng(7)
-    footprint_mu, local_mu = 0.008, 0.004
+def test_cells_flown_within_a_narrow_band_of_laser_range_do_not_count():
+    mu = 0.008
     rows = []
-    for cell in range(80):
-        level = rng.uniform(300, 700)
+    for cell in range(30):
         for flight, clearance in enumerate((18.0, 26.0, 34.0, 42.0)):
-            relief = rng.uniform(-6, 6)
-            value = level * np.exp(-footprint_mu * clearance - local_mu * relief)
-            rows.append(_pass(cell, flight) + (clearance, relief, value))
-    frame = pd.DataFrame(
-        rows, columns=[*PASS_COLUMNS, "equivalent_clearance_m", "local_relief_m", "tc_cps"]
-    )
+            rows.append(_pass(cell, flight) + (clearance, 500.0 * np.exp(-mu * clearance)))
+    # These cells' laser ranges span only 6 m, and their values do not follow the law.
+    for cell in range(30, 60):
+        for flight, clearance in enumerate((28.0, 30.0, 32.0, 34.0)):
+            rows.append(_pass(cell, flight) + (clearance, 500.0 * (1 + 0.1 * flight)))
+    frame = pd.DataFrame(rows, columns=[*PASS_COLUMNS, "equivalent_clearance_m", "tc_cps"])
 
     fit = _cell_fit(frame, "tc_cps", samples=0)
 
-    assert fit["mu"] == pytest.approx(footprint_mu, rel=1e-9)
-    assert fit["mu_local"] == pytest.approx(local_mu, rel=1e-9)
-    result = height.normalise(
-        np.array([400.0]),
-        np.array([20.0]),
-        np.array([30.0]),
-        mu=footprint_mu,
-        delta_mu=0.0,
-        reference_m=30.0,
-        clearance_sigma_m=0.0,
-        local_relief_m=np.array([5.0]),
-        mu_local=local_mu,
-        delta_mu_local=0.001,
-    )
-    # At the reference clearance only the local relief is removed.
-    assert result["value"][0] == pytest.approx(400 * np.exp(local_mu * 5))
-    assert result["sigma_height"][0] == pytest.approx(result["value"][0] * 0.001 * 5)
+    assert fit["cells"] == 30 and fit["mu"] == pytest.approx(mu, rel=1e-9)
 
 
 def test_normalisation_recovers_a_value_and_its_spread_from_the_forward_law():

@@ -9,20 +9,18 @@ measured twice in the data:
   spot, relative to the reading on the ground there, are the response at each height. They are
   reported as a check; a pad's own composition makes them less general.
 
-The response has two terms, fitted jointly. The footprint clearance is the laser range averaged
-along the track over the detector's footprint; its change moves the whole patch of ground the
-detector sees. The local relief is the laser range less that average: a gully or knoll under the
-laser, which moves only the nearest ground and so changes the count less per metre. On the 2026
-Artsat survey the laser range alone gave slopes below the climbs (total count 0.0048 against
-0.0057 per metre), while the footprint term agreed with them. The local term there was small:
-clear of zero only for the total count, and smaller still on stricter record sets. It is fitted
-and carried with its uncertainty rather than assumed away.
+The height is the footprint clearance: the laser range averaged along the track over the
+detector's footprint, whose change moves the whole patch of ground the detector sees. The laser
+range at the record is not used on its own. A gully or knoll under the laser moves only the
+nearest ground, and on the 2026 Artsat survey a second, local-relief term (the laser range less
+the footprint clearance) explained little beyond the footprint term and was not clear of zero
+for K-40 or Th-232.
 
 Heights are scaled to the survey's reference air density (from pressure and housing temperature)
 before fitting, so a coefficient reads "per metre at this survey's typical air"; its STP
-equivalent is reported beside it. Values are normalised to the reference clearance, with no
-local relief, by an exponential law inside the window only. The coefficients' uncertainties (the
-footprint one never below a declared floor) are carried into each value's uncertainty.
+equivalent is reported beside it. Values are normalised to the reference clearance by an
+exponential law inside the window only. The coefficient's uncertainty, never below a declared
+floor, is carried into each value's uncertainty.
 """
 
 from __future__ import annotations
@@ -58,14 +56,9 @@ class HeightResponse:
     """The fitted response of one quantity, in per metre at the reference air density."""
 
     quantity: str
-    #: Footprint-clearance coefficient.
     mu_per_m: float
     mu_interval: tuple[float, float]
     mu_stp_per_m: float
-    #: Local-relief coefficient (laser range less footprint clearance); zero when not fitted.
-    mu_local_per_m: float
-    mu_local_interval: tuple[float, float]
-    delta_mu_local_per_m: float
     climb_mu_per_m: float
     climb_mu_interval: tuple[float, float]
     #: The one-sigma uncertainty carried into normalised values: the largest of the declared
@@ -124,14 +117,6 @@ def _within_cell(values: np.ndarray, groups: np.ndarray) -> np.ndarray:
     return (frame.v - frame.groupby("g").v.transform("mean")).to_numpy()
 
 
-def _joint(log_values, columns, groups) -> np.ndarray:
-    """Coefficients (positive for a fall with height) of log value on the height terms, within cells."""
-
-    y = _within_cell(log_values, groups)
-    x = np.column_stack([_within_cell(column, groups) for column in columns])
-    return -np.linalg.lstsq(x, y, rcond=None)[0]
-
-
 def repeated_pass_fit(
     records: pd.DataFrame,
     value: str,
@@ -143,25 +128,20 @@ def repeated_pass_fit(
     samples: int,
     seed: int,
 ) -> dict:
-    """The response of log value to footprint clearance and to local relief, within ground cells.
+    """The response of log value to footprint clearance (``equivalent_clearance_m``) within ground cells.
 
     Records of one ground cell share their ground, so their spread in log value against height
-    is the response. Two heights enter jointly: the footprint clearance
-    (``equivalent_clearance_m``), whose change moves the whole patch the detector sees, and the
-    local relief (``local_relief_m``, the laser range less the footprint clearance), a feature
-    under the laser that moves only the nearest ground. A cell counts when its records reach
-    ``min_records``, come from at least ``min_passes`` passes and their laser ranges span at
-    least ``min_spread_m``. A pass is a run of a recording's records, in time, inside the cell:
-    one pass over relief changes the ground as well as the height, so it is not a repeat.
+    is the response. A cell counts when its records reach ``min_records``, come from at least
+    ``min_passes`` passes and their laser ranges (``clearance_m``) span at least
+    ``min_spread_m``. A pass is a run of a recording's records, in time, inside the cell: one
+    pass over relief changes the ground as well as the height, so it is not a repeat.
     """
 
-    usable = records[np.isfinite(records[value]) & (records[value] > 0)]
-    local = (
-        usable.local_relief_m.to_numpy(dtype=float)
-        if "local_relief_m" in usable
-        else np.zeros(len(usable))
-    )
-    usable = usable.assign(local_relief_m=local, laser_m=usable.equivalent_clearance_m + local)
+    usable = records[
+        np.isfinite(records[value])
+        & (records[value] > 0)
+        & np.isfinite(records.equivalent_clearance_m)
+    ]
     cells = (
         np.floor(usable.x / cell_m).astype(np.int64).astype(str)
         + "_"
@@ -175,9 +155,9 @@ def repeated_pass_fit(
     )
     grouped = grouped.assign(traverse=entered.cumsum())
     stats = grouped.groupby("cell").agg(
-        size=("laser_m", "size"),
-        low=("laser_m", "min"),
-        high=("laser_m", "max"),
+        size=("clearance_m", "size"),
+        low=("clearance_m", "min"),
+        high=("clearance_m", "max"),
         passes=("traverse", "nunique"),
     )
     keep = stats[
@@ -185,54 +165,27 @@ def repeated_pass_fit(
         & (stats["passes"] >= min_passes)
         & ((stats["high"] - stats["low"]) >= min_spread_m)
     ].index
-    chosen = grouped[grouped.cell.isin(keep) & np.isfinite(grouped.equivalent_clearance_m)]
-    empty = {
-        "mu": float("nan"),
-        "interval": (float("nan"), float("nan")),
-        "mu_local": float("nan"),
-        "local_interval": (float("nan"), float("nan")),
-        "cells": 0,
-        "records": 0,
-    }
+    chosen = grouped[grouped.cell.isin(keep)]
     if chosen.empty:
-        return empty
+        return {
+            "mu": float("nan"),
+            "interval": (float("nan"), float("nan")),
+            "cells": 0,
+            "records": 0,
+        }
     log_values = np.log(chosen[value].to_numpy(dtype=float))
+    heights = chosen.equivalent_clearance_m.to_numpy(dtype=float)
     groups = chosen.cell.to_numpy()
-    columns = [chosen.equivalent_clearance_m.to_numpy(dtype=float)]
-    # Without local relief inside the cells (a smooth flight, or no laser detail) only the
-    # footprint term can be fitted.
-    with_local = (
-        float(np.sum(_within_cell(chosen.local_relief_m.to_numpy(dtype=float), groups) ** 2)) > 0
-    )
-    if with_local:
-        columns.append(chosen.local_relief_m.to_numpy(dtype=float))
-    coefficients = _joint(log_values, columns, groups)
+    mu = _slope(log_values, heights, groups)
     centred = _within_cell(log_values, groups)
-    predicted = sum(
-        -c * _within_cell(column, groups) for c, column in zip(coefficients, columns, strict=True)
-    )
-    intervals = [(float("nan"), float("nan"))] * len(columns)
-    unique = np.unique(groups)
-    if samples > 0 and len(unique) >= 3:
-        rng = np.random.default_rng(seed)
-        members = {group: np.flatnonzero(groups == group) for group in unique}
-        draws = []
-        for _ in range(samples):
-            picked = rng.choice(unique, len(unique))
-            index = np.concatenate([members[group] for group in picked])
-            relabel = np.repeat(np.arange(len(picked)), [len(members[group]) for group in picked])
-            draws.append(_joint(log_values[index], [column[index] for column in columns], relabel))
-        low, high = np.nanpercentile(np.array(draws), [5, 95], axis=0)
-        intervals = [(float(a), float(b)) for a, b in zip(low, high, strict=True)]
+    residual = centred + mu * _within_cell(heights, groups)
     return {
-        "mu": float(coefficients[0]),
-        "interval": intervals[0],
-        "mu_local": float(coefficients[1]) if with_local else float("nan"),
-        "local_interval": intervals[1] if with_local else (float("nan"), float("nan")),
+        "mu": mu,
+        "interval": _bootstrap(log_values, heights, groups, samples=samples, seed=seed),
         "cells": int(chosen.cell.nunique()),
         "records": len(chosen),
         # The share of the within-cell spread of log values the fitted law accounts for.
-        "variance_explained": float(1 - np.sum((centred - predicted) ** 2) / np.sum(centred**2)),
+        "variance_explained": float(1 - np.sum(residual**2) / np.sum(centred**2)),
     }
 
 
@@ -369,8 +322,6 @@ def response(
     """
 
     low, high = fit["interval"]
-    mu_local = fit.get("mu_local", float("nan"))
-    local_low, local_high = fit.get("local_interval", (float("nan"), float("nan")))
     if declared_stp is not None:
         mu = float(declared_stp) * reference_density / STP_DENSITY
         basis = (
@@ -388,7 +339,6 @@ def response(
         basis = (
             "climbs over take-off and landing spots; no ground cell was crossed at enough heights"
         )
-        mu_local = float("nan")
     else:
         mu, basis = float("nan"), "no repeated passes or climbs to fit; height not normalised"
     spread = [floor_per_m]
@@ -402,11 +352,6 @@ def response(
         mu_per_m=float(mu),
         mu_interval=(float(low), float(high)),
         mu_stp_per_m=float(mu * STP_DENSITY / reference_density),
-        mu_local_per_m=float(mu_local) if np.isfinite(mu_local) else 0.0,
-        mu_local_interval=(float(local_low), float(local_high)),
-        delta_mu_local_per_m=float((local_high - local_low) / (2 * _Z90))
-        if np.isfinite(local_low) and np.isfinite(local_high)
-        else 0.0,
         climb_mu_per_m=float(climb["mu"]),
         climb_mu_interval=(float(climb["interval"][0]), float(climb["interval"][1])),
         delta_mu_per_m=float(max(spread)),
@@ -428,28 +373,19 @@ def normalise(
     delta_mu: float,
     reference_m: float,
     clearance_sigma_m: np.ndarray | float,
-    local_relief_m: np.ndarray | float = 0.0,
-    mu_local: float = 0.0,
-    delta_mu_local: float = 0.0,
 ) -> dict[str, np.ndarray]:
-    """Values at the reference clearance with no local relief, and each uncertainty component.
+    """Values at the reference clearance, and each uncertainty component.
 
-    factor = exp(mu (h - h_ref) + mu_local r), where r is the local relief. The counting sigma
-    scales with the factor. The height term is the value times the factor times, in quadrature:
-    the footprint coefficient's uncertainty over (h - h_ref), the local coefficient's over r, and
-    the clearance uncertainty over mu. All are in the value's unit.
+    factor = exp(mu (h - h_ref)). The counting sigma scales with the factor. The height term is
+    the value times the factor times, in quadrature, the coefficient's uncertainty over
+    (h - h_ref) and the clearance uncertainty over mu. All are in the value's unit.
     """
 
     offset = equivalent_clearance_m - reference_m
-    relief = np.asarray(local_relief_m, dtype=float)
-    factor = np.exp(mu * offset + mu_local * relief)
+    factor = np.exp(mu * offset)
     corrected = values * factor
     counting = sigma * factor
-    relative = np.sqrt(
-        (delta_mu * offset) ** 2
-        + (delta_mu_local * relief) ** 2
-        + (mu * np.asarray(clearance_sigma_m)) ** 2
-    )
+    relative = np.hypot(delta_mu * offset, mu * np.asarray(clearance_sigma_m))
     height = np.abs(corrected) * relative
     return {
         "factor": factor,
