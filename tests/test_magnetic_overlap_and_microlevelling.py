@@ -9,6 +9,7 @@ import pytest
 from affine import Affine
 from shapely.geometry import LineString, Point
 
+from mining_pipeline.core import survey_lines
 from mining_pipeline.core.magnetics import corrections
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, ProcessingState
 
@@ -180,13 +181,14 @@ def test_two_networks_no_crossover_joins_are_tied_through_their_overlap():
         ),
     )
     assert verdict["rms_after_nt"] <= verdict["tolerance_nt"]
-    status, [block] = corrections.levelling_verdicts(
+    status, [block] = survey_lines.levelling_verdicts(
         crossovers.assign(residual_after_nt=0.0, height_uncertainty_nt=0.0),
         lines,
+        unit="nt",
         uncertainty_factor=3.0,
         joins=accepted.accepted_ties(),
     )
-    assert block["network_parts"] == 1 and block["verdict"] == corrections.LEVEL_ACCEPTED
+    assert block["network_parts"] == 1 and block["verdict"] == survey_lines.LEVEL_ACCEPTED
     assert status.level_network_part.eq(1).all()
 
 
@@ -408,7 +410,7 @@ def test_campaign_joins_halves_microlevels_the_untied_line_and_reports_both():
     assert by_line.loc["W4", "microlevel_pass_nt"].count(",") == 2
     assert by_line.loc["W4", "microlevel_scope"] == "untied"
     assert np.isnan(by_line.loc["W0", "microlevel_nt"])
-    assert by_line.loc["W4", "level_status"] == corrections.LEVEL_UNTIED
+    assert by_line.loc["W4", "level_status"] == survey_lines.LEVEL_UNTIED
     assert coverage.level_network_parts.tolist() == [1]
     assert coverage.level_overlap_joins.iloc[0].startswith(
         "the parts tied by TE and by TW are joined through their overlap"
@@ -420,7 +422,7 @@ def test_campaign_joins_halves_microlevels_the_untied_line_and_reports_both():
     assert state.metrics["microlevel_scope"] == "untied lines"
     assert state.metrics["microlevel_passes"] == 3
     assert "microlevel_warning" not in state.metrics
-    assert state.metrics["level_verdict"] == corrections.LEVEL_PARTLY_ACCEPTED
+    assert state.metrics["level_verdict"] == survey_lines.LEVEL_PARTLY_ACCEPTED
     assert state.checks["tie_line_leveling_passed"]
     assert "joined through their overlap" in notes["MAG-B01"]
     assert "microlevelled in up to 3 pass(es)" in notes["MAG-B01"]

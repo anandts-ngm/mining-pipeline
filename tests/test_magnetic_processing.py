@@ -572,7 +572,7 @@ def test_line_out_rmse_is_pooled_over_squared_residual_energy():
 
 
 def test_level_network_parts_are_the_connected_components_of_the_crossovers():
-    from mining_pipeline.core.magnetics.corrections import network_parts
+    from mining_pipeline.core.survey_lines import network_parts
 
     disconnected = pd.DataFrame({"line_a": ["L1", "L2", "L3"], "line_b": ["T1", "T2", "T2"]})
     connected = pd.DataFrame({"line_a": ["L1", "L2"], "line_b": ["T1", "T1"]})

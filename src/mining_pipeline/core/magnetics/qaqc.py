@@ -25,7 +25,11 @@ from mining_pipeline.core.magnetics.processing import (
     _sample_raster,
     _survey_axis,
     _true_groups,
+)
+from mining_pipeline.core.survey_lines import (
     assign_blanking,
+    classify_line_roles,
+    cluster_axial_angles,
     dominant_axis,
 )
 
@@ -233,7 +237,7 @@ def prepare_survey(
         "acquisition_paths": len(lines) if settings.survey_selection == "all_valid" else 0,
         "survey_axis_deg": axis if settings.survey_selection == "production_lines" else None,
         "survey_axes_deg": ",".join(
-            f"{value:.2f}" for value in _cluster_axial_angles(lines["azimuth_deg"].to_numpy(float))
+            f"{value:.2f}" for value in cluster_axial_angles(lines["azimuth_deg"].to_numpy(float))
         )
         if settings.survey_selection == "production_lines"
         else "",
@@ -358,7 +362,7 @@ def _native_geometry(
                 crs=f"EPSG:{settings.target_epsg}",
             )
             lines = _assign_spatial_blocks(lines, maximum_distance_m=settings.line_buffer_m * 3.25)
-            lines = _classify_line_roles(lines, settings.line_heading_tolerance_deg)
+            lines = classify_line_roles(lines, settings.line_heading_tolerance_deg)
             observations = _production_observations(
                 frames,
                 gps,
@@ -501,38 +505,8 @@ def _assign_spatial_blocks(lines, *, maximum_distance_m: float):
     return result
 
 
-def _classify_line_roles(lines, tolerance_deg: float):
-    """Mark each block's lines ``production`` or ``tie`` from the block's own line directions.
-
-    Each flight's heading axis is found from that flight alone, so a flight that carries only
-    tie lines makes them its production lines, and the block's ties are then never looked for.
-    The block decides instead: its length-weighted dominant direction is production, and lines
-    within ``tolerance_deg`` of the perpendicular are ties. Doubling the angles makes the two
-    directions cancel rather than average, so the dominant axis stays on the production lines
-    whenever they are the longer set. Ties keep their readings in the grid; they become the
-    levelling network's cross lines, and only production lines measure the line spacing,
-    which is recomputed here without them.
-    """
-
-    result = lines.copy()
-    result["line_role"] = "production"
-    for _block_id, part in result.groupby("block_id", sort=False):
-        axis = dominant_axis(part)
-        delta = np.abs(((part["azimuth_deg"].to_numpy(float) - axis + 90.0) % 180.0) - 90.0)
-        ties = np.abs(delta - 90.0) <= tolerance_deg
-        if ties.any() and not ties.all():
-            result.loc[part.index[ties], "line_role"] = "tie"
-    production = result["line_role"].eq("production")
-    result["spacing_from_previous_m"] = np.nan
-    ordered = result.loc[production].sort_values(["block_id", "cross_coordinate_m"])
-    result.loc[ordered.index, "spacing_from_previous_m"] = ordered.groupby("block_id")[
-        "cross_coordinate_m"
-    ].diff()
-    return result
-
-
 def _line_tie_crossovers(lines, observations, *, height_tolerance_m: float, start_index: int):
-    """Ties and crossovers from the tie-role lines of :func:`_classify_line_roles`.
+    """Ties and crossovers from the tie-role lines of :func:`survey_lines.classify_line_roles`.
 
     Each tie is crossed with the production lines of its own block, from the readings both
     lines hold at the crossing, as a tie found in a flight's GPS track is.
@@ -590,20 +564,6 @@ def _line_tie_crossovers(lines, observations, *, height_tolerance_m: float, star
         rows, columns=_CROSSOVER_COLUMNS, geometry="geometry", crs=lines.crs
     )
     return ties, crossovers
-
-
-def _cluster_axial_angles(values: np.ndarray) -> tuple[float, ...]:
-    folded = np.sort(values % 180.0)
-    clusters: list[list[float]] = []
-    for value in folded:
-        if not clusters or value - float(np.mean(clusters[-1])) > 25.0:
-            clusters.append([float(value)])
-        else:
-            clusters[-1].append(float(value))
-    if len(clusters) > 1 and 180.0 - max(clusters[-1]) + min(clusters[0]) <= 25.0:
-        wrapped = [value - 180.0 for value in clusters[-1]] + clusters[0]
-        clusters = [wrapped, *clusters[1:-1]]
-    return tuple(float(np.mean(cluster) % 180.0) for cluster in clusters)
 
 
 def _record_selection(metrics, records):

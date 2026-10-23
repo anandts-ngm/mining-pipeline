@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+from mining_pipeline.core.survey_lines import network_parts, rms, solve_offsets
 
 ELLIPSOIDAL_DECLARED = "declared ellipsoidal altitude"
 RECEIVER_GEOID = "altitude above mean sea level plus the receiver's geoid separation"
@@ -546,53 +547,9 @@ def level_lines(observations, crossovers):
     return result, offsets
 
 
-def solve_offsets(first, second, residuals, uncertainties, *, sizes=None) -> dict[str, float]:
-    """Additive offsets that remove a set of measured differences, weighted by uncertainty.
-
-    Each ``residuals[i]`` is ``first[i]`` less ``second[i]``. The differences fix only the gaps
-    between the things they connect, so each connected part is held to a zero mean, every
-    member counted ``sizes[member]`` times (once by default).
-    """
-
-    first = [str(item) for item in first]
-    second = [str(item) for item in second]
-    residuals = np.asarray(residuals, dtype=float)
-    uncertainties = np.broadcast_to(np.asarray(uncertainties, dtype=float), residuals.shape)
-    parts = network_parts({"line_a": first, "line_b": second})
-    members = sorted(member for part in parts for member in part)
-    lookup = {member: index for index, member in enumerate(members)}
-    rows = len(residuals) + len(parts)
-    matrix = np.zeros((rows, len(members)), dtype=float)
-    values = np.zeros(rows, dtype=float)
-    weights = np.ones(rows, dtype=float)
-    for row_index, (left, right) in enumerate(zip(first, second, strict=True)):
-        matrix[row_index, lookup[left]] = 1.0
-        matrix[row_index, lookup[right]] = -1.0
-        values[row_index] = -residuals[row_index]
-        weights[row_index] = 1.0 / max(float(uncertainties[row_index]), 0.01)
-    for row_index, part in enumerate(parts, start=len(residuals)):
-        for member in part:
-            matrix[row_index, lookup[member]] = float((sizes or {}).get(member, 1.0))
-        weights[row_index] = 10.0
-    solved, *_ = np.linalg.lstsq(matrix * weights[:, None], values * weights, rcond=None)
-    return {member: float(solved[index]) for member, index in lookup.items()}
-
-
-def crossover_residuals_after(crossovers, offsets) -> np.ndarray:
-    """Each crossover's residual once both of its lines carry their offsets."""
-
-    return crossovers["residual_nt"].to_numpy(float) + np.array(
-        [
-            offsets.get(line, 0.0) - offsets.get(tie, 0.0)
-            for line, tie in zip(crossovers["line_a"], crossovers["line_b"], strict=True)
-        ],
-        dtype=float,
-    )
-
-
-def rms(values) -> float:
-    values = np.asarray(values, dtype=float)
-    return float(np.sqrt(np.mean(np.square(values)))) if values.size else float("nan")
+#: The terms :func:`add_height_uncertainty` builds a crossover's uncertainty from, each in a
+#: ``<term>_uncertainty_nt`` column (``survey_lines.levelling_verdicts``).
+CROSSOVER_UNCERTAINTY_TERMS = ("noise", "height")
 
 
 def add_height_uncertainty(crossovers, vertical_gradient_nt_per_m):
@@ -622,152 +579,6 @@ def add_height_uncertainty(crossovers, vertical_gradient_nt_per_m):
     return result
 
 
-LEVEL_ACCEPTED = "accepted"
-LEVEL_PARTLY_ACCEPTED = "partly_accepted"
-LEVEL_REJECTED = "rejected"
-LEVEL_NOT_LEVELLED = "not_levelled"
-LEVEL_UNTIED = "untied"
-
-
-def network_parts(crossovers) -> list[list[str]]:
-    """The lines of each connected part of the crossover network, largest part first."""
-
-    adjacency: dict[str, set[str]] = {}
-    for left, right in zip(crossovers["line_a"], crossovers["line_b"], strict=True):
-        left, right = str(left), str(right)
-        adjacency.setdefault(left, set()).add(right)
-        adjacency.setdefault(right, set()).add(left)
-    parts: list[list[str]] = []
-    reached: set[str] = set()
-    for start in sorted(adjacency):
-        if start in reached:
-            continue
-        part: set[str] = set()
-        pending = [start]
-        while pending:
-            node = pending.pop()
-            if node not in part:
-                part.add(node)
-                pending.extend(adjacency[node])
-        reached |= part
-        parts.append(sorted(part))
-    return sorted(parts, key=lambda part: (-len(part), part[0]))
-
-
-def levelling_verdicts(crossovers, lines, *, uncertainty_factor: float, joins=None):
-    """Each line's place in the levelling network and each survey block's verdict.
-
-    ``crossovers`` are the levelling evidence, with ``residual_after_nt`` (the misfit left in the
-    delivered field) and the uncertainty terms of :func:`add_height_uncertainty`. ``lines``
-    carries ``line_id`` and ``block_id``. A crossover belongs to the block of its production
-    line (``line_a``). ``joins`` holds the line pairs (``line_a``, ``line_b``) of accepted
-    overlap ties (:func:`accept_overlap_ties`): they connect network parts as a crossover
-    would, but their misfit is judged with the overlap, not counted with the crossovers'.
-
-    A block whose crossovers keep a misfit within ``uncertainty_factor`` times their RMS
-    uncertainty is accepted when one connected network ties every one of its lines. It is
-    partly accepted when some lines are untied, or when its network falls into parts that no
-    crossover or accepted overlap tie joins: each such line and each part keeps its own mean
-    level, so the levels between them are the survey's own. A misfit beyond the tolerance rejects the block, and a
-    block no crossover reaches is not levelled.
-
-    Returns ``(line_status, blocks)``: a frame indexed by ``line_id`` with ``level_status``
-    (accepted, rejected or untied), ``level_network_part`` (0 when untied) and
-    ``level_crossovers``, and one record per block.
-    """
-
-    import pandas as pd
-
-    if crossovers.empty:
-        crossovers = pd.DataFrame(columns=["line_a", "line_b"])
-    links = crossovers[["line_a", "line_b"]]
-    if joins is not None and len(joins):
-        links = pd.concat([links, joins[["line_a", "line_b"]]], ignore_index=True)
-    parts = network_parts(links)
-    part_of = {line: index for index, part in enumerate(parts, start=1) for line in part}
-    block_of = dict(zip(lines["line_id"].astype(str), lines["block_id"].astype(str), strict=True))
-    production = crossovers["line_a"].astype(str)
-    ties = crossovers["line_b"].astype(str)
-    crossover_block = production.map(block_of).fillna(ties.map(block_of))
-    counts = pd.concat([production, ties]).value_counts()
-    blocks = []
-    verdict_of: dict[str, str] = {}
-    for block_id, block_lines in lines.groupby(lines["block_id"].astype(str), sort=True):
-        identifiers = sorted(block_lines["line_id"].astype(str))
-        own = crossover_block.eq(block_id).to_numpy()
-        evidence = crossovers.loc[own]
-        untied = [line for line in identifiers if line not in part_of]
-        block_parts = sorted({part_of[line] for line in identifiers if line in part_of})
-        record = {
-            "block_id": block_id,
-            "crossovers": len(evidence),
-            "lines": len(identifiers),
-            "tied_lines": len(identifiers) - len(untied),
-            "untied_lines": untied,
-            "network_parts": len(block_parts),
-            "part_ties": [
-                sorted(set(ties[own][production[own].map(part_of).eq(part)]))
-                for part in block_parts
-            ],
-            "rms_before_nt": rms(finite_column(evidence, "residual_nt")),
-            "rms_after_nt": rms(finite_column(evidence, "residual_after_nt")),
-            "uncertainty_rms_nt": rms(finite_column(evidence, "uncertainty_nt")),
-            "noise_uncertainty_rms_nt": rms(finite_column(evidence, "noise_uncertainty_nt")),
-            "height_uncertainty_rms_nt": rms(finite_column(evidence, "height_uncertainty_nt")),
-        }
-        record["tolerance_nt"] = uncertainty_factor * record["uncertainty_rms_nt"]
-        if evidence.empty:
-            verdict = LEVEL_NOT_LEVELLED
-        elif not record["rms_after_nt"] <= record["tolerance_nt"]:
-            verdict = LEVEL_REJECTED
-        elif untied or len(block_parts) > 1:
-            verdict = LEVEL_PARTLY_ACCEPTED
-        else:
-            verdict = LEVEL_ACCEPTED
-        record["verdict"] = verdict
-        verdict_of[block_id] = verdict
-        blocks.append(record)
-    identifiers = lines["line_id"].astype(str).tolist()
-    passed = [
-        verdict_of[block_of[line]] in {LEVEL_ACCEPTED, LEVEL_PARTLY_ACCEPTED}
-        for line in identifiers
-    ]
-    status = pd.DataFrame(
-        {
-            "level_status": [
-                LEVEL_UNTIED
-                if line not in part_of
-                else (LEVEL_ACCEPTED if accepted else LEVEL_REJECTED)
-                for line, accepted in zip(identifiers, passed, strict=True)
-            ],
-            "level_network_part": [part_of.get(line, 0) for line in identifiers],
-            "level_crossovers": [int(counts.get(line, 0)) for line in identifiers],
-        },
-        index=pd.Index(identifiers, name="line_id"),
-    )
-    return status, blocks
-
-
-def finite_column(frame, column: str) -> np.ndarray:
-    """The finite values of ``column``; none when the frame does not carry it."""
-
-    values = frame[column].to_numpy(float) if column in frame else np.array([], dtype=float)
-    return values[np.isfinite(values)]
-
-
-def campaign_level_verdict(blocks) -> str:
-    """One verdict for the survey from its blocks' verdicts."""
-
-    verdicts = {block["verdict"] for block in blocks}
-    if LEVEL_REJECTED in verdicts:
-        return LEVEL_REJECTED
-    if not verdicts or verdicts == {LEVEL_NOT_LEVELLED}:
-        return LEVEL_NOT_LEVELLED
-    if verdicts == {LEVEL_ACCEPTED}:
-        return LEVEL_ACCEPTED
-    return LEVEL_PARTLY_ACCEPTED
-
-
 #: An overlap tie needs at least this many reading pairs, the bar the airborne-ground overlap
 #: comparison sets (:func:`interpretation.overlap_agreement`).
 MIN_OVERLAP_READING_PAIRS = 20
@@ -781,10 +592,10 @@ _MEDIAN_STANDARD_ERROR = math.sqrt(math.pi / 2.0)
 class NetworkOverlap:
     """How the parts of each block's crossover network overlap, and the shift each part took.
 
-    ``parts`` are the crossover network's parts in :func:`network_parts` order, numbered from 1.
-    ``ties`` has one row per pair of lines from two parts, ``joins`` one record per pair of
-    parts that overlap (:func:`overlap_ties`). ``shifts`` maps a part to the level shift
-    :func:`join_parts` applied to it.
+    ``parts`` are the crossover network's parts in :func:`survey_lines.network_parts` order,
+    numbered from 1. ``ties`` has one row per pair of lines from two parts, ``joins`` one record
+    per pair of parts that overlap (:func:`overlap_ties`). ``shifts`` maps a part to the level
+    shift :func:`join_parts` applied to it.
     """
 
     parts: list[list[str]]
@@ -957,9 +768,9 @@ def join_parts(observations, offsets, overlap: NetworkOverlap, *, accepted_only:
 
     The joins used are the sufficient ones, or only the accepted ones with ``accepted_only``.
     Each is a measured difference between two parts, weighted by its standard error, and the
-    parts it connects are shifted together as :func:`solve_offsets` shifts lines. A joined
-    network keeps the mean level of its lines, each part weighing as many lines as it holds;
-    a part no join reaches keeps its own level. The shift is added to the line offsets of the
+    parts it connects are shifted together as :func:`survey_lines.solve_offsets` shifts lines.
+    A joined network keeps the mean level of its lines, each part weighing as many lines as it
+    holds; a part no join reaches keeps its own level. The shift is added to the line offsets of the
     crossover levelling and to the levelled readings, replacing any shift applied before.
 
     Returns ``(observations, offsets, overlap)``, with each join marked ``applied``.

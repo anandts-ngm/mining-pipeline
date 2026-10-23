@@ -63,9 +63,9 @@ class CampaignSettings:
     line_min_length_m: float = 900.0
     line_buffer_m: float = 35.0
     #: How far a block's grid reaches from its production lines. Unset, it is
-    #: ``GRID_BLANKING_SPACING_FRACTION`` of the block's measured line spacing, so the space
-    #: between adjacent lines is gridded; ``line_buffer_m`` remains the floor and the fallback
-    #: where no spacing can be measured.
+    #: ``survey_lines.GRID_BLANKING_SPACING_FRACTION`` of the block's measured line spacing, so
+    #: the space between adjacent lines is gridded; ``line_buffer_m`` remains the floor and the
+    #: fallback where no spacing can be measured.
     grid_blanking_distance_m: float | None = None
     #: Largest height difference between a line and a tie at their crossing for the crossover to
     #: count as levelling evidence. A drape-flown UAV never crosses itself at exactly the same

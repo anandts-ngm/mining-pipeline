@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from mining_pipeline.core import survey_lines
 from mining_pipeline.core.drilling import hole_support
 from mining_pipeline.core.geology import geological_model
 from mining_pipeline.core.interpretation import delivered_vectors
@@ -1818,8 +1819,10 @@ def _level_survey(observations, crossovers):
             "position within the height tolerance",
         )
     solved, offsets = corrections.level_lines(observations, crossovers)
-    before = corrections.rms(crossovers["residual_nt"])
-    after = corrections.rms(corrections.crossover_residuals_after(crossovers, offsets))
+    before = survey_lines.rms(crossovers["residual_nt"])
+    after = survey_lines.rms(
+        survey_lines.crossover_residuals_after(crossovers, offsets, residual_column="residual_nt")
+    )
     metrics["crossover_rmse_before_nt"] = before
     metrics["crossover_rmse_after_nt"] = after
     if not after < before:
@@ -1884,8 +1887,16 @@ def _refine_levelling(
                 evidence.geometry.y,
             ),
         )
-        evidence["residual_after_nt"] = corrections.crossover_residuals_after(evidence, offsets)
-    _status, blocks = corrections.levelling_verdicts(evidence, lines, uncertainty_factor=factor)
+        evidence["residual_after_nt"] = survey_lines.crossover_residuals_after(
+            evidence, offsets, residual_column="residual_nt"
+        )
+    _status, blocks = survey_lines.levelling_verdicts(
+        evidence,
+        lines,
+        unit="nt",
+        uncertainty_factor=factor,
+        uncertainty_terms=corrections.CROSSOVER_UNCERTAINTY_TERMS,
+    )
     if overlap is not None and overlap.joins:
         grids, transform = gridded[0], gridded[1]
 
@@ -1933,7 +1944,7 @@ def _microlevel_targets(lines, coverage, blocks, settings) -> list[dict]:
         str(block_id): float(value)
         for block_id, value in zip(coverage["block_id"], coverage["line_spacing_m"], strict=True)
     }
-    passed = {corrections.LEVEL_ACCEPTED, corrections.LEVEL_PARTLY_ACCEPTED}
+    passed = {survey_lines.LEVEL_ACCEPTED, survey_lines.LEVEL_PARTLY_ACCEPTED}
     targets = []
     for block in blocks:
         own = lines.loc[lines["block_id"].astype(str).eq(block["block_id"])]
@@ -1955,7 +1966,7 @@ def _microlevel_targets(lines, coverage, blocks, settings) -> list[dict]:
                     "block_id": block["block_id"],
                     "lines": sorted(chosen),
                     "untied": untied,
-                    "azimuth_deg": qaqc.dominant_axis(production),
+                    "azimuth_deg": survey_lines.dominant_axis(production),
                     "line_spacing_m": line_spacing,
                 }
             )
@@ -2071,10 +2082,10 @@ def _regrid_change(before, after, transform, observations) -> dict[str, float]:
 
 
 _LEVEL_WORDS = {
-    corrections.LEVEL_ACCEPTED: "accepted",
-    corrections.LEVEL_PARTLY_ACCEPTED: "partly accepted",
-    corrections.LEVEL_REJECTED: "rejected",
-    corrections.LEVEL_NOT_LEVELLED: "not levelled",
+    survey_lines.LEVEL_ACCEPTED: "accepted",
+    survey_lines.LEVEL_PARTLY_ACCEPTED: "partly accepted",
+    survey_lines.LEVEL_REJECTED: "rejected",
+    survey_lines.LEVEL_NOT_LEVELLED: "not levelled",
 }
 
 
@@ -2105,7 +2116,7 @@ def _accept_levelling(
 
     Network parts joined by an accepted overlap tie (``overlap``, from
     :func:`_refine_levelling`) count as one network. The verdicts of
-    :func:`corrections.levelling_verdicts`, the overlap joins and the ``microlevelled`` lines go
+    :func:`survey_lines.levelling_verdicts`, the overlap joins and the ``microlevelled`` lines go
     to the flight lines, the survey coverage, the metrics and the checks. A survey not wholly
     accepted gets a data-gap sentence, and each block a map-sheet note.
 
@@ -2120,14 +2131,18 @@ def _accept_levelling(
                 vertical_gradient, transform, crossovers.geometry.x, crossovers.geometry.y
             ),
         )
-        crossovers["residual_after_nt"] = corrections.crossover_residuals_after(crossovers, offsets)
+        crossovers["residual_after_nt"] = survey_lines.crossover_residuals_after(
+            crossovers, offsets, residual_column="residual_nt"
+        )
     evidence = _levelling_evidence(crossovers)
     factor = float(settings.crossover_uncertainty_factor)
-    status, blocks = corrections.levelling_verdicts(
+    status, blocks = survey_lines.levelling_verdicts(
         evidence,
         lines,
+        unit="nt",
         uncertainty_factor=factor,
         joins=None if overlap is None else overlap.accepted_ties(),
+        uncertainty_terms=corrections.CROSSOVER_UNCERTAINTY_TERMS,
     )
     beyond = _beyond_height_tolerance(crossovers, lines)
     joins = [] if overlap is None else overlap.joins
@@ -2143,8 +2158,8 @@ def _accept_levelling(
             for record in microlevelled
             if record["block_id"] == block["block_id"]
         ]
-    verdict = corrections.campaign_level_verdict(blocks)
-    levelled = verdict in {corrections.LEVEL_ACCEPTED, corrections.LEVEL_PARTLY_ACCEPTED}
+    verdict = survey_lines.campaign_level_verdict(blocks)
+    levelled = verdict in {survey_lines.LEVEL_ACCEPTED, survey_lines.LEVEL_PARTLY_ACCEPTED}
     complete = bool(blocks) and all(
         not block["untied_lines"] and block["network_parts"] == 1 for block in blocks
     )
@@ -2186,7 +2201,7 @@ def _accept_levelling(
     coverage = coverage.copy()
     records = [by_block.get(str(block_id), {}) for block_id in coverage["block_id"]]
     coverage["level_verdict"] = [
-        record.get("verdict", corrections.LEVEL_NOT_LEVELLED) for record in records
+        record.get("verdict", survey_lines.LEVEL_NOT_LEVELLED) for record in records
     ]
     coverage["level_untied_lines"] = [
         ",".join(record.get("untied_lines", ())) for record in records
@@ -2217,9 +2232,9 @@ def _accept_levelling(
         coverage[column] = [float(record.get(key, float("nan"))) for record in records]
 
     def column_rms(name):
-        return corrections.rms(corrections.finite_column(evidence, name))
+        return survey_lines.rms(survey_lines.finite_column(evidence, name))
 
-    gradient = corrections.finite_column(evidence, "vertical_gradient_nt_per_m")
+    gradient = survey_lines.finite_column(evidence, "vertical_gradient_nt_per_m")
     untied = [line for block in blocks for line in block["untied_lines"]]
     everything = any(record["scope"] == "all" for record in microlevelled)
     scope = "all lines (opt-in)" if everything else "untied lines" if microlevelled else "none"
@@ -2266,13 +2281,13 @@ def _accept_levelling(
     sentences = []
     if reason:
         sentences.append(f"No tie-line levelling offsets applied: {reason}.")
-    if verdict != corrections.LEVEL_ACCEPTED and not evidence.empty:
+    if verdict != survey_lines.LEVEL_ACCEPTED and not evidence.empty:
         sentences.append(
             f"Tie-line levelling {_LEVEL_WORDS[verdict]}: "
             + "; ".join(
                 f"{block['block_id']}: {_level_account(block, settings)}"
                 for block in blocks
-                if block["verdict"] != corrections.LEVEL_ACCEPTED
+                if block["verdict"] != survey_lines.LEVEL_ACCEPTED
             )
             + "."
         )
@@ -2291,7 +2306,7 @@ def _accept_levelling(
         )
         for block in blocks
     }
-    if verdict != corrections.LEVEL_ACCEPTED or everything:
+    if verdict != survey_lines.LEVEL_ACCEPTED or everything:
         micro = [record["line_id"] for record in microlevelled if record["line_id"] in untied]
         own_level = [line for line in untied if line not in micro]
         notes[""] = (

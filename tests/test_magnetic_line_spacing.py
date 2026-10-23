@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import LineString, Point, box
 
+from mining_pipeline.core import survey_lines
 from mining_pipeline.core.magnetics import interpretation, processing
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
 from mining_pipeline.core.magnetics.processing import LineDetectionSettings
@@ -29,7 +30,7 @@ def _lines(rows):
 
 
 def _spacing_by_line(lines):
-    return dict(zip(lines["line_id"], processing.line_spacings(lines), strict=True))
+    return dict(zip(lines["line_id"], survey_lines.line_spacings(lines), strict=True))
 
 
 def test_areas_of_different_spacing_side_by_side_keep_their_own_spacing_and_blanking():
@@ -40,7 +41,7 @@ def test_areas_of_different_spacing_side_by_side_keep_their_own_spacing_and_blan
     close = [(1_100.0, 2_100.0, float(y)) for y in range(0, 501, 50)]
     lines = _lines(wide + close)
 
-    blanked, blanking = processing.assign_blanking(lines, configured_m=None, floor_m=35.0)
+    blanked, blanking = survey_lines.assign_blanking(lines, configured_m=None, floor_m=35.0)
 
     spacing = blanked.set_index("line_id")["line_spacing_m"]
     np.testing.assert_allclose(spacing.iloc[: len(wide)], 100.0)
@@ -81,7 +82,7 @@ def test_a_partial_infill_a_missing_line_and_a_repeat_do_not_set_a_lines_spacing
     assert spacing["L03"] == pytest.approx(100.0) and spacing["L04"] == pytest.approx(100.0)
     # The edge line flown again 3 m outside it is a repeat, not a 3 m spacing.
     assert spacing["L08"] == pytest.approx(103.0)
-    blanked, blanking = processing.assign_blanking(lines, configured_m=None, floor_m=35.0)
+    blanked, blanking = survey_lines.assign_blanking(lines, configured_m=None, floor_m=35.0)
     coverage, _gaps = processing._coverage_layers(
         blanked,
         box(-500, -500, 3_000, 1_000),
@@ -106,8 +107,8 @@ def test_a_line_flown_off_the_block_axis_keeps_its_perpendicular_spacing():
         )
     lines = gpd.GeoDataFrame(rows, crs=32649)  # ty: ignore[no-matching-overload]
 
-    np.testing.assert_allclose(processing.line_spacings(lines), 100.0, rtol=1e-6)
-    assert processing.measured_line_spacing(lines)["MAG-B01"] == pytest.approx(100.0)
+    np.testing.assert_allclose(survey_lines.line_spacings(lines), 100.0, rtol=1e-6)
+    assert survey_lines.measured_line_spacing(lines)["MAG-B01"] == pytest.approx(100.0)
 
 
 def test_equivalent_sources_sit_one_own_line_spacing_below_each_reading():

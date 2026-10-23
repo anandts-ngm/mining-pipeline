@@ -1195,7 +1195,7 @@ def source_depth_scale(
 
     ``lines_by_survey`` maps a survey label (the reduced readings' ``source`` column, or ``""``
     for a block's own readings) to its lines with their own spacings (``line_spacing_m``, from
-    ``processing.line_spacings``). A reading takes the spacing of the production line nearest
+    ``survey_lines.line_spacings``). A reading takes the spacing of the production line nearest
     to it; its scale is that spacing over ``representative_m``, each first raised to the
     shallowest depth :func:`equivalent_source_depth` allows. A block whose lines all share one
     spacing keeps a scale of about one. Returns ``None`` when there is nothing to scale by.

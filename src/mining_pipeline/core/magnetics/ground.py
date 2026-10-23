@@ -20,8 +20,8 @@ from mining_pipeline.core.magnetics.processing import (
     _detect_production_lines,
     _fourth_difference_noise,
     _survey_axis,
-    assign_blanking,
 )
+from mining_pipeline.core.survey_lines import assign_blanking
 
 
 @dataclass(frozen=True)

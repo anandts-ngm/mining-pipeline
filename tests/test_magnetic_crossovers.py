@@ -10,6 +10,7 @@ from pyproj import Transformer
 from shapely import affinity
 from shapely.geometry import LineString, Point, box
 
+from mining_pipeline.core import survey_lines
 from mining_pipeline.core.magnetics import corrections, qaqc
 from mining_pipeline.core.magnetics.contracts import CampaignInputs, CampaignSettings
 from mining_pipeline.core.magnetics.processing import LineDetectionSettings
@@ -93,9 +94,11 @@ def test_geometric_crossovers_preserve_affine_field_and_recover_relative_bias(na
     assert float(offsets.loc["L0"] - offsets.loc["L1"]) == pytest.approx(
         biases[1] - biases[0], abs=1e-7
     )
-    assert len(corrections.network_parts(crossovers)) == 1
+    assert len(survey_lines.network_parts(crossovers)) == 1
     np.testing.assert_allclose(
-        corrections.crossover_residuals_after(crossovers, solved), 0, atol=1e-7
+        survey_lines.crossover_residuals_after(crossovers, solved, residual_column="residual_nt"),
+        0,
+        atol=1e-7,
     )
     if not any(biases):
         np.testing.assert_allclose(offsets, 0, atol=1e-7)
@@ -297,18 +300,22 @@ def test_the_height_term_decides_whether_a_drape_flown_network_is_accepted():
     noise_only = _network(pairs, [0.9, -0.9], gradient=0.0)
     with_height = _network(pairs, [0.9, -0.9], gradient=0.5)
 
-    _status, [rejected] = corrections.levelling_verdicts(noise_only, lines, uncertainty_factor=3)
-    status, [accepted] = corrections.levelling_verdicts(with_height, lines, uncertainty_factor=3)
+    _status, [rejected] = survey_lines.levelling_verdicts(
+        noise_only, lines, unit="nt", uncertainty_factor=3
+    )
+    status, [accepted] = survey_lines.levelling_verdicts(
+        with_height, lines, unit="nt", uncertainty_factor=3
+    )
 
     # 0.9 nT left at the crossovers is thirty times the 0.1 nT sensor noise, but well within
     # what 3 m of height at 0.5 nT/m does to the field.
-    assert rejected["verdict"] == corrections.LEVEL_REJECTED
+    assert rejected["verdict"] == survey_lines.LEVEL_REJECTED
     assert rejected["tolerance_nt"] == pytest.approx(0.3)
-    assert accepted["verdict"] == corrections.LEVEL_ACCEPTED
+    assert accepted["verdict"] == survey_lines.LEVEL_ACCEPTED
     assert accepted["tolerance_nt"] == pytest.approx(3 * np.hypot(0.1, 1.5))
     assert accepted["rms_after_nt"] == pytest.approx(0.9)
-    assert set(status.level_status) == {corrections.LEVEL_ACCEPTED}
-    assert set(_status.level_status) == {corrections.LEVEL_REJECTED}
+    assert set(status.level_status) == {survey_lines.LEVEL_ACCEPTED}
+    assert set(_status.level_status) == {survey_lines.LEVEL_REJECTED}
 
 
 def test_untied_lines_and_unjoined_network_parts_make_a_block_partly_accepted():
@@ -317,46 +324,47 @@ def test_untied_lines_and_unjoined_network_parts_make_a_block_partly_accepted():
         [_block("L1", "L2", "L3", "L4", "L5", "T1", "T2"), _block("L6", block_id="MAG-B02")]
     )
 
-    status, blocks = corrections.levelling_verdicts(
-        _network(pairs, [0.05]), lines, uncertainty_factor=3
+    status, blocks = survey_lines.levelling_verdicts(
+        _network(pairs, [0.05]), lines, unit="nt", uncertainty_factor=3
     )
 
     first, second = blocks
-    assert first["verdict"] == corrections.LEVEL_PARTLY_ACCEPTED
+    assert first["verdict"] == survey_lines.LEVEL_PARTLY_ACCEPTED
     assert first["untied_lines"] == ["L5"] and first["tied_lines"] == 6
     assert first["network_parts"] == 2 and first["part_ties"] == [["T1"], ["T2"]]
-    assert second["verdict"] == corrections.LEVEL_NOT_LEVELLED and second["crossovers"] == 0
+    assert second["verdict"] == survey_lines.LEVEL_NOT_LEVELLED and second["crossovers"] == 0
     assert status.loc["L5", "level_status"] == "untied"
     assert status.loc["L5", "level_network_part"] == 0
     assert status.loc[["L1", "L3"], "level_status"].tolist() == ["accepted", "accepted"]
     assert status.loc[["L1", "L3"], "level_network_part"].tolist() == [1, 2]
     assert status.loc["T1", "level_crossovers"] == 2
-    assert corrections.campaign_level_verdict(blocks) == corrections.LEVEL_PARTLY_ACCEPTED
-    joined, [whole] = corrections.levelling_verdicts(
+    assert survey_lines.campaign_level_verdict(blocks) == survey_lines.LEVEL_PARTLY_ACCEPTED
+    joined, [whole] = survey_lines.levelling_verdicts(
         _network([*pairs, ("L2", "T2"), ("L5", "T2")], [0.05]),
         _block("L1", "L2", "L3", "L4", "L5", "T1", "T2"),
+        unit="nt",
         uncertainty_factor=3,
     )
-    assert whole["verdict"] == corrections.LEVEL_ACCEPTED and whole["network_parts"] == 1
+    assert whole["verdict"] == survey_lines.LEVEL_ACCEPTED and whole["network_parts"] == 1
     assert joined.level_network_part.eq(1).all()
 
 
 def test_survey_level_verdict_from_block_verdicts():
-    verdict = corrections.campaign_level_verdict
+    verdict = survey_lines.campaign_level_verdict
     accepted, partly, rejected, none = (
         {"verdict": value}
         for value in (
-            corrections.LEVEL_ACCEPTED,
-            corrections.LEVEL_PARTLY_ACCEPTED,
-            corrections.LEVEL_REJECTED,
-            corrections.LEVEL_NOT_LEVELLED,
+            survey_lines.LEVEL_ACCEPTED,
+            survey_lines.LEVEL_PARTLY_ACCEPTED,
+            survey_lines.LEVEL_REJECTED,
+            survey_lines.LEVEL_NOT_LEVELLED,
         )
     )
-    assert verdict([accepted, accepted]) == corrections.LEVEL_ACCEPTED
-    assert verdict([accepted, none]) == corrections.LEVEL_PARTLY_ACCEPTED
-    assert verdict([accepted, partly]) == corrections.LEVEL_PARTLY_ACCEPTED
-    assert verdict([partly, rejected]) == corrections.LEVEL_REJECTED
-    assert verdict([none]) == verdict([]) == corrections.LEVEL_NOT_LEVELLED
+    assert verdict([accepted, accepted]) == survey_lines.LEVEL_ACCEPTED
+    assert verdict([accepted, none]) == survey_lines.LEVEL_PARTLY_ACCEPTED
+    assert verdict([accepted, partly]) == survey_lines.LEVEL_PARTLY_ACCEPTED
+    assert verdict([partly, rejected]) == survey_lines.LEVEL_REJECTED
+    assert verdict([none]) == verdict([]) == survey_lines.LEVEL_NOT_LEVELLED
 
 
 def test_levelling_acceptance_flags_untied_lines_on_lines_coverage_metrics_and_sheets():
@@ -407,9 +415,9 @@ def test_levelling_acceptance_flags_untied_lines_on_lines_coverage_metrics_and_s
         "L9": "untied",
     }
     assert by_line.loc["L9", "line_level_offset_nt"] == 0.0
-    assert coverage.level_verdict.tolist() == [corrections.LEVEL_PARTLY_ACCEPTED]
+    assert coverage.level_verdict.tolist() == [survey_lines.LEVEL_PARTLY_ACCEPTED]
     assert coverage.level_untied_lines.tolist() == ["L9"]
-    assert state.metrics["level_verdict"] == corrections.LEVEL_PARTLY_ACCEPTED
+    assert state.metrics["level_verdict"] == survey_lines.LEVEL_PARTLY_ACCEPTED
     assert state.metrics["level_untied_lines"] == "L9"
     assert state.metrics["crossovers_beyond_height_tolerance"] == 1
     assert state.checks["tie_line_leveling_passed"]
@@ -492,8 +500,6 @@ def test_a_crossover_side_outside_the_base_record_keeps_its_measured_field():
 
 
 def test_a_blocks_perpendicular_lines_become_its_ties_and_leave_its_spacing():
-    from mining_pipeline.core.magnetics import processing
-
     rows = []
     for index, offset in enumerate((0.0, 10.0, 100.0, 200.0, 300.0, 310.0)):
         rows.append(
@@ -516,21 +522,21 @@ def test_a_blocks_perpendicular_lines_become_its_ties_and_leave_its_spacing():
             }
         )
     lines = gpd.GeoDataFrame(rows, crs=32649).assign(block_id="MAG-B01")  # ty: ignore[no-matching-overload]
-    classified = qaqc._classify_line_roles(lines, 25.0)
+    classified = survey_lines.classify_line_roles(lines, 25.0)
 
     assert list(classified.loc[classified.line_role.eq("tie"), "line_id"]) == ["T0", "T1"]
     assert classified.loc[classified.line_role.eq("tie"), "spacing_from_previous_m"].isna().all()
     # Repeats 10 m apart are not the spacing; the 90-100 m steps are.
-    spacing = processing.measured_line_spacing(classified)
+    spacing = survey_lines.measured_line_spacing(classified)
     assert spacing["MAG-B01"] == pytest.approx(100.0)
-    distances = processing.blanking_distances(
+    distances = survey_lines.blanking_distances(
         classified.block_id, spacing, configured_m=None, floor_m=35.0
     )
     assert distances["MAG-B01"]["blanking_distance_m"] == pytest.approx(70.0)
     assert "measured production-line spacing" in distances["MAG-B01"]["blanking_basis"]
-    configured = processing.blanking_distances(
+    configured = survey_lines.blanking_distances(
         classified.block_id, spacing, configured_m=45.0, floor_m=35.0
     )
     assert configured["MAG-B01"]["blanking_distance_m"] == 45.0
-    unmeasured = processing.blanking_distances(["MAG-B02"], {}, configured_m=None, floor_m=35.0)
+    unmeasured = survey_lines.blanking_distances(["MAG-B02"], {}, configured_m=None, floor_m=35.0)
     assert unmeasured["MAG-B02"]["blanking_distance_m"] == 35.0
