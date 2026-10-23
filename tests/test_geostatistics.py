@@ -319,3 +319,37 @@ def test_kriging_carries_independent_and_shared_errors_through_its_weights():
     assert carried.propagated["two"] == pytest.approx(
         0.3 * np.sqrt(sum(part**2 for part in by_group))
     )
+
+
+def test_leaving_a_group_out_matches_refitting_without_it():
+    rng = np.random.default_rng(8)
+    xy = rng.uniform(0, 400, (40, 2))
+    values = rng.normal(5.0, 1.0, 40)
+    model = CovarianceModel("spherical", sill=1.0, range_m=150.0, nugget=0.2)
+    errors = rng.uniform(0.01, 0.1, 40)
+    groups = np.arange(40) // 5
+
+    table = cross_validate(xy, values, model, groups=groups, error_variance=errors)
+
+    # Each group's predictions equal kriging it from the other groups alone (the readings,
+    # nugget and measurement error included, are what is predicted).
+    for label in (0, 3, 7):
+        out = groups == label
+        direct = krige(
+            xy[~out],
+            values[~out],
+            xy[out],
+            model,
+            filter_nugget=False,
+            error_variance=errors[~out],
+        )
+        assert table.predicted[out].to_numpy() == pytest.approx(direct.estimate)
+        # The direct variance includes the nugget; the held-out readings' own error adds.
+        assert table.kriging_variance[out].to_numpy() == pytest.approx(
+            direct.variance + errors[out]
+        )
+    # Single readings as groups give the plain leave-one-out result.
+    single = cross_validate(xy, values, model, groups=np.arange(40))
+    assert single.error.to_numpy() == pytest.approx(
+        cross_validate(xy, values, model).error.to_numpy()
+    )

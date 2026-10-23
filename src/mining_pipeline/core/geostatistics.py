@@ -537,13 +537,19 @@ def krige(
     return KrigingResult(estimate, variance, variance / signal, propagated)
 
 
-def cross_validate(xy, values, model: CovarianceModel):
+def cross_validate(xy, values, model: CovarianceModel, *, groups=None, error_variance=None):
     """Leave-one-out ordinary kriging errors from one matrix inverse (Dubrule, 1983).
 
     For the augmented ordinary-kriging matrix ``A`` and data vector ``b = (z, 0)``, the error
     of predicting point ``i`` from all others is ``(A^-1 b)_i / (A^-1)_ii`` and its kriging
     variance is ``1 / (A^-1)_ii``. Predictions are of the reading, nugget included, because the
     withheld reading is itself noisy.
+
+    With ``groups`` each group is left out at once, as a survey line is when the neighbouring
+    readings along it would make leaving one reading out too easy: the errors of group ``S``
+    are ``(A^-1_SS)^-1 (A^-1 b)_S`` and their kriging variances the diagonal of
+    ``(A^-1_SS)^-1``. ``error_variance`` adds each reading's measurement-error variance to the
+    system, as in :func:`krige`.
     """
 
     import pandas as pd
@@ -551,14 +557,28 @@ def cross_validate(xy, values, model: CovarianceModel):
     points = np.asarray(xy, dtype=float)
     z = np.asarray(values, dtype=float)
     keep = np.isfinite(points).all(axis=1) & np.isfinite(z)
+    errors = None
+    if error_variance is not None:
+        errors = np.broadcast_to(np.asarray(error_variance, dtype=float), z.shape)[keep]
     points, z = points[keep], z[keep]
     if len(z) < 3:
         raise ValueError("cross-validation needs at least three finite observations")
-    inverse = np.linalg.inv(_system(points, model, ordinary=True))
+    inverse = np.linalg.inv(_system(points, model, ordinary=True, error_variance=errors))
     n = len(z)
-    diagonal = np.diag(inverse)[:n]
-    error = (inverse[:n, :n] @ z) / diagonal
-    variance = 1.0 / diagonal
+    if groups is None:
+        diagonal = np.diag(inverse)[:n]
+        error = (inverse[:n, :n] @ z) / diagonal
+        variance = 1.0 / diagonal
+    else:
+        labels = np.asarray(groups)[keep]
+        weighted = inverse[:n, :n] @ z
+        error = np.empty(n)
+        variance = np.empty(n)
+        for label in np.unique(labels):
+            members = np.flatnonzero(labels == label)
+            block = np.linalg.inv(inverse[np.ix_(members, members)])
+            error[members] = block @ weighted[members]
+            variance[members] = np.diag(block)
     predicted = z - error
     standardised = error / np.sqrt(variance)
     return pd.DataFrame(
