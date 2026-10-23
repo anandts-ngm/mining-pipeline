@@ -30,7 +30,7 @@ from mining_pipeline.core.radiometrics import (
 from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
 from mining_pipeline.core.radiometrics.lines import survey_lines_of
 from mining_pipeline.products.radiometrics import write_lines, write_records
-from mining_pipeline.strict_json import dump_json
+from mining_pipeline.strict_json import dump_json, finite_or_none
 
 LIMITATIONS = (
     "Onboard activity concentrations come from the instrument's encrypted calibration file; the "
@@ -296,18 +296,22 @@ def process_campaign(
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Corrections.json",
         dump_json(
-            {
-                "ledger": ledger,
-                "height_response": {
-                    name: item.as_dict() for name, item in processed.responses.items()
-                },
-                "records": processed.summary,
-            }
+            finite_or_none(
+                {
+                    "ledger": ledger,
+                    "height_response": {
+                        name: item.as_dict() for name, item in processed.responses.items()
+                    },
+                    "records": processed.summary,
+                }
+            )
         ).encode("utf8"),
     )
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Levelling.json",
-        dump_json({"lines": line_summary, "lag_test": timing, **report}).encode("utf8"),
+        dump_json(finite_or_none({"lines": line_summary, "lag_test": timing, **report})).encode(
+            "utf8"
+        ),
     )
     summary["records"] = processed.summary
     summary["lines"] = line_summary
@@ -318,6 +322,6 @@ def process_campaign(
     }
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Ingest.json",
-        dump_json(summary).encode("utf8"),
+        dump_json(finite_or_none(summary)).encode("utf8"),
     )
     return summary

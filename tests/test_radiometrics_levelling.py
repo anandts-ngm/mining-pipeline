@@ -1,5 +1,6 @@
 """Gamma-ray survey lines, blocks, crossovers and flight levelling on synthetic flights."""
 
+import json
 import math
 
 import numpy as np
@@ -9,6 +10,7 @@ import pytest
 from mining_pipeline.core.radiometrics import lag, levelling
 from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
 from mining_pipeline.core.radiometrics.lines import survey_lines_of
+from mining_pipeline.strict_json import dump_json, finite_or_none
 
 VALUES = {
     "k_pct": 1.5,
@@ -412,3 +414,30 @@ def test_common_flight_levels_stand_out_from_shared_crossover_noise():
     assert all(share <= 0.05 for share in shares["common"].values())
     # Without flight levels, K and eTh correlate no more than the shuffles do.
     assert shares["none"]["k-eth"] > 0.05
+
+
+def test_a_lone_line_is_its_own_unlevelled_block_and_the_report_writes_as_json():
+    records = pd.concat(
+        [
+            _survey({}, seed=6),
+            _flight("L00", [(5000.0, 0.0, 5000.0, 600.0)], start_ms=1_800_000_000_000.0),
+        ],
+        ignore_index=True,
+    )
+    settings = RadiometricSettings()
+    lines, line_id = survey_lines_of(records, settings, 32646)
+    records["line_id"] = line_id
+    lone = lines.loc[lines.recording == "L00", "block_id"].item()
+    table = levelling.crossover_values(records, lines, settings)
+
+    report = levelling.level(table, lines, settings)
+
+    block = next(item for item in report["quantities"]["k"]["blocks"] if item["block_id"] == lone)
+    assert block["verdict"] == "not_levelled" and block["crossovers"] == 0
+    assert math.isnan(block["rms_before_k_ln"])
+    written = json.loads(dump_json(finite_or_none(report)))
+    block = next(item for item in written["quantities"]["k"]["blocks"] if item["block_id"] == lone)
+    assert block["rms_before_k_ln"] is None
+    assert finite_or_none({"a": [1.0, float("inf"), (float("nan"), 2)]}) == {
+        "a": [1.0, None, [None, 2]]
+    }

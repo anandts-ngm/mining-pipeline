@@ -26,9 +26,12 @@ floor, is carried into each value's uncertainty.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from typing import cast
 
 import numpy as np
 import pandas as pd
+
+from mining_pipeline.strict_json import finite_or_none
 
 #: Specific gas constant of dry air, J/(kg K).
 _R_DRY_AIR = 287.05
@@ -76,17 +79,7 @@ class HeightResponse:
     def as_dict(self) -> dict:
         """Plain values, with an unknown number (a fit that could not be made) as None."""
 
-        return _known(asdict(self))
-
-
-def _known(value):
-    if isinstance(value, float):
-        return value if np.isfinite(value) else None
-    if isinstance(value, dict):
-        return {key: _known(item) for key, item in value.items()}
-    if isinstance(value, list | tuple):
-        return [_known(item) for item in value]
-    return value
+        return cast(dict, finite_or_none(asdict(self)))
 
 
 def _slope(log_values: np.ndarray, heights: np.ndarray, groups: np.ndarray) -> float:
