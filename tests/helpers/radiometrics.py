@@ -11,8 +11,8 @@ import pandas as pd
 from mining_pipeline.core.radiometrics.fsa_operator import ONBOARD_OUTPUTS
 
 CHANNELS = 16
-#: Stabilised values per analysis record: two metadata values, then count bins.
-STABILISED = 12
+#: Stabilised values per analysis record: two metadata values, then 10 keV count bins to 3 MeV.
+STABILISED = 300
 ENCRYPTED_CALIBRATION = "NOT-A-REAL-CALIBRATION"
 START_MS = 1_789_000_000_000
 

@@ -204,6 +204,21 @@ def test_radiometrics_operation_ingests_a_campaign(project):
     normalized = recordings[recordings.status == "normalized"]
     assert normalized.fixes_inside_boundary_share.eq(1.0).all()
     assert (output / "normalized" / "rec1" / "scientific_contract.json").is_file()
+    table = pd.read_parquet(output / f"{prefix}_Phase11_Radiometric_Records.parquet")
+    assert len(table) == 6 and {"accepted", "qc_failed", "k_pct", "k_pct_sigma"} <= set(
+        table.columns
+    )
+    assert (output / f"{prefix}_Phase11_Radiometric_Records.gpkg").is_file()
+    ledger = json.loads(
+        (output / f"{prefix}_Phase11_Radiometric_Corrections.json").read_text("utf8")
+    )["ledger"]
+    assert [item["step"] for item in ledger][:3] == [
+        "live time",
+        "energy calibration",
+        "noise reduction",
+    ]
+    # A hovering synthetic campaign has no line records, so nothing is accepted or normalised.
+    assert ingest["records"]["accepted"] == 0
     assert cast(dict, result.facts["result"])["recordings"] == 2
     assert all(item.decision is Decision.PASS for item in operation.qaqc(ctx).items)
 

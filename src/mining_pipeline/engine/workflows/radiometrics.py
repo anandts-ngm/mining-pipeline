@@ -1,8 +1,9 @@
-"""Ingest a gamma-ray spectrometry campaign: normalize every recording and recover the onboard analysis.
+"""Process a gamma-ray spectrometry campaign: ingest, recover the onboard analysis, correct each record.
 
-This workflow only orchestrates. Decoding, normalization and the operator fit live in
-``core/radiometrics``; this module copies each normalized recording into the run with its
-scientific contract and writes the campaign inventory and the operator report.
+This workflow only orchestrates. Decoding, normalization, the operator fit, record placement,
+quality control, height normalisation and unit conversion live in ``core/radiometrics``; this
+module copies each normalized recording into the run with its scientific contract, writes the
+campaign inventory and the operator report, and hands the processed records to ``products``.
 """
 
 from __future__ import annotations
@@ -16,14 +17,17 @@ import shapely
 from pyproj import Transformer
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.radiometrics import fsa_operator, normalization
+from mining_pipeline.core.radiometrics import corrections, fsa_operator, normalization, records
 from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
+from mining_pipeline.products.radiometrics import write_records
 from mining_pipeline.strict_json import dump_json
 
 LIMITATIONS = (
     "Onboard activity concentrations come from the instrument's encrypted calibration file; the "
     "unit's calibration report is not held, so absolute values are unverified.",
-    "Nothing here corrects for flying height, background, cosmic radiation, radon or terrain.",
+    "Height normalisation is relative: values are brought to the reference clearance with a "
+    "response measured in the survey. No background, cosmic, radon or terrain correction is applied.",
+    "Lines are not yet derived, so nothing is levelled or gridded.",
     "The recovered operator reproduces the onboard analysis; it does not validate it.",
 )
 
@@ -222,6 +226,37 @@ def process_campaign(
         "settings": settings.model_dump(),
         "limitations": list(LIMITATIONS),
     }
+    segment_of = {
+        item.path.name: name for name, segment in segments.items() for item in segment["recordings"]
+    }
+    table = pd.concat(
+        [
+            records.analysis_records(
+                item.data,
+                target_epsg=target_epsg,
+                lag_ms=settings.lag_ms,
+                position_gap_s=settings.position_gap_s,
+            )
+            for item in campaign.recordings
+        ],
+        ignore_index=True,
+    )
+    table.insert(2, "segment", table.recording.map(segment_of))
+    processed = corrections.process(table, settings)
+    write_records(output_dir, data_prefix, processed.records, target_epsg)
+    atomic_bytes(
+        output_dir / f"{data_prefix}_Phase11_Radiometric_Corrections.json",
+        dump_json(
+            {
+                "ledger": list(processed.ledger),
+                "height_response": {
+                    name: item.as_dict() for name, item in processed.responses.items()
+                },
+                "records": processed.summary,
+            }
+        ).encode("utf8"),
+    )
+    summary["records"] = processed.summary
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Ingest.json",
         dump_json(summary).encode("utf8"),
