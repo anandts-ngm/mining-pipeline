@@ -203,6 +203,7 @@ def process_campaign(
     data_prefix: str,
     target_epsg: int,
     boundary=None,
+    dem_path: Path | None = None,
     run_id: str | None = None,
     cache_root: Path | None = None,
     settings: RadiometricSettings | None = None,

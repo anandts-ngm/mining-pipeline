@@ -521,7 +521,14 @@ class OperationPhase(Phase):
                 "source_roots", [str(path) for path in config.phase11_radiometric_roots]
             )
             if "boundary" not in self.inputs:
-                self.inputs["boundary"] = str(raw_guard.registered_boundary_path(config, register))
+                boundary, dem = raw_guard.registered_support_paths(config, register)
+                self.inputs["boundary"] = str(boundary)
+            elif "dem" not in self.inputs:
+                dem = raw_guard.registered_terrain_path(config, register)
+            else:
+                dem = None
+            if dem is not None:
+                self.inputs.setdefault("dem", str(dem))
         if identifier == "magnetics.process":
             if any(key not in self.inputs for key in ("boundary", "dem")):
                 boundary, dem = _module(
@@ -940,6 +947,7 @@ def _execute(operation, ctx, output):
             data_prefix=cfg.data_prefix,
             target_epsg=cfg.target_epsg,
             boundary=_boundary(operation),
+            dem_path=operation.path("dem", optional=True),
             run_id=ctx.run_id,
             cache_root=cfg.cache_root / "radiometrics",
             settings=settings,

@@ -280,7 +280,7 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         "11",
         "engine.workflows.radiometrics",
         "process_campaign",
-        ("source_roots", "boundary"),
+        ("source_roots", "boundary", "dem"),
         required_outputs=("*_Phase11_Radiometric_Ingest.json",),
     ),
     ScientificOperation(

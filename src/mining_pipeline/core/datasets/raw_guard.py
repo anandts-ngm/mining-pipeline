@@ -205,6 +205,64 @@ def registered_boundary_path(
     return path
 
 
+def registered_ground_terrain(register):
+    """The register's active elevation source for subsurface physics, ground models first.
+
+    Sensor heights, mesh topography and electrode elevations need the ground surface, so a
+    modelled terrain (GEDTM30) is preferred over surface models that include canopy and
+    structures. Only rows declared ``dem-elevation`` with a declared profile qualify; a filename
+    never selects terrain, which is how a retired source was once picked up by its name.
+    """
+
+    from mining_pipeline.core.methodology import load_terrain_profiles
+
+    products = {
+        profile.profile_id: profile.product_id for profile in load_terrain_profiles().dem_profiles
+    }
+    preference = ("GEDTM30", "COPERNICUS_GLO30", "ALOS_AW3D30")
+    candidates = [
+        (preference.index(products[record.processing_profile_id]), record.no, record)
+        for record in register
+        if record.processing_role == "dem-elevation"
+        and products.get(record.processing_profile_id) in preference
+        and record.filename.casefold().endswith((".tif", ".tiff"))
+    ]
+    return min(candidates, key=lambda item: item[:2])[2] if candidates else None
+
+
+def registered_support_paths(config, register) -> tuple[Path, Path | None]:
+    """The registered licence boundary and ground terrain under ``config.raw_root``, in one walk.
+
+    The terrain is :func:`registered_ground_terrain`'s choice, or None when the register declares
+    none or it does not resolve. A missing or unresolved boundary raises
+    :class:`RegisteredBoundaryError`.
+    """
+
+    register = list(register)
+    boundary_record = registered_boundary_record(config, register)
+    terrain_record = registered_ground_terrain(register)
+    selected = [boundary_record] if terrain_record is None else [boundary_record, terrain_record]
+    index = registered_input_index(config.raw_root, selected)
+    boundary_path = registered_boundary_path(config, register, index=index)
+    return boundary_path, registered_terrain_path(config, register, index=index)
+
+
+def registered_terrain_path(
+    config, register, *, index: Mapping[str, Path] | None = None
+) -> Path | None:
+    """:func:`registered_ground_terrain`'s file under ``config.raw_root``, or None.
+
+    ``index`` is a :func:`registered_input_index` holding the terrain's record, given by a caller
+    that resolves other inputs in the same walk of the archive.
+    """
+
+    record = registered_ground_terrain(register)
+    if record is None:
+        return None
+    resolved = registered_input_index(config.raw_root, [record]) if index is None else index
+    return resolved.get(record.filename)
+
+
 def resolve_registered_input(
     raw_root: Path,
     record: InputRecord,

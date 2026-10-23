@@ -62,46 +62,15 @@ _CSV_COLUMNS = (
 )
 
 
-def registered_ground_terrain(register):
-    """The register's active elevation source for subsurface physics, ground models first.
-
-    Sensor heights, mesh topography and electrode elevations need the ground surface, so a
-    modelled terrain (GEDTM30) is preferred over surface models that include canopy and
-    structures. Only rows declared ``dem-elevation`` with a declared profile qualify; a filename
-    never selects terrain, which is how a retired source was once picked up by its name.
-    """
-
-    from mining_pipeline.core.methodology import load_terrain_profiles
-
-    products = {
-        profile.profile_id: profile.product_id for profile in load_terrain_profiles().dem_profiles
-    }
-    preference = ("GEDTM30", "COPERNICUS_GLO30", "ALOS_AW3D30")
-    candidates = [
-        (preference.index(products[record.processing_profile_id]), record.no, record)
-        for record in register
-        if record.processing_role == "dem-elevation"
-        and products.get(record.processing_profile_id) in preference
-        and record.filename.casefold().endswith((".tif", ".tiff"))
-    ]
-    return min(candidates, key=lambda item: item[:2])[2] if candidates else None
-
-
 def resolve_registered_support_paths(config, register) -> tuple[Path, Path | None]:
     """Resolve support paths once for both input snapshots and scientific consumers."""
 
     from mining_pipeline.core.datasets import raw_guard
 
     try:
-        boundary_record = raw_guard.registered_boundary_record(config, register)
-        dem_record = registered_ground_terrain(register)
-        selected = [boundary_record] if dem_record is None else [boundary_record, dem_record]
-        index = raw_guard.registered_input_index(config.raw_root, selected)
-        boundary_path = raw_guard.registered_boundary_path(config, register, index=index)
+        return raw_guard.registered_support_paths(config, register)
     except raw_guard.RegisteredBoundaryError as error:
         raise MagneticProcessingError(str(error)) from error
-    dem_path = index.get(dem_record.filename) if dem_record is not None else None
-    return boundary_path, dem_path
 
 
 def resolve_registered_support(config, register) -> tuple[Any, Path | None]:
