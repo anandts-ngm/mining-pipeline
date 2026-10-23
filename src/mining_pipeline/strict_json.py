@@ -56,6 +56,22 @@ def dump_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
 
 
+def finite_or_none(value: object) -> object:
+    """A copy for :func:`dump_json` in which every non-finite number is None.
+
+    A figure that could not be computed (the RMS of no crossovers, an interval the data never
+    close) is unknown, and JSON writes an unknown number as null, not NaN.
+    """
+
+    if isinstance(value, Mapping):
+        return {key: finite_or_none(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [finite_or_none(item) for item in value]
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    return value
+
+
 #: Returned by :func:`json_facts` for a value with no JSON representation, so a caller can
 #: substitute its own summary instead of serialising something misleading.
 JSON_UNSUPPORTED = object()

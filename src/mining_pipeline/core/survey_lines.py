@@ -676,12 +676,22 @@ def tie_crossings(
     return pd.DataFrame(rows, columns=_TIE_CROSSING_COLUMNS)
 
 
-def solve_offsets(first, second, residuals, uncertainties, *, sizes=None) -> dict[str, float]:
+def solve_offsets(
+    first, second, residuals, uncertainties, *, sizes=None, prior_sigma=None
+) -> dict[str, float]:
     """Additive offsets that remove a set of measured differences, weighted by uncertainty.
 
     Each ``residuals[i]`` is ``first[i]`` less ``second[i]``. The differences fix only the gaps
     between the things they connect, so each connected part is held to a zero mean, every
     member counted ``sizes[member]`` times (once by default).
+
+    With ``prior_sigma`` (one spread for every member, or a ``{member: spread}`` mapping) each
+    offset is instead held towards zero by one row ``offset = 0`` weighted by its inverse
+    spread, and no part is held to a zero mean. The result is then the best linear unbiased
+    prediction of Gaussian random offsets with those spreads, when the differences' errors are
+    independent with the given uncertainties as standard deviations. A member measured by few
+    or noisy differences keeps an offset near zero rather than one fitted to its noise. In
+    both forms an uncertainty below 0.01 counts as 0.01.
     """
 
     first = [str(item) for item in first]
@@ -691,6 +701,8 @@ def solve_offsets(first, second, residuals, uncertainties, *, sizes=None) -> dic
     parts = network_parts({"line_a": first, "line_b": second})
     members = sorted(member for part in parts for member in part)
     lookup = {member: index for index, member in enumerate(members)}
+    if prior_sigma is not None:
+        return _shrunk_offsets(first, second, residuals, uncertainties, members, prior_sigma)
     rows = len(residuals) + len(parts)
     matrix = np.zeros((rows, len(members)), dtype=float)
     values = np.zeros(rows, dtype=float)
@@ -704,6 +716,25 @@ def solve_offsets(first, second, residuals, uncertainties, *, sizes=None) -> dic
         for member in part:
             matrix[row_index, lookup[member]] = float((sizes or {}).get(member, 1.0))
         weights[row_index] = 10.0
+    solved, *_ = np.linalg.lstsq(matrix * weights[:, None], values * weights, rcond=None)
+    return {member: float(solved[index]) for member, index in lookup.items()}
+
+
+def _shrunk_offsets(first, second, residuals, uncertainties, members, prior_sigma):
+    lookup = {member: index for index, member in enumerate(members)}
+    rows = len(residuals) + len(members)
+    matrix = np.zeros((rows, len(members)), dtype=float)
+    values = np.zeros(rows, dtype=float)
+    weights = np.ones(rows, dtype=float)
+    for row_index, (left, right) in enumerate(zip(first, second, strict=True)):
+        matrix[row_index, lookup[left]] += 1.0
+        matrix[row_index, lookup[right]] -= 1.0
+        values[row_index] = -residuals[row_index]
+        weights[row_index] = 1.0 / max(float(uncertainties[row_index]), 0.01)
+    for row_index, member in enumerate(members, start=len(residuals)):
+        spread = prior_sigma[member] if isinstance(prior_sigma, dict) else prior_sigma
+        matrix[row_index, lookup[member]] = 1.0
+        weights[row_index] = 1.0 / float(spread)
     solved, *_ = np.linalg.lstsq(matrix * weights[:, None], values * weights, rcond=None)
     return {member: float(solved[index]) for member, index in lookup.items()}
 

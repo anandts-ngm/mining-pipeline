@@ -67,6 +67,40 @@ class RadiometricSettings(BaseModel):
     climb_window_m: Window = (8.0, 45.0)
     bootstrap_samples: int = Field(default=200, ge=0)
     seed: int = 0
+    #: A survey line is a straight run of positioned records at survey speed and above
+    #: ``line_min_clearance_m``. It ends where the heading turns more than
+    #: ``line_heading_break_deg`` from its first record's or consecutive records are more than
+    #: ``line_max_gap_s`` apart, and it counts when it lasts ``line_min_duration_s``, its ends lie
+    #: ``line_min_length_m`` apart and that distance is ``line_min_straightness`` of its path.
+    line_min_clearance_m: float = Field(default=5.0, ge=0)
+    line_heading_break_deg: float = Field(default=15.0, gt=0, lt=90)
+    line_max_gap_s: float = Field(default=6.0, gt=0)
+    line_min_duration_s: float = Field(default=30.0, gt=0)
+    line_min_length_m: float = Field(default=150.0, gt=0)
+    line_min_straightness: float = Field(default=0.95, gt=0, le=1)
+    #: Line directions closer than this form one direction; two directions this close to
+    #: perpendicular are one survey's production lines and ties.
+    line_direction_gap_deg: float = Field(default=25.0, gt=0, lt=90)
+    line_tie_tolerance_deg: float = Field(default=20.0, gt=0, lt=45)
+    #: Lines of one direction pair this close to each other belong to one block. It is a
+    #: distance, not a multiple of the line spacing, because spacing is measured within the blocks
+    #: it forms: a survey flown with lines further apart than this needs a larger value, or each
+    #: of its lines becomes a block of its own.
+    block_join_distance_m: float = Field(default=200.0, gt=0)
+    #: A crossover compares the mean of the accepted records within this many records either side
+    #: of the crossing on each line, and needs at least ``crossover_min_records`` on each side.
+    crossover_half_window_records: int = Field(default=5, ge=0)
+    crossover_min_records: int = Field(default=3, ge=1)
+    #: Flight offsets are applied only when offsets fitted without each of this many folds of
+    #: crossovers lower the held-out misfit, pooled over the folds. A block is accepted when its misfit after levelling
+    #: is within this factor of its crossovers' RMS uncertainty (counting and spatial).
+    levelling_folds: int = Field(default=5, ge=2)
+    levelling_tolerance_factor: float = Field(default=3.0, gt=0)
+    #: The lag test tries lags within this many seconds either side of none, in these steps, on
+    #: neighbouring lines flown in opposite directions that overlap by at least this length.
+    lag_test_range_s: float = Field(default=4.0, gt=0)
+    lag_test_step_s: float = Field(default=0.1, gt=0)
+    lag_test_min_overlap_m: float = Field(default=200.0, gt=0)
     #: Activity per unit concentration: IAEA-TECDOC-1363 (313/12.35/4.06) or mDOS (316/12.4/4.07).
     unit_factors: Literal["iaea_tecdoc_1363", "mdos"] = "iaea_tecdoc_1363"
 

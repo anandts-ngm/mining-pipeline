@@ -124,6 +124,7 @@ def test_a_line_flown_at_the_reference_clearance_is_accepted_and_converted(tmp_p
         np.full(8, 12.0), rel=2e-3
     )
     assert out.accepted.tolist() == [False] + [True] * 8 + [False]
+    assert out.heading_deg.iloc[1:-1].to_numpy() == pytest.approx(np.zeros(8), abs=0.5)
     assert out.k_pct.iloc[1:-1].to_numpy() == pytest.approx(np.full(8, 500.0 / 313))
     assert out.eth_ppm.iloc[1:-1].to_numpy() == pytest.approx(np.full(8, 45.0 / 4.06))
 
@@ -238,7 +239,7 @@ def test_processing_flags_converts_and_prepares_log_levelling():
     assert states["radon background"] == "not possible"
     assert states["stripping"] == "not applicable"
     assert states["height"] == "applied"
-    assert states["levelling"] == "prepared, not applied"
+    assert states["levelling"] == "not yet assessed"
     # Declared STP coefficients are scaled to the survey's air density, here 815 hPa and 25 degC.
     to_run = height.air_density(815.0, 25.0) / height.STP_DENSITY
     k, th = processed.responses["k40"], processed.responses["th232"]

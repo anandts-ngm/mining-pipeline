@@ -1,9 +1,10 @@
 """Process a gamma-ray spectrometry campaign: ingest, recover the onboard analysis, correct each record.
 
 This workflow only orchestrates. Decoding, normalization, the operator fit, record placement,
-quality control, height normalisation and unit conversion live in ``core/radiometrics``; this
-module copies each normalized recording into the run with its scientific contract, writes the
-campaign inventory and the operator report, and hands the processed records to ``products``.
+quality control, height normalisation, unit conversion, survey lines and flight levelling live in
+``core/radiometrics``; this module copies each normalized recording into the run with its
+scientific contract, writes the campaign inventory and the operator report, and hands the
+processed records, lines and crossovers to ``products``.
 """
 
 from __future__ import annotations
@@ -16,18 +17,28 @@ import pandas as pd
 import shapely
 from pyproj import Transformer
 
+from mining_pipeline.core import survey_lines
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.radiometrics import corrections, fsa_operator, normalization, records
+from mining_pipeline.core.radiometrics import (
+    corrections,
+    fsa_operator,
+    lag,
+    levelling,
+    normalization,
+    records,
+)
 from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
-from mining_pipeline.products.radiometrics import write_records
-from mining_pipeline.strict_json import dump_json
+from mining_pipeline.core.radiometrics.lines import survey_lines_of
+from mining_pipeline.products.radiometrics import write_lines, write_records
+from mining_pipeline.strict_json import dump_json, finite_or_none
 
 LIMITATIONS = (
     "Onboard activity concentrations come from the instrument's encrypted calibration file; the "
     "unit's calibration report is not held, so absolute values are unverified.",
     "Height normalisation is relative: values are brought to the reference clearance with a "
     "response measured in the survey. No background, cosmic, radon or terrain correction is applied.",
-    "Lines are not yet derived, so nothing is levelled or gridded.",
+    "Flights are levelled only against the flights their crossovers connect; levels between "
+    "flights no crossover connects, and so mostly between days, are as flown. Nothing is gridded yet.",
     "The recovered operator reproduces the onboard analysis; it does not validate it.",
 )
 
@@ -243,22 +254,74 @@ def process_campaign(
     )
     table.insert(2, "segment", table.recording.map(segment_of))
     processed = corrections.process(table, settings)
-    write_records(output_dir, data_prefix, processed.records, target_epsg)
+    survey, line_of = survey_lines_of(processed.records, settings, target_epsg)
+    on_lines = processed.records.assign(line_id=line_of)
+    on_lines["line_role"] = on_lines.line_id.map(
+        dict(zip(survey.line_id, survey.line_role, strict=True))
+    )
+    on_lines["block_id"] = on_lines.line_id.map(
+        dict(zip(survey.line_id, survey.block_id, strict=True))
+    )
+    crossovers = levelling.crossover_values(on_lines, survey, settings)
+    report = levelling.level(crossovers, survey, settings)
+    report["common_factor"] = levelling.common_factor(
+        report, crossovers, on_lines, permutations=settings.bootstrap_samples, seed=settings.seed
+    )
+    timing = lag.lag_test(on_lines, survey, settings)
+    write_records(output_dir, data_prefix, levelling.apply(on_lines, report, survey), target_epsg)
+    write_lines(output_dir, data_prefix, survey, crossovers, target_epsg)
+    replaced = {
+        "levelling": levelling.ledger_entry(report, settings),
+        "timing and lag": lag.ledger_entry(timing, settings),
+    }
+    ledger = [replaced.get(item["step"], item) for item in processed.ledger]
+    line_summary = {
+        "lines": len(survey),
+        "records_on_lines": int(line_of.notna().sum()),
+        "accepted_on_lines": int((on_lines.accepted & line_of.notna()).sum()),
+        "blocks": {
+            str(block): {
+                str(role): {"lines": len(part), "length_km": float(part.length_m.sum() / 1000)}
+                for role, part in group.groupby("line_role")
+            }
+            for block, group in survey.groupby("block_id")
+        },
+        "measured_line_spacing_m": survey_lines.measured_line_spacing(survey)
+        if len(survey)
+        else {},
+        "crossovers": {
+            str(kind): int(count) for kind, count in crossovers.kind.value_counts().items()
+        },
+    }
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Corrections.json",
         dump_json(
-            {
-                "ledger": list(processed.ledger),
-                "height_response": {
-                    name: item.as_dict() for name, item in processed.responses.items()
-                },
-                "records": processed.summary,
-            }
+            finite_or_none(
+                {
+                    "ledger": ledger,
+                    "height_response": {
+                        name: item.as_dict() for name, item in processed.responses.items()
+                    },
+                    "records": processed.summary,
+                }
+            )
         ).encode("utf8"),
     )
+    atomic_bytes(
+        output_dir / f"{data_prefix}_Phase11_Radiometric_Levelling.json",
+        dump_json(finite_or_none({"lines": line_summary, "lag_test": timing, **report})).encode(
+            "utf8"
+        ),
+    )
     summary["records"] = processed.summary
+    summary["lines"] = line_summary
+    summary["lag_test"] = timing.get("all_blocks")
+    summary["levelling"] = {
+        name: {"applied": entry.get("applied"), "verdict": entry.get("verdict")}
+        for name, entry in report["quantities"].items()
+    }
     atomic_bytes(
         output_dir / f"{data_prefix}_Phase11_Radiometric_Ingest.json",
-        dump_json(summary).encode("utf8"),
+        dump_json(finite_or_none(summary)).encode("utf8"),
     )
     return summary
