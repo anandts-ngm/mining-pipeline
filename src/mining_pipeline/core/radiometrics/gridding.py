@@ -19,22 +19,27 @@ Each cell carries these uncertainties beside the estimate:
   records of a flight and correlated between flights that were levelled together (the levelling
   report's offset covariance). A record kept at its level as flown, or every record of a
   quantity that is not levelled, carries a level error of its flight's own, with the spread of
-  flight levels: omega where the quantity is levelled, the upper end of omega's 95% interval
-  where it is not (its estimate can be zero without the levels being known). Where flight levels
-  cannot be identified the layer is missing, with the reason;
+  flight levels (``as_flown_spread``): omega's estimate, or the upper end of its 68% interval
+  (about one sigma) where the estimate is zero, the same basis for every quantity. Where flight
+  levels cannot be identified the layer is missing, with the reason;
 - ``floor_sigma``: the counting-sigma floor, shared by every record, carried through the weights;
 - ``total_sigma``: the root of the sum of the squares of ``kriging_sigma``, ``level_sigma`` and
-  ``floor_sigma``, which are separate errors.
+  ``floor_sigma``, which are separate errors; missing where ``level_sigma`` is. It is cautious: the
+  variogram of values that are partly unlevelled already holds some of the level variance, and
+  the level sigma adds it again. Leaving lines out measures how cautious
+  (``rms_error_over_total_sigma``).
 The height coefficient's uncertainty and the calibration's are common to the whole survey and
 stay in the corrections ledger, not in the grids.
 
 A block's cells reach as far from its lines as each line's blanking distance
 (``survey_lines.assign_blanking``) and no further than the licence boundary. Where the reaches of
-blocks overlap, a cell belongs to the block with the nearest line, one choice for every
-quantity, so a ratio of two grids never mixes blocks. Each block's grid is judged by leaving one
-line out at a time (``geostatistics.cross_validate`` with groups). Dense kriging holds a few
-square matrices of a block's record count, so a block with more than
-``grid_max_block_records`` records is refused with the reason.
+blocks overlap, the block with the smaller measured line spacing, the finer of them, takes the
+whole overlap, one choice for every quantity: the only seam lies at the overlap's edge, and a
+ratio of two grids never mixes blocks. Choosing per cell, by the nearest line, switched block
+along every line and corrugated the grid. Each block's grid is judged by leaving one line out at
+a time (``geostatistics.cross_validate`` with groups). Dense kriging holds a few square matrices
+of a block's record count, so a block with more than ``grid_max_block_records`` records is
+skipped with the reason and the memory it would need, and its reach is left to other blocks.
 """
 
 from __future__ import annotations
@@ -183,21 +188,21 @@ def frame_for(reach: gpd.GeoDataFrame, cell_m: float) -> Frame:
     )
 
 
-def cell_owners(reach: gpd.GeoDataFrame, lines, x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Each cell's block: the one whose reach holds it, the one with the nearest line where reaches overlap."""
+CELL_RULE = (
+    "where block reaches overlap, the block with the smaller measured line spacing takes the "
+    "whole overlap, for every quantity"
+)
+
+
+def cell_owners(reach: gpd.GeoDataFrame, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Each cell's block (``CELL_RULE``): the finer block first, so an overlap has one seam."""
 
     owner = np.full(x.shape, "", dtype=object)
-    nearest = np.full(x.shape, np.inf)
-    for row in reach.itertuples():
-        inside = shapely.contains_xy(row.geometry, x, y)
-        own_lines = shapely.union_all(
-            lines.geometry[lines.block_id.astype(str) == row.block_id].to_numpy()
-        )
-        distance = shapely.distance(own_lines, shapely.points(x[inside], y[inside]))
-        closer = distance < nearest[inside]
-        cells = tuple(index[closer] for index in np.nonzero(inside))
-        nearest[cells] = distance[closer]
-        owner[cells] = row.block_id
+    ordered = reach.assign(order=reach.line_spacing_m.fillna(np.inf)).sort_values(
+        ["order", "block_id"]
+    )
+    for row in ordered.itertuples():
+        owner[shapely.contains_xy(row.geometry, x, y) & (owner == "")] = row.block_id
     return owner
 
 
@@ -235,6 +240,24 @@ def fit_model(xy, values, random_variance, settings: RadiometricSettings, rng):
     }
 
 
+def as_flown_spread(entry: dict) -> tuple[float | None, str]:
+    """The level uncertainty of a flight kept at its level as flown, and its basis.
+
+    Omega's estimate where it is above zero, otherwise the upper end of omega's 68% interval
+    (about one sigma), since the estimate can be zero without the levels being known. The same
+    basis serves a levelled quantity and one that is not levelled. None where flight levels
+    cannot be identified.
+    """
+
+    omega = entry.get("omega")
+    if omega:
+        return float(omega), "omega, the fitted spread of flight levels"
+    interval = entry.get("omega_interval_68") or (None, None)
+    if interval[1] is None:
+        return None, "flight levels not identifiable, so their uncertainty is unknown"
+    return float(interval[1]), "the upper end of omega's 68% interval, omega's estimate being zero"
+
+
 def level_errors(part: pd.DataFrame, quantity: str, column: str, entry: dict):
     """Each record's coefficient on its flight's level error, its group, and the groups' covariance.
 
@@ -248,17 +271,18 @@ def level_errors(part: pd.DataFrame, quantity: str, column: str, entry: dict):
     coefficient = values if entry.get("scale", "log") == "log" else np.ones(len(part))
     flights = part.recording.astype(str).to_numpy()
     applied = bool(entry.get("applied"))
+    spread, spread_basis = as_flown_spread(entry)
+    if spread is None:
+        return spread_basis
     if applied:
-        spread = float(entry["omega"])
         tied = (part[f"level_status_{name}"] == "levelled").to_numpy()
-        basis = "offset covariance of the flights levelled together; omega for levels kept as flown"
+        basis = (
+            "offset covariance of the flights levelled together; levels kept as flown: "
+            + spread_basis
+        )
     else:
-        interval = entry.get("omega_interval_95") or (None, None)
-        if interval[1] is None:
-            return "flight levels not identifiable, so their uncertainty is unknown"
-        spread = float(interval[1])
         tied = np.zeros(len(part), dtype=bool)
-        basis = "not levelled: the upper end of omega's 95% interval, per flight"
+        basis = "not levelled, per flight: " + spread_basis
     groups = np.where(tied, flights, np.char.add(flights.astype(str), "|as flown"))
     labels = sorted(set(groups))
     covariance = pd.DataFrame(0.0, index=labels, columns=labels)
@@ -276,13 +300,23 @@ def level_errors(part: pd.DataFrame, quantity: str, column: str, entry: dict):
     return coefficient, groups, covariance, basis
 
 
-def _validation(xy, values, random_variance, lines_of, model) -> dict:
+def _validation(xy, values, random_variance, lines_of, model, other_sigma) -> dict:
+    """Leave-one-line-out errors against the kriging sigma and against the total sigma.
+
+    ``other_sigma`` is each record's level and floor sigma, which the total adds to the kriging
+    variance of a left-out reading.
+    """
+
     table = geostatistics.cross_validate(
         xy, values, model, groups=lines_of, error_variance=random_variance
     )
     standardised = table.standardised_error.to_numpy(dtype=float)
     error = table.error.to_numpy(dtype=float)
+    total = np.sqrt(table.kriging_variance.to_numpy(dtype=float) + other_sigma**2)
     return {
+        "rms_error_over_total_sigma": survey_lines.rms(error / total)
+        if np.isfinite(total).all()
+        else None,
         "method": "leave one line out",
         "lines": int(len(np.unique(lines_of))),
         "mean_error": float(np.mean(error)),
@@ -290,6 +324,82 @@ def _validation(xy, values, random_variance, lines_of, model) -> dict:
         "rms_error_relative_to_mean": survey_lines.rms(error) / float(np.mean(values)),
         "rms_standardised_error": survey_lines.rms(standardised),
     }
+
+
+def block_agreement(records: pd.DataFrame, lines, settings: RadiometricSettings) -> list[dict]:
+    """How each pair of blocks agrees on the ground they share.
+
+    Each accepted record of one block is paired with the nearest accepted record of the other
+    within ``block_agreement_distance_m``. Per quantity the median ratio of the first block's
+    levelled value to the second's is reported with a 95% bootstrap interval over the first
+    block's lines (records along a line are not independent), and the median difference of
+    their equivalent clearances, since a height-normalisation bias would show as a ratio that
+    follows it. Days flown apart are not tied by crossovers, so this is the only evidence that
+    blocks flown on different days share a level.
+    """
+
+    from scipy.spatial import KDTree
+
+    block_of = dict(zip(lines.line_id, lines.block_id, strict=True))
+    accepted = records[records.accepted.astype(bool) & np.isfinite(records.x)]
+    accepted = accepted.assign(block_id=accepted.line_id.map(block_of)).dropna(subset=["block_id"])
+    names = sorted(accepted.block_id.unique())
+    rng = np.random.default_rng(settings.seed)
+    out = []
+    for index, first in enumerate(names):
+        for second in names[index + 1 :]:
+            a = accepted[accepted.block_id == first]
+            b = accepted[accepted.block_id == second]
+            distance, nearest = KDTree(b[["x", "y"]].to_numpy()).query(
+                a[["x", "y"]].to_numpy(), distance_upper_bound=settings.block_agreement_distance_m
+            )
+            paired = np.isfinite(distance)
+            if paired.sum() < 10:
+                continue
+            pa, pb = a[paired], b.iloc[nearest[paired]]
+            lines_of = pa.line_id.to_numpy()
+            unique = np.unique(lines_of)
+            members = {line: np.flatnonzero(lines_of == line) for line in unique}
+            record = {
+                "blocks": [first, second],
+                "pairs": int(paired.sum()),
+                "lines": len(unique),
+                "median_clearance_difference_m": float(
+                    np.median(
+                        pa.equivalent_clearance_m.to_numpy() - pb.equivalent_clearance_m.to_numpy()
+                    )
+                )
+                if "equivalent_clearance_m" in pa
+                else None,
+                "quantities": {},
+            }
+            for quantity, (column, _unit) in GRIDDED.items():
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    log_ratio = np.log(
+                        pa[column].to_numpy(dtype=float) / pb[column].to_numpy(dtype=float)
+                    )
+                usable = np.isfinite(log_ratio)
+                if usable.sum() < 10:
+                    continue
+                draws = []
+                for _ in range(settings.bootstrap_samples):
+                    pick = np.concatenate(
+                        [members[line] for line in rng.choice(unique, len(unique))]
+                    )
+                    pick = pick[usable[pick]]
+                    if pick.size:
+                        draws.append(float(np.exp(np.median(log_ratio[pick]))))
+                record["quantities"][quantity] = {
+                    "median_ratio": float(np.exp(np.median(log_ratio[usable]))),
+                    "interval_95": [
+                        float(np.percentile(draws, 2.5)),
+                        float(np.percentile(draws, 97.5)),
+                    ]
+                    if draws
+                    else None,
+                }
+            out.append(record)
+    return out
 
 
 def grid(
@@ -306,6 +416,20 @@ def grid(
     """
 
     reach, skipped = coverage(lines, boundary, settings)
+    line_block = dict(zip(lines.line_id, lines.block_id, strict=True))
+    accepted = records[records.accepted.astype(bool)]
+    sizes = accepted.line_id.map(line_block).value_counts()
+    for block_id in list(reach.block_id):
+        count = int(sizes.get(block_id, 0))
+        if count > settings.grid_max_block_records:
+            need = PEAK_BYTES_PER_SQUARED_RECORD * count**2 / 2**30
+            skipped[block_id] = {
+                "gridded": False,
+                "reason": f"{count} records, more than grid_max_block_records "
+                f"({settings.grid_max_block_records}); dense kriging would need about "
+                f"{need:.1f} GiB",
+            }
+    reach = reach[~reach.block_id.isin(skipped)].reset_index(drop=True)
     if reach.empty:
         return Grids(
             Frame(0.0, 0.0, settings.grid_cell_m, 0, 0),
@@ -316,12 +440,11 @@ def grid(
         )
     frame = frame_for(reach, settings.grid_cell_m)
     x, y = frame.centres()
-    owner = cell_owners(reach, lines, x, y)
+    owner = cell_owners(reach, x, y)
     layers = {
         quantity: {name: np.full((frame.rows, frame.columns), np.nan) for name in LAYERS}
         for quantity in GRIDDED
     }
-    line_block = dict(zip(lines.line_id, lines.block_id, strict=True))
     rng = np.random.default_rng(settings.seed)
     blocks: dict[str, dict] = dict(skipped)
     quantities = (levelling or {}).get("quantities", {})
@@ -332,7 +455,7 @@ def grid(
         report: dict = {
             "gridded": True,
             "cells": int(cells.sum()),
-            "cell_rule": "nearest line where blocks overlap",
+            "cell_rule": CELL_RULE,
             "quantities": {},
         }
         for quantity, (column, unit) in GRIDDED.items():
@@ -347,13 +470,6 @@ def grid(
                     "reason": f"{count} usable records, fewer than {settings.grid_min_records}",
                 }
                 continue
-            if count > settings.grid_max_block_records:
-                need = PEAK_BYTES_PER_SQUARED_RECORD * count**2 / 2**30
-                raise ValueError(
-                    f"block {block_id} has {count} records to krige for {quantity}, more than "
-                    f"grid_max_block_records ({settings.grid_max_block_records}); dense kriging "
-                    f"would need about {need:.1f} GiB"
-                )
             kept = part[usable]
             xy = kept[["x", "y"]].to_numpy(dtype=float)
             values, floor = values[usable], floor[usable]
@@ -369,8 +485,13 @@ def grid(
             }
             level = level_errors(kept, quantity, column, quantities.get(LEVELLING[quantity], {}))
             level_basis = level if isinstance(level, str) else level[3]
+            record_level = np.full(len(values), np.nan)
             if not isinstance(level, str):
                 propagate["level"] = level[:3]
+                coefficient, groups, covariance = level[:3]
+                own = np.sqrt(np.diag(covariance.to_numpy(dtype=float)))
+                position = {label: index for index, label in enumerate(covariance.index)}
+                record_level = np.abs(coefficient) * own[[position[group] for group in groups]]
             result = geostatistics.krige(
                 xy,
                 values,
@@ -401,7 +522,12 @@ def grid(
             }
             if settings.grid_validation:
                 entry["validation"] = _validation(
-                    xy, values, random_variance, kept.line_id.to_numpy(), model
+                    xy,
+                    values,
+                    random_variance,
+                    kept.line_id.to_numpy(),
+                    model,
+                    np.sqrt(record_level**2 + floor**2),
                 )
             report["quantities"][quantity] = entry
         blocks[block_id] = report

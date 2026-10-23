@@ -81,7 +81,14 @@ def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
             if entry.get("applied")
             else "not levelled",
             "uncertainty": "total_sigma combines kriging_sigma (which holds the random counting "
-            "error, shown alone as counting_sigma), level_sigma and floor_sigma in quadrature",
+            "error, shown alone as counting_sigma), level_sigma and floor_sigma in quadrature; it "
+            "is cautious (see rms_error_over_total_sigma in the grids report)",
+            "level_sigma_basis": (
+                "offset covariance of the flights levelled together; levels kept as flown: "
+                if entry.get("applied")
+                else "not levelled, per flight: "
+            )
+            + gridding.as_flown_spread(entry)[1],
         }
     tags["eu_ppm"]["qualifier"] = "radon-uncorrected; context only"
     return tags
@@ -333,6 +340,7 @@ def process_campaign(
                         "epsg": target_epsg,
                     },
                     "blocks": grids.blocks,
+                    "block_agreement": gridding.block_agreement(levelled, survey, settings),
                 }
             )
         ).encode("utf8"),

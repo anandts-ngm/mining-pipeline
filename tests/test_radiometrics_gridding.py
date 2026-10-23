@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import shapely
-from shapely.geometry import LineString, box
+from shapely.geometry import box
 
 from mining_pipeline.core import geostatistics
 from mining_pipeline.core.radiometrics import gridding, levelling
@@ -117,16 +117,26 @@ def test_level_errors_follow_the_offset_covariance_and_omega_where_unlevelled():
     assert covariance.loc["A", "B"] == pytest.approx(3e-4)
     assert covariance.loc["C|as flown", "C|as flown"] == pytest.approx(0.03**2)
     assert covariance.loc["A", "C|as flown"] == 0.0
-    unlevelled = {"scale": "additive", "applied": False, "omega_interval_95": [0.0, 0.09]}
+    unlevelled = {
+        "scale": "additive",
+        "applied": False,
+        "omega": 0.0,
+        "omega_interval_68": [0.0, 0.05],
+    }
     eu = part.assign(eu_ppm_levelled=3.0, level_status_eu="not levelled")
     coefficient, groups, covariance, basis = gridding.level_errors(
         eu, "eu_ppm", "eu_ppm_levelled", unlevelled
     )
-    # A quantity that is not levelled carries the upper end of omega's interval, never zero.
+    # Where omega's estimate is zero the upper end of its 68% interval stands in, never zero.
     assert (coefficient == 1.0).all() and set(groups) == {"A|as flown", "B|as flown", "C|as flown"}
-    assert np.diag(covariance.to_numpy()) == pytest.approx(np.full(3, 0.09**2))
-    assert basis.startswith("not levelled")
-    unknown = {"scale": "log", "applied": False, "omega_interval_95": None}
+    assert np.diag(covariance.to_numpy()) == pytest.approx(np.full(3, 0.05**2))
+    assert basis.startswith("not levelled") and "68%" in basis
+    # A quantity that is not levelled but has an estimate uses it, as a levelled one does.
+    _, _, covariance, _ = gridding.level_errors(
+        eu, "eu_ppm", "eu_ppm_levelled", {**unlevelled, "omega": 0.02}
+    )
+    assert np.diag(covariance.to_numpy()) == pytest.approx(np.full(3, 0.02**2))
+    unknown = {"scale": "log", "applied": False, "omega": None, "omega_interval_68": None}
     assert gridding.level_errors(part, "k_pct", "k_pct_levelled", unknown).startswith(
         "flight levels not identifiable"
     )
@@ -148,6 +158,10 @@ def test_levelled_quantities_carry_level_errors_and_are_validated():
     k = block["quantities"]["k_pct"]
     assert k["validation"]["method"] == "leave one line out"
     assert 0.5 < k["validation"]["rms_standardised_error"] < 2.0
+    # The total sigma adds level and floor errors, so its calibration figure is never larger.
+    assert (
+        k["validation"]["rms_error_over_total_sigma"] <= k["validation"]["rms_standardised_error"]
+    )
     assert k["level_sigma_basis"].startswith("offset covariance")
     # The fitted nugget never falls below the random counting variance it holds.
     assert k["model"]["nugget_fitted"] >= k["model"]["mean_random_counting_variance"] * (1 - 1e-9)
@@ -169,21 +183,19 @@ def test_a_nugget_holding_only_counting_noise_leaves_none_for_the_signal():
     assert model.sill > 0.5
 
 
-def test_where_block_reaches_overlap_each_cell_takes_the_block_with_the_nearest_line():
-    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"block_id": ["A", "B"]},
-        geometry=[LineString([(0, 0), (0, 400)]), LineString([(100, 0), (100, 400)])],
-    )
+def test_an_overlap_goes_whole_to_the_finer_block_with_one_seam_per_row():
+    # Block B, flown at 38 m, overlaps block A, flown at 98 m, from 20 to 170 m east.
     reach = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"block_id": ["A", "B"]}, geometry=[box(-70, -70, 70, 470), box(30, -70, 170, 470)]
+        {"block_id": ["A", "B"], "line_spacing_m": [98.0, 38.0]},
+        geometry=[box(-200, -70, 170, 470), box(20, -70, 400, 470)],
     )
-    x, y = np.meshgrid(np.arange(-60.0, 170.0, 20.0), np.arange(10.0, 400.0, 40.0))
+    x, y = np.meshgrid(np.arange(-190.0, 400.0, 20.0), np.arange(10.0, 400.0, 40.0))
 
-    owner = gridding.cell_owners(reach, lines, x, y)
+    owner = gridding.cell_owners(reach, x, y)
 
-    # In the overlap (30-70 m east) a cell goes to the block whose line is nearer.
-    expected = np.where(np.abs(x) <= np.abs(x - 100), "A", "B")
-    assert (owner == expected).all()
+    # The finer block takes the whole overlap, so each row switches block once, at its edge.
+    assert (owner[x >= 30] == "B").all() and (owner[x < 30] == "A").all()
+    assert all(np.count_nonzero(row[1:] != row[:-1]) == 1 for row in owner)
 
 
 def test_the_licence_clips_the_reach_and_a_block_outside_it_is_reported():
@@ -208,17 +220,30 @@ def test_the_licence_clips_the_reach_and_a_block_outside_it_is_reported():
     )
 
 
-def test_a_block_with_too_many_records_is_refused_with_the_memory_it_would_need():
+def test_a_block_with_too_many_records_is_skipped_with_the_memory_it_would_need():
     records, lines, report, _table = _levelled({}, seed=None)
+    sizes = (
+        records[records.accepted]
+        .line_id.map(dict(zip(lines.line_id, lines.block_id, strict=True)))
+        .value_counts()
+    )
+    large, small = sizes.index[0], sizes.index[1]
 
-    with pytest.raises(ValueError, match="grid_max_block_records .* GiB"):
-        gridding.grid(
-            records,
-            lines,
-            None,
-            SETTINGS.model_copy(update={"grid_max_block_records": 100}),
-            report,
-        )
+    grids = gridding.grid(
+        records,
+        lines,
+        None,
+        SETTINGS.model_copy(update={"grid_max_block_records": int(sizes.iloc[1]) + 1}),
+        report,
+    )
+
+    # The large block is skipped with its reason; the small one is still gridded and takes the
+    # ground the large one would have covered.
+    assert grids.blocks[large]["gridded"] is False
+    assert "grid_max_block_records" in grids.blocks[large]["reason"]
+    assert grids.blocks[large]["reason"].endswith("GiB")
+    assert grids.blocks[small]["gridded"] is True
+    assert set(grids.owner[grids.owner != ""]) == {small}
 
 
 def test_a_block_with_too_few_lines_is_reported_not_gridded():
@@ -288,3 +313,17 @@ def test_kriging_of_a_block_matches_the_shared_kriging_directly():
         error_variance=part.k_pct_levelled_sigma_counting.to_numpy() ** 2,
     )
     assert grids.layers["k_pct"]["estimate"][cells] == pytest.approx(direct.estimate)
+
+
+def test_blocks_that_share_ground_are_compared_on_it():
+    records, lines, _report, _table = _levelled({}, seed=3)
+
+    agreement = gridding.block_agreement(records, lines, SETTINGS)
+
+    assert len(agreement) == 1
+    pair = agreement[0]
+    assert pair["blocks"] == ["RAD-B01", "RAD-B02"] and pair["pairs"] >= 10
+    # Without flight levels the two blocks read the same ground alike, within counting noise.
+    k = pair["quantities"]["k_pct"]
+    assert k["interval_95"][0] < 1.0 < k["interval_95"][1]
+    assert abs(k["median_ratio"] - 1) < 0.05

@@ -50,6 +50,8 @@ NOT_LEVELLED = frozenset({"eu"})
 LIKELIHOOD_RATIO_5_PERCENT = 2.705543454095404
 #: 95 % profile-likelihood interval: twice the log-likelihood drop of chi-square(1) at 95 %.
 PROFILE_95 = 3.841458820694124
+#: 68% profile-likelihood interval, about one standard deviation: chi-square(1) at 68.27%.
+PROFILE_68 = 1.0
 
 
 def crossings(records: pd.DataFrame, lines) -> pd.DataFrame:
@@ -302,15 +304,16 @@ class _Likelihood:
         ]
         return min(candidates, key=lambda item: item.negative_log)
 
-    def interval(self, which: str, best: _Fit) -> tuple[float, float | None]:
-        """95 % profile-likelihood interval of ``which``; an upper end the data never reach is None."""
+    def interval(
+        self, which: str, best: _Fit, *, drop: float = PROFILE_95
+    ) -> tuple[float, float | None]:
+        """Profile-likelihood interval of ``which`` where twice the log-likelihood drops by ``drop``
+        (95 % by default); an upper end the data never reach is None."""
 
         value = best.tau if which == "tau" else best.omega
 
         def excess(candidate: float) -> float:
-            return (
-                2.0 * (self.profile(which, candidate).negative_log - best.negative_log) - PROFILE_95
-            )
+            return 2.0 * (self.profile(which, candidate).negative_log - best.negative_log) - drop
 
         low = 0.0
         if value > 0 and excess(0.0) > 0:
@@ -477,11 +480,12 @@ def level(table: pd.DataFrame, lines, settings: RadiometricSettings) -> dict:
             omega = best.omega
             ratio = 2.0 * (likelihood.profile("omega", 0.0).negative_log - best.negative_log)
             omega_interval = likelihood.interval("omega", best)
+            omega_interval_68 = likelihood.interval("omega", best, drop=PROFILE_68)
             held_out = _held_out(usable, unit, settings.levelling_folds, settings.seed)
             offsets, covariance = _offsets(usable, unit, tau, omega)
             errors = _standard_errors(covariance)
         else:
-            omega, ratio, omega_interval = None, None, None
+            omega, ratio, omega_interval, omega_interval_68 = None, None, None, None
             held_out = {"folds": 0, "scored": 0, "misfit_without": None, "misfit_with": None}
             offsets, errors, covariance = {}, {}, {}
         scored_with, scored_without = held_out["misfit_with"], held_out["misfit_without"]
@@ -524,6 +528,7 @@ def level(table: pd.DataFrame, lines, settings: RadiometricSettings) -> dict:
                 "tau_interval_95": likelihood.interval("tau", best),
                 "omega": omega,
                 "omega_interval_95": omega_interval,
+                "omega_interval_68": omega_interval_68,
                 "likelihood_ratio_omega_zero": ratio,
                 "held_out": held_out,
                 "misfit_before": _misfit(usable, unit, tau, {}),

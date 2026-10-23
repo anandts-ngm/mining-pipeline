@@ -121,6 +121,8 @@ class RadiometricSettings(BaseModel):
     variogram_lag_m: float = Field(default=20.0, gt=0)
     variogram_max_distance_m: float = Field(default=600.0, gt=0)
     variogram_max_records: int = Field(default=3000, ge=100)
+    #: Records of two blocks this close are compared to judge whether the blocks share a level.
+    block_agreement_distance_m: float = Field(default=30.0, gt=0)
     #: Judge each block's grid by leaving one line out at a time.
     grid_validation: bool = True
     #: Activity per unit concentration: IAEA-TECDOC-1363 (313/12.35/4.06) or mDOS (316/12.4/4.07).
