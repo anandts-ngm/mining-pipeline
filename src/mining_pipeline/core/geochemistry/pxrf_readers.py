@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT, ppm_per_unit
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
+    from collections.abc import Collection
+
     import pandas as pd
 
 
@@ -845,6 +847,7 @@ def _read_native_element_table(
     sheet_name: str | None = None,
     metadata_columns: dict[str, str] | None = None,
     combined_rows: bool = False,
+    blank_below_detection: Collection[str] = (),
 ) -> VantaExport:
     """Retain an element table whose workbook does not document its concentration scale.
 
@@ -855,9 +858,13 @@ def _read_native_element_table(
     ``reported_unit`` so the conversion is never anonymous. Only element symbols are read;
     oxide columns are compounds and stay out whatever the unit.
 
-    A row is a reading when its ``File #`` is a number. With ``combined_rows`` a row whose
-    ``File #`` is text and which names a sample is kept too: a team's corrected result can
-    stand for several readings and say so there ("302-303 mean").
+    A row is a reading when its ``File #`` is a number. With ``combined_rows`` a row is kept
+    too when its ``File #`` is text naming reading numbers, it names a sample and it carries an
+    element value: a team's corrected result can stand for several readings ("302-303 mean").
+
+    A blank cell is an unreported element unless its element is in ``blank_below_detection``,
+    a caller's declaration that this table writes its non-detects as blanks. Such a cell is
+    then below detection with no recorded limit, and ``censoring_basis`` says it was declared.
     """
 
     import numpy as np
@@ -898,13 +905,17 @@ def _read_native_element_table(
         if frame is None:
             raise PXRFError(f"pXRF workbook {path.name} carries no supported element table")
 
+        absent = sorted(set(blank_below_detection) - set(element_columns))
+        if absent:
+            raise PXRFError(f"{path.name}: blanks are declared below detection for absent {absent}")
         meta = {**_RAW_META, "File #": "reading_number", **(metadata_columns or {})}
         reading = pd.to_numeric(frame["File #"], errors="coerce").notna()
         if combined_rows:
             samples = [name for name, field in meta.items() if field == "sample_code"]
             named = frame.reindex(columns=samples).notna().any(axis=1)
-            worded = frame["File #"].astype("string").str.strip().fillna("").ne("")
-            reading |= worded & named
+            numbers = frame["File #"].astype("string").str.contains(r"\d", regex=True)
+            valued = frame[element_columns].notna().any(axis=1)
+            reading |= numbers.fillna(False).astype(bool) & named & valued
         frame = frame[reading].reset_index(drop=True)
         readings = _base_readings(frame, path, meta)
         if sheet_name is not None:
@@ -921,12 +932,20 @@ def _read_native_element_table(
             raw = frame[element]
             reported = pd.to_numeric(raw, errors="coerce")
             below = raw.astype(str).str.strip().str.match(r"^<")
+            basis = pd.Series(None, index=raw.index, dtype="object")
             if factor is None:
                 concentration, censored, missing = np.nan, False, True
                 unit = "unverified native scale"
             else:
                 missing = reported.isna() & ~below
-                censored = below | (~missing & (reported <= 0.0))
+                non_positive = ~missing & (reported <= 0.0)
+                censored = below | non_positive
+                basis[non_positive] = "reported_non_positive"
+                basis[below] = "reported_below_detection"
+                if element in blank_below_detection:
+                    blank = raw.astype("string").str.strip().fillna("").eq("")
+                    censored, missing = censored | blank, missing & ~blank
+                    basis[blank] = "declared_blank"
                 concentration = (reported * factor).where(~censored & ~missing)
                 unit = native_unit
             tidy.append(
@@ -948,6 +967,7 @@ def _read_native_element_table(
                         if factor is not None
                         else "unrecorded",
                         "detection_limit_basis": "unrecorded",
+                        "censoring_basis": basis,
                         **_cell_origin(frame, element),
                     }
                 )

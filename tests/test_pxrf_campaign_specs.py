@@ -47,16 +47,15 @@ def test_every_population_a_specification_names_exists(path):
         assert population in {p.id for p in campaign.populations}, (path.name, population)
 
 
-def test_the_nergui_undur_bruker_areas_are_populations_of_one_calibration_each():
-    spec = CampaignSpec.model_validate(load_json(CONFIG / "pxrf" / "nergui_undur.json"))
-    populations = {population.id: population for population in spec.populations}
-    sant = [populations["sant_geoexploration"], populations["sant_geomining"]]
-    assert [p.sources[0].select for p in sant] == [
-        {"application": ("GeoExploration",)},
-        {"application": ("GeoMining",)},
-    ]
-    # Calibration bias is judged per instrument, so the GeoMining calibration is its own.
-    assert [p.sources[0].instrument for p in sant] == ["Bruker", "Bruker GeoMining"]
-    urtiin = populations["urtiin_gol"].sources[0]
-    assert urtiin.path.name == "NU26_XRF_Urtiin_gol_QAQC_FIX_20260813.xlsx"
-    assert (urtiin.sheet, urtiin.measurement_sheet) == ("Нэгдсэн_хүснэгт", "Бүх_хэмжилт_raw")
+@pytest.mark.parametrize("path", CAMPAIGNS, ids=[path.stem for path in CAMPAIGNS])
+def test_each_calibration_split_off_a_sheet_is_judged_as_its_own_instrument(path):
+    # CRM bias is measured and applied per instrument label, so two calibrations of one sheet
+    # under one label would be judged by each other's reference readings.
+    spec = CampaignSpec.model_validate(load_json(path))
+    labels: dict[tuple, list[str | None]] = {}
+    for population in spec.populations:
+        for source in population.sources:
+            if (group := source.selection_group()) is not None:
+                labels.setdefault(group, []).append(source.instrument)
+    for group, named in labels.items():
+        assert len(set(named)) == len(named), (group, named)

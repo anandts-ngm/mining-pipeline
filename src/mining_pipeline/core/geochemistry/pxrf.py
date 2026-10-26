@@ -189,6 +189,8 @@ def read_native_element_table(
     sheet_name: str | None = None,
     metadata_columns: dict[str, str] | None = None,
     measurement_sheet: str | None = None,
+    blank_below_detection: tuple[str, ...] = (),
+    unmatched_readings: dict[str, str] | None = None,
     cache_root: Path | None = None,
 ) -> VantaExport:
     from mining_pipeline.core.geochemistry.normalization import normalize_pxrf
@@ -201,6 +203,8 @@ def read_native_element_table(
         metadata_columns=metadata_columns,
         native_table=True,
         measurement_sheet=measurement_sheet,
+        blank_below_detection=blank_below_detection,
+        unmatched_readings=unmatched_readings,
         cache_root=cache_root,
     )
     return _normalized_export(Path(path), data)

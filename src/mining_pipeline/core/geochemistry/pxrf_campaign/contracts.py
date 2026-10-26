@@ -29,6 +29,11 @@ class Source(Contract):
     # The workbook's sheet of every instrument reading, which completes the located ``sheet``
     # with each reading's calibration and its non-detects (core/geochemistry/bruker_workbook.py).
     measurement_sheet: str | None = None
+    # Results, by sample, whose reading is not on the measurement sheet, each with the reason.
+    unmatched_readings: dict[str, str] = Field(default_factory=dict)
+    # Elements whose blank cells this table writes for a non-detect, with the evidence.
+    blank_below_detection: tuple[str, ...] = ()
+    blank_basis: str | None = None
     metadata_columns: dict[str, str] = Field(default_factory=dict)
     native_unit: str | None = None
     projected_epsg: int | None = None
@@ -38,9 +43,12 @@ class Source(Contract):
     crosswalk_status_column: str | None = None
     duplicate_status: str = "DUPLICATE_PARENT"
     # Only the readings whose field takes one of the listed values, such as one calibration of
-    # an instrument whose readings are not comparable with its other calibration's.
+    # an instrument whose readings are not comparable with its other calibration's. Sources
+    # selecting on the same field of the same sheet must between them take every reading once,
+    # except those declared, by sample, in ``unselected_readings`` with the reason.
     select: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     select_basis: str | None = None
+    unselected_readings: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def explicit_units(self) -> Self:
@@ -50,13 +58,26 @@ class Source(Contract):
             raise ValueError("metadata column overrides require an explicit native-table sheet")
         if self.measurement_sheet and not self.sheet:
             raise ValueError("a measurement sheet completes an explicit native-table sheet")
+        if self.unmatched_readings and not self.measurement_sheet:
+            raise ValueError("unmatched readings are declared against a measurement sheet")
+        if self.blank_below_detection and not (self.sheet and self.blank_basis):
+            raise ValueError("blanks below detection need a native-table sheet and their basis")
         if self.crosswalk_status_column and not self.crosswalk_column:
             raise ValueError("a crosswalk status needs a target sample column")
-        if any(not values for values in self.select.values()):
-            raise ValueError("a selected field needs at least one accepted value")
+        if len(self.select) > 1 or any(not values for values in self.select.values()):
+            raise ValueError("a selection names one field and at least one accepted value")
         if self.select and not self.select_basis:
             raise ValueError("a reading selection needs its source basis")
+        if self.unselected_readings and not self.select:
+            raise ValueError("unselected readings are declared against a selection")
         return self
+
+    def selection_group(self) -> tuple[Path, str | None, str | None, str] | None:
+        """What a selection divides: one field of one table. Sources sharing it partition it."""
+
+        if not self.select:
+            return None
+        return (self.path, self.sheet, self.measurement_sheet, next(iter(self.select)))
 
 
 class Population(Contract):
@@ -105,6 +126,17 @@ class CampaignSpec(Contract):
             raise ValueError("population IDs must be unique")
         if self.duplicate_investigate_pct < self.duplicate_good_pct:
             raise ValueError("duplicate investigation tolerance must exceed the good tolerance")
+        taken: dict[tuple, set[str]] = {}
+        for population in self.populations:
+            for source in population.sources:
+                group = source.selection_group()
+                if group is None:
+                    continue
+                values = set(next(iter(source.select.values())))
+                overlap = taken.setdefault(group, set()) & values
+                if overlap:
+                    raise ValueError(f"two sources select {sorted(overlap)} from {group[0].name}")
+                taken[group] |= values
         return self
 
 
