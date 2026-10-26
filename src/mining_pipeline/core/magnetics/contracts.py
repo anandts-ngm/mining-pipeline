@@ -165,6 +165,11 @@ class CampaignSettings:
     inversion_validation_batch_size: int = 256
     inversion_regularization_scale: float = 1.0
     inversion_sensitivity_ensemble: bool = False
+    #: Write each 3-D scope's models (with their depth of investigation and any ensemble members),
+    #: data residuals and metadata, and draw nothing from them: no body shells or their meshes,
+    #: no voxel package or depth slices, no 3-D scene and no body figures. The models are all
+    #: ``drilling.calculate`` reads; the renderings are what a reader inspects.
+    inversion_models_only: bool = False
     #: Invert in square tiles of readings, each against its own coarsened copy of the global
     #: mesh, so the dense kernels fit in memory (see ``tiling.py``). ``None`` keeps one global
     #: operator over every reading.
@@ -267,7 +272,7 @@ class CampaignSettings:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
                 raise MagneticCampaignError(f"{name} must be a positive integer")
-        for name in ("microlevel_untied_lines", "microlevel_all_lines"):
+        for name in ("microlevel_untied_lines", "microlevel_all_lines", "inversion_models_only"):
             if not isinstance(getattr(self, name), bool):
                 raise MagneticCampaignError(f"{name} must be boolean")
         if (

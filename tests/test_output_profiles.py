@@ -72,6 +72,43 @@ def test_essential_models_skip_display_exports_and_preserve_support(tmp_path, mo
     assert captured["doi_threshold"] == 0.2
 
 
+def test_models_only_renders_nothing_even_in_the_technical_profile(tmp_path, monkeypatch):
+    from mining_pipeline.core.magnetics import bodies
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("a model rendering ran with inversion_models_only")
+
+    for owner, name in (
+        (magnetic_inversion, "_write_depth_slices"),
+        (magnetic_inversion, "_write_voxel_geopackage"),
+        (bodies, "write_scope_bodies"),
+    ):
+        monkeypatch.setattr(owner, name, forbidden)
+    scalar = np.array([0.01, 0.02])
+    mesh = SimpleNamespace(
+        cell_centers=np.array([[0.0, 0.0, -10.0], [20.0, 0.0, -10.0]]),
+        h_gridded=np.full((2, 3), 20.0),
+    )
+    result = magnetic_inversion._write_qgis_products(
+        mesh,
+        np.ones(2, bool),
+        scalar,
+        scalar,
+        np.column_stack((scalar, scalar, scalar)),
+        scalar,
+        None,
+        box(-10, -10, 30, 10),
+        tmp_path,
+        "synthetic",
+        100.0,
+        CampaignSettings(target_epsg=32649, output_profile="technical", inversion_models_only=True),
+        None,
+        {},
+    )
+    assert result == ()
+    assert not list(tmp_path.iterdir())
+
+
 def test_essential_magnetic_project_uses_original_fields_and_measured_paths(tmp_path, monkeypatch):
     import pandas as pd
 

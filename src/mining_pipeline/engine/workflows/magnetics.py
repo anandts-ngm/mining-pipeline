@@ -635,6 +635,8 @@ def process_campaign(
             if value != "FIT_TARGET_REACHED":
                 state.gaps.append(f"Inversion {key.removesuffix('_fit_status')}: {value}.")
         state.advance(CampaignStage.INVERSION_READY)
+        if settings.inversion_models_only:
+            state.gaps.append(MODELS_ONLY_NOTE)
         body_records = bodies.load_bodies(output_dir / "inversion")
         if body_records:
             airborne_extent = magnetic_maps.grid_extent(grids["residual_tmi"].shape, transform)
@@ -828,6 +830,7 @@ def process_campaign(
         cutoff_percentile=settings.voxel_min_sensitivity_percentile,
         qualifications=state.gaps,
         drill_holes=drill_holes,
+        body_pages=not settings.inversion_models_only,
     )
     picks_csv = magnetic_maps.write_anomaly_csv(output_dir, data_prefix, picks)
     sheets = _write_map_sheets(
@@ -1202,6 +1205,8 @@ def _process_ground_only_campaign(
             state.metrics.update(inversion_metrics)
             state.checks["inversion_completed"] = True
             state.advance(CampaignStage.INVERSION_READY)
+            if settings.inversion_models_only:
+                state.gaps.append(MODELS_ONLY_NOTE)
             body_records = bodies.load_bodies(output_dir / "inversion")
             if body_records:
                 walked_grid = ground_campaign.grids["residual_tmi"]
@@ -1336,6 +1341,7 @@ def _process_ground_only_campaign(
         cutoff_percentile=settings.voxel_min_sensitivity_percentile,
         qualifications=state.gaps,
         drill_holes=drill_holes,
+        body_pages=not settings.inversion_models_only,
     )
     picks_csv = magnetic_maps.write_anomaly_csv(output_dir, data_prefix, picks)
     sheets = _write_map_sheets(
@@ -1386,6 +1392,13 @@ def _process_ground_only_campaign(
         production_line_count=len(lines),
     )
 
+
+#: The data gap a run with ``inversion_models_only`` records once its inversions are written.
+MODELS_ONLY_NOTE = (
+    "3-D models only (inversion_models_only): the inversion models are written with their depth "
+    "of investigation, and no bodies, body meshes, voxels, depth slices, 3-D scene or body "
+    "figures were drawn from them."
+)
 
 #: What the merged derivative sheets carry beside the field's own caveats.
 MERGED_FILL_NOTE = (
