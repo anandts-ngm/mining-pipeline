@@ -23,9 +23,10 @@ from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.logged_holes import favour
 from mining_pipeline.core.drilling.positions import map_offset_draws, position_draws
 from mining_pipeline.core.interpretation.target_model import SourceModel, grid_cell_index
-from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+from mining_pipeline.core.interpretation.volume_stack import BeliefLayer, VoxelGrid
 
 __all__ = [
+    "MAGNETIC_HYPOTHESES",
     "GradeEvidence",
     "calibrated_sources",
     "downhole_favour",
@@ -33,6 +34,7 @@ __all__ = [
     "fixed_sources",
     "geology_source",
     "grade_evidence",
+    "magnetic_hypothesis_prior",
     "merged_source",
     "outcome_intervals",
     "outcome_known",
@@ -127,6 +129,34 @@ def calibrated_sources(
         fits.append(fit)
         out.append(rescaled_source(source, fit.fitted, declared=declared))
     return out, fits
+
+
+#: The readings of the magnetic field a specification weighs (``hypothesis_prior``): the
+#: target is magnetite-bearing (``direct``), it lies in a magnetite-destructive halo beside a
+#: magnetic high (``halo``), or it is sulphide with no magnetic expression (``non_magnetic``),
+#: so that the field says nothing about it either way.
+MAGNETIC_HYPOTHESES = ("direct", "halo", "non_magnetic")
+
+
+def magnetic_hypothesis_prior(declared: dict[str, Any]) -> dict[str, float]:
+    """The declared prior of every magnetic reading, ``non_magnetic`` 0 where undeclared."""
+
+    unknown = set(declared) - set(MAGNETIC_HYPOTHESES)
+    if unknown:
+        raise ValueError(
+            f"targets.sources.magnetics.hypothesis_prior names {sorted(unknown)}; "
+            f"the readings are {MAGNETIC_HYPOTHESES}"
+        )
+    prior = {
+        "direct": float(declared["direct"]),
+        "halo": float(declared["halo"]),
+        "non_magnetic": float(declared.get("non_magnetic", 0.0)),
+    }
+    if any(not math.isfinite(share) or share < 0 for share in prior.values()):
+        raise ValueError(f"magnetic hypothesis priors must be finite and nonnegative: {prior}")
+    if not math.isclose(sum(prior.values()), 1.0, abs_tol=1e-9):
+        raise ValueError(f"magnetic hypothesis priors must sum to one: {prior}")
+    return prior
 
 
 def merged_source(name, parts) -> SourceModel:
@@ -306,23 +336,28 @@ def fixed_sources(
             reliability=float(mag_spec["reliability"]),
             width_fraction=1.0,
         )
-        sources.append(
-            merged_source(
-                "magnetics",
-                [
-                    (
-                        direct,
-                        float(mag_spec["hypothesis_prior"]["direct"]),
-                        "magnetite-bearing core",
+        prior = magnetic_hypothesis_prior(mag_spec["hypothesis_prior"])
+        parts = [
+            (direct, prior["direct"], "magnetite-bearing core"),
+            (halo, prior["halo"], "magnetite-destructive halo"),
+        ]
+        # Left out at a zero prior, so a specification that declares no such reading builds
+        # exactly the source it built before the reading existed.
+        if prior["non_magnetic"] > 0:
+            silent = np.zeros(grid.count)
+            parts.append(
+                (
+                    SourceModel(
+                        "magnetics",
+                        [BeliefLayer("non-magnetic", "magnetics", "volume", silent, silent)],
+                        np.ones(1),
+                        ["non-magnetic"],
                     ),
-                    (
-                        halo,
-                        float(mag_spec["hypothesis_prior"]["halo"]),
-                        "magnetite-destructive halo",
-                    ),
-                ],
+                    prior["non_magnetic"],
+                    "sulphides with no magnetic expression",
+                )
             )
-        )
+        sources.append(merged_source("magnetics", parts))
     estimated = surface["results"]
     if estimated:
         surface_spec = sources_spec["surface"]

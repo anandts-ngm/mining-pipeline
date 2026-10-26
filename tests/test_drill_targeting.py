@@ -272,6 +272,168 @@ def test_missing_inputs_stop_the_calculation_before_it_starts(tmp_path):
         source_paths(spec, tmp_path)
 
 
+def test_a_section_binds_the_readings_that_place_its_electrodes(tmp_path):
+    (tmp_path / "L1_Model_v01.parquet").touch()
+    (tmp_path / "L1_Metadata_v01.json").touch()
+    spec = {
+        "terrain": str(tmp_path / "absent.tif"),
+        "grid": {"extent": str(tmp_path / "area.gpkg")},
+        "holes": {
+            "historical": {
+                "register_workbook": str(tmp_path / "register.xlsx"),
+                "map_positions": [],
+                "field_controls": {"path": str(tmp_path / "controls.gpkg")},
+            }
+        },
+        "geology": {"map": {"path": str(tmp_path / "map.gpkg")}},
+        "geophysics": {"ip": {"section_models": [str(tmp_path / "*_Model_v01.parquet")]}},
+    }
+    with pytest.raises(FileNotFoundError, match="L1_Data_v01.parquet"):
+        source_paths(spec, tmp_path)
+
+
+def _chargeability(along, elevation):
+    return along / 10.0 - elevation / 100.0
+
+
+def _section_with_padding(tmp_path):
+    """One line of 10 m cells from 5 to 95 m along, measured by electrodes from 20 to 80 m.
+
+    Chargeability rises along the line and with depth (:func:`_chargeability`). Member 01 records
+    its bounds, member 02 none. The deep cell at 35 m sits at the 500 mV/V chargeability ceiling,
+    the padding cell at 95 m is the next most chargeable, the cell at 45 m lies at the
+    resistivity floor, and the deep cell at 65 m reads zero chargeability.
+    """
+
+    import math
+
+    from mining_pipeline.core.interpretation.geophysical_members import ip_section_members
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+    along, elevation = (
+        grid.ravel() for grid in np.meshgrid(np.arange(5.0, 100.0, 10.0), [-15.0, -5.0])
+    )
+    chargeability = _chargeability(along, elevation)
+    resistivity = np.full(along.size, 100.0)
+    chargeability[(along == 95.0) & (elevation == -5.0)] = 50.0
+    at_floor = (along == 45.0) & (elevation == -5.0)
+    chargeability[at_floor], resistivity[at_floor] = 40.0, 0.1
+    chargeability[(along == 65.0) & (elevation == -15.0)] = 0.0
+    chargeability[(along == 35.0) & (elevation == -15.0)] = 500.0
+    cells = pd.DataFrame(
+        {
+            "line_id": "L1",
+            "along_m": along,
+            "easting": along,
+            "northing": 5.0,
+            "elevation_m": elevation,
+            "cell_m": 10.0,
+            "in_core": True,
+            "doi_ip_index": 0.1,
+            "doi_dc_index": 0.1,
+            **{
+                f"{name}_member_{number:02d}": values
+                for number in (1, 2)
+                for name, values in (
+                    ("chargeability_mv_v", chargeability),
+                    ("resistivity_ohm_m", resistivity),
+                )
+            },
+        }
+    )
+    cells.to_parquet(tmp_path / "L1_Model_v01.parquet")
+    pd.DataFrame(
+        {
+            "x_a": [20.0, 50.0, 80.0],
+            "x_m": [50.0, 80.0, 90.0],
+            "x_b": 99999.99,
+            "x_n": 99999.99,
+            "remote_b": True,
+            "remote_n": True,
+            # The reading that reaches 90 m carries no chargeability.
+            "use_ip": [True, True, False],
+        }
+    ).to_parquet(tmp_path / "L1_Data_v01.parquet")
+    bounded = {
+        "dc_fit": {"bounds": [math.log(1e-5), math.log(10.0)]},
+        "ip_fit": {"bounds": [0.0, 0.5]},
+    }
+    members = [
+        {"accepted": True, "member_field_suffix": "member_01", **bounded},
+        {"accepted": True, "member_field_suffix": "member_02"},
+    ]
+    (tmp_path / "L1_Metadata_v01.json").write_text(
+        json.dumps(
+            {
+                "dc": {"status": "FIT_TARGET_REACHED"},
+                "ip": {"status": "FIT_TARGET_REACHED"},
+                "sensitivity_ensemble": {"members": members},
+            }
+        ),
+        encoding="utf-8",
+    )
+    notes: list[str] = []
+    grid = VoxelGrid(origin=(0.0, 0.0, -20.0), cell=10.0, shape=(10, 1, 2))
+    found = ip_section_members(
+        {
+            "section_models": ["*_Model_v01.parquet"],
+            "lateral_support_m": 20.0,
+            "doi_threshold": 0.4,
+            "member_doi": "base_judged",
+        },
+        grid,
+        np.zeros((10, 1)),
+        resolve=lambda pattern: tmp_path / pattern,
+        notes=notes,
+    )
+    return found, notes
+
+
+def test_a_section_cell_beyond_the_electrodes_or_at_a_chosen_limit_is_unknown(tmp_path):
+    from scipy.stats import rankdata
+
+    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+    found, notes = _section_with_padding(tmp_path)
+    bounded, unbounded = found["members"]
+    centres = cell_centres(VoxelGrid(origin=(0.0, 0.0, -20.0), cell=10.0, shape=(10, 1, 2)))
+    along, elevation = centres[:, 0], centres[:, 2]
+    spanned = (along >= 20.0) & (along <= 80.0)
+    at_floor = (along == 45.0) & (elevation == -5.0)
+    at_ceiling = (along == 35.0) & (elevation == -15.0)
+    uncharged = (along == 65.0) & (elevation == -15.0)
+    # Past the electrodes nothing supports or opposes, however chargeable.
+    assert not bounded.supported[~spanned].any()
+    assert not unbounded.supported[~spanned].any()
+    # A member that records its bounds loses its cells held at the resistivity floor and the
+    # chargeability ceiling; one that records none keeps them.
+    assert not bounded.supported[at_floor | at_ceiling].any()
+    assert unbounded.supported[at_floor | at_ceiling].all()
+    # Every other measured cell supports as before, ranked by chargeability among the cells
+    # left, so the deep cell at 75 m now ranks highest. Zero chargeability is the physical
+    # floor, not a chosen limit: that cell stays, ranked lowest, and still counts against.
+    kept = spanned & ~at_floor & ~at_ceiling
+    assert bounded.supported[kept].all()
+    expected = np.where(uncharged, 0.0, _chargeability(along, elevation))
+    assert bounded.values[kept] == pytest.approx(rankdata(expected[kept]) / kept.sum())
+    assert bounded.values[(along == 75.0) & (elevation == -15.0)] == pytest.approx(1.0)
+    assert bounded.values[uncharged] == pytest.approx(1.0 / kept.sum())
+    (line,) = found["lines"]
+    assert line["electrode_span_m"] == [20.0, 80.0]
+    assert line["members_without_recorded_bounds"] == ["member_02"]
+    assert line["doi_admitted_section_cells_per_member"] == [20, 20]
+    assert line["unknown_section_cells_per_member"] == {
+        "outside_electrode_span": [8, 8],
+        "at_resistivity_bound": [1, 0],
+        "at_chargeability_bound": [1, 0],
+    }
+    assert line["supported_section_cells_per_member"] == [10, 12]
+    assert any("20 to 80 m along" in note and "8/8 lie outside" in note for note in notes)
+    assert any("member_02 record no inversion bounds" in note for note in notes)
+    assert any("zero chargeability stays evidence" in note for note in notes)
+
+
 def test_a_specification_without_surface_sampling_records_the_surface_as_unknown(tmp_path):
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
     from mining_pipeline.engine.workflows.drill_targeting import (

@@ -545,7 +545,8 @@ def _ip_members(tmp_path, base_dc_index=0.1, **declared):
 
     The base model's reference pair calls every cell constrained for chargeability, and for
     conductivity unless ``base_dc_index`` says otherwise; member 1's own sensitivity DOI calls
-    none of the section constrained for IP, and member 2 has no DOI of its own.
+    none of the section constrained for IP, and member 2 has no DOI of its own. Neither member
+    records its inversion bounds.
     """
 
     import pandas as pd
@@ -574,6 +575,18 @@ def _ip_members(tmp_path, base_dc_index=0.1, **declared):
         }
     )
     cells.to_parquet(tmp_path / "L1_Model_v01.parquet")
+    # Pole-pole readings with electrodes at both ends of the section, so it is all measured.
+    pd.DataFrame(
+        {
+            "x_a": [0.0, 20.0],
+            "x_m": [20.0, 40.0],
+            "x_b": 99999.99,
+            "x_n": 99999.99,
+            "remote_b": True,
+            "remote_n": True,
+            "use_ip": True,
+        }
+    ).to_parquet(tmp_path / "L1_Data_v01.parquet")
     members = [{"accepted": True, "member_field_suffix": f"member_{n:02d}"} for n in (1, 2)]
     (tmp_path / "L1_Metadata_v01.json").write_text(
         json.dumps(

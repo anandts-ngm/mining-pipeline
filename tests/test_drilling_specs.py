@@ -13,6 +13,7 @@ import pytest
 from mining_pipeline.core.drilling.contracts import TrajectorySearch
 from mining_pipeline.core.drilling.hole_evidence import method_precedence
 from mining_pipeline.core.geostatistics import Anisotropy
+from mining_pipeline.core.interpretation.evidence_sources import magnetic_hypothesis_prior
 from mining_pipeline.core.interpretation.geophysical_members import MEMBER_DOI_CHOICES
 from mining_pipeline.engine.workflows.drill_targeting import _with_overrides, variant_rebuilds
 from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS
@@ -66,12 +67,32 @@ def test_a_drill_specification_is_consistent(path):
         assert 0.0 <= grade["variogram"]["nugget"] < 1.0
         assert 0.0 < grade.get("informed_relative_variance", 0.75) < 1.0
     assert spec["geophysics"]["ip"].get("member_doi", "member_sensitivity") in MEMBER_DOI_CHOICES
+    magnetic_hypothesis_prior(spec["targets"]["sources"]["magnetics"]["hypothesis_prior"])
     for variant in spec.get("sensitivity", {}).get("variants", []):
         changed = _with_overrides(spec, variant["overrides"])
         variant_rebuilds(variant["overrides"])
         assert changed["geophysics"]["ip"].get("member_doi", "member_sensitivity") in (
             MEMBER_DOI_CHOICES
         )
+        magnetic_hypothesis_prior(changed["targets"]["sources"]["magnetics"]["hypothesis_prior"])
+
+
+@pytest.mark.parametrize(
+    ("stem", "non_magnetic"),
+    [
+        ("nergui_undur_sant_targeting", 0.5),
+        ("nergui_undur_khargant_targeting", 0.5),
+        ("nergui_undur_urtiin_gol_targeting", 0.0),
+        ("nergui_undur_zuun_targeting", 0.0),
+        ("nergui_undur_zn_l5_targeting", 0.0),
+    ],
+)
+def test_only_the_sulphide_studies_weigh_a_target_the_magnetics_cannot_see(stem, non_magnetic):
+    prior = magnetic_hypothesis_prior(
+        _spec(stem)["targets"]["sources"]["magnetics"]["hypothesis_prior"]
+    )
+    assert prior["non_magnetic"] == non_magnetic
+    assert prior["direct"] == prior["halo"]
 
 
 #: The units of register input 13 (Nergui_undur_2026.gpkg) by code, with the class and age the

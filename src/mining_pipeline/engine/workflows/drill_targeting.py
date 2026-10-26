@@ -1302,7 +1302,10 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     for pattern in geophysics.get("ip", {}).get("section_models", []):
         for path in sorted(glob.glob(str(resolve(pattern)))):
             found.append(Path(path))
-            found.append(Path(path.replace("_Model_v01.parquet", "_Metadata_v01.json")))
+            found.extend(
+                Path(path.replace("_Model_v01.parquet", suffix))
+                for suffix in ("_Metadata_v01.json", "_Data_v01.parquet")
+            )
     for item in geophysics.get("magnetics", {}).get("models", []):
         found.extend(Path(path) for path in sorted(glob.glob(str(resolve(item["pattern"])))))
     inventory = geophysics.get("body_inventory")

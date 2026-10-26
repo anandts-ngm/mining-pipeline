@@ -51,6 +51,119 @@ def test_halo_marks_low_cells_beside_a_high_and_nothing_far_away():
     assert grid[0, 9, 9] == 0.0
 
 
+MAGNETIC_SPEC = {
+    "reliability": 0.4,
+    "threshold_percentiles": [85.0, 90.0, 95.0],
+    "width_fraction": 0.25,
+    "halo": {"high_percentile": 95.0, "low_percentile": 50.0, "distance_m": 15.0},
+}
+
+
+def _magnetic_member():
+    """A small magnetic high in a corner of ground whose weak susceptibility fades away from it."""
+
+    i, j, k = np.indices(GRID.shape)
+    values = 1e-5 * (27 - (i + j + k)).astype(float)
+    values[0:2, 0:2, 0:2] = 0.01
+    return GridMember("scalar", values.ravel(), np.ones(GRID.count, bool))
+
+
+def _magnetic_source(prior):
+    from mining_pipeline.core.interpretation.evidence_sources import fixed_sources
+
+    (source,) = fixed_sources(
+        {"ip": {}, "magnetics": {**MAGNETIC_SPEC, "hypothesis_prior": prior}},
+        GRID,
+        depth=np.ones(GRID.count),
+        geophysics={
+            "ip": {"members": []},
+            "magnetics": {"members": {"scalar": [_magnetic_member()], "mvi": []}},
+        },
+        surface={"results": {}},
+    )
+    return source
+
+
+def _mean_masses(source, cell):
+    target = sum(w * source.layer(i).target[cell] for i, w in enumerate(source.option_weights))
+    against = sum(w * source.layer(i).against[cell] for i, w in enumerate(source.option_weights))
+    return target, against
+
+
+def test_a_non_magnetic_reading_commits_nothing_so_quiet_ground_counts_less_against():
+    far = int(np.ravel_multi_index((8, 8, 8), GRID.shape))
+    masses = {}
+    for share in (0.0, 0.25, 0.5):
+        source = _magnetic_source(
+            {"direct": (1 - share) / 2, "halo": (1 - share) / 2, "non_magnetic": share}
+        )
+        masses[share] = _mean_masses(source, far)
+    target, against = masses[0.0]
+    assert against > 0.1 and against > 2 * target
+    # The silent reading takes its share of the weight and commits nothing anywhere.
+    for share in (0.25, 0.5):
+        assert masses[share] == pytest.approx(((1 - share) * target, (1 - share) * against))
+    silent = [
+        index
+        for index, group in enumerate(source.option_groups or [])
+        if group == "sulphides with no magnetic expression"
+    ]
+    assert len(silent) == 1
+    assert source.option_weights[silent[0]] == pytest.approx(0.5)
+    layer = source.layer(silent[0])
+    assert not layer.target.any() and not layer.against.any()
+
+
+def test_a_specification_without_the_non_magnetic_reading_builds_the_same_source():
+    from mining_pipeline.core.interpretation.evidence_sources import merged_source
+
+    built = _magnetic_source({"direct": 0.5, "halo": 0.5})
+    member = _magnetic_member()
+    direct = geophysical_source(
+        "magnetics",
+        [member],
+        threshold_percentiles=[85.0, 90.0, 95.0],
+        reliability=0.4,
+        width_fraction=0.25,
+    )
+    halo = geophysical_source(
+        "magnetics",
+        [halo_values(member, GRID, high_percentile=95.0, low_percentile=50.0, distance_m=15.0)],
+        threshold_percentiles=[50.0],
+        reliability=0.4,
+        width_fraction=1.0,
+    )
+    # The source as built before the non-magnetic reading existed.
+    before = merged_source(
+        "magnetics",
+        [(direct, 0.5, "magnetite-bearing core"), (halo, 0.5, "magnetite-destructive halo")],
+    )
+    assert built.option_labels == before.option_labels
+    assert built.option_groups == before.option_groups
+    assert np.array_equal(built.option_weights, before.option_weights)
+    for index in range(len(before.options)):
+        assert np.array_equal(built.layer(index).target, before.layer(index).target)
+        assert np.array_equal(built.layer(index).against, before.layer(index).against)
+    explicit = _magnetic_source({"direct": 0.5, "halo": 0.5, "non_magnetic": 0.0})
+    assert explicit.option_groups == before.option_groups
+
+
+@pytest.mark.parametrize(
+    "prior",
+    [
+        {"direct": 0.5, "halo": 0.25},
+        {"direct": 0.5, "halo": 0.5, "non_magnetic": 0.5},
+        {"direct": 1.25, "halo": -0.25},
+        {"direct": 0.5, "halo": 0.5, "silent": 0.0},
+    ],
+)
+def test_magnetic_hypothesis_priors_are_refused_unless_they_sum_to_one(prior):
+    from mining_pipeline.core.interpretation.evidence_sources import magnetic_hypothesis_prior
+
+    with pytest.raises(ValueError, match="magnetic|hypothesis_prior"):
+        magnetic_hypothesis_prior(prior)
+
+
 def test_host_rock_reaches_its_contact_distance_and_commits_less_against():
     classes = np.zeros((1, GRID.count), dtype=np.int8)
     body = np.zeros(GRID.shape, bool)
