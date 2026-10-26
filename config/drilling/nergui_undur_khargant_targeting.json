@@ -219,9 +219,9 @@
         "fit_prior_count": 20,
         "threshold_percentiles": [85.0, 90.0, 95.0],
         "width_fraction": 0.25,
-        "hypothesis_prior": {"direct": 0.5, "halo": 0.5},
+        "hypothesis_prior": {"direct": 0.25, "halo": 0.25, "non_magnetic": 0.5},
         "halo": {"high_percentile": 95.0, "low_percentile": 50.0, "distance_m": 150.0},
-        "basis": "As at Zuun: a magnetite-bearing core and a magnetite-destroyed halo are opposite readings of the same field, carried with equal prior weight."
+        "basis": "The target is base-metal sulphides (galena, sphalerite, chalcopyrite, pyrite), which are not magnetic, and the logs of DH-3694-43, -44 and -46 record no magnetite. Half the weight therefore goes to the reading in which the magnetic field says nothing about the target (non_magnetic, which commits nothing either way). The other half is split equally, as at Zuun, between a magnetite-bearing core and a magnetite-destroyed halo, opposite readings of the same field."
       },
       "downhole": {
         "elements": {
