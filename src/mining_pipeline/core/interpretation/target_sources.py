@@ -193,12 +193,14 @@ def surface_source(
 
     ``probability`` is a per-column (nx, ny) chance of exceeding the anomaly threshold (from
     indicator kriging, say) and ``supported`` where it was estimated with real support; either
-    may be stacked per element as (elements, nx, ny). The elements of one soil survey are one
-    source, never independent ones: a column takes the largest chance among the elements that
-    support it, because any metal above its fence makes the target, as in the grade model.
-    Whether a surface anomaly says anything about depth is itself uncertain, so each decay
-    length is a competing assumption; a length of zero keeps the evidence in the uppermost
-    ground cell only.
+    may be stacked per element as (elements, nx, ny), one layer for every element declared. The
+    elements of one soil survey are one source, never independent ones, and as in the grade
+    model any metal above its fence makes the target: a column's target is the largest chance
+    among the elements that support it, and it counts against the target only as far as every
+    declared element is known below its fence, so an element that does not reach the column
+    leaves it open. Whether a surface anomaly says anything about depth is itself uncertain, so
+    each decay length is a competing assumption; a length of zero keeps the evidence in the
+    uppermost ground cell only.
     """
 
     columns = (-1, grid.shape[0], grid.shape[1])
@@ -206,6 +208,7 @@ def surface_source(
     seen = np.asarray(supported, bool).reshape(columns) & np.isfinite(stacked)
     ok = seen.any(axis=0)
     p = np.where(seen, stacked, -np.inf).max(axis=0)
+    known_below = np.where(seen, 1.0 - stacked, 0.0).min(axis=0)
     d = np.asarray(depth, float).reshape(grid.shape)
     below = d > 0
     top = below & ~np.concatenate((below[:, :, 1:], np.zeros_like(below[:, :, :1])), axis=2)
@@ -218,7 +221,7 @@ def surface_source(
                 weight = np.where(below, np.exp(-np.maximum(d, 0.0) / length), 0.0)
             scale = reliability * weight * ok[:, :, None]
             target = (scale * np.where(ok, p, 0.0)[:, :, None]).ravel()
-            against = (scale * np.where(ok, 1.0 - p, 0.0)[:, :, None]).ravel()
+            against = (scale * known_below[:, :, None]).ravel()
             return BeliefLayer(f"{name}:decay{length:g}", name, "surface", target, against)
 
         return build

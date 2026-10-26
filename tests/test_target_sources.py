@@ -110,28 +110,38 @@ def test_the_elements_of_one_soil_survey_are_one_source():
     seen = np.ones((10, 10), bool)
     molybdenum_seen = np.zeros((10, 10), bool)
     molybdenum_seen[2, 2] = True
-    surface = {
-        "results": {
-            "Cu": {"probability": copper, "supported": seen},
-            "Mo": {"probability": molybdenum, "supported": molybdenum_seen},
-        }
+    results = {
+        "Cu": {"probability": copper, "supported": seen},
+        "Mo": {"probability": molybdenum, "supported": molybdenum_seen},
     }
-    sources = fixed_sources(
-        {"ip": {}, "magnetics": {}, "surface": {"reliability": 0.5, "decay_lengths_m": [0]}},
-        GRID,
-        depth=depth,
-        geophysics={"ip": {"members": []}, "magnetics": {"members": {"scalar": [], "mvi": []}}},
-        surface=surface,
-    )
-    assert [source.name for source in sources] == ["surface"]
-    layer = sources[0].layer(0)
-    target = layer.target.reshape(GRID.shape)
-    against = layer.against.reshape(GRID.shape)
-    # Where both elements are estimated the stronger speaks; elsewhere copper alone does.
+
+    def layer(elements):
+        sources = fixed_sources(
+            {"ip": {}, "magnetics": {}, "surface": {"reliability": 0.5, "decay_lengths_m": [0]}},
+            GRID,
+            depth=depth,
+            geophysics={
+                "ip": {"members": []},
+                "magnetics": {"members": {"scalar": [], "mvi": []}},
+            },
+            surface={"elements": elements, "results": results},
+        )
+        assert [source.name for source in sources] == ["surface"]
+        built = sources[0].layer(0)
+        return built.target.reshape(GRID.shape), built.against.reshape(GRID.shape)
+
+    target, against = layer(["Cu", "Mo"])
+    # Any metal above its fence makes the target, so the stronger element speaks for it; ground
+    # counts against only as far as every element is known below, and where Mo does not reach,
+    # copper alone cannot say so.
     assert target[2, 2, 6] == pytest.approx(0.45)
     assert against[2, 2, 6] == pytest.approx(0.05)
     assert target[5, 5, 6] == pytest.approx(0.1)
-    assert against[5, 5, 6] == pytest.approx(0.4)
+    assert against[5, 5, 6] == pytest.approx(0.0)
+    # A declared element estimated nowhere leaves every column open.
+    target, against = layer(["Cu", "Mo", "Pb"])
+    assert target[2, 2, 6] == pytest.approx(0.45)
+    assert not against.any()
 
 
 def test_plane_normals_point_up_and_towards_the_dip_direction():

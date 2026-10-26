@@ -144,6 +144,58 @@ def test_blank_upper_bound_and_uncertified_element_are_their_own_verdicts():
     assert table.loc["Zn", "verdict"] == "NOT_CERTIFIED"
 
 
+def test_a_bounded_control_reading_is_judged_where_its_bound_settles_it():
+    certified = (
+        qc_controls.CertifiedValue("STD", "Cu", 1000.0, None, 950.0, 1050.0, None),
+        qc_controls.CertifiedValue("BLK", "Cu", None, 1.0, None, None, None),
+    )
+    measured = pd.DataFrame(
+        {
+            "code": ["STD", "STD", "STD", "STD", "BLK", "BLK", "BLK"],
+            "element": ["Cu"] * 7,
+            "value_ppm": [0.5, 10000.0, 1000.0, 1000.0, 0.5, 5.0, 2.0],
+            "censored": [True, False, True, False, True, False, True],
+            "over_limit": [False, True, False, True, False, True, False],
+        }
+    )
+    verdicts = qc_controls.crm_assessment(measured, certified).verdict.tolist()
+    # Below a 0.5 ppm limit and over a 10,000 ppm ceiling cannot be 1,000 ppm; a limit or
+    # ceiling inside the window could fall either side. A blank below a limit within its bound
+    # passes, over a ceiling above it fails, and below a limit above it is open.
+    assert verdicts == [
+        "FAIL",
+        "FAIL",
+        "UNASSESSABLE",
+        "UNASSESSABLE",
+        "PASS",
+        "FAIL",
+        "UNASSESSABLE",
+    ]
+
+
+def test_a_blank_is_judged_on_contamination_above_its_material_and_the_noise():
+    certified = (
+        qc_controls.CertifiedValue("BLK", "Mo", 0.2, None, 0.15, 0.25, None),
+        qc_controls.CertifiedValue("BLK", "Zn", None, 0.5, None, None, None),
+    )
+    measured = pd.DataFrame(
+        {
+            "code": ["BLK"] * 6,
+            "element": ["Mo", "Mo", "Zn", "Zn", "Zn", "Cu"],
+            "value_ppm": [30.0, 0.27, 2.0, 5.0, 1.0, 9.0],
+            "censored": [False, False, False, False, True, False],
+            "lower_detection_ppm": [0.05, 0.05, 1.0, 1.0, 1.0, 0.5],
+        }
+    )
+    table = qc_controls.blank_contamination(measured, certified, detection_multiple=3.0)
+    # Mo: the top of its 3SD window (0.275 ppm) exceeds three limits (0.15 ppm).
+    # Zn: three limits (3 ppm) exceed its certified bound (0.5 ppm).
+    assert table.contamination_ceiling_ppm.tolist()[:5] == pytest.approx(
+        [0.275, 0.275, 3.0, 3.0, 3.0]
+    )
+    assert table.verdict.tolist() == ["FAIL", "PASS", "PASS", "FAIL", "PASS", "NOT_CERTIFIED"]
+
+
 def test_duplicate_rpd_bands_and_the_unassessable_pair():
     pairs = pd.DataFrame(
         [
