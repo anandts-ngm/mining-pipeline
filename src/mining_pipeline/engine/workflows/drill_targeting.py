@@ -31,7 +31,12 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, core_pxrf_sources
-from mining_pipeline.core.drilling.positions import HolePosition, position_draws
+from mining_pipeline.core.drilling.positions import (
+    HolePosition,
+    map_offset_draws,
+    position_draws,
+    require_terrain_margin,
+)
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
 __all__ = ["execute", "hole_source_paths", "source_paths"]
@@ -188,6 +193,7 @@ def prepare_holes(ctx: Context) -> HoleEvidence:
     holes.set_aside.to_csv(out / "Analyses_QC.csv", index=False)
     holes.composites.to_csv(out / "Composites.csv", index=False)
     _json(out / "Holes_Summary.json", {**holes.summary, "notes": ctx.notes})
+    require_terrain_margin(holes.positions().values(), ctx.terrain)
     return holes
 
 
@@ -673,10 +679,13 @@ def design_programme(
     licence = gpd.read_file(ctx.path(ctx.spec["boundary"])).to_crs(epsg).geometry.union_all()
     boundary = licence.intersection(ctx.extent)
     existing = []
+    map_offset = map_offset_draws((record["position"] for record in holes.records), 1, ctx.rng)
     for record in holes.records:
         position = record["position"]
         depths = np.arange(0.0, position.length_m + 5.0, 5.0)
-        path = position_draws(position, depths, terrain=ctx.terrain, draws=1, rng=ctx.rng)[0]
+        path = position_draws(
+            position, depths, terrain=ctx.terrain, draws=1, rng=ctx.rng, map_offset=map_offset
+        )[0]
         existing.append(path)
     for planned in spec.get("context_holes", []):
         hole = HolePosition(

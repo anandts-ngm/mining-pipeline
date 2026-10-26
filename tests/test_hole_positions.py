@@ -4,7 +4,9 @@ import pytest
 from mining_pipeline.core.drilling.positions import (
     HolePosition,
     control_matched_positions,
+    map_offset_draws,
     position_draws,
+    require_terrain_margin,
 )
 from mining_pipeline.core.drilling.trajectories import DeviationModel
 from mining_pipeline.core.spatial.control_correction import fit_planar_correction
@@ -52,6 +54,40 @@ def test_draws_spread_like_the_declared_errors_and_widen_with_depth():
     assert collar[:, 2].mean() == pytest.approx(900.0, abs=0.2)
     assert toe[:, 0].std() > collar[:, 0].std() * 1.5
     assert toe[:, 2].mean() == pytest.approx(600.0, abs=2.0)
+
+
+def test_holes_without_a_share_of_the_map_offset_are_drawn_exactly_as_alone():
+    hole = HolePosition("DH-2", 100.0, 200.0, 8.0, 13.0, 3.0, 0.0, 90.0, 50.0, None, "map")
+    rng = np.random.default_rng(7)
+    assert map_offset_draws([hole], 16, rng) is None
+    paths = position_draws(hole, [0.0], terrain=_flat, draws=16, rng=rng, map_offset=None)
+    # The same generator, untouched by map_offset_draws, gives the same collar draws.
+    expected = np.random.default_rng(7)
+    xy = np.array([100.0, 200.0]) + expected.normal(0.0, [8.0, 13.0], (16, 2))
+    z = 900.0 + expected.normal(0.0, 3.0, 16)
+    assert np.array_equal(paths[:, 0], np.column_stack((xy, z)))
+
+
+def test_a_map_offset_share_larger_than_the_error_is_refused():
+    with pytest.raises(ValueError, match="map offset's share"):
+        HolePosition("DH-3", 0.0, 0.0, 5.0, 5.0, 1.0, 0.0, 90.0, 10.0, None, "map", (6.0, 1.0))
+
+
+def test_collar_draws_that_could_leave_the_terrain_are_refused_before_any_draw():
+    def ends_at_1000_m(eastings, northings):
+        return np.where(np.asarray(eastings) <= 1000.0, 900.0, np.nan)
+
+    # 61.4 m on each axis, as an uncorrected map position with a 60 m offset and 13 m scatter.
+    near = HolePosition("DH-40", 900.0, 0.0, 61.4, 61.4, 3.0, 0.0, 90.0, 100.0, None, "map")
+    inside = HolePosition("DH-1", 500.0, 0.0, 61.4, 61.4, 3.0, 0.0, 90.0, 100.0, None, "map")
+    require_terrain_margin([inside], ends_at_1000_m)
+    with pytest.raises(ValueError, match="DH-40 needs 307 m east-west and 307 m north-south"):
+        require_terrain_margin([inside, near], ends_at_1000_m)
+    # Without the check the run would fail only when a draw happened to land off the terrain.
+    with pytest.raises(ValueError, match=r"DH-40: terrain does not cover every collar draw; one"):
+        position_draws(
+            near, [0.0], terrain=ends_at_1000_m, draws=2000, rng=np.random.default_rng(0)
+        )
 
 
 def test_a_hole_without_a_deviation_model_follows_its_nominal_line():
