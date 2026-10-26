@@ -70,11 +70,13 @@ def write_campaign_figures(
     cutoff_percentile=None,
     qualifications=(),
     drill_holes=None,
+    body_pages=True,
 ) -> tuple[Path, ...]:
     """Render already derived campaign results into assets for the common run report.
 
     ``drill_holes`` is the campaign's drill-hole support: its collars go on the map sheets and
-    its holes are projected onto the model sections.
+    its holes are projected onto the model sections. ``body_pages`` false leaves out the pages
+    that contour bodies from the inversion models.
     """
     import pandas as pd
 
@@ -163,10 +165,12 @@ def write_campaign_figures(
                     drill_holes=drill_holes,
                 )
             )
-    body_pages, body_notes = body_dimension_pages(
-        output_dir, prefix, subtitle, len(pages) + 1, epsg=epsg
-    )
-    pages.extend(body_pages)
+    body_notes = []
+    if body_pages:
+        drawn, body_notes = body_dimension_pages(
+            output_dir, prefix, subtitle, len(pages) + 1, epsg=epsg
+        )
+        pages.extend(drawn)
     if not pages:
         return ()
     return pdf_map.write_figure_bundle(

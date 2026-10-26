@@ -549,6 +549,76 @@ def test_a_ground_only_campaign_inverts_its_walked_block_when_asked(
     assert any(item.startswith("inversion/block_GROUND_B01/") for item in manifest["outputs"])
 
 
+@pytest.mark.parametrize("models_only", [False, True])
+def test_a_models_only_campaign_keeps_its_models_and_draws_nothing_from_them(
+    ground_only_root, boundary, tmp_path, monkeypatch, models_only
+):
+    """``inversion_models_only`` keeps what ``drilling.calculate`` reads and skips the renderings.
+
+    The models keep their depth of investigation and ensemble members either way; with the switch
+    on, no body shell or its PLY and OBJ mesh, no body record and no 3-D scene is written. The
+    ensemble is replaced by one member per model so the test runs a single pair of fits.
+    """
+
+    pytest.importorskip("simpeg")
+    import pyvista as pv
+
+    from mining_pipeline.core.magnetics import ensemble
+    from mining_pipeline.engine.workflows.magnetics import MODELS_ONLY_NOTE
+
+    def one_member(mesh, active, prepared, settings, *, scalar, vector, **_):
+        return (
+            {
+                "scalar": {"susceptibility_si_member_01": scalar},
+                "mvi": {"magnetization_amplitude_si_member_01": np.linalg.norm(vector, axis=1)},
+            },
+            {"members": [], "outcomes": {}},
+        )
+
+    monkeypatch.setattr(ensemble, "run", one_member)
+    result = process_campaign(
+        source_root=ground_only_root / "01_RAW DATA",
+        output_dir=tmp_path / "deliverables",
+        cache_root=tmp_path / "cache",
+        project_name="Darhan Suujiin Hudag",
+        data_prefix="XV022954_Test",
+        target_epsg=EPSG,
+        boundary=boundary,
+        dem_path=None,
+        run_id="ground-only-models",
+        settings=CampaignSettings(
+            target_epsg=EPSG,
+            inversion_mode="both",
+            inversion_min_lines_per_scope=3,
+            inversion_observation_selection="block",
+            inversion_noise_floor_nt=2.0,
+            inversion_max_iterations=2,
+            inversion_irls_iterations=0,
+            inversion_sensitivity_ensemble=True,
+            inversion_models_only=models_only,
+        ),
+    )
+
+    scope = result.output_dir / "inversion" / "block_GROUND_B01"
+    for stem, member in (
+        ("Scalar_Susceptibility", "susceptibility_si_member_01"),
+        ("MVI_Sparse_Spherical", "magnetization_amplitude_si_member_01"),
+    ):
+        cells = pv.read(scope / f"block_GROUND_B01_{stem}_Model_v01.vtu").cell_data
+        assert {"doi_index", "sensitivity_doi_index", "sensitivity", member} <= set(cells)
+    assert (scope / "block_GROUND_B01_Inversion_Metadata_v01.json").is_file()
+
+    drawn = {
+        "body meshes": [*scope.glob("*_Body_v01.ply"), *scope.glob("*_Body_v01.obj")],
+        "body records": list(scope.glob("*_Inversion_Bodies_v01.*")),
+        "3-D scene": list(result.output_dir.glob("*_3D_Scene_v01.html")),
+    }
+    for name, paths in drawn.items():
+        assert bool(paths) is not models_only, name
+    assert (MODELS_ONLY_NOTE in result.gaps) is models_only
+    assert ("inversion_bodies" in result.metrics) is not models_only
+
+
 def test_a_ground_only_campaign_with_ground_inversion_disabled_says_so(
     ground_only_root, boundary, tmp_path
 ):

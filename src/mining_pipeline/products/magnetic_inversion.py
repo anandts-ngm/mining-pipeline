@@ -35,6 +35,8 @@ def _write_qgis_products(
     doi_index=None,
     model_metadata: dict | None = None,
 ) -> tuple[Path, ...]:
+    if settings.inversion_models_only:
+        return ()
     if scope_geometry is None or scope_geometry.is_empty:
         scope_geometry = frame.geometry.union_all().convex_hull
     # Each body quantity's DOI, keyed as the bodies are; a bare array is the scalar model's.
