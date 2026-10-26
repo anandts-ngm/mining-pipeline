@@ -80,7 +80,14 @@
           "CRM": "crm"
         },
         "material_columns": ["CRM_Type", "Blank_Type"],
-        "basis": "The certificates name samples by the id SGS reported, and SGS reported every Sant field duplicate, blank and CRM with an -SS suffix (NU26-28-SS is the field duplicate NU26-28-DU of NU26-27-SS), so a certificate id alone reads controls as soil samples. The Sant master database maps all 219 returned rows to their clean field ids, roles and UTM 49N positions. The dispatch list inferred duplicate parents from numbering (DU n of SS n-1). Its control materials are written CRD-A, CRD-B, LOW-MATRIX and HIGH-MATRIX / IDENTITY UNRESOLVED, and no certificate or lot names them, so none is mapped to certified values. Its own SGS value columns are not read: values come from the certificates."
+        "materials": {
+          "CRD-B": "502d",
+          "LOW-MATRIX": "21f"
+        },
+        "basis": "The certificates name samples by the id SGS reported, and SGS reported every Sant field duplicate, blank and CRM with an -SS suffix (NU26-28-SS is the field duplicate NU26-28-DU of NU26-27-SS), so a certificate id alone reads controls as soil samples. The Sant master database maps all 219 returned rows to their clean field ids, roles and UTM 49N positions. The dispatch list inferred duplicate parents from numbering (DU n of SS n-1). Its control materials are written CRD-A, CRD-B, LOW-MATRIX and HIGH-MATRIX / IDENTITY UNRESOLVED, and no certificate, lot or dispatch record names them. Two are identified by composition (owner decision, 26 October 2026): the mean of the three CRD-B readings lies within the OREAS 502d 2SD window for 47 of its 48 certified four-acid elements and within 3SD for all 48, and the mean of the six LOW-MATRIX readings within the OREAS 21f 2SD window for 19 of 26 and 3SD for 22. CRD-A lies within 2SD of 502d for 5 of 48 elements and HIGH-MATRIX within 2SD of 21f for 1 of 28, and no other certificate is held, so they stay unmapped. Its own SGS value columns are not read: values come from the certificates."
+      },
+      "accepted_failures": {
+        "Mo": "OREAS 21f (LOW-MATRIX) reads Mo 0.68-0.71 ppm against its certified 0.48 ppm (3SD window 0.31-0.64 ppm) in all six blanks of the four batches, the same steady offset of about +0.2 ppm as at Urtiin Gol, while OREAS 502d (CRD-B) reads 239-244 ppm against its certified 249 ppm, within 2SD in all three insertions, and nine field duplicates repeat Mo within 33 % RPD (median 7 %). The failure is accepted as at Urtiin Gol (owner decision, 26 October 2026), so a blank offset alone does not set the batches aside. Unlike Urtiin Gol, the Sant Mo anomaly does not outlast the offset: the one result above the soil Mo fence (NU26-198-SS, 2.02 ppm against 1.50 ppm) falls below it (1.82 against 1.91 ppm) when 0.2 ppm is subtracted from every result. Background results (median 0.48 ppm) read up to about 40 % high."
       }
     }
   ]

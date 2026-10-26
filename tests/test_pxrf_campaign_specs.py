@@ -71,10 +71,11 @@ def test_the_nergui_undur_soil_assays_read_each_area_from_its_own_certificates()
     urtiin, sant = populations["urtiin_gol"], populations["sant"]
     assert [path.name for path in urtiin.certificates] == ["UB125399.CSV", "UB125400.CSV"]
     assert [path.name for path in sant.certificates] == [f"UB12547{n}.CSV" for n in range(6, 10)]
-    # Only the Urtiin Gol controls are identified; no certificate names the Sant materials.
     assert set(urtiin.sample_register.materials.values()) == {"502d", "21f"}
-    assert sant.sample_register.materials == {}
-    assert set(urtiin.accepted_failures) == {"Mo"} and not sant.accepted_failures
+    # The Sant controls are identified by composition only; CRD-A and HIGH-MATRIX match no
+    # certificate held and stay unjudged.
+    assert sant.sample_register.materials == {"CRD-B": "502d", "LOW-MATRIX": "21f"}
+    assert set(urtiin.accepted_failures) == set(sant.accepted_failures) == {"Mo"}
 
 
 @pytest.mark.parametrize("path", CAMPAIGNS, ids=[path.stem for path in CAMPAIGNS])
