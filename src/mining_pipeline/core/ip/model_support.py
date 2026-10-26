@@ -42,6 +42,7 @@ __all__ = [
     "BOUND_RELATIVE_TOLERANCE",
     "DECISION_ELIGIBLE",
     "DIAGNOSTIC_ONLY",
+    "ELECTRODE_SPAN_COLUMNS",
     "FIT_TARGET_REACHED",
     "MemberBounds",
     "ModelSupport",
@@ -239,12 +240,18 @@ def electrical_cell_support(cells, metadata: Mapping) -> np.ndarray:
     )
 
 
+#: The columns of a section's fitted readings that :func:`chargeability_electrode_span` reads,
+#: so a reader loads only these from ``*_Data_v01.parquet``.
+ELECTRODE_SPAN_COLUMNS = ("x_a", "x_b", "x_m", "x_n", "remote_b", "remote_n", "use_ip")
+
+
 def chargeability_electrode_span(readings) -> tuple[float, float]:
     """The first and last electrode, in metres along the line, of the readings with chargeability.
 
-    ``readings`` is a section's fitted readings (``*_Data_v01.parquet``). Only readings the
-    chargeability fit used count, because a member speaks through its chargeability; they are a
-    subset of the readings the conductivity fit used.
+    ``readings`` is a section's fitted readings (``*_Data_v01.parquet``), of which only
+    :data:`ELECTRODE_SPAN_COLUMNS` are needed. Only readings the chargeability fit used count,
+    because a member speaks through its chargeability; they are a subset of the readings the
+    conductivity fit used.
     """
 
     electrodes = line_electrodes(readings[readings["use_ip"].astype(bool)])

@@ -34,7 +34,6 @@ import pandas as pd
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, core_pxrf_sources
 from mining_pipeline.core.drilling.positions import (
     HolePosition,
-    map_offset_draws,
     position_draws,
     require_terrain_margin,
 )
@@ -695,17 +694,8 @@ def design_programme(
     rigs = [Rig(**item) for item in equipment["rigs"]]
     licence = gpd.read_file(ctx.path(ctx.spec["boundary"])).to_crs(epsg).geometry.union_all()
     boundary = licence.intersection(ctx.extent)
-    existing = []
-    map_offset = map_offset_draws((record["position"] for record in holes.records), 1, ctx.rng)
-    for record in holes.records:
-        position = record["position"]
-        depths = np.arange(0.0, position.length_m + 5.0, 5.0)
-        path = position_draws(
-            position, depths, terrain=ctx.terrain, draws=1, rng=ctx.rng, map_offset=map_offset
-        )[0]
-        existing.append(path)
-    for planned in spec.get("context_holes", []):
-        hole = HolePosition(
+    planned_holes = [
+        HolePosition(
             planned["hole_id"],
             planned["easting"],
             planned["northing"],
@@ -718,8 +708,18 @@ def design_programme(
             None,
             planned["basis"],
         )
-        depths = np.arange(0.0, hole.length_m + 5.0, 5.0)
-        existing.append(position_draws(hole, depths, terrain=ctx.terrain, draws=1, rng=ctx.rng)[0])
+        for planned in spec.get("context_holes", [])
+    ]
+    every_hole = [record["position"] for record in holes.records] + planned_holes
+    existing = [
+        paths[0]
+        for paths in position_draws(
+            [(hole, np.arange(0.0, hole.length_m + 5.0, 5.0)) for hole in every_hole],
+            terrain=ctx.terrain,
+            draws=1,
+            rng=ctx.rng,
+        )
+    ]
     existing_points = np.concatenate(existing) if existing else None
     model = targets["model"]
     all_designs, all_outcomes = [], {}
@@ -862,7 +862,7 @@ def _path_cells(ctx: Context, position: HolePosition, depths, draws: int, rng):
     from mining_pipeline.core.interpretation.target_model import grid_cell_index
 
     assert ctx.grid is not None
-    paths = position_draws(position, depths, terrain=ctx.terrain, draws=draws, rng=rng)
+    (paths,) = position_draws([(position, depths)], terrain=ctx.terrain, draws=draws, rng=rng)
     return grid_cell_index(ctx.grid, paths.reshape(-1, 3)).reshape(draws, len(depths))
 
 

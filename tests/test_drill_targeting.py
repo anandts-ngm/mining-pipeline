@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -432,6 +433,21 @@ def test_a_section_cell_beyond_the_electrodes_or_at_a_chosen_limit_is_unknown(tm
     assert any("20 to 80 m along" in note and "8/8 lie outside" in note for note in notes)
     assert any("member_02 record no inversion bounds" in note for note in notes)
     assert any("zero chargeability stays evidence" in note for note in notes)
+
+
+def test_a_section_reads_only_the_electrode_columns_of_its_readings(tmp_path, monkeypatch):
+    # A real section's readings hold 64 columns; the span needs seven of them.
+    reads: list[tuple[str, list[str] | None]] = []
+    read_parquet = pd.read_parquet
+
+    def recording(path, *args, **kwargs):
+        reads.append((Path(path).name, kwargs.get("columns")))
+        return read_parquet(path, *args, **kwargs)
+
+    monkeypatch.setattr(pd, "read_parquet", recording)
+    _section_with_padding(tmp_path)
+    readings = [columns for name, columns in reads if name == "L1_Data_v01.parquet"]
+    assert readings == [["x_a", "x_b", "x_m", "x_n", "remote_b", "remote_n", "use_ip"]]
 
 
 def test_a_specification_without_surface_sampling_records_the_surface_as_unknown(tmp_path):

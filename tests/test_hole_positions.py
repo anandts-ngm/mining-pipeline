@@ -4,7 +4,6 @@ import pytest
 from mining_pipeline.core.drilling.positions import (
     HolePosition,
     control_matched_positions,
-    map_offset_draws,
     position_draws,
     require_terrain_margin,
 )
@@ -45,8 +44,8 @@ def test_draws_spread_like_the_declared_errors_and_widen_with_depth():
         deviation=DeviationModel(3.0, 3.0),
         basis="test",
     )
-    paths = position_draws(
-        hole, [0.0, 300.0], terrain=_flat, draws=4000, rng=np.random.default_rng(0)
+    (paths,) = position_draws(
+        [(hole, [0.0, 300.0])], terrain=_flat, draws=4000, rng=np.random.default_rng(0)
     )
     collar, toe = paths[:, 0], paths[:, 1]
     assert collar[:, 0].std() == pytest.approx(4.0, rel=0.1)
@@ -57,15 +56,19 @@ def test_draws_spread_like_the_declared_errors_and_widen_with_depth():
 
 
 def test_holes_without_a_share_of_the_map_offset_are_drawn_exactly_as_alone():
-    hole = HolePosition("DH-2", 100.0, 200.0, 8.0, 13.0, 3.0, 0.0, 90.0, 50.0, None, "map")
-    rng = np.random.default_rng(7)
-    assert map_offset_draws([hole], 16, rng) is None
-    paths = position_draws(hole, [0.0], terrain=_flat, draws=16, rng=rng, map_offset=None)
-    # The same generator, untouched by map_offset_draws, gives the same collar draws.
+    one = HolePosition("DH-2", 100.0, 200.0, 8.0, 13.0, 3.0, 0.0, 90.0, 50.0, None, "map")
+    other = HolePosition("DH-4", 300.0, 400.0, 5.0, 6.0, 2.0, 0.0, 90.0, 50.0, None, "fix")
+    paths = position_draws(
+        [(one, [0.0]), (other, [0.0])], terrain=_flat, draws=16, rng=np.random.default_rng(7)
+    )
+    # Nothing is drawn for a map offset no hole shares, so the generator gives each hole in
+    # turn the collar draws it would give that hole alone.
     expected = np.random.default_rng(7)
-    xy = np.array([100.0, 200.0]) + expected.normal(0.0, [8.0, 13.0], (16, 2))
-    z = 900.0 + expected.normal(0.0, 3.0, 16)
-    assert np.array_equal(paths[:, 0], np.column_stack((xy, z)))
+    for hole, path in zip((one, other), paths, strict=True):
+        sds = [hole.sd_easting_m, hole.sd_northing_m]
+        xy = np.array([hole.easting, hole.northing]) + expected.normal(0.0, sds, (16, 2))
+        z = 900.0 + expected.normal(0.0, hole.sd_elevation_m, 16)
+        assert np.array_equal(path[:, 0], np.column_stack((xy, z)))
 
 
 def test_a_map_offset_share_larger_than_the_error_is_refused():
@@ -86,13 +89,44 @@ def test_collar_draws_that_could_leave_the_terrain_are_refused_before_any_draw()
     # Without the check the run would fail only when a draw happened to land off the terrain.
     with pytest.raises(ValueError, match=r"DH-40: terrain does not cover every collar draw; one"):
         position_draws(
-            near, [0.0], terrain=ends_at_1000_m, draws=2000, rng=np.random.default_rng(0)
+            [(near, [0.0])], terrain=ends_at_1000_m, draws=2000, rng=np.random.default_rng(0)
         )
+
+
+class _TerrainWithGap:
+    """A flat 5 m terrain that has no elevation in one 10 m square 110-120 m east of DH-41."""
+
+    resolution_m = 5.0
+
+    def __call__(self, eastings, northings):
+        eastings, northings = np.broadcast_arrays(np.asarray(eastings), np.asarray(northings))
+        gap = (eastings >= 610.0) & (eastings < 620.0) & (np.abs(northings) < 5.0)
+        return np.where(gap, np.nan, 900.0)
+
+
+def test_a_gap_anywhere_inside_the_margin_is_found_before_any_draw():
+    # At Khargant's 63.6 m the margin reaches 318 m, and a gap between 76 and 154 m out, the
+    # radii of two sampled rings, is still within it.
+    hole = HolePosition("DH-41", 500.0, 0.0, 61.4, 61.4, 3.0, 0.0, 90.0, 100.0, None, "map")
+    with pytest.raises(ValueError, match="DH-41 needs 307 m east-west and 307 m north-south"):
+        require_terrain_margin([hole], _TerrainWithGap())
+    with pytest.raises(ValueError, match=r"terrain has no elevation 11\d m from it"):
+        require_terrain_margin([hole], _TerrainWithGap())
+    # A plain function declares no cell size and is checked every metre, so a 2 m gap shows.
+    with pytest.raises(ValueError, match="DH-41 needs 307 m"):
+        require_terrain_margin(
+            [hole], lambda x, y: np.where(np.hypot(np.asarray(x) - 700.0, y) < 1.0, np.nan, 0.0)
+        )
+    # Beyond the margin a gap does not matter.
+    far = HolePosition("DH-42", 0.0, 0.0, 61.4, 61.4, 3.0, 0.0, 90.0, 100.0, None, "map")
+    require_terrain_margin([far], _TerrainWithGap())
 
 
 def test_a_hole_without_a_deviation_model_follows_its_nominal_line():
     hole = HolePosition("DD-1", 100.0, 200.0, 0.0, 0.0, 0.0, 225.0, 60.0, 200.0, None, "set out")
-    paths = position_draws(hole, [200.0], terrain=_flat, draws=3, rng=np.random.default_rng(1))
+    (paths,) = position_draws(
+        [(hole, [200.0])], terrain=_flat, draws=3, rng=np.random.default_rng(1)
+    )
     expected = np.array(
         [
             100.0 + 200 * np.cos(np.radians(60)) * np.sin(np.radians(225)),

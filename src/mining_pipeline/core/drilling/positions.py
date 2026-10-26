@@ -9,7 +9,9 @@ from those give an ensemble of plausible positions for every logged or sampled d
 Holes placed from one map share that map's offset: where it is known only from a declaration,
 part of each hole's collar error is the same for all of them. That part is drawn once per draw
 and applied to every such hole, so the holes move together and keep the layout the map gives
-them; only the rest of each hole's error is drawn on its own.
+them; only the rest of each hole's error is drawn on its own. :func:`position_draws` is the
+only way to draw holes, and it takes every hole of one set of draws at once, so no hole placed
+from the map can be drawn apart from the others by accident.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import dataclasses
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -30,9 +33,11 @@ from mining_pipeline.core.spatial.control_correction import PlanarCorrection
 
 __all__ = [
     "HolePosition",
+    "axis_lengths",
     "control_matched_positions",
-    "map_offset_draws",
+    "named_axes",
     "nominal_positions",
+    "offset_name",
     "position_draws",
     "require_terrain_margin",
 ]
@@ -157,6 +162,29 @@ def control_matched_positions(
     return out
 
 
+def named_axes(flags) -> str:
+    """The axes whose flag is set, as ``E``, ``N`` or ``E and N``."""
+
+    return " and ".join(axis for axis, flag in zip("EN", flags, strict=True) if flag)
+
+
+def axis_lengths(values) -> str:
+    """The non-zero per-axis lengths, as ``2.2 m E`` or ``10.0 m E and 9.9 m N``."""
+
+    return " and ".join(
+        f"{value:.1f} m {axis}" for axis, value in zip("EN", values, strict=True) if value
+    )
+
+
+def offset_name(correction: PlanarCorrection) -> str:
+    """The offset whose error widens a declared scatter: a similarity's is the one at the
+    centre of its controls, which its fitted rotation and scale leave unchanged."""
+
+    if correction.model == "translation":
+        return "offset"
+    return "similarity's offset at the controls' centre"
+
+
 def _corrected_basis(correction: PlanarCorrection) -> str:
     sd_e, sd_n = correction.prediction_sd_m
     holes = "hole" if correction.controls == 1 else "holes"
@@ -164,13 +192,16 @@ def _corrected_basis(correction: PlanarCorrection) -> str:
         f"map position corrected by the {correction.model} fitted to {correction.controls} "
         f"field-located {holes}"
     )
-    if not correction.rests_on_declaration:
+    if correction.case == "leave_one_out":
         detail = f"leave-one-out scatter {sd_e:.1f} m E, {sd_n:.1f} m N"
-    elif correction.loo_sd_m is not None:
+    elif correction.case == "floored":
+        assert correction.loo_sd_m is not None
         loo_e, loo_n = correction.loo_sd_m
         detail = (
-            f"leave-one-out scatter {loo_e:.1f} m E, {loo_n:.1f} m N, raised to the declared "
-            f"map scatter: {sd_e:.1f} m E, {sd_n:.1f} m N"
+            f"leave-one-out scatter {loo_e:.1f} m E, {loo_n:.1f} m N, raised on "
+            f"{named_axes(correction.declared_axes)} to the declared map scatter widened for the "
+            f"{offset_name(correction)} averaged from {correction.controls} controls: "
+            f"{sd_e:.1f} m E, {sd_n:.1f} m N"
         )
     else:
         lead += ", too few for leave-one-out"
@@ -178,11 +209,11 @@ def _corrected_basis(correction: PlanarCorrection) -> str:
         if correction.controls > 1:
             scatter += ", or the controls' own where larger"
         detail = f"{sd_e:.1f} m E, {sd_n:.1f} m N from {scatter}"
-    shared_e, shared_n = correction.shared_sd_m
-    if shared_e or shared_n:
+    shared = correction.shared_sd_m
+    if any(shared):
         detail += (
-            f"; {shared_e:.1f} m E and {shared_n:.1f} m N of it the error of the fitted offset, "
-            "which every corrected hole shares"
+            f"; {axis_lengths(shared)} of it the error of the fitted offset, which every "
+            "corrected hole shares"
         )
     return f"{lead} ({detail})"
 
@@ -191,80 +222,112 @@ def _corrected_basis(correction: PlanarCorrection) -> str:
 #: before any draw is made. A draw falls outside that ellipse with probability
 #: exp(-k^2 / 2), about four in a million at five.
 COLLAR_MARGIN_SD = 5.0
+#: The spacing at which :func:`require_terrain_margin` checks a terrain that declares no cell
+#: size of its own.
+UNDECLARED_TERRAIN_SPACING_M = 1.0
 
 
 def require_terrain_margin(
-    holes: Iterable[HolePosition], terrain, *, sds: float = COLLAR_MARGIN_SD
+    holes: Iterable[HolePosition],
+    terrain,
+    *,
+    sds: float = COLLAR_MARGIN_SD,
+    spacing_m: float | None = None,
 ) -> None:
     """Refuse holes whose collar draws could fall where the terrain has no elevation.
 
-    The terrain is sampled on rings out to ``sds`` standard deviations around each collar, so
-    a run stops at its start, naming each hole and the margin it needs, instead of when a
-    draw happens to land off the terrain.
+    The terrain is checked over the whole ellipse ``sds`` standard deviations around each
+    collar, at points no farther apart than ``spacing_m`` inside it and along its edge, so a
+    gap anywhere within it is found, not only one that happens to lie on a few sampled rings.
+    ``spacing_m`` defaults to the terrain's own cell size (``terrain.resolution_m``), so every
+    cell inside the ellipse is read, or :data:`UNDECLARED_TERRAIN_SPACING_M` for a terrain
+    that declares none. A run stops at its start, naming each hole and the margin it needs,
+    instead of when a draw happens to land off the terrain.
     """
 
-    angles = np.linspace(0.0, 2.0 * np.pi, 24, endpoint=False)
-    rings = np.linspace(0.25, 1.0, 4)
-    unit_e = np.concatenate(([0.0], np.outer(rings, np.cos(angles)).ravel()))
-    unit_n = np.concatenate(([0.0], np.outer(rings, np.sin(angles)).ravel()))
+    spacing = float(
+        spacing_m
+        if spacing_m is not None
+        else getattr(terrain, "resolution_m", UNDECLARED_TERRAIN_SPACING_M)
+    )
+    if not (math.isfinite(spacing) and spacing > 0):
+        raise ValueError(f"the terrain margin is checked at a positive spacing; got {spacing}")
     short = []
     for hole in holes:
         reach_e, reach_n = sds * hole.sd_easting_m, sds * hole.sd_northing_m
-        ground = np.asarray(
-            terrain(hole.easting + reach_e * unit_e, hole.northing + reach_n * unit_n),
-            dtype=float,
-        )
+        east, north = _ellipse_points(reach_e, reach_n, spacing)
+        ground = np.asarray(terrain(hole.easting + east, hole.northing + north), dtype=float)
         if not np.isfinite(ground).all():
+            gap = float(np.hypot(east, north)[~np.isfinite(ground)].min())
             short.append(
                 f"{hole.hole_id} needs {reach_e:.0f} m east-west and {reach_n:.0f} m "
-                f"north-south around {hole.easting:.0f} E, {hole.northing:.0f} N"
+                f"north-south around {hole.easting:.0f} E, {hole.northing:.0f} N, and the "
+                f"terrain has no elevation {gap:.0f} m from it"
             )
     if short:
         raise ValueError(
             f"the terrain must reach {sds:g} standard deviations of collar position around "
             "every hole, so that no position draw lands where it has no elevation, but "
             + "; ".join(short)
-            + ". Extend the terrain by that margin around them."
+            + ". Extend the terrain, or fill its gaps, to that margin around them."
         )
 
 
-def map_offset_draws(holes: Iterable[HolePosition], draws: int, rng) -> np.ndarray | None:
-    """One standard-normal map offset per draw, shared by every hole placed from the map.
+def _ellipse_points(reach_e: float, reach_n: float, spacing: float):
+    """Offsets covering the ellipse of the given semi-axes: a lattice no coarser than
+    ``spacing`` inside it, and its edge at points no farther apart than ``spacing``."""
 
-    It is None, and nothing is drawn from ``rng``, where no hole carries a share of the map's
-    offset, so holes that do not are drawn exactly as they would be alone.
-    """
+    def axis(reach):
+        steps = math.ceil(reach / spacing)
+        return np.linspace(-reach, reach, 2 * steps + 1), reach if reach > 0 else 1.0
 
-    if not any(any(hole.map_offset_sd_m) for hole in holes):
-        return None
-    return rng.standard_normal((draws, 2))
+    (along_e, scale_e), (along_n, scale_n) = axis(reach_e), axis(reach_n)
+    east, north = (grid.ravel() for grid in np.meshgrid(along_e, along_n, indexing="ij"))
+    inside = (east / scale_e) ** 2 + (north / scale_n) ** 2 <= 1.0
+    count = max(4, math.ceil(2.0 * math.pi * max(reach_e, reach_n) / spacing))
+    angles = np.linspace(0.0, 2.0 * math.pi, count, endpoint=False)
+    return (
+        np.concatenate((east[inside], reach_e * np.cos(angles))),
+        np.concatenate((north[inside], reach_n * np.sin(angles))),
+    )
 
 
 def position_draws(
-    hole: HolePosition, depths, *, terrain, draws: int, rng, map_offset=None
-) -> np.ndarray:
-    """(draws, len(depths), 3) plausible positions of the given measured depths.
+    holes: Iterable[tuple[HolePosition, Any]], *, terrain, draws: int, rng
+) -> list[np.ndarray]:
+    """Plausible positions of several holes' measured depths, for one set of draws.
 
-    The collar is drawn horizontally from its standard deviations and placed on the terrain at
-    that point plus a vertical error; the path then follows a deviation draw, or the nominal
-    straight line when the hole was surveyed or no deviation model applies.
+    ``holes`` pairs each hole with the measured depths to place, in the order they are drawn;
+    the result holds one (draws, len(depths), 3) array per pair, in the same order. Each collar
+    is drawn horizontally from its standard deviations and placed on the terrain at that point
+    plus a vertical error; the path then follows a deviation draw, or the nominal straight line
+    when the hole was surveyed or no deviation model applies.
 
-    The share of the collar error that is the map's offset (``hole.map_offset_sd_m``) is the
-    same for every hole placed from the map. A caller that draws several holes for one set of
-    draws passes each the same ``map_offset`` from :func:`map_offset_draws`, so in every draw
-    they move together and keep their layout. Without it the offset is drawn for this hole
-    alone, which gives its own draws the right spread but no relation to any other hole's.
+    The share of a collar's error that is the map's offset (``map_offset_sd_m``) is the same
+    for every hole placed from the map. It is drawn once per draw and added to each such hole,
+    so in every draw they move together and keep their layout, and only the rest of each
+    hole's error is drawn on its own. A caller therefore passes every hole of one set of draws
+    in one call. Where none of them carries a share nothing is drawn for it, so each hole is
+    drawn exactly as it would be on its own.
     """
 
+    pairs = [(hole, np.asarray(depths, dtype=float)) for hole, depths in holes]
+    shared = (
+        rng.standard_normal((draws, 2))
+        if any(any(hole.map_offset_sd_m) for hole, _ in pairs)
+        else None
+    )
+    return [
+        _hole_draws(hole, depths, terrain=terrain, draws=draws, rng=rng, shared=shared)
+        for hole, depths in pairs
+    ]
+
+
+def _hole_draws(
+    hole: HolePosition, depths: np.ndarray, *, terrain, draws: int, rng, shared
+) -> np.ndarray:
     centre = np.array([hole.easting, hole.northing])
     if any(hole.map_offset_sd_m):
-        shared = (
-            rng.standard_normal((draws, 2))
-            if map_offset is None
-            else np.asarray(map_offset, dtype=float)
-        )
-        if shared.shape != (draws, 2):
-            raise ValueError(f"{hole.hole_id}: map_offset must hold one (east, north) per draw")
         offset_sd = np.asarray(hole.map_offset_sd_m, dtype=float)
         total = np.array([hole.sd_easting_m, hole.sd_northing_m])
         own = np.sqrt(np.maximum(total**2 - offset_sd**2, 0.0))
@@ -280,7 +343,6 @@ def position_draws(
             "checks the margin before drawing)"
         )
     collars = np.column_stack((xy, ground + rng.normal(0.0, hole.sd_elevation_m, draws)))
-    requested = np.asarray(depths, dtype=float)
     if hole.deviation is None:
         md = np.array([0.0])
         azimuth = np.full((draws, 1), hole.azimuth_deg)
@@ -289,7 +351,7 @@ def position_draws(
         md, azimuth, dip = deviation_draws(
             hole.azimuth_deg, hole.dip_deg, hole.length_m, hole.deviation, draws=draws, rng=rng
         )
-    return desurvey(collars, md, azimuth, dip, requested)
+    return desurvey(collars, md, azimuth, dip, depths)
 
 
 def nominal_positions(hole: HolePosition, depths, *, terrain) -> np.ndarray:
@@ -308,5 +370,7 @@ def nominal_positions(hole: HolePosition, depths, *, terrain) -> np.ndarray:
         deviation=None,
         map_offset_sd_m=(0.0, 0.0),
     )
-    paths = position_draws(certain, depths, terrain=terrain, draws=1, rng=np.random.default_rng(0))
+    (paths,) = position_draws(
+        [(certain, depths)], terrain=terrain, draws=1, rng=np.random.default_rng(0)
+    )
     return paths[0]

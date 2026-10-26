@@ -74,3 +74,51 @@ def test_a_declared_scatter_is_the_floor_of_a_leave_one_out_prediction():
     small = fit_planar_correction(source, target, scatter_sd_m=0.1)
     assert small.prediction_sd_m == measured.prediction_sd_m
     assert not small.rests_on_declaration
+
+
+def test_only_an_axis_the_declared_scatter_sets_shares_the_offset_error():
+    # Five controls that agree east-west to half a metre but scatter north-south by about
+    # twenty: the declared 5 m sets the east prediction, leave-one-out the north one.
+    source = np.array(
+        [[0.0, 0.0], [400.0, 900.0], [1300.0, 200.0], [2100.0, 1500.0], [700.0, 2600.0]]
+    )
+    scatter = np.array([[0.5, -25.0], [-0.4, 20.0], [0.3, -18.0], [-0.6, 26.0], [0.2, -3.0]])
+    correction = fit_planar_correction(source, source + [51.0, 68.0] + scatter, scatter_sd_m=5.0)
+    assert correction.loo_sd_m is not None
+    assert correction.loo_sd_m[0] < 1.0 < 20.0 < correction.loo_sd_m[1]
+    assert correction.case == "floored" and correction.declared_axes == (True, False)
+    floor = 5.0 * math.sqrt(1.0 + 1.0 / 5.0)
+    assert correction.prediction_sd_m == pytest.approx((floor, correction.loo_sd_m[1]))
+    # The offset's own error, 5 / sqrt(5) m, is shared east-west only: the measured north-south
+    # scatter is each hole's own, not a common offset.
+    assert correction.shared_sd_m == pytest.approx((5.0 / math.sqrt(5.0), 0.0))
+
+
+def test_a_similarity_shares_the_error_of_its_offset_at_the_controls_centre():
+    rng = np.random.default_rng(4)
+    source = rng.uniform(0, 2000, (6, 2))
+    angle, scale = np.radians(1.0), 1.001
+    rotation = scale * np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+    centre = source.mean(axis=0)
+    exact = (source - centre) @ rotation.T + centre + [20.0, -10.0]
+    correction = fit_planar_correction(
+        source, exact + rng.normal(0, 0.5, (6, 2)), model="similarity", scatter_sd_m=10.0
+    )
+    assert correction.case == "floored" and correction.declared_axes == (True, True)
+    assert correction.prediction_sd_m == pytest.approx((10.0 * math.sqrt(1.0 + 1.0 / 6.0),) * 2)
+    assert correction.shared_sd_m == pytest.approx((10.0 / math.sqrt(6.0),) * 2)
+
+    # Why: with the controls centred, a similarity's offset at their centre is the mean of their
+    # offsets, so it errs by scatter / sqrt(n) like a translation's, and a point away from the
+    # centre errs by more, because the fitted rotation and scale add to it.
+    far = centre + [3000.0, 0.0]
+    at_centre, away = [], []
+    for _ in range(2000):
+        noisy = exact + rng.normal(0, 10.0, exact.shape)
+        fitted = fit_planar_correction(source, noisy, model="similarity")
+        truth = np.vstack((centre, (far - centre) @ rotation.T + centre)) + [20.0, -10.0]
+        error = fitted.apply(np.vstack((centre, far))) - truth
+        at_centre.append(error[0])
+        away.append(error[1])
+    assert np.std(at_centre, axis=0) == pytest.approx([10.0 / math.sqrt(6.0)] * 2, rel=0.1)
+    assert (np.std(away, axis=0) > 1.5 * np.std(at_centre, axis=0)).all()
