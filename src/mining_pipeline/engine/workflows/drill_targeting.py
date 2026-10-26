@@ -6,7 +6,8 @@ The stages run in order and each writes its tables before the next starts:
    the logs and composite the analyses, each with its uncertainty and reliability;
 2. geology - a jointly sampled ensemble of geological models weighted by the logs;
 3. geophysics - every accepted inversion ensemble member resampled to one voxel grid;
-4. surface - indicator kriging of the surface screening geochemistry;
+4. surface - indicator kriging of the surface geochemistry, each element from the one pXRF or
+   laboratory population the specification names for it;
 5. targets - realisations of combined belief, persistent target volumes, with the 3-D grade
    model of the drilled analyses as a source when the specification declares one;
 6. designs - each target region's shape, complete trajectories searched, ranked and assembled
@@ -266,7 +267,7 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
 
 
 def surface_geochemistry(ctx: Context) -> dict[str, Any]:
-    """Indicator kriging of surface screening: the chance each column's soil exceeds the fence."""
+    """Indicator kriging of surface geochemistry: the chance each column's soil exceeds the fence."""
 
     from mining_pipeline.core.geochemistry.surface_indicators import surface_indicators
 
@@ -1278,13 +1279,9 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     )
     surface = spec.get("surface")
     if surface:
-        from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import load_spec
-        from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import campaign_source_paths
+        from mining_pipeline.core.geochemistry.surface_indicators import surface_source_paths
 
-        campaign_path = resolve(surface["pxrf_spec"])
-        found.append(campaign_path)
-        campaign = load_spec(campaign_path, input_root=resolve(surface["input_root"]))
-        found.extend(campaign_source_paths(campaign, {surface["population"]}))
+        found.extend(surface_source_paths(surface, resolve))
     geophysics = spec.get("geophysics", {})
     for pattern in geophysics.get("ip", {}).get("section_models", []):
         for path in sorted(glob.glob(str(resolve(pattern)))):

@@ -14,6 +14,13 @@ class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+def projected_in_metres(epsg: int) -> bool:
+    from pyproj import CRS
+
+    crs = CRS.from_epsg(epsg)
+    return crs.is_projected and all(a.unit_conversion_factor == 1 for a in crs.axis_info)
+
+
 class TableSource(Contract):
     path: Path
     sheet: str | int = 0
@@ -117,10 +124,7 @@ class CampaignSpec(Contract):
 
     @model_validator(mode="after")
     def validate_campaign(self) -> Self:
-        from pyproj import CRS
-
-        crs = CRS.from_epsg(self.epsg)
-        if not crs.is_projected or any(a.unit_conversion_factor != 1 for a in crs.axis_info):
+        if not projected_in_metres(self.epsg):
             raise ValueError("pXRF campaign coordinates require a projected CRS in metres")
         if len({p.id for p in self.populations}) != len(self.populations):
             raise ValueError("population IDs must be unique")

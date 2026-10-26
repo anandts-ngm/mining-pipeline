@@ -309,10 +309,16 @@
     }
   },
   "surface": {
-    "pxrf_spec": "../pxrf/nergui_undur.json",
-    "input_root": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
-    "population": "zuun",
-    "elements": ["Cu"],
+    "populations": {
+      "zuun_pxrf": {
+        "pxrf_spec": "../pxrf/nergui_undur.json",
+        "input_root": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
+        "population": "zuun"
+      }
+    },
+    "elements": {
+      "Cu": {"population": "zuun_pxrf", "basis": "No laboratory soil assays of Zuun are held, so its Vanta soil pXRF speaks for Cu, which it detects in every reading."}
+    },
     "minimum_detections": 30,
     "pairs_per_bin": 11,
     "lag_m": 50.0,

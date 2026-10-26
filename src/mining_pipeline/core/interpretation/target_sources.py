@@ -192,13 +192,20 @@ def surface_source(
     """Surface evidence carried down its column with an exponential decay, one option per length.
 
     ``probability`` is a per-column (nx, ny) chance of exceeding the anomaly threshold (from
-    indicator kriging, say) and ``supported`` where it was estimated with real support. Whether
-    a surface anomaly says anything about depth is itself uncertain, so each decay length is a
-    competing assumption; a length of zero keeps the evidence in the uppermost ground cell only.
+    indicator kriging, say) and ``supported`` where it was estimated with real support; either
+    may be stacked per element as (elements, nx, ny). The elements of one soil survey are one
+    source, never independent ones: a column takes the largest chance among the elements that
+    support it, because any metal above its fence makes the target, as in the grade model.
+    Whether a surface anomaly says anything about depth is itself uncertain, so each decay
+    length is a competing assumption; a length of zero keeps the evidence in the uppermost
+    ground cell only.
     """
 
-    p = np.asarray(probability, float).reshape(grid.shape[0], grid.shape[1])
-    ok = np.asarray(supported, bool).reshape(grid.shape[0], grid.shape[1]) & np.isfinite(p)
+    columns = (-1, grid.shape[0], grid.shape[1])
+    stacked = np.asarray(probability, float).reshape(columns)
+    seen = np.asarray(supported, bool).reshape(columns) & np.isfinite(stacked)
+    ok = seen.any(axis=0)
+    p = np.where(seen, stacked, -np.inf).max(axis=0)
     d = np.asarray(depth, float).reshape(grid.shape)
     below = d > 0
     top = below & ~np.concatenate((below[:, :, 1:], np.zeros_like(below[:, :, :1])), axis=2)

@@ -36,14 +36,7 @@ __all__ = [
     "merged_source",
     "outcome_intervals",
     "outcome_known",
-    "source_spec_key",
 ]
-
-
-def source_spec_key(name: str) -> str:
-    """The ``targets.sources`` entry a built source takes its declarations from."""
-
-    return "surface" if name.startswith("surface_") else name
 
 
 def outcome_intervals(holes: HoleEvidence, spec: dict[str, Any]) -> pd.DataFrame:
@@ -77,7 +70,7 @@ def measured_support(
 
     out = {}
     for source in sources:
-        declared_spec = sources_spec.get(source_spec_key(source.name), {})
+        declared_spec = sources_spec.get(source.name, {})
         if declared_spec.get("fit_prior_count") is not None and len(cells):
             out[source.name] = unit_support(
                 source, cells, reliability=float(declared_spec["reliability"])
@@ -114,7 +107,7 @@ def calibrated_sources(
     mineralised = intervals.mineralised.to_numpy(bool) if len(intervals) else np.zeros(0, bool)
     out, fits = [], []
     for source in sources:
-        declared_spec = sources_spec.get(source_spec_key(source.name), {})
+        declared_spec = sources_spec.get(source.name, {})
         prior = declared_spec.get("fit_prior_count")
         if prior is None or not len(intervals):
             out.append(source)
@@ -331,14 +324,15 @@ def fixed_sources(
             )
         )
     surface_spec = sources_spec["surface"]
-    for element, result in surface["results"].items():
+    estimated = list(surface["results"].values())
+    if estimated:
         sources.append(
             surface_source(
-                f"surface_{element}",
+                "surface",
                 grid,
                 depth=depth,
-                probability=result["probability"],
-                supported=result["supported"],
+                probability=np.stack([result["probability"] for result in estimated]),
+                supported=np.stack([result["supported"] for result in estimated]),
                 reliability=float(surface_spec["reliability"]),
                 decay_lengths_m=surface_spec["decay_lengths_m"],
             )

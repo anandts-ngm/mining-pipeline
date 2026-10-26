@@ -100,6 +100,40 @@ def test_surface_evidence_stays_at_the_ground_or_decays_with_depth():
     assert deep[2, 2, 9] == 0.0
 
 
+def test_the_elements_of_one_soil_survey_are_one_source():
+    from mining_pipeline.core.interpretation.evidence_sources import fixed_sources
+
+    ground = np.full((10, 10), 75.0)
+    depth = depth_below_ground(GRID, ground)
+    copper = np.full((10, 10), 0.2)
+    molybdenum = np.full((10, 10), 0.9)
+    seen = np.ones((10, 10), bool)
+    molybdenum_seen = np.zeros((10, 10), bool)
+    molybdenum_seen[2, 2] = True
+    surface = {
+        "results": {
+            "Cu": {"probability": copper, "supported": seen},
+            "Mo": {"probability": molybdenum, "supported": molybdenum_seen},
+        }
+    }
+    sources = fixed_sources(
+        {"ip": {}, "magnetics": {}, "surface": {"reliability": 0.5, "decay_lengths_m": [0]}},
+        GRID,
+        depth=depth,
+        geophysics={"ip": {"members": []}, "magnetics": {"members": {"scalar": [], "mvi": []}}},
+        surface=surface,
+    )
+    assert [source.name for source in sources] == ["surface"]
+    layer = sources[0].layer(0)
+    target = layer.target.reshape(GRID.shape)
+    against = layer.against.reshape(GRID.shape)
+    # Where both elements are estimated the stronger speaks; elsewhere copper alone does.
+    assert target[2, 2, 6] == pytest.approx(0.45)
+    assert against[2, 2, 6] == pytest.approx(0.05)
+    assert target[5, 5, 6] == pytest.approx(0.1)
+    assert against[5, 5, 6] == pytest.approx(0.4)
+
+
 def test_plane_normals_point_up_and_towards_the_dip_direction():
     assert plane_normal(0.0, 0.0) == pytest.approx([0.0, 0.0, 1.0])
     assert plane_normal(90.0, 90.0) == pytest.approx([1.0, 0.0, 0.0], abs=1e-12)

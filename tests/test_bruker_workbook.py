@@ -312,10 +312,10 @@ def test_the_drill_surface_source_reads_one_calibration_of_a_team_workbook(tmp_p
     )
     (tmp_path / "pxrf.json").write_text(campaign.model_dump_json(), encoding="utf-8")
     spec = {
-        "pxrf_spec": "pxrf.json",
-        "input_root": ".",
-        "population": "exploration",
-        "elements": ["Cu"],
+        "populations": {
+            "soil": {"pxrf_spec": "pxrf.json", "input_root": ".", "population": "exploration"}
+        },
+        "elements": {"Cu": {"population": "soil", "basis": "Synthetic"}},
         "minimum_detections": 10,
         "pairs_per_bin": 11,
         "lag_m": 50.0,
@@ -325,8 +325,9 @@ def test_the_drill_surface_source_reads_one_calibration_of_a_team_workbook(tmp_p
     }
     grid = VoxelGrid(origin=(599900.0, 5399900.0, 0.0), cell=50.0, shape=(12, 8, 2))
     surface = surface_indicators(spec, grid, resolve=lambda value: tmp_path / value)
-    assert len(surface["samples"]) == count // 2
-    assert set(surface["samples"].sample_id) == {f"S{number}" for number in files[::2]}
-    assert surface["summary"]["Cu"]["status"] == "estimated"
-    assert surface["summary"]["Cu"]["above_fence"] == 2
+    samples = surface["samples"]["soil"]
+    assert len(samples) == count // 2
+    assert set(samples.sample_id) == {f"S{number}" for number in files[::2]}
+    assert surface["summary"]["elements"]["Cu"]["status"] == "estimated"
+    assert surface["summary"]["elements"]["Cu"]["above_fence"] == 2
     assert surface["results"]["Cu"]["probability"].shape == (12, 8)
