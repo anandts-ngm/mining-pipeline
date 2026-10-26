@@ -1449,15 +1449,33 @@ def _measured_spacing(coverage) -> float | None:
 def _merged_sheet_scopes(
     merged, merged_grids, outline, *, level_note: str | None = None
 ) -> list[magnetic_grids.SheetScope]:
+    """The merged field's sheets, drawn only where readings support it.
+
+    The marked interpolated patches are left blank on the sheets, so the stretch comes from
+    measured ground alone; the merged rasters keep their values beside the inferred-cell mask.
+    """
+
     if merged is None or not merged_grids or outline is None:
         return []
     metrics = merged["metrics"]
+    marked = merged.get("inferred")
+    if marked is not None:
+        marked = np.asarray(marked, dtype=bool)
+        merged_grids = {
+            name: np.where(marked, np.nan, np.asarray(grid, dtype=float))
+            for name, grid in merged_grids.items()
+        }
     inferred = (
-        f"{metrics['merged_inferred_area_ha']:,.1f} ha "
-        f"({metrics['merged_inferred_fraction']:.0%}) lies more than "
-        f"{metrics['merged_inferred_beyond_m']:,.0f} m from any reading: interpolated, not "
-        "measured."
-        if {"merged_inferred_area_ha", "merged_inferred_fraction", "merged_inferred_beyond_m"}
+        f"{metrics['merged_inferred_marked_area_ha']:,.1f} ha "
+        f"({metrics['merged_inferred_marked_fraction']:.0%}) lies more than "
+        f"{metrics['merged_inferred_beyond_m']:,.0f} m from any reading and is left blank: "
+        "interpolated, not measured."
+        if marked is not None
+        and {
+            "merged_inferred_marked_area_ha",
+            "merged_inferred_marked_fraction",
+            "merged_inferred_beyond_m",
+        }
         <= set(metrics)
         else ""
     )

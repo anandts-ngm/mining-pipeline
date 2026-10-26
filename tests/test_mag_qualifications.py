@@ -99,7 +99,7 @@ def _airborne_lines():
     )
 
 
-def test_the_merged_field_marks_and_counts_what_it_interpolated(tmp_path):
+def test_the_merged_field_marks_counts_and_blanks_what_it_interpolated(tmp_path):
     from mining_pipeline.products import magnetic_maps
     from mining_pipeline.products import magnetics as magnetic_products
 
@@ -140,6 +140,15 @@ def test_the_merged_field_marks_and_counts_what_it_interpolated(tmp_path):
     layers = magnetic_products._merged_support_qgis_layers(tmp_path / "Test.qgz", tmp_path, "Test")
     assert [layer.visible for layer in layers] == [True, False]
     assert "interpolated" in layers[0].name.casefold()
+
+    from mining_pipeline.engine.workflows.magnetics import _merged_sheet_scopes
+
+    (scope,) = _merged_sheet_scopes(merged, {"residual_tmi": merged["field"]}, area)
+    drawn = scope.grids["residual_tmi"]
+    assert merged["inferred"].any() and np.isnan(drawn[merged["inferred"]]).all()
+    measured = np.isfinite(merged["field"]) & ~merged["inferred"]
+    np.testing.assert_array_equal(drawn[measured], merged["field"][measured])
+    assert any("left blank" in note for note in scope.notes)
 
 
 def _bump_grid():
