@@ -220,41 +220,74 @@ def _corrected_basis(correction: PlanarCorrection) -> str:
 #: before any draw is made. A draw falls outside that ellipse with probability
 #: exp(-k^2 / 2), about four in a million at five.
 COLLAR_MARGIN_SD = 5.0
+#: The spacing at which :func:`require_terrain_margin` checks a terrain that declares no cell
+#: size of its own.
+UNDECLARED_TERRAIN_SPACING_M = 1.0
 
 
 def require_terrain_margin(
-    holes: Iterable[HolePosition], terrain, *, sds: float = COLLAR_MARGIN_SD
+    holes: Iterable[HolePosition],
+    terrain,
+    *,
+    sds: float = COLLAR_MARGIN_SD,
+    spacing_m: float | None = None,
 ) -> None:
     """Refuse holes whose collar draws could fall where the terrain has no elevation.
 
-    The terrain is sampled on rings out to ``sds`` standard deviations around each collar, so
-    a run stops at its start, naming each hole and the margin it needs, instead of when a
-    draw happens to land off the terrain.
+    The terrain is checked over the whole ellipse ``sds`` standard deviations around each
+    collar, at points no farther apart than ``spacing_m`` inside it and along its edge, so a
+    gap anywhere within it is found, not only one that happens to lie on a few sampled rings.
+    ``spacing_m`` defaults to the terrain's own cell size (``terrain.resolution_m``), so every
+    cell inside the ellipse is read, or :data:`UNDECLARED_TERRAIN_SPACING_M` for a terrain
+    that declares none. A run stops at its start, naming each hole and the margin it needs,
+    instead of when a draw happens to land off the terrain.
     """
 
-    angles = np.linspace(0.0, 2.0 * np.pi, 24, endpoint=False)
-    rings = np.linspace(0.25, 1.0, 4)
-    unit_e = np.concatenate(([0.0], np.outer(rings, np.cos(angles)).ravel()))
-    unit_n = np.concatenate(([0.0], np.outer(rings, np.sin(angles)).ravel()))
+    spacing = float(
+        spacing_m
+        if spacing_m is not None
+        else getattr(terrain, "resolution_m", UNDECLARED_TERRAIN_SPACING_M)
+    )
+    if not (math.isfinite(spacing) and spacing > 0):
+        raise ValueError(f"the terrain margin is checked at a positive spacing; got {spacing}")
     short = []
     for hole in holes:
         reach_e, reach_n = sds * hole.sd_easting_m, sds * hole.sd_northing_m
-        ground = np.asarray(
-            terrain(hole.easting + reach_e * unit_e, hole.northing + reach_n * unit_n),
-            dtype=float,
-        )
+        east, north = _ellipse_points(reach_e, reach_n, spacing)
+        ground = np.asarray(terrain(hole.easting + east, hole.northing + north), dtype=float)
         if not np.isfinite(ground).all():
+            gap = float(np.hypot(east, north)[~np.isfinite(ground)].min())
             short.append(
                 f"{hole.hole_id} needs {reach_e:.0f} m east-west and {reach_n:.0f} m "
-                f"north-south around {hole.easting:.0f} E, {hole.northing:.0f} N"
+                f"north-south around {hole.easting:.0f} E, {hole.northing:.0f} N, and the "
+                f"terrain has no elevation {gap:.0f} m from it"
             )
     if short:
         raise ValueError(
             f"the terrain must reach {sds:g} standard deviations of collar position around "
             "every hole, so that no position draw lands where it has no elevation, but "
             + "; ".join(short)
-            + ". Extend the terrain by that margin around them."
+            + ". Extend the terrain, or fill its gaps, to that margin around them."
         )
+
+
+def _ellipse_points(reach_e: float, reach_n: float, spacing: float):
+    """Offsets covering the ellipse of the given semi-axes: a lattice no coarser than
+    ``spacing`` inside it, and its edge at points no farther apart than ``spacing``."""
+
+    def axis(reach):
+        steps = math.ceil(reach / spacing)
+        return np.linspace(-reach, reach, 2 * steps + 1), reach if reach > 0 else 1.0
+
+    (along_e, scale_e), (along_n, scale_n) = axis(reach_e), axis(reach_n)
+    east, north = (grid.ravel() for grid in np.meshgrid(along_e, along_n, indexing="ij"))
+    inside = (east / scale_e) ** 2 + (north / scale_n) ** 2 <= 1.0
+    count = max(4, math.ceil(2.0 * math.pi * max(reach_e, reach_n) / spacing))
+    angles = np.linspace(0.0, 2.0 * math.pi, count, endpoint=False)
+    return (
+        np.concatenate((east[inside], reach_e * np.cos(angles))),
+        np.concatenate((north[inside], reach_n * np.sin(angles))),
+    )
 
 
 def map_offset_draws(holes: Iterable[HolePosition], draws: int, rng) -> np.ndarray | None:

@@ -90,6 +90,35 @@ def test_collar_draws_that_could_leave_the_terrain_are_refused_before_any_draw()
         )
 
 
+class _TerrainWithGap:
+    """A flat 5 m terrain that has no elevation in one 10 m square 110-120 m east of DH-41."""
+
+    resolution_m = 5.0
+
+    def __call__(self, eastings, northings):
+        eastings, northings = np.broadcast_arrays(np.asarray(eastings), np.asarray(northings))
+        gap = (eastings >= 610.0) & (eastings < 620.0) & (np.abs(northings) < 5.0)
+        return np.where(gap, np.nan, 900.0)
+
+
+def test_a_gap_anywhere_inside_the_margin_is_found_before_any_draw():
+    # At Khargant's 63.6 m the margin reaches 318 m, and a gap between 76 and 154 m out, the
+    # radii of two sampled rings, is still within it.
+    hole = HolePosition("DH-41", 500.0, 0.0, 61.4, 61.4, 3.0, 0.0, 90.0, 100.0, None, "map")
+    with pytest.raises(ValueError, match="DH-41 needs 307 m east-west and 307 m north-south"):
+        require_terrain_margin([hole], _TerrainWithGap())
+    with pytest.raises(ValueError, match=r"terrain has no elevation 11\d m from it"):
+        require_terrain_margin([hole], _TerrainWithGap())
+    # A plain function declares no cell size and is checked every metre, so a 2 m gap shows.
+    with pytest.raises(ValueError, match="DH-41 needs 307 m"):
+        require_terrain_margin(
+            [hole], lambda x, y: np.where(np.hypot(np.asarray(x) - 700.0, y) < 1.0, np.nan, 0.0)
+        )
+    # Beyond the margin a gap does not matter.
+    far = HolePosition("DH-42", 0.0, 0.0, 61.4, 61.4, 3.0, 0.0, 90.0, 100.0, None, "map")
+    require_terrain_margin([far], _TerrainWithGap())
+
+
 def test_a_hole_without_a_deviation_model_follows_its_nominal_line():
     hole = HolePosition("DD-1", 100.0, 200.0, 0.0, 0.0, 0.0, 225.0, 60.0, 200.0, None, "set out")
     paths = position_draws(hole, [200.0], terrain=_flat, draws=3, rng=np.random.default_rng(1))
