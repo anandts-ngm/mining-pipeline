@@ -133,6 +133,9 @@ def _read(spec: CampaignSpec, pop: Population, source: Source, codes: dict[str, 
             native_unit=source.native_unit,
             sheet_name=source.sheet,
             metadata_columns=source.metadata_columns,
+            measurement_sheet=source.measurement_sheet,
+            blank_below_detection=source.blank_below_detection,
+            unmatched_readings=source.unmatched_readings,
         )
     else:
         export = pxrf.read_pxrf(
@@ -212,6 +215,54 @@ def _read(spec: CampaignSpec, pop: Population, source: Source, codes: dict[str, 
     return VantaExport(path, readings, results)
 
 
+def _select(spec: CampaignSpec, source: Source, export: VantaExport) -> tuple[VantaExport, dict]:
+    """The readings a source selects, and the record of those it leaves out.
+
+    A reading left out must be taken by a sibling source selecting on the same field of the
+    same table, or be declared with its reason: otherwise it would silently belong to no
+    population.
+    """
+
+    if not source.select:
+        return export, {}
+    ((field, values),) = source.select.items()
+    readings = export.readings
+    if field not in readings.columns:
+        raise ValueError(f"source {source.id} selects on {field!r}, which its readings lack")
+    siblings = {
+        value
+        for population in spec.populations
+        for other in population.sources
+        if other.selection_group() == source.selection_group()
+        for value in other.select[field]
+    }
+    text = readings[field].astype("string").str.strip()
+    chosen = text.isin(values).fillna(False).astype(bool)
+    elsewhere = text.isin(siblings).fillna(False).astype(bool) & ~chosen
+    orphan = ~chosen & ~elsewhere
+    samples = readings["sample_code"].astype("string").fillna("<no sample id>")
+    declared = samples.isin(list(source.unselected_readings))
+    if (orphan & ~declared).any():
+        named = sorted(set(samples[orphan & ~declared]))
+        raise ValueError(
+            f"source {source.id}: {int((orphan & ~declared).sum())} reading(s) whose {field} no "
+            f"source selects ({named[:5]}); select them or declare each with its reason"
+        )
+    stale = sorted(set(source.unselected_readings) - set(samples[orphan]))
+    if stale:
+        raise ValueError(f"source {source.id} declares as unselected readings it does not: {stale}")
+    if not chosen.any():
+        raise ValueError(f"source {source.id} selects none of its readings")
+    kept = readings[chosen].reset_index(drop=True)
+    record = {
+        "selected_readings": int(chosen.sum()),
+        "left_to_other_sources": text[elsewhere].value_counts().sort_index().to_dict(),
+        "declared_unselected": sorted(samples[orphan]),
+    }
+    results = export.results[export.results.reading_key.isin(kept.reading_key)]
+    return VantaExport(export.source, kept, results.reset_index(drop=True)), record
+
+
 def _same_values(left, right) -> bool:
     columns = ["concentration_ppm", "error_1s_ppm", "detection_limit_ppm", "censored", "missing"]
     columns.extend(
@@ -269,7 +320,9 @@ def _combine(exports: list[VantaExport]) -> VantaExport:
 
 def read_population(spec: CampaignSpec, pop: Population) -> PopulationReadings:
     codes = _codes(spec, pop)
-    exports = {s.id: _read(spec, pop, s, codes) for s in pop.sources}
+    read = {s.id: _read(spec, pop, s, codes) for s in pop.sources}
+    selections = {s.id: _select(spec, s, read[s.id]) for s in pop.sources}
+    exports = {sid: selected for sid, (selected, _) in selections.items()}
     primary = _combine([exports[s.id] for s in pop.sources if s.role == "primary"])
     qa_sources = [exports[s.id] for s in pop.sources if s.role == "qa"]
     qa = _combine(qa_sources) if qa_sources else primary
@@ -286,6 +339,24 @@ def read_population(spec: CampaignSpec, pop: Population) -> PopulationReadings:
             native_unit=source.native_unit,
             unit_basis=source.unit_basis,
         )
+        if source.measurement_sheet:
+            completed = read[source.id].readings["measurement_records"]
+            record["measurement"] = {
+                "sheet": source.measurement_sheet,
+                "matched_results": int(completed.notna().sum()),
+                "declared_unmatched": dict(source.unmatched_readings),
+            }
+        if source.blank_below_detection:
+            record["blank_below_detection"] = {
+                "elements": list(source.blank_below_detection),
+                "basis": source.blank_basis,
+            }
+        if source.select:
+            record["selection"] = {
+                "select": {field: list(values) for field, values in source.select.items()},
+                "basis": source.select_basis,
+                **selections[source.id][1],
+            }
         if source.role == "subset":
             target = primary.readings.set_index("identity")
             for row in export.readings.itertuples():
@@ -293,7 +364,7 @@ def read_population(spec: CampaignSpec, pop: Population) -> PopulationReadings:
                     raise ValueError(
                         f"subset contains an additional reading: {source.id} {row.identity}"
                     )
-                key = target.loc[row.identity, "reading_key"]
+                key = target.loc[str(row.identity), "reading_key"]
                 if not _same_values(
                     export.results[export.results.reading_key == row.reading_key],
                     primary.results[primary.results.reading_key == key],

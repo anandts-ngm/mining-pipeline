@@ -255,8 +255,12 @@ def normalize_pxrf(
     sheet_name: str | None = None,
     metadata_columns: dict[str, str] | None = None,
     native_table: bool = False,
+    measurement_sheet: str | None = None,
+    blank_below_detection: tuple[str, ...] = (),
+    unmatched_readings: dict[str, str] | None = None,
     cache_root: Path | None = None,
 ) -> NormalizedData:
+    from mining_pipeline.core.geochemistry import bruker_workbook
     from mining_pipeline.core.geochemistry import pxrf_readers as pxrf
 
     parameters = {
@@ -265,16 +269,37 @@ def normalize_pxrf(
         "sheet_name": sheet_name,
         "metadata_columns": metadata_columns,
         "native_table": native_table,
+        "measurement_sheet": measurement_sheet,
+        "blank_below_detection": sorted(blank_below_detection) or None,
+        "unmatched_readings": unmatched_readings or None,
     }
+    if (blank_below_detection or unmatched_readings) and not native_table:
+        raise ValueError("blank and unmatched-reading declarations need a named native table")
+    if unmatched_readings and measurement_sheet is None:
+        raise ValueError("unmatched readings are declared against a measurement sheet")
 
     def read():
-        if native_table:
+        if measurement_sheet is not None:
+            if not native_table or sheet_name is None:
+                raise ValueError("a measurement sheet completes a named native element sheet")
+            export = bruker_workbook.read_bruker_workbook(
+                source,
+                sheet=sheet_name,
+                measurement_sheet=measurement_sheet,
+                projected_epsg=projected_epsg,
+                native_unit=native_unit,
+                metadata_columns=metadata_columns,
+                blank_below_detection=blank_below_detection,
+                unmatched_readings=unmatched_readings,
+            )
+        elif native_table:
             export = pxrf._read_native_element_table(
                 source,
                 projected_epsg=projected_epsg,
                 native_unit=native_unit,
                 sheet_name=sheet_name,
                 metadata_columns=metadata_columns,
+                blank_below_detection=blank_below_detection,
             )
         else:
             export = pxrf._read_pxrf(source, projected_epsg=projected_epsg, native_unit=native_unit)
@@ -297,6 +322,7 @@ def normalize_pxrf(
         code_paths=[
             Path(__file__),
             Path(pxrf.__file__),
+            Path(bruker_workbook.__file__),
             Path(__file__).parents[1] / "datasets" / "fields.py",
         ],
         parameters=(
