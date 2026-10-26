@@ -576,10 +576,8 @@ class OperationPhase(Phase):
             )
 
         def resolve(value):
-            if identifier == "pxrf.process":
-                return _module("core.geochemistry.pxrf_campaign.ingest").resolve(
-                    campaign, Path(value)
-                )
+            if campaign is not None:
+                return campaign.resolve(Path(value))
             return _resolve(value, native_path.parent)
 
         if identifier in {"drilling.calculate", "interpretation.geochemical-zonation"}:

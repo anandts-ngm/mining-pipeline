@@ -23,8 +23,9 @@ from typing import Any, Self
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
+from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.geostatistics import Kind
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
@@ -33,11 +34,7 @@ __all__ = ["SurfaceSpec", "surface_indicators", "surface_source_paths"]
 _KEY = r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$"
 
 
-class _Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class SurfacePopulation(_Contract):
+class SurfacePopulation(Contract):
     """One population the surface stage reads: a pXRF campaign's or a laboratory assay one."""
 
     pxrf_spec: str | None = None
@@ -52,12 +49,12 @@ class SurfacePopulation(_Contract):
         return self
 
 
-class SurfaceElement(_Contract):
+class SurfaceElement(Contract):
     population: str
     basis: str = Field(min_length=1)
 
 
-class SurfaceSpec(_Contract):
+class SurfaceSpec(Contract):
     """The ``surface`` block: its populations, and the one population each element is read from."""
 
     populations: dict[str, SurfacePopulation]
@@ -219,14 +216,12 @@ def _pxrf_population(declared: SurfacePopulation, elements: list[str], resolve) 
 
     path = resolve(declared.pxrf_spec)
     campaign = load_spec(path, input_root=resolve(declared.input_root))
-    population = next((p for p in campaign.populations if p.id == declared.population), None)
-    if population is None:
-        raise ValueError(f"the pXRF campaign has no population {declared.population!r}")
+    population = campaign.population(declared.population)
     unread = sorted(set(elements) - set(campaign.elements))
     if unread:
         raise ValueError(f"the pXRF campaign does not read {unread}")
     readings = read_population(campaign, population)
-    samples = aggregate_samples(readings, campaign.elements)
+    samples = aggregate_samples(readings, tuple(elements))
     _, crm_table, blank_table, duplicate_table, insertion_table = quality_tables(
         readings, campaign, certificates(campaign)
     )

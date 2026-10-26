@@ -865,6 +865,7 @@ def _read_native_element_table(
     A blank cell is an unreported element unless its element is in ``blank_below_detection``,
     a caller's declaration that this table writes its non-detects as blanks. Such a cell is
     then below detection with no recorded limit, and ``censoring_basis`` says it was declared.
+    The declaration needs ``native_unit``, as every other value of the table does.
     """
 
     import numpy as np
@@ -876,6 +877,11 @@ def _read_native_element_table(
         factor = ppm_per_unit(native_unit.strip())
         if factor is None:
             raise PXRFError(f"unsupported pXRF unit {native_unit!r} declared for {path.name}")
+    if blank_below_detection and factor is None:
+        raise PXRFError(
+            f"{path.name}: blanks are declared below detection in a table that declares no unit, "
+            "and no value of such a table is read"
+        )
     try:
         workbook = pd.ExcelFile(path)
     except Exception as exc:  # noqa: BLE001

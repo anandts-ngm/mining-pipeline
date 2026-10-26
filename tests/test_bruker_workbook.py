@@ -163,6 +163,13 @@ def test_sheets_that_disagree_on_a_reading_are_refused(tmp_path):
         _read(_workbook(tmp_path / "repeat.xlsx", measured=measured))
 
 
+def test_a_reading_repeated_with_and_without_its_export_file_is_named(tmp_path):
+    unnamed = _measured().iloc[[0, 0]].assign(**{"Эх файл": BLANK})
+    measured = pd.concat([_measured(), _measured().iloc[[0]], unnamed], ignore_index=True)
+    with pytest.raises(PXRFError, match=r"more than once: \[\(1, None\), \(1, 'a.csv'\)\]"):
+        _read(_workbook(tmp_path / "repeat.xlsx", measured=measured))
+
+
 def test_declared_blanks_are_below_detection_but_a_reading_s_own_entry_wins(tmp_path):
     path = _workbook(tmp_path / "team.xlsx")
     export = _read(path, blank_below_detection=("Cu", "Zn"))
@@ -173,6 +180,24 @@ def test_declared_blanks_are_below_detection_but_a_reading_s_own_entry_wins(tmp_
     assert _cell(_read(path, blank_below_detection=("Cu",)), "S3", "Zn").missing
     with pytest.raises(PXRFError, match="absent"):
         _read(path, blank_below_detection=("Hg",))
+
+
+def test_blanks_are_declared_below_detection_only_in_a_table_of_declared_unit(tmp_path):
+    # Without a unit no value of the table is read, its own "< LOD" included, so a blank
+    # declared below detection would describe nothing.
+    with pytest.raises(ValidationError, match="need the table's native_unit"):
+        Source(
+            id="a",
+            path=Path("a.xlsx"),
+            sheet="s",
+            blank_below_detection=("Cu",),
+            blank_basis="Synthetic template",
+        )
+    path = _workbook(tmp_path / "team.xlsx")
+    with pytest.raises(PXRFError, match="declares no unit"):
+        read_bruker_workbook(
+            path, sheet="located", measurement_sheet="readings", blank_below_detection=("Cu",)
+        )
 
 
 def _source(**fields):
@@ -214,9 +239,10 @@ def test_populations_split_a_sheet_by_calibration_and_record_what_they_leave(tmp
     assert samples[samples.population == "mining"].index.tolist() == ["S1", "S2"]
     assert samples.loc["S2", "Cu_raw"] == "<LOD"
     assert samples[samples.population == "exploration"].index.tolist() == ["S3", "S4"]
-    record = next(r for r in data.provenance["sources"] if r.get("population") == "exploration")
-    assert record["selection"]["left_to_other_sources"] == {"GeoMining": 2}
-    assert record["measurement"]["matched_results"] == 4
+    records = {r.get("population"): r for r in data.provenance["sources"]}
+    assert records["exploration"]["selection"]["left_to_other_sources"] == {"GeoMining": 2}
+    assert records["exploration"]["measurement"]["matched_results"] == 2
+    assert records["mining"]["measurement"]["matched_results"] == 2
 
 
 def test_selections_over_one_sheet_must_partition_it(tmp_path):
@@ -244,6 +270,41 @@ def test_selections_over_one_sheet_must_partition_it(tmp_path):
     split = {"mining": _calibration("GeoMining"), "exploration": _calibration("GeoExploration")}
     with pytest.raises(ValueError, match=r"no source selects \(\['S4'\]\)"):
         process_campaign(_campaign(tmp_path, split, measured=measured))
+
+
+def test_calibrations_of_one_sheet_declare_what_neither_takes_alike(tmp_path):
+    # Each source reads the whole sheet before it selects, so a reading neither calibration
+    # takes, or one with no reading on the measurement sheet, is met by both sources.
+    measured = _measured()
+    measured.loc[4, "Application"] = "GeoMining"
+    left = {"S4": "A mean of readings in two calibrations"}
+    one_sided = {
+        "mining": _calibration("GeoMining"),
+        "exploration": _calibration("GeoExploration", unselected_readings=left),
+    }
+    with pytest.raises(ValidationError, match="must declare the same unselected readings"):
+        _campaign(tmp_path, one_sided, measured=measured)
+    both = {
+        "mining": _calibration("GeoMining", unselected_readings=left),
+        "exploration": _calibration("GeoExploration", unselected_readings=left),
+    }
+    data = process_campaign(_campaign(tmp_path, both, measured=measured))
+    records = {r.get("population"): r for r in data.provenance["sources"]}
+    assert records["mining"]["selection"]["declared_unselected"] == ["S4"]
+    assert records["exploration"]["selection"]["declared_unselected"] == ["S4"]
+    assert records["exploration"]["measurement"]["matched_results"] == 1
+    unmatched = {"S4": "Recorded elsewhere"}
+    with pytest.raises(ValidationError, match="must declare the same unmatched readings"):
+        _campaign(
+            tmp_path,
+            {
+                "mining": _calibration("GeoMining", unselected_readings=left),
+                "exploration": _calibration(
+                    "GeoExploration", unselected_readings=left, unmatched_readings=unmatched
+                ),
+            },
+            measured=measured,
+        )
 
 
 def test_a_selection_must_name_a_field_its_readings_carry_and_keep_one(tmp_path):
