@@ -12,7 +12,7 @@
       "footprints": [
         {"vector": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Subarea Boundaries/Khargant/NU04_Khargant_Boundary.shp", "basis": "The Khargant subarea polygon NU04 (648 ha, 94 % inside the licence), which covers 93 % of the 1984 participation area Харгант and holds DH-3694-43, -44 and -45; DH-3694-46 lies 30 m beyond it, inside the licence."},
         {"ip_sections": "declared", "basis": "HRG-1 and HRG-2 (geophysics.ip.basis), both inside the subarea polygon."},
-        {"vector": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/mag3d-khargant-20261026/nergui_undur/khargant/work/runs/nu-mag-3d-khargant-20261026/phases/11/scientific/XV023099_Nergui_Undur_Phase11_Magnetic_Campaign_Data_v01.gpkg", "layer": "survey_coverage", "basis": "The magnetic coverage of run nu-mag-3d-khargant-20261026, whose models the magnetics source reads (queued on 2026-10-26; the MagArrow folder 'Khargant 1' flew NU04, all 18 planned lines inside it)."}
+        {"vector": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/mag3d-khargant-20261026/nergui_undur/khargant/work/runs/nu-mag-3d-khargant-20261026/phases/11/scientific/XV023099_Nergui_Undur_Phase11_Magnetic_Campaign_Data_v01.gpkg", "layer": "survey_coverage", "basis": "The coverage of run nu-mag-3d-khargant-20261026 (619 ha, 94 % inside the subarea polygon, covering 90 % of it), whose models the magnetics source reads: the MagArrow flights of 'Khargant 1' (2026-10-15 and 16) and the 2026-10-14 flights filed under 'Heseg_Uul_Skarn_Left' that crossed NU04."}
       ],
       "buffer_m": 250.0,
       "clip_to_boundary": true,
@@ -164,7 +164,7 @@
       "maximum_depth_m": 400.0,
       "doi_threshold": 0.2,
       "sensitivity_percentile": 25.0,
-      "basis": "The models-only run nu-mag-3d-khargant-20261026 (queued on 2026-10-26), read as the Urtiin Gol and Sant runs are: the 400 m mesh core (maximum_depth_m), members judged by the sensitivity DOI (log-percent cut at 37.5 %, threshold 0.2), cells below the 25th percentile of the sensitivity unsupported, scalar and MVI members one source. A scope whose ensemble keeps no member enters with its base model, judged by the DOI its run judged it by. Its fit, members and depth of investigation are to be recorded here once the run has finished."
+      "basis": "The models-only run nu-mag-3d-khargant-20261026 (finished 2026-10-26): one airborne scope ('regional', MagArrow on a UAV, 215,389 readings on 49 lines and 6 ties flown 2026-10-14 to 16), on a mesh with 25 m core cells to 400 m (maximum_depth_m). The scalar model fits at NRMS 0.95 and the MVI model at 0.99, with a 2 nT reading uncertainty, and all nine scalar and all nine MVI members reach their fit. Members are judged by the sensitivity DOI (log-percent cut at 37.5 %, threshold 0.2), which a linear inversion shares with every member; the run's DOI depth is 100 m. Under the survey's coverage the data constrain 96 % of the top 50 m, 81 % of 50-100 m, 19 % of 100-150 m and nothing deeper (scalar; MVI 98, 77, 24 and 0 %), so the magnetics reach only the depth the 1984 holes stopped at. Cells below the 25th percentile of the sensitivity are also left unsupported. Scalar and MVI members are one magnetics source."
     }
   },
   "grade_model": {
@@ -300,7 +300,6 @@
     "No surface sampling: the surface is unknown everywhere, neither for nor against a target.",
     "No Pb or Zn follow-up level has been agreed; 0.1 % is provisional.",
     "W is not read (the register holds WO3 for DH-3694-43 and no level is agreed); Ag and Au were never analysed. Their absence is not absence of metal.",
-    "No structural source: the crush and fault zones of DH-3694-43 (12.2-17.0 and 17.0-28.2 m) and the cataclastic and mylonitised intervals of DH-3694-44 cut unoriented core, and no attitude population is held for Khargant. The trench logs of K-30 and K-31 are being normalised and are not yet read.",
-    "The magnetics run nu-mag-3d-khargant-20261026 had not run when this specification was written; its fit and depth of investigation are to be checked before the calculation."
+    "No structural source: the crush and fault zones of DH-3694-43 (12.2-17.0 and 17.0-28.2 m) and the cataclastic and mylonitised intervals of DH-3694-44 cut unoriented core, and no attitude population is held for Khargant. The trench logs of K-30 and K-31 are being normalised and are not yet read."
   ]
 }
