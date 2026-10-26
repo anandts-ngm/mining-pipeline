@@ -133,9 +133,10 @@ def quantity_notes(
         f"Levelling: {tag.get('levelling', 'not recorded')}.",
         *([f"{tag['qualifier'].capitalize()}."] if "qualifier" in tag else []),
         f"Judge anomalies by anomaly_sigma, median {_percent(medians.get('anomaly_sigma'))} "
-        "(kriging and flight level). Absolute values: total_sigma, median "
-        f"{_percent(medians.get('total_sigma'))}, adding a counting floor "
-        f"({_percent(medians.get('floor_sigma'))}) shared by a block that cancels between places.",
+        "(kriging, with the readings' random scatter, and flight level). Absolute values: "
+        f"total_sigma, median {_percent(medians.get('total_sigma'))}, adding the shared part of "
+        f"the counting floor ({_percent(medians.get('floor_sigma'))}), which cancels between "
+        "places.",
         *_validation_notes(blocks, name),
         *_agreement_notes(agreement, name),
     ]

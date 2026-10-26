@@ -94,11 +94,13 @@ def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
             )
             if entry.get("applied")
             else "not levelled",
-            "uncertainty": "anomaly_sigma combines kriging_sigma (which holds the random counting "
-            "error, shown alone as counting_sigma) and level_sigma, and judges whether a place "
-            "stands out from others; total_sigma adds floor_sigma, one error shared by a block's "
-            "records that cancels between places, and is the uncertainty of an absolute value; "
-            "it is cautious (see rms_error_over_total_sigma in the grids report)",
+            "uncertainty": "anomaly_sigma combines kriging_sigma (which holds the records' random "
+            "error: counting, shown alone as counting_sigma, and the scatter consecutive readings "
+            "show beyond it) and level_sigma, and judges whether a place stands out from others; "
+            "total_sigma adds floor_sigma, the part of the counting floor consecutive readings do "
+            "not show changing, one error shared by a block's records that cancels between "
+            "places, and is the uncertainty of an absolute value; it is cautious (see "
+            "rms_error_over_total_sigma in the grids report)",
             "level_sigma_basis": (
                 "offset covariance of the flights levelled together; levels kept as flown: "
                 if entry.get("applied")
