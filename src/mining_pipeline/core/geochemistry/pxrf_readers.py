@@ -154,6 +154,7 @@ _RAW_META: dict[str, str] = {
     "Дээжийн ID": "sample_code",
     "Багаж дээрх нэр": "info",
     "Хэмжсэн огноо": "measured_at",
+    "Эх файл": "export_file",
     "Sampling QA/QC": "qa_type",
     "RL_elevation": "elevation",
     "Real Time 1": "real_time_1",
@@ -843,6 +844,7 @@ def _read_native_element_table(
     native_unit: str | None = None,
     sheet_name: str | None = None,
     metadata_columns: dict[str, str] | None = None,
+    combined_rows: bool = False,
 ) -> VantaExport:
     """Retain an element table whose workbook does not document its concentration scale.
 
@@ -852,6 +854,10 @@ def _read_native_element_table(
     its units, say - declares it here, and the declaration travels with every result as
     ``reported_unit`` so the conversion is never anonymous. Only element symbols are read;
     oxide columns are compounds and stay out whatever the unit.
+
+    A row is a reading when its ``File #`` is a number. With ``combined_rows`` a row whose
+    ``File #`` is text and which names a sample is kept too: a team's corrected result can
+    stand for several readings and say so there ("302-303 mean").
     """
 
     import numpy as np
@@ -892,12 +898,15 @@ def _read_native_element_table(
         if frame is None:
             raise PXRFError(f"pXRF workbook {path.name} carries no supported element table")
 
-        frame = frame[pd.to_numeric(frame["File #"], errors="coerce").notna()].reset_index(
-            drop=True
-        )
-        readings = _base_readings(
-            frame, path, {**_RAW_META, "File #": "reading_number", **(metadata_columns or {})}
-        )
+        meta = {**_RAW_META, "File #": "reading_number", **(metadata_columns or {})}
+        reading = pd.to_numeric(frame["File #"], errors="coerce").notna()
+        if combined_rows:
+            samples = [name for name, field in meta.items() if field == "sample_code"]
+            named = frame.reindex(columns=samples).notna().any(axis=1)
+            worded = frame["File #"].astype("string").str.strip().fillna("").ne("")
+            reading |= worded & named
+        frame = frame[reading].reset_index(drop=True)
+        readings = _base_readings(frame, path, meta)
         if sheet_name is not None:
             readings["reading_key"] = readings["reading_key"] + ":sheet:" + sheet_name
         readings["control_kind"] = [

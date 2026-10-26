@@ -133,6 +133,7 @@ def _read(spec: CampaignSpec, pop: Population, source: Source, codes: dict[str, 
             native_unit=source.native_unit,
             sheet_name=source.sheet,
             metadata_columns=source.metadata_columns,
+            measurement_sheet=source.measurement_sheet,
         )
     else:
         export = pxrf.read_pxrf(
@@ -209,7 +210,22 @@ def _read(spec: CampaignSpec, pop: Population, source: Source, codes: dict[str, 
         ),
         axis=1,
     )
+    if source.select:
+        readings = readings[_selected(readings, source)].reset_index(drop=True)
+        results = results[results.reading_key.isin(readings.reading_key)].reset_index(drop=True)
     return VantaExport(path, readings, results)
+
+
+def _selected(readings: pd.DataFrame, source: Source) -> pd.Series:
+    keep = pd.Series(True, index=readings.index)
+    for field, values in source.select.items():
+        if field not in readings.columns:
+            raise ValueError(f"source {source.id} selects on {field!r}, which its readings lack")
+        text = readings[field].astype("string").str.strip()
+        keep &= text.isin([str(value).strip() for value in values]).fillna(False)
+    if not keep.any():
+        raise ValueError(f"source {source.id} selects none of its readings")
+    return keep
 
 
 def _same_values(left, right) -> bool:
@@ -283,6 +299,9 @@ def read_population(spec: CampaignSpec, pop: Population) -> PopulationReadings:
             role=source.role,
             readings=len(export.readings),
             sheet=source.sheet,
+            measurement_sheet=source.measurement_sheet,
+            select={field: list(values) for field, values in source.select.items()},
+            select_basis=source.select_basis,
             native_unit=source.native_unit,
             unit_basis=source.unit_basis,
         )

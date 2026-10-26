@@ -26,6 +26,9 @@ class Source(Contract):
     path: Path
     role: Literal["primary", "qa", "subset"] = "primary"
     sheet: str | None = None
+    # The workbook's sheet of every instrument reading, which completes the located ``sheet``
+    # with each reading's calibration and its non-detects (core/geochemistry/bruker_workbook.py).
+    measurement_sheet: str | None = None
     metadata_columns: dict[str, str] = Field(default_factory=dict)
     native_unit: str | None = None
     projected_epsg: int | None = None
@@ -34,6 +37,10 @@ class Source(Contract):
     crosswalk_column: str | None = None
     crosswalk_status_column: str | None = None
     duplicate_status: str = "DUPLICATE_PARENT"
+    # Only the readings whose field takes one of the listed values, such as one calibration of
+    # an instrument whose readings are not comparable with its other calibration's.
+    select: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+    select_basis: str | None = None
 
     @model_validator(mode="after")
     def explicit_units(self) -> Self:
@@ -41,8 +48,14 @@ class Source(Contract):
             raise ValueError("a native unit declaration needs its source basis")
         if self.metadata_columns and not self.sheet:
             raise ValueError("metadata column overrides require an explicit native-table sheet")
+        if self.measurement_sheet and not self.sheet:
+            raise ValueError("a measurement sheet completes an explicit native-table sheet")
         if self.crosswalk_status_column and not self.crosswalk_column:
             raise ValueError("a crosswalk status needs a target sample column")
+        if any(not values for values in self.select.values()):
+            raise ValueError("a selected field needs at least one accepted value")
+        if self.select and not self.select_basis:
+            raise ValueError("a reading selection needs its source basis")
         return self
 
 

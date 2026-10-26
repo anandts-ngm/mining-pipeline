@@ -109,6 +109,130 @@
         "502d1": "502d",
         "502d$": "502d"
       }
+    },
+    {
+      "id": "sant_geoexploration",
+      "name": "Sant (Bruker GeoExploration)",
+      "sources": [
+        {
+          "id": "located",
+          "path": "3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/05. Field pXRF Data/01. Instrument Exports/Sant Uul/Bruker/NU26_XRF_Sant_20260804.xlsx",
+          "sheet": "Нэгдсэн_хүснэгт",
+          "measurement_sheet": "Бүх_хэмжилт_raw",
+          "metadata_columns": {"Дээжийн ID": "field_sample_code", "Master Sample ID": "sample_code"},
+          "select": {"application": ["GeoExploration"]},
+          "select_basis": "The Sant grid was read in two Bruker calibrations (Application on Бүх_хэмжилт_raw): GeoMining OxideConcentrates on 18-25 July 2026 and GeoExploration Oxide3phase on 26 July-5 August. At the 80 GeoMining stations with a GeoExploration station within 150 m, GeoMining reads Cu 3.0, Pb 3.3 and Zn 4.8 times higher while Rb agrees (1.04), so the two calibrations are separate populations.",
+          "native_unit": "%",
+          "unit_basis": "The workbook states no unit. Read as wt.%: against the SGS ICM40B assays of the same samples (UB125476-UB125479) the median SGS ppm per sheet unit of the GeoExploration readings is Cu 12,000 (43 pairs), Pb 14,867 (57), Zn 17,225 (62) and Fe 11,346 (62), and the workbook's Микроэлемент_ppm sheet holds these values times 10,000 exactly.",
+          "instrument": "Bruker"
+        }
+      ]
+    },
+    {
+      "id": "sant_geomining",
+      "name": "Sant (Bruker GeoMining)",
+      "sources": [
+        {
+          "id": "located",
+          "path": "3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/05. Field pXRF Data/01. Instrument Exports/Sant Uul/Bruker/NU26_XRF_Sant_20260804.xlsx",
+          "sheet": "Нэгдсэн_хүснэгт",
+          "measurement_sheet": "Бүх_хэмжилт_raw",
+          "metadata_columns": {"Дээжийн ID": "field_sample_code", "Master Sample ID": "sample_code"},
+          "select": {"application": ["GeoMining"]},
+          "select_basis": "The Sant grid was read in two Bruker calibrations (Application on Бүх_хэмжилт_raw): GeoMining OxideConcentrates on 18-25 July 2026 and GeoExploration Oxide3phase on 26 July-5 August. At the 80 GeoMining stations with a GeoExploration station within 150 m, GeoMining reads Cu 3.0, Pb 3.3 and Zn 4.8 times higher while Rb agrees (1.04), so the two calibrations are separate populations.",
+          "native_unit": "%",
+          "unit_basis": "The workbook states no unit. Read as wt.%: against the SGS ICM40B assays of the same samples (UB125476-UB125479) the median SGS ppm per sheet unit of the GeoMining readings is Mn 10,556 (113 pairs) and Fe 6,630 (113), with Cu 4,549 (108), Pb 3,943 (112) and Zn 3,458 (113) because this calibration reads those metals two to three times above the laboratory; the workbook's Микроэлемент_ppm sheet holds these values times 10,000 exactly.",
+          "instrument": "Bruker GeoMining"
+        }
+      ]
+    },
+    {
+      "id": "urtiin_gol",
+      "name": "Urtiin Gol",
+      "sources": [
+        {
+          "id": "corrected",
+          "path": "3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/05. Field pXRF Data/01. Instrument Exports/Urtiin Gol/Bruker/NU26_XRF_Urtiin_gol_QAQC_FIX_20260813.xlsx",
+          "sheet": "Нэгдсэн_хүснэгт",
+          "measurement_sheet": "Бүх_хэмжилт_raw",
+          "native_unit": "%",
+          "unit_basis": "The workbook states no unit. Read as wt.%: against the SGS IC40A/IC40M assays of the same samples (UB125399, UB125400) the median SGS ppm per sheet unit is Cu 15,000 (101 pairs, Spearman 0.84), Pb 13,292 (97), Zn 16,667 (115), Fe 11,561 (115) and Rb 11,045 (115), and the workbook's Микроэлемент_ppm sheet holds these values times 10,000 exactly. Its Микроэлемент_ppm_FIXED sheet holds the same wt.% values under a ppm name and is not read.",
+          "instrument": "Bruker"
+        },
+        {
+          "id": "raw_controls",
+          "path": "3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/05. Field pXRF Data/01. Instrument Exports/Urtiin Gol/Bruker/NU26_XRF_Urtiin_gol_QAQC_FIX_20260813.xlsx",
+          "sheet": "Бүх_хэмжилт_raw",
+          "role": "qa",
+          "metadata_columns": {
+            "Төрөл": "qa_type",
+            "Огноо": "measured_at",
+            "Нэр": "info",
+            "Method": "method",
+            "Application": "application"
+          },
+          "native_unit": "%",
+          "unit_basis": "The same workbook and unit as the corrected source; every number the two sheets share for one reading is equal.",
+          "instrument": "Bruker"
+        }
+      ],
+      "duplicate_parent_pattern": "^(.*)-DU$",
+      "duplicate_parent_replacement": "\\1-SS",
+      "control_register": {
+        "path": "4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/UT_FINAL_GEOCHEMISTRY/02_Laboratory_QAQC/00_CRM_Certificates/Supporting_Traceability/Movement of Standard and Blank Samples.csv",
+        "columns": {
+          "kind": "QA/QC дээжийн төрөл",
+          "code": "QA/QC дээжийн код"
+        }
+      },
+      "control_kind_values": {
+        "Стандарт": "crm",
+        "Бланк": "blank"
+      },
+      "control_code_prefix": "OREAS CRM ",
+      "control_aliases": {
+        "502d-1": "502d",
+        "502d-2": "502d",
+        "502d-3": "502d",
+        "502d-4": "502d",
+        "502d-5": "502d",
+        "502d#": "502d",
+        "502d##": "502d",
+        "502d-%": "502d",
+        "502d-test": "502d",
+        "502d-test1": "502d",
+        "502d-test2": "502d",
+        "502d test": "502d",
+        "502d test 3": "502d",
+        "502d test 4": "502d",
+        "502d test+": "502d",
+        "502d test?": "502d",
+        "502d test??": "502d",
+        "502d test$": "502d",
+        "21f-1": "21f",
+        "21f-2": "21f",
+        "21f-3": "21f",
+        "21f-4": "21f",
+        "21f-5": "21f",
+        "21f#": "21f",
+        "21f-te": "21f",
+        "21f-test": "21f",
+        "21f-text": "21f",
+        "21f-5 test": "21f",
+        "21f test?": "21f",
+        "21f test??": "21f",
+        "21f test$": "21f",
+        "21f text": "21f",
+        "24d-1": "24d",
+        "24d-2": "24d",
+        "24d-3": "24d",
+        "24d-4": "24d",
+        "600c-1": "600c",
+        "600c-2": "600c",
+        "600c-3": "600c",
+        "600c-4": "600c",
+        "600c-5": "600c"
+      }
     }
   ],
   "certificates": {
