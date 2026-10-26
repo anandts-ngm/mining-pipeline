@@ -1,0 +1,732 @@
+"""Laboratory assays of surface samples, read as populations judged by their own controls.
+
+A certificate gives each result but neither where its sample was taken nor what it is: the
+laboratory reports field duplicates, blanks and reference materials under ids shaped like any
+soil sample. A population therefore takes its values from the certificates as the laboratory
+wrote them (``assay_lab``: a censored result keeps its limit, an over-range one its ceiling, an
+analyte not run stays absent) and each result's sample, position, role, duplicate parent and
+control material from a declared sample register.
+
+Each certificate is one batch. Every control reading is judged against its material's certified
+values (``qc_controls.crm_assessment``: within 2SD passes, 2-3SD warns, beyond 3SD fails, above a
+certified upper bound fails). A batch fails for an element where a control certified above
+``judging_detection_multiple`` times the laboratory's detection limit fails, and its routine
+samples are set aside for that element with the control that failed them. Closer to the limit a
+certified value lies within the laboratory's reporting step and counting error, so such a
+control is reported and judges nothing. A failure the population declares accepted, with its
+basis, is reported and sets nothing aside.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Self
+
+import numpy as np
+import pandas as pd
+from pydantic import Field, model_validator
+
+from mining_pipeline.core.geochemistry import qc_controls, sample_ids
+from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
+    Contract,
+    TableSource,
+    projected_in_metres,
+)
+from mining_pipeline.core.geochemistry.pxrf_readers import ControlKind
+from mining_pipeline.strict_json import load_json
+
+__all__ = [
+    "AssayPopulation",
+    "AssayPopulationData",
+    "AssaySpec",
+    "Register",
+    "assay_source_paths",
+    "load_assay_spec",
+    "read_assay_population",
+]
+
+_REQUIRED_COLUMNS = frozenset({"laboratory_id", "sample_id", "kind", "easting", "northing"})
+_OPTIONAL_COLUMNS = frozenset({"parent_id", "crs"})
+_ROLES = frozenset(
+    {ControlKind.FIELD, ControlKind.CRM, ControlKind.BLANK, ControlKind.FIELD_DUPLICATE}
+)
+_ROUTINE = ControlKind.FIELD.value
+_DUPLICATE = ControlKind.FIELD_DUPLICATE.value
+_CONTROLS = (ControlKind.CRM.value, ControlKind.BLANK.value)
+_JUDGED = ("PASS", "WARNING", "FAIL")
+_UNRESOLVED = ("ambiguous_method", "ambiguous_result", "requested_method_missing")
+
+
+class Register(TableSource):
+    """The sample register that places and types every laboratory result.
+
+    ``columns`` names the ``laboratory_id`` (the id the certificate reports), ``sample_id``,
+    ``kind``, ``easting`` and ``northing`` columns, and may name ``parent_id`` and ``crs``.
+    ``kind_values`` gives each value of the kind column its role, and a row whose parent is
+    filled is a field duplicate of that sample. A control's material is the first filled
+    ``material_columns`` cell, which ``materials`` maps to a certified code.
+    """
+
+    kind_values: dict[str, ControlKind]
+    material_columns: tuple[str, ...] = ()
+    materials: dict[str, str] = Field(default_factory=dict)
+    basis: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def declared_roles(self) -> Self:
+        missing = _REQUIRED_COLUMNS - set(self.columns)
+        if missing:
+            raise ValueError(f"a sample register must name its {sorted(missing)} column(s)")
+        unknown = set(self.columns) - _REQUIRED_COLUMNS - _OPTIONAL_COLUMNS
+        if unknown:
+            raise ValueError(f"a sample register has no {sorted(unknown)} column role(s)")
+        roles = set(self.kind_values.values())
+        if roles - _ROLES:
+            raise ValueError(f"a sample register cannot declare {sorted(roles - _ROLES)} samples")
+        if ControlKind.FIELD not in roles:
+            raise ValueError("a sample register must declare which kind is a routine sample")
+        return self
+
+
+class AssayPopulation(Contract):
+    id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+    name: str
+    certificates: tuple[Path, ...] = Field(min_length=1)
+    sample_register: Register
+    #: Element -> why a failure of its controls does not set its batches aside.
+    accepted_failures: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def reasoned_acceptance(self) -> Self:
+        if any(not basis.strip() for basis in self.accepted_failures.values()):
+            raise ValueError("an accepted control failure needs its basis")
+        return self
+
+
+class AssaySpec(Contract):
+    schema_version: Literal[1] = 1
+    name: str
+    epsg: int = Field(gt=0)
+    input_root: Path = Path(".")
+    populations: tuple[AssayPopulation, ...] = Field(min_length=1)
+    certified_values: TableSource | None = None
+    certified_code_prefix: str = ""
+    judging_detection_multiple: float = Field(default=5.0, gt=0)
+    judging_basis: str = Field(min_length=1)
+    duplicate_good_pct: float = Field(default=30, gt=0)
+    duplicate_investigate_pct: float = Field(default=50, gt=0)
+
+    @model_validator(mode="after")
+    def validate_spec(self) -> Self:
+        if not projected_in_metres(self.epsg):
+            raise ValueError("assay sample positions require a projected CRS in metres")
+        if len({p.id for p in self.populations}) != len(self.populations):
+            raise ValueError("population IDs must be unique")
+        if self.duplicate_investigate_pct < self.duplicate_good_pct:
+            raise ValueError("duplicate investigation tolerance must exceed the good tolerance")
+        return self
+
+    def population(self, population_id: str) -> AssayPopulation:
+        for population in self.populations:
+            if population.id == population_id:
+                return population
+        raise ValueError(f"the assay specification has no population {population_id!r}")
+
+    def resolve(self, path: Path) -> Path:
+        path = path.expanduser()
+        return path.resolve() if path.is_absolute() else (self.input_root / path).resolve()
+
+
+def load_assay_spec(path: Path, *, input_root: Path | None = None) -> AssaySpec:
+    path = Path(path).resolve()
+    spec = AssaySpec.model_validate(load_json(path))
+    root = input_root if input_root is not None else spec.input_root.expanduser()
+    root = root.resolve() if root.is_absolute() else (path.parent / root).resolve()
+    return spec.model_copy(update={"input_root": root})
+
+
+def assay_source_paths(spec: AssaySpec, population_ids) -> list[Path]:
+    """Every file the named populations read, with the certified values they are judged by."""
+
+    found = []
+    for population_id in population_ids:
+        population = spec.population(population_id)
+        found.extend(spec.resolve(path) for path in population.certificates)
+        found.append(spec.resolve(population.sample_register.path))
+    if spec.certified_values is not None:
+        found.append(spec.resolve(spec.certified_values.path))
+    return found
+
+
+@dataclass
+class AssayPopulationData:
+    """One population read from its certificates and register.
+
+    ``observations`` holds one row per routine sample and element assayed, at the sample's
+    position. A result below detection has no value and its limit in ``detection_limit_ppm``; an
+    over-range one has its ceiling as value and ``over_limit``. Samples and elements set aside
+    are absent and listed in ``tables["Set_Aside"]`` with why. ``pairs`` are the field
+    duplicates and laboratory replicates with their RPD verdicts.
+    """
+
+    spec: AssayPopulation
+    observations: pd.DataFrame
+    pairs: pd.DataFrame
+    tables: dict[str, pd.DataFrame]
+    facts: dict[str, Any]
+
+
+def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> AssayPopulationData:
+    from mining_pipeline.core.geochemistry.assay_lab import (
+        assay_selection,
+        combine_certificates,
+        read_sgs_certificate,
+    )
+    from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import source_record
+
+    paths = [spec.resolve(path) for path in population.certificates]
+    certificates = [read_sgs_certificate(path) for path in paths]
+    results = assay_selection(combine_certificates(certificates).results).rename(
+        columns={"sample_id": "laboratory_id", "source_job": "job"}
+    )
+    declared = population.sample_register
+    register_path = spec.resolve(declared.path)
+    register = _register(_table(register_path, declared), declared, epsg=spec.epsg)
+    certified: tuple[qc_controls.CertifiedValue, ...] = ()
+    if spec.certified_values is not None:
+        certified = qc_controls.certified_value_table(
+            _table(spec.resolve(spec.certified_values.path), spec.certified_values),
+            code_prefix=spec.certified_code_prefix,
+        )
+    unknown = sorted(
+        {code.strip().casefold() for code in population.sample_register.materials.values()}
+        - {value.code for value in certified}
+    )
+    if unknown:
+        raise ValueError(f"{population.id}: materials {unknown} have no certified values")
+
+    aside: list[dict[str, Any]] = []
+    known = results.laboratory_id.isin(register.laboratory_id)
+    for (laboratory_id, job), _ in results[~known].groupby(["laboratory_id", "job"]):
+        aside.append(
+            _aside(laboratory_id, None, job, "", "the register names no sample for this id")
+        )
+    results = results[known].merge(register, on="laboratory_id", how="left")
+    located = np.isfinite(results.easting) & np.isfinite(results.northing)
+    for mask, reason in (
+        (
+            results.kind.eq(_DUPLICATE) & results.parent_id.isna(),
+            "a field duplicate with no parent",
+        ),
+        (results.kind.eq(_ROUTINE) & ~located, "the register gives no position"),
+    ):
+        for (laboratory_id, sample, job), _ in results[mask].groupby(
+            ["laboratory_id", "sample_id", "job"]
+        ):
+            aside.append(_aside(laboratory_id, sample, job, "", reason))
+
+    primary = results[results.element.notna() & results.analyte.eq(results.element)].copy()
+    primary["measured_ppm"] = primary.value_ppm.where(
+        ~primary.censored & ~primary.over_limit & ~primary.not_analysed
+    )
+    assessment = _assessment(primary, certified, multiple=spec.judging_detection_multiple)
+    batches = _batches(
+        primary, assessment, population.accepted_failures, spec.judging_detection_multiple
+    )
+    failed = {
+        (row.job, row.element): row.reason
+        for row in batches[batches.status == "failed"].itertuples()
+    }
+
+    routine = primary[primary.kind.eq(_ROUTINE) & located.loc[primary.index]]
+    unresolved = routine.selection_status.isin(_UNRESOLVED)
+    for row in routine[unresolved].itertuples():
+        aside.append(
+            _aside(
+                row.laboratory_id,
+                row.sample_id,
+                row.job,
+                row.element,
+                f"the certificates leave its {row.element} method unresolved "
+                f"({row.selection_status})",
+            )
+        )
+    in_failed = pd.Series(
+        [
+            (job, element) in failed
+            for job, element in zip(routine.job, routine.element, strict=True)
+        ],
+        index=routine.index,
+        dtype=bool,
+    )
+    for row in routine[in_failed & ~routine.not_analysed].itertuples():
+        aside.append(
+            _aside(
+                row.laboratory_id,
+                row.sample_id,
+                row.job,
+                row.element,
+                f"batch {row.job} fails QC for {row.element}: {failed[(row.job, row.element)]}",
+            )
+        )
+    kept = routine[routine.selection_status.eq("selected") & ~in_failed]
+    observations = pd.DataFrame(
+        {
+            "sample_id": kept.sample_id,
+            "laboratory_id": kept.laboratory_id,
+            "job": kept.job,
+            "easting": kept.easting.astype(float),
+            "northing": kept.northing.astype(float),
+            "element": kept.element,
+            "method": kept.method,
+            "reported_unit": kept.reported_unit,
+            "raw_value": kept.raw_value,
+            "value_ppm": kept.value_ppm.where(~kept.censored).astype(float),
+            "censored": kept.censored.astype(bool),
+            "detection_limit_ppm": kept.lower_detection_ppm.astype(float),
+            "over_limit": kept.over_limit.astype(bool),
+            "upper_detection_ppm": kept.upper_detection_ppm.astype(float),
+        }
+    ).reset_index(drop=True)
+
+    pairs = qc_controls.duplicate_rpd(
+        _pairs(results, primary),
+        good_pct=spec.duplicate_good_pct,
+        investigate_pct=spec.duplicate_investigate_pct,
+    )
+    set_aside = pd.DataFrame(
+        aside, columns=["laboratory_id", "sample_id", "job", "element", "reason"]
+    )
+    samples = (
+        results[results.kind.eq(_ROUTINE) & located][
+            ["sample_id", "laboratory_id", "job", "easting", "northing"]
+        ]
+        .drop_duplicates()
+        .reset_index(drop=True)
+    )
+    tables = {
+        "Samples": samples,
+        "QC_Controls": assessment,
+        "QC_Batches": batches,
+        "QC_Materials": _materials(primary, certified),
+        "QC_Duplicates": pairs,
+        "Set_Aside": set_aside,
+    }
+    facts = {
+        "kind": "laboratory assay",
+        "population": population.id,
+        "name": population.name,
+        "certificates": [
+            source_record(
+                path,
+                job=certificate.job,
+                batch=certificate.batch,
+                received=certificate.received,
+                reported=certificate.reported,
+                laboratory_ids=len(certificate.sample_ids),
+            )
+            for path, certificate in zip(paths, certificates, strict=True)
+        ],
+        "register": source_record(
+            register_path,
+            sheet=population.sample_register.sheet,
+            header=population.sample_register.header,
+            basis=population.sample_register.basis,
+        ),
+        "certified_values": _certified_facts(spec, certified),
+        "judging": {
+            "detection_multiple": spec.judging_detection_multiple,
+            "basis": spec.judging_basis,
+        },
+        "laboratory_ids": int(register.laboratory_id.nunique()),
+        "kinds": {str(k): int(v) for k, v in register.kind.value_counts().items()},
+        "routine_located": len(samples),
+        "not_returned": sorted(set(register.laboratory_id) - set(results.laboratory_id)),
+        "set_aside_samples": sorted(set(set_aside[set_aside.element.eq("")].laboratory_id)),
+        "accepted_failures": dict(population.accepted_failures),
+        "batches": _batch_facts(batches),
+        "controls": _control_facts(assessment),
+        "duplicates": _pair_facts(pairs),
+        "elements": _element_facts(primary[primary.kind.eq(_ROUTINE)], observations, set_aside),
+    }
+    return AssayPopulationData(population, observations, pairs, tables, facts)
+
+
+def _table(path: Path, source: TableSource) -> pd.DataFrame:
+    frame = (
+        pd.read_csv(path, header=source.header, encoding="utf-8-sig")
+        if path.suffix.lower() == ".csv"
+        else pd.read_excel(path, sheet_name=source.sheet, header=source.header)
+    )
+    missing = set(source.columns.values()) - set(frame.columns)
+    if missing:
+        raise ValueError(f"{path.name}: missing configured columns {sorted(missing)}")
+    return frame.rename(columns={v: k for k, v in source.columns.items()})
+
+
+def _text(value) -> str | None:
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _aside(laboratory_id, sample_id, job, element, reason) -> dict[str, Any]:
+    return {
+        "laboratory_id": laboratory_id,
+        "sample_id": sample_id,
+        "job": job,
+        "element": element,
+        "reason": reason,
+    }
+
+
+def _register(frame: pd.DataFrame, register: Register, *, epsg: int) -> pd.DataFrame:
+    name = register.path.name
+    missing = set(register.material_columns) - set(frame.columns)
+    if missing:
+        raise ValueError(f"{name}: missing material column(s) {sorted(missing)}")
+    # Rows never sent to the laboratory carry no laboratory id and are not this population's.
+    laboratory = frame.laboratory_id.map(_text)
+    frame = frame[laboratory.notna()].copy()
+    frame["laboratory_id"] = laboratory[laboratory.notna()].map(sample_ids.normalise)
+    repeated = sorted(set(frame.laboratory_id[frame.laboratory_id.duplicated()]))
+    if repeated:
+        raise ValueError(f"{name}: laboratory id(s) {repeated[:5]} appear more than once")
+    kinds = frame.kind.map(_text)
+    undeclared = sorted(set(kinds.dropna()) - set(register.kind_values))
+    if undeclared or kinds.isna().any():
+        raise ValueError(f"{name}: sample kind(s) {undeclared or ['<blank>']} are not declared")
+    kind = kinds.map({text: role.value for text, role in register.kind_values.items()})
+    if "parent_id" in register.columns:
+        parent = frame.parent_id.map(_text).map(sample_ids.normalise, na_action="ignore")
+    else:
+        parent = pd.Series(None, index=frame.index, dtype=object)
+    contradicted = kind.isin(_CONTROLS) & parent.notna()
+    if contradicted.any():
+        raise ValueError(
+            f"{name}: control(s) {sorted(frame.laboratory_id[contradicted])[:5]} name a parent"
+        )
+    kind = kind.mask(parent.notna(), _DUPLICATE)
+    material = pd.Series(None, index=frame.index, dtype=object)
+    for column in register.material_columns:
+        material = material.fillna(frame[column].map(_text))
+    mapped = {text: code.strip().casefold() for text, code in register.materials.items()}
+    material = material.map(lambda text: mapped.get(text, text.casefold()), na_action="ignore")
+    sample = frame.sample_id.map(_text)
+    if sample.isna().any():
+        raise ValueError(
+            f"{name}: laboratory id(s) {sorted(frame.laboratory_id[sample.isna()])[:5]} name no sample"
+        )
+    easting = pd.to_numeric(frame.easting, errors="coerce")
+    northing = pd.to_numeric(frame.northing, errors="coerce")
+    if "crs" in register.columns:
+        declared = frame.crs.map(_text)
+        located = np.isfinite(easting) & np.isfinite(northing)
+        wrong = located & declared.notna() & declared.str.upper().ne(f"EPSG:{epsg}")
+        if wrong.any():
+            raise ValueError(f"{name}: positions declared in {sorted(set(declared[wrong]))}")
+    out = pd.DataFrame(
+        {
+            "laboratory_id": frame.laboratory_id,
+            "sample_id": sample.map(sample_ids.normalise),
+            "kind": kind,
+            "parent_id": parent,
+            "material": material,
+            "easting": easting.astype(float),
+            "northing": northing.astype(float),
+        }
+    ).reset_index(drop=True)
+    routine = out[out.kind.eq(_ROUTINE)]
+    twice = sorted(set(routine.sample_id[routine.sample_id.duplicated()]))
+    if twice:
+        raise ValueError(f"{name}: sample(s) {twice[:5]} are reported under two laboratory ids")
+    return out
+
+
+def _assessment(primary: pd.DataFrame, certified, *, multiple: float) -> pd.DataFrame:
+    columns = [
+        "laboratory_id",
+        "sample_id",
+        "job",
+        "kind",
+        "material",
+        "element",
+        "method",
+        "raw_value",
+        "lower_detection_ppm",
+        "value_ppm",
+        "censored",
+        "over_limit",
+        "not_analysed",
+    ]
+    controls = primary[primary.kind.isin(_CONTROLS)][columns].rename(columns={"material": "code"})
+    extra = ["mean_ppm", "certified_ppm", "bias_pct", "verdict", "criterion"]
+    extra += ["certified_level_ppm", "judges"]
+    if controls.empty:
+        return pd.DataFrame(columns=[*controls.columns, *extra])
+    controls["code"] = controls.code.fillna("")
+    controls["value_ppm"] = controls.value_ppm.where(~controls.censored)
+    assessment = qc_controls.crm_assessment(controls, certified)
+    levels = {
+        (value.code.casefold(), value.element): value.value_ppm
+        if value.value_ppm is not None
+        else value.upper_limit_ppm
+        for value in certified
+    }
+    assessment["certified_level_ppm"] = [
+        levels.get((str(code).casefold(), element))
+        for code, element in zip(assessment.code, assessment.element, strict=True)
+    ]
+    level = pd.to_numeric(assessment.certified_level_ppm, errors="coerce")
+    limit = pd.to_numeric(assessment.lower_detection_ppm, errors="coerce")
+    assessment["judges"] = (level > multiple * limit).fillna(False).astype(bool) & (
+        assessment.verdict.isin(_JUDGED)
+    )
+    return assessment
+
+
+def _failure_text(row) -> str:
+    level = float(row.certified_level_ppm)
+    if row.certified_ppm is not None and not pd.isna(row.certified_ppm):
+        window = f"{level:.4g} ppm certified, beyond its 3SD window"
+    else:
+        window = f"a certified bound of {level:.4g} ppm"
+    return f"{row.sample_id} ({row.code}) read {float(row.mean_ppm):.4g} ppm against {window}"
+
+
+def _unjudged(group: pd.DataFrame, multiple: float) -> str:
+    if group.empty:
+        return "the batch holds no control"
+    reasons = []
+    counts = {
+        "NOT_CERTIFIED": "of a material with no certified value",
+        "UNASSESSABLE": "below detection, over range or not analysed",
+    }
+    for verdict, text in counts.items():
+        count = int(group.verdict.eq(verdict).sum())
+        if count:
+            reasons.append(f"{count} control reading(s) {text}")
+    shallow = int((group.verdict.isin(_JUDGED) & ~group.judges.astype(bool)).sum())
+    if shallow:
+        reasons.append(
+            f"{shallow} reading(s) of controls certified at no more than {multiple:g} times "
+            "the detection limit"
+        )
+    return "no control judges it: " + "; ".join(reasons)
+
+
+def _batches(primary, assessment, accepted: dict[str, str], multiple: float) -> pd.DataFrame:
+    keys = primary[primary.kind.eq(_ROUTINE)][["job", "element"]].drop_duplicates()
+    rows = []
+    for job, element in keys.itertuples(index=False):
+        group = assessment[assessment.job.eq(job) & assessment.element.eq(element)]
+        judging = group[group.judges.astype(bool)]
+        failures = judging[judging.verdict.eq("FAIL")]
+        basis = None
+        if len(failures):
+            status = "failure accepted" if element in accepted else "failed"
+            reason = "; ".join(_failure_text(row) for row in failures.itertuples())
+            basis = accepted.get(element)
+        elif len(judging):
+            status = "passed"
+            reason = f"{len(judging)} control reading(s) within their certificates' 3SD windows"
+        else:
+            status, reason = "not judged", _unjudged(group, multiple)
+        rows.append(
+            {
+                "job": job,
+                "element": element,
+                "status": status,
+                "judging_readings": len(judging),
+                "failures": len(failures),
+                "reason": reason,
+                "accepted_basis": basis,
+            }
+        )
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "job",
+            "element",
+            "status",
+            "judging_readings",
+            "failures",
+            "reason",
+            "accepted_basis",
+        ],
+    )
+
+
+def _pairs(results: pd.DataFrame, primary: pd.DataFrame) -> pd.DataFrame:
+    measured = primary.set_index(["laboratory_id", "element", "method"]).measured_ppm
+    chosen = primary[primary.kind.eq(_ROUTINE) & primary.selection_status.eq("selected")]
+    routine = chosen.set_index(["sample_id", "element"]).measured_ppm
+    rows = []
+    duplicates = primary[primary.kind.eq(_DUPLICATE) & primary.parent_id.notna()]
+    for row in duplicates.itertuples():
+        rows.append(
+            {
+                "comparison_kind": "field_duplicate",
+                "job": row.job,
+                "element": row.element,
+                "original_id": row.parent_id,
+                "duplicate_id": row.sample_id,
+                "original_ppm": routine.get((row.parent_id, row.element), np.nan),
+                "duplicate_ppm": row.measured_ppm,
+            }
+        )
+    replicates = results[
+        results.element.notna() & results.analyte.ne(results.element) & ~results.not_analysed
+    ]
+    for row in replicates.itertuples():
+        bounded = bool(row.censored) or bool(row.over_limit)
+        rows.append(
+            {
+                "comparison_kind": "laboratory_replicate",
+                "job": row.job,
+                "element": row.element,
+                "original_id": row.sample_id,
+                "duplicate_id": f"{row.sample_id} {row.analyte}",
+                "original_ppm": measured.get((row.laboratory_id, row.element, row.method), np.nan),
+                "duplicate_ppm": np.nan if bounded else row.value_ppm,
+            }
+        )
+    columns = [
+        "comparison_kind",
+        "job",
+        "element",
+        "original_id",
+        "duplicate_id",
+        "original_ppm",
+        "duplicate_ppm",
+    ]
+    return pd.DataFrame(rows, columns=columns)
+
+
+def _materials(primary: pd.DataFrame, certified) -> pd.DataFrame:
+    """Each control material's repeatability per element, with its certified level."""
+
+    levels = {(value.code, value.element): value for value in certified}
+    rows = []
+    controls = primary[primary.kind.isin(_CONTROLS)]
+    for (kind, code, element), group in controls.groupby(
+        ["kind", controls.material.fillna(""), "element"], sort=True
+    ):
+        values = group.measured_ppm.dropna().astype(float)
+        mean = float(values.mean()) if len(values) else math.nan
+        sd = float(values.std(ddof=1)) if len(values) > 1 else math.nan
+        record = levels.get((code, element))
+        certified_ppm = record.value_ppm if record is not None else None
+        rows.append(
+            {
+                "kind": kind,
+                "material": code,
+                "element": element,
+                "readings": len(group),
+                "measured": len(values),
+                "mean_ppm": mean,
+                "sd_ppm": sd,
+                "rsd_pct": sd / mean * 100.0 if mean > 0 else math.nan,
+                "certified_ppm": certified_ppm,
+                "recovery_pct": mean / certified_ppm * 100.0
+                if certified_ppm and math.isfinite(mean)
+                else math.nan,
+            }
+        )
+    columns = ["kind", "material", "element", "readings", "measured", "mean_ppm", "sd_ppm"]
+    columns += ["rsd_pct", "certified_ppm", "recovery_pct"]
+    return pd.DataFrame(rows, columns=columns)
+
+
+def _number(value) -> float | None:
+    return None if value is None or pd.isna(value) else float(value)
+
+
+def _certified_facts(spec: AssaySpec, certified) -> dict[str, Any]:
+    if spec.certified_values is None:
+        return {"declared": False, "note": "no certified values are declared"}
+    certificates: dict[str, set[str]] = {}
+    for value in certified:
+        certificates.setdefault(value.code, set()).add(value.certificate or "")
+    return {
+        "declared": True,
+        "path": str(spec.resolve(spec.certified_values.path)),
+        "sheet": spec.certified_values.sheet,
+        "materials": {code: sorted(names) for code, names in sorted(certificates.items())},
+    }
+
+
+def _batch_facts(batches: pd.DataFrame) -> dict[str, Any]:
+    counts = {str(k): int(v) for k, v in batches.status.value_counts().items()}
+    listed = batches[batches.status.isin(["failed", "failure accepted"])]
+    return {
+        "status_counts": counts,
+        "failures": [
+            {
+                "job": row.job,
+                "element": row.element,
+                "status": row.status,
+                "reason": row.reason,
+                "accepted_basis": row.accepted_basis
+                if isinstance(row.accepted_basis, str)
+                else None,
+            }
+            for row in listed.itertuples()
+        ],
+    }
+
+
+def _control_facts(assessment: pd.DataFrame) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for code, group in assessment.groupby("code", sort=True):
+        insertions = group.drop_duplicates("laboratory_id")
+        out[str(code) or "<unnamed>"] = {
+            "kind": "; ".join(sorted(set(group.kind.astype(str)))),
+            "insertions": len(insertions),
+            "jobs": sorted(set(group.job.astype(str))),
+            "verdicts": {str(k): int(v) for k, v in group.verdict.value_counts().items()},
+            "judging_failures": sorted(
+                set(group.element[group.judges.astype(bool) & group.verdict.eq("FAIL")])
+            ),
+        }
+    return out
+
+
+def _pair_facts(pairs: pd.DataFrame) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for kind, group in pairs.groupby("comparison_kind", sort=True):
+        assessable = group[group.rpd_pct.notna()]
+        out[str(kind)] = {
+            "pairs": len(group),
+            "assessable": len(assessable),
+            "median_rpd_pct": _number(assessable.rpd_pct.median()) if len(assessable) else None,
+            "verdicts": {str(k): int(v) for k, v in group.verdict.value_counts().items()},
+        }
+    return out
+
+
+def _element_facts(routine, observations, set_aside) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for element, rows in routine.groupby("element", sort=True):
+        analysed = rows[~rows.not_analysed]
+        detected = int((~analysed.censored & ~analysed.over_limit).sum())
+        limits = sorted({float(v) for v in rows.lower_detection_ppm.dropna()})
+        ceilings = sorted({float(v) for v in rows.upper_detection_ppm.dropna()})
+        out[str(element)] = {
+            "method": "; ".join(sorted(set(rows.method.astype(str)))),
+            "reported_unit": "; ".join(sorted(set(rows.reported_unit.astype(str)))),
+            "lower_detection_ppm": limits[0] if len(limits) == 1 else limits,
+            "upper_detection_ppm": ceilings[0] if len(ceilings) == 1 else ceilings,
+            "routine_results": len(rows),
+            "analysed": len(analysed),
+            "detected": detected,
+            "below_detection": int(analysed.censored.sum()),
+            "over_range": int(analysed.over_limit.sum()),
+            "detected_share": round(detected / len(analysed), 4) if len(analysed) else None,
+            "kept": int(observations.element.eq(element).sum()),
+            "set_aside": int(set_aside.element.eq(element).sum()),
+        }
+    return out

@@ -1,4 +1,4 @@
-"""The checked-in pXRF campaigns are valid and every population a specification names exists.
+"""The checked-in pXRF campaigns and assay populations are valid and every population named exists.
 
 A drill calculation or a zonation run reads its surface population from a campaign by name, and
 finds out only after hours of other stages that the name is wrong or the campaign does not load.
@@ -9,14 +9,17 @@ from pathlib import Path
 
 import pytest
 
+from mining_pipeline.core.geochemistry.assay_populations import AssaySpec
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import CampaignSpec
+from mining_pipeline.core.geochemistry.surface_indicators import SurfaceSpec
 from mining_pipeline.strict_json import load_json
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 CAMPAIGNS = sorted((CONFIG / "pxrf").glob("*.json"))
-CONSUMERS = sorted((CONFIG / "drilling").glob("*.json")) + sorted(
-    (CONFIG / "geochemistry").glob("*_zonation.json")
-)
+ASSAYS = sorted((CONFIG / "assays").glob("*.json"))
+DRILLING = sorted((CONFIG / "drilling").glob("*.json"))
+CONSUMERS = DRILLING + sorted((CONFIG / "geochemistry").glob("*_zonation.json"))
+SPECIFICATIONS = {"pxrf_spec": CampaignSpec, "assay_spec": AssaySpec}
 
 
 @pytest.mark.parametrize("path", CAMPAIGNS, ids=[path.stem for path in CAMPAIGNS])
@@ -28,23 +31,50 @@ def test_a_campaign_specification_validates(path):
                 pytest.fail(f"{population.id}/{source.id} reads a native table of unknown scale")
 
 
+@pytest.mark.parametrize("path", ASSAYS, ids=[path.stem for path in ASSAYS])
+def test_an_assay_specification_validates(path):
+    AssaySpec.model_validate(load_json(path))
+
+
+@pytest.mark.parametrize("path", DRILLING, ids=[path.stem for path in DRILLING])
+def test_a_drill_surface_block_reads_each_element_from_one_named_population(path):
+    surface = json.loads(path.read_text(encoding="utf-8")).get("surface")
+    if surface is not None:
+        SurfaceSpec.model_validate(surface)
+
+
 def _named_populations(document):
     surface = document.get("surface")
     if isinstance(surface, dict):
-        yield surface["pxrf_spec"], surface["population"]
+        for declared in surface["populations"].values():
+            for key in SPECIFICATIONS:
+                if key in declared:
+                    yield key, declared[key], declared["population"]
     elif isinstance(surface, list):
         for item in surface:
-            yield document["pxrf_spec"], item["population"]
+            yield "pxrf_spec", document["pxrf_spec"], item["population"]
         for population in document.get("calibration", {}).get("instruments", {}).values():
-            yield document["pxrf_spec"], population
+            yield "pxrf_spec", document["pxrf_spec"], population
 
 
 @pytest.mark.parametrize("path", CONSUMERS, ids=[path.stem for path in CONSUMERS])
 def test_every_population_a_specification_names_exists(path):
     document = json.loads(path.read_text(encoding="utf-8"))
-    for campaign_path, population in _named_populations(document):
-        campaign = CampaignSpec.model_validate(load_json(path.parent / campaign_path))
-        assert population in {p.id for p in campaign.populations}, (path.name, population)
+    for key, spec_path, population in _named_populations(document):
+        spec = SPECIFICATIONS[key].model_validate(load_json(path.parent / spec_path))
+        assert population in {p.id for p in spec.populations}, (path.name, population)
+
+
+def test_the_nergui_undur_soil_assays_read_each_area_from_its_own_certificates():
+    spec = AssaySpec.model_validate(load_json(CONFIG / "assays" / "nergui_undur.json"))
+    populations = {population.id: population for population in spec.populations}
+    urtiin, sant = populations["urtiin_gol"], populations["sant"]
+    assert [path.name for path in urtiin.certificates] == ["UB125399.CSV", "UB125400.CSV"]
+    assert [path.name for path in sant.certificates] == [f"UB12547{n}.CSV" for n in range(6, 10)]
+    # Only the Urtiin Gol controls are identified; no certificate names the Sant materials.
+    assert set(urtiin.sample_register.materials.values()) == {"502d", "21f"}
+    assert sant.sample_register.materials == {}
+    assert set(urtiin.accepted_failures) == {"Mo"} and not sant.accepted_failures
 
 
 @pytest.mark.parametrize("path", CAMPAIGNS, ids=[path.stem for path in CAMPAIGNS])
