@@ -2,7 +2,7 @@
 
 Each member keeps where it may be trusted: a 2.5-D section only beside its own line, between
 its first and last electrode, above its depth of investigation and where the member is not held
-at an inversion bound; a magnetic model only inside its core, its depth-of-investigation
+at a limit its inversion was given by choice; a magnetic model only inside its core, its depth-of-investigation
 threshold and its sensitivity floor. Ground no member can see stays unsupported. Members never
 ran a reference-model pair of their own, so where a run wrote sensitivity DOIs a member is
 judged against its sensitivity DOI, unless the specification declares that IP members take
@@ -98,8 +98,10 @@ def ip_section_members(
     lateral distance stay unsupported. Along the line, a section cell supports or opposes only
     between the first and last electrode of the readings its chargeability fit used: the core
     the inversion wrote reaches two electrode spacings past either end, where nothing was
-    measured. A member's cell whose resistivity or chargeability the inversion held at a bound
-    is unknown in that member too, because the bound set it, not the readings. Chargeability is
+    measured. A member's cell whose resistivity the inversion held at either bound, or whose
+    chargeability it held at the ceiling, is unknown in that member too, because a chosen limit
+    set it, not the readings. A cell held at zero chargeability keeps its evidence: zero is the
+    physical floor, and the readings asked for no chargeability there. Chargeability is
     replaced by its rank within the line and member among the cells left: lines whose
     instruments state no chargeability unit, or whose levels differ, are then compared on where
     a cell stands in its own line, not on absolute numbers. ``spec`` is the specification's
@@ -213,11 +215,12 @@ def ip_section_members(
             notes.append(
                 f"IP {line_id}: section cells count only between the first and last electrode "
                 f"with chargeability readings ({first:g} to {last:g} m along) and where a member "
-                f"is not held at an inversion bound (within {BOUND_RELATIVE_TOLERANCE:.0%} of "
-                f"it). Per member, the DOI admits {_listed(admitted)} cells, of which "
+                "is not held at a resistivity bound or the chargeability ceiling (within "
+                f"{BOUND_RELATIVE_TOLERANCE:.0%} of it; zero chargeability stays evidence). Per "
+                f"member, the DOI admits {_listed(admitted)} cells, of which "
                 f"{_listed(unknown['outside_electrode_span'])} lie outside that span, "
                 f"{_listed(unknown['at_resistivity_bound'])} at a resistivity bound and "
-                f"{_listed(unknown['at_chargeability_bound'])} at a chargeability bound"
+                f"{_listed(unknown['at_chargeability_bound'])} at the chargeability ceiling"
             )
             if unbounded:
                 notes.append(

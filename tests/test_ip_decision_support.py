@@ -374,9 +374,12 @@ def test_a_member_is_held_at_the_bounds_its_own_fits_record():
     }
     bounds = member_bounds(record)
     assert bounds is not None
-    # The fits bound the log of conductivity and the chargeability in V/V.
+    # The fits bound the log of conductivity and the chargeability in V/V; zero chargeability is
+    # the physical floor, not a chosen limit.
     assert bounds.resistivity_ohm_m == pytest.approx((0.1, 1e5))
-    assert bounds.chargeability_mv_v == pytest.approx((0.0, 500.0))
+    assert bounds.chargeability_mv_v == pytest.approx((500.0,))
+    raised = member_bounds({**record, "ip_fit": {"bounds": [0.002, 0.5]}})
+    assert raised is not None and raised.chargeability_mv_v == pytest.approx((2.0, 500.0))
     assert member_bounds({"dc_fit": {}, "ip_fit": {"bounds": [0.0, 0.5]}}) is None
     assert member_bounds({"accepted": True}) is None
     inside = 1.0 + 0.9 * BOUND_RELATIVE_TOLERANCE
@@ -384,6 +387,11 @@ def test_a_member_is_held_at_the_bounds_its_own_fits_record():
     resistivity = [0.1, 0.1 * inside, 0.1 * outside, 300.0, 1e5 / inside, 1e5 / outside]
     held = [True, True, False, False, True, False]
     assert at_bound(resistivity, bounds.resistivity_ohm_m).tolist() == held
-    # At a bound of zero only the values projected onto it are held.
-    chargeability = [0.0, 1e-9, 0.3, 499.0]
-    assert at_bound(chargeability, bounds.chargeability_mv_v).tolist() == [True, False, False, True]
+    # A cell at zero chargeability is the readings asking for none, so only the ceiling holds.
+    chargeability = [0.0, 0.3, 470.0, 499.0]
+    assert at_bound(chargeability, bounds.chargeability_mv_v).tolist() == [
+        False,
+        False,
+        False,
+        True,
+    ]

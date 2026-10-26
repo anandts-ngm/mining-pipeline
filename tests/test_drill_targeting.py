@@ -300,9 +300,9 @@ def _section_with_padding(tmp_path):
     """One line of 10 m cells from 5 to 95 m along, measured by electrodes from 20 to 80 m.
 
     Chargeability rises along the line and with depth (:func:`_chargeability`). Member 01 records
-    its bounds, member 02 none. The padding cell at 95 m is the most chargeable of the section,
-    the cell at 45 m is the next and lies at the resistivity floor, and the deep cell at 65 m
-    sits at the chargeability floor.
+    its bounds, member 02 none. The deep cell at 35 m sits at the 500 mV/V chargeability ceiling,
+    the padding cell at 95 m is the next most chargeable, the cell at 45 m lies at the
+    resistivity floor, and the deep cell at 65 m reads zero chargeability.
     """
 
     import math
@@ -319,6 +319,7 @@ def _section_with_padding(tmp_path):
     at_floor = (along == 45.0) & (elevation == -5.0)
     chargeability[at_floor], resistivity[at_floor] = 40.0, 0.1
     chargeability[(along == 65.0) & (elevation == -15.0)] = 0.0
+    chargeability[(along == 35.0) & (elevation == -15.0)] = 500.0
     cells = pd.DataFrame(
         {
             "line_id": "L1",
@@ -388,7 +389,7 @@ def _section_with_padding(tmp_path):
     return found, notes
 
 
-def test_a_section_cell_beyond_the_electrodes_or_at_an_inversion_bound_is_unknown(tmp_path):
+def test_a_section_cell_beyond_the_electrodes_or_at_a_chosen_limit_is_unknown(tmp_path):
     from scipy.stats import rankdata
 
     from mining_pipeline.core.interpretation.geophysical_members import cell_centres
@@ -400,22 +401,24 @@ def test_a_section_cell_beyond_the_electrodes_or_at_an_inversion_bound_is_unknow
     along, elevation = centres[:, 0], centres[:, 2]
     spanned = (along >= 20.0) & (along <= 80.0)
     at_floor = (along == 45.0) & (elevation == -5.0)
+    at_ceiling = (along == 35.0) & (elevation == -15.0)
     uncharged = (along == 65.0) & (elevation == -15.0)
     # Past the electrodes nothing supports or opposes, however chargeable.
     assert not bounded.supported[~spanned].any()
     assert not unbounded.supported[~spanned].any()
-    # A member that records its bounds loses its cells held at them; one that records none
-    # keeps them.
-    assert not bounded.supported[at_floor | uncharged].any()
-    assert unbounded.supported[at_floor | uncharged].all()
+    # A member that records its bounds loses its cells held at the resistivity floor and the
+    # chargeability ceiling; one that records none keeps them.
+    assert not bounded.supported[at_floor | at_ceiling].any()
+    assert unbounded.supported[at_floor | at_ceiling].all()
     # Every other measured cell supports as before, ranked by chargeability among the cells
-    # left, so the deep cell at 75 m now ranks highest.
-    kept = spanned & ~at_floor & ~uncharged
+    # left, so the deep cell at 75 m now ranks highest. Zero chargeability is the physical
+    # floor, not a chosen limit: that cell stays, ranked lowest, and still counts against.
+    kept = spanned & ~at_floor & ~at_ceiling
     assert bounded.supported[kept].all()
-    assert bounded.values[kept] == pytest.approx(
-        rankdata(_chargeability(along[kept], elevation[kept])) / kept.sum()
-    )
+    expected = np.where(uncharged, 0.0, _chargeability(along, elevation))
+    assert bounded.values[kept] == pytest.approx(rankdata(expected[kept]) / kept.sum())
     assert bounded.values[(along == 75.0) & (elevation == -15.0)] == pytest.approx(1.0)
+    assert bounded.values[uncharged] == pytest.approx(1.0 / kept.sum())
     (line,) = found["lines"]
     assert line["electrode_span_m"] == [20.0, 80.0]
     assert line["members_without_recorded_bounds"] == ["member_02"]
@@ -428,6 +431,7 @@ def test_a_section_cell_beyond_the_electrodes_or_at_an_inversion_bound_is_unknow
     assert line["supported_section_cells_per_member"] == [10, 12]
     assert any("20 to 80 m along" in note and "8/8 lie outside" in note for note in notes)
     assert any("member_02 record no inversion bounds" in note for note in notes)
+    assert any("zero chargeability stays evidence" in note for note in notes)
 
 
 def test_a_specification_without_surface_sampling_records_the_surface_as_unknown(tmp_path):

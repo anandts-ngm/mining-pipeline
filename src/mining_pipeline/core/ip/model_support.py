@@ -15,8 +15,10 @@ names which.
 
 Within a section, a cell is determined by the readings only between the first and last electrode
 that carry them (:func:`chargeability_electrode_span`); the section's core reaches two electrode
-spacings past either end, where no electrode stood. A cell an inversion held at one of its bounds
-(:func:`member_bounds`, :func:`at_bound`) is set by the bound, not by the readings.
+spacings past either end, where no electrode stood. A cell an inversion held at a limit it was
+given by choice (:func:`member_bounds`, :func:`at_bound`) is set by that limit, not by the
+readings. Zero chargeability is not such a limit: chargeability cannot be negative, so a cell held
+there is the readings asking for no chargeability.
 """
 
 from __future__ import annotations
@@ -57,16 +59,21 @@ __all__ = [
 #: sits exactly at the bound; a cell it later releases can stay just off it, as Sant ST-L2's
 #: member 03 shows, its conductor lying at 1.009-1.04 times the 0.1 ohm m floor where the other
 #: members' conductor is exactly at it. Five per cent takes such cells and is far smaller than any
-#: contrast a smooth 2.5-D section resolves. At a bound of zero (the chargeability floor) it takes
-#: only the values projected onto it, which are stored exactly.
+#: contrast a smooth 2.5-D section resolves.
 BOUND_RELATIVE_TOLERANCE = 0.05
 
 
 class MemberBounds(NamedTuple):
-    """The bounds one fit of a section was held within, in the section's own units."""
+    """The limits chosen for one member's fits, in the section's own units.
 
-    resistivity_ohm_m: tuple[float, float]
-    chargeability_mv_v: tuple[float, float]
+    Both resistivity bounds (0.1 and 100,000 ohm m in the licence standard) and the chargeability
+    ceiling (500 mV/V) are settings of the inversion, not properties of rock, so a cell held at
+    one says nothing about the ground. The chargeability floor of zero is physics, since
+    chargeability cannot be negative, so it is left out.
+    """
+
+    resistivity_ohm_m: tuple[float, ...]
+    chargeability_mv_v: tuple[float, ...]
 
 
 _DOI_BASIS = {
@@ -247,10 +254,11 @@ def chargeability_electrode_span(readings) -> tuple[float, float]:
 
 
 def member_bounds(record: Mapping) -> MemberBounds | None:
-    """The bounds an ensemble member's fits were held within, or ``None`` if it records none.
+    """The chosen limits of an ensemble member's fits, or ``None`` if it records no bounds.
 
     Each fit records the bounds of the parameter it solved for (``solvers.solve``): the natural
-    logarithm of conductivity in S/m for DC, and the intrinsic chargeability in V/V for IP.
+    logarithm of conductivity in S/m for DC, and the intrinsic chargeability in V/V for IP. A
+    chargeability floor counts only where it lies above zero, the physical floor.
     """
 
     try:
@@ -258,13 +266,14 @@ def member_bounds(record: Mapping) -> MemberBounds | None:
         eta_low, eta_high = (float(value) for value in record["ip_fit"]["bounds"])
     except KeyError, TypeError, ValueError:
         return None
+    chosen_eta = (eta_low, eta_high) if eta_low > 0 else (eta_high,)
     return MemberBounds(
-        (math.exp(-log_high), math.exp(-log_low)), (eta_low * 1000.0, eta_high * 1000.0)
+        (math.exp(-log_high), math.exp(-log_low)), tuple(eta * 1000.0 for eta in chosen_eta)
     )
 
 
 def at_bound(values, bounds, *, tolerance: float = BOUND_RELATIVE_TOLERANCE) -> np.ndarray:
-    """Values within ``tolerance`` of either bound, measured as a fraction of that bound."""
+    """Values within ``tolerance`` of any of ``bounds``, measured as a fraction of that bound."""
 
     values = np.asarray(values, dtype=float)
     held = np.zeros(values.shape, dtype=bool)
