@@ -304,7 +304,7 @@ def test_a_third_agreeing_control_does_not_shrink_the_declared_map_error(tmp_pat
     floor = 13.0 * math.sqrt(1.0 + 1.0 / 3.0)
     row = _historical(evidence).loc["DH-3694-7"]
     assert (row.sd_easting_m, row.sd_northing_m) == pytest.approx((floor, floor))
-    assert "raised to the declared map scatter" in row.position_basis
+    assert "raised on E and N to the declared map scatter" in row.position_basis
     correction = evidence.summary["correction"]
     assert correction["controls"] == 3 and correction["loo_rms_m"] > 0
     assert max(correction["leave_one_out_sd_m"]) < 3.0
@@ -330,6 +330,78 @@ def test_a_third_agreeing_control_does_not_shrink_the_declared_map_error(tmp_pat
     correction = _read(path, spec).summary["correction"]
     assert correction["leave_one_out_sd_m"] == list(_LOO)
     assert correction["prediction_sd_m"] == pytest.approx([13.0 * math.sqrt(13.0 / 12.0)] * 2)
+
+
+def test_a_declared_scatter_that_sets_one_axis_shares_the_offset_error_on_that_axis_only(
+    tmp_path,
+):
+    # Five controls agree east-west to half a metre but scatter north-south by about twenty.
+    fixes = {
+        1: (310.0, 2620.0, (0.5, -25.0), 0.1),
+        20: (540.0, 2380.0, (-0.4, 20.0), 0.1),
+        22: (910.0, 2110.0, (0.3, -18.0), 0.1),
+        23: (1220.0, 1870.0, (-0.6, 26.0), 0.1),
+        24: (1480.0, 1560.0, (0.2, -3.0), 0.1),
+    }
+    map_error = {"scatter_sd_m": 5.0, "basis": "a declared scatter"}
+    path, spec = _area(tmp_path, {7: (1600.0, 1700.0)}, fixes, ZUUN_SHIFT, map_error=map_error)
+    notes: list[str] = []
+    evidence = _read(path, spec, notes=notes)
+    hole = evidence.positions()["DH-3694-7"]
+    assert hole.sd_easting_m == pytest.approx(5.0 * math.sqrt(1.0 + 1.0 / 5.0))
+    assert hole.sd_northing_m > 20.0
+    # Only the east-west error rests on the declaration, so only there is part of it the
+    # fitted offset's; leave-one-out's north-south scatter is each hole's own.
+    assert hole.map_offset_sd_m == pytest.approx((5.0 / math.sqrt(5.0), 0.0))
+    assert "raised on E to the declared map scatter widened for the offset averaged" in hole.basis
+    assert "; 2.2 m E of it the error of the fitted offset, which every" in hole.basis
+    record = evidence.summary["correction"]
+    assert record["basis"].endswith("on E and sets prediction_sd_m there")
+    statement = evidence.summary["historical_placement"]["statement"]
+    assert "controls, is larger on E, so their uncertainty is 5.5 m E and" in statement
+    assert "Of that, 2.2 m E is the error of the map's offset, which they share" in statement
+    assert notes == [statement]
+
+
+def test_a_similarity_floored_by_the_declared_scatter_shares_its_offset_error(tmp_path):
+    # Five controls that agree to half a metre, corrected by a similarity: the declared 10 m
+    # floors both axes, and the error of the similarity's offset at the controls' centre,
+    # 10 / sqrt(5) m, is common to every corrected hole as a translation's offset error is.
+    fixes = {
+        1: (310.0, 2620.0, (0.4, -0.3), 0.1),
+        20: (540.0, 2380.0, (-0.2, 0.5), 0.1),
+        22: (910.0, 2110.0, (0.1, -0.4), 0.1),
+        23: (1220.0, 1870.0, (-0.5, 0.2), 0.1),
+        24: (1480.0, 1560.0, (0.2, 0.0), 0.1),
+    }
+    path, spec = _area(
+        tmp_path,
+        {7: (1600.0, 1700.0)},
+        fixes,
+        ZUUN_SHIFT,
+        map_error={"scatter_sd_m": 10.0, "basis": "a declared scatter"},
+        correction_model="similarity",
+    )
+    evidence = _read(path, spec)
+    hole = evidence.positions()["DH-3694-7"]
+    floor, shared = 10.0 * math.sqrt(1.0 + 1.0 / 5.0), 10.0 / math.sqrt(5.0)
+    assert (hole.sd_easting_m, hole.sd_northing_m) == pytest.approx((floor, floor))
+    assert hole.map_offset_sd_m == pytest.approx((shared, shared))
+    assert "widened for the similarity's offset at the controls' centre averaged" in hole.basis
+    assert "4.5 m E and 4.5 m N of it the error of the fitted offset" in hole.basis
+    record = evidence.summary["correction"]
+    assert record["model"] == "similarity"
+    assert (
+        "error of the similarity's offset at the controls' centre averaged from 5"
+        in (record["basis"])
+    )
+    statement = evidence.summary["historical_placement"]["statement"]
+    assert (
+        "widened because the similarity's offset at the controls' centre is the mean of 5 "
+        "controls, is larger on E and N" in statement
+    )
+    assert "The similarity's rotation and scale add error away from that centre" in statement
+    assert "Of that, 4.5 m E and 4.5 m N is the error of the map's offset" in statement
 
 
 def test_controls_scattered_more_than_declared_widen_the_corrected_positions(tmp_path):

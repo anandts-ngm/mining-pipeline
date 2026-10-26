@@ -30,9 +30,12 @@ from mining_pipeline.core.spatial.control_correction import PlanarCorrection
 
 __all__ = [
     "HolePosition",
+    "axis_lengths",
     "control_matched_positions",
     "map_offset_draws",
+    "named_axes",
     "nominal_positions",
+    "offset_name",
     "position_draws",
     "require_terrain_margin",
 ]
@@ -157,6 +160,29 @@ def control_matched_positions(
     return out
 
 
+def named_axes(flags) -> str:
+    """The axes whose flag is set, as ``E``, ``N`` or ``E and N``."""
+
+    return " and ".join(axis for axis, flag in zip("EN", flags, strict=True) if flag)
+
+
+def axis_lengths(values) -> str:
+    """The non-zero per-axis lengths, as ``2.2 m E`` or ``10.0 m E and 9.9 m N``."""
+
+    return " and ".join(
+        f"{value:.1f} m {axis}" for axis, value in zip("EN", values, strict=True) if value
+    )
+
+
+def offset_name(correction: PlanarCorrection) -> str:
+    """The offset whose error widens a declared scatter: a similarity's is the one at the
+    centre of its controls, which its fitted rotation and scale leave unchanged."""
+
+    if correction.model == "translation":
+        return "offset"
+    return "similarity's offset at the controls' centre"
+
+
 def _corrected_basis(correction: PlanarCorrection) -> str:
     sd_e, sd_n = correction.prediction_sd_m
     holes = "hole" if correction.controls == 1 else "holes"
@@ -164,13 +190,16 @@ def _corrected_basis(correction: PlanarCorrection) -> str:
         f"map position corrected by the {correction.model} fitted to {correction.controls} "
         f"field-located {holes}"
     )
-    if not correction.rests_on_declaration:
+    if correction.case == "leave_one_out":
         detail = f"leave-one-out scatter {sd_e:.1f} m E, {sd_n:.1f} m N"
-    elif correction.loo_sd_m is not None:
+    elif correction.case == "floored":
+        assert correction.loo_sd_m is not None
         loo_e, loo_n = correction.loo_sd_m
         detail = (
-            f"leave-one-out scatter {loo_e:.1f} m E, {loo_n:.1f} m N, raised to the declared "
-            f"map scatter: {sd_e:.1f} m E, {sd_n:.1f} m N"
+            f"leave-one-out scatter {loo_e:.1f} m E, {loo_n:.1f} m N, raised on "
+            f"{named_axes(correction.declared_axes)} to the declared map scatter widened for the "
+            f"{offset_name(correction)} averaged from {correction.controls} controls: "
+            f"{sd_e:.1f} m E, {sd_n:.1f} m N"
         )
     else:
         lead += ", too few for leave-one-out"
@@ -178,11 +207,11 @@ def _corrected_basis(correction: PlanarCorrection) -> str:
         if correction.controls > 1:
             scatter += ", or the controls' own where larger"
         detail = f"{sd_e:.1f} m E, {sd_n:.1f} m N from {scatter}"
-    shared_e, shared_n = correction.shared_sd_m
-    if shared_e or shared_n:
+    shared = correction.shared_sd_m
+    if any(shared):
         detail += (
-            f"; {shared_e:.1f} m E and {shared_n:.1f} m N of it the error of the fitted offset, "
-            "which every corrected hole shares"
+            f"; {axis_lengths(shared)} of it the error of the fitted offset, which every "
+            "corrected hole shares"
         )
     return f"{lead} ({detail})"
 

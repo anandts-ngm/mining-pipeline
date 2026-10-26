@@ -21,7 +21,15 @@ leave-one-out cannot judge it, so its uncertainty rests on the declaration alone
 controls show their own scatter once, which can reveal a declared value that is too small
 but not replace it, so the larger is used. Three controls that happen to agree make a small
 leave-one-out spread from very little evidence, so where a scatter is declared it stays the
-floor of the prediction however many controls there are.
+floor of the prediction however many controls there are, decided on each axis by itself.
+
+The same floor holds for a similarity. Its source coordinates are centred on the controls,
+so its fitted offset at that centre is the mean of the n controls' offsets, with the error
+scatter / sqrt(n), and is independent of its fitted rotation and scale. A corrected position
+therefore errs by at least scatter * sqrt(1 + 1/n) under either model, and the offset's part
+of it is common to every corrected position. A similarity's rotation and scale add an error
+that grows away from the controls' centre; the floor leaves it out, and only leave-one-out
+measures it.
 """
 
 from __future__ import annotations
@@ -32,9 +40,11 @@ from typing import Literal
 
 import numpy as np
 
-__all__ = ["PlanarCorrection", "controls_to_judge", "fit_planar_correction"]
+__all__ = ["PlanarCorrection", "PredictionCase", "controls_to_judge", "fit_planar_correction"]
 
 Model = Literal["translation", "similarity"]
+#: What set a correction's prediction (:attr:`PlanarCorrection.case`).
+PredictionCase = Literal["leave_one_out", "floored", "too_few_controls"]
 
 
 def controls_to_judge(model: Model) -> int:
@@ -91,32 +101,76 @@ class PlanarCorrection:
     #: Per-axis spread of the leave-one-out prediction errors; None where the controls are too
     #: few for leave-one-out.
     loo_sd_m: tuple[float, float] | None = None
+    #: The scatter the fit was given, before the controls' own could raise it; None where none
+    #: was declared.
+    declared_sd_m: float | None = None
 
     @property
     def judged(self) -> bool:
         return self.loo_sd_m is not None
 
     @property
+    def declared_axes(self) -> tuple[bool, bool]:
+        """Per axis (east, north), whether the declared scatter, not leave-one-out, set
+        ``prediction_sd_m``: both where the controls are too few for leave-one-out, and on a
+        judged correction each axis where the widened declared scatter exceeds the
+        leave-one-out spread."""
+
+        if self.loo_sd_m is None:
+            return (True, True)
+        east, north = (
+            prediction != measured
+            for prediction, measured in zip(self.prediction_sd_m, self.loo_sd_m, strict=True)
+        )
+        return (east, north)
+
+    @property
+    def case(self) -> PredictionCase:
+        """What set ``prediction_sd_m``.
+
+        ``leave_one_out`` where leave-one-out set it on both axes; ``floored`` where it judged
+        the correction but the declared scatter raised :attr:`declared_axes`; and
+        ``too_few_controls`` where leave-one-out cannot judge the correction, so the declared
+        scatter, raised to the controls' own on :attr:`raised_by_controls`, set both axes.
+        """
+
+        if not self.judged:
+            return "too_few_controls"
+        return "floored" if any(self.declared_axes) else "leave_one_out"
+
+    @property
     def rests_on_declaration(self) -> bool:
         """Whether a declared scatter, not leave-one-out, set ``prediction_sd_m`` on an axis."""
 
-        return self.loo_sd_m is None or self.prediction_sd_m != self.loo_sd_m
+        return self.case != "leave_one_out"
+
+    @property
+    def raised_by_controls(self) -> tuple[bool, bool]:
+        """Per axis, whether controls too few for leave-one-out showed a scatter of their own
+        larger than the declared one, which then took its place."""
+
+        if self.judged or self.scatter_sd_m is None or self.declared_sd_m is None:
+            return (False, False)
+        east, north = (own > self.declared_sd_m for own in self.scatter_sd_m)
+        return (east, north)
 
     @property
     def shared_sd_m(self) -> tuple[float, float]:
         """Per-axis error of the fitted offset itself, which every corrected position shares.
 
-        Where the prediction rests on a declared scatter it is scatter * sqrt(1 + 1/n), of which
-        scatter / sqrt(n), the prediction / sqrt(n + 1), is the offset's own error. Where
-        leave-one-out alone set the prediction it is zero, and that measured spread is drawn
-        for each hole on its own. A similarity's error is not one offset, so it is zero there
-        too.
+        On an axis where the prediction rests on a declared scatter it is
+        scatter * sqrt(1 + 1/n), of which scatter / sqrt(n), the prediction / sqrt(n + 1), is
+        the error of the offset averaged from the n controls: a translation's offset, or a
+        similarity's offset at the controls' centre. On an axis where leave-one-out set the
+        prediction it is zero, and that measured spread is drawn for each hole on its own.
         """
 
-        if self.model != "translation" or not self.rests_on_declaration:
-            return (0.0, 0.0)
         root = math.sqrt(self.controls + 1.0)
-        return (self.prediction_sd_m[0] / root, self.prediction_sd_m[1] / root)
+        east, north = (
+            prediction / root if declared else 0.0
+            for prediction, declared in zip(self.prediction_sd_m, self.declared_axes, strict=True)
+        )
+        return (east, north)
 
     def apply(self, points) -> np.ndarray:
         centred = np.atleast_2d(np.asarray(points, dtype=float)) - np.asarray(self.origin)
@@ -135,8 +189,8 @@ def fit_planar_correction(
     A similarity needs :func:`controls_to_judge` control points. A translation is also fitted
     from fewer, down to one; its ``prediction_sd_m`` then comes from ``scatter_sd_m``, raised
     to the controls' own scatter where two of them show a larger one, and widened by
-    ``sqrt(1 + 1/n)``. Where leave-one-out can judge the correction, a declared
-    ``scatter_sd_m`` widened the same way is the floor of its prediction.
+    ``sqrt(1 + 1/n)``. Where leave-one-out can judge the correction, of either model, a
+    declared ``scatter_sd_m`` widened the same way is the floor of its prediction on each axis.
     """
 
     src = np.asarray(source, dtype=float)
@@ -187,6 +241,7 @@ def fit_planar_correction(
         loo_rms_m=loo_rms,
         scatter_sd_m=scatter,
         loo_sd_m=loo_sd,
+        declared_sd_m=None if scatter_sd_m is None else float(scatter_sd_m),
     )
 
 

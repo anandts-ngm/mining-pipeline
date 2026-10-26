@@ -26,7 +26,13 @@ from mining_pipeline.core.drilling.logged_holes import (
     classify_text,
     sample_reliability,
 )
-from mining_pipeline.core.drilling.positions import HolePosition, control_matched_positions
+from mining_pipeline.core.drilling.positions import (
+    HolePosition,
+    axis_lengths,
+    control_matched_positions,
+    named_axes,
+    offset_name,
+)
 from mining_pipeline.core.drilling.trajectories import DeviationModel
 from mining_pipeline.core.spatial.control_correction import (
     PlanarCorrection,
@@ -493,7 +499,7 @@ def _correction_record(
         "alternative": alternative,
         "basis": "field fixes of historical holes against their digitised map positions",
     }
-    if not correction.judged:
+    if correction.case == "too_few_controls":
         record["scatter_sd_m"] = correction.scatter_sd_m
         record["basis"] += (
             f"; {correction.controls} correction controls are too few for leave-one-out, "
@@ -501,15 +507,64 @@ def _correction_record(
             "declared map scatter, or the controls' own where larger (scatter_sd_m), widened "
             "for the error of the fitted offset"
         )
-    elif correction.rests_on_declaration:
+    elif correction.case == "floored":
         record["scatter_sd_m"] = correction.scatter_sd_m
         record["leave_one_out_sd_m"] = correction.loo_sd_m
         record["basis"] += (
-            "; the declared map scatter (scatter_sd_m), widened for the error of an offset "
-            f"averaged from {correction.controls} controls, exceeds the leave-one-out scatter "
-            "(leave_one_out_sd_m) and sets prediction_sd_m where it does"
+            f"; the declared map scatter (scatter_sd_m), widened for the error of the "
+            f"{offset_name(correction)} averaged from {correction.controls} controls, exceeds "
+            "the leave-one-out scatter (leave_one_out_sd_m) on "
+            f"{named_axes(correction.declared_axes)} and sets prediction_sd_m there"
         )
     return cast(dict[str, Any], finite_or_none(record))
+
+
+def _corrected_uncertainty(correction: PlanarCorrection, declared: MapError) -> str:
+    """The end of the placement statement for holes at corrected map positions: what set
+    their uncertainty, in the case :attr:`PlanarCorrection.case` names."""
+
+    sd_e, sd_n = correction.prediction_sd_m
+    if correction.case == "leave_one_out":
+        return f", with its leave-one-out scatter of {sd_e:.1f} m E and {sd_n:.1f} m N."
+    assert correction.declared_sd_m is not None
+    scatter = f"declared map scatter of {correction.declared_sd_m:g} m ({declared.basis})"
+    widened = (
+        f"widened because the {offset_name(correction)} is the mean of {correction.controls} "
+        "controls"
+    )
+    if correction.case == "floored":
+        assert correction.loo_sd_m is not None
+        loo_e, loo_n = correction.loo_sd_m
+        text = (
+            f". Leave-one-out gives a scatter of {loo_e:.1f} m E and {loo_n:.1f} m N, but the "
+            f"{scatter}, {widened}, is larger on {named_axes(correction.declared_axes)}, so "
+            f"their uncertainty is {sd_e:.1f} m E and {sd_n:.1f} m N."
+        )
+        if correction.model != "translation":
+            text += (
+                " The similarity's rotation and scale add error away from that centre, which "
+                "only leave-one-out measures."
+            )
+        return text
+    assert correction.scatter_sd_m is not None
+    raised = [
+        f"{value:.1f} m {axis}"
+        for axis, value, up in zip(
+            "EN", correction.scatter_sd_m, correction.raised_by_controls, strict=True
+        )
+        if up
+    ]
+    if correction.controls == 1:
+        own = "one control shows no scatter of its own"
+    elif raised:
+        own = f"the controls' own scatter raises it to {' and '.join(raised)}"
+    else:
+        own = "the controls' own scatter is no larger"
+    return (
+        f", too few for leave-one-out, which needs {controls_to_judge(correction.model)}. "
+        f"Their uncertainty is the {scatter}; {own}; {widened}, it is {sd_e:.1f} m E and "
+        f"{sd_n:.1f} m N."
+    )
 
 
 def _undeclared_map_error(holes: list[str], correction: PlanarCorrection | None) -> str:
@@ -568,67 +623,20 @@ def _historical_placement(
                 f"{declared.offset_sd_m:g} m and a scatter of {declared.scatter_sd_m:g} m on "
                 f"each axis, {declared.uncorrected_sd_m:.1f} m combined ({declared.basis})."
             )
-        elif correction is not None and not correction.rests_on_declaration:
-            sd_e, sd_n = correction.prediction_sd_m
-            statement += (
-                f" at map positions corrected by the {correction.model} fitted to "
-                f"{correction.controls} correction controls, with its leave-one-out scatter of "
-                f"{sd_e:.1f} m E and {sd_n:.1f} m N."
-            )
-        elif correction is not None and correction.loo_sd_m is not None:
-            assert declared.scatter_sd_m is not None
-            sd_e, sd_n = correction.prediction_sd_m
-            loo_e, loo_n = correction.loo_sd_m
-            raised = " and ".join(
-                axis
-                for axis, value, loo in zip(
-                    "EN", correction.prediction_sd_m, correction.loo_sd_m, strict=True
-                )
-                if value > loo
-            )
-            statement += (
-                f" at map positions corrected by the {correction.model} fitted to "
-                f"{correction.controls} correction controls. Leave-one-out gives a scatter of "
-                f"{loo_e:.1f} m E and {loo_n:.1f} m N, but the declared map scatter of "
-                f"{declared.scatter_sd_m:g} m ({declared.basis}), widened because the offset "
-                f"is the mean of {correction.controls} controls, is larger on {raised}, so "
-                f"their uncertainty is {sd_e:.1f} m E and {sd_n:.1f} m N."
-            )
+            shared = (declared.offset_sd_m, declared.offset_sd_m)
         else:
-            assert correction is not None and correction.scatter_sd_m is not None
-            assert declared.scatter_sd_m is not None
-            sd_e, sd_n = correction.prediction_sd_m
-            raised = [
-                f"{value:.1f} m {axis}"
-                for axis, value in zip("EN", correction.scatter_sd_m, strict=True)
-                if value > declared.scatter_sd_m
-            ]
-            if correction.controls == 1:
-                own = "one control shows no scatter of its own"
-            elif raised:
-                own = f"the controls' own scatter raises it to {' and '.join(raised)}"
-            else:
-                own = "the controls' own scatter is no larger"
+            assert correction is not None
             statement += (
                 f" at map positions corrected by the {correction.model} fitted to "
-                f"{correction.controls} correction controls, too few for leave-one-out, "
-                f"which needs {controls_to_judge(correction.model)}. Their uncertainty is the "
-                f"declared map scatter of {declared.scatter_sd_m:g} m ({declared.basis}); "
-                f"{own}; widened because the offset is the mean of {correction.controls} "
-                f"controls, it is {sd_e:.1f} m E and {sd_n:.1f} m N."
+                f"{correction.controls} correction controls"
+                + _corrected_uncertainty(correction, declared)
             )
-        shared_e, shared_n = (
-            (declared.offset_sd_m, declared.offset_sd_m)
-            if uncorrected
-            else correction.shared_sd_m
-            if correction is not None
-            else (0.0, 0.0)
-        )
-        if shared_e or shared_n:
+            shared = correction.shared_sd_m
+        if any(shared):
             statement += (
-                f" Of that, {shared_e:.1f} m E and {shared_n:.1f} m N is the error of the map's "
-                "offset, which they share: it is drawn once in every position draw and moves "
-                "them together, so they keep the layout the map gives them."
+                f" Of that, {axis_lengths(shared)} is the error of the map's offset, which they "
+                "share: it is drawn once in every position draw and moves them together, so "
+                "they keep the layout the map gives them."
             )
     return {
         "field_fixes": fixed,
