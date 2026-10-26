@@ -23,6 +23,7 @@ from mining_pipeline.core.interpretation.target_sources import GridMember
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 from mining_pipeline.core.ip.model_support import (
     BOUND_RELATIVE_TOLERANCE,
+    ELECTRODE_SPAN_COLUMNS,
     at_bound,
     chargeability_electrode_span,
     member_bounds,
@@ -150,7 +151,10 @@ def ip_section_members(
                     f"IP {line_id}: base fit {fit}; {len(accepted_members)} accepted members used"
                 )
             first, last = chargeability_electrode_span(
-                pd.read_parquet(path.replace("_Model_v01.parquet", "_Data_v01.parquet"))
+                pd.read_parquet(
+                    path.replace("_Model_v01.parquet", "_Data_v01.parquet"),
+                    columns=list(ELECTRODE_SPAN_COLUMNS),
+                )
             )
             along = model.along_m.to_numpy(float)
             spanned = (along >= first) & (along <= last)
