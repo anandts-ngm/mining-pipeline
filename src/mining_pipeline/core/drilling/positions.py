@@ -5,12 +5,18 @@ hole drilled without a downhole survey all have a position that is known only to
 metres, and the error grows with depth. Each hole therefore carries its best collar estimate,
 the standard deviation of that estimate, and a deviation model for the unsurveyed path; draws
 from those give an ensemble of plausible positions for every logged or sampled depth.
+
+Holes placed from one map share that map's offset: where it is known only from a declaration,
+part of each hole's collar error is the same for all of them. That part is drawn once per draw
+and applied to every such hole, so the holes move together and keep the layout the map gives
+them; only the rest of each hole's error is drawn on its own.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
@@ -22,7 +28,13 @@ from mining_pipeline.core.drilling.trajectories import (
 )
 from mining_pipeline.core.spatial.control_correction import PlanarCorrection
 
-__all__ = ["HolePosition", "control_matched_positions", "nominal_positions", "position_draws"]
+__all__ = [
+    "HolePosition",
+    "control_matched_positions",
+    "map_offset_draws",
+    "nominal_positions",
+    "position_draws",
+]
 
 
 @dataclass(frozen=True)
@@ -39,6 +51,9 @@ class HolePosition:
     length_m: float
     deviation: DeviationModel | None
     basis: str
+    #: The part of ``sd_easting_m`` and ``sd_northing_m`` that is the error of the map's offset,
+    #: which every hole placed from the map shares (see :func:`position_draws`).
+    map_offset_sd_m: tuple[float, float] = (0.0, 0.0)
 
     def __post_init__(self) -> None:
         values = (self.easting, self.northing, self.length_m)
@@ -51,6 +66,15 @@ class HolePosition:
             )
         if not 0 < self.dip_deg <= 90:
             raise ValueError(f"{self.hole_id}: dip must be degrees below horizontal in (0, 90]")
+        totals = (self.sd_easting_m, self.sd_northing_m)
+        if not all(
+            math.isfinite(part) and 0 <= part <= total * (1 + 1e-9)
+            for part, total in zip(self.map_offset_sd_m, totals, strict=True)
+        ):
+            raise ValueError(
+                f"{self.hole_id}: the map offset's share of the position error must lie between "
+                f"zero and the error itself; got {self.map_offset_sd_m} of {totals}"
+            )
 
 
 def control_matched_positions(
@@ -60,19 +84,22 @@ def control_matched_positions(
     *,
     identification_sd_m: float,
     sources: dict[str, str] | None = None,
-    uncorrected_sd_m: float = math.nan,
-) -> dict[str, tuple[float, float, float, float, str]]:
+    offset_sd_m: float = math.nan,
+    scatter_sd_m: float = math.nan,
+) -> dict[str, tuple[float, float, float, float, str, tuple[float, float]]]:
     """Best collar estimate per hole: the field fix where there is one, else the map position.
 
     ``field_positions`` maps a hole to ``(easting, northing, stated accuracy)``. A field fix is
     trusted to its stated accuracy combined with ``identification_sd_m``, the chance the point
     marks the hole site rather than its exact casing. Any other hole takes the map position
-    corrected by ``correction`` with its prediction scatter per axis, or, without a correction,
-    the map position as drawn with ``uncorrected_sd_m`` on each axis. ``sources`` names, per
-    hole, the collar source its fix came from, and the basis says so. An uncertainty nothing
-    declared is NaN; the caller refuses it for a hole it uses.
+    corrected by ``correction`` with its prediction scatter per axis, of which the correction's
+    ``shared_sd_m`` is the shared error of its offset. Without a correction it takes the map
+    position as drawn, with the declared ``offset_sd_m`` of the map and ``scatter_sd_m`` of one
+    hole about it combined on each axis, the offset being the shared part. ``sources`` names,
+    per hole, the collar source its fix came from, and the basis says so. An uncertainty
+    nothing declared is NaN; the caller refuses it for a hole it uses.
 
-    Returns ``hole -> (easting, northing, sd_easting, sd_northing, basis)``.
+    Returns ``hole -> (easting, northing, sd_easting, sd_northing, basis, map offset sd)``.
     """
 
     sources = sources or {}
@@ -89,16 +116,20 @@ def control_matched_positions(
                 sd,
                 f"field GPS fix{origin} ({float(accuracy):g} m stated accuracy, "
                 f"{identification_sd_m:g} m site identification)",
+                (0.0, 0.0),
             )
             continue
         if correction is None:
+            sd = math.hypot(offset_sd_m, scatter_sd_m)
             out[hole] = (
                 float(x),
                 float(y),
-                float(uncorrected_sd_m),
-                float(uncorrected_sd_m),
+                sd,
+                sd,
                 "map position, uncorrected: no correction control measures the map's offset "
-                f"(declared map error {uncorrected_sd_m:.1f} m on each axis)",
+                f"(declared map error {sd:.1f} m on each axis, {offset_sd_m:.1f} m of it the "
+                "map's offset, which every map-placed hole shares)",
+                (float(offset_sd_m), float(offset_sd_m)),
             )
             continue
         corrected = correction.apply([[x, y]])[0]
@@ -109,48 +140,95 @@ def control_matched_positions(
             float(sd_e),
             float(sd_n),
             _corrected_basis(correction),
+            correction.shared_sd_m,
         )
     for hole, (fx, fy, accuracy) in field_positions.items():
         if hole not in out:
             sd = math.hypot(float(accuracy), identification_sd_m)
-            out[hole] = (float(fx), float(fy), sd, sd, "field GPS fix without a map position")
+            out[hole] = (
+                float(fx),
+                float(fy),
+                sd,
+                sd,
+                "field GPS fix without a map position",
+                (0.0, 0.0),
+            )
     return out
 
 
 def _corrected_basis(correction: PlanarCorrection) -> str:
     sd_e, sd_n = correction.prediction_sd_m
-    fitted = f"map position corrected by the {correction.model} fitted to {correction.controls}"
-    if not correction.rests_on_declaration:
-        return (
-            f"{fitted} field-located holes (leave-one-out scatter {sd_e:.1f} m E, {sd_n:.1f} m N)"
-        )
-    if correction.loo_sd_m is not None:
-        loo_e, loo_n = correction.loo_sd_m
-        return (
-            f"{fitted} field-located holes (leave-one-out scatter {loo_e:.1f} m E, "
-            f"{loo_n:.1f} m N, raised to the declared map scatter: {sd_e:.1f} m E, "
-            f"{sd_n:.1f} m N)"
-        )
-    scatter = "the declared map scatter"
-    if correction.controls > 1:
-        scatter += ", or the controls' own where larger"
     holes = "hole" if correction.controls == 1 else "holes"
-    return (
-        f"{fitted} field-located {holes}, too few for leave-one-out "
-        f"({sd_e:.1f} m E, {sd_n:.1f} m N from {scatter})"
+    lead = (
+        f"map position corrected by the {correction.model} fitted to {correction.controls} "
+        f"field-located {holes}"
     )
+    if not correction.rests_on_declaration:
+        detail = f"leave-one-out scatter {sd_e:.1f} m E, {sd_n:.1f} m N"
+    elif correction.loo_sd_m is not None:
+        loo_e, loo_n = correction.loo_sd_m
+        detail = (
+            f"leave-one-out scatter {loo_e:.1f} m E, {loo_n:.1f} m N, raised to the declared "
+            f"map scatter: {sd_e:.1f} m E, {sd_n:.1f} m N"
+        )
+    else:
+        lead += ", too few for leave-one-out"
+        scatter = "the declared map scatter"
+        if correction.controls > 1:
+            scatter += ", or the controls' own where larger"
+        detail = f"{sd_e:.1f} m E, {sd_n:.1f} m N from {scatter}"
+    shared_e, shared_n = correction.shared_sd_m
+    if shared_e or shared_n:
+        detail += (
+            f"; {shared_e:.1f} m E and {shared_n:.1f} m N of it the error of the fitted offset, "
+            "which every corrected hole shares"
+        )
+    return f"{lead} ({detail})"
 
 
-def position_draws(hole: HolePosition, depths, *, terrain, draws: int, rng) -> np.ndarray:
+def map_offset_draws(holes: Iterable[HolePosition], draws: int, rng) -> np.ndarray | None:
+    """One standard-normal map offset per draw, shared by every hole placed from the map.
+
+    It is None, and nothing is drawn from ``rng``, where no hole carries a share of the map's
+    offset, so holes that do not are drawn exactly as they would be alone.
+    """
+
+    if not any(any(hole.map_offset_sd_m) for hole in holes):
+        return None
+    return rng.standard_normal((draws, 2))
+
+
+def position_draws(
+    hole: HolePosition, depths, *, terrain, draws: int, rng, map_offset=None
+) -> np.ndarray:
     """(draws, len(depths), 3) plausible positions of the given measured depths.
 
     The collar is drawn horizontally from its standard deviations and placed on the terrain at
     that point plus a vertical error; the path then follows a deviation draw, or the nominal
     straight line when the hole was surveyed or no deviation model applies.
+
+    The share of the collar error that is the map's offset (``hole.map_offset_sd_m``) is the
+    same for every hole placed from the map. A caller that draws several holes for one set of
+    draws passes each the same ``map_offset`` from :func:`map_offset_draws`, so in every draw
+    they move together and keep their layout. Without it the offset is drawn for this hole
+    alone, which gives its own draws the right spread but no relation to any other hole's.
     """
 
     centre = np.array([hole.easting, hole.northing])
-    xy = centre + rng.normal(0.0, [hole.sd_easting_m, hole.sd_northing_m], (draws, 2))
+    if any(hole.map_offset_sd_m):
+        shared = (
+            rng.standard_normal((draws, 2))
+            if map_offset is None
+            else np.asarray(map_offset, dtype=float)
+        )
+        if shared.shape != (draws, 2):
+            raise ValueError(f"{hole.hole_id}: map_offset must hold one (east, north) per draw")
+        offset_sd = np.asarray(hole.map_offset_sd_m, dtype=float)
+        total = np.array([hole.sd_easting_m, hole.sd_northing_m])
+        own = np.sqrt(np.maximum(total**2 - offset_sd**2, 0.0))
+        xy = centre + shared * offset_sd + rng.normal(0.0, own, (draws, 2))
+    else:
+        xy = centre + rng.normal(0.0, [hole.sd_easting_m, hole.sd_northing_m], (draws, 2))
     ground = np.asarray(terrain(xy[:, 0], xy[:, 1]), dtype=float)
     if not np.isfinite(ground).all():
         raise ValueError(f"{hole.hole_id}: terrain does not cover every collar draw")
@@ -176,7 +254,12 @@ def nominal_positions(hole: HolePosition, depths, *, terrain) -> np.ndarray:
     """
 
     certain = dataclasses.replace(
-        hole, sd_easting_m=0.0, sd_northing_m=0.0, sd_elevation_m=0.0, deviation=None
+        hole,
+        sd_easting_m=0.0,
+        sd_northing_m=0.0,
+        sd_elevation_m=0.0,
+        deviation=None,
+        map_offset_sd_m=(0.0, 0.0),
     )
     paths = position_draws(certain, depths, terrain=terrain, draws=1, rng=np.random.default_rng(0))
     return paths[0]

@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
-from mining_pipeline.core.drilling.positions import position_draws
+from mining_pipeline.core.drilling.positions import map_offset_draws, position_draws
 
 __all__ = ["crush_zones"]
 
@@ -74,6 +74,7 @@ def crush_zones(
     zones: list[CrushZone] = []
     rows = []
     positions = holes.positions()
+    map_offset = map_offset_draws(positions.values(), int(spec["position_draws"]), rng)
     groups = sorted(holes.classes.groupby("hole_id"), key=lambda item: str(item[0]))
     for hole_id, block in groups if "holes" in observed else ():
         position = positions.get(str(hole_id))
@@ -96,6 +97,7 @@ def crush_zones(
             terrain=terrain,
             draws=int(spec["position_draws"]),
             rng=rng,
+            map_offset=map_offset,
         )
         if hole_id in excluded:
             continue

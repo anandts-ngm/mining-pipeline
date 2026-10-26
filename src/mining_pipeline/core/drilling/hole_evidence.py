@@ -617,6 +617,19 @@ def _historical_placement(
                 f"{own}; widened because the offset is the mean of {correction.controls} "
                 f"controls, it is {sd_e:.1f} m E and {sd_n:.1f} m N."
             )
+        shared_e, shared_n = (
+            (declared.offset_sd_m, declared.offset_sd_m)
+            if uncorrected
+            else correction.shared_sd_m
+            if correction is not None
+            else (0.0, 0.0)
+        )
+        if shared_e or shared_n:
+            statement += (
+                f" Of that, {shared_e:.1f} m E and {shared_n:.1f} m N is the error of the map's "
+                "offset, which they share: it is drawn once in every position draw and moves "
+                "them together, so they keep the layout the map gives them."
+            )
     return {
         "field_fixes": fixed,
         "corrected_map_positions": corrected,
@@ -723,7 +736,8 @@ def read_hole_evidence(
         correction,
         identification_sd_m=float(historical["identification_sd_m"]),
         sources=placed_by,
-        uncorrected_sd_m=declared_error.uncorrected_sd_m,
+        offset_sd_m=_number(declared_error.offset_sd_m),
+        scatter_sd_m=_number(declared_error.scatter_sd_m),
     )
     # Evidence is taken from the whole analysis grid, including ground just outside the
     # licence; only proposed collars are confined to the licence.
@@ -740,7 +754,7 @@ def read_hole_evidence(
     )
     unmapped_source = UNCORRECTED_MAP_POSITION if correction is None else CORRECTED_MAP_POSITION
     hole_rows, records, undeclared = [], [], []
-    for hole, (x, y, sd_e, sd_n, basis) in sorted(positions.items()):
+    for hole, (x, y, sd_e, sd_n, basis, shared) in sorted(positions.items()):
         if not (x0 <= x <= x1 and y0 <= y <= y1):
             continue
         length = depth_by_hole.get(hole, map_depths.get(hole))
@@ -767,6 +781,7 @@ def read_hole_evidence(
             length,
             deviation,
             basis + "; trajectory unsurveyed, vertical with random-walk deviation",
+            map_offset_sd_m=shared,
         )
         records.append({"position": position, "role": "historical"})
         hole_rows.append(

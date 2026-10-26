@@ -13,6 +13,7 @@ from shapely.geometry import Point
 
 from mining_pipeline.core.drilling import hole_support
 from mining_pipeline.core.drilling.hole_evidence import class_rules, read_hole_evidence
+from mining_pipeline.core.drilling.positions import map_offset_draws, position_draws
 from tests.helpers.historical import write_drill_specification
 
 EPSG = 32649
@@ -182,6 +183,8 @@ def test_a_zuun_like_control_set_places_every_hole_exactly_as_before(tmp_path):
     assert set(table.loc[corrected, "position_basis"]) == {ZUUN_CORRECTED_BASIS}
     assert set(table.loc[corrected, "position_source"]) == {"corrected map position"}
     assert notes == []
+    # Leave-one-out's spread is drawn for each hole on its own, so no draw changes.
+    assert {p.map_offset_sd_m for p in evidence.positions().values()} == {(0.0, 0.0)}
     placement = evidence.summary["historical_placement"]
     assert (placement["field_fixes"], placement["corrected_map_positions"]) == (14, 4)
     assert not placement["declared_map_error_used"]
@@ -400,6 +403,55 @@ def test_without_controls_map_positions_stand_uncorrected_with_the_declared_map_
     collars = support.collars.set_index("hole_id")
     assert collars.loc["DH-3694-40", "correction_model"] == ""
     assert collars.loc["DH-3694-40", "map_shift_m"] == 0.0
+
+
+def _flat(eastings, northings):
+    return np.full(np.shape(eastings), 1000.0)
+
+
+def test_holes_placed_from_the_map_move_together_and_keep_their_separation(tmp_path):
+    path, spec = _area(tmp_path, KHARGANT_MAP_ONLY, {}, map_error=MAP_ERROR)
+    evidence = _read(path, spec)
+    positions = evidence.positions()
+    one, other = positions["DH-3694-1"], positions["DH-3694-7"]
+    assert one.map_offset_sd_m == other.map_offset_sd_m == (60.0, 60.0)
+    assert "60.0 m of it the map's offset" in one.basis
+    assert (
+        "60.0 m E and 60.0 m N is the error of the map's offset, which they share"
+        in (evidence.summary["historical_placement"]["statement"])
+    )
+
+    draws, rng = 4000, np.random.default_rng(3)
+    offset = map_offset_draws(positions.values(), draws, rng)
+
+    def collars(hole, map_offset):
+        paths = position_draws(
+            hole, [0.0], terrain=_flat, draws=draws, rng=rng, map_offset=map_offset
+        )
+        return paths[:, 0, :2]
+
+    a, b = collars(one, offset), collars(other, offset)
+    # Each hole wanders by the whole declared error, but they wander together: only their own
+    # 13 m scatters move them apart.
+    assert a.std(axis=0) == pytest.approx([math.hypot(60.0, 13.0)] * 2, rel=0.1)
+    separation = a - b
+    assert separation.mean(axis=0) == pytest.approx(
+        np.subtract(_at(200, 300), _at(500, 200)), abs=2
+    )
+    assert separation.std(axis=0) == pytest.approx([13.0 * math.sqrt(2.0)] * 2, rel=0.1)
+    # Drawn each on its own the two holes would lose their layout in every draw.
+    alone = collars(one, None) - collars(other, None)
+    assert alone.std(axis=0) == pytest.approx(
+        [math.hypot(60.0, 13.0) * math.sqrt(2.0)] * 2, rel=0.1
+    )
+
+    # Holes corrected from two controls share the error of the fitted offset, scatter / sqrt(2).
+    path, spec = _area(
+        tmp_path / "urtiin", URTIIN_MAP_ONLY, URTIIN_FIXES, URTIIN_SHIFT, map_error=MAP_ERROR
+    )
+    corrected = _read(path, spec).positions()
+    assert corrected["DH-3694-7"].map_offset_sd_m == pytest.approx((13.0 / math.sqrt(2.0),) * 2)
+    assert corrected["DH-3694-9"].map_offset_sd_m == (0.0, 0.0)
 
 
 def test_uncorrected_map_positions_need_the_whole_declared_map_error(tmp_path):

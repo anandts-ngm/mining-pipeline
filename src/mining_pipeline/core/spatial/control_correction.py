@@ -102,6 +102,22 @@ class PlanarCorrection:
 
         return self.loo_sd_m is None or self.prediction_sd_m != self.loo_sd_m
 
+    @property
+    def shared_sd_m(self) -> tuple[float, float]:
+        """Per-axis error of the fitted offset itself, which every corrected position shares.
+
+        Where the prediction rests on a declared scatter it is scatter * sqrt(1 + 1/n), of which
+        scatter / sqrt(n), the prediction / sqrt(n + 1), is the offset's own error. Where
+        leave-one-out alone set the prediction it is zero, and that measured spread is drawn
+        for each hole on its own. A similarity's error is not one offset, so it is zero there
+        too.
+        """
+
+        if self.model != "translation" or not self.rests_on_declaration:
+            return (0.0, 0.0)
+        root = math.sqrt(self.controls + 1.0)
+        return (self.prediction_sd_m[0] / root, self.prediction_sd_m[1] / root)
+
     def apply(self, points) -> np.ndarray:
         centred = np.atleast_2d(np.asarray(points, dtype=float)) - np.asarray(self.origin)
         return _apply(np.asarray(self.parameters), centred, self.model) + np.asarray(self.origin)

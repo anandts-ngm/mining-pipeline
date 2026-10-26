@@ -4,6 +4,7 @@ import pytest
 from mining_pipeline.core.drilling.positions import (
     HolePosition,
     control_matched_positions,
+    map_offset_draws,
     position_draws,
 )
 from mining_pipeline.core.drilling.trajectories import DeviationModel
@@ -52,6 +53,23 @@ def test_draws_spread_like_the_declared_errors_and_widen_with_depth():
     assert collar[:, 2].mean() == pytest.approx(900.0, abs=0.2)
     assert toe[:, 0].std() > collar[:, 0].std() * 1.5
     assert toe[:, 2].mean() == pytest.approx(600.0, abs=2.0)
+
+
+def test_holes_without_a_share_of_the_map_offset_are_drawn_exactly_as_alone():
+    hole = HolePosition("DH-2", 100.0, 200.0, 8.0, 13.0, 3.0, 0.0, 90.0, 50.0, None, "map")
+    rng = np.random.default_rng(7)
+    assert map_offset_draws([hole], 16, rng) is None
+    paths = position_draws(hole, [0.0], terrain=_flat, draws=16, rng=rng, map_offset=None)
+    # The same generator, untouched by map_offset_draws, gives the same collar draws.
+    expected = np.random.default_rng(7)
+    xy = np.array([100.0, 200.0]) + expected.normal(0.0, [8.0, 13.0], (16, 2))
+    z = 900.0 + expected.normal(0.0, 3.0, 16)
+    assert np.array_equal(paths[:, 0], np.column_stack((xy, z)))
+
+
+def test_a_map_offset_share_larger_than_the_error_is_refused():
+    with pytest.raises(ValueError, match="map offset's share"):
+        HolePosition("DH-3", 0.0, 0.0, 5.0, 5.0, 1.0, 0.0, 90.0, 10.0, None, "map", (6.0, 1.0))
 
 
 def test_a_hole_without_a_deviation_model_follows_its_nominal_line():

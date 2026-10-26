@@ -21,7 +21,7 @@ import pandas as pd
 
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.logged_holes import favour
-from mining_pipeline.core.drilling.positions import position_draws
+from mining_pipeline.core.drilling.positions import map_offset_draws, position_draws
 from mining_pipeline.core.interpretation.target_model import SourceModel, grid_cell_index
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
@@ -207,12 +207,15 @@ def interval_cells(holes: HoleEvidence, table, grid: VoxelGrid, *, terrain, draw
     """Cell indices of every interval's position draws: (intervals, draws), -1 outside."""
 
     positions = holes.positions()
+    map_offset = map_offset_draws(positions.values(), draws, rng)
     cells = np.full((len(table), draws), -1, dtype=np.int64)
     for hole, block in table.groupby("hole_id"):
         if hole not in positions:
             continue
         depths = ((block.from_m + block.to_m) / 2).to_numpy(float)
-        path = position_draws(positions[hole], depths, terrain=terrain, draws=draws, rng=rng)
+        path = position_draws(
+            positions[hole], depths, terrain=terrain, draws=draws, rng=rng, map_offset=map_offset
+        )
         flat = grid_cell_index(grid, path.transpose(1, 0, 2).reshape(-1, 3)).reshape(
             len(depths), draws
         )
