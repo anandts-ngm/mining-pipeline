@@ -35,6 +35,7 @@ from mining_pipeline.core.drilling.positions import (
     HolePosition,
     map_offset_draws,
     position_draws,
+    require_terrain_margin,
 )
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
@@ -192,6 +193,7 @@ def prepare_holes(ctx: Context) -> HoleEvidence:
     holes.set_aside.to_csv(out / "Analyses_QC.csv", index=False)
     holes.composites.to_csv(out / "Composites.csv", index=False)
     _json(out / "Holes_Summary.json", {**holes.summary, "notes": ctx.notes})
+    require_terrain_margin(holes.positions().values(), ctx.terrain)
     return holes
 
 

@@ -34,6 +34,7 @@ __all__ = [
     "map_offset_draws",
     "nominal_positions",
     "position_draws",
+    "require_terrain_margin",
 ]
 
 
@@ -186,6 +187,47 @@ def _corrected_basis(correction: PlanarCorrection) -> str:
     return f"{lead} ({detail})"
 
 
+#: How many standard deviations of collar error the terrain must cover around every collar
+#: before any draw is made. A draw falls outside that ellipse with probability
+#: exp(-k^2 / 2), about four in a million at five.
+COLLAR_MARGIN_SD = 5.0
+
+
+def require_terrain_margin(
+    holes: Iterable[HolePosition], terrain, *, sds: float = COLLAR_MARGIN_SD
+) -> None:
+    """Refuse holes whose collar draws could fall where the terrain has no elevation.
+
+    The terrain is sampled on rings out to ``sds`` standard deviations around each collar, so
+    a run stops at its start, naming each hole and the margin it needs, instead of when a
+    draw happens to land off the terrain.
+    """
+
+    angles = np.linspace(0.0, 2.0 * np.pi, 24, endpoint=False)
+    rings = np.linspace(0.25, 1.0, 4)
+    unit_e = np.concatenate(([0.0], np.outer(rings, np.cos(angles)).ravel()))
+    unit_n = np.concatenate(([0.0], np.outer(rings, np.sin(angles)).ravel()))
+    short = []
+    for hole in holes:
+        reach_e, reach_n = sds * hole.sd_easting_m, sds * hole.sd_northing_m
+        ground = np.asarray(
+            terrain(hole.easting + reach_e * unit_e, hole.northing + reach_n * unit_n),
+            dtype=float,
+        )
+        if not np.isfinite(ground).all():
+            short.append(
+                f"{hole.hole_id} needs {reach_e:.0f} m east-west and {reach_n:.0f} m "
+                f"north-south around {hole.easting:.0f} E, {hole.northing:.0f} N"
+            )
+    if short:
+        raise ValueError(
+            f"the terrain must reach {sds:g} standard deviations of collar position around "
+            "every hole, so that no position draw lands where it has no elevation, but "
+            + "; ".join(short)
+            + ". Extend the terrain by that margin around them."
+        )
+
+
 def map_offset_draws(holes: Iterable[HolePosition], draws: int, rng) -> np.ndarray | None:
     """One standard-normal map offset per draw, shared by every hole placed from the map.
 
@@ -231,7 +273,12 @@ def position_draws(
         xy = centre + rng.normal(0.0, [hole.sd_easting_m, hole.sd_northing_m], (draws, 2))
     ground = np.asarray(terrain(xy[:, 0], xy[:, 1]), dtype=float)
     if not np.isfinite(ground).all():
-        raise ValueError(f"{hole.hole_id}: terrain does not cover every collar draw")
+        reach = float(np.hypot(*(xy[~np.isfinite(ground)] - centre).T).max())
+        raise ValueError(
+            f"{hole.hole_id}: terrain does not cover every collar draw; one lands {reach:.0f} m "
+            "from the collar, where the terrain has no elevation (require_terrain_margin "
+            "checks the margin before drawing)"
+        )
     collars = np.column_stack((xy, ground + rng.normal(0.0, hole.sd_elevation_m, draws)))
     requested = np.asarray(depths, dtype=float)
     if hole.deviation is None:

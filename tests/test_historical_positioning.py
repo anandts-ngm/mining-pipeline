@@ -454,6 +454,29 @@ def test_holes_placed_from_the_map_move_together_and_keep_their_separation(tmp_p
     assert corrected["DH-3694-9"].map_offset_sd_m == (0.0, 0.0)
 
 
+def test_a_drill_calculation_stops_at_its_first_stage_when_the_terrain_is_too_small(tmp_path):
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+    from mining_pipeline.engine.workflows.drill_targeting import Context, prepare_holes
+
+    path, spec = _area(tmp_path, KHARGANT_MAP_ONLY, {}, map_error=MAP_ERROR)
+
+    def ends_east_of_the_holes(eastings, northings):
+        return np.where(np.asarray(eastings) <= ORIGIN[0] + 900.0, 1000.0, np.nan)
+
+    ctx = Context(
+        spec=spec,
+        spec_dir=path.parent,
+        output=tmp_path / "run",
+        rng=np.random.default_rng(0),
+        terrain=ends_east_of_the_holes,
+        grid=VoxelGrid(origin=(BOUNDS[0], BOUNDS[1], 0.0), cell=100.0, shape=(45, 45, 1)),
+    )
+    # DH-3694-40 lies 100 m from the terrain's edge, and its draws need 307 m.
+    with pytest.raises(ValueError, match="but DH-3694-40 needs 307 m east-west"):
+        prepare_holes(ctx)
+    assert (tmp_path / "run" / "01_holes" / "Holes.csv").is_file()
+
+
 def test_uncorrected_map_positions_need_the_whole_declared_map_error(tmp_path):
     path, spec = _area(tmp_path, KHARGANT_MAP_ONLY, {})
     with pytest.raises(ValueError, match="take their map positions uncorrected"):
