@@ -1,7 +1,8 @@
 """Accepted geophysical ensemble members resampled onto the common voxel grid.
 
-Each member keeps where it may be trusted: a 2.5-D section only beside its own line and above
-its depth of investigation, a magnetic model only inside its core, its depth-of-investigation
+Each member keeps where it may be trusted: a 2.5-D section only beside its own line, between
+its first and last electrode, above its depth of investigation and where the member is not held
+at an inversion bound; a magnetic model only inside its core, its depth-of-investigation
 threshold and its sensitivity floor. Ground no member can see stays unsupported. Members never
 ran a reference-model pair of their own, so where a run wrote sensitivity DOIs a member is
 judged against its sensitivity DOI, unless the specification declares that IP members take
@@ -20,6 +21,12 @@ import pandas as pd
 
 from mining_pipeline.core.interpretation.target_sources import GridMember
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+from mining_pipeline.core.ip.model_support import (
+    BOUND_RELATIVE_TOLERANCE,
+    at_bound,
+    chargeability_electrode_span,
+    member_bounds,
+)
 
 __all__ = [
     "MEMBER_DOI_CHOICES",
@@ -65,6 +72,18 @@ def within_line_ranks(values, supported):
     return out
 
 
+#: Each bound rule, with the member field whose value it tests (also the name of the matching
+#: :class:`~mining_pipeline.core.ip.model_support.MemberBounds` entry).
+_BOUND_RULES = (
+    ("at_resistivity_bound", "resistivity_ohm_m"),
+    ("at_chargeability_bound", "chargeability_mv_v"),
+)
+
+
+def _listed(counts: list[int]) -> str:
+    return "/".join(str(count) for count in counts)
+
+
 def ip_section_members(
     spec: dict[str, Any],
     grid: VoxelGrid,
@@ -76,11 +95,16 @@ def ip_section_members(
     """Every accepted 2.5-D section member, lifted onto the grid beside its own line only.
 
     A section says nothing about ground away from its line, so cells farther than the declared
-    lateral distance stay unsupported. Chargeability is replaced by its rank within the line and
-    member: lines whose instruments state no chargeability unit, or whose levels differ, are then
-    compared on where a cell stands in its own line, not on absolute numbers. ``spec`` is the
-    specification's ``geophysics.ip`` block; its ``member_doi`` (:data:`MEMBER_DOI_CHOICES`)
-    says which depth of investigation judges the members.
+    lateral distance stay unsupported. Along the line, a section cell supports or opposes only
+    between the first and last electrode of the readings its chargeability fit used: the core
+    the inversion wrote reaches two electrode spacings past either end, where nothing was
+    measured. A member's cell whose resistivity or chargeability the inversion held at a bound
+    is unknown in that member too, because the bound set it, not the readings. Chargeability is
+    replaced by its rank within the line and member among the cells left: lines whose
+    instruments state no chargeability unit, or whose levels differ, are then compared on where
+    a cell stands in its own line, not on absolute numbers. ``spec`` is the specification's
+    ``geophysics.ip`` block; its ``member_doi`` (:data:`MEMBER_DOI_CHOICES`) says which depth of
+    investigation judges the members.
     """
 
     import glob
@@ -123,6 +147,11 @@ def ip_section_members(
                 notes.append(
                     f"IP {line_id}: base fit {fit}; {len(accepted_members)} accepted members used"
                 )
+            first, last = chargeability_electrode_span(
+                pd.read_parquet(path.replace("_Model_v01.parquet", "_Data_v01.parquet"))
+            )
+            along = model.along_m.to_numpy(float)
+            spanned = (along >= first) & (along <= last)
             line = LineString(model.sort_values("along_m")[["easting", "northing"]].to_numpy())
             footprints.append(line)
             near = shapely_distance(line, shapely_points(centres[:, 0], centres[:, 1])) <= (
@@ -149,7 +178,11 @@ def ip_section_members(
             # then shares. With base_judged every member takes the DOI the run judged the base
             # model by (the reference pair where usable), and with base_judged_ip only that
             # DOI's chargeability index.
-            supports, judged_by = [], set()
+            supports, judged_by, unbounded, admitted = [], set(), [], []
+            unknown: dict[str, list[int]] = {
+                "outside_electrode_span": [],
+                **{rule: [] for rule, _ in _BOUND_RULES},
+            }
             for item in accepted_members:
                 suffix = item["member_field_suffix"]
                 own = (f"sensitivity_doi_ip_index_{suffix}", f"sensitivity_doi_dc_index_{suffix}")
@@ -160,7 +193,37 @@ def ip_section_members(
                 else:
                     columns, label = ("doi_ip_index", "doi_dc_index"), "base model's judged DOI"
                 judged_by.add(label)
-                supports.append(section_ok(*columns))
+                judged = section_ok(*columns)
+                bounds = member_bounds(item)
+                if bounds is None:
+                    unbounded.append(suffix)
+                held = {
+                    rule: np.zeros(len(model), dtype=bool)
+                    if bounds is None
+                    else at_bound(model[f"{field}_{suffix}"], getattr(bounds, field))
+                    for rule, field in _BOUND_RULES
+                }
+                # Each count is of cells the DOI admits; a cell outside the span and at a bound
+                # is counted under both.
+                admitted.append(int(judged.sum()))
+                unknown["outside_electrode_span"].append(int((judged & ~spanned).sum()))
+                for rule, mask in held.items():
+                    unknown[rule].append(int((judged & mask).sum()))
+                supports.append(judged & spanned & ~np.logical_or.reduce(list(held.values())))
+            notes.append(
+                f"IP {line_id}: section cells count only between the first and last electrode "
+                f"with chargeability readings ({first:g} to {last:g} m along) and where a member "
+                f"is not held at an inversion bound (within {BOUND_RELATIVE_TOLERANCE:.0%} of "
+                f"it). Per member, the DOI admits {_listed(admitted)} cells, of which "
+                f"{_listed(unknown['outside_electrode_span'])} lie outside that span, "
+                f"{_listed(unknown['at_resistivity_bound'])} at a resistivity bound and "
+                f"{_listed(unknown['at_chargeability_bound'])} at a chargeability bound"
+            )
+            if unbounded:
+                notes.append(
+                    f"IP {line_id}: {', '.join(unbounded)} record no inversion bounds, so no cell "
+                    "of theirs is set aside for sitting at one"
+                )
             ranks = [
                 within_line_ranks(
                     model[f"chargeability_mv_v_{item['member_field_suffix']}"].to_numpy(float),
@@ -179,6 +242,11 @@ def ip_section_members(
                     "member_doi": member_doi,
                     "judged_by": sorted(judged_by),
                     "base_doi_basis": (meta.get("depth_of_investigation") or {}).get("basis"),
+                    "electrode_span_m": [first, last],
+                    "bound_relative_tolerance": BOUND_RELATIVE_TOLERANCE,
+                    "members_without_recorded_bounds": unbounded,
+                    "doi_admitted_section_cells_per_member": admitted,
+                    "unknown_section_cells_per_member": unknown,
                     "supported_section_cells_per_member": [int(ok.sum()) for ok in supports],
                 }
             )

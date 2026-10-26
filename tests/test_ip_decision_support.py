@@ -336,3 +336,54 @@ def test_legacy_resistivity_doi_does_not_claim_ip_zone_depth_support(tmp_path):
         for target in targets
     )
     assert all(not frame.decision_supported.any() for frame in cells.values())
+
+
+def test_the_measured_span_runs_between_the_electrodes_of_the_chargeability_readings():
+    from mining_pipeline.core.ip.model_support import chargeability_electrode_span
+
+    readings = pd.DataFrame(
+        {
+            "x_a": [-100.0, 0.0, 300.0],
+            "x_m": [-50.0, 150.0, 400.0],
+            "x_b": [99999.99, 50.0, 99999.99],
+            "x_n": [99999.99, 200.0, 99999.99],
+            "remote_b": [True, False, True],
+            "remote_n": [True, False, True],
+            "use_ip": [True, True, False],
+        }
+    )
+    # Remote electrodes stand nowhere on the line, and the reading at 300-400 m has no
+    # chargeability.
+    assert chargeability_electrode_span(readings) == (-100.0, 200.0)
+    with pytest.raises(ValueError, match="no reading carries"):
+        chargeability_electrode_span(readings.assign(use_ip=False))
+
+
+def test_a_member_is_held_at_the_bounds_its_own_fits_record():
+    import math
+
+    from mining_pipeline.core.ip.model_support import (
+        BOUND_RELATIVE_TOLERANCE,
+        at_bound,
+        member_bounds,
+    )
+
+    record = {
+        "dc_fit": {"bounds": [math.log(1e-5), math.log(10.0)]},
+        "ip_fit": {"bounds": [0.0, 0.5]},
+    }
+    bounds = member_bounds(record)
+    assert bounds is not None
+    # The fits bound the log of conductivity and the chargeability in V/V.
+    assert bounds.resistivity_ohm_m == pytest.approx((0.1, 1e5))
+    assert bounds.chargeability_mv_v == pytest.approx((0.0, 500.0))
+    assert member_bounds({"dc_fit": {}, "ip_fit": {"bounds": [0.0, 0.5]}}) is None
+    assert member_bounds({"accepted": True}) is None
+    inside = 1.0 + 0.9 * BOUND_RELATIVE_TOLERANCE
+    outside = 1.0 + 1.1 * BOUND_RELATIVE_TOLERANCE
+    resistivity = [0.1, 0.1 * inside, 0.1 * outside, 300.0, 1e5 / inside, 1e5 / outside]
+    held = [True, True, False, False, True, False]
+    assert at_bound(resistivity, bounds.resistivity_ohm_m).tolist() == held
+    # At a bound of zero only the values projected onto it are held.
+    chargeability = [0.0, 1e-9, 0.3, 499.0]
+    assert at_bound(chargeability, bounds.chargeability_mv_v).tolist() == [True, False, False, True]

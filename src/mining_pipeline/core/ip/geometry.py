@@ -8,6 +8,8 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from .iris_binary import REMOTE_M
+
 POLE_POLE_DEPTH_FRACTION = 0.35
 
 
@@ -31,6 +33,22 @@ def classify_array(frame) -> str:
         else:
             kinds.add("dipole-dipole")
     return kinds.pop() if len(kinds) == 1 else "mixed"
+
+
+def line_electrodes(frame) -> np.ndarray:
+    """The distinct chainages of the grounded electrodes the readings use, remote ones left out."""
+
+    electrodes = np.unique(
+        np.concatenate(
+            [
+                frame["x_a"],
+                frame["x_m"],
+                frame.loc[~frame["remote_b"].astype(bool), "x_b"],
+                frame.loc[~frame["remote_n"].astype(bool), "x_n"],
+            ]
+        )
+    )
+    return electrodes[np.abs(electrodes) < REMOTE_M]
 
 
 def geometric_factor(frame, *, space: str = "half") -> np.ndarray:

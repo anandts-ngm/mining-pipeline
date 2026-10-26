@@ -6,9 +6,14 @@ import numpy as np
 
 from .contracts import InversionSettings, LineInversion
 from .depth_of_investigation import DoiGeometry
-from .geometry import classify_array, drape_readings, next_power_of_two, pseudo_positions
+from .geometry import (
+    classify_array,
+    drape_readings,
+    line_electrodes,
+    next_power_of_two,
+    pseudo_positions,
+)
 from .inversion import solve_models
-from .iris_binary import REMOTE_M
 from .model_support import electrical_model_support
 from .quality import assess_readings, qc_summary
 from .results import attach_fit, inversion_metadata
@@ -65,17 +70,7 @@ def invert_line(
     if len(frame) < len(qc):
         notes.append(f"{len(qc) - len(frame)} invalid DC readings excluded; retained in QC table")
     array = classify_array(frame)
-    electrodes = np.unique(
-        np.concatenate(
-            [
-                frame["x_a"],
-                frame["x_m"],
-                frame.loc[~frame["remote_b"], "x_b"],
-                frame.loc[~frame["remote_n"], "x_n"],
-            ]
-        )
-    )
-    electrodes = electrodes[np.abs(electrodes) < REMOTE_M]
+    electrodes = line_electrodes(frame)
     spacing = float(
         station_spacing_m
         or (np.median(np.diff(np.sort(electrodes))) if len(electrodes) > 1 else 50.0)
