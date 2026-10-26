@@ -228,7 +228,7 @@
       "basis": "Ranges are fitted along each axis that has at least 3 lags of 30 pairs, declared elsewhere. The holes are 57.6-72.4 m deep, so the down-hole axis has few lags. The 0.35 nugget is used only when no axis can be fitted; it is the short-lag semivariance of Cu scores measured on the Zuun holes."
     },
     "interval_probability": 0.5,
-    "basis": "Pb, Zn and Cu are kriged from the historical spectral analyses. Cu takes the owner's agreed cutoffs (0.1 and 0.3 %, follow-up 0.1 %). No Pb or Zn level has been agreed: 0.1 % is declared provisionally as the follow-up level of each, the concentration at which a copper interval is followed up, 6-7 times the Sant soil fences (157 ppm Pb, 143 ppm Zn), with 0.5 and 1 % as higher cutoffs because the 1984 forecast counted ore at Zn+Pb 0.5 % and 1 %. The owner should confirm or replace them; the variant pb_zn_follow_up_0.5 shows the programme at 0.5 %."
+    "basis": "Pb, Zn and Cu are kriged from the historical spectral analyses. Cu takes the owner's agreed cutoffs (0.1 and 0.3 %, follow-up 0.1 %). Pb and Zn are followed up at 0.1 % each: the owner left the level to the calculation (26 October 2026) and 0.1 % is adopted: it is the level at which a copper interval is followed up, 6-7 times the Sant soil fences, and at 0.5 % no drilled interval at Sant or Khargant would count as mineralised, so no source reliability could be fitted and the hold-out could not score (Sant soil fences 157 ppm Pb, 143 ppm Zn), with 0.5 and 1 % as higher cutoffs because the 1984 forecast counted ore at Zn+Pb 0.5 % and 1 %. The owner should confirm or replace them; the variant pb_zn_follow_up_0.5 shows the programme at 0.5 %."
   },
   "targets": {
     "realisations": 512,
@@ -262,7 +262,7 @@
           "Cu": {"threshold": 0.1, "width_log10": 0.25}
         },
         "groups": {},
-        "basis": "The follow-up levels: Cu 0.1 % (owner-agreed) and Pb and Zn 0.1 % (provisional, grade_model.basis); each interval takes the strongest of its metals. They define which composites count as mineralised for calibration and the hold-out. The drilled analyses enter the targets only through the grade model, so there are no downhole groups."
+        "basis": "The follow-up levels: Cu 0.1 % (owner-agreed) and Pb and Zn 0.1 % (grade_model.basis); each interval takes the strongest of its metals. They define which composites count as mineralised for calibration and the hold-out. The drilled analyses enter the targets only through the grade model, so there are no downhole groups."
       },
       "grade_model": {"reliability": 0.6, "fit_prior_count": 20, "basis": "As at Zuun: kriged drilled grades are the most direct evidence, but their continuity rests on declared ranges, so 0.6; refitted on support kriged without each interval's own hole."}
     }
@@ -317,7 +317,7 @@
     "variants": [
       {"name": "belief_cutoff_0.3", "overrides": {"targets.belief_threshold": 0.3}, "basis": "With reliabilities read as frequencies, a 0.5 cutoff asks for ground where half of comparable drilled intervals were mineralised; 0.3 shows which volumes appear when less is asked."},
       {"name": "declared_reliabilities", "overrides": {"targets.sources.ip.fit_prior_count": null, "targets.sources.magnetics.fit_prior_count": null, "targets.sources.surface.fit_prior_count": null, "targets.sources.grade_model.fit_prior_count": null}, "basis": "Every source at its declared reliability, nothing fitted: the three holes test only the supra-ore section the 1984 forecast describes."},
-      {"name": "pb_zn_follow_up_0.5", "overrides": {"targets.sources.downhole.elements.Pb.threshold": 0.5, "targets.sources.downhole.elements.Zn.threshold": 0.5, "grade_model.elements.Pb.target_cutoff": 0.5, "grade_model.elements.Zn.target_cutoff": 0.5}, "basis": "Pb and Zn followed up at 0.5 % instead of the provisional 0.1 % (grade_model.basis), the 1984 ore level of Zn+Pb, to show how much of the programme rests on that choice."},
+      {"name": "pb_zn_follow_up_0.5", "overrides": {"targets.sources.downhole.elements.Pb.threshold": 0.5, "targets.sources.downhole.elements.Zn.threshold": 0.5, "grade_model.elements.Pb.target_cutoff": 0.5, "grade_model.elements.Zn.target_cutoff": 0.5}, "basis": "Pb and Zn followed up at 0.5 % instead of the adopted 0.1 % (grade_model.basis), the 1984 ore level of Zn+Pb, to show how much of the programme rests on that choice."},
       {"name": "grade_lateral_100m", "overrides": {"grade_model.anisotropy.ranges_m": [200.0, 100.0, 100.0]}, "basis": "Grades that continue 100 m sideways instead of 200 m, where the axes between holes cannot be fitted."},
       {"name": "ip_with_st_l1", "overrides": {"geophysics.ip.section_models": ["C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-st-l2-20261026/nergui_undur/sant/work/runs/sant-ip-st-l2-20261026/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet", "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-st-l1-20261026/nergui_undur/sant/work/runs/sant-ip-st-l1-20261026/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet"]}, "basis": "ST-L1 added, although its run records it diagnostic only (geophysics.ip.basis): one accepted member, judged by a sensitivity DOI. It passes over DH-3694-48 and -49, so this shows what the line over the two northern holes would change if it were trusted."},
       {"name": "ip_member_sensitivity_doi", "overrides": {"geophysics.ip.member_doi": "member_sensitivity"}, "basis": "Every IP member judged by its own sensitivity DOI, the pipeline default (geophysics.ip.member_doi_basis)."},
@@ -328,7 +328,7 @@
   "limits": [
     "The three historical holes stand at 2026 handheld GPS fixes (5 m) combined with the 5 m site identification; no map position is used.",
     "The holes stop at 57.6-72.4 m, above the 100-150 m the 1984 forecast puts the hidden Pb-Zn, and every geophysical source is blind below about 100 m (magnetics) and 150-200 m (ST-L2's chargeability): ground at the forecast depth is reached only by the grade model's declared ranges and the surface decay assumptions.",
-    "No Pb or Zn follow-up level has been agreed; 0.1 % is provisional (grade_model.basis).",
+    "Pb and Zn are followed up at 0.1 % each (grade_model.basis).",
     "No hole has a downhole survey; every trajectory is a random-walk distribution about vertical.",
     "ST-L1 is not used (diagnostic only); only ST-L2 speaks for IP.",
     "No structural source: the crush zones of DH-3694-48 (18.3-19.3 m) and DH-3694-50 (10.5-33.3 and 36.9-40.9 m) cut unoriented core, no trench or pit was ever dug at Sant, and the map's five fault traces carry no dips; the structural source has no attitude population here.",

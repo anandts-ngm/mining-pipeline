@@ -197,7 +197,7 @@
       "basis": "Ranges are fitted along each axis that has at least 3 lags of 30 pairs, declared elsewhere. The holes are 53.5-75.9 m deep, so the down-hole axis has few lags. The 0.35 nugget is used only when no axis can be fitted; it is the short-lag semivariance of Cu scores measured on the Zuun holes."
     },
     "interval_probability": 0.5,
-    "basis": "Cu, Pb and Zn are kriged from the historical spectral analyses. Cu takes the owner's agreed cutoffs (0.1 and 0.3 %, follow-up 0.1 %). No Pb or Zn level has been agreed; 0.1 % is declared provisionally for each, as for Sant (nergui_undur_sant_targeting.json grade_model.basis), with 0.5 and 1 % as higher cutoffs. The owner should confirm or replace them. Of the 4 m composites only one reaches 0.1 % of any of them: Zn in DH-3694-46 (0.1002 %); single samples reach 0.10 % Zn in DH-3694-44 and 0.15 % in DH-3694-46."
+    "basis": "Cu, Pb and Zn are kriged from the historical spectral analyses. Cu takes the owner's agreed cutoffs (0.1 and 0.3 %, follow-up 0.1 %). Pb and Zn are followed up at 0.1 % each, as for Sant (nergui_undur_sant_targeting.json grade_model.basis), with 0.5 and 1 % as higher cutoffs. Of the 4 m composites only one reaches 0.1 % of any of them: Zn in DH-3694-46 (0.1002 %); single samples reach 0.10 % Zn in DH-3694-44 and 0.15 % in DH-3694-46."
   },
   "targets": {
     "realisations": 512,
@@ -230,7 +230,7 @@
           "Zn": {"threshold": 0.1, "width_log10": 0.25}
         },
         "groups": {},
-        "basis": "The follow-up levels: Cu 0.1 % (owner-agreed) and Pb and Zn 0.1 % (provisional, grade_model.basis); each interval takes the strongest of its metals. The drilled analyses enter the targets only through the grade model, so there are no downhole groups."
+        "basis": "The follow-up levels: Cu 0.1 % (owner-agreed) and Pb and Zn 0.1 % (grade_model.basis); each interval takes the strongest of its metals. The drilled analyses enter the targets only through the grade model, so there are no downhole groups."
       },
       "grade_model": {"reliability": 0.6, "fit_prior_count": 20, "basis": "As at Zuun: kriged drilled grades are the most direct evidence, but their continuity rests on declared ranges, so 0.6; refitted on support kriged without each interval's own hole."}
     },
@@ -286,7 +286,7 @@
     "variants": [
       {"name": "belief_cutoff_0.3", "overrides": {"targets.belief_threshold": 0.3}, "basis": "With reliabilities read as frequencies, a 0.5 cutoff asks for ground where half of comparable drilled intervals were mineralised; 0.3 shows which volumes appear when less is asked."},
       {"name": "declared_reliabilities", "overrides": {"targets.sources.ip.fit_prior_count": null, "targets.sources.magnetics.fit_prior_count": null, "targets.sources.grade_model.fit_prior_count": null}, "basis": "Every source at its declared reliability, nothing fitted: the holes stopped above the depth the IP was aimed at."},
-      {"name": "pb_zn_follow_up_0.5", "overrides": {"targets.sources.downhole.elements.Pb.threshold": 0.5, "targets.sources.downhole.elements.Zn.threshold": 0.5, "grade_model.elements.Pb.target_cutoff": 0.5, "grade_model.elements.Zn.target_cutoff": 0.5}, "basis": "Pb and Zn followed up at 0.5 % instead of the provisional 0.1 % (grade_model.basis)."},
+      {"name": "pb_zn_follow_up_0.5", "overrides": {"targets.sources.downhole.elements.Pb.threshold": 0.5, "targets.sources.downhole.elements.Zn.threshold": 0.5, "grade_model.elements.Pb.target_cutoff": 0.5, "grade_model.elements.Zn.target_cutoff": 0.5}, "basis": "Pb and Zn followed up at 0.5 % instead of the adopted 0.1 % (grade_model.basis)."},
       {"name": "grade_lateral_100m", "overrides": {"grade_model.anisotropy.ranges_m": [200.0, 100.0, 100.0]}, "basis": "Grades that continue 100 m sideways instead of 200 m, where the axes between holes cannot be fitted."},
       {"name": "ip_member_sensitivity_doi", "overrides": {"geophysics.ip.member_doi": "member_sensitivity"}, "basis": "Every IP member judged by its own sensitivity DOI, the pipeline default, which supports little below 50 m on either line (geophysics.ip.member_doi_basis)."},
       {"name": "ip_base_judged_doi", "overrides": {"geophysics.ip.member_doi": "base_judged"}, "basis": "Every IP member judged by both the chargeability and the conductivity pair indices; the conductivity pair is the stricter on both lines (geophysics.ip.member_doi_basis)."}
@@ -298,7 +298,7 @@
     "The holes stopped at 53.5-75.9 m, short of their planned 100-150 m, and DH-3694-45 has no log or analysis.",
     "No hole has a downhole survey; every trajectory is a random-walk distribution about vertical.",
     "No surface sampling: the surface is unknown everywhere, neither for nor against a target.",
-    "No Pb or Zn follow-up level has been agreed; 0.1 % is provisional.",
+    "Pb and Zn are followed up at 0.1 % each.",
     "W is not read (the register holds WO3 for DH-3694-43 and no level is agreed); Ag and Au were never analysed. Their absence is not absence of metal.",
     "No structural source: the crush and fault zones of DH-3694-43 (12.2-17.0 and 17.0-28.2 m) and the cataclastic and mylonitised intervals of DH-3694-44 cut unoriented core, and no attitude population is held for Khargant. The trench logs of K-30 and K-31 are being normalised and are not yet read."
   ]
