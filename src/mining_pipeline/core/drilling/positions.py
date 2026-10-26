@@ -120,9 +120,16 @@ def control_matched_positions(
 def _corrected_basis(correction: PlanarCorrection) -> str:
     sd_e, sd_n = correction.prediction_sd_m
     fitted = f"map position corrected by the {correction.model} fitted to {correction.controls}"
-    if correction.judged:
+    if not correction.rests_on_declaration:
         return (
             f"{fitted} field-located holes (leave-one-out scatter {sd_e:.1f} m E, {sd_n:.1f} m N)"
+        )
+    if correction.loo_sd_m is not None:
+        loo_e, loo_n = correction.loo_sd_m
+        return (
+            f"{fitted} field-located holes (leave-one-out scatter {loo_e:.1f} m E, "
+            f"{loo_n:.1f} m N, raised to the declared map scatter: {sd_e:.1f} m E, "
+            f"{sd_n:.1f} m N)"
         )
     scatter = "the declared map scatter"
     if correction.controls > 1:

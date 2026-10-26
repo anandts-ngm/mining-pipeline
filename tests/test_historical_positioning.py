@@ -169,12 +169,10 @@ def test_a_zuun_like_control_set_places_every_hole_exactly_as_before(tmp_path):
         ZUUN_FIXES,
         ZUUN_SHIFT,
         correction_exclusions=ZUUN_EXCLUSIONS,
-        map_error=MAP_ERROR,
     )
     notes: list[str] = []
     evidence = _read(path, spec, notes=notes)
     table = _historical(evidence)
-    # A declared map error changes nothing where leave-one-out measures the correction.
     assert json.dumps(evidence.summary["correction"]) == ZUUN_CORRECTION
     assert {
         hole: (row.easting, row.northing, row.sd_easting_m, row.sd_northing_m)
@@ -284,6 +282,51 @@ def test_too_few_controls_for_leave_one_out_fit_a_translation_judged_by_the_decl
     assert "declared map scatter of 13 m (the same map's" in statement
     assert "the controls' own scatter is no larger" in statement
     assert notes == [statement]
+
+
+def test_a_third_agreeing_control_does_not_shrink_the_declared_map_error(tmp_path):
+    path, spec = _area(tmp_path, URTIIN_MAP_ONLY, URTIIN_FIXES, URTIIN_SHIFT, map_error=MAP_ERROR)
+    two = _historical(_read(path, spec)).loc["DH-3694-7", "sd_easting_m"]
+    assert two == pytest.approx(13.0 * math.sqrt(1.0 + 1.0 / 2.0))
+
+    # A third survey agrees with the first two to a metre, so leave-one-out now judges the
+    # translation and measures a scatter of about two metres: far less evidence than its
+    # size suggests, so the declared scatter stays the floor.
+    fixes = URTIIN_FIXES | {20: (650.0, 450.0, (0.0, 0.0), 0.1)}
+    path, spec = _area(
+        tmp_path / "three", URTIIN_MAP_ONLY, fixes, URTIIN_SHIFT, map_error=MAP_ERROR
+    )
+    notes: list[str] = []
+    evidence = _read(path, spec, notes=notes)
+    floor = 13.0 * math.sqrt(1.0 + 1.0 / 3.0)
+    row = _historical(evidence).loc["DH-3694-7"]
+    assert (row.sd_easting_m, row.sd_northing_m) == pytest.approx((floor, floor))
+    assert "raised to the declared map scatter" in row.position_basis
+    correction = evidence.summary["correction"]
+    assert correction["controls"] == 3 and correction["loo_rms_m"] > 0
+    assert max(correction["leave_one_out_sd_m"]) < 3.0
+    assert correction["prediction_sd_m"] == pytest.approx([floor, floor])
+    placement = evidence.summary["historical_placement"]
+    assert placement["declared_map_error_used"]
+    assert "Leave-one-out gives a scatter of" in placement["statement"]
+    assert (
+        "is larger on E and N, so their uncertainty is 15.0 m E and 15.0 m N"
+        in (placement["statement"])
+    )
+    assert notes == [placement["statement"]]
+
+    # At Zuun's size the floor still holds where it exceeds the measured scatter.
+    path, spec = _area(
+        tmp_path / "zuun",
+        ZUUN_MAP_ONLY,
+        ZUUN_FIXES,
+        ZUUN_SHIFT,
+        correction_exclusions=ZUUN_EXCLUSIONS,
+        map_error=MAP_ERROR,
+    )
+    correction = _read(path, spec).summary["correction"]
+    assert correction["leave_one_out_sd_m"] == list(_LOO)
+    assert correction["prediction_sd_m"] == pytest.approx([13.0 * math.sqrt(13.0 / 12.0)] * 2)
 
 
 def test_controls_scattered_more_than_declared_widen_the_corrected_positions(tmp_path):

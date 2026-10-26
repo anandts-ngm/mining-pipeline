@@ -60,11 +60,17 @@ def test_a_translation_from_too_few_controls_for_leave_one_out_rests_on_a_declar
     assert np.isnan(undeclared.prediction_sd_m).all()
 
 
-def test_leave_one_out_ignores_a_declared_scatter():
+def test_a_declared_scatter_is_the_floor_of_a_leave_one_out_prediction():
     rng = np.random.default_rng(2)
     source = rng.uniform(0, 3000, (6, 2))
     target = source + [51.0, 68.0] + rng.normal(0, 5.0, (6, 2))
-    assert fit_planar_correction(source, target, scatter_sd_m=100.0) == fit_planar_correction(
-        source, target
-    )
-    assert fit_planar_correction(source, target).judged
+    measured = fit_planar_correction(source, target)
+    assert measured.judged and not measured.rests_on_declaration
+    assert measured.prediction_sd_m == measured.loo_sd_m and measured.scatter_sd_m is None
+    floored = fit_planar_correction(source, target, scatter_sd_m=100.0)
+    assert floored.rests_on_declaration and floored.loo_sd_m == measured.loo_sd_m
+    assert floored.prediction_sd_m == pytest.approx((100.0 * math.sqrt(1.0 + 1.0 / 6.0),) * 2)
+    # A declared scatter below what leave-one-out measures leaves the prediction as measured.
+    small = fit_planar_correction(source, target, scatter_sd_m=0.1)
+    assert small.prediction_sd_m == measured.prediction_sd_m
+    assert not small.rests_on_declaration

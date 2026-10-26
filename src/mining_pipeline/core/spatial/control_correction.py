@@ -12,12 +12,16 @@ errors, per axis, is the scatter a non-control feature should expect. It include
 positions' own error, the map's local distortions and any misidentified control, which is why
 it is preferred to the fit residuals.
 
-One or two control points still fix a translation, but leave-one-out cannot judge it. Its
-uncertainty then rests on a declared scatter: how far, per axis, a control's map-to-field
-offset strays from the offset common to the whole map, the quantity leave-one-out measures
-where there are enough controls. Two controls show that scatter once, which is enough to
-reveal a declared value that is too small but not enough to replace it, so the larger of the
-two is used.
+A declared scatter stands for what too few controls cannot show: how far, per axis, one
+feature's map-to-field offset strays from the offset common to the whole map, the quantity
+leave-one-out measures where there are enough controls. A corrected position carries that
+scatter and the error of an offset averaged from n controls, scatter / sqrt(n), so
+scatter * sqrt(1 + 1/n) in all. One or two control points still fix a translation, but
+leave-one-out cannot judge it, so its uncertainty rests on the declaration alone; two
+controls show their own scatter once, which can reveal a declared value that is too small
+but not replace it, so the larger is used. Three controls that happen to agree make a small
+leave-one-out spread from very little evidence, so where a scatter is declared it stays the
+floor of the prediction however many controls there are.
 """
 
 from __future__ import annotations
@@ -73,20 +77,30 @@ class PlanarCorrection:
     controls: int
     residual_rms_m: tuple[float, float]
     #: Per-axis expected error of a corrected position that was not itself a control point:
-    #: the spread of leave-one-out prediction errors, or, where the controls are too few for
-    #: leave-one-out, the declared scatter widened for the error of the fitted offset (NaN
-    #: where no scatter was declared).
+    #: the spread of leave-one-out prediction errors, raised to the declared scatter times
+    #: sqrt(1 + 1/n) where a scatter is declared, or that alone where the controls are too few
+    #: for leave-one-out (NaN where no scatter was declared).
     prediction_sd_m: tuple[float, float]
     #: NaN where the controls are too few for leave-one-out.
     loo_rms_m: float
-    #: The per-axis scatter ``prediction_sd_m`` rests on where leave-one-out could not judge
-    #: the correction: the declared scatter, or the controls' own where it is larger. None
-    #: where leave-one-out judged it.
+    #: The per-axis scatter of one position about the shared offset that ``prediction_sd_m``
+    #: was checked against: the declared scatter, or, with too few controls for leave-one-out,
+    #: the controls' own where it is larger. None where no scatter was declared and
+    #: leave-one-out alone set the prediction.
     scatter_sd_m: tuple[float, float] | None = None
+    #: Per-axis spread of the leave-one-out prediction errors; None where the controls are too
+    #: few for leave-one-out.
+    loo_sd_m: tuple[float, float] | None = None
 
     @property
     def judged(self) -> bool:
-        return self.scatter_sd_m is None
+        return self.loo_sd_m is not None
+
+    @property
+    def rests_on_declaration(self) -> bool:
+        """Whether a declared scatter, not leave-one-out, set ``prediction_sd_m`` on an axis."""
+
+        return self.loo_sd_m is None or self.prediction_sd_m != self.loo_sd_m
 
     def apply(self, points) -> np.ndarray:
         centred = np.atleast_2d(np.asarray(points, dtype=float)) - np.asarray(self.origin)
@@ -105,9 +119,8 @@ def fit_planar_correction(
     A similarity needs :func:`controls_to_judge` control points. A translation is also fitted
     from fewer, down to one; its ``prediction_sd_m`` then comes from ``scatter_sd_m``, raised
     to the controls' own scatter where two of them show a larger one, and widened by
-    ``sqrt(1 + 1/n)``: a corrected position carries its own scatter and the error of an offset
-    averaged from only ``n`` controls. ``scatter_sd_m`` is ignored where leave-one-out can
-    judge the correction.
+    ``sqrt(1 + 1/n)``. Where leave-one-out can judge the correction, a declared
+    ``scatter_sd_m`` widened the same way is the floor of its prediction.
     """
 
     src = np.asarray(source, dtype=float)
@@ -127,7 +140,8 @@ def fit_planar_correction(
     centred_src, centred_dst = src - origin, dst - origin
     parameters = _fit(centred_src, centred_dst, model)
     residual = _apply(parameters, centred_src, model) - centred_dst
-    scatter = None
+    widening = math.sqrt(1.0 + 1.0 / len(src))
+    scatter = loo_sd = None
     if judged:
         errors = np.empty_like(residual)
         for index in range(len(src)):
@@ -138,9 +152,13 @@ def fit_planar_correction(
             )
         prediction = np.sqrt(np.mean(errors**2, axis=0))
         loo_rms = float(np.sqrt(np.mean(np.sum(errors**2, axis=1))))
+        loo_sd = _pair(prediction)
+        if scatter_sd_m is not None:
+            scatter = (float(scatter_sd_m), float(scatter_sd_m))
+            prediction = np.maximum(prediction, np.asarray(scatter) * widening)
     else:
         spread = _scatter(residual, scatter_sd_m)
-        prediction = spread * math.sqrt(1.0 + 1.0 / len(src))
+        prediction = spread * widening
         loo_rms = math.nan
         scatter = _pair(spread)
     return PlanarCorrection(
@@ -152,6 +170,7 @@ def fit_planar_correction(
         prediction_sd_m=_pair(prediction),
         loo_rms_m=loo_rms,
         scatter_sd_m=scatter,
+        loo_sd_m=loo_sd,
     )
 
 

@@ -501,6 +501,14 @@ def _correction_record(
             "declared map scatter, or the controls' own where larger (scatter_sd_m), widened "
             "for the error of the fitted offset"
         )
+    elif correction.rests_on_declaration:
+        record["scatter_sd_m"] = correction.scatter_sd_m
+        record["leave_one_out_sd_m"] = correction.loo_sd_m
+        record["basis"] += (
+            "; the declared map scatter (scatter_sd_m), widened for the error of an offset "
+            f"averaged from {correction.controls} controls, exceeds the leave-one-out scatter "
+            "(leave_one_out_sd_m) and sets prediction_sd_m where it does"
+        )
     return cast(dict[str, Any], finite_or_none(record))
 
 
@@ -533,7 +541,7 @@ def _historical_placement(
     uncorrected = sources.count(UNCORRECTED_MAP_POSITION)
     fixed = len(sources) - corrected - uncorrected
     on_declaration = uncorrected > 0 or (
-        corrected > 0 and correction is not None and not correction.judged
+        corrected > 0 and correction is not None and correction.rests_on_declaration
     )
     if not sources:
         statement = "No historical hole lies in the extent."
@@ -560,12 +568,31 @@ def _historical_placement(
                 f"{declared.offset_sd_m:g} m and a scatter of {declared.scatter_sd_m:g} m on "
                 f"each axis, {declared.uncorrected_sd_m:.1f} m combined ({declared.basis})."
             )
-        elif correction is not None and correction.judged:
+        elif correction is not None and not correction.rests_on_declaration:
             sd_e, sd_n = correction.prediction_sd_m
             statement += (
                 f" at map positions corrected by the {correction.model} fitted to "
                 f"{correction.controls} correction controls, with its leave-one-out scatter of "
                 f"{sd_e:.1f} m E and {sd_n:.1f} m N."
+            )
+        elif correction is not None and correction.loo_sd_m is not None:
+            assert declared.scatter_sd_m is not None
+            sd_e, sd_n = correction.prediction_sd_m
+            loo_e, loo_n = correction.loo_sd_m
+            raised = " and ".join(
+                axis
+                for axis, value, loo in zip(
+                    "EN", correction.prediction_sd_m, correction.loo_sd_m, strict=True
+                )
+                if value > loo
+            )
+            statement += (
+                f" at map positions corrected by the {correction.model} fitted to "
+                f"{correction.controls} correction controls. Leave-one-out gives a scatter of "
+                f"{loo_e:.1f} m E and {loo_n:.1f} m N, but the declared map scatter of "
+                f"{declared.scatter_sd_m:g} m ({declared.basis}), widened because the offset "
+                f"is the mean of {correction.controls} controls, is larger on {raised}, so "
+                f"their uncertainty is {sd_e:.1f} m E and {sd_n:.1f} m N."
             )
         else:
             assert correction is not None and correction.scatter_sd_m is not None
