@@ -223,7 +223,7 @@ def read_drill_holes(
                 "map_easting": map_e,
                 "map_northing": map_n,
                 "map_shift_m": math.hypot(position.easting - map_e, position.northing - map_n),
-                "correction_model": str(correction.get("model", "")) if historical else "",
+                "correction_model": str(correction.get("model") or "") if historical else "",
                 "correction_controls": int(correction.get("controls", 0)) if historical else 0,
                 "correction_loo_rms_m": (
                     _number(correction.get("loo_rms_m")) if historical else math.nan

@@ -16,7 +16,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -28,14 +28,22 @@ from mining_pipeline.core.drilling.logged_holes import (
 )
 from mining_pipeline.core.drilling.positions import HolePosition, control_matched_positions
 from mining_pipeline.core.drilling.trajectories import DeviationModel
+from mining_pipeline.core.spatial.control_correction import (
+    PlanarCorrection,
+    controls_to_judge,
+    fit_planar_correction,
+)
+from mining_pipeline.strict_json import finite_or_none
 
 __all__ = [
     "CollarSource",
     "CorePXRFSource",
     "HoleEvidence",
+    "MapError",
     "class_rules",
     "collar_sources",
     "core_pxrf_sources",
+    "map_error",
     "method_precedence",
     "preferred_analyses",
     "read_hole_evidence",
@@ -43,6 +51,62 @@ __all__ = [
 
 #: ``position_source`` of a historical hole no collar source located.
 CORRECTED_MAP_POSITION = "corrected map position"
+#: ``position_source`` of such a hole where no correction control measures the map's offset.
+UNCORRECTED_MAP_POSITION = "uncorrected map position"
+
+
+@dataclass(frozen=True)
+class MapError:
+    """The declared error of the digitised map, for where field-located holes cannot measure it.
+
+    ``scatter_sd_m`` is how far, per axis, one hole's map position strays from the offset the
+    whole map shares: the scatter leave-one-out measures where there are enough correction
+    controls, declared for a correction fitted to too few. ``offset_sd_m`` is the uncertainty,
+    per axis, of that shared offset where no control measures it at all. A map position used
+    uncorrected carries both.
+    """
+
+    scatter_sd_m: float | None = None
+    offset_sd_m: float | None = None
+    basis: str = ""
+
+    @property
+    def uncorrected_sd_m(self) -> float:
+        if self.scatter_sd_m is None or self.offset_sd_m is None:
+            return math.nan
+        return math.hypot(self.offset_sd_m, self.scatter_sd_m)
+
+    def record(self) -> dict[str, Any] | None:
+        if not self.basis:
+            return None
+        return {
+            "scatter_sd_m": self.scatter_sd_m,
+            "offset_sd_m": self.offset_sd_m,
+            "basis": self.basis,
+        }
+
+
+_MAP_ERROR_LENGTHS = ("scatter_sd_m", "offset_sd_m")
+
+
+def map_error(historical: dict[str, Any]) -> MapError:
+    """The ``map_error`` a historical block declares: one or both lengths, and their basis."""
+
+    declared = historical.get("map_error")
+    if declared is None:
+        return MapError()
+    unknown = set(declared) - {*_MAP_ERROR_LENGTHS, "basis"}
+    basis = str(declared.get("basis", "")).strip()
+    if unknown or not basis or not set(_MAP_ERROR_LENGTHS) & set(declared):
+        raise ValueError(
+            "holes.historical.map_error declares scatter_sd_m, offset_sd_m or both, with its "
+            f"basis; got {sorted(declared)}"
+        )
+    lengths = {key: _number(declared[key]) for key in _MAP_ERROR_LENGTHS if key in declared}
+    for key, value in lengths.items():
+        if not (math.isfinite(value) and value >= 0):
+            raise ValueError(f"holes.historical.map_error.{key} must be a length")
+    return MapError(**lengths, basis=basis)
 
 
 @dataclass(frozen=True)
@@ -83,16 +147,14 @@ def collar_sources(historical: dict[str, Any]) -> list[CollarSource]:
     """The ``field_controls`` of a historical block as ordered collar sources.
 
     ``field_controls`` is one source or a list of them, in order of authority: the first source
-    that locates a hole places it. Each source takes ``path``, ``name_pattern``, either
-    ``accuracy_column`` or ``accuracy_m``, and optionally ``layer``, ``name_column`` (default
-    ``name``), ``label`` (default the file and layer), ``exclude`` (hole id to reason) and
-    ``basis``.
+    that locates a hole places it. An empty list declares that no hole was located in the
+    field. Each source takes ``path``, ``name_pattern``, either ``accuracy_column`` or
+    ``accuracy_m``, and optionally ``layer``, ``name_column`` (default ``name``), ``label``
+    (default the file and layer), ``exclude`` (hole id to reason) and ``basis``.
     """
 
     declared = historical["field_controls"]
     entries = [declared] if isinstance(declared, dict) else list(declared)
-    if not entries:
-        raise ValueError("holes.historical.field_controls names no collar source")
     sources = []
     for entry in entries:
         unknown = set(entry) - _COLLAR_SOURCE_KEYS
@@ -348,6 +410,196 @@ def _number(value) -> float:
         return float("nan")
 
 
+def _map_correction(
+    map_positions: dict[str, tuple[float, float]],
+    field_positions: dict[str, tuple[float, float, float]],
+    controls: list[str],
+    *,
+    model,
+    scatter_sd_m: float | None,
+) -> tuple[PlanarCorrection | None, dict[str, Any] | None, str]:
+    """The map correction ``controls`` support, the record of its alternative, and why not.
+
+    Nothing is fitted where every hole with a map position was located in the field, so no map
+    position is used, or where no control measures the map's offset; the third value says
+    which. Leave-one-out judges the correction where the controls allow, and a translation is
+    also fitted from fewer, with the declared ``scatter_sd_m`` as its uncertainty. The other
+    model is only compared, so it is fitted only where leave-one-out can judge it.
+    """
+
+    if set(map_positions) <= set(field_positions):
+        return (
+            None,
+            None,
+            "every historical hole with a map position was located in the field, so no map "
+            "position needs correcting",
+        )
+    if not controls:
+        return (
+            None,
+            None,
+            "no correction control measures the map's offset, so map positions stand as drawn",
+        )
+    if model != "translation" and len(controls) < controls_to_judge(model):
+        raise ValueError(
+            f"holes.historical.correction_model {model} is judged by leave-one-out from at "
+            f"least {controls_to_judge(model)} correction controls and {len(controls)} are "
+            "located; declare a translation, which fewer controls can fix"
+        )
+    source = np.array([map_positions[hole] for hole in controls])
+    target = np.array([field_positions[hole][:2] for hole in controls])
+    correction = fit_planar_correction(source, target, model=model, scatter_sd_m=scatter_sd_m)
+    other = "similarity" if correction.model == "translation" else "translation"
+    if len(controls) < controls_to_judge(other):
+        return (
+            correction,
+            {
+                "model": other,
+                "loo_rms_m": None,
+                "reason": f"not fitted: leave-one-out judges a {other} from at least "
+                f"{controls_to_judge(other)} correction controls and {len(controls)} are located",
+            },
+            "",
+        )
+    alternative = fit_planar_correction(source, target, model=other)
+    return correction, {"model": other, "loo_rms_m": alternative.loo_rms_m}, ""
+
+
+def _correction_record(
+    correction: PlanarCorrection | None,
+    alternative: dict[str, Any] | None,
+    controls: list[str],
+    excluded: dict[str, str],
+    *,
+    unfitted: str,
+) -> dict[str, Any]:
+    if correction is None:
+        return {
+            "model": None,
+            "controls": len(controls),
+            "control_holes": controls,
+            "excluded_controls": excluded,
+            "reason": unfitted,
+        }
+    record = {
+        "model": correction.model,
+        "parameters": correction.parameters,
+        "controls": correction.controls,
+        "control_holes": controls,
+        "excluded_controls": excluded,
+        "residual_rms_m": correction.residual_rms_m,
+        "prediction_sd_m": correction.prediction_sd_m,
+        "loo_rms_m": correction.loo_rms_m,
+        "alternative": alternative,
+        "basis": "field fixes of historical holes against their digitised map positions",
+    }
+    if not correction.judged:
+        record["scatter_sd_m"] = correction.scatter_sd_m
+        record["basis"] += (
+            f"; {correction.controls} correction controls are too few for leave-one-out, "
+            f"which needs {controls_to_judge(correction.model)}, so prediction_sd_m is the "
+            "declared map scatter, or the controls' own where larger (scatter_sd_m), widened "
+            "for the error of the fitted offset"
+        )
+    return cast(dict[str, Any], finite_or_none(record))
+
+
+def _undeclared_map_error(holes: list[str], correction: PlanarCorrection | None) -> str:
+    named = ", ".join(holes)
+    if correction is None:
+        return (
+            f"{named} take their map positions uncorrected, because no correction control "
+            "measures the map's offset; declare holes.historical.map_error with offset_sd_m, "
+            "scatter_sd_m and their basis"
+        )
+    return (
+        f"{named} take map positions corrected by the {correction.model} fitted to "
+        f"{correction.controls} correction controls, too few for leave-one-out; declare "
+        "holes.historical.map_error.scatter_sd_m with its basis"
+    )
+
+
+def _historical_placement(
+    rows: list[dict[str, Any]],
+    correction: PlanarCorrection | None,
+    declared: MapError,
+    *,
+    unfitted: str,
+) -> dict[str, Any]:
+    """How the historical holes the run uses were placed: counts and one plain statement."""
+
+    sources = [row["position_source"] for row in rows]
+    corrected = sources.count(CORRECTED_MAP_POSITION)
+    uncorrected = sources.count(UNCORRECTED_MAP_POSITION)
+    fixed = len(sources) - corrected - uncorrected
+    on_declaration = uncorrected > 0 or (
+        corrected > 0 and correction is not None and not correction.judged
+    )
+    if not sources:
+        statement = "No historical hole lies in the extent."
+    elif fixed == len(sources):
+        statement = (
+            f"All {fixed} historical holes in the extent stand at their field fixes, each with "
+            "its stated accuracy combined with the site identification; no map position is "
+            "used, so no map correction applies to them."
+        )
+    else:
+        mapped = len(sources) - fixed
+        statement = (
+            f"Of the {len(sources)} historical holes in the extent, {fixed} stand at their "
+            f"field fixes and {mapped}"
+            if fixed
+            else f"None of the {mapped} historical holes in the extent was found in the field; "
+            f"all {mapped} stand"
+        )
+        if uncorrected:
+            assert declared.scatter_sd_m is not None and declared.offset_sd_m is not None
+            statement += (
+                f" at their map positions uncorrected: {unfitted}. Their uncertainty is the "
+                "declared map error, an offset of "
+                f"{declared.offset_sd_m:g} m and a scatter of {declared.scatter_sd_m:g} m on "
+                f"each axis, {declared.uncorrected_sd_m:.1f} m combined ({declared.basis})."
+            )
+        elif correction is not None and correction.judged:
+            sd_e, sd_n = correction.prediction_sd_m
+            statement += (
+                f" at map positions corrected by the {correction.model} fitted to "
+                f"{correction.controls} correction controls, with its leave-one-out scatter of "
+                f"{sd_e:.1f} m E and {sd_n:.1f} m N."
+            )
+        else:
+            assert correction is not None and correction.scatter_sd_m is not None
+            assert declared.scatter_sd_m is not None
+            sd_e, sd_n = correction.prediction_sd_m
+            raised = [
+                f"{value:.1f} m {axis}"
+                for axis, value in zip("EN", correction.scatter_sd_m, strict=True)
+                if value > declared.scatter_sd_m
+            ]
+            if correction.controls == 1:
+                own = "one control shows no scatter of its own"
+            elif raised:
+                own = f"the controls' own scatter raises it to {' and '.join(raised)}"
+            else:
+                own = "the controls' own scatter is no larger"
+            statement += (
+                f" at map positions corrected by the {correction.model} fitted to "
+                f"{correction.controls} correction controls, too few for leave-one-out, "
+                f"which needs {controls_to_judge(correction.model)}. Their uncertainty is the "
+                f"declared map scatter of {declared.scatter_sd_m:g} m ({declared.basis}); "
+                f"{own}; widened because the offset is the mean of {correction.controls} "
+                f"controls, it is {sd_e:.1f} m E and {sd_n:.1f} m N."
+            )
+    return {
+        "field_fixes": fixed,
+        "corrected_map_positions": corrected,
+        "uncorrected_map_positions": uncorrected,
+        "declared_map_error": declared.record(),
+        "declared_map_error_used": on_declaration,
+        "statement": statement,
+    }
+
+
 def read_hole_evidence(
     spec: dict[str, Any],
     *,
@@ -360,8 +612,12 @@ def read_hole_evidence(
     """Collar alignment, classified logs and composited analyses for every hole within ``bounds``.
 
     ``spec`` is the specification's ``holes`` block; ``resolve`` turns a declared path into a
-    file. Historical map positions are corrected by the field-located control holes, and every
-    hole carries the scatter of that correction as its position uncertainty.
+    file. A field-located historical hole stands at its fix. Every other one takes its map
+    position corrected by the field-located control holes, with the scatter of that correction
+    as its position uncertainty: measured by leave-one-out where the controls allow it, the
+    declared ``map_error`` scatter where they are too few, and, where no control measures the
+    map's offset at all, the map position as drawn with the declared ``map_error`` offset and
+    scatter. The summary's ``historical_placement`` says which, for the holes inside ``bounds``.
     """
 
     import geopandas as gpd
@@ -374,7 +630,6 @@ def read_hole_evidence(
         read_depth_log,
         sample_depth,
     )
-    from mining_pipeline.core.spatial.control_correction import fit_planar_correction
 
     historical = spec["historical"]
     holes_table, lithology, samples = read_register(
@@ -427,15 +682,13 @@ def read_hole_evidence(
             f"reason; {unlocated or 'a reason is empty'}"
         )
     paired = sorted(set(field_positions) - set(not_controls))
-    correction = fit_planar_correction(
-        np.array([map_positions[h] for h in paired]),
-        np.array([field_positions[h][:2] for h in paired]),
+    declared_error = map_error(historical)
+    correction, alternative, unfitted = _map_correction(
+        map_positions,
+        field_positions,
+        paired,
         model=historical.get("correction_model", "translation"),
-    )
-    alternative = fit_planar_correction(
-        np.array([map_positions[h] for h in paired]),
-        np.array([field_positions[h][:2] for h in paired]),
-        model="similarity" if correction.model == "translation" else "translation",
+        scatter_sd_m=declared_error.scatter_sd_m,
     )
     positions = control_matched_positions(
         map_positions,
@@ -443,6 +696,7 @@ def read_hole_evidence(
         correction,
         identification_sd_m=float(historical["identification_sd_m"]),
         sources=placed_by,
+        uncorrected_sd_m=declared_error.uncorrected_sd_m,
     )
     # Evidence is taken from the whole analysis grid, including ground just outside the
     # licence; only proposed collars are confined to the licence.
@@ -457,7 +711,8 @@ def read_hole_evidence(
         float(deviation_spec["sd_azimuth_deg_per_100m"]),
         float(deviation_spec["sd_dip_deg_per_100m"]),
     )
-    hole_rows, records = [], []
+    unmapped_source = UNCORRECTED_MAP_POSITION if correction is None else CORRECTED_MAP_POSITION
+    hole_rows, records, undeclared = [], [], []
     for hole, (x, y, sd_e, sd_n, basis) in sorted(positions.items()):
         if not (x0 <= x <= x1 and y0 <= y <= y1):
             continue
@@ -467,6 +722,11 @@ def read_hole_evidence(
             length = float(sample_ends.max()) if len(sample_ends) else float("nan")
         if not (math.isfinite(length) and length > 0):
             notes.append(f"{hole}: located but no recorded depth; not used")
+            continue
+        # A map position's uncertainty that only a declaration could give is needed only for
+        # the holes the run uses, so a hole outside the extent never asks for one.
+        if not (math.isfinite(sd_e) and math.isfinite(sd_n)):
+            undeclared.append(hole)
             continue
         position = HolePosition(
             hole,
@@ -493,12 +753,17 @@ def read_hole_evidence(
                 "map_easting": map_positions[hole][0],
                 "map_northing": map_positions[hole][1],
                 "field_controlled": hole in field_positions,
-                "position_source": placed_by.get(hole, CORRECTED_MAP_POSITION),
+                "position_source": placed_by.get(hole, unmapped_source),
                 "correction_control": hole in paired,
                 "length_m": length,
                 "position_basis": position.basis,
             }
         )
+    if undeclared:
+        raise ValueError(_undeclared_map_error(undeclared, correction))
+    placement = _historical_placement(hole_rows, correction, declared_error, unfitted=unfitted)
+    if placement["declared_map_error_used"]:
+        notes.append(placement["statement"])
 
     for recent in spec.get("recent", []):
         collars = read_collar_sheet(resolve(recent["collar_workbook"]), recent["collar_sheet"])
@@ -628,18 +893,10 @@ def read_hole_evidence(
         composite_rows.append(table.assign(element=element, source=source))
     composited = pd.concat(composite_rows, ignore_index=True) if composite_rows else pd.DataFrame()
     summary = {
-        "correction": {
-            "model": correction.model,
-            "parameters": correction.parameters,
-            "controls": correction.controls,
-            "control_holes": paired,
-            "excluded_controls": not_controls,
-            "residual_rms_m": correction.residual_rms_m,
-            "prediction_sd_m": correction.prediction_sd_m,
-            "loo_rms_m": correction.loo_rms_m,
-            "alternative": {"model": alternative.model, "loo_rms_m": alternative.loo_rms_m},
-            "basis": "field fixes of historical holes against their digitised map positions",
-        },
+        "correction": _correction_record(
+            correction, alternative, paired, not_controls, unfitted=unfitted
+        ),
+        "historical_placement": placement,
         "collar_sources": source_records,
         "holes": len(holes),
         "historical_holes": int((holes.role == "historical").sum()),

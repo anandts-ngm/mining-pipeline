@@ -44,8 +44,11 @@ class HolePosition:
         values = (self.easting, self.northing, self.length_m)
         if not all(math.isfinite(v) for v in values) or self.length_m <= 0:
             raise ValueError(f"{self.hole_id}: a finite collar and positive length are required")
-        if min(self.sd_easting_m, self.sd_northing_m, self.sd_elevation_m) < 0:
-            raise ValueError(f"{self.hole_id}: position standard deviations cannot be negative")
+        sds = (self.sd_easting_m, self.sd_northing_m, self.sd_elevation_m)
+        if not all(math.isfinite(v) and v >= 0 for v in sds):
+            raise ValueError(
+                f"{self.hole_id}: position standard deviations must be finite and not negative"
+            )
         if not 0 < self.dip_deg <= 90:
             raise ValueError(f"{self.hole_id}: dip must be degrees below horizontal in (0, 90]")
 
@@ -53,18 +56,21 @@ class HolePosition:
 def control_matched_positions(
     map_positions: dict[str, tuple[float, float]],
     field_positions: dict[str, tuple[float, float, float]],
-    correction: PlanarCorrection,
+    correction: PlanarCorrection | None,
     *,
     identification_sd_m: float,
     sources: dict[str, str] | None = None,
+    uncorrected_sd_m: float = math.nan,
 ) -> dict[str, tuple[float, float, float, float, str]]:
-    """Best collar estimate per hole: the field fix where there is one, else the corrected map.
+    """Best collar estimate per hole: the field fix where there is one, else the map position.
 
     ``field_positions`` maps a hole to ``(easting, northing, stated accuracy)``. A field fix is
     trusted to its stated accuracy combined with ``identification_sd_m``, the chance the point
     marks the hole site rather than its exact casing. Any other hole takes the map position
-    corrected by ``correction`` with its leave-one-out scatter per axis. ``sources`` names, per
-    hole, the collar source its fix came from, and the basis says so.
+    corrected by ``correction`` with its prediction scatter per axis, or, without a correction,
+    the map position as drawn with ``uncorrected_sd_m`` on each axis. ``sources`` names, per
+    hole, the collar source its fix came from, and the basis says so. An uncertainty nothing
+    declared is NaN; the caller refuses it for a hole it uses.
 
     Returns ``hole -> (easting, northing, sd_easting, sd_northing, basis)``.
     """
@@ -85,6 +91,16 @@ def control_matched_positions(
                 f"{identification_sd_m:g} m site identification)",
             )
             continue
+        if correction is None:
+            out[hole] = (
+                float(x),
+                float(y),
+                float(uncorrected_sd_m),
+                float(uncorrected_sd_m),
+                "map position, uncorrected: no correction control measures the map's offset "
+                f"(declared map error {uncorrected_sd_m:.1f} m on each axis)",
+            )
+            continue
         corrected = correction.apply([[x, y]])[0]
         sd_e, sd_n = correction.prediction_sd_m
         out[hole] = (
@@ -92,15 +108,30 @@ def control_matched_positions(
             float(corrected[1]),
             float(sd_e),
             float(sd_n),
-            f"map position corrected by the {correction.model} fitted to "
-            f"{correction.controls} field-located holes (leave-one-out scatter "
-            f"{sd_e:.1f} m E, {sd_n:.1f} m N)",
+            _corrected_basis(correction),
         )
     for hole, (fx, fy, accuracy) in field_positions.items():
         if hole not in out:
             sd = math.hypot(float(accuracy), identification_sd_m)
             out[hole] = (float(fx), float(fy), sd, sd, "field GPS fix without a map position")
     return out
+
+
+def _corrected_basis(correction: PlanarCorrection) -> str:
+    sd_e, sd_n = correction.prediction_sd_m
+    fitted = f"map position corrected by the {correction.model} fitted to {correction.controls}"
+    if correction.judged:
+        return (
+            f"{fitted} field-located holes (leave-one-out scatter {sd_e:.1f} m E, {sd_n:.1f} m N)"
+        )
+    scatter = "the declared map scatter"
+    if correction.controls > 1:
+        scatter += ", or the controls' own where larger"
+    holes = "hole" if correction.controls == 1 else "holes"
+    return (
+        f"{fitted} field-located {holes}, too few for leave-one-out "
+        f"({sd_e:.1f} m E, {sd_n:.1f} m N from {scatter})"
+    )
 
 
 def position_draws(hole: HolePosition, depths, *, terrain, draws: int, rng) -> np.ndarray:
