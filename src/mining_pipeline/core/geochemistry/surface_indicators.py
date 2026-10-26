@@ -150,9 +150,11 @@ def surface_indicators(
     """Per element: exceedance probability and support per grid column, plus every QC table.
 
     ``spec`` is the specification's ``surface`` block (:class:`SurfaceSpec`). Returns
-    ``results`` (element -> probability and supported arrays shaped like the grid's columns),
+    ``elements`` (every declared element, estimated or not), ``results`` (element -> probability
+    and supported arrays shaped like the grid's columns, for the elements estimated),
     ``summary`` (``elements``: element -> report; ``populations``: population -> its facts),
-    ``tables`` (name -> DataFrame for the record) and ``samples`` (population -> its stations).
+    ``tables`` (name -> DataFrame, prefixed ``Surface_<population key>_`` for a population's
+    own tables) and ``samples`` (population key -> its stations).
     """
 
     plan = SurfaceSpec.model_validate(spec)
@@ -187,6 +189,7 @@ def surface_indicators(
                 "supported": result["supported"].reshape(grid.shape[:2]),
             }
     return {
+        "elements": list(plan.elements),
         "results": results,
         "summary": {
             "elements": reports,
@@ -341,21 +344,25 @@ def _indicator(element: str, stations: pd.DataFrame, pairs: pd.DataFrame, column
     censored = stations.censored.to_numpy(bool)
     limits = stations.detection_limit_ppm.to_numpy(float)
     over = stations.over_limit.to_numpy(bool)
-    detected = values[~censored & np.isfinite(values)]
+    detected = ~censored & ~over & np.isfinite(values)
+    # An over-range result is at least its ceiling. It ranks among the quartiles at that
+    # ceiling, which leaves a quartile below the ceiling exact and one above it a lower bound,
+    # but it is not a detection.
+    ranked = values[(detected | over) & np.isfinite(values)]
     censored_limits = limits[censored]
     known_limits = bool(
         censored.any() and np.isfinite(censored_limits).all() and (censored_limits > 0).all()
     )
     fence, reason = geochem.background_fence(
-        detected, detection_limits=censored_limits if known_limits else ()
+        ranked, detection_limits=censored_limits if known_limits else ()
     )
     counts = {
         "stations": len(stations),
-        "detected": int(detected.size),
+        "detected": int(detected.sum()),
         "below_detection": int(censored.sum()),
         "over_range": int(over.sum()),
     }
-    if fence is None or detected.size < plan.minimum_detections:
+    if fence is None or detected.sum() < plan.minimum_detections:
         return (
             None,
             {"status": "unsupported", "reason": reason or "too few detections", **counts},

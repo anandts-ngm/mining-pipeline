@@ -68,14 +68,23 @@ def _certificate(path: Path, job: str, rows: list[tuple[str, list[str]]]) -> Non
     path.write_text("\n".join(lines) + "\n", encoding="cp1252")
 
 
-def _laboratory(tmp_path: Path, *, cu=None, crm_copper="1000", accepted=None) -> Path:
-    """Two SGS batches of 30 soil samples each, with their controls, register and certificates."""
-
-    cu = _background(1, 10.0) if cu is None else cu
+def _molybdenum() -> list[str]:
     mo = [f"{value:g}" for value in _background(2, 1.0)]
     mo[:2] = ["8", "9"]
     for number in (5, 15, 25, 35, 45, 55, 6, 16, 26, 36):
         mo[number - 1] = "<0.05"
+    return mo
+
+
+def _laboratory(
+    tmp_path: Path, *, cu=None, mo=None, crm_copper="1000", blank=None, accepted=None
+) -> Path:
+    """Two SGS batches of 30 soil samples each, with their controls, register and certificates."""
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    cu = _background(1, 10.0) if cu is None else cu
+    mo = _molybdenum() if mo is None else mo
+    blank = {"Cu": "5.2", "Mo": "0.2", "Zn": "2"} | (blank or {})
     zn = _background(3, 40.0)
     soil = {
         number: [f"{cu[number - 1]:g}", mo[number - 1], f"{zn[number - 1]:g}", "-", "-"]
@@ -85,7 +94,7 @@ def _laboratory(tmp_path: Path, *, cu=None, crm_copper="1000", accepted=None) ->
     first = [(f"S{n}-SS", soil[n]) for n in range(1, 31)]
     first += [
         ("C1-SS", [crm_copper, "50", "300", "-", "-"]),
-        ("B1-SS", ["5.2", "0.6", "3", "-", "-"]),
+        ("B1-SS", [blank["Cu"], blank["Mo"], blank["Zn"], "-", "-"]),
         ("Z9-SS", ["9", "1", "40", "-", "-"]),
     ]
     second = [(f"S{n}-SS", soil[n]) for n in range(31, STATIONS + 1)]
@@ -126,6 +135,7 @@ def _laboratory(tmp_path: Path, *, cu=None, crm_copper="1000", accepted=None) ->
             ("OREAS 999x", "Zn", "ppm", 300, False, 280, 320),
             ("OREAS 9z", "Cu", "ppm", 5, False, 4, 6),
             ("OREAS 9z", "Mo", "ppm", 0.2, False, 0.15, 0.25),
+            ("OREAS 9z", "Zn", "ppm", 0.5, True, None, None),
         ],
         columns=["CRM", "Element", "Unit", "Value", "Bounded", "Low", "High"],
     ).to_excel(tmp_path / "certified.xlsx", index=False)
@@ -148,6 +158,8 @@ def _laboratory(tmp_path: Path, *, cu=None, crm_copper="1000", accepted=None) ->
         "certified_code_prefix": "OREAS",
         "judging_detection_multiple": 5.0,
         "judging_basis": "Synthetic",
+        "blank_detection_multiple": 3.0,
+        "blank_basis": "Synthetic",
         "populations": [
             {
                 "id": "soil",
@@ -214,12 +226,7 @@ def test_a_failing_control_sets_its_batch_aside_for_that_element_only(tmp_path):
     batches = data.tables["QC_Batches"].set_index(["job", "element"]).status
     assert batches[("UB000001", "Cu")] == "failed"
     assert batches[("UB000002", "Cu")] == "passed"
-    # The blank's Mo is certified at four times the detection limit, so its failure judges
-    # nothing; the reference material's Mo passes.
     assert batches[("UB000001", "Mo")] == "passed"
-    controls = data.tables["QC_Controls"].set_index(["sample_id", "element"])
-    assert controls.loc[("B1", "Mo")].verdict == "FAIL"
-    assert not controls.loc[("B1", "Mo")].judges
     copper = data.observations[data.observations.element == "Cu"]
     assert set(copper.sample_id) == {f"S{n}" for n in range(31, STATIONS + 1)}
     assert len(data.observations[data.observations.element == "Mo"]) == STATIONS
@@ -229,8 +236,37 @@ def test_a_failing_control_sets_its_batch_aside_for_that_element_only(tmp_path):
     assert reasons.str.contains("batch UB000001 fails QC for Cu: C1 \\(999x\\) read 1200").all()
 
 
-def test_an_accepted_control_failure_is_reported_and_keeps_its_batch(tmp_path):
-    data = _read(_laboratory(tmp_path, crm_copper="1200", accepted={"Cu": "Reviewed"}))
+def test_a_reference_material_read_below_detection_fails_its_batch(tmp_path):
+    data = _read(_laboratory(tmp_path, crm_copper="<0.5"))
+    batch = data.tables["QC_Batches"].set_index(["job", "element"]).loc[("UB000001", "Cu")]
+    assert batch.status == "failed"
+    assert "C1 (999x) read <0.5 ppm against 1000 ppm certified" in batch.reason
+
+
+def test_a_blank_fails_its_batch_on_contamination_and_not_on_noise(tmp_path):
+    data = _read(_laboratory(tmp_path / "high", blank={"Mo": "30", "Zn": "2"}))
+    batches = data.tables["QC_Batches"].set_index(["job", "element"])
+    # Mo is certified at four times its limit in this blank, which would leave it judging
+    # nothing as a reference material; a blank is judged on what it carries.
+    assert batches.loc[("UB000001", "Mo")].status == "failed"
+    assert "B1 (9z) read 30 ppm above its contamination ceiling of 0.275 ppm" in (
+        batches.loc[("UB000001", "Mo")].reason
+    )
+    assert len(data.observations[data.observations.element == "Mo"]) == 30
+    # Zn is certified below 0.5 ppm with a 1 ppm limit: 2 ppm lies within three limits.
+    assert batches.loc[("UB000001", "Zn")].status == "passed"
+    assert batches.loc[("UB000001", "Zn")].reason == (
+        "1 reference reading(s) within their 3SD windows; "
+        "1 blank reading(s) within their contamination ceilings"
+    )
+    zinc = _read(_laboratory(tmp_path / "zinc", blank={"Zn": "5"}))
+    statuses = zinc.tables["QC_Batches"].set_index(["job", "element"]).status
+    assert statuses[("UB000001", "Zn")] == "failed"
+
+
+def test_an_accepted_failure_excuses_only_the_material_it_names(tmp_path):
+    named = {"Cu": {"999x": "Reviewed"}}
+    data = _read(_laboratory(tmp_path / "named", crm_copper="1200", accepted=named))
     failure = data.facts["batches"]["failures"][0]
     assert (failure["job"], failure["element"], failure["status"]) == (
         "UB000001",
@@ -239,6 +275,38 @@ def test_an_accepted_control_failure_is_reported_and_keeps_its_batch(tmp_path):
     )
     assert failure["accepted_basis"] == "Reviewed"
     assert len(data.observations[data.observations.element == "Cu"]) == STATIONS
+    other = {"Cu": {"9z": "The blank's copper offset"}}
+    data = _read(_laboratory(tmp_path / "other", crm_copper="1200", accepted=other))
+    statuses = data.tables["QC_Batches"].set_index(["job", "element"]).status
+    assert statuses[("UB000001", "Cu")] == "failed"
+
+
+def test_bounded_results_enter_the_fence_and_the_indicator_as_bounds(tmp_path):
+    from mining_pipeline.core.geochemistry import geochem
+
+    mo = _molybdenum()
+    mo[9], mo[19] = "<50", "<50"
+    mo[29], mo[39] = ">20", ">0.5"
+    _laboratory(tmp_path, mo=mo)
+    grid = VoxelGrid(origin=(599900.0, 5399900.0, 0.0), cell=50.0, shape=(12, 8, 2))
+    surface = surface_indicators(
+        _surface({"Mo": "lab"}, ("lab",)), grid, resolve=lambda value: tmp_path / value
+    )
+    report = surface["summary"]["elements"]["Mo"]
+    detected = np.array([float(v) for v in mo if not v.startswith(("<", ">"))])
+    limits = np.array([float(v[1:]) for v in mo if v.startswith("<")])
+    ceilings = np.array([float(v[1:]) for v in mo if v.startswith(">")])
+    censored_fence, _ = geochem.background_fence(np.r_[detected, ceilings], detection_limits=limits)
+    detected_only, _ = geochem.background_fence(detected)
+    assert censored_fence is not None and detected_only is not None
+    assert report["fence_ppm"] == pytest.approx(censored_fence)
+    assert abs(censored_fence - detected_only) > 0.01
+    assert 0.5 < report["fence_ppm"] < 8
+    assert (report["detected"], report["below_detection"], report["over_range"]) == (46, 12, 2)
+    # The two results below a 50 ppm limit and the one over a 0.5 ppm ceiling could lie on
+    # either side of the fence, so they leave the indicator; the one over 20 ppm is above it.
+    assert report["samples"] == STATIONS - 3
+    assert report["above_fence"] == 3
 
 
 def _team_workbook(tmp_path: Path, copper: np.ndarray, zinc: np.ndarray) -> Path:

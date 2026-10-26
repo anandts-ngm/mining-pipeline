@@ -324,15 +324,23 @@ def fixed_sources(
             )
         )
     surface_spec = sources_spec["surface"]
-    estimated = list(surface["results"].values())
+    estimated = surface["results"]
     if estimated:
+        # An element declared but not estimated reaches no column; it still keeps every column
+        # from counting against the target.
+        unreached = np.zeros(next(iter(estimated.values()))["probability"].shape)
+        layers = [estimated.get(element) for element in surface["elements"]]
         sources.append(
             surface_source(
                 "surface",
                 grid,
                 depth=depth,
-                probability=np.stack([result["probability"] for result in estimated]),
-                supported=np.stack([result["supported"] for result in estimated]),
+                probability=np.stack(
+                    [unreached if r is None else r["probability"] for r in layers]
+                ),
+                supported=np.stack(
+                    [unreached.astype(bool) if r is None else r["supported"] for r in layers]
+                ),
                 reliability=float(surface_spec["reliability"]),
                 decay_lengths_m=surface_spec["decay_lengths_m"],
             )

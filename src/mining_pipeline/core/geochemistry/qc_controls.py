@@ -34,6 +34,7 @@ __all__ = [
     "CertifiedValue",
     "CertifiedValueSource",
     "PrecisionModel",
+    "blank_contamination",
     "certified_value_table",
     "control_counts",
     "control_key",
@@ -298,6 +299,12 @@ def crm_assessment(
     an upper bound (a blank), staying under it is the whole test. An element measured against a
     standard that never certified it is NOT_CERTIFIED, not silently dropped - reading a control
     for the wrong analyte is itself a finding.
+
+    A reading below detection or over range carries its limit or ceiling in ``value_ppm``, as
+    the laboratory reader holds it. It fails where that bound alone puts it beyond the
+    acceptance window (a limit under its low end, a ceiling over its high end or over a blank's
+    certified bound), passes where a limit lies within a blank's certified bound, and is
+    otherwise unassessable, because it could fall on either side.
     """
 
     import math
@@ -310,7 +317,8 @@ def crm_assessment(
         code, element = source["code"], source["element"]
         value = pd.to_numeric(source["value_ppm"], errors="coerce")
         valid = pd.notna(value) and math.isfinite(value)
-        mean = float(value) if valid else None
+        censored, over = _flagged(source, "censored"), _flagged(source, "over_limit")
+        mean = float(value) if valid and not (censored or over) else None
         record = by_key.get((str(code).casefold(), str(element)))
         row = {
             **source,
@@ -323,16 +331,19 @@ def crm_assessment(
             "verdict": "NOT_CERTIFIED",
             "criterion": "no certified value for this element on this standard",
         }
-        bounded = any(
-            pd.notna(source.get(flag)) and bool(source.get(flag))
-            for flag in ("censored", "over_limit", "not_analysed", "missing")
-        )
-        if not valid or bounded:
+        absent = _flagged(source, "not_analysed") or _flagged(source, "missing")
+        if not valid or absent or ((censored or over) and record is None):
             row["verdict"] = "UNASSESSABLE"
             row["criterion"] = "a finite measured control concentration is required"
             rows.append(row)
             continue
         if record is None:
+            rows.append(row)
+            continue
+        if censored or over:
+            row["verdict"], row["criterion"] = _bounded_verdict(
+                record, float(value), above=over, bias_limit_pct=bias_limit_pct
+            )
             rows.append(row)
             continue
         if record.value_ppm is not None:
@@ -368,6 +379,114 @@ def crm_assessment(
             row["criterion"] = (
                 f"certified upper bound {record.upper_limit_ppm:g} ppm (blank contamination)"
             )
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _flagged(source, flag: str) -> bool:
+    import pandas as pd
+
+    value = source.get(flag)
+    return bool(pd.notna(value) and bool(value))
+
+
+def _bounded_verdict(record: CertifiedValue, bound: float, *, above: bool, bias_limit_pct: float):
+    """The verdict a limit (``above`` False) or ceiling (``above`` True) alone settles."""
+
+    if record.value_ppm is not None:
+        sd1 = record.sd1_ppm
+        if sd1:
+            assert record.low_2sd_ppm is not None and record.high_2sd_ppm is not None
+            low, high = record.low_2sd_ppm - sd1, record.high_2sd_ppm + sd1
+            window = "the certificate's 3SD window"
+        else:
+            low = record.value_ppm * (1.0 - bias_limit_pct / 100.0)
+            high = record.value_ppm * (1.0 + bias_limit_pct / 100.0)
+            window = f"±{bias_limit_pct:g}% of the certified value"
+        if above and bound >= high:
+            return "FAIL", f"over range at {bound:g} ppm, above {window} ({high:g} ppm)"
+        if not above and bound <= low:
+            return "FAIL", f"below detection at {bound:g} ppm, under {window} ({low:g} ppm)"
+    elif record.upper_limit_ppm is not None:
+        if above and bound >= record.upper_limit_ppm:
+            return "FAIL", f"over range at {bound:g} ppm, above the certified upper bound"
+        if not above and bound <= record.upper_limit_ppm:
+            return "PASS", f"below detection at {bound:g} ppm, within the certified upper bound"
+    return "UNASSESSABLE", "a bounded reading that could fall on either side of the certificate"
+
+
+def blank_contamination(
+    measured,
+    certified: tuple[CertifiedValue, ...],
+    *,
+    detection_multiple: float,
+    limit_column: str = "lower_detection_ppm",
+):
+    """Per blank insertion: whether it carries more than its own material and the laboratory's noise.
+
+    A blank tests contamination, not accuracy. Its ceiling is the larger of what its material may
+    hold itself (its certified upper bound, the top of its 3SD window, or failing a window its
+    certified value) and ``detection_multiple`` times the laboratory's detection limit, below which
+    a reading is not told from noise. A reading above the ceiling fails and one at or below it
+    passes; a result below detection passes where its limit lies within the ceiling, and an
+    over-range one fails where its ceiling lies above it. A blank whose material has no certified
+    value for the element is NOT_CERTIFIED, because its own content cannot be told from
+    contamination. ``measured`` carries ``code``, ``element``, ``value_ppm`` (a limit or ceiling
+    where the result is bounded), the bounding flags and ``limit_column``.
+    """
+
+    import math
+
+    import pandas as pd
+
+    by_key = {(item.code.casefold(), item.element): item for item in certified}
+    rows = []
+    for source in measured.to_dict("records"):
+        value = pd.to_numeric(source["value_ppm"], errors="coerce")
+        valid = pd.notna(value) and math.isfinite(value)
+        censored, over = _flagged(source, "censored"), _flagged(source, "over_limit")
+        record = by_key.get((str(source["code"]).casefold(), str(source["element"])))
+        row = {
+            **source,
+            "readings": 1,
+            "mean_ppm": float(value) if valid and not (censored or over) else None,
+            "certified_ppm": None,
+            "bias_pct": None,
+            "contamination_ceiling_ppm": None,
+            "verdict": "NOT_CERTIFIED",
+            "criterion": "no certified value for this element on this blank",
+        }
+        absent = _flagged(source, "not_analysed") or _flagged(source, "missing")
+        if not valid or absent:
+            row["verdict"] = "UNASSESSABLE"
+            row["criterion"] = "a finite measured control concentration is required"
+            rows.append(row)
+            continue
+        if record is None:
+            rows.append(row)
+            continue
+        if record.upper_limit_ppm is not None:
+            own = record.upper_limit_ppm
+        elif record.sd1_ppm and record.high_2sd_ppm is not None:
+            own = record.high_2sd_ppm + record.sd1_ppm
+        else:
+            own = float(record.value_ppm or 0.0)
+        limit = pd.to_numeric(source.get(limit_column), errors="coerce")
+        noise = detection_multiple * float(limit) if pd.notna(limit) else 0.0
+        ceiling = max(own, noise)
+        row["certified_ppm"] = record.value_ppm if record.value_ppm is not None else own
+        row["contamination_ceiling_ppm"] = ceiling
+        criterion = (
+            f"contamination ceiling {ceiling:g} ppm: the larger of the material's certified "
+            f"upper level {own:g} ppm and {detection_multiple:g} times the detection limit"
+        )
+        if censored:
+            row["verdict"] = "PASS" if value <= ceiling else "UNASSESSABLE"
+        elif over:
+            row["verdict"] = "FAIL" if value >= ceiling else "UNASSESSABLE"
+        else:
+            row["verdict"] = "FAIL" if value > ceiling else "PASS"
+        row["criterion"] = criterion
         rows.append(row)
     return pd.DataFrame(rows)
 

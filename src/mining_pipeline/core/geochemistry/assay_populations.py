@@ -7,14 +7,16 @@ wrote them (``assay_lab``: a censored result keeps its limit, an over-range one 
 analyte not run stays absent) and each result's sample, position, role, duplicate parent and
 control material from a declared sample register.
 
-Each certificate is one batch. Every control reading is judged against its material's certified
-values (``qc_controls.crm_assessment``: within 2SD passes, 2-3SD warns, beyond 3SD fails, above a
-certified upper bound fails). A batch fails for an element where a control certified above
-``judging_detection_multiple`` times the laboratory's detection limit fails, and its routine
-samples are set aside for that element with the control that failed them. Closer to the limit a
-certified value lies within the laboratory's reporting step and counting error, so such a
-control is reported and judges nothing. A failure the population declares accepted, with its
-basis, is reported and sets nothing aside.
+Each certificate is one batch. A reference material is judged on accuracy against its
+certified values (``qc_controls.crm_assessment``: within 2SD passes, 2-3SD warns, beyond 3SD
+fails), and judges its batch only where its certified value exceeds
+``judging_detection_multiple`` times the laboratory's detection limit; closer to the limit a
+certified value lies within the laboratory's reporting step and counting error. A blank is
+judged on contamination instead (``qc_controls.blank_contamination``): it fails where it reads
+above both what its material is certified to hold and ``blank_detection_multiple`` times the
+detection limit. A batch fails for an element where a judging control fails, and its routine
+samples are set aside for that element with the control that failed them. A failure of one
+material the population declares accepted, with its basis, is reported and sets nothing aside.
 """
 
 from __future__ import annotations
@@ -95,14 +97,22 @@ class AssayPopulation(Contract):
     name: str
     certificates: tuple[Path, ...] = Field(min_length=1)
     sample_register: Register
-    #: Element -> why a failure of its controls does not set its batches aside.
-    accepted_failures: dict[str, str] = Field(default_factory=dict)
+    #: Element -> material -> why that material's failure on that element does not set its
+    #: batches aside. A failure of any other material still does.
+    accepted_failures: dict[str, dict[str, str]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def reasoned_acceptance(self) -> Self:
-        if any(not basis.strip() for basis in self.accepted_failures.values()):
-            raise ValueError("an accepted control failure needs its basis")
+        for element, materials in self.accepted_failures.items():
+            if not materials or any(not basis.strip() for basis in materials.values()):
+                raise ValueError(f"an accepted {element} failure names its material and basis")
         return self
+
+    def accepted(self) -> dict[str, dict[str, str]]:
+        return {
+            element: {code.strip().casefold(): basis for code, basis in materials.items()}
+            for element, materials in self.accepted_failures.items()
+        }
 
 
 class AssaySpec(Contract):
@@ -115,6 +125,8 @@ class AssaySpec(Contract):
     certified_code_prefix: str = ""
     judging_detection_multiple: float = Field(default=5.0, gt=0)
     judging_basis: str = Field(min_length=1)
+    blank_detection_multiple: float = Field(default=3.0, gt=0)
+    blank_basis: str = Field(min_length=1)
     duplicate_good_pct: float = Field(default=30, gt=0)
     duplicate_investigate_pct: float = Field(default=50, gt=0)
 
@@ -200,10 +212,10 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
             read_table(spec.resolve(spec.certified_values.path), spec.certified_values),
             code_prefix=spec.certified_code_prefix,
         )
-    unknown = sorted(
-        {code.strip().casefold() for code in population.sample_register.materials.values()}
-        - {value.code for value in certified}
-    )
+    accepted = population.accepted()
+    named = {code.strip().casefold() for code in population.sample_register.materials.values()}
+    named |= {code for materials in accepted.values() for code in materials}
+    unknown = sorted(named - {value.code for value in certified})
     if unknown:
         raise ValueError(f"{population.id}: materials {unknown} have no certified values")
 
@@ -231,10 +243,8 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
     primary["measured_ppm"] = primary.value_ppm.where(
         ~primary.censored & ~primary.over_limit & ~primary.not_analysed
     )
-    assessment = _assessment(primary, certified, multiple=spec.judging_detection_multiple)
-    batches = _batches(
-        primary, assessment, population.accepted_failures, spec.judging_detection_multiple
-    )
+    assessment = _assessment(primary, certified, spec)
+    batches = _batches(primary, assessment, accepted, spec.judging_detection_multiple)
     failed = {
         (row.job, row.element): row.reason
         for row in batches[batches.status == "failed"].itertuples()
@@ -285,7 +295,11 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
             "raw_value": kept.raw_value,
             "value_ppm": kept.value_ppm.where(~kept.censored).astype(float),
             "censored": kept.censored.astype(bool),
-            "detection_limit_ppm": kept.lower_detection_ppm.astype(float),
+            # A result below detection is bounded by the limit its own cell states (``<x``),
+            # which can sit above the analyte's nominal limit.
+            "detection_limit_ppm": kept.value_ppm.where(
+                kept.censored, kept.lower_detection_ppm
+            ).astype(float),
             "over_limit": kept.over_limit.astype(bool),
             "upper_detection_ppm": kept.upper_detection_ppm.astype(float),
         }
@@ -339,6 +353,8 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
         "judging": {
             "detection_multiple": spec.judging_detection_multiple,
             "basis": spec.judging_basis,
+            "blank_detection_multiple": spec.blank_detection_multiple,
+            "blank_basis": spec.blank_basis,
         },
         "laboratory_ids": int(register.laboratory_id.nunique()),
         "kinds": {str(k): int(v) for k, v in register.kind.value_counts().items()},
@@ -434,7 +450,7 @@ def _register(frame: pd.DataFrame, register: Register, *, epsg: int) -> pd.DataF
     return out
 
 
-def _assessment(primary: pd.DataFrame, certified, *, multiple: float) -> pd.DataFrame:
+def _assessment(primary: pd.DataFrame, certified, spec: AssaySpec) -> pd.DataFrame:
     columns = [
         "laboratory_id",
         "sample_id",
@@ -444,6 +460,7 @@ def _assessment(primary: pd.DataFrame, certified, *, multiple: float) -> pd.Data
         "element",
         "method",
         "raw_value",
+        "reported_unit",
         "lower_detection_ppm",
         "value_ppm",
         "censored",
@@ -451,13 +468,26 @@ def _assessment(primary: pd.DataFrame, certified, *, multiple: float) -> pd.Data
         "not_analysed",
     ]
     controls = primary[primary.kind.isin(_CONTROLS)][columns].rename(columns={"material": "code"})
-    extra = ["mean_ppm", "certified_ppm", "bias_pct", "verdict", "criterion"]
-    extra += ["certified_level_ppm", "judges"]
+    extra = ["readings", "mean_ppm", "certified_ppm", "bias_pct", "verdict", "criterion"]
+    extra += ["contamination_ceiling_ppm", "certified_level_ppm", "judges"]
     if controls.empty:
         return pd.DataFrame(columns=[*controls.columns, *extra])
+    # A bounded result keeps the limit or ceiling the certificate states as its value, which
+    # is all that settles whether it passes.
     controls["code"] = controls.code.fillna("")
-    controls["value_ppm"] = controls.value_ppm.where(~controls.censored)
-    assessment = qc_controls.crm_assessment(controls, certified)
+    controls["order"] = range(len(controls))
+    parts = []
+    references = controls[controls.kind.eq(ControlKind.CRM.value)]
+    if len(references):
+        parts.append(qc_controls.crm_assessment(references, certified))
+    blanks = controls[controls.kind.eq(ControlKind.BLANK.value)]
+    if len(blanks):
+        parts.append(
+            qc_controls.blank_contamination(
+                blanks, certified, detection_multiple=spec.blank_detection_multiple
+            )
+        )
+    assessment = pd.concat(parts, ignore_index=True).sort_values("order", kind="stable")
     levels = {
         (value.code.casefold(), value.element): value.value_ppm
         if value.value_ppm is not None
@@ -470,19 +500,31 @@ def _assessment(primary: pd.DataFrame, certified, *, multiple: float) -> pd.Data
     ]
     level = pd.to_numeric(assessment.certified_level_ppm, errors="coerce")
     limit = pd.to_numeric(assessment.lower_detection_ppm, errors="coerce")
-    assessment["judges"] = (level > multiple * limit).fillna(False).astype(bool) & (
-        assessment.verdict.isin(_JUDGED)
-    )
-    return assessment
+    accurate = (level > spec.judging_detection_multiple * limit).fillna(False).astype(bool)
+    reference = assessment.kind.eq(ControlKind.CRM.value)
+    assessment["judges"] = np.where(
+        reference,
+        accurate & assessment.verdict.isin(_JUDGED),
+        assessment.verdict.isin(("PASS", "FAIL")),
+    ).astype(bool)
+    return assessment.drop(columns="order").reset_index(drop=True)
+
+
+def _reading(row) -> str:
+    if row.mean_ppm is not None and not pd.isna(row.mean_ppm):
+        return f"{float(row.mean_ppm):.4g} ppm"
+    return f"{row.raw_value} {str(row.reported_unit).lower()}"
 
 
 def _failure_text(row) -> str:
+    reading = f"{row.sample_id} ({row.code}) read {_reading(row)}"
+    if row.kind == ControlKind.BLANK.value:
+        ceiling = float(row.contamination_ceiling_ppm)
+        return f"{reading} above its contamination ceiling of {ceiling:.4g} ppm"
     level = float(row.certified_level_ppm)
     if row.certified_ppm is not None and not pd.isna(row.certified_ppm):
-        window = f"{level:.4g} ppm certified, beyond its 3SD window"
-    else:
-        window = f"a certified bound of {level:.4g} ppm"
-    return f"{row.sample_id} ({row.code}) read {float(row.mean_ppm):.4g} ppm against {window}"
+        return f"{reading} against {level:.4g} ppm certified, beyond its 3SD window"
+    return f"{reading} against a certified bound of {level:.4g} ppm"
 
 
 def _unjudged(group: pd.DataFrame, multiple: float) -> str:
@@ -506,7 +548,9 @@ def _unjudged(group: pd.DataFrame, multiple: float) -> str:
     return "no control judges it: " + "; ".join(reasons)
 
 
-def _batches(primary, assessment, accepted: dict[str, str], multiple: float) -> pd.DataFrame:
+def _batches(
+    primary, assessment, accepted: dict[str, dict[str, str]], multiple: float
+) -> pd.DataFrame:
     keys = primary[primary.kind.eq(_ROUTINE)][["job", "element"]].drop_duplicates()
     rows = []
     for job, element in keys.itertuples(index=False):
@@ -515,12 +559,28 @@ def _batches(primary, assessment, accepted: dict[str, str], multiple: float) -> 
         failures = judging[judging.verdict.eq("FAIL")]
         basis = None
         if len(failures):
-            status = "failure accepted" if element in accepted else "failed"
+            failing = sorted(set(failures.code.astype(str).str.casefold()))
+            excused = accepted.get(element, {})
+            # Only the materials the acceptance names are excused; any other one failing on the
+            # same element still fails the batch.
+            if set(failing) <= set(excused):
+                status = "failure accepted"
+                basis = "; ".join(excused[code] for code in failing)
+            else:
+                status = "failed"
             reason = "; ".join(_failure_text(row) for row in failures.itertuples())
-            basis = accepted.get(element)
         elif len(judging):
             status = "passed"
-            reason = f"{len(judging)} control reading(s) within their certificates' 3SD windows"
+            accuracy = int(judging.kind.eq(ControlKind.CRM.value).sum())
+            clean = len(judging) - accuracy
+            parts = []
+            if accuracy:
+                parts.append(f"{accuracy} reference reading(s) within their 3SD windows")
+            if clean:
+                parts.append(f"{clean} blank reading(s) within their contamination ceilings")
+            if not accuracy:
+                parts.append("no reference material judges its accuracy")
+            reason = "; ".join(parts)
         else:
             status, reason = "not judged", _unjudged(group, multiple)
         rows.append(
