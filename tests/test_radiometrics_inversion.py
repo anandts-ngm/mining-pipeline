@@ -1,0 +1,599 @@
+"""The terrain-aware gamma-ray inversion: kernel, attenuation calibration, fits and posterior.
+
+The synthetic surveys are small (hundreds of readings, a few thousand cells) so each fit takes a
+second or two.
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+import shapely
+from scipy import sparse
+
+from mining_pipeline.core.radiometrics import gridding, inversion, levelling
+from mining_pipeline.core.radiometrics import terrain_kernel as tk
+from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
+from mining_pipeline.core.radiometrics.lines import survey_lines_of
+from tests.helpers.radiometrics import synthetic_survey
+
+MU = 0.0026
+CELL = 15.0
+RADIUS = 200.0
+CLEARANCE = 30.0
+SETTINGS = RadiometricSettings(inversion_kernel_radius_m=RADIUS, inversion_beta0_ratio=10.0)
+
+
+def _grid_survey(half: float, spacing: float, step: float = 12.0):
+    xs = np.arange(-half, half + 1e-6, step)
+    ys = np.arange(-half, half + 1e-6, spacing)
+    x, y = (value.ravel() for value in np.meshgrid(xs, ys))
+    return x, y
+
+
+def _flat(x, y):
+    frame = tk.frame_around(x, y, CELL, RADIUS + CELL)
+    return tk.flat_surface(frame, tk.cells_within(frame, x, y, RADIUS))
+
+
+def _fit_profile_width(position, profile, edge=120.0):
+    """Full width at half maximum of a profile's peak above its background, interpolated."""
+
+    keep = np.isfinite(profile)
+    position, profile = position[keep], profile[keep]
+    base = np.median(profile[np.abs(position) > edge])
+    fine = np.linspace(-edge, edge, 2401)
+    values = np.interp(fine, position, profile)
+    above = fine[values >= base + 0.5 * (values.max() - base)]
+    return above.max() - above.min(), base
+
+
+def test_the_kernel_reads_one_at_the_calibration_height_over_a_flat_plane():
+    frame = tk.frame_around(np.array([0.0]), np.array([0.0]), 0.1, 10.5)
+    plane = tk.flat_surface(frame, np.ones((frame.rows, frame.columns), dtype=bool))
+    kernel = tk.kernel(
+        plane,
+        np.array([0.03]),
+        np.array([0.02]),
+        np.array([0.8]),
+        mu_per_m=MU,
+        radius_m=10.0,
+        calibration_height_m=0.8,
+        occlusion=False,
+    )
+    # Within 10 m the plane gives all but the flux from beyond, which the radius takes off.
+    expected = tk.relative_response(0.8, MU, radius_m=10.0, calibration_height_m=0.8)
+    assert kernel.matrices[0].sum() == pytest.approx(expected, rel=1e-4)
+    assert tk.relative_response(0.8, MU, radius_m=None, calibration_height_m=0.8) == 1.0
+
+
+@pytest.mark.parametrize("height", [15.0, 30.0, 45.0])
+def test_survey_heights_follow_the_e2_law_wherever_the_detector_sits_in_its_cell(height):
+    rng = np.random.default_rng(0)
+    x, y = rng.uniform(-CELL, CELL, 20), rng.uniform(-CELL, CELL, 20)
+    frame = tk.frame_around(np.array([0.0]), np.array([0.0]), CELL, 300.0 + 2 * CELL)
+    plane = tk.flat_surface(frame, np.ones((frame.rows, frame.columns), dtype=bool))
+    kernel = tk.kernel(
+        plane,
+        x,
+        y,
+        np.full(20, height),
+        mu_per_m=MU,
+        radius_m=300.0,
+        calibration_height_m=0.8,
+        occlusion=False,
+    )
+    sums = np.asarray(kernel.matrices[0].sum(axis=1)).ravel()
+    expected = tk.relative_response(height, MU, radius_m=300.0, calibration_height_m=0.8)
+    # Facets near the detector are averaged over points on them; one value at the centre of the
+    # cell below a detector at 15 m would be wrong by about a quarter.
+    assert np.abs(sums / expected - 1).max() < 0.01
+    assert np.ptp(sums) / expected < 0.002
+
+
+def test_terrain_hides_ground_behind_a_ridge_and_slopes_facing_away():
+    frame = tk.frame_around(np.array([-300.0, 300.0]), np.array([-60.0, 60.0]), 10.0, 0.0)
+    cx, _cy = frame.centres()
+    # A 60 m wall-like ridge between x = -10 and x = 10, flat ground either side.
+    elevation = np.clip(60.0 - 6.0 * np.abs(cx), 0.0, None)
+    active = np.ones(elevation.shape, dtype=bool)
+    ground = tk.surface(frame, elevation, active)
+    detector = (np.array([-150.0]), np.array([0.0]), np.array([20.0]))
+    seen = tk.kernel(ground, *detector, mu_per_m=MU, radius_m=400.0, calibration_height_m=0.8)
+    blind = tk.kernel(
+        ground, *detector, mu_per_m=MU, radius_m=400.0, calibration_height_m=0.8, occlusion=False
+    )
+    weight = ground.to_grid(np.asarray(seen.matrices[0].todense()).ravel())
+    open_weight = ground.to_grid(np.asarray(blind.matrices[0].todense()).ravel())
+    behind = (cx > 40) & (cx < 200) & (np.abs(_cy) < 30)
+    in_front = (cx < -40) & (cx > -250) & (np.abs(_cy) < 30)
+    assert np.all(weight[behind] == 0) and np.all(open_weight[behind] > 0)
+    assert np.all(weight[in_front] > 0)
+    # The ridge's far flank faces away from the detector and sends nothing even without hiding.
+    far_flank = (cx > 1) & (cx < 9)
+    assert np.all(open_weight[far_flank] == 0)
+    assert seen.hidden_share > 0 and blind.facing_away_share > 0
+
+
+def test_the_attenuation_is_recovered_from_synthetic_climbs():
+    rng = np.random.default_rng(4)
+    rows = []
+    true_mu = 0.0031
+    for climb in range(8):
+        pad = 500.0 * np.exp(rng.normal(0, 0.1))
+        # The ground around the pad differs from the pad by up to about a tenth.
+        surroundings = pad * np.exp(rng.normal(0, 0.1))
+        heights = np.linspace(6.0, 48.0, 15)
+        density = 0.95 + rng.normal(0, 0.01, len(heights))
+        ratio = density / 0.95
+        values = surroundings * tk.relative_response(
+            heights, true_mu * ratio, radius_m=300.0, calibration_height_m=0.8
+        )
+        values *= np.exp(rng.normal(0, 0.01, len(heights)))
+        rows.append(
+            pd.DataFrame(
+                {
+                    "climb": f"c{climb}",
+                    "clearance_m": heights,
+                    "air_density_kg_m3": density,
+                    "k40_bq_kg": values,
+                    "k40_bq_kg_ground": pad,
+                }
+            )
+        )
+    fitted = tk.calibrate_attenuation(
+        pd.concat(rows, ignore_index=True),
+        "k40_bq_kg",
+        window_m=(8.0, 45.0),
+        reference_density=0.95,
+        radius_m=300.0,
+        calibration_height_m=0.8,
+        reference_clearance_m=30.0,
+        samples=50,
+        seed=0,
+    )
+    assert fitted["mu_per_m"] == pytest.approx(true_mu, rel=0.1)
+    low, high = fitted["interval"]
+    assert low < true_mu < high
+    # Each climb keeps its own level, so the pads' difference from their surroundings is
+    # reported, not fitted into the attenuation.
+    assert 0.03 < fitted["pad_to_surroundings"]["spread_ln"] < 0.25
+    assert fitted["exponential_equivalent_at_reference_per_m"] > fitted["mu_per_m"]
+
+
+@pytest.fixture(scope="module")
+def valley_and_ridge():
+    """Uniform ground of one over sine valleys and ridges 400 m apart and 60 m deep, flown
+    draped at 30 m on lines 40 m apart, with 2% counting noise."""
+
+    x, y = _grid_survey(250.0, 40.0)
+    frame = tk.frame_around(x, y, CELL, RADIUS + CELL)
+    cx, cy = frame.centres()
+    relief = 30.0 * np.sin(2 * np.pi * cx / 400.0)
+    active = tk.cells_within(frame, x, y, RADIUS)
+    ground = tk.surface(frame, relief, active)
+    terrain = tk.kernel(
+        ground,
+        x,
+        y,
+        ground.sample(x, y) + CLEARANCE,
+        mu_per_m=MU,
+        radius_m=RADIUS,
+        calibration_height_m=0.8,
+    ).matrices[0]
+    level = tk.flat_surface(frame, active)
+    flat = tk.kernel(
+        level,
+        x,
+        y,
+        np.full(len(x), CLEARANCE),
+        mu_per_m=MU,
+        radius_m=RADIUS,
+        calibration_height_m=0.8,
+        occlusion=False,
+    ).matrices[0]
+    clean = terrain @ np.ones(ground.cells)
+    sigma = 0.02 * clean
+    observed = clean + sigma * np.random.default_rng(1).standard_normal(len(clean))
+    fits = {
+        name: ground.to_grid(
+            inversion.fit(
+                inversion.Operator(matrix), observed, sigma, surface, SETTINGS, reference=0.8
+            ).model
+        )
+        for name, matrix, surface in (("terrain", terrain, ground), ("flat", flat, level))
+    }
+    inner = (np.abs(cx) < 150) & (np.abs(cy) < 150)
+    return fits, relief, inner, clean
+
+
+def test_uniform_ground_over_valleys_and_ridges_is_recovered_flat_by_the_terrain_fit(
+    valley_and_ridge,
+):
+    fits, relief, inner, clean = valley_and_ridge
+    # The readings themselves swing with the terrain: valleys read high, ridges low.
+    assert np.ptp(clean) / np.median(clean) > 0.3
+    terrain = fits["terrain"][inner]
+    low, high = np.percentile(terrain, [5, 95])
+    assert low > 0.97 and high < 1.03
+    valley = fits["terrain"][inner & (relief < -24)]
+    ridge = fits["terrain"][inner & (relief > 24)]
+    assert abs(np.median(valley) - np.median(ridge)) < 0.02
+
+
+def test_the_flat_earth_fit_reads_valleys_high_and_ridges_low(valley_and_ridge):
+    fits, relief, inner, _clean = valley_and_ridge
+    valley = np.median(fits["flat"][inner & (relief < -24)])
+    ridge = np.median(fits["flat"][inner & (relief > 24)])
+    assert valley > 1.15 and ridge < 0.85
+
+
+def test_terrain_and_flat_earth_fits_agree_on_flat_ground():
+    x, y = _grid_survey(200.0, 40.0)
+    level = _flat(x, y)
+    as_terrain = tk.surface(level.frame, np.zeros(level.active.shape), level.active)
+    z = np.full(len(x), CLEARANCE)
+    first = tk.kernel(as_terrain, x, y, z, mu_per_m=MU, radius_m=RADIUS, calibration_height_m=0.8)
+    second = tk.kernel(
+        level, x, y, z, mu_per_m=MU, radius_m=RADIUS, calibration_height_m=0.8, occlusion=False
+    )
+    assert abs(first.matrices[0] - second.matrices[0]).max() == 0
+    cx, _ = level.frame.centres()
+    truth = np.ones(level.cells)
+    truth[level.number[level.active & (np.abs(cx) < 40)]] = 1.5
+    clean = first.matrices[0] @ truth
+    sigma = 0.02 * clean
+    observed = clean + sigma * np.random.default_rng(2).standard_normal(len(clean))
+    models = [
+        inversion.fit(
+            inversion.Operator(kernel.matrices[0]),
+            observed,
+            sigma,
+            surface,
+            SETTINGS,
+            reference=1.0,
+        ).model
+        for kernel, surface in ((first, as_terrain), (second, level))
+    ]
+    assert np.allclose(models[0], models[1], rtol=1e-6, atol=1e-9)
+
+
+def test_a_narrow_strip_is_resolved_to_a_width_set_by_noise_and_keeps_its_excess():
+    """A 30 m strip under lines crossing it 40 m apart at 30 m: the readings show it 65 m wide.
+    The fit narrows it towards its true width, less so as counting noise grows (Billings et al.
+    2003), and keeps the strip's integrated excess."""
+
+    x, y = _grid_survey(300.0, 40.0)
+    level = _flat(x, y)
+    cx, cy = level.frame.centres()
+    matrix = tk.kernel(
+        level,
+        x,
+        y,
+        np.full(len(x), CLEARANCE),
+        mu_per_m=MU,
+        radius_m=RADIUS,
+        calibration_height_m=0.8,
+        occlusion=False,
+    ).matrices[0]
+    truth = np.ones(level.cells)
+    truth[level.number[level.active & (np.abs(cx) < 15)]] = 2.0
+    clean = matrix @ truth
+    line = np.isclose(y, -20.0)
+    data_width, _ = _fit_profile_width(x[line], clean[line])
+    assert 55.0 < data_width < 75.0
+    widths = []
+    for noise in (0.005, 0.02):
+        sigma = noise * clean
+        observed = clean + sigma * np.random.default_rng(3).standard_normal(len(clean))
+        model = level.to_grid(
+            inversion.fit(
+                inversion.Operator(matrix), observed, sigma, level, SETTINGS, reference=1.0
+            ).model
+        )
+        rows = np.abs(cy[:, 0]) < 150
+        profile = np.nanmean(model[rows], axis=0)
+        width, base = _fit_profile_width(cx[0], profile)
+        inside = np.isfinite(profile) & (np.abs(cx[0]) < 100)
+        excess = np.sum(profile[inside] - base) * CELL
+        assert excess == pytest.approx(30.0, rel=0.1)
+        widths.append(width)
+    assert 30.0 <= widths[0] < widths[1] < data_width
+
+
+def test_probing_matches_the_exact_posterior_diagonals():
+    x, y = _grid_survey(120.0, 40.0)
+    settings = RadiometricSettings(
+        inversion_kernel_radius_m=100.0,
+        inversion_probe_spacing_cells=10,
+        inversion_beta0_ratio=10.0,
+    )
+    frame = tk.frame_around(x, y, CELL, 100.0 + CELL)
+    level = tk.flat_surface(frame, tk.cells_within(frame, x, y, 100.0))
+    matrix = tk.kernel(
+        level,
+        x,
+        y,
+        np.full(len(x), CLEARANCE),
+        mu_per_m=MU,
+        radius_m=100.0,
+        calibration_height_m=0.8,
+        occlusion=False,
+    ).matrices[0]
+    clean = matrix @ np.ones(level.cells)
+    sigma = 0.03 * clean
+    observed = clean + sigma * np.random.default_rng(5).standard_normal(len(clean))
+    result = inversion.fit(
+        inversion.Operator(matrix), observed, sigma, level, settings, reference=1.0
+    )
+    cx, cy = frame.centres()
+    probed = np.zeros(level.cells, dtype=bool)
+    probed[level.number[level.active & (np.abs(cx) < 90) & (np.abs(cy) < 90)]] = True
+    posterior = inversion.posterior(
+        inversion.Operator(matrix),
+        sigma,
+        0.01 * clean,
+        result,
+        level,
+        settings,
+        probe_cells=probed,
+        check_cells=np.flatnonzero(probed)[:3],
+    )
+    dense = matrix.toarray()
+    data_term = dense.T @ (dense / sigma[:, None] ** 2)
+    system = data_term + 0.5 * result.beta * result.hessian.toarray()
+    inverse = np.linalg.inv(system)
+    exact_sigma = np.sqrt(np.diag(inverse))
+    exact_resolution = np.diag(inverse @ data_term)
+    assert np.allclose(posterior.sigma[probed], exact_sigma[probed], rtol=0.02)
+    assert np.allclose(posterior.resolution[probed], exact_resolution[probed], rtol=0.05, atol=2e-3)
+    assert np.isnan(posterior.sigma[~probed]).all()
+    floor = inverse @ (dense.T @ (0.01 * clean / sigma**2))
+    assert np.allclose(posterior.floor_sigma, np.abs(floor), rtol=1e-3, atol=1e-6)
+    assert posterior.report["checks_against_exact_solves"]["sigma_relative_error_max_abs"] < 0.02
+
+
+def test_folds_keep_each_line_whole():
+    lines = np.repeat([f"RAD-L{index:03d}" for index in range(23)], 7)
+    folds = inversion.line_folds(lines, 5, seed=0)
+    for line in np.unique(lines):
+        assert len(set(folds[lines == line])) == 1
+    assert set(folds) == set(range(5))
+
+
+def test_the_default_run_does_not_invert():
+    assert RadiometricSettings().terrain_inversion is False
+    with pytest.raises(ValueError, match="inversion_folds"):
+        RadiometricSettings(inversion_folds=1)
+
+
+def _with_onboard_values(records: pd.DataFrame) -> pd.DataFrame:
+    """The synthetic survey's at-reference values as onboard values flown at 30 m."""
+
+    out = records.copy()
+    out["segment"] = "S01"
+    out["k40_bq_kg"] = out.k_pct * 313.0
+    out["k40_sigma_bq_kg"] = out.k_pct_sigma_counting * 313.0
+    out["k40_height_factor"] = 1.0
+    out["u238_bq_kg"] = out.eu_ppm * 12.35
+    out["th232_bq_kg"] = out.eth_ppm * 4.06
+    out["tc_cps"] = out.tc_cps_at_reference
+    return out
+
+
+def _climbs(pads, *, mu, start_ms):
+    """A take-off from each pad: on-ground readings, then a vertical climb over the pad."""
+
+    frames = []
+    for number, (x, y, value) in enumerate(pads):
+        heights = np.r_[np.full(4, 0.3), np.linspace(6.0, 45.0, 12)]
+        ratio = np.where(
+            heights < 1.0,
+            1.0,
+            tk.relative_response(heights, mu, radius_m=150.0, calibration_height_m=0.8),
+        )
+        frames.append(
+            pd.DataFrame(
+                {
+                    "recording": f"C{number:02d}",
+                    "export": "C",
+                    "segment": "S01",
+                    "centre_time_ms": start_ms + 3000.0 * np.arange(len(heights)) + 1e7 * number,
+                    "x": x,
+                    "y": y,
+                    "clearance_m": heights,
+                    "air_density_kg_m3": 0.95,
+                    "accepted": False,
+                    "k40_bq_kg": value * 313.0 * ratio,
+                    "k40_sigma_bq_kg": 0.02 * value * 313.0,
+                    "u238_bq_kg": 37.0 * ratio,
+                    "th232_bq_kg": 40.0 * ratio,
+                    "tc_cps": 200.0 * ratio,
+                }
+            )
+        )
+    return pd.concat(frames, ignore_index=True)
+
+
+@pytest.fixture(scope="module")
+def surveyed(tmp_path_factory):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    settings = RadiometricSettings(
+        variogram_max_distance_m=400.0,
+        variogram_max_records=1500,
+        bootstrap_samples=20,
+        inversion_quantities=("k_pct",),
+        inversion_cell_m=20.0,
+        inversion_kernel_radius_m=150.0,
+        inversion_folds=2,
+        inversion_probe_spacing_cells=4,
+        inversion_probe_checks=2,
+        inversion_beta0_ratio=10.0,
+    )
+    records = _with_onboard_values(synthetic_survey({}, seed=2))
+    lines, line_id = survey_lines_of(records, settings, 32646)
+    records["line_id"] = line_id
+    records["block_id"] = records.line_id.map(dict(zip(lines.line_id, lines.block_id, strict=True)))
+    report = levelling.level(levelling.crossover_values(records, lines, settings), lines, settings)
+    records = levelling.apply(records, report, lines)
+    grids = gridding.grid(records, lines, None, settings, report)
+    climbs = _climbs(
+        [(200.0, 300.0, 1.9), (400.0, 150.0, 2.1), (600.0, 450.0, 1.8)],
+        mu=MU,
+        start_ms=1_800_000_000_000.0,
+    )
+    records = pd.concat([records, climbs], ignore_index=True)
+    records["accepted"] = records.accepted.fillna(False).astype(bool)
+    # Terrain in decimetres with a 0.1 scale, as GEDTM30 stores it.
+    folder = tmp_path_factory.mktemp("terrain")
+    dem = folder / "dem.tif"
+    west, north, cell = -400.0, 1000.0, 10.0
+    columns, rows = 160, 140
+    xs = west + (np.arange(columns) + 0.5) * cell
+    elevation = 1800.0 + 0.05 * xs[None, :] + np.zeros((rows, 1))
+    with rasterio.open(
+        dem,
+        "w",
+        driver="GTiff",
+        width=columns,
+        height=rows,
+        count=1,
+        dtype="int32",
+        crs="EPSG:32646",
+        transform=from_origin(west, north, cell, cell),
+        nodata=-2147483648,
+    ) as dataset:
+        dataset.write(np.round(elevation * 10).astype("int32"), 1)
+        dataset.scales = (0.1,)
+        dataset.offsets = (0.0,)
+    result = inversion.invert_survey(
+        records,
+        grids,
+        settings,
+        dem_path=dem,
+        epsg=32646,
+        reference_density=0.95,
+        variance_floors={"S01": {"k40_bq_kg": 25.0}},
+    )
+    return result, grids, records, dem
+
+
+def test_a_survey_inverts_into_published_layers_with_its_checks(surveyed):
+    result, grids, _records, _dem = surveyed
+    layers = result.layers["k_pct"]
+    assert set(layers) == set(inversion.LAYERS)
+    x, y = result.frame.centres()
+    inside = shapely.contains_xy(grids.coverage.union_all(), x, y)
+    assert np.isfinite(layers["estimate"][inside]).mean() > 0.95
+    assert not np.isfinite(layers["estimate"][~inside]).any()
+    entry = result.report["quantities"]["k_pct"]
+    assert entry["inverted"]
+    assert 0.9 < entry["terrain_fit"]["misfit_over_target"] < 1.11
+    # The climbs were made with the kernel's own law, so the calibration finds it.
+    assert result.report["attenuation"]["k_pct"]["mu_per_m"] == pytest.approx(MU, rel=0.15)
+    # Ground values sit above the values read at 30 m, by about the kernel's response there.
+    ratio = entry["medians_in_reach"]["estimate"] / entry["data"]["median_value_as_flown"]
+    assert ratio == pytest.approx(
+        1 / entry["kernel"]["flat_relative_response_at_reference"], rel=0.1
+    )
+    # The synthetic readings scatter beyond counting by more than the declared floor, so none of
+    # it is left shared (core/radiometrics/noise).
+    assert entry["data"]["consecutive_excess"]["survey"]["pairs"] > 100
+    assert entry["data"]["median_relative_floor_sigma"] == 0
+    blocks = entry["leave_lines_out"]["blocks"]
+    assert blocks and all(
+        set(record) >= {"terrain_inversion", "flat_inversion", "stage2_kriging", "passed"}
+        for record in blocks.values()
+    )
+    spots = entry["take_off_spots"]
+    assert spots["sites"] and spots["pad_to_surroundings_spread_ln"] is not None
+    assert set(result.report["acceptance"]) >= {"leave_lines_out", "take_off_spots"}
+
+
+def test_the_inversion_layers_are_written_and_drawn(surveyed, tmp_path):
+    import rasterio
+
+    from mining_pipeline.products.radiometric_inversion import (
+        inversion_grid_name,
+        write_inversion_grids,
+        write_inversion_sheets,
+    )
+
+    result, grids, _records, dem = surveyed
+    tags = {"k_pct": {"quantity": "k_pct", "unit": "%", "values": "relative"}}
+    written = write_inversion_grids(tmp_path, "TEST", result, 32646, tags)
+    assert len(written) == len(inversion.LAYERS)
+    with rasterio.open(tmp_path / inversion_grid_name("TEST", "k_pct", "terrain_effect")) as data:
+        assert data.tags()["layer"] == "terrain_effect" and data.tags()["layer_unit"] == "ratio"
+    sheets = write_inversion_sheets(
+        tmp_path,
+        "TEST",
+        result,
+        boundary=None,
+        reach=grids.coverage.union_all(),
+        dem_path=dem,
+        epsg=32646,
+        tags=tags,
+        title="Test",
+    )
+    assert {path.stem.rsplit("_", 1)[-1] for path in sheets} >= {"estimate", "effect", "after"}
+    assert all(path.stat().st_size > 10_000 for path in sheets)
+
+
+def test_kernel_matrices_are_sparse_rows_of_cells_within_the_radius():
+    x, y = np.array([0.0, 50.0]), np.array([0.0, 0.0])
+    level = _flat(x, y)
+    matrix = tk.kernel(
+        level,
+        x,
+        y,
+        np.full(2, CLEARANCE),
+        mu_per_m=[MU, 2 * MU],
+        radius_m=RADIUS,
+        calibration_height_m=0.8,
+        occlusion=False,
+    ).matrices
+    assert len(matrix) == 2 and all(sparse.isspmatrix_csr(item) for item in matrix)
+    assert matrix[0].nnz == matrix[1].nnz
+    # More attenuation, less flux at 30 m, relative to the calibration height.
+    assert matrix[1].sum() < matrix[0].sum()
+
+
+def test_the_workflow_needs_the_terrain_to_invert_and_tags_eu_as_context(tmp_path):
+    from types import SimpleNamespace
+
+    from mining_pipeline.engine.workflows import radiometrics as workflow
+
+    with pytest.raises(ValueError, match="registered ground terrain"):
+        workflow._invert(
+            tmp_path,
+            "TEST",
+            pd.DataFrame(),
+            SimpleNamespace(layers={"k_pct": {}}),
+            RadiometricSettings(terrain_inversion=True),
+            processed=None,
+            variance_floors={},
+            boundary=None,
+            dem_path=None,
+            target_epsg=32646,
+            grid_tags={},
+            title="Test",
+        )
+    report = {
+        "quantities": {
+            "eu_ppm": {
+                "inverted": True,
+                "unit": "ppm",
+                "terrain_fit": {"beta": 1.0, "misfit_over_target": 1.0},
+            },
+            "k_pct": {"inverted": False},
+        },
+        "attenuation": {"eu_ppm": {"mu_per_m": 0.003}},
+    }
+    tags = workflow._inversion_tags(
+        report, RadiometricSettings(), {"eu_ppm": {"qualifier": "radon-uncorrected; context only"}}
+    )
+    assert set(tags) == {"eu_ppm"}
+    assert tags["eu_ppm"]["qualifier"] == "radon-uncorrected; context only"
+    assert "relative" in tags["eu_ppm"]["values"]

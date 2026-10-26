@@ -503,6 +503,57 @@ def median_relative_sigmas(layers: dict[str, np.ndarray]) -> dict[str, float | N
     return out
 
 
+@dataclass(frozen=True)
+class BlockErrors:
+    """A block's usable records of one grid column and their errors (``core/radiometrics/noise``).
+
+    ``usable`` marks them among the records given; ``random_variance`` is each record's random
+    counting variance plus the block's consecutive excess, and ``shared_floor`` what of the
+    reported floor the excess leaves.
+    """
+
+    records: pd.DataFrame
+    usable: np.ndarray
+    values: np.ndarray
+    reported_floor: np.ndarray
+    counting_variance: np.ndarray
+    excess: noise.Excess
+    shared_floor: np.ndarray
+
+    @property
+    def random_variance(self) -> np.ndarray:
+        return self.counting_variance + self.excess.variance
+
+
+def block_errors(part: pd.DataFrame, column: str) -> BlockErrors:
+    """The errors of one block's records of ``column``, as the kriging uses them."""
+
+    values = part[column].to_numpy(dtype=float)
+    counting = part[f"{column}_sigma_counting"].to_numpy(dtype=float)
+    floor = part[f"{column}_sigma_counting_floor"].to_numpy(dtype=float)
+    usable = np.isfinite(values) & np.isfinite(counting) & np.isfinite(floor)
+    kept = part[usable]
+    values, floor = values[usable], floor[usable]
+    counting_variance = np.maximum(counting[usable] ** 2 - floor**2, 0.0)
+    excess = noise.consecutive_excess(
+        kept.line_id,
+        kept.centre_time_ms,
+        values,
+        np.sqrt(counting_variance),
+        x=kept.x,
+        y=kept.y,
+    )
+    return BlockErrors(
+        kept,
+        usable,
+        values,
+        floor,
+        counting_variance,
+        excess,
+        noise.shared_floor(floor, excess.variance),
+    )
+
+
 def grid(
     records: pd.DataFrame,
     lines,
@@ -566,31 +617,20 @@ def grid(
             "quantities": {},
         }
         for quantity, (column, unit) in quantities.items():
-            values = part[column].to_numpy(dtype=float)
-            counting = part[f"{column}_sigma_counting"].to_numpy(dtype=float)
-            floor = part[f"{column}_sigma_counting_floor"].to_numpy(dtype=float)
-            usable = np.isfinite(values) & np.isfinite(counting) & np.isfinite(floor)
-            count = int(usable.sum())
+            errors = block_errors(part, column)
+            count = len(errors.values)
             if count < settings.grid_min_records:
                 report["quantities"][quantity] = {
                     "gridded": False,
                     "reason": f"{count} usable records, fewer than {settings.grid_min_records}",
                 }
                 continue
-            kept = part[usable]
+            kept = errors.records
             xy = kept[["x", "y"]].to_numpy(dtype=float)
-            values, reported_floor = values[usable], floor[usable]
-            counting_variance = np.maximum(counting[usable] ** 2 - reported_floor**2, 0.0)
-            excess = noise.consecutive_excess(
-                kept.line_id,
-                kept.centre_time_ms,
-                values,
-                np.sqrt(counting_variance),
-                x=kept.x,
-                y=kept.y,
-            )
-            random_variance = counting_variance + excess.variance
-            floor = noise.shared_floor(reported_floor, excess.variance)
+            values, reported_floor = errors.values, errors.reported_floor
+            counting_variance, excess = errors.counting_variance, errors.excess
+            random_variance = errors.random_variance
+            floor = errors.shared_floor
             try:
                 model, fitted = fit_model(xy, values, random_variance, settings, rng)
             except ValueError as error:

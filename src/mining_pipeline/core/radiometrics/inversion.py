@@ -1,0 +1,1472 @@
+"""Terrain-aware inversion of gamma-ray readings for ground-surface concentrations.
+
+"3-D" here means the 3-D ground surface and flight path, not depth: gamma rays come from the top
+30-50 cm. Each accepted line reading is modelled as the sum over ground facets of concentration
+times the facet's sensitivity (``terrain_kernel``), and the concentrations are found by a
+regularised least-squares fit with SimPEG (Minty & Brodie 2016):
+
+- the data are the onboard values as flown, not height-normalised (the kernel models height),
+  converted to concentration units, with each flight's multiplicative level offset where the
+  levelling applied one, and weighted by their random counting sigma alone. The counting floor
+  (``OperatorFit.variance_floor``) is one error shared by every reading, so it is kept out of
+  the weights and carried as its own layer;
+- the model is one value per 2-D cell, at least zero (``ProjectedGNCG`` with a lower bound),
+  regularised by second differences along both axes as Minty & Brodie do, plus a weak pull
+  towards the survey's median ground value that matters only where no reading constrains a
+  cell (``inversion_smallness_length_m``);
+- the trade-off is chosen by the discrepancy principle: beta is cooled from an eigenvalue
+  estimate until the misfit reaches the number of data.
+
+The posterior standard deviation (diag of (G'W'WG + beta R)^-1, bounds ignored) and the model
+resolution (diag of (G'W'WG + beta R)^-1 G'W'WG) are estimated by probing (Bekas, Kokiopoulou &
+Saad 2007): the cells are coloured so that cells of one colour lie at least
+``inversion_probe_spacing_cells`` apart in both directions, one probe vector per colour carries
+random signs on its cells, and each probe takes one conjugate-gradient solve. The off-diagonal
+terms between cells of one colour are what the estimate misses; exact solves at
+``inversion_probe_checks`` cells measure that error.
+
+A flat-earth variant fits the same readings with the ground a level plane under each reading's
+footprint clearance: the 2-D deconvolution of Billings, Minty & Newsam (2003). Its ratio to the
+terrain fit is the terrain effect. The Stage 2 grids, divided by the flat-ground kernel's
+response at the reference clearance, are the before layer.
+
+Validation: lines are split into folds, each fold left out in turn and its readings predicted
+from a fit of the rest at the same trade-off per datum; the Stage 2 kriging is scored on the same
+folds and records, its errors carried from the height-normalised scale to the flown values by
+each reading's height factor. The take-off spots, measured on the ground at about the
+calibration height, are compared with the fitted ground at the spot, within the spread between a
+pad and its surroundings that the climbs measure.
+"""
+
+from __future__ import annotations
+
+import gc
+import math
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import cast
+
+import numba
+import numpy as np
+import pandas as pd
+import shapely
+from scipy import sparse
+
+from mining_pipeline.core import geostatistics, survey_lines
+from mining_pipeline.core.radiometrics import gridding, height, noise, terrain_kernel
+from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
+from mining_pipeline.core.radiometrics.corrections import U_FROM_K_WEIGHT, UNIT_FACTORS
+
+_prange = cast(Callable[[int], range], numba.prange)
+
+#: Inverted quantity -> onboard column, its reported sigma, the nuclide whose unit factor and
+#: variance floor apply (None for the total count, counted from the spectrum), the levelling
+#: report's quantity and its height-factor column.
+QUANTITIES = {
+    "k_pct": ("k40_bq_kg", "k40_sigma_bq_kg", "k40", "k", "k40_height_factor", "%"),
+    "eu_ppm": ("u238_bq_kg", "u238_sigma_bq_kg", "u238", "eu", "u238_height_factor", "ppm"),
+    "eth_ppm": ("th232_bq_kg", "th232_sigma_bq_kg", "th232", "eth", "th232_height_factor", "ppm"),
+    "tc_cps": ("tc_cps", "tc_sigma_cps", None, "tc", "tc_height_factor", "cps"),
+}
+#: Quantity -> the climb fit that calibrates its attenuation. U-238 is interpolated between K-40
+#: and Th-232, as its height coefficient is (``corrections.U_FROM_K_WEIGHT``).
+_CLIMB_FITS = {"k_pct": "k40_bq_kg", "eth_ppm": "th232_bq_kg", "tc_cps": "tc_cps"}
+LAYERS = (
+    "estimate",
+    "sigma",
+    "resolution",
+    "floor_sigma",
+    "flat_estimate",
+    "terrain_effect",
+    "before_after",
+)
+#: Take-off spots measured on more than one day are one site when within this distance.
+_SITE_RADIUS_M = 15.0
+#: Valleys and ridges for the terrain-effect summary: a cell this far below or above the mean
+#: elevation of the square of ``_TPI_HALF_WIDTH_M`` around it.
+_TPI_THRESHOLD_M = 10.0
+_TPI_HALF_WIDTH_M = 150.0
+#: A take-off spot agrees when its log ratio to the fitted ground is within this many of its
+#: combined spreads, and the spots pass when this share of them agree.
+_SPOT_Z = 2.0
+_SPOT_PASS_SHARE = 0.9
+
+
+@numba.njit(parallel=True, cache=True)
+def _matmat(indptr, indices, data, block, out):
+    for row in _prange(len(indptr) - 1):
+        for position in range(indptr[row], indptr[row + 1]):
+            column = indices[position]
+            value = data[position]
+            for k in range(block.shape[1]):
+                out[row, k] += value * block[column, k]
+
+
+@numba.njit(parallel=True, cache=True)
+def _weighted_squares(indptr, indices, data, weights, out):
+    for row in _prange(len(indptr) - 1):
+        total = 0.0
+        for position in range(indptr[row], indptr[row + 1]):
+            total += data[position] * data[position] * weights[indices[position]]
+        out[row] = total
+
+
+class Operator:
+    """A sparse kernel and its transpose, multiplied in parallel (scipy's products run on one core)."""
+
+    def __init__(self, matrix: sparse.csr_matrix):
+        self.matrix = matrix.tocsr()
+        self.transpose = self.matrix.T.tocsr()
+
+    @staticmethod
+    def _product(matrix: sparse.csr_matrix, block: np.ndarray) -> np.ndarray:
+        vector = block.ndim == 1
+        values = np.ascontiguousarray(block[:, None] if vector else block, dtype=float)
+        out = np.zeros((matrix.shape[0], values.shape[1]))
+        _matmat(matrix.indptr, matrix.indices, matrix.data, values, out)
+        return out[:, 0] if vector else out
+
+    def matvec(self, block: np.ndarray) -> np.ndarray:
+        return self._product(self.matrix, block)
+
+    def rmatvec(self, block: np.ndarray) -> np.ndarray:
+        return self._product(self.transpose, block)
+
+    def weighted_column_squares(self, weights: np.ndarray) -> np.ndarray:
+        """diag(G' diag(weights) G), without a squared copy of the kernel."""
+
+        out = np.zeros(self.transpose.shape[0])
+        _weighted_squares(
+            self.transpose.indptr,
+            self.transpose.indices,
+            self.transpose.data,
+            np.ascontiguousarray(weights, dtype=float),
+            out,
+        )
+        return out
+
+
+def _simulation(operator: Operator, cells: int):
+    from simpeg import maps, simulation
+
+    class KernelSimulation(simulation.LinearSimulation):
+        """SimPEG's linear simulation with the kernel's parallel products."""
+
+        def fields(self, m):
+            self.model = m
+            return operator.matvec(np.asarray(m, dtype=float))
+
+        def Jvec(self, m, v, f=None):
+            return operator.matvec(np.asarray(v, dtype=float))
+
+        def Jtvec(self, m, v, f=None):
+            return operator.rmatvec(np.asarray(v, dtype=float))
+
+        def getJtJdiag(self, m, W=None, f=None):
+            weights = (
+                np.ones(operator.matrix.shape[0]) if W is None else np.asarray(W.diagonal()) ** 2
+            )
+            return operator.weighted_column_squares(weights)
+
+    return KernelSimulation(G=operator.matrix, model_map=maps.IdentityMap(nP=cells))
+
+
+@dataclass(frozen=True)
+class Fit:
+    model: np.ndarray
+    beta: float
+    misfit: float
+    data: int
+    iterations: int
+    #: Hessian of the regularisation (SimPEG's ``deriv2``, twice the quadratic form's matrix).
+    hessian: sparse.csr_matrix
+    settled: bool = True
+    search: dict = field(default_factory=dict)
+
+    def summary(self) -> dict:
+        return {
+            "beta": self.beta,
+            "misfit_chi2": self.misfit,
+            "target_chi2": self.data,
+            "misfit_over_target": self.misfit / self.data if self.data else None,
+            "iterations": self.iterations,
+            "settled": self.settled,
+            **self.search,
+        }
+
+
+def _run(
+    operator: Operator,
+    observed: np.ndarray,
+    sigma: np.ndarray,
+    ground: terrain_kernel.Surface,
+    settings: RadiometricSettings,
+    *,
+    reference: float,
+    beta: float | None,
+    start: np.ndarray,
+    max_iterations: int,
+):
+    """One SimPEG run: cooled from an eigenvalue estimate to the target misfit when ``beta`` is
+    None, otherwise converged at that fixed trade-off. Returns the run's pieces."""
+
+    from simpeg import (
+        data,
+        data_misfit,
+        directives,
+        inverse_problem,
+        inversion,
+        optimization,
+        regularization,
+    )
+
+    from mining_pipeline.core.magnetics.regularization import ObjectiveSettled
+    from mining_pipeline.core.simpeg_runtime import (
+        cache_constant_derivatives,
+        without_evaluation_gc,
+    )
+
+    cells = ground.cells
+    simulation = _simulation(operator, cells)
+    observations = data.Data(
+        simulation.survey,
+        dobs=np.asarray(observed, dtype=float),
+        standard_deviation=np.asarray(sigma, dtype=float),
+    )
+    misfit = data_misfit.L2DataMisfit(data=observations, simulation=simulation)
+    # The second-difference terms are integrals of squared curvature over area and the smallness
+    # an integral of squared departure, so their ratio is a length to the fourth power: features
+    # shorter than about 2 pi times the length are governed by curvature.
+    smoothing = settings.inversion_smallness_length_m**4
+    regulariser = cache_constant_derivatives(
+        regularization.WeightedLeastSquares(
+            ground.mesh(),
+            active_cells=ground.mesh_active(),
+            alpha_s=1.0,
+            alpha_x=0.0,
+            alpha_y=0.0,
+            alpha_xx=smoothing,
+            alpha_yy=smoothing,
+            reference_model=np.full(cells, reference),
+        )
+    )
+    optimiser = optimization.ProjectedGNCG(
+        maxIter=max_iterations,
+        lower=0.0,
+        upper=np.inf,
+        cg_maxiter=settings.inversion_cg_max_iterations,
+        cg_rtol=1e-4,
+    )
+    problem = inverse_problem.BaseInvProblem(
+        misfit, regulariser, optimiser, **({"beta": float(beta)} if beta is not None else {})
+    )
+    history = directives.SaveOutputEveryIteration(on_disk=False)
+    schedule = (
+        [
+            directives.BetaEstimate_ByEig(
+                beta0_ratio=settings.inversion_beta0_ratio, random_seed=settings.seed
+            ),
+            directives.BetaSchedule(coolingFactor=settings.inversion_cooling_factor, coolingRate=1),
+            directives.TargetMisfit(chifact=1.0),
+        ]
+        if beta is None
+        else [ObjectiveSettled(misfit_change=1e-3)]
+    )
+    runner = inversion.BaseInversion(
+        problem, directiveList=[*schedule, directives.UpdatePreconditioner(), history]
+    )
+    with without_evaluation_gc():
+        model = np.asarray(runner.run(np.asarray(start, dtype=float)), dtype=float)
+    iterations = int(getattr(optimiser, "iter", 0))
+    # SimPEG's problem graphs are cyclic and the evaluations run without collection, so each
+    # run frees what the runs before it left; successive fits do not pile up solver state.
+    gc.collect()
+    return {
+        "model": model,
+        "beta": float(problem.beta),
+        "misfit": float(misfit(model)),
+        "iterations": iterations,
+        "settled": iterations < max_iterations,
+        "regulariser": regulariser,
+        "beta_history": [float(value) for value in (getattr(history, "beta", None) or [])],
+        "misfit_history": [float(value) for value in (getattr(history, "phi_d", None) or [])],
+    }
+
+
+def fit(
+    operator: Operator,
+    observed: np.ndarray,
+    sigma: np.ndarray,
+    ground: terrain_kernel.Surface,
+    settings: RadiometricSettings,
+    *,
+    reference: float,
+    beta: float | None = None,
+    start: np.ndarray | None = None,
+    max_iterations: int | None = None,
+) -> Fit:
+    """A bounded, regularised fit of the readings, converged at its trade-off.
+
+    Without ``beta`` the trade-off is found by the discrepancy principle: SimPEG cools beta from
+    its eigenvalue estimate until the misfit first reaches the number of data, and that fit,
+    which stops before its model has settled, starts a search for the trade-off whose converged
+    fit sits within 5% in normalised misfit of the target (``reference_doi.trade_off_at_target``,
+    the search the reference-model DOI pairs use). With ``beta`` the fit is converged there.
+    """
+
+    from mining_pipeline.core.reference_doi import trade_off_at_target
+
+    cells = ground.cells
+    initial = np.full(cells, reference) if start is None else np.asarray(start, dtype=float)
+    limit = max_iterations or settings.inversion_max_iterations
+    common: dict = {"reference": reference, "max_iterations": int(limit)}
+    if beta is not None:
+        run = _run(operator, observed, sigma, ground, settings, beta=beta, start=initial, **common)
+        search: dict = {}
+    else:
+        cooled = _run(
+            operator, observed, sigma, ground, settings, beta=None, start=initial, **common
+        )
+
+        def converge(trade_off: float, model):
+            result = _run(
+                operator, observed, sigma, ground, settings, beta=trade_off, start=model, **common
+            )
+            return result, result["misfit"], result["model"], result["settled"]
+
+        _chosen, run, search = trade_off_at_target(
+            converge, cooled["beta"], cooled["model"], target_phi=float(len(observed))
+        )
+        if run is None:
+            run = cooled
+        search = {
+            "cooled": {
+                "beta": cooled["beta"],
+                "misfit_chi2": cooled["misfit"],
+                "iterations": cooled["iterations"],
+                "beta_history": cooled["beta_history"],
+                "misfit_history": cooled["misfit_history"],
+            },
+            "trade_off_search": search,
+        }
+    return Fit(
+        model=run["model"],
+        beta=run["beta"],
+        misfit=run["misfit"],
+        data=len(observed),
+        iterations=run["iterations"],
+        hessian=sparse.csr_matrix(run["regulariser"].deriv2(run["model"])),
+        settled=bool(run["settled"]),
+        search=search,
+    )
+
+
+def _block_cg(apply, rhs: np.ndarray, precondition, *, rtol: float, maxiter: int):
+    """Preconditioned conjugate gradients on every column of ``rhs`` at once."""
+
+    solution = np.zeros_like(rhs)
+    residual = rhs.copy()
+    scale = np.linalg.norm(rhs, axis=0)
+    scale[scale == 0] = 1.0
+    preconditioned = precondition(residual)
+    direction = preconditioned.copy()
+    product = np.sum(residual * preconditioned, axis=0)
+    relative = np.linalg.norm(residual, axis=0) / scale
+    iterations = 0
+    while iterations < maxiter and not np.all(relative < rtol):
+        iterations += 1
+        applied = apply(direction)
+        curvature = np.sum(direction * applied, axis=0)
+        step = np.divide(product, curvature, out=np.zeros_like(product), where=curvature > 0)
+        solution += direction * step
+        residual -= applied * step
+        relative = np.linalg.norm(residual, axis=0) / scale
+        preconditioned = precondition(residual)
+        updated = np.sum(residual * preconditioned, axis=0)
+        ratio = np.divide(updated, product, out=np.zeros_like(updated), where=product > 0)
+        direction = preconditioned + direction * ratio
+        product = updated
+    return solution, iterations, float(np.max(relative))
+
+
+def coarse_basis(ground: terrain_kernel.Surface, spacing_cells: int) -> sparse.csr_matrix:
+    """Bilinear hat functions on nodes every ``spacing_cells`` cells: model cells by nodes.
+
+    They sum to one in every cell and hold every plane, so the smooth, long-range part of a
+    model or of its posterior covariance lies in their span.
+    """
+
+    rows, columns = np.nonzero(ground.active)
+    number = ground.number[rows, columns]
+    u, v = rows / spacing_cells, columns / spacing_cells
+    top, left = np.floor(u).astype(int), np.floor(v).astype(int)
+    fu, fv = u - top, v - left
+    width = int(np.ceil(ground.active.shape[1] / spacing_cells)) + 2
+    entries = [
+        (top + a, left + b, (fu if a else 1 - fu) * (fv if b else 1 - fv))
+        for a in (0, 1)
+        for b in (0, 1)
+    ]
+    node = np.concatenate([row * width + column for row, column, _ in entries])
+    weight = np.concatenate([value for _, _, value in entries])
+    cell = np.tile(number, 4)
+    keep = weight > 0
+    _used, node = np.unique(node[keep], return_inverse=True)
+    return sparse.csr_matrix(
+        (weight[keep], (cell[keep], node)), shape=(ground.cells, int(node.max()) + 1)
+    )
+
+
+@dataclass(frozen=True)
+class Posterior:
+    sigma: np.ndarray
+    resolution: np.ndarray
+    floor_sigma: np.ndarray
+    report: dict
+
+
+#: Columns handled together when the coarse basis is applied.
+_COARSE_CHUNK = 128
+
+
+def posterior(
+    operator: Operator,
+    sigma: np.ndarray,
+    floor: np.ndarray,
+    result: Fit,
+    ground: terrain_kernel.Surface,
+    settings: RadiometricSettings,
+    *,
+    probe_cells: np.ndarray,
+    check_cells: np.ndarray,
+    rtol: float = 1e-4,
+    maxiter: int = 3000,
+) -> Posterior:
+    """Posterior sigma, resolution and the floor's response, about the final fit.
+
+    The objective SimPEG minimises is ``||W(Gm - d)||^2 + beta phi_m``; read as minus twice a log
+    posterior, its covariance is ``A^-1`` with ``A = G'W'WG + (beta / 2) H``, ``H`` being the
+    regularisation's ``deriv2``. The bounds are left out, so where the model sits at zero the
+    sigma is that of the unbounded problem. The resolution is the diagonal of ``A^-1 G'W'WG``.
+    The floor's response is ``A^-1 G'W'W f`` for the readings' shared floor ``f``, the change
+    one shared error moves the model by.
+
+    A smooth regulariser correlates the posterior over long distances, which colour probing
+    alone would read as error. With ``Z`` the coarse hat functions (``coarse_basis``, nodes one
+    probe spacing apart) and ``M = Z'AZ``, ``A^-1`` is ``Z M^-1 Z'`` plus a remainder that
+    reaches about one node spacing. The first part's diagonal is computed exactly; only the
+    remainder is probed, so the probes, whose cells of one colour lie a node spacing apart,
+    meet only its small tail. The resolution is probed whole: ``A^-1 G'W'WG`` is already local
+    (each column is a cell's point-spread function), while its coarse part is not, because
+    ``G'W'WG`` spreads a cell over twice the kernel radius and ``Z M^-1 Z'`` undoes only the
+    smooth part of that. ``Z M^-1 Z'`` also serves as the conjugate-gradient preconditioner,
+    beside the diagonal (a two-level additive preconditioner): on a synthetic survey it cut
+    the iterations from about 600 to under 200.
+
+    Sigma and resolution are estimated at ``probe_cells`` (model order) and are NaN elsewhere.
+    Beyond the readings the posterior is broad, and probes there would add to the error of
+    cells inside the survey.
+    """
+
+    from scipy.linalg import cho_factor, cho_solve
+
+    weights = 1.0 / np.asarray(sigma, dtype=float) ** 2
+    half = 0.5 * result.beta * result.hessian
+
+    def data_term(block):
+        return operator.rmatvec(weights[:, None] * operator.matvec(block))
+
+    def apply(block):
+        return data_term(block) + half @ block
+
+    start = time.perf_counter()
+    cells = ground.cells
+    spacing = settings.inversion_probe_spacing_cells
+    basis = coarse_basis(ground, spacing)
+    nodes = basis.shape[1]
+    coarse = np.zeros((nodes, nodes))
+    for first in range(0, nodes, _COARSE_CHUNK):
+        chunk = slice(first, min(first + _COARSE_CHUNK, nodes))
+        coarse[:, chunk] = basis.T @ apply(basis[:, chunk].toarray())
+    factor = cho_factor(0.5 * (coarse + coarse.T))
+
+    def project(block):
+        return basis @ cho_solve(factor, basis.T @ block)
+
+    diagonal = operator.weighted_column_squares(weights) + half.diagonal()
+    inverse_diagonal = np.where(diagonal > 0, 1.0 / np.maximum(diagonal, 1e-300), 0.0)
+
+    def precondition(block):
+        return block * inverse_diagonal[:, None] + project(block)
+
+    # The coarse part of the covariance, exactly: diag(Z M^-1 Z').
+    coarse_variance = np.zeros(cells)
+    inverse = cho_solve(factor, np.eye(nodes))
+    for first in range(0, nodes, _COARSE_CHUNK):
+        chunk = slice(first, min(first + _COARSE_CHUNK, nodes))
+        coarse_variance += np.asarray((basis @ inverse[:, chunk]) * basis[:, chunk].toarray()).sum(
+            axis=1
+        )
+    number = ground.number
+    rows, columns_index = np.nonzero(ground.active)
+    colour = np.empty(cells, dtype=np.int64)
+    colour[number[rows, columns_index]] = (rows % spacing) * spacing + (columns_index % spacing)
+    probed = np.flatnonzero(np.asarray(probe_cells, dtype=bool))
+    rng = np.random.default_rng(settings.seed)
+    signs = rng.choice((-1.0, 1.0), len(probed))
+    used, position = np.unique(colour[probed], return_inverse=True)
+    probes = np.zeros((cells, len(used)))
+    probes[probed, position] = signs
+    variance = np.full(cells, np.nan)
+    resolution = np.full(cells, np.nan)
+    covariance_iterations = resolution_iterations = 0
+    covariance_residual = resolution_residual = 0.0
+    if len(probed):
+        solved, covariance_iterations, covariance_residual = _block_cg(
+            apply, probes, precondition, rtol=rtol, maxiter=maxiter
+        )
+        remainder = solved - project(probes)
+        variance[probed] = coarse_variance[probed] + signs * remainder[probed, position]
+        del solved, remainder
+        solved, resolution_iterations, resolution_residual = _block_cg(
+            apply, data_term(probes), precondition, rtol=rtol, maxiter=maxiter
+        )
+        resolution[probed] = signs * solved[probed, position]
+        del solved
+    del probes
+    floor_response, _, _ = _block_cg(
+        apply,
+        operator.rmatvec(weights * np.asarray(floor, dtype=float))[:, None],
+        precondition,
+        rtol=rtol,
+        maxiter=maxiter,
+    )
+    checks: dict = {"cells": len(check_cells)}
+    if len(check_cells):
+        unit = np.zeros((cells, len(check_cells)))
+        unit[check_cells, np.arange(len(check_cells))] = 1.0
+        exact_variance = _block_cg(apply, unit, precondition, rtol=rtol, maxiter=maxiter)[0][
+            check_cells, np.arange(len(check_cells))
+        ]
+        exact_resolution = _block_cg(
+            apply, data_term(unit), precondition, rtol=rtol, maxiter=maxiter
+        )[0][check_cells, np.arange(len(check_cells))]
+        sigma_error = np.sqrt(np.maximum(variance[check_cells], 0)) / np.sqrt(exact_variance) - 1
+        # The resolution can be near zero at a cell, where a relative error means nothing, so
+        # its error is measured against the probed cells' median resolution.
+        resolution_error = (resolution[check_cells] - exact_resolution) / np.nanmedian(
+            resolution[probed]
+        )
+        checks.update(
+            {
+                "sigma_relative_error_median_abs": float(np.median(np.abs(sigma_error))),
+                "sigma_relative_error_max_abs": float(np.max(np.abs(sigma_error))),
+                "resolution_error_over_median_resolution_median_abs": float(
+                    np.median(np.abs(resolution_error))
+                ),
+                "resolution_error_over_median_resolution_max_abs": float(
+                    np.max(np.abs(resolution_error))
+                ),
+            }
+        )
+    negative = int(np.count_nonzero(variance[probed] <= 0))
+    return Posterior(
+        sigma=np.sqrt(np.where(variance > 0, variance, np.nan)),
+        resolution=resolution,
+        floor_sigma=np.abs(floor_response[:, 0]),
+        report={
+            "method": "probing with a distance colouring and random signs (Bekas, Kokiopoulou "
+            "& Saad 2007), one preconditioned conjugate-gradient solve per probe; the "
+            "covariance's coarse part on hat functions one probe spacing apart taken exactly "
+            "and only its remainder probed; bounds ignored",
+            "coarse_nodes": nodes,
+            "probes": len(used),
+            "probed_cells": len(probed),
+            "probe_spacing_cells": spacing,
+            "cg_relative_tolerance": rtol,
+            "cg_iterations": {
+                "covariance": covariance_iterations,
+                "resolution": resolution_iterations,
+            },
+            "cg_final_relative_residual": {
+                "covariance": covariance_residual,
+                "resolution": resolution_residual,
+            },
+            "variance_estimates_at_or_below_zero": negative,
+            "checks_against_exact_solves": checks,
+            "seconds": time.perf_counter() - start,
+        },
+    )
+
+
+@dataclass(frozen=True)
+class Readings:
+    """The readings of one quantity as flown, in concentration units, with their errors.
+
+    ``sigma`` weights the fit: the random counting sigma and the scatter between consecutive
+    readings beyond it (``noise.consecutive_excess``), in quadrature. ``counting`` is the random
+    counting sigma alone and ``floor`` the part of the counting floor that scatter leaves shared
+    (``noise.shared_floor``).
+    """
+
+    frame: pd.DataFrame
+    observed: np.ndarray
+    sigma: np.ndarray
+    counting: np.ndarray
+    floor: np.ndarray
+    excess: dict = field(default_factory=dict)
+
+
+def readings(
+    records: pd.DataFrame,
+    quantity: str,
+    settings: RadiometricSettings,
+    variance_floors: dict[str, dict[str, float]] | None,
+) -> Readings:
+    """Accepted line readings of ``quantity`` as flown, with the flight's level where applied.
+
+    The level offsets are on the log scale (a gain), except eU's, which are additive and never
+    applied. The random counting sigma is the reported counting sigma less the segment's
+    variance floor; the fit's sigma adds the consecutive readings' excess scatter, and only what
+    of the floor the excess leaves is returned as the shared floor (``core/radiometrics/noise``).
+    """
+
+    column, sigma_column, nuclide, level, _factor, _unit = QUANTITIES[quantity]
+    chosen = records[
+        records.accepted.astype(bool)
+        & records.line_id.notna()
+        & np.isfinite(records.x)
+        & np.isfinite(records.y)
+        & np.isfinite(records[column])
+        & np.isfinite(records[sigma_column])
+        & (records[sigma_column] > 0)
+    ]
+    scale = UNIT_FACTORS[settings.unit_factors][nuclide] if nuclide else 1.0
+    offset = (
+        chosen[f"level_offset_{level}"].to_numpy(dtype=float)
+        if f"level_offset_{level}" in chosen
+        else np.full(len(chosen), np.nan)
+    )
+    offset = np.nan_to_num(offset, nan=0.0)
+    values = chosen[column].to_numpy(dtype=float) / scale
+    reported = chosen[sigma_column].to_numpy(dtype=float) / scale
+    floor_variance = (
+        chosen.segment.map(
+            {
+                segment: float(entry.get(column, 0.0))
+                for segment, entry in (variance_floors or {}).items()
+            }
+        )
+        .fillna(0.0)
+        .to_numpy(dtype=float)
+        / scale**2
+        if nuclide and "segment" in chosen
+        else np.zeros(len(chosen))
+    )
+    if level == "eu":
+        observed = values + offset
+        gain = np.ones(len(chosen))
+    else:
+        gain = np.exp(offset)
+        observed = values * gain
+    random = np.sqrt(np.maximum(reported**2 - floor_variance, 0.0)) * gain
+    floor = np.sqrt(floor_variance) * gain
+    usable = random > 0
+    kept = chosen[usable]
+    measured = noise.consecutive_excess(
+        kept.line_id,
+        kept.centre_time_ms,
+        observed[usable],
+        random[usable],
+        blocks=kept.block_id,
+        x=kept.x,
+        y=kept.y,
+    )
+    return Readings(
+        kept,
+        observed[usable],
+        np.sqrt(random[usable] ** 2 + measured.variance),
+        random[usable],
+        noise.shared_floor(floor[usable], measured.variance),
+        measured.report,
+    )
+
+
+def line_folds(line_ids, folds: int, seed: int) -> np.ndarray:
+    """Each reading's fold: whole lines are dealt to folds in a seeded random order."""
+
+    lines = np.unique(np.asarray(line_ids).astype(str))
+    order = np.random.default_rng(seed).permutation(len(lines))
+    fold_of = {line: int(position % folds) for position, line in zip(order, lines, strict=True)}
+    return np.array([fold_of[str(line)] for line in line_ids], dtype=int)
+
+
+#: A held-out reading's sigma: its weight in the misfit is zero to machine precision.
+_HELD_OUT_SIGMA = 1e30
+
+
+def held_out(
+    operator: Operator,
+    data: Readings,
+    folds: np.ndarray,
+    ground: terrain_kernel.Surface,
+    settings: RadiometricSettings,
+    *,
+    reference: float,
+    beta: float,
+) -> tuple[np.ndarray, int]:
+    """Each reading predicted from a fit without its fold, at the full fit's beta per datum,
+    and how many of the fold fits settled within their iteration budget.
+
+    A fold is left out by giving its readings no weight rather than by cutting the kernel's
+    rows: every fold then shares the one kernel, where a cut copy and its transpose for each
+    fold would hold about half a gigabyte apiece on the Artsat survey.
+    """
+
+    predicted = np.full(len(data.observed), np.nan)
+    settled = 0
+    for fold in np.unique(folds):
+        keep = folds != fold
+        result = fit(
+            operator,
+            data.observed,
+            np.where(keep, data.sigma, _HELD_OUT_SIGMA),
+            ground,
+            settings,
+            reference=reference,
+            beta=beta * keep.sum() / len(keep),
+            max_iterations=settings.inversion_fold_max_iterations,
+        )
+        predicted[~keep] = operator.matvec(result.model)[~keep]
+        settled += int(result.settled)
+    return predicted, settled
+
+
+def _scores(observed, predicted, sigma, counting) -> dict:
+    error = np.asarray(observed) - np.asarray(predicted)
+    return {
+        "records": int(len(error)),
+        "mean_error": float(np.mean(error)),
+        "rms_error": survey_lines.rms(error),
+        "rms_error_relative_to_mean": survey_lines.rms(error) / float(np.mean(observed)),
+        "rms_standardised_by_fit_sigma": survey_lines.rms(error / np.asarray(sigma)),
+        "rms_standardised_by_counting_sigma": survey_lines.rms(error / np.asarray(counting)),
+    }
+
+
+def kriging_held_out(
+    data: Readings,
+    quantity: str,
+    folds: np.ndarray,
+    grids: gridding.Grids,
+) -> np.ndarray:
+    """The Stage 2 kriging's prediction of each reading, its fold left out, as flown.
+
+    Each block is kriged from its own records with its fitted model, as the grids were. The
+    height-normalised prediction is divided by the reading's height factor and so returned on
+    the flown scale of ``data.observed`` (both carry the same level). NaN for readings of blocks
+    that were not gridded.
+    """
+
+    column = gridding.GRIDDED[quantity][0]
+    factor_column = QUANTITIES[quantity][4]
+    frame = data.frame
+    predicted = np.full(len(frame), np.nan)
+    for block_id, record in grids.blocks.items():
+        entry = record.get("quantities", {}).get(quantity, {}) if record.get("gridded") else {}
+        model = entry.get("model")
+        if not model:
+            continue
+        chosen = (frame.block_id == block_id).to_numpy()
+        part = frame[chosen]
+        errors = gridding.block_errors(part, column)
+        groups = folds[chosen][errors.usable]
+        if len(errors.values) < 3 or len(np.unique(groups)) < 2:
+            continue
+        table = geostatistics.cross_validate(
+            errors.records[["x", "y"]].to_numpy(dtype=float),
+            errors.values,
+            geostatistics.CovarianceModel(
+                "spherical", model["sill"], model["range_m"], model["nugget"]
+            ),
+            groups=groups,
+            error_variance=errors.random_variance,
+        )
+        index = np.flatnonzero(chosen)[errors.usable]
+        predicted[index] = table.predicted.to_numpy(dtype=float) / errors.records[
+            factor_column
+        ].to_numpy(dtype=float)
+    return predicted
+
+
+def take_off_spots(
+    records: pd.DataFrame,
+    quantity: str,
+    settings: RadiometricSettings,
+    variance_floors: dict[str, dict[str, float]] | None,
+    *,
+    on_ground_m: float = 0.8,
+) -> pd.DataFrame:
+    """On-ground readings at take-off and landing spots, merged into sites.
+
+    A spot is a run of at least three positioned on-ground records of one recording, as the
+    climbs are found (``height.climbs``). Its value is their mean in concentration units and its
+    sigma their random counting error (the floor is shared with the airborne readings and
+    cancels against the fitted ground). Spots within ``_SITE_RADIUS_M`` of each other are one
+    site, the inverse-variance mean of its visits.
+    """
+
+    column, sigma_column, nuclide, _level, _factor, _unit = QUANTITIES[quantity]
+    scale = UNIT_FACTORS[settings.unit_factors][nuclide] if nuclide else 1.0
+    floors = {
+        segment: float(entry.get(column, 0.0)) for segment, entry in (variance_floors or {}).items()
+    }
+    spots = []
+    for recording, group in records.groupby("recording", sort=False):
+        group = group.sort_values("centre_time_ms")
+        on_ground = (
+            (group.clearance_m.to_numpy(dtype=float) < on_ground_m)
+            & np.isfinite(group.x.to_numpy(dtype=float))
+            & np.isfinite(group[column].to_numpy(dtype=float))
+        )
+        index = np.flatnonzero(on_ground)
+        for run in np.split(index, np.flatnonzero(np.diff(index) > 1) + 1):
+            if len(run) < 3:
+                continue
+            part = group.iloc[run]
+            floor = floors.get(str(part.segment.iloc[0]), 0.0) if nuclide else 0.0
+            random_variance = np.maximum(part[sigma_column].to_numpy(dtype=float) ** 2 - floor, 0)
+            spots.append(
+                {
+                    "recording": str(recording),
+                    "x": float(np.median(part.x)),
+                    "y": float(np.median(part.y)),
+                    "records": len(run),
+                    "value": float(part[column].mean()) / scale,
+                    "sigma": float(np.sqrt(random_variance.sum()) / len(run)) / scale,
+                }
+            )
+    table = pd.DataFrame(spots)
+    if table.empty:
+        return table
+    from scipy.cluster.hierarchy import fcluster, linkage
+
+    table["site"] = (
+        fcluster(linkage(table[["x", "y"]].to_numpy(), "single"), _SITE_RADIUS_M, "distance")
+        if len(table) > 1
+        else 1
+    )
+    rows = []
+    for site, part in table.groupby("site"):
+        weights = 1.0 / np.maximum(part.sigma.to_numpy(), 1e-12) ** 2
+        rows.append(
+            {
+                "site": int(cast(int, site)),
+                "x": float(np.average(part.x, weights=weights)),
+                "y": float(np.average(part.y, weights=weights)),
+                "visits": len(part),
+                "records": int(part.records.sum()),
+                "value": float(np.average(part.value, weights=weights)),
+                "sigma": float(1.0 / np.sqrt(weights.sum())),
+                "visit_values": [float(value) for value in part.value],
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _grid_sample(ground: terrain_kernel.Surface, grid: np.ndarray, x, y) -> np.ndarray:
+    """A north-up grid at points, bilinear, NaN where any neighbour is missing."""
+
+    from scipy import ndimage
+
+    frame = ground.frame
+    column = (np.asarray(x, dtype=float) - frame.west) / frame.cell_m - 0.5
+    row = (frame.north - np.asarray(y, dtype=float)) / frame.cell_m - 0.5
+    return ndimage.map_coordinates(grid, [row, column], order=1, mode="constant", cval=np.nan)
+
+
+def compare_spots(
+    spots: pd.DataFrame,
+    ground: terrain_kernel.Surface,
+    estimate: np.ndarray,
+    sigma: np.ndarray,
+    published: np.ndarray,
+    pad_to_surroundings: dict | None,
+) -> dict:
+    """The take-off sites against the fitted ground there (acceptance 3).
+
+    The pad reading sees the few metres of pad under the drone; the fitted ground at the site
+    is the ground around it, at the model's resolution. The climbs over the same pads measure
+    how the two differ, ``ln(surroundings / pad)`` per climb (``calibrate_attenuation``), with
+    a typical value and a spread. A site agrees when ``ln(pad / model)`` lies within
+    ``_SPOT_Z`` times the root sum of squares of that spread and the two relative sigmas of the
+    climbs' typical ``ln(pad / surroundings)``. Sites inside the published reach are judged; the
+    others are listed. The count of sites within the same band about zero is reported beside it.
+    """
+
+    pad_to_surroundings = pad_to_surroundings or {}
+    spread_ln = pad_to_surroundings.get("spread_ln")
+    typical = pad_to_surroundings.get("median_ratio")
+    if spots.empty or spread_ln is None or not typical:
+        return {"judged": 0, "passed": None, "reason": "no take-off spot or no climb spread"}
+    model = _grid_sample(ground, estimate, spots.x, spots.y)
+    model_sigma = _grid_sample(ground, sigma, spots.x, spots.y)
+    inside = _grid_sample(ground, published.astype(float), spots.x, spots.y) > 0.5
+    values, sigmas = spots.value.to_numpy(dtype=float), spots.sigma.to_numpy(dtype=float)
+    x, y = spots.x.to_numpy(dtype=float), spots.y.to_numpy(dtype=float)
+    sites, visits = spots.site.to_numpy(dtype=int), spots.visits.to_numpy(dtype=int)
+    centre = -math.log(typical)
+    rows, judged = [], []
+    for index in range(len(spots)):
+        value, fitted = float(values[index]), float(model[index])
+        own_sigma = float(model_sigma[index]) if np.isfinite(model_sigma[index]) else 0.0
+        usable = value > 0 and np.isfinite(fitted) and fitted > 0
+        log_ratio = math.log(value / fitted) if usable else None
+        spread = (
+            math.sqrt(spread_ln**2 + (sigmas[index] / value) ** 2 + (own_sigma / fitted) ** 2)
+            if usable
+            else None
+        )
+        agrees = (
+            bool(abs(log_ratio - centre) <= _SPOT_Z * spread)
+            if log_ratio is not None and spread
+            else None
+        )
+        about_zero = (
+            bool(abs(log_ratio) <= _SPOT_Z * spread) if log_ratio is not None and spread else None
+        )
+        rows.append(
+            {
+                "site": int(sites[index]),
+                "x": float(x[index]),
+                "y": float(y[index]),
+                "visits": int(visits[index]),
+                "pad_value": value,
+                "pad_sigma": float(sigmas[index]),
+                "model_value": fitted if np.isfinite(fitted) else None,
+                "model_sigma": own_sigma if np.isfinite(model_sigma[index]) else None,
+                "ratio_pad_over_model": value / fitted if usable else None,
+                "allowed_ln": _SPOT_Z * spread if spread else None,
+                "inside_reach": bool(inside[index]),
+                "agrees": agrees,
+                "agrees_about_one": about_zero,
+            }
+        )
+        if inside[index] and agrees is not None:
+            judged.append(rows[-1])
+    agreeing = sum(1 for row in judged if row["agrees"])
+    ratios = [row["ratio_pad_over_model"] for row in judged]
+    return {
+        "judged": len(judged),
+        "agreeing": agreeing,
+        "passed": bool(len(judged) >= 3 and agreeing >= _SPOT_PASS_SHARE * len(judged))
+        if judged
+        else None,
+        "agreeing_about_one": sum(1 for row in judged if row["agrees_about_one"]),
+        "rule": f"ln(pad / model) within {_SPOT_Z:g} x sqrt(spread^2 + relative sigmas^2) of the "
+        f"climbs' median ln(pad / surroundings), at {_SPOT_PASS_SHARE:.0%} of the sites inside "
+        "the reach (at least three)",
+        "pad_to_surroundings_spread_ln": spread_ln,
+        "climbs_median_ratio_pad_over_surroundings": 1.0 / typical,
+        "median_ratio_pad_over_model": float(np.median(ratios)) if ratios else None,
+        "sites": rows,
+    }
+
+
+def _published(grids: gridding.Grids, frame) -> np.ndarray:
+    """Cells inside the Stage 2 grids' reach (already clipped to the licence)."""
+
+    x, y = frame.centres()
+    if grids.coverage.empty:
+        return np.zeros(x.shape, dtype=bool)
+    return shapely.contains_xy(grids.coverage.union_all(), x, y)
+
+
+def _stage2_on(grids: gridding.Grids, quantity: str, frame) -> np.ndarray:
+    """The Stage 2 estimate at each inversion cell centre: the 20 m cell holding it."""
+
+    x, y = frame.centres()
+    source = grids.frame
+    column = np.floor((x - source.west) / source.cell_m).astype(int)
+    row = np.floor((source.north - y) / source.cell_m).astype(int)
+    inside = (column >= 0) & (column < source.columns) & (row >= 0) & (row < source.rows)
+    out = np.full(x.shape, np.nan)
+    estimate = grids.layers.get(quantity, {}).get("estimate")
+    if estimate is not None:
+        out[inside] = estimate[row[inside], column[inside]]
+    return out
+
+
+def _terrain_effect_summary(effect, elevation, frame, published) -> dict:
+    from scipy import ndimage, stats
+
+    size = 2 * int(round(_TPI_HALF_WIDTH_M / frame.cell_m)) + 1
+    position = elevation - ndimage.uniform_filter(elevation, size=size, mode="nearest")
+    usable = published & np.isfinite(effect)
+    if not usable.any():
+        return {}
+    values, relief = effect[usable], position[usable]
+    valley, ridge = relief < -_TPI_THRESHOLD_M, relief > _TPI_THRESHOLD_M
+    return {
+        "percentiles_5_25_50_75_95": [float(v) for v in np.percentile(values, [5, 25, 50, 75, 95])],
+        "valley_median": float(np.median(values[valley])) if valley.any() else None,
+        "ridge_median": float(np.median(values[ridge])) if ridge.any() else None,
+        "valley_cells": int(valley.sum()),
+        "ridge_cells": int(ridge.sum()),
+        "spearman_with_topographic_position": float(stats.spearmanr(values, relief).statistic),
+        "topographic_position": f"elevation less the mean over {2 * _TPI_HALF_WIDTH_M:g} m "
+        f"squares; valleys below -{_TPI_THRESHOLD_M:g} m, ridges above +{_TPI_THRESHOLD_M:g} m",
+    }
+
+
+@dataclass
+class InversionResult:
+    frame: object
+    #: Quantity -> layer (``LAYERS``) -> north-up array over ``frame``, NaN outside the reach.
+    layers: dict[str, dict[str, np.ndarray]]
+    report: dict
+    seconds: dict[str, float] = field(default_factory=dict)
+
+
+def _attenuation(
+    climb_records: pd.DataFrame,
+    reference_density: float,
+    settings: RadiometricSettings,
+    responses: dict | None,
+) -> dict[str, dict]:
+    out = {}
+    for quantity, column in _CLIMB_FITS.items():
+        out[quantity] = terrain_kernel.calibrate_attenuation(
+            climb_records,
+            column,
+            window_m=settings.climb_window_m,
+            reference_density=reference_density,
+            radius_m=settings.inversion_kernel_radius_m,
+            calibration_height_m=settings.inversion_calibration_height_m,
+            reference_clearance_m=settings.reference_clearance_m,
+            samples=settings.bootstrap_samples,
+            seed=settings.seed,
+        )
+    k, th = out["k_pct"], out["eth_ppm"]
+    if k.get("mu_per_m") and th.get("mu_per_m"):
+        mu = U_FROM_K_WEIGHT * k["mu_per_m"] + (1 - U_FROM_K_WEIGHT) * th["mu_per_m"]
+        own = terrain_kernel.calibrate_attenuation(
+            climb_records,
+            "u238_bq_kg",
+            window_m=settings.climb_window_m,
+            reference_density=reference_density,
+            radius_m=settings.inversion_kernel_radius_m,
+            calibration_height_m=settings.inversion_calibration_height_m,
+            reference_clearance_m=settings.reference_clearance_m,
+            samples=settings.bootstrap_samples,
+            seed=settings.seed,
+        )
+        out["eu_ppm"] = {
+            "mu_per_m": mu,
+            "interval": [
+                U_FROM_K_WEIGHT * a + (1 - U_FROM_K_WEIGHT) * b
+                for a, b in zip(k["interval"], th["interval"], strict=True)
+            ]
+            if None not in k["interval"] and None not in th["interval"]
+            else [None, None],
+            "basis": "interpolated between K-40 and Th-232 by narrow-beam air attenuation, as "
+            "the height coefficient is; the onboard U-238 is too noisy to calibrate alone",
+            "own_climb_fit": own,
+            "exponential_equivalent_at_reference_per_m": terrain_kernel.exponential_equivalent(
+                settings.reference_clearance_m, mu, radius_m=settings.inversion_kernel_radius_m
+            ),
+            "relative_response_at_reference": float(
+                terrain_kernel.relative_response(
+                    settings.reference_clearance_m,
+                    mu,
+                    radius_m=settings.inversion_kernel_radius_m,
+                    calibration_height_m=settings.inversion_calibration_height_m,
+                )
+            ),
+            "pad_to_surroundings": own.get("pad_to_surroundings"),
+        }
+    responses = responses or {}
+    for quantity, entry in out.items():
+        nuclide = QUANTITIES[quantity][2]
+        mu = entry.get("mu_per_m")
+        if mu:
+            entry["mu_stp_per_m"] = mu * height.STP_DENSITY / reference_density
+            entry["reference_air_density_kg_m3"] = reference_density
+        if nuclide is not None and nuclide in terrain_kernel.NARROW_BEAM_CM2_G:
+            entry["narrow_beam_mu_per_m"] = (
+                terrain_kernel.NARROW_BEAM_CM2_G[nuclide] * reference_density / 10.0
+            )
+        fitted = responses.get(nuclide or "tc")
+        if fitted is not None:
+            entry["height_py_exponential_per_m"] = {
+                "passes": fitted.mu_per_m,
+                "passes_interval": list(fitted.mu_interval),
+                "climbs": fitted.climb_mu_per_m,
+                "climbs_interval": list(fitted.climb_mu_interval),
+            }
+    return out
+
+
+def invert_survey(
+    records: pd.DataFrame,
+    grids: gridding.Grids,
+    settings: RadiometricSettings,
+    *,
+    dem_path: Path,
+    epsg: int,
+    reference_density: float,
+    variance_floors: dict[str, dict[str, float]] | None = None,
+    responses: dict | None = None,
+    log: Callable[[str], None] | None = None,
+    compare_kriging: bool = True,
+) -> InversionResult:
+    """Invert every quantity in ``inversion_quantities`` over the registered terrain.
+
+    ``records`` are the levelled records with line, role and block; ``grids`` the Stage 2 grids,
+    whose reach bounds the published cells and whose estimates are the before layer.
+    ``compare_kriging`` re-runs the Stage 2 kriging on the held-out folds, which holds a few
+    square matrices of a block's record count (about 4 GiB for 9,000 records); without it the
+    folds score the inversions alone and no fold verdict is given.
+    """
+
+    say = log or (lambda message: None)
+    clock = {"start": time.perf_counter()}
+    rows = records[
+        records.accepted.astype(bool)
+        & records.line_id.notna()
+        & np.isfinite(records.x)
+        & np.isfinite(records.y)
+    ]
+    if rows.empty:
+        raise ValueError("no accepted line readings to invert")
+    radius = settings.inversion_kernel_radius_m
+    frame = terrain_kernel.frame_around(
+        rows.x, rows.y, settings.inversion_cell_m, radius + settings.inversion_cell_m
+    )
+    elevation = terrain_kernel.elevation_on_frame(dem_path, frame, epsg)
+    active = terrain_kernel.cells_within(frame, rows.x, rows.y, radius)
+    ground = terrain_kernel.surface(frame, elevation, active)
+    level = terrain_kernel.flat_surface(frame, active)
+    published = _published(grids, frame) & active
+    climb_records = height.climbs(records, radius_m=settings.climb_radius_m)
+    attenuation = _attenuation(climb_records, reference_density, settings, responses)
+    clock["calibration"] = time.perf_counter() - clock["start"]
+    say(f"inversion: {ground.cells} cells, {len(rows)} readings")
+    layers: dict[str, dict[str, np.ndarray]] = {}
+    quantities: dict[str, dict] = {}
+    kernel_report: dict = {}
+    rng = np.random.default_rng(settings.seed)
+    published_numbers = ground.number[published]
+    probe_cells = np.zeros(ground.cells, dtype=bool)
+    probe_cells[published_numbers] = True
+    check_cells = (
+        rng.choice(
+            published_numbers,
+            min(settings.inversion_probe_checks, len(published_numbers)),
+            replace=False,
+        )
+        if len(published_numbers)
+        else np.array([], dtype=np.int64)
+    )
+    for quantity in settings.inversion_quantities:
+        mu = attenuation.get(quantity, {}).get("mu_per_m")
+        if not mu:
+            quantities[quantity] = {"inverted": False, "reason": "no attenuation calibration"}
+            continue
+        started = time.perf_counter()
+        data = readings(rows, quantity, settings, variance_floors)
+        frame_rows = data.frame
+        clearance = frame_rows.clearance_m.to_numpy(dtype=float)
+        footprint = frame_rows.footprint_clearance_m.to_numpy(dtype=float)
+        laser = np.isfinite(clearance)
+        detector_height = np.where(laser, clearance, footprint)
+        x = frame_rows.x.to_numpy(dtype=float)
+        y = frame_rows.y.to_numpy(dtype=float)
+        z = ground.sample(x, y) + detector_height
+        ratio = frame_rows.air_density_kg_m3.to_numpy(dtype=float) / reference_density
+        terrain = terrain_kernel.kernel(
+            ground,
+            x,
+            y,
+            z,
+            mu_per_m=mu,
+            density_ratio=ratio,
+            radius_m=radius,
+            calibration_height_m=settings.inversion_calibration_height_m,
+            occlusion_tolerance_m=settings.inversion_occlusion_tolerance_m,
+        )
+        flat = terrain_kernel.kernel(
+            level,
+            x,
+            y,
+            np.where(np.isfinite(footprint), footprint, clearance),
+            mu_per_m=mu,
+            density_ratio=ratio,
+            radius_m=radius,
+            calibration_height_m=settings.inversion_calibration_height_m,
+            occlusion=False,
+        )
+        matrix, flat_matrix = terrain.matrices[0], flat.matrices[0]
+        sums = np.asarray(matrix.sum(axis=1)).ravel()
+        reference = float(np.median(data.observed / sums))
+        say(f"inversion: {quantity} terrain fit")
+        terrain_operator, flat_operator = Operator(matrix), Operator(flat_matrix)
+        terrain_fit = fit(
+            terrain_operator, data.observed, data.sigma, ground, settings, reference=reference
+        )
+        say(f"inversion: {quantity} flat-earth fit")
+        flat_fit = fit(
+            flat_operator, data.observed, data.sigma, level, settings, reference=reference
+        )
+        say(f"inversion: {quantity} posterior")
+        spread = posterior(
+            terrain_operator,
+            data.sigma,
+            data.floor,
+            terrain_fit,
+            ground,
+            settings,
+            probe_cells=probe_cells,
+            check_cells=check_cells,
+        )
+        estimate = ground.to_grid(terrain_fit.model)
+        flat_estimate = ground.to_grid(flat_fit.model)
+        relative = terrain_kernel.relative_response(
+            settings.reference_clearance_m,
+            mu,
+            radius_m=radius,
+            calibration_height_m=settings.inversion_calibration_height_m,
+        )
+        before = _stage2_on(grids, quantity, frame) / float(relative)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            effect = np.where(flat_estimate > 0, estimate / flat_estimate, np.nan)
+            before_after = np.where(before > 0, estimate / before, np.nan)
+        full = {
+            "estimate": estimate,
+            "sigma": ground.to_grid(spread.sigma),
+            "resolution": ground.to_grid(spread.resolution),
+            "floor_sigma": ground.to_grid(spread.floor_sigma),
+            "flat_estimate": flat_estimate,
+            "terrain_effect": effect,
+            "before_after": before_after,
+        }
+        validation: dict = {}
+        if settings.inversion_folds >= 2:
+            say(f"inversion: {quantity} held-out folds")
+            folds = line_folds(
+                frame_rows.line_id.to_numpy(), settings.inversion_folds, settings.seed
+            )
+            held_terrain, settled_terrain = held_out(
+                terrain_operator,
+                data,
+                folds,
+                ground,
+                settings,
+                reference=reference,
+                beta=terrain_fit.beta,
+            )
+            held_flat, settled_flat = held_out(
+                flat_operator, data, folds, level, settings, reference=reference, beta=flat_fit.beta
+            )
+            kriged = (
+                kriging_held_out(data, quantity, folds, grids)
+                if compare_kriging
+                else np.full(len(data.observed), np.nan)
+            )
+            validation["folds"] = {
+                "folds": settings.inversion_folds,
+                "lines": int(frame_rows.line_id.nunique()),
+                "settled_fits": {"terrain": settled_terrain, "flat": settled_flat},
+                "kriging_compared": compare_kriging,
+            }
+            for block_id in sorted(frame_rows.block_id.dropna().unique()):
+                chosen = (frame_rows.block_id == block_id).to_numpy() & (
+                    np.isfinite(kriged) if compare_kriging else True
+                )
+                if chosen.sum() < 10:
+                    continue
+                entry: dict = {
+                    method: _scores(
+                        data.observed[chosen],
+                        predicted[chosen],
+                        data.sigma[chosen],
+                        data.counting[chosen],
+                    )
+                    for method, predicted in (
+                        ("terrain_inversion", held_terrain),
+                        ("flat_inversion", held_flat),
+                        *((("stage2_kriging", kriged),) if compare_kriging else ()),
+                    )
+                }
+                entry["passed"] = (
+                    bool(
+                        entry["terrain_inversion"]["rms_error"]
+                        <= entry["stage2_kriging"]["rms_error"]
+                    )
+                    if compare_kriging
+                    else None
+                )
+                validation.setdefault("blocks", {})[str(block_id)] = entry
+        spots = take_off_spots(records, quantity, settings, variance_floors)
+        spot_check = compare_spots(
+            spots,
+            ground,
+            estimate,
+            full["sigma"],
+            published,
+            attenuation[quantity].get("pad_to_surroundings"),
+        )
+        layers[quantity] = {
+            name: np.where(published, values, np.nan) for name, values in full.items()
+        }
+        relative_floor = np.median(data.floor / np.abs(data.observed))
+        quantities[quantity] = {
+            "inverted": True,
+            "unit": QUANTITIES[quantity][5],
+            "data": {
+                "records": len(data.observed),
+                "median_value_as_flown": float(np.median(data.observed)),
+                "median_relative_counting_sigma": float(
+                    np.median(data.counting / np.abs(data.observed))
+                ),
+                "median_relative_fit_sigma": float(np.median(data.sigma / np.abs(data.observed))),
+                "consecutive_excess": data.excess,
+                "median_relative_floor_sigma": float(relative_floor),
+                "laser_clearance_records": int(laser.sum()),
+                "footprint_clearance_fallback_records": int((~laser).sum()),
+            },
+            "attenuation_mu_per_m": mu,
+            "reference_model": reference,
+            "kernel": {
+                "terrain_nonzeros": int(matrix.nnz),
+                "flat_nonzeros": int(flat_matrix.nnz),
+                "hidden_share": terrain.hidden_share,
+                "facing_away_share": terrain.facing_away_share,
+                "median_row_sum": float(np.median(sums)),
+                "flat_relative_response_at_reference": float(relative),
+            },
+            "terrain_fit": terrain_fit.summary(),
+            "flat_fit": flat_fit.summary(),
+            "posterior": spread.report,
+            "medians_in_reach": {
+                name: float(np.nanmedian(values[published]))
+                if np.isfinite(values[published]).any()
+                else None
+                for name, values in full.items()
+            },
+            "terrain_effect": _terrain_effect_summary(effect, elevation, frame, published),
+            "before_after": {
+                "percentiles_5_50_95": [
+                    float(v) for v in np.nanpercentile(before_after[published], [5, 50, 95])
+                ]
+                if np.isfinite(before_after[published]).any()
+                else None,
+                "conversion": "the Stage 2 grid (levelled, at the reference clearance) divided by "
+                "the calibrated flat-ground kernel's response at that clearance relative to the "
+                f"calibration height ({float(relative):.3f}), sampled at each inversion cell from "
+                "the Stage 2 cell holding its centre",
+            },
+            "leave_lines_out": validation,
+            "take_off_spots": spot_check,
+            "seconds": time.perf_counter() - started,
+        }
+        if not kernel_report:
+            kernel_report = {
+                "detector_elevation": "terrain at the reading's position plus its laser clearance "
+                "(the footprint clearance where the laser had no valid range)",
+                "gnss_minus_detector_m": _gnss_check(frame_rows, z),
+            }
+        say(f"inversion: {quantity} done in {time.perf_counter() - started:.0f} s")
+    clock["total"] = time.perf_counter() - clock["start"]
+    report = {
+        "frame": {
+            "west": frame.west,
+            "north": frame.north,
+            "cell_m": frame.cell_m,
+            "columns": frame.columns,
+            "rows": frame.rows,
+            "epsg": epsg,
+            "model_cells": ground.cells,
+            "published_cells": int(published.sum()),
+        },
+        "kernel": {
+            "radius_m": radius,
+            "calibration_height_m": settings.inversion_calibration_height_m,
+            "subcell_rule": f"facets within {terrain_kernel._SUBCELL_FACTOR:g} cell widths of "
+            f"the detector averaged over up to {terrain_kernel._SUBCELL_MAX} x "
+            f"{terrain_kernel._SUBCELL_MAX} points",
+            "occlusion_tolerance_m": settings.inversion_occlusion_tolerance_m,
+            "flat_earth_height": "footprint clearance (laser clearance where it has none)",
+            **kernel_report,
+        },
+        "attenuation": attenuation,
+        "quantities": quantities,
+        "acceptance": acceptance(quantities),
+        "limitations": list(LIMITATIONS),
+        "seconds": clock,
+    }
+    return InversionResult(frame, layers, report, clock)
+
+
+LIMITATIONS = (
+    "Ground values are in the onboard calibration's units (a detector 80 cm above flat ground), "
+    "which are unverified for this unit: they are relative.",
+    "Gamma rays come from the top 30-50 cm, so the model is a surface; it says nothing of depth.",
+    "The terrain is the 30 m registered model: relief and gullies finer than it are not modelled, "
+    "and its errors under the detector move the modelled clearance.",
+    "The attenuation is an effective coefficient fitted on the climbs over the take-off pads, so "
+    "scattered photons are folded into it; spectral shape changes with height are not modelled.",
+    "Posterior sigma is linearised about the fit with the zero bound ignored and holds the random "
+    "counting error only: flight level errors and the shared counting floor are reported "
+    "separately, and the smoothing is what the resolution shows.",
+    "No background, cosmic or radon correction; eU is radon-uncorrected and context only.",
+)
+
+
+def acceptance(quantities: dict[str, dict]) -> dict:
+    """The acceptance results the inversion itself measures, per quantity."""
+
+    inverted = {name: entry for name, entry in quantities.items() if entry.get("inverted")}
+    return {
+        "synthetic_tests": "tests/test_radiometrics_inversion.py, run with the repository's "
+        "tests rather than by the operation",
+        "leave_lines_out_rule": "per block, the terrain inversion's RMS error on the held-out "
+        "flown readings is no larger than the Stage 2 kriging's on the same folds and readings, "
+        "both carried to the flown scale",
+        "leave_lines_out": {
+            name: {
+                block: record["passed"]
+                for block, record in entry.get("leave_lines_out", {}).get("blocks", {}).items()
+            }
+            for name, entry in inverted.items()
+        },
+        "take_off_spots_rule": _spot_rule(inverted),
+        "take_off_spots": {
+            name: entry.get("take_off_spots", {}).get("passed") for name, entry in inverted.items()
+        },
+    }
+
+
+def _spot_rule(inverted: dict[str, dict]) -> str | None:
+    for entry in inverted.values():
+        rule = entry.get("take_off_spots", {}).get("rule")
+        if rule:
+            return rule
+    return None
+
+
+def _gnss_check(frame_rows: pd.DataFrame, detector_z: np.ndarray) -> dict | None:
+    if "orthometric_height_m" not in frame_rows:
+        return None
+    difference = frame_rows.orthometric_height_m.to_numpy(dtype=float) - detector_z
+    finite = difference[np.isfinite(difference)]
+    if not finite.size:
+        return None
+    return {
+        "median": float(np.median(finite)),
+        "percentiles_5_95": [float(v) for v in np.percentile(finite, [5, 95])],
+        "basis": "receiver orthometric height less terrain plus laser; a diagnostic of the "
+        "terrain's level under the survey, not used",
+    }
