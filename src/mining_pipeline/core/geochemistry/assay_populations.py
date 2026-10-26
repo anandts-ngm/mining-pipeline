@@ -184,7 +184,7 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
         combine_certificates,
         read_sgs_certificate,
     )
-    from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import source_record
+    from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import read_table, source_record
 
     paths = [spec.resolve(path) for path in population.certificates]
     certificates = [read_sgs_certificate(path) for path in paths]
@@ -193,11 +193,11 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
     )
     declared = population.sample_register
     register_path = spec.resolve(declared.path)
-    register = _register(_table(register_path, declared), declared, epsg=spec.epsg)
+    register = _register(read_table(register_path, declared), declared, epsg=spec.epsg)
     certified: tuple[qc_controls.CertifiedValue, ...] = ()
     if spec.certified_values is not None:
         certified = qc_controls.certified_value_table(
-            _table(spec.resolve(spec.certified_values.path), spec.certified_values),
+            read_table(spec.resolve(spec.certified_values.path), spec.certified_values),
             code_prefix=spec.certified_code_prefix,
         )
     unknown = sorted(
@@ -352,18 +352,6 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
         "elements": _element_facts(primary[primary.kind.eq(_ROUTINE)], observations, set_aside),
     }
     return AssayPopulationData(population, observations, pairs, tables, facts)
-
-
-def _table(path: Path, source: TableSource) -> pd.DataFrame:
-    frame = (
-        pd.read_csv(path, header=source.header, encoding="utf-8-sig")
-        if path.suffix.lower() == ".csv"
-        else pd.read_excel(path, sheet_name=source.sheet, header=source.header)
-    )
-    missing = set(source.columns.values()) - set(frame.columns)
-    if missing:
-        raise ValueError(f"{path.name}: missing configured columns {sorted(missing)}")
-    return frame.rename(columns={v: k for k, v in source.columns.items()})
 
 
 def _text(value) -> str | None:

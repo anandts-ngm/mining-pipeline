@@ -243,7 +243,7 @@ def test_an_accepted_control_failure_is_reported_and_keeps_its_batch(tmp_path):
 
 def _team_workbook(tmp_path: Path, copper: np.ndarray, zinc: np.ndarray) -> Path:
     files = np.arange(1, STATIONS + 1)
-    positions = [_position(n) for n in files]
+    positions = [_position(int(n)) for n in files]
     located = pd.DataFrame(
         {
             "File #": files,

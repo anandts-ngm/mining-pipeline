@@ -55,8 +55,9 @@ def campaign_source_paths(spec: CampaignSpec, population_ids) -> list[Path]:
     return found
 
 
-def table(spec: CampaignSpec, source: TableSource) -> pd.DataFrame:
-    path = resolve(spec, source.path)
+def read_table(path: Path, source: TableSource) -> pd.DataFrame:
+    """The declared table at ``path``, its declared columns renamed to their keys."""
+
     frame = (
         pd.read_csv(path, header=source.header, encoding="utf-8-sig")
         if path.suffix.lower() == ".csv"
@@ -68,46 +69,20 @@ def table(spec: CampaignSpec, source: TableSource) -> pd.DataFrame:
     return frame.rename(columns={v: k for k, v in source.columns.items()})
 
 
+def table(spec: CampaignSpec, source: TableSource) -> pd.DataFrame:
+    return read_table(resolve(spec, source.path), source)
+
+
 def source_record(path: Path, **metadata) -> dict:
     return dict(path=str(path), sha256=sha256_of(path), bytes=path.stat().st_size, **metadata)
 
 
-def _bound(row, name, factor):
-    return float(row[name]) * factor if pd.notna(row.get(name)) else None
-
-
 def certificates(spec: CampaignSpec) -> tuple[qc_controls.CertifiedValue, ...]:
-    from mining_pipeline.core.geochemistry.units import ppm_per_unit
-
     if spec.certificates is None:
         return ()
-    frame = table(spec, spec.certificates)
-    records = []
-    for row in frame.to_dict("records"):
-        code = str(row["code"]).removeprefix(spec.certificate_code_prefix).strip().casefold()
-        factor = ppm_per_unit(str(row["unit"]).strip(), accepted={"ppm", "ppb", "%", "wt.%"})
-        if factor is None:
-            raise ValueError(f"unsupported certificate unit for {code}: {row['unit']!r}")
-        value = float(row["value"]) * factor
-        bound_flag = str(row.get("bounded", False)).strip().casefold()
-        if bound_flag not in {"true", "false", "0", "1", "0.0", "1.0"}:
-            raise ValueError(f"invalid certificate bound flag for {code}: {bound_flag}")
-        bounded = bound_flag in {"true", "1", "1.0"}
-        records.append(
-            qc_controls.CertifiedValue(
-                code=code,
-                element=str(row["element"]),
-                value_ppm=None if bounded else value,
-                upper_limit_ppm=value if bounded else None,
-                low_2sd_ppm=None if bounded else _bound(row, "low", factor),
-                high_2sd_ppm=None if bounded else _bound(row, "high", factor),
-                certificate=str(row.get("certificate", "")),
-            )
-        )
-    keys = [(r.code, r.element) for r in records]
-    if len(keys) != len(set(keys)):
-        raise ValueError("duplicate certificate element definitions")
-    return tuple(records)
+    return qc_controls.certified_value_table(
+        table(spec, spec.certificates), code_prefix=spec.certificate_code_prefix
+    )
 
 
 def _codes(spec: CampaignSpec, pop: Population) -> dict[str, str]:
