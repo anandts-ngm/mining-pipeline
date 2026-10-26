@@ -1,0 +1,338 @@
+{
+  "project": "Nergui Undur - Sant",
+  "epsg": 32649,
+  "seed": 20261026,
+  "hypothesis": "Sant is the 1984 Pb-Zn(-Ag) occurrence САНТ (Сант-ул, No. 18 of report F-3694), in Early Permian Gazar volcanic rock: andesite-dacite breccias, tuffs and tuff breccias with quartz-porphyry bodies, chloritised, silicified and pyritised. The 1984 report rated it very prospective: its geochemical zoning coefficients (2,760 / 1,945 / 920 against a balance of 300) place the present surface above the ore, so hidden Pb-Zn(-Ag) is expected from 100-150 m below it, and it recommended 400-500 m holes first. The three 1984 holes (DH-3694-48, -49 and -50, 57.6-72.4 m) stopped above that depth; their spectral analyses reach 0.3 % Pb, 0.1 % Zn, 0.08 % Cu and 0.2 % W. The question is where the 2026 IP, ground magnetics and soil assays put a persistent volume that 400-500 m holes at -60 to -90 degrees can test. Ag and Au were never analysed in the holes and stay unknown.",
+  "terrain": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Global Terrain Sources/2026-10-12/GEDTM30_v1.1/gedtm_rf_m_Nergui_licence_plus_5km_v1.1.tif",
+  "vertical_datum": "EGM2008 (GEDTM30 v1.1)",
+  "boundary": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/01_Boundary/01_Nergui_Undur_License/Nergui_undur.shp",
+  "equipment": "../equipment/bright_core.json",
+  "grid": {
+    "extent": {
+      "footprints": [
+        {"vector": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Subarea Boundaries/Sant Uul/SANT.shp", "basis": "The Sant subarea polygon (390 ha), which holds the three historical holes and every 2026 soil station but two that lie 2.2 m beyond its edge."},
+        {"ip_sections": "declared", "basis": "ST-L2 (geophysics.ip.basis). ST-L1, 375 m north, lies inside the subarea polygon in any case."},
+        {"vector": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/mag3d-sant-20261026/nergui_undur/sant/work/runs/nu-mag-3d-sant-20261026/phases/11/scientific/XV023099_Nergui_Undur_Phase11_Magnetic_Campaign_Data_v01.gpkg", "layer": "survey_coverage", "basis": "The walking magnetic survey GROUND-B01 of run nu-mag-3d-sant-20261026 (403 ha, 95 % inside the subarea polygon), whose models the magnetics source reads."}
+      ],
+      "buffer_m": 250.0,
+      "clip_to_boundary": true,
+      "basis": "The union of the subarea polygon, the IP line and the magnetic coverage, buffered 250 m (the magnetic tile buffer, as for Zuun) and clipped to the licence (534 ha). All three holes and all the evidence lie inside it. Ground inside the extent that a source does not reach stays uncommitted for that source."
+    },
+    "cell_m": 25.0,
+    "depth_m": 500.0,
+    "basis": "25 m cells are half the 50 m electrode spacing and match the 24.6 m core cells of the magnetic mesh. The grid reaches 500 m below the lowest ground, the depth of the 400-500 m holes the 1984 report recommends and below the 400 m magnetic mesh core, so a 600 m design at -60 degrees (520 m vertical) stays on the grid and the forecast 100-150 m top of the hidden Pb-Zn lies well inside it. Below the depths of investigation (magnetics about 100 m, the ST-L2 chargeability pair about 150-200 m) every geophysical source stays uncommitted, so the forecast depth is reached by the declared hypotheses of the grade model and the surface decay, not by data."
+  },
+  "holes": {
+    "historical": {
+      "register_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/Historical_F3694/NerguiUndur_F3694_Historical_Drilling_Register.xlsx",
+      "register_basis": "The canonical 34-hole register, as in the Zuun specifications; it holds DH-3694-48, -49 and -50 with their logs and spectral analyses.",
+      "hole_prefix": "DH-3694-",
+      "map_positions": [
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.4 Historical & Legacy Data/02. Georeferencing, Digitization & QA-QC/3694/Digitization/Sant historical drilling source package/location/Old_well.shp",
+          "id_column": "Name",
+          "depth_column": "Descript"
+        }
+      ],
+      "map_positions_basis": "All three Sant holes were found in the field, so no map position is used and none needs correcting: the GPS waypoints are both the positions and the fixes, and the summary records that no correction was fitted. The 1984 map symbols are not read. Their labels are duplicated (C-46 at 70 m is DH-3694-48, and C-50 is used for both DH-3694-49, 74 m, and DH-3694-50, 57.6 m, while another C-46 is Khargant's DH-3694-46), so 3694_fact_wells.shp read on its own would place DH-3694-46 at Sant and never place DH-3694-48 or -49. Matched by their depths, the symbols lie 32.6, 61.5 and 21.4 m from the waypoints (mean offset -36 m E, -2 m N, scattering 23 m E and 13 m N), which is the Sant sheet's georeference error, used as evidence for Khargant's map error. Register depths are used: DH-3694-49 is 72.4 m in the register (its last run 69.4-72.4 m, and its last sample ends there) against 74 m in the waypoint description and the 1984 summary; the 1.6 m difference holds no log or sample either way.",
+      "field_controls": [
+        {
+          "label": "2026-08-07 Sant GPS waypoints",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.4 Historical & Legacy Data/02. Georeferencing, Digitization & QA-QC/3694/Digitization/Sant historical drilling source package/location/Old_well.shp",
+          "name_column": "Name",
+          "name_pattern": "C-(\\d+)",
+          "accuracy_m": 5.0,
+          "basis": "Handheld GPS waypoints taken on 2026-08-07 at the three found collars (C-48, C-49, C-50 = DH-3694-48, -49, -50); the field notes describe the sulphide-oxidised collars and an NQ bit stub. All six local copies of the file are identical. The device records no precision; 5 m is taken for a handheld fix, which the independent 2026-09-10 placemark ODH50 (stated 2.5 m) supports by lying 4.9 m from the C-50 waypoint, and the waypoint heights lie within 1.2-1.9 m of the drone DEM."
+        }
+      ],
+      "correction_model": "translation",
+      "identification_sd_m": 5.0,
+      "elevation_sd_m": 3.0,
+      "deviation": {
+        "sd_azimuth_deg_per_100m": 3.0,
+        "sd_dip_deg_per_100m": 2.0,
+        "basis": "No downhole survey, azimuth or dip is recorded for any 1981-83 hole; each is taken as vertical with a random-walk spread of a few degrees per 100 m, carried as uncertainty."
+      },
+      "analyses": {
+        "composite_length_m": 4.0,
+        "minimum_coverage": 0.5,
+        "method_precedence": ["historical chemical", "historical spectral"],
+        "elements": {
+          "Cu": {
+            "unit": "%",
+            "columns": [
+              {"column": "cu_chem_pct", "method": "historical chemical", "method_weight": 0.75},
+              {"column": "cu_pct", "method": "historical spectral", "method_weight": 0.5}
+            ],
+            "basis": "Spectral Cu in all three holes (22-28 values); no chemical Cu is recorded, the column is declared as at Zuun."
+          },
+          "Pb": {
+            "unit": "%",
+            "columns": [{"column": "pb_pct", "method": "historical spectral", "method_weight": 0.5}],
+            "basis": "Spectral Pb in all three holes (21, 27 and 14 values). DH-3694-48 reads up to 0.30 % in the register where the 1984 text quotes 0.07 % for Sant's Pb; the register transcription is used and the difference is a limit of the evidence."
+          },
+          "Zn": {
+            "unit": "%",
+            "columns": [{"column": "zn_pct", "method": "historical spectral", "method_weight": 0.5}],
+            "basis": "Spectral Zn in all three holes (21, 27 and 25 values), up to 0.10 %."
+          }
+        },
+        "elements_basis": "Pb and Zn are the occurrence's metals and Cu the owner's agreed one. W (DH-3694-50: 26 values to 0.20 % at 38.9-40.9 m; DH-3694-48: 3 values) is not read: no follow-up level has been agreed for it and it is not the 1984 hypothesis; it is recorded in the register. No hole was analysed for Mo, Ag or Au; DH-3694-49's Ba column is not transcribed.",
+        "verification_tiers": {
+          "default": 0.85,
+          "checked_tokens": ["ЭХ ЗУРАГТАЙ ТУЛГ", "баталгаажуулав", "2 удаа шалгаж"],
+          "withheld_tokens": ["чанар муутай", "уншиж чадаагүй", "интерполяц"],
+          "notes": [
+            {"tokens": ["БАГА ИТГЭЛЦЭЛТЭЙ"], "factor": 0.4},
+            {"tokens": ["дунд зэргийн итгэлцэлтэй", "тулгахыг зөвлөж"], "factor": 0.7}
+          ],
+          "basis": "Register QA notes, as in the Zuun specifications (the same register transcription)."
+        }
+      }
+    },
+    "recent": []
+  },
+  "geology": {
+    "model_prefix": "Sant",
+    "map": [
+      {
+        "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/03_Geology/06_Sant_Geology_Integrated_20260811/Sant_Geology_Integrated_20260811.gpkg",
+        "layer": "geologic_units",
+        "code_column": "index",
+        "name_column": "lithology",
+        "age_tokens": [["Q", "Quaternary"], ["P₁", "Early Permian"]],
+        "minimum_unit_area_ha": 5.0,
+        "support_buffer_m": 250.0,
+        "support_basis": "The map covers the subarea polygon (670,992-673,366 E, 5,444,905-5,446,883 N); farther than 250 m (ten cells) from any polygon of either map the model only extrapolates and the rock class is unknown.",
+        "minimum_unit_basis": "At 50 m model cells a unit needs about 20 cell columns (5 ha) to shape the model; each of this map's three units covers far more in total.",
+        "source_basis": "The Sant 1:10,000 geology digitised from the 1984 map (14 polygons, integrated 2026-08-11), the most detailed polygon map of Sant. It draws only Early Permian Gazar volcanic rock (P₁gd, 152 ha) under Quaternary cover (Q₁ and Q₂, 238 ha). Its five fault traces have no dips and its twelve dip symbols no type, and the drill calculation reads neither."
+      },
+      {
+        "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/03_Geology/03_Digitized_Geology/Nergui_undur_2026.gpkg",
+        "layer": "Nergui_undur_geology",
+        "code_column": "utga_code",
+        "name_column": "lithology_description",
+        "age_tokens": [["Q₄", "Quaternary"], ["K₁dz", "Early Cretaceous"], ["J₃-K₁cc", "Late Jurassic - Early Cretaceous"], ["γπJ", "Jurassic"], ["γT", "Triassic"], ["γP", "Permian"], ["P₁gd", "Early Permian"], ["D₂", "Middle Devonian"]],
+        "minimum_unit_area_ha": 5.0,
+        "support_buffer_m": 250.0,
+        "source_basis": "Register input 13, the licence 1:50,000 geology, fills the ground beyond the Sant map (48 % of the grid's box) and the model's margin. Within 500 m of the subarea it draws the same two units, P₁gd and Q₄, so it adds no older unit under the Sant map's ground there (see the open item on map sources and the basement)."
+      }
+    ],
+    "classes": [
+      {"name": "cover", "tokens": ["почв", "отложен", "дресв", "щебен", "щебн", "песок", "песк", "супес", "суглин", "развал", "элюви", "делюви"], "exclude": ["выветрел", "разлом", "дроблен"], "map_codes": ["Q"]},
+      {"name": "minor_intrusive", "tokens": ["диорит", "габбро", "диабаз"], "exclude": ["гранодиорит", "разлом"]},
+      {"name": "granitoid", "tokens": ["гранодиорит", "гранит"], "exclude": ["разлом"], "map_codes": ["γ"]},
+      {"name": "volcanic", "tokens": ["липарит", "риолит", "дацит", "андезит", "туф", "лав", "брекчи", "порфир", "вулканит"], "exclude": ["разлом"], "map_codes": ["P₁gd", "J₃-K₁cc"]},
+      {"name": "sedimentary", "tokens": ["сланц", "песчаник", "алевролит", "известняк", "конгломерат", "мергел"], "map_codes": ["D₂", "K₁dz"]}
+    ],
+    "classes_basis": "Tokens are the words the Sant logs use (area_hole_lithology.csv of the 2026-10-26 check). Cover: soil with rubble of tuff breccia or quartz porphyry and eluvial debris of tuff-dacite ('Элювиальный развал'). Volcanic: andesite-dacite breccias, tuffs and tuff breccias, rhyolite, quartz porphyry (the Gazar formation's subvolcanic bodies, which its legend names) and 'volcanics of intermediate composition'. Minor intrusive: the diorite porphyrite at the bottom of DH-3694-50 (49.0-57.6 m), unmapped. The crush-zone clay of DH-3694-48 (18.3-19.3 m, 'латеритоподобная глина') names no rock and stays unclassified. Granitoid and sedimentary carry the licence map's other units should they enter the model's margin.",
+    "model_settings": {
+      "cell_m": 50.0,
+      "margin_m": 1000.0,
+      "depth_m": 600.0,
+      "scenario_sampling": "joint",
+      "scenario_samples": 64,
+      "scenario_seed": 20261026,
+      "contact_position_sd_m": 10.0,
+      "basis": "The Sant map is a 1:10,000 digitisation, so 0.5 mm is 5 m; 10 m allows for the 1984 survey and the georeference, as for the Zuun master map. The margin is 1,000 m, not 500 m: a geological model needs two bedrock units with a surface, and with a 500 m margin only P₁gd keeps one (the licence map's K₁dz, Early Cretaceous Zuunbayan sediments, has 2 contact points in that block, under the 4 a surface needs), so the geology stage could not build a model. At 1,000 m K₁dz keeps 9 contact points and is modelled in the margin, outside the grid's box, while P₁gd stays the oldest unit and so the basement under the whole grid, as both maps draw it. At 1,500 m the licence map's D₂ would enter and become an older basement under Sant, which no map or log there shows (checked 2026-10-26, geology_units_check.py). Dip, unconformity, reach, cover and order priors are the model's declared ranges, sampled jointly (Latin hypercube)."
+    },
+    "logged_contacts": {
+      "minimum_interval_m": 10.0,
+      "maximum_gap_m": 10.0,
+      "ignore_classes": ["cover"],
+      "nugget": 1e-05,
+      "basis": "Every logged change between mapped rock families is a point on the younger unit's surface. The logs name one mapped bedrock family (volcanic), so they place no contact between mapped units; the cover is a thickness layer pinned separately."
+    },
+    "host_classes": ["volcanic"],
+    "host_contact_distance_m": 200.0,
+    "likelihood": {
+      "sample_step_m": 5.0,
+      "correlation_length_m": 10.0,
+      "historical_error_rate": 0.2,
+      "recent_error_rate": 0.1,
+      "position_draws": 64,
+      "minimum_ess_fraction": 0.25,
+      "basis": "As in the Zuun specifications."
+    }
+  },
+  "surface": {
+    "populations": {
+      "sant_sgs": {
+        "assay_spec": "../assays/nergui_undur.json",
+        "input_root": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
+        "population": "sant"
+      }
+    },
+    "elements": {
+      "Pb": {"population": "sant_sgs", "basis": "SGS four-acid ICP Pb (IC40M/IC40A), 190 routine stations over the whole subarea, every one detected; Pb passed in the three batches that hold a CRD-B (OREAS 502d by composition, UB125476-78), and UB125479's is judged by no control. On the 2026-10-26 test grid the fence is 157 ppm with 17 stations above it, the indicator variogram reaches 732 m and the leave-one-out Brier score (0.073) beats the constant share (0.081), supporting 68 % of the columns. The Bruker pXRF is split between two calibrations 3-5 times apart that must not be pooled, GeoMining north of about 5,446,150 N and GeoExploration mostly south of it, so either covers only part of the grid; the laboratory population is one calibration over all of it."},
+      "Zn": {"population": "sant_sgs", "basis": "SGS Zn, 190 stations, every one detected, controls passed as for Pb. Fence 143 ppm with 21 stations above it; variogram range 594 m; Brier 0.086 against 0.098; 61 % of the columns supported. The Bruker populations are split as for Pb."},
+      "Cu": {"population": "sant_sgs", "basis": "SGS Cu, 190 stations, every one detected; Cu passed in all four batches. Fence 29 ppm with 14 stations above it; variogram range 463 m; Brier 0.056 against 0.068; 59 % of the columns supported. The Bruker GeoExploration Cu leaves 51 of its 204 results below an unrecorded limit and reaches a fitted range of 4.4 km; the GeoMining Cu has no skill."}
+    },
+    "minimum_detections": 30,
+    "pairs_per_bin": 11,
+    "lag_m": 50.0,
+    "max_distance_m": 1500.0,
+    "variogram": "spherical",
+    "support_relative_variance": 0.9,
+    "basis": "One soil survey, one surface source: each column takes the strongest of its elements' exceedance probabilities. Pb, Zn and Cu come from the SGS assays. The laboratory samples were chosen by priority (23 HIGH and 163 MEDIUM stations of the 381-station grid), so the fences are drawn from a population weighted towards anomalies and are higher than a regional background would give; the pXRF covers the whole 100 m grid but in two calibrations that cannot be pooled, so accuracy and one calibration outweigh coverage here. Mo is not read: SGS has one Mo result above its 1.5 ppm fence (NU26-198-SS, 2.02 ppm), which falls below it once the +0.2 ppm offset the OREAS 21f blanks show is removed, so it is not robust; Sant is a Pb-Zn target in any case. As (9 above its 13 ppm fence) is not read: it is a pathfinder, not a metal of the hypothesis, and no basis for its weight beside Pb and Zn has been set. Bruker Mo, Ag, Sn and Sb are artefacts and are never read. Further laboratory elements are added as entries of 'elements' naming sant_sgs, with their basis."
+  },
+  "geophysics": {
+    "ip": {
+      "section_models": [
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-st-l2-20261026/nergui_undur/sant/work/runs/sant-ip-st-l2-20261026/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet"
+      ],
+      "lateral_support_m": 50.0,
+      "doi_threshold": 0.4,
+      "member_doi": "base_judged_ip",
+      "member_doi_basis": "Every member is judged by the base model's chargeability reference-pair DOI (doi_ip_index), as in both Zuun specifications. On ST-L2 the chargeability pair is usable (both fits at NRMS 1.03-1.04) and constrains 0.40 / 0.29 / 0.15 / 0.08 of the core at 0-50 / 50-100 / 100-150 / 150-200 m; the conductivity pair is refused (no trade-off brought the converged smooth fit to the target), so its DC index is the sensitivity DOI, which calls 0.97 / 0.93 / 0.89 / 0.70 constrained. A pole-pole line with separations up to 500 m sees to about 175 m (Edwards 1977), which the chargeability pair approaches and the sensitivity DOI overstates. The variants show the answer under the members' own sensitivity DOI and under both indices.",
+      "basis": "A 2.5-D section speaks for the ground beneath its own line: cells within one electrode spacing (50 m) of it. ST-L2 (run sant-ip-st-l2-20261026, 2,385 m along about 5,445,900 N, over DH-3694-50) is inverted under the licence IP standard (pole-pole, 50 m electrodes, separations to 500 m, Huber misfit, 1 mV minimum primary, reference pairs converged at the target, sensitivity DOI, nine-member ensemble); both base fits reach their target (Huber NRMS DC 0.90, IP 1.00) and all nine members are accepted. Chargeability P50 7.6 mV/V, P90 13.2, at most 22.8. ST-L1 (run sant-ip-st-l1-20261026, 375 m north along 5,446,270 N, over DH-3694-48 and -49) is not used: its run records it diagnostic only. Its DC fit stopped at the 40-iteration limit (Huber NRMS 1.74), both reference pairs are refused (the DC pair's ratio at the mesh bottom is 0.08, and the chargeability pair needs the DC fit), so its only DOI is a sensitivity index that calls 66 % of the core constrained even at 250-300 m, and one of its nine members reaches its fit. The section reader does not read a run's decision flag (open item), so the line is left out here; the variant ip_with_st_l1 shows what it would add. A cell whose chargeability index exceeds 0.4 gives no support."
+    },
+    "magnetics": {
+      "models": [
+        {"pattern": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/mag3d-sant-20261026/nergui_undur/sant/work/runs/nu-mag-3d-sant-20261026/phases/11/scientific/inversion/*/*_Scalar_Susceptibility_Model_v01.vtu", "quantity": "susceptibility_si", "kind": "scalar", "sensitivity_field": "sensitivity"},
+        {"pattern": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/mag3d-sant-20261026/nergui_undur/sant/work/runs/nu-mag-3d-sant-20261026/phases/11/scientific/inversion/*/*_MVI_Sparse_Spherical_Model_v01.vtu", "quantity": "magnetization_amplitude_si", "kind": "mvi", "sensitivity_field": "sensitivity"}
+      ],
+      "maximum_depth_m": 400.0,
+      "doi_threshold": 0.2,
+      "sensitivity_percentile": 25.0,
+      "basis": "The models-only run nu-mag-3d-sant-20261026: one scope, the walking GSM-19W survey GROUND-B01 (39 lines, 403 ha), on a mesh with 24.6 m core cells to 400 m (maximum_depth_m). The scalar model fits at NRMS 1.00 and the MVI model at 0.99, with reading uncertainties of 2.0-7.7 nT. All nine scalar and all nine MVI members reach their fit. Members are judged by the sensitivity DOI (log-percent cut at 37.5 %, threshold 0.2), which a linear inversion shares with every member; the run's DOI depth is 98 m. Under the survey's coverage the data constrain 99 % of the top 50 m, 67 % of 50-100 m, 1.5 % of 100-150 m and nothing deeper (scalar; MVI 100, 64, 1 and 0 %), so magnetics says nothing at the forecast 100-150 m. Cells below the 25th percentile of the sensitivity are also left unsupported. Scalar and MVI members are one magnetics source."
+    }
+  },
+  "grade_model": {
+    "sources": ["historical analysis"],
+    "elements": {
+      "Pb": {"cutoffs": [0.1, 0.5, 1.0], "target_cutoff": 0.1},
+      "Zn": {"cutoffs": [0.1, 0.5, 1.0], "target_cutoff": 0.1},
+      "Cu": {"cutoffs": [0.1, 0.3], "target_cutoff": 0.1}
+    },
+    "declustering_cell_m": 50.0,
+    "minimum_data": 10,
+    "informed_relative_variance": 0.75,
+    "informed_basis": "As in the Zuun specifications: a point counts as informed only where the composites explain at least a quarter of the variance of a composite drilled there; elsewhere it carries no grade and no belief either way. With three holes 75-620 m apart, the model is informed only beside them.",
+    "anisotropy": {
+      "dip_azimuth_deg": 0.0,
+      "dip_deg": 90.0,
+      "pitch_deg": 90.0,
+      "ranges_m": [200.0, 200.0, 200.0],
+      "basis": "No attitude of the mineralisation is measured at Sant: no trench was ever dug, the holes are vertical and unoriented, and the map's twelve dip symbols carry no type. The ranges are therefore equal, so no direction of continuity is asserted; the vertical east-west plane only orients the axes down the holes, along the east-west profiles ПР4 (DH-3694-48 and -49, 75 m apart) and across them. The declared 200 m is the down-hole Cu range measured on the Zuun holes; an axis with enough pairs is fitted."
+    },
+    "variogram": {
+      "kind": "spherical",
+      "fit": true,
+      "nugget": 0.35,
+      "tolerance_deg": 22.5,
+      "lags_m": [20.0, 50.0, 50.0],
+      "max_distances_m": [400.0, 600.0, 600.0],
+      "minimum_pairs": 30,
+      "minimum_lags": 3,
+      "basis": "Ranges are fitted along each axis that has at least 3 lags of 30 pairs, declared elsewhere. The holes are 57.6-72.4 m deep, so the down-hole axis has few lags. The 0.35 nugget is used only when no axis can be fitted; it is the short-lag semivariance of Cu scores measured on the Zuun holes."
+    },
+    "interval_probability": 0.5,
+    "basis": "Pb, Zn and Cu are kriged from the historical spectral analyses. Cu takes the owner's agreed cutoffs (0.1 and 0.3 %, follow-up 0.1 %). No Pb or Zn level has been agreed: 0.1 % is declared provisionally as the follow-up level of each, the concentration at which a copper interval is followed up, 6-7 times the Sant soil fences (157 ppm Pb, 143 ppm Zn), with 0.5 and 1 % as higher cutoffs because the 1984 forecast counted ore at Zn+Pb 0.5 % and 1 %. The owner should confirm or replace them; the variant pb_zn_follow_up_0.5 shows the programme at 0.5 %."
+  },
+  "targets": {
+    "realisations": 512,
+    "belief_threshold": 0.5,
+    "persistence_threshold": 0.5,
+    "persistence_sensitivity": [0.3, 0.7],
+    "minimum_cells": 8,
+    "calibration": {
+      "outcome_sources": ["historical analysis"],
+      "outcome_favour": 0.5,
+      "position_draws": 16,
+      "basis": "A source that declares fit_prior_count has its reliability measured on the historical 4 m composites of the three holes, Beta-shrunk towards the declared value with fit_prior_count composites of weight; every hold-out fold refits from the holes it keeps. The holes stop at 57.6-72.4 m, above the forecast depth, so the fits measure how the sources read the supra-ore section only."
+    },
+    "sources": {
+      "geology": {"reliability": 0.0, "absence_reliability": 0.0, "basis": "Neutral: the map and every log name one bedrock family (Gazar volcanic rock), so rock type cannot discriminate here. The geology ensemble still predicts the cover and the rock sequence along each hole."},
+      "ip": {"reliability": 0.6, "fit_prior_count": 20, "threshold_percentiles": [85.0, 90.0, 95.0], "width_fraction": 0.25, "basis": "As at Zuun: chargeability is the most direct sulphide proxy, but graphite, clay and barren pyrite give the same response, and the Sant volcanic rock is pyritised throughout the logs; the declared 0.6 is a judgement refitted on the drilled composites ST-L2 reaches (DH-3694-50)."},
+      "magnetics": {
+        "reliability": 0.4,
+        "fit_prior_count": 20,
+        "threshold_percentiles": [85.0, 90.0, 95.0],
+        "width_fraction": 0.25,
+        "hypothesis_prior": {"direct": 0.5, "halo": 0.5},
+        "halo": {"high_percentile": 95.0, "low_percentile": 50.0, "distance_m": 150.0},
+        "basis": "As at Zuun: a magnetite-bearing core and a magnetite-destroyed halo are opposite readings of the same field, carried with equal prior weight; the logs record hematite and limonite after pyrite but no magnetite either way."
+      },
+      "surface": {"reliability": 0.4, "fit_prior_count": 20, "decay_lengths_m": [0.0, 100.0, 250.0], "basis": "Soil Pb, Zn and Cu. Whether a surface anomaly reflects mineralisation at depth is itself uncertain, so it is carried down its column with no, short and long decay as competing assumptions; the 250 m decay is the one that reaches the forecast 100-150 m top of the hidden ore with most of its strength."},
+      "downhole": {
+        "elements": {
+          "Pb": {"threshold": 0.1, "width_log10": 0.25},
+          "Zn": {"threshold": 0.1, "width_log10": 0.25},
+          "Cu": {"threshold": 0.1, "width_log10": 0.25}
+        },
+        "groups": {},
+        "basis": "The follow-up levels: Cu 0.1 % (owner-agreed) and Pb and Zn 0.1 % (provisional, grade_model.basis); each interval takes the strongest of its metals. They define which composites count as mineralised for calibration and the hold-out. The drilled analyses enter the targets only through the grade model, so there are no downhole groups."
+      },
+      "grade_model": {"reliability": 0.6, "fit_prior_count": 20, "basis": "As at Zuun: kriged drilled grades are the most direct evidence, but their continuity rests on declared ranges, so 0.6; refitted on support kriged without each interval's own hole."}
+    }
+  },
+  "designs": {
+    "search": {
+      "core_size": "HQ",
+      "collar_spacing_m": 25.0,
+      "azimuth_step_deg": 10.0,
+      "inclinations_deg": [60, 65, 70, 75, 80, 85, 90],
+      "step_m": 2.5,
+      "bin_m": 10.0,
+      "tail_m": 30.0,
+      "minimum_length_m": 60.0,
+      "maximum_length_m": 600.0,
+      "maximum_terrain_slope_deg": 15.0,
+      "minimum_separation_m": 50.0,
+      "screen_paths": 400,
+      "minimum_target_m": 10.0,
+      "logging_error": 0.1,
+      "information_samples": 256,
+      "information_weights": [0.0, 0.5, 1.0, 2.0],
+      "length_weights": [0.5, 1.0, 2.0],
+      "reference_target_m": 50.0,
+      "reference_length_m": 300.0,
+      "top_k": 3,
+      "initial_holes": 3,
+      "reserve_holes": 3,
+      "region_dilation_cells": 1,
+      "deviation_draws": 64,
+      "sd_azimuth_deg_per_100m": 2.0,
+      "sd_dip_deg_per_100m": 1.0,
+      "setout_sd_m": 2.0,
+      "hole_id_prefix": "STDH",
+      "basis": "Rig: Bright Core C1300/C1800G, HQ; the 2026 plan (ХАТ v5) names these rigs for 2-3 conditional Sant holes of 400-450 m. The shallowest inclination the drill supervisor and drillers accept is -60 degrees (confirmed 2026-10-21), so designs range -60 to -90 degrees, as in both Zuun specifications, up to 600 m long. Collars on slopes of at most 15 degrees over 25 m, 50 m from any existing hole and inside the licence. Core is logged in 10 m bins with a 10 % misread rate. The trade-offs between target metres, information and metres drilled are swept. No crossing weights, because no structural plane is measured (grade_model.anisotropy.basis) and the planes of a region drawn from the east-west IP line would mostly be the line itself; the crossing angle is still reported. Holes are numbered STDH."
+    },
+    "minimum_target_depth_m": 30.0,
+    "designs_per_region": 60,
+    "context_holes": []
+  },
+  "holdout": {
+    "blind_holes": [],
+    "realisations": 256,
+    "fold_realisations": 128,
+    "bin_m": 10.0,
+    "position_draws": 16,
+    "workers": 4,
+    "bootstrap_draws": 2000,
+    "basis": "No 2026 hole has been drilled at Sant, so there is no blind hole. Each historical hole's analyses are withheld in turn and the rest of the evidence is asked to rank its intervals at the follow-up level above its others. With three holes the intervals are wide. Four folds run side by side, each with its own generator."
+  },
+  "sensitivity": {
+    "variants": [
+      {"name": "belief_cutoff_0.3", "overrides": {"targets.belief_threshold": 0.3}, "basis": "With reliabilities read as frequencies, a 0.5 cutoff asks for ground where half of comparable drilled intervals were mineralised; 0.3 shows which volumes appear when less is asked."},
+      {"name": "declared_reliabilities", "overrides": {"targets.sources.ip.fit_prior_count": null, "targets.sources.magnetics.fit_prior_count": null, "targets.sources.surface.fit_prior_count": null, "targets.sources.grade_model.fit_prior_count": null}, "basis": "Every source at its declared reliability, nothing fitted: the three holes test only the supra-ore section the 1984 forecast describes."},
+      {"name": "pb_zn_follow_up_0.5", "overrides": {"targets.sources.downhole.elements.Pb.threshold": 0.5, "targets.sources.downhole.elements.Zn.threshold": 0.5, "grade_model.elements.Pb.target_cutoff": 0.5, "grade_model.elements.Zn.target_cutoff": 0.5}, "basis": "Pb and Zn followed up at 0.5 % instead of the provisional 0.1 % (grade_model.basis), the 1984 ore level of Zn+Pb, to show how much of the programme rests on that choice."},
+      {"name": "grade_lateral_100m", "overrides": {"grade_model.anisotropy.ranges_m": [200.0, 100.0, 100.0]}, "basis": "Grades that continue 100 m sideways instead of 200 m, where the axes between holes cannot be fitted."},
+      {"name": "ip_with_st_l1", "overrides": {"geophysics.ip.section_models": ["C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-st-l2-20261026/nergui_undur/sant/work/runs/sant-ip-st-l2-20261026/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet", "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-st-l1-20261026/nergui_undur/sant/work/runs/sant-ip-st-l1-20261026/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet"]}, "basis": "ST-L1 added, although its run records it diagnostic only (geophysics.ip.basis): one accepted member, judged by a sensitivity DOI. It passes over DH-3694-48 and -49, so this shows what the line over the two northern holes would change if it were trusted."},
+      {"name": "ip_member_sensitivity_doi", "overrides": {"geophysics.ip.member_doi": "member_sensitivity"}, "basis": "Every IP member judged by its own sensitivity DOI, the pipeline default (geophysics.ip.member_doi_basis)."},
+      {"name": "ip_base_judged_doi", "overrides": {"geophysics.ip.member_doi": "base_judged"}, "basis": "Every IP member judged by both the chargeability index and the DC index, which on ST-L2 is the sensitivity DOI (geophysics.ip.member_doi_basis)."}
+    ],
+    "basis": "Each variant changes one declared choice, rebuilds the targets and the programme, and repeats the hold-out on the same withheld intervals, paired with the base run."
+  },
+  "limits": [
+    "The three historical holes stand at 2026 handheld GPS fixes (5 m) combined with the 5 m site identification; no map position is used.",
+    "The holes stop at 57.6-72.4 m, above the 100-150 m the 1984 forecast puts the hidden Pb-Zn, and every geophysical source is blind below about 100 m (magnetics) and 150-200 m (ST-L2's chargeability): ground at the forecast depth is reached only by the grade model's declared ranges and the surface decay assumptions.",
+    "No Pb or Zn follow-up level has been agreed; 0.1 % is provisional (grade_model.basis).",
+    "No hole has a downhole survey; every trajectory is a random-walk distribution about vertical.",
+    "ST-L1 is not used (diagnostic only); only ST-L2 speaks for IP.",
+    "No structural source: the crush zones of DH-3694-48 (18.3-19.3 m) and DH-3694-50 (10.5-33.3 and 36.9-40.9 m) cut unoriented core, no trench or pit was ever dug at Sant, and the map's five fault traces carry no dips; the structural source has no attitude population here.",
+    "The Sant SGS samples were chosen by priority, so the soil fences are drawn from an anomaly-weighted population.",
+    "Mo, Ag and Au were never analysed in the holes; their absence is not absence of metal."
+  ]
+}
