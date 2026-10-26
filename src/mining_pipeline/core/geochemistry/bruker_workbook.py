@@ -123,7 +123,10 @@ def read_bruker_workbook(
     ]
     position = {key: index for index, key in enumerate(keys)}
     if len(position) != len(keys):
-        repeated = sorted({key for key in keys if keys.count(key) > 1})[:3]
+        repeated = sorted(
+            {key for key in keys if keys.count(key) > 1},
+            key=lambda key: (key[0], key[1] is not None, key[1] or ""),
+        )[:3]
         raise PXRFError(
             f"sheet {measurement_sheet!r} of {path.name} names one reading more than once: "
             f"{repeated}"

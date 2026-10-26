@@ -23,7 +23,6 @@ from mining_pipeline.core.geochemistry.pxrf_campaign import (
     load_spec,
     process_campaign,
 )
-from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import resolve
 from mining_pipeline.core.geology import field_mapping
 from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.core.spatial import vector_io
@@ -80,12 +79,12 @@ def pxrf_campaign_inputs(config) -> list[Path]:
         return []
     selected = {config._resolve(config.paths.phase06_pxrf_campaign)}
     for population in spec.populations:
-        selected.update(resolve(spec, source.path) for source in population.sources)
+        selected.update(spec.resolve(source.path) for source in population.sources)
         for table in (population.control_register, population.reference_samples):
             if table is not None:
-                selected.add(resolve(spec, table.path))
+                selected.add(spec.resolve(table.path))
     if spec.certificates is not None:
-        selected.add(resolve(spec, spec.certificates.path))
+        selected.add(spec.resolve(spec.certificates.path))
     return sorted(selected)
 
 

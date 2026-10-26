@@ -11,7 +11,6 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import (
     PopulationReadings,
     certificates,
     read_population,
-    resolve,
     source_record,
     table,
 )
@@ -302,7 +301,7 @@ def process_campaign(spec: CampaignSpec) -> CampaignData:
                     raise ValueError(f"reference concentrations disagree: {pop.spec.id}/{field}")
             provenance["sources"].append(
                 source_record(
-                    resolve(spec, pop.spec.reference_samples.path),
+                    spec.resolve(pop.spec.reference_samples.path),
                     role="unit_reference",
                     matched_samples=len(joined),
                     fields=fields,
@@ -333,7 +332,7 @@ def process_campaign(spec: CampaignSpec) -> CampaignData:
         }
     if spec.certificates:
         provenance["sources"].append(
-            source_record(resolve(spec, spec.certificates.path), role="certificates")
+            source_record(spec.resolve(spec.certificates.path), role="certificates")
         )
     combined = {name: pd.concat(frames, ignore_index=True) for name, frames in tables.items()}
     return CampaignData(spec=spec, populations=populations, provenance=provenance, **combined)

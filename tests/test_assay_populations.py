@@ -14,8 +14,10 @@ from mining_pipeline.core.geochemistry.assay_populations import (
 )
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
     CampaignSpec,
+    Contract,
     Population,
     Source,
+    load_spec,
 )
 from mining_pipeline.core.geochemistry.surface_indicators import (
     SurfaceSpec,
@@ -32,6 +34,7 @@ ANALYTES = [
     ("Au", "FAE303", "1", "10000", "PPB"),
     ("Au(R)", "FAE303", "1", "10000", "PPB"),
 ]
+ORE_GRADE = ("Cu", "ICP90A", "10", "100000", "PPM")
 KRIGING = {
     "minimum_detections": 10,
     "pairs_per_bin": 11,
@@ -50,7 +53,9 @@ def _background(seed: int, centre: float) -> np.ndarray:
     return np.round(np.random.default_rng(seed).lognormal(np.log(centre), 0.3, STATIONS), 2)
 
 
-def _certificate(path: Path, job: str, rows: list[tuple[str, list[str]]]) -> None:
+def _certificate(
+    path: Path, job: str, rows: list[tuple[str, list[str]]], analytes=tuple(ANALYTES)
+) -> None:
     def line(label, values):
         return ",".join([f'"{label}"', *(f'"{value}"' for value in values)])
 
@@ -58,11 +63,11 @@ def _certificate(path: Path, job: str, rows: list[tuple[str, list[str]]]) -> Non
         f'"{job}      3              42"',
         "Received 01-Aug-26,",
         "Reported 05-Aug-26,",
-        line("999", [a[0] for a in ANALYTES]),
-        line("METHOD", [a[1] for a in ANALYTES]),
-        line("LDETECTION", [a[2] for a in ANALYTES]),
-        line("UDETECTION", [a[3] for a in ANALYTES]),
-        line("UNITS", [a[4] for a in ANALYTES]),
+        line("999", [a[0] for a in analytes]),
+        line("METHOD", [a[1] for a in analytes]),
+        line("LDETECTION", [a[2] for a in analytes]),
+        line("UDETECTION", [a[3] for a in analytes]),
+        line("UNITS", [a[4] for a in analytes]),
         *(",".join([f'"{sample}"', *values]) for sample, values in rows),
     ]
     path.write_text("\n".join(lines) + "\n", encoding="cp1252")
@@ -77,9 +82,20 @@ def _molybdenum() -> list[str]:
 
 
 def _laboratory(
-    tmp_path: Path, *, cu=None, mo=None, crm_copper="1000", blank=None, accepted=None
+    tmp_path: Path,
+    *,
+    cu=None,
+    mo=None,
+    crm_copper="1000",
+    blank=None,
+    accepted=None,
+    ore_grade=None,
 ) -> Path:
-    """Two SGS batches of 30 soil samples each, with their controls, register and certificates."""
+    """Two SGS batches of 30 soil samples each, with their controls, register and certificates.
+
+    ``ore_grade`` adds a second copper method to both certificates, which reads only the
+    laboratory ids it names, with the value given.
+    """
 
     tmp_path.mkdir(parents=True, exist_ok=True)
     cu = _background(1, 10.0) if cu is None else cu
@@ -103,8 +119,13 @@ def _laboratory(
         ("D31-SS", [soil[31][0], soil[31][1], soil[31][2], "-", "-"]),
         ("X1-SS", ["11", "1.1", "41", "-", "-"]),
     ]
-    _certificate(tmp_path / "UB000001.CSV", "UB000001", first)
-    _certificate(tmp_path / "UB000002.CSV", "UB000002", second)
+    analytes = tuple(ANALYTES)
+    if ore_grade is not None:
+        analytes += (ORE_GRADE,)
+        first = [(label, [*values, ore_grade.get(label, "-")]) for label, values in first]
+        second = [(label, [*values, ore_grade.get(label, "-")]) for label, values in second]
+    _certificate(tmp_path / "UB000001.CSV", "UB000001", first, analytes)
+    _certificate(tmp_path / "UB000002.CSV", "UB000002", second, analytes)
 
     rows = []
     for number in range(1, STATIONS + 1):
@@ -233,7 +254,9 @@ def test_a_failing_control_sets_its_batch_aside_for_that_element_only(tmp_path):
     aside = data.tables["Set_Aside"]
     reasons = aside[aside.element == "Cu"].reason
     assert len(reasons) == 30
-    assert reasons.str.contains("batch UB000001 fails QC for Cu: C1 \\(999x\\) read 1200").all()
+    assert reasons.str.contains(
+        "batch UB000001 fails QC for Cu by IC40A: C1 \\(999x\\) read 1200"
+    ).all()
 
 
 def test_a_reference_material_read_below_detection_fails_its_batch(tmp_path):
@@ -279,6 +302,53 @@ def test_an_accepted_failure_excuses_only_the_material_it_names(tmp_path):
     data = _read(_laboratory(tmp_path / "other", crm_copper="1200", accepted=other))
     statuses = data.tables["QC_Batches"].set_index(["job", "element"]).status
     assert statuses[("UB000001", "Cu")] == "failed"
+
+
+def test_an_accepted_failure_is_read_as_the_element_and_material_it_spells(tmp_path):
+    spelled = {" CU ": {" 999X ": "Reviewed"}}
+    data = _read(_laboratory(tmp_path / "spelled", crm_copper="1200", accepted=spelled))
+    statuses = data.tables["QC_Batches"].set_index(["job", "element"]).status
+    assert statuses[("UB000001", "Cu")] == "failure accepted"
+    assert data.facts["accepted_failures"] == {"Cu": {"999x": "Reviewed"}}
+    with pytest.raises(ValueError, match=r"element\(s\) \['Ni'\]"):
+        _read(_laboratory(tmp_path / "element", accepted={"Ni": {"999x": "Not assayed"}}))
+    with pytest.raises(ValueError, match=r"material\(s\) \['77a'\]"):
+        _read(_laboratory(tmp_path / "material", accepted={"Cu": {"77a": "Never inserted"}}))
+    twice = {"Cu": {"999x": "Reviewed"}, "CU": {"9z": "Reviewed again"}}
+    with pytest.raises(ValidationError, match="names Cu twice"):
+        _read(_laboratory(tmp_path / "twice", accepted=twice))
+
+
+def test_an_acceptance_that_matches_no_failure_is_reported_unused(tmp_path):
+    accepted = {"Cu": {"999x": "Reviewed", "9z": "The blank's copper offset"}, "Zn": {"9z": "x"}}
+    data = _read(_laboratory(tmp_path, crm_copper="1200", accepted=accepted))
+    statuses = data.tables["QC_Batches"].set_index(["job", "element"]).status
+    assert statuses[("UB000001", "Cu")] == "failure accepted"
+    assert data.facts["unused_accepted_failures"] == {"Cu": ["9z"], "Zn": ["9z"]}
+
+
+def test_a_control_judges_only_the_routine_results_of_its_own_method(tmp_path):
+    # C1 is also read for copper by an ore-grade method that read no routine sample, and fails
+    # there. The routine copper is all IC40A, so only C1's IC40A reading judges it.
+    data = _read(_laboratory(tmp_path, ore_grade={"C1-SS": "1200"}))
+    controls = data.tables["QC_Controls"]
+    ore = controls[(controls.sample_id == "C1") & (controls.method == "ICP90A")]
+    assert ore.verdict.tolist() == ["FAIL"]
+    batches = data.tables["QC_Batches"].set_index(["job", "element", "method"]).status
+    assert batches[("UB000001", "Cu", "IC40A")] == "passed"
+    assert ("UB000001", "Cu", "ICP90A") not in batches.index
+    assert len(data.observations[data.observations.element == "Cu"]) == STATIONS
+    assert data.facts["batches"]["failures"] == []
+
+
+def test_a_field_duplicate_is_paired_with_its_parent_by_the_same_method(tmp_path):
+    # D31 is also read for copper by the ore-grade method, which never read its parent S31.
+    data = _read(_laboratory(tmp_path, ore_grade={"D31-SS": "500"}))
+    pairs = data.pairs[
+        (data.pairs.comparison_kind == "field_duplicate") & (data.pairs.element == "Cu")
+    ]
+    assert pairs.method.tolist() == ["IC40A"]
+    assert pairs.rpd_pct.tolist() == pytest.approx([0.0])
 
 
 def test_bounded_results_enter_the_fence_and_the_indicator_as_bounds(tmp_path):
@@ -392,6 +462,8 @@ def test_each_element_is_read_from_the_one_population_its_specification_names(tm
     assert set(surface["summary"]["populations"]) == {"pxrf", "lab"}
     assert "Surface_lab_QC_Batches" in surface["tables"]
     assert "Surface_pxrf_QC_CRM" in surface["tables"]
+    stations = surface["tables"]["Surface_pxrf_Samples"]
+    assert "Zn_ppm" in stations and "Cu_ppm" not in stations
 
     pxrf_only = surface_indicators(_surface({"Cu": "pxrf"}, ("pxrf",)), grid, resolve=resolve)
     screened = pxrf_only["results"]["Cu"]["probability"]
@@ -422,6 +494,24 @@ def test_a_surface_block_names_one_population_per_element_with_its_basis():
     both["populations"]["lab"]["pxrf_spec"] = "pxrf.json"
     with pytest.raises(ValidationError, match="one of pxrf_spec and assay_spec"):
         SurfaceSpec.model_validate(both)
+
+
+def test_campaign_and_assay_specifications_share_one_frame_and_one_way_to_find_inputs(tmp_path):
+    from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import PopulationSpec
+
+    assays = load_assay_spec(_laboratory(tmp_path))
+    campaign = load_spec(_team_workbook(tmp_path, _background(4, 10.0), _background(5, 40.0)))
+    for spec in (assays, campaign):
+        assert isinstance(spec, PopulationSpec)
+        assert spec.input_root == tmp_path.resolve()
+        assert spec.resolve(Path("team.xlsx")) == tmp_path.resolve() / "team.xlsx"
+        assert spec.population("soil").id == "soil"
+        with pytest.raises(ValueError, match="has no population 'rock'"):
+            spec.population("rock")
+        geographic = spec.model_dump(mode="json") | {"epsg": 4326}
+        with pytest.raises(ValidationError, match="projected CRS in metres"):
+            type(spec).model_validate(geographic)
+    assert issubclass(SurfaceSpec, Contract)
 
 
 def test_a_register_must_declare_every_role_and_material_it_uses(tmp_path):

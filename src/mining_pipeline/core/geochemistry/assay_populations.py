@@ -14,8 +14,9 @@ fails), and judges its batch only where its certified value exceeds
 certified value lies within the laboratory's reporting step and counting error. A blank is
 judged on contamination instead (``qc_controls.blank_contamination``): it fails where it reads
 above both what its material is certified to hold and ``blank_detection_multiple`` times the
-detection limit. A batch fails for an element where a judging control fails, and its routine
-samples are set aside for that element with the control that failed them. A failure of one
+detection limit. A control judges only the results of its own method, so a batch is judged per
+element and method: it fails where a judging control of that method fails, and its routine
+results by that method are set aside with the control that failed them. A failure of one
 material the population declares accepted, with its basis, is reported and sets nothing aside.
 """
 
@@ -24,20 +25,19 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Self
 
 import numpy as np
 import pandas as pd
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from mining_pipeline.core.geochemistry import qc_controls, sample_ids
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
-    Contract,
+    NamedPopulation,
+    PopulationSpec,
     TableSource,
-    projected_in_metres,
 )
-from mining_pipeline.core.geochemistry.pxrf_readers import ControlKind
-from mining_pipeline.strict_json import load_json
+from mining_pipeline.core.geochemistry.pxrf_readers import ControlKind, canonical_element
 
 __all__ = [
     "AssayPopulation",
@@ -92,71 +92,41 @@ class Register(TableSource):
         return self
 
 
-class AssayPopulation(Contract):
-    id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
-    name: str
+class AssayPopulation(NamedPopulation):
     certificates: tuple[Path, ...] = Field(min_length=1)
     sample_register: Register
     #: Element -> material -> why that material's failure on that element does not set its
-    #: batches aside. A failure of any other material still does.
+    #: batches aside. A failure of any other material still does. Elements are read as element
+    #: symbols and materials as the register's codes, whatever their case and spacing.
     accepted_failures: dict[str, dict[str, str]] = Field(default_factory=dict)
 
-    @model_validator(mode="after")
-    def reasoned_acceptance(self) -> Self:
-        for element, materials in self.accepted_failures.items():
+    @field_validator("accepted_failures")
+    @classmethod
+    def reasoned_acceptance(cls, declared: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
+        accepted: dict[str, dict[str, str]] = {}
+        for written, materials in declared.items():
+            element = canonical_element(written)
+            if element in accepted:
+                raise ValueError(f"accepted_failures names {element} twice")
             if not materials or any(not basis.strip() for basis in materials.values()):
                 raise ValueError(f"an accepted {element} failure names its material and basis")
-        return self
-
-    def accepted(self) -> dict[str, dict[str, str]]:
-        return {
-            element: {code.strip().casefold(): basis for code, basis in materials.items()}
-            for element, materials in self.accepted_failures.items()
-        }
+            codes = {code.strip().casefold(): basis for code, basis in materials.items()}
+            if len(codes) != len(materials):
+                raise ValueError(f"accepted_failures names one material twice for {element}")
+            accepted[element] = codes
+        return accepted
 
 
-class AssaySpec(Contract):
-    schema_version: Literal[1] = 1
-    name: str
-    epsg: int = Field(gt=0)
-    input_root: Path = Path(".")
-    populations: tuple[AssayPopulation, ...] = Field(min_length=1)
+class AssaySpec(PopulationSpec[AssayPopulation]):
     certified_values: TableSource | None = None
     certified_code_prefix: str = ""
     judging_detection_multiple: float = Field(default=5.0, gt=0)
     judging_basis: str = Field(min_length=1)
     blank_detection_multiple: float = Field(default=3.0, gt=0)
     blank_basis: str = Field(min_length=1)
-    duplicate_good_pct: float = Field(default=30, gt=0)
-    duplicate_investigate_pct: float = Field(default=50, gt=0)
-
-    @model_validator(mode="after")
-    def validate_spec(self) -> Self:
-        if not projected_in_metres(self.epsg):
-            raise ValueError("assay sample positions require a projected CRS in metres")
-        if len({p.id for p in self.populations}) != len(self.populations):
-            raise ValueError("population IDs must be unique")
-        if self.duplicate_investigate_pct < self.duplicate_good_pct:
-            raise ValueError("duplicate investigation tolerance must exceed the good tolerance")
-        return self
-
-    def population(self, population_id: str) -> AssayPopulation:
-        for population in self.populations:
-            if population.id == population_id:
-                return population
-        raise ValueError(f"the assay specification has no population {population_id!r}")
-
-    def resolve(self, path: Path) -> Path:
-        path = path.expanduser()
-        return path.resolve() if path.is_absolute() else (self.input_root / path).resolve()
 
 
-def load_assay_spec(path: Path, *, input_root: Path | None = None) -> AssaySpec:
-    path = Path(path).resolve()
-    spec = AssaySpec.model_validate(load_json(path))
-    root = input_root if input_root is not None else spec.input_root.expanduser()
-    root = root.resolve() if root.is_absolute() else (path.parent / root).resolve()
-    return spec.model_copy(update={"input_root": root})
+load_assay_spec = AssaySpec.load
 
 
 def assay_source_paths(spec: AssaySpec, population_ids) -> list[Path]:
@@ -180,7 +150,8 @@ class AssayPopulationData:
     position. A result below detection has no value and its limit in ``detection_limit_ppm``; an
     over-range one has its ceiling as value and ``over_limit``. Samples and elements set aside
     are absent and listed in ``tables["Set_Aside"]`` with why. ``pairs`` are the field
-    duplicates and laboratory replicates with their RPD verdicts.
+    duplicates and laboratory replicates, each against a result of its own method, with their RPD
+    verdicts.
     """
 
     spec: AssayPopulation
@@ -212,7 +183,14 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
             read_table(spec.resolve(spec.certified_values.path), spec.certified_values),
             code_prefix=spec.certified_code_prefix,
         )
-    accepted = population.accepted()
+    accepted = population.accepted_failures
+    carried = set(register.material[register.kind.isin(_CONTROLS)].dropna())
+    uncarried = sorted({code for materials in accepted.values() for code in materials} - carried)
+    if uncarried:
+        raise ValueError(
+            f"{population.id}: accepted failures name material(s) {uncarried} that no control "
+            "of its register carries"
+        )
     named = {code.strip().casefold() for code in population.sample_register.materials.values()}
     named |= {code for materials in accepted.values() for code in materials}
     unknown = sorted(named - {value.code for value in certified})
@@ -243,10 +221,16 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
     primary["measured_ppm"] = primary.value_ppm.where(
         ~primary.censored & ~primary.over_limit & ~primary.not_analysed
     )
+    unreported = sorted(set(accepted) - set(primary.element[primary.kind.eq(_ROUTINE)]))
+    if unreported:
+        raise ValueError(
+            f"{population.id}: accepted failures name element(s) {unreported} that no routine "
+            "result reports"
+        )
     assessment = _assessment(primary, certified, spec)
-    batches = _batches(primary, assessment, accepted, spec.judging_detection_multiple)
+    batches, met = _batches(primary, assessment, accepted, spec.judging_detection_multiple)
     failed = {
-        (row.job, row.element): row.reason
+        (row.job, row.element, row.method): row.reason
         for row in batches[batches.status == "failed"].itertuples()
     }
 
@@ -264,10 +248,7 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
             )
         )
     in_failed = pd.Series(
-        [
-            (job, element) in failed
-            for job, element in zip(routine.job, routine.element, strict=True)
-        ],
+        [key in failed for key in zip(routine.job, routine.element, routine.method, strict=True)],
         index=routine.index,
         dtype=bool,
     )
@@ -278,7 +259,8 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
                 row.sample_id,
                 row.job,
                 row.element,
-                f"batch {row.job} fails QC for {row.element}: {failed[(row.job, row.element)]}",
+                f"batch {row.job} fails QC for {row.element} by {row.method}: "
+                f"{failed[(row.job, row.element, row.method)]}",
             )
         )
     kept = routine[routine.selection_status.eq("selected") & ~in_failed]
@@ -362,6 +344,11 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
         "not_returned": sorted(set(register.laboratory_id) - set(results.laboratory_id)),
         "set_aside_samples": sorted(set(set_aside[set_aside.element.eq("")].laboratory_id)),
         "accepted_failures": dict(population.accepted_failures),
+        "unused_accepted_failures": {
+            element: unused
+            for element, materials in accepted.items()
+            if (unused := sorted(code for code in materials if (element, code) not in met))
+        },
         "batches": _batch_facts(batches),
         "controls": _control_facts(assessment),
         "duplicates": _pair_facts(pairs),
@@ -550,17 +537,29 @@ def _unjudged(group: pd.DataFrame, multiple: float) -> str:
 
 def _batches(
     primary, assessment, accepted: dict[str, dict[str, str]], multiple: float
-) -> pd.DataFrame:
-    keys = primary[primary.kind.eq(_ROUTINE)][["job", "element"]].drop_duplicates()
+) -> tuple[pd.DataFrame, set[tuple[str, str]]]:
+    """Each batch's status for every element and method its routine samples were analysed by.
+
+    A control judges only results of its own method: another method's digestion and
+    measurement can fail where this one passes. Also returns the accepted (element, material)
+    failures that some batch met.
+    """
+
+    routine = primary[primary.kind.eq(_ROUTINE) & ~primary.not_analysed]
+    keys = routine[["job", "element", "method"]].drop_duplicates()
     rows = []
-    for job, element in keys.itertuples(index=False):
-        group = assessment[assessment.job.eq(job) & assessment.element.eq(element)]
+    met: set[tuple[str, str]] = set()
+    for job, element, method in keys.itertuples(index=False):
+        group = assessment[
+            assessment.job.eq(job) & assessment.element.eq(element) & assessment.method.eq(method)
+        ]
         judging = group[group.judges.astype(bool)]
         failures = judging[judging.verdict.eq("FAIL")]
         basis = None
         if len(failures):
             failing = sorted(set(failures.code.astype(str).str.casefold()))
             excused = accepted.get(element, {})
+            met.update((element, code) for code in failing if code in excused)
             # Only the materials the acceptance names are excused; any other one failing on the
             # same element still fails the batch.
             if set(failing) <= set(excused):
@@ -587,6 +586,7 @@ def _batches(
             {
                 "job": job,
                 "element": element,
+                "method": method,
                 "status": status,
                 "judging_readings": len(judging),
                 "failures": len(failures),
@@ -594,35 +594,36 @@ def _batches(
                 "accepted_basis": basis,
             }
         )
-    return pd.DataFrame(
-        rows,
-        columns=[
-            "job",
-            "element",
-            "status",
-            "judging_readings",
-            "failures",
-            "reason",
-            "accepted_basis",
-        ],
-    )
+    columns = ["job", "element", "method", "status", "judging_readings", "failures", "reason"]
+    return pd.DataFrame(rows, columns=[*columns, "accepted_basis"]), met
 
 
 def _pairs(results: pd.DataFrame, primary: pd.DataFrame) -> pd.DataFrame:
+    """Field duplicates against their parent's result, and laboratory replicates against theirs.
+
+    A duplicate is compared with its parent's result only by the method that result was read
+    by; a reading of the duplicate by another method would compare two digestions or
+    measurements, not two samples.
+    """
+
     measured = primary.set_index(["laboratory_id", "element", "method"]).measured_ppm
     chosen = primary[primary.kind.eq(_ROUTINE) & primary.selection_status.eq("selected")]
-    routine = chosen.set_index(["sample_id", "element"]).measured_ppm
+    parents = chosen.set_index(["sample_id", "element"])
     rows = []
     duplicates = primary[primary.kind.eq(_DUPLICATE) & primary.parent_id.notna()]
     for row in duplicates.itertuples():
+        parent = (row.parent_id, row.element)
+        if parent in parents.index and parents.method[parent] != row.method:
+            continue
         rows.append(
             {
                 "comparison_kind": "field_duplicate",
                 "job": row.job,
                 "element": row.element,
+                "method": row.method,
                 "original_id": row.parent_id,
                 "duplicate_id": row.sample_id,
-                "original_ppm": routine.get((row.parent_id, row.element), np.nan),
+                "original_ppm": parents.measured_ppm.get(parent, np.nan),
                 "duplicate_ppm": row.measured_ppm,
             }
         )
@@ -636,32 +637,25 @@ def _pairs(results: pd.DataFrame, primary: pd.DataFrame) -> pd.DataFrame:
                 "comparison_kind": "laboratory_replicate",
                 "job": row.job,
                 "element": row.element,
+                "method": row.method,
                 "original_id": row.sample_id,
                 "duplicate_id": f"{row.sample_id} {row.analyte}",
                 "original_ppm": measured.get((row.laboratory_id, row.element, row.method), np.nan),
                 "duplicate_ppm": np.nan if bounded else row.value_ppm,
             }
         )
-    columns = [
-        "comparison_kind",
-        "job",
-        "element",
-        "original_id",
-        "duplicate_id",
-        "original_ppm",
-        "duplicate_ppm",
-    ]
-    return pd.DataFrame(rows, columns=columns)
+    columns = ["comparison_kind", "job", "element", "method", "original_id", "duplicate_id"]
+    return pd.DataFrame(rows, columns=[*columns, "original_ppm", "duplicate_ppm"])
 
 
 def _materials(primary: pd.DataFrame, certified) -> pd.DataFrame:
-    """Each control material's repeatability per element, with its certified level."""
+    """Each control material's repeatability per element and method, with its certified level."""
 
     levels = {(value.code, value.element): value for value in certified}
     rows = []
     controls = primary[primary.kind.isin(_CONTROLS)]
-    for (kind, code, element), group in controls.groupby(
-        ["kind", controls.material.fillna(""), "element"], sort=True
+    for (kind, code, element, method), group in controls.groupby(
+        ["kind", controls.material.fillna(""), "element", "method"], sort=True
     ):
         values = group.measured_ppm.dropna().astype(float)
         mean = float(values.mean()) if len(values) else math.nan
@@ -673,6 +667,7 @@ def _materials(primary: pd.DataFrame, certified) -> pd.DataFrame:
                 "kind": kind,
                 "material": code,
                 "element": element,
+                "method": method,
                 "readings": len(group),
                 "measured": len(values),
                 "mean_ppm": mean,
@@ -684,8 +679,8 @@ def _materials(primary: pd.DataFrame, certified) -> pd.DataFrame:
                 else math.nan,
             }
         )
-    columns = ["kind", "material", "element", "readings", "measured", "mean_ppm", "sd_ppm"]
-    columns += ["rsd_pct", "certified_ppm", "recovery_pct"]
+    columns = ["kind", "material", "element", "method", "readings", "measured", "mean_ppm"]
+    columns += ["sd_ppm", "rsd_pct", "certified_ppm", "recovery_pct"]
     return pd.DataFrame(rows, columns=columns)
 
 
@@ -716,6 +711,7 @@ def _batch_facts(batches: pd.DataFrame) -> dict[str, Any]:
             {
                 "job": row.job,
                 "element": row.element,
+                "method": row.method,
                 "status": row.status,
                 "reason": row.reason,
                 "accepted_basis": row.accepted_basis

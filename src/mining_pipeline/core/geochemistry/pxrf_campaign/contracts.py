@@ -9,6 +9,8 @@ from mining_pipeline.core.geochemistry.pxrf import SCREENING_ELEMENTS
 from mining_pipeline.core.geochemistry.pxrf_readers import ControlKind
 from mining_pipeline.strict_json import load_json
 
+_ID = r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$"
+
 
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -21,6 +23,60 @@ def projected_in_metres(epsg: int) -> bool:
     return crs.is_projected and all(a.unit_conversion_factor == 1 for a in crs.axis_info)
 
 
+class NamedPopulation(Contract):
+    """What every population declares: the id other specifications name it by, and its name."""
+
+    id: str = Field(pattern=_ID)
+    name: str
+
+
+class PopulationSpec[P: NamedPopulation](Contract):
+    """A specification of sample populations, whatever measured them.
+
+    A pXRF campaign and a laboratory assay specification both place their samples in one
+    projected frame in metres, resolve their relative paths under one ``input_root``, name each
+    population once and judge duplicate pairs against the same two tolerances.
+    """
+
+    schema_version: Literal[1] = 1
+    name: str
+    epsg: int = Field(gt=0)
+    input_root: Path = Path(".")
+    populations: tuple[P, ...] = Field(min_length=1)
+    duplicate_good_pct: float = Field(default=30, gt=0)
+    duplicate_investigate_pct: float = Field(default=50, gt=0)
+
+    @model_validator(mode="after")
+    def shared_frame(self) -> Self:
+        if not projected_in_metres(self.epsg):
+            raise ValueError("sample positions require a projected CRS in metres")
+        if len({p.id for p in self.populations}) != len(self.populations):
+            raise ValueError("population IDs must be unique")
+        if self.duplicate_investigate_pct < self.duplicate_good_pct:
+            raise ValueError("duplicate investigation tolerance must exceed the good tolerance")
+        return self
+
+    @classmethod
+    def load(cls, path: Path, *, input_root: Path | None = None) -> Self:
+        """The specification at ``path``, with ``input_root`` resolved from the file's folder."""
+
+        path = Path(path).resolve()
+        spec = cls.model_validate(load_json(path))
+        root = input_root if input_root is not None else spec.input_root.expanduser()
+        root = root.resolve() if root.is_absolute() else (path.parent / root).resolve()
+        return spec.model_copy(update={"input_root": root})
+
+    def population(self, population_id: str) -> P:
+        for population in self.populations:
+            if population.id == population_id:
+                return population
+        raise ValueError(f"{self.name} has no population {population_id!r}")
+
+    def resolve(self, path: Path) -> Path:
+        path = Path(path).expanduser()
+        return path.resolve() if path.is_absolute() else (self.input_root / path).resolve()
+
+
 class TableSource(Contract):
     path: Path
     sheet: str | int = 0
@@ -29,7 +85,7 @@ class TableSource(Contract):
 
 
 class Source(Contract):
-    id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+    id: str = Field(pattern=_ID)
     path: Path
     role: Literal["primary", "qa", "subset"] = "primary"
     sheet: str | None = None
@@ -37,6 +93,7 @@ class Source(Contract):
     # with each reading's calibration and its non-detects (core/geochemistry/bruker_workbook.py).
     measurement_sheet: str | None = None
     # Results, by sample, whose reading is not on the measurement sheet, each with the reason.
+    # Every source reading the same two sheets declares the same ones.
     unmatched_readings: dict[str, str] = Field(default_factory=dict)
     # Elements whose blank cells this table writes for a non-detect, with the evidence.
     blank_below_detection: tuple[str, ...] = ()
@@ -52,7 +109,8 @@ class Source(Contract):
     # Only the readings whose field takes one of the listed values, such as one calibration of
     # an instrument whose readings are not comparable with its other calibration's. Sources
     # selecting on the same field of the same sheet must between them take every reading once,
-    # except those declared, by sample, in ``unselected_readings`` with the reason.
+    # except those declared, by sample, in ``unselected_readings`` with the reason; each of them
+    # declares the same ones.
     select: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     select_basis: str | None = None
     unselected_readings: dict[str, str] = Field(default_factory=dict)
@@ -69,6 +127,11 @@ class Source(Contract):
             raise ValueError("unmatched readings are declared against a measurement sheet")
         if self.blank_below_detection and not (self.sheet and self.blank_basis):
             raise ValueError("blanks below detection need a native-table sheet and their basis")
+        if self.blank_below_detection and not self.native_unit:
+            raise ValueError(
+                "blanks below detection need the table's native_unit: without it no value of "
+                "the table is read, its own '< LOD' included"
+            )
         if self.crosswalk_status_column and not self.crosswalk_column:
             raise ValueError("a crosswalk status needs a target sample column")
         if len(self.select) > 1 or any(not values for values in self.select.values()):
@@ -87,9 +150,7 @@ class Source(Contract):
         return (self.path, self.sheet, self.measurement_sheet, next(iter(self.select)))
 
 
-class Population(Contract):
-    id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
-    name: str
+class Population(NamedPopulation):
     sources: tuple[Source, ...] = Field(min_length=1)
     control_codes: dict[str, ControlKind] = Field(default_factory=dict)
     control_aliases: dict[str, str] = Field(default_factory=dict)
@@ -109,30 +170,22 @@ class Population(Contract):
         return self
 
 
-class CampaignSpec(Contract):
-    schema_version: Literal[1] = 1
-    name: str
-    epsg: int = Field(gt=0)
-    input_root: Path = Path(".")
-    populations: tuple[Population, ...] = Field(min_length=1)
+class CampaignSpec(PopulationSpec[Population]):
     elements: tuple[str, ...] = SCREENING_ELEMENTS
     certificates: TableSource | None = None
     certificate_code_prefix: str = ""
-    duplicate_good_pct: float = Field(default=30, gt=0)
-    duplicate_investigate_pct: float = Field(default=50, gt=0)
     controls_one_in: int = Field(default=20, gt=0)
 
     @model_validator(mode="after")
     def validate_campaign(self) -> Self:
-        if not projected_in_metres(self.epsg):
-            raise ValueError("pXRF campaign coordinates require a projected CRS in metres")
-        if len({p.id for p in self.populations}) != len(self.populations):
-            raise ValueError("population IDs must be unique")
-        if self.duplicate_investigate_pct < self.duplicate_good_pct:
-            raise ValueError("duplicate investigation tolerance must exceed the good tolerance")
         taken: dict[tuple, set[str]] = {}
+        selecting: dict[tuple, list[tuple[str, Source]]] = {}
+        completed: dict[tuple, list[tuple[str, Source]]] = {}
         for population in self.populations:
             for source in population.sources:
+                if source.measurement_sheet is not None:
+                    sheets = (source.path, source.sheet, source.measurement_sheet)
+                    completed.setdefault(sheets, []).append((population.id, source))
                 group = source.selection_group()
                 if group is None:
                     continue
@@ -141,12 +194,25 @@ class CampaignSpec(Contract):
                 if overlap:
                     raise ValueError(f"two sources select {sorted(overlap)} from {group[0].name}")
                 taken[group] |= values
+                selecting.setdefault(group, []).append((population.id, source))
+        # Each source reads its whole table before it selects, so a reading that no selection
+        # takes, or that has no reading on the measurement sheet, is met by every source of that
+        # table, and each refuses it unless it declares it too.
+        for group, sources in selecting.items():
+            _declared_alike(sources, "unselected_readings", group[0])
+        for sheets, sources in completed.items():
+            _declared_alike(sources, "unmatched_readings", sheets[0])
         return self
 
 
-def load_spec(path: Path, *, input_root: Path | None = None) -> CampaignSpec:
-    path = path.resolve()
-    spec = CampaignSpec.model_validate(load_json(path))
-    root = input_root if input_root is not None else spec.input_root.expanduser()
-    root = root.resolve() if root.is_absolute() else (path.parent / root).resolve()
-    return spec.model_copy(update={"input_root": root})
+def _declared_alike(sources: list[tuple[str, Source]], field: str, path: Path) -> None:
+    declarations = [getattr(source, field) for _, source in sources]
+    if any(declared != declarations[0] for declared in declarations[1:]):
+        named = sorted(f"{population}/{source.id}" for population, source in sources)
+        raise ValueError(
+            f"sources {named} read one table of {path.name} and must declare the same "
+            f"{field.replace('_', ' ')}, each with the same reason"
+        )
+
+
+load_spec = CampaignSpec.load

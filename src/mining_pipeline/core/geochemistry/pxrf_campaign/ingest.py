@@ -27,11 +27,6 @@ class PopulationReadings:
     sources: list[dict]
 
 
-def resolve(spec: CampaignSpec, path: Path) -> Path:
-    path = path.expanduser()
-    return path.resolve() if path.is_absolute() else (spec.input_root / path).resolve()
-
-
 def campaign_source_paths(spec: CampaignSpec, population_ids) -> list[Path]:
     """Every file the named populations read, with the campaign's certificates.
 
@@ -46,12 +41,12 @@ def campaign_source_paths(spec: CampaignSpec, population_ids) -> list[Path]:
     for population in spec.populations:
         if population.id not in wanted:
             continue
-        found.extend(resolve(spec, source.path) for source in population.sources)
+        found.extend(spec.resolve(source.path) for source in population.sources)
         for declared in (population.control_register, population.reference_samples):
             if declared is not None:
-                found.append(resolve(spec, declared.path))
+                found.append(spec.resolve(declared.path))
     if spec.certificates is not None:
-        found.append(resolve(spec, spec.certificates.path))
+        found.append(spec.resolve(spec.certificates.path))
     return found
 
 
@@ -70,7 +65,7 @@ def read_table(path: Path, source: TableSource) -> pd.DataFrame:
 
 
 def table(spec: CampaignSpec, source: TableSource) -> pd.DataFrame:
-    return read_table(resolve(spec, source.path), source)
+    return read_table(spec.resolve(source.path), source)
 
 
 def source_record(path: Path, **metadata) -> dict:
@@ -100,7 +95,7 @@ def _codes(spec: CampaignSpec, pop: Population) -> dict[str, str]:
 
 
 def _read(spec: CampaignSpec, pop: Population, source: Source, codes: dict[str, str]):
-    path = resolve(spec, source.path)
+    path = spec.resolve(source.path)
     if source.sheet is not None:
         export = pxrf.read_native_element_table(
             path,
@@ -305,7 +300,7 @@ def read_population(spec: CampaignSpec, pop: Population) -> PopulationReadings:
     for source in pop.sources:
         export = exports[source.id]
         record = source_record(
-            resolve(spec, source.path),
+            spec.resolve(source.path),
             id=source.id,
             population=pop.id,
             role=source.role,
@@ -315,11 +310,15 @@ def read_population(spec: CampaignSpec, pop: Population) -> PopulationReadings:
             unit_basis=source.unit_basis,
         )
         if source.measurement_sheet:
-            completed = read[source.id].readings["measurement_records"]
+            held = set(export.readings["sample_code"].dropna().astype(str))
             record["measurement"] = {
                 "sheet": source.measurement_sheet,
-                "matched_results": int(completed.notna().sum()),
-                "declared_unmatched": dict(source.unmatched_readings),
+                "matched_results": int(export.readings["measurement_records"].notna().sum()),
+                "declared_unmatched": {
+                    sample: reason
+                    for sample, reason in source.unmatched_readings.items()
+                    if sample in held
+                },
             }
         if source.blank_below_detection:
             record["blank_below_detection"] = {
@@ -350,7 +349,7 @@ def read_population(spec: CampaignSpec, pop: Population) -> PopulationReadings:
     if pop.control_register:
         records.append(
             source_record(
-                resolve(spec, pop.control_register.path), role="control_register", population=pop.id
+                spec.resolve(pop.control_register.path), role="control_register", population=pop.id
             )
         )
     return PopulationReadings(pop, primary, qa, records)
