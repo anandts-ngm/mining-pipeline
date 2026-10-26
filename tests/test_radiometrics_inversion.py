@@ -63,7 +63,11 @@ def test_the_kernel_reads_one_at_the_calibration_height_over_a_flat_plane():
     # Within 10 m the plane gives all but the flux from beyond, which the radius takes off.
     expected = tk.relative_response(0.8, MU, radius_m=10.0, calibration_height_m=0.8)
     assert kernel.matrices[0].sum() == pytest.approx(expected, rel=1e-4)
-    assert tk.relative_response(0.8, MU, radius_m=None, calibration_height_m=0.8) == 1.0
+    # The divisor is 2 pi times the flat-plane integral h * int_h^inf exp(-mu r) / r^2 dr.
+    from scipy import integrate
+
+    tail, _error = integrate.quad(lambda r: np.exp(-MU * r) / r**2, 0.8, np.inf)
+    assert tk.calibration_scale(MU, 0.8) == pytest.approx(2 * np.pi * 0.8 * tail, rel=1e-8)
 
 
 @pytest.mark.parametrize("height", [15.0, 30.0, 45.0])
@@ -341,6 +345,37 @@ def test_probing_matches_the_exact_posterior_diagonals():
     dense = matrix.toarray()
     data_term = dense.T @ (dense / sigma[:, None] ** 2)
     system = data_term + 0.5 * result.beta * result.hessian.toarray()
+    # The system must be half the Hessian of the objective SimPEG minimises, misfit plus beta
+    # times regularisation, each evaluated by SimPEG itself. For a quadratic f the polarisation
+    # identity f(u + v) - f(u) - f(v) + f(0) = u'(Hessian)v checks that without the code's own
+    # factors.
+    from simpeg import data, data_misfit
+
+    run = inversion._run(
+        inversion.Operator(matrix),
+        observed,
+        sigma,
+        level,
+        settings,
+        reference=1.0,
+        beta=result.beta,
+        start=result.model,
+        max_iterations=1,
+    )
+    simulation = inversion._simulation(inversion.Operator(matrix), level.cells)
+    misfit = data_misfit.L2DataMisfit(
+        data=data.Data(simulation.survey, dobs=observed, standard_deviation=sigma),
+        simulation=simulation,
+    )
+
+    def objective(model):
+        return misfit(model) + result.beta * run["regulariser"](model)
+
+    rng = np.random.default_rng(11)
+    u, v = rng.standard_normal(level.cells), rng.standard_normal(level.cells)
+    zero = np.zeros(level.cells)
+    polarised = objective(u + v) - objective(u) - objective(v) + objective(zero)
+    assert u @ (2 * system) @ v == pytest.approx(polarised, rel=1e-6)
     inverse = np.linalg.inv(system)
     exact_sigma = np.sqrt(np.diag(inverse))
     exact_resolution = np.diag(inverse @ data_term)
@@ -597,3 +632,159 @@ def test_the_workflow_needs_the_terrain_to_invert_and_tags_eu_as_context(tmp_pat
     assert set(tags) == {"eu_ppm"}
     assert tags["eu_ppm"]["qualifier"] == "radon-uncorrected; context only"
     assert "relative" in tags["eu_ppm"]["values"]
+
+
+def _grids(frame=None, layers=None, blocks=None):
+    """Stage 2 grids holding only what a test reads."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.core.radiometrics.gridding import Frame, Grids
+
+    return Grids(
+        frame or Frame(0.0, 0.0, 20.0, 0, 0),
+        layers or {},
+        gpd.GeoDataFrame(geometry=[], crs=32646),  # ty: ignore[no-matching-overload]
+        np.empty((0, 0), dtype=object),
+        blocks or {},
+    )
+
+
+def _lines_frame(lines=4, readings=120, *, seed=0):
+    """Readings 3 s and 12 m apart on east-west lines 40 m apart, one flight a line."""
+
+    rng = np.random.default_rng(seed)
+    index = np.arange(readings)
+    frames = []
+    for line in range(lines):
+        frames.append(
+            pd.DataFrame(
+                {
+                    "recording": f"F{line}",
+                    "segment": "S01",
+                    "line_id": f"L{line}",
+                    "block_id": "B1",
+                    "accepted": True,
+                    "x": index * 12.0,
+                    "y": line * 40.0,
+                    "centre_time_ms": 1e7 * line + 3000.0 * index,
+                }
+            )
+        )
+    frame = pd.concat(frames, ignore_index=True)
+    return frame, rng
+
+
+def test_readings_are_as_flown_with_the_flight_gain_and_the_noise_model():
+    from mining_pipeline.core.radiometrics import noise
+
+    frame, rng = _lines_frame()
+    ground = 40.0 + 4.0 * np.sin(frame.x / 300.0)
+    frame["th232_bq_kg"] = ground + 6.0 * rng.standard_normal(len(frame))
+    frame["th232_sigma_bq_kg"] = 6.0
+    frame["level_offset_eth"] = np.where(frame.recording == "F1", 0.05, np.nan)
+    frame["u238_bq_kg"] = 30.0 + 5.0 * rng.standard_normal(len(frame))
+    frame["u238_sigma_bq_kg"] = 5.0
+    frame["level_offset_eu"] = np.nan
+    floors = {"S01": {"th232_bq_kg": 9.0, "u238_bq_kg": 4.0}}
+    settings = RadiometricSettings()
+
+    eth = inversion.readings(frame, "eth_ppm", settings, floors)
+    gain = np.where(frame.recording == "F1", np.exp(0.05), 1.0)
+    assert eth.observed == pytest.approx(frame.th232_bq_kg / 4.06 * gain)
+    counting = np.sqrt(36.0 - 9.0) / 4.06 * gain
+    assert eth.counting == pytest.approx(counting)
+    excess = noise.consecutive_excess(
+        frame.line_id, frame.centre_time_ms, eth.observed, counting, blocks=frame.block_id
+    )
+    assert eth.sigma == pytest.approx(np.sqrt(counting**2 + excess.variance))
+    assert eth.floor == pytest.approx(noise.shared_floor(3.0 / 4.06 * gain, excess.variance))
+    eu = inversion.readings(frame, "eu_ppm", settings, floors)
+    # eU's offsets are additive and never applied.
+    assert eu.observed == pytest.approx(frame.u238_bq_kg / 12.35)
+
+
+def test_the_kriging_rescore_divides_by_each_reading_height_factor():
+    from mining_pipeline.core import geostatistics
+    from mining_pipeline.core.radiometrics import gridding
+
+    frame, rng = _lines_frame(lines=6, readings=60)
+    normalised = 1.5 + 0.2 * np.sin(frame.x / 150.0) + 0.05 * rng.standard_normal(len(frame))
+    frame["k_pct_levelled"] = normalised
+    frame["k_pct_levelled_sigma_counting"] = 0.05
+    frame["k_pct_levelled_sigma_counting_floor"] = 0.0
+    frame["k40_height_factor"] = rng.uniform(0.7, 1.3, len(frame))
+    model = {"sill": 0.02, "range_m": 400.0, "nugget": 0.0}
+    grids = _grids(blocks={"B1": {"gridded": True, "quantities": {"k_pct": {"model": model}}}})
+    folds = inversion.line_folds(frame.line_id.to_numpy(), 3, seed=0)
+    flown = normalised / frame.k40_height_factor.to_numpy()
+    data = inversion.Readings(
+        frame, flown, np.full(len(frame), 0.05), np.full(len(frame), 0.05), np.zeros(len(frame))
+    )
+
+    predicted = inversion.kriging_held_out(data, "k_pct", folds, grids)
+
+    errors = gridding.block_errors(frame, "k_pct_levelled")
+    direct = geostatistics.cross_validate(
+        frame[["x", "y"]].to_numpy(),
+        normalised,
+        geostatistics.CovarianceModel("spherical", 0.02, 400.0, 0.0),
+        groups=folds,
+        error_variance=errors.random_variance,
+    ).predicted.to_numpy()
+    assert predicted == pytest.approx(direct / frame.k40_height_factor.to_numpy())
+
+
+def test_a_site_is_judged_about_the_climbs_typical_pad_excess():
+    level = _flat(np.array([0.0, 100.0]), np.array([0.0, 100.0]))
+    estimate = np.full(level.active.shape, 2.0)
+    sigma = np.full(level.active.shape, 0.1)
+    spots = pd.DataFrame(
+        {
+            "site": [1, 2, 3],
+            "x": [20.0, 50.0, 80.0],
+            "y": [20.0, 50.0, 80.0],
+            "visits": [2, 1, 3],
+            # Pads read 14% above their surroundings on the climbs: the first is typical, the
+            # second 40% beyond that, the third 5% below its surroundings.
+            "value": [2.0 * 1.14, 2.0 * 1.14 * 1.4, 2.0 * 0.95],
+            "sigma": [0.01, 0.01, 0.01],
+        }
+    )
+    result = inversion.compare_spots(
+        spots,
+        level,
+        estimate,
+        sigma,
+        level.active,
+        {"median_ratio": 1 / 1.14, "spread_ln": 0.1},
+    )
+    assert [site["agrees"] for site in result["sites"]] == [True, False, True]
+    assert result["judged"] == 3 and result["agreeing"] == 2 and result["passed"] is False
+    assert result["climbs_median_ratio_pad_over_surroundings"] == pytest.approx(1.14)
+
+
+def test_the_before_layer_samples_the_stage2_cell_under_each_inversion_cell():
+    from mining_pipeline.core.radiometrics.gridding import Frame
+
+    stage2 = Frame(0.0, 100.0, 20.0, 5, 5)
+    estimate = np.arange(25, dtype=float).reshape(5, 5)
+    grids = _grids(stage2, {"k_pct": {"estimate": estimate}})
+    target = Frame(0.0, 100.0, 15.0, 6, 6)
+    sampled = inversion._stage2_on(grids, "k_pct", target)
+    # Inversion cell centres at 7.5, 22.5, ... 82.5 m fall in Stage 2 cells 0, 1, 1, 2, 3, 4.
+    holding = np.array([0, 1, 1, 2, 3, 4])
+    assert sampled == pytest.approx(estimate[np.ix_(holding, holding)])
+    assert np.isnan(inversion._stage2_on(grids, "eth_ppm", target)).all()
+
+
+def test_the_coarse_basis_sums_to_one_and_holds_every_plane():
+    x, y = _grid_survey(150.0, 40.0)
+    level = _flat(x, y)
+    basis = inversion.coarse_basis(level, 6)
+    assert np.asarray(basis.sum(axis=1)).ravel() == pytest.approx(np.ones(level.cells))
+    rows, columns = np.nonzero(level.active)
+    plane = np.empty(level.cells)
+    plane[level.number[rows, columns]] = 3.0 + 0.2 * rows - 0.7 * columns
+    weights, *_ = np.linalg.lstsq(basis.toarray(), plane, rcond=None)
+    assert basis @ weights == pytest.approx(plane, abs=1e-8)

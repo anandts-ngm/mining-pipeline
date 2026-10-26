@@ -142,8 +142,10 @@ class RadiometricSettings(BaseModel):
         "tc_cps",
     )
     #: Ground cells (about a quarter of the narrower line spacing, as Minty & Brodie use) and the
-    #: radius within which each reading sees them: beyond 300 m the flat-ground flux at 30 m is
-    #: under 1% of the whole.
+    #: radius within which each reading sees them. Beyond 300 m lies 3.4% of the flat-ground flux
+    #: at 30 m (5.5% at 45 m) with the effective attenuation of K-40 on Artsat (0.002 per m), 1.1%
+    #: with narrow-beam attenuation; the attenuation is calibrated with the same radius, so the
+    #: truncated kernel stays consistent with its calibration.
     inversion_cell_m: float = Field(default=15.0, gt=0)
     inversion_kernel_radius_m: float = Field(default=300.0, gt=0)
     #: The calibration geometry of the onboard values: a detector this far above flat ground

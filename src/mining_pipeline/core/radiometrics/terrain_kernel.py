@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
@@ -50,7 +50,7 @@ import numpy as np
 import pandas as pd
 from scipy import sparse, special
 
-from mining_pipeline.core.radiometrics.gridding import Frame
+from mining_pipeline.core.radiometrics.gridding import Frame, frame_for
 
 # numba.prange is declared as a class but is a range at run time; typed as such so the loops
 # type-check. Numba recognises the same object inside compiled functions.
@@ -174,19 +174,19 @@ class Surface:
 
 
 def frame_around(x, y, cell_m: float, margin_m: float) -> Frame:
-    """A north-up frame holding every point and ``margin_m`` around them, edges on cell multiples."""
+    """A north-up frame holding every point and ``margin_m`` around them, edges on cell multiples
+    (``gridding.frame_for``)."""
 
-    west = math.floor((float(np.min(x)) - margin_m) / cell_m) * cell_m
-    south = math.floor((float(np.min(y)) - margin_m) / cell_m) * cell_m
-    east = math.ceil((float(np.max(x)) + margin_m) / cell_m) * cell_m
-    north = math.ceil((float(np.max(y)) + margin_m) / cell_m) * cell_m
-    return Frame(
-        west,
-        north,
-        cell_m,
-        int(round((east - west) / cell_m)),
-        int(round((north - south) / cell_m)),
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    bounds = box(
+        float(np.min(x)) - margin_m,
+        float(np.min(y)) - margin_m,
+        float(np.max(x)) + margin_m,
+        float(np.max(y)) + margin_m,
     )
+    return frame_for(gpd.GeoSeries([bounds]), cell_m)
 
 
 def cells_within(frame: Frame, x, y, radius_m: float) -> np.ndarray:
@@ -202,13 +202,28 @@ def cells_within(frame: Frame, x, y, radius_m: float) -> np.ndarray:
 
 
 def surface(frame: Frame, elevation: np.ndarray, active: np.ndarray) -> Surface:
-    """Facets of an elevation grid: gradients by central differences (one-sided at the edges)."""
+    """Facets of an elevation grid, with Horn's gradients as the terrain stack takes them
+    (``dem._horn_gradients``).
+
+    Horn's 3 x 3 gradient needs every neighbour, so the frame's outer ring has none; a frame
+    built by ``frame_around`` with a margin of a cell beyond the kernel radius keeps that ring
+    outside every active cell, and it is set level.
+    """
+
+    from mining_pipeline.core.terrain.dem import _horn_gradients
 
     elevation = np.asarray(elevation, dtype=float)
     if not np.isfinite(elevation).all():
         raise ValueError("the terrain does not cover every cell of the inversion frame")
-    by_row, by_column = np.gradient(elevation, frame.cell_m)
-    return Surface(frame, elevation, by_column, -by_row, np.asarray(active, dtype=bool))
+    east, south = _horn_gradients(elevation, frame.cell_m, frame.cell_m)
+    # Raster rows run south, so the northward gradient is the negative of Horn's row gradient.
+    return Surface(
+        frame,
+        elevation,
+        np.nan_to_num(east, nan=0.0),
+        np.nan_to_num(-south, nan=0.0),
+        np.asarray(active, dtype=bool),
+    )
 
 
 def flat_surface(frame: Frame, active: np.ndarray) -> Surface:
@@ -232,8 +247,10 @@ def elevation_on_frame(dem_path: Path, frame: Frame, epsg: int) -> np.ndarray:
     from rasterio.vrt import WarpedVRT
 
     from mining_pipeline.core.spatial.raster_writers import elevation_unit_factor
+    from mining_pipeline.core.terrain.global_dem import validate_terrain_source
 
     with rasterio.open(dem_path) as dataset:
+        validate_terrain_source(dataset)
         source = CRS(dataset.crs)
         horizontal = source.sub_crs_list[0] if source.is_compound else source
         with WarpedVRT(
@@ -331,6 +348,8 @@ def _fill(
     columns_out,
     values_out,
     hidden_out,
+    hidden_weight_out,
+    weight_out,
 ):
     rows, columns = number.shape
     reach = int(math.ceil(radius / cell)) + 1
@@ -340,6 +359,8 @@ def _fill(
         column0 = int(math.floor((x[i] - west) / cell))
         row0 = int(math.floor((north - y[i]) / cell))
         hidden = 0
+        hidden_weight = 0.0
+        weight = 0.0
         for row in range(max(row0 - reach, 0), min(row0 + reach + 1, rows)):
             yc = north - (row + 0.5) * cell
             for column in range(max(column0 - reach, 0), min(column0 + reach + 1, columns)):
@@ -363,7 +384,7 @@ def _fill(
                     )
                 if not seen:
                     hidden += 1
-                if seen and slant > 0:
+                if slant > 0:
                     points = int(math.ceil(_SUBCELL_FACTOR * cell / slant))
                     points = min(max(points, 1), _SUBCELL_MAX)
                     for a in range(points):
@@ -382,8 +403,17 @@ def _fill(
                                 values_out[position, k] += base * math.exp(
                                     -mu[k] * density_ratio[i] * r
                                 )
+                # A hidden facet's weight is measured, so the share of the signal the terrain
+                # hides is known, and then taken out of the kernel.
+                weight += values_out[position, 0]
+                if not seen:
+                    hidden_weight += values_out[position, 0]
+                    for k in range(len(mu)):
+                        values_out[position, k] = 0.0
                 position += 1
         hidden_out[i] = hidden
+        hidden_weight_out[i] = hidden_weight
+        weight_out[i] = weight
 
 
 @dataclass(frozen=True)
@@ -394,6 +424,8 @@ class Kernel:
     #: The share of (reading, cell) pairs within the radius hidden by terrain, and facing away.
     hidden_share: float
     facing_away_share: float
+    #: Each reading's share of its unhidden kernel weight (first coefficient) that terrain hides.
+    hidden_weight_share: np.ndarray = field(default_factory=lambda: np.zeros(0))
 
 
 def kernel(
@@ -430,6 +462,8 @@ def kernel(
     columns = np.zeros(int(offsets[-1]), dtype=np.int64)
     values = np.zeros((int(offsets[-1]), len(mu)))
     hidden = np.zeros(len(x), dtype=np.int64)
+    hidden_weight = np.zeros(len(x))
+    weight = np.zeros(len(x))
     _fill(
         x,
         y,
@@ -450,6 +484,8 @@ def kernel(
         columns,
         values,
         hidden,
+        hidden_weight,
+        weight,
     )
     pairs = max(int(offsets[-1]), 1)
     seen_nothing = int(np.count_nonzero(values[:, 0] == 0)) - int(hidden.sum())
@@ -465,7 +501,12 @@ def kernel(
         )
         matrix.eliminate_zeros()
         matrices.append(matrix)
-    return Kernel(tuple(matrices), float(hidden.sum()) / pairs, max(seen_nothing, 0) / pairs)
+    return Kernel(
+        tuple(matrices),
+        float(hidden.sum()) / pairs,
+        max(seen_nothing, 0) / pairs,
+        np.divide(hidden_weight, weight, out=np.zeros(len(x)), where=weight > 0),
+    )
 
 
 def calibrate_attenuation(

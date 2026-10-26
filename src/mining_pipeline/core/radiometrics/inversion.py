@@ -7,15 +7,17 @@ regularised least-squares fit with SimPEG (Minty & Brodie 2016):
 
 - the data are the onboard values as flown, not height-normalised (the kernel models height),
   converted to concentration units, with each flight's multiplicative level offset where the
-  levelling applied one, and weighted by their random counting sigma alone. The counting floor
-  (``OperatorFit.variance_floor``) is one error shared by every reading, so it is kept out of
+  levelling applied one, and weighted by their random error: the random counting variance plus
+  the scatter consecutive readings show beyond it (``core/radiometrics/noise``). What of the
+  counting floor that scatter leaves is one error shared by every reading, so it is kept out of
   the weights and carried as its own layer;
 - the model is one value per 2-D cell, at least zero (``ProjectedGNCG`` with a lower bound),
   regularised by second differences along both axes as Minty & Brodie do, plus a weak pull
   towards the survey's median ground value that matters only where no reading constrains a
   cell (``inversion_smallness_length_m``);
 - the trade-off is chosen by the discrepancy principle: beta is cooled from an eigenvalue
-  estimate until the misfit reaches the number of data.
+  estimate until the misfit reaches the number of data, and then searched with converged fits
+  until a converged fit sits at that misfit.
 
 The posterior standard deviation (diag of (G'W'WG + beta R)^-1, bounds ignored) and the model
 resolution (diag of (G'W'WG + beta R)^-1 G'W'WG) are estimated by probing (Bekas, Kokiopoulou &
@@ -1000,11 +1002,14 @@ def _stage2_on(grids: gridding.Grids, quantity: str, frame) -> np.ndarray:
 
 
 def _terrain_effect_summary(effect, elevation, frame, published) -> dict:
-    from scipy import ndimage, stats
+    from scipy import stats
 
-    size = 2 * int(round(_TPI_HALF_WIDTH_M / frame.cell_m)) + 1
-    position = elevation - ndimage.uniform_filter(elevation, size=size, mode="nearest")
-    usable = published & np.isfinite(effect)
+    from mining_pipeline.core.terrain.dem import local_relief
+
+    position = np.ma.filled(
+        local_relief(elevation, int(round(_TPI_HALF_WIDTH_M / frame.cell_m))), np.nan
+    ).astype(float)
+    usable = published & np.isfinite(effect) & np.isfinite(position)
     if not usable.any():
         return {}
     values, relief = effect[usable], position[usable]
@@ -1342,7 +1347,10 @@ def invert_survey(
             "kernel": {
                 "terrain_nonzeros": int(matrix.nnz),
                 "flat_nonzeros": int(flat_matrix.nnz),
-                "hidden_share": terrain.hidden_share,
+                "hidden_pair_share": terrain.hidden_share,
+                "hidden_weight_share_median_p99_max": [
+                    float(v) for v in np.percentile(terrain.hidden_weight_share, [50, 99, 100])
+                ],
                 "facing_away_share": terrain.facing_away_share,
                 "median_row_sum": float(np.median(sums)),
                 "flat_relative_response_at_reference": float(relative),
