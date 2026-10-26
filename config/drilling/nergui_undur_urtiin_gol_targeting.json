@@ -162,7 +162,7 @@
     },
     "elements": {
       "Cu": {"population": "urtiin_gol_pxrf", "basis": "Bruker soil pXRF, the whole 100 m grid: 195 stations, 169 with Cu detected (26 below an unrecorded limit, which enter neither the fence nor the indicator). On the 2026-10-26 test grid its fence is 47 ppm with 12 stations above it, the indicator variogram reaches 618 m and the leave-one-out Brier score (0.053) beats the constant share (0.066), supporting 54 % of the columns. The SGS Cu is more accurate (the Bruker reads Cu at 0.67 of SGS with a factor-1.4 scatter) but covers 115 stations chosen by priority (22 HIGH, 60 MEDIUM, 33 BACKGROUND), has 5 above its 116 ppm fence, a 4.3 km fitted range that calls every column supported, and no skill (Brier 0.044 against 0.042). Coverage and a measured spatial structure outweigh accuracy for this element; the variant surface_cu_laboratory reads the SGS Cu instead. One population per element, so the two are never mixed."},
-      "Mo": {"population": "urtiin_gol_sgs", "basis": "SGS four-acid ICP Mo (IC40M), because the Bruker Mo is an instrument artefact (detected soil Mo median 185-221 ppm where SGS reports under 1 ppm; OREAS 21f blank read at 225 ppm). 115 stations, every one detected; the fence is 2.8 ppm with 6 stations above it (6.3 ppm and more; the highest below them 2.74 ppm), the same six after the steady +0.2 ppm 21f blank offset is removed (the population's accepted Mo failure). The leave-one-out Brier score (0.039) beats the constant share (0.049), but with six stations above the fence the variogram's fitted range is 4.3 km and every column counts as supported (an open item), so Mo commits weakly over the whole grid."}
+      "Mo": {"population": "urtiin_gol_sgs", "basis": "SGS four-acid ICP Mo (IC40M), because the Bruker Mo is an instrument artefact (detected soil Mo median 185-221 ppm where SGS reports under 1 ppm; OREAS 21f blank read at 225 ppm). 115 stations, every one detected; the fence is 2.8 ppm with 6 stations above it (6.3 ppm and more; the highest below them 2.74 ppm), the same six after the steady +0.2 ppm 21f blank offset is removed (the population's accepted Mo failure). The leave-one-out Brier score (0.039) beats the constant share (0.049), but with six stations above the fence the variogram's fitted range is 4.3 km and every column counts as supported (an open item). Mo can therefore lend a column target mass anywhere, but mass against needs every declared element known below its fence, so only the 54 % of columns the Cu also reaches can count against the target."}
     },
     "minimum_detections": 30,
     "pairs_per_bin": 11,
@@ -170,7 +170,7 @@
     "max_distance_m": 1500.0,
     "variogram": "spherical",
     "support_relative_variance": 0.9,
-    "basis": "One soil survey, one surface source: each column takes the strongest of its elements' exceedance probabilities. Pb and Zn are left out: SGS has one station above each fence (37 and 60 ppm), with no skill, and the Bruker Pb and Zn never exceed their own fences. Bruker Mo, Ag, Sn and Sb are artefacts and are never read. Further laboratory elements are added as entries of 'elements' naming urtiin_gol_sgs, with their basis."
+    "basis": "One soil survey, one surface source: a column's target mass follows the strongest of its elements' exceedance probabilities, and it counts against the target only where every declared element reaches it and is known below its fence, so only elements estimated here are declared. Pb and Zn are left out: SGS has one station above each fence (37 and 60 ppm), with no skill, and the Bruker Pb and Zn never exceed their own fences. Bruker Mo, Ag, Sn and Sb are artefacts and are never read. Further laboratory elements are added as entries of 'elements' naming urtiin_gol_sgs, with their basis."
   },
   "geophysics": {
     "ip": {
@@ -327,6 +327,6 @@
     "The geology is the 1:50,000 licence map: granodiorite, granite and granite porphyry are one granitoid unit, and no detailed map of Urtiin Gol is held.",
     "No structural source: the crush zones the logs name (DH-3694-9 at 13.5-19.4, 31.2-35.0 and 55.1-59.0 m, DH-3694-14 at 15.2-17.7 m, cataclastic granodiorite in DH-3694-12) cut unoriented core and the structural source needs a measured attitude population to orient them; none is held here. The trench scans of K-5, K-6, K-10 and K-15 (two with interval tables) are on Drive only and have no surveyed centre-lines.",
     "Six historical holes lie outside the licence. They are evidence; every design lies inside the licence.",
-    "Soil Mo commits weakly over the whole grid: with six stations above its fence its indicator variogram is not constrained (fitted range 4.3 km)."
+    "Soil Mo reaches every column: with six stations above its fence its indicator variogram is not constrained (fitted range 4.3 km). Ground counts against the target from the soil only where the Bruker Cu also reaches (54 % of the columns)."
   ]
 }
