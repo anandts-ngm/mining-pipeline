@@ -1,0 +1,332 @@
+{
+  "project": "Nergui Undur - Urtiin Gol",
+  "epsg": 32649,
+  "seed": 20261026,
+  "hypothesis": "Urtiin Gol is the 1984 Cu-Mo occurrence Уртын гол (No. 11 of report F-3694): a stockwork of molybdenite-chalcopyrite-pyrite veinlets in chloritised, K-feldspar-altered amphibole-biotite granodiorite and granite porphyry. The 1984 verdict was not prospective: the stockwork base is at 262 m in C-01 (DH-3694-1) and grades fall about tenfold with depth. The twelve historical holes reach at most 0.05 % Cu and 0.01 % Mo in their spectral analyses, so no drilled interval reaches the follow-up levels (Cu 0.1 %, Mo 0.01 %). The question is whether the 2026 IP, ground magnetics and soil geochemistry, which the 1984 work did not have, define any persistent volume the holes did not test. Ag and Au are not read (holes.historical.analyses) and stay unknown, not absent.",
+  "terrain": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Global Terrain Sources/2026-10-12/GEDTM30_v1.1/gedtm_rf_m_Nergui_licence_plus_5km_v1.1.tif",
+  "vertical_datum": "EGM2008 (GEDTM30 v1.1)",
+  "boundary": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/01_Boundary/01_Nergui_Undur_License/Nergui_undur.shp",
+  "equipment": "../equipment/bright_core.json",
+  "grid": {
+    "extent": {
+      "footprints": [
+        {"vector": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Subarea Boundaries/Urtiin Gol/Urtiin_gol.shp", "basis": "The Urtiin Gol subarea polygon (186 ha). It follows a notch of the licence boundary and holds every 2026 soil station (pXRF and SGS)."},
+        {"ip_sections": "declared", "basis": "UT-LN1 and UT-LN2 (geophysics.ip.basis); 16 % and 22 % of their length lie outside the licence and are clipped."},
+        {"vector": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/mag3d-urtiin-gol-20261026/nergui_undur/urtiin_gol/work/runs/nu-mag-3d-urtiin-gol-20261026/phases/11/scientific/XV023099_Nergui_Undur_Phase11_Magnetic_Campaign_Data_v01.gpkg", "layer": "survey_coverage", "basis": "The walking magnetic survey GROUND-B01 of run nu-mag-3d-urtiin-gol-20261026 (173 ha, 98 % inside the subarea polygon), whose models the magnetics source reads."}
+      ],
+      "buffer_m": 400.0,
+      "clip_to_boundary": true,
+      "basis": "The union of the subarea polygon, the two IP lines and the magnetic coverage, buffered 400 m and clipped to the licence (372 ha). Six historical holes lie outside the licence: DH-3694-1, -8 and -16 south of the notch (by 95-323 m at their corrected positions) and DH-3694-14, -35 and -36 east of it (by 10-98 m). Clipping keeps every cell and every design inside the licence; the holes remain evidence wherever they lie inside the grid's box, which is the extent's bounding box. The 400 m buffer is what brings the box down to 5,456,514 N, where the licence boundary south of the notch stops it, so the box holds DH-3694-1 (corrected collar 5,456,536 N), the deepest hole (305.9 m, 240 analysed samples) and the one that found the stockwork's base. With the 250 m Zuun buffer the box ends at 5,456,597 N and DH-3694-1 would drop out of every source. Ground inside the extent that a source does not reach stays uncommitted for that source."
+    },
+    "cell_m": 25.0,
+    "depth_m": 500.0,
+    "basis": "25 m cells are half the 50 m electrode spacing of the IP lines and match the 24.6 m core cells of the magnetic mesh. The grid reaches 500 m below the lowest ground: below DH-3694-1's 305.9 m and the 262 m stockwork base it logged, and below the 400 m magnetic mesh core, so a 600 m design at -60 degrees (520 m vertical) stays on the grid. Below the depths of investigation (magnetics about 100-150 m, the IP chargeability pairs about 150-200 m) every geophysical source stays uncommitted."
+  },
+  "holes": {
+    "historical": {
+      "register_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.4 Historical & Legacy Data/02. Georeferencing, Digitization & QA-QC/3694/Digitization/Well/Pre-drill hole package 2026-10-14/interpreted/1NU_XV023099_F3694_tsoonog_burtgel_updated_DH18_1.xlsx",
+      "register_basis": "The 37-hole register copy of 2026-10-14 (pre-drill hole package). It is the only register that holds DH-3694-18 (ПР53А ПК261, 60 m, 5 log intervals, 31 Cu analyses). It also adds DH-3694-28 and -34 of Zuun, and on the 34 holes the canonical register (NerguiUndur_F3694_Historical_Drilling_Register.xlsx) holds it agrees with it in every log interval and every analysed value of the 3,126 shared sample rows; the only difference is ten sample lengths of DH-3694-33 (Zuun) left blank, which nothing reads, because intervals come from their depths.",
+      "hole_prefix": "DH-3694-",
+      "map_positions": [
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/02. Processing & QA-QC/Historical_F3694/Historical_Drill_Register.csv",
+          "id_column": "hole_id"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.4 Historical & Legacy Data/02. Georeferencing, Digitization & QA-QC/3694/Digitization/Well/SHP/3694_fact_wells.shp",
+          "id_column": "SAMPLE_ID",
+          "depth_column": "Depth"
+        }
+      ],
+      "map_positions_basis": "Both sources are georeference A of the 1984 map (3694_fact_wells.shp, the same points as QField 3694_report.gpkg:3694_wells, from which the processed register takes its coordinates), so every Urtiin Gol hole is placed on one georeference and one correction applies to all of them. The processed register comes first, as in the Zuun specifications; it leaves DH-3694-35 and -36 unlocated and omits DH-3694-18, which the map symbols C35, C36 and C18 of 3694_fact_wells.shp then place. Georeference B (Digitized_Gereltuya/3694_report_all_final.gpkg) lies about 50 m north of A on the Kheseg Uul sheet and is not used: against the 2026-10-13 collar survey its offsets scatter more over the sheet (11 surveyed holes under A give a leave-one-out scatter of 9.0 m E and 12.6 m N, the 8 that B holds 12.3 m E and 15.6 m N), and it has no symbol for DH-3694-35. B's two Urtiin Gol offsets agree more closely (10 m apart, against 24 m under A), but two holes cannot outweigh eleven. Under A the Urtiin Gol offset (+60 E, +63 N) agrees with the Zuun one (+50 E, +67 N, 9 holes) within the Zuun scatter, so the sheet carries one georeference error. Register depths are used where the map's differ (DH-3694-35: 100.2 m in the register, 102.4 m on the map; DH-3694-1 305.9 against 306.9 m; DH-3694-13 56.0 against 60.0 m; DH-3694-16 111.8 against 108.0 m), because the logs and samples end at the register depth.",
+      "field_controls": [
+        {
+          "label": "2026-10-13 collar survey (Urtiin Gol holes only)",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.4 Historical & Legacy Data/02. Georeferencing, Digitization & QA-QC/3694/Digitization/Well/SHP/Historical_Drillholes_Surveyed/Historical_Drillhole_Collars_Surveyed_2026_v01.shp",
+          "name_column": "Near_ID",
+          "name_pattern": "C(9|14)",
+          "accuracy_m": 0.1,
+          "basis": "The RTK collar survey of 2026-10-13 locates C9 (DH-3694-9) at 680708.9/5457272.8 and C14 (DH-3694-14) at 681417.9/5457279.9; the 2026-09-09 placemark ODH.ug lies 0.6 m from C9. The same file locates thirteen Zuun holes; the pattern matches C9 and C14 alone, so the Urtiin Gol correction rests on Urtiin Gol's own holes and no Zuun hole becomes its control. The file records no accuracy; an RTK fix is good to a few centimetres, taken as 0.1 m, so the 5 m site identification dominates. Against georeference A the survey moves C9 by +70.0 E, +70.0 N and C14 by +50.0 E, +56.3 N. Two other 2026 placemarks may mark Urtiin Gol holes but are not confirmed and are not used: 'Core' (PQ and NQ core on the surface) 24 m from DH-3694-18's corrected position, and the eastern 'ODH.ug' 68 m from DH-3694-36's."
+        }
+      ],
+      "correction_model": "translation",
+      "map_error": {
+        "scatter_sd_m": 14.0,
+        "basis": "measured on the same 1984 sheet: under georeference A, the nine Zuun holes the 2026-10-13 survey located (C21, C38, C25 and C27 left out as in the Zuun specifications) scatter about their common offset by 7.3 m E and 13.7 m N in leave-one-out; the larger axis is declared, rounded up"
+      },
+      "identification_sd_m": 5.0,
+      "elevation_sd_m": 3.0,
+      "deviation": {
+        "sd_azimuth_deg_per_100m": 3.0,
+        "sd_dip_deg_per_100m": 2.0,
+        "basis": "No downhole survey, azimuth or dip is recorded for any 1981-83 hole; the 1984 text and the register imply vertical core holes. Each is taken as vertical with a random-walk spread of a few degrees per 100 m, typical of unsurveyed conventional core holes, carried as uncertainty."
+      },
+      "analyses": {
+        "composite_length_m": 4.0,
+        "minimum_coverage": 0.5,
+        "method_precedence": ["historical chemical", "historical spectral"],
+        "elements": {
+          "Cu": {
+            "unit": "%",
+            "columns": [
+              {"column": "cu_chem_pct", "method": "historical chemical", "method_weight": 0.75},
+              {"column": "cu_pct", "method": "historical spectral", "method_weight": 0.5}
+            ],
+            "basis": "Every Urtiin Gol hole has spectral Cu (12 to 174 values a hole); none has a chemical Cu, the column is declared as at Zuun so a later transcription would be read in its order. The 1984 summary flags DH-3694-1's Cu at 223.5-306 m for re-check; the register holds no Cu there."
+          },
+          "Mo": {
+            "unit": "%",
+            "columns": [
+              {"column": "mo_pct", "method": "historical spectral", "method_weight": 0.5}
+            ],
+            "basis": "Spectral Mo only. DH-3694-1 is the only Urtiin Gol hole with chemical Mo: 14 values of 0.000002-0.00007 % at 225-302 m, which where the same sample has a spectral Mo lie 7 to 100 times below it (C-2124 0.000005 against 0.0005 %, C-2135 0.000003 against 0.0002 %), below what a 1980s chemical Mo analysis resolves. Read first, as the Zuun precedence would, they would replace the spectral values of those samples. Both lie far below the 0.01 % follow-up level, so the choice does not decide any outcome."
+          }
+        },
+        "elements_basis": "Cu and Mo are the occurrence's metals and carry the owner's follow-up levels. Ag is not read: DH-3694-1 is the only hole with Ag, and its one Ag column holds 35 spectral values (order 'Ag(спектр)', 12.0-139.5 m) and 65 values its order names fire assay ('Ag(пробирный)', 223.5-305.9 m), all 0.00002-0.0015. That magnitude is per cent (0.2-15 g/t), not g/t, for both parts, but neither part's unit is stated and the column cannot be split by method, so reading it as g/t would be 10,000 times too small and converting it would rest on an assumed unit; Ag stays unknown here. DH-3694-1's 13 spectral-gold Au values (0.00002-0.0002 at 170-216 m) are not read for the same reason. Pb (DH-3694-1, -35) and W (DH-3694-35) are not read: no follow-up level has been agreed for them and they are not the occurrence's metals.",
+        "verification_tiers": {
+          "default": 0.85,
+          "checked_tokens": ["ЭХ ЗУРАГТАЙ ТУЛГ", "баталгаажуулав", "2 удаа шалгаж"],
+          "withheld_tokens": ["чанар муутай", "уншиж чадаагүй", "интерполяц"],
+          "notes": [
+            {"tokens": ["БАГА ИТГЭЛЦЭЛТЭЙ"], "factor": 0.4},
+            {"tokens": ["дунд зэргийн итгэлцэлтэй", "тулгахыг зөвлөж"], "factor": 0.7}
+          ],
+          "basis": "Register QA notes, as in the Zuun specifications (the same register transcription): values checked against the original image keep their method weight; unchecked readings are discounted by the transcriber's stated confidence; unreadable or interpolated values are withheld."
+        }
+      }
+    },
+    "recent": []
+  },
+  "geology": {
+    "model_prefix": "UrtiinGol",
+    "map": [{
+      "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/03_Geology/03_Digitized_Geology/Nergui_undur_2026.gpkg",
+      "layer": "Nergui_undur_geology",
+      "code_column": "utga_code",
+      "name_column": "lithology_description",
+      "age_tokens": [["Q₄", "Quaternary"], ["K₁dz", "Early Cretaceous"], ["J₃-K₁cc", "Late Jurassic - Early Cretaceous"], ["γπJ", "Jurassic"], ["γT", "Triassic"], ["γP", "Permian"], ["P₁gd", "Early Permian"], ["D₂", "Middle Devonian"]],
+      "minimum_unit_area_ha": 5.0,
+      "support_buffer_m": 250.0,
+      "support_basis": "The licence map covers the whole licence, so the buffer matters only where the 2 km model margin passes beyond it; farther than 250 m (ten cells) from any polygon the model only extrapolates and the rock class is unknown.",
+      "minimum_unit_basis": "At 50 m model cells a unit needs about 20 cell columns (5 ha) to shape the model. The map is a 1:50,000 compilation, whose smallest drawn polygons are of that order anyway.",
+      "source_basis": "Register input 13 (Nergui_undur_2026.gpkg), the licence 1:50,000 geology, read by its unit codes and Mongolian legend descriptions as in the whole-Zuun specification. It is the best polygon map that reaches Urtiin Gol: HesegUul_Geology_MASTER_v3.gpkg ends at 5,454,426 N, 2.4 km south, and the 1:50,000 sheet 931.tif is a raster only. Within 500 m of the subarea it draws γT granite (grey biotite granite, 116 ha in the subarea), Q₄ cover (62 ha) and P₁gd volcanic rock (7.5 ha). At 1:50,000 the granodiorite and granite porphyry the holes log are not separated from the granite: the map draws one intrusive body, so the model can resolve the granitoid against the volcanic rock and the cover and nothing finer."
+    }],
+    "classes": [
+      {"name": "cover", "tokens": ["почв", "отложен", "дресв", "щебен", "щебн", "песок", "песк", "супес", "суглин", "развал", "элюви", "делюви"], "exclude": ["выветрел", "разлом", "дроблен"], "map_codes": ["Q"]},
+      {"name": "minor_intrusive", "tokens": ["диорит", "габбро"], "exclude": ["гранодиорит", "разлом"]},
+      {"name": "granitoid", "tokens": ["гранодиорит", "гранит", "аплит"], "exclude": ["разлом"], "map_codes": ["γT"]},
+      {"name": "volcanic", "tokens": ["липарит", "риолит", "дацит", "андезит", "туф", "лав", "порфир"], "exclude": ["разлом"], "map_codes": ["P₁gd"]}
+    ],
+    "classes_basis": "Tokens are the words the Urtiin Gol logs use (area_hole_lithology.csv of the 2026-10-26 check). Cover: soil ('Почвенно-растительный слой'), sandy-grus deposits ('Песчано-дресвянистые отложения'), deluvial loam, sand and rubble, eluvial sandy loam with granite-porphyry fragments, and surface debris of rhyolite ('Развалы липаритов', DH-3694-12); granodiorite weathered to grus ('Выветрелые (до дресвы) гранодиориты') is granitoid, not cover. Minor intrusive: the diorite porphyrite dykes of DH-3694-12 and -36 and the gabbro-diorite xenoliths of DH-3694-35, unmapped at 1:50,000; 'granodiorite' contains 'diorite', so it is excluded from this class. Granitoid: amphibole-biotite granodiorite (most holes), the granite and granite porphyry of DH-3694-14, -35 and -36 and aplitic granite, all inside the map's γT body. A log entry naming only a crush zone ('Зона дробления', DH-3694-9 and -14) has no rock name and stays unclassified.",
+    "model_settings": {
+      "cell_m": 50.0,
+      "margin_m": 500.0,
+      "depth_m": 600.0,
+      "scenario_sampling": "joint",
+      "scenario_samples": 64,
+      "scenario_seed": 20261026,
+      "contact_position_sd_m": 25.0,
+      "basis": "The map is a 1:50,000 compilation: 0.5 mm on the sheet is 25 m, so mapped contacts are taken to 25 m. Dip, unconformity, reach, cover and order priors are the model's declared ranges, sampled jointly (Latin hypercube)."
+    },
+    "logged_contacts": {
+      "minimum_interval_m": 10.0,
+      "maximum_gap_m": 10.0,
+      "ignore_classes": ["cover"],
+      "nugget": 1e-05,
+      "basis": "Every logged change between mapped rock families is a point on the younger unit's surface. A run under 10 m (the 2-4 m gabbro-diorite xenoliths of DH-3694-35) is absorbed; the 8-15 m diorite porphyrite intervals are kept but have no mapped unit, so they place no contact. A change across more than 10 m of unread core is not placed. The cover is a thickness layer and is pinned separately."
+    },
+    "host_classes": ["granitoid"],
+    "host_contact_distance_m": 200.0,
+    "likelihood": {
+      "sample_step_m": 5.0,
+      "correlation_length_m": 10.0,
+      "historical_error_rate": 0.2,
+      "recent_error_rate": 0.1,
+      "position_draws": 64,
+      "minimum_ess_fraction": 0.25,
+      "basis": "As in the Zuun specifications: class error rates include logging judgement and the class rules themselves; ten metres of a log count as one independent observation; the likelihood is tempered so at least a quarter of the realisations keep effective weight."
+    }
+  },
+  "surface": {
+    "populations": {
+      "urtiin_gol_pxrf": {
+        "pxrf_spec": "../pxrf/nergui_undur.json",
+        "input_root": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
+        "population": "urtiin_gol"
+      },
+      "urtiin_gol_sgs": {
+        "assay_spec": "../assays/nergui_undur.json",
+        "input_root": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
+        "population": "urtiin_gol"
+      }
+    },
+    "elements": {
+      "Cu": {"population": "urtiin_gol_pxrf", "basis": "Bruker soil pXRF, the whole 100 m grid: 195 stations, 169 with Cu detected (26 below an unrecorded limit, which enter neither the fence nor the indicator). On the 2026-10-26 test grid its fence is 47 ppm with 12 stations above it, the indicator variogram reaches 618 m and the leave-one-out Brier score (0.053) beats the constant share (0.066), supporting 54 % of the columns. The SGS Cu is more accurate (the Bruker reads Cu at 0.67 of SGS with a factor-1.4 scatter) but covers 115 stations chosen by priority (22 HIGH, 60 MEDIUM, 33 BACKGROUND), has 5 above its 116 ppm fence, a 4.3 km fitted range that calls every column supported, and no skill (Brier 0.044 against 0.042). Coverage and a measured spatial structure outweigh accuracy for this element; the variant surface_cu_laboratory reads the SGS Cu instead. One population per element, so the two are never mixed."},
+      "Mo": {"population": "urtiin_gol_sgs", "basis": "SGS four-acid ICP Mo (IC40M), because the Bruker Mo is an instrument artefact (detected soil Mo median 185-221 ppm where SGS reports under 1 ppm; OREAS 21f blank read at 225 ppm). 115 stations, every one detected; the fence is 2.8 ppm with 6 stations above it (6.3 ppm and more; the highest below them 2.74 ppm), the same six after the steady +0.2 ppm 21f blank offset is removed (the population's accepted Mo failure). The leave-one-out Brier score (0.039) beats the constant share (0.049), but with six stations above the fence the variogram's fitted range is 4.3 km and every column counts as supported (an open item). Mo can therefore lend a column target mass anywhere, but mass against needs every declared element known below its fence, so only the 54 % of columns the Cu also reaches can count against the target."}
+    },
+    "minimum_detections": 30,
+    "pairs_per_bin": 11,
+    "lag_m": 50.0,
+    "max_distance_m": 1500.0,
+    "variogram": "spherical",
+    "support_relative_variance": 0.9,
+    "basis": "One soil survey, one surface source: a column's target mass follows the strongest of its elements' exceedance probabilities, and it counts against the target only where every declared element reaches it and is known below its fence, so only elements estimated here are declared. Pb and Zn are left out: SGS has one station above each fence (37 and 60 ppm), with no skill, and the Bruker Pb and Zn never exceed their own fences. Bruker Mo, Ag, Sn and Sb are artefacts and are never read. Further laboratory elements are added as entries of 'elements' naming urtiin_gol_sgs, with their basis."
+  },
+  "geophysics": {
+    "ip": {
+      "section_models": [
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-ut-ln1-20261026/nergui_undur/urtiin_gol/work/runs/urtiin-gol-ip-ut-ln1-20261026/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-ut-ln2-20261026/nergui_undur/urtiin_gol/work/runs/urtiin-gol-ip-ut-ln2-20261026/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet"
+      ],
+      "lateral_support_m": 50.0,
+      "doi_threshold": 0.4,
+      "member_doi": "base_judged_ip",
+      "member_doi_basis": "Every member is judged by the base model's chargeability reference-pair DOI (doi_ip_index), as in both Zuun specifications. The chargeability pair is usable on both lines; the conductivity pair is refused on UT-LN1 (its two fits ended at NRMS 1.04 and 1.59: no trade-off brought the converged smooth fit to the target), so that line's DC index is its sensitivity DOI. The chargeability pair constrains 0.38 / 0.47 / 0.23 / 0.13 of UT-LN1's core at 0-50 / 50-100 / 100-150 / 150-200 m and 0.21 / 0.12 / 0.10 / 0.09 of UT-LN2's; the sensitivity DOI gives 0.83 / 0.13 / 0 / 0 and 0.88 / 0.25 / 0.02 / 0. A pole-pole line with separations up to 500 m sees to about 175 m (0.35 times the separation, Edwards 1977), which only the chargeability pair approaches. The variants ip_member_sensitivity_doi and ip_base_judged_doi show the answer under the members' own sensitivity DOI and under both pair indices.",
+      "basis": "A 2.5-D section speaks for the ground beneath its own line: cells within one electrode spacing (50 m) of it and nothing between lines. UT-LN1 (run urtiin-gol-ip-ut-ln1-20261026, 2,055 m along about 5,457,265 N, over DH-3694-9 to -14 and -35) and UT-LN2 (urtiin-gol-ip-ut-ln2-20261026, 1,553 m along 5,457,015 N, 250 m south) are inverted under the licence IP standard: pole-pole, 50 m electrodes, separations to 500 m, Huber misfit, 1 mV minimum primary, both reference-pair fits converged at the target misfit, a sensitivity DOI on every model and a nine-member ensemble. Both base fits reach their target (Huber NRMS DC 0.68 and IP 0.66 on UT-LN1, 0.88 and 0.97 on UT-LN2) and all nine members of each line are accepted. Chargeability is weak on both lines: P50 3.3 and 3.5 mV/V, P90 5.3 and 5.7, at most 8.2 and 13.6. A cell whose chargeability index exceeds 0.4 gives no support."
+    },
+    "magnetics": {
+      "models": [
+        {"pattern": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/mag3d-urtiin-gol-20261026/nergui_undur/urtiin_gol/work/runs/nu-mag-3d-urtiin-gol-20261026/phases/11/scientific/inversion/*/*_Scalar_Susceptibility_Model_v01.vtu", "quantity": "susceptibility_si", "kind": "scalar", "sensitivity_field": "sensitivity"},
+        {"pattern": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/mag3d-urtiin-gol-20261026/nergui_undur/urtiin_gol/work/runs/nu-mag-3d-urtiin-gol-20261026/phases/11/scientific/inversion/*/*_MVI_Sparse_Spherical_Model_v01.vtu", "quantity": "magnetization_amplitude_si", "kind": "mvi", "sensitivity_field": "sensitivity"}
+      ],
+      "maximum_depth_m": 400.0,
+      "doi_threshold": 0.2,
+      "sensitivity_percentile": 25.0,
+      "basis": "The models-only run nu-mag-3d-urtiin-gol-20261026: one scope, the walking GSM-19W survey GROUND-B01 (24 lines, 173 ha), on a mesh with 24.6 m core cells to 400 m (maximum_depth_m). The scalar model fits at NRMS 1.05 and the MVI model at 0.97, with a 2 nT reading uncertainty. Six of the nine scalar members are kept: the three at 0.75 times the assumed error stopped at the iteration limit and the run wrote no field for them. All nine MVI members are kept. Members are judged by the sensitivity DOI (log-percent cut at 37.5 %, threshold 0.2), which a linear inversion shares with every member; the run's DOI depth is 123 m. Under the survey's coverage the data constrain 99.6 % of the top 50 m, 97 % of 50-100 m, 10 % of 100-150 m and nothing deeper (scalar; MVI 100, 95, 10 and 0 %). Cells below the 25th percentile of the sensitivity are also left unsupported. Scalar and MVI members are one magnetics source."
+    }
+  },
+  "grade_model": {
+    "sources": ["historical analysis"],
+    "elements": {
+      "Cu": {"cutoffs": [0.1, 0.3], "target_cutoff": 0.1},
+      "Mo": {"cutoffs": [0.01, 0.03], "target_cutoff": 0.01}
+    },
+    "declustering_cell_m": 50.0,
+    "minimum_data": 10,
+    "informed_relative_variance": 0.75,
+    "informed_basis": "As in the Zuun specifications: a point counts as informed only where the composites explain at least a quarter of the variance of a composite drilled there (relative variance 0.75); elsewhere it carries no grade, no exceedance and no belief either way, because far from the composites the kriging returns their own declustered distribution.",
+    "anisotropy": {
+      "dip_azimuth_deg": 0.0,
+      "dip_deg": 90.0,
+      "pitch_deg": 90.0,
+      "ranges_m": [200.0, 200.0, 200.0],
+      "basis": "No structural attitude is measured at Urtiin Gol: no trench log is held, its holes are vertical and unoriented, and no map attitude is digitised. The ranges are therefore equal, so no direction of continuity is asserted. The vertical east-west plane only orients the three axes along what the data sample: the major axis down the vertical holes, the semi-major along the east-west hole profile ПР53 (DH-3694-12, -11, -10, -9, -13, -35 and -14, 170-230 m apart) and the minor across it. The declared 200 m is the down-hole Cu range measured on the Zuun holes; each axis is fitted where it has enough pairs (variogram)."
+    },
+    "variogram": {
+      "kind": "spherical",
+      "fit": true,
+      "nugget": 0.35,
+      "tolerance_deg": 22.5,
+      "lags_m": [20.0, 50.0, 50.0],
+      "max_distances_m": [400.0, 600.0, 600.0],
+      "minimum_pairs": 30,
+      "minimum_lags": 3,
+      "basis": "Ranges are fitted from directional variograms of the normal scores along each axis that has at least 3 lags of 30 pairs; other axes keep their declared range. Down the holes the lags are 20 m; between holes along and across ПР53 they are 50 m, so that pairs of neighbouring holes 170-230 m apart fall in lags of their own. The 0.35 nugget is used only when no axis can be fitted; it is the short-lag semivariance of Cu scores measured on the Zuun holes."
+    },
+    "interval_probability": 0.5,
+    "basis": "Cu and Mo are kriged from the historical spectral analyses at the cutoffs the owner agreed for Zuun: Cu 0.1 and 0.3 %, Mo 0.01 and 0.03 %, with the follow-up levels 0.1 % and 0.01 % as target cutoffs. No Urtiin Gol composite reaches either follow-up level, so where the composites inform a cell the model says mainly that ground is below them."
+  },
+  "targets": {
+    "realisations": 512,
+    "belief_threshold": 0.5,
+    "persistence_threshold": 0.5,
+    "persistence_sensitivity": [0.3, 0.7],
+    "minimum_cells": 8,
+    "calibration": {
+      "outcome_sources": ["historical analysis"],
+      "outcome_favour": 0.5,
+      "position_draws": 16,
+      "basis": "A source that declares fit_prior_count has its reliability measured on the historical 4 m composites: the share of those it fully supports that reach the follow-up level, at 16 plausible positions per composite, Beta-shrunk towards the declared value with fit_prior_count composites of weight. Every hold-out fold refits from the holes it keeps. No Urtiin Gol composite reaches a follow-up level, so every fitted reliability falls below its declared value by as much as the source's support of the drilled intervals allows; the variant declared_reliabilities shows the answer without the fits."
+    },
+    "sources": {
+      "geology": {"reliability": 0.0, "absence_reliability": 0.0, "basis": "Neutral. Every analysed Urtiin Gol interval lies in granitoid (granodiorite or granite porphyry) and none reaches a follow-up level, so the logs cannot measure whether rock type discriminates; at Zuun it did not (9.0 % against 8.3 % of composites at follow-up grade in its two intrusive classes). The geology ensemble still predicts the rock sequence along each hole."},
+      "ip": {"reliability": 0.6, "fit_prior_count": 20, "threshold_percentiles": [85.0, 90.0, 95.0], "width_fraction": 0.25, "basis": "As at Zuun: chargeability is the most direct sulphide proxy, but graphite, clay and barren pyrite give the same response; the declared 0.6 is a judgement refitted on the drilled composites the lines reach (UT-LN1 passes over seven holes), with about one hole's worth of fully supported intervals (20) as prior weight."},
+      "magnetics": {
+        "reliability": 0.4,
+        "fit_prior_count": 20,
+        "threshold_percentiles": [85.0, 90.0, 95.0],
+        "width_fraction": 0.25,
+        "hypothesis_prior": {"direct": 0.5, "halo": 0.5},
+        "halo": {"high_percentile": 95.0, "low_percentile": 50.0, "distance_m": 150.0},
+        "basis": "As at Zuun: a magnetite-bearing core and a magnetite-destroyed halo are opposite readings of the same field, carried with equal prior weight; the logs record chloritisation, hematisation and K-feldspar alteration of the granodiorite but no magnetite either way."
+      },
+      "surface": {"reliability": 0.4, "fit_prior_count": 20, "decay_lengths_m": [0.0, 100.0, 250.0], "basis": "Soil Cu and Mo; whether a surface anomaly reflects mineralisation at depth is itself uncertain, so it is carried down its column with no, short and long decay as competing assumptions."},
+      "downhole": {
+        "elements": {
+          "Cu": {"threshold": 0.1, "width_log10": 0.25},
+          "Mo": {"threshold": 0.01, "width_log10": 0.25}
+        },
+        "groups": {},
+        "basis": "Cu 0.1 % and Mo 0.01 % are the levels at which the owner follows up a drilled interval (as at Zuun); each interval takes the strongest of its metals. They define which historical composites count as mineralised for calibration and the hold-out. The drilled analyses enter the targets only through the grade model, so there are no downhole groups (one survey cannot corroborate itself)."
+      },
+      "grade_model": {"reliability": 0.6, "fit_prior_count": 20, "basis": "As at Zuun: kriged drilled grades are the most direct evidence, but their continuity away from the holes rests on declared ranges, so 0.6; refitted on support kriged without each interval's own hole."}
+    }
+  },
+  "designs": {
+    "search": {
+      "core_size": "HQ",
+      "collar_spacing_m": 25.0,
+      "azimuth_step_deg": 10.0,
+      "inclinations_deg": [60, 65, 70, 75, 80, 85, 90],
+      "step_m": 2.5,
+      "bin_m": 10.0,
+      "tail_m": 30.0,
+      "minimum_length_m": 60.0,
+      "maximum_length_m": 600.0,
+      "maximum_terrain_slope_deg": 15.0,
+      "minimum_separation_m": 50.0,
+      "screen_paths": 400,
+      "minimum_target_m": 10.0,
+      "logging_error": 0.1,
+      "information_samples": 256,
+      "information_weights": [0.0, 0.5, 1.0, 2.0],
+      "length_weights": [0.5, 1.0, 2.0],
+      "reference_target_m": 50.0,
+      "reference_length_m": 300.0,
+      "top_k": 3,
+      "initial_holes": 3,
+      "reserve_holes": 3,
+      "region_dilation_cells": 1,
+      "deviation_draws": 64,
+      "sd_azimuth_deg_per_100m": 2.0,
+      "sd_dip_deg_per_100m": 1.0,
+      "setout_sd_m": 2.0,
+      "hole_id_prefix": "UGDH",
+      "basis": "Rig: Bright Core C1300/C1800G, HQ. The shallowest inclination the drill supervisor and drillers accept is -60 degrees (confirmed 2026-10-21), so designs range -60 to -90 degrees, as in both Zuun specifications. Collars on slopes of at most 15 degrees over 25 m, 50 m from any existing hole and inside the licence. Core is logged in 10 m bins with a 10 % misread rate. The trade-offs between target metres, information and metres drilled are swept, not fixed. No crossing weights: no structural plane is measured here (grade_model.anisotropy.basis), and the planes the realisations make in a region drawn from an east-west IP line would mostly be the line itself, so a crossing penalty would favour holes across the lines rather than across any geological plane. The crossing angle is still reported. Holes are numbered UGDH."
+    },
+    "minimum_target_depth_m": 30.0,
+    "designs_per_region": 60,
+    "context_holes": []
+  },
+  "holdout": {
+    "blind_holes": [],
+    "realisations": 256,
+    "fold_realisations": 128,
+    "bin_m": 10.0,
+    "position_draws": 16,
+    "workers": 4,
+    "bootstrap_draws": 2000,
+    "basis": "No 2026 hole has been drilled at Urtiin Gol, so there is no blind hole. Each historical hole's analyses are withheld in turn and the rest of the evidence is asked to rank its mineralised intervals above its barren ones. No composite reaches a follow-up level, so there are no mineralised intervals and the ROC-AUC is undefined: the hold-out reports the belief each withheld hole receives, which says how strongly the evidence argues for ground the holes found barren. Four folds run side by side, each with its own generator."
+  },
+  "sensitivity": {
+    "variants": [
+      {"name": "belief_cutoff_0.3", "overrides": {"targets.belief_threshold": 0.3}, "basis": "With reliabilities read as frequencies, a 0.5 cutoff asks for ground where half of comparable drilled intervals were mineralised; 0.3 shows which volumes appear when less is asked."},
+      {"name": "declared_reliabilities", "overrides": {"targets.sources.ip.fit_prior_count": null, "targets.sources.magnetics.fit_prior_count": null, "targets.sources.surface.fit_prior_count": null, "targets.sources.grade_model.fit_prior_count": null}, "basis": "Every source at its declared reliability, nothing fitted, to show what the barren historical composites take away from each source."},
+      {"name": "surface_cu_laboratory", "overrides": {"surface.populations": {"urtiin_gol_sgs": {"assay_spec": "../assays/nergui_undur.json", "input_root": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition", "population": "urtiin_gol"}}, "surface.elements": {"Cu": {"population": "urtiin_gol_sgs", "basis": "Variant: SGS Cu (115 priority-picked stations, fence 116 ppm, 5 above) instead of the Bruker Cu."}, "Mo": {"population": "urtiin_gol_sgs", "basis": "SGS Mo, as in the base run."}}}, "basis": "Soil Cu from the SGS assays instead of the Bruker pXRF: the more accurate population with fewer stations, chosen by priority, and no measured skill (surface.elements.Cu.basis)."},
+      {"name": "grade_lateral_100m", "overrides": {"grade_model.anisotropy.ranges_m": [200.0, 100.0, 100.0]}, "basis": "Grades that continue 100 m sideways instead of 200 m, where the axes between holes cannot be fitted."},
+      {"name": "ip_member_sensitivity_doi", "overrides": {"geophysics.ip.member_doi": "member_sensitivity"}, "basis": "Every IP member judged by its own sensitivity DOI, the pipeline default, which supports most of the top 50 m and little below it (geophysics.ip.member_doi_basis)."},
+      {"name": "ip_base_judged_doi", "overrides": {"geophysics.ip.member_doi": "base_judged"}, "basis": "Every IP member judged by both the chargeability and the conductivity indices of the base model (geophysics.ip.member_doi_basis)."}
+    ],
+    "basis": "Each variant changes one declared choice, rebuilds the targets and the programme, and repeats the hold-out on the same withheld intervals, paired with the base run."
+  },
+  "limits": [
+    "Only DH-3694-9 and -14 were located in the field (RTK, 2026-10-13). The other ten holes stand at map positions corrected by the translation those two fix, with the declared map scatter widened for the error of an offset from two holes; that offset's error is shared by every corrected hole and drawn once per draw.",
+    "No hole has a downhole survey; every trajectory is a random-walk distribution about vertical.",
+    "No hole reaches the follow-up levels (Cu 0.1 %, Mo 0.01 %), so reliabilities fitted to drilled outcomes fall and the hold-out has no mineralised interval to rank.",
+    "Ag and Au are not read (holes.historical.analyses.elements_basis): their absence is not absence of silver or gold.",
+    "The geology is the 1:50,000 licence map: granodiorite, granite and granite porphyry are one granitoid unit, and no detailed map of Urtiin Gol is held.",
+    "No structural source: the crush zones the logs name (DH-3694-9 at 13.5-19.4, 31.2-35.0 and 55.1-59.0 m, DH-3694-14 at 15.2-17.7 m, cataclastic granodiorite in DH-3694-12) cut unoriented core and the structural source needs a measured attitude population to orient them; none is held here. The trench scans of K-5, K-6, K-10 and K-15 (two with interval tables) are on Drive only and have no surveyed centre-lines.",
+    "Six historical holes lie outside the licence. They are evidence; every design lies inside the licence.",
+    "Soil Mo reaches every column: with six stations above its fence its indicator variogram is not constrained (fitted range 4.3 km). Ground counts against the target from the soil only where the Bruker Cu also reaches (54 % of the columns)."
+  ]
+}

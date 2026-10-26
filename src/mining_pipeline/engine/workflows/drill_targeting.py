@@ -266,13 +266,29 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
 # --------------------------------------------------------------------------- stage 4: surface
 
 
+#: What the surface stage records for a specification without a ``surface`` block.
+NO_SURFACE_SAMPLING = (
+    "The specification declares no surface block, because no surface sampling of the area is "
+    "held. No column has surface evidence: the surface is unknown everywhere, neither for nor "
+    "against a target."
+)
+
+
 def surface_geochemistry(ctx: Context) -> dict[str, Any]:
-    """Indicator kriging of surface geochemistry: the chance each column's soil exceeds the fence."""
+    """Indicator kriging of surface geochemistry: the chance each column's soil exceeds the fence.
+
+    An area never sampled at the surface declares no ``surface`` block, and its columns carry
+    no surface evidence rather than an estimate from nothing.
+    """
 
     from mining_pipeline.core.geochemistry.surface_indicators import surface_indicators
 
     assert ctx.grid is not None
     out = ctx.stage("04_surface")
+    if "surface" not in ctx.spec:
+        summary = {"elements": {}, "populations": {}, "basis": NO_SURFACE_SAMPLING}
+        _json(out / "Surface_Summary.json", summary)
+        return {"elements": [], "results": {}, "summary": summary, "tables": {}, "samples": {}}
     surface = surface_indicators(ctx.spec["surface"], ctx.grid, resolve=ctx.path)
     for name, table in surface["tables"].items():
         table.to_csv(out / f"{name}.csv", index=False)

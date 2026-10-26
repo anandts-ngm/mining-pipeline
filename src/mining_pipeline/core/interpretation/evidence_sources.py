@@ -323,9 +323,9 @@ def fixed_sources(
                 ],
             )
         )
-    surface_spec = sources_spec["surface"]
     estimated = surface["results"]
     if estimated:
+        surface_spec = sources_spec["surface"]
         # An element declared but not estimated reaches no column; it still keeps every column
         # from counting against the target.
         unreached = np.zeros(next(iter(estimated.values()))["probability"].shape)

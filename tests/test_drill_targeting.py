@@ -272,6 +272,28 @@ def test_missing_inputs_stop_the_calculation_before_it_starts(tmp_path):
         source_paths(spec, tmp_path)
 
 
+def test_a_specification_without_surface_sampling_records_the_surface_as_unknown(tmp_path):
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+    from mining_pipeline.engine.workflows.drill_targeting import (
+        NO_SURFACE_SAMPLING,
+        Context,
+        surface_geochemistry,
+    )
+
+    ctx = Context(
+        spec={"seed": 3},
+        spec_dir=tmp_path,
+        output=tmp_path / "run",
+        rng=np.random.default_rng(0),
+        grid=VoxelGrid(origin=(0.0, 0.0, 0.0), cell=25.0, shape=(4, 4, 4)),
+    )
+    surface = surface_geochemistry(ctx)
+    assert surface["results"] == {}
+    written = json.loads((tmp_path / "run" / "04_surface" / "Surface_Summary.json").read_text())
+    assert written["basis"] == NO_SURFACE_SAMPLING
+    assert written["elements"] == {}
+
+
 def test_a_sensitivity_variant_keeps_the_extent_its_collars_are_confined_to(tmp_path):
     from shapely.geometry import box
 

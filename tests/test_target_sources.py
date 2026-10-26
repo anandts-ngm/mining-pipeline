@@ -144,6 +144,20 @@ def test_the_elements_of_one_soil_survey_are_one_source():
     assert not against.any()
 
 
+def test_an_area_never_sampled_at_the_surface_has_no_surface_source():
+    from mining_pipeline.core.interpretation.evidence_sources import fixed_sources
+
+    depth = depth_below_ground(GRID, np.full((10, 10), 75.0))
+    sources = fixed_sources(
+        {"ip": {}, "magnetics": {}},
+        GRID,
+        depth=depth,
+        geophysics={"ip": {"members": []}, "magnetics": {"members": {"scalar": [], "mvi": []}}},
+        surface={"results": {}},
+    )
+    assert sources == []
+
+
 def test_plane_normals_point_up_and_towards_the_dip_direction():
     assert plane_normal(0.0, 0.0) == pytest.approx([0.0, 0.0, 1.0])
     assert plane_normal(90.0, 90.0) == pytest.approx([1.0, 0.0, 0.0], abs=1e-12)

@@ -1,0 +1,305 @@
+{
+  "project": "Nergui Undur - Khargant",
+  "epsg": 32649,
+  "seed": 20261026,
+  "hypothesis": "Khargant (NU04) is the 1984 occurrence Харгантын даваа (No. 19 of report F-3694), in Early Permian Gazar rhyolite, dacite and andesite with quartz-porphyry bodies and granite-porphyry, diorite and diabase dykes, beside Middle Devonian sedimentary rock. The 1984 verdict was not prospective, but its four holes (С-43 to С-46) stopped for technical reasons short of their planned 100-150 m (DH-3694-43 53.5 m, -44 75.9 m, -46 62 m; DH-3694-45 has no log), so the silicified and pyritised quartz-porphyry zone at depth was never tested. Their spectral analyses reach 0.01 % Cu, 0.02 % Pb and 0.15 % Zn, and DH-3694-43 holds 0.11 % WO3 at 28.2-31.0 m in a crush zone. The question is where the 2026 IP and magnetics, which the 2026 plan aimed at 150-200 m, put a persistent volume below the depth the holes reached. Ag, Au and W are not read and stay unknown.",
+  "terrain": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Global Terrain Sources/2026-10-12/GEDTM30_v1.1/gedtm_rf_m_Nergui_licence_plus_5km_v1.1.tif",
+  "vertical_datum": "EGM2008 (GEDTM30 v1.1)",
+  "boundary": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/01_Boundary/01_Nergui_Undur_License/Nergui_undur.shp",
+  "equipment": "../equipment/bright_core.json",
+  "grid": {
+    "extent": {
+      "footprints": [
+        {"vector": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Subarea Boundaries/Khargant/NU04_Khargant_Boundary.shp", "basis": "The Khargant subarea polygon NU04 (648 ha, 94 % inside the licence), which covers 93 % of the 1984 participation area Харгант and holds DH-3694-43, -44 and -45; DH-3694-46 lies 30 m beyond it, inside the licence."},
+        {"ip_sections": "declared", "basis": "HRG-1 and HRG-2 (geophysics.ip.basis), both inside the subarea polygon."},
+        {"vector": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/mag3d-khargant-20261026/nergui_undur/khargant/work/runs/nu-mag-3d-khargant-20261026/phases/11/scientific/XV023099_Nergui_Undur_Phase11_Magnetic_Campaign_Data_v01.gpkg", "layer": "survey_coverage", "basis": "The coverage of run nu-mag-3d-khargant-20261026 (619 ha, 94 % inside the subarea polygon, covering 90 % of it), whose models the magnetics source reads: the MagArrow flights of 'Khargant 1' (2026-10-15 and 16) and the 2026-10-14 flights filed under 'Heseg_Uul_Skarn_Left' that crossed NU04."}
+      ],
+      "buffer_m": 250.0,
+      "clip_to_boundary": true,
+      "basis": "The union of the subarea polygon, the two IP lines and the magnetic coverage, buffered 250 m (the magnetic tile buffer, as for Zuun) and clipped to the licence. All four holes and the IP lines lie inside it. Ground inside the extent that a source does not reach stays uncommitted for that source."
+    },
+    "cell_m": 25.0,
+    "depth_m": 500.0,
+    "basis": "25 m cells are half the 50 m electrode spacing and match the magnetic mesh core cells. The grid reaches 500 m below the lowest ground, below the 1984 holes' planned 100-150 m and the 150-200 m the 2026 IP aimed at, so a 600 m design at -60 degrees (520 m vertical) stays on the grid. Below the depths of investigation every geophysical source stays uncommitted."
+  },
+  "holes": {
+    "historical": {
+      "register_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/Historical_F3694/NerguiUndur_F3694_Historical_Drilling_Register.xlsx",
+      "register_basis": "The canonical 34-hole register, as in the Zuun specifications; it holds DH-3694-43, -44 and -46 with their logs and spectral analyses. DH-3694-45 is in no register: it is a map symbol with no log, depth or analysis, and the run notes it as located without a recorded depth and leaves it out.",
+      "hole_prefix": "DH-3694-",
+      "map_positions": [
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/02. Processing & QA-QC/Historical_F3694/Historical_Drill_Register.csv",
+          "id_column": "hole_id"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.4 Historical & Legacy Data/02. Georeferencing, Digitization & QA-QC/3694/Digitization/Well/SHP/3694_fact_wells.shp",
+          "id_column": "SAMPLE_ID",
+          "depth_column": "Depth"
+        }
+      ],
+      "map_positions_basis": "The 1984 map symbols as the Zuun specifications read them: the processed register first, then 3694_fact_wells.shp. Georeferences A and B agree at Khargant. The processed register places DH-3694-43, -44 and -46 (at the Khargant symbol C-46, not the Sant one of the same label), and 3694_fact_wells.shp adds the symbol of DH-3694-45. The symbols agree with the register's survey grid: C-43, C-44 and C-45 lie on one northing (ПР10), C-43 to C-44 is 196.8 m for 8 pickets of 25 m (200 m), and C-46 on ПР11 ПК45-46 lies 2 m from where those pickets put it. That checks the map's drawing, not its georeference: no Khargant hole was found in the field. The 2026 IP line HRG-2 runs along 5,443,269-5,443,279 N, on the georeferenced ПР10, so it was laid out from the same map and is no independent check of where the holes are. Register depths are used: DH-3694-46 is 62.0 m in the register, where its log and samples end; the 1984 summary says it stopped at 67 m, which would add 5 m of unlogged, unsampled core and changes only the existing-hole clearance of the designs.",
+      "field_controls": [],
+      "field_controls_basis": "No Khargant hole has been found in the field: no 2026 placemark, waypoint or survey point lies near any of the four symbols, and the 2026-09-11 Khargant package matched only DH-3694-43 and -44 by name. The map positions therefore stand as drawn, with the declared map error.",
+      "correction_model": "translation",
+      "map_error": {
+        "scatter_sd_m": 14.0,
+        "offset_sd_m": 62.0,
+        "basis": "Khargant's sheet offset is not measured, so it is taken from the offsets measured on the report's other sheets. Under georeference A the Kheseg Uul sheet stands +52 m E and +66 m N off (11 holes of the 2026-10-13 collar survey, Zuun and Urtiin Gol), and the Sant sheet -36 m E and -2 m N off (3 GPS-located holes). The spread of those two sheet offsets is 62 m E and 48 m N (their standard deviation); taken about zero instead (no shift applied) it is 45 m E and 47 m N. With two sheets either estimate is loose, so the larger, 62 m, is declared as offset_sd_m on both axes. scatter_sd_m is the larger axis of the leave-one-out scatter of the nine Zuun survey holes about their sheet's common offset (7.3 m E, 13.7 m N), as for Urtiin Gol; Khargant's own symbols agree with their picket grid to 2-3 m, so the sheet's drawing adds nothing beyond it. Each hole is placed to 64 m on each axis, 62 m of it shared by all four"
+      },
+      "identification_sd_m": 5.0,
+      "elevation_sd_m": 3.0,
+      "deviation": {
+        "sd_azimuth_deg_per_100m": 3.0,
+        "sd_dip_deg_per_100m": 2.0,
+        "basis": "No downhole survey, azimuth or dip is recorded for any 1981-83 hole; each is taken as vertical with a random-walk spread of a few degrees per 100 m, carried as uncertainty."
+      },
+      "analyses": {
+        "composite_length_m": 4.0,
+        "minimum_coverage": 0.5,
+        "method_precedence": ["historical chemical", "historical spectral"],
+        "elements": {
+          "Cu": {
+            "unit": "%",
+            "columns": [
+              {"column": "cu_chem_pct", "method": "historical chemical", "method_weight": 0.75},
+              {"column": "cu_pct", "method": "historical spectral", "method_weight": 0.5}
+            ],
+            "basis": "Spectral Cu in all three logged holes (26, 21 and 28 values), up to 0.01 %; the passports note that no chemical analysis was made."
+          },
+          "Pb": {
+            "unit": "%",
+            "columns": [{"column": "pb_pct", "method": "historical spectral", "method_weight": 0.5}],
+            "basis": "Spectral Pb in all three logged holes (24, 21 and 28 values), up to 0.02 %."
+          },
+          "Zn": {
+            "unit": "%",
+            "columns": [{"column": "zn_pct", "method": "historical spectral", "method_weight": 0.5}],
+            "basis": "Spectral Zn in DH-3694-44 and -46 (21 and 28 values), up to 0.15 %; DH-3694-43 was not analysed for Zn and is absent, not zero."
+          }
+        },
+        "elements_basis": "Cu, Pb and Zn are the metals the three holes were analysed for. W is not read: the register's W column holds DH-3694-43's two WO3 values (0.10-0.11 %, column order Cu|Mo|WO3|Pb), which are WO3 rather than W, and no follow-up level has been agreed for it. Mo (4 and 2 values) is not read. Ag and Au were never analysed in the holes. DH-3694-44's fourth column, transcribed as Zr, is not read.",
+        "verification_tiers": {
+          "default": 0.85,
+          "checked_tokens": ["ЭХ ЗУРАГТАЙ ТУЛГ", "баталгаажуулав", "2 удаа шалгаж"],
+          "withheld_tokens": ["чанар муутай", "уншиж чадаагүй", "интерполяц"],
+          "notes": [
+            {"tokens": ["БАГА ИТГЭЛЦЭЛТЭЙ"], "factor": 0.4},
+            {"tokens": ["дунд зэргийн итгэлцэлтэй", "тулгахыг зөвлөж"], "factor": 0.7}
+          ],
+          "basis": "Register QA notes, as in the Zuun specifications (the same register transcription)."
+        }
+      }
+    },
+    "recent": []
+  },
+  "geology": {
+    "model_prefix": "Khargant",
+    "map": [{
+      "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/03_Geology/03_Digitized_Geology/Nergui_undur_2026.gpkg",
+      "layer": "Nergui_undur_geology",
+      "code_column": "utga_code",
+      "name_column": "lithology_description",
+      "age_tokens": [["Q₄", "Quaternary"], ["K₁dz", "Early Cretaceous"], ["J₃-K₁cc", "Late Jurassic - Early Cretaceous"], ["γπJ", "Jurassic"], ["γT", "Triassic"], ["γP", "Permian"], ["P₁gd", "Early Permian"], ["D₂", "Middle Devonian"]],
+      "minimum_unit_area_ha": 5.0,
+      "support_buffer_m": 250.0,
+      "support_basis": "The licence map covers the whole licence, so the buffer matters only where the 2 km model margin passes beyond it; farther than 250 m (ten cells) from any polygon the model only extrapolates and the rock class is unknown.",
+      "minimum_unit_basis": "At 50 m model cells a unit needs about 20 cell columns (5 ha) to shape the model; the 1:50,000 map draws nothing finer.",
+      "source_basis": "Register input 13 (Nergui_undur_2026.gpkg), the licence 1:50,000 geology, is the only polygon map of Khargant: the 1984 Khargant geology is held only as georeferenced rasters (F3694_Khargant_geology_georeferenced.ecw, Khargant_geo1.tif). Within 500 m of the subarea it draws P₁gd volcanic rock (295 ha in the subarea), D₂ sedimentary rock (274 ha) and Q₄ cover (79 ha). The dykes the holes log are not mapped."
+    }],
+    "classes": [
+      {"name": "cover", "tokens": ["почв", "отложен", "дресв", "щебен", "щебн", "песок", "песк", "супес", "суглин", "развал", "элюви", "делюви"], "exclude": ["выветрел", "разлом", "дроблен"], "map_codes": ["Q"]},
+      {"name": "minor_intrusive", "tokens": ["диорит", "диабаз", "гранит-порфир", "габбро"], "exclude": ["разлом"]},
+      {"name": "granitoid", "tokens": ["гранодиорит", "гранит"], "exclude": ["разлом", "гранит-порфир"], "map_codes": ["γ"]},
+      {"name": "volcanic", "tokens": ["липарит", "риолит", "дацит", "андезит", "туф", "лав", "порфир", "кварцев"], "exclude": ["разлом"], "map_codes": ["P₁gd", "J₃-K₁cc"]},
+      {"name": "sedimentary", "tokens": ["сланц", "песчаник", "алевролит", "известняк", "конгломерат", "мергел"], "map_codes": ["D₂", "K₁dz"]}
+    ],
+    "classes_basis": "Tokens are the words the Khargant logs use (area_hole_lithology.csv of the 2026-10-26 check). Cover: loam, sandy loam with grus, grus of rhyolite and dacite, sand with grus of diorite, and rubble of quartz porphyry or rhyolite at the top of each hole (to 12.2 m in DH-3694-43). Minor intrusive: the diorite of DH-3694-43 (39.0-53.5 m) and the granite-porphyry and diabase dykes of DH-3694-44, unmapped; this rule comes before the volcanic one, so 'granite porphyry' is not read as a porphyry of the volcanic rock. Volcanic: rhyolite, dacite, andesite and andesite-dacite, and the quartz, quartz-feldspar and quartz-K-feldspar porphyries of DH-3694-46, which the Gazar formation's legend names as its subvolcanic bodies. DH-3694-43's fault zone of grus of rhyolite, quartz and granodiorite (17.0-28.2 m, 'Зона разлома') names no single rock and stays unclassified: every rule excludes 'разлом'. Sedimentary carries the mapped D₂, which no hole reached.",
+    "model_settings": {
+      "cell_m": 50.0,
+      "margin_m": 500.0,
+      "depth_m": 600.0,
+      "scenario_sampling": "joint",
+      "scenario_samples": 64,
+      "scenario_seed": 20261026,
+      "contact_position_sd_m": 25.0,
+      "basis": "The map is a 1:50,000 compilation: 0.5 mm on the sheet is 25 m, so mapped contacts are taken to 25 m. Dip, unconformity, reach, cover and order priors are the model's declared ranges, sampled jointly (Latin hypercube)."
+    },
+    "logged_contacts": {
+      "minimum_interval_m": 10.0,
+      "maximum_gap_m": 10.0,
+      "ignore_classes": ["cover"],
+      "nugget": 1e-05,
+      "basis": "Every logged change between mapped rock families is a point on the younger unit's surface. The holes log one mapped bedrock family (volcanic) beside unmapped dykes, so they place no contact between mapped units; a run under 10 m is absorbed, and the cover is a thickness layer pinned separately."
+    },
+    "host_classes": ["volcanic"],
+    "host_contact_distance_m": 200.0,
+    "likelihood": {
+      "sample_step_m": 5.0,
+      "correlation_length_m": 10.0,
+      "historical_error_rate": 0.2,
+      "recent_error_rate": 0.1,
+      "position_draws": 64,
+      "minimum_ess_fraction": 0.25,
+      "basis": "As in the Zuun specifications."
+    }
+  },
+  "geophysics": {
+    "ip": {
+      "section_models": [
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-hrg-1-20261026/nergui_undur/khargant/work/runs/khargant-ip-hrg-1-20261026/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-hrg-2-20261026/nergui_undur/khargant/work/runs/khargant-ip-hrg-2-20261026/phases/11/scientific/inversion/IP_2D/*_Model_v01.parquet"
+      ],
+      "lateral_support_m": 50.0,
+      "doi_threshold": 0.4,
+      "member_doi": "base_judged_ip",
+      "member_doi_basis": "Every member is judged by the base model's chargeability reference-pair DOI (doi_ip_index), as in both Zuun specifications. Both pairs are usable on both lines. The chargeability pair constrains 0.38 / 0.34 / 0.27 / 0.28 of HRG-1's core at 0-50 / 50-100 / 100-150 / 150-200 m and 0.41 / 0.28 / 0.22 / 0.19 of HRG-2's; the conductivity pair only 0.18 / 0.07 / 0.01 / 0 and 0.33 / 0.05 / 0.02 / 0.01, and the sensitivity DOI 0.58 / 0.03 / 0 / 0 on both. A pole-pole line with separations up to 500 m sees to about 175 m (Edwards 1977), which only the chargeability pair approaches. The variants show the answer under the members' own sensitivity DOI and under both pair indices.",
+      "basis": "A 2.5-D section speaks for the ground beneath its own line: cells within one electrode spacing (50 m) of it and nothing between lines. HRG-1 (run khargant-ip-hrg-1-20261026, 1,854 m along 5,442,876 N) and HRG-2 (khargant-ip-hrg-2-20261026, 1,893 m along about 5,443,274 N, 395 m north, over the map positions of DH-3694-43, -44 and -45) are inverted under the licence IP standard, which sets aside HRG-1's six injections of the morning of 7 October 2026 (A = 100-350 m, a mistyped current). Both base fits reach their target on both lines (Huber NRMS DC 0.92 and IP 0.61 on HRG-1, 0.94 and 0.70 on HRG-2) and all nine members of each are accepted. Chargeability P50 6.0 and 4.3 mV/V, P90 12.0 and 7.6, at most 19.4 and 11.0. A cell whose chargeability index exceeds 0.4 gives no support."
+    },
+    "magnetics": {
+      "models": [
+        {"pattern": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/mag3d-khargant-20261026/nergui_undur/khargant/work/runs/nu-mag-3d-khargant-20261026/phases/11/scientific/inversion/*/*_Scalar_Susceptibility_Model_v01.vtu", "quantity": "susceptibility_si", "kind": "scalar", "sensitivity_field": "sensitivity"},
+        {"pattern": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/mag3d-khargant-20261026/nergui_undur/khargant/work/runs/nu-mag-3d-khargant-20261026/phases/11/scientific/inversion/*/*_MVI_Sparse_Spherical_Model_v01.vtu", "quantity": "magnetization_amplitude_si", "kind": "mvi", "sensitivity_field": "sensitivity"}
+      ],
+      "maximum_depth_m": 400.0,
+      "doi_threshold": 0.2,
+      "sensitivity_percentile": 25.0,
+      "basis": "The models-only run nu-mag-3d-khargant-20261026 (finished 2026-10-26): one airborne scope ('regional', MagArrow on a UAV, 215,389 readings on 49 lines and 6 ties flown 2026-10-14 to 16), on a mesh with 25 m core cells to 400 m (maximum_depth_m). The scalar model fits at NRMS 0.95 and the MVI model at 0.99, with a 2 nT reading uncertainty, and all nine scalar and all nine MVI members reach their fit. Members are judged by the sensitivity DOI (log-percent cut at 37.5 %, threshold 0.2), which a linear inversion shares with every member; the run's DOI depth is 100 m. Under the survey's coverage the data constrain 96 % of the top 50 m, 81 % of 50-100 m, 19 % of 100-150 m and nothing deeper (scalar; MVI 98, 77, 24 and 0 %), so the magnetics reach only the depth the 1984 holes stopped at. Cells below the 25th percentile of the sensitivity are also left unsupported. Scalar and MVI members are one magnetics source."
+    }
+  },
+  "grade_model": {
+    "sources": ["historical analysis"],
+    "elements": {
+      "Cu": {"cutoffs": [0.1, 0.3], "target_cutoff": 0.1},
+      "Pb": {"cutoffs": [0.1, 0.5, 1.0], "target_cutoff": 0.1},
+      "Zn": {"cutoffs": [0.1, 0.5, 1.0], "target_cutoff": 0.1}
+    },
+    "declustering_cell_m": 50.0,
+    "minimum_data": 10,
+    "informed_relative_variance": 0.75,
+    "informed_basis": "As in the Zuun specifications: a point counts as informed only where the composites explain at least a quarter of the variance of a composite drilled there; elsewhere it carries no grade and no belief either way.",
+    "anisotropy": {
+      "dip_azimuth_deg": 0.0,
+      "dip_deg": 90.0,
+      "pitch_deg": 90.0,
+      "ranges_m": [200.0, 200.0, 200.0],
+      "basis": "No attitude of the mineralisation is measured at Khargant (the trench logs K-30 and K-31 are not yet read, the holes are vertical and unoriented). The ranges are therefore equal, so no direction of continuity is asserted; the vertical east-west plane only orients the axes down the holes, along the east-west profile ПР10 (DH-3694-43 and -44, 197 m apart) and across it. The declared 200 m is the down-hole Cu range measured on the Zuun holes; an axis with enough pairs is fitted."
+    },
+    "variogram": {
+      "kind": "spherical",
+      "fit": true,
+      "nugget": 0.35,
+      "tolerance_deg": 22.5,
+      "lags_m": [20.0, 50.0, 50.0],
+      "max_distances_m": [400.0, 600.0, 600.0],
+      "minimum_pairs": 30,
+      "minimum_lags": 3,
+      "basis": "Ranges are fitted along each axis that has at least 3 lags of 30 pairs, declared elsewhere. The holes are 53.5-75.9 m deep, so the down-hole axis has few lags. The 0.35 nugget is used only when no axis can be fitted; it is the short-lag semivariance of Cu scores measured on the Zuun holes."
+    },
+    "interval_probability": 0.5,
+    "basis": "Cu, Pb and Zn are kriged from the historical spectral analyses. Cu takes the owner's agreed cutoffs (0.1 and 0.3 %, follow-up 0.1 %). No Pb or Zn level has been agreed; 0.1 % is declared provisionally for each, as for Sant (nergui_undur_sant_targeting.json grade_model.basis), with 0.5 and 1 % as higher cutoffs. The owner should confirm or replace them. Of the 4 m composites only one reaches 0.1 % of any of them: Zn in DH-3694-46 (0.1002 %); single samples reach 0.10 % Zn in DH-3694-44 and 0.15 % in DH-3694-46."
+  },
+  "targets": {
+    "realisations": 512,
+    "belief_threshold": 0.5,
+    "persistence_threshold": 0.5,
+    "persistence_sensitivity": [0.3, 0.7],
+    "minimum_cells": 8,
+    "calibration": {
+      "outcome_sources": ["historical analysis"],
+      "outcome_favour": 0.5,
+      "position_draws": 16,
+      "basis": "A source that declares fit_prior_count has its reliability measured on the historical 4 m composites of the three logged holes, Beta-shrunk towards the declared value with fit_prior_count composites of weight; every hold-out fold refits from the holes it keeps. The holes are placed to 64 m (holes.historical.map_error), so their intervals spread over several cells and the support measured at them is diluted."
+    },
+    "sources": {
+      "geology": {"reliability": 0.0, "absence_reliability": 0.0, "basis": "Neutral: every analysed interval lies in Gazar volcanic rock or an unmapped dyke, so the logs cannot measure whether rock type discriminates. The geology ensemble still predicts the cover and the rock sequence along each hole."},
+      "ip": {"reliability": 0.6, "fit_prior_count": 20, "threshold_percentiles": [85.0, 90.0, 95.0], "width_fraction": 0.25, "basis": "As at Zuun: chargeability is the most direct sulphide proxy for the pyritised quartz-porphyry zone the 1984 holes did not reach, but graphite, clay and barren pyrite give the same response; the declared 0.6 is a judgement refitted on the drilled composites HRG-2 reaches."},
+      "magnetics": {
+        "reliability": 0.4,
+        "fit_prior_count": 20,
+        "threshold_percentiles": [85.0, 90.0, 95.0],
+        "width_fraction": 0.25,
+        "hypothesis_prior": {"direct": 0.5, "halo": 0.5},
+        "halo": {"high_percentile": 95.0, "low_percentile": 50.0, "distance_m": 150.0},
+        "basis": "As at Zuun: a magnetite-bearing core and a magnetite-destroyed halo are opposite readings of the same field, carried with equal prior weight."
+      },
+      "downhole": {
+        "elements": {
+          "Cu": {"threshold": 0.1, "width_log10": 0.25},
+          "Pb": {"threshold": 0.1, "width_log10": 0.25},
+          "Zn": {"threshold": 0.1, "width_log10": 0.25}
+        },
+        "groups": {},
+        "basis": "The follow-up levels: Cu 0.1 % (owner-agreed) and Pb and Zn 0.1 % (provisional, grade_model.basis); each interval takes the strongest of its metals. The drilled analyses enter the targets only through the grade model, so there are no downhole groups."
+      },
+      "grade_model": {"reliability": 0.6, "fit_prior_count": 20, "basis": "As at Zuun: kriged drilled grades are the most direct evidence, but their continuity rests on declared ranges, so 0.6; refitted on support kriged without each interval's own hole."}
+    },
+    "sources_basis": "No surface source: Khargant has no 2026 soil, rock-chip, pXRF or laboratory sampling, so the specification declares no surface block and every column's surface is unknown. The 1984 geochemistry (138 digitised points, 87 of them Zn) has no reader and is not used."
+  },
+  "designs": {
+    "search": {
+      "core_size": "HQ",
+      "collar_spacing_m": 25.0,
+      "azimuth_step_deg": 10.0,
+      "inclinations_deg": [60, 65, 70, 75, 80, 85, 90],
+      "step_m": 2.5,
+      "bin_m": 10.0,
+      "tail_m": 30.0,
+      "minimum_length_m": 60.0,
+      "maximum_length_m": 600.0,
+      "maximum_terrain_slope_deg": 15.0,
+      "minimum_separation_m": 50.0,
+      "screen_paths": 400,
+      "minimum_target_m": 10.0,
+      "logging_error": 0.1,
+      "information_samples": 256,
+      "information_weights": [0.0, 0.5, 1.0, 2.0],
+      "length_weights": [0.5, 1.0, 2.0],
+      "reference_target_m": 50.0,
+      "reference_length_m": 300.0,
+      "top_k": 3,
+      "initial_holes": 3,
+      "reserve_holes": 3,
+      "region_dilation_cells": 1,
+      "deviation_draws": 64,
+      "sd_azimuth_deg_per_100m": 2.0,
+      "sd_dip_deg_per_100m": 1.0,
+      "setout_sd_m": 2.0,
+      "hole_id_prefix": "HGDH",
+      "basis": "Rig: Bright Core C1300/C1800G, HQ. The shallowest inclination the drill supervisor and drillers accept is -60 degrees (confirmed 2026-10-21), so designs range -60 to -90 degrees, as in both Zuun specifications. Collars on slopes of at most 15 degrees over 25 m, 50 m from any existing hole (whose 64 m position error each design's clearance draw carries) and inside the licence. Core is logged in 10 m bins with a 10 % misread rate. The trade-offs between target metres, information and metres drilled are swept. No crossing weights, because no structural plane is measured (grade_model.anisotropy.basis) and the planes of a region drawn from an east-west IP line would mostly be the line itself; the crossing angle is still reported. Holes are numbered HGDH."
+    },
+    "minimum_target_depth_m": 30.0,
+    "designs_per_region": 60,
+    "context_holes": []
+  },
+  "holdout": {
+    "blind_holes": [],
+    "realisations": 256,
+    "fold_realisations": 128,
+    "bin_m": 10.0,
+    "position_draws": 16,
+    "workers": 4,
+    "bootstrap_draws": 2000,
+    "basis": "No 2026 hole has been drilled at Khargant, so there is no blind hole. Each historical hole's analyses are withheld in turn and the rest of the evidence is asked to rank its intervals at the follow-up level above its others; with three holes, and their positions known to 64 m, the intervals are wide. Four folds run side by side, each with its own generator."
+  },
+  "sensitivity": {
+    "variants": [
+      {"name": "belief_cutoff_0.3", "overrides": {"targets.belief_threshold": 0.3}, "basis": "With reliabilities read as frequencies, a 0.5 cutoff asks for ground where half of comparable drilled intervals were mineralised; 0.3 shows which volumes appear when less is asked."},
+      {"name": "declared_reliabilities", "overrides": {"targets.sources.ip.fit_prior_count": null, "targets.sources.magnetics.fit_prior_count": null, "targets.sources.grade_model.fit_prior_count": null}, "basis": "Every source at its declared reliability, nothing fitted: the holes stopped above the depth the IP was aimed at."},
+      {"name": "pb_zn_follow_up_0.5", "overrides": {"targets.sources.downhole.elements.Pb.threshold": 0.5, "targets.sources.downhole.elements.Zn.threshold": 0.5, "grade_model.elements.Pb.target_cutoff": 0.5, "grade_model.elements.Zn.target_cutoff": 0.5}, "basis": "Pb and Zn followed up at 0.5 % instead of the provisional 0.1 % (grade_model.basis)."},
+      {"name": "grade_lateral_100m", "overrides": {"grade_model.anisotropy.ranges_m": [200.0, 100.0, 100.0]}, "basis": "Grades that continue 100 m sideways instead of 200 m, where the axes between holes cannot be fitted."},
+      {"name": "ip_member_sensitivity_doi", "overrides": {"geophysics.ip.member_doi": "member_sensitivity"}, "basis": "Every IP member judged by its own sensitivity DOI, the pipeline default, which supports little below 50 m on either line (geophysics.ip.member_doi_basis)."},
+      {"name": "ip_base_judged_doi", "overrides": {"geophysics.ip.member_doi": "base_judged"}, "basis": "Every IP member judged by both the chargeability and the conductivity pair indices; the conductivity pair is the stricter on both lines (geophysics.ip.member_doi_basis)."}
+    ],
+    "basis": "Each variant changes one declared choice, rebuilds the targets and the programme, and repeats the hold-out on the same withheld intervals, paired with the base run."
+  },
+  "limits": [
+    "No Khargant hole was found in the field. The holes stand at their 1984 map positions, uncorrected, with a declared map error of 62 m (offset, shared by all four) and 14 m (scatter) on each axis, 64 m combined, taken from the offsets measured on the report's other sheets.",
+    "The holes stopped at 53.5-75.9 m, short of their planned 100-150 m, and DH-3694-45 has no log or analysis.",
+    "No hole has a downhole survey; every trajectory is a random-walk distribution about vertical.",
+    "No surface sampling: the surface is unknown everywhere, neither for nor against a target.",
+    "No Pb or Zn follow-up level has been agreed; 0.1 % is provisional.",
+    "W is not read (the register holds WO3 for DH-3694-43 and no level is agreed); Ag and Au were never analysed. Their absence is not absence of metal.",
+    "No structural source: the crush and fault zones of DH-3694-43 (12.2-17.0 and 17.0-28.2 m) and the cataclastic and mylonitised intervals of DH-3694-44 cut unoriented core, and no attitude population is held for Khargant. The trench logs of K-30 and K-31 are being normalised and are not yet read."
+  ]
+}
