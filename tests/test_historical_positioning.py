@@ -13,7 +13,7 @@ from shapely.geometry import Point
 
 from mining_pipeline.core.drilling import hole_support
 from mining_pipeline.core.drilling.hole_evidence import class_rules, read_hole_evidence
-from mining_pipeline.core.drilling.positions import map_offset_draws, position_draws
+from mining_pipeline.core.drilling.positions import position_draws
 from tests.helpers.historical import write_drill_specification
 
 EPSG = 32649
@@ -494,26 +494,25 @@ def test_holes_placed_from_the_map_move_together_and_keep_their_separation(tmp_p
     )
 
     draws, rng = 4000, np.random.default_rng(3)
-    offset = map_offset_draws(positions.values(), draws, rng)
 
-    def collars(hole, map_offset):
+    def collars(*holes):
         paths = position_draws(
-            hole, [0.0], terrain=_flat, draws=draws, rng=rng, map_offset=map_offset
+            [(hole, [0.0]) for hole in holes], terrain=_flat, draws=draws, rng=rng
         )
-        return paths[:, 0, :2]
+        return [path[:, 0, :2] for path in paths]
 
-    a, b = collars(one, offset), collars(other, offset)
-    # Each hole wanders by the whole declared error, but they wander together: only their own
-    # 13 m scatters move them apart.
+    a, b = collars(one, other)
+    # Drawn for one set of draws, each hole wanders by the whole declared error, but they
+    # wander together: only their own 13 m scatters move them apart.
     assert a.std(axis=0) == pytest.approx([math.hypot(60.0, 13.0)] * 2, rel=0.1)
     separation = a - b
     assert separation.mean(axis=0) == pytest.approx(
         np.subtract(_at(200, 300), _at(500, 200)), abs=2
     )
     assert separation.std(axis=0) == pytest.approx([13.0 * math.sqrt(2.0)] * 2, rel=0.1)
-    # Drawn each on its own the two holes would lose their layout in every draw.
-    alone = collars(one, None) - collars(other, None)
-    assert alone.std(axis=0) == pytest.approx(
+    # Drawn in separate sets of draws the two holes would lose their layout in every draw.
+    (alone_one,), (alone_other,) = collars(one), collars(other)
+    assert (alone_one - alone_other).std(axis=0) == pytest.approx(
         [math.hypot(60.0, 13.0) * math.sqrt(2.0)] * 2, rel=0.1
     )
 

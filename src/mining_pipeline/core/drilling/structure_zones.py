@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
-from mining_pipeline.core.drilling.positions import map_offset_draws, position_draws
+from mining_pipeline.core.drilling.positions import position_draws
 
 __all__ = ["crush_zones"]
 
@@ -74,8 +74,8 @@ def crush_zones(
     zones: list[CrushZone] = []
     rows = []
     positions = holes.positions()
-    map_offset = map_offset_draws(positions.values(), int(spec["position_draws"]), rng)
     groups = sorted(holes.classes.groupby("hole_id"), key=lambda item: str(item[0]))
+    logged = []
     for hole_id, block in groups if "holes" in observed else ():
         position = positions.get(str(hole_id))
         if position is None:
@@ -91,14 +91,15 @@ def crush_zones(
             np.linspace(start, end, max(2, math.ceil((end - start) / _STEP_M) + 1))
             for start, end in spans
         ]
-        paths = position_draws(
-            position,
-            np.concatenate(depths),
-            terrain=terrain,
-            draws=int(spec["position_draws"]),
-            rng=rng,
-            map_offset=map_offset,
-        )
+        logged.append((hole_id, position, spans, depths))
+    # A held-out hole is drawn too, so the holes it leaves behind keep the same positions.
+    drawn = position_draws(
+        [(position, np.concatenate(depths)) for _, position, _, depths in logged],
+        terrain=terrain,
+        draws=int(spec["position_draws"]),
+        rng=rng,
+    )
+    for (hole_id, _, spans, depths), paths in zip(logged, drawn, strict=True):
         if hole_id in excluded:
             continue
         mean = paths.mean(axis=0)

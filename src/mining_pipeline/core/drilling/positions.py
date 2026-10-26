@@ -9,7 +9,9 @@ from those give an ensemble of plausible positions for every logged or sampled d
 Holes placed from one map share that map's offset: where it is known only from a declaration,
 part of each hole's collar error is the same for all of them. That part is drawn once per draw
 and applied to every such hole, so the holes move together and keep the layout the map gives
-them; only the rest of each hole's error is drawn on its own.
+them; only the rest of each hole's error is drawn on its own. :func:`position_draws` is the
+only way to draw holes, and it takes every hole of one set of draws at once, so no hole placed
+from the map can be drawn apart from the others by accident.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import dataclasses
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -32,7 +35,6 @@ __all__ = [
     "HolePosition",
     "axis_lengths",
     "control_matched_positions",
-    "map_offset_draws",
     "named_axes",
     "nominal_positions",
     "offset_name",
@@ -290,43 +292,42 @@ def _ellipse_points(reach_e: float, reach_n: float, spacing: float):
     )
 
 
-def map_offset_draws(holes: Iterable[HolePosition], draws: int, rng) -> np.ndarray | None:
-    """One standard-normal map offset per draw, shared by every hole placed from the map.
-
-    It is None, and nothing is drawn from ``rng``, where no hole carries a share of the map's
-    offset, so holes that do not are drawn exactly as they would be alone.
-    """
-
-    if not any(any(hole.map_offset_sd_m) for hole in holes):
-        return None
-    return rng.standard_normal((draws, 2))
-
-
 def position_draws(
-    hole: HolePosition, depths, *, terrain, draws: int, rng, map_offset=None
-) -> np.ndarray:
-    """(draws, len(depths), 3) plausible positions of the given measured depths.
+    holes: Iterable[tuple[HolePosition, Any]], *, terrain, draws: int, rng
+) -> list[np.ndarray]:
+    """Plausible positions of several holes' measured depths, for one set of draws.
 
-    The collar is drawn horizontally from its standard deviations and placed on the terrain at
-    that point plus a vertical error; the path then follows a deviation draw, or the nominal
-    straight line when the hole was surveyed or no deviation model applies.
+    ``holes`` pairs each hole with the measured depths to place, in the order they are drawn;
+    the result holds one (draws, len(depths), 3) array per pair, in the same order. Each collar
+    is drawn horizontally from its standard deviations and placed on the terrain at that point
+    plus a vertical error; the path then follows a deviation draw, or the nominal straight line
+    when the hole was surveyed or no deviation model applies.
 
-    The share of the collar error that is the map's offset (``hole.map_offset_sd_m``) is the
-    same for every hole placed from the map. A caller that draws several holes for one set of
-    draws passes each the same ``map_offset`` from :func:`map_offset_draws`, so in every draw
-    they move together and keep their layout. Without it the offset is drawn for this hole
-    alone, which gives its own draws the right spread but no relation to any other hole's.
+    The share of a collar's error that is the map's offset (``map_offset_sd_m``) is the same
+    for every hole placed from the map. It is drawn once per draw and added to each such hole,
+    so in every draw they move together and keep their layout, and only the rest of each
+    hole's error is drawn on its own. A caller therefore passes every hole of one set of draws
+    in one call. Where none of them carries a share nothing is drawn for it, so each hole is
+    drawn exactly as it would be on its own.
     """
 
+    pairs = [(hole, np.asarray(depths, dtype=float)) for hole, depths in holes]
+    shared = (
+        rng.standard_normal((draws, 2))
+        if any(any(hole.map_offset_sd_m) for hole, _ in pairs)
+        else None
+    )
+    return [
+        _hole_draws(hole, depths, terrain=terrain, draws=draws, rng=rng, shared=shared)
+        for hole, depths in pairs
+    ]
+
+
+def _hole_draws(
+    hole: HolePosition, depths: np.ndarray, *, terrain, draws: int, rng, shared
+) -> np.ndarray:
     centre = np.array([hole.easting, hole.northing])
     if any(hole.map_offset_sd_m):
-        shared = (
-            rng.standard_normal((draws, 2))
-            if map_offset is None
-            else np.asarray(map_offset, dtype=float)
-        )
-        if shared.shape != (draws, 2):
-            raise ValueError(f"{hole.hole_id}: map_offset must hold one (east, north) per draw")
         offset_sd = np.asarray(hole.map_offset_sd_m, dtype=float)
         total = np.array([hole.sd_easting_m, hole.sd_northing_m])
         own = np.sqrt(np.maximum(total**2 - offset_sd**2, 0.0))
@@ -342,7 +343,6 @@ def position_draws(
             "checks the margin before drawing)"
         )
     collars = np.column_stack((xy, ground + rng.normal(0.0, hole.sd_elevation_m, draws)))
-    requested = np.asarray(depths, dtype=float)
     if hole.deviation is None:
         md = np.array([0.0])
         azimuth = np.full((draws, 1), hole.azimuth_deg)
@@ -351,7 +351,7 @@ def position_draws(
         md, azimuth, dip = deviation_draws(
             hole.azimuth_deg, hole.dip_deg, hole.length_m, hole.deviation, draws=draws, rng=rng
         )
-    return desurvey(collars, md, azimuth, dip, requested)
+    return desurvey(collars, md, azimuth, dip, depths)
 
 
 def nominal_positions(hole: HolePosition, depths, *, terrain) -> np.ndarray:
@@ -370,5 +370,7 @@ def nominal_positions(hole: HolePosition, depths, *, terrain) -> np.ndarray:
         deviation=None,
         map_offset_sd_m=(0.0, 0.0),
     )
-    paths = position_draws(certain, depths, terrain=terrain, draws=1, rng=np.random.default_rng(0))
+    (paths,) = position_draws(
+        [(certain, depths)], terrain=terrain, draws=1, rng=np.random.default_rng(0)
+    )
     return paths[0]

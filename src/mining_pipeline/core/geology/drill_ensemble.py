@@ -17,7 +17,7 @@ import pandas as pd
 
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.logged_holes import ClassRule, classify_map_code
-from mining_pipeline.core.drilling.positions import map_offset_draws, position_draws
+from mining_pipeline.core.drilling.positions import position_draws
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
 __all__ = [
@@ -444,8 +444,7 @@ def geology_ensemble(
     step = float(lik["sample_step_m"])
     draws = int(lik["position_draws"])
     positions = {r["position"].hole_id: r for r in holes.records}
-    map_offset = map_offset_draws((r["position"] for r in holes.records), draws, rng)
-    sample_holes, sample_classes, sample_points = [], [], []
+    sample_holes, sample_classes, sampled = [], [], []
     for hole_id, block in logs[logs.class_index >= 0].groupby("hole_id"):
         record = positions.get(hole_id)
         if record is None:
@@ -457,18 +456,12 @@ def geology_ensemble(
                 classes.append(int(index))
         if not depths:
             continue
-        path = position_draws(
-            record["position"],
-            np.asarray(depths),
-            terrain=terrain,
-            draws=draws,
-            rng=rng,
-            map_offset=map_offset,
-        )
         sample_holes += [hole_id] * len(depths)
         sample_classes += classes
-        sample_points.append(path)
-    points = np.concatenate(sample_points, axis=1)  # (draws, samples, 3)
+        sampled.append((record["position"], depths))
+    points = np.concatenate(
+        position_draws(sampled, terrain=terrain, draws=draws, rng=rng), axis=1
+    )  # (draws, samples, 3)
     logged = LoggedClasses(
         hole=np.asarray(sample_holes),
         observed=np.asarray(sample_classes),
