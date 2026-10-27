@@ -8,6 +8,7 @@ from mining_pipeline.core.drilling.planning import (
     admit_regions,
     deviation_intervals,
     rank_designs,
+    scoring_mask,
     search_region,
     select_programme,
 )
@@ -132,6 +133,7 @@ def test_search_scores_complete_designs_and_the_programme_respects_separation():
     designs, outcomes = search_region(
         model,
         regions[0],
+        eligible=model.below_ground,
         terrain=_terrain,
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
@@ -168,6 +170,7 @@ def test_existing_holes_block_designs_that_pass_too_close():
     designs, _ = search_region(
         model,
         regions[0],
+        eligible=model.below_ground,
         terrain=_terrain,
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
@@ -190,6 +193,7 @@ def test_deviation_widens_the_interval_band_but_keeps_the_target():
     designs, _ = search_region(
         model,
         regions[0],
+        eligible=model.below_ground,
         terrain=_terrain,
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
@@ -197,12 +201,110 @@ def test_deviation_widens_the_interval_band_but_keeps_the_target():
         rng=np.random.default_rng(4),
     )
     best = designs.sort_values("expected_true_width_m").iloc[-1].to_dict()
-    mask = np.zeros(GRID.count, bool)
-    mask[regions[0]["cells"]] = True
-    out = deviation_intervals(model, best, mask, search, rng=np.random.default_rng(5))
+    out = deviation_intervals(model, best, regions[0], search, rng=np.random.default_rng(5))
     assert out["deviated_hit_fraction"] > 0.3
     assert out["toe_lateral_spread_p90_m"] > 0
     assert np.isfinite(out["deviated_entry_m_p50"])
+
+
+def _surface_block(minimum_depth_m):
+    """A target from the surface down to 100 m, admitted for drilling below ``minimum_depth_m``.
+
+    Returns the model, the admitted region, the ground a design may count target in (the cells
+    centred at or below the minimum depth) and each cell's depth below ground.
+    """
+
+    up = np.meshgrid(*GRID.centres(), indexing="ij")[2]
+    below = (up < GROUND).ravel()
+    block = _block(400, 500, 400, 500, GROUND - 100, GROUND).ravel()
+    empty = np.zeros(GRID.count)
+    geology = SourceModel(
+        "geology", [BeliefLayer("g", "geology", "volume", empty, empty)], np.ones(1), ["g"]
+    )
+    evidence = BeliefLayer(
+        "block", "ip", "volume", np.where(block, 0.9, 0.0), np.where(below & ~block, 0.9, 0.0)
+    )
+    model = build_realisations(
+        GRID,
+        below_ground=below,
+        geology=geology,
+        classes=np.zeros((1, GRID.count), np.int8),
+        class_names=("rock",),
+        sources=[SourceModel("ip", [evidence], np.ones(1), ["block"])],
+        count=16,
+        belief_threshold=0.5,
+        rng=np.random.default_rng(0),
+    )
+    regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
+    depth = GROUND - up.ravel()
+    searched, _ = admit_regions(
+        regions, model, depth, minimum_depth_m=minimum_depth_m, minimum_cells=4
+    )
+    return model, searched[0], depth >= minimum_depth_m, depth
+
+
+def test_a_region_grows_beside_and_below_itself_but_never_above_the_minimum_depth():
+    # The region keeps the block's cells centred 62.5 and 87.5 m deep. Grown by one cell in
+    # every direction it would take back the layer centred 37.5 m deep, above the 40 m minimum,
+    # which admit_regions set aside for trenching.
+    model, region, eligible, depth = _surface_block(minimum_depth_m=40.0)
+    search = _search()
+    mask = scoring_mask(model, region["cells"], eligible, search)
+    assert depth[mask].min() == pytest.approx(62.5)
+    ri, rj, rk = np.unravel_index(region["cells"], GRID.shape)
+    mi, mj, mk = np.unravel_index(np.flatnonzero(mask), GRID.shape)
+    assert (mi.min(), mi.max(), mj.min(), mj.max()) == (
+        ri.min() - 1,
+        ri.max() + 1,
+        rj.min() - 1,
+        rj.max() + 1,
+    )
+    assert (mk.min(), mk.max()) == (rk.min() - 1, rk.max())
+    designs, _ = search_region(
+        model,
+        region,
+        eligible=eligible,
+        terrain=_terrain,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        rng=np.random.default_rng(1),
+    )
+    assert len(designs)
+    assert np.array_equal(region["scoring_mask"], mask)
+    # No design counts target above the region's top, 50 m below ground.
+    assert designs.entry_m_p10.notna().all()
+    assert (designs.entry_m_p10 >= 50.0 - search.step_m / 2).all()
+
+
+def test_a_hole_drilled_without_deviation_forecasts_what_its_planned_path_does():
+    # With no deviation and no set-out error every deviated path is the planned path, so the
+    # deviated forecast, scored on the mask the planned one was, must agree with it.
+    model, region, eligible, _ = _surface_block(minimum_depth_m=20.0)
+    search = _search(sd_azimuth_deg_per_100m=0.0, sd_dip_deg_per_100m=0.0, setout_sd_m=0.0)
+    designs, _ = search_region(
+        model,
+        region,
+        eligible=eligible,
+        terrain=_terrain,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        rng=np.random.default_rng(1),
+    )
+    assert len(designs)
+    assert (designs.planar_fraction == 0).all()
+    for row in designs.to_dict("records"):
+        out = deviation_intervals(model, row, region, search, rng=np.random.default_rng(2))
+        assert out["deviated_hit_fraction"] == pytest.approx(row["hit_fraction"])
+        for name in ("target_m", "entry_m", "exit_m"):
+            for q in (10, 50, 90):
+                assert out[f"deviated_{name}_p{q}"] == pytest.approx(
+                    row[f"{name}_p{q}"], nan_ok=True
+                ), (row["design_id"], name, q)
+        # A target with no plane has its drilled metres as its true width.
+        for q in (10, 50, 90):
+            assert out[f"deviated_true_width_m_p{q}"] == pytest.approx(row[f"target_m_p{q}"])
 
 
 def test_every_region_is_searched_or_excluded_with_its_reason():
@@ -278,6 +380,7 @@ def _search_slab(model, region, **overrides):
     designs, outcomes = search_region(
         model,
         dict(region),
+        eligible=model.below_ground,
         terrain=_terrain,
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
@@ -340,6 +443,41 @@ def test_a_dipping_tabular_target_is_crossed_near_perpendicular_and_reports_true
     assert (programme.crossing_angle_deg > 75.0).all()
 
 
+def test_the_deviated_hit_is_judged_on_true_width_as_the_planned_one_is():
+    # Every realisation holds the same 50 m slab, a plane. Asking for 60 m of target, a hole
+    # crossing it obliquely drills more than 60 m of it but crosses less than 60 m of true
+    # width, so neither the planned forecast nor, with no deviation, the deviated one counts it.
+    model = _slab_model()
+    region = target_regions(model, persistence_threshold=0.5, minimum_cells=4)[0][0]
+    search = _search(
+        screen_paths=200,
+        minimum_target_m=60.0,
+        sd_azimuth_deg_per_100m=0.0,
+        sd_dip_deg_per_100m=0.0,
+        setout_sd_m=0.0,
+    )
+    designs, _ = search_region(
+        model,
+        region,
+        eligible=model.below_ground,
+        terrain=_terrain,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        rng=np.random.default_rng(1),
+    )
+    assert (designs.planar_fraction == 1.0).all()
+    assert ((designs.target_m_p50 >= 60.0) & (designs.hit_fraction == 0.0)).any()
+    for row in designs.to_dict("records"):
+        out = deviation_intervals(model, row, region, search, rng=np.random.default_rng(2))
+        assert out["deviated_hit_fraction"] == pytest.approx(row["hit_fraction"])
+        for q in (10, 50, 90):
+            assert out[f"deviated_target_m_p{q}"] == pytest.approx(row[f"target_m_p{q}"])
+            assert out[f"deviated_true_width_m_p{q}"] == pytest.approx(
+                row[f"true_thickness_m_p{q}"]
+            )
+
+
 def test_an_equant_target_carries_no_crossing_penalty_and_ranks_as_before():
     model = _model()
     regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
@@ -347,6 +485,7 @@ def test_an_equant_target_carries_no_crossing_penalty_and_ranks_as_before():
     designs, outcomes = search_region(
         model,
         regions[0],
+        eligible=model.below_ground,
         terrain=_terrain,
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
