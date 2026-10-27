@@ -197,12 +197,66 @@ def test_deviation_widens_the_interval_band_but_keeps_the_target():
         rng=np.random.default_rng(4),
     )
     best = designs.sort_values("expected_true_width_m").iloc[-1].to_dict()
-    mask = np.zeros(GRID.count, bool)
-    mask[regions[0]["cells"]] = True
-    out = deviation_intervals(model, best, mask, search, rng=np.random.default_rng(5))
+    out = deviation_intervals(
+        model, best, regions[0]["cells"], search, rng=np.random.default_rng(5)
+    )
     assert out["deviated_hit_fraction"] > 0.3
     assert out["toe_lateral_spread_p90_m"] > 0
     assert np.isfinite(out["deviated_entry_m_p50"])
+
+
+def test_a_hole_drilled_without_deviation_forecasts_what_its_planned_path_does():
+    # The block is a target from the surface down to 100 m. The region keeps only its cells
+    # deeper than 40 m, as admit_regions leaves it, and a design is scored on those cells grown
+    # by one, which takes back the layer between 25 and 50 m. With no deviation and no set-out
+    # error every deviated path is the planned path, so the two forecasts must agree.
+    up = np.meshgrid(*GRID.centres(), indexing="ij")[2]
+    below = (up < GROUND).ravel()
+    block = _block(400, 500, 400, 500, GROUND - 100, GROUND).ravel()
+    empty = np.zeros(GRID.count)
+    geology = SourceModel(
+        "geology", [BeliefLayer("g", "geology", "volume", empty, empty)], np.ones(1), ["g"]
+    )
+    evidence = BeliefLayer(
+        "block", "ip", "volume", np.where(block, 0.9, 0.0), np.where(below & ~block, 0.9, 0.0)
+    )
+    model = build_realisations(
+        GRID,
+        below_ground=below,
+        geology=geology,
+        classes=np.zeros((1, GRID.count), np.int8),
+        class_names=("rock",),
+        sources=[SourceModel("ip", [evidence], np.ones(1), ["block"])],
+        count=16,
+        belief_threshold=0.5,
+        rng=np.random.default_rng(0),
+    )
+    regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
+    depth = GROUND - up.ravel()
+    searched, _ = admit_regions(regions, model, depth, minimum_depth_m=40.0, minimum_cells=4)
+    region = searched[0]
+    assert depth[region["cells"]].min() > 50.0
+    search = _search(sd_azimuth_deg_per_100m=0.0, sd_dip_deg_per_100m=0.0, setout_sd_m=0.0)
+    designs, _ = search_region(
+        model,
+        region,
+        terrain=_terrain,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        rng=np.random.default_rng(1),
+    )
+    assert len(designs)
+    assert (designs.planar_fraction == 0).all()
+    assert (designs.entry_m_p50 < 50.0).any()
+    for row in designs.to_dict("records"):
+        out = deviation_intervals(model, row, region["cells"], search, rng=np.random.default_rng(2))
+        assert out["deviated_hit_fraction"] == pytest.approx(row["hit_fraction"])
+        for name in ("target_m", "entry_m", "exit_m"):
+            for q in (10, 50, 90):
+                assert out[f"deviated_{name}_p{q}"] == pytest.approx(
+                    row[f"{name}_p{q}"], nan_ok=True
+                ), (row["design_id"], name, q)
 
 
 def test_every_region_is_searched_or_excluded_with_its_reason():

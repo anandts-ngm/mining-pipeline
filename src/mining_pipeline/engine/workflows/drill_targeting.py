@@ -804,9 +804,9 @@ def design_programme(
     region_cells = {r["region_id"]: r["cells"] for r in drill_regions}
     rows, logs, grade_bins, grade_runs = [], [], [], []
     for row in programme.to_dict("records"):
-        mask = np.zeros(model.grid.count, dtype=bool)
-        mask[region_cells[row["region_id"]]] = True
-        row.update(deviation_intervals(model, row, mask, search, rng=ctx.rng))
+        row.update(
+            deviation_intervals(model, row, region_cells[row["region_id"]], search, rng=ctx.rng)
+        )
         rows.append(row)
         if grade is not None and grade.models:
             bins, runs = programme_grades(ctx, grade, row, search, index=int(row["programme_rank"]))
