@@ -302,6 +302,9 @@ def test_a_hole_drilled_without_deviation_forecasts_what_its_planned_path_does()
                 assert out[f"deviated_{name}_p{q}"] == pytest.approx(
                     row[f"{name}_p{q}"], nan_ok=True
                 ), (row["design_id"], name, q)
+        # A target with no plane has its drilled metres as its true width.
+        for q in (10, 50, 90):
+            assert out[f"deviated_true_width_m_p{q}"] == pytest.approx(row[f"target_m_p{q}"])
 
 
 def test_every_region_is_searched_or_excluded_with_its_reason():
@@ -438,6 +441,41 @@ def test_a_dipping_tabular_target_is_crossed_near_perpendicular_and_reports_true
     assert (abs(full.true_thickness_m_p50 - 50.0) <= GRID.cell).all()
     programme = select_programme(crossing, outcomes, model, search, rng=np.random.default_rng(2))
     assert (programme.crossing_angle_deg > 75.0).all()
+
+
+def test_the_deviated_hit_is_judged_on_true_width_as_the_planned_one_is():
+    # Every realisation holds the same 50 m slab, a plane. Asking for 60 m of target, a hole
+    # crossing it obliquely drills more than 60 m of it but crosses less than 60 m of true
+    # width, so neither the planned forecast nor, with no deviation, the deviated one counts it.
+    model = _slab_model()
+    region = target_regions(model, persistence_threshold=0.5, minimum_cells=4)[0][0]
+    search = _search(
+        screen_paths=200,
+        minimum_target_m=60.0,
+        sd_azimuth_deg_per_100m=0.0,
+        sd_dip_deg_per_100m=0.0,
+        setout_sd_m=0.0,
+    )
+    designs, _ = search_region(
+        model,
+        region,
+        eligible=model.below_ground,
+        terrain=_terrain,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        rng=np.random.default_rng(1),
+    )
+    assert (designs.planar_fraction == 1.0).all()
+    assert ((designs.target_m_p50 >= 60.0) & (designs.hit_fraction == 0.0)).any()
+    for row in designs.to_dict("records"):
+        out = deviation_intervals(model, row, region, search, rng=np.random.default_rng(2))
+        assert out["deviated_hit_fraction"] == pytest.approx(row["hit_fraction"])
+        for q in (10, 50, 90):
+            assert out[f"deviated_target_m_p{q}"] == pytest.approx(row[f"target_m_p{q}"])
+            assert out[f"deviated_true_width_m_p{q}"] == pytest.approx(
+                row[f"true_thickness_m_p{q}"]
+            )
 
 
 def test_an_equant_target_carries_no_crossing_penalty_and_ranks_as_before():

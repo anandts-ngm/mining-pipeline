@@ -817,11 +817,19 @@ def deviation_intervals(model, row, region, search, *, rng):
     that joint spread, not over geology alone. ``region`` is the region the design is aimed at
     as :func:`search_region` left it, and target counts on its ``scoring_mask``, as on the
     planned path.
+
+    A hit is judged on true width, as :func:`evaluate_path` judges the planned path: the target
+    metres where a realisation's target in the region is not planar, else the sum over target
+    samples of the sample length times ``|t . n|``, with ``n`` the realisation's normal and ``t``
+    the drawn path's own direction at the sample. Deviation turns the hole as well as moving
+    it, and across a plane met at a low angle a degree or two of turn changes the true width
+    noticeably; along a straight path the sum is the planned ``metres * |d . n|``.
     """
 
     from mining_pipeline.core.drilling.trajectories import DeviationModel, desurvey, deviation_draws
 
     region_mask = region["scoring_mask"]
+    normals = region["normals"]
     draws = search.deviation_draws
     deviation = DeviationModel(search.sd_azimuth_deg_per_100m, search.sd_dip_deg_per_100m)
     md, azimuth, dip = deviation_draws(
@@ -837,12 +845,24 @@ def deviation_intervals(model, row, region, search, *, rng):
     safe = np.where(inside, index, 0)
     hits = model.target[np.arange(model.count)[:, None], safe] & inside & region_mask[safe]
     metres = hits.sum(axis=1) * search.step_m
+    tangents = np.gradient(paths, axis=1)
+    tangents /= np.linalg.norm(tangents, axis=2, keepdims=True)
+    planar = np.isfinite(normals).all(axis=1)
+    across = np.abs(
+        np.einsum("rsk,rk->rs", tangents[pick], np.where(planar[:, None], normals, 0.0))
+    )
+    true_width = np.where(planar, (hits * across).sum(axis=1) * search.step_m, metres)
     entry = np.where(hits.any(axis=1), depths[np.argmax(hits, axis=1)] - search.step_m / 2, np.nan)
     last = hits.shape[1] - 1 - np.argmax(hits[:, ::-1], axis=1)
     exit_ = np.where(hits.any(axis=1), depths[last] + search.step_m / 2, np.nan)
     w = model.weights
-    out = {"deviated_hit_fraction": float(w @ (metres >= search.minimum_target_m))}
-    for name, values in (("target_m", metres), ("entry_m", entry), ("exit_m", exit_)):
+    out = {"deviated_hit_fraction": float(w @ (true_width >= search.minimum_target_m))}
+    for name, values in (
+        ("target_m", metres),
+        ("true_width_m", true_width),
+        ("entry_m", entry),
+        ("exit_m", exit_),
+    ):
         for q, value in zip(
             (10, 50, 90), _weighted_quantiles(values, w, (0.1, 0.5, 0.9)), strict=True
         ):
