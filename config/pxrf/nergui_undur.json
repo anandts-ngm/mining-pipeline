@@ -243,21 +243,6 @@
         "600c-4": "600c",
         "600c-5": "600c"
       }
-    },
-    {
-      "id": "khargant_1984",
-      "name": "Khargant (1984 spectral analysis, F-3694; not pXRF)",
-      "sources": [
-        {
-          "id": "digitised_map",
-          "path": "C:/MINING_PIPELINE_WORK/nergui_undur/khargant_geochem_1984_20261027/Khargant_1984_geochem_samples.xlsx",
-          "sheet": "samples",
-          "metadata_columns": {"sample_id": "sample_code", "x": "easting", "y": "northing"},
-          "native_unit": "%",
-          "unit_basis": "Not a pXRF reading: the semi-quantitative spectral analyses of the 1984 survey (report F-3694), digitised from its 1:50,000 geochemical map into Khargant_geochem.gpkg and written unchanged into this derived table (its PROVENANCE.txt: layers Zn_point, Cu_point and Pb_point_tseg; the halo polygons are not read). The map gives contents in %, as 1984 spectral analyses were reported: the values fall on the steps of the semi-quantitative scale (Zn 0.001, 0.002, 0.003, 0.005, 0.007, 0.01, 0.015, 0.02, 0.03, 0.05 and 0.07), and read as % the Zn background on the Khargant grid (median 0.007 %, quartiles 0.005-0.01 %, 50-100 ppm) is a soil's. No 2026 sample lies on the grid to check them against. A blank cell is an element not measured or not digitised at that position, never a value below detection.",
-          "instrument": "1984 spectral analysis, digitised from the F-3694 1:50,000 geochemical map"
-        }
-      ]
     }
   ],
   "certificates": {

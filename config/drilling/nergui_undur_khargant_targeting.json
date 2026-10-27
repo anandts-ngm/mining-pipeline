@@ -144,28 +144,6 @@
       "basis": "As in the Zuun specifications."
     }
   },
-  "surface": {
-    "populations": {
-      "khargant_1984": {
-        "pxrf_spec": "../pxrf/nergui_undur.json",
-        "input_root": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
-        "population": "khargant_1984"
-      }
-    },
-    "elements": {
-      "Zn": {
-        "population": "khargant_1984",
-        "basis": "Zn of the 1984 semi-quantitative spectral analyses of report F-3694, digitised from its 1:50,000 geochemical map (pXRF campaign population khargant_1984, a derived table, not pXRF): 91 positions on the grid along nine east-west lines, 44 of them on 5,442,036 N, and none within 268 m of the r2 IP target centroids. Each value is a step of the half-order spectral scale (10-700 ppm), ranked against the population's own background: on the 2026-10-27 test grid the Tukey fence is 283 ppm with 5 positions above it, in four places (677,508-677,533 E on 5,442,777 N, 678,458 E on 5,442,036 N, and 677,214 and 678,289 E on 5,443,768 N). The digitised positions are good to about +-60 m (1.2 mm at 1:50,000). The indicator has almost no leave-one-out skill (Brier 0.0505 against 0.0519 for the constant share) and its fitted range (4.4 km) exceeds the grid, so it reaches every column but stays near the background share away from the five positions."
-      }
-    },
-    "minimum_detections": 30,
-    "pairs_per_bin": 11,
-    "lag_m": 50.0,
-    "max_distance_m": 1500.0,
-    "variogram": "spherical",
-    "support_relative_variance": 0.9,
-    "basis": "Khargant has no 2026 soil sampling. Its only surface geochemistry is the 1984 survey's spectral analyses as digitised from the F-3694 map: on the grid Zn at 91 positions, Cu at 11 on one line and Pb at 20 on four lines, with three to five value steps each. Cu and Pb are too few to estimate (30 needed) and are not declared, since an element declared but not estimated keeps every column from counting against the target. The 1984 anomaly outlines drawn on the map are interpretations and are not read."
-  },
   "geophysics": {
     "ip": {
       "section_models": [
@@ -245,7 +223,6 @@
         "halo": {"high_percentile": 95.0, "low_percentile": 50.0, "distance_m": 150.0},
         "basis": "The target is base-metal sulphides (galena, sphalerite, chalcopyrite, pyrite), which are not magnetic, and the logs of DH-3694-43, -44 and -46 record no magnetite. Half the weight therefore goes to the reading in which the magnetic field says nothing about the target (non_magnetic, which commits nothing either way). The other half is split equally, as at Zuun, between a magnetite-bearing core and a magnetite-destroyed halo, opposite readings of the same field."
       },
-      "surface": {"reliability": 0.4, "fit_prior_count": 20, "decay_lengths_m": [0.0, 100.0, 250.0], "basis": "The declared default of the other areas' surface sources, refitted on the drilled composites in every fold. Soil Zn from a 1984 semi-quantitative scale with positions good to about 60 m; whether a surface anomaly reflects mineralisation at depth is itself uncertain, so it is carried down its column with no, short and long decay as competing assumptions."},
       "downhole": {
         "elements": {
           "Cu": {"threshold": 0.1, "width_log10": 0.25},
@@ -257,7 +234,7 @@
       },
       "grade_model": {"reliability": 0.6, "fit_prior_count": 20, "basis": "As at Zuun: kriged drilled grades are the most direct evidence, but their continuity rests on declared ranges, so 0.6; refitted on support kriged without each interval's own hole."}
     },
-    "sources_basis": "The surface source is the 1984 soil Zn of report F-3694 (surface.basis): Khargant has no 2026 soil, rock-chip, pXRF or laboratory sampling, and its 1984 Cu and Pb are too sparse to estimate."
+    "sources_basis": "No surface source: Khargant has no 2026 soil, rock-chip, pXRF or laboratory sampling, so the specification declares no surface block and every column's surface is unknown. The 1984 geochemistry (138 digitised points, 87 of them Zn) has no reader and is not used."
   },
   "designs": {
     "search": {
@@ -320,7 +297,7 @@
     "No Khargant hole was found in the field. The holes stand at their 1984 map positions, uncorrected, with a declared map error of 62 m (offset, shared by all four) and 14 m (scatter) on each axis, 64 m combined, taken from the offsets measured on the report's other sheets.",
     "The holes stopped at 53.5-75.9 m, short of their planned 100-150 m, and DH-3694-45 has no log or analysis.",
     "No hole has a downhole survey; every trajectory is a random-walk distribution about vertical.",
-    "The surface is 1984 soil Zn alone, a semi-quantitative spectral scale digitised from a 1:50,000 map to about 60 m, along nine lines that pass no closer than 268 m to the IP targets. Cu, Pb, Ag and Au say nothing at the surface.",
+    "No surface sampling: the surface is unknown everywhere, neither for nor against a target.",
     "Pb and Zn are followed up at 0.1 % each.",
     "W is not read (the register holds WO3 for DH-3694-43 and no level is agreed); Ag and Au were never analysed. Their absence is not absence of metal.",
     "No structural source: the crush and fault zones of DH-3694-43 (12.2-17.0 and 17.0-28.2 m) and the cataclastic and mylonitised intervals of DH-3694-44 cut unoriented core, and no attitude population is held for Khargant. The trench logs of K-30 and K-31 are being normalised and are not yet read."
