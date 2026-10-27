@@ -350,18 +350,23 @@ def _dilate(mask: np.ndarray, cells: int) -> np.ndarray:
     return ndimage.binary_dilation(mask, structure=np.ones((3, 3, 3), bool), iterations=cells)
 
 
-def scoring_mask(model, cells, search) -> np.ndarray:
+def scoring_mask(model, cells, eligible, search) -> np.ndarray:
     """The cells whose target metres count for a design aimed at a region, as a flat mask.
 
     The region's cells grown by ``region_dilation_cells`` in every direction, so a realisation
-    whose target lies a cell beside the persistent region still counts. The screen, the planned
-    path and its deviated paths must all score on this one mask: a deviated forecast scored on
-    other cells would not describe the ground the planned forecast does.
+    whose target lies a cell beside the persistent region still counts, but never into a cell
+    that ``eligible`` (flat, one flag per cell) leaves out. The drilling workflow leaves out
+    every cell centred shallower than the minimum target depth: :func:`admit_regions` sets that
+    ground aside for trenching, and growing a region whose top lies at that depth would
+    otherwise take back the cells just above it. The screen, the planned path and its deviated
+    paths must all score on this one mask: a deviated forecast scored on other cells would not
+    describe the ground the planned forecast does.
     """
 
     mask = np.zeros(model.grid.count, dtype=bool)
     mask[cells] = True
-    return _dilate(mask.reshape(model.grid.shape), search.region_dilation_cells).ravel()
+    grown = _dilate(mask.reshape(model.grid.shape), search.region_dilation_cells).ravel()
+    return grown & np.asarray(eligible, dtype=bool)
 
 
 def _candidate_rays(collars, centroid, radius, azimuths, inclinations, search, maximum):
@@ -500,6 +505,7 @@ def search_region(
     model,
     region,
     *,
+    eligible,
     terrain,
     boundary,
     rigs: list[Rig],
@@ -515,13 +521,19 @@ def search_region(
     instead: the expected length times the sine of the crossing angle (true thickness) and the
     largest crossing penalty. Screening on length alone would keep only the holes running down
     the plane, and the ranking could never choose a hole across it.
+
+    Designs are scored on the region's :func:`scoring_mask` within ``eligible``. The mask and
+    the realisations' normals within it are kept on ``region`` (``scoring_mask``, ``normals``)
+    for :func:`deviation_intervals`, so a programme hole's deviated forecast is scored exactly
+    as its planned path was.
     """
 
     from scipy.spatial import KDTree
     from shapely.geometry import LineString
 
     cells = region["cells"]
-    mask = scoring_mask(model, cells, search)
+    mask = scoring_mask(model, cells, eligible, search)
+    region["scoring_mask"] = mask
     centres = model.centres()
     centroid = region["centroid"]
     radius = float(np.max(np.linalg.norm(centres[mask] - centroid, axis=1))) + model.grid.cell
@@ -561,9 +573,8 @@ def search_region(
     )
     if not len(starts):
         return pd.DataFrame(), {}
-    if "normals" not in region:
-        region["normals"] = region_orientations(model, np.flatnonzero(mask))
-    normals = region["normals"]
+    normals = region_orientations(model, np.flatnonzero(mask))
+    region["normals"] = normals
     if "geometry" not in region:
         region["geometry"] = region_geometry(model, region["region_id"], cells, normals=normals)
     geometry = region["geometry"]
@@ -798,18 +809,19 @@ def select_programme(
     return pd.DataFrame(chosen)
 
 
-def deviation_intervals(model, row, cells, search, *, rng):
+def deviation_intervals(model, row, region, search, *, rng):
     """Target intervals of one design across realisations and plausible deviated paths.
 
     The planned hole is set out with ``setout_sd_m`` horizontal error and drilled with the
     declared random-walk deviation; each realisation meets one drawn path. Quantiles are over
-    that joint spread, not over geology alone. ``cells`` are the cells of the region the design
-    is aimed at, and target counts on the same :func:`scoring_mask` as the planned path.
+    that joint spread, not over geology alone. ``region`` is the region the design is aimed at
+    as :func:`search_region` left it, and target counts on its ``scoring_mask``, as on the
+    planned path.
     """
 
     from mining_pipeline.core.drilling.trajectories import DeviationModel, desurvey, deviation_draws
 
-    region_mask = scoring_mask(model, cells, search)
+    region_mask = region["scoring_mask"]
     draws = search.deviation_draws
     deviation = DeviationModel(search.sd_azimuth_deg_per_100m, search.sd_dip_deg_per_100m)
     md, azimuth, dip = deviation_draws(

@@ -726,6 +726,7 @@ def design_programme(
     assert ctx.ground is not None
     depth = ground_of_cells(model.grid, ctx.ground) - cell_centres(model.grid)[:, 2]
     minimum_depth = float(spec["minimum_target_depth_m"])
+    eligible = depth >= minimum_depth
     drill_regions, coverage = admit_regions(
         targets["regions"],
         model,
@@ -745,6 +746,7 @@ def design_programme(
         designs, outcomes = search_region(
             model,
             region,
+            eligible=eligible,
             terrain=ctx.terrain,
             boundary=boundary,
             rigs=rigs,
@@ -801,11 +803,11 @@ def design_programme(
         pooled = pooled.merge(totals, on="design_id", how="left")
     pooled.to_csv(out / "Design_Options.csv", index=False)
     programme = select_programme(pooled, all_outcomes, model, search, rng=ctx.rng)
-    region_cells = {r["region_id"]: r["cells"] for r in drill_regions}
+    searched_regions = {r["region_id"]: r for r in drill_regions}
     rows, logs, grade_bins, grade_runs = [], [], [], []
     for row in programme.to_dict("records"):
         row.update(
-            deviation_intervals(model, row, region_cells[row["region_id"]], search, rng=ctx.rng)
+            deviation_intervals(model, row, searched_regions[row["region_id"]], search, rng=ctx.rng)
         )
         rows.append(row)
         if grade is not None and grade.models:
