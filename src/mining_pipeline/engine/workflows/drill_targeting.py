@@ -254,12 +254,34 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
 
     assert ctx.grid is not None and ctx.ground is not None
     spec = ctx.spec["geophysics"]
-    return {
+    members = {
         "ip": ip_section_members(
-            spec["ip"], ctx.grid, ctx.ground, resolve=ctx.path, notes=ctx.notes
+            spec["ip"], ctx.grid, ctx.ground, resolve=ctx.path, notes=ctx.notes, active=ctx.active
         ),
-        "magnetics": magnetic_members(spec["magnetics"], ctx.grid, ctx.ground, resolve=ctx.path),
+        "magnetics": magnetic_members(
+            spec["magnetics"], ctx.grid, ctx.ground, resolve=ctx.path, active=ctx.active
+        ),
     }
+    for line in members["ip"]["lines"]:
+        if "body_test" in line:
+            test = line["body_test"]
+            ctx.notes.append(
+                f"IP {line['line_id']}: ground the members cannot see is tested for a "
+                f"{test['body_size_m']:g} m cube against the line's readings (background "
+                f"Matern {test['smoothness']:g}, ranges {test['ranges_m'][0]:.0f} m along and "
+                f"{test['ranges_m'][1]:.0f} m in pseudo-depth); bounded grid cells per member "
+                f"{'/'.join(str(n) for n in test['bounded_grid_cells_per_member'])}"
+            )
+    for scope in members["magnetics"]["scopes"]:
+        if "body_test" in scope:
+            test = scope["body_test"]
+            ctx.notes.append(
+                f"Magnetics {Path(scope['path']).name}: {test['tested_cells']} cells the model "
+                f"cannot see are tested for a {test['body_size_m']:g} m cube magnetised "
+                f"{test['magnetisation']} against the block's readings (background Matern "
+                f"{test['smoothness']:g}, range {test['ranges_m'][0]:.0f} m)"
+            )
+    return members
 
 
 # --------------------------------------------------------------------------- stage 4: surface
@@ -1308,8 +1330,14 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
                 Path(path.replace("_Model_v01.parquet", suffix))
                 for suffix in ("_Metadata_v01.json", "_Data_v01.parquet")
             )
-    for item in geophysics.get("magnetics", {}).get("models", []):
-        found.extend(Path(path) for path in sorted(glob.glob(str(resolve(item["pattern"])))))
+    magnetics = geophysics.get("magnetics", {})
+    for item in magnetics.get("models", []):
+        for path in sorted(glob.glob(str(resolve(item["pattern"])))):
+            found.append(Path(path))
+            if magnetics.get("body_test"):
+                from mining_pipeline.core.magnetics.body_response import block_files
+
+                found.extend(block_files(path, item["kind"]))
     inventory = geophysics.get("body_inventory")
     if inventory:
         from mining_pipeline.products.body_inventory import CELLS, MANIFEST

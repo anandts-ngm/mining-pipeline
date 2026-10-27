@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any, NamedTuple
+
 import numpy as np
 
 from .contracts import InversionSettings, LineInversion
@@ -42,42 +45,43 @@ ZONE_DOI_SUPPORT = {
 }
 
 
-def invert_line(
-    readings,
-    topography,
-    *,
-    line_id: str,
-    settings: InversionSettings = InversionSettings(),
-    station_spacing_m: float | None = None,
-    checkpoint_dir=None,
-) -> LineInversion:
-    """Invert one line's readings on a topography-following 2-D tree mesh.
+class SectionMesh(NamedTuple):
+    """The topography-following 2-D tree mesh one line is inverted on."""
 
-    ``topography`` is an ``(n, 2)`` array of chainage and elevation along the line, covering at
-    least the electrodes. Returns the fitted readings, the model cells within the core and the
-    chargeable zones the model contains.
+    mesh: Any
+    active: np.ndarray
+    #: Ground elevation at any chainage, from the supplied topography.
+    ground_of: Callable[[np.ndarray], np.ndarray]
+    #: Modelled depth below the lowest electrode.
+    depth_m: float
+    core_cell_m: float
+    first_electrode_m: float
+    last_electrode_m: float
+    #: Every reading's separation between its current and potential electrodes.
+    separation_m: np.ndarray
+
+    def locations(self, rows) -> dict[str, np.ndarray]:
+        """Each electrode of ``rows`` at its chainage and the ground elevation there."""
+
+        return {end: np.c_[rows[f"x_{end}"], self.ground_of(rows[f"x_{end}"])] for end in "abmn"}
+
+
+def section_mesh(frame, topography, settings: InversionSettings, *, spacing: float) -> SectionMesh:
+    """The mesh :func:`invert_line` inverts ``frame``'s readings on.
+
+    It depends only on the readings' electrodes, the topography and the settings, so a stored
+    line can be put back on the mesh it was inverted on.
     """
 
-    import pandas as pd
     from discretize import TreeMesh
     from discretize.utils import active_from_xyz, refine_tree_xyz
 
-    qc = assess_readings(readings, settings, line_id=line_id)
-    frame = qc[qc["use_dc"]].copy().reset_index(drop=True)
-    if frame.empty:
-        raise ValueError(f"{line_id}: no valid DC observations after QC")
-    notes: list[str] = []
-    if len(frame) < len(qc):
-        notes.append(f"{len(qc) - len(frame)} invalid DC readings excluded; retained in QC table")
-    array = classify_array(frame)
     electrodes = line_electrodes(frame)
-    spacing = float(
-        station_spacing_m
-        or (np.median(np.diff(np.sort(electrodes))) if len(electrodes) > 1 else 50.0)
-    )
     topo = np.asarray(topography, dtype=float)
     topo = topo[np.argsort(topo[:, 0])]
-    ground_of = lambda x: np.interp(x, topo[:, 0], topo[:, 1])  # noqa: E731
+
+    def ground_of(x):
+        return np.interp(x, topo[:, 0], topo[:, 1])
 
     xa, xm = frame["x_a"].to_numpy(float), frame["x_m"].to_numpy(float)
     xb = np.where(frame["remote_b"], np.nan, frame["x_b"].to_numpy(float))
@@ -108,15 +112,57 @@ def invert_line(
         finalize=False,
     )
     mesh.finalize()
-    active = active_from_xyz(mesh, topo_full)
+    return SectionMesh(
+        mesh=mesh,
+        active=active_from_xyz(mesh, topo_full),
+        ground_of=ground_of,
+        depth_m=depth,
+        core_cell_m=cell,
+        first_electrode_m=x_min,
+        last_electrode_m=x_max,
+        separation_m=separation,
+    )
+
+
+def invert_line(
+    readings,
+    topography,
+    *,
+    line_id: str,
+    settings: InversionSettings = InversionSettings(),
+    station_spacing_m: float | None = None,
+    checkpoint_dir=None,
+) -> LineInversion:
+    """Invert one line's readings on a topography-following 2-D tree mesh.
+
+    ``topography`` is an ``(n, 2)`` array of chainage and elevation along the line, covering at
+    least the electrodes. Returns the fitted readings, the model cells within the core and the
+    chargeable zones the model contains.
+    """
+
+    import pandas as pd
+
+    qc = assess_readings(readings, settings, line_id=line_id)
+    frame = qc[qc["use_dc"]].copy().reset_index(drop=True)
+    if frame.empty:
+        raise ValueError(f"{line_id}: no valid DC observations after QC")
+    notes: list[str] = []
+    if len(frame) < len(qc):
+        notes.append(f"{len(qc) - len(frame)} invalid DC readings excluded; retained in QC table")
+    array = classify_array(frame)
+    electrodes = line_electrodes(frame)
+    spacing = float(
+        station_spacing_m
+        or (np.median(np.diff(np.sort(electrodes))) if len(electrodes) > 1 else 50.0)
+    )
+    section = section_mesh(frame, topography, settings, spacing=spacing)
+    mesh, active, ground_of = section.mesh, section.active, section.ground_of
+    depth, separation, cell = section.depth_m, section.separation_m, section.core_cell_m
+    x_min, x_max = section.first_electrode_m, section.last_electrode_m
+    xa, xm = frame["x_a"].to_numpy(float), frame["x_m"].to_numpy(float)
     n_active = int(active.sum())
 
-    draped = drape_readings(
-        frame,
-        lambda rows: {end: np.c_[rows[f"x_{end}"], ground_of(rows[f"x_{end}"])] for end in "abmn"},
-        mesh,
-        active,
-    )
+    draped = drape_readings(frame, section.locations, mesh, active)
     frame, order, background_rho = draped.readings, draped.order, draped.background_rho
     notes.extend(draped.notes)
 

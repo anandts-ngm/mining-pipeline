@@ -570,3 +570,29 @@ def test_a_short_curve_does_not_truncate_the_readings_beside_it():
     assert q.loc[1, "windows"] == 10 and q.loc[2, "windows"] == 2
     # The long curve keeps its real decay instead of being cut to two windows.
     assert q.loc[1, "decay_ratio"] > 4.0
+
+
+def test_a_stored_section_is_put_back_on_its_mesh_with_the_sensitivity_its_fit_used(inverted):
+    from mining_pipeline.core.ip.body_response import cube_responses, line_sensitivity
+
+    result, _out, _stations = inverted
+    (model_path,) = (p for p in result.outputs if p.name.endswith("_Model_v01.parquet"))
+    cells = pd.read_parquet(model_path)
+    line = line_sensitivity(model_path)
+    # Every written cell finds its own cell of the rebuilt mesh.
+    assert line.matched == len(cells)
+    # Apparent chargeability per unit chargeability: a uniform chargeability reads back itself.
+    assert line.sensitivity.sum(axis=1) == pytest.approx(1.0, abs=1e-3)
+    # With the written chargeability in the core (and its nearest written value outside it) the
+    # rebuilt operator predicts what the fit predicted.
+    from scipy.spatial import KDTree
+
+    nearest = KDTree(cells[["along_m", "elevation_m"]].to_numpy(float)).query(line.centres)[1]
+    predicted = line.sensitivity @ cells["chargeability_mv_v"].to_numpy(float)[nearest]
+    recorded = line.readings["m_predicted_mv_v"].to_numpy(float)
+    assert np.corrcoef(predicted, recorded)[0, 1] > 0.99
+    # A cube far smaller than the section's endless strip sees less of the chargeable block.
+    rows = np.flatnonzero((cells.along_m - 200.0).abs().lt(7.0) & (cells.depth_m.between(20, 60)))
+    endless = cube_responses(line, rows[:1], size_m=1e7, offsets_m=[0.0])[0]
+    compact = cube_responses(line, rows[:1], size_m=40.0, offsets_m=[0.0])[0]
+    assert np.abs(compact).max() < np.abs(endless).max()

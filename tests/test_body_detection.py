@@ -1,0 +1,287 @@
+"""The readings' test of a target body where a member cannot see the ground."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from mining_pipeline.core.interpretation.body_detection import (
+    BodyBound,
+    excluded_share,
+    fit_background,
+    matern,
+    vector_excluded_share,
+)
+
+
+def _bump(x, centre, width):
+    return np.exp(-0.5 * ((x - centre) / width) ** 2)
+
+
+def _readings(body_amplitude: float, *, seed: int = 3):
+    """Readings along a 2 km line: a slope, a smooth background field, noise and maybe a body."""
+
+    from scipy.linalg import cholesky
+
+    rng = np.random.default_rng(seed)
+    x = np.linspace(0.0, 2000.0, 400)
+    field = cholesky(
+        30.0**2 * matern(np.abs(x[:, None] - x[None, :]) / 300.0, 2.5) + 1e-9 * np.eye(x.size),
+        lower=True,
+    ) @ rng.standard_normal(x.size)
+    signature = _bump(x, 1000.0, 40.0)
+    observed = 5.0 + 0.01 * x + field + body_amplitude * signature + rng.normal(0, 1.0, x.size)
+    return x, observed, signature
+
+
+def test_the_background_is_fitted_to_the_readings_and_recovers_a_body_present():
+    x, observed, signature = _readings(80.0)
+    background = fit_background(
+        x[:, None], observed, np.ones_like(x), np.column_stack([np.ones_like(x), x / 1000.0])
+    )
+    assert background.smoothness in (0.5, 1.5, 2.5)
+    record = background.record()
+    assert record["readings"] == 400 and record["fitted_readings"] == 400
+    estimate, information = background.estimates(signature[:, None])
+    se = 1.0 / np.sqrt(information[0])
+    # The body is found within a few standard errors, and a body that size is well seen.
+    assert abs(estimate[0] - 80.0) < 4.0 * se
+    assert se < 20.0
+    # So nothing rules out the body that is there.
+    assert excluded_share(80.0, estimate, information)[0] < 0.5
+
+
+def test_readings_without_the_body_rule_it_out_and_unseen_ground_commits_nothing():
+    x, observed, signature = _readings(0.0)
+    background = fit_background(
+        x[:, None], observed, np.ones_like(x), np.column_stack([np.ones_like(x), x / 1000.0])
+    )
+    estimate, information = background.estimates(np.column_stack([signature, 1e-6 * signature]))
+    shares = excluded_share(80.0, estimate, information)
+    # A strong body the readings would have seen is ruled out; a body whose signature is a
+    # millionth as strong (ground the readings cannot see) is not.
+    assert shares[0] > 0.95
+    assert shares[1] < 0.01
+
+
+def test_the_belief_against_is_shafers_likelihood_reading_of_the_estimate():
+    estimate, information = np.array([0.0, 0.0, 3.0]), np.array([1.0, 4.0, 1.0])
+    shares = excluded_share(2.0, estimate, information)
+    # Two standard errors above the estimate, then four, then one below it.
+    assert shares == pytest.approx([1 - np.exp(-2.0), 1 - np.exp(-8.0), 0.0])
+    # Below the background the comparison is with no body at all, not with a deficit: a body
+    # far weaker than its standard error is not ruled out by readings that happen to fall low.
+    assert excluded_share(0.05, -1.0, 1.0) == pytest.approx(1 - np.exp(-0.05 * 2.05 / 2))
+    assert excluded_share(0.05, -1.0, 1.0) < 0.06
+    assert excluded_share(1.0, -2.0, 1.0) == pytest.approx(1 - np.exp(-(9.0 - 4.0) / 2))
+    # A threshold at or below the background is never ruled out.
+    assert excluded_share(np.array([0.0, -1.0]), -3.0, 1.0) == pytest.approx([0.0, 0.0])
+
+
+def test_a_body_of_unknown_direction_is_ruled_out_only_as_far_as_every_direction_is():
+    from scipy.optimize import minimize
+
+    rng = np.random.default_rng(7)
+    bodies = 8
+    a = rng.normal(size=(bodies, 3, 3))
+    information = np.einsum("bij,bkj->bik", a, a) + 0.1 * np.eye(3)
+    estimate = rng.normal(scale=0.5, size=(bodies, 3))
+    amplitude = 2.0
+    shares = vector_excluded_share(amplitude, estimate, information)
+    # The closest contrast of that length, by a constrained optimiser from several starts (a
+    # longer one is never closer, as every estimate lies inside the sphere).
+    for body in range(bodies):
+        best = np.inf
+        for _ in range(10):
+            start = rng.normal(size=3)
+            fit = minimize(
+                lambda c, body=body: (
+                    (c - estimate[body]) @ information[body] @ (c - estimate[body])
+                ),
+                amplitude * start / np.linalg.norm(start),
+                method="SLSQP",
+                constraints=[{"type": "eq", "fun": lambda c: c @ c - amplitude**2}],
+                options={"ftol": 1e-12, "maxiter": 500},
+            )
+            best = min(best, fit.fun)
+        assert shares[body] == pytest.approx(1 - np.exp(-best / 2), abs=1e-6)
+    # An estimate already that strong rules nothing out.
+    strong = np.array([[3.0, 0.0, 0.0]])
+    assert vector_excluded_share(2.0, strong, np.eye(3)[None])[0] == 0.0
+
+
+def test_a_direction_the_readings_cannot_see_can_hold_the_body():
+    information = np.diag([100.0, 100.0, 0.0])[None]
+    assert vector_excluded_share(5.0, np.zeros((1, 3)), information)[0] == pytest.approx(0.0)
+    seen = np.diag([100.0, 100.0, 100.0])[None]
+    assert vector_excluded_share(5.0, np.zeros((1, 3)), seen)[0] == pytest.approx(1.0)
+
+
+def test_a_bound_measures_the_body_from_the_members_background_on_its_own_scale():
+    bound = BodyBound(
+        cells=np.array([4, 9]),
+        background=np.array([6.0, 6.0]),
+        estimate=np.array([0.0, 0.0]),
+        information=np.array([1.0, 1.0]),
+        # A rank threshold read as a chargeability, different on each cell's line.
+        absolute=lambda threshold: np.array([8.0, 7.0]) * threshold,
+    )
+    # Contrasts of 2 and 1 mV/V above the background, each with a standard error of 1.
+    assert bound.against(1.0) == pytest.approx([1 - np.exp(-2.0), 1 - np.exp(-0.5)])
+    with pytest.raises(ValueError):
+        BodyBound(np.array([1]), np.zeros(2), np.zeros(1), np.ones(1))
+
+
+def test_a_member_commits_only_against_a_target_in_the_cells_it_bounds():
+    from mining_pipeline.core.interpretation.target_sources import GridMember, geophysical_source
+
+    values = np.array([1.0, 2.0, 3.0, 4.0, np.nan, np.nan])
+    supported = np.array([True, True, True, True, False, False])
+    bound = BodyBound(
+        cells=np.array([4, 5]),
+        background=np.array([2.0, 2.0]),
+        estimate=np.array([0.0, 10.0]),
+        information=np.array([4.0, 4.0]),
+    )
+    source = geophysical_source(
+        "ip",
+        [GridMember("m", values, supported, bound)],
+        threshold_percentiles=[75.0],
+        reliability=0.6,
+        width_fraction=0.25,
+    )
+    layer = source.layer(0)
+    threshold = np.percentile(values[:4], 75.0)
+    assert layer.target[4:] == pytest.approx([0.0, 0.0])
+    assert layer.against[4] == pytest.approx(
+        0.6 * (1 - np.exp(-0.5 * ((threshold - 2.0) * 2.0) ** 2))
+    )
+    # The readings show a body stronger than the threshold there: nothing against it.
+    assert layer.against[5] == pytest.approx(0.0)
+    overlapping = BodyBound(np.array([3]), np.zeros(1), np.zeros(1), np.ones(1))
+    with pytest.raises(ValueError, match="supports"):
+        geophysical_source(
+            "ip",
+            [GridMember("m", values, supported, overlapping)],
+            threshold_percentiles=[75.0],
+            reliability=0.6,
+            width_fraction=0.25,
+        )
+
+
+def test_pooled_bounds_skip_supported_cells_and_keep_the_first_line_that_holds_a_cell():
+    from mining_pipeline.core.interpretation.geophysical_members import _BoundPiece, _pooled_bound
+
+    first = _BoundPiece(
+        np.array([1, 2, 3]),
+        5.0,
+        np.array([0.1, 0.2, 0.3]),
+        np.ones(3),
+        np.array([0.5, 1.0]),
+        np.array([4.0, 9.0]),
+    )
+    second = _BoundPiece(
+        np.array([3, 4]), 7.0, np.array([0.4, 0.5]), np.ones(2), np.array([1.0]), np.array([20.0])
+    )
+    supported = np.zeros(6, dtype=bool)
+    supported[1] = True
+    bound = _pooled_bound([first, second], supported)
+    assert bound is not None
+    assert bound.cells.tolist() == [2, 3, 4]
+    assert bound.background.tolist() == [5.0, 5.0, 7.0]
+    assert bound.estimate.tolist() == [0.2, 0.3, 0.5]
+    assert bound.absolute is not None
+    # Each line turns the rank threshold into its own chargeability.
+    assert bound.absolute(0.75).tolist() == [6.5, 6.5, 20.0]
+
+
+def test_a_cube_far_from_the_readings_looks_like_a_dipole():
+    from mining_pipeline.core.magnetics.body_response import (
+        BlockReadings,
+        cube_anomalies,
+        field_direction,
+    )
+
+    receivers = np.array([[30.0, -20.0, 30.0], [200.0, 100.0, 25.0], [-150.0, 80.0, 40.0]])
+    readings = BlockReadings(receivers, np.zeros(3), np.ones(3), 69.0, -10.6, 47.1)
+    centre = np.array([[0.0, 0.0, -250.0]])
+    size = 10.0
+    scalar = cube_anomalies(readings, centre, size)
+    vector = cube_anomalies(readings, centre, size, vector=True)
+    direction = field_direction(69.0, -10.6)
+    mu0 = 4e-7 * np.pi
+    for k, receiver in enumerate(receivers):
+        offset = receiver - centre[0]
+        r = np.linalg.norm(offset)
+        unit = offset / r
+
+        def dipole(magnetisation, unit=unit, r=r):
+            moment = magnetisation * size**3
+            field = mu0 / (4 * np.pi) * (3 * unit * (unit @ moment) - moment) / r**3
+            return field @ direction * 1e9
+
+        assert scalar[k, 0] == pytest.approx(dipole(47.1 * direction), rel=1e-3)
+        for axis in range(3):
+            assert vector[k, 0, axis] == pytest.approx(dipole(47.1 * np.eye(3)[axis]), rel=1e-3)
+    # The induced response is the vector response along the field.
+    assert scalar[:, 0] == pytest.approx(vector[:, 0] @ direction)
+
+
+def test_a_cube_longer_than_the_line_sees_is_the_sections_own_strip():
+    import pandas as pd
+
+    from mining_pipeline.core.ip.body_response import LineSensitivity, cube_responses
+
+    x, z = np.meshgrid(np.arange(5.0, 200.0, 10.0), np.arange(-5.0, -100.0, -10.0))
+    centres = np.column_stack([x.ravel(), z.ravel()])
+    readings = pd.DataFrame(
+        {
+            "x_a": [20.0, 60.0, 100.0],
+            "x_b": 9999.0,
+            "x_m": [70.0, 160.0, 150.0],
+            "x_n": 9999.0,
+            "remote_b": True,
+            "remote_n": True,
+        }
+    )
+    rng = np.random.default_rng(2)
+    line = LineSensitivity(
+        line_id="L",
+        sensitivity=rng.random((3, len(centres))),
+        centres=centres,
+        widths=np.full((len(centres), 2), 10.0),
+        depths=-centres[:, 1],
+        readings=readings,
+        core_cells=np.arange(len(centres)),
+        matched=len(centres),
+    )
+    rows = np.array([25, 60, 101])
+    endless = cube_responses(line, rows, size_m=1e7, offsets_m=[0.0])[0]
+    # A cube the size of the section takes every cell of each strip it covers, whole.
+    middle = centres[rows]
+    covered = (np.abs(centres[:, None, 0] - middle[None, :, 0]) < 5e6) & (
+        np.abs(centres[:, None, 1] - middle[None, :, 1]) < 5e6
+    )
+    assert endless == pytest.approx(line.sensitivity @ covered, rel=1e-6)
+    # Ground that reads like a uniform half-space: a deep cube, below every reading's
+    # electrodes, keeps part of its strip and less of it the farther it lies across the line.
+    from mining_pipeline.core.ip.body_response import _across
+
+    area = np.full(len(centres), 100.0)
+    whole = _across(readings, centres[:, 0], line.depths, -np.inf, np.inf)
+    uniform = LineSensitivity(
+        "L",
+        whole * area / (whole * area).sum(axis=1, keepdims=True),
+        centres,
+        line.widths,
+        line.depths,
+        readings,
+        line.core_cells,
+        line.matched,
+    )
+    deep = np.array([np.flatnonzero((centres[:, 0] == 105.0) & (centres[:, 1] == -85.0))[0]])
+    strip = cube_responses(uniform, deep, size_m=1e7, offsets_m=[0.0])[0]
+    cubes = cube_responses(uniform, deep, size_m=10.0, offsets_m=[0.0, 20.0, 40.0])
+    assert np.all(strip > 0)
+    assert np.all((cubes[0] > 0) & (cubes[0] < strip))
+    assert np.all(cubes[1] < cubes[0]) and np.all(cubes[2] < cubes[1])

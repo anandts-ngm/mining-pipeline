@@ -7,18 +7,26 @@ threshold and its sensitivity floor. Ground no member can see stays unsupported.
 ran a reference-model pair of their own, so where a run wrote sensitivity DOIs a member is
 judged against its sensitivity DOI, unless the specification declares that IP members take
 the base model's judged DOI instead (``geophysics.ip.member_doi``).
+
+Where the specification declares a ``body_test`` for a method, ground a member cannot see still
+carries what the readings say against a target body there: each member gets a
+:class:`~mining_pipeline.core.interpretation.body_detection.BodyBound` over those cells
+(:mod:`~mining_pipeline.core.interpretation.body_detection`).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.interpretation.body_detection import BodyBound
 from mining_pipeline.core.interpretation.target_sources import GridMember
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 from mining_pipeline.core.ip.model_support import (
@@ -85,6 +93,167 @@ def _listed(counts: list[int]) -> str:
     return "/".join(str(count) for count in counts)
 
 
+@dataclass(frozen=True, eq=False)
+class _BoundPiece:
+    """One line's or block's part of a member's body bound, before options pool them."""
+
+    cells: np.ndarray
+    background: float
+    estimate: np.ndarray
+    information: np.ndarray
+    #: Ranks of the member's supported cells on the line and their chargeabilities, both
+    #: rising, for turning a rank threshold into a chargeability; empty for magnetics.
+    ranks: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    values: np.ndarray = field(default_factory=lambda: np.zeros(0))
+
+
+def _pooled_bound(pieces: list[_BoundPiece], supported: np.ndarray) -> BodyBound | None:
+    """One member's bound from its pieces, leaving out cells it supports or an earlier piece
+    already holds."""
+
+    taken = np.asarray(supported, dtype=bool).copy()
+    kept: list[tuple[_BoundPiece, np.ndarray]] = []
+    for piece in pieces:
+        fresh = ~taken[piece.cells]
+        # A cell listed twice within one piece keeps its first entry.
+        _, first = np.unique(piece.cells, return_index=True)
+        once = np.zeros(len(piece.cells), dtype=bool)
+        once[first] = True
+        fresh &= once
+        if fresh.any():
+            kept.append((piece, fresh))
+            taken[piece.cells[fresh]] = True
+    if not kept:
+        return None
+    ranked = [piece for piece, _ in kept if len(piece.ranks)]
+    if ranked and len(ranked) != len(kept):
+        raise ValueError("a member's bound pieces must all or none map ranks to values")
+
+    def absolute(threshold: float) -> np.ndarray:
+        return np.concatenate(
+            [
+                np.full(int(fresh.sum()), np.interp(threshold, piece.ranks, piece.values))
+                for piece, fresh in kept
+            ]
+        )
+
+    return BodyBound(
+        cells=np.concatenate([piece.cells[fresh] for piece, fresh in kept]),
+        background=np.concatenate(
+            [np.full(int(fresh.sum()), piece.background) for piece, fresh in kept]
+        ),
+        estimate=np.concatenate([piece.estimate[fresh] for piece, fresh in kept]),
+        information=np.concatenate([piece.information[fresh] for piece, fresh in kept]),
+        absolute=absolute if ranked else None,
+    )
+
+
+#: Fitted line and block tests, keyed by their inputs, so sensitivity variants that rebuild the
+#: geophysics do not refit what they did not change.
+_TESTS: dict[tuple, dict[str, Any]] = {}
+
+
+def _ip_line_test(path: str, body_test: dict[str, Any], offsets: np.ndarray) -> dict[str, Any]:
+    """Every section cell's body estimate at each offset across the line, for one line."""
+
+    from mining_pipeline.core.interpretation.body_detection import fit_background
+    from mining_pipeline.core.ip.body_response import cube_responses, line_sensitivity
+
+    size = float(body_test["body_size_m"])
+    key = ("ip", path, size, tuple(offsets.tolist()))
+    if key not in _TESTS:
+        line = line_sensitivity(path)
+        readings = line.readings
+        pseudo_depth = readings["pseudo_depth_m"].to_numpy(float)
+        background = fit_background(
+            readings[["pseudo_x_m", "pseudo_depth_m"]].to_numpy(float),
+            readings["m_mv_v"].to_numpy(float),
+            readings["m_uncertainty_mv_v"].to_numpy(float),
+            np.column_stack([np.ones(len(readings)), pseudo_depth / 100.0]),
+            anisotropic=True,
+        )
+        rows = np.arange(len(line.core_cells))
+        responses = cube_responses(line, rows, size_m=size, offsets_m=offsets)
+        estimates = [background.estimates(responses[k]) for k in range(len(offsets))]
+        _TESTS[key] = {
+            "estimate": np.stack([e for e, _ in estimates]),
+            "information": np.stack([i for _, i in estimates]),
+            "record": {
+                **background.record(),
+                "body_size_m": size,
+                "offsets_m": offsets.tolist(),
+                "rebuilt_section_cells_matched": line.matched,
+                "section_cells": len(rows),
+            },
+        }
+    return _TESTS[key]
+
+
+def _magnetic_block_test(
+    path: str,
+    kind: str,
+    body_test: dict[str, Any],
+    centres: np.ndarray,
+    ground: np.ndarray,
+    cells: np.ndarray,
+) -> dict[str, Any]:
+    """The body estimate of every listed cell for one magnetic block's readings.
+
+    ``ground`` is each cell's ground elevation, where its body is cut off. A body whose signature
+    is undefined at some reading (a reading on its edge) is left untested: no information.
+    """
+
+    from mining_pipeline.core.interpretation.body_detection import fit_background
+    from mining_pipeline.core.magnetics.body_response import block_readings, cube_anomalies
+
+    size = float(body_test["body_size_m"])
+    digest = hashlib.sha1(np.ascontiguousarray(cells, dtype=np.int64).tobytes()).hexdigest()
+    key = ("magnetics", path, kind, size, digest)
+    if key not in _TESTS:
+        readings = block_readings(path, kind)
+        xy = readings.receivers[:, :2]
+        centred = (xy - xy.mean(axis=0)) / 1000.0
+        background = fit_background(
+            xy,
+            readings.observed_nt,
+            readings.uncertainty_nt,
+            np.column_stack([np.ones(len(xy)), centred]),
+        )
+        vector = kind == "mvi"
+        estimates, information = [], []
+        untested = 0
+        for start in range(0, len(cells), 2000):
+            chosen = cells[start : start + 2000]
+            responses = cube_anomalies(
+                readings, centres[chosen], size, tops=ground[chosen], vector=vector
+            )
+            broken = ~np.isfinite(responses).all(
+                axis=tuple(i for i in range(responses.ndim) if i != 1)
+            )
+            responses[:, broken] = 0.0
+            untested += int(broken.sum())
+            estimate, info = background.estimates(responses)
+            estimates.append(estimate)
+            information.append(info)
+        shape = (0, 3) if vector else (0,)
+        _TESTS[key] = {
+            "estimate": np.concatenate(estimates) if estimates else np.zeros(shape),
+            "information": np.concatenate(information)
+            if information
+            else np.zeros(shape + shape[1:]),
+            "record": {
+                **background.record(),
+                "body_size_m": size,
+                "magnetisation": "in any direction (remanence allowed)"
+                if vector
+                else "along the inducing field",
+                "tested_cells": len(cells),
+                "untested_cells": untested,
+            },
+        }
+    return _TESTS[key]
+
+
 def ip_section_members(
     spec: dict[str, Any],
     grid: VoxelGrid,
@@ -92,6 +261,7 @@ def ip_section_members(
     *,
     resolve: Callable[[Any], Path],
     notes: list[str],
+    active: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Every accepted 2.5-D section member, lifted onto the grid beside its own line only.
 
@@ -108,6 +278,10 @@ def ip_section_members(
     a cell stands in its own line, not on absolute numbers. ``spec`` is the specification's
     ``geophysics.ip`` block; its ``member_doi`` (:data:`MEMBER_DOI_CHOICES`) says which depth of
     investigation judges the members.
+
+    With a ``body_test`` block every member also bounds the cells beside its line it cannot see
+    (within ``active``, where given): a cube ``body_test.body_size_m`` on a side under each
+    section cell, at the cell's distance across the line, tested against the line's readings.
     """
 
     import glob
@@ -124,7 +298,12 @@ def ip_section_members(
     member_doi = str(spec.get("member_doi", "member_sensitivity"))
     if member_doi not in MEMBER_DOI_CHOICES:
         raise ValueError(f"geophysics.ip.member_doi must be one of {MEMBER_DOI_CHOICES}")
+    body_test = spec.get("body_test")
+    # Cubes are tested at every half body size across the line, out to the lateral limit.
+    step = float(body_test["body_size_m"]) / 2.0 if body_test else 0.0
+    offsets = np.arange(0.0, lateral_limit + step / 2.0, step) if body_test else np.zeros(0)
     per_line: list[tuple[np.ndarray, np.ndarray, list[np.ndarray], list[np.ndarray]]] = []
+    bound_pieces: list[list[_BoundPiece]] = []
     lines_used = []
     footprints = []
     for pattern in spec["section_models"]:
@@ -160,10 +339,8 @@ def ip_section_members(
             spanned = (along >= first) & (along <= last)
             line = LineString(model.sort_values("along_m")[["easting", "northing"]].to_numpy())
             footprints.append(line)
-            near = shapely_distance(line, shapely_points(centres[:, 0], centres[:, 1])) <= (
-                lateral_limit
-            )
-            near &= below
+            across = shapely_distance(line, shapely_points(centres[:, 0], centres[:, 1]))
+            near = (across <= lateral_limit) & below
             tree = KDTree(model[["easting", "northing", "elevation_m"]].to_numpy(float))
             gap, nearest = tree.query(centres[near])
             # A cell farther from every section cell than one section cell width is outside the
@@ -241,6 +418,33 @@ def ip_section_members(
             cells = np.flatnonzero(near)[inside]
             picked = nearest[inside]
             per_line.append((cells, picked, ranks, supports))
+            pieces: list[_BoundPiece] = []
+            line_test = None
+            if body_test:
+                line_test = _ip_line_test(path, body_test, offsets)
+                offset_index = np.abs(across[cells][:, None] - offsets[None, :]).argmin(axis=1)
+                for item, ok, rank in zip(accepted_members, supports, ranks, strict=True):
+                    value = model[f"chargeability_mv_v_{item['member_field_suffix']}"]
+                    value = value.to_numpy(float)
+                    seen = ok & np.isfinite(value)
+                    open_ = ~ok[picked]
+                    if active is not None:
+                        open_ &= np.asarray(active, dtype=bool)[cells]
+                    if not seen.any() or not open_.any():
+                        pieces.append(_BoundPiece(np.zeros(0, int), 0.0, np.zeros(0), np.zeros(0)))
+                        continue
+                    order = np.argsort(rank[seen], kind="stable")
+                    pieces.append(
+                        _BoundPiece(
+                            cells[open_],
+                            float(np.median(value[seen])),
+                            line_test["estimate"][offset_index[open_], picked[open_]],
+                            line_test["information"][offset_index[open_], picked[open_]],
+                            rank[seen][order],
+                            value[seen][order],
+                        )
+                    )
+            bound_pieces.append(pieces)
             lines_used.append(
                 {
                     "line_id": line_id,
@@ -255,6 +459,16 @@ def ip_section_members(
                     "doi_admitted_section_cells_per_member": admitted,
                     "unknown_section_cells_per_member": unknown,
                     "supported_section_cells_per_member": [int(ok.sum()) for ok in supports],
+                    **(
+                        {
+                            "body_test": {
+                                **line_test["record"],
+                                "bounded_grid_cells_per_member": [len(p.cells) for p in pieces],
+                            }
+                        }
+                        if line_test is not None
+                        else {}
+                    ),
                 }
             )
     # Lines are independent inversions, so an option pairs one accepted member of every line;
@@ -268,7 +482,14 @@ def ip_section_members(
             chosen = ranks[number % len(ranks)]
             value[cells] = chosen[picked]
             support[cells] = supports[number % len(supports)][picked] & np.isfinite(chosen[picked])
-        grid_members.append(GridMember(f"ip-option-{number + 1:02d}", value, support))
+        bound = (
+            _pooled_bound(
+                [pieces[number % len(pieces)] for pieces in bound_pieces if pieces], support
+            )
+            if body_test
+            else None
+        )
+        grid_members.append(GridMember(f"ip-option-{number + 1:02d}", value, support, bound))
     return {"members": grid_members, "lines": lines_used, "footprints": footprints}
 
 
@@ -278,6 +499,7 @@ def magnetic_members(
     ground: np.ndarray,
     *,
     resolve: Callable[[Any], Path],
+    active: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Every accepted magnetic ensemble member resampled onto the grid with its support.
 
@@ -287,6 +509,11 @@ def magnetic_members(
     base model without members against the DOI its run judged it by. Runs from before the
     sensitivity DOI hold only the scalar reference-model DOI, which ``doi_from_replace`` lends
     to their vector models. ``spec`` is the specification's ``geophysics.magnetics`` block.
+
+    With a ``body_test`` block every member also bounds the cells inside its model and above the
+    depth limit that it cannot see (within ``active``, where given): a cube
+    ``body_test.body_size_m`` on a side centred on each, magnetised along the inducing field for
+    a scalar model and in any direction for a vector one, tested against the block's readings.
     """
 
     import glob
@@ -296,6 +523,8 @@ def magnetic_members(
     centres = cell_centres(grid)
     depth = ground_of_cells(grid, ground) - centres[:, 2]
     merged: dict[tuple[str, str], tuple[np.ndarray, np.ndarray]] = {}
+    body_test = spec.get("body_test")
+    tested: dict[tuple[str, str], list[_BoundPiece]] = {}
     scopes = []
     for item in spec["models"]:
         for path in sorted(glob.glob(str(resolve(item["pattern"])))):
@@ -344,6 +573,21 @@ def magnetic_members(
             doi_field = next((name for name in preference if name in doi_masks), None)
             if doi_field is not None:
                 support = support & doi_masks[doi_field]
+            block_test = None
+            if body_test:
+                open_ = inside & (depth > 0) & (depth <= float(spec["maximum_depth_m"])) & ~support
+                if active is not None:
+                    open_ &= np.asarray(active, dtype=bool)
+                open_cells = np.flatnonzero(open_)
+                block_test = _magnetic_block_test(
+                    path, item["kind"], body_test, centres, centres[:, 2] + depth, open_cells
+                )
+                for name in fields:
+                    tested.setdefault((item["kind"], name), []).append(
+                        _BoundPiece(
+                            open_cells, 0.0, block_test["estimate"], block_test["information"]
+                        )
+                    )
             for name in fields:
                 values = np.where(
                     inside, np.asarray(mesh.cell_data[name], dtype=float)[safe], np.nan
@@ -366,9 +610,21 @@ def magnetic_members(
                     "supported_cells": int(support.sum()),
                     "doi_field": doi_field,
                     "doi_borrowed": doi_mesh is not mesh,
+                    **({"body_test": block_test["record"]} if block_test is not None else {}),
                 }
             )
     out: dict[str, list] = {"scalar": [], "mvi": []}
     for (kind, name), (value, kept) in sorted(merged.items()):
-        out[kind].append(GridMember(f"{kind}:{name}", value, kept))
+        bound = None
+        if body_test and kept.any():
+            # The body's contrast is measured from the member's typical value where it can see.
+            typical = float(np.median(value[kept]))
+            bound = _pooled_bound(
+                [
+                    _BoundPiece(piece.cells, typical, piece.estimate, piece.information)
+                    for piece in tested.get((kind, name), [])
+                ],
+                kept,
+            )
+        out[kind].append(GridMember(f"{kind}:{name}", value, kept, bound))
     return {"members": out, "scopes": scopes}

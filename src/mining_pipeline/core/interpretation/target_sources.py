@@ -8,10 +8,11 @@ methodology, never chosen here, so a ranking can always be traced back to stated
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
+from mining_pipeline.core.interpretation.body_detection import BodyBound
 from mining_pipeline.core.interpretation.target_model import SourceModel
 from mining_pipeline.core.interpretation.volume_stack import (
     BeliefLayer,
@@ -36,11 +37,16 @@ __all__ = [
 
 @dataclass(frozen=True)
 class GridMember:
-    """One complete model resampled to the grid: its values and where it may be trusted."""
+    """One complete model resampled to the grid: its values and where it may be trusted.
+
+    ``bound``, where given, is what the readings say about a target body in cells the member
+    cannot see (:class:`~mining_pipeline.core.interpretation.body_detection.BodyBound`).
+    """
 
     label: str
     values: np.ndarray
     supported: np.ndarray
+    bound: BodyBound | None = None
 
 
 def depth_below_ground(grid: VoxelGrid, ground: np.ndarray) -> np.ndarray:
@@ -75,6 +81,10 @@ def geophysical_source(
     smoother or rougher is judged against its own distribution. The logistic width is
     ``width_fraction`` times the spread between the lowest and highest brackets, so the step is
     as soft as the disagreement about where it should be.
+
+    A member with a ``bound`` also commits mass against the target in the cells it cannot see,
+    as far as the readings rule out a body at the option's threshold there; it never commits
+    target mass in them.
     """
 
     if not members or not threshold_percentiles:
@@ -82,6 +92,12 @@ def geophysical_source(
     options, labels, option_groups = [], [], []
     low, high = min(threshold_percentiles), max(threshold_percentiles)
     for index, member in enumerate(members):
+        bound = member.bound
+        if bound is not None:
+            if not increasing:
+                raise ValueError(f"{name}: a body bound rules out high values only")
+            if np.asarray(member.supported, bool)[bound.cells].any():
+                raise ValueError(f"{name}: {member.label}'s body bound covers cells it supports")
         spread = _percentile(member.values, member.supported, high) - _percentile(
             member.values, member.supported, low
         )
@@ -90,7 +106,7 @@ def geophysical_source(
             threshold = _percentile(member.values, member.supported, q)
 
             def build(member=member, threshold=threshold, width=width, q=q):
-                return belief_from_values(
+                layer = belief_from_values(
                     f"{name}:{member.label}:P{q:g}",
                     name,
                     member.values,
@@ -100,6 +116,11 @@ def geophysical_source(
                     reliability=reliability,
                     increasing=increasing,
                 )
+                if member.bound is None:
+                    return layer
+                against = layer.against.copy()
+                against[member.bound.cells] = reliability * member.bound.against(threshold)
+                return replace(layer, against=against)
 
             options.append(build)
             labels.append(f"{member.label}@P{q:g}")
