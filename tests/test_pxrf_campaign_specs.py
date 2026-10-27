@@ -43,6 +43,22 @@ def test_a_drill_surface_block_reads_each_element_from_one_named_population(path
         SurfaceSpec.model_validate(surface)
 
 
+@pytest.mark.parametrize("path", DRILLING, ids=[path.stem for path in DRILLING])
+def test_a_drill_surface_element_is_one_its_pxrf_campaign_reads(path):
+    # The surface stage refuses an element its campaign does not read, but only after the
+    # holes and geology stages have run; the campaign's element list is known beforehand.
+    surface = json.loads(path.read_text(encoding="utf-8")).get("surface")
+    if surface is None:
+        return
+    plan = SurfaceSpec.model_validate(surface)
+    for key, declared in plan.populations.items():
+        if declared.pxrf_spec is None:
+            continue
+        campaign = CampaignSpec.model_validate(load_json(path.parent / declared.pxrf_spec))
+        unread = set(plan.elements_of(key)) - set(campaign.elements)
+        assert not unread, (path.name, key, sorted(unread))
+
+
 def _named_populations(document):
     surface = document.get("surface")
     if isinstance(surface, dict):
