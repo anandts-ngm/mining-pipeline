@@ -1,10 +1,11 @@
-"""Six public entrypoints for scientific exploration and verified local delivery."""
+"""Public entrypoints for scientific exploration, satellite scene intake and verified delivery."""
 
 from __future__ import annotations
 
 import json
 import sys
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Never, cast
 
@@ -305,6 +306,94 @@ def export(
         )
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
+
+
+satellite_app = typer.Typer(
+    no_args_is_help=True,
+    help="Find public satellite scenes over an area and turn downloaded ones into specifications.",
+)
+app.add_typer(satellite_app, name="satellite")
+
+
+@satellite_app.command("search")
+def satellite_search(
+    area: Path = typer.Option(
+        ..., "--area", exists=True, help="Area polygons in a vector file with a declared CRS."
+    ),
+    out: Path = typer.Option(..., "--out", file_okay=False, help="Folder for the search tables."),
+    start: datetime | None = typer.Option(None, "--start", formats=["%Y-%m-%d"]),
+    end: datetime | None = typer.Option(None, "--end", formats=["%Y-%m-%d"]),
+    sensors: list[str] | None = typer.Option(
+        None,
+        "--sensors",
+        help="SENTINEL2, ASTER, ASTER_GED, EMIT, ECOSTRESS or a product key such as AST_L1B; "
+        "comma-separated or repeated. Default: all.",
+    ),
+    max_per_product: int = typer.Option(
+        500, "--max-per-product", min=1, max=2000, help="Scenes listed per collection."
+    ),
+) -> None:
+    """Search NASA CMR and Copernicus Data Space, without a login, for scenes over the area.
+
+    Writes Scene_Search.csv, Scene_Search.json and Download_List.txt. Nothing is downloaded.
+    """
+    from mining_pipeline.core.remote_sensing import catalogue
+
+    try:
+        names = [part for value in sensors or () for part in value.split(",")]
+        search = catalogue.search_scenes(
+            catalogue.read_area(area),
+            start=start.date() if start else None,
+            end=end.date() if end else None,
+            sensors=names,
+            max_per_product=max_per_product,
+        )
+        paths = catalogue.write_search(search, out)
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+    counts: dict[str, int] = {}
+    for scene in search.scenes:
+        label = f"{scene.product} v{scene.version}" if scene.version else scene.product
+        counts[label] = counts.get(label, 0) + 1
+    _echo(
+        {
+            "outputs": {name: str(path) for name, path in paths.items()},
+            "scenes": counts,
+            "incomplete": list(search.incomplete),
+            "errors": list(search.errors),
+        }
+    )
+    if search.errors:
+        typer.echo("Some catalogue searches failed; their scenes are not listed.", err=True)
+        raise typer.Exit(1)
+
+
+@satellite_app.command("specs")
+def satellite_specs(
+    area: Path = typer.Option(
+        ..., "--area", exists=True, help="Area polygons in a vector file with a declared CRS."
+    ),
+    folder: Path = typer.Option(
+        ..., "--folder", exists=True, file_okay=False, help="Folder of downloaded products."
+    ),
+    out: Path = typer.Option(..., "--out", file_okay=False, help="Folder for the specifications."),
+    project: str = typer.Option(..., "--project"),
+    epsg: int = typer.Option(..., "--epsg", help="Projected EPSG code of the project."),
+) -> None:
+    """Write remote-sensing.process and ASTER geological-mapping specifications for downloads.
+
+    Products are recognised by their provider file names; anything else is listed, not guessed.
+    """
+    from mining_pipeline.core.remote_sensing.download_specs import build_specs
+
+    try:
+        summary = build_specs(area, folder, out, project=project, epsg=epsg)
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+    _echo(summary)
+    if not (summary["satellite_spec"] or summary["aster_geology_spec"]):
+        typer.echo("No supported product was recognised; see the README.", err=True)
+        raise typer.Exit(1)
 
 
 def main() -> None:

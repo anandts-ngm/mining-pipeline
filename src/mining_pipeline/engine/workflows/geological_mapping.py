@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from mining_pipeline.config import _portable_component
 from mining_pipeline.core.output_profile import OutputProfile
@@ -86,17 +88,36 @@ def _refuse_incompatible_output(output: Path, scenes, scene_hashes: dict[str, st
             )
 
 
-def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
-    from mining_pipeline.products.geological_mapping import write_delivery
+@dataclass(frozen=True)
+class MappingSpecification:
+    """A checked specification: its acquisitions and both boundaries in the target CRS."""
 
-    spec_path, output = Path(spec_path).resolve(), Path(output).resolve()
+    path: Path
+    spec: dict
+    epsg: int
+    scenes: list[dict]
+    boundary: Any
+    analysis: Any
+    aoi: Any
+
+    def resolve(self, value) -> Path:
+        return _resolve(self.path, value)
+
+
+def _resolve(spec_path: Path, value) -> Path:
+    """A specification path: absolute as written, otherwise beside the specification."""
+    path = Path(value).expanduser()
+    return path.resolve() if path.is_absolute() else (spec_path.parent / path).resolve()
+
+
+def load_specification(spec_path: Path) -> MappingSpecification:
+    """Read and check a specification before any acquisition is read."""
+    spec_path = Path(spec_path).resolve()
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    profile = OutputProfile(output_profile or spec.get("output_profile", "essentials"))
     epsg = int(spec["epsg"])
 
-    def resolve(value):
-        path = Path(value).expanduser()
-        return path.resolve() if path.is_absolute() else (spec_path.parent / path).resolve()
+    def resolve(value) -> Path:
+        return _resolve(spec_path, value)
 
     scenes = spec["scenes"]
     identifiers = [scene["id"] for scene in scenes]
@@ -120,6 +141,17 @@ def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
     aoi = analysis.geometry.union_all()
     if not aoi.buffer(1).covers(boundary.geometry.union_all()):
         raise ValueError("analysis boundary does not contain the licence")
+    return MappingSpecification(spec_path, spec, epsg, scenes, boundary, analysis, aoi)
+
+
+def execute(spec_path: Path, output: Path, *, render=True, output_profile=None):
+    from mining_pipeline.products.geological_mapping import write_delivery
+
+    loaded = load_specification(spec_path)
+    spec, epsg, scenes, resolve = loaded.spec, loaded.epsg, loaded.scenes, loaded.resolve
+    boundary, analysis, aoi = loaded.boundary, loaded.analysis, loaded.aoi
+    output = Path(output).resolve()
+    profile = OutputProfile(output_profile or spec.get("output_profile", "essentials"))
     sources = {}
 
     def fingerprint(path, role):

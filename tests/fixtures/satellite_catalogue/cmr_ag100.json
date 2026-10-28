@@ -1,0 +1,54 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json;charset=utf-8",
+  "cmr-hits": "1",
+  "cmr-request-id": "8c6c7a06-3c21-4314-9954-64ab6b67bd0f"
+ },
+ "body": {
+  "feed": {
+   "updated": "2026-10-28T10:38:24.738Z",
+   "id": "https://cmr.earthdata.nasa.gov:443/search/granules.json?short_name=AG100&version=003&producer_granule_id%5B%5D=AG100.v003.50.113.0001&page_size=10",
+   "title": "ECHO granule metadata",
+   "entry": [
+    {
+     "producer_granule_id": "AG100.v003.50.113.0001",
+     "time_start": "2000-01-01T00:00:00.000Z",
+     "dataset_id": "ASTER Global Emissivity Dataset, 100 meter, HDF5 V003",
+     "title": "AG100.v003.50.113.0001",
+     "coordinate_system": "GEODETIC",
+     "day_night_flag": "UNSPECIFIED",
+     "time_end": "2008-12-31T23:59:59.000Z",
+     "id": "G2817979717-LPCLOUD",
+     "polygons": [
+      [
+       "49 114 50 114 50 113 49 113 49 114"
+      ]
+     ],
+     "collection_concept_id": "C2763266348-LPCLOUD",
+     "online_access_flag": true,
+     "links": [
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download AG100.v003.50.113.0001.h5",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/AG100.003/AG100.v003.50.113.0001/AG100.v003.50.113.0001.h5"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download AG100.v003.50.113.0001.cmr.xml (EXTENDED METADATA)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/AG100.003/AG100.v003.50.113.0001/AG100.v003.50.113.0001.cmr.xml"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/browse#",
+       "title": "Download AG100.v003.50.113.0001.h5.2.jpg",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-public/AG100.003/AG100.v003.50.113.0001/AG100.v003.50.113.0001.h5.2.jpg"
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

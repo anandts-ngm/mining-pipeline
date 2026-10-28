@@ -1,0 +1,110 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/geo+json"
+ },
+ "body": {
+  "type": "FeatureCollection",
+  "features": [
+   {
+    "type": "Feature",
+    "stac_version": "1.1.0",
+    "id": "S2B_MSIL2A_20250904T032519_N0511_R018_T49UFQ_20250904T071543",
+    "collection": "sentinel-2-l2a",
+    "bbox": [
+     112.35791076985194,
+     48.62982157570405,
+     113.90457276290216,
+     49.64443670244057
+    ],
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        112.3851737331767,
+        49.64443670244057
+       ],
+       [
+        113.90457276290216,
+        49.61627372192671
+       ],
+       [
+        113.84747845194677,
+        48.62982157570405
+       ],
+       [
+        112.35791076985194,
+        48.657027178567795
+       ],
+       [
+        112.3851737331767,
+        49.64443670244057
+       ]
+      ]
+     ]
+    },
+    "properties": {
+     "datetime": "2025-09-04T03:25:19.024000Z",
+     "start_datetime": "2025-09-04T03:25:19.024000Z",
+     "end_datetime": "2025-09-04T03:25:19.024000Z",
+     "platform": "sentinel-2b",
+     "grid:code": "MGRS-49UFQ",
+     "product:type": "S2MSI2A",
+     "eo:cloud_cover": 90.088099
+    },
+    "assets": {
+     "Product": {
+      "href": "https://download.dataspace.copernicus.eu/odata/v1/Products(24d2ab5b-b2d2-4ce9-819d-4adca4077476)/$value",
+      "file:size": 880212011,
+      "file:checksum": "d50110a96ea04b34cd0ee6b380bdac8abc23c3",
+      "file:local_path": "S2B_MSIL2A_20250904T032519_N0511_R018_T49UFQ_20250904T071543.SAFE.zip",
+      "type": "application/zip",
+      "roles": [
+       "data",
+       "metadata",
+       "archive"
+      ],
+      "title": "Zipped product",
+      "auth:refs": [
+       "oidc"
+      ]
+     }
+    }
+   }
+  ],
+  "links": [
+   {
+    "rel": "previous",
+    "type": "application/geo+json",
+    "method": "POST",
+    "href": "https://stac.dataspace.copernicus.eu/v1/search",
+    "body": {
+     "collections": [
+      "sentinel-2-l2a"
+     ],
+     "bbox": [
+      113.33,
+      49.1,
+      113.59,
+      49.26
+     ],
+     "datetime": "2025-09-01T00:00:00Z/2025-09-08T23:59:59Z",
+     "limit": 1,
+     "token": "pg1"
+    }
+   },
+   {
+    "rel": "root",
+    "type": "application/json",
+    "href": "https://stac.dataspace.copernicus.eu/v1/"
+   },
+   {
+    "rel": "self",
+    "type": "application/json",
+    "href": "https://stac.dataspace.copernicus.eu/v1/search"
+   }
+  ],
+  "numberReturned": 1
+ }
+}
