@@ -364,3 +364,13 @@ def test_thermal_polygon_mask_and_empty_scene_outcomes_are_separate_from_bad_met
     with pytest.raises(ValueError, match="encoding") as error:
         thermal.process_scene({**spec, "encoding": "bad"}, tmp_path / "invalid", base=tmp_path)
     assert not isinstance(error.value, satellite_common.NoUsableData)
+
+
+def test_a_native_hdf5_reader_names_the_missing_satellite_extra(monkeypatch):
+    import sys
+
+    from mining_pipeline.core.remote_sensing import satellite_common
+
+    monkeypatch.setitem(sys.modules, "h5py", None)
+    with pytest.raises(ValueError, match="satellite extra"):
+        satellite_common.h5py_module("Native thermal HDF5")

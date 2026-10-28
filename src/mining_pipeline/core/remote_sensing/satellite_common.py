@@ -33,6 +33,16 @@ class NoUsableData(ValueError):
     """A valid acquisition has no observed, qualified pixels in the requested area."""
 
 
+def h5py_module(reader: str):
+    """h5py, which native HDF5 satellite readers need and the ``satellite`` extra installs."""
+
+    try:
+        import h5py
+    except ImportError as exc:
+        raise ValueError(f"{reader} requires the satellite extra (h5py)") from exc
+    return h5py
+
+
 def select_products(spec: dict, available, essentials) -> set[str]:
     """Resolve requested outputs before their pixel reads; absent profile preserves direct calls."""
     available = set(available)

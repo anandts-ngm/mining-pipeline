@@ -136,6 +136,26 @@ def test_reversing_declared_order_changes_overlap_without_selecting_maximum(tmp_
         np.testing.assert_array_equal(raster.read(1), [[9, 3]])
 
 
+def test_each_input_records_the_pixels_it_supplies_and_an_input_that_adds_none_is_named(
+    tmp_path,
+):
+    first = _product(tmp_path, "first", [[0, np.nan], [2, np.nan]])
+    second = _product(tmp_path, "second", [[9, 3], [9, np.nan]])
+    third = _product(tmp_path, "third", [[np.nan, np.nan], [np.nan, np.nan]])
+    result = mosaics.build_mosaics(
+        [first, second, third],
+        [_definition("first", "second", "third")],
+        tmp_path / "out",
+        base=tmp_path,
+    )[0]
+    supplied = {item["scene_id"]: item["pixels_supplied"] for item in result["parent_products"]}
+    # The first input supplies its two valid pixels, the second only the one the first left
+    # empty, and the third, masked everywhere, none.
+    assert supplied == {"first": 2, "second": 1, "third": 0}
+    parents = satellite_common.verify_product(result).provenance.parameters["parent_products"]
+    assert [item["pixels_supplied"] for item in parents] == [2, 1, 0]
+
+
 @pytest.mark.parametrize("resampling", ["nearest", "bilinear"])
 def test_explicit_mask_preserves_valid_zero_and_rejects_masked_nonzero(tmp_path, resampling):
     first = _product(tmp_path, "first", [[0, 2, 4]], nodata=0, mask=[[255, 0, 255]])
@@ -223,6 +243,8 @@ def test_native_landsat_dates_share_a_product_family_and_keep_each_scene_identit
     parents = contract.provenance.parameters["parent_products"]
     assert {item["acquisition_time"][:10] for item in parents} == {"2026-01-01", "2026-02-01"}
     assert len({item["source_product"] for item in parents}) == 2
+    status = json.loads((output / processing.MANIFEST).read_text())["mosaics"][0]
+    assert status["status"] == "completed" and status["inputs_without_observations"] == []
 
 
 @pytest.mark.parametrize("difference", [{"level": "L2SR"}, {"spacecraft": 9}, {"version": "other"}])

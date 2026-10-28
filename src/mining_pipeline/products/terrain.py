@@ -19,6 +19,7 @@ import rasterio
 from pyproj import CRS
 
 from mining_pipeline.core.spatial import vector_io
+from mining_pipeline.core.spatial.raster_writers import read_physical
 from mining_pipeline.products import color_ramps, qgis_project
 
 PROJECT = "Terrain_Processing.qgz"
@@ -77,12 +78,14 @@ def _unit(record: dict) -> str:
 
 
 def _sample(path: Path) -> np.ndarray:
+    """Physical values (stored value times the band's scale plus its offset), as QGIS draws
+    them: GEDTM30 stores decimetres with a 0.1 scale, so its raw values would stretch ten times
+    too high beside a source stored in metres."""
+
     with rasterio.open(path) as raster:
         step = max(1, max(raster.width, raster.height) // _SAMPLE_EDGE)
-        values = raster.read(
-            1,
-            out_shape=(max(1, raster.height // step), max(1, raster.width // step)),
-            masked=True,
+        values = read_physical(
+            raster, 1, out_shape=(max(1, raster.height // step), max(1, raster.width // step))
         )
     finite = np.asarray(values.compressed(), dtype="float64")
     return finite[np.isfinite(finite)]

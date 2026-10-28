@@ -7,8 +7,10 @@ from pathlib import Path
 
 import geopandas as gpd
 import pytest
+import rasterio
 from shapely.geometry import LineString
 
+from mining_pipeline.core.spatial.raster_writers import read_physical
 from mining_pipeline.core.terrain import processing
 from mining_pipeline.products import qgis_profile, qgis_project, terrain
 from tests.test_terrain_processing import _source, _spec
@@ -79,6 +81,14 @@ def test_terrain_project_groups_and_styles_every_product_from_its_contract(tmp_p
     assert styles["regional:elevation"]["minimum"] == styles["ground:elevation"]["minimum"]
     assert "shared" in styles["ground:elevation"]["limits_basis"]
     assert styles["regional:elevation"]["unit"] == "m"
+    # ...and the stretch is in metres, although the ground source stores scaled integers.
+    physical = []
+    for name in ("regional", "ground"):
+        with rasterio.open(out / name / "elevation.tif") as raster:
+            physical.append(read_physical(raster).compressed())
+    low, high = min(v.min() for v in physical), max(v.max() for v in physical)
+    shared = styles["ground:elevation"]
+    assert low - 1e-6 <= shared["minimum"] < shared["maximum"] <= high + 1e-6
     # ...while each relief radius is stretched on its own values.
     assert "shared" not in styles["ground:lrm_60m"]["limits_basis"]
     assert "shared" not in styles["ground:lrm_120m"]["limits_basis"]

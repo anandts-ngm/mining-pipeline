@@ -143,7 +143,11 @@ def test_unavailable_scene_campaign_has_a_readable_empty_review_project(tmp_path
     assert qgis_project.read_qgz_layers(Path(result["project"])) == []
 
 
-def test_multiband_reflectance_uses_declared_visible_wavelengths_and_shared_rgb_limits(tmp_path):
+# Sentinel-2's SAFE metadata gives each band its wavelength range and no centre.
+@pytest.mark.parametrize("declared", ["centre", "range"])
+def test_multiband_reflectance_uses_declared_visible_wavelengths_and_shared_rgb_limits(
+    tmp_path, declared
+):
     from rasterio.transform import from_origin
 
     from mining_pipeline.core.datasets.fingerprints import sha256_file
@@ -174,7 +178,10 @@ def test_multiband_reflectance_uses_declared_visible_wavelengths_and_shared_rgb_
                     source_asset_sha256=sha256_file(source),
                     source_record_locator=f"band:{index}",
                     native_resolution_m=30.0,
-                    wavelength_center_um=wavelength,
+                    wavelength_center_um=wavelength if declared == "centre" else None,
+                    wavelength_range_um=(wavelength - 0.02, wavelength + 0.02)
+                    if declared == "range"
+                    else None,
                     wavelength_basis="Analytical calibration",
                 )
                 for index, wavelength in enumerate((0.48, 0.56, 0.65), 1)

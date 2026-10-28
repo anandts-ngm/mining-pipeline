@@ -16,6 +16,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     canonical_parameters,
 )
 from mining_pipeline.core.remote_sensing import landsat, sentinel
+from mining_pipeline.core.remote_sensing.area import bounded_area
 from mining_pipeline.core.remote_sensing.satellite_common import (
     NoUsableData,
     resolve_path,
@@ -342,6 +343,8 @@ def _run_scene(scene, spec, output, base, aoi):
     destination = output / scene["id"]
     if destination.exists():
         raise ValueError("satellite scene destination already exists; use a new output directory")
+    # A scene's bounds restrict the area here, once, so every adapter honours them.
+    aoi = bounded_area(aoi, scene.get("bounds"))
     with TemporaryDirectory(prefix=f".{scene['id']}-", dir=output) as temporary:
         staging = Path(temporary) / scene["id"]
         adapter = _adapter(scene)
@@ -474,9 +477,21 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
                     requested_inputs=definition["inputs"],
                     unavailable_inputs=missing,
                 )
-                records.extend(build_mosaics(records, [resolved], output, base=base))
+                built = build_mosaics(records, [resolved], output, base=base)
+                records.extend(built)
+                empty = [
+                    {"scene_id": parent["scene_id"], "name": parent["name"]}
+                    for record in built
+                    for parent in record["parent_products"]
+                    if parent["pixels_supplied"] == 0
+                ]
                 mosaic_status.append(
-                    {"id": definition["id"], "status": "completed", "unavailable_inputs": missing}
+                    {
+                        "id": definition["id"],
+                        "status": "completed",
+                        "unavailable_inputs": missing,
+                        "inputs_without_observations": empty,
+                    }
                 )
     coverage = []
     if aoi is not None:

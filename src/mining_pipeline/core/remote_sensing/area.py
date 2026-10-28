@@ -22,10 +22,42 @@ class AreaWindow:
     geometry: Any = None
 
 
-def prepare_area(aoi, crs, transform, width: int, height: int, *, bounds=None) -> AreaWindow:
+def bounds_frame(bounds):
+    """A scene's declared ``bounds`` (``coordinates`` west, south, east, north in ``crs``) as a
+    one-rectangle frame."""
+
     import geopandas as gpd
     from shapely.geometry import box
 
+    coordinates = np.asarray(bounds.get("coordinates"), dtype=float)
+    if (
+        coordinates.shape != (4,)
+        or not np.isfinite(coordinates).all()
+        or not (coordinates[0] < coordinates[2] and coordinates[1] < coordinates[3])
+    ):
+        raise ValueError(
+            "satellite bounds require increasing finite coordinates; split dateline-crossing areas into polygons"
+        )
+    return gpd.GeoDataFrame({"geometry": [box(*coordinates)]}, crs=bounds["crs"])  # ty: ignore[no-matching-overload]
+
+
+def bounded_area(aoi, bounds):
+    """The campaign area restricted to a scene's declared bounds, or the bounds alone where the
+    campaign declares no area. Each area row keeps its identity, so per-licence coverage holds."""
+
+    if bounds is None:
+        return aoi
+    rectangle = bounds_frame(bounds)
+    if aoi is None:
+        return rectangle
+    clipped = aoi.clip(rectangle.to_crs(aoi.crs).geometry.iloc[0])
+    clipped = clipped[~clipped.geometry.is_empty]
+    if clipped.empty:
+        raise NoUsableData("the scene's declared bounds do not overlap the campaign area")
+    return clipped
+
+
+def prepare_area(aoi, crs, transform, width: int, height: int, *, bounds=None) -> AreaWindow:
     if crs is None or transform.determinant == 0 or not np.isfinite(tuple(transform)).all():
         raise ValueError("satellite AOI selection requires a valid source CRS and affine")
     full = Window.from_slices((0, height), (0, width))
@@ -42,21 +74,8 @@ def prepare_area(aoi, crs, transform, width: int, height: int, *, bounds=None) -
             raise ValueError("satellite AOI must contain polygons")
         geometry = aoi.to_crs(crs).geometry.union_all()
     if bounds is not None:
-        coordinates = np.asarray(bounds.get("coordinates"), dtype=float)
-        if (
-            coordinates.shape != (4,)
-            or not np.isfinite(coordinates).all()
-            or not (coordinates[0] < coordinates[2] and coordinates[1] < coordinates[3])
-        ):
-            raise ValueError(
-                "satellite bounds require increasing finite coordinates; split dateline-crossing areas into polygons"
-            )
-        frame = gpd.GeoDataFrame({"geometry": [box(*coordinates)]}, crs=bounds["crs"]).to_crs(crs)  # ty: ignore[no-matching-overload]
-        geometry = (
-            frame.geometry.iloc[0]
-            if geometry is None
-            else geometry.intersection(frame.geometry.iloc[0])
-        )
+        rectangle = bounds_frame(bounds).to_crs(crs).geometry.iloc[0]
+        geometry = rectangle if geometry is None else geometry.intersection(rectangle)
     if geometry is None:
         return AreaWindow(full, transform)
     if geometry.is_empty or geometry.area <= 0:

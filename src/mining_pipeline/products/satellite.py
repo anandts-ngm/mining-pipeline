@@ -58,22 +58,33 @@ def _bands(spectral, count):
     good = [
         (i, band) for i, band in enumerate(spectral.bands, 1) if i <= count and not band.bad_band
     ]
-    measured = [(i, band) for i, band in good if band.wavelength_center_um is not None]
+    # A band that records only its wavelength range (Sentinel-2's SAFE metadata) is placed at the
+    # range's middle; that is enough to choose display channels and claims no measured centre.
+    measured = [
+        (i, centre) for i, band in good if (centre := _display_wavelength(band)) is not None
+    ]
     if spectral.output_quantity == "surface_reflectance" and measured:
         chosen = [
-            min(measured, key=lambda item: abs(item[1].wavelength_center_um - value))
-            for value in (0.65, 0.56, 0.48)
+            min(measured, key=lambda item: abs(item[1] - value)) for value in (0.65, 0.56, 0.48)
         ]
         if len({i for i, _ in chosen}) == 3 and all(
-            abs(band.wavelength_center_um - value) <= 0.1
-            for (_, band), value in zip(chosen, (0.65, 0.56, 0.48), strict=True)
+            abs(centre - value) <= 0.1
+            for (_, centre), value in zip(chosen, (0.65, 0.56, 0.48), strict=True)
         ):
             return [i for i, _ in chosen], "RGB wavelengths " + "/".join(
-                f"{band.wavelength_center_um:.3f}" for _, band in chosen
+                f"{centre:.3f}" for _, centre in chosen
             ) + " um"
     if good:
         return [good[0][0]], f"band {good[0][0]} ({good[0][1].band_id}); full cube retained"
     return [], "no declared usable spectral band"
+
+
+def _display_wavelength(band) -> float | None:
+    if band.wavelength_center_um is not None:
+        return float(band.wavelength_center_um)
+    if band.wavelength_range_um is not None:
+        return float(sum(band.wavelength_range_um) / 2.0)
+    return None
 
 
 def _category_style(codes, contract):

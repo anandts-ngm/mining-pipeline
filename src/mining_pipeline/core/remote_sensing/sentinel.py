@@ -652,7 +652,7 @@ def _build_products(arrays: Mapping[str, Any], inside, selected=PRODUCT_KEYS):
             descriptions,
             binary_output,
         )
-    return products, int(valid.sum())
+    return products, (int(valid.sum()), int(usable.sum()), int((valid & ~cloud_shadow).sum()))
 
 
 def _write_product(
@@ -1004,11 +1004,23 @@ def process_safe_archive(
     arrays, transform, inside = _read_aligned(
         source, aoi, target_epsg=target_epsg, resolution_m=target_resolution_m
     )
-    products, valid_pixels = _build_products(arrays, inside, selected)
-    if not valid_pixels or not np.any(inside & np.isin(arrays["SCL"], (4, 5, 6, 7))):
-        from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
+    products, (valid_pixels, usable_pixels, clear_pixels) = _build_products(
+        arrays, inside, selected
+    )
+    from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
 
-        raise NoUsableData("Sentinel scene has no clear valid pixels inside the declared area")
+    geological = any(
+        name in GEOLOGICAL_INDEX_PRODUCTS or name == "UsablePixelMask" for name in products
+    )
+    if geological and not usable_pixels:
+        # Every geological product is masked to the usable pixels, so a scene whose area is all
+        # cloud, shadow, vegetation or water would publish empty evidence.
+        raise NoUsableData(
+            "Sentinel scene has no usable pixel inside the declared area: every pixel there is "
+            "cloud, shadow, vegetation or water"
+        )
+    if not clear_pixels:
+        raise NoUsableData("Sentinel scene has no clear pixel inside the declared area")
     if raw_path.stat().st_size != source_size or _sha256(raw_path) != source_hash:
         raise SentinelProcessingError("Sentinel source archive changed during processing")
     if set(output_paths) != set(products):

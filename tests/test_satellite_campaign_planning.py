@@ -146,6 +146,43 @@ def test_shared_aoi_clips_before_landsat_outputs_and_preserves_source_grid(tmp_p
         assert dataset.read(1)[0, 0] == pytest.approx(18639 * 0.0000275 - 0.2)
 
 
+def test_a_scenes_bounds_restrict_the_campaign_area_for_an_optical_adapter(tmp_path):
+    metadata, _ = _scene(tmp_path)
+    boundary = tmp_path / "licence.gpkg"
+    frame = gpd.GeoDataFrame({"geometry": [box(600000, 5099940, 600060, 5100000)]})
+    frame.set_crs(32649, inplace=True)
+    frame.to_file(boundary)
+    within = {"coordinates": [600000, 5099970, 600030, 5100000], "crs": "EPSG:32649"}
+    outside = {"coordinates": [610000, 5090000, 610030, 5090030], "crs": "EPSG:32649"}
+    output = tmp_path / "out"
+    result = processing.process(
+        {
+            "boundary": str(boundary),
+            "scenes": [
+                {"id": "within", "sensor": "LANDSAT", "metadata": str(metadata), "bounds": within},
+                {
+                    "id": "outside",
+                    "sensor": "LANDSAT",
+                    "metadata": str(metadata),
+                    "bounds": outside,
+                },
+            ],
+        },
+        output,
+        base=tmp_path,
+    )
+    rows = {item["id"]: item for item in result["scenes"]}
+    assert rows["within"]["status"] == "completed" and rows["outside"]["status"] == "unavailable"
+    red = next(
+        item
+        for item in processing.load_evidence(output / processing.MANIFEST)
+        if item["name"] == "SR_B4"
+    )
+    # The licence covers the scene's four pixels; the bounds keep only the north-west one.
+    with rasterio.open(red["path"]) as dataset:
+        assert dataset.shape == (1, 1)
+
+
 def test_coverage_retains_separate_licence_ids(tmp_path):
     metadata, _ = _scene(tmp_path)
     boundary = tmp_path / "licences.gpkg"

@@ -95,8 +95,7 @@ def _identity(spec):
 
 
 def _hdf_names(handle):
-    import h5py
-
+    h5py = satellite_common.h5py_module("Native thermal HDF5")
     names = []
     handle.visititems(
         lambda name, item: names.append(name) if isinstance(item, h5py.Dataset) else None
@@ -174,9 +173,7 @@ def _assets(spec, sensor, *, base):
             if len(matches) == 1:
                 assets.setdefault(key, {"path": str(matches[0])})
     if source and source.suffix.lower() in {".h5", ".hdf5", ".he5"}:
-        import h5py
-
-        with h5py.File(source, "r") as handle:
+        with satellite_common.h5py_module("Native thermal HDF5").File(source, "r") as handle:
             names = _hdf_names(handle)
             if sensor == "ASTER_GED":
                 candidates = {
@@ -279,9 +276,9 @@ class _Asset:
         self.hdf = None
         self.raster = None
         if self.dataset:
-            import h5py
-
-            self.hdf = stack.enter_context(h5py.File(self.path, "r"))
+            self.hdf = stack.enter_context(
+                satellite_common.h5py_module("Native thermal HDF5").File(self.path, "r")
+            )
             self.array = self.hdf[self.dataset]
             self.axis = int(declaration.get("band_axis", 0))
             if self.array.ndim == 3:

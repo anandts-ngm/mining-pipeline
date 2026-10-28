@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import numpy as np
 import rasterio
 from pyproj import CRS
 from rasterio.enums import Resampling
@@ -142,7 +143,28 @@ def _grid(readers, definition):
     )
 
 
-def _contract(path, selected, contracts, processing, definition):
+def _pixels_supplied(warped, height: int, rows: int = 512) -> list[int]:
+    """How many output pixels each input supplies under first_valid, in the declared order.
+
+    An input whose every pixel is masked, or covered by an earlier input, supplies none: it is
+    present in the run but adds no observation to the mosaic.
+    """
+
+    from rasterio.windows import Window
+
+    counts = [0] * len(warped)
+    for start in range(0, height, rows):
+        window = Window.from_slices((start, min(start + rows, height)), (0, warped[0].width))
+        filled = None
+        for k, source in enumerate(warped):
+            valid = np.isfinite(source.read(1, window=window))
+            new = valid if filled is None else valid & ~filled
+            counts[k] += int(new.sum())
+            filled = valid if filled is None else filled | valid
+    return counts
+
+
+def _contract(path, selected, contracts, processing, definition, supplied):
     first = contracts[0]
     spectral = processing[0]
     qualification = (
@@ -210,8 +232,9 @@ def _contract(path, selected, contracts, processing, definition):
             "contract_sha256": record["contract_sha256"],
             "acquisition_time": value.acquisition_time,
             "source_product": value.source_product,
+            "pixels_supplied": count,
         }
-        for record, value in zip(selected, processing, strict=True)
+        for record, value, count in zip(selected, processing, supplied, strict=True)
     ]
     parameters = {
         "grid": grid,
@@ -346,6 +369,7 @@ def build_mosaics(
                 )
                 for reader in readers
             ]
+            supplied = _pixels_supplied(warped, height)
             merged = Path(scratch) / "mosaic.tif"
             merge_rasters(
                 warped,
@@ -362,7 +386,7 @@ def build_mosaics(
             write_cog(merged, path, compress="DEFLATE", num_threads="2")
         for record in selected:
             verify_product(record)
-        result = _contract(path, selected, contracts, processing, definition)
+        result = _contract(path, selected, contracts, processing, definition, supplied)
         verify_product(result)
         results.append(result)
     return results

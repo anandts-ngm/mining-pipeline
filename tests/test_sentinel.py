@@ -61,3 +61,31 @@ def test_safe_archive_produces_complete_cog_set_and_record(tmp_path: Path) -> No
         mask = dataset.read(1)
         assert mask[3, 3] == 1
         assert dataset.nodata == 255
+
+
+def test_a_scene_with_no_usable_ground_gives_context_but_no_geological_products(tmp_path: Path):
+    from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
+
+    archive = _safe_zip(tmp_path, vegetated=True)
+    aoi = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["AOI"]}, geometry=[box(300000, 5099880, 300120, 5100000)], crs="EPSG:32647"
+    )
+
+    def run(products, name):
+        outputs = {key: tmp_path / name / f"{key}.tif" for key in products}
+        return sentinel.process_safe_archive(
+            archive,
+            aoi,
+            outputs,
+            tmp_path / name / "record.json",
+            source_run_id="source-run",
+            processing_run_id="processing-run",
+            target_epsg=32647,
+            products=products,
+        )
+
+    # Every pixel is clear vegetation: the natural colour is an observation, but every
+    # geological product would be empty.
+    assert run(("NaturalRGB",), "context").outputs
+    with pytest.raises(NoUsableData, match="no usable pixel"):
+        run(("NaturalRGB", "IronOxideIndex_B04B02"), "geology")

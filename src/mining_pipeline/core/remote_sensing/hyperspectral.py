@@ -401,11 +401,7 @@ def _enmap(spec, output, *, base):
 
 
 def _h5_module():
-    try:
-        import h5py
-    except ImportError as exc:
-        raise ValueError("Native PRISMA/EMIT requires the satellite extra (h5py)") from exc
-    return h5py
+    return common.h5py_module("Native PRISMA/EMIT")
 
 
 def _read_cube(dataset, band, rows, columns, *, band_axis):
