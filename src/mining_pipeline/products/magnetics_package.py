@@ -55,8 +55,6 @@ LINE_COLOUR = "#3a3a3a"
 EULER_MARKERS = {0.0: "D", 1.0: "o", 2.0: "s", 3.0: "^"}
 #: Readings are counted in cells of this size on the coverage sheet: one hectare.
 DENSITY_CELL_M = 100.0
-#: Terrain is resampled to this many pixels across a sheet's frame for its hillshade.
-_TERRAIN_PIXELS = 1200
 _SCOPE_LABELS = {"airborne": "Airborne block", "ground": "Walking block"}
 
 
@@ -518,7 +516,7 @@ def _inferred(run: MagneticRun, shape, transform) -> np.ndarray | None:
 
 # ---- summary and coverage ------------------------------------------------------------------------
 def _summary_sheet(c: _Context):
-    figure = _figure()
+    figure = map_sheets.new_sheet()
     _titles(figure, c, f"Magnetic survey, corrections and grids of run {c.run.run_id}")
     figure.text(0.04, 0.87, "Survey and processing", fontsize=10, fontweight="bold", va="top")
     map_sheets.wrapped(figure, _summary_notes(c), x=0.04, y=0.84, width=84, bottom=0.07, size=7.4)
@@ -541,7 +539,7 @@ def _summary_sheet(c: _Context):
         if len(rows) < 2:
             continue
         figure.text(x, y, title, fontsize=10, fontweight="bold", va="top")
-        _rows(figure, rows, x=x, y=y - 0.03, widths=widths, size=6.8)
+        map_sheets.table(figure, rows, x=x, y=y - 0.03, widths=widths, size=6.8)
         y -= 0.03 + line * (len(rows) + 0.4) + 0.035
     palettes: dict[str, list[str]] = {}
     for name in c.quantities:
@@ -726,7 +724,7 @@ def _coverage_sheet(c: _Context):
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
 
-    figure = _figure()
+    figure = map_sheets.new_sheet()
     _titles(figure, c, "Survey coverage and reading density")
     left = _map(figure, c, (0.05, 0.2, 0.42, 0.68), c.frame)
     blocks = [
@@ -853,7 +851,7 @@ def _euler_sheet(c: _Context, detail: _Detail):
 
     solutions = _euler_in(c, detail.frame)
     picks = _picks_in(c, detail.frame)
-    figure = _figure()
+    figure = map_sheets.new_sheet()
     title = "Euler solutions" + (" and anomaly picks" if len(picks) else "")
     _titles(figure, c, f"{detail.name}: {title}", sub=detail.label)
     axes = _map(figure, c, (0.05, 0.11, 0.58, 0.76), detail.frame)
@@ -957,7 +955,9 @@ def _pick_table(figure, detail: _Detail, picks, solutions) -> None:
         0.67, 0.255, "Anomaly picks in the frame (Euler median depth within 200 m)", fontsize=8,
         fontweight="bold",
     )  # fmt: skip
-    _rows(figure, rows, x=0.67, y=0.24, widths=(0.05, 0.03, 0.045, 0.055, 0.045, 0.1), size=6.2)
+    map_sheets.table(
+        figure, rows, x=0.67, y=0.24, widths=(0.05, 0.03, 0.045, 0.055, 0.045, 0.1), size=6.2
+    )
 
 
 #: The summary lists at most this many of the detail areas' anomaly picks.
@@ -1021,28 +1021,14 @@ def _pick_handles(picks) -> list:
 
 
 # ---- drawing -------------------------------------------------------------------------------------
-def _figure():
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
-
-    figure = Figure(figsize=map_sheets.SHEET_SIZE_IN, dpi=map_sheets.SHEET_DPI, facecolor="white")
-    FigureCanvasAgg(figure)
-    return figure
-
-
 def _titles(figure, c: _Context, title: str, *, sub: str = "") -> None:
-    figure.text(0.04, 0.955, c.project, fontsize=14, fontweight="bold", va="top")
-    figure.text(
-        0.04, 0.915, title + (f" | {sub}" if sub else ""), fontsize=11.5, va="top",
-        color="#222222",
-    )  # fmt: skip
+    map_sheets.titles(figure, c.project, title + (f" | {sub}" if sub else ""))
 
 
 def _footer(figure, c: _Context, name: str) -> None:
-    figure.text(
-        0.04, 0.035, f"Run {c.run.run_id} | EPSG:{c.epsg} | generated {c.created} | {name}",
-        fontsize=7.5, color="#333333",
-    )  # fmt: skip
+    map_sheets.footer(
+        figure, f"Run {c.run.run_id} | EPSG:{c.epsg} | generated {c.created} | {name}"
+    )
 
 
 def _status(c: _Context) -> str:
@@ -1076,14 +1062,7 @@ def _shade(c: _Context, frame) -> np.ndarray | None:
         return None
     key = tuple(round(value, 1) for value in frame)
     if key not in c.shades:
-        bounds = SimpleNamespace(xmin=frame[0], ymin=frame[2], xmax=frame[1], ymax=frame[3])
-        stack, cell = map_sheets.raster_to_frame(
-            c.terrain, bounds, c.epsg, bands=[1], pixels=_TERRAIN_PIXELS
-        )
-        elevation = stack[0]
-        c.shades[key] = (
-            map_sheets.hillshade(elevation, cell) if np.isfinite(elevation).any() else None
-        )
+        c.shades[key] = map_sheets.frame_hillshade(c.terrain, frame, c.epsg)
     return c.shades[key]
 
 
@@ -1131,23 +1110,6 @@ def _fill(axes, geometry, colour, *, alpha, width) -> None:
             geometry, facecolor=colour, edgecolor=colour, linewidth=width, alpha=alpha, zorder=1
         )
     )
-
-
-def _rows(figure, rows, *, x: float, y: float, widths, size: float) -> None:
-    """A table set as text: the first row is the header, every column cut to its width."""
-
-    line = size * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
-    for index, row in enumerate(rows):
-        left = x
-        for value, width in zip(row, widths, strict=True):
-            chars = max(3, int(width * map_sheets.SHEET_SIZE_IN[0] * 72 / (size * 0.55)))
-            text = str(value)
-            figure.text(
-                left, y, text if len(text) <= chars else text[: chars - 3] + "...",
-                fontsize=size, va="top", fontweight="bold" if index == 0 else "normal",
-            )  # fmt: skip
-            left += width
-        y -= line * (1.4 if index == 0 else 1.0)
 
 
 # ---- notes and records ---------------------------------------------------------------------------

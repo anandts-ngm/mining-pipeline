@@ -16,7 +16,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -33,8 +32,6 @@ TREND_COLOUR = "#5e1a3a"
 DETAIL_COLOUR = "#1d5c3a"
 #: Mapped structure layers take these colours and dash patterns in the order they are declared.
 STRUCTURE_STYLES = (("#222222", None), ("#1f5aa6", None), ("#6b3fa0", (4, 2)), ("#7a5c00", (2, 2)))
-#: Terrain is resampled to this many pixels across a sheet's frame for its hillshade.
-_TERRAIN_PIXELS = 1200
 _MAP = (0.05, 0.09, 0.52, 0.80)
 _ZONE_ROWS = 50
 
@@ -171,8 +168,8 @@ def write_sheets(
 # ---- sheets --------------------------------------------------------------------------------------
 def _summary_sheet(c: _Context):
     s = c.summary
-    figure = _figure()
-    _titles(figure, c, "Mineral systems from VNIR, SWIR and TIR satellite data")
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, c.project, "Mineral systems from VNIR, SWIR and TIR satellite data")
     scenes = Counter((item["sensor"], item["scene"]) for item in s["indicators"])
     method = [
         f"Each satellite indicator is resampled to a {s['grid']['resolution_m']:g} m grid over the "
@@ -206,7 +203,7 @@ def _summary_sheet(c: _Context):
         hectares = float(candidates["area_ha"].sum()) if candidates is not None else 0.0
         rows.append(
             (
-                _short(item["label"], 30),
+                map_sheets.shortened(item["label"], 30),
                 f"{len(item['groups'])} ({item['minimum_groups']})",
                 str(item["candidates"]),
                 f"{hectares:,.1f}",
@@ -214,7 +211,7 @@ def _summary_sheet(c: _Context):
             )
         )
     figure.text(0.5, 0.86, "Systems", fontsize=10, fontweight="bold", va="top")
-    _rows(figure, rows, x=0.5, y=0.83, widths=(0.2, 0.08, 0.07, 0.08, 0.05), size=7.2)
+    map_sheets.table(figure, rows, x=0.5, y=0.83, widths=(0.2, 0.08, 0.07, 0.08, 0.05), size=7.2)
     groups = [
         f"{_group(name)}: observed over {100 * item['observed_fraction']:.1f} % of the area, "
         f"{item['anomalous_cells'] * c.cell_ha:,.1f} ha anomalous"
@@ -229,8 +226,10 @@ def _ranking_sheet(c: _Context):
     from matplotlib.patches import Patch
 
     zones = c.layers["assemblage_ranking"]
-    figure = _figure()
-    _titles(figure, c, "Deposit-type ranking: which assemblage each zone is most like")
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(
+        figure, c.project, "Deposit-type ranking: which assemblage each zone is most like"
+    )
     axes = _map(figure, c, _MAP, c.frame)
     counts = Counter(zones["most_like"])
     for name, (_label, colour) in SYSTEM_COLOURS.items():
@@ -271,8 +270,8 @@ def _system_sheet(c: _Context, name: str):
     item = c.summary["systems"][name]
     record = c.rasters[("system", name)]
     declared = record["groups"]
-    figure = _figure()
-    _titles(figure, c, f"{item['label']}: groups of its assemblage anomalous")
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, c.project, f"{item['label']}: groups of its assemblage anomalous")
     axes = _map(figure, c, _MAP, c.frame)
     # Cells short of the system's minimum are drawn faint, so the candidate areas carry the sheet.
     colours = {
@@ -338,8 +337,12 @@ def _silica_sheet(c: _Context):
     from matplotlib.patches import Patch
 
     s = c.summary
-    figure = _figure()
-    _titles(figure, c, "Quartz veins and silicification: thermal silica anomalies and their trends")
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(
+        figure,
+        c.project,
+        "Quartz veins and silicification: thermal silica anomalies and their trends",
+    )
     axes = _map(figure, c, _MAP, c.frame)
     _raster(
         axes, c, c.rasters[("group", "silica")]["path"],
@@ -386,8 +389,8 @@ def _silica_sheet(c: _Context):
 def _groups_sheet(c: _Context, groups: list[str]):
     from matplotlib.patches import Patch
 
-    figure = _figure()
-    _titles(figure, c, "Mineral groups: where each is anomalous")
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, c.project, "Mineral groups: where each is anomalous")
     # Five panels across fill the sheet's width; each is as tall as the area's frame needs.
     width = 0.178
     aspect = (c.frame[3] - c.frame[2]) / (c.frame[1] - c.frame[0])
@@ -431,8 +434,8 @@ def _detail_sheet(c: _Context, name: str, geometry):
     frame = _padded(
         (middle_x - span / 2, middle_x + span / 2, middle_y - span / 2, middle_y + span / 2), 0.2
     )
-    figure = _figure()
-    _titles(figure, c, f"{name}: surface assemblages")
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, c.project, f"{name}: surface assemblages")
     axes = _map(figure, c, _MAP, frame)
     zones = c.layers.get("assemblage_ranking")
     near = zones[zones.intersects(_box(frame))] if zones is not None else None
@@ -503,8 +506,8 @@ def _detail_sheet(c: _Context, name: str, geometry):
 
 
 def _zone_sheet(c: _Context, rows, page: int):
-    figure = _figure()
-    _titles(figure, c, "Ranked zones" + (f" ({page})" if page > 1 else ""))
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, c.project, "Ranked zones" + (f" ({page})" if page > 1 else ""))
     table = [("Zone", "Most like", "Share", "Runner-up", "Share", "Area ha", "Centre E, N", "All")]
     for row in rows.to_dict("records"):
         centre = row["geometry"].representative_point()
@@ -520,7 +523,7 @@ def _zone_sheet(c: _Context, rows, page: int):
                 row["ranking"],
             )
         )
-    _rows(
+    map_sheets.table(
         figure, table, x=0.04, y=0.88, widths=(0.07, 0.09, 0.04, 0.09, 0.04, 0.05, 0.11, 0.5),
         size=6.4,
     )  # fmt: skip
@@ -528,25 +531,8 @@ def _zone_sheet(c: _Context, rows, page: int):
 
 
 # ---- drawing -------------------------------------------------------------------------------------
-def _figure():
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
-
-    figure = Figure(figsize=map_sheets.SHEET_SIZE_IN, dpi=map_sheets.SHEET_DPI, facecolor="white")
-    FigureCanvasAgg(figure)
-    return figure
-
-
-def _titles(figure, c: _Context, title: str) -> None:
-    figure.text(0.04, 0.955, c.project, fontsize=14, fontweight="bold", va="top")
-    figure.text(0.04, 0.915, title, fontsize=11.5, va="top", color="#222222")
-
-
 def _footer(figure, c: _Context, name: str) -> None:
-    figure.text(
-        0.04, 0.025, f"Mineral systems | EPSG:{c.epsg} | generated {c.created} | {name}",
-        fontsize=7, color="#333333",
-    )  # fmt: skip
+    map_sheets.footer(figure, f"Mineral systems | EPSG:{c.epsg} | generated {c.created} | {name}")
 
 
 def _map(figure, c: _Context, rect, frame, *, labels: bool = True, shade: bool = True):
@@ -580,14 +566,7 @@ def _shade(c: _Context, frame) -> np.ndarray | None:
         return None
     key = tuple(round(v, 1) for v in frame)
     if key not in c.shades:
-        bounds = SimpleNamespace(xmin=frame[0], ymin=frame[2], xmax=frame[1], ymax=frame[3])
-        stack, cell = map_sheets.raster_to_frame(
-            c.terrain, bounds, c.epsg, bands=[1], pixels=_TERRAIN_PIXELS
-        )
-        elevation = stack[0]
-        c.shades[key] = (
-            map_sheets.hillshade(elevation, cell) if np.isfinite(elevation).any() else None
-        )
+        c.shades[key] = map_sheets.frame_hillshade(c.terrain, frame, c.epsg)
     return c.shades[key]
 
 
@@ -650,7 +629,14 @@ def _context_handles(c: _Context, *, trends: bool = False) -> list:
     if trends and "silica_trend_axes" in c.layers:
         handles.append(Line2D([], [], color=TREND_COLOUR, lw=1.4, label="silica trend axis"))
     handles += [
-        Line2D([], [], color=colour, lw=0.8, dashes=dashes or (None, None), label=_short(label, 60))
+        Line2D(
+            [],
+            [],
+            color=colour,
+            lw=0.8,
+            dashes=dashes or (None, None),
+            label=map_sheets.shortened(label, 60),
+        )
         for (label, _), (colour, dashes) in zip(c.structures, STRUCTURE_STYLES, strict=False)
     ]
     return handles
@@ -669,22 +655,6 @@ def _labels(axes, frame, column: str, *, size: float = 5.8) -> None:
             point.x, point.y, row[column], fontsize=size, ha="center", va="center", zorder=6,
             path_effects=[effects.withStroke(linewidth=1.8, foreground="white")],
         )  # fmt: skip
-
-
-def _rows(figure, rows, *, x: float, y: float, widths, size: float) -> None:
-    """A table set as text: the first row is the header, every column cut to its width."""
-
-    line = size * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
-    for index, row in enumerate(rows):
-        left = x
-        for value, width in zip(row, widths, strict=True):
-            chars = max(3, int(width * map_sheets.SHEET_SIZE_IN[0] * 72 / (size * 0.55)))
-            figure.text(
-                left, y, _short(str(value), chars), fontsize=size, va="top",
-                fontweight="bold" if index == 0 else "normal",
-            )  # fmt: skip
-            left += width
-        y -= line * (1.4 if index == 0 else 1.0)
 
 
 # ---- values --------------------------------------------------------------------------------------
@@ -711,10 +681,6 @@ def _support(k: int) -> str:
 
 def _group(name: str) -> str:
     return name.replace("_", "-")
-
-
-def _short(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[: max(1, limit - 3)].rstrip() + "..."
 
 
 def _safe(text: str) -> str:
