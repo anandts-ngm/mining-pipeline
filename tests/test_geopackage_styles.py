@@ -29,7 +29,7 @@ def _gpkg(tmp_path, layer="contours"):
 
 def test_graduated_symbols_walk_the_ramp():
     edges, symbols = qgis_project.graduated_symbols(
-        "spectral", -200.0, 900.0, geometry="line", classes=8
+        "magnitude", -200.0, 900.0, geometry="line", classes=8
     )
     assert len(edges) == 9 and len(symbols) == 8
     assert edges[0] == pytest.approx(-200.0) and edges[-1] == pytest.approx(900.0)
@@ -44,12 +44,12 @@ def test_graduated_symbols_walk_the_ramp():
 
 def test_graduated_symbols_reject_a_backwards_range():
     with pytest.raises(ValueError):
-        qgis_project.graduated_symbols("spectral", 10.0, 10.0, geometry="line")
+        qgis_project.graduated_symbols("magnitude", 10.0, 10.0, geometry="line")
 
 
 def test_graduated_qml_is_parseable_and_classified():
     edges, symbols = qgis_project.graduated_symbols(
-        "spectral", 0.0, 100.0, geometry="line", classes=5
+        "magnitude", 0.0, 100.0, geometry="line", classes=5
     )
     document = qgis_project.graduated_qml("value", edges, symbols, geometry_type=1)
     root = ET.fromstring(document.split("\n", 1)[-1])
@@ -62,7 +62,7 @@ def test_graduated_qml_is_parseable_and_classified():
 
 
 def test_graduated_qml_rejects_mismatched_edges():
-    _, symbols = qgis_project.graduated_symbols("spectral", 0.0, 1.0, geometry="line", classes=4)
+    _, symbols = qgis_project.graduated_symbols("magnitude", 0.0, 1.0, geometry="line", classes=4)
     with pytest.raises(ValueError):
         qgis_project.graduated_qml("value", [0.0, 1.0], symbols, geometry_type=1)
 
@@ -70,7 +70,7 @@ def test_graduated_qml_rejects_mismatched_edges():
 def test_styles_land_in_the_geopackage_as_defaults(tmp_path):
     path = _gpkg(tmp_path)
     edges, symbols = qgis_project.graduated_symbols(
-        "spectral", 0.0, 100.0, geometry="line", classes=6
+        "magnitude", 0.0, 100.0, geometry="line", classes=6
     )
     document = qgis_project.graduated_qml("value", edges, symbols, geometry_type=1)
     written = qgis_project.write_geopackage_styles(path, {"contours": document})
@@ -116,9 +116,9 @@ def test_missing_geopackage_is_an_error(tmp_path):
 
 def test_the_ramp_is_the_shared_one_not_a_local_invention():
     edges, symbols = qgis_project.graduated_symbols(
-        "spectral", 0.0, 1.0, geometry="marker", classes=4
+        "magnitude", 0.0, 1.0, geometry="marker", classes=4
     )
-    mid = color_ramps.sample("spectral", 0.125)
+    mid = color_ramps.sample("magnitude", 0.125)
     expected = f"{round(mid[0] * 255)},{round(mid[1] * 255)},{round(mid[2] * 255)},255"
     assert symbols[0][1]["color"] == expected
 
@@ -153,10 +153,10 @@ def test_colour_is_a_function_of_value_not_of_the_layers_own_range():
 
     stretch = (-214.0, 951.0)
     wide, wide_symbols = qgis_project.graduated_symbols(
-        "spectral", *stretch, geometry="line", edges=[-300.0, 0.0, 400.0, 800.0, 1150.0]
+        "magnitude", *stretch, geometry="line", edges=[-300.0, 0.0, 400.0, 800.0, 1150.0]
     )
     narrow, narrow_symbols = qgis_project.graduated_symbols(
-        "spectral", *stretch, geometry="line", edges=[0.0, 400.0]
+        "magnitude", *stretch, geometry="line", edges=[0.0, 400.0]
     )
     wide_doc = qgis_project.graduated_qml("v", wide, wide_symbols, geometry_type=1)
     narrow_doc = qgis_project.graduated_qml("v", narrow, narrow_symbols, geometry_type=1)
@@ -169,13 +169,13 @@ def test_colour_is_a_function_of_value_not_of_the_layers_own_range():
 def test_explicit_edges_are_coloured_at_their_own_midpoints():
     edges = [-1000.0, 0.0, 500.0, 5000.0]
     returned, symbols = qgis_project.graduated_symbols(
-        "spectral", 0.0, 500.0, geometry="fill", edges=edges, outline=False
+        "magnitude", 0.0, 500.0, geometry="fill", edges=edges, outline=False
     )
     assert list(returned) == edges
     document = qgis_project.graduated_qml("v", returned, symbols, geometry_type=2)
     for midpoint, colour in _class_colours(document):
         position = min(1.0, max(0.0, (midpoint - 0.0) / 500.0))
-        red, green, blue = color_ramps.sample("spectral", position)
+        red, green, blue = color_ramps.sample("magnitude", position)
         expected = (round(red * 255), round(green * 255), round(blue * 255))
         assert colour == expected
 
@@ -183,7 +183,7 @@ def test_explicit_edges_are_coloured_at_their_own_midpoints():
 def test_edges_that_do_not_increase_are_refused():
     with pytest.raises(ValueError):
         qgis_project.graduated_symbols(
-            "spectral", 0.0, 10.0, geometry="line", edges=[0.0, 5.0, 5.0, 10.0]
+            "magnitude", 0.0, 10.0, geometry="line", edges=[0.0, 5.0, 5.0, 10.0]
         )
 
 
@@ -208,5 +208,5 @@ def test_asking_for_classes_and_edges_at_once_is_refused():
 
     with pytest.raises(ValueError):
         qgis_project.graduated_symbols(
-            "spectral", 0.0, 100.0, geometry="line", classes=7, edges=[0.0, 50.0, 100.0]
+            "magnitude", 0.0, 100.0, geometry="line", classes=7, edges=[0.0, 50.0, 100.0]
         )

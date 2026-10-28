@@ -134,7 +134,7 @@ def test_the_class_palette_and_scales_are_registered_in_the_shared_scheme():
     assert set(color_ramps.IP_CLASS_COLOURS) == {key for key, _ in section_products.IP_CLASSES}
     for quantity in ("normalized_chargeability_ms_m", "metal_factor"):
         style = color_ramps.quantity_style(quantity, unit="mS/m")
-        assert (style.ramp, style.normalization) == ("sequential", "log")
+        assert (style.ramp, style.normalization) == ("resistivity", "log")
 
 
 @pytest.mark.parametrize(

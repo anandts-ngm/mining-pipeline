@@ -166,7 +166,7 @@ def test_detailed_maps_are_portable_and_embed_matching_vector_styles(tmp_path):
         low, high = field["colour_limits_nt"]
         centre = field["color_scale"]["center"]
         assert high - centre == pytest.approx(centre - low)
-        assert field["color_scale"]["palette"] == "diverging"
+        assert field["color_scale"]["palette"] == "signed_geophysics"
         assert field["color_scale"]["normalization"] == "centred"
     observed = next(
         field for field in methods["fields"] if field["field"] == "airborne_observed_tmi"

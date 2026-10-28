@@ -296,7 +296,7 @@ def write_map_sheets(
                     color_ramps.PALETTE_NAMES[ramp]: [
                         list(stop) for stop in color_ramps.stops(ramp)
                     ]
-                    for ramp in ("sequential", "diverging")
+                    for ramp in sorted({record["color_scale"]["palette"] for record in records})
                 },
                 "purpose": "presentation of the campaign grids; the GeoTIFFs hold the values",
                 "sheets": records,

@@ -1,11 +1,17 @@
-"""Shared scientific colour scheme using published reference palettes.
+"""Shared scientific colour standard: one published palette per kind of data.
 
-Sequential cividis and cyclic twilight come from Matplotlib's published perceptual
-palettes. Signed fields use Moreland's coolwarm diverging palette, with a light neutral
-centre at physical zero. No numerical observations are transformed by these display rules.
+Every quantity a product draws is looked up by name in :data:`QUANTITY_PALETTES`, which gives
+it the palette of its kind of data; a quantity not listed there is a magnitude and is drawn on
+cividis. Callers ask by quantity (:func:`quantity_style`, :func:`palette_of`, :func:`colormap`),
+never by palette name, so one kind of data looks the same on every map, section, QGIS project
+and figure.
 
-The historical ``spectral`` identifier remains a compatibility alias for cividis; the
-former rainbow is retired. Categorical geological and age legends remain separate.
+A diverging palette is used only where its midpoint means something: physical zero for a signed
+field, or the median of what is drawn for a magnetic field that keeps a datum
+(:data:`_DATUM_CENTRED`). No numerical observation is transformed by these display rules.
+Classes with their own legends (alteration, mineralization, IP classes, mineral-system classes,
+chronostratigraphic ages) keep them; lithological classes without one take
+:func:`categorical_colours`.
 """
 
 from __future__ import annotations
@@ -21,39 +27,75 @@ import numpy as np
 RGB = tuple[float, float, float]
 Stop = tuple[float, str]
 
-STYLE_VERSION = "2.0.0"
+STYLE_VERSION = "3.0.0"
 PALETTE_VERSION = f"matplotlib-{matplotlib.__version__}"
-PALETTE_NAMES = {
-    "sequential": "cividis",
-    "spectral": "cividis",
-    "diverging": "coolwarm",
-    "terrain": "cividis",
-    "aspect": "twilight",
-    "gray": "gray",
-}
 PALETTE_REFERENCE = "https://matplotlib.org/stable/users/explain/colors/colormaps.html"
-DIVERGING_REFERENCE = "https://www.kennethmoreland.com/color-maps/"
+COLORBREWER_REFERENCE = "https://colorbrewer2.org/"
 
 
-def _published_ramp(name: str) -> tuple[Stop, ...]:
+@dataclass(frozen=True)
+class Palette:
+    """One registered palette: a Matplotlib colormap, or the stated ``portion`` of one.
+
+    A ``diverging`` palette has a neutral middle and is drawn only about a meaningful centre; a
+    ``cyclic`` palette ends where it starts.
+    """
+
+    colormap: str
+    reference: str = PALETTE_REFERENCE
+    portion: tuple[float, float] = (0.0, 1.0)
+    diverging: bool = False
+    cyclic: bool = False
+
+    @property
+    def name(self) -> str:
+        low, high = self.portion
+        return self.colormap if self.portion == (0.0, 1.0) else f"{self.colormap} {low:g}-{high:g}"
+
+
+#: The registered palettes, keyed by the kind of data each one draws.
+PALETTES = {
+    "signed_geophysics": Palette("RdBu_r", COLORBREWER_REFERENCE, diverging=True),
+    "signed_terrain": Palette("BrBG", COLORBREWER_REFERENCE, diverging=True),
+    "susceptibility": Palette("inferno"),
+    "chargeability": Palette("plasma"),
+    "resistivity": Palette("viridis"),
+    "geochemistry": Palette("YlOrRd", COLORBREWER_REFERENCE),
+    # Matplotlib's terrain starts with the blues of open water; elevation on land takes only the
+    # land part, so a low valley floor is never drawn as a lake.
+    "elevation": Palette("terrain", portion=(0.25, 1.0)),
+    "hillshade": Palette("gray"),
+    "slope": Palette("magma"),
+    "direction": Palette("twilight", cyclic=True),
+    "magnitude": Palette("cividis"),
+}
+PALETTE_NAMES = {key: palette.name for key, palette in PALETTES.items()}
+
+#: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
+#: ten classes, the second beyond.
+CATEGORICAL_PALETTES = ("tab10", "tab20")
+
+
+def _published_ramp(palette: Palette) -> tuple[Stop, ...]:
     positions = np.linspace(0.0, 1.0, 257)
-    colours = matplotlib.colormaps[name].resampled(257)(positions)[:, :3]
-    encoded = ["#" + "".join(f"{round(channel * 255):02x}" for channel in row) for row in colours]
-    if name == "twilight":
+    source = matplotlib.colormaps[palette.colormap]
+    low, high = palette.portion
+    sampled = (
+        source.resampled(257)(positions)
+        if palette.portion == (0.0, 1.0)
+        else source(low + (high - low) * positions)
+    )
+    encoded = [
+        "#" + "".join(f"{round(channel * 255):02x}" for channel in row) for row in sampled[:, :3]
+    ]
+    if palette.cyclic:
         encoded[-1] = encoded[0]
     return tuple(
         (float(position), colour) for position, colour in zip(positions, encoded, strict=True)
     )
 
 
-RAMPS = {role: _published_ramp(name) for role, name in PALETTE_NAMES.items()}
-ROLES = {
-    "magnitude": "spectral",
-    "signed": "diverging",
-    "elevation": "terrain",
-    "direction": "aspect",
-    "intensity": "gray",
-}
+RAMPS = {key: _published_ramp(palette) for key, palette in PALETTES.items()}
 
 
 #: The percentiles every data-driven display stretch spans.
@@ -79,25 +121,33 @@ class QuantityStyle:
             raise ValueError("quantity, unit and a registered palette are required")
         if self.normalization not in {"linear", "symmetric", "centred", "log", "cyclic"}:
             raise ValueError("unsupported colour normalization")
-        if self.normalization in {"symmetric", "centred"} and self.ramp != "diverging":
-            raise ValueError("centred quantities require a diverging palette")
+        if (self.normalization in {"symmetric", "centred"}) != PALETTES[self.ramp].diverging:
+            raise ValueError("a diverging palette is drawn about a centre, and only it is")
+        if (self.normalization == "cyclic") != PALETTES[self.ramp].cyclic:
+            raise ValueError("a cyclic palette draws a cyclic quantity, and only it does")
 
 
-_SIGNED = frozenset(
-    {
+#: Every quantity the products draw, by the palette of its kind of data. A quantity not listed
+#: is a magnitude (probabilities, persistence, belief, kriging variances, satellite indices,
+#: total fields, depths, counts) and takes ``magnitude``.
+_QUANTITIES_BY_PALETTE: dict[str, tuple[str, ...]] = {
+    # Signed about zero: magnetic anomalies and their derivatives, MVI components, inversion
+    # residuals, kriged normal scores (zero at the population's declustered median) and the
+    # zonation proximity index (their average, signed so that positive reads proximal).
+    "signed_geophysics": (
         "signed",
+        "magnetic_anomaly",
         "magnetic_residual",
         "residual_magnetic_field",
         "residual_magnetic_intensity",
         "total_field_anomaly",
-        "residual",
-        "residual_nt",
-        "dc_normalised_residual",
-        "ip_normalised_residual",
-        "magnetic_anomaly",
         "tmi_anomaly",
+        "anomaly_nt",
+        "residual_tmi",
+        "reduced_to_pole",
         "rtp",
         "rtp_anomaly",
+        "upward_continuation",
         "first_vertical_derivative",
         "vertical_derivative",
         "1vd",
@@ -110,46 +160,91 @@ _SIGNED = frozenset(
         "mvi_x",
         "mvi_y",
         "mvi_z",
+        # The signed projection of the magnetisation on the inducing field.
+        "mvi_parallel",
+        "residual",
+        "residual_nt",
+        "dc_normalised_residual",
+        "ip_normalised_residual",
+        "normal_score",
+        "proximity_index",
+    ),
+    # Above or below the surrounding ground, with zero as level ground.
+    "signed_terrain": (
+        "curvature",
         "profile_curvature",
         "plan_curvature",
-        "curvature",
-        # Above or below the surrounding ground, with zero as level ground.
         "local_relief",
         "topographic_position_index",
         "elevation_difference",
-        # Kriged normal scores are zero at the population's declustered median; the zonation
-        # proximity index averages them, signed so that positive reads proximal.
-        "normal_score",
-        "proximity_index",
-    }
-)
+    ),
+    "susceptibility": (
+        "susceptibility",
+        "magnetic_susceptibility",
+        "susceptibility_si",
+        "chi",
+        "susceptibility_percentile",
+        "mvi_amplitude",
+        "mvi_amplitude_percentile",
+        "magnetization_amplitude",
+        "magnetisation_amplitude",
+        # The magnitude of the magnetisation across the inducing field.
+        "mvi_perpendicular",
+    ),
+    "chargeability": ("chargeability", "chargeability_mv_v", "apparent_chargeability"),
+    # Chargeability over resistivity has the units of a conductivity and spans as many decades
+    # as resistivity does, so the conductivity-scaled IP quantities are drawn with resistivity.
+    "resistivity": (
+        "resistivity",
+        "conductivity",
+        "electrical_resistivity",
+        "electrical_conductivity",
+        "apparent_resistivity",
+        "resistivity_ohm_m",
+        "rho_a_ohm_m",
+        "rho_a_predicted_ohm_m",
+        "conductivity_s_m",
+        "normalized_chargeability",
+        "normalized_chargeability_ms_m",
+        "metal_factor",
+    ),
+    # Laboratory and pXRF concentrations, element ratios and drilled composites.
+    "geochemistry": ("concentration", "concentration_ppm", "element_ratio"),
+    "elevation": ("elevation", "dem", "dsm", "dtm"),
+    "hillshade": ("hillshade", "hillshade_intensity", "intensity"),
+    "slope": (
+        "slope",
+        "slope_angle",
+        "roughness",
+        "terrain_roughness",
+        "tri",
+        "terrain_ruggedness",
+    ),
+    "direction": ("aspect", "aspect_angle", "azimuth", "direction"),
+    "magnitude": (
+        "probability",
+        "exceedance_probability",
+        "relative_kriging_variance",
+        "persistence",
+        "belief",
+        "spectral_index",
+    ),
+}
+QUANTITY_PALETTES: dict[str, str] = {
+    quantity: palette
+    for palette, quantities in _QUANTITIES_BY_PALETTE.items()
+    for quantity in quantities
+}
+
 #: Magnetic fields that keep a datum: the residual after IGRF removal, its reduction to the pole
 #: and its upward continuations. Their zero is the reference model's level, and the regional
 #: field it leaves can put a whole block tens of nanotesla below it, so a zero-centred palette
 #: would draw the block in one half of the ramp. They are centred on the median of what is
 #: drawn instead; the values are unchanged and the centre is stated with the scale.
 _DATUM_CENTRED = frozenset({"residual_tmi", "reduced_to_pole", "upward_continuation"})
-_LOG = frozenset(
-    {
-        "resistivity",
-        "conductivity",
-        "electrical_resistivity",
-        "electrical_conductivity",
-        "resistivity_ohm_m",
-        "rho_a_ohm_m",
-        "rho_a_predicted_ohm_m",
-        "conductivity_s_m",
-        # Chargeability over resistivity spans as many decades as resistivity does.
-        "normalized_chargeability",
-        "normalized_chargeability_ms_m",
-        "metal_factor",
-        # Geochemical concentrations and element ratios are skewed over decades, so equal steps
-        # of colour are equal factors of the value.
-        "concentration",
-        "concentration_ppm",
-        "element_ratio",
-    }
-)
+#: Quantities skewed over decades, drawn so that equal steps of colour are equal factors of the
+#: value: the electrical properties, the conductivity-scaled IP quantities and geochemistry.
+_LOG = frozenset((*_QUANTITIES_BY_PALETTE["resistivity"], *_QUANTITIES_BY_PALETTE["geochemistry"]))
 
 #: Colours of the DC/IP resistivity-chargeability class section, keyed by the classes of
 #: ``core/ip/section_products.IP_CLASSES``. They come from the same muted family as the
@@ -192,23 +287,61 @@ def physical_limits(quantity: str) -> tuple[float, float] | None:
 def quantity_style(
     quantity: str, *, unit: str = "unrecorded", signed: bool | None = None
 ) -> QuantityStyle:
+    """How ``quantity`` is coloured: its kind's palette and the normalization that kind takes.
+
+    ``signed`` overrides what the quantity's name says about its sign: ``True`` draws values of
+    either sign about zero (on the signed geophysics palette unless the quantity has a diverging
+    palette of its own), ``False`` draws a quantity whose name says signed as a magnitude.
+    """
+
     key = _quantity_key(quantity)
-    if signed is None and key in _DATUM_CENTRED:
-        return QuantityStyle(quantity, "diverging", "centred", unit)
-    if signed is True or signed is None and key in _SIGNED:
-        return QuantityStyle(quantity, "diverging", "symmetric", unit)
-    if key in _LOG:
-        return QuantityStyle(quantity, "sequential", "log", unit)
-    if key in {"aspect", "aspect_angle", "direction"}:
-        return QuantityStyle(quantity, "aspect", "cyclic", unit)
-    if key in {"hillshade", "hillshade_intensity", "intensity"}:
-        return QuantityStyle(quantity, "gray", "linear", unit)
-    return QuantityStyle(
-        quantity,
-        "terrain" if key in {"elevation", "dem", "dsm", "dtm"} else "sequential",
-        "linear",
-        unit,
-    )
+    ramp = QUANTITY_PALETTES.get(key, "magnitude")
+    diverging = PALETTES[ramp].diverging
+    if signed is True and not diverging:
+        ramp, diverging = "signed_geophysics", True
+    elif signed is False and diverging:
+        ramp, diverging = "magnitude", False
+    if diverging:
+        normalization = "centred" if signed is None and key in _DATUM_CENTRED else "symmetric"
+    elif key in _LOG:
+        normalization = "log"
+    elif PALETTES[ramp].cyclic:
+        normalization = "cyclic"
+    else:
+        normalization = "linear"
+    return QuantityStyle(quantity, ramp, normalization, unit)
+
+
+def palette_of(quantity: str, *, signed: bool | None = None) -> str:
+    """The registered palette ``quantity`` is drawn with (see :func:`quantity_style`)."""
+
+    return quantity_style(quantity, signed=signed).ramp
+
+
+def colormap(quantity: str, *, signed: bool | None = None):
+    """``quantity``'s palette as a Matplotlib colormap, built from the same stops QGIS and the map
+    sheets sample, so a figure drawn with Matplotlib's own normalizations matches them."""
+
+    from matplotlib.colors import ListedColormap
+
+    ramp = palette_of(quantity, signed=signed)
+    return ListedColormap(lut(ramp, 257) / 255.0, name=PALETTE_NAMES[ramp])
+
+
+def categorical_colours(count: int) -> tuple[str, ...]:
+    """``count`` colours for classes without a legend of their own, such as lithologies.
+
+    Up to ten classes take Matplotlib's tab10; more take tab20, whose colours repeat beyond
+    twenty classes.
+    """
+
+    from matplotlib.colors import to_hex
+
+    if count < 0:
+        raise ValueError("a class count cannot be negative")
+    palette = matplotlib.colormaps[CATEGORICAL_PALETTES[1 if count > 10 else 0]]
+    colours = palette(np.arange(palette.N))
+    return tuple(to_hex(colours[index % palette.N]) for index in range(count))
 
 
 @dataclass(frozen=True)
@@ -271,9 +404,7 @@ class ColorScale:
             "palette": self.palette,
             "palette_name": PALETTE_NAMES[self.palette],
             "palette_version": PALETTE_VERSION,
-            "palette_reference": DIVERGING_REFERENCE
-            if self.palette == "diverging"
-            else PALETTE_REFERENCE,
+            "palette_reference": PALETTES[self.palette].reference,
             "normalization": self.normalization,
             "minimum": self.minimum,
             "maximum": self.maximum,
@@ -421,7 +552,8 @@ def colourize(values, scale: ColorScale):
 
 
 def stretch_limits(values, role: str = "magnitude") -> tuple[float, float]:
-    """Display limits for ``values`` drawn with the ramp :data:`ROLES` gives ``role``.
+    """Display limits for ``values``: a ``magnitude`` stretch for a sequential palette, or a
+    ``signed`` one for a palette diverging about zero.
 
     Every role spans the 2nd-98th percentiles of the finite values, so a spike at a block seam or
     an interpolation overshoot cannot squeeze the real range into a couple of colours. A
@@ -435,8 +567,6 @@ def stretch_limits(values, role: str = "magnitude") -> tuple[float, float]:
     ramp needs a range to spread over.
     """
 
-    import numpy as np
-
     array = np.ma.masked_invalid(np.ma.asarray(values, dtype=float))
     finite = array.compressed()
     signed = role == "signed"
@@ -449,6 +579,12 @@ def stretch_limits(values, role: str = "magnitude") -> tuple[float, float]:
     if high <= low:
         high = low + (abs(low) or 1.0) * 1e-6
     return low, high
+
+
+def stretch_role(style: QuantityStyle) -> str:
+    """The :func:`stretch_limits` role of a quantity drawn with ``style``."""
+
+    return "signed" if style.normalization == "symmetric" else "magnitude"
 
 
 def hex_to_rgb(colour: str) -> RGB:
@@ -498,8 +634,6 @@ def sample_colours(ramp: str | tuple[Stop, ...], count: int) -> tuple[RGB, ...]:
 
 def lut(ramp: str | tuple[Stop, ...], count: int = 256):
     """The ramp as a ``(count, 3)`` uint8 lookup table, for colouring arrays pixel by pixel."""
-
-    import numpy as np
 
     colours = sample_colours(ramp, count)
     return np.clip(np.round(np.asarray(colours, dtype=float) * 255.0), 0, 255).astype(np.uint8)

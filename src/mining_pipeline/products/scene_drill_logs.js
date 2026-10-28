@@ -61,8 +61,9 @@ const SceneDrillLogs = (() => {
         return {positions,normals,indices};
     }
     function category(channel,value,style) {
-        const index=Math.max(0,(channel.categories||[]).indexOf(value));
-        return style.categorical_palette[index%style.categorical_palette.length];
+        const categories=channel.categories||[],index=Math.max(0,categories.indexOf(value));
+        const palette=categories.length>10?style.categorical_palette_wide:style.categorical_palette;
+        return palette[index%palette.length];
     }
     function scale(channel) {
         return channel.unit==='%'?[0,100]:[channel.minimum,channel.maximum];

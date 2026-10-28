@@ -47,13 +47,15 @@ SYNTHESIS_SYMBOLS: dict[str, tuple[str, float]] = {
 
 
 def phase02_raster_support(paths: Iterable[Path]):
-    """Select one declared terrain family and its source-bound display derivatives."""
+    """Select one declared terrain family and its source-bound display derivatives, each as
+    (path, display name, shared-standard palette, quantity)."""
     from mining_pipeline.core.datasets.fingerprints import sha256_file
     from mining_pipeline.core.terrain.global_dem import (
         is_retired_terrain,
         read_terrain_contract,
         select_terrain,
     )
+    from mining_pipeline.products import color_ramps
 
     candidates = tuple(sorted(path for path in paths if not is_retired_terrain(path)))
     selected = select_terrain(candidates, purpose="surface")
@@ -64,11 +66,19 @@ def phase02_raster_support(paths: Iterable[Path]):
             raise ValueError("Selected terrain has no scientific contract")
         product = parent.provenance.parameters["terrain_product"]
         parent_hash = sha256_file(selected)
-        support.append((selected, f"Terrain ({product['product_id']})", "terrain", "elevation"))
-        for quantity, display, ramp in (
-            ("hillshade_intensity", "Hillshade", None),
-            ("slope_angle", "Slope (degrees)", "spectral"),
+        support.append(
+            (
+                selected,
+                f"Terrain ({product['product_id']})",
+                color_ramps.palette_of("elevation"),
+                "elevation",
+            )
+        )
+        for quantity, display in (
+            ("hillshade_intensity", "Hillshade"),
+            ("slope_angle", "Slope (degrees)"),
         ):
+            ramp = color_ramps.palette_of(quantity)
             for path in candidates:
                 contract = read_terrain_contract(path)
                 if contract is None or quantity not in {q.name for q in contract.quantities}:

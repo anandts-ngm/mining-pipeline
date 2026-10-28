@@ -481,7 +481,14 @@ def _write_delivery(
             continue
         lo, hi = color_ramps.stretch_limits(values)
         label = path.stem.replace("_v01", "").replace("_", " ")
-        if "DOI" in label:
+        quantity = (
+            "doi_index"
+            if "DOI" in label
+            else "resistivity"
+            if "Resistivity" in label
+            else "chargeability"
+        )
+        if quantity == "doi_index":
             lo, hi = 0, 1
         layers.append(
             qgis_project.QgzLayer(
@@ -496,7 +503,10 @@ def _write_delivery(
                     else path.name.startswith("IP_3D_Chargeability_Depth_")
                 ),
                 raster_style=qgis_project.pseudocolor_style(
-                    float(lo), float(max(hi, lo + 1e-6)), ramp="spectral", continuous_legend=True
+                    float(lo),
+                    float(max(hi, lo + 1e-6)),
+                    quantity=quantity,
+                    continuous_legend=True,
                 ),
             )
         )

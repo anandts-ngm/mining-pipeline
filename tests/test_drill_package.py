@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -11,10 +12,15 @@ import pytest
 from mining_pipeline.core.drilling.package_models import admitted_cells, class_runs
 from mining_pipeline.core.drilling.package_scene import PackageScene, PackageSettings, renumbered
 from mining_pipeline.engine.workflows.drill_package import execute
+from mining_pipeline.products import color_ramps
+from mining_pipeline.products.drill_package_plan import SOIL_CLASSES
 from mining_pipeline.products.drill_package_sections import (
+    COMPOSITE_CMAP,
+    PANEL_QUANTITIES,
     deepest_admitted_depth,
     design_colour,
     first_exceedance_depth,
+    line_norms,
 )
 
 EPSG = 32649
@@ -314,6 +320,17 @@ def test_a_programme_is_drawn_from_the_runs_own_tables(tmp_path):
     assert (out / "Hole_Data" / "AR-01" / "AR-01_Predicted_Logs.csv").is_file()
     readme = (out / "README.txt").read_text(encoding="utf-8")
     assert "Built by drilling.package from run test-run." in readme and "sha256" in readme
+    # The conventions name the shared standard's palettes, and nothing of the old red-blue scheme.
+    flat = " ".join(readme.split())
+    for words in (
+        "Chargeability plasma",
+        "resistivity viridis",
+        "susceptibility inferno",
+        "YlOrRd",
+    ):
+        assert words in flat
+    for retired in ("RdYlBu", "Blues", "pale centre", "blue low", "red-blue"):
+        assert retired not in flat
 
 
 def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):
@@ -394,6 +411,59 @@ def test_the_first_programme_hole_alone_is_green():
     colours = [design_colour({"programme": True, "index": i}) for i in range(9)]
     assert colours[0] == "lime" and "lime" not in colours[1:]
     assert design_colour({"programme": False, "index": 0}) == "deepskyblue"
+
+
+def test_the_package_colours_come_from_the_shared_standard():
+    samples = np.linspace(0.0, 1.0, 257)
+    np.testing.assert_allclose(
+        COMPOSITE_CMAP(samples)[:, :3], color_ramps.lut("geochemistry", 257) / 255.0
+    )
+    assert {
+        kind: color_ramps.PALETTE_NAMES[color_ramps.palette_of(quantity)]
+        for kind, quantity in PANEL_QUANTITIES.items()
+    } == {"charge": "plasma", "rho": "viridis", "chi": "inferno"}
+    # The soil classes on the plan step along the geochemistry palette.
+    assert [colour for _, _, colour, _ in SOIL_CLASSES] == [
+        "#{:02x}{:02x}{:02x}".format(
+            *(round(c * 255) for c in color_ramps.sample("geochemistry", p))
+        )
+        for p in (0.0, 1 / 3, 2 / 3, 1.0)
+    ]
+
+
+def test_chargeability_is_a_sequential_stretch_over_the_lines_admitted_cells():
+    from matplotlib.colors import TwoSlopeNorm
+
+    rng = np.random.default_rng(3)
+    charge = rng.uniform(2.0, 30.0, 200)
+    doi = np.where(np.arange(200) < 150, 0.1, 0.9)
+    rho = np.full(200, 100.0)
+    # A cell beyond the DOI and one held at a resistivity bound would stretch the scale; neither
+    # takes part.
+    charge[160], charge[10], rho[10] = 500.0, 400.0, 0.1
+    cells = pd.DataFrame(
+        {
+            "along_m": np.linspace(0.0, 990.0, 200),
+            "chargeability_mv_v": charge,
+            "resistivity_ohm_m": rho,
+            "doi_ip_index": doi,
+        }
+    )
+    line = SimpleNamespace(
+        model=SimpleNamespace(cells=cells),
+        electrode_from=0.0,
+        electrode_to=1000.0,
+        bounds=SimpleNamespace(resistivity_ohm_m=(0.1, 1.0e5)),
+        display={},
+    )
+    drawing = SimpleNamespace(
+        scene=SimpleNamespace(ip_doi_level=0.4, ip_member_doi="base_judged_ip")
+    )
+    line_norms(drawing, line)  # ty: ignore[invalid-argument-type]
+    norm = line.display["charge_norm"]
+    assert not isinstance(norm, TwoSlopeNorm)
+    stretched = np.r_[charge[:10], charge[11:150]]
+    assert (norm.vmin, norm.vmax) == pytest.approx(tuple(np.percentile(stretched, [2, 98])))
 
 
 def test_a_section_cell_counts_by_the_runs_own_doi_rule():

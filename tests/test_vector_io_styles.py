@@ -78,7 +78,7 @@ def test_a_signed_quantity_gets_a_diverging_ramp_centred_on_zero():
     """A polarity map with its break off zero invents a boundary that is not there."""
 
     frame = _points()
-    document = qgis_project.value_style(frame, "residual_nt", role="signed")
+    document = qgis_project.value_style(frame, "residual_nt", quantity="residual_nt")
     root = ET.fromstring(document.split("\n", 1)[-1])
     renderer = root.find("renderer-v2")
     assert renderer is not None
@@ -108,7 +108,7 @@ def test_an_explicit_stretch_wins_so_vector_and_raster_agree():
     assert first is not None
     props = {_attr(p, "k"): _attr(p, "v") for p in first.iter("prop")}
     mid = (-214.0 + float(_attr(ranges[0], "upper"))) / 2.0
-    expected = color_ramps.sample("spectral", (mid + 214.0) / (951.0 + 214.0))
+    expected = color_ramps.sample("magnitude", (mid + 214.0) / (951.0 + 214.0))
     got = tuple(int(v) for v in props["line_color"].split(",")[:3])
     want = tuple(round(channel * 255) for channel in expected)
     # one count of slack: both sides quantise the same float to 0-255 independently

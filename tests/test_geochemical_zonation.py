@@ -409,7 +409,7 @@ def test_the_operation_delivers_its_package_sheets_and_summary(tmp_path):
     assert {"00_Zonation_Summary.png", "soil_00_proximity_index.png", "soil_01_Cu_Zn.png"} <= names
     methods = json.loads((sheets / "Map_Methods.json").read_text("utf-8"))
     scales = [s["color_scale"] for s in methods["sheets"] if s.get("quantity") == "Cu_Zn"]
-    assert scales[0]["normalization"] == "log" and scales[0]["palette_name"] == "cividis"
+    assert scales[0]["normalization"] == "log" and scales[0]["palette_name"] == "YlOrRd"
 
 
 def test_the_specification_names_its_keys_and_every_instrument_s_calibration(tmp_path):
@@ -467,7 +467,7 @@ def test_a_consumer_binds_only_the_campaign_populations_it_reads(tmp_path):
 
 def test_geochemical_quantities_take_the_shared_scientific_scales():
     assert color_ramps.quantity_style("element_ratio").normalization == "log"
-    assert color_ramps.quantity_style("concentration_ppm").ramp == "sequential"
+    assert color_ramps.quantity_style("concentration_ppm").ramp == "geochemistry"
     assert color_ramps.quantity_style("proximity_index").normalization == "symmetric"
     scale = color_ramps.resolve_scale(
         color_ramps.quantity_style("exceedance_probability"), [0.2, 0.3]

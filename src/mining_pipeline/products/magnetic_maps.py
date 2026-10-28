@@ -24,10 +24,12 @@ MAX_IMAGE_PIXELS = 1400
 CONTEXT_PIXELS = 1100
 
 
-DIVERGING = color_ramps.ROLES["signed"]
+#: The palette of a residual magnetic field drawn about zero.
+DIVERGING = color_ramps.palette_of("residual_nt")
 
 
-ALTERATION = color_ramps.ROLES["magnitude"]
+#: The palette of the received alteration ratios, which are satellite indices.
+ALTERATION = color_ramps.palette_of("spectral_index")
 
 
 BACKGROUND = (247, 247, 247)
@@ -348,7 +350,7 @@ def write_maps(output_dir, prefix, campaign_package, rasters, *, max_gap_m=120.0
                 counts = dataset.read(1)
             inventory[-1]["readings_binned"] = int(counts.sum())
             count_style = qgis_project.pseudocolor_style(
-                0, max(1, float(counts.max())), ramp="spectral"
+                0, max(1, float(counts.max())), quantity="reading_count", unit="readings"
             )
             count_path.with_suffix(".qml").write_text(
                 qgis_project.raster_qml(count_style), encoding="utf-8"

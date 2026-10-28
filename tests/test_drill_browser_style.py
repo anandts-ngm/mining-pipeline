@@ -157,6 +157,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   check(JSON.stringify(SceneDrillLogs.colour(percentage,{status:'value',value:0},drillStyle))===JSON.stringify(drillStyle.numeric_palette[0]),'percentage zero uses the common palette origin');
   check(JSON.stringify(SceneDrillLogs.colour(constant,{status:'qualified',value:null},drillStyle))===JSON.stringify(drillStyle.qualified_color),'censored results never receive an invented numeric colour');
   check(JSON.stringify(SceneDrillLogs.colour({type:'categorical',categories:['A','B']},{status:'value',value:'B'},drillStyle))===JSON.stringify(drillStyle.categorical_palette[1]),'categories use shared declared ordering');
+  check(JSON.stringify(SceneDrillLogs.colour({type:'categorical',categories:[...'ABCDEFGHIJK']},{status:'value',value:'B'},drillStyle))===JSON.stringify(drillStyle.categorical_palette_wide[1]),'more than ten categories use the wide palette');
   for(let i=0;i<2;i++){
    const hole=holes[i],position=project(hole.h.e,hole.h.n,-30);
    check(inspector.pick(position.x,position.y)?.key===`hole:${i}`,'tube geometry remains GPU pickable');

@@ -18,7 +18,7 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker
 import numpy as np
 import pandas as pd
-from matplotlib.colors import LogNorm, Normalize, TwoSlopeNorm
+from matplotlib.colors import LogNorm, Normalize
 
 from mining_pipeline.core.drilling.package_models import (
     StraightPlane,
@@ -38,19 +38,20 @@ from mining_pipeline.core.drilling.package_scene import (
     quantiles,
     rng,
 )
+from mining_pipeline.products import color_ramps
 
 A4L = (11.69, 8.27)
 HALO = [pe.withStroke(linewidth=2.4, foreground="white")]
-# Blue low, red high on every quantitative figure that is not one of the geophysical panels.
-CMAP = plt.get_cmap("RdYlBu_r")
+# The drilled composites are geochemistry, coloured by the shared standard's palette for it.
+COMPOSITE_CMAP = color_ramps.colormap("concentration")
 OPTION_COLOUR = "deepskyblue"
 # Programme holes in order; the first (the best, once renumbered, or the first declared) alone is
 # green.
 PROGRAMME_COLOURS = ("lime", "orange", "gold", "darkorchid", "chocolate", "hotpink", "slateblue")
 REGION_COLOUR = "magenta"
-# The three geophysical panels each take their own map, so chargeability, resistivity and
-# susceptibility cannot be mistaken for one another at a glance.
-PANEL_CMAPS = {"charge": "RdYlBu_r", "rho": "viridis", "chi": "Blues"}
+# The quantity each geophysical panel draws; the shared standard gives each its own palette, so
+# chargeability, resistivity and susceptibility cannot be mistaken for one another at a glance.
+PANEL_QUANTITIES = {"charge": "chargeability", "rho": "resistivity", "chi": "susceptibility"}
 # Susceptibility is drawn linear from 0 to the larger of this floor and the area's 98th percentile
 # inside the magnetic DOI, rounded up to a clean value: weakly magnetic areas share the same scale,
 # and a strongly magnetic area keeps its structure instead of saturating.
@@ -61,15 +62,6 @@ DOI_LINE: dict[str, Any] = {
     "color": "black",
     "lw": 0.8,
     "path_effects": [pe.withStroke(linewidth=1.9, foreground="white")],
-}
-FALLBACK_CLASS_COLOURS = {
-    "cover": "khaki",
-    "volcanic": "plum",
-    "granitoid": "peachpuff",
-    "minor_intrusive": "darkolivegreen",
-    "sedimentary": "lightsteelblue",
-    "intrusive": "tan",
-    "metamorphic": "slategray",
 }
 DISPLAY_STEP_M = 2.5  # the pixel of the interpolated geophysics on every section
 DOI_MEDIAN_STATIONS = 5  # IP: running median of the DOI depth over this many electrode stations
@@ -115,8 +107,8 @@ def prepare_drawing(S: PackageScene) -> PackageDrawing:
 
 
 def class_colours(S: PackageScene) -> dict[str, str]:
-    """Each rock class takes the colour of the map unit the run's geological model assigns to it,
-    else a fixed colour."""
+    """Each rock class takes the colour of the map unit the run's geological model assigns to it;
+    the classes without one take the shared categorical colours, in the specification's order."""
 
     import pyogrio
 
@@ -136,9 +128,8 @@ def class_colours(S: PackageScene) -> dict[str, str]:
             ):
                 colours[cls] = r.colour_hex
         S.inputs.append(("geological model (units and colours)", gpkg, True))
-    palette = iter(["lightsalmon", "lightgreen", "wheat", "lightskyblue", "thistle"])
-    for name in S.class_names:
-        colours.setdefault(name, FALLBACK_CLASS_COLOURS.get(name) or next(palette, "lightgrey"))
+    uncoloured = [name for name in S.class_names if name not in colours]
+    colours.update(zip(uncoloured, color_ramps.categorical_colours(len(uncoloured)), strict=True))
     return colours
 
 
@@ -631,12 +622,11 @@ def build_norms(D: PackageDrawing, sections: list[Section]) -> None:
 
 
 def line_norms(D: PackageDrawing, L) -> None:
-    """A line's own colour stretch: chargeability from the 2nd to the 98th percentile of its cells
-    inside the electrode spread and the IP depth of investigation, with the pale centre of the
-    diverging scale at the line's weakly-chargeable threshold; resistivity in log10 over the same
-    percentiles of its cells. Cells held at a resistivity bound are drawn with their model values
-    but take no part in either stretch, so a limit value such as 0.1 ohm m saturates at the end of
-    the scale instead of compressing it."""
+    """A line's own colour stretch: chargeability linear from the 2nd to the 98th percentile of its
+    cells inside the electrode spread and the IP depth of investigation; resistivity in log10 over
+    the same percentiles of its cells. Cells held at a resistivity bound are drawn with their model
+    values but take no part in either stretch, so a limit value such as 0.1 ohm m saturates at the
+    end of the scale instead of compressing it."""
 
     S = D.scene
     cells = L.model.cells
@@ -646,11 +636,8 @@ def line_norms(D: PackageDrawing, L) -> None:
     admitted = ip_admitted(S, cells, S.ip_doi_level)
     charge = cells.chargeability_mv_v[span & admitted].to_numpy(float)
     charge = charge if len(charge) >= 10 else cells.chargeability_mv_v[span].to_numpy(float)
-    low, high = (float(v) for v in np.percentile(charge, [2, 98]))
-    # The diverging scale needs its centre strictly inside its limits.
-    L.display["charge_norm"] = TwoSlopeNorm(
-        vcenter=L.weak, vmin=min(low, 0.5 * L.weak), vmax=max(high, 1.5 * L.weak)
-    )
+    low, high = color_ramps.stretch_limits(charge)
+    L.display["charge_norm"] = Normalize(low, high)
     rho = cells.resistivity_ohm_m[span & admitted].to_numpy(float)
     rho = rho if len(rho) >= 10 else cells.resistivity_ohm_m[span].to_numpy(float)
     rho_low, rho_high = (
@@ -679,7 +666,7 @@ def tidy_log_bar(bar, size: float) -> None:
 
 
 # ---- drawing -------------------------------------------------------------------------------------
-def draw_field(ax, sec, values, norm, alpha=1.0, extent=None, cmap=None):
+def draw_field(ax, sec, values, norm, *, cmap, alpha=1.0, extent=None):
     if isinstance(norm, LogNorm):
         # A modelled zero is the bottom of the scale, not a hole in the section.
         values = np.where(np.isfinite(values), np.maximum(values, norm.vmin), np.nan)
@@ -687,7 +674,7 @@ def draw_field(ax, sec, values, norm, alpha=1.0, extent=None, cmap=None):
         np.ma.masked_invalid(values),
         extent=extent or sec.extent,
         origin="lower",
-        cmap=cmap or CMAP,
+        cmap=cmap,
         norm=norm,
         interpolation="nearest",
         aspect="equal",
@@ -748,7 +735,7 @@ def draw_regions(ax, D: PackageDrawing, sec: Section, *, label=True) -> None:
 
 
 def draw_hole_strips(ax, D: PackageDrawing, h: dict, x, z, spacing: float) -> None:
-    """Composite strips beside a drilled hole, one per element, coloured blue low to red high."""
+    """Composite strips beside a drilled hole, one per element, on the geochemistry palette."""
 
     S = D.scene
     for j, el in enumerate(S.elements):
@@ -762,7 +749,7 @@ def draw_hole_strips(ax, D: PackageDrawing, h: dict, x, z, spacing: float) -> No
             ends = (num(r["from_m"]), num(r["to_m"]))
             xs = np.interp(ends, h["md"], x) + offset
             zs = np.interp(ends, h["md"], z)
-            colour = CMAP(norm(min(max(num(r["value"]), low), high)))
+            colour = COMPOSITE_CMAP(norm(min(max(num(r["value"]), low), high)))
             ax.plot(
                 xs,
                 zs,
@@ -1103,7 +1090,7 @@ def draw_panel(
         "rho": ("resistivity_ohm_m", "doi_dc_index"),
         "chi": ("chi", "mag_doi"),
     }[kind]
-    cmap = plt.get_cmap(PANEL_CMAPS[kind])
+    cmap = color_ramps.colormap(PANEL_QUANTITIES[kind])
     values, alpha = sec.fine[name], np.nan_to_num(sec.fine[f"alpha:{doi_name}"], nan=1.0)
     if kind == "chi":
         draw_field(
@@ -1136,8 +1123,8 @@ def draw_panel(
             norm = L.display["charge_norm"] if kind == "charge" else L.display["rho_norm"]
             if kind == "charge":
                 unit = (
-                    f"mV/V ({L.line_id}), {norm.vmin:.1f}-{norm.vmax:.1f} (2-98 %)\n"
-                    f"pale centre {L.weak:.1f} = weakly chargeable\ndashed contour = {L.chargeable:.1f}, chargeable"
+                    f"mV/V ({L.line_id}), linear {norm.vmin:.1f}-{norm.vmax:.1f} (2-98 %)\n"
+                    f"lower and higher values saturate\ndashed contour = {L.chargeable:.1f}, chargeable"
                 )
                 if np.isfinite(values).sum() > 10:
                     contour = ax.contour(
@@ -1292,14 +1279,21 @@ def section_text(d: dict) -> list[str]:
     return out
 
 
+def palette_name(quantity: str) -> str:
+    """The name of the shared standard's palette for ``quantity``, for captions."""
+
+    return color_ramps.PALETTE_NAMES[color_ramps.palette_of(quantity)]
+
+
 def colour_caption(D: PackageDrawing) -> str:
     smooth = D.scene.settings.mag_smooth_m
     return (
-        "Colours: chargeability blue low to red high, each IP line over the 2nd-98th percentile of its cells inside "
-        "the DOI with the pale centre at its weakly chargeable threshold, dashed contour at its chargeable threshold; "
-        "resistivity viridis, log10, each line over the same percentiles (cells held at an inversion bound saturate "
-        f"at the ends); susceptibility blues, linear 0-{D.chi_top:g} SI (the larger of {CHI_DISPLAY_FLOOR_SI:g} SI "
-        "and the area's 98th percentile inside the magnetic DOI, rounded up), higher values saturate"
+        f"Colours: chargeability {palette_name('chargeability')}, linear, each IP line over the 2nd-98th "
+        "percentile of its cells inside the DOI, dashed contour at its chargeable threshold; resistivity "
+        f"{palette_name('resistivity')}, log10, each line over the same percentiles (cells held at an inversion "
+        f"bound saturate at the ends); susceptibility {palette_name('susceptibility')}, linear 0-{D.chi_top:g} SI "
+        f"(the larger of {CHI_DISPLAY_FLOOR_SI:g} SI and the area's 98th percentile inside the magnetic DOI, rounded "
+        "up), higher values saturate"
         + (
             f", smoothed for display with a Gaussian of σ {smooth:g} m (quoted values unsmoothed)."
             if smooth > 0
@@ -1438,7 +1432,7 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
     for i, el in enumerate(bars):
         cax = fig.add_axes((0.732 + i * 0.088, 0.075, 0.072, 0.010))
         bar = plt.colorbar(
-            plt.cm.ScalarMappable(norm=D.composite_norms[el], cmap=CMAP),
+            plt.cm.ScalarMappable(norm=D.composite_norms[el], cmap=COMPOSITE_CMAP),
             cax=cax,
             orientation="horizontal",
         )
@@ -1471,8 +1465,8 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
     kinds = [
         (
             "charge",
-            "a. Chargeability (mV/V, pale at the weakly chargeable threshold), 2.5-D IP model within the "
-            f"electrode spread; {doi_caption(D)}",
+            "a. Chargeability (mV/V, linear over each line's 2nd-98th percentiles), 2.5-D IP model within "
+            f"the electrode spread; {doi_caption(D)}",
         ),
         ("rho", f"b. Resistivity (ohm m, log10), same model; {short}"),
         (
@@ -1520,7 +1514,8 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
         1 - 0.68 / H,
         f"Scale about 1:{scale:,.0f} at {W:.0f} x {H:.1f} in. EPSG:{S.epsg}; elevations {S.vertical_datum}. "
         f"Holes within {S.settings.long_window_m:.0f} m projected with their distance off the section; drilled holes "
-        f"carry their 4 m composites ({', '.join(S.elements)}, blue low to red high) as strips beside them. "
+        f"carry their 4 m composites ({', '.join(S.elements)}, {palette_name('concentration')}, log) as strips "
+        "beside them. "
         + (
             "Programme holes thick with their deviation envelope and p50 target entry to exit; "
             if programme
@@ -1585,7 +1580,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
     for i, el in enumerate([el for el in S.elements if el in D.composite_norms]):
         cax = fig.add_axes(frac(left + AW - 3 * 1.6 + i * 1.6 + 0.2, 0.95, 1.2, 0.1))
         bar = plt.colorbar(
-            plt.cm.ScalarMappable(norm=D.composite_norms[el], cmap=CMAP),
+            plt.cm.ScalarMappable(norm=D.composite_norms[el], cmap=COMPOSITE_CMAP),
             cax=cax,
             orientation="horizontal",
         )

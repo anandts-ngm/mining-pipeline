@@ -70,7 +70,7 @@ def test_public_measured_maps_project_only_selected_quantity(
     centre = float(np.median([2.0, 0.0, 9.0]))  # the measured cells written below
     assert style.color_scale.center == pytest.approx(centre)
     assert style.maximum - centre == pytest.approx(centre - style.minimum)
-    assert style.color_scale.palette == "diverging"
+    assert style.color_scale.palette == "signed_geophysics"
     assert style.color_scale.normalization == "centred"
     directory = magnetic_maps.map_directory(tmp_path, "test")
     scope = "ground" if ground else "airborne"

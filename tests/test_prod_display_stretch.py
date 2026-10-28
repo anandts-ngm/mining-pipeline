@@ -50,7 +50,7 @@ def test_vector_and_raster_styles_share_the_stretch():
         geometry=[Point(float(index), 0.0) for index in range(len(values))],
         crs=f"EPSG:{EPSG}",
     )
-    document = qgis_project.value_style(frame, "residual_nt", role="signed")
+    document = qgis_project.value_style(frame, "residual_nt", quantity="residual_nt")
     ranges = ET.fromstring(document.split("\n", 1)[-1]).findall(".//range")
     low, high = color_ramps.stretch_limits(values, "signed")
     assert float(ranges[0].get("lower", "nan")) == pytest.approx(low)
@@ -197,7 +197,7 @@ def test_campaign_magnitudes_take_the_magnitude_ramp():
         assert magnetics._grid_role(Path(name)) == role, name
 
 
-def test_voxel_percentile_classes_follow_the_magnitude_ramp(tmp_path):
+def test_voxel_percentile_classes_follow_the_susceptibility_ramp(tmp_path):
     import geopandas as gpd
     from shapely.geometry import Point
 
@@ -220,9 +220,12 @@ def test_voxel_percentile_classes_follow_the_magnitude_ramp(tmp_path):
 
     colours = [rule.color for rule in style.color_rules]
     expected = [
-        ",".join(str(round(channel * 255)) for channel in color_ramps.sample("spectral", position))
+        ",".join(
+            str(round(channel * 255)) for channel in color_ramps.sample("susceptibility", position)
+        )
         + ",255"
         for position in (0.0, 0.25, 0.5, 0.75, 1.0)
     ]
     assert colours == expected
-    assert colours[-1] == "254,232,56,255"
+    # inferno's peak colour
+    assert colours[-1] == "252,255,164,255"

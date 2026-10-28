@@ -74,7 +74,10 @@ def test_terrain_project_groups_and_styles_every_product_from_its_contract(tmp_p
     styles = {entry["name"]: entry["scale"] for entry in view["layers"]}
     # Local relief is signed, so zero sits on the diverging ramp's neutral centre.
     relief = styles["ground:lrm_60m"]
-    assert relief["palette"] == "diverging" and relief["minimum"] == -relief["maximum"]
+    assert relief["palette"] == "signed_terrain" and relief["minimum"] == -relief["maximum"]
+    assert relief["palette_name"] == "BrBG"
+    assert styles["ground:elevation"]["palette_name"] == "terrain 0.25-1"
+    assert styles["ground:aspect"]["palette_name"] == "twilight"
     assert styles["ground:aspect"]["normalization"] == "cyclic"
     assert (styles["ground:aspect"]["minimum"], styles["ground:aspect"]["maximum"]) == (0.0, 360.0)
     # The two elevation surfaces share one stretch so they compare directly...

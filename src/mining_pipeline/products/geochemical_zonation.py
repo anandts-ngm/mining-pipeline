@@ -5,9 +5,10 @@ uncertainty, sample values with their censoring states, vectors, drilled and tre
 the intrusion-affinity classes. This module colours them with the shared scientific scheme and
 lays them out; it derives no scientific quantity.
 
-* Concentrations and ratios are drawn on cividis with a logarithmic stretch, the proximity index
-  on coolwarm centred on zero, probabilities and relative kriging variances on cividis over
-  their fixed interval (:mod:`products.color_ramps`).
+* Colours follow the shared standard (:mod:`products.color_ramps`): concentrations and ratios on
+  the geochemistry palette with a logarithmic stretch, normal scores and the proximity index on
+  the signed palette centred on zero, probabilities and relative kriging variances on the
+  magnitude palette over their fixed interval.
 * A measured sample is a filled circle on the map's own colour scale. A bound is a hollow
   triangle pointing the way the true value lies (up: larger, down: smaller); indeterminate and
   absent values are not drawn.

@@ -547,14 +547,12 @@ def _convergence_panel(
 
 
 def _plan_scatter(ax, x, y, values, *, title: str, vmin: float, vmax: float, unit: str):
-    from matplotlib.colors import ListedColormap
-
     scatter = ax.scatter(
         x,
         y,
         c=values,
         s=3,
-        cmap=ListedColormap(color_ramps.lut("diverging", 257) / 255),
+        cmap=color_ramps.colormap("magnetic_anomaly"),
         vmin=vmin,
         vmax=vmax,
         linewidths=0,

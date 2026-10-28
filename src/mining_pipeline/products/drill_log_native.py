@@ -381,7 +381,9 @@ class NativeDrillLogView:
             categories = channel.get("categories") or list(
                 np.unique(np.asarray(mesh.cell_data["value_text"])[statuses == "value"])
             )
-            palette = self.style["categorical_palette"]
+            palette = self.style[
+                "categorical_palette_wide" if len(categories) > 10 else "categorical_palette"
+            ]
             category_colours = {
                 str(category): palette[i % len(palette)] for i, category in enumerate(categories)
             }
