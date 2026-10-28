@@ -27,7 +27,7 @@ from mining_pipeline.products.qgis_project import read_qgz_layers
 from tests.helpers.delivery import scientific_run as scientific_run
 
 
-def test_six_public_commands_and_registered_scientific_capabilities():
+def test_public_commands_and_registered_scientific_capabilities():
     command = get_command(app)
     assert isinstance(command, TyperGroup)
     assert set(command.commands) == {
@@ -37,7 +37,11 @@ def test_six_public_commands_and_registered_scientific_capabilities():
         "run",
         "inspect",
         "export",
+        "satellite",
     }
+    satellite = command.commands["satellite"]
+    assert isinstance(satellite, TyperGroup)
+    assert set(satellite.commands) == {"search", "specs"}
     result = CliRunner().invoke(app, ["list"])
     assert result.exit_code == 0, result.output
     metadata = json.loads(result.output)

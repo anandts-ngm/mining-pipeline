@@ -301,6 +301,29 @@ The review is context: it registers no evidence and adds nothing to targeting.
 The Nergui Undur specifications live in `config/satellite/`, each with an invocation
 file that `--spec` can name directly.
 
+## Finding scenes and writing specifications
+
+The pipeline finds scenes in public catalogues without a login; you download them
+with your own accounts; one command then writes the specifications above.
+
+```powershell
+uv run --no-sync mining-pipeline satellite search --area licence.gpkg --out scene_search --start 2000-01-01 --end 2026-10-28 --sensors ASTER,EMIT,SENTINEL2
+uv run --no-sync mining-pipeline satellite specs --area licence.gpkg --folder downloads --out satellite_specs --project "Example licence" --epsg 32649
+```
+
+`search` writes `Scene_Search.csv`, `Scene_Search.json` and `Download_List.txt`:
+every candidate's acquisition time, cloud cover, share of the area covered and
+download links, best first. `--sensors` takes SENTINEL2, ASTER, ASTER_GED, EMIT,
+ECOSTRESS or a product key such as AST_L1B. ASTER L1B acquired from 2008-04-01 has
+no usable SWIR; prefer earlier scenes for SWIR mapping. LP DAAC links (ASTER, EMIT,
+ECOSTRESS) need a free NASA Earthdata Login and Sentinel-2 links a free Copernicus
+Data Space account; keep the provider file names when saving.
+
+`specs` reads the download folder and writes `satellite.json`,
+`aster_geology.json` and their invocation files, ready for `--spec`, plus a
+`README.txt` listing every declared scene, its notes and every file it did not
+declare, with the reason. Add mapped structures to `aster_geology.json` by hand.
+
 ## Acquisition and validation limits
 
 Provider accounts and authentication are separate from processing specifications.

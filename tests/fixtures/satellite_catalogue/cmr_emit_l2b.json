@@ -1,0 +1,61 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json;charset=utf-8",
+  "cmr-hits": "1",
+  "cmr-request-id": "1d1088c2-9e8b-407b-b0a3-67d42382436f"
+ },
+ "body": {
+  "feed": {
+   "updated": "2026-10-28T10:38:29.689Z",
+   "id": "https://cmr.earthdata.nasa.gov:443/search/granules.json?short_name=EMITL2BMIN&version=001&producer_granule_id%5B%5D=EMIT_L2B_MIN_001_20260406T033155_2609602_016&page_size=10",
+   "title": "ECHO granule metadata",
+   "entry": [
+    {
+     "producer_granule_id": "EMIT_L2B_MIN_001_20260406T033155_2609602_016",
+     "time_start": "2026-04-06T03:31:55.000Z",
+     "cloud_cover": "2",
+     "dataset_id": "EMIT L2B Estimated Mineral Identification and Band Depth and Uncertainty 60 m V001",
+     "title": "EMIT_L2B_MIN_001_20260406T033155_2609602_016",
+     "coordinate_system": "GEODETIC",
+     "day_night_flag": "DAY",
+     "time_end": "2026-04-06T03:32:07.000Z",
+     "id": "G4126819668-LPCLOUD",
+     "polygons": [
+      [
+       "49.0703201 112.5383835 48.313942 112.7288742 48.6429367 114.0352554 49.3993149 113.8447647 49.0703201 112.5383835"
+      ]
+     ],
+     "collection_concept_id": "C2408034484-LPCLOUD",
+     "online_access_flag": true,
+     "links": [
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download EMIT_L2B_MIN_001_20260406T033155_2609602_016.nc",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/EMITL2BMIN.001/EMIT_L2B_MIN_001_20260406T033155_2609602_016/EMIT_L2B_MIN_001_20260406T033155_2609602_016.nc"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download EMIT_L2B_MINUNCERT_001_20260406T033155_2609602_016.nc",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/EMITL2BMIN.001/EMIT_L2B_MIN_001_20260406T033155_2609602_016/EMIT_L2B_MINUNCERT_001_20260406T033155_2609602_016.nc"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/browse#",
+       "title": "Download EMIT_L2B_MIN_001_20260406T033155_2609602_016.png",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-public/EMITL2BMIN.001/EMIT_L2B_MIN_001_20260406T033155_2609602_016/EMIT_L2B_MIN_001_20260406T033155_2609602_016.png"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download EMIT_L2B_MIN_001_20260406T033155_2609602_016.cmr.json",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/EMITL2BMIN.001/EMIT_L2B_MIN_001_20260406T033155_2609602_016/EMIT_L2B_MIN_001_20260406T033155_2609602_016.cmr.json"
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

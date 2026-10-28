@@ -1,0 +1,75 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json;charset=utf-8",
+  "cmr-hits": "2",
+  "cmr-request-id": "50e86021-382d-4298-b04f-df7ce5b0dd63"
+ },
+ "body": {
+  "feed": {
+   "updated": "2026-10-28T10:38:19.054Z",
+   "id": "https://cmr.earthdata.nasa.gov:443/search/granules.json?short_name=ECO_L2G_LSTE&version=003&producer_granule_id%5B%5D=ECOv003_L2G_LSTE_46239_012_20260831T174317_02&producer_granule_id%5B%5D=ECOv003_L2G_LSTE_46239_012_20260831T174317_03&page_size=10",
+   "title": "ECHO granule metadata",
+   "entry": [
+    {
+     "producer_granule_id": "ECOv003_L2G_LSTE_46239_012_20260831T174317_02",
+     "boxes": [
+      "48.441464 110.581449 52.890573 117.303506"
+     ],
+     "time_start": "2026-08-31T17:43:17.079Z",
+     "dataset_id": "ECOSTRESS Gridded Land Surface Temperature and Emissivity Instantaneous L2 Global 70 m V003",
+     "title": "ECOv003_L2G_LSTE_46239_012_20260831T174317_02",
+     "coordinate_system": "CARTESIAN",
+     "day_night_flag": "NIGHT",
+     "time_end": "2026-08-31T17:44:09.048Z",
+     "id": "G4303047474-LPCLOUD",
+     "collection_concept_id": "C3998139648-LPCLOUD",
+     "online_access_flag": true,
+     "links": [
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download ECOv003_L2G_LSTE_46239_012_20260831T174317_02.h5",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2G_LSTE.003/ECOv003_L2G_LSTE_46239_012_20260831T174317_02/ECOv003_L2G_LSTE_46239_012_20260831T174317_02.h5"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download ECOv003_L2G_LSTE_46239_012_20260831T174317_02.cmr.xml (EXTENDED METADATA)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2G_LSTE.003/ECOv003_L2G_LSTE_46239_012_20260831T174317_02/ECOv003_L2G_LSTE_46239_012_20260831T174317_02.cmr.xml"
+      }
+     ]
+    },
+    {
+     "producer_granule_id": "ECOv003_L2G_LSTE_46239_012_20260831T174317_03",
+     "boxes": [
+      "48.441464 110.581449 52.890573 117.303506"
+     ],
+     "time_start": "2026-08-31T17:43:17.079Z",
+     "dataset_id": "ECOSTRESS Gridded Land Surface Temperature and Emissivity Instantaneous L2 Global 70 m V003",
+     "title": "ECOv003_L2G_LSTE_46239_012_20260831T174317_03",
+     "coordinate_system": "CARTESIAN",
+     "day_night_flag": "NIGHT",
+     "time_end": "2026-08-31T17:44:09.048Z",
+     "id": "G4305403442-LPCLOUD",
+     "collection_concept_id": "C3998139648-LPCLOUD",
+     "online_access_flag": true,
+     "links": [
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download ECOv003_L2G_LSTE_46239_012_20260831T174317_03.h5",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2G_LSTE.003/ECOv003_L2G_LSTE_46239_012_20260831T174317_03/ECOv003_L2G_LSTE_46239_012_20260831T174317_03.h5"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download ECOv003_L2G_LSTE_46239_012_20260831T174317_03.cmr.xml (EXTENDED METADATA)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2G_LSTE.003/ECOv003_L2G_LSTE_46239_012_20260831T174317_03/ECOv003_L2G_LSTE_46239_012_20260831T174317_03.cmr.xml"
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

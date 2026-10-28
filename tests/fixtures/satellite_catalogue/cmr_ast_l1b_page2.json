@@ -1,0 +1,55 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json;charset=utf-8",
+  "cmr-hits": "3",
+  "cmr-request-id": "95554fa6-7cf3-4caa-b4fb-e83b75f84d26"
+ },
+ "body": {
+  "feed": {
+   "updated": "2026-10-28T10:38:13.312Z",
+   "id": "https://cmr.earthdata.nasa.gov:443/search/granules.json?short_name=AST_L1B&version=004&bounding_box=113.33%2C49.10%2C113.59%2C49.26&day_night_flag=night&page_size=1",
+   "title": "ECHO granule metadata",
+   "entry": [
+    {
+     "producer_granule_id": "AST_L1B_00404052005141204_20250515154855",
+     "time_start": "2005-04-05T14:12:04.254Z",
+     "cloud_cover": "100",
+     "dataset_id": "ASTER L1B Registered Radiance at the Sensor V004",
+     "title": "AST_L1B_00404052005141204_20250515154855",
+     "coordinate_system": "GEODETIC",
+     "day_night_flag": "NIGHT",
+     "time_end": "2005-04-05T14:12:04.254Z",
+     "id": "G3535871491-LPCLOUD",
+     "polygons": [
+      [
+       "49.4376892 112.6275245 48.888223 112.838371 49.0470323 113.8297181 49.5981093 113.6294088 49.4376892 112.6275245"
+      ]
+     ],
+     "collection_concept_id": "C3306888201-LPCLOUD",
+     "online_access_flag": true,
+     "links": [
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download AST_L1B_00404052005141204_20250515154855.hdf",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/AST_L1B.004/AST_L1B_00404052005141204_20250515154855/AST_L1B_00404052005141204_20250515154855.hdf"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/browse#",
+       "title": "Download AST_L1B_00404052005141204_20250515154855.jpg",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-public/AST_L1B.004/AST_L1B_00404052005141204_20250515154855/AST_L1B_00404052005141204_20250515154855.jpg"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download AST_L1B_00404052005141204_20250515154855.cmr.json",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/AST_L1B.004/AST_L1B_00404052005141204_20250515154855/AST_L1B_00404052005141204_20250515154855.cmr.json"
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

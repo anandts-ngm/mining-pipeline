@@ -1,0 +1,196 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json;charset=utf-8",
+  "cmr-hits": "1",
+  "cmr-request-id": "73ced891-8654-4631-9dd7-62f9d5a705ee"
+ },
+ "body": {
+  "feed": {
+   "updated": "2026-10-28T10:38:24.045Z",
+   "id": "https://cmr.earthdata.nasa.gov:443/search/granules.json?short_name=ECO_L2T_LSTE&version=002&bounding_box=113.33%2C49.10%2C113.59%2C49.26&temporal=2021-06-01T00%3A00%3A00Z%2C2021-06-30T23%3A59%3A59Z&page_size=1",
+   "title": "ECHO granule metadata",
+   "entry": [
+    {
+     "producer_granule_id": "ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01",
+     "boxes": [
+      "48.6301944 112.3579204 49.6444367 113.9040197"
+     ],
+     "time_start": "2021-06-02T07:46:20.603Z",
+     "dataset_id": "ECOSTRESS Tiled Land Surface Temperature and Emissivity Instantaneous L2 Global 70 m V002",
+     "title": "ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01",
+     "coordinate_system": "GEODETIC",
+     "day_night_flag": "DAY",
+     "time_end": "2021-06-02T07:47:12.573Z",
+     "id": "G3452279765-LPCLOUD",
+     "collection_concept_id": "C2076090826-LPCLOUD",
+     "online_access_flag": true,
+     "links": [
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_water.tif",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_water.tif"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_cloud.tif",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_cloud.tif"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_view_zenith.tif",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_view_zenith.tif"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_height.tif",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_height.tif"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_QC.tif",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_QC.tif"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_LST.tif",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_LST.tif"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_LST_err.tif",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_LST_err.tif"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/data#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_EmisWB.tif",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_EmisWB.tif"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_water.jpeg.aux.xml (EXTENDED METADATA)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_water.jpeg.aux.xml"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_cloud.jpeg.aux.xml (EXTENDED METADATA)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_cloud.jpeg.aux.xml"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_view_zenith.jpeg.aux.xml (EXTENDED METADATA)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_view_zenith.jpeg.aux.xml"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_height.jpeg.aux.xml (EXTENDED METADATA)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_height.jpeg.aux.xml"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_QC.jpeg.aux.xml (EXTENDED METADATA)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_QC.jpeg.aux.xml"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_LST.jpeg.aux.xml (EXTENDED METADATA)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_LST.jpeg.aux.xml"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_LST_err.jpeg.aux.xml (EXTENDED METADATA)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_LST_err.jpeg.aux.xml"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_EmisWB.jpeg.aux.xml (EXTENDED METADATA)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_EmisWB.jpeg.aux.xml"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01.json (VIEW RELATED INFORMATION)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01.json"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/metadata#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01.cmr.xml (EXTENDED METADATA)",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01.cmr.xml"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/browse#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01.png",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-public/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01.png"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/browse#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_water.jpeg",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-public/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_water.jpeg"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/browse#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_cloud.jpeg",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-public/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_cloud.jpeg"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/browse#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_view_zenith.jpeg",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-public/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_view_zenith.jpeg"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/browse#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_height.jpeg",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-public/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_height.jpeg"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/browse#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_QC.jpeg",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-public/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_QC.jpeg"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/browse#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_LST.jpeg",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-public/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_LST.jpeg"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/browse#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_LST_err.jpeg",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-public/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_LST_err.jpeg"
+      },
+      {
+       "rel": "http://esipfed.org/ns/fedsearch/1.1/browse#",
+       "title": "Download ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_EmisWB.jpeg",
+       "hreflang": "en-US",
+       "href": "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-public/ECO_L2T_LSTE.002/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01/ECOv002_L2T_LSTE_16477_007_49UFQ_20210602T074620_0712_01_EmisWB.jpeg"
+      }
+     ]
+    }
+   ]
+  }
+ }
+}
