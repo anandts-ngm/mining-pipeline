@@ -60,6 +60,11 @@ INDEX_BANDS = {
     "SWIR_AlOH_Proxy": ("5", "6", "7"),
     "SWIR_Argillic_Proxy": ("4", "5", "6"),
     "SWIR_MgOH_Carbonate_Proxy": ("7", "8", "9"),
+    # Ninomiya (2003) mineral indices: alunite 2.17 um, kaolinite 2.165/2.205 um doublet and calcite
+    # 2.33 um, each a product of two band ratios so one broad band cannot carry it alone.
+    "SWIR_Alunite_Index": ("5", "7", "8"),
+    "SWIR_Kaolinite_Index": ("4", "5", "6", "8"),
+    "SWIR_Calcite_Index": ("6", "8", "9"),
     "TIR_Quartz_Index": ("10", "11", "12"),
     "TIR_Carbonate_Index": ("13", "14"),
     "TIR_Mafic_Index": ("12", "13", "14"),
@@ -217,6 +222,21 @@ def spectral_indices(bands, *, array_module=np, telescopes=("VNIR", "SWIR", "TIR
         "SWIR_MgOH_Carbonate_Proxy": lambda: (
             quotient(b["7"] + b["9"], 2 * b["8"]),
             "(R7+R9)/(2*R8)",
+            "SWIR",
+        ),
+        "SWIR_Alunite_Index": lambda: (
+            quotient(b["7"] * b["7"], b["5"] * b["8"]),
+            "(R7/R5)*(R7/R8)",
+            "SWIR",
+        ),
+        "SWIR_Kaolinite_Index": lambda: (
+            quotient(b["4"] * b["8"], b["5"] * b["6"]),
+            "(R4/R5)*(R8/R6)",
+            "SWIR",
+        ),
+        "SWIR_Calcite_Index": lambda: (
+            quotient(b["6"] * b["9"], b["8"] * b["8"]),
+            "(R6/R8)*(R9/R8)",
             "SWIR",
         ),
         "TIR_Quartz_Index": lambda: (

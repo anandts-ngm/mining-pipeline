@@ -72,6 +72,25 @@ def test_spectral_absorption_and_tir_curvature_are_not_raw_dn_ratios():
     np.testing.assert_allclose(indices["TIR_Quartz_Index"][0], 4)
 
 
+def test_ninomiya_indices_rise_on_their_own_absorption():
+    flat = {str(i): np.full((1, 1), 0.4) for i in range(1, 15)}
+    flat["3N"] = flat["3"]
+    names = ("SWIR_Alunite_Index", "SWIR_Kaolinite_Index", "SWIR_Calcite_Index")
+    baseline = aster_spectral.spectral_indices(flat, products=names)
+    # A flat spectrum gives 1 for every index.
+    assert all(baseline[name][0][0, 0] == pytest.approx(1.0) for name in names)
+    # Alunite absorbs at 2.17 um (band 5), kaolinite at 2.165/2.205 um (bands 5 and 6) and
+    # calcite at 2.33 um (band 8); each index rises on its own absorption.
+    for name, absorbing in (
+        ("SWIR_Alunite_Index", ("5",)),
+        ("SWIR_Kaolinite_Index", ("5", "6")),
+        ("SWIR_Calcite_Index", ("8",)),
+    ):
+        dipped = dict(flat, **{band: np.full((1, 1), 0.3) for band in absorbing})
+        value = aster_spectral.spectral_indices(dipped, products=(name,))[name][0][0, 0]
+        assert value > 1.2, name
+
+
 def test_support_adapter_preserves_method_outputs_and_detects_stale_cache(
     tmp_path: Path, monkeypatch
 ) -> None:

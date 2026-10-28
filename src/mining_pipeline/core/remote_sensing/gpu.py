@@ -208,6 +208,9 @@ def compute_spectral_indices(
         "SWIR_AlOH_Proxy",
         "SWIR_Argillic_Proxy",
         "SWIR_MgOH_Carbonate_Proxy",
+        "SWIR_Alunite_Index",
+        "SWIR_Kaolinite_Index",
+        "SWIR_Calcite_Index",
     )
     return {name: output[name] for name in order if name in output}, identity
 
