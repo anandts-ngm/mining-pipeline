@@ -45,7 +45,7 @@ def write_project(summary: dict, output: Path, *, title: str, epsg: int, extent)
         layers.append(
             qgis_project.QgzLayer(
                 name=f"{label}: groups anomalous",
-                source=Path(record["path"]).relative_to(output).as_posix(),
+                source=record["path"],
                 geometry="Raster",
                 provider="gdal",
                 epsg=epsg,
@@ -148,7 +148,7 @@ def write_project(summary: dict, output: Path, *, title: str, epsg: int, extent)
         layers.append(
             qgis_project.QgzLayer(
                 name=record["label"],
-                source=Path(record["path"]).relative_to(output).as_posix(),
+                source=record["path"],
                 geometry="Raster",
                 provider="gdal",
                 epsg=epsg,

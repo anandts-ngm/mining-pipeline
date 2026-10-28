@@ -386,7 +386,7 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         "execute",
         ("satellite_run", "geology_run"),
         True,
-        required_outputs=("Mineral_Systems.json",),
+        required_outputs=("Mineral_Systems.json", "package/*_Mineral_Systems.pdf"),
     ),
     ScientificOperation(
         "remote-sensing.review",

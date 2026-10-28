@@ -3,8 +3,9 @@ epithermal, skarn, VMS, iron formation and greisen systems, and quartz veins, ar
 
 The workflow only orchestrates: the indicators of sealed ``remote-sensing.process`` and ASTER
 ``interpretation.geological-mapping`` runs are mapped by ``core.remote_sensing.mineral_systems``
-against a declared library (``config/methodology/mineral_systems.json``) and drawn by
-``products.mineral_systems``.
+against a declared library (``config/methodology/mineral_systems.json``), drawn as a QGIS project
+by ``products.mineral_systems`` and as a package of A4 sheets, one PNG each and one PDF, by
+``products.mineral_systems_sheets``.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ def execute(
     from mining_pipeline.core.remote_sensing import mineral_systems as core
     from mining_pipeline.core.spatial.vector_io import read_boundary, to_target_crs
     from mining_pipeline.products.mineral_systems import write_project
+    from mining_pipeline.products.mineral_systems_sheets import write_sheets
 
     if satellite_run is None and geology_run is None:
         raise ValueError("interpretation.mineral-systems needs a satellite_run or a geology_run")
@@ -61,6 +63,20 @@ def execute(
         epsg=spec.epsg,
         extent=area.total_bounds,
     )
+    sheets = write_sheets(
+        summary,
+        output,
+        area=area,
+        terrain=_resolve(spec.terrain, base) if spec.terrain else None,
+        structures=[
+            (item.description, list(read_vector(item.path, item.layer).geometry.dropna()))
+            for item in spec.structures
+        ],
+        details=[
+            (item.name, read_vector(item.path, item.layer).geometry.union_all())
+            for item in spec.detail_areas
+        ],
+    )
     return {
         "systems": {
             name: {
@@ -74,15 +90,23 @@ def execute(
         "indicators_not_found": len(summary["indicators_not_found"]),
         "silica_trends": summary["silica_trends"],
         "project": project.name,
+        "package": f"{sheets['folder']}/{sheets['pdf']}",
+        "sheets": len(sheets["pages"]),
         "qualification": summary["qualification"],
     }
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """The files the specification names: the area, the library and any mapped structures."""
+    """The files the specification names: the area, the library, any mapped structures, the
+    terrain and the detail areas."""
 
-    found = [_resolve(spec[key], base) for key in ("boundary", "library") if spec.get(key)]
+    found = [
+        _resolve(spec[key], base) for key in ("boundary", "library", "terrain") if spec.get(key)
+    ]
     found += [
-        _resolve(item["path"], base) for item in spec.get("structures", []) if item.get("path")
+        _resolve(item["path"], base)
+        for key in ("structures", "detail_areas")
+        for item in spec.get(key, [])
+        if item.get("path")
     ]
     return [path for path in dict.fromkeys(found) if path.exists()]

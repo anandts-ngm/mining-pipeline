@@ -140,3 +140,62 @@ def test_the_porphyry_block_the_silica_strip_and_the_ranking_are_found(tmp_path)
     assert (out / "systems" / "porphyry.tif").is_file() and (
         out / "groups" / "silica.tif"
     ).is_file()
+
+
+def test_the_package_draws_every_sheet_into_one_pdf(tmp_path):
+    from PIL import Image
+    from pypdf import PdfReader
+    from shapely.geometry import LineString
+
+    from mining_pipeline.products import map_sheets
+    from mining_pipeline.products.mineral_systems_sheets import write_sheets
+
+    area = gpd.GeoDataFrame(geometry=[box(X0, Y1 - SIZE * CELL, X0 + SIZE * CELL, Y1)], crs=EPSG)  # ty: ignore[no-matching-overload]
+    out = tmp_path / "out"
+    summary = ms.map_mineral_systems(
+        _spec(systems=["porphyry", "greisen", "quartz_veins"]),
+        ms.load_library(LIBRARY),
+        area,
+        _scene(tmp_path),
+        out,
+        read_vector=None,
+    )
+    terrain = tmp_path / "terrain.tif"
+    rows, columns = np.mgrid[0:SIZE, 0:SIZE]
+    write_raster(
+        terrain,
+        (1500.0 + 2.0 * columns + 20.0 * np.sin(rows / 8.0)).astype("float32"),
+        crs=EPSG,
+        transform=from_origin(X0, Y1, CELL, CELL),
+        nodata=np.nan,
+    )
+    vein = LineString([(X0 + 40 * CELL, Y1 - 71.5 * CELL), (X0 + 80 * CELL, Y1 - 71.5 * CELL)])
+    block = box(X0 + 15 * CELL, Y1 - 40 * CELL, X0 + 40 * CELL, Y1 - 15 * CELL)
+    sheets = write_sheets(
+        summary,
+        out,
+        area=area,
+        terrain=terrain,
+        structures=[("Mapped quartz vein", [vein])],
+        details=[("Porphyry block", block)],
+    )
+    names = [page.split("_", 2)[2].removesuffix(".png") for page in sheets["pages"]]
+    assert names == [
+        "Summary",
+        "Ranking",
+        "System_porphyry",
+        "System_greisen",
+        "System_quartz_veins",
+        "Silica",
+        "Groups",
+        "Detail_Porphyry_block",
+        "Zones",
+    ]
+    folder = out / sheets["folder"]
+    assert len(PdfReader(folder / sheets["pdf"]).pages) == len(sheets["pages"])
+    width, height = map_sheets.SHEET_SIZE_IN
+    with Image.open(folder / sheets["pages"][1]) as image:
+        assert image.size == (
+            round(width * map_sheets.SHEET_DPI),
+            round(height * map_sheets.SHEET_DPI),
+        )

@@ -99,6 +99,14 @@ class Structure(Contract):
     description: str = Field(min_length=1)
 
 
+class DetailArea(Contract):
+    """A named area the package draws closer, such as a drill area."""
+
+    name: str = Field(min_length=1)
+    path: str
+    layer: str | None = None
+
+
 class SilicaTrend(Contract):
     minimum_length_m: float = Field(default=300.0, gt=0)
     minimum_elongation: float = Field(default=3.0, gt=1)
@@ -119,6 +127,10 @@ class MineralSystemsSpec(Contract):
     minimum_valid_pixels: int = Field(default=100, ge=1)
     structures: list[Structure] = Field(default_factory=list)
     silica_trend: SilicaTrend = Field(default_factory=SilicaTrend)
+    #: The package's sheets only: the terrain whose hillshade lies under the maps, and the areas
+    #: drawn closer. Neither enters the mapping.
+    terrain: str | None = None
+    detail_areas: list[DetailArea] = Field(default_factory=list)
 
 
 def load_library(path: Path) -> Library:
@@ -836,6 +848,7 @@ def map_mineral_systems(
             "cells_in_area": int(grid.inside.sum()),
         },
         "percentile": spec.percentile,
+        "minimum_polygon_area_m2": spec.minimum_polygon_area_m2,
         "library": {
             "version": library.version,
             "basis": library.basis,
@@ -879,8 +892,13 @@ def map_mineral_systems(
             "assemblage is best expressed, never that a deposit exists. Thermal pixels of 70-100 m "
             "resolve silicified zones and vein swarms, not single narrow veins."
         ),
+        # Relative to the output folder: the run is written to a staging folder and then moved.
         "rasters": [
-            {k: (str(v) if isinstance(v, Path) else v) for k, v in r.items()} for r in rasters
+            {
+                k: (v.relative_to(output).as_posix() if isinstance(v, Path) else v)
+                for k, v in r.items()
+            }
+            for r in rasters
         ],
         "package": package.name,
     }
