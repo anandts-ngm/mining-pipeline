@@ -463,15 +463,11 @@ def _detail_sheet(c: _Context, name: str, geometry):
         frameon=False,
     )  # fmt: skip
     inside = zones[zones.intersects(geometry)] if zones is not None else None
+    # Counts first and the zones last: the zone list is the part the zone table repeats, so it is
+    # the part to lose when the column runs out.
     notes = []
     if inside is not None and len(inside):
         notes.append(f"Ranked zones within {name}: {len(inside)}.")
-        notes += [
-            f"{row['zone_id']} ({row['area_ha']:.1f} ha): {row['ranking']}."
-            for row in inside.sort_values("most_like_share", ascending=False)
-            .head(12)
-            .to_dict("records")
-        ]
     for system in c.summary["systems"]:
         candidates = c.layers.get(f"{system}_candidates")
         if candidates is None:
@@ -493,6 +489,13 @@ def _detail_sheet(c: _Context, name: str, geometry):
                 )
                 + "."
             )
+    if inside is not None and len(inside):
+        notes += [
+            f"{row['zone_id']} ({row['area_ha']:.1f} ha): {row['ranking']}."
+            for row in inside.sort_values("most_like_share", ascending=False)
+            .head(12)
+            .to_dict("records")
+        ]
     if not notes:
         notes.append(f"{name} holds none of the area's ranked zones or candidate areas.")
     map_sheets.wrapped(figure, notes, x=0.63, y=0.55, width=72, bottom=0.07, size=6.8)
