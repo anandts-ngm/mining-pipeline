@@ -258,6 +258,51 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
         _invocation(work, "drilling.package", document, cfg, register)
 
 
+def test_an_ip_package_binds_every_run_it_draws_and_refuses_unread_settings(project, monkeypatch):
+    from mining_pipeline.engine.workflows import ip_package
+
+    cfg, register, work = project
+    runs = []
+    for line in ("L1", "L2"):
+        run = work / f"ip-{line}"
+        (run / "inversion" / "IP_2D").mkdir(parents=True)
+        (run / "inversion" / "IP_2D" / "IP_Collection.json").write_text("{}")
+        runs.append(run)
+    boundary = work / "licence.gpkg"
+    boundary.write_bytes(b"licence")
+    native = work / "ip_package.json"
+    native.write_text(json.dumps({"project": "P", "epsg": 32649, "boundary": boundary.name}))
+    calls = {}
+
+    def execute(spec, output, *, ip_runs):
+        calls.update(ip_runs=ip_runs)
+        (output / "package").mkdir(parents=True, exist_ok=True)
+        (output / "package" / "P_IP_Package.pdf").write_bytes(b"pdf")
+        (output / "IP_Package_Facts.json").write_text("{}")
+        return {"lines": []}
+
+    monkeypatch.setattr(ip_package, "execute", execute)
+    document = {"source_spec": native.name, "inputs": {"ip_runs": [str(run) for run in runs]}}
+    operation = _invocation(work, "ip.package", document, cfg, register)
+    bound = {item.path.resolve() for item in operation.input_candidates()}
+    assert {
+        boundary.resolve(),
+        *((run / "inversion" / "IP_2D" / "IP_Collection.json").resolve() for run in runs),
+    } <= bound
+    result = operation.run(_context(cfg, register, operation))
+    assert calls == {"ip_runs": runs}
+    report = operation.qaqc(_context(cfg, register, operation))
+    assert {item.decision for item in report.items} == {Decision.PASS}
+    assert result.facts["result"] == {"lines": []}
+    with pytest.raises(ValueError, match="settings belong in the native source_spec"):
+        _invocation(
+            work, "ip.package", {**document, "parameters": {"dpi": 100}}, cfg, register
+        ).run(_context(cfg, register, operation))
+    native.write_text(json.dumps({"project": "P", "epsg": 32649, "lines": ["L1"]}))
+    with pytest.raises(ValueError, match="no consumer reads"):
+        _invocation(work, "ip.package", document, cfg, register)
+
+
 def test_mineral_systems_bind_their_runs_and_refuse_unread_settings(project, monkeypatch):
     from mining_pipeline.engine.workflows import mineral_systems
 

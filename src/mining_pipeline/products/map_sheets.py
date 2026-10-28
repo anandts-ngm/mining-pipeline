@@ -25,14 +25,20 @@ __all__ = [
     "SHEET_SIZE_IN",
     "draw_outline",
     "exterior",
+    "footer",
     "format_value",
+    "frame_hillshade",
     "graticule",
     "hillshade",
+    "new_sheet",
     "north_arrow",
     "plain_log_ticks",
     "raster_to_frame",
     "ramp_bar",
     "scale_bar",
+    "shortened",
+    "table",
+    "titles",
     "wrapped",
 ]
 
@@ -42,6 +48,63 @@ SHEET_DPI = 200
 BOUNDARY_COLOUR = "#bf0d0d"
 #: The map panel's background where a grid has no value, as on the PDF map sheets.
 BACKGROUND = "#f7f7f7"
+#: Terrain is resampled to this many pixels across a sheet's frame for its hillshade.
+TERRAIN_PIXELS = 1200
+
+
+def new_sheet():
+    """An empty A4 landscape sheet, drawn off-screen."""
+
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    figure = Figure(figsize=SHEET_SIZE_IN, dpi=SHEET_DPI, facecolor="white")
+    FigureCanvasAgg(figure)
+    return figure
+
+
+def titles(figure, project: str, title: str) -> None:
+    figure.text(0.04, 0.955, project, fontsize=14, fontweight="bold", va="top")
+    figure.text(0.04, 0.915, title, fontsize=11.5, va="top", color="#222222")
+
+
+def footer(figure, text: str) -> None:
+    figure.text(0.04, 0.025, text, fontsize=7, color="#333333")
+
+
+def frame_hillshade(terrain: Path, frame, epsg: int, *, pixels: int = TERRAIN_PIXELS):
+    """The hillshade of ``terrain`` over ``frame`` (west, east, south, north) in ``epsg``, north
+    row first, or ``None`` where the terrain holds no value in the frame."""
+
+    from types import SimpleNamespace
+
+    bounds = SimpleNamespace(xmin=frame[0], ymin=frame[2], xmax=frame[1], ymax=frame[3])
+    stack, cell = raster_to_frame(terrain, bounds, epsg, bands=[1], pixels=pixels)
+    elevation = stack[0]
+    return hillshade(elevation, cell) if np.isfinite(elevation).any() else None
+
+
+def table(figure, rows, *, x: float, y: float, widths, size: float, bold_first: bool = True):
+    """A table set as text from figure position ``x``, ``y`` down: the first row is the header,
+    every value cut to its column's width (``widths`` in figure fractions). Returns the ``y``
+    below the last row."""
+
+    line = size * 1.45 / (SHEET_SIZE_IN[1] * 72)
+    for index, row in enumerate(rows):
+        left = x
+        for value, width in zip(row, widths, strict=True):
+            chars = max(3, int(width * SHEET_SIZE_IN[0] * 72 / (size * 0.55)))
+            figure.text(
+                left, y, shortened(str(value), chars), fontsize=size, va="top",
+                fontweight="bold" if index == 0 and bold_first else "normal",
+            )  # fmt: skip
+            left += width
+        y -= line * (1.4 if index == 0 and bold_first else 1.0)
+    return y
+
+
+def shortened(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: max(1, limit - 3)].rstrip() + "..."
 
 
 def exterior(geometry):

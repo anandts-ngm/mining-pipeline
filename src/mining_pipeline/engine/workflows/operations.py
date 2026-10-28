@@ -205,9 +205,13 @@ _NATIVE_SPEC_KEYS["magnetics.package"] = frozenset(
         "detail_margin_m",
     }
 )
+_NATIVE_SPEC_KEYS["ip.package"] = frozenset(
+    {"project", "epsg", "boundary", "terrain", "detail_areas"}
+)
 
-#: Inputs that name a completed delivery folder. Inside the runs root they must resolve to a
-#: completed sealed phase whose seal still verifies; elsewhere they are external deliveries.
+#: Inputs that name a completed delivery folder, or a list of them. Inside the runs root, or
+#: inside the run folder of another work root, each must resolve to a completed sealed phase whose
+#: seal still verifies; elsewhere they are external deliveries.
 _RUN_FOLDER_INPUTS = frozenset(
     {
         "previous_delivery",
@@ -219,6 +223,7 @@ _RUN_FOLDER_INPUTS = frozenset(
         "terrain_run",
         "satellite_run",
         "geology_run",
+        "ip_runs",
     }
 )
 #: remote-sensing.review: run-folder input, section heading, and the QGIS project it contributes.
@@ -338,8 +343,38 @@ def _result_facts(identifier, result, output):
     )
 
 
+def _own_runs_root(path: Path) -> Path | None:
+    """The runs root of the run folder ``path`` lies in, when that is not the configured one.
+
+    A run of another work root is laid out like one of this project's: ``<runs root>/<run
+    id>/run_manifest.json`` beside ``phases/``. Only the run folder itself or a path under its
+    ``phases`` counts, so a copied delivery that happens to carry a manifest is not taken for a
+    run.
+    """
+
+    from mining_pipeline.core.datasets.run_records import validate_run_id
+
+    for folder in (path, *path.parents):
+        if not (folder / "run_manifest.json").is_file():
+            continue
+        inside = path.relative_to(folder).parts
+        try:
+            validate_run_id(folder.name)
+        except ValueError:
+            return None
+        if not (folder / "phases").is_dir() or (inside and inside[0] != "phases"):
+            return None
+        return folder.parent
+    return None
+
+
 def _sealed_run_folder(value, runs_root: Path, parent: Path) -> tuple[Path, dict | None]:
-    """Resolve a delivery input; one inside the runs root must be a verified sealed phase."""
+    """Resolve a delivery input to a verified sealed phase.
+
+    A folder inside the configured runs root, or inside the run folder of another work root, must
+    be a completed sealed phase whose seal still verifies against its own run manifest. Any other
+    folder is an external delivery and carries no run record.
+    """
 
     from mining_pipeline.core.datasets.run_records import validate_run_id
     from mining_pipeline.engine.storage.run_manifest import load_run_manifest
@@ -356,7 +391,10 @@ def _sealed_run_folder(value, runs_root: Path, parent: Path) -> tuple[Path, dict
             path = (runs_root / run_id).resolve()
     root = runs_root.resolve()
     if not path.is_relative_to(root):
-        return path, None
+        own = _own_runs_root(path)
+        if own is None:
+            return path, None
+        runs_root, root = own, own.resolve()
     parts = path.relative_to(root).parts
     if not parts:
         raise ValueError("a run-folder input must name one run, not the runs root")
@@ -384,6 +422,7 @@ def _sealed_run_folder(value, runs_root: Path, parent: Path) -> tuple[Path, dict
             raise ValueError(f"run-folder input does not exist in its sealed phase: {path}")
     return path, {
         "run_id": layout.run_id,
+        "runs_root": root.as_posix(),
         "phase_id": phase.phase_id,
         "workflow": (manifest.workflow or {}).get("id"),
         "manifest_sha256": sha256_file(layout.manifest_path),
@@ -536,17 +575,26 @@ class OperationPhase(Phase):
         self._written: tuple[Path, ...] = ()
         self._cloned: dict[Path, tuple[int, int]] = {}
         self._result_facts: object = None
-        self.sealed_run_inputs: dict[str, dict] = {}
+        self.sealed_run_inputs: dict[str, dict | list[dict | None]] = {}
 
     def bind_context(self, config, register):
         self.config, self.register = config, register
         identifier = self.operation.id
         for key in sorted(_RUN_FOLDER_INPUTS & set(self.inputs)):
-            if self.inputs[key] is None:
+            value = self.inputs[key]
+            if value is None:
                 continue
-            path, record = _sealed_run_folder(
-                self.inputs[key], config.runs_root, self.spec_path.parent
-            )
+            if isinstance(value, list | tuple):
+                resolved = [
+                    _sealed_run_folder(item, config.runs_root, self.spec_path.parent)
+                    for item in value
+                ]
+                self.inputs[key] = [str(path) for path, _ in resolved]
+                if any(record is not None for _, record in resolved):
+                    # One record per folder, in the order given; an external delivery's is null.
+                    self.sealed_run_inputs[key] = [record for _, record in resolved]
+                continue
+            path, record = _sealed_run_folder(value, config.runs_root, self.spec_path.parent)
             self.inputs[key] = str(path)
             if record is not None:
                 self.sealed_run_inputs[key] = record
@@ -627,6 +675,7 @@ class OperationPhase(Phase):
             "interpretation.geochemical-zonation",
             "interpretation.mineral-systems",
             "magnetics.package",
+            "ip.package",
         }:
             return _module(self.operation.module).source_paths(spec, native_path.parent)
         if identifier == "interpretation.body-inventory":
@@ -1113,6 +1162,10 @@ def _execute(operation, ctx, output):
             compare_run=operation.path("compare_run", optional=True),
             **params,
         )
+    if identifier == "ip.package":
+        if params:
+            raise ValueError("IP package settings belong in the native source_spec")
+        return function(operation.source_spec, output, ip_runs=operation.paths("ip_runs"))
     if identifier in {"interpretation.geological-mapping", "interpretation.body-inventory"}:
         return function(operation.source_spec, output, **params)
     if identifier == "interpretation.geochemical-zonation":

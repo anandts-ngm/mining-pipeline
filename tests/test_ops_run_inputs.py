@@ -55,6 +55,67 @@ def test_run_id_resolves_to_the_sealed_phase_and_is_recorded(project):
     assert record["workflow"] == "terrain.process"
 
 
+def test_a_run_of_another_work_root_is_verified_against_its_own_manifest(project):
+    import shutil
+
+    cfg, register, work = project
+    layout = _sealed_terrain_run(cfg, work)
+    # The same sealed run, kept under a runs root this project does not use.
+    other = RunLayout(work / "other-work-root" / "runs", layout.run_id)
+    shutil.copytree(layout.run_dir, other.run_dir)
+    folder = other.sealed_phase("02") / "scientific"
+
+    operation = _bound(cfg, register, work, str(folder))
+    record = operation.sealed_run_inputs["terrain_run"]
+    assert record["runs_root"] == other.runs_root.resolve().as_posix()
+    assert record["run_id"] == layout.run_id and record["phase_id"] == "02"
+    assert operation.path("terrain_run") == folder.resolve()
+
+    # A folder that only holds a manifest beside its files is a delivery, not a run.
+    delivery = work / "delivery"
+    shutil.copytree(folder, delivery)
+    (delivery / "run_manifest.json").write_text("{}")
+    assert "terrain_run" not in _bound(cfg, register, work, str(delivery)).sealed_run_inputs
+
+    product = next(folder.rglob("*.tif"))
+    product.write_bytes(product.read_bytes() + b"changed")
+    with pytest.raises(RunStorageError, match="changed"):
+        _bound(cfg, register, work, str(folder))
+
+
+def test_a_list_of_run_folders_binds_one_record_per_folder(project):
+    cfg, register, work = project
+    first = _sealed_terrain_run(cfg, work, "sealed-terrain-a")
+    second = _sealed_terrain_run(cfg, work, "sealed-terrain-b")
+    external = work / "external-delivery"
+    external.mkdir()
+    path = work / "consumer.json"
+    path.write_text(
+        json.dumps(
+            {
+                "source_spec": "ip_package.json",
+                "inputs": {"ip_runs": [first.run_id, str(external), second.run_id]},
+            }
+        )
+    )
+    (work / "ip_package.json").write_text(json.dumps({"project": "P", "epsg": 32649}))
+    operation = resolve_operation("ip.package", path)
+    operation.bind_context(cfg, register)
+
+    records = operation.sealed_run_inputs["ip_runs"]
+    assert isinstance(records, list)
+    assert [record and record["run_id"] for record in records] == [
+        first.run_id,
+        None,
+        second.run_id,
+    ]
+    assert operation.paths("ip_runs") == [
+        (first.sealed_phase("02") / "scientific").resolve(),
+        external.resolve(),
+        (second.sealed_phase("02") / "scientific").resolve(),
+    ]
+
+
 def test_tampered_or_unsealed_run_folders_are_rejected(project):
     cfg, register, work = project
     layout = _sealed_terrain_run(cfg, work)
