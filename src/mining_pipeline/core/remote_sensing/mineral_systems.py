@@ -607,10 +607,12 @@ def assemblage_ranking(
     """For each zone where any deposit system reaches its minimum groups, how much of each
     system's assemblage is present, best match first.
 
-    A system's share is the fraction of its declared groups present in the zone; a group no
-    sensor observed there counts as not shown, so a system cannot rank first because its
-    distinguishing groups went unseen. Ties go to the system matching more groups, the more
-    specific assemblage. Quartz veins are a feature, not a deposit model, and are not ranked. The ranking
+    A system's share is the overlap (Jaccard similarity) of the groups present in the zone with
+    the system's declared assemblage: the groups both hold over the groups either holds. A group
+    the zone shows that the system does not predict lowers it, so a small assemblage cannot win a
+    zone that shows more than it explains; a declared group the zone does not show lowers it too,
+    and a group no sensor observed there counts as not shown, so a system cannot rank first
+    because its distinguishing groups went unseen. Ties go to the system matching more groups. Quartz veins are a feature, not a deposit model, and are not ranked. The ranking
     is a similarity of surface assemblages, not a classification: the groups overlap between
     systems (sericite in porphyry, epithermal, VMS and greisen; silica in several).
     """
@@ -632,13 +634,20 @@ def assemblage_ranking(
         cells = components == k
         if cells.sum() < minimum_cells:
             continue
+        shown = {
+            g
+            for name in ranked
+            for g in library.systems[name].groups
+            if maps[g].observed[cells].any() and present_in(maps[g], cells)
+        }
         scores = []
         for name in ranked:
             groups = library.systems[name].groups
             observed = [g for g in groups if maps[g].observed[cells].any()]
-            present = [g for g in observed if present_in(maps[g], cells)]
+            present = [g for g in groups if g in shown]
             if observed:
-                scores.append((len(present) / len(groups), len(present), name, present, observed))
+                share = len(present) / len(shown | set(groups))
+                scores.append((share, len(present), name, present, observed))
         if not scores:
             continue
         scores.sort(key=lambda item: (-item[0], -item[1], item[2]))

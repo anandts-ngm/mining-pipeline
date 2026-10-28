@@ -8,13 +8,29 @@
       "id": "S2_L2A_20250901",
       "sensor": "SENTINEL2",
       "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.2 Sentinel-2/01. Raw Data Collection/2025/Whole Area/Source Imagery/S2A_MSIL2A_20250901T033151_N0511_R018_T49UFQ_20250901T061016.SAFE.zip",
-      "resolution_m": 20
+      "resolution_m": 20,
+      "products": [
+        "NaturalRGB",
+        "UsablePixelMask",
+        "IronOxideIndex_B04B02",
+        "ClaySWIRIndex_B11B12",
+        "FerricIndex_B11B08",
+        "FerrousIndex_B12B08"
+      ]
     },
     {
       "id": "S2_L2A_20251011",
       "sensor": "SENTINEL2",
       "source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/2. Remote Sensing/2.1 Satellite Imagery/2.1.2 Sentinel-2/01. Raw Data Collection/2025/Whole Area/Source Imagery/S2A_MSIL2A_20251011T033201_N0511_R018_T49UFQ_20251011T061319.SAFE.zip",
-      "resolution_m": 20
+      "resolution_m": 20,
+      "products": [
+        "NaturalRGB",
+        "UsablePixelMask",
+        "IronOxideIndex_B04B02",
+        "ClaySWIRIndex_B11B12",
+        "FerricIndex_B11B08",
+        "FerrousIndex_B12B08"
+      ]
     },
     {
       "id": "EMIT_L2A_20260406",

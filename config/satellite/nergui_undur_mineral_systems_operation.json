@@ -1,0 +1,7 @@
+{
+  "source_spec": "nergui_undur_mineral_systems.json",
+  "inputs": {
+    "satellite_run": "nergui-satellite-std-20261028-r2",
+    "geology_run": "nergui-aster-geology-std-20261028"
+  }
+}

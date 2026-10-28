@@ -1,0 +1,21 @@
+{
+  "project": "Nergui Undur licence",
+  "epsg": 32649,
+  "boundary": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.2 Master GIS & Data Coverage/01. Working Master GIS/Project GIS Workspace/Sant pipeline input package/01_Boundary/01_Nergui_Undur_License/Nergui_undur.shp",
+  "library": "../methodology/mineral_systems.json",
+  "resolution_m": 30,
+  "percentile": 95,
+  "minimum_polygon_area_m2": 20000,
+  "structures": [
+    {
+      "path": "C:/MINING_PIPELINE_WORK/nergui_undur/satellite_geology_20261015/mapped_structures.gpkg",
+      "layer": "mapped_faults",
+      "description": "Mapped fault (Heseg Uul 1983 sheet, digitised master)"
+    },
+    {
+      "path": "C:/MINING_PIPELINE_WORK/nergui_undur/satellite_geology_20261015/mapped_structures.gpkg",
+      "layer": "mapped_quartz_veins",
+      "description": "Mapped quartz vein or stockwork (Heseg Uul 1983 sheet, digitised master)"
+    }
+  ]
+}

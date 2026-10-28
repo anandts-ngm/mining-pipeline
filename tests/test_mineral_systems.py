@@ -128,8 +128,9 @@ def test_the_porphyry_block_the_silica_strip_and_the_ranking_are_found(tmp_path)
     assert trends.length_m.iloc[0] == pytest.approx(40 * CELL, rel=0.1)
     # The ranking calls the block's assemblage most like porphyry and keeps it a ranking.
     zone = summary["assemblage_zones"][0]
-    # Four of porphyry's six groups are present; greisen also shows two of its three, and the
-    # tie goes to the assemblage matching more groups.
+    # The zone shows white mica, kaolinite, chlorite and ferric iron: four of porphyry's six
+    # groups and nothing porphyry does not predict, so 4/6; greisen shares two groups but leaves
+    # two shown groups unexplained (2/5).
     assert zone["most_like"] == "porphyry" and zone["most_like_share"] == pytest.approx(
         4 / 6, abs=1e-3
     )
