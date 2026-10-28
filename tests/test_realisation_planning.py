@@ -531,3 +531,107 @@ def test_the_crossing_trade_off_is_swept_with_the_others():
     )
     assert without.design_id.iloc[0] == "oblique"
     assert without.set_index("design_id").top_k_share.to_dict() == {"oblique": 1.0, "across": 0.0}
+
+
+def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
+    import pandas as pd
+
+    from mining_pipeline.core.drilling.planning import declared_design
+    from mining_pipeline.engine.workflows.drill_targeting import Context, declared_designs
+
+    model = _model()
+    regions, _ = target_regions(model, persistence_threshold=0.5, minimum_cells=4)
+    search = _search()
+    designs, _ = search_region(
+        model,
+        regions[0],
+        eligible=model.below_ground,
+        terrain=_terrain,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        rng=np.random.default_rng(1),
+    )
+    best = designs.sort_values("expected_true_width_m").iloc[-1]
+    declared = {
+        "hole_id": "PROPOSED-1",
+        "easting": best.easting,
+        "northing": best.northing,
+        "azimuth_deg": best.azimuth_deg,
+        "dip_deg": best.dip_deg,
+        "length_m": best.planned_depth_m,
+        "basis": "the best searched design, declared",
+    }
+    row, outcome = declared_design(
+        model,
+        regions[0],
+        declared,
+        eligible=model.below_ground,
+        terrain=_terrain,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        rng=np.random.default_rng(9),
+    )
+    # Everything the realisations predict is the same; only the information gain, estimated by
+    # sampling, depends on the generator.
+    for column in ("expected_target_m", "expected_true_width_m", "hit_fraction", "entry_m_p50"):
+        assert row[column] == pytest.approx(best[column])
+    assert row["rig"] == "C1300" and row["below_terrain"] and row["inside_boundary"]
+    assert outcome.shape[0] == model.count
+    # A declared hole is scored whatever limit it fails, and says which.
+    outside, _ = declared_design(
+        model,
+        regions[0],
+        dict(declared, hole_id="PROPOSED-2", length_m=5000.0),
+        eligible=model.below_ground,
+        terrain=_terrain,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        rng=np.random.default_rng(9),
+    )
+    assert outside["rig"] == "" and not outside["inside_boundary"]
+    assert outside["hit_fraction"] == pytest.approx(best["hit_fraction"])
+    # The workflow forecasts declared holes as programme holes, and records one whose region
+    # the run did not make with that reason.
+    ctx = Context(
+        spec={"seed": 7},
+        spec_dir=tmp_path,
+        output=tmp_path,
+        rng=np.random.default_rng(0),
+        terrain=_terrain,
+    )
+    table = declared_designs(
+        ctx,
+        [
+            dict(declared, region_id=regions[0]["region_id"]),
+            dict(declared, hole_id="ELSEWHERE", region_id="TV99"),
+        ],
+        {regions[0]["region_id"]: regions[0]},
+        model,
+        None,
+        eligible=model.below_ground,
+        boundary=box(0, 0, 1000, 1000),
+        rigs=RIGS,
+        search=search,
+        out=tmp_path,
+    )
+    assert table.status.tolist() == ["evaluated", "region not among this run's drill regions"]
+    assert table.hit_fraction.iloc[0] == pytest.approx(best["hit_fraction"])
+    assert table.deviated_hit_fraction.iloc[0] > 0.3
+    logs = pd.read_csv(tmp_path / "Declared_Predicted_Logs.csv")
+    assert set(logs.drill_hole_id) == {"PROPOSED-1"}
+    with pytest.raises(ValueError, match="repeats"):
+        declared_designs(
+            ctx,
+            [dict(declared, region_id="TV01"), dict(declared, region_id="TV01")],
+            {},
+            model,
+            None,
+            eligible=model.below_ground,
+            boundary=box(0, 0, 1000, 1000),
+            rigs=RIGS,
+            search=search,
+            out=tmp_path,
+        )

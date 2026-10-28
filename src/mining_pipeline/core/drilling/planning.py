@@ -657,6 +657,77 @@ def search_region(
     return pd.DataFrame(rows), outcomes
 
 
+def declared_design(
+    model, region, declared, *, eligible, terrain, boundary, rigs: list[Rig], search, rng
+):
+    """A hole someone proposes, scored exactly as a searched design aimed at ``region`` is.
+
+    ``declared`` gives ``hole_id``, the collar ``easting`` and ``northing``, ``azimuth_deg``
+    (grid), ``dip_deg`` (negative down) and ``length_m``; the collar stands on ``terrain``. The
+    hole is scored on the region's :func:`scoring_mask` and the realisations' normals within it,
+    the same as :func:`search_region` leaves on ``region`` (they are made here when the region
+    was not searched). A searched design must pass the boundary, terrain, rig and separation
+    limits to be kept; a declared one is scored whatever it fails, and says what it fails in
+    ``below_terrain``, ``inside_boundary`` and ``rig`` (empty when no rig takes it). Returns the
+    scored row and the predicted outcome per realisation and bin.
+    """
+
+    from shapely.geometry import LineString
+
+    if "scoring_mask" not in region:
+        region["scoring_mask"] = scoring_mask(model, region["cells"], eligible, search)
+    mask = region["scoring_mask"]
+    if "normals" not in region:
+        region["normals"] = region_orientations(model, np.flatnonzero(mask))
+    if "geometry" not in region:
+        region["geometry"] = region_geometry(
+            model, region["region_id"], region["cells"], normals=region["normals"]
+        )
+    easting, northing = float(declared["easting"]), float(declared["northing"])
+    rl = float(np.asarray(terrain(np.array([easting]), np.array([northing])), dtype=float)[0])
+    if not math.isfinite(rl):
+        raise ValueError(f"{declared['hole_id']}: the terrain has no elevation at the collar")
+    collar = np.array([easting, northing, rl])
+    azimuth, dip = float(declared["azimuth_deg"]), float(declared["dip_deg"])
+    length = float(declared["length_m"])
+    vector = directions(azimuth, -dip)
+    scored = evaluate_path(
+        model,
+        collar,
+        vector,
+        length,
+        mask,
+        region["normals"],
+        search,
+        rng=rng,
+        geometry=region["geometry"],
+    )
+    outcome = scored.pop("outcome")
+    balance = scored.pop("source_balance")
+    scored.pop("categories")
+    suitable = [r for r in rigs if r.accepts(search.core_size, round(-dip, 6), length)]
+    end = collar + vector * length
+    return {
+        "design_id": str(declared["hole_id"]),
+        "region_id": region["region_id"],
+        "easting": easting,
+        "northing": northing,
+        "rl_m": rl,
+        "azimuth_deg": azimuth,
+        "dip_deg": dip,
+        "planned_depth_m": length,
+        "terrain_slope_deg": float(collar_slopes(terrain, collar[None, 0], collar[None, 1])[0]),
+        "rig": suitable[0].name if suitable else "",
+        "below_terrain": bool(
+            trajectories_below_terrain(collar, vector, length, terrain, step=search.step_m)[0]
+        ),
+        "inside_boundary": bool(boundary.covers(LineString([collar[:2], end[:2]]))),
+        **scored,
+        **{f"source_balance_{name}": value for name, value in balance.items()},
+        "basis": str(declared.get("basis", "")),
+    }, outcome
+
+
 def pareto_front(
     table,
     maximise=("expected_true_width_m", "information_gain_nats"),

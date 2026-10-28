@@ -643,9 +643,10 @@ def design_grades(
     )
 
 
-def programme_grades(ctx: Context, grade, row: dict, search, *, index: int):
+def programme_grades(ctx: Context, grade, row: dict, search, *, index: int, stream: int = 51):
     """Predicted grades per bin along a programme hole over its plausible deviated paths, and the
-    runs where each cutoff is exceeded with the declared probability."""
+    runs where each cutoff is exceeded with the declared probability. ``stream`` keeps the
+    deviation draws of declared holes apart from those of programme holes."""
 
     from mining_pipeline.core.drilling.grade_model import grade_intervals, path_grades
     from mining_pipeline.core.drilling.trajectories import (
@@ -657,7 +658,7 @@ def programme_grades(ctx: Context, grade, row: dict, search, *, index: int):
     edges, vector = _straight_bins(row, search.bin_m)
     centres = (edges[:-1] + edges[1:]) / 2.0
     # A generator of its own, so adding grades leaves every other draw of the run unchanged.
-    rng = np.random.default_rng((ctx.seed, 51, index))
+    rng = np.random.default_rng((ctx.seed, stream, index))
     draws = search.deviation_draws
     md, azimuth, dip = deviation_draws(
         row["azimuth_deg"],
@@ -678,6 +679,100 @@ def programme_grades(ctx: Context, grade, row: dict, search, *, index: int):
     )
     hole = {"drill_hole_id": row["drill_hole_id"], "design_id": row["design_id"]}
     return table.assign(**hole), runs.assign(**hole)
+
+
+#: What every declared hole must state (``designs.declared``).
+DECLARED_HOLE_KEYS = ("hole_id", "easting", "northing", "azimuth_deg", "dip_deg", "length_m")
+
+
+def declared_designs(
+    ctx: Context,
+    declared: list[dict[str, Any]],
+    regions: dict[str, dict[str, Any]],
+    model,
+    grade,
+    *,
+    eligible: np.ndarray,
+    boundary,
+    rigs,
+    search,
+    out: Path,
+) -> pd.DataFrame:
+    """Holes proposed outside the search (``designs.declared``), forecast as programme holes are.
+
+    Each declared hole names the target region it is aimed at (``region_id``) and is scored on
+    it as a searched design would be (:func:`planning.declared_design`), then over its plausible
+    deviated paths, its predicted log and, with a grade model, its predicted grades. A hole whose
+    region the run did not make is recorded with that reason instead. Every declared hole has
+    generators of its own, so declaring holes changes no other result of the run.
+    """
+
+    from mining_pipeline.core.drilling.planning import declared_design, deviation_intervals
+
+    rows, logs, grade_bins, grade_runs = [], [], [], []
+    ids = [str(item.get("hole_id")) for item in declared]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"designs.declared repeats a hole_id: {ids}")
+    for index, item in enumerate(declared):
+        missing = [key for key in (*DECLARED_HOLE_KEYS, "region_id") if key not in item]
+        if missing:
+            raise ValueError(f"designs.declared[{index}] lacks {missing}")
+        region = regions.get(str(item["region_id"]))
+        if region is None:
+            rows.append(
+                {
+                    "design_id": str(item["hole_id"]),
+                    "region_id": str(item["region_id"]),
+                    "status": "region not among this run's drill regions",
+                    "basis": str(item.get("basis", "")),
+                }
+            )
+            continue
+        row, outcome = declared_design(
+            model,
+            region,
+            item,
+            eligible=eligible,
+            terrain=ctx.terrain,
+            boundary=boundary,
+            rigs=rigs,
+            search=search,
+            rng=np.random.default_rng((ctx.seed, 61, index)),
+        )
+        row["drill_hole_id"] = row["design_id"]
+        row.update(
+            deviation_intervals(
+                model, row, region, search, rng=np.random.default_rng((ctx.seed, 62, index))
+            )
+        )
+        row["status"] = "evaluated"
+        rows.append(row)
+        if grade is not None and grade.models:
+            bins, runs = programme_grades(ctx, grade, row, search, index=index, stream=63)
+            grade_bins.append(bins)
+            grade_runs.append(runs)
+        classes, flags = outcome // 2, outcome % 2
+        for b in range(outcome.shape[1]):
+            entry = {
+                "drill_hole_id": row["drill_hole_id"],
+                "from_m": b * search.bin_m,
+                "to_m": (b + 1) * search.bin_m,
+                "target_fraction": float(model.weights @ flags[:, b]),
+            }
+            for c, name in enumerate([*model.class_names, "outside model"]):
+                entry[f"class_{name}"] = float(model.weights @ (classes[:, b] == c))
+            logs.append(entry)
+    table = pd.DataFrame(rows)
+    table.to_csv(out / "Declared_Designs.csv", index=False)
+    pd.DataFrame(logs).to_csv(out / "Declared_Predicted_Logs.csv", index=False)
+    if grade_bins:
+        pd.concat(grade_bins, ignore_index=True).to_csv(
+            out / "Declared_Predicted_Grades.csv", index=False
+        )
+        pd.concat(grade_runs, ignore_index=True).to_csv(
+            out / "Declared_Predicted_Grade_Intervals.csv", index=False
+        )
+    return table
 
 
 def design_programme(
@@ -808,6 +903,19 @@ def design_programme(
             model.grid,
             reach_m=float(inventory.get("reach_m", 0.0)),
         ).to_csv(out / "Target_Bodies.csv", index=False)
+    if spec.get("declared"):
+        declared_designs(
+            ctx,
+            spec["declared"],
+            {region["region_id"]: region for region in drill_regions},
+            model,
+            targets.get("grade"),
+            eligible=eligible,
+            boundary=boundary,
+            rigs=rigs,
+            search=search,
+            out=out,
+        )
     if not all_designs:
         _json(out / "Designs_Summary.json", {"designs": 0, "notes": ctx.notes})
         return {"programme": pd.DataFrame(), "designs": pd.DataFrame(), "coverage": coverage}

@@ -303,7 +303,12 @@
     },
     "minimum_target_depth_m": 30.0,
     "designs_per_region": 60,
-    "context_holes": []
+    "context_holes": [],
+    "declared": [
+      {"hole_id": "STDH-01-R4", "easting": 671196.6165971498, "northing": 5445842.131212819, "azimuth_deg": 250.0, "dip_deg": -65.0, "length_m": 170.0, "region_id": "TV01", "basis": "The delivered STDH-01 (NU_Drill_Packages_2026-10-27_v2), the run nu-drill-sant-20261026-r4's STDH-03: the best searched hole into TV01."},
+      {"hole_id": "STDH-01-V2", "easting": 671289.0, "northing": 5445920.0, "azimuth_deg": 220.0, "dip_deg": -65.0, "length_m": 250.0, "region_id": "TV01", "basis": "The management review of 27 October 2026 (Sant_STDH-01_Design_Response_v2): collar on soil anomaly A between SGS stations 153 and 154, aimed at the deep conductive chargeable ground under ST-L2's west end (stations -175 to -125, 100-175 m) and the 1984 forecast of hidden Pb-Zn below 100-150 m."},
+      {"hole_id": "STDH-01-V3", "easting": 671270.0, "northing": 5445890.0, "azimuth_deg": 250.0, "dip_deg": -60.0, "length_m": 250.0, "region_id": "TV01", "basis": "Suggested in reply to the review: the v2 collar moved about 35 m south-west and turned to 250 degrees at the rig's -60 degrees, so one hole crosses TV01's core and the same deep ground under ST-L2 (stations -200 to -150)."}
+    ]
   },
   "holdout": {
     "blind_holes": [],
