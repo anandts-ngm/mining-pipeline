@@ -267,7 +267,16 @@ def test_mineral_systems_bind_their_runs_and_refuse_unread_settings(project, mon
     (satellite / "Satellite_Evidence.json").write_text("{}")
     native = work / "systems.json"
     native.write_text(
-        json.dumps({"project": "P", "epsg": 32649, "boundary": "a.gpkg", "library": "l.json"})
+        json.dumps(
+            {
+                "project": "P",
+                "epsg": 32649,
+                "boundary": "a.gpkg",
+                "library": "l.json",
+                "terrain": "dem.tif",
+                "detail_areas": [{"name": "Block", "path": "block.gpkg"}],
+            }
+        )
     )
     calls = {}
 

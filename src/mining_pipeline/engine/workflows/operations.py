@@ -187,6 +187,8 @@ _NATIVE_SPEC_KEYS["interpretation.mineral-systems"] = frozenset(
         "minimum_valid_pixels",
         "structures",
         "silica_trend",
+        "terrain",
+        "detail_areas",
     }
 )
 # A package is drawn from the native specification of the run it draws.
