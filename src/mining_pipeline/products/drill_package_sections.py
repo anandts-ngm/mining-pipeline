@@ -17,7 +17,6 @@ import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 import matplotlib.ticker
 import numpy as np
-import pandas as pd
 from matplotlib.colors import LogNorm, Normalize
 
 from mining_pipeline.core.drilling.package_models import (
@@ -39,9 +38,19 @@ from mining_pipeline.core.drilling.package_scene import (
     rng,
 )
 from mining_pipeline.products import color_ramps
+from mining_pipeline.products.ip_section_display import (
+    CONTOUR_DASHES,
+    DOI_LINE,
+    DOI_MEDIAN_STATIONS,
+    HALO,
+    interpolators,
+    kept_cells,
+    running_median,
+    station_doi_depths,
+    stretch_cells,
+)
 
 A4L = (11.69, 8.27)
-HALO = [pe.withStroke(linewidth=2.4, foreground="white")]
 # The drilled composites are geochemistry, coloured by the shared standard's palette for it.
 COMPOSITE_CMAP = color_ramps.colormap("concentration")
 OPTION_COLOUR = "deepskyblue"
@@ -57,14 +66,7 @@ PANEL_QUANTITIES = {"charge": "chargeability", "rho": "resistivity", "chi": "sus
 # and a strongly magnetic area keeps its structure instead of saturating.
 CHI_DISPLAY_FLOOR_SI = 0.005
 CLEAN_STEPS = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
-CONTOUR_DASHES = (0, (3.0, 1.6))
-DOI_LINE: dict[str, Any] = {
-    "color": "black",
-    "lw": 0.8,
-    "path_effects": [pe.withStroke(linewidth=1.9, foreground="white")],
-}
 DISPLAY_STEP_M = 2.5  # the pixel of the interpolated geophysics on every section
-DOI_MEDIAN_STATIONS = 5  # IP: running median of the DOI depth over this many electrode stations
 DOI_MEDIAN_MAG_CELLS = (
     5  # magnetics: running median over this many core-cell widths along a section
 )
@@ -136,31 +138,11 @@ def class_colours(S: PackageScene) -> dict[str, str]:
 # ---- IP display ----------------------------------------------------------------------------------
 def smooth_ip_models(D: PackageDrawing) -> None:
     """Per IP line, linear interpolators between the model's cell centres in its (station, depth)
-    frame.
-
-    For display only: chargeability and the DOI indices are interpolated linearly, resistivity in
-    log10. Each top-layer cell is repeated at depth 0 so the interpolation reaches the ground
-    instead of stopping at the shallowest cell centre.
-    """
-
-    from scipy.interpolate import LinearNDInterpolator
-    from scipy.spatial import Delaunay
+    frame (``ip_section_display.interpolators``), for display only."""
 
     for L in D.scene.ip_lines:
         cells = L.model.cells
-        top = cells[(cells.depth_m - cells.cell_m / 2) <= 0.01]
-        points = np.r_[np.c_[cells.along_m, cells.depth_m], np.c_[top.along_m, np.zeros(len(top))]]
-        table = pd.concat([cells, top], ignore_index=True)
-        triangulation = Delaunay(points)
-        rho = np.log10(np.maximum(table.resistivity_ohm_m.to_numpy(float), 1e-6))
-        L.display["smooth"] = {
-            "chargeability_mv_v": LinearNDInterpolator(
-                triangulation, table.chargeability_mv_v.to_numpy(float)
-            ),
-            "log_resistivity": LinearNDInterpolator(triangulation, rho),
-            "doi_ip_index": LinearNDInterpolator(triangulation, table.doi_ip_index.to_numpy(float)),
-            "doi_dc_index": LinearNDInterpolator(triangulation, table.doi_dc_index.to_numpy(float)),
-        }
+        L.display["smooth"] = interpolators(cells)
         L.display["pinned_cells"] = int(rho_at_bound(L, cells.resistivity_ohm_m).sum())
         ip_doi_surfaces(D, L)
         line_norms(D, L)
@@ -215,33 +197,6 @@ def doi_depth(D: PackageDrawing, depths, values, threshold) -> float:
     return deepest_admitted_depth(depths, values, threshold)
 
 
-def running_median(values, window: int) -> np.ndarray:
-    values = np.asarray(values, float)
-    half = window // 2
-    out = []
-    for i in range(len(values)):
-        part = values[max(0, i - half) : i + half + 1]
-        out.append(np.nanmedian(part) if np.isfinite(part).any() else np.nan)
-    return np.array(out)
-
-
-def column_doi_depth(D: PackageDrawing, column: pd.DataFrame, admitted) -> float:
-    """One station's depth of investigation from the model cells over it (sorted shallow to deep).
-
-    deepest: the base of the deepest admitted cell; top-down: the top of the shallowest cell not
-    admitted (the base of the column where every cell is admitted); 0 where none is admitted.
-    """
-
-    if not admitted.any():
-        return 0.0
-    if D.scene.settings.doi_surface == "deepest":
-        return float((column.depth_m + column.cell_m / 2)[admitted].max())
-    failing = np.flatnonzero(~admitted)
-    if not len(failing):
-        return float((column.depth_m + column.cell_m / 2).max())
-    return float(max(0.0, column.depth_m.iloc[failing[0]] - column.cell_m.iloc[failing[0]] / 2))
-
-
 def ip_doi_surfaces(D: PackageDrawing, L) -> None:
     """Per line: the depth of investigation at every electrode station by the drill calculation's
     own rule (``geophysics.ip.member_doi``), at the threshold and at the end of the fade band, each
@@ -258,20 +213,16 @@ def ip_doi_surfaces(D: PackageDrawing, L) -> None:
     else:
         stations = np.arange(L.electrode_from, L.electrode_to + 0.1, 50.0)
     stations = stations[(stations >= L.electrode_from) & (stations <= L.electrode_to)]
-    cells = L.model.cells.sort_values("depth_m")
+    cells = L.model.cells
     surface: dict[Any, Any] = {"stations": stations}
     for key, level in (
         ("top", S.ip_doi_level),
         ("pale", S.ip_doi_level + S.settings.doi_fade_band),
     ):
-        admitted = ip_admitted(S, cells, level)
-        raw = []
-        for s in stations:
-            over = (
-                np.abs(cells.along_m.to_numpy(float) - s) <= cells.cell_m.to_numpy(float) / 2 + 1e-6
-            )
-            raw.append(column_doi_depth(D, cells[over], admitted[over]) if over.any() else np.nan)
-        surface[(key, "raw")] = np.asarray(raw, float)
+        raw = station_doi_depths(
+            cells, ip_admitted(S, cells, level), stations, S.settings.doi_surface
+        )
+        surface[(key, "raw")] = raw
         surface[key] = running_median(raw, DOI_MEDIAN_STATIONS)
     L.display["doi_surface"] = surface
 
@@ -630,16 +581,13 @@ def line_norms(D: PackageDrawing, L) -> None:
 
     S = D.scene
     cells = L.model.cells
-    span = (
-        (cells.along_m >= L.electrode_from) & (cells.along_m <= L.electrode_to)
-    ).to_numpy() & ~rho_at_bound(L, cells.resistivity_ohm_m)
-    admitted = ip_admitted(S, cells, S.ip_doi_level)
-    charge = cells.chargeability_mv_v[span & admitted].to_numpy(float)
-    charge = charge if len(charge) >= 10 else cells.chargeability_mv_v[span].to_numpy(float)
-    low, high = color_ramps.stretch_limits(charge)
+    chosen = stretch_cells(
+        kept_cells(cells, L.electrode_from, L.electrode_to, L.bounds),
+        ip_admitted(S, cells, S.ip_doi_level),
+    )
+    low, high = color_ramps.stretch_limits(cells.chargeability_mv_v[chosen].to_numpy(float))
     L.display["charge_norm"] = Normalize(low, high)
-    rho = cells.resistivity_ohm_m[span & admitted].to_numpy(float)
-    rho = rho if len(rho) >= 10 else cells.resistivity_ohm_m[span].to_numpy(float)
+    rho = cells.resistivity_ohm_m[chosen].to_numpy(float)
     rho_low, rho_high = (
         float(10.0**v) for v in np.percentile(np.log10(np.maximum(rho, 1e-6)), [2, 98])
     )
