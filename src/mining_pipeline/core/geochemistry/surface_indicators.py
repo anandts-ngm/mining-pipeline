@@ -6,6 +6,12 @@ soil sample assayed by the laboratory and also read by pXRF is one observation o
 not two, and the two methods share no calibration, so one population speaks for each element
 and methods are never mixed within one.
 
+An element may also declare pXRF populations that fill in where its population took no sample
+(``infill``, :func:`calibrated_infill`). Each is converted to its element population's scale by
+the samples both measured, and a converted reading enters the indicator as the chance it lies
+above the element population's fence, allowing for the scatter of that conversion. The fence
+stays the element population's own.
+
 Each element's anomaly fence comes from its own population's values, readings below detection
 entering as left-censored where their limits are known; the indicator interpolation then gives
 each column the chance its soil exceeds that fence. Repeat readings and duplicates set the
@@ -29,7 +35,7 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.geostatistics import Kind
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
-__all__ = ["SurfaceSpec", "surface_indicators", "surface_source_paths"]
+__all__ = ["SurfaceSpec", "calibrated_infill", "surface_indicators", "surface_source_paths"]
 
 _KEY = r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$"
 
@@ -49,9 +55,33 @@ class SurfacePopulation(Contract):
         return self
 
 
+class SurfaceInfill(Contract):
+    """A pXRF population read where the element's own population took no sample.
+
+    A reading within ``pair_distance_m`` of one of the element population's stations measured
+    the same sample, and the readings so paired convert this population to that one's scale
+    (at least ``minimum_pairs`` of them). A reading counts as infill only where no station of the
+    element population, and no reading of an infill population listed before it, lies within
+    ``gap_m``.
+    """
+
+    population: str
+    pair_distance_m: float = Field(gt=0)
+    gap_m: float = Field(gt=0)
+    minimum_pairs: int = Field(gt=1)
+    basis: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def gap_covers_pairs(self) -> Self:
+        if self.gap_m < self.pair_distance_m:
+            raise ValueError("an infill's gap_m cannot be less than its pair_distance_m")
+        return self
+
+
 class SurfaceElement(Contract):
     population: str
     basis: str = Field(min_length=1)
+    infill: list[SurfaceInfill] = Field(default_factory=list)
 
 
 class SurfaceSpec(Contract):
@@ -87,16 +117,33 @@ class SurfaceSpec(Contract):
         if badly_named:
             raise ValueError(f"surface population keys {badly_named} are not plain names")
         named = {item.population for item in self.elements.values()}
+        named |= {fill.population for item in self.elements.values() for fill in item.infill}
         undeclared = sorted(named - set(self.populations))
         if undeclared:
             raise ValueError(f"surface elements name undeclared population(s) {undeclared}")
         unused = sorted(set(self.populations) - named)
         if unused:
             raise ValueError(f"surface population(s) {unused} speak for no element")
+        for element, item in self.elements.items():
+            fills = [fill.population for fill in item.infill]
+            if item.population in fills or len(set(fills)) != len(fills):
+                raise ValueError(
+                    f"surface element {element}'s infill must name populations other than its "
+                    "own, each once"
+                )
+            laboratory = [key for key in fills if self.populations[key].pxrf_spec is None]
+            if laboratory:
+                raise ValueError(f"surface element {element}'s infill {laboratory} is not pXRF")
         return self
 
     def elements_of(self, key: str) -> list[str]:
-        return [element for element, item in self.elements.items() if item.population == key]
+        """The elements a population is read for, as their own population or as infill."""
+
+        return [
+            element
+            for element, item in self.elements.items()
+            if item.population == key or key in {fill.population for fill in item.infill}
+        ]
 
 
 @dataclass
@@ -172,7 +219,24 @@ def surface_indicators(
         population = populations[declared.population]
         stations = population.observations[population.observations.element == element]
         pairs = population.pairs[population.pairs.element == element]
-        result, report, element_tables = _indicator(element, stations, pairs, columns, plan)
+        infill = None
+        if declared.infill:
+            infill = calibrated_infill(
+                stations,
+                [
+                    (
+                        fill,
+                        populations[fill.population].observations[
+                            populations[fill.population].observations.element == element
+                        ],
+                    )
+                    for fill in declared.infill
+                ],
+            )
+            tables[f"Surface_{element}_Infill_Pairs"] = infill["pairs"]
+        result, report, element_tables = _indicator(
+            element, stations, pairs, columns, plan, infill=infill, source=declared.population
+        )
         reports[element] = {
             "population": declared.population,
             "method": population.method,
@@ -322,8 +386,121 @@ def _assay_population(declared: SurfacePopulation, elements: list[str], resolve)
     )
 
 
-def _indicator(element: str, stations: pd.DataFrame, pairs: pd.DataFrame, columns, plan):
-    """One element's indicator surface, its report and its tables, or why it has none."""
+def calibrated_infill(stations: pd.DataFrame, fills) -> dict[str, Any]:
+    """pXRF readings converted to an element population's scale where it took no sample.
+
+    ``stations`` are the element population's observations of one element; ``fills`` pairs each
+    :class:`SurfaceInfill` with its population's observations of that element, in the declared
+    order. Only detected readings are converted: a pXRF result below detection carries no limit
+    here, so it could lie on either side of the fence.
+
+    A reading within ``pair_distance_m`` of a station with a detected value measured the same
+    sample. The conversion factor is the median ratio of station to reading over those pairs,
+    and its scatter (``log_sd``, in log10 units) the median absolute deviation of the log ratio
+    scaled to a standard deviation. Returns ``stations`` (sample_id, easting, northing,
+    population, value_ppm as read, converted_ppm, log_sd), ``pairs`` and per population a
+    ``records`` entry.
+    """
+
+    from scipy.spatial import KDTree
+
+    located = np.isfinite(stations.easting) & np.isfinite(stations.northing)
+    own_xy = stations.loc[located, ["easting", "northing"]].to_numpy(float)
+    measured = stations[
+        located
+        & ~stations.censored.astype(bool)
+        & ~stations.over_limit.astype(bool)
+        & np.isfinite(stations.value_ppm)
+        & (stations.value_ppm > 0)
+    ]
+    if not len(measured):
+        raise ValueError("infill needs measured stations of the element's own population")
+    measured_tree = KDTree(measured[["easting", "northing"]].to_numpy(float))
+    accepted = [own_xy]
+    converted, pair_frames, records = [], [], []
+    for fill, observations in fills:
+        readings = observations[
+            ~observations.censored.astype(bool)
+            & np.isfinite(observations.value_ppm)
+            & (observations.value_ppm > 0)
+            & np.isfinite(observations.easting)
+            & np.isfinite(observations.northing)
+        ]
+        xy = readings[["easting", "northing"]].to_numpy(float)
+        distance, nearest = measured_tree.query(xy) if len(xy) else (np.zeros(0), np.zeros(0, int))
+        paired = distance <= fill.pair_distance_m
+        pair = pd.DataFrame(
+            {
+                "population": fill.population,
+                "sample_id": readings.sample_id.to_numpy()[paired],
+                "reading_ppm": readings.value_ppm.to_numpy(float)[paired],
+                "station_id": measured.sample_id.to_numpy()[nearest[paired]],
+                "station_ppm": measured.value_ppm.to_numpy(float)[nearest[paired]],
+                "distance_m": distance[paired],
+            }
+        )
+        if len(pair) < fill.minimum_pairs:
+            raise ValueError(
+                f"infill {fill.population}: {len(pair)} paired samples, fewer than the "
+                f"{fill.minimum_pairs} its conversion needs"
+            )
+        ratio = np.log10(pair.station_ppm.to_numpy() / pair.reading_ppm.to_numpy())
+        centre = float(np.median(ratio))
+        log_sd = float(1.4826 * np.median(np.abs(ratio - centre)))
+        pair_frames.append(pair.assign(log10_ratio=ratio))
+        # Infill only where no station of the element population, nor an earlier infill
+        # reading, lies within the gap.
+        taken = np.vstack(accepted)
+        gap = KDTree(taken).query(xy)[0] if len(taken) else np.full(len(xy), np.inf)
+        use = gap > fill.gap_m
+        chosen = readings[use]
+        accepted.append(xy[use])
+        converted.append(
+            pd.DataFrame(
+                {
+                    "sample_id": chosen.sample_id.to_numpy(),
+                    "easting": chosen.easting.to_numpy(float),
+                    "northing": chosen.northing.to_numpy(float),
+                    "population": fill.population,
+                    "value_ppm": chosen.value_ppm.to_numpy(float),
+                    "converted_ppm": chosen.value_ppm.to_numpy(float) * 10**centre,
+                    "log_sd": log_sd,
+                }
+            )
+        )
+        records.append(
+            {
+                "population": fill.population,
+                "pairs": len(pair),
+                "factor": 10**centre,
+                "scatter_factor": 10**log_sd,
+                "detected_readings": len(readings),
+                "infill_readings": int(use.sum()),
+                "basis": fill.basis,
+            }
+        )
+    return {
+        "stations": pd.concat(converted, ignore_index=True),
+        "pairs": pd.concat(pair_frames, ignore_index=True),
+        "records": records,
+    }
+
+
+def _indicator(
+    element: str,
+    stations: pd.DataFrame,
+    pairs: pd.DataFrame,
+    columns,
+    plan,
+    *,
+    infill: dict[str, Any] | None = None,
+    source: str = "",
+):
+    """One element's indicator surface, its report and its tables, or why it has none.
+
+    ``infill`` (:func:`calibrated_infill`) adds converted pXRF readings, each as the chance it
+    lies above the fence the element's own stations draw.
+    """
 
     from mining_pipeline.core.geochemistry import geochem
     from mining_pipeline.core.geochemistry.qc_controls import repeat_precision
@@ -372,10 +549,49 @@ def _indicator(element: str, stations: pd.DataFrame, pairs: pd.DataFrame, column
     keep = np.isfinite(indicator)
     xy = stations.loc[keep, ["easting", "northing"]].to_numpy(float)
     z = indicator[keep]
-    noise = 0.0
+    flips = np.zeros(len(z))
     if precision is not None:
         flips = precision.misclassification(np.nan_to_num(values[keep], nan=0.0), fence)
-        noise = float(np.mean(flips * (1.0 - flips)))
+    used = pd.DataFrame(
+        {
+            "sample_id": stations.sample_id.to_numpy()[keep],
+            "easting": xy[:, 0],
+            "northing": xy[:, 1],
+            "population": source,
+            "value_ppm": values[keep],
+            "indicator": z,
+            "infill": False,
+        }
+    )
+    soft = np.zeros(0)
+    if infill is not None and len(infill["stations"]):
+        from scipy.stats import norm
+
+        fills = infill["stations"]
+        spread = np.maximum(fills.log_sd.to_numpy(float), 1e-6)
+        soft = norm.cdf((np.log10(fills.converted_ppm.to_numpy(float)) - np.log10(fence)) / spread)
+        xy = np.vstack([xy, fills[["easting", "northing"]].to_numpy(float)])
+        z = np.concatenate([z, soft])
+        # A converted reading's own uncertainty is its chance of lying on the other side.
+        flips = np.concatenate([flips, np.minimum(soft, 1.0 - soft)])
+        used = pd.concat(
+            [
+                used,
+                pd.DataFrame(
+                    {
+                        "sample_id": fills.sample_id.to_numpy(),
+                        "easting": fills.easting.to_numpy(float),
+                        "northing": fills.northing.to_numpy(float),
+                        "population": fills.population.to_numpy(),
+                        "value_ppm": fills.converted_ppm.to_numpy(float),
+                        "indicator": soft,
+                        "infill": True,
+                    }
+                ),
+            ],
+            ignore_index=True,
+        )
+    noise = float(np.mean(flips * (1.0 - flips))) if precision is not None or len(soft) else 0.0
     experimental = experimental_variogram(
         xy, z, lag_m=plan.lag_m, max_distance_m=plan.max_distance_m
     )
@@ -395,7 +611,7 @@ def _indicator(element: str, stations: pd.DataFrame, pairs: pd.DataFrame, column
         "fence_basis": basis,
         **counts,
         "samples": int(keep.sum()),
-        "above_fence": int(z.sum()),
+        "above_fence": int(np.nansum(indicator[keep])),
         "variogram": {
             "kind": model.kind,
             "nugget": model.nugget,
@@ -410,8 +626,20 @@ def _indicator(element: str, stations: pd.DataFrame, pairs: pd.DataFrame, column
         "loo_brier_climatology": float(np.mean((z.mean() - z) ** 2)),
         "supported_columns_fraction": float(supported.mean()),
     }
+    if infill is not None:
+        report["infill"] = {
+            "populations": infill["records"],
+            "readings": len(soft),
+            "likely_above_fence": int((soft >= 0.5).sum()),
+            "basis": (
+                "each converted reading enters as the chance it lies above the fence, from its "
+                "population's conversion scatter; the fence is drawn from the element's own "
+                "stations only"
+            ),
+        }
     tables = {
         f"Surface_{element}_Indicator_CV": cv,
         f"Surface_{element}_Variogram": experimental,
+        f"Surface_{element}_Stations": used,
     }
     return {"probability": probability, "supported": supported}, report, tables

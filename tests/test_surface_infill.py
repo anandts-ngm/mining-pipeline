@@ -1,0 +1,165 @@
+"""pXRF readings converted to a laboratory population's scale where the laboratory took no sample."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+from pydantic import ValidationError
+
+from mining_pipeline.core.geochemistry.surface_indicators import (
+    SurfaceInfill,
+    SurfaceSpec,
+    _indicator,
+    calibrated_infill,
+)
+
+KRIGING = {
+    "minimum_detections": 10,
+    "pairs_per_bin": 11,
+    "lag_m": 50.0,
+    "max_distance_m": 400.0,
+    "variogram": "spherical",
+    "support_relative_variance": 0.9,
+}
+
+
+def _observations(xy, values, ids):
+    return pd.DataFrame(
+        {
+            "sample_id": ids,
+            "easting": [p[0] for p in xy],
+            "northing": [p[1] for p in xy],
+            "element": "Pb",
+            "value_ppm": values,
+            "censored": False,
+            "detection_limit_ppm": np.nan,
+            "over_limit": False,
+        }
+    )
+
+
+def _grid(columns, rows, x0=600000.0, y0=5400000.0, step=50.0):
+    return [(x0 + step * (k % columns), y0 + step * (k // columns)) for k in range(columns * rows)]
+
+
+def _fill(population, **overrides):
+    values = {
+        "population": population,
+        "pair_distance_m": 5.0,
+        "gap_m": 10.0,
+        "minimum_pairs": 10,
+        "basis": "synthetic",
+    }
+    return SurfaceInfill.model_validate({**values, **overrides})
+
+
+def test_a_reading_is_converted_by_the_samples_both_measured_and_fills_only_the_gaps():
+    rng = np.random.default_rng(3)
+    laboratory_xy = _grid(6, 5)
+    laboratory = rng.lognormal(np.log(40.0), 0.4, len(laboratory_xy))
+    stations = _observations(
+        laboratory_xy, laboratory, [f"L{k}" for k in range(len(laboratory_xy))]
+    )
+    # The first calibration reads 2.5 times high on the laboratory's samples, and adds a row of
+    # stations north of them; the second reads 1.5 times low and repeats part of that row.
+    gaps = _grid(6, 1, y0=5400250.0)
+    high = np.r_[laboratory * 2.5 * rng.lognormal(0, 0.05, len(laboratory)), [100.0] * 6]
+    first = _observations(laboratory_xy + gaps, high, [f"A{k}" for k in range(len(high))])
+    low = np.r_[laboratory / 1.5, [10.0] * 3, [20.0] * 2]
+    second = _observations(
+        laboratory_xy + gaps[:3] + _grid(2, 1, y0=5400300.0),
+        low,
+        [f"B{k}" for k in range(len(low))],
+    )
+    second.loc[len(laboratory_xy) + 4, "censored"] = True
+    infill = calibrated_infill(stations, [(_fill("first"), first), (_fill("second"), second)])
+    first_record, second_record = infill["records"]
+    assert first_record["pairs"] == len(laboratory) and second_record["pairs"] == len(laboratory)
+    assert first_record["factor"] == pytest.approx(1 / 2.5, rel=0.05)
+    assert second_record["factor"] == pytest.approx(1.5, rel=1e-6)
+    assert first_record["scatter_factor"] < 1.1
+    # Only readings with no laboratory station, and none from an earlier calibration, within the
+    # gap fill in; a reading below detection never does.
+    assert first_record["infill_readings"] == 6
+    assert second_record["infill_readings"] == 1
+    added = infill["stations"]
+    assert added[added.population == "first"].converted_ppm.to_numpy() == pytest.approx(
+        100.0 * first_record["factor"]
+    )
+    assert added[added.population == "second"].converted_ppm.to_numpy() == pytest.approx([30.0])
+    with pytest.raises(ValueError, match="fewer than the 40"):
+        calibrated_infill(stations, [(_fill("first", minimum_pairs=40), first)])
+
+
+def test_converted_readings_enter_as_chances_above_the_laboratorys_own_fence():
+    rng = np.random.default_rng(5)
+    laboratory_xy = _grid(8, 6)
+    laboratory = rng.lognormal(np.log(30.0), 0.3, len(laboratory_xy))
+    # The laboratory's own anomaly, at the south-west corner, draws its fence.
+    laboratory[[0, 1, 8]] = [200.0, 250.0, 300.0]
+    stations = _observations(
+        laboratory_xy, laboratory, [f"L{k}" for k in range(len(laboratory_xy))]
+    )
+    # pXRF reads 2 times high with a scatter, and finds a strong anomaly east of the laboratory's
+    # stations, where the laboratory took no sample.
+    east = _grid(2, 6, x0=600400.0)
+    reading = np.r_[
+        laboratory * 2.0 * rng.lognormal(0, 0.15, len(laboratory)), [2000.0] * len(east)
+    ]
+    pxrf = _observations(laboratory_xy + east, reading, [f"P{k}" for k in range(len(reading))])
+    infill = calibrated_infill(stations, [(_fill("pxrf"), pxrf)])
+    columns = np.array([[600150.0, 5400250.0], [600450.0, 5400125.0]])
+    plain = _indicator("Pb", stations, pd.DataFrame(columns=["first", "second"]), columns, _plan())
+    filled = _indicator(
+        "Pb", stations, pd.DataFrame(columns=["first", "second"]), columns, _plan(), infill=infill
+    )
+    # The fence is the laboratory's own either way.
+    assert filled[1]["fence_ppm"] == pytest.approx(plain[1]["fence_ppm"])
+    assert filled[1]["infill"]["readings"] == len(east)
+    assert filled[1]["infill"]["likely_above_fence"] == len(east)
+    # The anomaly the converted readings carry now reaches the column beside them.
+    assert filled[0]["probability"][1] > plain[0]["probability"][1] + 0.3
+    used = filled[2]["Surface_Pb_Stations"]
+    assert used.infill.sum() == len(east)
+    assert used[used.infill].value_ppm.to_numpy() == pytest.approx(
+        2000.0 * infill["records"][0]["factor"]
+    )
+    assert ((used[used.infill].indicator > 0.5) & (used[used.infill].indicator <= 1.0)).all()
+
+
+def _plan():
+    return SurfaceSpec.model_validate(_block({"pxrf": [_fill("pxrf").model_dump()]}))
+
+
+def _block(infill):
+    return {
+        "populations": {
+            "lab": {"assay_spec": "assays.json", "input_root": ".", "population": "soil"},
+            "pxrf": {"pxrf_spec": "pxrf.json", "input_root": ".", "population": "soil"},
+        },
+        "elements": {"Pb": {"population": "lab", "basis": "synthetic", "infill": infill["pxrf"]}},
+        **KRIGING,
+    }
+
+
+def test_an_infill_names_a_pxrf_population_other_than_its_elements_own():
+    block = _block({"pxrf": [_fill("pxrf").model_dump()]})
+    assert SurfaceSpec.model_validate(block).elements_of("pxrf") == ["Pb"]
+    own = _block({"pxrf": [_fill("lab").model_dump()]})
+    own["elements"]["Zn"] = {"population": "pxrf", "basis": "synthetic"}
+    with pytest.raises(ValidationError, match="other than its own"):
+        SurfaceSpec.model_validate(own)
+    twice = _block({"pxrf": [_fill("pxrf").model_dump(), _fill("pxrf").model_dump()]})
+    with pytest.raises(ValidationError, match="each once"):
+        SurfaceSpec.model_validate(twice)
+    laboratory = _block({"pxrf": [_fill("pxrf").model_dump()]})
+    laboratory["populations"]["pxrf"] = {
+        "assay_spec": "a.json",
+        "input_root": ".",
+        "population": "x",
+    }
+    with pytest.raises(ValidationError, match="is not pXRF"):
+        SurfaceSpec.model_validate(laboratory)
+    with pytest.raises(ValidationError, match="gap_m"):
+        _fill("pxrf", gap_m=2.0)
