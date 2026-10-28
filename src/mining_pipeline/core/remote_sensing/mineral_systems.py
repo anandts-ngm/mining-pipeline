@@ -612,9 +612,10 @@ def assemblage_ranking(
     the zone shows that the system does not predict lowers it, so a small assemblage cannot win a
     zone that shows more than it explains; a declared group the zone does not show lowers it too,
     and a group no sensor observed there counts as not shown, so a system cannot rank first
-    because its distinguishing groups went unseen. Ties go to the system matching more groups. Quartz veins are a feature, not a deposit model, and are not ranked. The ranking
-    is a similarity of surface assemblages, not a classification: the groups overlap between
-    systems (sericite in porphyry, epithermal, VMS and greisen; silica in several).
+    because its distinguishing groups went unseen. Ties go to the system matching more groups.
+    Quartz veins are a feature, not a deposit model, and are not ranked. The ranking is a
+    similarity of surface assemblages, not a classification: the groups overlap between systems
+    (sericite in porphyry, epithermal, VMS and greisen; silica in several).
     """
 
     import geopandas as gpd
