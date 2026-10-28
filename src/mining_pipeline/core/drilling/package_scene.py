@@ -622,10 +622,10 @@ def _read_soil(S: PackageScene) -> None:
 
 # ---- trenches ----------------------------------------------------------------------------------
 def trench_id(name) -> str:
-    """A trench's id from its name: the first token, with a Cyrillic К written as Latin K."""
+    """A trench's id from its name: the first word, with a Cyrillic К written as Latin K."""
 
-    token = str(name).strip().split()[0] if str(name).strip() else str(name)
-    return re.sub(r"^[КкKk]", "K", token).upper()
+    first = str(name).strip().split()[0] if str(name).strip() else str(name)
+    return re.sub(r"^[КкKk]", "K", first).upper()
 
 
 def trench_zones(tables: tuple[Path, ...], tid: str):
