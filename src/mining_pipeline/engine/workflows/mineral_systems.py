@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-__all__ = ["execute", "source_paths"]
+__all__ = ["execute", "read_layer_in", "source_paths"]
 
 
 def _resolve(value, base: Path) -> Path:
@@ -47,10 +47,7 @@ def execute(
     ]
 
     def read_vector(path, layer):
-        import geopandas as gpd
-
-        frame = gpd.read_file(_resolve(path, base), layer=layer)
-        return frame.set_crs(spec.epsg) if frame.crs is None else frame.to_crs(spec.epsg)
+        return read_layer_in(_resolve(path, base), layer, spec.epsg)
 
     output = Path(output)
     summary = core.map_mineral_systems(
@@ -94,6 +91,21 @@ def execute(
         "sheets": len(sheets["pages"]),
         "qualification": summary["qualification"],
     }
+
+
+def read_layer_in(path: Path, layer: str | None, epsg: int):
+    """A vector layer in ``epsg``. A layer without a declared CRS is refused: stamping the
+    project's on it would draw it, and measure it against the silica, wherever its numbers
+    happen to fall."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.core.spatial.vector_io import to_target_crs
+
+    frame = gpd.read_file(path, layer=layer)
+    if frame.crs is None:
+        raise ValueError(f"{path} ({layer or 'first layer'}) declares no CRS")
+    return to_target_crs(frame, epsg)
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:

@@ -50,6 +50,11 @@ MATERN_SMOOTHNESS = (0.5, 1.5, 2.5)
 #: a few parameters, and a thousand readings fix them about as well as all of them do, at a
 #: small part of the cost of factorising every reading's covariance at every step.
 FIT_READINGS = 1000
+#: Readings the bodies are tested against, taken evenly along the survey order when a block holds
+#: more. The test factorises the covariance of every reading it uses, so its memory grows with
+#: the square of their number: 6,000 readings take about 0.3 GB per matrix, 20,000 take 3.2 GB.
+#: Fewer readings carry less information, so a body is ruled out less readily.
+TEST_READINGS = 6000
 
 
 def matern(scaled_distance, smoothness: float) -> np.ndarray:
@@ -68,8 +73,12 @@ def matern(scaled_distance, smoothness: float) -> np.ndarray:
 
 
 def _scaled_distance(first: np.ndarray, second: np.ndarray, ranges: np.ndarray) -> np.ndarray:
-    scaled = (first[:, None, :] - second[None, :, :]) / ranges
-    return np.sqrt(np.einsum("ijk,ijk->ij", scaled, scaled))
+    # One axis at a time, so no (first, second, axes) array is ever held.
+    total = np.zeros((len(first), len(second)))
+    for axis, length in enumerate(np.broadcast_to(ranges, first.shape[1:])):
+        step = (first[:, axis, None] - second[None, :, axis]) / length
+        total += step * step
+    return np.sqrt(total)
 
 
 @dataclass(frozen=True, eq=False)
@@ -89,6 +98,7 @@ class Background:
     ranges_m: tuple[float, ...]
     fitted_readings: int
     readings: int
+    rows: np.ndarray
     factor: np.ndarray
     trend: np.ndarray
     residual: np.ndarray
@@ -102,6 +112,7 @@ class Background:
             "ranges_m": list(self.ranges_m),
             "fitted_readings": self.fitted_readings,
             "readings": self.readings,
+            "tested_readings": len(self.rows),
         }
 
     def estimates(self, responses: np.ndarray, *, chunk: int = 2000):
@@ -116,6 +127,9 @@ class Background:
         from scipy.linalg import solve_triangular
 
         g = np.asarray(responses, dtype=float)
+        if len(g) != self.readings:
+            raise ValueError(f"responses cover {len(g)} readings, the background {self.readings}")
+        g = g[self.rows]
         vector = g.ndim == 3
         count = g.shape[1]
         k = g.shape[2] if vector else 1
@@ -146,6 +160,7 @@ def fit_background(
     *,
     anisotropic: bool = False,
     fit_readings: int = FIT_READINGS,
+    test_readings: int = TEST_READINGS,
 ) -> Background:
     """The readings' background: REML over every :data:`MATERN_SMOOTHNESS`, the likeliest kept.
 
@@ -218,14 +233,17 @@ def fit_background(
     noise_scale = float(np.exp(theta[0] / 2.0))
     sill = float(np.exp(theta[1] / 2.0))
     ranges = np.exp(theta[2:])
-    full = np.diag((noise_scale * sd) ** 2) + sill**2 * matern(
-        _scaled_distance(xyz, xyz, ranges if anisotropic else np.full(xyz.shape[1], ranges[0])),
+    rows = np.unique(np.linspace(0, len(d) - 1, min(len(d), int(test_readings))).astype(int))
+    xt = xyz[rows]
+    full = np.diag((noise_scale * sd[rows]) ** 2) + sill**2 * matern(
+        _scaled_distance(xt, xt, ranges if anisotropic else np.full(xyz.shape[1], ranges[0])),
         smoothness,
     )
-    factor = linalg.cholesky(full, lower=True, check_finite=False)
-    whitened_trend = linalg.solve_triangular(factor, design, lower=True, check_finite=False)
+    factor = linalg.cholesky(full, lower=True, check_finite=False, overwrite_a=True)
+    del full
+    whitened_trend = linalg.solve_triangular(factor, design[rows], lower=True, check_finite=False)
     basis, _ = np.linalg.qr(whitened_trend)
-    whitened = linalg.solve_triangular(factor, d, lower=True, check_finite=False)
+    whitened = linalg.solve_triangular(factor, d[rows], lower=True, check_finite=False)
     residual = whitened - basis @ (basis.T @ whitened)
     return Background(
         smoothness=smoothness,
@@ -234,6 +252,7 @@ def fit_background(
         ranges_m=tuple(float(v) for v in ranges),
         fitted_readings=len(picked),
         readings=len(d),
+        rows=rows,
         factor=factor,
         trend=basis,
         residual=residual,

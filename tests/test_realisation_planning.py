@@ -622,6 +622,19 @@ def test_a_declared_hole_is_scored_as_the_same_searched_design_is(tmp_path):
     assert table.deviated_hit_fraction.iloc[0] > 0.3
     logs = pd.read_csv(tmp_path / "Declared_Predicted_Logs.csv")
     assert set(logs.drill_hole_id) == {"PROPOSED-1"}
+    with pytest.raises(ValueError, match="negative down"):
+        declared_designs(
+            ctx,
+            [dict(declared, region_id="TV01", dip_deg=60.0)],
+            {},
+            model,
+            None,
+            eligible=model.below_ground,
+            boundary=box(0, 0, 1000, 1000),
+            rigs=RIGS,
+            search=search,
+            out=tmp_path,
+        )
     with pytest.raises(ValueError, match="repeats"):
         declared_designs(
             ctx,

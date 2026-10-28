@@ -374,6 +374,8 @@ def test_the_stage_reads_the_folder_records_it_and_binds_its_files(tmp_path):
     assert rebuilds({"targets.sources.satellite": None}) == {"satellite"}
     assert rebuilds({"targets.sources.satellite.reliability": 0.1}) == {"satellite"}
     assert rebuilds({"targets.sources.surface.reliability": 0.1}) == set()
+    assert rebuilds({"targets.sources": {}}) == {"satellite"}
+    assert rebuilds({"targets": {}}) == {"satellite"}
     bound = drill_targeting.satellite_source_paths(spec, lambda value: tmp_path / value)
     assert bound == [
         folder / "Mineral_Systems.json",

@@ -213,21 +213,14 @@ def cube_responses(
     area = widths[:, 0] * widths[:, 1]
     middle = centres[line.core_cells[np.asarray(rows, dtype=int)]]
     half = float(size_m) / 2.0
-    weights = (
-        _overlap(
-            low[:, 0, None], high[:, 0, None], middle[None, :, 0] - half, middle[None, :, 0] + half
-        )
-        * _overlap(
-            low[:, 1, None], high[:, 1, None], middle[None, :, 1] - half, middle[None, :, 1] + half
-        )
-        / area[:, None]
-    )
-    touched = np.flatnonzero(weights.any(axis=1))
+    weights = _cube_weights(low, high, area, middle, half)
+    touched = np.unique(weights.indices)
+    weights = weights.tocsr()[touched]
     depth = np.maximum(line.depths, 0.5)
     whole = _across(line.readings, centres[:, 0], depth, -np.inf, np.inf)
     # A uniform half-space reads back its own chargeability.
     norm = 1.0 / np.sum(whole * area[None, :], axis=1)
-    strips = line.sensitivity[:, touched] @ weights[touched]
+    strips = np.asarray(weights.T @ line.sensitivity[:, touched].T).T
     out = []
     for offset in np.atleast_1d(np.asarray(offsets_m, dtype=float)):
         inside = _across(
@@ -238,5 +231,29 @@ def cube_responses(
             np.full(len(touched), offset + half),
         )
         beyond = norm[:, None] * (whole[:, touched] - inside) * area[None, touched]
-        out.append(strips - beyond @ weights[touched])
+        out.append(strips - np.asarray(weights.T @ beyond.T).T)
     return np.stack(out)
+
+
+def _cube_weights(low, high, area, middle, half, *, chunk: int = 256):
+    """(cells, bodies) share of each section cell inside each body's cube, as a sparse matrix.
+
+    A cube covers a handful of a section's cells, so the dense (cells, bodies) table is almost
+    all zeros and, for a long line, several gigabytes; it is built a block of bodies at a time.
+    """
+
+    from scipy import sparse
+
+    blocks = [
+        sparse.csc_matrix(
+            _overlap(low[:, 0, None], high[:, 0, None], m[None, :, 0] - half, m[None, :, 0] + half)
+            * _overlap(
+                low[:, 1, None], high[:, 1, None], m[None, :, 1] - half, m[None, :, 1] + half
+            )
+            / area[:, None]
+        )
+        for m in (middle[start : start + chunk] for start in range(0, len(middle), chunk))
+    ]
+    if not blocks:
+        return sparse.csc_matrix((len(low), 0))
+    return sparse.hstack(blocks, format="csc")

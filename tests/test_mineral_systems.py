@@ -199,3 +199,18 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path):
             round(width * map_sheets.SHEET_DPI),
             round(height * map_sheets.SHEET_DPI),
         )
+
+
+def test_a_structure_layer_without_a_crs_is_refused_not_stamped(tmp_path):
+    from shapely.geometry import LineString
+
+    from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
+
+    lines = gpd.GeoDataFrame(geometry=[LineString([(0, 0), (1, 1)])], crs=None)  # ty: ignore[no-matching-overload]
+    lines.to_file(tmp_path / "veins.gpkg", layer="veins")
+    with pytest.raises(ValueError, match="declares no CRS"):
+        read_layer_in(tmp_path / "veins.gpkg", "veins", EPSG)
+    gpd.GeoDataFrame(geometry=lines.geometry.values, crs=4326).to_file(  # ty: ignore[no-matching-overload]
+        tmp_path / "veins.gpkg", layer="veins"
+    )
+    assert read_layer_in(tmp_path / "veins.gpkg", "veins", EPSG).crs.to_epsg() == EPSG

@@ -98,7 +98,7 @@ def _log(hole_id):
     )
 
 
-def _synthetic_run(tmp_path, *, stations=True):
+def _synthetic_run(tmp_path, *, stations=True, grade=True):
     """A finished run of one area: its specification, targets, geology, a drilled hole, soil, a
     programme of two holes, one Pareto-optimal option and two declared holes."""
 
@@ -159,7 +159,8 @@ def _synthetic_run(tmp_path, *, stations=True):
         "Cu_p50": (0.2 * informed).ravel(),
         "Cu_p_above_0.1": (0.7 * informed).ravel(),
     }
-    np.savez(run / "05_targets" / "Grade_Model.npz", **grades)  # ty: ignore[invalid-argument-type]
+    if grade:
+        np.savez(run / "05_targets" / "Grade_Model.npz", **grades)  # ty: ignore[invalid-argument-type]
     centre = [ORIGIN[a] + CELL * (s.start + s.stop) / 2 for a, s in enumerate(BLOCK)]
     pd.DataFrame(
         [
@@ -213,7 +214,8 @@ def _synthetic_run(tmp_path, *, stations=True):
         }
     )
     composites.to_csv(run / "01_holes" / "Composites.csv", index=False)
-    composites.to_csv(run / "01_holes" / "Analyses.csv", index=False)
+    # The analyses declare ppm, so a quoted composite must not read as per cent.
+    composites.assign(unit="ppm").to_csv(run / "01_holes" / "Analyses.csv", index=False)
     pd.DataFrame(
         [
             {
@@ -316,6 +318,10 @@ def test_a_programme_is_drawn_from_the_runs_own_tables(tmp_path):
     assert any("galena" in line or "chalcopyrite" in line for line in first["expect"])
     layers = set(" ".join(facts["geopackage_layers"]).split())
     assert {"collars", "traces", "survey_10m", "target_footprints", "historical_holes"} <= layers
+    import geopandas as gpd
+
+    drilled = gpd.read_file(out / "Test_Area_Drill_Designs.gpkg", layer="historical_holes")
+    assert drilled.best_composites.iloc[0].startswith("Cu 0.3 ppm at")
     assert (out / "Hole_Data" / "AR-01" / "AR-01_Values_Along_Hole_2.5m.csv").is_file()
     assert (out / "Hole_Data" / "AR-01" / "AR-01_Predicted_Logs.csv").is_file()
     readme = (out / "README.txt").read_text(encoding="utf-8")
@@ -387,6 +393,16 @@ def test_a_run_without_its_soil_stations_is_drawn_without_soil(tmp_path):
         (tmp_path / "package" / "Test_Package_Facts.json").read_text(encoding="utf-8")
     )
     assert all(d["soil"] == {} for d in facts["designs"])
+
+
+def test_a_run_whose_grade_model_built_no_grids_is_drawn_without_grades(tmp_path):
+    spec, run = _synthetic_run(tmp_path, grade=False)
+    result = execute(
+        spec, run, tmp_path / "package", area="Test", declination_date="2026-10-28", dpi=30
+    )
+    assert result["designs"] == ["AR-01", "AR-02"]
+    readme = (tmp_path / "package" / "README.txt").read_text(encoding="utf-8")
+    assert "Grade_Model.npz" not in readme
 
 
 def test_renumbering_by_hit_puts_initial_holes_first_by_their_deviated_hit_fraction():
@@ -498,3 +514,46 @@ def test_values_along_a_hole_fall_into_runs_of_one_class():
         (5.0, 25.0, 1),
         (35.0, 45.0, 3),
     ]
+
+
+def test_compared_volumes_are_paired_by_the_cells_they_share(tmp_path):
+    from mining_pipeline.products.drill_package import paired_regions
+
+    shape = (10, 10, 4)
+    # This run holds one body; the other run holds the same body and a larger new one, so the
+    # body is TV01 here and TV02 there.
+    body, new = (slice(1, 3), slice(1, 3), slice(0, 2)), (slice(5, 9), slice(5, 9), slice(0, 2))
+    mine = np.zeros(shape, np.int16)
+    mine[body] = 1
+    persistence = np.zeros(shape)
+    persistence[body] = persistence[new] = 0.9
+    other = tmp_path / "other"
+    (other / "05_targets").mkdir(parents=True)
+    (other / "Operation_Native_Spec.json").write_text(
+        json.dumps({"targets": {"persistence_threshold": 0.5, "minimum_cells": 4}})
+    )
+    np.savez(
+        other / "05_targets" / "Target_Model.npz",
+        shape=np.array(shape),
+        origin=np.array(ORIGIN),
+        persistence=persistence.ravel(),
+    )
+    pd.DataFrame({"region_id": ["TV01", "TV02"], "cells": [32, 8]}).to_csv(
+        other / "05_targets" / "Target_Regions.csv", index=False
+    )
+    S = SimpleNamespace(
+        region=mine.ravel(),
+        grid=SimpleNamespace(shape=shape, origin=np.array(ORIGIN)),
+        variant=None,
+    )
+    assert paired_regions(S, other, other) == [("TV01", "TV02", 8), (None, "TV01", 0)]  # ty: ignore[invalid-argument-type]
+
+
+def test_a_layer_without_a_crs_is_refused_as_the_calculation_refuses_it(tmp_path):
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    gpd.GeoDataFrame(geometry=[box(0, 0, 1, 1)], crs=None).to_file(tmp_path / "area.shp")  # ty: ignore[no-matching-overload]
+    scene = SimpleNamespace(epsg=EPSG, private_copy=lambda path: path)
+    with pytest.raises(ValueError, match="declares no CRS"):
+        PackageScene.read_vector(scene, tmp_path / "area.shp")  # ty: ignore[invalid-argument-type]

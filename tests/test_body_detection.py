@@ -51,6 +51,23 @@ def test_the_background_is_fitted_to_the_readings_and_recovers_a_body_present():
     assert excluded_share(80.0, estimate, information)[0] < 0.5
 
 
+def test_a_large_block_is_tested_on_an_even_share_of_its_readings():
+    x, observed, signature = _readings(80.0)
+    trend = np.column_stack([np.ones_like(x), x / 1000.0])
+    whole = fit_background(x[:, None], observed, np.ones_like(x), trend)
+    thinned = fit_background(x[:, None], observed, np.ones_like(x), trend, test_readings=200)
+    assert thinned.record()["tested_readings"] == 200 and thinned.record()["readings"] == 400
+    # Responses are given for every reading; the background keeps its own share of them.
+    estimate, information = thinned.estimates(signature[:, None])
+    _, full_information = whole.estimates(signature[:, None])
+    se = 1.0 / np.sqrt(information[0])
+    assert abs(estimate[0] - 80.0) < 4.0 * se
+    # Half the readings carry less information about the body, not more.
+    assert information[0] < full_information[0]
+    with pytest.raises(ValueError, match="responses cover"):
+        thinned.estimates(signature[:200, None])
+
+
 def test_readings_without_the_body_rule_it_out_and_unseen_ground_commits_nothing():
     x, observed, signature = _readings(0.0)
     background = fit_background(
@@ -285,3 +302,38 @@ def test_a_cube_longer_than_the_line_sees_is_the_sections_own_strip():
     assert np.all(strip > 0)
     assert np.all((cubes[0] > 0) & (cubes[0] < strip))
     assert np.all(cubes[1] < cubes[0]) and np.all(cubes[2] < cubes[1])
+
+
+def test_a_cached_magnetic_block_test_is_not_reused_for_another_grids_cells(monkeypatch):
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.interpretation import body_detection, geophysical_members
+    from mining_pipeline.core.magnetics import body_response
+
+    readings = SimpleNamespace(
+        receivers=np.zeros((4, 3)), observed_nt=np.zeros(4), uncertainty_nt=np.ones(4)
+    )
+    background = SimpleNamespace(
+        estimates=lambda responses: (responses.sum(axis=0), np.ones(responses.shape[1])),
+        record=dict,
+    )
+    monkeypatch.setattr(body_response, "block_readings", lambda path, kind: readings)
+    monkeypatch.setattr(body_detection, "fit_background", lambda *a, **k: background)
+    monkeypatch.setattr(
+        body_response,
+        "cube_anomalies",
+        lambda readings, centres, size, tops, vector: np.tile(centres[:, 0], (4, 1)),
+    )
+    monkeypatch.setattr(geophysical_members, "_TESTS", {})
+    cells = np.array([0, 1])
+    ground = np.zeros(2)
+    first = geophysical_members._magnetic_block_test(
+        "block.parquet", "scalar", {"body_size_m": 50.0}, np.array([[1.0, 0, 0], [2, 0, 0]]),
+        ground, cells,
+    )  # fmt: skip
+    second = geophysical_members._magnetic_block_test(
+        "block.parquet", "scalar", {"body_size_m": 50.0}, np.array([[5.0, 0, 0], [6, 0, 0]]),
+        ground, cells,
+    )  # fmt: skip
+    assert first["estimate"].tolist() == [4.0, 8.0]
+    assert second["estimate"].tolist() == [20.0, 24.0]

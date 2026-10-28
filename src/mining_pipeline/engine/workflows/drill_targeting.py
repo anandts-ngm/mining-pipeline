@@ -782,6 +782,13 @@ def declared_designs(
         missing = [key for key in (*DECLARED_HOLE_KEYS, "region_id") if key not in item]
         if missing:
             raise ValueError(f"designs.declared[{index}] lacks {missing}")
+        # A positive dip would be scored as a hole rising from its collar, while the package
+        # draws every hole going down.
+        if not -90.0 <= float(item["dip_deg"]) < 0.0 or float(item["length_m"]) <= 0.0:
+            raise ValueError(
+                f"designs.declared[{index}] ({item['hole_id']}): dip_deg must lie in [-90, 0) "
+                "(negative down) and length_m must be positive"
+            )
         region = regions.get(str(item["region_id"]))
         if region is None:
             rows.append(
@@ -1362,8 +1369,12 @@ def variant_rebuilds(overrides: dict[str, Any]) -> set[str]:
             f"sensitivity variants cannot override {shared}: they are built once and shared"
         )
     rebuilt = blocks.intersection(_REBUILT_BLOCKS)
+    # Replacing an enclosing block (``targets`` or ``targets.sources``) can replace the satellite
+    # block too, so it counts as a change to it.
     if any(
-        dotted == _SATELLITE_BLOCK or dotted.startswith(f"{_SATELLITE_BLOCK}.")
+        dotted == _SATELLITE_BLOCK
+        or dotted.startswith(f"{_SATELLITE_BLOCK}.")
+        or _SATELLITE_BLOCK.startswith(f"{dotted}.")
         for dotted in overrides
     ):
         rebuilt.add("satellite")
@@ -1512,7 +1523,7 @@ def satellite_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
     for variant in spec.get("sensitivity", {}).get("variants", []):
         if "satellite" in variant_rebuilds(variant["overrides"]):
             changed = _with_overrides(spec, variant["overrides"])
-            declared.append(changed["targets"]["sources"].get("satellite"))
+            declared.append(changed.get("targets", {}).get("sources", {}).get("satellite"))
     found: list[Path] = []
     for item in declared:
         if item is not None:

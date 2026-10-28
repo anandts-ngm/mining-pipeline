@@ -149,7 +149,7 @@ def _pooled_bound(pieces: list[_BoundPiece], supported: np.ndarray) -> BodyBound
 
 
 #: Fitted line and block tests, keyed by their inputs, so sensitivity variants that rebuild the
-#: geophysics do not refit what they did not change.
+#: geophysics do not refit what they did not change. It lives as long as the process: one run.
 _TESTS: dict[tuple, dict[str, Any]] = {}
 
 
@@ -207,8 +207,16 @@ def _magnetic_block_test(
     from mining_pipeline.core.magnetics.body_response import block_readings, cube_anomalies
 
     size = float(body_test["body_size_m"])
-    digest = hashlib.sha1(np.ascontiguousarray(cells, dtype=np.int64).tobytes()).hexdigest()
-    key = ("magnetics", path, kind, size, digest)
+    # The cells' indices alone would let another grid's cells with the same indices reuse this
+    # block's estimates, so the key holds where each cell's body stands and where it is cut off.
+    digest = hashlib.sha1()
+    for values in (
+        np.asarray(cells, dtype=np.int64),
+        np.asarray(centres, dtype=float)[cells],
+        np.asarray(ground, dtype=float)[cells],
+    ):
+        digest.update(np.ascontiguousarray(values).tobytes())
+    key = ("magnetics", path, kind, size, digest.hexdigest())
     if key not in _TESTS:
         readings = block_readings(path, kind)
         xy = readings.receivers[:, :2]

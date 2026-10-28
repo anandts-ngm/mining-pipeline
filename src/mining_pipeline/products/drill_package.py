@@ -615,7 +615,8 @@ def write_designs_gpkg(
                 "field_controlled": bool(row.get("field_controlled", False)),
                 "position_basis": str(row.get("position_basis", "")),
                 "best_composites": "; ".join(
-                    f"{el} {b['value']:.3g} % at {b['from_m']:.0f}-{b['to_m']:.0f} m"
+                    f"{el} {b['value']:.3g} {S.element_units.get(el, '')} at "
+                    f"{b['from_m']:.0f}-{b['to_m']:.0f} m"
                     for el, b in best.items()
                 ),
                 "geometry": Point(h["e"], h["n"]),
@@ -1126,8 +1127,10 @@ def log_pages(D: PackageDrawing, holes: list[tuple[dict, str]]) -> list:
                 ax.xaxis.set_major_locator(matplotlib.ticker.LogLocator(numticks=3))
                 ax.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
                 best = comps.value.max() if len(comps) else math.nan
+                unit = S.element_units.get(el, "")
                 ax.set_title(
-                    f"{el} %\nmax {best:.3g}" if np.isfinite(best) else f"{el} %", fontsize=6
+                    f"{el} {unit}\nmax {best:.3g}" if np.isfinite(best) else f"{el} {unit}",
+                    fontsize=6,
                 )
                 ax.tick_params(labelsize=5, labelleft=False)
                 ax.tick_params(axis="x", labelrotation=90)
@@ -1376,7 +1379,10 @@ def compare_runs(S: PackageScene, other: Path) -> pd.DataFrame:
 
     other_root = other / "08_sensitivity" / S.variant if S.variant else other
     a, b = regions(S.design_root), regions(other_root)
-    for region in sorted(set(a.index) | set(b.index)):
+    for mine, theirs, shared in paired_regions(S, other, other_root):
+        item = mine or f"{theirs} (other run only)"
+        add("target volumes", item, "volume in the other run", mine, theirs)
+        add("target volumes", item, "cells shared", shared, shared)
         for quantity in (
             "cells",
             "volume_m3",
@@ -1388,10 +1394,10 @@ def compare_runs(S: PackageScene, other: Path) -> pd.DataFrame:
         ):
             add(
                 "target volumes",
-                region,
+                item,
                 quantity,
-                a.at[region, quantity] if region in a.index and quantity in a else None,
-                b.at[region, quantity] if region in b.index and quantity in b else None,
+                a.at[mine, quantity] if mine in a.index and quantity in a else None,
+                b.at[theirs, quantity] if theirs in b.index and quantity in b else None,
             )
     name = "Declared_Designs.csv" if S.settings.declared else "Drill_Programme.csv"
     key = "design_id" if S.settings.declared else "drill_hole_id"
@@ -1414,6 +1420,66 @@ def compare_runs(S: PackageScene, other: Path) -> pd.DataFrame:
         ):
             add("holes", d["name"], quantity, d["row"].get(quantity), before.get(quantity))
     return pd.DataFrame(rows)
+
+
+def paired_regions(S: PackageScene, other: Path, other_root: Path) -> list[tuple]:
+    """This run's target volumes paired with another run's by the cells they share, as
+    (this run's id, the other run's id, shared cells).
+
+    Volume ids are ranks by size, so one id can name different bodies in two runs. Each volume is
+    paired with the other run's volume it shares most cells with; a volume sharing no cell with
+    any, or every volume when the two runs' grids differ, stands alone with None beside it.
+    """
+
+    from mining_pipeline.core.drilling.package_scene import region_ranks
+
+    mine = S.region.reshape(S.grid.shape) if S.region.ndim == 1 else S.region
+    path = other_root / "05_targets/Target_Model.npz"
+    theirs = None
+    if path.is_file():
+        model = np.load(path)
+        if tuple(int(v) for v in model["shape"]) == S.grid.shape and np.allclose(
+            model["origin"], S.grid.origin
+        ):
+            spec = json.loads((other / "Operation_Native_Spec.json").read_text(encoding="utf-8"))
+            overrides = {
+                v["name"]: v.get("overrides", {})
+                for v in spec.get("sensitivity", {}).get("variants", [])
+            }.get(S.variant or "", {})
+            table = other_root / "05_targets/Target_Regions.csv"
+            theirs = region_ranks(
+                spec,
+                model,
+                pd.read_csv(table) if table.is_file() else pd.DataFrame(),
+                overrides,
+            ).reshape(S.grid.shape)
+    mine_ids = [int(v) for v in np.unique(mine) if v > 0]
+    if theirs is None:
+        their_ids = []
+        if (other_root / "05_targets/Target_Regions.csv").is_file():
+            their_ids = [
+                int(str(r)[2:])
+                for r in pd.read_csv(other_root / "05_targets/Target_Regions.csv").region_id
+            ]
+        return [(f"TV{r:02d}", None, None) for r in mine_ids] + [
+            (None, f"TV{r:02d}", None) for r in their_ids
+        ]
+    pairs, matched = [], set()
+    for r in mine_ids:
+        counts = np.bincount(theirs[mine == r].astype(int), minlength=1)
+        counts[0] = 0
+        best = int(counts.argmax())
+        if counts[best] > 0:
+            pairs.append((f"TV{r:02d}", f"TV{best:02d}", int(counts[best])))
+            matched.add(best)
+        else:
+            pairs.append((f"TV{r:02d}", None, 0))
+    pairs += [
+        (None, f"TV{r:02d}", 0)
+        for r in (int(v) for v in np.unique(theirs) if v > 0)
+        if r not in matched
+    ]
+    return pairs
 
 
 def comparison_pages(S: PackageScene, comparison: pd.DataFrame, other: Path) -> list:
@@ -1455,7 +1521,8 @@ def comparison_pages(S: PackageScene, comparison: pd.DataFrame, other: Path) -> 
         rows,
         size=7.0,
         subtitle="Only the values that differ. Surface: each element's fence, stations and indicator from the runs' "
-        "Surface_Summary.json; target volumes from their Target_Regions.csv (numbered by size in each run); holes "
+        "Surface_Summary.json; target volumes from their Target_Regions.csv, each paired with the other run's volume "
+        "it shares most cells with (ids are ranks by size in each run); holes "
         "from the drawn holes' rows in each run's design tables.",
     )
 

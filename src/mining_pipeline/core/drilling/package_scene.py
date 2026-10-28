@@ -18,6 +18,7 @@ import re
 import shutil
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import numpy as np
@@ -196,6 +197,7 @@ class PackageScene:
     grade_cutoff: dict[str, float]
     surface_elements: list[str]
     elements: list[str]
+    element_units: dict[str, str]
     follow_up: dict[str, float]
     lateral: float
     ip_doi_level: float
@@ -230,17 +232,22 @@ class PackageScene:
         return path if path.is_absolute() else (self.spec_path.parent / path).resolve()
 
     def read_vector(self, path, layer=None):
-        """A vector layer in the run's EPSG; a GeoPackage is read from a private copy."""
+        """A vector layer in the run's EPSG; a GeoPackage is read from a private copy. A layer
+        that declares no CRS is refused, as the calculation refuses it."""
 
         import geopandas as gpd
         import pyogrio
+
+        from mining_pipeline.core.spatial.vector_io import to_target_crs
 
         path = Path(path)
         if path.suffix.lower() == ".gpkg":
             frame = pyogrio.read_dataframe(self.private_copy(path), layer=layer)
         else:
             frame = gpd.read_file(path)
-        return frame.set_crs(self.epsg) if frame.crs is None else frame.to_crs(self.epsg)
+        if frame.crs is None:
+            raise ValueError(f"{path} ({layer or 'first layer'}) declares no CRS")
+        return to_target_crs(frame, self.epsg)
 
     def private_copy(self, path: Path) -> Path:
         """A copy of a GeoPackage with its -wal and -shm files.
@@ -391,7 +398,7 @@ def load_scene(
     return S
 
 
-def region_ranks(S: PackageScene, model, table, overrides=None) -> np.ndarray:
+def region_ranks(spec: dict[str, Any], model, table, overrides=None) -> np.ndarray:
     """A run's target regions rebuilt from its persistence: rank r is region TV<r>, as the run
     numbers them.
 
@@ -402,7 +409,7 @@ def region_ranks(S: PackageScene, model, table, overrides=None) -> np.ndarray:
 
     from mining_pipeline.core.interpretation.volume_stack import target_components
 
-    targets = dict(S.spec["targets"])
+    targets = dict(spec["targets"])
     for key, value in (overrides or {}).items():
         if key.startswith("targets.") and key.count(".") == 1:
             targets[key.split(".", 1)[1]] = value
@@ -443,15 +450,18 @@ def _read_targets(S: PackageScene) -> None:
     S.target = np.load(targets / "Target_Model.npz")
     S.grid = Grid3D(S.target)
     S.regions = pd.read_csv(targets / "Target_Regions.csv")
-    S.region = region_ranks(S, S.target, S.regions, S.variant_overrides)
-    S.grade = np.load(targets / "Grade_Model.npz")
+    S.region = region_ranks(S.spec, S.target, S.regions, S.variant_overrides)
+    # The calculation writes grade grids only when its grade model built some.
+    grade = targets / "Grade_Model.npz"
+    S.grade = np.load(grade) if grade.is_file() else SimpleNamespace(files=[])
     geometry = S.design_root / "06_designs/Target_Geometry.csv"
     S.geometry = pd.read_csv(geometry) if geometry.is_file() else pd.DataFrame()
     S.inputs += [
         ("target model", targets / "Target_Model.npz", True),
         ("target regions", targets / "Target_Regions.csv", True),
-        ("grade model", targets / "Grade_Model.npz", True),
     ]
+    if grade.is_file():
+        S.inputs.append(("grade model", grade, True))
     # The volumes are compared with every other target set of the run: the base run's (when a
     # variant is drawn) and each other sensitivity variant's.
     others = [] if not S.variant else [("base run", S.run / "05_targets/Target_Model.npz")]
@@ -470,7 +480,7 @@ def _read_targets(S: PackageScene) -> None:
             continue
         regions = path.parent / "Target_Regions.csv"
         table = pd.read_csv(regions) if regions.is_file() else pd.DataFrame()
-        S.variants[name] = region_ranks(S, model, table, overrides.get(name))
+        S.variants[name] = region_ranks(S.spec, model, table, overrides.get(name))
     S.spread_label = (
         "its extent across the base run and the other sensitivity variants"
         if S.variant
@@ -759,6 +769,8 @@ def grid_fields(S: PackageScene, e, n, z) -> dict[str, np.ndarray]:
         "union": np.where(ok, S.union[safe], 0).astype(float),
     }
     for el in S.grade_elements:
+        if f"{el}_informed" not in S.grade.files:
+            continue
         informed = np.nan_to_num(take(S.grade[f"{el}_informed"])) >= 0.5
         for key in ("mean", "p50"):
             if f"{el}_{key}" in S.grade.files:
@@ -866,6 +878,15 @@ def _build_holes(S: PackageScene) -> None:
     S.holes_table = holes
     S.composites = pd.read_csv(S.run / "01_holes/Composites.csv")
     S.analyses = pd.read_csv(S.run / "01_holes/Analyses.csv")
+    # Composites keep the unit of the analyses they average, which each element declares.
+    S.element_units = (
+        {
+            str(el): " or ".join(sorted({str(u) for u in units.dropna()}))
+            for el, units in S.analyses.groupby("element")["unit"]
+        }
+        if {"element", "unit"} <= set(S.analyses.columns)
+        else {}
+    )
     logged = S.run / "01_holes/Logged_Classes.csv"
     S.logged = (
         pd.read_csv(logged)
@@ -1246,7 +1267,8 @@ def nearest_holes(S: PackageScene, e: float, n: float, count: int = 3) -> list[d
     for h in ranked[:count]:
         facts = S.hole_facts[h["hole_id"]]
         best = "; ".join(
-            f"{el} up to {b['value']:.3g} % at {b['from_m']:.0f}-{b['to_m']:.0f} m"
+            f"{el} up to {b['value']:.3g} {S.element_units.get(el, '')} at "
+            f"{b['from_m']:.0f}-{b['to_m']:.0f} m"
             for el, b in facts["best"].items()
         )
         out.append(
@@ -1513,7 +1535,8 @@ def design_expectations(S: PackageScene, d: dict) -> None:
             )
             if best:
                 drilled.append(
-                    f"{el} {best[1]['value']:.3g} % ({best[0]}, {best[1]['from_m']:.0f}-"
+                    f"{el} {best[1]['value']:.3g} {S.element_units.get(el, '')} ({best[0]}, "
+                    f"{best[1]['from_m']:.0f}-"
                     f"{best[1]['to_m']:.0f} m)"
                 )
         if drilled:
