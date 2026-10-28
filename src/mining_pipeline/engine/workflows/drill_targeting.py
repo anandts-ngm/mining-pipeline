@@ -7,7 +7,9 @@ The stages run in order and each writes its tables before the next starts:
 2. geology - a jointly sampled ensemble of geological models weighted by the logs;
 3. geophysics - every accepted inversion ensemble member resampled to one voxel grid;
 4. surface - indicator kriging of the surface geochemistry, each element from the one pXRF or
-   laboratory population the specification names for it;
+   laboratory population the specification names for it, and, where the specification declares
+   a satellite source, the share of a mineral system's surface assemblage anomalous above each
+   column (read before the geology, so a block that cannot be read stops the run early);
 5. targets - realisations of combined belief, persistent target volumes, with the 3-D grade
    model of the drilled analyses as a source when the specification declares one;
 6. designs - each target region's shape, complete trajectories searched, ranked and assembled
@@ -321,6 +323,44 @@ def surface_geochemistry(ctx: Context) -> dict[str, Any]:
     return surface
 
 
+def satellite_evidence(ctx: Context) -> dict[str, Any] | None:
+    """The share of a mineral system's surface assemblage anomalous above each grid column.
+
+    Read from the ``interpretation.mineral-systems`` folder that ``targets.sources.satellite``
+    names; a specification without the block (or a variant that sets it to null) has no
+    satellite source, and nothing is read or written.
+    """
+
+    from mining_pipeline.core.remote_sensing.assemblage_support import (
+        SatelliteSource,
+        assemblage_columns,
+    )
+
+    declared = ctx.spec.get("targets", {}).get("sources", {}).get("satellite")
+    if declared is None:
+        return None
+    assert ctx.grid is not None
+    block = SatelliteSource.model_validate(declared)
+    support, record = assemblage_columns(
+        block,
+        ctx.path(block.folder),
+        ctx.grid,
+        epsg=int(ctx.spec["epsg"]),
+        active=ctx.active,
+    )
+    out = ctx.stage("04_surface")
+    np.savez_compressed(out / "Satellite_Support.npz", support=support.astype(np.float32))
+    _json(out / "Satellite_Summary.json", record)
+    assemblage = block.system or "the declared groups"
+    ctx.notes.append(
+        f"Satellite source: {assemblage} ({len(record['groups'])} mineral groups) is observed "
+        f"above {record['columns_observed']} of the {record['columns_in_extent']} columns of the "
+        f"analysis extent and anomalous above {record['columns_with_support']}. It lends target "
+        "mass only, never mass against, and its reliability is fitted on the drilled intervals."
+    )
+    return {"support": support, "summary": record}
+
+
 # --------------------------------------------------------------------------- stage 5: targets
 
 
@@ -344,7 +384,9 @@ class SharedEvidence:
     support: dict[str, np.ndarray] = field(default_factory=dict)
 
 
-def shared_evidence(ctx: Context, holes: HoleEvidence, geology, geophysics, surface):
+def shared_evidence(
+    ctx: Context, holes: HoleEvidence, geology, geophysics, surface, satellite=None
+):
     from mining_pipeline.core.interpretation.evidence_sources import (
         fixed_sources,
         geology_source,
@@ -372,7 +414,12 @@ def shared_evidence(ctx: Context, holes: HoleEvidence, geology, geophysics, surf
         spec=sources_spec["geology"],
     )
     fixed = fixed_sources(
-        sources_spec, ctx.grid, depth=depth, geophysics=geophysics, surface=surface
+        sources_spec,
+        ctx.grid,
+        depth=depth,
+        geophysics=geophysics,
+        surface=surface,
+        satellite=satellite,
     )
     intervals = outcome_intervals(holes, spec)
     draws = int(spec.get("calibration", {}).get("position_draws", 16))
@@ -422,6 +469,22 @@ def _write_grade(out: Path, grade, source_spec: dict[str, Any]) -> None:
                 for name, values in arrays.items()
             },
         )
+
+
+def _satellite_fit_note(fit) -> str:
+    """What the drilled intervals made of the satellite source's reliability, in words."""
+
+    if fit.support <= 0:
+        return (
+            "Satellite source: no drilled interval lies under its support, so the drilling "
+            f"cannot test it and its declared reliability {fit.declared:g} stands."
+        )
+    return (
+        f"Satellite source: reliability fitted to {fit.fitted:.3f} from the declared "
+        f"{fit.declared:g} on {fit.support:.1f} intervals' worth of support, "
+        f"{fit.mineralised_support:.1f} of it on mineralised intervals; every hold-out fold "
+        "refits it from the holes it keeps."
+    )
 
 
 def target_model(
@@ -490,6 +553,8 @@ def target_model(
         exclude_holes=exclude_holes,
         measured=measured,
     )
+    if write and not tuple(exclude_holes):
+        ctx.notes.extend(_satellite_fit_note(fit) for fit in fits if fit.source == "satellite")
     geology_layer = shared.geology_layer
     if geology_weights is not None:
         import dataclasses
@@ -1226,8 +1291,33 @@ def historical_holdout(ctx, holes: HoleEvidence, shared: SharedEvidence, *, out:
         )
         summary.update(metrics)
         summary["roc_auc"] = metrics["roc_auc_pooled"]
+        summary["fold_reliabilities"] = fold_reliabilities(table, ctx.spec["targets"]["sources"])
     _json(out / "Historical_Holdout_Summary.json", summary)
     return {"summary": summary, "table": table}
+
+
+def fold_reliabilities(table: pd.DataFrame, sources_spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Per fitted source, the range of reliabilities the hold-out folds fitted from the holes
+    each kept, beside the declared one: a source the drilling does not bear out stays low in
+    every fold."""
+
+    records = []
+    for column in table.columns:
+        if not column.startswith("reliability_"):
+            continue
+        name = column.removeprefix("reliability_")
+        per_fold = table.groupby("hole_id")[column].first()
+        records.append(
+            {
+                "source": name,
+                "declared_reliability": float(sources_spec[name]["reliability"]),
+                "folds": int(len(per_fold)),
+                "fitted_min": float(per_fold.min()),
+                "fitted_median": float(per_fold.median()),
+                "fitted_max": float(per_fold.max()),
+            }
+        )
+    return records
 
 
 # --------------------------------------------------------------------------- stage 8: sensitivity
@@ -1253,10 +1343,13 @@ def _with_overrides(spec: dict[str, Any], overrides: dict[str, Any]) -> dict[str
 _SHARED_BLOCKS = ("terrain", "epsg", "grid", "holes", "geology")
 #: Blocks a variant rebuilds for itself when it overrides them.
 _REBUILT_BLOCKS = ("geophysics", "surface")
+#: The satellite source's block: a variant that overrides it reads its own columns.
+_SATELLITE_BLOCK = "targets.sources.satellite"
 
 
 def variant_rebuilds(overrides: dict[str, Any]) -> set[str]:
-    """The run-wide stages a variant must rebuild (``geophysics``, ``surface``) for its overrides.
+    """The run-wide stages a variant must rebuild (``geophysics``, ``surface``, ``satellite``)
+    for its overrides.
 
     Targets, designs, the grade model, structure and the hold-out are rebuilt by every variant
     anyway. Overriding a block every variant shares (the grid, holes or geology) is an error.
@@ -1268,7 +1361,13 @@ def variant_rebuilds(overrides: dict[str, Any]) -> set[str]:
         raise ValueError(
             f"sensitivity variants cannot override {shared}: they are built once and shared"
         )
-    return blocks.intersection(_REBUILT_BLOCKS)
+    rebuilt = blocks.intersection(_REBUILT_BLOCKS)
+    if any(
+        dotted == _SATELLITE_BLOCK or dotted.startswith(f"{_SATELLITE_BLOCK}.")
+        for dotted in overrides
+    ):
+        rebuilt.add("satellite")
+    return rebuilt
 
 
 def variant_context(ctx: Context, variant: dict[str, Any], *, index: int, root: Path) -> Context:
@@ -1288,7 +1387,9 @@ def variant_context(ctx: Context, variant: dict[str, Any], *, index: int, root: 
     )
 
 
-def sensitivity_runs(ctx, holes: HoleEvidence, base: dict[str, Any], geophysics, surface):
+def sensitivity_runs(
+    ctx, holes: HoleEvidence, base: dict[str, Any], geophysics, surface, satellite=None
+):
     """Declared variants of the evidence settings, each recalculated and compared with the base.
 
     Every variant in ``sensitivity.variants`` overrides named settings, rebuilds the target
@@ -1314,7 +1415,10 @@ def sensitivity_runs(ctx, holes: HoleEvidence, base: dict[str, Any], geophysics,
         variant_ctx.output.mkdir(parents=True, exist_ok=True)
         own_geophysics = geophysical_members(variant_ctx) if "geophysics" in rebuild else geophysics
         own_surface = surface_geochemistry(variant_ctx) if "surface" in rebuild else surface
-        shared = shared_evidence(variant_ctx, holes, base["geology"], own_geophysics, own_surface)
+        own_satellite = satellite_evidence(variant_ctx) if "satellite" in rebuild else satellite
+        shared = shared_evidence(
+            variant_ctx, holes, base["geology"], own_geophysics, own_surface, own_satellite
+        )
         targets = target_model(variant_ctx, holes, shared, rng=variant_ctx.rng)
         designs = design_programme(variant_ctx, holes, targets)
         holdout = historical_holdout(
@@ -1398,6 +1502,25 @@ def hole_source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     return list(dict.fromkeys(path.resolve() for path in found))
 
 
+def satellite_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
+    """The mineral-systems record and rasters the satellite source reads, in the run and in
+    every sensitivity variant that overrides it."""
+
+    from mining_pipeline.core.remote_sensing.assemblage_support import SatelliteSource
+
+    declared = [spec.get("targets", {}).get("sources", {}).get("satellite")]
+    for variant in spec.get("sensitivity", {}).get("variants", []):
+        if "satellite" in variant_rebuilds(variant["overrides"]):
+            changed = _with_overrides(spec, variant["overrides"])
+            declared.append(changed["targets"]["sources"].get("satellite"))
+    found: list[Path] = []
+    for item in declared:
+        if item is not None:
+            block = SatelliteSource.model_validate(item)
+            found.extend(block.files(resolve(block.folder)))
+    return found
+
+
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """Every file the specification reads, so a sealed run binds and hashes its real inputs."""
 
@@ -1456,6 +1579,7 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     structure = spec.get("structure")
     if structure:
         found.extend(sorted(resolve(structure["trench_tables"]).glob("*/csv/*.csv")))
+    found.extend(satellite_source_paths(spec, resolve))
     unique = list(dict.fromkeys(path.resolve() for path in found))
     missing = [str(path) for path in unique if not path.exists()]
     if missing:
@@ -1477,6 +1601,11 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
     wanted = set(stages or ("holes", "geology", "surface", "targets", "designs", "holdout"))
     holes = prepare_holes(ctx)
     result: dict[str, Any] = {"holes": holes.summary}
+    satellite = None
+    if wanted & {"surface", "targets", "designs", "holdout"}:
+        satellite = satellite_evidence(ctx)
+        if satellite is not None:
+            result["satellite"] = satellite["summary"]
     geology = None
     if "geology" in wanted:
         geology = geology_ensemble(ctx, holes, reuse="geology" in reuse)
@@ -1495,7 +1624,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             "magnetic_scopes": geophysics["magnetics"]["scopes"],
         }
         assert surface is not None
-        shared = shared_evidence(ctx, holes, geology, geophysics, surface)
+        shared = shared_evidence(ctx, holes, geology, geophysics, surface, satellite)
         targets = target_model(ctx, holes, shared, rng=ctx.rng)
         result["targets"] = targets["summary"]
         if "designs" in wanted:
@@ -1517,6 +1646,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
                     {"geology": geology, "holdout": historical},
                     geophysics,
                     surface,
+                    satellite,
                 )
     _json(
         output / "Targeting_Run.json",

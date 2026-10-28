@@ -11,8 +11,9 @@ skarn, VMS, iron formation, greisen, quartz veins) is the set of groups its decl
 holds, and its map counts, per cell, how many of them are anomalous.
 
 The anomaly is relative to the area, so every area shows its relatively strongest responses: a
-map says where in the area an assemblage is best expressed, never that a deposit exists. These
-maps are review context and enter no targeting calculation.
+map says where in the area an assemblage is best expressed, never that a deposit exists. A drill
+calculation reads a system's map only as a tested source whose reliability it fits on drilled
+holes (``core.remote_sensing.assemblage_support``).
 """
 
 from __future__ import annotations
@@ -35,6 +36,8 @@ EMISSIVITY_BANDS = ("10", "11", "12", "13", "14")
 #: A group counts as present in a candidate area or ranking zone where it is anomalous in at
 #: least this share of the area's cells, so a few stray anomalous cells do not name it.
 GROUP_PRESENCE_SHARE = 0.1
+#: The record of a run, beside its ``groups/`` and ``systems/`` rasters.
+SUMMARY_FILE = "Mineral_Systems.json"
 
 
 class Indicator(Contract):
@@ -178,24 +181,32 @@ def on_grid(path: Path, grid: Grid) -> np.ndarray:
     the raster, at its no-data and outside the area."""
 
     import rasterio
-    from rasterio.warp import Resampling, reproject
 
     from mining_pipeline.core.spatial.raster_writers import read_physical
 
     with rasterio.open(path) as source:
         values = read_physical(source).filled(np.nan).astype("float64")
-        out = np.full((grid.height, grid.width), np.nan)
-        reproject(
-            values,
-            out,
-            src_transform=source.transform,
-            src_crs=source.crs,
-            src_nodata=np.nan,
-            dst_transform=grid.transform,
-            dst_crs=grid.crs,
-            dst_nodata=np.nan,
-            resampling=Resampling.average,
-        )
+        return array_on_grid(values, source.transform, source.crs, grid)
+
+
+def array_on_grid(values: np.ndarray, transform, crs, grid: Grid) -> np.ndarray:
+    """``values`` on a raster grid (NaN where unknown) placed on ``grid`` as :func:`on_grid`
+    places a raster's."""
+
+    from rasterio.warp import Resampling, reproject
+
+    out = np.full((grid.height, grid.width), np.nan)
+    reproject(
+        np.asarray(values, dtype="float64"),
+        out,
+        src_transform=transform,
+        src_crs=crs,
+        src_nodata=np.nan,
+        dst_transform=grid.transform,
+        dst_crs=grid.crs,
+        dst_nodata=np.nan,
+        resampling=Resampling.average,
+    )
     out[~grid.inside] = np.nan
     return out
 
@@ -886,7 +897,8 @@ def map_mineral_systems(
         "structure_attribution": attribution,
         "notes": notes,
         "qualification": (
-            "Review context, not a targeting source: an indicator is anomalous in the top "
+            "Review context, and in a drill calculation only a tested source whose reliability "
+            "is fitted on drilled holes: an indicator is anomalous in the top "
             f"{100 - spec.percentile:g} % of its own values inside the area, so every area shows its "
             "relatively strongest responses. A system map says where in the area its surface "
             "assemblage is best expressed, never that a deposit exists. Thermal pixels of 70-100 m "
@@ -902,7 +914,5 @@ def map_mineral_systems(
         ],
         "package": package.name,
     }
-    (output / "Mineral_Systems.json").write_text(
-        json.dumps(summary, indent=2, default=str), encoding="utf-8"
-    )
+    (output / SUMMARY_FILE).write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
     return summary

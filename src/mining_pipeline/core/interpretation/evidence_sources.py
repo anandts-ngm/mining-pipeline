@@ -1,7 +1,8 @@
 """Independent evidence sources for target modelling, built from declared evidence.
 
-Sources fall in two kinds. Geology, geophysics and surface screening do not depend on which
-drilled hole is withheld, so they are built once (:func:`fixed_sources`). Drilled analyses,
+Sources fall in two kinds. Geology, geophysics, surface screening and satellite mineral
+systems do not depend on which drilled hole is withheld, so they are built once
+(:func:`fixed_sources`). Drilled analyses,
 the grade model kriged from them and logged or trenched structure lose a held-out hole's own
 observations, so they are rebuilt per hold-out fold (:func:`drilled_sources`,
 :func:`grade_evidence`). Every reliability, threshold and option comes from the
@@ -288,12 +289,20 @@ def fixed_sources(
     depth: np.ndarray,
     geophysics: dict[str, Any],
     surface: dict[str, Any],
+    satellite: dict[str, Any] | None = None,
 ) -> list[SourceModel]:
-    """IP, magnetics and surface screening: the sources no hold-out fold changes."""
+    """IP, magnetics, surface screening and satellite mineral systems: the sources no hold-out
+    fold changes.
+
+    ``satellite`` holds the per-column ``support`` read for a ``targets.sources.satellite``
+    block (``engine.workflows.drill_targeting.satellite_evidence``); without the block there is
+    no satellite source.
+    """
 
     from mining_pipeline.core.interpretation.target_sources import (
         geophysical_source,
         halo_values,
+        satellite_source,
         surface_source,
     )
 
@@ -381,6 +390,20 @@ def fixed_sources(
                 ),
                 reliability=float(surface_spec["reliability"]),
                 decay_lengths_m=surface_spec["decay_lengths_m"],
+            )
+        )
+    satellite_spec = sources_spec.get("satellite")
+    if satellite_spec is not None:
+        if satellite is None:
+            raise ValueError("targets.sources.satellite is declared but its columns were not read")
+        sources.append(
+            satellite_source(
+                "satellite",
+                grid,
+                depth=depth,
+                support=satellite["support"],
+                reliability=float(satellite_spec["reliability"]),
+                decay_lengths_m=satellite_spec["decay_lengths_m"],
             )
         )
     return sources
