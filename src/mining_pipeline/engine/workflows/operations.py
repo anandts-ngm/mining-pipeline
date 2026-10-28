@@ -173,6 +173,22 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
     ),
 }
 
+_NATIVE_SPEC_KEYS["interpretation.mineral-systems"] = frozenset(
+    {
+        "project",
+        "epsg",
+        "boundary",
+        "library",
+        "systems",
+        "resolution_m",
+        "percentile",
+        "minimum_polygon_area_m2",
+        "vegetation_ndvi",
+        "minimum_valid_pixels",
+        "structures",
+        "silica_trend",
+    }
+)
 # A package is drawn from the native specification of the run it draws.
 _NATIVE_SPEC_KEYS["drilling.package"] = _NATIVE_SPEC_KEYS["drilling.calculate"]
 
@@ -589,6 +605,7 @@ class OperationPhase(Phase):
             "drilling.calculate",
             "drilling.package",
             "interpretation.geochemical-zonation",
+            "interpretation.mineral-systems",
         }:
             return _module(self.operation.module).source_paths(spec, native_path.parent)
         if identifier == "interpretation.body-inventory":
@@ -1052,6 +1069,15 @@ def _execute(operation, ctx, output):
             _clone(operation, previous / "02_geology", output / "02_geology")
             params.setdefault("reuse", ("geology",))
         return function(operation.source_spec, output, **params)
+    if identifier == "interpretation.mineral-systems":
+        if params:
+            raise ValueError("mineral-system settings belong in the native source_spec")
+        return function(
+            operation.source_spec,
+            output,
+            satellite_run=operation.path("satellite_run", optional=True),
+            geology_run=operation.path("geology_run", optional=True),
+        )
     if identifier == "drilling.package":
         return function(
             operation.source_spec,

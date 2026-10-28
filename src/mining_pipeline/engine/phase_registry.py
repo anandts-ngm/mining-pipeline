@@ -380,6 +380,15 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         True,
     ),
     ScientificOperation(
+        "interpretation.mineral-systems",
+        "02",
+        "engine.workflows.mineral_systems",
+        "execute",
+        ("satellite_run", "geology_run"),
+        True,
+        required_outputs=("Mineral_Systems.json",),
+    ),
+    ScientificOperation(
         "remote-sensing.review",
         "02",
         "products.qgis_profile",

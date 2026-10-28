@@ -258,6 +258,39 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
         _invocation(work, "drilling.package", document, cfg, register)
 
 
+def test_mineral_systems_bind_their_runs_and_refuse_unread_settings(project, monkeypatch):
+    from mining_pipeline.engine.workflows import mineral_systems
+
+    cfg, register, work = project
+    satellite = work / "satellite-run"
+    satellite.mkdir()
+    (satellite / "Satellite_Evidence.json").write_text("{}")
+    native = work / "systems.json"
+    native.write_text(
+        json.dumps({"project": "P", "epsg": 32649, "boundary": "a.gpkg", "library": "l.json"})
+    )
+    calls = {}
+
+    def execute(spec, output, *, satellite_run, geology_run):
+        calls.update(satellite_run=satellite_run, geology_run=geology_run)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "Mineral_Systems.json").write_text("{}")
+        return {"systems": {}}
+
+    monkeypatch.setattr(mineral_systems, "execute", execute)
+    monkeypatch.setattr(mineral_systems, "source_paths", lambda spec, base: [])
+    document = {"source_spec": native.name, "inputs": {"satellite_run": str(satellite)}}
+    operation = _invocation(work, "interpretation.mineral-systems", document, cfg, register)
+    assert (satellite / "Satellite_Evidence.json").resolve() in {
+        item.path.resolve() for item in operation.input_candidates()
+    }
+    operation.run(_context(cfg, register, operation))
+    assert calls == {"satellite_run": satellite, "geology_run": None}
+    native.write_text(json.dumps({"project": "P", "epsg": 32649, "score": 1}))
+    with pytest.raises(ValueError, match="no consumer reads"):
+        _invocation(work, "interpretation.mineral-systems", document, cfg, register)
+
+
 def test_design_facts_preserve_qualified_rows_and_explicit_omissions(project, monkeypatch):
     from mining_pipeline.engine.workflows import drill_targeting
 

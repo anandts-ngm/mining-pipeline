@@ -1,0 +1,134 @@
+{
+  "version": "1.0.0",
+  "basis": "Surface mineral groups that VNIR, SWIR and TIR satellite sensors can detect, and the assemblages that characterise the ore-forming systems sought. An indicator counts as anomalous where its value lies in the top of its own values inside the area, so every area shows its relatively strongest responses; a map says where in the area each assemblage is best expressed, not that a deposit exists there. Indicators of one group from different sensors or dates are alternatives: the group is anomalous where any of them is.",
+  "groups": {
+    "ferric_oxide": {
+      "label": "Ferric iron oxides: hematite, goethite (gossans, leached caps, oxidised iron formation)",
+      "indicators": [
+        {"source": "geology", "product": "VNIR_Ferric_Proxy", "basis": "ASTER R2/R1, ferric charge-transfer slope (Rowan and Mars 2003)"},
+        {"source": "satellite", "product": "IronOxideIndex_B04B02", "basis": "Sentinel-2 B04/B02 (van der Werff and van der Meer 2016)"},
+        {"source": "satellite", "product": "FerricIndex_B11B08", "basis": "Sentinel-2 B11/B08, ferric absorption near 0.9 um"},
+        {"source": "satellite", "product": "EMIT_Ferric_0p88um", "basis": "EMIT continuum band depth at 0.88 um"}
+      ]
+    },
+    "ferrous_iron": {
+      "label": "Ferrous iron: pyroxene, garnet, chlorite, siderite, magnetite-bearing iron formation",
+      "indicators": [
+        {"source": "satellite", "product": "FerrousIndex_B12B08", "basis": "Sentinel-2 B12/B08, broad ferrous absorption 1.0-1.3 um"}
+      ]
+    },
+    "sericite": {
+      "label": "White mica, sericite, illite (phyllic; AlOH 2.20 um)",
+      "indicators": [
+        {"source": "geology", "product": "SWIR_AlOH_Proxy", "basis": "ASTER (R5+R7)/(2 R6) (Rowan and Mars 2003)"},
+        {"source": "satellite", "product": "EMIT_AlOH_Sericite_2p20um", "basis": "EMIT continuum band depth at 2.20 um"}
+      ]
+    },
+    "kaolinite": {
+      "label": "Kaolinite, dickite (argillic; 2.165 and 2.205 um doublet)",
+      "indicators": [
+        {"source": "geology", "product": "SWIR_Kaolinite_Index", "basis": "ASTER (R4/R5)(R8/R6), Ninomiya (2003)"},
+        {"source": "geology", "product": "SWIR_Argillic_Proxy", "basis": "ASTER (R4+R6)/(2 R5) (Mars and Rowan 2006)"},
+        {"source": "satellite", "product": "EMIT_Kaolinite_2p165um", "basis": "EMIT continuum band depth at 2.165 um"}
+      ]
+    },
+    "alunite": {
+      "label": "Alunite (advanced argillic, acid sulphate; 2.17 um)",
+      "indicators": [
+        {"source": "geology", "product": "SWIR_Alunite_Index", "basis": "ASTER (R7/R5)(R7/R8), Ninomiya (2003)"}
+      ]
+    },
+    "jarosite": {
+      "label": "Jarosite, Fe-rich chlorite (FeOH 2.26 um; acid weathering of sulphides)",
+      "indicators": [
+        {"source": "satellite", "product": "EMIT_FeOH_2p26um", "basis": "EMIT continuum band depth at 2.26 um"}
+      ]
+    },
+    "chlorite_epidote": {
+      "label": "Chlorite, epidote (propylitic; MgOH 2.33-2.35 um, overlapping carbonate)",
+      "indicators": [
+        {"source": "geology", "product": "SWIR_MgOH_Carbonate_Proxy", "basis": "ASTER (R7+R9)/(2 R8) (Rowan and Mars 2003)"},
+        {"source": "satellite", "product": "EMIT_MgOH_Carbonate_2p335um", "basis": "EMIT continuum band depth at 2.335 um"}
+      ]
+    },
+    "carbonate": {
+      "label": "Calcite, dolomite (marble, skarn protolith; CO3 2.33 um and 11.3 um)",
+      "indicators": [
+        {"source": "geology", "product": "SWIR_Calcite_Index", "basis": "ASTER (R6/R8)(R9/R8), Ninomiya (2003)"},
+        {"source": "geology", "product": "TIR_Carbonate_Index", "basis": "ASTER L13/L14, Ninomiya et al. (2005)"},
+        {"source": "satellite", "emissivity_index": "carbonate", "basis": "ASTER-band emissivity e13/e14 (ASTER GED, AST05), Ninomiya et al. (2005)"}
+      ]
+    },
+    "silica": {
+      "label": "Quartz, chert, silicification (TIR reststrahlen 8.2-9.3 um)",
+      "indicators": [
+        {"source": "geology", "product": "TIR_Quartz_Index", "basis": "ASTER L11^2/(L10 L12), Ninomiya et al. (2005)"},
+        {"source": "satellite", "emissivity_index": "quartz", "basis": "ASTER-band emissivity e11^2/(e10 e12) (ASTER GED, AST05), Ninomiya et al. (2005)"}
+      ]
+    },
+    "mafic": {
+      "label": "Mafic silicates (mafic volcanic and intrusive hosts)",
+      "indicators": [
+        {"source": "geology", "product": "TIR_Mafic_Index", "basis": "ASTER L12 L14^3/L13^4, Ninomiya et al. (2005)"},
+        {"source": "satellite", "emissivity_index": "mafic", "basis": "ASTER-band emissivity e12 e14^3/e13^4 (ASTER GED, AST05), Ninomiya et al. (2005)"}
+      ]
+    }
+  },
+  "systems": {
+    "porphyry": {
+      "label": "Porphyry Cu-Mo-Au",
+      "groups": ["sericite", "kaolinite", "chlorite_epidote", "silica", "ferric_oxide", "jarosite"],
+      "minimum_groups": 3,
+      "basis": "A phyllic (sericite) and argillic (kaolinite) core with quartz stockwork, a propylitic (chlorite, epidote) halo and a leached cap of ferric oxides and jarosite (Sillitoe 2010; Mars and Rowan 2006)."
+    },
+    "epithermal": {
+      "label": "Epithermal Au-Ag (high and low sulphidation)",
+      "groups": ["alunite", "kaolinite", "silica", "sericite", "ferric_oxide"],
+      "minimum_groups": 2,
+      "basis": "High sulphidation: advanced argillic alunite and kaolinite around silica caps and vuggy silica; low sulphidation: quartz veins and sinter with illite-sericite (Hedenquist et al. 2000)."
+    },
+    "skarn": {
+      "label": "Skarn (Cu, Fe, Zn-Pb, W, Au)",
+      "groups": ["carbonate", "chlorite_epidote", "ferrous_iron", "ferric_oxide"],
+      "minimum_groups": 2,
+      "basis": "Calc-silicate garnet and pyroxene (ferrous iron) with retrograde epidote and chlorite against carbonate host rock, oxidised at surface (Meinert et al. 2005; Rowan and Mars 2003)."
+    },
+    "vms": {
+      "label": "Volcanogenic massive sulphide (VMS)",
+      "groups": ["chlorite_epidote", "sericite", "ferric_oxide", "jarosite", "ferrous_iron", "mafic"],
+      "minimum_groups": 3,
+      "basis": "Chlorite- and sericite-altered footwall in mafic to felsic volcanic hosts, with gossans of ferric oxides and jarosite over the sulphides (Franklin et al. 2005)."
+    },
+    "bif": {
+      "label": "Iron formation-hosted (BIF and related)",
+      "groups": ["ferric_oxide", "ferrous_iron", "silica"],
+      "minimum_groups": 2,
+      "basis": "Banded hematite, goethite and magnetite with chert or quartz bands; enrichment oxidises ferrous iron to ferric (Clout and Simonson 2005)."
+    },
+    "greisen": {
+      "label": "Greisen Sn-W",
+      "groups": ["sericite", "silica", "kaolinite"],
+      "minimum_groups": 2,
+      "basis": "Quartz-muscovite greisen in granite cupolas, with argillic overprint; topaz, fluorite and tourmaline are not resolved by these sensors (Pirajno 2009)."
+    },
+    "quartz_veins": {
+      "label": "Quartz veins and silicification",
+      "groups": ["silica"],
+      "minimum_groups": 1,
+      "basis": "Thermal quartz reststrahlen. At 70-100 m thermal pixels this resolves silicified zones and vein swarms; a single vein metres wide is seen only where it silicifies its wall rock or crops out in a swarm."
+    }
+  },
+  "references": [
+    "Clout, J.M.F. and Simonson, B.M. (2005) Precambrian iron formations and iron formation-hosted iron ore deposits. Economic Geology 100th Anniversary Volume, 643-679.",
+    "Franklin, J.M., Gibson, H.L., Jonasson, I.R. and Galley, A.G. (2005) Volcanogenic massive sulfide deposits. Economic Geology 100th Anniversary Volume, 523-560.",
+    "Hedenquist, J.W., Arribas, A. and Gonzalez-Urien, E. (2000) Exploration for epithermal gold deposits. Reviews in Economic Geology 13, 245-277.",
+    "Mars, J.C. and Rowan, L.C. (2006) Regional mapping of phyllic- and argillic-altered rocks in the Zagros magmatic arc, Iran, using ASTER data and logical operator algorithms. Geosphere 2, 161-186.",
+    "Meinert, L.D., Dipple, G.M. and Nicolescu, S. (2005) World skarn deposits. Economic Geology 100th Anniversary Volume, 299-336.",
+    "Ninomiya, Y. (2003) A stabilized vegetation index and several mineralogic indices defined for ASTER VNIR and SWIR data. IGARSS 2003, 1552-1554.",
+    "Ninomiya, Y., Fu, B. and Cudahy, T.J. (2005) Detecting lithology with ASTER multispectral thermal infrared radiance-at-sensor data. Remote Sensing of Environment 99, 127-139.",
+    "Pirajno, F. (2009) Hydrothermal Processes and Mineral Systems. Springer.",
+    "Rowan, L.C. and Mars, J.C. (2003) Lithologic mapping in the Mountain Pass, California area using ASTER data. Remote Sensing of Environment 84, 350-366.",
+    "Sillitoe, R.H. (2010) Porphyry copper systems. Economic Geology 105, 3-41.",
+    "van der Werff, H. and van der Meer, F. (2016) Sentinel-2A MSI and Landsat 8 OLI provide data continuity for geological remote sensing. Remote Sensing 8, 883."
+  ]
+}
