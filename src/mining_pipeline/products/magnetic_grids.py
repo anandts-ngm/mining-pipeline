@@ -244,14 +244,14 @@ def write_map_sheets(
             product = grid_product(name)
             colour_scale = scale(name, values)
             destination = directory / f"{_safe(scope.key)}_{index:02d}_{name}.png"
-            _render_sheet(
-                destination,
+            figure, _axes = draw_sheet(
                 values=values,
                 extent=extent,
-                scope=scope,
                 product=product,
                 colour_scale=colour_scale,
                 boundary=boundary_geometries,
+                outline=scope.outline,
+                outline_label=scope.outline_label,
                 header=f"{project_name} | {scope.label}",
                 footer=" | ".join(
                     part
@@ -265,7 +265,10 @@ def write_map_sheets(
                 ),
                 status_note=SHEET_STATUS.get(status, SHEET_FOOTER),
                 epsg=epsg,
+                notes=scope.notes,
             )
+            destination.unlink(missing_ok=True)
+            figure.savefig(destination, dpi=SHEET_DPI, facecolor="white")
             written.append(destination)
             record = colour_scale.as_dict()
             record.pop("palette_stops")
@@ -345,50 +348,84 @@ def _scope_values(scope: SheetScope, grid):
     return values, extent
 
 
-def _render_sheet(
-    destination: Path,
+def sheet_frame(extent) -> tuple[float, float, float, float]:
+    """The map frame a sheet draws around grid cells spanning ``extent``: 4 % of its larger side
+    clear on every side."""
+
+    left, right, bottom, top = extent
+    pad = max(right - left, top - bottom) * 0.04
+    return (left - pad, right + pad, bottom - pad, top + pad)
+
+
+#: How opaque a grid is drawn over a terrain hillshade, so the relief shows through it.
+RELIEF_GRID_ALPHA = 0.85
+
+
+def draw_sheet(
     *,
     values,
     extent,
-    scope: SheetScope,
     product: GridProduct,
     colour_scale: color_ramps.ColorScale,
     boundary,
+    outline,
+    outline_label: str,
     header: str,
     footer: str,
     status_note: str,
     epsg: int,
-) -> None:
+    notes: Sequence[str] = (),
+    frame=None,
+    relief=None,
+    legend: Sequence[Any] = (),
+):
+    """One A4 sheet of a grid: the map, its colour bar, legend and notes. Returns the figure and
+    the map axes, so a caller can draw more on the map before saving it.
+
+    ``values`` are top-row-first cells over ``extent`` (left, right, bottom, top). ``frame`` is
+    the map's extent, by default :func:`sheet_frame`. ``relief``, a hillshade from 0 to 1 over the
+    frame, is drawn under the grid in grey and the grid at :data:`RELIEF_GRID_ALPHA` over it.
+    ``legend`` adds handles after the boundary and the outline.
+    """
+
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
     from matplotlib.lines import Line2D
 
     figure = Figure(figsize=SHEET_SIZE_IN, dpi=SHEET_DPI, facecolor="white")
-    FigureCanvasAgg(figure)
+    canvas = FigureCanvasAgg(figure)
     figure.text(0.04, 0.955, header, fontsize=14, fontweight="bold", va="top")
     figure.text(
         0.04, 0.915, f"{product.title} ({product.unit})", fontsize=12, va="top", color="#222222"
     )
 
-    left, right, bottom, top = extent
-    pad = max(right - left, top - bottom) * 0.04
-    frame = (left - pad, right + pad, bottom - pad, top + pad)
+    frame = sheet_frame(extent) if frame is None else tuple(frame)
     axes = figure.add_axes((0.07, 0.11, 0.6, 0.76))
     axes.set_facecolor(BACKGROUND)
+    if relief is not None:
+        axes.imshow(
+            relief,
+            cmap=color_ramps.colormap("hillshade"),
+            vmin=0.0,
+            vmax=1.0,
+            extent=frame,
+            origin="upper",
+            interpolation="bilinear",
+            zorder=0,
+        )
     axes.imshow(
         color_ramps.colourize(values, colour_scale),
         extent=extent,
         origin="upper",
         interpolation="nearest",
+        alpha=RELIEF_GRID_ALPHA if relief is not None else None,
         zorder=1,
     )
     for geometry in boundary:
         map_sheets.draw_outline(axes, geometry, colour=BOUNDARY_COLOUR, width=1.3, dashes=(5, 3))
     # Only the outer edge: a flown block's coverage is a strip per line, and outlining every
     # strip would bury the grid it frames.
-    map_sheets.draw_outline(
-        axes, map_sheets.exterior(scope.outline), colour=COVERAGE_COLOUR, width=0.9
-    )
+    map_sheets.draw_outline(axes, map_sheets.exterior(outline), colour=COVERAGE_COLOUR, width=0.9)
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
     axes.set_aspect("equal", adjustable="box", anchor="C")
@@ -397,29 +434,34 @@ def _render_sheet(
     map_sheets.north_arrow(figure)
 
     _colour_bar(figure, colour_scale, product)
-    figure.legend(
+    key = figure.legend(
         handles=[
             Line2D([], [], color=BOUNDARY_COLOUR, lw=1.3, dashes=(5, 3), label="Licence boundary"),
-            Line2D([], [], color=COVERAGE_COLOUR, lw=0.9, label=scope.outline_label),
+            Line2D([], [], color=COVERAGE_COLOUR, lw=0.9, label=outline_label),
+            *legend,
         ],
         loc="upper left",
         bbox_to_anchor=(0.705, 0.43),
         fontsize=8,
         frameon=False,
     )
-    notes = [
-        f"Method: {product.definition}.",
-        f"Reference: {product.reference}.",
-        *scope.notes,
-    ]
+    # The notes start below the legend, which grows with the handles a caller adds.
+    below = key.get_window_extent(canvas.get_renderer()).transformed(figure.transFigure.inverted())
     # About 58 characters of the sheet font at 7 pt span the column from x=0.71 to the page
     # edge; line identifiers and figures are wider than average text, and a wider wrap ran
     # them off the sheet.
-    map_sheets.wrapped(figure, notes, x=0.71, y=0.335, width=58, bottom=0.075, size=7)
+    map_sheets.wrapped(
+        figure,
+        [f"Method: {product.definition}.", f"Reference: {product.reference}.", *notes],
+        x=0.71,
+        y=min(0.335, below.y0 - 0.015),
+        width=58,
+        bottom=0.075,
+        size=7,
+    )
     figure.text(0.04, 0.035, footer, fontsize=7.5, color="#333333")
     figure.text(0.96, 0.035, status_note, fontsize=7.5, color="#333333", ha="right")
-    destination.unlink(missing_ok=True)
-    figure.savefig(destination, dpi=SHEET_DPI, facecolor="white")
+    return figure, axes
 
 
 def _colour_bar(figure, colour_scale: color_ramps.ColorScale, product: GridProduct) -> None:

@@ -193,6 +193,18 @@ _NATIVE_SPEC_KEYS["interpretation.mineral-systems"] = frozenset(
 )
 # A package is drawn from the native specification of the run it draws.
 _NATIVE_SPEC_KEYS["drilling.package"] = _NATIVE_SPEC_KEYS["drilling.calculate"]
+_NATIVE_SPEC_KEYS["magnetics.package"] = frozenset(
+    {
+        "project",
+        "epsg",
+        "boundary",
+        "terrain",
+        "detail_areas",
+        "quantities",
+        "detail_quantities",
+        "detail_margin_m",
+    }
+)
 
 #: Inputs that name a completed delivery folder. Inside the runs root they must resolve to a
 #: completed sealed phase whose seal still verifies; elsewhere they are external deliveries.
@@ -202,6 +214,7 @@ _RUN_FOLDER_INPUTS = frozenset(
         "previous",
         "drill_run",
         "compare_run",
+        "magnetics_run",
         "ip_delivery",
         "terrain_run",
         "satellite_run",
@@ -511,6 +524,10 @@ class OperationPhase(Phase):
                     "mining_pipeline.products.geochemical_zonation",
                 ),
                 "terrain.process": ("mining_pipeline.products.terrain",),
+                "magnetics.package": (
+                    "mining_pipeline.products.magnetics_package",
+                    "mining_pipeline.products.magnetic_grids",
+                ),
                 "remote-sensing.review": ("mining_pipeline.products.qgis_project",),
             }.get(operation.id, ()),
         )
@@ -609,6 +626,7 @@ class OperationPhase(Phase):
             "drilling.package",
             "interpretation.geochemical-zonation",
             "interpretation.mineral-systems",
+            "magnetics.package",
         }:
             return _module(self.operation.module).source_paths(spec, native_path.parent)
         if identifier == "interpretation.body-inventory":
@@ -1081,6 +1099,10 @@ def _execute(operation, ctx, output):
             satellite_run=operation.path("satellite_run", optional=True),
             geology_run=operation.path("geology_run", optional=True),
         )
+    if identifier == "magnetics.package":
+        if params:
+            raise ValueError("magnetics package settings belong in the native source_spec")
+        return function(operation.source_spec, operation.path("magnetics_run"), output)
     if identifier == "drilling.package":
         return function(
             operation.source_spec,

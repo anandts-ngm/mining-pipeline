@@ -300,6 +300,59 @@ def test_mineral_systems_bind_their_runs_and_refuse_unread_settings(project, mon
         _invocation(work, "interpretation.mineral-systems", document, cfg, register)
 
 
+def test_a_magnetics_package_binds_its_run_and_refuses_unread_settings(project, monkeypatch):
+    from mining_pipeline.engine.workflows import magnetics_package
+    from mining_pipeline.products.magnetics_package import PackageSpec
+
+    cfg, register, work = project
+    run = work / "magnetics-run"
+    run.mkdir()
+    (run / "SYN_Phase11_Magnetic_Merged_residual_tmi_v01.tif").write_bytes(b"merged grid")
+    boundary = work / "licence.gpkg"
+    boundary.write_bytes(b"licence")
+    settings = {
+        "project": "P",
+        "epsg": 32649,
+        "boundary": boundary.name,
+        "detail_areas": [{"name": "Block", "path": "missing.gpkg"}],
+    }
+    assert set(settings) <= set(PackageSpec.model_fields)
+    native = work / "magnetics_package.json"
+    native.write_text(json.dumps(settings))
+    calls = {}
+
+    def execute(spec, magnetics_run, output):
+        calls.update(spec=spec, magnetics_run=magnetics_run)
+        (output / "package").mkdir(parents=True, exist_ok=True)
+        (output / "package" / "P_Magnetics_Package.pdf").write_bytes(b"pdf")
+        (output / "package" / "P_Magnetics_Package_Facts.json").write_text("{}")
+        return {"pdf_pages": 1}
+
+    monkeypatch.setattr(magnetics_package, "execute", execute)
+    document = {"source_spec": native.name, "inputs": {"magnetics_run": str(run)}}
+    operation = _invocation(work, "magnetics.package", document, cfg, register)
+    bound = {item.path.resolve() for item in operation.input_candidates()}
+    assert {(run / "SYN_Phase11_Magnetic_Merged_residual_tmi_v01.tif").resolve(), boundary} <= bound
+    ctx = _context(cfg, register, operation)
+    operation.run(ctx)
+    assert calls == {"spec": native.resolve(), "magnetics_run": run}
+    assert all(item.decision is Decision.PASS for item in operation.qaqc(ctx).items)
+    with pytest.raises(ValueError, match="belong in the native source_spec"):
+        _invocation(
+            work, "magnetics.package", {**document, "parameters": {"dpi": 300}}, cfg, register
+        ).run(_context(cfg, register, operation))
+    native.write_text(json.dumps({**settings, "render": True}))
+    with pytest.raises(ValueError, match="no consumer reads"):
+        _invocation(work, "magnetics.package", document, cfg, register)
+
+
+def test_the_magnetics_package_settings_are_the_keys_the_operation_accepts():
+    from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS
+    from mining_pipeline.products.magnetics_package import PackageSpec
+
+    assert _NATIVE_SPEC_KEYS["magnetics.package"] == set(PackageSpec.model_fields)
+
+
 def test_design_facts_preserve_qualified_rows_and_explicit_omissions(project, monkeypatch):
     from mining_pipeline.engine.workflows import drill_targeting
 
