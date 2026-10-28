@@ -219,6 +219,45 @@ def test_geology_reuse_reads_only_a_verified_copy_of_the_previous_run(project, m
         operation.run(second)
 
 
+def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names(
+    project, monkeypatch
+):
+    from mining_pipeline.engine.workflows import drill_package
+
+    cfg, register, work = project
+    run = work / "drill-run"
+    run.mkdir()
+    (run / "Target_Model.npz").write_bytes(b"targets")
+    model = work / "section_Model_v01.parquet"
+    model.write_bytes(b"ip section")
+    native = work / "design.json"
+    native.write_text(json.dumps({"epsg": 32649}))
+    calls = {}
+
+    def execute(spec, drill_run, output, *, trenches, trench_tables, compare_run, **parameters):
+        calls.update(drill_run=drill_run, compare_run=compare_run, parameters=parameters)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "Area_Drill_Design_Package.pdf").write_bytes(b"pdf")
+        (output / "Area_Package_Facts.json").write_text("{}")
+        return {"pdf_pages": 1}
+
+    monkeypatch.setattr(drill_package, "execute", execute)
+    monkeypatch.setattr(drill_package, "source_paths", lambda spec, base: [model])
+    document = {
+        "source_spec": native.name,
+        "inputs": {"drill_run": str(run)},
+        "parameters": {"area": "Area"},
+    }
+    operation = _invocation(work, "drilling.package", document, cfg, register)
+    bound = {item.path.resolve() for item in operation.input_candidates()}
+    assert {(run / "Target_Model.npz").resolve(), model.resolve()} <= bound
+    operation.run(_context(cfg, register, operation))
+    assert calls == {"drill_run": run, "compare_run": None, "parameters": {"area": "Area"}}
+    native.write_text(json.dumps({"epsg": 32649, "render": True}))
+    with pytest.raises(ValueError, match="no consumer reads"):
+        _invocation(work, "drilling.package", document, cfg, register)
+
+
 def test_design_facts_preserve_qualified_rows_and_explicit_omissions(project, monkeypatch):
     from mining_pipeline.engine.workflows import drill_targeting
 

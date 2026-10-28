@@ -310,6 +310,15 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         required_outputs=("Targeting_Run.json",),
     ),
     ScientificOperation(
+        "drilling.package",
+        "11",
+        "engine.workflows.drill_package",
+        "execute",
+        ("drill_run", "compare_run", "trenches", "trench_tables"),
+        True,
+        required_outputs=("*_Drill_Design_Package.pdf", "*_Package_Facts.json"),
+    ),
+    ScientificOperation(
         "interpretation.body-inventory",
         "11",
         "engine.workflows.body_inventory",

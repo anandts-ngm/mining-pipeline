@@ -1,0 +1,473 @@
+"""The models a finished drill calculation names, read the way the calculation reads them.
+
+A drill design package draws and quotes the run's own block grid (targets, grades, geology), the
+2.5-D IP sections and the 3-D magnetic models its specification names. This module holds the
+geometry those share (station lines, straight section planes and planned traces) and the access to
+each model at points: the IP sections in their own station and depth frame, the magnetic meshes
+cell by cell, and the run's flat-indexed block grid.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from shapely.geometry import LineString, Point
+
+# Susceptibility classes in SI: non-magnetic, weakly, moderately and strongly magnetic.
+CHI_EDGES = (0.001, 0.005, 0.01)
+
+
+def num(value) -> float:
+    value = pd.to_numeric(value, errors="coerce")
+    return float(value) if pd.notna(value) else math.nan
+
+
+def vertical(md, dip):
+    return np.asarray(md, float) * math.sin(math.radians(abs(dip)))
+
+
+def nice(value: float, up: bool) -> float:
+    """The nearest 1, 2 or 5 times a power of ten above (``up``) or below ``value``."""
+
+    exponent = math.floor(math.log10(value))
+    steps = [1, 2, 5, 10]
+    mantissa = value / 10**exponent
+    pick = (
+        min(s for s in steps if s >= mantissa - 1e-9)
+        if up
+        else max(s for s in steps[:-1] if s <= mantissa + 1e-9)
+    )
+    return pick * 10**exponent
+
+
+class StationLine:
+    """A surveyed line as its station polyline. Offsets are positive to the left of increasing
+    station."""
+
+    def __init__(self, stations: pd.DataFrame):
+        stations = stations.sort_values("station_m")
+        self.s = stations.station_m.to_numpy(float)
+        self.e = stations.easting.to_numpy(float)
+        self.n = stations.northing.to_numpy(float)
+        self.lengths = np.r_[0.0, np.cumsum(np.hypot(np.diff(self.e), np.diff(self.n)))]
+        self.geometry = LineString(np.c_[self.e, self.n])
+
+    def xy(self, s):
+        return np.interp(s, self.s, self.e), np.interp(s, self.s, self.n)
+
+    def project(self, e, n):
+        e, n = np.broadcast_arrays(
+            np.atleast_1d(np.asarray(e, float)), np.atleast_1d(np.asarray(n, float))
+        )
+        station, offset = np.empty(e.shape), np.empty(e.shape)
+        for i, (a, b) in enumerate(zip(e.ravel(), n.ravel(), strict=True)):
+            along = self.geometry.project(Point(a, b))
+            k = int(np.clip(np.searchsorted(self.lengths, along), 1, len(self.lengths) - 1))
+            de, dn = self.e[k] - self.e[k - 1], self.n[k] - self.n[k - 1]
+            q = self.geometry.interpolate(along)
+            side = de * (b - q.y) - dn * (a - q.x)
+            station.flat[i] = np.interp(along, self.lengths, self.s)
+            offset.flat[i] = math.copysign(math.hypot(a - q.x, b - q.y), side)
+        return station, offset
+
+
+class StraightPlane:
+    """A vertical plane through a point along an azimuth; x is horizontal distance from it."""
+
+    def __init__(self, e0: float, n0: float, azimuth: float):
+        a = math.radians(azimuth)
+        self.e0, self.n0, self.ue, self.un = e0, n0, math.sin(a), math.cos(a)
+
+    def xy(self, x):
+        x = np.asarray(x, float)
+        return self.e0 + x * self.ue, self.n0 + x * self.un
+
+    def project(self, e, n):
+        de = np.atleast_1d(np.asarray(e, float)) - self.e0
+        dn = np.atleast_1d(np.asarray(n, float)) - self.n0
+        return de * self.ue + dn * self.un, -de * self.un + dn * self.ue
+
+
+def straight_trace(e0, n0, z0, azimuth, dip, length, step=2.5):
+    """A planned hole's straight path every ``step`` m: along-hole depth, easting, northing and RL."""
+
+    md = np.r_[np.arange(0.0, length, step), length]
+    a, p = math.radians(azimuth), math.radians(abs(dip))
+    return (
+        md,
+        e0 + md * math.cos(p) * math.sin(a),
+        n0 + md * math.cos(p) * math.cos(a),
+        z0 - md * math.sin(p),
+    )
+
+
+def runs_of(mask, md) -> list[tuple[float, float]]:
+    """The along-hole spans of consecutive samples where ``mask`` holds."""
+
+    out, start = [], None
+    for i, flag in enumerate(mask):
+        if flag and start is None:
+            start = i
+        if start is not None and (not flag or i == len(mask) - 1):
+            end = i if flag else i - 1
+            out.append((float(md[start]), float(md[end])))
+            start = None
+    return out
+
+
+def class_runs(md, values, edges, half, length):
+    """Runs of consecutive samples in the same value class, as (from, to, min, max, class)."""
+
+    values = np.asarray(values, float)
+    classes = np.where(np.isfinite(values), np.digitize(np.nan_to_num(values), edges), -1)
+    out, start = [], None
+    for i in range(len(values) + 1):
+        if start is not None and (i == len(values) or classes[i] != classes[start]):
+            part = values[start:i]
+            out.append(
+                (
+                    max(0.0, float(md[start]) - half),
+                    min(length, float(md[i - 1]) + half),
+                    float(np.min(part)),
+                    float(np.max(part)),
+                    int(classes[start]),
+                )
+            )
+            start = None
+        if i < len(values) and classes[i] >= 0 and start is None:
+            start = i
+    return out
+
+
+def merged_spans(pairs) -> list[tuple[float, float]]:
+    out: list[tuple[float, float]] = []
+    for f, t in sorted(pairs):
+        if out and f <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], t))
+        else:
+            out.append((f, t))
+    return out
+
+
+class Grid3D:
+    """The drill calculation's block grid: origin at a cell corner, one cell size, flat index in
+    (E, N, Z) order."""
+
+    def __init__(self, target_npz):
+        self.origin = np.asarray(target_npz["origin"], float)
+        self.cell = float(target_npz["cell"])
+        self.shape = tuple(int(v) for v in target_npz["shape"])
+
+    def index(self, e, n, z):
+        e, n, z = np.broadcast_arrays(
+            np.asarray(e, float), np.asarray(n, float), np.asarray(z, float)
+        )
+        idx = [np.floor((v - o) / self.cell) for v, o in zip((e, n, z), self.origin, strict=True)]
+        ok = np.all(
+            [
+                np.isfinite(i) & (i >= 0) & (i < size)
+                for i, size in zip(idx, self.shape, strict=True)
+            ],
+            axis=0,
+        )
+        ix, iy, iz = (np.where(ok, i, 0).astype(int) for i in idx)
+        return np.where(ok, (ix * self.shape[1] + iy) * self.shape[2] + iz, -1)
+
+    def centres(self):
+        return [self.origin[a] + (np.arange(self.shape[a]) + 0.5) * self.cell for a in range(3)]
+
+
+class IPModel:
+    """A 2.5-D section rasterised in its own (station, elevation) frame.
+
+    Values are read at the model's own elevation, shifted at each station by the package's terrain
+    minus the model's surface (cell elevation plus depth), so the model's top meets the ground the
+    holes and the block grid are drawn on even where the inversion hung its mesh from another
+    terrain. Off the line a 2.5-D section speaks only for ground within its lateral support of the
+    line; farther points get no value.
+    """
+
+    FIELDS = (
+        "chargeability_mv_v",
+        "resistivity_ohm_m",
+        "metal_factor",
+        "doi_ip_index",
+        "doi_dc_index",
+    )
+
+    def __init__(self, path: Path, line: StationLine, ground, lateral_m: float):
+        cells = pd.read_parquet(path)
+        cells = cells[cells.in_core.astype(bool)].reset_index(drop=True)
+        self.dx, self.dz = 5.0, 2.5
+        half = cells.cell_m.to_numpy(float) / 2
+        along, elevation = cells.along_m.to_numpy(float), cells.elevation_m.to_numpy(float)
+        self.x = np.arange((along - half).min() + self.dx / 2, (along + half).max(), self.dx)
+        self.z = np.arange(
+            (elevation - half).min() + self.dz / 2, (elevation + half).max(), self.dz
+        )
+        self.fields = {
+            name: np.full((len(self.z), len(self.x)), np.nan, np.float32) for name in self.FIELDS
+        }
+        values = {name: cells[name].to_numpy(float) for name in self.FIELDS}
+        for i in range(len(cells)):
+            i0, i1 = np.searchsorted(self.x, [along[i] - half[i], along[i] + half[i]])
+            j0, j1 = np.searchsorted(self.z, [elevation[i] - half[i], elevation[i] + half[i]])
+            for name in self.FIELDS:
+                self.fields[name][j0:j1, i0:i1] = values[name][i]
+        surface = (cells.elevation_m + cells.depth_m).groupby(cells.along_m).mean()
+        self.surface_s, self.surface_z = surface.index.to_numpy(float), surface.to_numpy(float)
+        self.line, self.ground, self.lateral = line, ground, lateral_m
+        self.cells = cells
+
+    def shift(self, s):
+        e, n = self.line.xy(s)
+        return self.ground(e, n) - np.interp(s, self.surface_s, self.surface_z)
+
+    def sample(self, name, s, z, offset, shift):
+        s, z, offset, shift = np.broadcast_arrays(
+            np.asarray(s, float),
+            np.asarray(z, float),
+            np.asarray(offset, float),
+            np.asarray(shift, float),
+        )
+        ix = np.rint((s - self.x[0]) / self.dx).astype(int)
+        iz = np.rint((z - shift - self.z[0]) / self.dz).astype(int)
+        ok = (
+            (ix >= 0)
+            & (ix < len(self.x))
+            & (iz >= 0)
+            & (iz < len(self.z))
+            & (np.abs(offset) <= self.lateral)
+        )
+        out = np.full(s.shape, np.nan)
+        out[ok] = self.fields[name][iz[ok], ix[ok]]
+        return out
+
+
+@dataclass
+class IPLine:
+    """One IP section the specification reads, with the thresholds and limits the run applies.
+
+    ``bounds`` are the base model's recorded inversion bounds (``model_support.member_bounds``),
+    or ``None`` where the section records none, in which case, as in the drill calculation, no
+    cell counts as held at a bound. The display fields below are filled by the products that draw
+    the line.
+    """
+
+    line_id: str
+    path: Path
+    model: IPModel
+    line: StationLine
+    chargeable: float
+    weak: float
+    stations: Any
+    run: str
+    electrode_from: float
+    electrode_to: float
+    bounds: Any
+    display: dict[str, Any] = field(default_factory=dict)
+
+
+def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_stations) -> IPLine:
+    """One 2.5-D section as the drill calculation reads it.
+
+    The section's cells carry their own positions, including the in-core cells beyond the end
+    electrodes, so the line is built from them: along_m is the station inside the electrode spread
+    and continues beyond it. Where the section records no chargeable threshold, the 90th
+    percentile of its cells inside the DOI at ``doi_level`` stands for it. ``read_stations`` reads a
+    GeoPackage layer (the located stations, when the section's IP run wrote them).
+    """
+
+    import json
+
+    from mining_pipeline.core.ip.model_support import (
+        ELECTRODE_SPAN_COLUMNS,
+        chargeability_electrode_span,
+        member_bounds,
+    )
+
+    cells = pd.read_parquet(path, columns=["line_id", "along_m", "easting", "northing", "in_core"])
+    cells = cells[cells.in_core.astype(bool)]
+    geometry = (
+        cells.groupby("along_m")[["easting", "northing"]]
+        .mean()
+        .reset_index()
+        .rename(columns={"along_m": "station_m"})
+    )
+    line = StationLine(geometry)
+    model = IPModel(path, line, ground, lateral_m)
+    meta_path = path.with_name(path.name.replace("_Model_v01.parquet", "_Metadata_v01.json"))
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    classes = meta.get("class_section", {})
+    chargeable = num(classes.get("chargeable_threshold_mv_v"))
+    if not np.isfinite(chargeable):
+        inside = model.cells.doi_ip_index <= doi_level
+        chargeable = float(np.nanpercentile(model.cells.chargeability_mv_v[inside], 90))
+    weak = num(classes.get("weakly_chargeable_threshold_mv_v"))
+    weak = weak if np.isfinite(weak) else chargeable / 2
+    line_id = str(cells.line_id.iloc[0])
+    stations = None
+    support = next(iter(sorted(path.parents[2].glob("*IP_Line_Support_v01.gpkg"))), None)
+    if support is not None:
+        stations = read_stations(support, "ip_station")
+        stations = stations[stations.line_id.astype(str) == line_id].sort_values("station_m")
+    data = path.with_name(path.name.replace("_Model_v01.parquet", "_Data_v01.parquet"))
+    if data.is_file():
+        span = chargeability_electrode_span(
+            pd.read_parquet(data, columns=list(ELECTRODE_SPAN_COLUMNS))
+        )
+    elif stations is not None and len(stations):
+        span = (float(stations.station_m.min()), float(stations.station_m.max()))
+    else:
+        span = (float(line.s.min()), float(line.s.max()))
+    parts = path.parts
+    bounds = (
+        member_bounds({"dc_fit": meta.get("dc", {}), "ip_fit": meta.get("ip", {})})
+        if meta
+        else None
+    )
+    return IPLine(
+        line_id=line_id,
+        path=path,
+        model=model,
+        line=line,
+        chargeable=chargeable,
+        weak=weak,
+        stations=stations,
+        run=parts[parts.index("runs") + 1] if "runs" in parts else path.parent.name,
+        electrode_from=float(span[0]),
+        electrode_to=float(span[1]),
+        bounds=bounds,
+    )
+
+
+def rho_at_bound(line: IPLine, rho) -> np.ndarray:
+    """Cells whose resistivity the line's inversion held within the tolerance of a bound; the drill
+    calculation treats the whole cell as unknown."""
+
+    from mining_pipeline.core.ip.model_support import at_bound
+
+    rho = np.asarray(rho, float)
+    if line.bounds is None:
+        return np.zeros(rho.shape, bool)
+    return np.asarray(at_bound(rho, line.bounds.resistivity_ohm_m), bool)
+
+
+def ip_pinned(lines: list[IPLine], pick, charge, rho) -> np.ndarray:
+    """Points whose IP cell the drill calculation treats as unknown: resistivity held at either
+    bound, or chargeability at the ceiling (``model_support.at_bound``). Such a value was set by a
+    chosen limit, not by the readings, so it is never quoted."""
+
+    from mining_pipeline.core.ip.model_support import at_bound
+
+    out = np.zeros(len(pick), bool)
+    for k, line in enumerate(lines):
+        sel = pick == k
+        if sel.any() and line.bounds is not None:
+            out[sel] = at_bound(rho[sel], line.bounds.resistivity_ohm_m) | at_bound(
+                charge[sel], line.bounds.chargeability_mv_v
+            )
+    return out
+
+
+def admitted_cells(member_doi: str, cells: pd.DataFrame, level: float) -> np.ndarray:
+    """The base model's cells the drill calculation's DOI rule (``geophysics.ip.member_doi``)
+    admits at ``level``.
+
+    base_judged_ip: the chargeability index alone; base_judged: the chargeability and DC indices
+    both; member_sensitivity: the model's own sensitivity indices where written, else both judged
+    indices.
+    """
+
+    sensitivity = ("sensitivity_doi_ip_index", "sensitivity_doi_dc_index")
+    if member_doi == "base_judged_ip":
+        columns: tuple[str, ...] = ("doi_ip_index",)
+    elif member_doi == "member_sensitivity" and set(sensitivity) <= set(cells.columns):
+        columns = sensitivity
+    else:
+        columns = ("doi_ip_index", "doi_dc_index")
+    ok = np.array(cells.in_core, dtype=bool) if "in_core" in cells else np.ones(len(cells), bool)
+    for column in columns:
+        ok = ok & (cells[column].to_numpy(float) <= level)
+    return ok
+
+
+def ip_columns(lines: list[IPLine], lateral_m: float, e, n):
+    """Per column: the nearest IP line whose lateral support reaches it (-1 if none), its station
+    and offset."""
+
+    e, n = np.atleast_1d(np.asarray(e, float)), np.atleast_1d(np.asarray(n, float))
+    pick = np.full(e.shape, -1)
+    station, offset = np.full(e.shape, np.nan), np.full(e.shape, np.inf)
+    for k, line in enumerate(lines):
+        s, o = line.line.project(e, n)
+        better = (np.abs(o) <= lateral_m) & (np.abs(o) < np.abs(offset))
+        pick[better], station[better], offset[better] = k, s[better], o[better]
+    return pick, station, offset
+
+
+def ip_sample(lines: list[IPLine], pick, station, offset, z) -> dict[str, np.ndarray]:
+    z = np.asarray(z, float)
+    out = {name: np.full(z.shape, np.nan) for name in IPModel.FIELDS}
+    for k, line in enumerate(lines):
+        cols = pick == k
+        if not cols.any():
+            continue
+        shift = line.model.shift(station[cols])
+        for name in out:
+            out[name][..., cols] = line.model.sample(
+                name, station[cols], z[..., cols], offset[cols], shift
+            )
+    return out
+
+
+def sample_magnetics(paths: list[Path], requests: dict[str, np.ndarray]) -> dict[str, dict]:
+    """Susceptibility and its sensitivity DOI index at every requested point, loading each model
+    once.
+
+    Where several models reach a point the one with the smallest cell there keeps it, so a walking
+    survey's fine core wins over an airborne block's coarser cells, as in the drill calculation's
+    magnetics source.
+    """
+
+    import pyvista as pv
+
+    out = {
+        k: {
+            "chi": np.full(len(p), np.nan),
+            "doi": np.full(len(p), np.nan),
+            "size": np.full(len(p), np.inf),
+        }
+        for k, p in requests.items()
+    }
+    for path in paths:
+        mesh = pv.read(path)
+        chi = np.asarray(mesh.cell_data["susceptibility_si"], float)
+        doi = np.asarray(mesh.cell_data[magnetic_doi_field(mesh)], float)
+        size = cell_volumes(mesh)
+        for k, points in requests.items():
+            if not len(points):
+                continue
+            ids = np.asarray(mesh.find_containing_cell(np.asarray(points, float)))
+            hit = ids >= 0
+            better = np.zeros(len(points), bool)
+            better[hit] = size[ids[hit]] < out[k]["size"][hit]
+            out[k]["chi"][better] = chi[ids[better]]
+            out[k]["doi"][better] = doi[ids[better]]
+            out[k]["size"][better] = size[ids[better]]
+        del mesh
+    return out
+
+
+def magnetic_doi_field(mesh) -> str:
+    return "sensitivity_doi_index" if "sensitivity_doi_index" in mesh.cell_data else "doi_index"
+
+
+def cell_volumes(mesh) -> np.ndarray:
+    sizes = mesh.compute_cell_sizes(length=False, area=False, volume=True)
+    return np.asarray(sizes.cell_data["Volume"], float)

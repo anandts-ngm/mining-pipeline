@@ -173,12 +173,17 @@ _NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
     ),
 }
 
+# A package is drawn from the native specification of the run it draws.
+_NATIVE_SPEC_KEYS["drilling.package"] = _NATIVE_SPEC_KEYS["drilling.calculate"]
+
 #: Inputs that name a completed delivery folder. Inside the runs root they must resolve to a
 #: completed sealed phase whose seal still verifies; elsewhere they are external deliveries.
 _RUN_FOLDER_INPUTS = frozenset(
     {
         "previous_delivery",
         "previous",
+        "drill_run",
+        "compare_run",
         "ip_delivery",
         "terrain_run",
         "satellite_run",
@@ -580,7 +585,11 @@ class OperationPhase(Phase):
                 return campaign.resolve(Path(value))
             return _resolve(value, native_path.parent)
 
-        if identifier in {"drilling.calculate", "interpretation.geochemical-zonation"}:
+        if identifier in {
+            "drilling.calculate",
+            "drilling.package",
+            "interpretation.geochemical-zonation",
+        }:
             return _module(self.operation.module).source_paths(spec, native_path.parent)
         if identifier == "interpretation.body-inventory":
             return _module("engine.workflows.body_inventory").source_paths(spec, native_path.parent)
@@ -1043,6 +1052,16 @@ def _execute(operation, ctx, output):
             _clone(operation, previous / "02_geology", output / "02_geology")
             params.setdefault("reuse", ("geology",))
         return function(operation.source_spec, output, **params)
+    if identifier == "drilling.package":
+        return function(
+            operation.source_spec,
+            operation.path("drill_run"),
+            output,
+            trenches=operation.path("trenches", optional=True),
+            trench_tables=operation.paths("trench_tables"),
+            compare_run=operation.path("compare_run", optional=True),
+            **params,
+        )
     if identifier in {"interpretation.geological-mapping", "interpretation.body-inventory"}:
         return function(operation.source_spec, output, **params)
     if identifier == "interpretation.geochemical-zonation":

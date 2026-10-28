@@ -1,0 +1,100 @@
+"""``drilling.package``: the drill design package of a finished ``drilling.calculate`` run.
+
+The workflow only orchestrates. The run and the models its specification names are read by
+``core.drilling.package_scene`` and drawn by ``products.drill_package``; nothing of the run's
+results is recalculated.
+"""
+
+from __future__ import annotations
+
+import glob
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from mining_pipeline.core.drilling.package_scene import PackageSettings, load_scene
+
+__all__ = ["execute", "source_paths"]
+
+
+def execute(
+    spec_path: Path,
+    drill_run: Path,
+    output: Path,
+    *,
+    trenches: Path | None = None,
+    trench_tables: list[Path] | tuple[Path, ...] = (),
+    compare_run: Path | None = None,
+    **parameters: Any,
+) -> dict[str, Any]:
+    """Draw the package of the run in ``drill_run`` (its scientific folder) into ``output``.
+
+    ``spec_path`` is the specification the run was made with; ``parameters`` are the
+    :class:`PackageSettings`. ``compare_run``, another run of the same area, adds a page and a
+    table of what changed.
+    """
+
+    from mining_pipeline.products.drill_package import write_package
+
+    settings = PackageSettings.model_validate(parameters)
+    output = Path(output).resolve()
+    with tempfile.TemporaryDirectory(prefix="drill_package_") as cache:
+        scene = load_scene(
+            Path(spec_path).resolve(),
+            Path(drill_run).resolve(),
+            settings,
+            Path(cache),
+            trenches=Path(trenches) if trenches is not None else None,
+            trench_tables=tuple(Path(path) for path in trench_tables),
+        )
+        facts = write_package(
+            scene, output, compare_run=Path(compare_run).resolve() if compare_run else None
+        )
+    return {
+        "run": facts["run_id"],
+        "designs": [design["name"] for design in facts["designs"] if design["programme"]],
+        "volumes": [volume["region_id"] for volume in facts["volumes"]],
+        "pdf_pages": facts["pdf_pages"],
+        "notes": facts["notes"],
+        "qualification": "Presentation of a finished drill calculation: every entry, exit and hit "
+        "fraction is the run's, and every value quoted along a hole is a model's own cell value; "
+        "the drawn geophysics is interpolated between cell centres for display only.",
+    }
+
+
+def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
+    """The files the package reads beyond the run itself: the terrain, the boundary and area
+    footprints, and the IP sections and magnetic models with their records."""
+
+    def resolve(value) -> Path:
+        path = Path(value)
+        return path if path.is_absolute() else (base / path).resolve()
+
+    found = [resolve(spec[key]) for key in ("terrain", "boundary") if spec.get(key)]
+    extent = spec.get("grid", {}).get("extent", {})
+    if isinstance(extent, dict):
+        found += [
+            resolve(item["vector"]) for item in extent.get("footprints", []) if "vector" in item
+        ]
+    geophysics = spec.get("geophysics", {})
+    for pattern in geophysics.get("ip", {}).get("section_models", []):
+        for name in sorted(glob.glob(str(resolve(pattern)))):
+            path = Path(name)
+            found.append(path)
+            found += [
+                path.with_name(path.name.replace("_Model_v01.parquet", suffix))
+                for suffix in ("_Metadata_v01.json", "_Data_v01.parquet")
+            ]
+            found += sorted(path.parents[2].glob("*IP_Line_Support_v01.gpkg"))
+    for model in geophysics.get("magnetics", {}).get("models", []):
+        if model.get("kind", "scalar") != "scalar":
+            continue
+        for name in sorted(glob.glob(str(resolve(model["pattern"])))):
+            path = Path(name)
+            scope = path.parent
+            found += [
+                path,
+                scope / f"{scope.name}_Scalar_Data_Residuals_v01.parquet",
+                scope / f"{scope.name}_Inversion_Metadata_v01.json",
+            ]
+    return [path for path in dict.fromkeys(found) if path.exists()]

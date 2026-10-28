@@ -1,0 +1,430 @@
+"""drilling.package draws a finished drill calculation as it stands, from the run's own outputs."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.core.drilling.package_models import admitted_cells, class_runs
+from mining_pipeline.core.drilling.package_scene import PackageScene, PackageSettings, renumbered
+from mining_pipeline.engine.workflows.drill_package import execute
+from mining_pipeline.products.drill_package_sections import (
+    deepest_admitted_depth,
+    design_colour,
+    first_exceedance_depth,
+)
+
+EPSG = 32649
+ORIGIN = (600000.0, 5400000.0, 800.0)
+CELL = 25.0
+SHAPE = (20, 20, 8)
+# The target: a block of cells 4 x 4 x 2 below the middle of the grid.
+BLOCK = (slice(8, 12), slice(8, 12), slice(4, 6))
+
+
+def _terrain(path):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    x0, y1, step, size = 599500.0, 5401000.0, 10.0, 200
+    x = x0 + step * (np.arange(size) + 0.5)
+    elevation = np.tile(1000.0 + 0.01 * (x - 600000.0), (size, 1)).astype("float32")
+    profile = {
+        "driver": "GTiff",
+        "width": size,
+        "height": size,
+        "count": 1,
+        "dtype": "float32",
+        "crs": f"EPSG:{EPSG}",
+        "transform": from_origin(x0, y1, step, step),
+        "nodata": -9999.0,
+    }
+    with rasterio.open(path, "w", **profile) as target:
+        target.write(elevation, 1)
+
+
+def _design(design_id, hole_id, e, n, azimuth, *, rank=1, hit=0.8, **extra):
+    row = {
+        "design_id": design_id,
+        "drill_hole_id": hole_id,
+        "region_id": "TV01",
+        "easting": e,
+        "northing": n,
+        "rl_m": 1000.0 + 0.01 * (e - 600000.0),
+        "azimuth_deg": azimuth,
+        "dip_deg": -60.0,
+        "planned_depth_m": 200.0,
+        "hit_fraction": hit,
+        "deviated_hit_fraction": hit - 0.05,
+        "expected_target_m": 30.0,
+        "entry_m_p10": 80.0,
+        "entry_m_p50": 90.0,
+        "entry_m_p90": 100.0,
+        "exit_m_p10": 110.0,
+        "exit_m_p50": 125.0,
+        "exit_m_p90": 140.0,
+        "target_m_p10": 10.0,
+        "target_m_p50": 30.0,
+        "target_m_p90": 45.0,
+        "information_gain_nats": 0.5,
+        "programme_rank": rank,
+        "stage": "INITIAL",
+        "rig": "C1300",
+        "terrain_slope_deg": 2.0,
+    }
+    row.update(extra)
+    return row
+
+
+def _log(hole_id):
+    return pd.DataFrame(
+        {
+            "drill_hole_id": hole_id,
+            "from_m": np.arange(0.0, 200.0, 10.0),
+            "to_m": np.arange(10.0, 210.0, 10.0),
+            "target_fraction": [0.0] * 8 + [0.7] * 5 + [0.1] * 7,
+            "class_cover": [1.0] * 2 + [0.0] * 18,
+            "class_volcanic": [0.0] * 2 + [1.0] * 18,
+        }
+    )
+
+
+def _synthetic_run(tmp_path, *, stations=True):
+    """A finished run of one area: its specification, targets, geology, a drilled hole, soil, a
+    programme of two holes, one Pareto-optimal option and two declared holes."""
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    terrain = tmp_path / "terrain.tif"
+    _terrain(terrain)
+    spec = {
+        "project": "Test licence - Area",
+        "epsg": EPSG,
+        "seed": 7,
+        "terrain": str(terrain),
+        "vertical_datum": "test datum",
+        "grid": {"extent": {"footprints": []}},
+        "targets": {
+            "persistence_threshold": 0.5,
+            "minimum_cells": 8,
+            "sources": {"downhole": {"elements": {"Cu": {"threshold": 0.1}}}},
+        },
+        "grade_model": {"elements": {"Cu": {"cutoffs": [0.1], "target_cutoff": 0.1}}},
+        "surface": {"elements": {"Cu": {"population": "lab", "basis": "synthetic"}}},
+        "designs": {
+            "search": {
+                "core_size": "HQ",
+                "deviation_draws": 8,
+                "sd_azimuth_deg_per_100m": 2.0,
+                "sd_dip_deg_per_100m": 1.0,
+                "setout_sd_m": 2.0,
+            }
+        },
+    }
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    run = tmp_path / "runs" / "test-run" / "phases" / "11" / "scientific"
+    for folder in ("00_extent", "01_holes", "02_geology", "04_surface", "05_targets", "06_designs"):
+        (run / folder).mkdir(parents=True)
+    (run / "Operation_Native_Spec.json").write_text(json.dumps(spec), encoding="utf-8")
+    extent = gpd.GeoDataFrame(geometry=[box(600000, 5400000, 600500, 5400500)], crs=f"EPSG:{EPSG}")  # ty: ignore[no-matching-overload]
+    extent.to_file(run / "00_extent" / "Analysis_Extent.gpkg")
+
+    persistence = np.full(SHAPE, 0.1)
+    persistence[BLOCK] = 0.8
+    cells = int((persistence >= 0.5).sum())
+    np.savez(
+        run / "05_targets" / "Target_Model.npz",
+        origin=np.array(ORIGIN),
+        cell=CELL,
+        shape=np.array(SHAPE),
+        persistence=persistence.ravel(),
+        belief=(persistence * 0.6).ravel(),
+    )
+    informed = np.zeros(SHAPE)
+    informed[BLOCK] = 1.0
+    grades = {
+        "Cu_informed": informed.ravel(),
+        "Cu_mean": (0.2 * informed).ravel(),
+        "Cu_p50": (0.2 * informed).ravel(),
+        "Cu_p_above_0.1": (0.7 * informed).ravel(),
+    }
+    np.savez(run / "05_targets" / "Grade_Model.npz", **grades)  # ty: ignore[invalid-argument-type]
+    centre = [ORIGIN[a] + CELL * (s.start + s.stop) / 2 for a, s in enumerate(BLOCK)]
+    pd.DataFrame(
+        [
+            {
+                "region_id": "TV01",
+                "cells": cells,
+                "volume_m3": cells * CELL**3,
+                "centroid_easting": centre[0],
+                "centroid_northing": centre[1],
+                "centroid_elevation_m": centre[2],
+                "elevation_p10_m": centre[2] - 10,
+                "elevation_p50_m": centre[2],
+                "elevation_p90_m": centre[2] + 10,
+                "persistence_mean": 0.8,
+                "persistence_max": 0.8,
+                "belief_mean": 0.48,
+                "plausibility_mean": 0.9,
+                "evidence_geology": "neutral",
+                "evidence_surface": "supports",
+            }
+        ]
+    ).to_csv(run / "05_targets" / "Target_Regions.csv", index=False)
+
+    classes = np.zeros((3, int(np.prod(SHAPE))), np.int16)
+    classes[:, :] = 1
+    np.savez(run / "02_geology" / "Geology_Classes.npz", classes=classes, weights=np.ones(3))
+    (run / "02_geology" / "Geology_Summary.json").write_text(
+        json.dumps({"class_names": ["cover", "volcanic"], "unit_classes": {"V1": "volcanic"}}),
+        encoding="utf-8",
+    )
+
+    pd.DataFrame(
+        [
+            {
+                "hole_id": "DH-1",
+                "role": "historical",
+                "easting": 600320.0,
+                "northing": 5400310.0,
+                "length_m": 120.0,
+                "position_basis": "surveyed",
+            }
+        ]
+    ).to_csv(run / "01_holes" / "Holes.csv", index=False)
+    composites = pd.DataFrame(
+        {
+            "hole_id": "DH-1",
+            "element": "Cu",
+            "from_m": np.arange(0.0, 120.0, 4.0),
+            "to_m": np.arange(4.0, 124.0, 4.0),
+            "value": np.linspace(0.01, 0.3, 30),
+        }
+    )
+    composites.to_csv(run / "01_holes" / "Composites.csv", index=False)
+    composites.to_csv(run / "01_holes" / "Analyses.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "hole_id": "DH-1",
+                "from_m": 0.0,
+                "to_m": 20.0,
+                "class_name": "cover",
+                "text": "Почвенно-растительный слой",
+            },
+            {
+                "hole_id": "DH-1",
+                "from_m": 20.0,
+                "to_m": 120.0,
+                "class_name": "volcanic",
+                "text": "Андезит с вкрапленностью пирита и халькопирита, лимонит по пириту",
+            },
+        ]
+    ).to_csv(run / "01_holes" / "Logged_Classes.csv", index=False)
+
+    (run / "04_surface" / "Surface_Summary.json").write_text(
+        json.dumps({"elements": {"Cu": {"fence_ppm": 30.0}}}), encoding="utf-8"
+    )
+    if stations:
+        e, n = np.meshgrid(
+            np.arange(600050.0, 600500.0, 100.0), np.arange(5400050.0, 5400500.0, 100.0)
+        )
+        values = np.where(
+            (np.abs(e - centre[0]) < 120) & (np.abs(n - centre[1]) < 120), 80.0, 10.0
+        ).ravel()
+        infill = np.arange(values.size) % 3 == 0
+        pd.DataFrame(
+            {
+                "sample_id": [f"S{k}" for k in range(values.size)],
+                "easting": e.ravel(),
+                "northing": n.ravel(),
+                "population": np.where(infill, "pxrf", "lab"),
+                "value_ppm": values,
+                "indicator": (values > 30).astype(float),
+                "infill": infill,
+            }
+        ).to_csv(run / "04_surface" / "Surface_Cu_Stations.csv", index=False)
+
+    designs = run / "06_designs"
+    pd.DataFrame(
+        [
+            _design("D-0001", "AR-01", 600150.0, 5400250.0, 90.0, rank=1, hit=0.6),
+            _design("D-0002", "AR-02", 600250.0, 5400150.0, 0.0, rank=2, hit=0.9),
+        ]
+    ).to_csv(designs / "Drill_Programme.csv", index=False)
+    pd.DataFrame(
+        [
+            _design(
+                "D-0003",
+                "",
+                600400.0,
+                5400250.0,
+                270.0,
+                hit=0.7,
+                pareto_optimal=True,
+                utility_median=1.0,
+            )
+        ]
+    ).to_csv(designs / "Design_Options.csv", index=False)
+    pd.concat([_log("AR-01"), _log("AR-02")]).to_csv(designs / "Predicted_Logs.csv", index=False)
+    declared = [
+        _design("V-1", "V-1", 600150.0, 5400200.0, 60.0, hit=0.7, status="evaluated"),
+        _design("V-2", "V-2", 600350.0, 5400250.0, 250.0, hit=0.85, status="evaluated"),
+        _design("V-3", "V-3", 600350.0, 5400350.0, 250.0, status="outside the extent"),
+    ]
+    pd.DataFrame(declared).to_csv(designs / "Declared_Designs.csv", index=False)
+    pd.concat([_log("V-1"), _log("V-2")]).to_csv(
+        designs / "Declared_Predicted_Logs.csv", index=False
+    )
+    return spec_path, run
+
+
+def test_a_programme_is_drawn_from_the_runs_own_tables(tmp_path):
+    spec, run = _synthetic_run(tmp_path)
+    out = tmp_path / "package"
+    result = execute(
+        spec, run, out, area="Test Area", declination_date="2026-10-28", dpi=30, hole_data=True
+    )
+    assert result["designs"] == ["AR-01", "AR-02"] and result["volumes"] == ["TV01"]
+    table = pd.read_csv(out / "Test_Area_Design_Table.csv")
+    # Programme holes first in the run's order, then the Pareto-optimal option; every entry, exit and
+    # hit fraction is the run's.
+    assert list(table.design_id) == ["D-0001", "D-0002", "D-0003"]
+    assert list(table.hit_fraction) == [0.6, 0.9, 0.7]
+    assert list(table.entry_along_m_p50) == [90.0, 90.0, 90.0]
+    assert table.entry_vertical_m_p50.iloc[0] == pytest.approx(
+        90.0 * np.sin(np.radians(60.0)), abs=0.05
+    )
+    assert (out / "Test_Area_Drill_Design_Package.pdf").is_file()
+    facts = json.loads((out / "Test_Area_Package_Facts.json").read_text(encoding="utf-8"))
+    assert [d["best"] for d in facts["designs"]] == [True, False, False]
+    first = facts["designs"][0]
+    assert first["zone_values"][-1].startswith("persistence up to 0.80")
+    # The soil statement counts the stations converted from pXRF.
+    assert "pXRF converted to the laboratory scale" in " ".join(first["expect"])
+    assert any("galena" in line or "chalcopyrite" in line for line in first["expect"])
+    layers = set(" ".join(facts["geopackage_layers"]).split())
+    assert {"collars", "traces", "survey_10m", "target_footprints", "historical_holes"} <= layers
+    assert (out / "Hole_Data" / "AR-01" / "AR-01_Values_Along_Hole_2.5m.csv").is_file()
+    assert (out / "Hole_Data" / "AR-01" / "AR-01_Predicted_Logs.csv").is_file()
+    readme = (out / "README.txt").read_text(encoding="utf-8")
+    assert "Built by drilling.package from run test-run." in readme and "sha256" in readme
+
+
+def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(tmp_path):
+    spec, run = _synthetic_run(tmp_path)
+    out = tmp_path / "package"
+    execute(
+        spec,
+        run,
+        out,
+        area="Test",
+        declination_date="2026-10-28",
+        dpi=30,
+        declared=["V-2", "V-1"],
+        labels={"V-2": "V-2 (the suggested hole)"},
+        compare_run=run,
+    )
+    table = pd.read_csv(out / "Test_Design_Table.csv")
+    assert list(table.drill_hole_id) == ["V-2", "V-1"]
+    assert list(table.status) == ["compared hole 1", "compared hole 2"]
+    facts = json.loads((out / "Test_Package_Facts.json").read_text(encoding="utf-8"))
+    assert [d["best"] for d in facts["designs"]] == [True, False]
+    # A run compared with itself changes nothing.
+    comparison = pd.read_csv(out / "Test_Run_Comparison.csv")
+    this, other = (comparison[c].fillna("").astype(str) for c in ("this_run", "other_run"))
+    assert (this == other).all()
+    with pytest.raises(ValueError, match="not evaluated"):
+        execute(
+            spec,
+            run,
+            tmp_path / "other",
+            area="Test",
+            declination_date="2026-10-28",
+            declared=["V-3"],
+        )
+
+
+def test_a_package_refuses_a_specification_the_run_was_not_made_with(tmp_path):
+    spec, run = _synthetic_run(tmp_path)
+    changed = json.loads(spec.read_text(encoding="utf-8"))
+    changed["seed"] = 8
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps(changed), encoding="utf-8")
+    with pytest.raises(ValueError, match="not the specification"):
+        execute(other, run, tmp_path / "package", area="Test", declination_date="2026-10-28")
+
+
+def test_a_run_without_its_soil_stations_is_drawn_without_soil(tmp_path):
+    spec, run = _synthetic_run(tmp_path, stations=False)
+    result = execute(
+        spec, run, tmp_path / "package", area="Test", declination_date="2026-10-28", dpi=30
+    )
+    assert any("no soil stations" in note for note in result["notes"])
+    facts = json.loads(
+        (tmp_path / "package" / "Test_Package_Facts.json").read_text(encoding="utf-8")
+    )
+    assert all(d["soil"] == {} for d in facts["designs"])
+
+
+def test_renumbering_by_hit_puts_initial_holes_first_by_their_deviated_hit_fraction():
+    S = PackageScene()
+    S.settings = PackageSettings(area="A", declination_date="2026-10-28", renumber_by="hit")
+    S.spec = {"designs": {"search": {}}}
+    programme = pd.DataFrame(
+        {
+            "drill_hole_id": ["X-01", "X-02", "X-03"],
+            "programme_rank": [1, 2, 3],
+            "stage": ["INITIAL", "RESERVE", "INITIAL"],
+            "hit_fraction": [0.7, 0.99, 0.8],
+            "deviated_hit_fraction": [0.6, 0.95, 0.75],
+        }
+    )
+    out = renumbered(S, programme)
+    assert list(out.run_hole_id) == ["X-03", "X-01", "X-02"]
+    assert list(out.drill_hole_id) == ["X-01", "X-02", "X-03"]
+
+
+def test_the_first_programme_hole_alone_is_green():
+    colours = [design_colour({"programme": True, "index": i}) for i in range(9)]
+    assert colours[0] == "lime" and "lime" not in colours[1:]
+    assert design_colour({"programme": False, "index": 0}) == "deepskyblue"
+
+
+def test_a_section_cell_counts_by_the_runs_own_doi_rule():
+    cells = pd.DataFrame(
+        {
+            "in_core": [True, True, False],
+            "doi_ip_index": [0.1, 0.5, 0.1],
+            "doi_dc_index": [0.6, 0.1, 0.1],
+            "sensitivity_doi_ip_index": [0.1, 0.1, 0.1],
+            "sensitivity_doi_dc_index": [0.1, 0.1, 0.1],
+        }
+    )
+    assert list(admitted_cells("base_judged_ip", cells, 0.4)) == [True, False, False]
+    assert list(admitted_cells("base_judged", cells, 0.4)) == [False, False, False]
+    assert list(admitted_cells("member_sensitivity", cells, 0.4)) == [True, True, False]
+
+
+def test_the_depth_of_investigation_is_read_down_or_up_each_column():
+    depths = np.array([0.0, 10.0, 20.0, 30.0, 40.0])
+    index = np.array([0.1, 0.3, 0.5, 0.2, 0.6])
+    # Read down, the index first passes 0.4 between 10 and 20 m; read up, the deepest depth still at
+    # or below it lies between 30 and 40 m.
+    assert first_exceedance_depth(depths, index, 0.4) == pytest.approx(15.0)
+    assert deepest_admitted_depth(depths, index, 0.4) == pytest.approx(35.0)
+
+
+def test_values_along_a_hole_fall_into_runs_of_one_class():
+    md = np.arange(0.0, 50.0, 10.0)
+    runs = class_runs(md, [0.0005, 0.002, 0.003, np.nan, 0.02], (0.001, 0.005, 0.01), 5.0, 50.0)
+    assert [(a, b, cls) for a, b, _, _, cls in runs] == [
+        (0.0, 5.0, 0),
+        (5.0, 25.0, 1),
+        (35.0, 45.0, 3),
+    ]
