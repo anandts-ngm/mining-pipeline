@@ -150,7 +150,7 @@ def write_project(
         scale = color_ramps.resolve_scale(style_policy, values[0], comparison_values=values[1:])
         raster_style = (
             qgis_project.gray_style(scale.minimum, scale.maximum)
-            if style_policy.ramp == "gray"
+            if style_policy.ramp == "hillshade"
             else qgis_project.style_from_scale(scale)
         )
         group = _RASTER_GROUPS[record["quantity"]]

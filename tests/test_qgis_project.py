@@ -166,7 +166,7 @@ def test_continuous_raster_resampling_is_explicit_and_can_preserve_cells(tmp_pat
                 source="rtp.tif",
                 geometry="Raster",
                 provider="gdal",
-                raster_style=pseudocolor_style(-100, 100, ramp="spectral", resampling=resampling),
+                raster_style=pseudocolor_style(-100, 100, quantity="rtp", resampling=resampling),
             )
         ],
     )
@@ -174,7 +174,7 @@ def test_continuous_raster_resampling_is_explicit_and_can_preserve_cells(tmp_pat
     assert sampler is not None
     expected = "bilinear" if resampling == "bilinear" else None
     assert sampler.get("zoomedInResampler") == sampler.get("zoomedOutResampler") == expected
-    assert pseudocolor_style(0, 1, ramp="spectral").resampling == "bilinear"
+    assert pseudocolor_style(0, 1, quantity="magnitude").resampling == "bilinear"
 
 
 def test_duplicate_display_names_keep_distinct_layers_and_references(tmp_path):
@@ -453,7 +453,7 @@ def test_raster_layers_carry_an_explicit_stretch(tmp_path):
                 source="dtm.tif",
                 geometry="Raster",
                 provider="gdal",
-                raster_style=pseudocolor_style(925.0, 1131.0, ramp="terrain"),
+                raster_style=pseudocolor_style(925.0, 1131.0, quantity="elevation"),
             ),
             QgzLayer(
                 name="Hillshade",
@@ -527,7 +527,7 @@ def test_raster_style_rejects_a_degenerate_stretch():
 
 
 def test_prospect_heatmap_keeps_underlying_context_visible(tmp_path):
-    style = pseudocolor_style(0.0, 100.0, ramp="spectral", opacity=0.58)
+    style = pseudocolor_style(0.0, 100.0, quantity="magnitude", opacity=0.58)
     assert style.ramp[0][1] == "#00224e"
     assert style.ramp[-1][1] == "#fee838"
     assert len(style.ramp) == 257
@@ -554,7 +554,7 @@ def test_prospect_heatmap_keeps_underlying_context_visible(tmp_path):
 @pytest.mark.parametrize("opacity", [-0.01, 1.01, float("nan")])
 def test_raster_style_rejects_invalid_opacity(opacity):
     with pytest.raises(ValueError, match="opacity"):
-        pseudocolor_style(0.0, 100.0, ramp="spectral", opacity=opacity)
+        pseudocolor_style(0.0, 100.0, quantity="magnitude", opacity=opacity)
 
 
 def test_a_raster_style_belongs_to_a_raster_layer(tmp_path):
@@ -865,7 +865,7 @@ def test_terrain_is_declared_as_a_project_property(tmp_path):
                 geometry="Raster",
                 provider="gdal",
                 visible=False,
-                raster_style=pseudocolor_style(900.0, 1100.0, ramp="terrain"),
+                raster_style=pseudocolor_style(900.0, 1100.0, quantity="elevation"),
             ),
             QgzLayer(
                 name="Drone hillshade",
@@ -1196,7 +1196,7 @@ def test_pseudocolor_style_can_read_one_band_of_a_multiband_file_with_a_continuo
     tmp_path,
 ):
     style = pseudocolor_style(
-        0.0, 100.0, ramp="spectral", opacity=0.7, band=3, continuous_legend=True
+        0.0, 100.0, quantity="magnitude", opacity=0.7, band=3, continuous_legend=True
     )
     project = write_layered_qgz(
         tmp_path / "bands.qgz",
@@ -1227,10 +1227,10 @@ def test_pseudocolor_style_can_read_one_band_of_a_multiband_file_with_a_continuo
     assert legend is not None and legend.get("useContinuousLegend") == "1"
     assert len(shader.findall("item")) == 257
 
-    plain = pseudocolor_style(0.0, 100.0, ramp="spectral")
+    plain = pseudocolor_style(0.0, 100.0, quantity="magnitude")
     assert plain.band == 1 and not plain.continuous_legend
     with pytest.raises(ValueError, match="band numbers"):
-        pseudocolor_style(0.0, 100.0, ramp="spectral", band=0)
+        pseudocolor_style(0.0, 100.0, quantity="magnitude", band=0)
     with pytest.raises(ValueError, match="continuous legend"):
         RasterStyle(kind="gray", continuous_legend=True)
 
@@ -1265,7 +1265,7 @@ def test_vector_layers_can_carry_a_map_tip(tmp_path):
                     source="r.tif",
                     geometry="Raster",
                     provider="gdal",
-                    raster_style=pseudocolor_style(0.0, 1.0, ramp="spectral"),
+                    raster_style=pseudocolor_style(0.0, 1.0, quantity="magnitude"),
                     map_tip=tip,
                 )
             ],

@@ -261,7 +261,15 @@ def _render(
     axes = figure.add_axes((0.07, 0.11, 0.6, 0.76))
     axes.set_facecolor(map_sheets.BACKGROUND)
     if shade is not None:
-        axes.imshow(shade, extent=view, origin="upper", cmap="gray", vmin=0, vmax=1, zorder=0)
+        axes.imshow(
+            shade,
+            extent=view,
+            origin="upper",
+            cmap=color_ramps.colormap("hillshade"),
+            vmin=0,
+            vmax=1,
+            zorder=0,
+        )
     stretch = None
     colour_scale = None
     if sheet.image is not None:

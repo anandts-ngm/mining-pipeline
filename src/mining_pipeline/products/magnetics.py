@@ -430,24 +430,25 @@ _WORKBOOK_WRAPPED = frozenset(
 )
 
 
-def _qgis_raster_layer(project_path, raster, *, group, visible, role=None):
-    """One grid on its product's shared colour scale, or on the stretch of ``role``.
+def _qgis_raster_layer(project_path, raster, *, group, visible, quantity=None):
+    """One grid on its product's shared colour scale, or on the colours of ``quantity``.
 
     A campaign grid (:func:`magnetic_grids.product_of`) takes the scale its map sheet takes,
-    fixed physical ranges included; any other raster takes ``role``'s ramp and stretch.
+    fixed physical ranges included; any other raster takes the palette and stretch the shared
+    standard gives ``quantity``.
     """
 
     import rasterio
 
-    scale = magnetic_grids.raster_scale(raster) if role is None else None
+    scale = magnetic_grids.raster_scale(raster) if quantity is None else None
     if scale is not None:
         raster_style = qgis_project.style_from_scale(scale)
     else:
+        quantity = quantity or "magnitude"
+        role = color_ramps.stretch_role(color_ramps.quantity_style(quantity))
         with rasterio.open(raster) as dataset:
-            lower, upper = _band_limits(dataset, 1, role or "magnitude")
-        raster_style = qgis_project.pseudocolor_style(
-            lower, upper, ramp=color_ramps.ROLES[role or "magnitude"]
-        )
+            lower, upper = _band_limits(dataset, 1, role)
+        raster_style = qgis_project.pseudocolor_style(lower, upper, quantity=quantity)
     return qgis_project.QgzLayer(
         raster.stem.replace("_", " "),
         os.path.relpath(raster, project_path.parent).replace("\\", "/"),
@@ -461,12 +462,35 @@ def _qgis_raster_layer(project_path, raster, *, group, visible, role=None):
 
 
 def _grid_role(raster: Path) -> str:
-    """``signed`` for a campaign grid drawn on the diverging palette, ``magnitude`` otherwise."""
+    """``signed`` for a campaign grid drawn on a diverging palette, ``magnitude`` otherwise."""
 
     name = magnetic_grids.product_of(raster)
-    if name is not None and magnetic_grids.style(name).ramp == "diverging":
+    if name is not None and color_ramps.PALETTES[magnetic_grids.style(name).ramp].diverging:
         return "signed"
     return "magnitude"
+
+
+#: The colour-scheme quantity of each inversion depth slice, by the model in its file name.
+_DEPTH_SLICE_QUANTITIES = {
+    "Scalar_Susceptibility": "susceptibility",
+    "MVI_Amplitude": "mvi_amplitude",
+    "MVI_Parallel": "mvi_parallel",
+    "MVI_Perpendicular": "mvi_perpendicular",
+}
+
+
+def _depth_slice_quantity(raster: Path) -> str:
+    """The quantity an inversion depth slice holds, from its ``<model>_Depth_<m>m`` file name."""
+
+    stem = Path(raster).stem
+    return next(
+        (
+            quantity
+            for model, quantity in _DEPTH_SLICE_QUANTITIES.items()
+            if f"_{model}_Depth_" in stem
+        ),
+        "magnitude",
+    )
 
 
 def _merged_support_qgis_layers(project_path: Path, output_dir, prefix: str) -> list:
@@ -499,7 +523,7 @@ def _merged_support_qgis_layers(project_path: Path, output_dir, prefix: str) -> 
                 _qgis_raster_layer(
                     Path(project_path),
                     distance,
-                    role="magnitude",
+                    quantity="distance_to_reading",
                     group="Merged field support",
                     visible=False,
                 ),
@@ -651,7 +675,7 @@ def write_qgis(
             _qgis_raster_layer(
                 path,
                 raster,
-                role="magnitude" if raster in inversion_rasters else None,
+                quantity=_depth_slice_quantity(raster) if raster in inversion_rasters else None,
                 group="3D inversion depth slices"
                 if raster in inversion_rasters
                 else f"{status.value.replace('_', ' ').title()} magnetic products",
@@ -1542,7 +1566,10 @@ def _context_qgis_layers(context, project_path: Path, *, output_profile="technic
                 _relative_source(raster, project_path),
                 "Raster",
                 provider="gdal",
-                raster_style=qgis_project.pseudocolor_style(lower, upper, ramp="spectral"),
+                # Context rasters are the received alteration ratios: satellite indices.
+                raster_style=qgis_project.pseudocolor_style(
+                    lower, upper, quantity="spectral_index"
+                ),
                 group=IMAGERY_GROUP,
                 visible=False,
                 read_only=True,
@@ -1727,9 +1754,9 @@ def _voxel_qgis_display(
             (99.5, 99.9, "P99.5-99.9"),
             (99.9, None, "P99.9-100"),
         )
-        # Model percentiles are magnitudes, so the classes step evenly along the standard
-        # magnitude ramp, from its low end to its peak colour.
-        ramp = color_ramps.ROLES["magnitude"]
+        # The classes are percentiles of susceptibility or magnetisation amplitude, so they step
+        # evenly along the susceptibility palette, from its low end to its peak colour.
+        ramp = color_ramps.palette_of("susceptibility_percentile")
         color_rules = tuple(
             qgis_project.Point3DColorRule(
                 description=description,

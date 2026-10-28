@@ -9,10 +9,22 @@ from mining_pipeline.products import color_ramps
 from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
 
 
-def test_numeric_intervals_and_points_use_the_shared_sequential_colours():
+def test_numeric_intervals_and_points_use_the_shared_geochemistry_colours():
     style = drillhole_style({})
     for key in ("numeric_palette", "point_palette"):
-        np.testing.assert_array_equal(np.asarray(style[key]) * 255, color_ramps.lut("sequential"))
+        np.testing.assert_allclose(
+            np.asarray(style[key]) * 255, color_ramps.lut("geochemistry"), atol=1e-9
+        )
+
+
+def test_logged_classes_use_tab10_and_tab20_only_beyond_ten_classes():
+    style = drillhole_style({})
+    narrow, wide = (
+        np.asarray(style[key]) for key in ("categorical_palette", "categorical_palette_wide")
+    )
+    assert narrow.shape == (10, 3) and wide.shape == (20, 3)
+    np.testing.assert_allclose(narrow[0], [0x1F / 255, 0x77 / 255, 0xB4 / 255])
+    np.testing.assert_allclose(wide[1], [0xAE / 255, 0xC7 / 255, 0xE8 / 255])
 
 
 def test_display_path_and_size_preserve_literal_coordinates_and_source():
@@ -66,7 +78,7 @@ def test_style_depends_on_drill_support_not_unrelated_terrain_extent():
     large = copy.deepcopy(scene)
     large.update(view_span_m=1e7, bounds={"emin": -1e7, "emax": 1e7})
     assert drillhole_style(scene) == drillhole_style(large)
-    colours = np.asarray(drillhole_style(scene)["categorical_palette"])
+    colours = np.asarray(drillhole_style(scene)["categorical_palette_wide"])
     assert colours.shape == (20, 3)
     assert np.all((colours >= 0) & (colours <= 1))
 

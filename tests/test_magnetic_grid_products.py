@@ -304,7 +304,7 @@ def test_every_grid_has_a_registered_colour_style(name, normalization, limits):
     scale = magnetic_grids.scale(name, values)
 
     assert scale.normalization == normalization
-    assert scale.palette == ("sequential" if normalization == "linear" else "diverging")
+    assert scale.palette == ("magnitude" if normalization == "linear" else "signed_geophysics")
     if normalization == "centred":
         centre = float(scale.center or 0.0)
         assert centre == pytest.approx(float(np.median(values)))
@@ -325,7 +325,7 @@ def test_fields_with_a_datum_are_centred_on_their_median_and_say_so():
     assert "median" in scale.limits_basis and f"{scale.center:.4g}" in scale.limits_basis
     # The neutral colour lands on the median, not on zero, and the data are not shifted.
     middle = color_ramps.colourize([scale.center], scale)[0, :3]
-    np.testing.assert_array_equal(middle, color_ramps.lut("diverging", 257)[128])
+    np.testing.assert_array_equal(middle, color_ramps.lut("signed_geophysics", 257)[128])
     assert scale.as_dict()["center"] == scale.center
     tags = magnetic_grids.grid_tags("residual_tmi", values)
     assert float(tags["colour_center"]) == pytest.approx(scale.center)
@@ -425,7 +425,8 @@ def test_map_sheets_are_a4_pngs_with_the_shared_colour_bar(tmp_path):
     records = {record["product"]: record for record in methods["sheets"]}
     assert records["theta_map"]["color_scale"]["minimum"] == 0.0
     assert records["theta_map"]["color_scale"]["maximum"] == 1.0
-    assert records["residual_tmi"]["color_scale"]["palette_name"] == "coolwarm"
+    assert records["residual_tmi"]["color_scale"]["palette_name"] == "RdBu_r"
+    assert set(methods["palettes"]) == {"RdBu_r", "cividis"}
 
     for sheet, record in zip(sheets, methods["sheets"], strict=True):
         with Image.open(sheet) as image:

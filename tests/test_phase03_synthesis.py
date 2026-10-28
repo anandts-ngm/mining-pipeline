@@ -38,11 +38,11 @@ def _prepare_source_phases(ctx):
 
 
 def test_terrain_support_ramps_render_with_current_palette():
-    from mining_pipeline.products import qgis_project
+    from mining_pipeline.products import color_ramps, qgis_project
 
-    for ramp in ("terrain", "spectral"):
-        style = qgis_project.pseudocolor_style(0.0, 100.0, ramp=ramp)
-        assert len(style.ramp) >= 2
+    for quantity, palette in (("elevation", "elevation"), ("slope_angle", "slope")):
+        style = qgis_project.pseudocolor_style(0.0, 100.0, quantity=quantity)
+        assert style.ramp == color_ramps.stops(palette)
 
 
 def _ctx(config, register, *, dry_run=False):

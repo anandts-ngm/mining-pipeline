@@ -36,11 +36,12 @@ from mining_pipeline.core.drilling.package_scene import (
     quantiles,
     region_footprint,
 )
+from mining_pipeline.products import color_ramps
 from mining_pipeline.products.drill_package_plan import A3L, plan_figure
 from mining_pipeline.products.drill_package_sections import (
     A4L,
     CHI_DISPLAY_FLOOR_SI,
-    CMAP,
+    COMPOSITE_CMAP,
     DISPLAY_STEP_M,
     DOI_MEDIAN_MAG_CELLS,
     DOI_MEDIAN_STATIONS,
@@ -48,6 +49,7 @@ from mining_pipeline.products.drill_package_sections import (
     build_norms,
     long_section_figure,
     long_sections,
+    palette_name,
     prepare_drawing,
     section_figure,
     section_for,
@@ -1103,7 +1105,7 @@ def log_pages(D: PackageDrawing, holes: list[tuple[dict, str]]) -> list:
                             [num(r["from_m"]), num(r["to_m"])],
                             low,
                             min(value, high),
-                            color=CMAP(norm(min(value, high))),
+                            color=COMPOSITE_CMAP(norm(min(value, high))),
                             lw=0,
                         )
                 raw = S.analyses[(S.analyses.hole_id == h["hole_id"]) & (S.analyses.element == el)]
@@ -1160,7 +1162,7 @@ def log_pages(D: PackageDrawing, holes: list[tuple[dict, str]]) -> list:
         where = "near the target" if S.volumes else "in the analysis extent"
         fig.suptitle(
             f"{S.title}: drilled holes {where}\nrock and logged minerals from the register log; {', '.join(elements)} "
-            "in 4 m composites (bars, blue low to red high) with the single analyses (ticks)",
+            f"in 4 m composites (bars, {palette_name('concentration')}, log) with the single analyses (ticks)",
             fontsize=9,
         )
         fig.subplots_adjust(left=0.05, right=0.99, top=0.83, bottom=0.19)
@@ -1675,13 +1677,17 @@ def readme_lines(
         f"{S.ip_doi_level:g}, inside the core), at every electrode station {rule}, smoothed by a running median over "
         f"{DOI_MEDIAN_STATIONS} stations; for magnetics the {magnetic_rule} {S.mag_doi_level:g} in every section column, "
         f"smoothed over {DOI_MEDIAN_MAG_CELLS} core-cell widths ({DOI_MEDIAN_MAG_CELLS * mag_core:.0f} m). {fade}",
-        "Panels: chargeability, resistivity and magnetic susceptibility, each on its own colour map. Chargeability RdYlBu_r, "
-        "per IP line from the 2nd to the 98th percentile of its admitted cells inside the electrode spread with the pale "
-        "centre at the line's weakly-chargeable threshold, and a dashed, labelled contour at the line's chargeable "
-        "threshold; resistivity viridis, per line in log10 over the same percentiles; susceptibility Blues, linear from 0 "
-        f"to {D.chi_top:g} SI, the larger of {CHI_DISPLAY_FLOOR_SI:g} SI and the 98th percentile ({D.chi_p98:.4g} SI) of "
+        "Colours follow the shared scientific colour standard (products/color_ramps.py, version "
+        f"{color_ramps.STYLE_VERSION}). Panels: chargeability, resistivity and magnetic susceptibility, each on its own "
+        f"colour map. Chargeability {palette_name('chargeability')}, linear per IP line from the 2nd to the 98th "
+        "percentile of its admitted cells inside the electrode spread (lower and higher values saturate), with a dashed, "
+        f"labelled contour at the line's chargeable threshold; resistivity {palette_name('resistivity')}, per line in "
+        f"log10 over the same percentiles; susceptibility {palette_name('susceptibility')}, linear from 0 to "
+        f"{D.chi_top:g} SI, the larger of {CHI_DISPLAY_FLOOR_SI:g} SI and the 98th percentile ({D.chi_p98:.4g} SI) of "
         "the drawn section cells inside the magnetic DOI rounded up to a clean value (higher values saturate; "
-        f"{D.chi_display_share:.1%} of those cells lie above it). Composite strips stay on the red-blue scale.",
+        f"{D.chi_display_share:.1%} of those cells lie above it). Composite strips and bars are geochemistry: "
+        f"{palette_name('concentration')}, log10 from the 5th percentile to the maximum of each element's "
+        "composites.",
         "Every value quoted in the text, tables and GeoPackage is the model's own cell value along the hole, not the "
         "interpolated picture. IP values are quoted only from cells the drill calculation counts: a cell outside the "
         "line's electrode span, or whose resistivity or chargeability lies within the tolerance of an inversion bound the "

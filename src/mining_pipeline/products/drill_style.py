@@ -68,8 +68,6 @@ def drillhole_path(hole: dict) -> dict | None:
 
 def drillhole_style(scene: dict) -> dict:
     """Size symbols from drill support, independently of terrain or model extents."""
-    from matplotlib import colormaps
-
     lengths = []
     for hole in scene.get("drillholes", []):
         path = drillhole_path(hole)
@@ -80,7 +78,7 @@ def drillhole_style(scene: dict) -> dict:
     radius = reference_length / 110
 
     return {
-        "version": 2,
+        "version": 3,
         "geometry_authority": "display_only",
         "radius_is_physical": False,
         "size_basis": "Exaggerated display symbols; radius is longest supported trajectory length / 110, not a measured borehole radius",
@@ -97,7 +95,18 @@ def drillhole_style(scene: dict) -> dict:
         "missing_color": [168 / 255, 173 / 255, 180 / 255],
         "qualified_color": [168 / 255, 173 / 255, 180 / 255],
         "conflict_color": [242 / 255, 164 / 255, 239 / 255],
-        "categorical_palette": colormaps["tab20"](np.linspace(0, 1, 20))[:, :3].tolist(),
-        "numeric_palette": (color_ramps.lut("sequential") / 255).tolist(),
-        "point_palette": (color_ramps.lut("sequential") / 255).tolist(),
+        # A logged description or rock class has no legend of its own: the shared categorical
+        # palettes, the wide one only for a channel of more than ten classes.
+        "categorical_palette": [
+            list(color_ramps.hex_to_rgb(c)) for c in color_ramps.categorical_colours(10)
+        ],
+        "categorical_palette_wide": [
+            list(color_ramps.hex_to_rgb(c)) for c in color_ramps.categorical_colours(20)
+        ],
+        # Numeric log channels carry no quantity of their own; they are the drilled assays and
+        # pXRF readings, so they take the geochemistry palette.
+        "numeric_palette": (
+            color_ramps.lut(color_ramps.palette_of("concentration")) / 255
+        ).tolist(),
+        "point_palette": (color_ramps.lut(color_ramps.palette_of("concentration")) / 255).tolist(),
     }

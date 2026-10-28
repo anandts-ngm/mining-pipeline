@@ -122,6 +122,7 @@ def write_delivery(data: CampaignData, output: Path) -> dict:
                     qml = qgis_project.value_style(
                         subset,
                         value_column,
+                        quantity="concentration_ppm",
                         minimum=float(subset[value_column].min()),
                         maximum=float(subset[value_column].max()),
                     )

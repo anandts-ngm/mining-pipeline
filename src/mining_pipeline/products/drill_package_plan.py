@@ -7,6 +7,7 @@ import math
 import textwrap
 from typing import Any
 
+import matplotlib.colors
 import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 import numpy as np
@@ -15,6 +16,7 @@ from shapely.geometry import Point, box
 from shapely.ops import substring
 
 from mining_pipeline.core.drilling.package_scene import region_footprint
+from mining_pipeline.products import color_ramps
 from mining_pipeline.products.drill_package_sections import (
     HALO,
     OPTION_COLOUR,
@@ -24,12 +26,17 @@ from mining_pipeline.products.drill_package_sections import (
 )
 
 A3L = (16.54, 11.69)
-# Soil stations on the plan: the strongest element's value over its anomaly fence, in four classes.
-SOIL_CLASSES = (
-    (0.0, 0.5, "#d9d9d9", "below half the fence"),
-    (0.5, 1.0, "#fee08b", "0.5-1 x the fence"),
-    (1.0, 2.0, "#fc8d59", "1-2 x the fence"),
-    (2.0, math.inf, "#b2182b", "2 x the fence or more"),
+# Soil stations on the plan: the strongest element's value over its anomaly fence, in four classes
+# stepping along the shared geochemistry palette.
+_SOIL_RAMP = color_ramps.palette_of("concentration")
+SOIL_CLASSES = tuple(
+    (low, high, matplotlib.colors.to_hex(color_ramps.sample(_SOIL_RAMP, position)), text)
+    for low, high, position, text in (
+        (0.0, 0.5, 0.0, "below half the fence"),
+        (0.5, 1.0, 1 / 3, "0.5-1 x the fence"),
+        (1.0, 2.0, 2 / 3, "1-2 x the fence"),
+        (2.0, math.inf, 1.0, "2 x the fence or more"),
+    )
 )
 SOIL_SIZES = {0.0: 2.2, 0.5: 3.0, 1.0: 4.2, 2.0: 5.4}
 
@@ -242,7 +249,14 @@ def plan_layers(ax, D: PackageDrawing, bounds, detail: bool) -> None:
     view = box(x0, y0, x1, y1)
     labels: list = []
     shade, extent = hillshade_grid(S.terrain_path, S.epsg, (x0 - 60, y0 - 60, x1 + 60, y1 + 60))
-    ax.imshow(shade, extent=extent, cmap="gray", alpha=0.6, zorder=0, interpolation="bilinear")
+    ax.imshow(
+        shade,
+        extent=extent,
+        cmap=color_ramps.colormap("hillshade"),
+        alpha=0.6,
+        zorder=0,
+        interpolation="bilinear",
+    )
     for frame in S.coverage:
         for geometry in frame.geometry:
             for part in getattr(geometry, "geoms", [geometry]):

@@ -53,11 +53,6 @@ GEOMETRY_ATTR = {
 }
 
 
-#: Colour ramps live in :mod:`mining_pipeline.core.color_ramps` so the PDF renderer and
-#: the QGIS shader sample the same stops. Kept under this name for existing callers.
-RASTER_RAMPS = color_ramps.RAMPS
-
-
 @dataclass(frozen=True)
 class RasterStyle:
     """How one raster band maps to colour, written as an explicit stretch.
@@ -213,28 +208,23 @@ def pseudocolor_style(
     minimum: float,
     maximum: float,
     *,
-    ramp: str,
+    quantity: str,
+    unit: str = "unrecorded",
     opacity: float = 1.0,
     band: int = 1,
     continuous_legend: bool = False,
     resampling: str = "bilinear",
 ) -> RasterStyle:
-    """Single band through a named ramp in :data:`RASTER_RAMPS`."""
-    policy = (
-        color_ramps.QuantityStyle(
-            "signed" if ramp == "diverging" else "elevation" if ramp == "terrain" else "magnitude",
-            ramp,
-            "symmetric" if ramp == "diverging" and minimum == -maximum else "linear",
-        )
-        if ramp in RASTER_RAMPS
-        else None
+    """Single band of ``quantity`` on the shared standard's palette and normalization for it,
+    stretched over ``minimum`` to ``maximum`` (symmetric about zero for a signed quantity)."""
+    scale = color_ramps.resolve_scale(
+        color_ramps.quantity_style(quantity, unit=unit), [], limits=(minimum, maximum)
     )
-    scale = color_ramps.resolve_scale(policy, [], limits=(minimum, maximum)) if policy else None
     return RasterStyle(
         kind="pseudocolor",
         minimum=minimum,
         maximum=maximum,
-        ramp=RASTER_RAMPS[ramp],
+        ramp=color_ramps.stops(scale.palette),
         opacity=opacity,
         band=band,
         continuous_legend=continuous_legend,
@@ -243,16 +233,14 @@ def pseudocolor_style(
     )
 
 
-def diverging_style(magnitude: float) -> RasterStyle:
-    """Signed residuals stretched symmetrically, so zero lands on the ramp's neutral centre.
+def diverging_style(magnitude: float, *, quantity: str = "signed") -> RasterStyle:
+    """A signed ``quantity`` stretched symmetrically, so zero lands on the ramp's neutral centre.
 
     An asymmetric stretch would put zero off-centre and colour flat ground as though it
     were a consistent rise or hollow.
     """
     span = abs(magnitude) or 1.0
-    return RasterStyle(
-        kind="pseudocolor", minimum=-span, maximum=span, ramp=RASTER_RAMPS["diverging"]
-    )
+    return pseudocolor_style(-span, span, quantity=quantity, resampling="nearest")
 
 
 def style_from_scale(
@@ -456,7 +444,8 @@ def graduated_symbols(
 ):
     """Symbol specs for a value-graduated vector layer, coloured by value.
 
-    ``minimum`` and ``maximum`` are the *display stretch* - the same one the raster of this
+    ``ramp`` is a registered palette of :mod:`color_ramps`, the one its quantity's
+    :class:`~color_ramps.ColorScale` records. ``minimum`` and ``maximum`` are the *display stretch* - the same one the raster of this
     quantity is stretched over - and a class takes the ramp colour at its own midpoint within
     that stretch. Colour is therefore a function of value and nothing else, so a 400 nT contour
     is the same colour as a 400 nT pixel, which is the point of having one ramp per quantity.
@@ -1891,18 +1880,20 @@ def value_style(
     gdf,
     column: str,
     *,
-    role: str = "magnitude",
+    quantity: str = "magnitude",
     minimum: float | None = None,
     maximum: float | None = None,
     classes: int = 14,
     outline: bool = True,
 ) -> str:
-    """A graduated ``.qml`` colouring ``column`` with the project ramp for ``role``.
+    """A graduated ``.qml`` colouring ``column`` with the shared standard's palette for
+    ``quantity``, in classes of equal width.
 
     ``minimum``/``maximum`` should be the display stretch this quantity is shown on elsewhere -
     the raster's stretch, typically - so the vector and the raster agree. They default to the
-    column's own :func:`color_ramps.stretch_limits` for ``role``, which is right for a layer
-    standing on its own and wrong for one drawn over a raster of the same quantity.
+    column's own :func:`color_ramps.stretch_limits`, symmetric about zero for a signed quantity,
+    which is right for a layer standing on its own and wrong for one drawn over a raster of the
+    same quantity.
     """
 
     import numpy as np
@@ -1920,13 +1911,14 @@ def value_style(
     finite = values[np.isfinite(values)]
     if finite.size == 0:
         raise ValueError(f"{column!r} holds no finite values to colour")
-    stretched = color_ramps.stretch_limits(finite, role)
+    style = color_ramps.quantity_style(quantity)
+    stretched = color_ramps.stretch_limits(finite, color_ramps.stretch_role(style))
     low = stretched[0] if minimum is None else float(minimum)
     high = stretched[1] if maximum is None else float(maximum)
     if high <= low:
         high = low + (abs(low) or 1.0) * 1e-6
     edges, symbols = graduated_symbols(
-        color_ramps.ROLES.get(role, "spectral"),
+        style.ramp,
         low,
         high,
         geometry=_QML_SYMBOL[geometry_type],

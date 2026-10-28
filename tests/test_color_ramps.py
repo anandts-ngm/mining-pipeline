@@ -1,5 +1,7 @@
 import json
 
+import matplotlib
+import matplotlib.colors
 import numpy as np
 import pytest
 
@@ -9,13 +11,152 @@ from mining_pipeline.products import color_ramps, qgis_project
 @pytest.mark.parametrize(
     ("ramp", "expected"),
     [
-        ("sequential", ["#00224e", "#7d7c78", "#fee838"]),
-        ("diverging", ["#3b4cc0", "#dddddd", "#b40426"]),
-        ("gray", ["#000000", "#808080", "#ffffff"]),
+        ("signed_geophysics", ["#053061", "#f7f7f7", "#67001f"]),
+        ("signed_terrain", ["#543005", "#f5f5f5", "#003c30"]),
+        ("susceptibility", ["#000004", "#bc3754", "#fcffa4"]),
+        ("chargeability", ["#0d0887", "#cc4778", "#f0f921"]),
+        ("resistivity", ["#440154", "#21918c", "#fde725"]),
+        ("geochemistry", ["#ffffcc", "#fd8d3c", "#800026"]),
+        ("elevation", ["#01cc66", "#beac76", "#ffffff"]),
+        ("hillshade", ["#000000", "#808080", "#ffffff"]),
+        ("slope", ["#000004", "#b73779", "#fcfdbf"]),
+        ("direction", ["#e2d9e2", "#2f1436", "#e2d9e2"]),
+        ("magnitude", ["#00224e", "#7d7c78", "#fee838"]),
     ],
 )
 def test_reference_palette_endpoints_and_midpoints(ramp, expected):
     assert [color_ramps.stops(ramp)[i][1] for i in (0, 128, 256)] == expected
+
+
+@pytest.mark.parametrize(
+    ("quantities", "palette"),
+    [
+        (
+            (
+                "magnetic_anomaly",
+                "residual_tmi",
+                "rtp",
+                "first_vertical_derivative",
+                "second_vertical_derivative",
+                "tilt_derivative",
+                "mvi_x",
+                "mvi_y",
+                "mvi_z",
+                "dc_normalised_residual",
+                "ip_normalised_residual",
+                "normal_score",
+                "proximity_index",
+            ),
+            "RdBu_r",
+        ),
+        (
+            (
+                "profile_curvature",
+                "plan_curvature",
+                "local_relief",
+                "topographic_position_index",
+                "elevation_difference",
+            ),
+            "BrBG",
+        ),
+        (("susceptibility", "mvi_amplitude", "magnetization_amplitude"), "inferno"),
+        (("chargeability", "chargeability_mv_v"), "plasma"),
+        (("resistivity", "conductivity", "rho_a_ohm_m", "normalized_chargeability"), "viridis"),
+        (("concentration", "concentration_ppm", "element_ratio"), "YlOrRd"),
+        (("elevation", "dem", "dsm", "dtm"), "terrain 0.25-1"),
+        (("hillshade", "hillshade_intensity"), "gray"),
+        (("slope_angle", "terrain_roughness", "terrain_ruggedness"), "magma"),
+        (("aspect", "aspect_angle"), "twilight"),
+        (
+            (
+                "exceedance_probability",
+                "persistence",
+                "belief",
+                "relative_kriging_variance",
+                "spectral_index",
+                "analytic_signal",
+                "total_magnetic_intensity",
+            ),
+            "cividis",
+        ),
+    ],
+)
+def test_each_kind_of_data_takes_its_one_palette(quantities, palette):
+    for quantity in quantities:
+        ramp = color_ramps.palette_of(quantity)
+        assert color_ramps.PALETTE_NAMES[ramp] == palette, quantity
+        np.testing.assert_allclose(
+            color_ramps.colormap(quantity)(np.linspace(0.0, 1.0, 257))[:, :3],
+            color_ramps.lut(ramp, 257) / 255.0,
+        )
+
+
+def test_diverging_palettes_are_drawn_only_about_a_meaningful_centre():
+    for quantity, palette in color_ramps.QUANTITY_PALETTES.items():
+        style = color_ramps.quantity_style(quantity)
+        centred = style.normalization in {"symmetric", "centred"}
+        assert centred == color_ramps.PALETTES[palette].diverging, quantity
+    assert color_ramps.quantity_style("residual_tmi").normalization == "centred"
+    assert color_ramps.quantity_style("local_relief").normalization == "symmetric"
+    with pytest.raises(ValueError, match="diverging"):
+        color_ramps.QuantityStyle("signed", "signed_geophysics", "linear")
+    with pytest.raises(ValueError, match="diverging"):
+        color_ramps.QuantityStyle("susceptibility", "susceptibility", "symmetric")
+    # A signed reading of a magnitude takes the signed palette; a signed name read as a magnitude
+    # takes the magnitude palette.
+    assert color_ramps.palette_of("chargeability", signed=True) == "signed_geophysics"
+    assert color_ramps.palette_of("local_relief", signed=True) == "signed_terrain"
+    assert color_ramps.palette_of("magnetic_anomaly", signed=False) == "magnitude"
+
+
+def test_signed_geophysics_is_red_positive_and_blue_negative():
+    low, high = (color_ramps.sample("signed_geophysics", p) for p in (0.0, 1.0))
+    assert low[2] > low[0] and high[0] > high[2]
+
+
+def test_elevation_takes_only_the_land_part_of_terrain():
+    first = color_ramps.hex_to_rgb(color_ramps.stops("elevation")[0][1])
+    np.testing.assert_allclose(first, matplotlib.colormaps["terrain"](0.25)[:3], atol=1 / 255)
+    assert first[1] > first[2], "the lowest land is green, not the blue of water"
+
+
+@pytest.mark.parametrize(
+    "ramp",
+    ["susceptibility", "chargeability", "resistivity", "geochemistry", "slope", "magnitude"],
+)
+def test_sequential_palettes_have_no_lightness_reversals(ramp):
+    colours = color_ramps.lut(ramp).astype(float) / 255
+    linear = np.where(colours <= 0.04045, colours / 12.92, ((colours + 0.055) / 1.055) ** 2.4)
+    steps = np.diff(linear @ np.array([0.2126, 0.7152, 0.0722]))
+    assert np.all(steps >= -0.002) or np.all(steps <= 0.002)
+
+
+def test_unregistered_palette_names_are_gone():
+    for retired in ("spectral", "sequential", "diverging", "terrain", "aspect", "gray"):
+        assert retired not in color_ramps.PALETTES
+    with pytest.raises(ValueError, match="registered palette"):
+        color_ramps.QuantityStyle("magnitude", "spectral", "linear")
+
+
+def test_categorical_classes_take_tab10_then_tab20_beyond_ten():
+    tab10, tab20 = (
+        matplotlib.colormaps[name](np.arange(size)) for name, size in (("tab10", 10), ("tab20", 20))
+    )
+    assert color_ramps.categorical_colours(10) == tuple(matplotlib.colors.to_hex(c) for c in tab10)
+    eleven = color_ramps.categorical_colours(11)
+    assert eleven == tuple(matplotlib.colors.to_hex(c) for c in tab20[:11])
+    assert len(color_ramps.categorical_colours(25)) == 25
+    assert color_ramps.categorical_colours(0) == ()
+
+
+def test_a_colour_record_of_an_earlier_standard_is_refused():
+    scale = color_ramps.resolve_scale(color_ramps.quantity_style("rtp", unit="nT"), [-1.0, 2.0])
+    record = scale.as_dict()
+    assert record["version"] == color_ramps.STYLE_VERSION == "3.0.0"
+    assert record["palette_name"] == "RdBu_r"
+    assert record["palette_reference"] == color_ramps.COLORBREWER_REFERENCE
+    with pytest.raises(ValueError, match="regenerate"):
+        color_ramps.color_scale_from_dict({**record, "version": "2.0.0"})
 
 
 def test_quantity_policy_distinguishes_total_fields_anomalies_and_logarithmic_properties():
@@ -24,8 +165,9 @@ def test_quantity_policy_distinguishes_total_fields_anomalies_and_logarithmic_pr
     )
     assert color_ramps.quantity_style("magnetic_residual", unit="nT").normalization == "symmetric"
     assert color_ramps.quantity_style("resistivity", unit="ohm m").normalization == "log"
+    assert color_ramps.quantity_style("concentration_ppm", unit="ppm").normalization == "log"
     assert color_ramps.quantity_style("aspect", unit="degree").normalization == "cyclic"
-    assert color_ramps.quantity_style("hillshade", unit="1").ramp == "gray"
+    assert color_ramps.quantity_style("hillshade", unit="1").ramp == "hillshade"
     assert (
         color_ramps.quantity_style("chargeability", unit="mV/V", signed=True).normalization
         == "symmetric"
@@ -61,16 +203,6 @@ def test_logarithmic_display_uses_positive_physical_values_without_changing_data
     np.testing.assert_array_equal(rgba[:, 3], [0, 0, 255, 255, 255, 0, 0])
     np.testing.assert_array_equal(values.data, before.data)
     np.testing.assert_array_equal(values.mask, before.mask)
-
-
-def test_sequential_palette_has_no_artificial_lightness_reversals_and_old_key_is_safe():
-    colours = color_ramps.lut("spectral").astype(float) / 255
-    linear = np.where(colours <= 0.04045, colours / 12.92, ((colours + 0.055) / 1.055) ** 2.4)
-    luminance = linear @ np.array([0.2126, 0.7152, 0.0722])
-    assert np.all(np.diff(luminance) >= -0.002)
-    assert color_ramps.stops("spectral") == color_ramps.stops("sequential")
-    assert color_ramps.sample("diverging", 0.0)[2] > color_ramps.sample("diverging", 0.0)[0]
-    assert color_ramps.sample("diverging", 1.0)[0] > color_ramps.sample("diverging", 1.0)[2]
 
 
 def test_direction_wraps_and_masked_values_do_not_change_limits():
@@ -114,6 +246,16 @@ def test_qgis_and_shared_logarithmic_normalization_use_identical_physical_nodes(
     renderer = pipe.find(".//rasterrenderer")
     assert renderer is not None
     assert json.loads(renderer.attrib["scientificColorScale"]) == scale.as_dict()
+
+
+def test_qgis_pseudocolor_styles_are_asked_for_by_quantity():
+    style = qgis_project.pseudocolor_style(1.0, 1000.0, quantity="resistivity", unit="ohm m")
+    assert style.ramp == color_ramps.stops("resistivity")
+    assert style.color_scale is not None and style.color_scale.normalization == "log"
+    signed = qgis_project.pseudocolor_style(-5.0, 5.0, quantity="profile_curvature")
+    assert signed.ramp == color_ramps.stops("signed_terrain")
+    with pytest.raises(ValueError, match="symmetric"):
+        qgis_project.pseudocolor_style(-5.0, 9.0, quantity="profile_curvature")
 
 
 def test_signed_scale_rejects_asymmetric_explicit_bounds():

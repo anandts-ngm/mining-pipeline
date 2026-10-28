@@ -33,8 +33,10 @@ from mining_pipeline.products import color_ramps, pdf_map
 
 PAGE_WIDTH, PAGE_HEIGHT = 842.0, 595.0
 LEGEND_X = 664.0
-SPECTRUM = color_ramps.ROLES["magnitude"]
-DIVERGING = color_ramps.ROLES["signed"]
+#: The palette of fields and misfits drawn about zero: residual fields and normalised residuals.
+DIVERGING = color_ramps.palette_of("residual")
+#: The palette of Euler solution depths, a magnitude.
+DEPTH = color_ramps.palette_of("depth_below_ground")
 FOOTER = "Provisional, non-scoring magnetic interpretation."
 RTP_CAVEAT = (
     "Reduction to the pole assumes the sources are magnetised along the inducing field; where "
@@ -844,7 +846,7 @@ def _section_page(
         logged = np.log10(np.where(values > 0, values, np.nan))
         image_name = f"Sec{slot_index}"
         images[image_name] = atlas._render_image(
-            np.flipud(logged), SPECTRUM, vmin, vmax, opacity=1.0
+            np.flipud(logged), color_ramps.palette_of(name), vmin, vmax, opacity=1.0
         )
         cell = quantity["cell"]
         z0 = float(elevations[0]) - cell / 2.0
@@ -908,7 +910,13 @@ def _section_page(
         content.append(pdf_map.pdf_text(left - 34, top + 3, "m RL", 5.5))
         content.extend(
             atlas._colour_bar(
-                bar_x, bottom + 6, top - bottom - 28, SPECTRUM, vmin, vmax, units_label
+                bar_x,
+                bottom + 6,
+                top - bottom - 28,
+                color_ramps.palette_of(name),
+                vmin,
+                vmax,
+                units_label,
             )
         )
         if field_nt:
@@ -1142,7 +1150,7 @@ def euler_page(
     finite = depths[np.isfinite(depths)]
     dmin, dmax = 0.0, float(np.percentile(finite, 95.0)) if finite.size else 100.0
     dmax = dmax if dmax > 0 else 100.0
-    lookup = atlas._ramp(SPECTRUM)
+    lookup = atlas._ramp(DEPTH)
     counts: dict[float, int] = {}
     for record in solutions.to_dict("records"):
         depth = float(record.get("depth_below_ground_m", float("nan")))
@@ -1160,7 +1168,7 @@ def euler_page(
     )
     content.extend(frame.close_commands())
     content.extend(
-        atlas._colour_bar(LEGEND_X, 400, 110, SPECTRUM, dmin, dmax, "depth below ground (m)")
+        atlas._colour_bar(LEGEND_X, 400, 110, DEPTH, dmin, dmax, "depth below ground (m)")
     )
     content.append("0 0 0 rg")
     y = 380.0

@@ -88,7 +88,13 @@ def _raster_style(item) -> qgis_project.RasterStyle:
         from mining_pipeline.core.spatial.raster_display import display_range
 
         low, high = display_range(Path(item["path"]))
-    return qgis_project.pseudocolor_style(low, high, ramp="spectral", continuous_legend=True)
+    return qgis_project.pseudocolor_style(
+        low,
+        high,
+        quantity="spectral_index",
+        unit=str(item.get("units") or "unrecorded"),
+        continuous_legend=True,
+    )
 
 
 def qgis_layers(package, frames, epsg):

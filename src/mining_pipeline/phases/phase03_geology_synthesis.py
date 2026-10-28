@@ -1336,13 +1336,10 @@ class Phase03GeologySynthesis(Phase):
         for path, display, ramp, quantity in geology_synthesis.phase02_raster_support(
             rasters.values()
         ):
-            if ramp == "rgb":
-                low, high = display_range(path, bands=(1, 2, 3))
-                style = qgis_project.rgb_style(minimum=low, maximum=high)
-            elif ramp is None:
+            if ramp == "hillshade":
                 style = qgis_project.gray_style(*display_range(path))
             else:
-                style = qgis_project.pseudocolor_style(*display_range(path), ramp=ramp)
+                style = qgis_project.pseudocolor_style(*display_range(path), quantity=quantity)
             if quantity == "elevation":
                 terrain_name = display
             layers.append(
