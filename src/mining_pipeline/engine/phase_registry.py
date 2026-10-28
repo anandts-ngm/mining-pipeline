@@ -319,6 +319,18 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         required_outputs=("*_Drill_Design_Package.pdf", "*_Package_Facts.json"),
     ),
     ScientificOperation(
+        "magnetics.package",
+        "11",
+        "engine.workflows.magnetics_package",
+        "execute",
+        ("magnetics_run",),
+        True,
+        required_outputs=(
+            "package/*_Magnetics_Package.pdf",
+            "package/*_Magnetics_Package_Facts.json",
+        ),
+    ),
+    ScientificOperation(
         "interpretation.body-inventory",
         "11",
         "engine.workflows.body_inventory",
