@@ -305,6 +305,7 @@ def _result_facts(identifier, result, output):
                 "01_holes/Holes_Summary.json",
                 "02_geology/Geology_Summary.json",
                 "04_surface/Surface_Summary.json",
+                "04_surface/Satellite_Summary.json",
                 "05_targets/Target_Regions.csv",
                 "06_designs/Drill_Programme.csv",
                 "06_designs/Design_Options.csv",
@@ -1136,7 +1137,8 @@ def _execute(operation, ctx, output):
             **review,
             "qualification": "Presentation project: layers reference the sealed terrain, satellite "
             "and geological-mapping runs and keep their own styling and qualifications; nothing "
-            "was recomputed. Satellite layers are review context and do not enter targeting.",
+            "was recomputed. Satellite layers are review context; a mineral-system map enters a "
+            "drill calculation only as its tested satellite source.",
             "limitations": [
                 f"No {key} was supplied."
                 for key, _, _ in _REVIEW_SECTIONS

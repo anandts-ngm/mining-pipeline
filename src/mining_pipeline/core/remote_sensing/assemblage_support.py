@@ -1,0 +1,220 @@
+"""The drill calculation's satellite source: how much of a mineral system's surface assemblage
+shows above each column of the drill grid.
+
+The input is the folder an ``interpretation.mineral-systems`` run wrote
+(:mod:`~mining_pipeline.core.remote_sensing.mineral_systems`): ``systems/<system>.tif`` counts
+the system's groups anomalous per cell (255 where none is observed), ``groups/<group>.tif`` marks
+each group 0 observed and not anomalous, 1 anomalous and 255 not observed, and
+``Mineral_Systems.json`` names each system's groups. A column's support is the share of the
+declared groups anomalous at the surface above it, averaged over the mineral-systems cells it
+covers, and unknown where none of them observes anything.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from pydantic import Field, model_validator
+
+from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
+from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+from mining_pipeline.core.remote_sensing.mineral_systems import (
+    SUMMARY_FILE,
+    Grid,
+    array_on_grid,
+)
+
+__all__ = ["BELIEF_RULE", "SatelliteSource", "assemblage_columns"]
+
+#: How the source turns a column's support into belief; every record it writes repeats it.
+BELIEF_RULE = (
+    "A column lends its support times the reliability to the target in its uppermost ground "
+    "cell, carried down the column by each competing decay length. It never counts against the "
+    "target: a group is anomalous only relative to its area (above a percentile of its own "
+    "values there), so a group that is not anomalous is weaker than the area's strongest "
+    "response, not absent; a group no sensor observed is unknown; and cover or weathering can "
+    "hide an assemblage over mineralisation. Ground without an anomalous group, observed or "
+    "not, is uncommitted."
+)
+
+
+class SatelliteSource(Contract):
+    """The ``targets.sources.satellite`` block of a drill specification.
+
+    ``folder`` is the output folder of an ``interpretation.mineral-systems`` run. The assemblage
+    that stands for the drill hypothesis is either a ``system`` the run mapped, read from its
+    ``systems/`` raster, or an explicit list of ``groups``, read from their ``groups/``
+    rasters. A cell's support is the share of those groups anomalous there, or zero where fewer
+    than ``minimum_groups`` are. The reliability is always fitted on the drilled holes
+    (``fit_prior_count``), because nothing else measures whether a surface assemblage that is
+    strong only relative to its area says anything about mineralisation below it.
+    """
+
+    folder: str
+    system: str | None = None
+    groups: list[str] | None = None
+    minimum_groups: int = Field(default=1, ge=1)
+    decay_lengths_m: list[float] = Field(min_length=1)
+    reliability: float = Field(gt=0, le=1)
+    fit_prior_count: float = Field(ge=0)
+    basis: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def one_assemblage(self):
+        if (self.system is None) == (self.groups is None):
+            raise ValueError("targets.sources.satellite names either a system or its groups")
+        if self.groups is not None and (
+            not self.groups or len(set(self.groups)) != len(self.groups)
+        ):
+            raise ValueError("targets.sources.satellite.groups must name distinct groups")
+        if any(not math.isfinite(length) or length < 0 for length in self.decay_lengths_m):
+            raise ValueError("satellite decay lengths must be finite and nonnegative")
+        return self
+
+    def rasters(self, folder: Path) -> list[Path]:
+        if self.system is not None:
+            return [folder / "systems" / f"{self.system}.tif"]
+        return [folder / "groups" / f"{group}.tif" for group in self.groups or []]
+
+    def files(self, folder: Path) -> list[Path]:
+        """Every file the block reads in the mineral-systems folder."""
+
+        return [folder / SUMMARY_FILE, *self.rasters(folder)]
+
+
+def _declared_groups(block: SatelliteSource, summary: dict[str, Any], record: Path) -> list[str]:
+    if block.system is not None:
+        mapped = summary.get("systems", {})
+        if block.system not in mapped:
+            raise ValueError(
+                f"targets.sources.satellite.system {block.system!r} is not a system {record} "
+                f"maps; it maps {sorted(mapped)}"
+            )
+        groups = list(mapped[block.system]["groups"])
+    else:
+        groups = list(block.groups or [])
+        unknown = sorted(set(groups) - set(summary.get("groups", {})))
+        if unknown:
+            raise ValueError(
+                f"targets.sources.satellite.groups names {unknown}, which {record} does not map"
+            )
+    if block.minimum_groups > len(groups):
+        raise ValueError(
+            f"targets.sources.satellite.minimum_groups {block.minimum_groups} exceeds the "
+            f"{len(groups)} groups of its assemblage"
+        )
+    return groups
+
+
+def _anomalous_groups(block: SatelliteSource, folder: Path, groups: list[str]):
+    """Per mineral-systems cell, how many declared groups are anomalous and whether any is
+    observed, with the cells' transform and CRS."""
+
+    import rasterio
+
+    from mining_pipeline.core.spatial.raster_writers import UINT8_NODATA
+
+    frames = []
+    for path in block.rasters(folder):
+        with rasterio.open(path) as source:
+            frames.append((path, source.read(1), source.transform, source.crs))
+    _, first, transform, crs = frames[0]
+    for path, raw, other_transform, other_crs in frames[1:]:
+        if other_transform != transform or other_crs != crs or raw.shape != first.shape:
+            raise ValueError(f"{path} is not on the grid of the other group rasters")
+    stack = np.stack([raw for _, raw, _, _ in frames])
+    seen = stack != UINT8_NODATA
+    observed = seen.any(axis=0)
+    # A system raster holds the count itself; a group raster marks its group anomalous by 1.
+    if block.system is not None:
+        count = np.where(seen[0], stack[0], 0).astype(np.int16)
+    else:
+        count = (stack == 1).sum(axis=0).astype(np.int16)
+    if (count > len(groups)).any():
+        raise ValueError(
+            f"the {block.system} raster of {folder} counts more groups than the "
+            f"{len(groups)} its record names"
+        )
+    return count, observed, transform, crs
+
+
+def assemblage_columns(
+    block: SatelliteSource,
+    folder: Path,
+    grid: VoxelGrid,
+    *,
+    epsg: int,
+    active: np.ndarray | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Per drill-grid column (nx, ny): the share of the assemblage's groups anomalous at the
+    surface, NaN where none of them is observed or the column lies outside the analysis extent.
+
+    ``active`` marks the grid's cells inside the analysis extent (all of them where omitted).
+    A folder without the record or the assemblage's rasters, an assemblage the run did not map,
+    and rasters whose grid reaches no column of the extent are refused. Returns the support and
+    the record of what was read.
+    """
+
+    from pyproj import CRS
+    from rasterio.transform import from_origin
+
+    folder = Path(folder)
+    record_path = folder / SUMMARY_FILE
+    if not record_path.is_file():
+        raise FileNotFoundError(f"the mineral-systems folder {folder} has no {SUMMARY_FILE}")
+    summary = json.loads(record_path.read_text(encoding="utf-8"))
+    groups = _declared_groups(block, summary, record_path)
+    missing = [str(path) for path in block.rasters(folder) if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"the mineral-systems folder {folder} lacks {missing}")
+    count, observed, transform, crs = _anomalous_groups(block, folder, groups)
+    cell_support = np.where(count >= block.minimum_groups, count / len(groups), 0.0)
+    cell_support[~observed] = np.nan
+    nx, ny, _ = grid.shape
+    inside = (
+        np.ones((nx, ny), bool)
+        if active is None
+        else np.asarray(active, bool).reshape(grid.shape).any(axis=2)
+    )
+    # Raster rows run north to south, the grid's second axis south to north.
+    columns = Grid(
+        CRS.from_epsg(epsg),
+        from_origin(grid.origin[0], grid.origin[1] + ny * grid.cell, grid.cell, grid.cell),
+        nx,
+        ny,
+        inside.T[::-1],
+    )
+    footprint = array_on_grid(np.ones(cell_support.shape), transform, crs, columns)
+    if not np.isfinite(footprint).any():
+        raise ValueError(
+            f"the rasters of {folder} ({', '.join(p.name for p in block.rasters(folder))}) do "
+            "not overlap the analysis extent"
+        )
+    support = np.ascontiguousarray(array_on_grid(cell_support, transform, crs, columns)[::-1].T)
+    finite = np.isfinite(support)
+    record = {
+        "folder": str(folder),
+        "files": [str(path) for path in block.files(folder)],
+        "system": block.system,
+        "groups": groups,
+        "groups_not_observed": [
+            group
+            for group in groups
+            if not summary.get("groups", {}).get(group, {}).get("observed_fraction", 0.0)
+        ],
+        "minimum_groups": block.minimum_groups,
+        "percentile": summary.get("percentile"),
+        "resolution_m": summary.get("grid", {}).get("resolution_m"),
+        "columns_in_extent": int(inside.sum()),
+        "columns_observed": int(finite.sum()),
+        "columns_with_support": int((np.where(finite, support, 0.0) > 0).sum()),
+        "largest_support": float(support[finite].max()) if finite.any() else None,
+        "belief_rule": BELIEF_RULE,
+        "mineral_systems_qualification": summary.get("qualification"),
+        "basis": block.basis,
+    }
+    return support, record

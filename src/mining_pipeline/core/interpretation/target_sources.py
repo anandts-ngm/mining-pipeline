@@ -30,6 +30,7 @@ __all__ = [
     "halo_values",
     "host_rock_source",
     "plane_normal",
+    "satellite_source",
     "structural_source",
     "surface_source",
 ]
@@ -229,7 +230,71 @@ def surface_source(
     seen = np.asarray(supported, bool).reshape(columns) & np.isfinite(stacked)
     ok = seen.any(axis=0)
     p = np.where(seen, stacked, -np.inf).max(axis=0)
+    # Zero wherever no element is seen, so such a column commits nothing either way.
     known_below = np.where(seen, 1.0 - stacked, 0.0).min(axis=0)
+    return _column_source(
+        name,
+        grid,
+        depth=depth,
+        target=np.where(ok, p, 0.0),
+        against=known_below,
+        reliability=reliability,
+        decay_lengths_m=decay_lengths_m,
+    )
+
+
+def satellite_source(
+    name: str,
+    grid: VoxelGrid,
+    *,
+    depth: np.ndarray,
+    support: np.ndarray,
+    reliability: float,
+    decay_lengths_m: Sequence[float],
+) -> SourceModel:
+    """Satellite mineral-system evidence carried down its column as soil evidence is.
+
+    ``support`` is per column (nx, ny): the share of the declared assemblage's mineral groups
+    anomalous at the surface above it, NaN where none of them is observed. The column's
+    uppermost ground cell takes ``reliability * support`` towards the target, carried down by
+    each competing decay length as in :func:`surface_source`.
+
+    The source never commits mass against the target. Each group is anomalous only relative to
+    its area, above a percentile of its own values there, so a group that is not anomalous is
+    weaker than the area's strongest response rather than absent; a group no sensor observed is
+    unknown; and cover or weathering can hide an assemblage over mineralisation. None of these
+    says the target is not there, so ground without an anomalous group, observed or not, stays
+    uncommitted.
+    """
+
+    values = np.asarray(support, float).reshape(grid.shape[0], grid.shape[1])
+    lent = np.where(np.isfinite(values), np.clip(values, 0.0, 1.0), 0.0)
+    return _column_source(
+        name,
+        grid,
+        depth=depth,
+        target=lent,
+        against=np.zeros_like(lent),
+        reliability=reliability,
+        decay_lengths_m=decay_lengths_m,
+    )
+
+
+def _column_source(
+    name: str,
+    grid: VoxelGrid,
+    *,
+    depth: np.ndarray,
+    target: np.ndarray,
+    against: np.ndarray,
+    reliability: float,
+    decay_lengths_m: Sequence[float],
+) -> SourceModel:
+    """Per-column (nx, ny) masses at the surface, carried down each column with an exponential
+    decay, one option per length; a length of zero keeps them in the uppermost ground cell."""
+
+    column_target = np.asarray(target, float)[:, :, None]
+    column_against = np.asarray(against, float)[:, :, None]
     d = np.asarray(depth, float).reshape(grid.shape)
     below = d > 0
     top = below & ~np.concatenate((below[:, :, 1:], np.zeros_like(below[:, :, :1])), axis=2)
@@ -240,10 +305,14 @@ def surface_source(
                 weight = top.astype(float)
             else:
                 weight = np.where(below, np.exp(-np.maximum(d, 0.0) / length), 0.0)
-            scale = reliability * weight * ok[:, :, None]
-            target = (scale * np.where(ok, p, 0.0)[:, :, None]).ravel()
-            against = (scale * known_below[:, :, None]).ravel()
-            return BeliefLayer(f"{name}:decay{length:g}", name, "surface", target, against)
+            scale = reliability * weight
+            return BeliefLayer(
+                f"{name}:decay{length:g}",
+                name,
+                "surface",
+                (scale * column_target).ravel(),
+                (scale * column_against).ravel(),
+            )
 
         return build
 
