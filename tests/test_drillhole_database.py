@@ -123,6 +123,8 @@ SCALE = core_pxrf.ScaleSpec(
     minimum_rank_correlation=0.5,
     maximum_slope_factor=1.5,
     maximum_log_sd=0.2,
+    minimum_hole_pairs=5,
+    maximum_hole_spread=1.5,
     basis="synthetic",
 )
 

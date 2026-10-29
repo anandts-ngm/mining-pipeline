@@ -604,6 +604,12 @@ class ScaleSpec(BaseModel):
     only where they are proportional), and whose log ratio scatters by at most
     ``maximum_log_sd`` (log10 units); otherwise it stays on its own instrument's scale and is
     reported.
+
+    One factor for every hole assumes the instrument kept one calibration. Each hole with at
+    least ``minimum_hole_pairs`` pairs gives its own factor, and where those factors differ by
+    more than a factor ``maximum_hole_spread`` the pooled factor is not used: each hole is then
+    converted only by its own pairs, under the same rules, and a hole without enough of them
+    keeps the element on its own instrument.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -615,6 +621,8 @@ class ScaleSpec(BaseModel):
     minimum_rank_correlation: float = Field(gt=-1, le=1)
     maximum_slope_factor: float = Field(gt=1)
     maximum_log_sd: float = Field(gt=0)
+    minimum_hole_pairs: int = Field(gt=1)
+    maximum_hole_spread: float = Field(gt=1)
     basis: str = Field(min_length=1)
 
     def ranked(self, instruments) -> list[str]:
@@ -708,59 +716,96 @@ def instrument_relation(
     """Per instrument and element: the conversion its pairs measure, and whether it is used.
 
     Every element another instrument read is listed, paired or not, so an element without a
-    conversion is reported rather than silently dropped. The relation pools the pairs of every
-    hole. Besides the median ratio and its scatter it gives the Spearman rank correlation and
-    the reduced-major-axis slope of log reference on log reading, which is 1 where one constant
-    ratio describes the pairs over their whole range.
+    conversion is reported rather than silently dropped. The first row (``hole_id`` empty) pools
+    the pairs of every hole and lists each hole's own factor (``hole_factors``); where those
+    disagree by more than ``maximum_hole_spread`` the pooled row is refused and a row per hole
+    with pairs follows, each judged on that hole's pairs alone. Besides the median ratio and its
+    scatter a row gives the Spearman rank correlation and the reduced-major-axis slope of log
+    reference on log reading, which is 1 where one constant ratio describes the pairs over
+    their whole range.
     """
-
-    from scipy.stats import spearmanr
 
     others = readings[readings.instrument != scale.reference]
     rows = []
     for (instrument, element), block in others.groupby(["instrument", "element"], sort=True):
         chosen = pairs[(pairs.instrument == instrument) & (pairs.element == element)]
-        detected = block[~block.censored.astype(bool)]
-        record: dict[str, Any] = {
-            "instrument": instrument,
-            "reference": scale.reference,
-            "element": element,
-            "readings": int(block.reading_id.nunique()),
-            "detected_readings": int(detected.reading_id.nunique()),
-            "pairs": len(chosen),
-            "holes": ";".join(sorted(chosen.hole_id.unique())) if len(chosen) else "",
-            "factor": math.nan,
-            "log_sd": math.nan,
-            "scatter_factor": math.nan,
-            "rank_correlation": math.nan,
-            "rma_slope": math.nan,
-            "reading_median_ppm": float(chosen.reading_ppm.median()) if len(chosen) else math.nan,
-            "reference_median_ppm": (
-                float(chosen.reference_ppm.median()) if len(chosen) else math.nan
-            ),
-            "converted": False,
-            "reason": "",
+        pooled = _relation_record(instrument, element, block, chosen, scale, hole_id="")
+        own_factors = {
+            str(hole): (float(10 ** own.log10_ratio.median()), len(own))
+            for hole, own in chosen.groupby("hole_id", sort=True)
         }
-        if len(chosen):
-            conversion = median_ratio_conversion(chosen.reference_ppm, chosen.reading_ppm)
-            record.update(
-                factor=conversion.factor,
-                log_sd=conversion.log_sd,
-                scatter_factor=conversion.scatter_factor,
+        pooled["hole_factors"] = "; ".join(
+            f"{hole} {factor:.3g} ({count})" for hole, (factor, count) in own_factors.items()
+        )
+        compared = [f for f, count in own_factors.values() if count >= scale.minimum_hole_pairs]
+        pooled["hole_spread"] = max(compared) / min(compared) if len(compared) > 1 else math.nan
+        if pooled["converted"] and pooled["hole_spread"] > scale.maximum_hole_spread:
+            pooled["converted"] = False
+            pooled["reason"] = (
+                f"the holes' own factors differ by a factor {pooled['hole_spread']:.2f}, more "
+                f"than {scale.maximum_hole_spread:g} ({pooled['hole_factors']}), so one factor "
+                "does not hold for every hole; each hole is judged on its own pairs"
             )
-        if len(chosen) >= 3:
-            reference = np.log10(chosen.reference_ppm.to_numpy(float))
-            reading = np.log10(chosen.reading_ppm.to_numpy(float))
-            if np.ptp(reference) > 0 and np.ptp(reading) > 0:
-                rho = float(spearmanr(reading, reference).statistic)
-                record["rank_correlation"] = rho
-                correlation = float(np.corrcoef(reading, reference)[0, 1])
-                record["rma_slope"] = float(
-                    np.sign(correlation) * np.std(reference) / np.std(reading)
+            rows.append(pooled)
+            rows += [
+                _relation_record(
+                    instrument,
+                    element,
+                    block[block.hole_id == hole],
+                    chosen[chosen.hole_id == hole],
+                    scale,
+                    hole_id=hole,
                 )
-        record["converted"], record["reason"] = _supported(record, scale)
-        rows.append(record)
+                for hole in own_factors
+            ]
+            continue
+        rows.append(pooled)
     return pd.DataFrame(rows)
+
+
+def _relation_record(
+    instrument, element, block: pd.DataFrame, chosen: pd.DataFrame, scale: ScaleSpec, *, hole_id
+) -> dict[str, Any]:
+    from scipy.stats import spearmanr
+
+    detected = block[~block.censored.astype(bool)]
+    record: dict[str, Any] = {
+        "instrument": instrument,
+        "reference": scale.reference,
+        "element": element,
+        "hole_id": hole_id,
+        "readings": int(block.reading_id.nunique()),
+        "detected_readings": int(detected.reading_id.nunique()),
+        "pairs": len(chosen),
+        "holes": ";".join(sorted(chosen.hole_id.unique())) if len(chosen) else "",
+        "factor": math.nan,
+        "log_sd": math.nan,
+        "scatter_factor": math.nan,
+        "rank_correlation": math.nan,
+        "rma_slope": math.nan,
+        "reading_median_ppm": float(chosen.reading_ppm.median()) if len(chosen) else math.nan,
+        "reference_median_ppm": float(chosen.reference_ppm.median()) if len(chosen) else math.nan,
+        "hole_factors": "",
+        "hole_spread": math.nan,
+        "converted": False,
+        "reason": "",
+    }
+    if len(chosen):
+        conversion = median_ratio_conversion(chosen.reference_ppm, chosen.reading_ppm)
+        record.update(
+            factor=conversion.factor,
+            log_sd=conversion.log_sd,
+            scatter_factor=conversion.scatter_factor,
+        )
+    if len(chosen) >= 3:
+        reference = np.log10(chosen.reference_ppm.to_numpy(float))
+        reading = np.log10(chosen.reading_ppm.to_numpy(float))
+        if np.ptp(reference) > 0 and np.ptp(reading) > 0:
+            record["rank_correlation"] = float(spearmanr(reading, reference).statistic)
+            correlation = float(np.corrcoef(reading, reference)[0, 1])
+            record["rma_slope"] = float(np.sign(correlation) * np.std(reference) / np.std(reading))
+    record["converted"], record["reason"] = _supported(record, scale)
+    return record
 
 
 def _supported(record: dict[str, Any], scale: ScaleSpec) -> tuple[bool, str]:
@@ -815,15 +860,20 @@ def reference_series(
     :func:`~mining_pipeline.core.drilling.drillholes.point_supports`) is core that instrument
     read. The other instruments follow in ``ranked`` order, and each one's readings count only
     at depths outside the core the instruments before it read, converted by its element's
-    relation where :func:`instrument_relation` accepts one, with ``converted`` set; an element
-    without an accepted conversion contributes nothing, and leaves that core to the next
+    relation where :func:`instrument_relation` accepts one (the hole's own before the pooled
+    one), with ``converted`` set; an element without an accepted conversion contributes
+    nothing, and leaves that core to the next
     instrument. A reading below detection is converted with its limit. ``read_value_ppm``
     keeps the value as read. No two instruments ever share a depth of the series.
     """
 
     reference = ranked[0]
-    factors: dict[tuple[str, str], tuple[float, float]] = {
-        (str(row["instrument"]), str(row["element"])): (float(row["factor"]), float(row["log_sd"]))
+    # A hole's own conversion (hole_id set) is used before the pooled one (hole_id empty).
+    factors: dict[tuple[str, str, str], tuple[float, float]] = {
+        (str(row["instrument"]), str(row["element"]), str(row.get("hole_id") or "")): (
+            float(row["factor"]),
+            float(row["log_sd"]),
+        )
         for row in relation.to_dict("records")
         if bool(row["converted"])
     }
@@ -836,8 +886,10 @@ def reference_series(
                 continue
             if instrument == reference:
                 factor, log_sd = 1.0, 0.0
-            elif (instrument, str(element)) in factors:
-                factor, log_sd = factors[(instrument, str(element))]
+            elif (instrument, str(element), str(hole)) in factors:
+                factor, log_sd = factors[(instrument, str(element), str(hole))]
+            elif (instrument, str(element), "") in factors:
+                factor, log_sd = factors[(instrument, str(element), "")]
             else:
                 continue
             depth = group.depth_m.to_numpy(float)[:, None]

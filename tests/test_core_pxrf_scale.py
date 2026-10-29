@@ -18,6 +18,8 @@ SCALE = ScaleSpec(
     minimum_rank_correlation=0.5,
     maximum_slope_factor=1.5,
     maximum_log_sd=0.2,
+    minimum_hole_pairs=5,
+    maximum_hole_spread=1.5,
     basis="synthetic",
 )
 
@@ -165,3 +167,42 @@ def test_a_second_unit_fills_before_the_third_and_each_depth_keeps_one_instrumen
     assert series.value_ppm.to_numpy() == pytest.approx(values)
     with pytest.raises(ValueError, match="also read by"):
         SCALE.ranked(["Vanta", "Bruker", "Vanta B"])
+
+
+def test_holes_whose_factors_disagree_are_each_converted_by_their_own_pairs_or_not_at_all():
+    rng = np.random.default_rng(11)
+    frames = []
+    # H1: Vanta 20-40 m beside a Bruker reading 0-60 m at 0.6 of the Vanta scale. H2: Vanta and
+    # Bruker over 0-30 m with the Bruker at 0.25 of it, a different calibration. H3: the Bruker
+    # alone over 0-30 m with only 3 Vanta depths beside it.
+    for hole, vanta_depths, bruker_depths, ratio in (
+        ("H1", np.arange(20.0, 41.0), np.arange(0.0, 61.0), 0.6),
+        ("H2", np.arange(0.0, 31.0), np.arange(0.0, 31.0), 0.25),
+        ("H3", np.array([10.0, 11.0, 12.0]), np.arange(0.0, 31.0), 0.25),
+    ):
+        truth = dict(
+            zip(bruker_depths, rng.lognormal(np.log(300.0), 0.6, len(bruker_depths)), strict=True)
+        )
+        frames.append(_readings("Vanta", vanta_depths, [truth[d] for d in vanta_depths], hole=hole))
+        frames.append(
+            _readings("Bruker", bruker_depths, [truth[d] * ratio for d in bruker_depths], hole=hole)
+        )
+    readings = pd.concat(frames, ignore_index=True)
+    relation = instrument_relation(readings, instrument_pairs(readings, SCALE), SCALE)
+    pooled = relation[relation.hole_id == ""].iloc[0]
+    assert not pooled.converted and "differ by a factor" in pooled.reason
+    assert pooled.hole_spread == pytest.approx(0.6 / 0.25, rel=0.05)
+    own = relation[relation.hole_id != ""].set_index("hole_id")
+    assert own.loc["H1", "converted"] and own.loc["H1", "factor"] == pytest.approx(1 / 0.6)
+    assert own.loc["H2", "converted"] and own.loc["H2", "factor"] == pytest.approx(1 / 0.25)
+    assert not own.loc["H3", "converted"] and "fewer than" in str(own.loc["H3", "reason"])
+    series = reference_series(
+        readings,
+        relation,
+        ranked=["Vanta", "Bruker"],
+        maximum_spacing_m={"H1": 1, "H2": 1, "H3": 1},
+    )
+    converted = series[series.converted.astype(bool)]
+    # H1's Bruker core outside its Vanta takes H1's own factor; H3's Bruker is left unconverted.
+    assert set(converted.hole_id) == {"H1"}
+    assert converted.conversion_factor.unique() == pytest.approx([1 / 0.6])
