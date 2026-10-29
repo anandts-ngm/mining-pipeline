@@ -270,3 +270,29 @@ def test_the_whole_zuun_study_reads_the_inputs_and_method_of_the_zn_l5_study():
     assert spec["grade_model"]["variogram"]["fit"] is True
     variants = {variant["name"] for variant in spec["sensitivity"]["variants"]}
     assert {"grade_across_plane_60m", "realisation_planes"} <= variants
+
+
+@pytest.mark.parametrize("stem", ["nergui_undur_zn_l5_targeting", "nergui_undur_zuun_targeting"])
+def test_the_zuun_recent_holes_read_both_pxrf_instruments_on_the_database_scale(stem):
+    from mining_pipeline.core.drilling.core_pxrf import ScaleSpec, core_pxrf_sources
+
+    spec = _spec(stem)
+    database = json.loads(
+        (SPECS[0].parents[1] / "drillholes" / "nergui_undur_2026.json").read_text(encoding="utf-8")
+    )
+    recent = {hole["hole_id"]: hole for hole in spec["holes"]["recent"]}
+    # Every recent hole stands on the collar table of 29 October 2026.
+    assert {Path(hole["collar_workbook"]).name for hole in recent.values()} == {
+        "NUDH_COLLAR (2026-10-29).xlsx"
+    }
+    assert {hole["collar_sheet"] for hole in recent.values()} == {"NU_DH collar"}
+    instruments = {
+        hole_id: {source.instrument for source in core_pxrf_sources(hole)}
+        for hole_id, hole in recent.items()
+    }
+    # The Bruker core of DTDH2601, DTDH2602 and ZHDH2601 is read and put on the scale the
+    # drillhole database uses, so the two never average the instruments differently.
+    assert all("Bruker" in instruments[hole] for hole in ("DTDH2601", "DTDH2602", "ZHDH2601"))
+    scale = ScaleSpec.model_validate(spec["holes"]["core_pxrf_scale"])
+    assert scale == ScaleSpec.model_validate(database["core_pxrf_scale"])
+    assert scale.reference == "Vanta 801119"

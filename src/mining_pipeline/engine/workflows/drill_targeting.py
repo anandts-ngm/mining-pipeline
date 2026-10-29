@@ -194,6 +194,13 @@ def prepare_holes(ctx: Context) -> HoleEvidence:
     holes.analyses.to_csv(out / "Analyses.csv", index=False)
     holes.set_aside.to_csv(out / "Analyses_QC.csv", index=False)
     holes.composites.to_csv(out / "Composites.csv", index=False)
+    core = holes.core_pxrf
+    if core is not None and len(core.readings):
+        core.duplicates.to_csv(out / "Core_pXRF_Duplicates.csv", index=False)
+        pd.DataFrame(core.sources).to_csv(out / "Core_pXRF_Sources.csv", index=False)
+        if len(core.relation):
+            core.pairs.to_csv(out / "Core_pXRF_Instrument_Pairs.csv", index=False)
+            core.relation.to_csv(out / "Core_pXRF_Instrument_Relation.csv", index=False)
     _json(out / "Holes_Summary.json", {**holes.summary, "notes": ctx.notes})
     require_terrain_margin(holes.positions().values(), ctx.terrain)
     return holes

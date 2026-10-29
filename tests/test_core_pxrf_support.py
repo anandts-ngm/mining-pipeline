@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.drilling import hole_evidence
+from mining_pipeline.core.drilling.core_pxrf import read_core_pxrf
 from mining_pipeline.core.drilling.register_readers import sample_depth
 from mining_pipeline.core.geochemistry import pxrf_readers
 
@@ -18,6 +19,7 @@ def _export(depths, *, below=()):
             "reading_key": keys,
             "control_kind": "field",
             "sample_code": [f"NU26-ZHDH2601-{depth:g}" for depth in depths],
+            "instrument_serial": "801119",
         }
     )
     results = pd.DataFrame(
@@ -30,21 +32,30 @@ def _export(depths, *, below=()):
             "detection_limit_ppm": [400.0] * len(depths),
         }
     )
-    return SimpleNamespace(readings=readings, results=results)
+    return SimpleNamespace(source=Path("export.csv"), readings=readings, results=results)
 
 
 def _recent(**changes):
     return {
-        "spec": {
-            "hole_id": "ZHDH2601",
-            "pxrf_id_token": "2601",
-            "pxrf_source": "2026 core pXRF",
-            "pxrf_maximum_spacing_m": 1.0,
-            "core_pxrf": ["sparse.csv", "dense.csv"],
-            "pxrf_elements": {"Mo": {"unit": "%", "factor": 0.0001, "reliability": 0.35}},
-            **changes,
-        }
+        "hole_id": "ZHDH2601",
+        "pxrf_id_token": "2601",
+        "pxrf_source": "2026 core pXRF",
+        "pxrf_maximum_spacing_m": 1.0,
+        "core_pxrf": ["sparse.csv", "dense.csv"],
+        "pxrf_elements": {"Mo": {"unit": "%", "factor": 0.0001, "reliability": 0.35}},
+        **changes,
     }
+
+
+def _analyses(recents, notes=None):
+    core = read_core_pxrf(
+        recents,
+        resolve=Path,
+        notes=[] if notes is None else notes,
+        sample_depth=sample_depth,
+        scale=None,
+    )
+    return hole_evidence.core_pxrf_analyses(core, recents)
 
 
 def test_a_dense_re_read_and_sparse_readings_tile_the_core_and_keep_their_limits(monkeypatch):
@@ -53,9 +64,7 @@ def test_a_dense_re_read_and_sparse_readings_tile_the_core_and_keep_their_limits
         "dense.csv": _export([66.8, 67.0, 67.2]),
     }
     monkeypatch.setattr(pxrf_readers, "read_vanta_export", lambda path, **_: exports[path.name])
-    rows = hole_evidence._core_pxrf_analyses(
-        [_recent()], resolve=Path, notes=[], sample_depth=sample_depth
-    )
+    rows = _analyses([_recent()])
     table = hole_evidence.point_supported(pd.DataFrame(rows), {"ZHDH2601": 1.0})
     table = table.sort_values(["from_m", "to_m"])
     # Each stretch begins where the one above ends: nothing overlaps, so nothing is withheld.
@@ -77,13 +86,9 @@ def test_a_reading_below_the_bottom_of_the_hole_is_set_aside_before_the_core_is_
 ):
     from mining_pipeline.core.drilling.drillholes import beyond_recorded_depth
 
-    exports = {"sparse.csv": _export([66.0, 67.0, 68.0, 69.0, 69.8]), "dense.csv": _export([])}
+    exports = {"sparse.csv": _export([66.0, 67.0, 68.0, 69.0, 69.8])}
     monkeypatch.setattr(pxrf_readers, "read_vanta_export", lambda path, **_: exports[path.name])
-    rows = pd.DataFrame(
-        hole_evidence._core_pxrf_analyses(
-            [_recent()], resolve=Path, notes=[], sample_depth=sample_depth
-        )
-    )
+    rows = pd.DataFrame(_analyses([_recent(core_pxrf=["sparse.csv"])]))
     reasons = beyond_recorded_depth(rows, {"ZHDH2601": 69.0}, point_column="depth_m")
     assert reasons.tolist()[:4] == [""] * 4
     assert reasons.iloc[4] == "read at 69.8 m, below the hole's recorded depth of 69 m"
@@ -95,9 +100,7 @@ def test_a_reading_below_the_bottom_of_the_hole_is_set_aside_before_the_core_is_
 def test_a_specification_still_giving_one_support_per_reading_is_refused(monkeypatch):
     monkeypatch.setattr(pxrf_readers, "read_vanta_export", lambda path, **_: _export([1.0]))
     with pytest.raises(ValueError, match="pxrf_maximum_spacing_m"):
-        hole_evidence._core_pxrf_analyses(
-            [_recent(pxrf_support_m=0.5)], resolve=Path, notes=[], sample_depth=sample_depth
-        )
+        _analyses([_recent(pxrf_support_m=0.5)])
 
 
 def test_a_consolidated_workbook_adds_only_the_core_its_declared_window_covers(tmp_path):
@@ -126,12 +129,7 @@ def test_a_consolidated_workbook_adds_only_the_core_its_declared_window_covers(t
     window = {"path": str(consolidated), "sheet": "Readings", "depth_range_m": [0, 66]}
     notes = []
     rows = pd.DataFrame(
-        hole_evidence._core_pxrf_analyses(
-            [_recent(core_pxrf=[str(separate), window], pxrf_rock_element="Fe")],
-            resolve=Path,
-            notes=notes,
-            sample_depth=sample_depth,
-        )
+        _analyses([_recent(core_pxrf=[str(separate), window], pxrf_rock_element="Fe")], notes)
     )
     assert sorted(zip(rows.depth_m, rows.source_file, strict=True)) == [
         (1.1, "consolidated.xlsx"),
@@ -148,11 +146,9 @@ def test_a_consolidated_workbook_adds_only_the_core_its_declared_window_covers(t
 
 
 def test_a_core_pxrf_object_with_an_unknown_key_or_an_empty_window_is_refused():
-    with pytest.raises(ValueError, match="takes path, sheet and depth_range_m"):
-        hole_evidence.core_pxrf_sources(
-            _recent(core_pxrf=[{"path": "a.xlsx", "depth_from_m": 0}])["spec"]
-        )
+    with pytest.raises(ValueError, match="takes path, sheet and"):
+        hole_evidence.core_pxrf_sources(_recent(core_pxrf=[{"path": "a.xlsx", "depth_from_m": 0}]))
     with pytest.raises(ValueError, match="shallower to a deeper"):
         hole_evidence.core_pxrf_sources(
-            _recent(core_pxrf=[{"path": "a.xlsx", "depth_range_m": [66, 0]}])["spec"]
+            _recent(core_pxrf=[{"path": "a.xlsx", "depth_range_m": [66, 0]}])
         )
