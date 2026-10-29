@@ -485,6 +485,36 @@ def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
     assert browser_result(browser, root, page, "started") == {"holes": 2}
 
 
+def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_records(
+    field_files, monkeypatch
+):
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.engine.workflows import drill_database, drill_database_package
+    from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS
+    from mining_pipeline.products.drill_database_package import PackageSpec, read_run
+
+    root, _ = field_files
+    monkeypatch.setattr(
+        bodies, "terrain_sampler", lambda *_, **__: lambda e, n: np.full(np.shape(e), 880.0)
+    )
+    database = root / "out"
+    drill_database.execute(_database_spec(root), database, prefix="T")
+    spec = root / "package.json"
+    spec.write_text(json.dumps({"project": "Test", "epsg": 32649, "elements": ["Cu", "Fe"]}))
+    result = drill_database_package.execute(spec, database, root / "drawn")
+    # H2 has a collar and shift reports only: it is on the summary and the plan, not a strip log.
+    assert result["strip_logs"] == ["H1"]
+    facts = json.loads(
+        (root / "drawn" / "package" / "Test_Drillhole_Package_Facts.json").read_text("utf-8")
+    )
+    assert [page["sheet"] for page in facts["pages"]] == ["Summary", "Plan", "Log_H1", "Core_pXRF"]
+    assert all((root / "drawn" / "package" / page["file"]).is_file() for page in facts["pages"])
+    assert (root / "drawn" / "package" / "Test_Drillhole_Package.pdf").stat().st_size > 0
+    assert _NATIVE_SPEC_KEYS["drilling.database-package"] == set(PackageSpec.model_fields)
+    with pytest.raises(ValueError, match="not a drilling.database run"):
+        read_run(root)
+
+
 def test_the_database_binds_every_file_its_specification_names(field_files):
     from mining_pipeline.engine.workflows.drill_database import source_paths
     from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS

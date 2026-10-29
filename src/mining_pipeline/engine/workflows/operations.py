@@ -225,6 +225,9 @@ _NATIVE_SPEC_KEYS["magnetics.package"] = frozenset(
 _NATIVE_SPEC_KEYS["ip.package"] = frozenset(
     {"project", "epsg", "boundary", "terrain", "detail_areas"}
 )
+_NATIVE_SPEC_KEYS["drilling.database-package"] = frozenset(
+    {"project", "epsg", "terrain", "boundary", "areas", "elements", "plan_margin_m"}
+)
 
 #: Inputs that name a completed delivery folder, or a list of them. Inside the runs root, or
 #: inside the run folder of another work root, each must resolve to a completed sealed phase whose
@@ -236,6 +239,7 @@ _RUN_FOLDER_INPUTS = frozenset(
         "drill_run",
         "compare_run",
         "magnetics_run",
+        "database_run",
         "ip_delivery",
         "terrain_run",
         "satellite_run",
@@ -589,7 +593,12 @@ class OperationPhase(Phase):
                     "mining_pipeline.core.drilling.core_pxrf",
                     "mining_pipeline.core.drilling.hole_evidence",
                     "mining_pipeline.core.drilling.register_readers",
+                    "mining_pipeline.core.drilling.rock_classes",
                     "mining_pipeline.products.drill_database",
+                ),
+                "drilling.database-package": (
+                    "mining_pipeline.products.drill_database_package",
+                    "mining_pipeline.products.map_sheets",
                 ),
                 "remote-sensing.review": ("mining_pipeline.products.qgis_project",),
             }.get(operation.id, ()),
@@ -701,6 +710,7 @@ class OperationPhase(Phase):
             "interpretation.mineral-systems",
             "magnetics.package",
             "ip.package",
+            "drilling.database-package",
         }:
             return _module(self.operation.module).source_paths(spec, native_path.parent)
         if identifier == "interpretation.body-inventory":
@@ -1195,6 +1205,10 @@ def _execute(operation, ctx, output):
         if params:
             raise ValueError("drillhole database settings belong in the native source_spec")
         return function(operation.source_spec, output, prefix=cfg.data_prefix)
+    if identifier == "drilling.database-package":
+        if params:
+            raise ValueError("drillhole package settings belong in the native source_spec")
+        return function(operation.source_spec, operation.path("database_run"), output)
     if identifier in {"interpretation.geological-mapping", "interpretation.body-inventory"}:
         return function(operation.source_spec, output, **params)
     if identifier == "interpretation.geochemical-zonation":

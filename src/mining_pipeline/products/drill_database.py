@@ -376,6 +376,7 @@ def _summary(database, *, project: str) -> dict[str, Any]:
                 "drilled_depth_in_collar_sheet_m": _finite(collar["drilled_depth_m"]),
                 "trace": collar["trace_basis"],
                 "geology_intervals": _count(database.geology, hole),
+                "geology_log": database.log_sources.get(hole),
                 "geotechnical_intervals": _count(database.geotechnical, hole),
                 "sampling_intervals": _count(database.sampling, hole),
                 "shift_report_intervals": _count(database.shift_reports, hole),

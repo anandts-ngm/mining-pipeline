@@ -234,6 +234,8 @@ class HoleDatabase:
     #: Each hole's widest declared core pXRF reading spacing.
     spacing: dict[str, float] = field(default_factory=dict)
     rock_classes: RockClasses | None = None
+    #: Each logged hole's geology log: its file and the declared basis for reading it.
+    log_sources: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def read_database(
@@ -265,6 +267,7 @@ def read_database(
     if unknown:
         raise ValueError(f"an unlocated hole is declared the same as unlisted hole(s) {unknown}")
     collar_rows, geology, tables = [], [], {"geotechnical": [], "sampling": [], "shift": []}
+    log_sources: dict[str, dict[str, str]] = {}
     used: list[tuple[str, str, Path]] = []
     for hole, raw in zip(declarations, plan.holes, strict=True):
         hole_id = str(hole["hole_id"])
@@ -285,6 +288,10 @@ def read_database(
         if hole.get("geology_log"):
             path = resolve(hole["geology_log"]["path"])
             used.append((hole_id, "geology log", path))
+            log_sources[hole_id] = {
+                "file": path.name,
+                "basis": str(hole["geology_log"].get("basis", "")),
+            }
             log = recent_log(hole, resolve)
             first = hole["geology_log"]["text_columns"][0]
             geology.append(
@@ -384,6 +391,7 @@ def read_database(
             if plan.rock_classes is None
             else classify(core.series, geology_table, sampling, plan.rock_classes)
         ),
+        log_sources=log_sources,
     )
 
 

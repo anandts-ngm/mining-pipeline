@@ -221,3 +221,49 @@ def test_the_log_scene_draws_the_chemistry_class_beside_the_logged_lithology():
     assert [channel["key"] for channel in by_hole["H4"]] == ["pxrf_rock_class"]
     interval = by_hole["H4"][0]["intervals"][0]
     assert interval["value"] == "granitoid" and "learnt from every logged hole" in interval["notes"]
+
+
+def test_the_package_draws_each_hole_classified_and_the_test_of_the_logged_ones(tmp_path):
+    import json
+
+    from mining_pipeline.products.drill_database_package import PackageSpec, write_package
+
+    rng = np.random.default_rng(7)
+    geology, sampling = _logs()
+    rock = classify(_series(rng, LAYOUT), geology, sampling, _spec())
+    run = tmp_path / "run"
+    (run / "csv").mkdir(parents=True)
+    collars = pd.DataFrame(
+        [
+            {
+                "hole_id": hole,
+                "easting": 600_000.0 + 100 * index,
+                "northing": 5_450_000.0,
+                "elevation_m": 900.0,
+                "azimuth_deg": 90.0,
+                "dip_deg": 60.0,
+                "length_m": 80.0,
+                "toe_easting": 600_040.0 + 100 * index,
+                "toe_northing": 5_450_000.0,
+                "drilled_depth_m": 80.0,
+            }
+            for index, hole in enumerate(LAYOUT)
+        ]
+    )
+    collars.to_csv(run / "csv" / "Collars.csv", index=False)
+    rock.composites.to_csv(run / "csv" / "pXRF_Rock_Classes.csv", index=False)
+    rock.validation.to_csv(run / "csv" / "pXRF_Rock_Class_Test.csv", index=False)
+    rock.untrained.to_csv(run / "csv" / "pXRF_Rock_Class_Untrained_Codes.csv", index=False)
+    summary = {
+        "project": "T",
+        "holes": [{"hole_id": hole, "length_m": 80.0} for hole in LAYOUT],
+        "core_pxrf": {"reference": "Vanta"},
+        "rock_classes": rock.summary,
+    }
+    (run / "Drillhole_Database.json").write_text(json.dumps(summary), encoding="utf-8")
+    facts = write_package(
+        run, tmp_path / "drawn", PackageSpec(project="T", epsg=32649, elements=("Cu",))
+    )
+    sheets = [page["sheet"] for page in facts["pages"]]
+    assert sheets[-1] == "Rock_Classes" and facts["strip_logs"] == list(LAYOUT)
+    assert facts["pdf_pages"] == 2 + len(LAYOUT) + 2
