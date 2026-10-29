@@ -13,15 +13,18 @@ tidy frames; judgements about what a value *is* belong to the reader that produc
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import StrEnum
 
 __all__ = [
     "PHYSICAL_CEILING_PPM",
     "CensorConvention",
+    "RatioConversion",
     "background_fence",
     "deposit_index",
     "element_thresholds",
     "flag_anomalies",
+    "median_ratio_conversion",
     "substitute_censored",
 ]
 
@@ -63,6 +66,58 @@ def substitute_censored(values, detection_limits, *, convention: CensorConventio
             return values.fillna(limits.div(2.0))  # ty: ignore[no-matching-overload]
         case CensorConvention.DETECTION_LIMIT:
             return values.fillna(limits)
+
+
+@dataclass(frozen=True)
+class RatioConversion:
+    """One method's readings put on another's scale by the samples both measured.
+
+    ``log10_factor`` is the median of log10(reference / reading) over the ``pairs``, so a
+    reading times :attr:`factor` is on the reference's scale. ``log_sd`` is that log ratio's
+    median absolute deviation scaled to a standard deviation (1.4826 MAD), the scatter a single
+    converted reading keeps.
+    """
+
+    pairs: int
+    log10_factor: float
+    log_sd: float
+
+    @property
+    def factor(self) -> float:
+        return float(10**self.log10_factor)
+
+    @property
+    def scatter_factor(self) -> float:
+        return float(10**self.log_sd)
+
+
+def median_ratio_conversion(reference, reading) -> RatioConversion:
+    """The median-ratio conversion of ``reading`` to the scale of ``reference``, pair by pair.
+
+    Both are positive detected values of the same samples, in the same order. The median and
+    the median absolute deviation are used rather than a mean and a standard deviation because
+    a few readings of a different spot of the sample, or of a grain, are far off the rest.
+    """
+
+    import numpy as np
+
+    reference = np.asarray(reference, dtype=float)
+    reading = np.asarray(reading, dtype=float)
+    if reference.shape != reading.shape or reference.ndim != 1:
+        raise ValueError("a conversion pairs one reference value with each reading")
+    if not len(reference):
+        raise ValueError("a conversion needs at least one pair")
+    if not (np.isfinite(reference).all() and np.isfinite(reading).all()):
+        raise ValueError("paired values must be finite")
+    if (reference <= 0).any() or (reading <= 0).any():
+        raise ValueError("paired values must be detected, positive concentrations")
+    ratio = np.log10(reference / reading)
+    centre = float(np.median(ratio))
+    return RatioConversion(
+        pairs=len(ratio),
+        log10_factor=centre,
+        log_sd=float(1.4826 * np.median(np.abs(ratio - centre))),
+    )
 
 
 def background_fence(

@@ -193,6 +193,22 @@ _NATIVE_SPEC_KEYS["interpretation.mineral-systems"] = frozenset(
 )
 # A package is drawn from the native specification of the run it draws.
 _NATIVE_SPEC_KEYS["drilling.package"] = _NATIVE_SPEC_KEYS["drilling.calculate"]
+_NATIVE_SPEC_KEYS["drilling.database"] = frozenset(
+    {
+        "project",
+        "epsg",
+        "geographic_epsg",
+        "terrain",
+        "terrain_basis",
+        "collar_basis",
+        "composite_length_m",
+        "minimum_coverage",
+        "core_pxrf_scale",
+        "scene_elements",
+        "holes",
+        "unlocated_holes",
+    }
+)
 _NATIVE_SPEC_KEYS["magnetics.package"] = frozenset(
     {
         "project",
@@ -567,6 +583,13 @@ class OperationPhase(Phase):
                     "mining_pipeline.products.magnetics_package",
                     "mining_pipeline.products.magnetic_grids",
                 ),
+                "drilling.database": (
+                    "mining_pipeline.core.drilling.hole_database",
+                    "mining_pipeline.core.drilling.core_pxrf",
+                    "mining_pipeline.core.drilling.hole_evidence",
+                    "mining_pipeline.core.drilling.register_readers",
+                    "mining_pipeline.products.drill_database",
+                ),
                 "remote-sensing.review": ("mining_pipeline.products.qgis_project",),
             }.get(operation.id, ()),
         )
@@ -671,6 +694,7 @@ class OperationPhase(Phase):
 
         if identifier in {
             "drilling.calculate",
+            "drilling.database",
             "drilling.package",
             "interpretation.geochemical-zonation",
             "interpretation.mineral-systems",
@@ -1166,6 +1190,10 @@ def _execute(operation, ctx, output):
         if params:
             raise ValueError("IP package settings belong in the native source_spec")
         return function(operation.source_spec, output, ip_runs=operation.paths("ip_runs"))
+    if identifier == "drilling.database":
+        if params:
+            raise ValueError("drillhole database settings belong in the native source_spec")
+        return function(operation.source_spec, output, prefix=cfg.data_prefix)
     if identifier in {"interpretation.geological-mapping", "interpretation.body-inventory"}:
         return function(operation.source_spec, output, **params)
     if identifier == "interpretation.geochemical-zonation":

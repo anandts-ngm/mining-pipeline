@@ -21,6 +21,13 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.core_pxrf import (
+    CorePXRF,
+    CorePXRFSource,
+    ScaleSpec,
+    core_pxrf_sources,
+    read_core_pxrf,
+)
 from mining_pipeline.core.drilling.logged_holes import (
     ClassRule,
     classify_text,
@@ -46,13 +53,17 @@ __all__ = [
     "CorePXRFSource",
     "HoleEvidence",
     "MapError",
+    "censored_composites",
     "class_rules",
     "collar_sources",
+    "core_pxrf_analyses",
     "core_pxrf_sources",
     "map_error",
     "method_precedence",
     "preferred_analyses",
     "read_hole_evidence",
+    "recent_log",
+    "recent_position",
 ]
 
 #: ``position_source`` of a historical hole no collar source located.
@@ -267,57 +278,6 @@ def _field_fixes(
     return fixes, placed_by, records
 
 
-@dataclass(frozen=True)
-class CorePXRFSource:
-    """One declared core pXRF workbook of a recent hole.
-
-    ``sheet`` names the sheet that holds the readings where it is not the first: a field team's
-    consolidated workbook opens on a summary. ``depth_range_m`` keeps only readings from its
-    first depth up to (not including) its second, so a workbook that repeats readings other
-    listed files already hold can add just the core those files never read.
-    """
-
-    path: Any
-    sheet: str | None = None
-    depth_range_m: tuple[float, float] | None = None
-
-    def keeps(self, depth: float) -> bool:
-        if self.depth_range_m is None:
-            return True
-        start, end = self.depth_range_m
-        return start <= depth < end
-
-
-def core_pxrf_sources(recent: dict[str, Any]) -> list[CorePXRFSource]:
-    """A recent hole's ``core_pxrf`` entries, each a path or an object.
-
-    An object takes ``path`` and optionally ``sheet`` and ``depth_range_m`` (``[from, to]``).
-    """
-
-    sources = []
-    for entry in recent.get("core_pxrf", []):
-        if not isinstance(entry, dict):
-            sources.append(CorePXRFSource(entry))
-            continue
-        unknown = set(entry) - {"path", "sheet", "depth_range_m"}
-        if unknown or "path" not in entry:
-            raise ValueError(
-                f"{recent.get('hole_id')}: a core_pxrf object takes path, sheet and "
-                f"depth_range_m; got {sorted(entry)}"
-            )
-        window = entry.get("depth_range_m")
-        if window is not None:
-            start, end = (float(value) for value in window)
-            if not (math.isfinite(start) and math.isfinite(end) and start < end):
-                raise ValueError(
-                    f"{recent.get('hole_id')}: depth_range_m must run from a shallower to a "
-                    f"deeper depth; got {window}"
-                )
-            window = (start, end)
-        sources.append(CorePXRFSource(entry["path"], entry.get("sheet"), window))
-    return sources
-
-
 @dataclass
 class HoleEvidence:
     """Every hole the calculation may use, in the form the evidence sources consume.
@@ -338,6 +298,9 @@ class HoleEvidence:
     ``set_aside`` lists, one row per sample, the analysed intervals left out of ``analyses``
     before compositing, with the ``reason``: an interval that starts or ends below its hole's
     recorded depth cannot lie where its record says.
+
+    ``core_pxrf`` is the recent holes' core pXRF per instrument, the relation between the
+    instruments and the one series per hole the analyses take their core pXRF from.
     """
 
     records: list[dict[str, Any]]
@@ -348,6 +311,7 @@ class HoleEvidence:
     rules: tuple[ClassRule, ...]
     summary: dict[str, Any] = field(default_factory=dict)
     set_aside: pd.DataFrame = field(default_factory=pd.DataFrame)
+    core_pxrf: CorePXRF | None = None
 
     def positions(self) -> dict[str, HolePosition]:
         return {record["position"].hole_id: record["position"] for record in self.records}
@@ -670,14 +634,9 @@ def read_hole_evidence(
 
     import geopandas as gpd
 
-    from mining_pipeline.core.drilling.drillholes import beyond_recorded_depth, composites
+    from mining_pipeline.core.drilling.drillholes import beyond_recorded_depth
     from mining_pipeline.core.drilling.normalization import read_register
-    from mining_pipeline.core.drilling.register_readers import (
-        hole_number,
-        read_collar_sheet,
-        read_depth_log,
-        sample_depth,
-    )
+    from mining_pipeline.core.drilling.register_readers import hole_number, sample_depth
 
     historical = spec["historical"]
     holes_table, lithology, samples = read_register(
@@ -816,30 +775,8 @@ def read_hole_evidence(
         notes.append(placement["statement"])
 
     for recent in spec.get("recent", []):
-        collars = read_collar_sheet(resolve(recent["collar_workbook"]), recent["collar_sheet"])
-        match = collars[collars.hole_id == recent["hole_id"]]
-        if match.empty:
-            raise ValueError(f"{recent['hole_id']} is absent from its collar sheet")
-        row = match.iloc[0]
-        # The collar sheets leave drilled depth blank while a hole is in progress, so the
-        # specification states the length the logs and samples actually reach.
-        length = float(recent["length_m"])
-        dev = recent.get("deviation")
-        position = HolePosition(
-            recent["hole_id"],
-            float(row.easting),
-            float(row.northing),
-            float(recent["position_sd_m"]),
-            float(recent["position_sd_m"]),
-            float(recent["elevation_sd_m"]),
-            float(row.azimuth_deg),
-            float(row.dip_deg),
-            length,
-            DeviationModel(float(dev["sd_azimuth_deg_per_100m"]), float(dev["sd_dip_deg_per_100m"]))
-            if dev
-            else None,
-            recent["position_basis"],
-        )
+        position, _ = recent_position(recent, resolve)
+        length = position.length_m
         records.append({"position": position, "role": recent.get("role", "recent"), "spec": recent})
         hole_rows.append(
             {
@@ -876,13 +813,8 @@ def read_hole_evidence(
         recent = record.get("spec")
         if not recent or not recent.get("geology_log"):
             continue
-        log = recent["geology_log"]
-        table = read_depth_log(resolve(log["path"]), log["sheet"])
-        text = [
-            " ".join(str(row[name]) for name in log["text_columns"] if pd.notna(row[name]))
-            for row in table.to_dict("records")
-        ]
-        for (start, end), words in zip(table[["from_m", "to_m"]].to_numpy(), text, strict=True):
+        table = recent_log(recent, resolve)
+        for start, end, words in table[["from_m", "to_m", "text"]].itertuples(index=False):
             index = classify_text(words, rules)
             class_rows.append(
                 {
@@ -899,9 +831,18 @@ def read_hole_evidence(
 
     analysis = historical["analyses"]
     precedence = method_precedence(analysis)
+    recents = [record["spec"] for record in records if record.get("spec")]
+    scale = spec.get("core_pxrf_scale")
+    core = read_core_pxrf(
+        recents,
+        resolve=resolve,
+        notes=notes,
+        sample_depth=sample_depth,
+        scale=None if scale is None else ScaleSpec.model_validate(scale),
+    )
     readings = pd.DataFrame(
         _historical_analyses(samples[samples.hole_id.isin(included)], analysis)
-        + _core_pxrf_analyses(records, resolve=resolve, notes=notes, sample_depth=sample_depth)
+        + core_pxrf_analyses(core, recents)
     )
     lengths = {record["position"].hole_id: record["position"].length_m for record in records}
     reasons = beyond_recorded_depth(
@@ -920,28 +861,11 @@ def read_hole_evidence(
     )
     preferred = preferred_analyses(analyses[analyses.reliability > 0], precedence)
     analyses = analyses.assign(composited=analyses.index.isin(preferred.index))
-    length = float(analysis["composite_length_m"])
-    composite_rows = []
-    for (_hole, element, source), block in preferred.groupby(["hole_id", "element", "source"]):
-        censored = block.censored.astype(bool)
-        block = block.assign(
-            censored=censored.astype(float),
-            censored_bound=block.detection_limit.where(censored, 0.0),
-        )
-        table = composites(
-            block,
-            columns=["value", "reliability", "censored", "censored_bound"],
-            length_m=length,
-            minimum_coverage=float(analysis["minimum_coverage"]),
-        )
-        table = table[table.value.notna()]
-        # A limit missing from part of a composite leaves its upper bound open, not lower.
-        open_bound = table.censored_bound_coverage < table.value_coverage
-        table = table.assign(censored_bound=table.censored_bound.where(~open_bound, np.nan)).drop(
-            columns=["censored_coverage", "censored_bound_coverage"]
-        )
-        composite_rows.append(table.assign(element=element, source=source))
-    composited = pd.concat(composite_rows, ignore_index=True) if composite_rows else pd.DataFrame()
+    composited = censored_composites(
+        preferred,
+        length_m=float(analysis["composite_length_m"]),
+        minimum_coverage=float(analysis["minimum_coverage"]),
+    )
     summary = {
         "correction": _correction_record(
             correction, alternative, paired, not_controls, unfitted=unfitted
@@ -958,6 +882,7 @@ def read_hole_evidence(
         "set_aside_analyses": int(reasons.ne("").sum()),
         "set_aside_samples": len(set_aside),
         "composites": len(composited),
+        "core_pxrf": core.summary(),
     }
     return HoleEvidence(
         records=records,
@@ -968,7 +893,155 @@ def read_hole_evidence(
         rules=tuple(rules),
         summary=summary,
         set_aside=set_aside,
+        core_pxrf=core,
     )
+
+
+def recent_position(recent: dict[str, Any], resolve: Callable[[Any], Path]):
+    """A recent hole's declared position and its row of the collar sheet.
+
+    The collar comes from the sheet; its uncertainty, length and basis from the declaration,
+    because the collar sheets leave drilled depth blank while a hole is in progress, so the
+    specification states the length the logs and samples actually reach.
+    """
+
+    from mining_pipeline.core.drilling.register_readers import read_collar_sheet
+
+    collars = read_collar_sheet(resolve(recent["collar_workbook"]), recent["collar_sheet"])
+    match = collars[collars.hole_id == recent["hole_id"]]
+    if match.empty:
+        raise ValueError(f"{recent['hole_id']} is absent from its collar sheet")
+    row = match.iloc[0]
+    dev = recent.get("deviation")
+    position = HolePosition(
+        recent["hole_id"],
+        float(row.easting),
+        float(row.northing),
+        float(recent["position_sd_m"]),
+        float(recent["position_sd_m"]),
+        float(recent["elevation_sd_m"]),
+        float(row.azimuth_deg),
+        float(row.dip_deg),
+        float(recent["length_m"]),
+        DeviationModel(float(dev["sd_azimuth_deg_per_100m"]), float(dev["sd_dip_deg_per_100m"]))
+        if dev
+        else None,
+        recent["position_basis"],
+    )
+    return position, row
+
+
+def recent_log(recent: dict[str, Any], resolve: Callable[[Any], Path]) -> pd.DataFrame:
+    """A recent hole's declared geology log, every column kept, with its ``text``: the
+    declared ``text_columns`` joined."""
+
+    from mining_pipeline.core.drilling.register_readers import read_depth_log
+
+    log = recent["geology_log"]
+    table = read_depth_log(resolve(log["path"]), log["sheet"])
+    return table.assign(
+        text=[
+            " ".join(str(row[name]) for name in log["text_columns"] if pd.notna(row[name]))
+            for row in table.to_dict("records")
+        ]
+    )
+
+
+def core_pxrf_analyses(core: CorePXRF, recents: Sequence[dict[str, Any]]) -> list[dict]:
+    """The analyses each hole's ``pxrf_elements`` take from its core pXRF series.
+
+    The series is the one :func:`~mining_pipeline.core.drilling.core_pxrf.read_core_pxrf`
+    put on the reference instrument's scale. The readings are points (``depth_m``);
+    :func:`point_supported` later gives each the core it stands for, so files read at
+    different spacings and re-reads of the same core tile the hole instead of overlapping. A
+    reading below detection is a measured low, kept as zero with its limit. A reading of
+    another instrument converted to the reference's scale is its own method.
+    """
+
+    declared = {str(recent["hole_id"]): recent for recent in recents if recent.get("core_pxrf")}
+    rows = []
+    for row in core.series.to_dict("records"):
+        recent = declared[str(row["hole_id"])]
+        rule = recent["pxrf_elements"].get(row["element"])
+        if rule is None:
+            continue
+        factor = float(rule.get("factor", 1.0))
+        censored = bool(row["censored"])
+        value = 0.0 if censored else float(row["value_ppm"]) * factor
+        if not math.isfinite(value):
+            continue
+        method = f"core pXRF {row['instrument']}"
+        if bool(row["converted"]):
+            method += f" on the {core.reference} scale"
+        rows.append(
+            {
+                "hole_id": row["hole_id"],
+                "sample_id": row["sample_id"],
+                "source_file": row["source_file"],
+                "depth_m": float(row["depth_m"]),
+                "element": row["element"],
+                "value": value,
+                "unit": rule["unit"],
+                "method": method,
+                "mode": row["mode"],
+                "converted": bool(row["converted"]),
+                "conversion_factor": float(row["conversion_factor"]),
+                "checked": False,
+                "flagged": False,
+                "reliability": float(rule["reliability"]),
+                "source": recent.get("pxrf_source", "recent core pXRF"),
+                "censored": censored,
+                "detection_limit": (
+                    float(row["detection_limit_ppm"]) * factor if censored else float("nan")
+                ),
+            }
+        )
+    return rows
+
+
+def censored_composites(
+    analyses: pd.DataFrame,
+    *,
+    length_m: float,
+    minimum_coverage: float,
+    group: Sequence[str] = ("hole_id", "element", "source"),
+    columns: Sequence[str] = ("value", "reliability"),
+) -> pd.DataFrame:
+    """Fixed-length composites of each ``group``, keeping the range readings below detection
+    leave open.
+
+    ``analyses`` hold interval rows (``from_m``, ``to_m``) with ``value``, ``censored`` and
+    ``detection_limit``. A composite's ``censored`` is the share of its analysed length below
+    detection and ``censored_bound`` that share times the limits, so its true value lies
+    between ``value`` and ``value + censored_bound``; where part of it has no recorded limit
+    the bound is left open (NaN).
+    """
+
+    from mining_pipeline.core.drilling.drillholes import composites
+
+    rows = []
+    for keys, block in analyses.groupby(list(group)):
+        censored = block.censored.astype(bool)
+        block = block.assign(
+            censored=censored.astype(float),
+            censored_bound=block.detection_limit.where(censored, 0.0),
+        )
+        table = composites(
+            block,
+            columns=[*columns, "censored", "censored_bound"],
+            length_m=length_m,
+            minimum_coverage=minimum_coverage,
+        )
+        if table.empty:
+            continue
+        table = table[table.value.notna()]
+        # A limit missing from part of a composite leaves its upper bound open, not lower.
+        open_bound = table.censored_bound_coverage < table.value_coverage
+        table = table.assign(censored_bound=table.censored_bound.where(~open_bound, np.nan)).drop(
+            columns=["censored_coverage", "censored_bound_coverage"]
+        )
+        rows.append(table.assign(**dict(zip(group[1:], keys[1:], strict=True))))
+    return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
 
 #: Columns of :attr:`HoleEvidence.set_aside`, one row per sample interval left out.
@@ -1091,108 +1164,4 @@ def _historical_analyses(samples: pd.DataFrame, analysis: dict[str, Any]) -> lis
                             "detection_limit": float("nan"),
                         }
                     )
-    return rows
-
-
-def _core_pxrf_analyses(records, *, resolve, notes, sample_depth) -> list[dict]:
-    """Recent core screening readings at the depth written in each sample ID.
-
-    The readings are points (``depth_m``); :func:`point_supported` later gives each the core it
-    stands for, so files read at different spacings and re-reads of the same core tile the
-    hole instead of overlapping.
-    """
-
-    from mining_pipeline.core.geochemistry.pxrf_readers import PXRFError, read_vanta_export
-
-    rows = []
-    for record in records:
-        recent = record.get("spec")
-        if not recent or not recent.get("core_pxrf"):
-            continue
-        if "pxrf_support_m" in recent:
-            raise ValueError(
-                f"{recent['hole_id']}: pxrf_support_m is replaced by pxrf_maximum_spacing_m, the "
-                "widest spacing at which the core was read; each reading now stands for the core "
-                "halfway to its neighbours"
-            )
-        hole_rows: list[dict] = []
-        for source in core_pxrf_sources(recent):
-            path = source.path
-            try:
-                export = read_vanta_export(resolve(path), sheet=source.sheet)
-            except PXRFError as exc:
-                notes.append(f"{recent['hole_id']} core pXRF {Path(path).name}: {exc}")
-                continue
-            readings = export.readings
-            field_rows = readings[readings.control_kind.isin(["field", "unknown"])]
-            depth = field_rows["sample_code"].map(sample_depth)
-            belongs = (
-                field_rows["sample_code"]
-                .astype(str)
-                .str.contains(recent["pxrf_id_token"], regex=False)
-            )
-            within = [pd.notna(value) and source.keeps(float(value)) for value in depth]
-            keep = field_rows[belongs & np.array(within, dtype=bool)].assign(depth_m=depth)
-            rock = recent.get("pxrf_rock_element")
-            if rock:
-                # Every rock carries this element above the instrument's limit, so a shot that
-                # reads it below detection did not read core (a misfire or a shot into air)
-                # and its other values are not grades either.
-                read_rock = export.results[
-                    (export.results.element == rock)
-                    & ~export.results.missing.astype(bool)
-                    & ~export.results.censored.astype(bool)
-                ].reading_key
-                misfired = keep[~keep.reading_key.isin(read_rock)]
-                if len(misfired):
-                    notes.append(
-                        f"{recent['hole_id']} core pXRF {Path(path).name}: "
-                        f"{len(misfired)} shot(s) without {rock} above detection left out at "
-                        f"{', '.join(f'{d:g}' for d in misfired.depth_m)} m"
-                    )
-                keep = keep[keep.reading_key.isin(read_rock)]
-            results = export.results.merge(
-                keep[["reading_key", "depth_m", "sample_code"]], on="reading_key"
-            )
-            for element, rule in recent["pxrf_elements"].items():
-                chosen = results[(results.element == element) & ~results.missing.astype(bool)]
-                # A reading below detection is a measured low, kept as zero with its limit; a
-                # missing channel was never measured and is dropped above.
-                below = chosen.censored.astype(bool).to_numpy()
-                values = np.where(
-                    below,
-                    0.0,
-                    pd.to_numeric(chosen.concentration_ppm, errors="coerce").to_numpy(float),
-                )
-                limits = pd.to_numeric(chosen.detection_limit_ppm, errors="coerce").to_numpy(float)
-                factor = float(rule.get("factor", 1.0))
-                for sample_id, value, sample_at, censored, limit in zip(
-                    chosen.sample_code.astype(str),
-                    values,
-                    chosen.depth_m.to_numpy(float),
-                    below,
-                    limits,
-                    strict=True,
-                ):
-                    if not math.isfinite(value):
-                        continue
-                    hole_rows.append(
-                        {
-                            "hole_id": recent["hole_id"],
-                            "sample_id": sample_id,
-                            "source_file": Path(path).name,
-                            "depth_m": sample_at,
-                            "element": element,
-                            "value": value * factor,
-                            "unit": rule["unit"],
-                            "method": "core pXRF screening",
-                            "checked": False,
-                            "flagged": False,
-                            "reliability": float(rule["reliability"]),
-                            "source": recent.get("pxrf_source", "recent core pXRF"),
-                            "censored": bool(censored),
-                            "detection_limit": limit * factor if censored else float("nan"),
-                        }
-                    )
-        rows.extend(hole_rows)
     return rows

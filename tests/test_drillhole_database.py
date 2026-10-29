@@ -1,0 +1,498 @@
+"""The drillhole database: the 2026 holes as drilled, logged, sampled and read by two pXRF kinds.
+
+Every fixture is a small workbook in the shape the field teams' files take: a collar sheet, a
+two-row geotechnical header, a bilingual shift sheet, a Vanta export and a copy of it in which
+the seconds were lost and one sample relabelled, and a Bruker export in wt.% with its sample in
+``Name``.
+"""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.core.drilling import core_pxrf
+from mining_pipeline.core.drilling.register_readers import read_interval_table, sample_depth
+
+ELEMENTS = ("Cu", "Fe")
+
+
+def _vanta(path, depths, values, *, start="2026-10-05 10:00:00", serial=801119, hole="H1"):
+    times = pd.date_range(start, periods=len(depths), freq="90s")
+    frame = pd.DataFrame(
+        {
+            "Instrument Serial Num": serial,
+            "Reading #": np.arange(1, len(depths) + 1),
+            "Date": [time.strftime("%Y-%m-%d") for time in times],
+            "Time": [time.strftime("%H:%M:%S") for time in times],
+            "Method Name": "GeoChem(3)",
+            "Units": "PPM",
+            "Sample ID": [f"NU26-{hole}-{depth:g}" for depth in depths],
+            "Real Time 1": 15.0,
+            "Real Time 2": 15.0,
+            "Real Time 3": 15.0,
+        }
+    )
+    for element in ELEMENTS:
+        frame[f"{element} Concentration"] = values[element]
+        frame[f"{element} Error1s"] = np.asarray(values[element]) * 0.05
+    if str(path).endswith(".csv"):
+        frame.to_csv(path, index=False)
+    else:
+        frame.to_excel(path, index=False)
+    return frame
+
+
+def _bruker(path, depths, values, *, hole="H1"):
+    frame = pd.DataFrame(
+        {
+            "File #": np.arange(500, 500 + len(depths)),
+            "DateTime": pd.date_range("2006-01-01 12:00", periods=len(depths), freq="2min"),
+            "Operator": "User",
+            "Name": [f"NU26-{hole}-{depth:g}" for depth in depths],
+            "ID": None,
+            "Application": "GeoExploration",
+            "Method": "Oxide3phase",
+        }
+    )
+    for element in ELEMENTS:
+        frame[element] = np.asarray(values[element]) / 10_000.0
+        frame[f"{element} Err"] = np.asarray(values[element]) / 200_000.0
+    frame["Cu"] = frame["Cu"].astype(object)
+    frame.loc[3, "Cu"] = "< LOD"
+    with pd.ExcelWriter(path) as writer:
+        frame.to_excel(writer, sheet_name="Data", index=False)
+    return frame
+
+
+def _values(rng, count, *, scale=1.0):
+    return {
+        "Cu": rng.lognormal(np.log(200.0), 0.7, count) * scale,
+        "Fe": rng.lognormal(np.log(30_000.0), 0.3, count) * scale,
+    }
+
+
+@pytest.fixture
+def field_files(tmp_path):
+    rng = np.random.default_rng(5)
+    depths = np.arange(0.0, 51.0)
+    truth = _values(rng, len(depths))
+    vanta_rows = slice(10, 31)
+    vanta = tmp_path / "vanta.xlsx"
+    _vanta(vanta, depths[vanta_rows], {k: v[vanta_rows] for k, v in truth.items()})
+    # A copy of the same export: the seconds are gone and one sample was relabelled.
+    copy = pd.read_excel(vanta)
+    copy["Time"] = [time[:5] + ":00" for time in copy["Time"]]
+    copy.loc[0, "Sample ID"] = "NU26-H1-99"
+    copy.to_csv(tmp_path / "vanta_copy.csv", index=False)
+    # The Bruker reads the whole hole at 0.8 of the Vanta scale.
+    bruker = tmp_path / "bruker.xlsx"
+    _bruker(bruker, depths, {k: v * 0.8 for k, v in truth.items()})
+    return tmp_path, truth
+
+
+def _recent(root, **changes):
+    return {
+        "hole_id": "H1",
+        "pxrf_id_token": ["H1", "H-1"],
+        "pxrf_maximum_spacing_m": 1.0,
+        "pxrf_rock_element": "Fe",
+        "core_pxrf": [
+            str(root / "vanta.xlsx"),
+            str(root / "vanta_copy.csv"),
+            {
+                "path": str(root / "bruker.xlsx"),
+                "sheet": "Data",
+                "instrument": "Bruker",
+                "native_unit": "%",
+                "unit_basis": "synthetic wt.%",
+            },
+        ],
+        **changes,
+    }
+
+
+SCALE = core_pxrf.ScaleSpec(
+    reference="Vanta 801119",
+    order=("Bruker",),
+    pair_tolerance_m=0.05,
+    minimum_pairs=10,
+    minimum_rank_correlation=0.5,
+    maximum_slope_factor=1.5,
+    maximum_log_sd=0.2,
+    basis="synthetic",
+)
+
+
+def test_each_file_names_its_instrument_and_a_copy_is_read_once(field_files):
+    root, truth = field_files
+    notes = []
+    hole = core_pxrf.hole_readings(
+        _recent(root), resolve=lambda value: root / value, notes=notes, sample_depth=sample_depth
+    )
+    sources = {record["file"]: record for record in hole.sources}
+    assert sources["vanta.xlsx"]["instrument"] == "Vanta"
+    assert sources["vanta.xlsx"]["serials"] == ["801119"]
+    assert "Instrument Serial Num 801119" in sources["vanta.xlsx"]["instrument_evidence"]
+    assert sources["bruker.xlsx"]["instrument"] == "Bruker"
+    assert "GeoExploration" in sources["bruker.xlsx"]["instrument_evidence"]
+    # Every reading of the CSV copy is the export's, whose time kept its seconds.
+    assert sources["vanta_copy.csv"]["readings_kept"] == 0
+    assert sources["vanta_copy.csv"]["readings_already_read"] == 21
+    relabelled = hole.duplicates[hole.duplicates.sample_id != hole.duplicates.kept_sample_id]
+    assert relabelled[["sample_id", "kept_sample_id"]].to_numpy().tolist() == [
+        ["NU26-H1-99", "NU26-H1-10"]
+    ]
+    assert (hole.duplicates.elements_differing == 0).all()
+    readings = hole.readings
+    assert set(readings.instrument) == {"Vanta 801119", "Bruker"}
+    assert readings[readings.instrument == "Vanta 801119"].reading_id.nunique() == 21
+    bruker = readings[(readings.instrument == "Bruker") & (readings.element == "Fe")]
+    assert bruker.value_ppm.to_numpy() == pytest.approx(truth["Fe"] * 0.8)
+    assert set(bruker["mode"]) == {"GeoExploration Oxide3phase"}
+    # The Bruker writes a non-detect as '< LOD' without a limit.
+    below = readings[(readings.instrument == "Bruker") & readings.censored]
+    assert below.depth_m.tolist() == [3.0] and below.detection_limit_ppm.isna().all()
+
+
+def test_a_file_whose_content_is_another_instrument_than_declared_is_refused(field_files):
+    root, _ = field_files
+    recent = _recent(root, core_pxrf=[{"path": str(root / "vanta.xlsx"), "instrument": "Bruker"}])
+    with pytest.raises(ValueError, match="declared Bruker but its content is a Vanta"):
+        core_pxrf.hole_readings(
+            recent, resolve=lambda v: root / v, notes=[], sample_depth=sample_depth
+        )
+
+
+def test_two_instruments_need_a_declared_scale_and_every_instrument_its_place(field_files):
+    root, truth = field_files
+    with pytest.raises(ValueError, match="core_pxrf_scale"):
+        core_pxrf.read_core_pxrf(
+            [_recent(root)],
+            resolve=lambda v: root / v,
+            notes=[],
+            sample_depth=sample_depth,
+            scale=None,
+        )
+    unplaced = SCALE.model_copy(update={"order": ()})
+    with pytest.raises(ValueError, match="also read by \\['Bruker'\\]"):
+        core_pxrf.read_core_pxrf(
+            [_recent(root)],
+            resolve=lambda v: root / v,
+            notes=[],
+            sample_depth=sample_depth,
+            scale=unplaced,
+        )
+    core = core_pxrf.read_core_pxrf(
+        [_recent(root)],
+        resolve=lambda v: root / v,
+        notes=[],
+        sample_depth=sample_depth,
+        scale=SCALE,
+    )
+    relation = core.relation.set_index("element")
+    assert relation.loc["Fe", "pairs"] == 21 and bool(relation.loc["Fe", "converted"])
+    assert relation.loc["Fe", "factor"] == pytest.approx(1.25)
+    series = core.series[core.series.element == "Fe"]
+    # Vanta 801119 stands at 10-30 m; the Bruker, converted, everywhere else, never both.
+    assert series[~series.converted].depth_m.tolist() == list(np.arange(10.0, 31.0))
+    assert series.depth_m.is_unique and len(series) == 51
+    assert series[series.converted].value_ppm.to_numpy() == pytest.approx(
+        np.r_[truth["Fe"][:10], truth["Fe"][31:]]
+    )
+    assert core.summary()["converted_elements"] == ["Cu", "Fe"]
+
+
+def test_an_interval_table_is_read_by_its_declared_headers_over_titles_and_merged_rows(tmp_path):
+    path = tmp_path / "technical.xlsx"
+    rows = [
+        ["Project name:", "Zuun", None, None, None, None, None, None],
+        ["Geotechnical logging", "Drill Hole", "H1", None, None, None, None, None],
+        ["№", "Drilling interval", None, None, "Recovered\ncore, m", "Recovery\n%", "RQD", None],
+        [None, "From, m", "to, m", "length, m", None, None, "cm", "%"],
+        [1, 0, 2.4, 2.4, 2.4, 100, 2.52, 0.84],
+        [2, 2.4, 5.4, 3, 2.7, 90, 3.0, 1.0],
+        ["Total", 0, 5.4, 5.4, 5.1, None, None, None],
+    ]
+    pd.DataFrame(rows).to_excel(path, sheet_name="Geotehnical log eng", header=False, index=False)
+    columns = {
+        "run_no": ["№"],
+        "from_m": ["From, m"],
+        "to_m": ["to, m"],
+        "recovery_pct": ["Recovery %"],
+        "rqd_cm": ["RQD cm"],
+        "rqd_pct": ["RQD %"],
+    }
+    table = read_interval_table(
+        path,
+        "Geotehnical log eng",
+        columns=columns,
+        header_rows=2,
+        factors={"rqd_cm": 100.0, "rqd_pct": 100.0},
+    )
+    # The closing total spans every run and is not a run.
+    assert table[["from_m", "to_m"]].to_numpy().tolist() == [[0.0, 2.4], [2.4, 5.4]]
+    assert table.rqd_cm.tolist() == pytest.approx([252.0, 300.0])
+    assert table.rqd_pct.tolist() == pytest.approx([84.0, 100.0])
+    assert table.recovery_pct.tolist() == [100, 90]
+    with pytest.raises(ValueError, match="no header naming"):
+        read_interval_table(path, "Geotehnical log eng", columns={**columns, "x": ["Weathering"]})
+
+
+def test_one_hole_is_read_from_a_bilingual_sheet_that_reports_several(tmp_path):
+    path = tmp_path / "shifts.xlsx"
+    rows = [
+        ["SHIFT DRILLING REPORT", None, None, None, None],
+        [
+            "Өрөм\nRig",
+            "Цооног\nHole ID",
+            "Эхэлсэн гүн (м)\nFrom",
+            "Дууссан гүн (м)\nTo",
+            "Нийт цаг\nTotal",
+        ],
+        ["C-1800", "ZHDH-2612", 0, 74, 12],
+        ["C-1800", "DTDH-2603", 0, 11, 12],
+        ["CSD-1300", "ZHDH-2612", 74, 110, 12],
+        ["C-1800", "ZHDH-2612", 110, 155, 12],
+    ]
+    pd.DataFrame(rows).to_excel(path, sheet_name="2", header=False, index=False)
+    table = read_interval_table(
+        path,
+        "2",
+        columns={"rig": ["Rig"], "hole": ["Hole ID"], "from_m": ["From"], "to_m": ["To"]},
+        select={"hole": ["ZHDH-2612"], "rig": ["C-1800"]},
+    )
+    assert table[["from_m", "to_m"]].to_numpy().tolist() == [[0.0, 74.0], [110.0, 155.0]]
+    # 'To' is the bilingual cell's own line, never the 'Total' column.
+    assert "to_m" in table and len(table.columns) == 6
+
+
+def test_a_compiled_vanta_sheet_reads_every_date_whatever_form_it_takes(tmp_path):
+    from mining_pipeline.core.geochemistry.pxrf_readers import read_vanta_export
+
+    path = tmp_path / "integrated.xlsx"
+    frame = _vanta(path, [1.0, 2.0, 3.0], {"Cu": [10.0, 20.0, 30.0], "Fe": [1e4, 2e4, 3e4]})
+    frame["Date"] = ["10/5/2026", "2026-10-13", "2026-10-13"]
+    frame.to_excel(path, index=False)
+    export = read_vanta_export(path)
+    assert export.readings.measured_at.str[:10].tolist() == [
+        "2026-10-05",
+        "2026-10-13",
+        "2026-10-13",
+    ]
+
+
+def test_a_depth_written_with_its_unit_is_read():
+    assert sample_depth("NU26-ZHDH2601-295m") == 295.0
+    assert sample_depth("NU26-ZHDH2601-295.5") == 295.5
+
+
+def _collar_book(path):
+    rows = [
+        [
+            "No",
+            "Hole Id",
+            " E ",
+            " N ",
+            " Z ",
+            "Azimuth °",
+            "Dip °",
+            "Plan Depth, m ",
+            " Drilled Depth, m ",
+            "Started date",
+            "Finished date",
+        ],
+        [1, "H1", 600000.0, 5450000.0, 900.0, 90, 60, 60, 50.0, "2026-10-01", "2026-10-03"],
+        [2, "H2", 600200.0, 5450000.0, None, 0, 90, 40, None, "2026-10-04", None],
+    ]
+    pd.DataFrame(rows).to_excel(path, sheet_name="NU_DH collar", header=False, index=False)
+
+
+def _log_book(path):
+    rows = [
+        ["Interval log", None, None, None],
+        ["From\n(m)", "To\n(m)", "Lithology", "Description (transcribed from the field log)"],
+        [0.0, 0.7, "Soil", "soil cover"],
+        [0.7, 50.0, "Granite", "pink granite"],
+        [0.0, 50.0, None, "Total"],
+    ]
+    pd.DataFrame(rows).to_excel(path, sheet_name="Interval log", header=False, index=False)
+
+
+def _database_spec(root):
+    _collar_book(root / "collars.xlsx")
+    _log_book(root / "log.xlsx")
+    hole = {
+        **_recent(root),
+        "collar_workbook": "collars.xlsx",
+        "collar_sheet": "NU_DH collar",
+        "length_m": 50.0,
+        "length_basis": "collar sheet",
+        "position_sd_m": 5.0,
+        "elevation_sd_m": 3.0,
+        "position_basis": "synthetic survey",
+        "geology_log": {
+            "path": "log.xlsx",
+            "sheet": "Interval log",
+            "text_columns": ["Lithology", "Description (transcribed from the field log)"],
+        },
+    }
+    second = {
+        "hole_id": "H2",
+        "collar_workbook": "collars.xlsx",
+        "collar_sheet": "NU_DH collar",
+        "length_m": 30.0,
+        "length_basis": "in progress: deepest shift report",
+        "position_sd_m": 10.0,
+        "elevation_sd_m": 5.0,
+        "position_basis": "plan set-out",
+        "trace_azimuth_deg": 10.0,
+        "trace_azimuth_basis": "the sheet's azimuth is true; synthetic grid",
+    }
+    spec = {
+        "project": "Test",
+        "epsg": 32649,
+        "terrain": "terrain.tif",
+        "terrain_basis": "flat synthetic ground",
+        "collar_basis": "UTM 49N",
+        "composite_length_m": 2.0,
+        "minimum_coverage": 0.5,
+        "scene_elements": ["Cu", "Fe"],
+        "core_pxrf_scale": SCALE.model_dump(),
+        "holes": [hole, second],
+        "unlocated_holes": [
+            {"hole_id": "H9", "same_as": "H2", "reason": "the register renamed it"}
+        ],
+    }
+    path = root / "database.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    return path
+
+
+def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
+    field_files, monkeypatch
+):
+    import geopandas as gpd
+    import pyogrio
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.engine.workflows import drill_database, drill_logs
+    from mining_pipeline.products.scene_surfaces import model_scene_dependencies
+
+    root, _ = field_files
+    spec = _database_spec(root)
+    monkeypatch.setattr(
+        bodies,
+        "terrain_sampler",
+        lambda *_, **__: lambda e, n: np.full(np.shape(e), 880.0),
+    )
+    output = root / "out"
+    result = drill_database.execute(spec, output, prefix="T")
+    assert result["holes"] == ["H1", "H2"]
+    assert result["converted_elements"] == ["Cu", "Fe"]
+    collars = pd.read_csv(output / "csv" / "Collars.csv").set_index("hole_id")
+    # A collar the sheet gives no Z for stands on the terrain, and says so.
+    assert collars.loc["H1", "elevation_m"] == 900.0
+    assert str(collars.loc["H1", "finished"]).startswith("2026-10-03")
+    assert collars.loc["H1", "sheet_minus_terrain_m"] == pytest.approx(20.0)
+    assert collars.loc["H2", "elevation_m"] == 880.0
+    assert "gives no Z" in str(collars.loc["H2", "elevation_basis"])
+    assert collars.loc["H2", "azimuth_deg"] == 10.0 and collars.loc["H2", "sheet_azimuth_deg"] == 0
+    assert collars.loc["H1", "latitude"] == pytest.approx(49.2, abs=0.1)
+    assert collars.loc["H1", "toe_elevation_m"] == pytest.approx(900.0 - 50.0 * np.sin(np.pi / 3))
+    package = output / "T_Drillhole_Database.gpkg"
+    layers = {name for name, _ in pyogrio.list_layers(package)}
+    assert {
+        "collars",
+        "traces",
+        "geology_intervals",
+        "pxrf_readings",
+        "pxrf_reference_scale",
+        "pxrf_composites",
+        "pxrf_instrument_relation",
+    } <= layers
+    series = gpd.read_file(package, layer="pxrf_reference_scale")
+    assert (
+        series.geometry.has_z.all() and series.converted.astype(str).isin(["True", "1"]).sum() == 30
+    )
+    summary = json.loads((output / "Drillhole_Database.json").read_text(encoding="utf-8"))
+    h1 = summary["holes"][0]
+    assert h1["pxrf"]["Bruker"]["readings"] == 51
+    # 0-9.5 m and 30.5-50 m: halfway to the Vanta readings beside them, within the hole.
+    assert h1["converted_metres"]["Bruker"]["Fe"] == pytest.approx(29.0)
+    assert summary["duplicates"] == {"copies": 21, "copies_differing": 0, "copies_relabelled": 1}
+    assert summary["unlocated_holes"][0]["same_as"] == "H2"
+    # The base scene is a projected scene in its own right: a run of drilling.log-scene
+    # inventories it as a model scene before it draws anything on it.
+    base = output / "Drillhole_Scene.json"
+    assert model_scene_dependencies([{"path": base}]) == [base.resolve()]
+    scene = output / "Drill_Logs.html"
+    report = drill_logs.execute(
+        output / "Drillhole_Scene.json",
+        scene,
+        specification=output / "Drill_Log_Specification.json",
+    )
+    assert report["holes"] == 2 and not report["issues"]
+    drawn = read_scene_payload(scene)["drillholes"][0]
+    keys = {channel["key"] for channel in drawn["point_logs"]}
+    assert {"pxrf_vanta_801119_cu", "pxrf_bruker_cu"} <= keys
+    assert drawn["logs"][0]["key"] == "logged_lithology"
+
+
+def test_the_database_binds_every_file_its_specification_names(field_files):
+    from mining_pipeline.engine.workflows.drill_database import source_paths
+    from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS
+
+    root, _ = field_files
+    spec_path = _database_spec(root)
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    assert set(spec) <= _NATIVE_SPEC_KEYS["drilling.database"]
+    names = {path.name for path in source_paths(spec, root)}
+    assert {"collars.xlsx", "log.xlsx", "vanta.xlsx", "vanta_copy.csv", "bruker.xlsx"} <= names
+    assert "terrain.tif" in names
+
+
+def test_the_holes_stage_of_a_drill_calculation_writes_the_instrument_relation(
+    field_files, monkeypatch
+):
+    from mining_pipeline.core.drilling import hole_evidence
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+    from mining_pipeline.engine.workflows import drill_targeting
+
+    root, _ = field_files
+    core = core_pxrf.read_core_pxrf(
+        [_recent(root)],
+        resolve=lambda v: root / v,
+        notes=[],
+        sample_depth=sample_depth,
+        scale=SCALE,
+    )
+    evidence = hole_evidence.HoleEvidence(
+        records=[],
+        holes=pd.DataFrame(),
+        classes=pd.DataFrame(),
+        analyses=pd.DataFrame(),
+        composites=pd.DataFrame(),
+        rules=(),
+        summary={"core_pxrf": core.summary()},
+        core_pxrf=core,
+    )
+    monkeypatch.setattr(hole_evidence, "read_hole_evidence", lambda *_, **__: evidence)
+    ctx = drill_targeting.Context(
+        spec={"holes": {}, "geology": {"classes": []}, "epsg": 32649},
+        spec_dir=root,
+        output=root / "run",
+        rng=np.random.default_rng(0),
+        grid=VoxelGrid(origin=(0.0, 0.0, 0.0), cell=10.0, shape=(1, 1, 1)),
+    )
+    drill_targeting.prepare_holes(ctx)
+    out = root / "run" / "01_holes"
+    relation = pd.read_csv(out / "Core_pXRF_Instrument_Relation.csv").set_index("element")
+    assert bool(relation.loc["Fe", "converted"]) and relation.loc["Fe", "pairs"] == 21
+    assert len(pd.read_csv(out / "Core_pXRF_Duplicates.csv")) == 21
+    summary = json.loads((out / "Holes_Summary.json").read_text(encoding="utf-8"))
+    assert summary["core_pxrf"]["reference"] == "Vanta 801119"

@@ -131,3 +131,17 @@ def test_deposit_index_requires_the_whole_suite():
     partial = geochem.deposit_index(wide2, ("Cu", "Mo"))
     assert partial is not None
     assert np.isnan(partial.iloc[0]) and not np.isnan(partial.iloc[1])
+
+
+def test_a_median_ratio_conversion_ignores_a_few_far_readings_and_keeps_their_scatter():
+    reading = np.array([10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 50.0])
+    # Six readings are half the reference; one read a grain and is ten times too high.
+    reference = np.r_[reading[:6] * 2.0, 50.0 / 10.0]
+    conversion = geochem.median_ratio_conversion(reference, reading)
+    assert conversion.pairs == 7
+    assert conversion.factor == pytest.approx(2.0)
+    # Six of seven agree exactly, so the median absolute deviation, and the scatter, is zero.
+    assert conversion.log_sd == pytest.approx(0.0)
+    assert conversion.scatter_factor == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="detected, positive"):
+        geochem.median_ratio_conversion([1.0, 0.0], [1.0, 1.0])

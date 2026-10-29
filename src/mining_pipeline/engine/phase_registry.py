@@ -328,6 +328,20 @@ SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
         required_outputs=("*_Drill_Design_Package.pdf", "*_Package_Facts.json"),
     ),
     ScientificOperation(
+        "drilling.database",
+        "11",
+        "engine.workflows.drill_database",
+        "execute",
+        (),
+        True,
+        required_outputs=(
+            "*_Drillhole_Database.gpkg",
+            "Drillhole_Database.json",
+            "Drill_Log_Specification.json",
+            "csv/Collars.csv",
+        ),
+    ),
+    ScientificOperation(
         "magnetics.package",
         "11",
         "engine.workflows.magnetics_package",

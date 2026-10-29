@@ -589,7 +589,12 @@ def read_vanta_export(
 
     readings = _base_readings(frame, path, _RAW_META)
     if {"Date", "Time"} <= set(frame.columns):
-        dates = pd.to_datetime(frame["Date"], errors="coerce").dt.strftime("%Y-%m-%d")
+        # A sheet compiled from several exports writes its dates in more than one form
+        # ("10/5/2026" beside "2026-10-13"); each date is parsed on its own, because a format
+        # inferred from the first would leave every date of the other form empty.
+        dates = pd.to_datetime(
+            frame["Date"].astype("string"), errors="coerce", format="mixed"
+        ).dt.strftime("%Y-%m-%d")
         readings["measured_at"] = dates + "T" + frame["Time"].astype(str).str.strip()
     readings["control_kind"] = [
         classify_reading(qa, info, sample, label).value
@@ -954,6 +959,14 @@ def _read_native_element_table(
                     basis[blank] = "declared_blank"
                 concentration = (reported * factor).where(~censored & ~missing)
                 unit = native_unit
+            # A Bruker export writes each element's error beside it as '<El> Err', in the
+            # element's unit and at a confidence level the export does not state, so it is kept
+            # as reported rather than taken for a one-sigma error.
+            error = (
+                pd.to_numeric(frame[f"{element} Err"], errors="coerce")
+                if f"{element} Err" in frame.columns
+                else pd.Series(np.nan, index=frame.index)
+            )
             tidy.append(
                 pd.DataFrame(
                     {
@@ -961,6 +974,7 @@ def _read_native_element_table(
                         "element": element,
                         "concentration_ppm": concentration,
                         "error_1s_ppm": np.nan,
+                        "reported_error": error,
                         "detection_limit_ppm": np.nan,
                         "censored": censored,
                         "missing": missing,

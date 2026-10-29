@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 from pydantic import Field, model_validator
 
+from mining_pipeline.core.geochemistry.geochem import median_ratio_conversion
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.geostatistics import Kind
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
@@ -444,10 +445,11 @@ def calibrated_infill(stations: pd.DataFrame, fills) -> dict[str, Any]:
                 f"infill {fill.population}: {len(pair)} paired samples, fewer than the "
                 f"{fill.minimum_pairs} its conversion needs"
             )
-        ratio = np.log10(pair.station_ppm.to_numpy() / pair.reading_ppm.to_numpy())
-        centre = float(np.median(ratio))
-        log_sd = float(1.4826 * np.median(np.abs(ratio - centre)))
-        pair_frames.append(pair.assign(log10_ratio=ratio))
+        conversion = median_ratio_conversion(pair.station_ppm, pair.reading_ppm)
+        centre, log_sd = conversion.log10_factor, conversion.log_sd
+        pair_frames.append(
+            pair.assign(log10_ratio=np.log10(pair.station_ppm / pair.reading_ppm).to_numpy())
+        )
         # Infill only where no station of the element population, nor an earlier infill
         # reading, lies within the gap.
         taken = np.vstack(accepted)

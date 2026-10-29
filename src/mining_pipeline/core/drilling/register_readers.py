@@ -265,6 +265,7 @@ def read_collar_sheet(path: Path, sheet: str):
         "planned_depth_m": column("plan depth"),
         "drilled_depth_m": column("drilled depth"),
         "started": column("started"),
+        "finished": column("finished"),
     }
     missing = [name for name in ("hole_id", "easting", "northing") if wanted[name] is None]
     if missing:
@@ -325,13 +326,143 @@ def read_depth_log(path: Path, sheet: str):
     return table.reset_index(drop=True)
 
 
+def _label(value) -> str:
+    return (
+        " ".join(str(value).split()).casefold() if value is not None and str(value) != "nan" else ""
+    )
+
+
+def _header_labels(raw, end: int, rows: int) -> list[tuple[str, set[str]]]:
+    """Each column's header over ``rows`` rows ending at ``end``: the joined label, and every
+    part a declared text may equal (each row's cell and each line of a bilingual cell).
+
+    A cell merged across columns is read in its first column only, so a blank cell of every
+    row but the last takes the label to its left, as the merge spans it.
+    """
+
+    import pandas as pd
+
+    block = raw.iloc[end - rows + 1 : end + 1]
+    labels = []
+    for column in range(raw.shape[1]):
+        parts, words = [], set()
+        for offset in range(rows):
+            row = block.iloc[offset]
+            value = row.iloc[column]
+            if offset < rows - 1 and pd.isna(value):
+                left = row.iloc[:column].dropna()
+                value = left.iloc[-1] if len(left) else None
+            if value is None or pd.isna(value):
+                continue
+            text = str(value)
+            parts.append(_label(text))
+            words.add(_label(text))
+            words.update(_label(line) for line in text.splitlines() if line.strip())
+        labels.append((" ".join(part for part in parts if part), words))
+    return labels
+
+
+def _matched_columns(labels, columns: dict[str, list[str]]) -> dict[str, int] | None:
+    """The column each canonical name takes: one whose whole header equals a declared text,
+    else one with a part (a header row or a line of it) that does; ``None`` where any name
+    finds none."""
+
+    found = {}
+    for name, texts in columns.items():
+        wanted = [_label(text) for text in texts]
+        index = next(
+            (i for text in wanted for i, (whole, _) in enumerate(labels) if whole == text), None
+        )
+        if index is None:
+            index = next(
+                (i for text in wanted for i, (_, words) in enumerate(labels) if text in words),
+                None,
+            )
+        if index is None:
+            return None
+        found[name] = index
+    return found
+
+
+def read_interval_table(
+    path: Path,
+    sheet: str,
+    *,
+    columns: dict[str, list[str]],
+    header_rows: int = 1,
+    select: dict[str, list[str]] | None = None,
+    factors: dict[str, float] | None = None,
+    keep_undated: bool = False,
+):
+    """A depth-interval table whose columns are named, by their header text, by the caller.
+
+    ``columns`` maps each canonical name to the header texts that name it, ``from_m`` and
+    ``to_m`` among them. Texts are compared with whitespace collapsed and case ignored, against
+    a column's whole header or against one of its parts: a header written over
+    ``header_rows`` rows (with merged cells), or a bilingual cell with one language per line
+    ("Эхэлсэн гүн (м)" over "From"). The header is the first block of rows in which every
+    declared name finds its column; titles and notes above it are skipped.
+
+    ``select`` keeps only rows whose named columns take one of the listed values, so one hole
+    can be read from a sheet that reports several. ``factors`` multiplies the named numeric
+    columns, for a sheet whose column states another unit than its header. A row without both
+    depths is dropped unless ``keep_undated`` (sample tickets of control samples have none),
+    and so is a row whose interval contains every other one, the sheet's closing total.
+    """
+
+    import pandas as pd
+
+    if not {"from_m", "to_m"} <= set(columns):
+        raise ValueError("an interval table declares its from_m and to_m columns")
+    raw = pd.read_excel(path, sheet_name=sheet, header=None)
+    header, found = None, None
+    for end in range(header_rows - 1, min(len(raw), 40)):
+        found = _matched_columns(_header_labels(raw, end, header_rows), columns)
+        if found is not None:
+            header = end
+            break
+    if header is None or found is None:
+        raise ValueError(
+            f"{Path(path).name}:{sheet} has no header naming {sorted(columns)} by the declared "
+            "texts"
+        )
+    body = raw.iloc[header + 1 :]
+    table = pd.DataFrame({name: body.iloc[:, index].to_numpy() for name, index in found.items()})
+    table["source_sheet"] = sheet
+    table["source_row"] = body.index.to_numpy() + 1
+    for name, values in (select or {}).items():
+        if name not in table:
+            raise ValueError(f"{Path(path).name}:{sheet}: select names undeclared column {name}")
+        wanted = {_label(value) for value in values}
+        table = table[table[name].map(_label).isin(wanted)]
+    table = table.assign(
+        from_m=pd.to_numeric(table.from_m, errors="coerce"),
+        to_m=pd.to_numeric(table.to_m, errors="coerce"),
+    )
+    for name, factor in (factors or {}).items():
+        table[name] = pd.to_numeric(table[name], errors="coerce") * float(factor)
+    dated = table.from_m.notna() & table.to_m.notna() & (table.to_m > table.from_m)
+    declared = [name for name in columns if name not in ("from_m", "to_m")]
+    filled = table[declared].notna().any(axis=1) if declared else dated
+    table = table[dated | (keep_undated & filled & table.from_m.isna() & table.to_m.isna())]
+    intervals = table[table.from_m.notna()]
+    if len(intervals) > 1:
+        whole = (intervals.from_m <= intervals.from_m.min()) & (
+            intervals.to_m >= intervals.to_m.max()
+        )
+        if whole.sum() < len(intervals):
+            table = table.drop(index=intervals.index[whole])
+    return table.reset_index(drop=True)
+
+
 def sample_depth(sample_id) -> float | None:
     """Downhole depth written at the end of a core sample ID, e.g. ``NU26-ZHDH2601-295.5``.
 
     Core pXRF exports carry depth only inside the ID. The last number after the final hyphen is
     the depth; an ID without one gives ``None`` rather than a guessed depth. A repeat shot is
     written with its count after the depth (``NU26-DTDH2605-181.4-1``), so a short whole number
-    following a decimal depth is that count, not the depth.
+    following a decimal depth is that count, not the depth. A depth may carry its unit
+    (``NU26-ZHDH2601-295m``).
     """
 
     if sample_id is None:
@@ -340,7 +471,7 @@ def sample_depth(sample_id) -> float | None:
     repeat = re.search(r"-(\d+\.\d+)-\d{1,2}\s*$", text)
     if repeat:
         return float(repeat.group(1))
-    match = re.search(r"-(\d+(?:\.\d+)?)\s*$", text)
+    match = re.search(r"-(\d+(?:\.\d+)?)\s*m?\s*$", text)
     return float(match.group(1)) if match else None
 
 
