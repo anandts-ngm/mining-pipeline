@@ -16,6 +16,7 @@ import pytest
 
 from mining_pipeline.core.drilling import core_pxrf
 from mining_pipeline.core.drilling.register_readers import read_interval_table, sample_depth
+from tests.helpers.browser import before_first_draw, browser_result, require_browser
 
 ELEMENTS = ("Cu", "Fe")
 
@@ -474,6 +475,14 @@ def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
     keys = {channel["key"] for channel in drawn["point_logs"]}
     assert {"pxrf_vanta_801119_cu", "pxrf_bruker_cu"} <= keys
     assert drawn["logs"][0]["key"] == "logged_lithology"
+    # The base scene has no licence boundary, terrain or model: the page still starts and draws.
+    browser = require_browser("starting the drill-log page on the database's base scene")
+    started = (
+        "const out=document.createElement('pre');out.id='started';"
+        "out.textContent=JSON.stringify({holes:S.drillholes.length});document.body.append(out);"
+    )
+    page = before_first_draw(scene.read_text(encoding="utf-8"), started)
+    assert browser_result(browser, root, page, "started") == {"holes": 2}
 
 
 def test_the_database_binds_every_file_its_specification_names(field_files):

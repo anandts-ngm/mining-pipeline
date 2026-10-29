@@ -285,7 +285,7 @@ function onGround(pts,lift){const d=densify(pts),arr=[];
  d.forEach(p=>arr.push(p[0],p[1],GZ(p[0],p[1])+lift));
  return {vb:positionBuffer(arr),count:d.length};}
 const LIFT=Math.max(4,span/700);
-const lines=[];S.boundary.forEach(ring=>{lines.push(onGround(ring,LIFT*0.5));});
+const lines=[];(S.boundary||[]).forEach(ring=>{lines.push(onGround(ring,LIFT*0.5));});
 // Delivered interpretation outlines (a digitised anomaly map, mapped bodies) sit just above the ground image.
 // Outlines are ribbons, not lines: WebGL caps line width at one pixel on most platforms, and a
 // one-pixel trace over a coloured drape - or under a body drawn at its true elevation - is
