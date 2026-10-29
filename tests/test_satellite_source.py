@@ -386,3 +386,21 @@ def test_the_stage_reads_the_folder_records_it_and_binds_its_files(tmp_path):
     ]
     dropped = drill_targeting._with_overrides(spec, {"targets.sources.satellite": None})
     assert drill_targeting.satellite_evidence(dataclasses.replace(ctx, spec=dropped)) is None
+    # A base that declares the block null leaves the source out; a variant can still add it,
+    # and the run binds the files that variant reads.
+    base = {
+        **spec,
+        "targets": {"sources": {"satellite": None}},
+        "sensitivity": {
+            "variants": [
+                {"name": "with_satellite", "overrides": {"targets.sources.satellite": block}}
+            ]
+        },
+    }
+    added = drill_targeting._with_overrides(base, {"targets.sources.satellite": block})
+    assert drill_targeting.satellite_evidence(dataclasses.replace(ctx, spec=base)) is None
+    assert drill_targeting.satellite_evidence(dataclasses.replace(ctx, spec=added)) is not None
+    assert drill_targeting.satellite_source_paths(base, lambda value: tmp_path / value) == [
+        folder / "Mineral_Systems.json",
+        folder / "systems" / "porphyry.tif",
+    ]
