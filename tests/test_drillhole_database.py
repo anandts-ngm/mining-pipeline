@@ -287,6 +287,37 @@ def test_a_compiled_vanta_sheet_reads_every_date_whatever_form_it_takes(tmp_path
     ]
 
 
+def test_a_log_not_kept_is_read_from_the_sampling_sheet_that_copies_it(tmp_path):
+    from mining_pipeline.core.drilling.hole_evidence import recent_log
+
+    rows = [
+        ["Sampling intervals", None, None, None, None],
+        ["From (m)", "To (m)", "Type", "Lith", "Geology (Log Rev C)"],
+        [0.0, 2.0, "CORE", "GD", "Oxidised GD"],
+        [2.0, 4.0, "CORE", "GD", "Oxidised GD "],
+        [2.0, 4.0, "DUP", "GD", "Oxidised GD"],
+        [4.0, 5.0, "CORE", "SK", "Magnetite skarn"],
+        [5.0, 7.0, "CORE", "GD", "Oxidised GD"],
+        [None, None, "BLANK", None, None],
+    ]
+    pd.DataFrame(rows).to_excel(tmp_path / "sampling.xlsx", header=False, index=False)
+    recent = {
+        "geology_log": {
+            "path": "sampling.xlsx",
+            "sheet": "Sheet1",
+            "text_columns": ["Lith", "Geology (Log Rev C)"],
+            "select": {"Type": ["CORE"]},
+            "merge_repeats": True,
+        }
+    }
+    log = recent_log(recent, lambda value: tmp_path / value)
+    # The duplicate is left out, the two touching samples of one unit are one interval, and the
+    # granodiorite below the skarn is a unit of its own.
+    assert log[["from_m", "to_m"]].to_numpy().tolist() == [[0, 4], [4, 5], [5, 7]]
+    assert log.text.tolist() == ["GD Oxidised GD", "SK Magnetite skarn", "GD Oxidised GD"]
+    assert log.merged_rows.tolist() == [2, 1, 1]
+
+
 def test_a_depth_written_with_its_unit_is_read():
     assert sample_depth("NU26-ZHDH2601-295m") == 295.0
     assert sample_depth("NU26-ZHDH2601-295.5") == 295.5

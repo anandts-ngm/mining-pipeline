@@ -196,6 +196,7 @@ _NATIVE_SPEC_KEYS["drilling.package"] = _NATIVE_SPEC_KEYS["drilling.calculate"]
 _NATIVE_SPEC_KEYS["drilling.database"] = frozenset(
     {
         "project",
+        "rock_classes",
         "epsg",
         "geographic_epsg",
         "terrain",

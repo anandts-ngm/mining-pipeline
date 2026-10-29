@@ -49,6 +49,9 @@ def execute(spec_path: Path, output: Path, *, prefix: str) -> dict[str, Any]:
         "converted_elements": core["converted_elements"],
         "converted_readings": core["converted_readings"],
         "duplicate_copies": summary["duplicates"]["copies"],
+        "rock_class_test": (
+            None if summary["rock_classes"] is None else summary["rock_classes"]["held_out_test"]
+        ),
         "notes": summary["notes"],
         "qualification": "A record of the 2026 holes as drilled, logged, sampled and read, each "
         "value with its source file; collars and traces carry their stated basis, core pXRF "

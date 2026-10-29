@@ -36,6 +36,56 @@
     "maximum_hole_spread": 1.5,
     "basis": "Vanta 801119 (GeoChem(3), three beams) read most of the core, so its scale is the reference until laboratory assays of the core return. Vanta 804716 (GeoChem(2) - Full (Au), two beams) is another unit in another calibration; it read DTDH2606 20.4-99.4 m beside 801119, DTDH2601 1.0-19.4 m and ZHDH2602 every 30 m, and fills core 801119 did not read before the Bruker does. Readings pair where both instruments wrote the same depth (to 0.05 m). A conversion needs 10 pairs whose ranks agree (Spearman at least 0.5), that are proportional (log-log slope within a factor 1.5 of 1) and whose ratio scatters by at most a factor of 2 (log10 sd 0.3): two instruments read different spots of the same piece of core, so the scatter is mostly the core's own and is carried with every converted reading rather than required to be small. Otherwise the element stays on its own instrument. One factor for every hole assumes one calibration: each hole with at least 5 pairs gives its own factor, and where those differ by more than a factor 1.5 (the slope tolerance) the pooled factor is not used and each hole is converted only by its own pairs. The Bruker's Cu factor is about 1.5 in DTDH2601 (5 pairs) but 3.4-3.8 in DTDH2602 and ZHDH2601, and the Bruker files carry three different clock settings, so its units or sessions differ."
   },
+  "rock_classes": {
+    "classes": {
+      "granitoid": [
+        "GD",
+        "GR",
+        "GDBX"
+      ],
+      "skarn": [
+        "SK"
+      ]
+    },
+    "labels": {
+      "DTDH2601": {
+        "table": "geology",
+        "column": "Code"
+      },
+      "DTDH2602": {
+        "table": "geology",
+        "column": "Lith"
+      },
+      "DTDH2603": {
+        "table": "geology",
+        "column": "Code"
+      },
+      "DTDH2606": {
+        "table": "geology",
+        "column": "Code"
+      },
+      "ZHDH2601": {
+        "table": "sampling",
+        "column": "lith"
+      }
+    },
+    "elements": [
+      "Si",
+      "Al",
+      "K",
+      "Ca",
+      "Fe",
+      "Mn",
+      "Rb",
+      "Sr",
+      "Zr",
+      "Y",
+      "Ba"
+    ],
+    "composite_length_m": 2.0,
+    "minimum_composites": 10,
+    "basis": "Owner, 29 October 2026: a rock log from core chemistry for the holes nobody logged. Tested on 29 October 2026 by leaving each logged hole out in turn: the chemistry tells skarn from granodiorite and granite in a hole it never saw (granitoid 98 %, skarn 77-82 % of composites), but it does not tell diorite and microdiorite dykes, rhyolite, andesite or the DTDH2602 sandstone from granodiorite, so those codes train nothing and what they are called is reported. GDBX is brecciated granodiorite, a texture rather than a chemistry. The elements are the rock-forming ones Vanta 801119 detects in nearly every reading and that Vanta 804716 converts to its scale; Ti and Th, which 804716 does not convert, add nothing in the test. ZHDH2601's geology log names no codes, so its sampling sheet's codes, copied from that log, label it."
+  },
   "holes": [
     {
       "hole_id": "ZHDH2601",
@@ -374,6 +424,21 @@
       "notes": [
         "No tabular geology log is held: the logs are PDFs only (Rev C, combined Rev 5/9/10); the sampling register carries each interval's 'Lith' and 'Geology (Log Rev C)'."
       ],
+      "geology_log": {
+        "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2602/06. Sampling & Dispatch/Drill Sample Register/DTDH2602_Sampling_Intervals (2026-10-29).xlsx",
+        "sheet": "Sampling intervals",
+        "text_columns": [
+          "Lith",
+          "Geology (Log Rev C)"
+        ],
+        "select": {
+          "Type": [
+            "CORE"
+          ]
+        },
+        "merge_repeats": true,
+        "basis": "DTDH2602's geological log is held only as drawn PDFs (Rev C, Rev 10) and five handwritten scans; its sampling sheet copies Log Rev C onto every core sample (column 'Geology (Log Rev C)' with the code in 'Lith'), and its 305 core samples tile 0-305.4 m, so the log is read from them: field duplicates left out, touching samples of one unit joined. Its boundaries are sample boundaries, which the sheet breaks at the log's contacts ('Interval break reason')."
+      },
       "geotechnical": [
         {
           "name": "core runs (technical data)",
@@ -1272,6 +1337,15 @@
       "notes": [
         "No geology log and no sampling plan are held."
       ],
+      "geology_log": {
+        "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/02. Processing & QA-QC/2026/Zuun/DTDH2606/03. Geological Logging QA-QC/DTDH2606_Geological_Log_Transcribed (2026-10-29).xlsx",
+        "sheet": "Interval log",
+        "text_columns": [
+          "Lithology",
+          "Description (transcribed from the field log)"
+        ],
+        "basis": "DTDH2606's log exists only as three handwritten summary-log sheets (scanned 27 October 2026, filed beside the field data). Transcribed on 29 October 2026 at the owner's request as an interim record (depths, codes, structure angles, descriptions; not the intensity bars), to be replaced by the team's typed log when it appears."
+      },
       "geotechnical": [
         {
           "name": "core runs (technical data)",

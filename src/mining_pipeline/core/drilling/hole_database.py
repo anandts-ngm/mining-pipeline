@@ -4,7 +4,9 @@ A database specification lists each hole in the form a drill calculation declare
 holes (``holes.recent`` of a ``drilling.calculate`` specification: collar sheet, length, logs
 and core pXRF), so both read a hole through the same functions, and adds the tables a database
 keeps beside them: geotechnical intervals, sampling intervals and shift reports. Nothing here
-ranks or interprets; every value keeps its source file, sheet and row.
+ranks; every value keeps its source file, sheet and row. The one interpretation, where it is
+declared, is the rock class read from core chemistry
+(:mod:`~mining_pipeline.core.drilling.rock_classes`), kept apart from the logs.
 
 Collars stand where the collar sheet puts them. Where the sheet gives no elevation the collar
 takes the declared terrain's, and says so; every collar also records the terrain's elevation
@@ -32,6 +34,7 @@ from mining_pipeline.core.drilling.hole_evidence import (
     recent_log,
     recent_position,
 )
+from mining_pipeline.core.drilling.rock_classes import RockClasses, RockClassSpec, classify
 from mining_pipeline.core.drilling.trajectories import desurvey
 
 __all__ = [
@@ -157,9 +160,19 @@ class DatabaseSpec(_Contract):
     composite_length_m: float = Field(gt=0)
     minimum_coverage: float = Field(gt=0, le=1)
     core_pxrf_scale: ScaleSpec | None = None
+    rock_classes: RockClassSpec | None = None
     scene_elements: list[str] = Field(min_length=1)
     holes: list[dict[str, Any]] = Field(min_length=1)
     unlocated_holes: list[UnlocatedHole] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def labelled_holes_listed(self) -> Self:
+        if self.rock_classes is not None:
+            listed = {str(hole.get("hole_id")) for hole in self.holes}
+            unknown = sorted(set(self.rock_classes.labels) - listed)
+            if unknown:
+                raise ValueError(f"rock classes label unlisted hole(s) {unknown}")
+        return self
 
     def hole_tables(self, hole: dict[str, Any]) -> HoleTables:
         return HoleTables.model_validate({k: v for k, v in hole.items() if k in _TABLE_KEYS})
@@ -220,6 +233,7 @@ class HoleDatabase:
     geographic_epsg: int = 4326
     #: Each hole's widest declared core pXRF reading spacing.
     spacing: dict[str, float] = field(default_factory=dict)
+    rock_classes: RockClasses | None = None
 
 
 def read_database(
@@ -339,11 +353,13 @@ def read_database(
         for hole in declarations
         if hole.get("core_pxrf")
     }
+    geology_table = _concat(geology)
+    sampling = _concat(tables["sampling"])
     return HoleDatabase(
         collars=collars,
-        geology=_concat(geology),
+        geology=geology_table,
         geotechnical=_concat(tables["geotechnical"]),
-        sampling=_concat(tables["sampling"]),
+        sampling=sampling,
         shift_reports=shift,
         core_pxrf=core,
         composites=pxrf_composites(core, spacing, plan),
@@ -363,6 +379,11 @@ def read_database(
         epsg=plan.epsg,
         geographic_epsg=plan.geographic_epsg,
         spacing=spacing,
+        rock_classes=(
+            None
+            if plan.rock_classes is None
+            else classify(core.series, geology_table, sampling, plan.rock_classes)
+        ),
     )
 
 

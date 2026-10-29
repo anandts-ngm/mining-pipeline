@@ -1,0 +1,223 @@
+"""Rock classes read from core chemistry, learnt from logged holes and tested on unseen ones."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.core.drilling.rock_classes import RockClassSpec, classify
+
+ELEMENTS = ["Si", "K", "Ca", "Fe", "Rb"]
+# Typical ppm of each element in each rock: skarn is rich in Ca and Fe and poor in K and Rb.
+ROCKS = {
+    "GD": {"Si": 300_000, "K": 25_000, "Ca": 15_000, "Fe": 20_000, "Rb": 120},
+    "SK": {"Si": 180_000, "K": 4_000, "Ca": 90_000, "Fe": 60_000, "Rb": 15},
+    "RHY": {"Si": 350_000, "K": 35_000, "Ca": 5_000, "Fe": 8_000, "Rb": 200},
+}
+
+
+def _spec(**changes) -> RockClassSpec:
+    values = {
+        "classes": {"granitoid": ["GD", "GR"], "skarn": ["SK"]},
+        "labels": {
+            "H1": {"table": "geology", "column": "Code"},
+            "H2": {"table": "geology", "column": "Code"},
+            "H3": {"table": "sampling", "column": "lith"},
+        },
+        "elements": ELEMENTS,
+        "composite_length_m": 2.0,
+        "minimum_composites": 3,
+        "basis": "synthetic",
+        **changes,
+    }
+    return RockClassSpec.model_validate(values)
+
+
+def _series(rng, layout) -> pd.DataFrame:
+    """Readings every 0.5 m of each hole, each rock's chemistry scattered by 15 %."""
+
+    rows = []
+    for hole, units in layout.items():
+        for start, end, rock in units:
+            for depth in np.arange(start, end, 0.5):
+                reading = f"{hole}-{depth:g}"
+                for element in ELEMENTS:
+                    rows.append(
+                        {
+                            "hole_id": hole,
+                            "reading_id": reading,
+                            "instrument": "Vanta",
+                            "depth_m": depth,
+                            "element": element,
+                            "value_ppm": ROCKS[rock][element] * rng.lognormal(0.0, 0.15),
+                            "censored": False,
+                            "detection_limit_ppm": np.nan,
+                            "converted": False,
+                        }
+                    )
+    return pd.DataFrame(rows)
+
+
+LAYOUT = {
+    "H1": [(0, 30, "GD"), (30, 50, "SK"), (50, 80, "GD")],
+    "H2": [(0, 20, "SK"), (20, 60, "GD")],
+    "H3": [(0, 40, "GD"), (40, 56, "SK"), (56, 70, "RHY")],
+    "H4": [(0, 24, "GD"), (24, 40, "SK")],
+}
+
+
+def _logs():
+    geology = pd.DataFrame(
+        [
+            ("H1", 0.0, 30.0, "Gd"),
+            ("H1", 30.0, 50.0, "Sk"),
+            ("H1", 50.0, 80.0, "GD"),
+            ("H2", 0.0, 20.5, "SK"),
+            ("H2", 20.5, 60.0, "GD"),
+        ],
+        columns=["hole_id", "from_m", "to_m", "Code"],
+    )
+    # H3's codes come from its sampling sheet, whose field duplicate repeats its sample.
+    sampling = pd.DataFrame(
+        [("H3", float(a), float(a + 2), "GD") for a in range(0, 40, 2)]
+        + [("H3", 10.0, 12.0, "GD")]
+        + [("H3", float(a), float(a + 2), "SK") for a in range(40, 56, 2)]
+        + [("H3", float(a), float(a + 2), "RHY") for a in range(56, 70, 2)]
+        + [("H3", np.nan, np.nan, "")],
+        columns=["hole_id", "from_m", "to_m", "lith"],
+    )
+    return geology, sampling
+
+
+def test_each_logged_hole_is_classified_by_what_the_other_logged_holes_taught():
+    rng = np.random.default_rng(3)
+    geology, sampling = _logs()
+    rock = classify(_series(rng, LAYOUT), geology, sampling, _spec())
+    table = rock.composites
+    assert set(table.hole_id) == {"H1", "H2", "H3", "H4"}
+    probabilities = table[["p_granitoid", "p_skarn"]].to_numpy()
+    assert probabilities.sum(axis=1) == pytest.approx(1.0)
+    one = table[(table.hole_id == "H1") & (table.from_m == 30.0)].iloc[0]
+    assert (one.logged_code, one.logged_class, one.rock_class) == ("SK", "skarn", "skarn")
+    assert bool(one.held_out) and one.learnt_from == "H2, H3"
+    # H2's contact is logged at 20.5 m: three quarters of the 20-22 m composite is granodiorite.
+    contact = table[(table.hole_id == "H2") & (table.from_m == 20.0)].iloc[0]
+    assert contact.logged_code == "GD"
+    unlogged = table[table.hole_id == "H4"]
+    assert not unlogged.held_out.any() and set(unlogged.learnt_from) == {"H1, H2, H3"}
+    assert (unlogged[unlogged.to_m <= 24].rock_class == "granitoid").all()
+    assert (unlogged[unlogged.from_m >= 24].rock_class == "skarn").all()
+    test = rock.summary["held_out_test"]
+    assert test["recall"] == {"granitoid": 1.0, "skarn": 1.0}
+    assert set(test["accuracy_by_hole"]) == {"H1", "H2", "H3"}
+    assert rock.summary["training_composites"]["H3"] == {"granitoid": 20, "skarn": 8}
+    # The rhyolite was never learnt; it is still named one of the known classes, and said so.
+    untrained = rock.untrained.set_index("logged_code")
+    assert untrained.loc["RHY", "composites"] == 7
+    assert untrained.loc["RHY", ["called_granitoid", "called_skarn"]].sum() == 7
+    assert set(rock.validation.columns) == {"hole_id", "logged_class", "rock_class", "composites"}
+
+
+def test_a_hole_whose_class_nobody_else_logged_cannot_be_held_out():
+    rng = np.random.default_rng(4)
+    layout = {
+        "H1": [(0, 30, "GD"), (30, 50, "SK")],
+        "H2": [(0, 40, "GD")],
+        "H3": [(0, 40, "GD")],
+    }
+    geology = pd.DataFrame(
+        [("H1", 0.0, 30.0, "GD"), ("H1", 30.0, 50.0, "SK"), ("H2", 0.0, 40.0, "GD")],
+        columns=["hole_id", "from_m", "to_m", "Code"],
+    )
+    sampling = pd.DataFrame(
+        [("H3", 0.0, 40.0, "GD")], columns=["hole_id", "from_m", "to_m", "lith"]
+    )
+    rock = classify(_series(rng, layout), geology, sampling, _spec())
+    by_hole = rock.composites.groupby("hole_id").held_out.all()
+    assert not by_hole["H1"] and by_hole["H2"] and by_hole["H3"]
+    assert rock.summary["held_out_test"]["recall"]["skarn"] is None
+
+
+def test_a_composite_needs_every_element_and_a_reading_below_detection_counts_at_half_its_limit():
+    rng = np.random.default_rng(5)
+    series = _series(rng, {"H1": [(0, 30, "GD"), (30, 50, "SK")], "H2": [(0, 20, "SK")]})
+    rb = (series.hole_id == "H1") & (series.element == "Rb") & (series.depth_m < 2.0)
+    series.loc[rb, ["value_ppm", "censored", "detection_limit_ppm"]] = [np.nan, True, 40.0]
+    series = series[~((series.hole_id == "H2") & (series.element == "K") & (series.depth_m < 2))]
+    geology = pd.DataFrame(
+        [("H1", 0.0, 30.0, "GD"), ("H1", 30.0, 50.0, "SK"), ("H2", 0.0, 20.0, "SK")],
+        columns=["hole_id", "from_m", "to_m", "Code"],
+    )
+    spec = _spec(labels={"H1": {"table": "geology", "column": "Code"}})
+    rock = classify(series, geology, pd.DataFrame(), spec)
+    first = rock.composites[(rock.composites.hole_id == "H1") & (rock.composites.from_m == 0)]
+    assert first.iloc[0].Rb_ppm == pytest.approx(20.0)
+    assert not ((rock.composites.hole_id == "H2") & (rock.composites.from_m == 0)).any()
+
+
+def test_a_code_belongs_to_one_class_and_labels_name_listed_holes():
+    from mining_pipeline.core.drilling.hole_database import DatabaseSpec
+
+    with pytest.raises(ValueError, match="one rock class only"):
+        _spec(classes={"granitoid": ["GD"], "skarn": ["SK", "gd"]})
+    with pytest.raises(ValueError, match="unlisted hole"):
+        DatabaseSpec.model_validate(
+            {
+                "project": "T",
+                "epsg": 32649,
+                "terrain": "t.tif",
+                "terrain_basis": "x",
+                "collar_basis": "x",
+                "composite_length_m": 2.0,
+                "minimum_coverage": 0.5,
+                "scene_elements": ["Cu"],
+                "holes": [{"hole_id": "H1"}],
+                "rock_classes": _spec().model_dump(),
+            }
+        )
+
+
+def test_the_log_scene_draws_the_chemistry_class_beside_the_logged_lithology():
+    from mining_pipeline.engine.workflows.drill_logs import LogSpecification
+    from mining_pipeline.products.drill_database import log_specification
+
+    rng = np.random.default_rng(6)
+    geology, sampling = _logs()
+    rock = classify(_series(rng, LAYOUT), geology, sampling, _spec())
+    collars = pd.DataFrame(
+        [
+            {
+                "hole_id": hole,
+                "easting": 600_000.0 + 100 * index,
+                "northing": 5_450_000.0,
+                "elevation_m": 900.0,
+                "length_m": 80.0,
+                "azimuth_deg": 90.0,
+                "dip_deg": 60.0,
+                "position_basis": "synthetic",
+                "elevation_basis": "synthetic",
+                "trace_basis": "synthetic",
+            }
+            for index, hole in enumerate(LAYOUT)
+        ]
+    )
+    database = SimpleNamespace(
+        collars=collars,
+        geology=geology.assign(label=geology.Code, text=geology.Code, source_file="log.xlsx"),
+        composites={},
+        core_pxrf=SimpleNamespace(
+            readings=pd.DataFrame(columns=["hole_id", "element", "instrument"]), reference=None
+        ),
+        rock_classes=rock,
+        epsg=32649,
+    )
+    spec = log_specification(database, scene_elements=["Cu"])
+    LogSpecification.model_validate(spec)
+    by_hole = {log["hole_id"]: log["channels"] for log in spec["logs"]}
+    assert [channel["key"] for channel in by_hole["H1"]] == ["logged_lithology", "pxrf_rock_class"]
+    assert [channel["key"] for channel in by_hole["H4"]] == ["pxrf_rock_class"]
+    interval = by_hole["H4"][0]["intervals"][0]
+    assert interval["value"] == "granitoid" and "learnt from every logged hole" in interval["notes"]

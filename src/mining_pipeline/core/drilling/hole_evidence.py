@@ -933,18 +933,37 @@ def recent_position(recent: dict[str, Any], resolve: Callable[[Any], Path]):
 
 def recent_log(recent: dict[str, Any], resolve: Callable[[Any], Path]) -> pd.DataFrame:
     """A recent hole's declared geology log, every column kept, with its ``text``: the
-    declared ``text_columns`` joined."""
+    declared ``text_columns`` joined.
+
+    A hole whose log was not kept can be read from the sheet that copies it, the sampling sheet,
+    whose core samples carry the log's code and description. ``select`` keeps the rows whose
+    named columns hold one of the listed values (the core samples, not the field duplicates that
+    repeat their depths), and ``merge_repeats`` joins touching rows of the same text into one
+    interval, so the samples of one logged unit read as that unit.
+    """
 
     from mining_pipeline.core.drilling.register_readers import read_depth_log
 
     log = recent["geology_log"]
     table = read_depth_log(resolve(log["path"]), log["sheet"])
-    return table.assign(
+    for column, values in log.get("select", {}).items():
+        kept = table[column].astype("string").str.strip().isin([str(value) for value in values])
+        table = table[kept.fillna(False).to_numpy(bool)]
+    table = table.assign(
         text=[
-            " ".join(str(row[name]) for name in log["text_columns"] if pd.notna(row[name]))
+            " ".join(str(row[name]).strip() for name in log["text_columns"] if pd.notna(row[name]))
             for row in table.to_dict("records")
         ]
     )
+    if log.get("merge_repeats"):
+        table = table.sort_values("from_m", kind="stable", ignore_index=True)
+        touching = np.isclose(table.from_m, table.to_m.shift(), rtol=0.0, atol=1e-6)
+        starts = (table.text != table.text.shift()).to_numpy() | ~touching
+        groups = table.groupby(np.cumsum(starts), sort=False)
+        table = groups.head(1).assign(
+            to_m=groups.to_m.max().to_numpy(), merged_rows=groups.size().to_numpy()
+        )
+    return table.reset_index(drop=True)
 
 
 def core_pxrf_analyses(core: CorePXRF, recents: Sequence[dict[str, Any]]) -> list[dict]:

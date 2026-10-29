@@ -7,8 +7,10 @@ are written as read; nothing here converts or composites.
 
 The drill-log specification is the form ``drilling.log-scene`` takes: each hole with its
 straight survey, its logged lithology, its core pXRF as point channels per instrument and its
-reference-scale composites as interval channels. The base scene beside it holds the holes'
-coordinate frame only, so the log scene can be drawn without any model.
+reference-scale composites as interval channels, and, where the database classifies them, the
+rock class read from core chemistry as an interval channel of its own, never in place of the
+logged lithology. The base scene beside it holds the holes' coordinate frame only, so the log
+scene can be drawn without any model.
 """
 
 from __future__ import annotations
@@ -167,6 +169,11 @@ def write_database(
         "pXRF_Composites": composites,
         "Sources": database.sources,
     }
+    rock = database.rock_classes
+    if rock is not None:
+        tables["pXRF_Rock_Classes"] = rock.composites
+        tables["pXRF_Rock_Class_Test"] = rock.validation
+        tables["pXRF_Rock_Class_Untrained_Codes"] = rock.untrained
     for name, frame in tables.items():
         frame.to_csv(csv / f"{name}.csv", index=False)
     surveys = pd.DataFrame(
@@ -235,6 +242,9 @@ def write_database(
         ).add_suffix("_ppm")
         wide = wide.reset_index()
         _layer(wide, _segments(wide, collars), package, "pxrf_composites", epsg, mode)
+    if rock is not None and len(rock.composites):
+        classes = rock.composites
+        _layer(classes, _segments(classes, collars), package, "pxrf_rock_classes", epsg, mode)
     for name in ("pXRF_Instrument_Relation", "pXRF_Sources", "Sources", "Unlocated_Holes"):
         if len(tables[name]):
             _table(tables[name], package, name.casefold())
@@ -394,6 +404,7 @@ def _summary(database, *, project: str) -> dict[str, Any]:
             ),
         },
         "notes": database.notes,
+        "rock_classes": None if database.rock_classes is None else database.rock_classes.summary,
     }
 
 
@@ -431,6 +442,7 @@ def log_specification(database, *, scene_elements: list[str]) -> dict[str, Any]:
             }
         )
         channels = _geology_channel(database.geology, hole)
+        channels += _rock_class_channel(database.rock_classes, hole)
         channels += _composite_channels(
             database.composites,
             core.reference,
@@ -476,6 +488,41 @@ def _geology_channel(geology: pd.DataFrame, hole: str) -> list[dict[str, Any]]:
                 for row in rows.assign(label=rows.get("label", rows.text)).to_dict("records")
                 if float(row["to_m"]) > float(row["from_m"])
             ],
+        }
+    ]
+
+
+def _rock_class_channel(rock, hole: str) -> list[dict[str, Any]]:
+    if rock is None:
+        return []
+    rows = rock.composites[rock.composites.hole_id == hole]
+    if rows.empty:
+        return []
+    classes = list(rock.summary["classes"])
+    intervals = []
+    for row in rows.to_dict("records"):
+        chances = ", ".join(f"{name} {row[f'p_{name}']:.2f}" for name in classes)
+        test = (
+            "held out: learnt from the other logged holes only"
+            if row["held_out"]
+            else "learnt from every logged hole"
+        )
+        intervals.append(
+            {
+                "from_m": float(row["from_m"]),
+                "to_m": float(row["to_m"]),
+                "value": str(row["rock_class"]),
+                "source": "core pXRF chemistry",
+                "notes": f"probability {chances}; {test} ({row['learnt_from']}); "
+                f"logged {row['logged_code'] or 'not logged'}",
+            }
+        )
+    return [
+        {
+            "key": "pxrf_rock_class",
+            "label": "Rock class read from core pXRF chemistry (not a log)",
+            "type": "categorical",
+            "intervals": intervals,
         }
     ]
 

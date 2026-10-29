@@ -1,0 +1,318 @@
+"""Rock classes read from core pXRF chemistry, learnt from the holes a geologist logged.
+
+A logged hole says which rock its core is and its pXRF says what that rock's chemistry is, so a
+classifier learnt from the logged holes reads a rock class from the chemistry of any hole read
+on the same scale, logged or not. The result interprets chemistry; it is never a geologist's
+log, and it is reported with how well it named the rock of each logged hole it was not learnt
+from.
+
+The chemistry of a stretch of core is a composite of the reference-scale series over a fixed
+length: per declared element the geometric mean of its readings there, a reading below detection
+taken at half its limit. Rock-forming elements share one whole with the light elements the
+instrument does not read, so only their ratios carry information: the classifier reads the
+logarithm of each element's ratio to the first declared element. It is linear discriminant
+analysis, each class a normal distribution with its own mean and the covariance pooled over
+the classes, the prior of a class its share of the composites it was learnt from.
+
+A composite of a logged hole takes the logged code that covers more than half of it; a code no
+class names (a dyke or a rock logged in one hole only) trains nothing, and what the classifier
+calls those composites is reported, because a rock it never learnt is still given one of the
+classes it knows. Each logged hole is classified by a classifier learnt from the other logged
+holes only, so its comparison with its own log is a test on unseen core; a hole nobody logged is
+classified by the classifier learnt from every logged hole.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any, Literal, Self
+
+import numpy as np
+import pandas as pd
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+__all__ = ["LabelSource", "RockClassSpec", "RockClasses", "classify"]
+
+
+class _Contract(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class LabelSource(_Contract):
+    """Where a logged hole's rock codes are read: a column of its geology or sampling table."""
+
+    table: Literal["geology", "sampling"]
+    column: str = Field(min_length=1)
+
+
+class RockClassSpec(_Contract):
+    """``rock_classes`` of a database specification.
+
+    ``classes`` names each class with the logged codes it takes; ``labels`` names, per logged
+    hole, the table and column its codes are read from. ``elements`` are read on the reference
+    scale, the first the one every other is taken as a ratio to. A classifier is learnt only
+    where every class has at least ``minimum_composites`` composites.
+    """
+
+    classes: dict[str, list[str]]
+    labels: dict[str, LabelSource] = Field(min_length=1)
+    elements: list[str] = Field(min_length=3)
+    composite_length_m: float = Field(gt=0)
+    minimum_composites: int = Field(ge=2)
+    basis: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def distinct(self) -> Self:
+        if len(self.classes) < 2 or any(not codes for codes in self.classes.values()):
+            raise ValueError("rock classes need at least two classes, each with its codes")
+        codes = [_code(code) for codes in self.classes.values() for code in codes]
+        if len(set(codes)) != len(codes):
+            raise ValueError("a logged code belongs to one rock class only")
+        if len(set(self.elements)) != len(self.elements):
+            raise ValueError("an element is declared once")
+        return self
+
+    def class_of(self, code: str) -> str:
+        return next((name for name, codes in self.classes.items() if code in map(_code, codes)), "")
+
+
+@dataclass
+class RockClasses:
+    """The classified composites, the test on each logged hole and what untrained codes became."""
+
+    composites: pd.DataFrame
+    validation: pd.DataFrame
+    untrained: pd.DataFrame
+    summary: dict[str, Any] = field(default_factory=dict)
+
+
+def _code(value) -> str:
+    return str(value).strip().upper()
+
+
+def chemistry_composites(series: pd.DataFrame, spec: RockClassSpec) -> pd.DataFrame:
+    """Per hole, the geometric mean of each element's readings in each fixed-length stretch.
+
+    Only a stretch where every declared element was read is kept.
+    """
+
+    rows = series[series.element.isin(spec.elements)].copy()
+    censored = rows.censored.astype(bool).to_numpy()
+    value = np.where(
+        censored, rows.detection_limit_ppm.to_numpy(float) / 2, rows.value_ppm.to_numpy(float)
+    )
+    rows = rows.assign(log_ppm=np.log10(np.where(value > 0, value, np.nan)))
+    rows = rows[np.isfinite(rows.log_ppm)]
+    if "converted" not in rows:
+        rows["converted"] = False
+    length = spec.composite_length_m
+    rows["bin"] = np.floor(rows.depth_m.to_numpy(float) / length).astype(int)
+    keys = ["hole_id", "bin"]
+    chemistry = rows.pivot_table(index=keys, columns="element", values="log_ppm", aggfunc="mean")
+    chemistry = chemistry.reindex(columns=spec.elements).dropna()
+    grouped = rows.groupby(keys)
+    extra = pd.DataFrame(
+        {
+            "readings": grouped.reading_id.nunique(),
+            "instruments": grouped.instrument.agg(lambda s: "; ".join(sorted(set(map(str, s))))),
+            "converted_share": grouped.converted.agg(lambda s: float(np.mean(s.astype(bool)))),
+        }
+    )
+    table = (10**chemistry).add_suffix("_ppm").join(extra).reset_index()
+    table.insert(1, "from_m", table.pop("bin") * length)
+    table.insert(2, "to_m", table.from_m + length)
+    return table.sort_values(["hole_id", "from_m"], ignore_index=True)
+
+
+def logged_codes(
+    geology: pd.DataFrame, sampling: pd.DataFrame, spec: RockClassSpec
+) -> pd.DataFrame:
+    """Each labelled hole's logged intervals with their code and class."""
+
+    parts = []
+    for hole, source in spec.labels.items():
+        table = geology if source.table == "geology" else sampling
+        if table.empty or source.column not in table:
+            raise ValueError(f"{hole}: the {source.table} table has no column {source.column!r}")
+        rows = table[
+            (table.hole_id == hole)
+            & table.from_m.notna()
+            & table.to_m.notna()
+            & table[source.column].notna()
+        ]
+        # A sampling sheet's field duplicates repeat their sample's interval and code.
+        rows = rows.drop_duplicates(["from_m", "to_m"])
+        codes = rows[source.column].map(_code)
+        rows, codes = rows[codes != ""], codes[codes != ""]
+        if rows.empty:
+            raise ValueError(f"{hole} has no {source.table} intervals to read its rock codes from")
+        parts.append(
+            pd.DataFrame(
+                {
+                    "hole_id": hole,
+                    "from_m": rows.from_m.to_numpy(float),
+                    "to_m": rows.to_m.to_numpy(float),
+                    "code": codes.to_numpy(),
+                }
+            )
+        )
+    return pd.concat(parts, ignore_index=True)
+
+
+def _label(composites: pd.DataFrame, codes: pd.DataFrame, spec: RockClassSpec) -> pd.DataFrame:
+    logged = []
+    starts, ends = composites.from_m.to_numpy(float), composites.to_m.to_numpy(float)
+    for hole, start, end in zip(composites.hole_id, starts, ends, strict=True):
+        own = codes[codes.hole_id == hole]
+        overlap = np.minimum(own.to_m.to_numpy(float), end)
+        overlap = np.clip(overlap - np.maximum(own.from_m.to_numpy(float), start), 0.0, None)
+        by_code = pd.Series(overlap).groupby(own.code.to_numpy()).sum()
+        covered = len(by_code) > 0 and float(by_code.max()) > (end - start) / 2
+        logged.append(str(by_code.idxmax()) if covered else "")
+    return composites.assign(
+        logged_code=logged, logged_class=[spec.class_of(code) if code else "" for code in logged]
+    )
+
+
+@dataclass(frozen=True)
+class _Model:
+    classes: tuple[str, ...]
+    means: np.ndarray
+    precision: np.ndarray
+    log_priors: np.ndarray
+
+
+def _features(frame: pd.DataFrame, elements: list[str]) -> np.ndarray:
+    logs = np.log10(frame[[f"{element}_ppm" for element in elements]].to_numpy(float))
+    return logs[:, 1:] - logs[:, :1]
+
+
+def _fit(features: np.ndarray, labels: np.ndarray, classes: tuple[str, ...]) -> _Model:
+    means = np.vstack([features[labels == name].mean(axis=0) for name in classes])
+    residuals = features - means[[classes.index(name) for name in labels]]
+    covariance = residuals.T @ residuals / (len(features) - len(classes))
+    if np.linalg.cond(covariance) > 1e10:
+        raise ValueError("the declared elements' ratios are collinear in the logged composites")
+    priors = np.array([np.mean(labels == name) for name in classes])
+    return _Model(classes, means, np.linalg.inv(covariance), np.log(priors))
+
+
+def _posterior(model: _Model, features: np.ndarray) -> np.ndarray:
+    offsets = features[:, None, :] - model.means[None, :, :]
+    distance = np.einsum("nkd,de,nke->nk", offsets, model.precision, offsets)
+    score = model.log_priors - distance / 2
+    score -= score.max(axis=1, keepdims=True)
+    probability = np.exp(score)
+    return probability / probability.sum(axis=1, keepdims=True)
+
+
+def classify(
+    series: pd.DataFrame, geology: pd.DataFrame, sampling: pd.DataFrame, spec: RockClassSpec
+) -> RockClasses:
+    """Classify every composite of every hole and test the classifier on each logged hole."""
+
+    classes = tuple(spec.classes)
+    composites = _label(
+        chemistry_composites(series, spec), logged_codes(geology, sampling, spec), spec
+    )
+    features = _features(composites, spec.elements)
+    trained = (composites.logged_class != "").to_numpy()
+    labels = composites.logged_class.to_numpy()
+    holes = composites.hole_id.to_numpy()
+
+    def learnt(mask: np.ndarray) -> _Model | None:
+        counts = [int(np.sum(mask & (labels == name))) for name in classes]
+        if min(counts) < spec.minimum_composites:
+            return None
+        return _fit(features[mask], labels[mask], classes)
+
+    every = learnt(trained)
+    if every is None:
+        raise ValueError(
+            f"the logged holes hold fewer than {spec.minimum_composites} composites of a class"
+        )
+    probability = np.full((len(composites), len(classes)), math.nan)
+    held_out = np.zeros(len(composites), bool)
+    learnt_from = np.full(len(composites), "", dtype=object)
+    logged_holes = sorted(set(holes[trained]))
+    for hole in sorted(set(holes)):
+        rows = holes == hole
+        model, sources = every, logged_holes
+        if hole in spec.labels:
+            own = learnt(trained & ~rows)
+            if own is not None:
+                model, sources = own, [name for name in logged_holes if name != hole]
+                held_out[rows] = True
+        probability[rows] = _posterior(model, features[rows])
+        learnt_from[rows] = ", ".join(sources)
+    for index, name in enumerate(classes):
+        composites[f"p_{name}"] = probability[:, index]
+    composites["rock_class"] = np.asarray(classes)[probability.argmax(axis=1)]
+    composites["held_out"] = held_out
+    composites["learnt_from"] = learnt_from
+    tested = composites[held_out & trained]
+    validation = (
+        tested.groupby(["hole_id", "logged_class", "rock_class"]).size().rename("composites")
+    ).reset_index()
+    untrained = composites[(composites.logged_code != "") & ~trained]
+    called = (
+        untrained.groupby(["logged_code", "rock_class"]).size().unstack(fill_value=0)
+        if len(untrained)
+        else pd.DataFrame()
+    )
+    called = called.reindex(columns=list(classes), fill_value=0).add_prefix("called_")
+    called.insert(0, "composites", called.sum(axis=1))
+    return RockClasses(
+        composites=composites,
+        validation=validation,
+        untrained=called.reset_index(),
+        summary=_summary(composites, tested, spec, classes, every),
+    )
+
+
+def _summary(composites, tested, spec: RockClassSpec, classes, every: _Model) -> dict[str, Any]:
+    truth = tested.logged_class.to_numpy()
+    called = tested.rock_class.to_numpy()
+    observed = np.column_stack([truth == name for name in classes]).astype(float)
+    brier = (
+        float(np.mean(np.sum((tested[[f"p_{n}" for n in classes]].to_numpy() - observed) ** 2, 1)))
+        if len(tested)
+        else None
+    )
+    trained = composites[composites.logged_class != ""]
+    return {
+        "classes": {name: list(codes) for name, codes in spec.classes.items()},
+        "elements": list(spec.elements),
+        "ratio_to": spec.elements[0],
+        "composite_length_m": spec.composite_length_m,
+        "basis": spec.basis,
+        "training_composites": {
+            str(hole): {str(k): int(v) for k, v in block.logged_class.value_counts().items()}
+            for hole, block in trained.groupby("hole_id")
+        },
+        "priors_learnt_from_every_logged_hole": {
+            name: round(float(math.exp(value)), 3)
+            for name, value in zip(classes, every.log_priors, strict=True)
+        },
+        "held_out_test": {
+            "composites": len(tested),
+            "recall": {
+                name: (
+                    round(float(np.mean(called[truth == name] == name)), 3)
+                    if np.any(truth == name)
+                    else None
+                )
+                for name in classes
+            },
+            "accuracy_by_hole": {
+                str(hole): round(float(np.mean(block.rock_class == block.logged_class)), 3)
+                for hole, block in tested.groupby("hole_id")
+            },
+            "brier_score": None if brier is None else round(brier, 4),
+        },
+        "classified_composites": {
+            str(hole): {str(k): int(v) for k, v in block.rock_class.value_counts().items()}
+            for hole, block in composites.groupby("hole_id")
+        },
+    }
