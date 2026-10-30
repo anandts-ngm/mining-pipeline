@@ -323,14 +323,30 @@ class HolePXRF:
     ``readings`` follows :data:`READING_COLUMNS` plus ``reading_identity``. ``duplicates``
     names, per copy of a reading met again (in a later listed file, or later in the same file),
     the copy that was kept and whether the two agree. ``sources`` has one row per declared
-    file with its instrument, the evidence for it, and its counts.
+    file with its instrument, the evidence for it, and its counts. ``partial_shots`` lists the
+    partial shots set aside because a full shot read the same depth (:func:`partial_shots`).
     """
 
     readings: pd.DataFrame
     duplicates: pd.DataFrame
     sources: list[dict[str, Any]] = field(default_factory=list)
+    partial_shots: pd.DataFrame = field(
+        default_factory=lambda: pd.DataFrame(columns=PARTIAL_COLUMNS)
+    )
 
 
+PARTIAL_COLUMNS = [
+    "hole_id",
+    "instrument",
+    "reading_id",
+    "sample_id",
+    "depth_m",
+    "mode",
+    "full_mode",
+    "source_file",
+    "source_sheet",
+    "source_record",
+]
 DUPLICATE_COLUMNS = [
     "hole_id",
     "instrument",
@@ -405,12 +421,65 @@ def hole_readings(
         return HolePXRF(pd.DataFrame(columns=columns), pd.DataFrame(columns=DUPLICATE_COLUMNS))
     readings = _identified(pd.concat(frames, ignore_index=True))
     readings, duplicates = _without_copies(readings)
+    partial = partial_shots(readings)
+    if len(partial):
+        notes.append(
+            f"{hole} core pXRF: {len(partial)} partial shot(s) set aside where a full shot of "
+            f"the same instrument read the same depth, at "
+            f"{', '.join(f'{d:g}' for d in partial.depth_m)} m"
+        )
+        readings = readings[~readings.reading_id.isin(partial.reading_id)]
     kept = readings.groupby("source_file").reading_id.nunique()
     copied = duplicates.groupby("duplicate_file").reading_identity.size()
+    aside = partial.groupby("source_file").reading_id.nunique()
     for record in sources:
         record["readings_kept"] = int(kept.get(record["file"], 0))
         record["readings_already_read"] = int(copied.get(record["file"], 0))
-    return HolePXRF(readings[columns].reset_index(drop=True), duplicates, sources)
+        record["partial_shots_set_aside"] = int(aside.get(record["file"], 0))
+    return HolePXRF(readings[columns].reset_index(drop=True), duplicates, sources, partial)
+
+
+def partial_shots(readings: pd.DataFrame) -> pd.DataFrame:
+    """The partial shots a full shot of the same instrument repeated at their depth.
+
+    A Vanta method runs its beams one after another, and a shot stopped before its last beam
+    is recorded with fewer beams than the method's full shots (its mode says ``1-beam`` where
+    they say ``3-beam``); the method's full count is the most beams any of its shots ran. Most
+    partial shots agree with the full shot at the same depth, but some read values no core
+    holds (two of ZHDH2601's at 316.5 and 318.0 m read 33-37 % Ag where the full shots read
+    8-9 ppm), so where a full shot read the same depth the partial one is set aside. A partial
+    shot alone at its depth is the only reading there and is kept.
+    """
+
+    shots = readings.drop_duplicates("reading_id")
+    beams = pd.to_numeric(shots["mode"].astype(str).str.extract(r"(\d+)-beam$")[0], errors="coerce")
+    shots = shots.assign(
+        beams=beams,
+        method=shots["mode"].astype(str).str.replace(r"\s*\d+-beam$", "", regex=True),
+        depth_key=shots.depth_m.round(3),
+    )
+    shots = shots[shots.beams.notna()]
+    if shots.empty:
+        return pd.DataFrame(columns=PARTIAL_COLUMNS)
+    full = shots.groupby(["instrument", "method"]).beams.transform("max")
+    complete = shots[shots.beams == full]
+    covered = set(zip(complete.instrument, complete.depth_key, strict=True))
+    partial = shots[
+        (shots.beams < full).to_numpy(bool)
+        & np.array(
+            [(i, d) in covered for i, d in zip(shots.instrument, shots.depth_key, strict=True)],
+            dtype=bool,
+        )
+    ]
+    full_mode = complete.drop_duplicates(["instrument", "method"]).set_index(
+        ["instrument", "method"]
+    )["mode"]
+    return partial.assign(
+        full_mode=[
+            full_mode.get((i, m), "")
+            for i, m in zip(partial.instrument, partial.method, strict=True)
+        ]
+    )[PARTIAL_COLUMNS].reset_index(drop=True)
 
 
 def _file_readings(export, identity, recent, source, *, sample_depth, notes, path):
@@ -933,7 +1002,7 @@ class CorePXRF:
     ``series`` the one series per hole and element on ``reference``'s scale
     (:func:`reference_series`), or, where every hole was read by one instrument only, that
     instrument's readings as read. ``pairs`` and ``relation`` are empty where nothing needed
-    converting.
+    converting. ``partial_shots`` lists the partial shots set aside (:func:`partial_shots`).
     """
 
     readings: pd.DataFrame
@@ -944,6 +1013,9 @@ class CorePXRF:
     series: pd.DataFrame
     reference: str | None
     scale: ScaleSpec | None = None
+    partial_shots: pd.DataFrame = field(
+        default_factory=lambda: pd.DataFrame(columns=PARTIAL_COLUMNS)
+    )
 
     def summary(self) -> dict[str, Any]:
         counts = (
@@ -967,6 +1039,7 @@ class CorePXRF:
                 f"{row['hole_id']} {row['instrument']}": int(row["readings"]) for row in counts
             },
             "duplicate_copies": len(self.duplicates),
+            "partial_shots_set_aside": len(self.partial_shots),
             "duplicate_copies_differing": (
                 int((self.duplicates.elements_differing > 0).sum()) if len(self.duplicates) else 0
             ),
@@ -1017,6 +1090,11 @@ def read_core_pxrf(
         else pd.DataFrame(columns=DUPLICATE_COLUMNS)
     )
     sources = [record for hole in holes for record in hole.sources]
+    partial = (
+        pd.concat([hole.partial_shots for hole in holes], ignore_index=True)
+        if holes
+        else pd.DataFrame(columns=PARTIAL_COLUMNS)
+    )
     instruments = sorted(readings.instrument.dropna().unique())
     spacing = {
         str(recent["hole_id"]): float(recent["pxrf_maximum_spacing_m"])
@@ -1039,11 +1117,28 @@ def read_core_pxrf(
             read_value_ppm=readings.value_ppm,
         )
         return CorePXRF(
-            readings, duplicates, sources, pd.DataFrame(), pd.DataFrame(), series, reference
+            readings,
+            duplicates,
+            sources,
+            pd.DataFrame(),
+            pd.DataFrame(),
+            series,
+            reference,
+            partial_shots=partial,
         )
     pairs = instrument_pairs(readings, scale)
     relation = instrument_relation(readings, pairs, scale)
     series = reference_series(
         readings, relation, ranked=scale.ranked(instruments), maximum_spacing_m=spacing
     )
-    return CorePXRF(readings, duplicates, sources, pairs, relation, series, scale.reference, scale)
+    return CorePXRF(
+        readings,
+        duplicates,
+        sources,
+        pairs,
+        relation,
+        series,
+        scale.reference,
+        scale,
+        partial_shots=partial,
+    )

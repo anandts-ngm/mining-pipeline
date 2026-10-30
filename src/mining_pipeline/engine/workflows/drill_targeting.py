@@ -197,6 +197,7 @@ def prepare_holes(ctx: Context) -> HoleEvidence:
     core = holes.core_pxrf
     if core is not None and len(core.readings):
         core.duplicates.to_csv(out / "Core_pXRF_Duplicates.csv", index=False)
+        core.partial_shots.to_csv(out / "Core_pXRF_Partial_Shots.csv", index=False)
         pd.DataFrame(core.sources).to_csv(out / "Core_pXRF_Sources.csv", index=False)
         if len(core.relation):
             core.pairs.to_csv(out / "Core_pXRF_Instrument_Pairs.csv", index=False)

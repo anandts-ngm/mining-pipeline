@@ -319,6 +319,36 @@ def test_a_log_not_kept_is_read_from_the_sampling_sheet_that_copies_it(tmp_path)
     assert log.merged_rows.tolist() == [2, 1, 1]
 
 
+def test_a_partial_shot_is_set_aside_where_a_full_shot_read_its_depth(tmp_path):
+    path = tmp_path / "vanta.xlsx"
+    depths = [1.0, 2.0, 3.0, 2.0, 4.0]
+    # The fourth shot stopped after its first beam at 2 m, where a full shot also read, and read
+    # a copper no core holds; the fifth stopped too but is the only reading at 4 m.
+    frame = _vanta(path, depths, {"Cu": [100.0, 110.0, 120.0, 350_000.0, 130.0], "Fe": [3e4] * 5})
+    frame.loc[[3, 4], ["Real Time 2", "Real Time 3"]] = 0.0
+    frame.to_excel(path, index=False)
+    notes: list[str] = []
+    hole = {
+        "hole_id": "H1",
+        "pxrf_id_token": "H1",
+        "pxrf_maximum_spacing_m": 1.0,
+        "core_pxrf": [str(path)],
+    }
+    core = core_pxrf.read_core_pxrf(
+        [hole], resolve=lambda v: tmp_path / v, notes=notes, sample_depth=sample_depth, scale=None
+    )
+    partial = core.partial_shots
+    assert partial.depth_m.tolist() == [2.0]
+    assert (partial.iloc[0]["mode"], partial.iloc[0]["full_mode"]) == (
+        "GeoChem(3) 1-beam",
+        "GeoChem(3) 3-beam",
+    )
+    copper = core.series[core.series.element == "Cu"].set_index("depth_m").value_ppm
+    assert copper.to_dict() == {1.0: 100.0, 2.0: 110.0, 3.0: 120.0, 4.0: 130.0}
+    assert any("1 partial shot(s) set aside" in note for note in notes)
+    assert core.summary()["partial_shots_set_aside"] == 1
+
+
 def test_a_depth_written_with_its_unit_is_read():
     assert sample_depth("NU26-ZHDH2601-295m") == 295.0
     assert sample_depth("NU26-ZHDH2601-295.5") == 295.5

@@ -162,6 +162,7 @@ def write_database(
         "Unlocated_Holes": database.unlocated,
         "pXRF_Readings": core.readings,
         "pXRF_Duplicates": core.duplicates,
+        "pXRF_Partial_Shots": core.partial_shots,
         "pXRF_Sources": pd.DataFrame(core.sources),
         "pXRF_Instrument_Pairs": core.pairs,
         "pXRF_Instrument_Relation": core.relation,
