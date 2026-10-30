@@ -62,6 +62,42 @@ def test_a_reading_below_detection_leaves_the_interval_open_up_to_its_limit():
     assert np.isnan(outcome_known(result, 0.5)[[0, 3]]).all()
 
 
+def test_a_converted_reading_spans_its_conversion_and_can_leave_the_interval_open():
+    from mining_pipeline.core.drilling.hole_evidence import (
+        CONVERSION_RANGE_SD,
+        censored_composites,
+        composite_range,
+    )
+    from mining_pipeline.core.interpretation.evidence_sources import outcome_known
+
+    # Mo at 0.012 %, just over its 0.01 % threshold: read by the reference at 0-2 m, converted
+    # from another instrument (log10 scatter 0.2) at 2-4 m, and converted far above it at 4-6 m.
+    analyses = pd.DataFrame(
+        {
+            "hole_id": "A",
+            "element": "Mo",
+            "source": "core",
+            "from_m": [0.0, 2.0, 4.0],
+            "to_m": [2.0, 4.0, 6.0],
+            "value": [0.012, 0.012, 0.5],
+            "reliability": 0.35,
+            "censored": False,
+            "detection_limit": np.nan,
+            "conversion_log_sd": [0.0, 0.2, 0.2],
+        }
+    )
+    table = censored_composites(analyses, length_m=2.0, minimum_coverage=0.5)
+    lower, upper = composite_range(table)
+    spread = 10 ** (CONVERSION_RANGE_SD * 0.2)
+    assert lower.tolist() == pytest.approx([0.012, 0.012 / spread, 0.5 / spread])
+    assert upper.tolist() == pytest.approx([0.012, 0.012 * spread, 0.5 * spread])
+    result = downhole_favour(table, ELEMENTS).sort_values("from_m").reset_index(drop=True)
+    known = outcome_known(result, 0.5)
+    # The reference reading counts as over the threshold; the converted one beside it could lie
+    # on either side and stays open; one converted far above it still counts.
+    assert known[0] == 1.0 and np.isnan(known[1]) and known[2] == 1.0
+
+
 def test_an_open_interval_neither_calibrates_nor_tests_a_source():
     from mining_pipeline.core.interpretation.evidence_sources import outcome_intervals
 

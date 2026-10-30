@@ -71,9 +71,10 @@ def composite_points(evidence, terrain):
     if not frames:
         return pd.DataFrame(columns=columns)
     table = pd.concat(frames, ignore_index=True)
-    if "censored_bound" not in table:
-        table["censored_bound"] = 0.0
-    return table[columns]
+    for column in ("censored_bound", "conversion_below", "conversion_above"):
+        if column not in table:
+            table[column] = 0.0
+    return table[[*columns, "conversion_below", "conversion_above"]]
 
 
 def _intervals(rows) -> list[str]:
@@ -111,6 +112,8 @@ def element_states(
 
     from scipy.spatial import KDTree
 
+    from mining_pipeline.core.drilling.hole_evidence import composite_range
+
     states: dict[str, dict[str, Any]] = {}
     if composites is None or not len(composites) or not len(body_points):
         return {element: {"state": None, "holes": [], "intervals": []} for element in fences}
@@ -129,10 +132,9 @@ def element_states(
                 f"{element} composites are in {', '.join(wrong)}, its fence in {fence['unit']}"
             )
         threshold = float(fence["threshold"])
-        value = rows["value"].to_numpy(float)
-        bound = rows["censored_bound"].to_numpy(float)
-        upper = np.where(np.isfinite(bound), value + bound, np.inf)
-        anomalous = value >= threshold
+        lower, upper = composite_range(rows)
+        upper = np.where(np.isfinite(upper), upper, np.inf)
+        anomalous = lower >= threshold
         open_ = ~anomalous & (upper >= threshold)
         state = "anomalous" if anomalous.any() else "open" if open_.any() else "below"
         states[element] = {

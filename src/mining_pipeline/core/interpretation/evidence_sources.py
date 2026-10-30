@@ -175,30 +175,35 @@ def merged_source(name, parts) -> SourceModel:
 def downhole_favour(table, elements: dict[str, Any]) -> pd.DataFrame:
     """Per composited interval: how strongly its target metals favour the target, and reliability.
 
-    A composite partly below detection lies between ``value`` and ``value + censored_bound``
-    (unbounded where a limit is unknown), so its favour is a range too. ``favour`` is the
-    strongest favour of the measured values, read as the lower bound, and ``favour_upper`` the
-    strongest favour the metals could reach. A reading below a detection limit that lies above the
-    threshold therefore leaves the interval open between the two instead of counting against the
-    target. ``reliability`` is that of the metal setting ``favour``.
+    A composite's true value lies in a range (:func:`~mining_pipeline.core.drilling.
+    hole_evidence.composite_range`): up to ``value + censored_bound`` where part of it is below
+    detection (unbounded where a limit is unknown), and either side of ``value`` where it was
+    converted from another instrument's scale. Its favour is a range too. ``favour`` is the
+    strongest favour of the lower bounds and ``favour_upper`` the strongest favour the metals
+    could reach. A reading below a detection limit that lies above the threshold, or a converted
+    one whose range straddles it, therefore leaves the interval open between the two instead of
+    counting for or against the target. ``reliability`` is that of the metal setting ``favour``.
     """
 
+    from mining_pipeline.core.drilling.hole_evidence import composite_range
+
     rows = []
-    bounded = "censored_bound" in table
+    if len(table):
+        lower, upper_value = composite_range(table)
+        table = table.assign(range_lower=lower, range_upper=upper_value)
     for (hole, start, end), block in table.groupby(["hole_id", "from_m", "to_m"]):
         best, upper, reliability = -1.0, -1.0, 0.0
         for row in block.itertuples():
             rule = elements.get(row.element)
             if rule is None:
                 continue
-            value = float(favour([row.value], rule["threshold"], rule["width_log10"])[0])
+            value = float(favour([row.range_lower], rule["threshold"], rule["width_log10"])[0])
             if not np.isfinite(value):
                 continue
-            bound = float(row.censored_bound) if bounded else 0.0
             reach = (
                 1.0
-                if math.isnan(bound)
-                else float(favour([row.value + bound], rule["threshold"], rule["width_log10"])[0])
+                if math.isnan(row.range_upper)
+                else float(favour([row.range_upper], rule["threshold"], rule["width_log10"])[0])
             )
             upper = max(upper, reach)
             if value > best:

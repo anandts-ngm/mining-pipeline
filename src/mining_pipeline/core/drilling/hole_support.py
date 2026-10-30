@@ -445,7 +445,12 @@ def _slug(text) -> str:
 
 
 def _analysis_record(analyses, hole_id: str) -> dict[str, Any] | None:
-    """The hole's analyses as the scene's sample records, one channel per element and method."""
+    """The hole's analyses as the scene's sample records, one channel per element and method.
+
+    An analysis that belongs to a ``series`` (a hole's core pXRF on one instrument's scale) is
+    drawn in that series' channel, whichever instrument read it; each sample still names its own
+    method.
+    """
 
     if not len(analyses):
         return None
@@ -455,8 +460,11 @@ def _analysis_record(analyses, hole_id: str) -> dict[str, Any] | None:
         return None
     samples: dict[tuple, dict[str, Any]] = {}
     channels: dict[str, dict[str, Any]] = {}
+    series = rows["series"] if "series" in rows else pd.Series("", index=rows.index)
+    channel_names = series.astype("string").fillna("").where(lambda s: s != "", rows.method)
+    rows = rows.assign(channel_name=channel_names.to_numpy())
     for row in rows.itertuples():
-        field = f"{_slug(row.element)}_{_slug(row.method)}"
+        field = f"{_slug(row.element)}_{_slug(row.channel_name)}"
         sample_id = "" if pd.isna(row.sample_id) else str(row.sample_id)
         key = (sample_id, float(row.from_m), float(row.to_m), str(row.source))
         sample = samples.setdefault(
@@ -469,7 +477,7 @@ def _analysis_record(analyses, hole_id: str) -> dict[str, Any] | None:
             sample["qa_note"] = "withheld from drilling.calculate by its register QA note"
         channel = channels.setdefault(
             field,
-            {"field": field, "label": f"{row.element} | {row.method}", "unit": str(row.unit)},
+            {"field": field, "label": f"{row.element} | {row.channel_name}", "unit": str(row.unit)},
         )
         channel.setdefault("members", []).append(sample)
     summaries = []

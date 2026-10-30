@@ -52,7 +52,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
+from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, composite_range
 from mining_pipeline.core.drilling.positions import nominal_positions
 from mining_pipeline.core.geostatistics import (
     Anisotropy,
@@ -196,7 +196,8 @@ def grade_data(
 
     ``settings`` is the specification's ``grade_model`` block. A composite sits at the middle of
     its interval on its hole's nominal path; ``lower`` and ``upper`` bound its true value
-    (equal when nothing in it was below detection, ``upper`` NaN when a limit is unknown).
+    (:func:`~mining_pipeline.core.drilling.hole_evidence.composite_range`: equal when nothing in
+    it was below detection or converted, ``upper`` NaN when a limit is unknown).
     """
 
     excluded = set(exclude_holes)
@@ -225,14 +226,8 @@ def grade_data(
     if chosen.empty:
         return pd.DataFrame(columns=columns)
     censored = chosen["censored"] if "censored" in chosen else pd.Series(0.0, index=chosen.index)
-    bound = (
-        chosen["censored_bound"]
-        if "censored_bound" in chosen
-        else pd.Series(0.0, index=chosen.index)
-    )
     chosen["censored"] = censored.fillna(0.0).astype(float)
-    chosen["lower"] = chosen.value.astype(float)
-    chosen["upper"] = chosen.lower + bound.astype(float)
+    chosen["lower"], chosen["upper"] = composite_range(chosen)
     positions = holes.positions()
     xyz = np.full((len(chosen), 3), np.nan)
     for hole, rows in chosen.groupby("hole_id").indices.items():

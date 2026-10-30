@@ -9,6 +9,7 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pytest
 
 from mining_pipeline.core.drilling import hole_support
@@ -459,3 +460,35 @@ def test_a_campaign_draws_its_drill_holes_and_without_them_is_unchanged(tmp_path
     assert any("(DH-3694-1) Tj" in page.content for page in pages)
     pages, _notes = read_figure_bundle(tmp_path / "plain" / "Test_Scientific_Figures.json")
     assert not any("DH-3694" in page.content for page in pages)
+
+
+def test_a_core_pxrf_series_is_one_channel_whichever_instrument_read_each_depth():
+    from mining_pipeline.core.drilling.hole_support import _analysis_record
+
+    series = "core pXRF on the Vanta 801119 scale"
+    analyses = pd.DataFrame(
+        {
+            "hole_id": "H1",
+            "element": "Cu",
+            "from_m": [0.0, 1.0, 2.0],
+            "to_m": [1.0, 2.0, 3.0],
+            "value": [0.01, 0.02, 0.03],
+            "unit": "%",
+            "method": [
+                "core pXRF Vanta 801119",
+                "core pXRF Bruker on the Vanta 801119 scale",
+                "fire assay",
+            ],
+            "series": [series, series, None],
+            "sample_id": ["a", "b", "c"],
+            "source": ["pxrf.csv", "pxrf.csv", "lab.csv"],
+            "flagged": False,
+        }
+    )
+    record = _analysis_record(analyses, "H1")
+    assert record is not None
+    channels = {channel["field"]: channel["records"] for channel in record["assay_channels"]}
+    assert channels == {"cu_core_pxrf_on_the_vanta_801119_scale": 2, "cu_fire_assay": 1}
+    # Each sample still names the instrument that read it.
+    methods = [sample["method"] for sample in record["samples"]]
+    assert methods[:2] == ["core pXRF Vanta 801119", "core pXRF Bruker on the Vanta 801119 scale"]

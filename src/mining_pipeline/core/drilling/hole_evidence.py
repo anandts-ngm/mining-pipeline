@@ -974,7 +974,10 @@ def core_pxrf_analyses(core: CorePXRF, recents: Sequence[dict[str, Any]]) -> lis
     :func:`point_supported` later gives each the core it stands for, so files read at
     different spacings and re-reads of the same core tile the hole instead of overlapping. A
     reading below detection is a measured low, kept as zero with its limit. A reading of
-    another instrument converted to the reference's scale is its own method.
+    another instrument converted to the reference's scale is its own method and carries its
+    conversion's scatter (``conversion_log_sd``), which its composite turns into a range
+    (:func:`censored_composites`). Every reading of the series is one ``series``, so it is drawn as
+    one track whichever instrument read each depth.
     """
 
     declared = {str(recent["hole_id"]): recent for recent in recents if recent.get("core_pxrf")}
@@ -1006,6 +1009,10 @@ def core_pxrf_analyses(core: CorePXRF, recents: Sequence[dict[str, Any]]) -> lis
                 "mode": row["mode"],
                 "converted": bool(row["converted"]),
                 "conversion_factor": float(row["conversion_factor"]),
+                "conversion_log_sd": (
+                    float(row["conversion_log_sd"]) if bool(row["converted"]) else 0.0
+                ),
+                "series": f"core pXRF on the {core.reference} scale",
                 "checked": False,
                 "flagged": False,
                 "reliability": float(rule["reliability"]),
@@ -1035,10 +1042,19 @@ def censored_composites(
     detection and ``censored_bound`` that share times the limits, so its true value lies
     between ``value`` and ``value + censored_bound``; where part of it has no recorded limit
     the bound is left open (NaN).
+
+    Analyses converted from another instrument's scale carry ``conversion_log_sd``, the scatter
+    of their conversion, and are taken to lie within its central 90 %
+    (:data:`CONVERSION_RANGE_SD` standard deviations of the log ratio either side). A composite of
+    them then also carries ``conversion_below`` and ``conversion_above``, the length-weighted
+    widening that range adds, so its true value lies between ``value - conversion_below`` and
+    ``value + censored_bound + conversion_above`` (:func:`composite_range`).
     """
 
     from mining_pipeline.core.drilling.drillholes import composites
 
+    converted = "conversion_log_sd" in analyses
+    extra = ["conversion_below", "conversion_above"] if converted else []
     rows = []
     for keys, block in analyses.groupby(list(group)):
         censored = block.censored.astype(bool)
@@ -1046,9 +1062,16 @@ def censored_composites(
             censored=censored.astype(float),
             censored_bound=block.detection_limit.where(censored, 0.0),
         )
+        if converted:
+            spread = 10 ** (CONVERSION_RANGE_SD * block.conversion_log_sd.fillna(0.0))
+            high = block.value.where(~censored, block.detection_limit)
+            block = block.assign(
+                conversion_below=block.value * (1 - 1 / spread),
+                conversion_above=high * (spread - 1),
+            )
         table = composites(
             block,
-            columns=[*columns, "censored", "censored_bound"],
+            columns=[*columns, "censored", "censored_bound", *extra],
             length_m=length_m,
             minimum_coverage=minimum_coverage,
         )
@@ -1058,10 +1081,36 @@ def censored_composites(
         # A limit missing from part of a composite leaves its upper bound open, not lower.
         open_bound = table.censored_bound_coverage < table.value_coverage
         table = table.assign(censored_bound=table.censored_bound.where(~open_bound, np.nan)).drop(
-            columns=["censored_coverage", "censored_bound_coverage"]
+            columns=[
+                "censored_coverage",
+                "censored_bound_coverage",
+                *(f"{column}_coverage" for column in extra),
+            ]
         )
         rows.append(table.assign(**dict(zip(group[1:], keys[1:], strict=True))))
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
+
+
+#: A converted reading is taken to lie within this many standard deviations of its
+#: conversion's log ratio either side of its value: the central 90 % of a normal scatter.
+CONVERSION_RANGE_SD = 1.645
+
+
+def composite_range(table: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Each composite's lower and upper bound on its true value (:func:`censored_composites`).
+
+    The upper bound is NaN where part of the composite is below a limit nobody recorded.
+    """
+
+    value = table.value.to_numpy(float)
+    zero = np.zeros(len(table))
+
+    def column(name: str) -> np.ndarray:
+        return table[name].to_numpy(float) if name in table else zero
+
+    below = np.nan_to_num(column("conversion_below"))
+    above = np.nan_to_num(column("conversion_above"))
+    return value - below, value + column("censored_bound") + above
 
 
 #: Columns of :attr:`HoleEvidence.set_aside`, one row per sample interval left out.
