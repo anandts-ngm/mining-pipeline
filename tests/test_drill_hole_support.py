@@ -260,7 +260,7 @@ def test_the_drill_specification_inputs_are_never_delivered_interpretation(tmp_p
 def test_the_geological_model_checks_itself_on_the_specification_logs(tmp_path, monkeypatch):
     from mining_pipeline.core.geology import geological_model
     from mining_pipeline.core.magnetics.contracts import ProcessingState
-    from mining_pipeline.engine.workflows import magnetics
+    from mining_pipeline.engine.workflows import magnetic_context, magnetics
 
     _spec, support, _notes = _support(tmp_path)
     seen = {}
@@ -271,7 +271,7 @@ def test_the_geological_model_checks_itself_on_the_specification_logs(tmp_path, 
     empty = gpd.GeoDataFrame(geometry=[], crs=EPSG)  # ty: ignore[no-matching-overload]
     monkeypatch.setattr(magnetics.magnetic_maps, "geology_frame", lambda context: empty)
     monkeypatch.setattr(geological_model, "build_geological_model", build)
-    magnetics._geological_model_support(
+    magnetic_context.geological_model_support(
         None,
         tmp_path,
         data_prefix="XV",
@@ -291,7 +291,7 @@ def test_the_geological_model_checks_itself_on_the_specification_logs(tmp_path, 
     assert set(pins.hole_id) >= {"DH-3694-1", "DH-3694-7"}
 
     seen.clear()
-    magnetics._geological_model_support(
+    magnetic_context.geological_model_support(
         None,
         tmp_path,
         data_prefix="XV",

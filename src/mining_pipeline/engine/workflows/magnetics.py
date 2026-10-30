@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -13,8 +14,7 @@ from mining_pipeline.core.drilling import hole_support
 from mining_pipeline.core.geology import geological_model
 from mining_pipeline.core.interpretation import delivered_vectors
 from mining_pipeline.core.ip import survey as ip_survey
-from mining_pipeline.core.ip import workflow as ip_workflow
-from mining_pipeline.core.ip.contracts import InversionSettings, section_settings
+from mining_pipeline.core.ip.contracts import InversionSettings
 from mining_pipeline.core.magnetics import (
     acquisition,
     anomalies,
@@ -26,8 +26,6 @@ from mining_pipeline.core.magnetics import (
     qaqc,
 )
 from mining_pipeline.core.magnetics import constraints as constraint_models
-from mining_pipeline.core.magnetics import euler as euler_depths
-from mining_pipeline.core.magnetics import sections as model_sections
 from mining_pipeline.core.magnetics.contracts import (
     CampaignResult,
     CampaignSettings,
@@ -36,6 +34,7 @@ from mining_pipeline.core.magnetics.contracts import (
     MagneticCampaignError,
     ProcessingState,
 )
+from mining_pipeline.engine.workflows import magnetic_context
 from mining_pipeline.products import magnetic_grids, magnetic_maps, magnetic_scene
 from mining_pipeline.products import magnetics as products
 
@@ -64,6 +63,12 @@ def process_campaign(
     drill_spec: Path | None = None,
 ) -> CampaignResult:
     """Process a magnetic campaign into ``output_dir``.
+
+    A campaign with flights is prepared, corrected, levelled and gridded from them, its walked
+    blocks beside it (:func:`_airborne_survey`); one that delivers only walking-magnetometer
+    files is the walked blocks alone (:func:`_ground_only_survey`). Every later stage reads the
+    survey either way: the context the maps and sections draw, the anomaly picks, the merged
+    field, the inversions and their scene, and the products.
 
     ``ip_delivery`` is a finished IP run whose 2.5-D sections the campaign reuses; without it the
     delivered lines are inverted here on the campaign's terrain with ``ip_section_settings``, the
@@ -98,7 +103,7 @@ def process_campaign(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     boundary = boundary.to_crs(epsg=target_epsg)
-    drill_sources = _drill_spec_sources(drill_spec, target_epsg)
+    drill_sources = magnetic_context.drill_spec_sources(drill_spec, target_epsg)
     roots = acquisition.as_roots(source_root)
     inputs = acquisition.discover_campaign(roots)
     vertical_alignment_metrics: dict[str, float | int | str | bool] = {}
@@ -124,32 +129,195 @@ def process_campaign(
             "dem_vertical_offset_m": float(settings.dem_vertical_offset_m),
             "dem_vertical_offset_basis": settings.dem_vertical_offset_basis,
         }
-    if not inputs.survey and not inputs.point_survey:
-        return _process_ground_only_campaign(
+    if inputs.survey or inputs.point_survey:
+        survey = _airborne_survey(
             inputs,
-            ip_station_options=ip_station_options,
+            roots,
             output_dir=output_dir,
-            project_name=project_name,
+            cache_root=cache_root,
             data_prefix=data_prefix,
             target_epsg=target_epsg,
             boundary=boundary,
-            run_id=run_id,
-            targets=targets,
-            settings=settings,
-            vertical_alignment_metrics=vertical_alignment_metrics,
-            atlas_context=atlas_context,
             dem_path=dem_path,
-            link_external_context=link_external_context,
-            ip_delivery=ip_delivery,
-            ip_section_settings=ip_section_settings,
-            drill_spec=drill_spec,
+            settings=settings,
+            converter_path=converter_path,
+            refresh_exports=refresh_exports,
+            induced_magnetization_supported=induced_magnetization_supported,
+            vertical_alignment_metrics=vertical_alignment_metrics,
             drill_sources=drill_sources,
         )
+    else:
+        survey = _ground_only_survey(
+            inputs,
+            roots,
+            output_dir=output_dir,
+            data_prefix=data_prefix,
+            target_epsg=target_epsg,
+            boundary=boundary,
+            dem_path=dem_path,
+            settings=settings,
+            vertical_alignment_metrics=vertical_alignment_metrics,
+            drill_sources=drill_sources,
+        )
+    support = _campaign_support(
+        survey,
+        roots,
+        output_dir=output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        boundary=boundary,
+        settings=settings,
+        atlas_context=atlas_context,
+        ip_station_options=ip_station_options,
+        ip_delivery=ip_delivery,
+        ip_section_settings=ip_section_settings,
+        drill_spec=drill_spec,
+        drill_sources=drill_sources,
+    )
+    picks = _pick_anomalies(survey, boundary, target_epsg)
+    merged = (
+        _merged_field(survey, settings, output_dir, data_prefix, target_epsg)
+        if survey.airborne
+        else _Merged()
+    )
+    inversion_outputs = _invert_campaign(
+        survey,
+        support,
+        merged,
+        roots,
+        targets=targets,
+        output_dir=output_dir,
+        project_name=project_name,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        boundary=boundary,
+        run_id=run_id,
+        settings=settings,
+        atlas_context=atlas_context,
+    )
+    return _write_campaign(
+        inputs,
+        survey,
+        support,
+        merged,
+        picks,
+        inversion_outputs,
+        targets=targets,
+        output_dir=output_dir,
+        project_name=project_name,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        boundary=boundary,
+        run_id=run_id,
+        settings=settings,
+        atlas_context=atlas_context,
+        link_external_context=link_external_context,
+    )
+
+
+@dataclass
+class _Survey:
+    """The survey every later stage of a campaign reads, whether it was flown or walked.
+
+    A flown survey carries its own lines, crossovers and grids and, when blocks were walked
+    beside it, their campaign in ``ground_campaign``. A ground-only survey is its walked blocks:
+    their readings, lines and grids fill the shared fields and ``ground_campaign`` is the same
+    campaign.
+    """
+
+    airborne: bool
+    state: ProcessingState
+    delivered: Any
+    observations: Any
+    lines: Any
+    coverage: Any
+    gaps: Any
+    ties: Any
+    crossovers: Any
+    grids: dict[str, np.ndarray]
+    transform: Any
+    ground_campaign: Any
+    dem_path: Path | None
+    #: Elevation under a body where the terrain model gives none: the readings' median ground.
+    fallback_elevation: float
+    #: Whether every reading has a terrain elevation, which the inversions need.
+    terrain_samples_complete: bool
+    exports: tuple = ()
+    normalization_manifest: Path | None = None
+    base: Any = None
+    cv_rows: list = field(default_factory=list)
+    grid_metrics: dict = field(default_factory=dict)
+    grid_surface: Any = None
+    grid_terrain: Any = None
+    level_notes: dict = field(default_factory=dict)
+    production: bool = False
+
+
+@dataclass
+class _Support:
+    """What the maps, sections and scene draw beside the field."""
+
+    terrain_of: Any
+    drill_holes: Any
+    ip_support: Any
+    ip_model: Any
+    euler_solutions: Any = None
+    euler_path: Path | None = None
+    geomodel: Any = None
+
+
+@dataclass
+class _Merged:
+    """The one continuous field over everything the flights and the walks recorded."""
+
+    model: dict | None = None
+    grids: dict[str, np.ndarray] = field(default_factory=dict)
+    outline: Any = None
+    rasters: tuple[Path, ...] = ()
+    support: tuple[Path, ...] = ()
+
+
+class _Flights(NamedTuple):
+    """The flights normalised, placed and checked, before any correction."""
+
+    exports: Any
+    normalization_manifest: Any
+    state: Any
+    delivered: Any
+    observations: Any
+    lines: Any
+    coverage: Any
+    gaps: Any
+    ties: Any
+    crossovers: Any
+    dem_path: Any
+    production_geometry_valid: Any
+
+
+def _qualified_flights(
+    inputs,
+    roots,
+    *,
+    output_dir: Path,
+    cache_root: Path,
+    data_prefix: str,
+    target_epsg: int,
+    boundary,
+    dem_path: Path | None,
+    settings: CampaignSettings,
+    converter_path: Path | None,
+    refresh_exports: bool,
+    vertical_alignment_metrics: dict,
+    drill_sources: tuple[Path, ...],
+) -> _Flights:
+    """The flight readings normalised and placed on the terrain, their lines and crossovers
+    found, and the geometry and sensor noise checked against the settings."""
+
     exports, normalized, normalization_manifest = _normalize_campaign(
         inputs, output_dir, cache_root, data_prefix, converter_path, refresh_exports
     )
     state = ProcessingState()
-    delivered = _delivered_support(
+    delivered = magnetic_context.delivered_support(
         roots,
         output_dir,
         data_prefix=data_prefix,
@@ -282,6 +450,71 @@ def process_campaign(
             "metrics remain diagnostic."
         )
     state.advance(CampaignStage.QA_VALID)
+    return _Flights(
+        exports=exports,
+        normalization_manifest=normalization_manifest,
+        state=state,
+        delivered=delivered,
+        observations=observations,
+        lines=lines,
+        coverage=coverage,
+        gaps=gaps,
+        ties=ties,
+        crossovers=crossovers,
+        dem_path=dem_path,
+        production_geometry_valid=production_geometry_valid,
+    )
+
+
+def _airborne_survey(
+    inputs,
+    roots,
+    *,
+    output_dir: Path,
+    cache_root: Path,
+    data_prefix: str,
+    target_epsg: int,
+    boundary,
+    dem_path: Path | None,
+    settings: CampaignSettings,
+    converter_path: Path | None,
+    refresh_exports: bool,
+    induced_magnetization_supported: bool,
+    vertical_alignment_metrics: dict,
+    drill_sources: tuple[Path, ...],
+) -> _Survey:
+    """The flights prepared, corrected, levelled and gridded, and the walked blocks beside
+    them."""
+
+    flights = _qualified_flights(
+        inputs,
+        roots,
+        output_dir=output_dir,
+        cache_root=cache_root,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        boundary=boundary,
+        dem_path=dem_path,
+        settings=settings,
+        converter_path=converter_path,
+        refresh_exports=refresh_exports,
+        vertical_alignment_metrics=vertical_alignment_metrics,
+        drill_sources=drill_sources,
+    )
+    (
+        exports,
+        normalization_manifest,
+        state,
+        delivered,
+        observations,
+        lines,
+        coverage,
+        gaps,
+        ties,
+        crossovers,
+        dem_path,
+        production_geometry_valid,
+    ) = flights
     if inputs.navigation:
         navigation_applied = bool(state.metrics["navigation_sensor_position_applied"])
         state.checks["precision_sensor_navigation_applied"] = navigation_applied
@@ -429,67 +662,6 @@ def process_campaign(
     if production:
         state.status = CampaignStatus.PRODUCTION
     state.advance(CampaignStage.INTERPRETATION_READY)
-    terrain_of = bodies.terrain_sampler(
-        dem_path,
-        epsg=target_epsg,
-        fallback_elevation=float(observations["terrain_m"].median()),
-        vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
-    )
-    drill_holes = _drill_hole_support(
-        drill_spec,
-        drill_sources,
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        extent_xy=magnetic_maps.grid_extent(grids["residual_tmi"].shape, transform),
-        terrain_of=terrain_of,
-        state=state,
-    )
-    euler_solutions, euler_path = _euler_support(
-        grids,
-        transform,
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        plane_elevation_m=grid_surface,
-        terrain_of=terrain_of,
-        settings=settings,
-        state=state,
-    )
-    ip_support = _ip_line_support(
-        roots,
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        boundary=boundary,
-        state=state,
-        station_options=ip_station_options,
-    )
-    ip_model = _ip_inversion_support(
-        ip_support,
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        state=state,
-        dem_path=dem_path,
-        vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
-        vertical_offset_basis=settings.dem_vertical_offset_basis,
-        existing=ip_delivery,
-        settings=ip_section_settings,
-    )
-    geomodel = _geological_model_support(
-        atlas_context,
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        extent_xy=magnetic_maps.grid_extent(grids["residual_tmi"].shape, transform),
-        terrain_of=terrain_of,
-        dem_path=dem_path,
-        state=state,
-        settings=settings,
-        drill_holes=drill_holes,
-    )
-
     ground_campaign = None
     if inputs.ground_survey:
         ground_campaign = ground.process_ground_campaign(
@@ -503,75 +675,361 @@ def process_campaign(
         state.checks["ground_campaign_processed"] = True
         state.metrics["ground_lines"] = len(ground_campaign.lines)
         state.metrics["ground_observations"] = len(ground_campaign.observations)
-
-    # Picked after the walking survey is processed: it covers ground no flight reached, and
-    # the strongest anomaly on a block can be one only it recorded.
-    picks = anomalies.pick_with_ground_survey(
-        grids,
-        transform,
-        boundary,
-        epsg=target_epsg,
+    return _Survey(
+        airborne=True,
+        state=state,
+        delivered=delivered,
+        observations=observations,
+        lines=lines,
         coverage=coverage,
-        ground_grids=None if ground_campaign is None else ground_campaign.grids,
-        ground_transform=None if ground_campaign is None else ground_campaign.transform,
-        ground_coverage=None if ground_campaign is None else ground_campaign.coverage,
+        gaps=gaps,
+        ties=ties,
+        crossovers=crossovers,
+        grids=grids,
+        transform=transform,
+        ground_campaign=ground_campaign,
+        dem_path=dem_path,
+        fallback_elevation=float(observations["terrain_m"].median()),
+        terrain_samples_complete=bool(terrain_samples_complete),
+        exports=tuple(exports),
+        normalization_manifest=normalization_manifest,
+        base=base,
+        cv_rows=cv_rows,
+        grid_metrics=grid_metrics,
+        grid_surface=grid_surface,
+        grid_terrain=grid_terrain,
+        level_notes=level_notes,
+        production=production,
     )
-    state.metrics.update(anomalies.pick_summary(picks, grids))
 
-    inversion_outputs: tuple[Path, ...] = ()
-    run_provisional_inversion = not production and _inversion_execution_allowed(
-        terrain_complete=terrain_samples_complete,
-        mode=settings.inversion_mode,
+
+def _ground_only_survey(
+    inputs,
+    roots,
+    *,
+    output_dir: Path,
+    data_prefix: str,
+    target_epsg: int,
+    boundary,
+    dem_path: Path | None,
+    settings: CampaignSettings,
+    vertical_alignment_metrics: dict,
+    drill_sources: tuple[Path, ...],
+) -> _Survey:
+    """A campaign that delivers only GSM-19W walking-magnetometer files.
+
+    The ground processor already reconstructs lines, applies the base and IGRF corrections and
+    grids the anomaly, so the airborne QA, platform compensation and tie-line levelling stages
+    are skipped rather than imitated. Products keep the shared layer and file names so
+    downstream readers need no special case, and the result stays provisional and non-scoring.
+    """
+
+    import geopandas as gpd
+
+    state = ProcessingState()
+    state.metrics.update(vertical_alignment_metrics)
+    delivered = magnetic_context.delivered_support(
+        roots,
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        state=state,
+        exclude=drill_sources,
     )
-    # One continuous field over everything both systems recorded, gaps between flight blocks
-    # included. It is an extra reading of data already accepted, so it must not sink the run.
-    merged: dict | None = None
-    merged_grids: dict[str, np.ndarray] = {}
-    merged_outline = None
-    merged_rasters: tuple[Path, ...] = ()
-    merged_support: tuple[Path, ...] = ()
-    ground_observations = None if ground_campaign is None else ground_campaign.observations
+    base = corrections.parse_base_files(inputs.base) if inputs.base else None
+    state.gaps.extend(_set_aside_base_gaps(base))
+    ground_campaign = ground.process_ground_campaign(
+        inputs.ground_survey,
+        base=base,
+        boundary=boundary,
+        settings=settings,
+        cache_root=output_dir / ".normalized",
+        terrain_of=_grid_terrain(dem_path, target_epsg, settings),
+    )
+    observations = ground_campaign.observations
+    lines = ground_campaign.lines
+    coverage = ground_campaign.coverage
+    empty = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"geometry": []}, geometry="geometry", crs=coverage.crs
+    )
+    base_coverage = ground_campaign.metrics.get("base_coverage_fraction")
+    base_complete = base is not None and base_coverage is not None and float(base_coverage) == 1.0
+    state.metrics.update(
+        {
+            "campaign_kind": "ground_gsm19w_only",
+            "resolved_input_files": len(inputs.consumed),
+            "ignored_input_files": len(inputs.ignored),
+            "airborne_source_files": 0,
+            "airborne_sources_with_production_lines": 0,
+            "airborne_sources_without_production_lines": 0,
+            "ground_source_files": len(inputs.ground_survey),
+            "ground_lines": len(lines),
+            "ground_observations": len(observations),
+            "survey_axes_deg": ground_campaign.metrics.get("survey_axis_deg"),
+            "outside_licence_removed": ground_campaign.metrics.get("outside_licence_removed"),
+            "base_coverage_fraction": base_coverage,
+            "grid_spacing_m": settings.grid_spacing_m,
+            "inversion_mode": settings.inversion_mode,
+        }
+    )
+    state.checks.update(
+        {
+            "ground_campaign_processed": True,
+            "geometry_valid": True,
+            "sensor_qaqc_valid": False,
+            "vendor_platform_compensation": False,
+            "igrf14_removed_at_observation_coordinates": True,
+            "base_diurnal_coverage_complete": base_complete,
+            "tie_line_network_complete": False,
+            "tie_line_leveling_passed": False,
+            "terrain_samples_complete": False,
+            "vertical_reference_validated": bool(settings.vertical_reference_validated),
+            "terrain_clearance_resolved": False,
+            "rtp_assumption_supported": False,
+            "inversion_completed": False,
+        }
+    )
+    state.gaps.extend(ground_campaign.gaps)
+    state.gaps.append(
+        "Ground-only campaign: no airborne acquisition was supplied, so platform compensation, "
+        "tie-line levelling, terrain clearance and production acceptance were not evaluated; "
+        "every product is provisional and non-scoring."
+    )
+    state.advance(CampaignStage.GEOMETRY_VALID)
+    state.advance(CampaignStage.QA_VALID)
+    if base_complete:
+        state.advance(CampaignStage.BASE_CORRECTED)
+    return _Survey(
+        airborne=False,
+        state=state,
+        delivered=delivered,
+        observations=observations,
+        lines=lines,
+        coverage=coverage,
+        gaps=(
+            ground_campaign.coverage_gaps if ground_campaign.coverage_gaps is not None else empty
+        ),
+        ties=empty.copy(),
+        crossovers=empty.copy(),
+        grids=ground_campaign.grids,
+        transform=ground_campaign.transform,
+        ground_campaign=ground_campaign,
+        dem_path=dem_path,
+        fallback_elevation=float(observations["gps_altitude_m"].median()),
+        # The walked readings stand on the ground, so the inversion needs no flight clearance.
+        terrain_samples_complete=True,
+        base=base,
+    )
+
+
+def _campaign_support(
+    survey: _Survey,
+    roots,
+    *,
+    output_dir: Path,
+    data_prefix: str,
+    target_epsg: int,
+    boundary,
+    settings: CampaignSettings,
+    atlas_context,
+    ip_station_options: dict | None,
+    ip_delivery: Path | None,
+    ip_section_settings: InversionSettings | None,
+    drill_spec: Path | None,
+    drill_sources: tuple[Path, ...],
+) -> _Support:
+    """The terrain, drill holes, IP lines and models the products draw beside the field, and for
+    a flown survey its Euler depths and the geological model."""
+
+    state, dem_path = survey.state, survey.dem_path
+    terrain_of = bodies.terrain_sampler(
+        dem_path,
+        epsg=target_epsg,
+        fallback_elevation=survey.fallback_elevation,
+        vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
+    )
+    extent_xy = magnetic_maps.grid_extent(survey.grids["residual_tmi"].shape, survey.transform)
+    drill_holes = magnetic_context.drill_hole_support(
+        drill_spec,
+        drill_sources,
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        extent_xy=extent_xy,
+        terrain_of=terrain_of,
+        state=state,
+    )
+    euler_solutions, euler_path = (
+        magnetic_context.euler_support(
+            survey.grids,
+            survey.transform,
+            output_dir,
+            data_prefix=data_prefix,
+            target_epsg=target_epsg,
+            plane_elevation_m=survey.grid_surface,
+            terrain_of=terrain_of,
+            settings=settings,
+            state=state,
+        )
+        if survey.airborne
+        else (None, None)
+    )
+    # The IP lines are read before the scene so it can name them beside the blocks.
+    ip_support = magnetic_context.ip_line_support(
+        roots,
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        boundary=boundary,
+        state=state,
+        station_options=ip_station_options,
+    )
+    ip_model = magnetic_context.ip_inversion_support(
+        ip_support,
+        output_dir,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        state=state,
+        dem_path=dem_path,
+        vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
+        vertical_offset_basis=settings.dem_vertical_offset_basis,
+        existing=ip_delivery,
+        settings=ip_section_settings,
+    )
+    geomodel = (
+        magnetic_context.geological_model_support(
+            atlas_context,
+            output_dir,
+            data_prefix=data_prefix,
+            target_epsg=target_epsg,
+            extent_xy=extent_xy,
+            terrain_of=terrain_of,
+            dem_path=dem_path,
+            state=state,
+            settings=settings,
+            drill_holes=drill_holes,
+        )
+        if survey.airborne
+        else None
+    )
+    return _Support(
+        terrain_of=terrain_of,
+        drill_holes=drill_holes,
+        ip_support=ip_support,
+        ip_model=ip_model,
+        euler_solutions=euler_solutions,
+        euler_path=euler_path,
+        geomodel=geomodel,
+    )
+
+
+def _pick_anomalies(survey: _Survey, boundary, target_epsg: int):
+    walked = survey.ground_campaign
+    if survey.airborne:
+        # Picked with the walked blocks: they cover ground no flight reached, and the strongest
+        # anomaly on a block can be one only they recorded.
+        picks = anomalies.pick_with_ground_survey(
+            survey.grids,
+            survey.transform,
+            boundary,
+            epsg=target_epsg,
+            coverage=survey.coverage,
+            ground_grids=None if walked is None else walked.grids,
+            ground_transform=None if walked is None else walked.transform,
+            ground_coverage=None if walked is None else walked.coverage,
+        )
+    else:
+        picks = anomalies.pick_anomalies(
+            survey.grids, survey.transform, boundary, epsg=target_epsg, coverage=survey.coverage
+        )
+    survey.state.metrics.update(anomalies.pick_summary(picks, survey.grids))
+    return picks
+
+
+def _merged_field(
+    survey: _Survey, settings: CampaignSettings, output_dir: Path, data_prefix: str, epsg: int
+) -> _Merged:
+    """One continuous field over everything both systems recorded, gaps between flight blocks
+    included. It is an extra reading of data already accepted, so it must not sink the run."""
+
+    state, walked = survey.state, survey.ground_campaign
+    walked_observations = None if walked is None else walked.observations
+    # A failure part-way keeps what was already drawn: its outline and any raster written.
+    outline, rasters, support = None, (), ()
     try:
-        merged_outline = interpretation.merged_mask_geometry(
-            coverage,
-            None if ground_campaign is None else ground_campaign.coverage,
-            gaps,
+        outline = interpretation.merged_mask_geometry(
+            survey.coverage, None if walked is None else walked.coverage, survey.gaps
         )
         merged = interpretation.build_merged_field(
-            observations,
-            ground_observations,
-            merged_outline,
+            survey.observations,
+            walked_observations,
+            outline,
             settings,
-            nominal_spacing_m=_measured_spacing(coverage),
-            terrain_of=grid_terrain,
+            nominal_spacing_m=_measured_spacing(survey.coverage),
+            terrain_of=survey.grid_terrain,
             spacing_lines={
-                "airborne": lines,
-                "ground": None if ground_campaign is None else ground_campaign.lines,
+                "airborne": survey.lines,
+                "ground": None if walked is None else walked.lines,
             },
         )
-        merged_grids, merged_grid_metrics = interpretation.merged_derivative_products(
-            merged, observations, ground_observations, settings
+        grids, grid_metrics = interpretation.merged_derivative_products(
+            merged, survey.observations, walked_observations, settings
         )
-        merged["metrics"].update(merged_grid_metrics)
+        merged["metrics"].update(grid_metrics)
         merged["metrics"].update(products.microlevel_tags(state.metrics, prefix="merged_"))
-        merged_rasters = magnetic_maps.write_merged_rasters(
-            output_dir, data_prefix, target_epsg, merged, merged_grids
-        )
-        merged_support = magnetic_maps.write_merged_support_rasters(
-            output_dir, data_prefix, target_epsg, merged
-        )
+        rasters = magnetic_maps.write_merged_rasters(output_dir, data_prefix, epsg, merged, grids)
+        support = magnetic_maps.write_merged_support_rasters(output_dir, data_prefix, epsg, merged)
         state.metrics.update(merged["metrics"])
         if merged["metrics"].get("merged_inferred_area_ha"):
             state.gaps.append("Merged field: " + str(merged["metrics"]["merged_inferred_note"]))
     except (MagneticCampaignError, ValueError, KeyError, OSError) as exc:
-        merged, merged_grids = None, {}
         state.gaps.append(f"The merged UAV and ground field was not built: {exc}")
-    if _inversion_execution_allowed(
-        terrain_complete=terrain_samples_complete,
-        mode=settings.inversion_mode,
-    ):
-        state.checks["inversion_inputs_production_ready"] = production
-        if run_provisional_inversion:
+        return _Merged(outline=outline, rasters=rasters, support=support)
+    return _Merged(model=merged, grids=grids, outline=outline, rasters=rasters, support=support)
+
+
+def _invert_campaign(
+    survey: _Survey,
+    support: _Support,
+    merged: _Merged,
+    roots,
+    *,
+    targets,
+    output_dir: Path,
+    project_name: str,
+    data_prefix: str,
+    target_epsg: int,
+    boundary,
+    run_id: str,
+    settings: CampaignSettings,
+    atlas_context,
+) -> tuple[Path, ...]:
+    """The inversions the settings ask for and the scene of the bodies they draw."""
+
+    state = survey.state
+    walked = survey.ground_campaign
+    if not _inversion_execution_allowed(
+        terrain_complete=survey.terrain_samples_complete, mode=settings.inversion_mode
+    ) or not (survey.airborne or settings.invert_ground_survey):
+        if settings.inversion_mode == "off":
+            return ()
+        if survey.airborne:
+            state.checks["inversion_completed"] = False
+            state.gaps.append(
+                "The requested inversion was not run because observation elevations cannot be "
+                "referenced to a complete terrain surface."
+            )
+        else:
+            state.gaps.append(
+                "No inversion was run: ground-survey inversion is explicitly disabled "
+                "by invert_ground_survey=False."
+            )
+        return ()
+    constraint_paths = constraint_models.discover_constraints(roots)
+    if survey.airborne:
+        observations = survey.observations
+        state.checks["inversion_inputs_production_ready"] = survey.production
+        if not survey.production:
             if settings.inversion_noise_floor_nt is not None:
                 # An explicit floor lets a provisional inversion fit the data to its measured
                 # noise instead of the gridding cross-validation RMSE, which is far larger.
@@ -586,35 +1044,30 @@ def process_campaign(
             )
             state.metrics["provisional_inversion_uncertainty_floor_nt"] = uncertainty_floor
             state.metrics["provisional_inversion_uncertainty_basis"] = uncertainty_basis
-        inversion_outputs, inversion_metrics = run_inversions(
+        outputs, metrics = run_inversions(
             observations,
             targets,
             output_dir / "inversion",
             settings,
             mode=settings.inversion_mode,
-            coverage=coverage,
-            dem_path=dem_path,
-            constraint_paths=constraint_models.discover_constraints(roots),
+            coverage=survey.coverage,
+            dem_path=survey.dem_path,
+            constraint_paths=constraint_paths,
             # The walked blocks are inverted beside the flown ones, each as its own scope; the
             # ground sensor is placed at its carried height over the DEM, not at the GPS altitude.
-            ground_observations=None if ground_campaign is None else ground_campaign.observations,
-            ground_coverage=None if ground_campaign is None else ground_campaign.coverage,
+            ground_observations=None if walked is None else walked.observations,
+            ground_coverage=None if walked is None else walked.coverage,
             context={
                 "campaign_status": state.status.value,
                 "production_correction_checks": {
-                    "vendor_platform_compensation": state.checks.get(
-                        "vendor_platform_compensation", False
-                    ),
-                    "base_diurnal_coverage_complete": state.checks.get(
-                        "base_diurnal_coverage_complete", False
-                    ),
-                    "tie_line_leveling_passed": state.checks.get("tie_line_leveling_passed", False),
-                    "terrain_clearance_resolved": state.checks.get(
-                        "terrain_clearance_resolved", False
-                    ),
-                    "vertical_reference_validated": state.checks.get(
-                        "vertical_reference_validated", False
-                    ),
+                    key: state.checks.get(key, False)
+                    for key in (
+                        "vendor_platform_compensation",
+                        "base_diurnal_coverage_complete",
+                        "tie_line_leveling_passed",
+                        "terrain_clearance_resolved",
+                        "vertical_reference_validated",
+                    )
                 },
                 "inversion_uncertainty_basis": state.metrics.get(
                     "provisional_inversion_uncertainty_basis",
@@ -623,10 +1076,8 @@ def process_campaign(
                 "data_gaps": list(state.gaps),
             },
         )
-        state.metrics.update(inversion_metrics)
-        fit_statuses = {
-            key: value for key, value in inversion_metrics.items() if key.endswith("_fit_status")
-        }
+        state.metrics.update(metrics)
+        fit_statuses = {key: value for key, value in metrics.items() if key.endswith("_fit_status")}
         state.checks["inversion_completed"] = bool(fit_statuses)
         state.checks["inversion_fit_targets_reached"] = bool(fit_statuses) and all(
             value == "FIT_TARGET_REACHED" for value in fit_statuses.values()
@@ -634,113 +1085,198 @@ def process_campaign(
         for key, value in fit_statuses.items():
             if value != "FIT_TARGET_REACHED":
                 state.gaps.append(f"Inversion {key.removesuffix('_fit_status')}: {value}.")
-        state.advance(CampaignStage.INVERSION_READY)
-        if settings.inversion_models_only:
-            state.gaps.append(MODELS_ONLY_NOTE)
-        body_records = bodies.load_bodies(output_dir / "inversion")
-        if body_records:
-            airborne_extent = magnetic_maps.grid_extent(grids["residual_tmi"].shape, transform)
-            airborne_rgba = magnetic_maps.residual_rgba(grids["residual_tmi"])
-            if merged is not None:
-                # The merged field leads the scene: no holes, both systems. UAV-only stays as a
-                # second drape for comparison.
-                scene_extent = magnetic_maps.grid_extent(merged["field"].shape, merged["transform"])
-                surface_rgba = magnetic_maps.residual_rgba(merged["field"])
-                surface_name = "Merged residual field"
-                field_drapes = [("Residual field, UAV survey only", airborne_rgba, airborne_extent)]
-                # The walking survey reads at the surface and covers ground no flight reached, so
-                # it earns a drape of its own: inside the merged model its own contrast is set by
-                # the far larger airborne area, and the reader cannot see it by itself.
-                if ground_campaign is not None and "residual_tmi" in ground_campaign.grids:
-                    walked_grid = ground_campaign.grids["residual_tmi"]
-                    field_drapes.append(
-                        (
-                            "Residual field, ground walking survey only",
-                            magnetic_maps.residual_rgba(walked_grid),
-                            magnetic_maps.grid_extent(walked_grid.shape, ground_campaign.transform),
-                        )
-                    )
-            else:
-                scene_extent, surface_rgba = airborne_extent, airborne_rgba
-                surface_name = "Residual field, UAV survey only"
-                field_drapes = []
-            scene = magnetic_scene.write_scene_html(
-                output_dir,
-                data_prefix,
-                project_name=project_name,
-                run_id=run_id,
-                epsg=target_epsg,
-                bodies=body_records,
-                surface_rgb=surface_rgba,
-                surface_extent=scene_extent,
-                surface_elevation_m=bodies.surface_elevation_for(
-                    body_records, float(observations["terrain_m"].median())
-                ),
-                boundary=boundary,
-                status=state.status.value,
-                context_drapes=(
-                    *field_drapes,
-                    *(
-                        magnetic_maps.context_drapes(atlas_context, scene_extent, epsg=target_epsg)
-                        if atlas_context is not None and not atlas_context.is_empty
-                        else ()
+    else:
+        try:
+            outputs, metrics = run_inversions(
+                None,
+                targets,
+                output_dir / "inversion",
+                settings,
+                mode=settings.inversion_mode,
+                dem_path=survey.dem_path,
+                constraint_paths=constraint_paths,
+                ground_observations=survey.observations,
+                ground_coverage=survey.coverage,
+                context={
+                    "campaign_status": state.status.value,
+                    "inversion_uncertainty_basis": (
+                        "explicit inversion noise floor"
+                        if settings.inversion_noise_floor_nt is not None
+                        else "propagated sensor and base uncertainty"
                     ),
-                ),
-                surface_name=surface_name,
-                overlays=[
-                    *ip_survey.scene_overlays(
-                        ip_support,
-                        *ip_survey.inversion_coverage(output_dir, data_prefix),
-                        bounds=scene_extent,
-                    ),
-                    *(
-                        ground.scene_overlays(
-                            ground_campaign.coverage,
-                            ground_campaign.lines,
-                            scene_extent,
-                        )
-                        if ground_campaign is not None
-                        else ()
-                    ),
-                    *delivered_vectors.scene_overlays(delivered, bounds=scene_extent),
-                    *hole_support.scene_overlays(drill_holes),
-                ],
-                drillholes=hole_support.scene_drillholes(drill_holes),
-                geology=geological_model.scene_meshes(geomodel),
-                terrain_of=terrain_of,
-                blocks=[
-                    *bodies.block_summaries(lines, state.metrics),
-                    *(
-                        bodies.block_summaries(
-                            ground_campaign.lines,
-                            # The inversion's fit and DOI for a walked block live in the run
-                            # metrics; the ground metrics say how it was walked and gridded.
-                            {**ground_campaign.metrics, **state.metrics},
-                            label="Walking block",
-                            note=bodies.WALKING_NOTE,
-                        )
-                        if ground_campaign is not None
-                        else ()
-                    ),
-                ],
+                    "data_gaps": list(state.gaps),
+                },
             )
-            inversion_outputs = (*inversion_outputs, scene)
-            state.metrics["inversion_bodies"] = len(body_records)
-    elif settings.inversion_mode != "off":
-        state.checks["inversion_completed"] = False
-        state.gaps.append(
-            "The requested inversion was not run because observation elevations cannot be "
-            "referenced to a complete terrain surface."
-        )
+        except MagneticCampaignError as exc:
+            state.gaps.append(f"No inversion was run: {exc}.")
+            return ()
+        state.metrics.update(metrics)
+        state.checks["inversion_completed"] = True
+    state.advance(CampaignStage.INVERSION_READY)
+    if settings.inversion_models_only:
+        state.gaps.append(MODELS_ONLY_NOTE)
+    body_records = bodies.load_bodies(output_dir / "inversion")
+    if not body_records:
+        return outputs
+    scene = _write_body_scene(
+        survey,
+        support,
+        merged,
+        body_records,
+        output_dir=output_dir,
+        project_name=project_name,
+        data_prefix=data_prefix,
+        target_epsg=target_epsg,
+        boundary=boundary,
+        run_id=run_id,
+        atlas_context=atlas_context,
+    )
+    state.metrics["inversion_bodies"] = len(body_records)
+    return (*outputs, scene)
 
-    target_coverage_evidence = _target_coverage_evidence(targets, coverage, production)
+
+def _write_body_scene(
+    survey: _Survey,
+    support: _Support,
+    merged: _Merged,
+    body_records,
+    *,
+    output_dir: Path,
+    project_name: str,
+    data_prefix: str,
+    target_epsg: int,
+    boundary,
+    run_id: str,
+    atlas_context,
+) -> Path:
+    """The inverted bodies in 3-D over the field they were inverted from."""
+
+    state, walked = survey.state, survey.ground_campaign
+    field_drapes = []
+    if not survey.airborne:
+        extent = magnetic_maps.grid_extent(survey.grids["residual_tmi"].shape, survey.transform)
+        surface_rgba = magnetic_maps.residual_rgba(survey.grids["residual_tmi"])
+        surface_name = "Residual field, ground walking survey"
+    else:
+        airborne_extent = magnetic_maps.grid_extent(
+            survey.grids["residual_tmi"].shape, survey.transform
+        )
+        airborne_rgba = magnetic_maps.residual_rgba(survey.grids["residual_tmi"])
+        if merged.model is not None:
+            # The merged field leads the scene: no holes, both systems. UAV-only stays as a
+            # second drape for comparison.
+            extent = magnetic_maps.grid_extent(
+                merged.model["field"].shape, merged.model["transform"]
+            )
+            surface_rgba = magnetic_maps.residual_rgba(merged.model["field"])
+            surface_name = "Merged residual field"
+            field_drapes = [("Residual field, UAV survey only", airborne_rgba, airborne_extent)]
+            # The walking survey reads at the surface and covers ground no flight reached, so
+            # it earns a drape of its own: inside the merged model its own contrast is set by
+            # the far larger airborne area, and the reader cannot see it by itself.
+            if walked is not None and "residual_tmi" in walked.grids:
+                walked_grid = walked.grids["residual_tmi"]
+                field_drapes.append(
+                    (
+                        "Residual field, ground walking survey only",
+                        magnetic_maps.residual_rgba(walked_grid),
+                        magnetic_maps.grid_extent(walked_grid.shape, walked.transform),
+                    )
+                )
+        else:
+            extent, surface_rgba = airborne_extent, airborne_rgba
+            surface_name = "Residual field, UAV survey only"
+    walked_blocks = (
+        bodies.block_summaries(
+            walked.lines,
+            # The inversion's fit and DOI for a walked block live in the run metrics; the
+            # ground metrics say how it was walked and gridded.
+            {**walked.metrics, **state.metrics},
+            label="Walking block",
+            note=bodies.WALKING_NOTE,
+        )
+        if walked is not None
+        else ()
+    )
+    return magnetic_scene.write_scene_html(
+        output_dir,
+        data_prefix,
+        project_name=project_name,
+        run_id=run_id,
+        epsg=target_epsg,
+        bodies=body_records,
+        surface_rgb=surface_rgba,
+        surface_extent=extent,
+        surface_elevation_m=bodies.surface_elevation_for(body_records, survey.fallback_elevation),
+        boundary=boundary,
+        status=state.status.value,
+        context_drapes=(
+            *field_drapes,
+            *(
+                magnetic_maps.context_drapes(atlas_context, extent, epsg=target_epsg)
+                if atlas_context is not None and not atlas_context.is_empty
+                else ()
+            ),
+        ),
+        surface_name=surface_name,
+        overlays=[
+            *ip_survey.scene_overlays(
+                support.ip_support,
+                *ip_survey.inversion_coverage(output_dir, data_prefix),
+                bounds=extent,
+            ),
+            *(
+                ground.scene_overlays(walked.coverage, walked.lines, extent)
+                if walked is not None
+                else ()
+            ),
+            *delivered_vectors.scene_overlays(survey.delivered, bounds=extent),
+            *hole_support.scene_overlays(support.drill_holes),
+        ],
+        drillholes=hole_support.scene_drillholes(support.drill_holes),
+        geology=geological_model.scene_meshes(support.geomodel),
+        terrain_of=support.terrain_of,
+        blocks=[
+            *(bodies.block_summaries(survey.lines, state.metrics) if survey.airborne else ()),
+            *walked_blocks,
+        ],
+    )
+
+
+def _write_campaign(
+    inputs,
+    survey: _Survey,
+    support: _Support,
+    merged: _Merged,
+    picks,
+    inversion_outputs: tuple[Path, ...],
+    *,
+    targets,
+    output_dir: Path,
+    project_name: str,
+    data_prefix: str,
+    target_epsg: int,
+    boundary,
+    run_id: str,
+    settings: CampaignSettings,
+    atlas_context,
+    link_external_context: bool,
+) -> CampaignResult:
+    """The campaign's rasters, layers, workbook, QGIS project, figures and sheets, and its
+    manifest over them."""
+
+    state, walked = survey.state, survey.ground_campaign
+    dem_path = survey.dem_path
+    target_coverage_evidence = _target_coverage_evidence(
+        targets, survey.coverage, survey.production
+    )
     target_coverage = _covered(target_coverage_evidence)
     provenance = _provenance(
         inputs,
-        exports,
-        lines,
-        observations,
-        ground_campaign,
+        survey.exports,
+        survey.lines,
+        survey.observations,
+        walked,
         point_records=json.loads(
             str(
                 state.metrics.get(
@@ -749,46 +1285,52 @@ def process_campaign(
             )
         ),
     )
-    rasters = products.write_rasters(
-        output_dir, data_prefix, target_epsg, grids, transform, state, settings
+    rasters = (
+        products.write_rasters(
+            output_dir, data_prefix, target_epsg, survey.grids, survey.transform, state, settings
+        )
+        if survey.airborne
+        else ()
     )
     ground_rasters = (
-        products.write_ground_rasters(
-            output_dir, data_prefix, target_epsg, ground_campaign, settings
-        )
-        if ground_campaign is not None
+        products.write_ground_rasters(output_dir, data_prefix, target_epsg, walked, settings)
+        if walked is not None
         else ()
     )
     gpkg = products.write_geopackage(
         output_dir,
         data_prefix,
-        observations,
-        lines,
-        coverage,
-        gaps,
-        ties,
-        crossovers,
+        survey.observations,
+        survey.lines,
+        survey.coverage,
+        survey.gaps,
+        survey.ties,
+        survey.crossovers,
         state,
         provenance,
         target_coverage,
-        ground_campaign,
+        # A ground-only survey's walked readings already fill the shared layers; its walked
+        # layers are not written a second time.
+        walked if survey.airborne else None,
         anomalies=picks,
         target_coverage_evidence=target_coverage_evidence,
     )
     compact = (
-        products.write_compact_100hz(output_dir, data_prefix, exports, lines, boundary, target_epsg)
-        if exports
+        products.write_compact_100hz(
+            output_dir, data_prefix, survey.exports, survey.lines, boundary, target_epsg
+        )
+        if survey.exports
         else None
     )
     workbook = products.write_workbook(
         output_dir,
         data_prefix,
         state,
-        lines,
-        crossovers,
-        cv_rows,
+        survey.lines,
+        survey.crossovers,
+        survey.cv_rows,
         provenance,
-        ground_campaign,
+        walked,
     )
     qgis = products.write_qgis(
         output_dir,
@@ -796,7 +1338,7 @@ def process_campaign(
         data_prefix,
         target_epsg,
         gpkg,
-        products.campaign_rasters((*rasters, *ground_rasters, *merged_rasters)),
+        products.campaign_rasters((*rasters, *ground_rasters, *merged.rasters)),
         inversion_outputs,
         state.status,
         settings,
@@ -806,8 +1348,8 @@ def process_campaign(
         dem_vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
         context=atlas_context if link_external_context else None,
     )
-    section_lines = _write_model_sections(
-        output_dir, data_prefix, target_epsg, ip_support, settings.section_count
+    section_lines = magnetic_context.write_model_sections(
+        output_dir, data_prefix, target_epsg, support.ip_support, settings.section_count
     )
     from mining_pipeline.products.inversion_figures import write_campaign_figures
 
@@ -815,24 +1357,41 @@ def process_campaign(
         output_dir,
         data_prefix,
         epsg=target_epsg,
-        grids=grids,
-        transform=transform,
+        grids=survey.grids,
+        transform=survey.transform,
         section_lines=section_lines,
-        terrain_of=terrain_of,
+        terrain_of=support.terrain_of,
         boundary=boundary,
-        lines=lines,
+        lines=survey.lines,
         anomalies=picks,
         context=atlas_context,
-        ip_support=ip_support,
-        ip_model=ip_model,
-        geomodel=geomodel,
-        euler_solutions=euler_solutions,
+        ip_support=support.ip_support,
+        ip_model=support.ip_model,
+        geomodel=support.geomodel,
+        euler_solutions=support.euler_solutions,
         cutoff_percentile=settings.voxel_min_sensitivity_percentile,
         qualifications=state.gaps,
-        drill_holes=drill_holes,
+        drill_holes=support.drill_holes,
         body_pages=not settings.inversion_models_only,
     )
     picks_csv = magnetic_maps.write_anomaly_csv(output_dir, data_prefix, picks)
+    flown_scopes = (
+        [
+            *_merged_sheet_scopes(
+                merged.model, merged.grids, merged.outline, level_note=survey.level_notes.get("")
+            ),
+            *magnetic_grids.block_scopes(
+                survey.grids,
+                survey.transform,
+                survey.coverage,
+                label="Airborne block",
+                notes=(_prediction_note(survey.grid_metrics),),
+                block_notes=survey.level_notes,
+            ),
+        ]
+        if survey.airborne
+        else []
+    )
     sheets = _write_map_sheets(
         output_dir,
         data_prefix,
@@ -841,35 +1400,22 @@ def process_campaign(
         epsg=target_epsg,
         boundary=boundary,
         state=state,
-        scopes=[
-            *_merged_sheet_scopes(
-                merged, merged_grids, merged_outline, level_note=level_notes.get("")
-            ),
-            *magnetic_grids.block_scopes(
-                grids,
-                transform,
-                coverage,
-                label="Airborne block",
-                notes=(_prediction_note(grid_metrics),),
-                block_notes=level_notes,
-            ),
-            *_ground_sheet_scopes(ground_campaign),
-        ],
+        scopes=[*flown_scopes, *_ground_sheet_scopes(walked)],
     )
     deliverables = (
-        normalization_manifest,
+        *((survey.normalization_manifest,) if survey.normalization_manifest is not None else ()),
         gpkg,
         *rasters,
         *ground_rasters,
         *products.magnetic_maps.output_files(output_dir, data_prefix),
         *sheets,
-        *(geomodel.outputs if geomodel is not None else ()),
-        *((euler_path,) if euler_path is not None else ()),
-        *(ip_model.outputs if ip_model is not None else ()),
-        *_section_outputs(output_dir, data_prefix),
+        *(support.geomodel.outputs if support.geomodel is not None else ()),
+        *((support.euler_path,) if support.euler_path is not None else ()),
+        *(support.ip_model.outputs if support.ip_model is not None else ()),
+        *magnetic_context.section_outputs(output_dir, data_prefix),
         *figures,
-        *merged_rasters,
-        *merged_support,
+        *merged.rasters,
+        *merged.support,
         *(
             (Path(dem_path), Path(dem_path).with_suffix(".json"))
             if state.metrics.get("terrain_source") == "dem+drape-derived" and dem_path is not None
@@ -880,9 +1426,9 @@ def process_campaign(
         picks_csv,
         qgis,
         *inversion_outputs,
-        *(ip_support.outputs if ip_support is not None else ()),
-        *(delivered.outputs if delivered is not None else ()),
-        *(drill_holes.outputs if drill_holes is not None else ()),
+        *(support.ip_support.outputs if support.ip_support is not None else ()),
+        *(survey.delivered.outputs if survey.delivered is not None else ()),
+        *(support.drill_holes.outputs if support.drill_holes is not None else ()),
     )
     return _finish_campaign(
         inputs,
@@ -894,17 +1440,24 @@ def process_campaign(
         state=state,
         provenance=provenance,
         target_coverage_evidence=target_coverage_evidence,
-        ground_campaign=ground_campaign,
-        ground_stage=None if ground_campaign is None else ground_campaign.metrics["stage"],
-        exports=exports,
+        ground_campaign=walked,
+        # A ground-only campaign's walked blocks are the campaign, at its own stage.
+        ground_stage=(
+            state.stage.value
+            if not survey.airborne
+            else (None if walked is None else walked.metrics["stage"])
+        ),
+        exports=survey.exports,
         deliverables=deliverables,
         gpkg=gpkg,
-        rasters=rasters,
+        rasters=rasters if survey.airborne else ground_rasters,
         qgis=qgis,
         inversion_outputs=inversion_outputs,
-        observation_count=len(observations),
+        observation_count=len(survey.observations),
         production_line_count=(
-            len(lines) if settings.survey_selection == "production_lines" else 0
+            len(survey.lines)
+            if not survey.airborne or settings.survey_selection == "production_lines"
+            else 0
         ),
     )
 
@@ -1017,380 +1570,6 @@ def _normalize_campaign(inputs, output_dir, cache_root, data_prefix, converter_p
     normalized = normalize_campaign(inputs, exports, cache_root=Path(cache_root) / "normalized")
     manifest = normalized.write_manifest(output_dir / f"{data_prefix}_Magnetic_Normalization.json")
     return exports, normalized, manifest
-
-
-def _process_ground_only_campaign(
-    inputs,
-    *,
-    output_dir: Path,
-    project_name: str,
-    data_prefix: str,
-    target_epsg: int,
-    boundary,
-    run_id: str,
-    targets,
-    settings: CampaignSettings,
-    vertical_alignment_metrics: dict[str, float | int | str | bool],
-    ip_station_options: dict | None = None,
-    atlas_context=None,
-    dem_path: Path | None = None,
-    link_external_context: bool = True,
-    ip_delivery: Path | None = None,
-    ip_section_settings: InversionSettings | None = None,
-    drill_spec: Path | None = None,
-    drill_sources: tuple[Path, ...] = (),
-) -> CampaignResult:
-    """Process a campaign that delivers only GSM-19W walking-magnetometer files.
-
-    The ground processor already reconstructs lines, applies the base and IGRF corrections and grids
-    the anomaly, so the airborne QA, platform compensation, tie-line levelling and inversion stages
-    are skipped rather than imitated. Products keep the shared layer and file names so downstream
-    readers need no special case, and the result stays provisional and non-scoring.
-    """
-
-    import geopandas as gpd
-
-    state = ProcessingState()
-    state.metrics.update(vertical_alignment_metrics)
-    delivered = _delivered_support(
-        inputs.roots or (inputs.root,),
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        state=state,
-        exclude=drill_sources,
-    )
-    base = corrections.parse_base_files(inputs.base) if inputs.base else None
-    state.gaps.extend(_set_aside_base_gaps(base))
-    ground_campaign = ground.process_ground_campaign(
-        inputs.ground_survey,
-        base=base,
-        boundary=boundary,
-        settings=settings,
-        cache_root=output_dir / ".normalized",
-        terrain_of=_grid_terrain(dem_path, target_epsg, settings),
-    )
-    observations = ground_campaign.observations
-    lines = ground_campaign.lines
-    coverage = ground_campaign.coverage
-    empty = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"geometry": []}, geometry="geometry", crs=coverage.crs
-    )
-    gaps = ground_campaign.coverage_gaps if ground_campaign.coverage_gaps is not None else empty
-    ties, crossovers = empty.copy(), empty.copy()
-    base_coverage = ground_campaign.metrics.get("base_coverage_fraction")
-    base_complete = base is not None and base_coverage is not None and float(base_coverage) == 1.0
-    state.metrics.update(
-        {
-            "campaign_kind": "ground_gsm19w_only",
-            "resolved_input_files": len(inputs.consumed),
-            "ignored_input_files": len(inputs.ignored),
-            "airborne_source_files": 0,
-            "airborne_sources_with_production_lines": 0,
-            "airborne_sources_without_production_lines": 0,
-            "ground_source_files": len(inputs.ground_survey),
-            "ground_lines": len(lines),
-            "ground_observations": len(observations),
-            "survey_axes_deg": ground_campaign.metrics.get("survey_axis_deg"),
-            "outside_licence_removed": ground_campaign.metrics.get("outside_licence_removed"),
-            "base_coverage_fraction": base_coverage,
-            "grid_spacing_m": settings.grid_spacing_m,
-            "inversion_mode": settings.inversion_mode,
-        }
-    )
-    state.checks.update(
-        {
-            "ground_campaign_processed": True,
-            "geometry_valid": True,
-            "sensor_qaqc_valid": False,
-            "vendor_platform_compensation": False,
-            "igrf14_removed_at_observation_coordinates": True,
-            "base_diurnal_coverage_complete": base_complete,
-            "tie_line_network_complete": False,
-            "tie_line_leveling_passed": False,
-            "terrain_samples_complete": False,
-            "vertical_reference_validated": bool(settings.vertical_reference_validated),
-            "terrain_clearance_resolved": False,
-            "rtp_assumption_supported": False,
-            "inversion_completed": False,
-        }
-    )
-    state.gaps.extend(ground_campaign.gaps)
-    state.gaps.append(
-        "Ground-only campaign: no airborne acquisition was supplied, so platform compensation, "
-        "tie-line levelling, terrain clearance and production acceptance were not evaluated; "
-        "every product is provisional and non-scoring."
-    )
-    state.advance(CampaignStage.GEOMETRY_VALID)
-    state.advance(CampaignStage.QA_VALID)
-    if base_complete:
-        state.advance(CampaignStage.BASE_CORRECTED)
-    terrain_of = bodies.terrain_sampler(
-        dem_path,
-        epsg=target_epsg,
-        fallback_elevation=float(observations["gps_altitude_m"].median()),
-        vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
-    )
-    drill_holes = (
-        _drill_hole_support(
-            drill_spec,
-            drill_sources,
-            output_dir,
-            data_prefix=data_prefix,
-            target_epsg=target_epsg,
-            extent_xy=magnetic_maps.grid_extent(
-                ground_campaign.grids["residual_tmi"].shape, ground_campaign.transform
-            ),
-            terrain_of=terrain_of,
-            state=state,
-        )
-        if drill_spec is not None
-        else None
-    )
-
-    # The IP lines are read first so the scene can name them beside the walked blocks.
-    ip_support = _ip_line_support(
-        inputs.roots or (inputs.root,),
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        boundary=boundary,
-        state=state,
-        station_options=ip_station_options,
-    )
-    ip_model = _ip_inversion_support(
-        ip_support,
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        state=state,
-        dem_path=dem_path,
-        vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
-        vertical_offset_basis=settings.dem_vertical_offset_basis,
-        existing=ip_delivery,
-        settings=ip_section_settings,
-    )
-
-    inversion_outputs: tuple[Path, ...] = ()
-    if (
-        _inversion_execution_allowed(terrain_complete=True, mode=settings.inversion_mode)
-        and settings.invert_ground_survey
-    ):
-        try:
-            inversion_outputs, inversion_metrics = run_inversions(
-                None,
-                targets,
-                output_dir / "inversion",
-                settings,
-                mode=settings.inversion_mode,
-                dem_path=dem_path,
-                constraint_paths=constraint_models.discover_constraints(
-                    inputs.roots or (inputs.root,)
-                ),
-                ground_observations=observations,
-                ground_coverage=coverage,
-                context={
-                    "campaign_status": state.status.value,
-                    "inversion_uncertainty_basis": (
-                        "explicit inversion noise floor"
-                        if settings.inversion_noise_floor_nt is not None
-                        else "propagated sensor and base uncertainty"
-                    ),
-                    "data_gaps": list(state.gaps),
-                },
-            )
-        except MagneticCampaignError as exc:
-            state.gaps.append(f"No inversion was run: {exc}.")
-        else:
-            state.metrics.update(inversion_metrics)
-            state.checks["inversion_completed"] = True
-            state.advance(CampaignStage.INVERSION_READY)
-            if settings.inversion_models_only:
-                state.gaps.append(MODELS_ONLY_NOTE)
-            body_records = bodies.load_bodies(output_dir / "inversion")
-            if body_records:
-                walked_grid = ground_campaign.grids["residual_tmi"]
-                scene_extent = magnetic_maps.grid_extent(
-                    walked_grid.shape, ground_campaign.transform
-                )
-                scene = magnetic_scene.write_scene_html(
-                    output_dir,
-                    data_prefix,
-                    project_name=project_name,
-                    run_id=run_id,
-                    epsg=target_epsg,
-                    bodies=body_records,
-                    surface_rgb=magnetic_maps.residual_rgba(walked_grid),
-                    surface_extent=scene_extent,
-                    surface_elevation_m=bodies.surface_elevation_for(
-                        body_records, float(observations["gps_altitude_m"].median())
-                    ),
-                    boundary=boundary,
-                    status=state.status.value,
-                    context_drapes=(
-                        magnetic_maps.context_drapes(atlas_context, scene_extent, epsg=target_epsg)
-                        if atlas_context is not None and not atlas_context.is_empty
-                        else ()
-                    ),
-                    surface_name="Residual field, ground walking survey",
-                    overlays=[
-                        *ip_survey.scene_overlays(
-                            ip_support,
-                            *ip_survey.inversion_coverage(output_dir, data_prefix),
-                            bounds=scene_extent,
-                        ),
-                        *ground.scene_overlays(coverage, lines, scene_extent),
-                        *delivered_vectors.scene_overlays(delivered, bounds=scene_extent),
-                        *hole_support.scene_overlays(drill_holes),
-                    ],
-                    drillholes=hole_support.scene_drillholes(drill_holes),
-                    terrain_of=terrain_of,
-                    blocks=list(
-                        bodies.block_summaries(
-                            lines,
-                            {**ground_campaign.metrics, **state.metrics},
-                            label="Walking block",
-                            note=bodies.WALKING_NOTE,
-                        )
-                    ),
-                )
-                inversion_outputs = (*inversion_outputs, scene)
-                state.metrics["inversion_bodies"] = len(body_records)
-    elif settings.inversion_mode != "off":
-        state.gaps.append(
-            "No inversion was run: ground-survey inversion is explicitly disabled "
-            "by invert_ground_survey=False."
-        )
-
-    target_coverage_evidence = _target_coverage_evidence(targets, coverage, False)
-    target_coverage = _covered(target_coverage_evidence)
-    provenance = _provenance(
-        inputs,
-        (),
-        lines,
-        observations,
-        ground_campaign,
-        point_records=json.loads(str(state.metrics.get("point_survey_sources", "[]"))),
-    )
-    picks = anomalies.pick_anomalies(
-        ground_campaign.grids,
-        ground_campaign.transform,
-        boundary,
-        epsg=target_epsg,
-        coverage=coverage,
-    )
-    state.metrics.update(anomalies.pick_summary(picks, ground_campaign.grids))
-    rasters = products.write_ground_rasters(
-        output_dir, data_prefix, target_epsg, ground_campaign, settings
-    )
-    # The ground observations are the campaign here, so they fill the shared layers; the
-    # ground-specific duplicate layers are not written a second time.
-    gpkg = products.write_geopackage(
-        output_dir,
-        data_prefix,
-        observations,
-        lines,
-        coverage,
-        gaps,
-        ties,
-        crossovers,
-        state,
-        provenance,
-        target_coverage,
-        anomalies=picks,
-        target_coverage_evidence=target_coverage_evidence,
-    )
-    workbook = products.write_workbook(
-        output_dir, data_prefix, state, lines, crossovers, [], provenance, ground_campaign
-    )
-    qgis = products.write_qgis(
-        output_dir,
-        project_name,
-        data_prefix,
-        target_epsg,
-        gpkg,
-        products.campaign_rasters(rasters),
-        inversion_outputs,
-        state.status,
-        settings,
-        # The DEM lives in the raw archive like the rest of the context, so it is linked on the
-        # same terms; without it the project simply carries no 3D terrain view.
-        dem_path=dem_path if link_external_context else None,
-        dem_vertical_offset_m=float(settings.dem_vertical_offset_m or 0.0),
-        context=atlas_context if link_external_context else None,
-    )
-    section_lines = _write_model_sections(
-        output_dir, data_prefix, target_epsg, ip_support, settings.section_count
-    )
-    from mining_pipeline.products.inversion_figures import write_campaign_figures
-
-    figures = write_campaign_figures(
-        output_dir,
-        data_prefix,
-        epsg=target_epsg,
-        grids=ground_campaign.grids,
-        transform=ground_campaign.transform,
-        section_lines=section_lines,
-        terrain_of=terrain_of,
-        boundary=boundary,
-        lines=lines,
-        anomalies=picks,
-        context=atlas_context,
-        ip_support=ip_support,
-        ip_model=ip_model,
-        cutoff_percentile=settings.voxel_min_sensitivity_percentile,
-        qualifications=state.gaps,
-        drill_holes=drill_holes,
-        body_pages=not settings.inversion_models_only,
-    )
-    picks_csv = magnetic_maps.write_anomaly_csv(output_dir, data_prefix, picks)
-    sheets = _write_map_sheets(
-        output_dir,
-        data_prefix,
-        project_name=project_name,
-        run_id=run_id,
-        epsg=target_epsg,
-        boundary=boundary,
-        state=state,
-        scopes=_ground_sheet_scopes(ground_campaign),
-    )
-    deliverables = (
-        gpkg,
-        *rasters,
-        *products.magnetic_maps.output_files(output_dir, data_prefix),
-        *sheets,
-        *inversion_outputs,
-        *_section_outputs(output_dir, data_prefix),
-        *figures,
-        *(ip_model.outputs if ip_model is not None else ()),
-        workbook,
-        picks_csv,
-        qgis,
-        *(ip_support.outputs if ip_support is not None else ()),
-        *(delivered.outputs if delivered is not None else ()),
-        *(drill_holes.outputs if drill_holes is not None else ()),
-    )
-    return _finish_campaign(
-        inputs,
-        output_dir,
-        project_name=project_name,
-        data_prefix=data_prefix,
-        run_id=run_id,
-        settings=settings,
-        state=state,
-        provenance=provenance,
-        target_coverage_evidence=target_coverage_evidence,
-        ground_campaign=ground_campaign,
-        ground_stage=state.stage.value,
-        exports=(),
-        deliverables=deliverables,
-        gpkg=gpkg,
-        rasters=rasters,
-        qgis=qgis,
-        inversion_outputs=inversion_outputs,
-        observation_count=len(observations),
-        production_line_count=len(lines),
-    )
 
 
 #: The data gap a run with ``inversion_models_only`` records once its inversions are written.
@@ -1857,330 +2036,3 @@ def _provisional_inversion_uncertainty(observations, metrics) -> tuple[float, st
     if finite.size:
         return float(np.max(finite)), "existing propagated measurement uncertainty"
     return 1.0, "fallback measurement uncertainty"
-
-
-def _euler_support(
-    grids,
-    transform,
-    output_dir,
-    *,
-    data_prefix,
-    target_epsg,
-    plane_elevation_m,
-    terrain_of,
-    settings,
-    state,
-):
-    """Euler deconvolution of the residual grid, written beside the campaign.
-
-    Returns the solution cloud and its GeoPackage, or ``(None, None)`` when no window solved.
-    """
-
-    if "residual_tmi" not in grids:
-        return None, None
-    eastings, northings = anomalies.grid_axes(grids["residual_tmi"].shape, transform)
-    frame = euler_depths.solutions_for_grids(
-        grids,
-        eastings,
-        northings,
-        plane_elevation_m=plane_elevation_m,
-        terrain_of=terrain_of,
-        structural_indices=settings.euler_structural_indices,
-        window_cells=settings.euler_window_cells,
-    )
-    state.metrics["euler_solutions"] = int(len(frame))
-    if not len(frame):
-        return None, None
-    for index, group in frame.groupby("structural_index"):
-        state.metrics[f"euler_si{int(index)}_solutions"] = int(len(group))
-        state.metrics[f"euler_si{int(index)}_median_depth_m"] = float(
-            group["depth_below_ground_m"].median()
-        )
-    path = euler_depths.write_euler_solutions(output_dir, data_prefix, target_epsg, frame)
-    return euler_depths.load_euler_solutions(output_dir, data_prefix), path
-
-
-def _section_outputs(output_dir, data_prefix) -> tuple[Path, ...]:
-    """The model-section line files the atlas wrote, when it planned any."""
-
-    return tuple(
-        path
-        for path in (
-            Path(output_dir) / f"{data_prefix}{model_sections.SECTIONS_SUFFIX}.gpkg",
-            Path(output_dir) / f"{data_prefix}{model_sections.SECTIONS_SUFFIX}.json",
-        )
-        if path.is_file()
-    )
-
-
-def _geological_model_support(
-    atlas_context,
-    output_dir,
-    *,
-    data_prefix,
-    target_epsg,
-    extent_xy,
-    terrain_of,
-    dem_path,
-    state,
-    settings=None,
-    drill_holes=None,
-):
-    """The GemPy geological model of the block for the scene and the geological sections.
-
-    It is built from ``settings.scene_geology_map`` when one is declared, otherwise from the
-    largest registered polygon layer with a unit-code column; ``settings.scene_geology``
-    turns it off. The logs of ``drill_holes`` pin its cover and check its bedrock, as they do
-    in ``drilling.calculate``.
-    """
-
-    from mining_pipeline.core.geology import drill_ensemble
-
-    if settings is not None and not settings.scene_geology:
-        state.gaps.append("geological model not built: scene_geology is off for this run")
-        return None
-    declared = getattr(settings, "scene_geology_map", None)
-    if declared is not None:
-        xmin, ymin, xmax, ymax = (float(v) for v in extent_xy)
-        geology = drill_ensemble.map_frame(
-            declared,
-            (xmin - 2000.0, ymin - 2000.0, xmax + 2000.0, ymax + 2000.0),
-            epsg=target_epsg,
-            resolve=Path,
-            notes=state.gaps,
-        )
-        if len(geology):
-            # Beyond the map's reach the model would only extrapolate its units, so it is
-            # built over the mapped ground and drawn there.
-            extent_xy = drill_ensemble.supported_extent(geology, (xmin, ymin, xmax, ymax))
-    else:
-        geology = magnetic_maps.geology_frame(atlas_context)
-    if geology is None:
-        return None
-    try:
-        model = geological_model.build_geological_model(
-            geology.to_crs(epsg=target_epsg) if geology.crs is not None else geology,
-            output_dir,
-            data_prefix=data_prefix,
-            target_epsg=target_epsg,
-            extent_xy=extent_xy,
-            terrain_of=terrain_of,
-            dem_path=dem_path,
-            historical=(
-                drill_ensemble.model_drill_logs(
-                    drill_holes.evidence, terrain=terrain_of, epsg=target_epsg
-                )
-                if drill_holes is not None
-                else None
-            ),
-        )
-    except Exception as exc:  # noqa: BLE001 - the model is support; its failure is a recorded gap
-        state.gaps.append(f"geological model not built: {exc}")
-        return None
-    if model is not None:
-        state.metrics["geomodel_units"] = len(model.units)
-        state.metrics["geomodel_drill_agree"] = model.manifest["drill_check"]["agree"]
-        state.metrics["geomodel_drill_disagree"] = model.manifest["drill_check"]["disagree"]
-    return model
-
-
-def ip_section_terrain(
-    dem_path: Path | None,
-    *,
-    epsg: int,
-    vertical_offset_m: float = 0.0,
-    vertical_offset_basis: str = "",
-):
-    """The terrain a 2.5-D IP section is meshed on inside a magnetic campaign, and its record.
-
-    The sections share the campaign's DEM and its vertical offset, so the electrical and magnetic
-    models stand on one surface. Off the DEM the sampler returns no value and the inversion keeps
-    each line's surveyed station heights, never a stand-in elevation.
-    """
-
-    if dem_path is None or not Path(dem_path).is_file():
-        return None, "surveyed station elevations along each line; no DEM was supplied"
-    offset = float(vertical_offset_m or 0.0)
-    terrain = bodies.terrain_sampler(
-        Path(dem_path), epsg=epsg, fallback_elevation=float("nan"), vertical_offset_m=offset
-    )
-    return terrain, (
-        f"{Path(dem_path).name} {offset:+g} m campaign vertical offset"
-        + (f" ({vertical_offset_basis})" if vertical_offset_basis else "")
-        + "; surveyed station elevations where the DEM has no value"
-    )
-
-
-def _ip_inversion_support(
-    ip_support,
-    output_dir,
-    *,
-    data_prefix,
-    target_epsg,
-    state,
-    dem_path: Path | None = None,
-    vertical_offset_m: float = 0.0,
-    vertical_offset_basis: str = "",
-    existing: Path | None = None,
-    settings: InversionSettings | None = None,
-):
-    """The DC/IP sections for the campaign: an existing inversion reused, or the lines inverted.
-
-    ``existing`` is a finished IP delivery (an ``ip.process`` run) whose section collection is
-    copied in unchanged, so the campaign reports the model that was actually accepted rather
-    than a second inversion of the same readings with other settings. Without it the lines are
-    inverted with ``settings``, which the caller resolves from the same project declaration
-    ``ip.process`` uses.
-    """
-
-    if existing is not None:
-        support = _reuse_ip_inversion(Path(existing), Path(output_dir), data_prefix)
-        state.metrics["ip_inversion_source"] = f"existing IP delivery {Path(existing)}"
-    else:
-        if ip_support is None:
-            return None
-        terrain, terrain_source = ip_section_terrain(
-            dem_path,
-            epsg=target_epsg,
-            vertical_offset_m=vertical_offset_m,
-            vertical_offset_basis=vertical_offset_basis,
-        )
-        state.metrics["ip_terrain_source"] = terrain_source
-        support = ip_workflow.invert_delivered_lines(
-            ip_support,
-            output_dir,
-            data_prefix=data_prefix,
-            target_epsg=target_epsg,
-            settings=settings if settings is not None else section_settings({}),
-            terrain_of=terrain,
-            terrain_source=terrain_source,
-        )
-        if support is not None:
-            state.metrics["ip_inversion_source"] = "inverted in this campaign"
-    if support is None:
-        return None
-    state.metrics["ip_inverted_lines"] = len(support.lines)
-    for line in support.lines:
-        line_key = line.line_id.replace("-", "_")
-        state.metrics[f"ip_{line_key}_dc_normalised_rms"] = line.metadata["dc"]["normalised_rms"]
-        state.metrics[f"ip_{line_key}_ip_normalised_rms"] = line.metadata["ip"]["normalised_rms"]
-        state.metrics[f"ip_{line_key}_chargeable_zones"] = int(len(line.zones))
-        state.metrics[f"ip_{line_key}_terrain_source"] = str(
-            line.metadata.get("terrain_source", "unrecorded")
-        )
-    return support
-
-
-def _reuse_ip_inversion(existing: Path, output_dir: Path, data_prefix: str):
-    """Copy a finished section collection into the campaign folder and read it back from there."""
-
-    import shutil
-
-    found = ip_workflow.load_ip_inversion(existing, data_prefix)
-    if found is None:
-        raise MagneticCampaignError(f"no IP inversion for {data_prefix} under {existing}")
-    for path in found.outputs:
-        destination = output_dir / Path(path).resolve().relative_to(existing.resolve())
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, destination)
-    reused = ip_workflow.load_ip_inversion(output_dir, data_prefix)
-    if reused is None:
-        raise MagneticCampaignError(f"the IP inversion copied from {existing} does not verify")
-    return reused
-
-
-def _ip_line_support(
-    source_root, output_dir, *, data_prefix, target_epsg, boundary, state, station_options=None
-):
-    """Delivered IP lines found beside the magnetics become portable support in the same folder.
-
-    The atlas and the QGIS project read them back from there, and the manifest counts them; the
-    inversion arrives as pictures, which is a gap the campaign records rather than a product.
-    """
-
-    support = ip_survey.build_ip_line_support(
-        source_root,
-        output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        boundary=boundary,
-        **(station_options or {}),
-    )
-    if support is not None:
-        state.metrics["ip_lines"] = support.line_count
-        state.metrics["ip_delivered_model_blocks"] = support.block_count
-        state.gaps.append(
-            "Contractor IP inversion delivered as images and a block table only; the pipeline "
-            "inverts the raw readings itself (provisional), no accepted model export"
-        )
-    return support
-
-
-def _delivered_support(source_root, output_dir, *, data_prefix, target_epsg, state, exclude=()):
-    """Interpretation GeoPackages delivered beside the survey become a portable copy in the folder.
-
-    The scene draws their outlines and the project lists their layers; the campaign counts them
-    but scores nothing from them. ``exclude`` are files read as something else, the drilling
-    specification's hole and trench inputs.
-    """
-
-    support = delivered_vectors.build_delivered_vector_support(
-        source_root, output_dir, data_prefix=data_prefix, target_epsg=target_epsg, exclude=exclude
-    )
-    if support is not None:
-        state.metrics["delivered_vector_layers"] = len(support.layers)
-        state.metrics["delivered_vector_features"] = support.feature_count
-    return support
-
-
-def _drill_spec_sources(drill_spec: Path | None, target_epsg: int) -> tuple[Path, ...]:
-    """The hole and trench files a drilling specification reads, checked before any processing."""
-
-    if drill_spec is None:
-        return ()
-    from mining_pipeline.engine.workflows.drill_targeting import hole_source_paths
-
-    try:
-        spec = hole_support.load_specification(Path(drill_spec), epsg=target_epsg)
-    except ValueError as exc:
-        raise MagneticCampaignError(str(exc)) from exc
-    sources = hole_source_paths(spec, Path(drill_spec).resolve().parent)
-    missing = [str(path) for path in sources if not path.is_file()]
-    if missing:
-        raise MagneticCampaignError(f"drill_spec inputs are missing: {missing}")
-    return tuple(sources)
-
-
-def _drill_hole_support(
-    drill_spec, sources, output_dir, *, data_prefix, target_epsg, extent_xy, terrain_of, state
-):
-    """The drilling specification's holes inside the campaign extent, written beside it.
-
-    Counted in the metrics and drawn in the scene, the sheets and the project; scored nowhere.
-    """
-
-    if drill_spec is None:
-        return None
-    notes: list[str] = []
-    support = hole_support.read_drill_holes(
-        Path(drill_spec), epsg=target_epsg, bounds=extent_xy, terrain=terrain_of, notes=notes
-    )
-    support = hole_support.write_drill_hole_package(
-        support, Path(output_dir), data_prefix, sources=sources
-    )
-    summary = support.summary()
-    state.metrics["drill_holes_historical"] = summary["historical"]
-    state.metrics["drill_holes_recent"] = summary["recent"]
-    state.metrics["drill_trenches"] = summary["trenches"]
-    state.gaps.extend(f"Drill holes: {note}" for note in notes)
-    return support
-
-
-def _write_model_sections(output_dir, prefix, epsg, ip_support, count):
-    parts = bodies.load_parts(output_dir)
-    section_lines = model_sections.plan_sections(
-        parts, ip_support.lines if ip_support is not None else None, count=count
-    )
-    if section_lines:
-        model_sections.write_sections(output_dir, prefix, epsg, section_lines)
-    return section_lines

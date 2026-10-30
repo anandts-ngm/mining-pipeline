@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
-from mining_pipeline.engine.workflows.magnetics import _geological_model_support
+from mining_pipeline.engine.workflows.magnetic_context import geological_model_support
 
 
 def test_a_declared_scene_map_must_say_how_to_read_it():
@@ -30,7 +30,7 @@ def test_a_declared_scene_map_must_say_how_to_read_it():
 def test_the_scene_model_is_not_built_when_switched_off(tmp_path):
     state = SimpleNamespace(gaps=[], metrics={})
     settings = CampaignSettings(target_epsg=32649, scene_geology=False)
-    model = _geological_model_support(
+    model = geological_model_support(
         None,
         tmp_path,
         data_prefix="X",

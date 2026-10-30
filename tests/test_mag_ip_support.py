@@ -16,7 +16,7 @@ from shapely.geometry import LineString
 from mining_pipeline.core.ip import workflow as ip_workflow
 from mining_pipeline.core.ip.contracts import section_settings
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError, ProcessingState
-from mining_pipeline.engine.workflows import magnetics
+from mining_pipeline.engine.workflows import magnetic_context
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 EPSG = 32649
@@ -82,7 +82,7 @@ def test_an_existing_ip_inversion_is_reused_rather_than_inverted_again(tmp_path,
     delivery = _ip_delivery(tmp_path / "ip_run", "Test")
     state = ProcessingState()
     output = tmp_path / "campaign"
-    support = magnetics._ip_inversion_support(
+    support = magnetic_context.ip_inversion_support(
         SimpleNamespace(lines=pd.DataFrame({"line_id": ["L1"]})),
         output,
         data_prefix="Test",
@@ -98,7 +98,7 @@ def test_an_existing_ip_inversion_is_reused_rather_than_inverted_again(tmp_path,
     assert state.metrics["ip_L1_terrain_source"] == "a recorded DEM"
     assert state.metrics["ip_L1_dc_normalised_rms"] == 1.1
     with pytest.raises(MagneticCampaignError, match="no IP inversion"):
-        magnetics._ip_inversion_support(
+        magnetic_context.ip_inversion_support(
             None,
             tmp_path / "other",
             data_prefix="Other",
@@ -134,7 +134,7 @@ def test_a_new_ip_inversion_uses_the_campaign_terrain_and_says_so(tmp_path, monk
     monkeypatch.setattr(ip_workflow, "invert_delivered_lines", invert)
     dem = _dem(tmp_path / "terrain.tif")
     state = ProcessingState()
-    magnetics._ip_inversion_support(
+    magnetic_context.ip_inversion_support(
         SimpleNamespace(lines=pd.DataFrame({"line_id": ["L1"]})),
         tmp_path / "campaign",
         data_prefix="Test",
@@ -157,7 +157,7 @@ def test_a_new_ip_inversion_uses_the_campaign_terrain_and_says_so(tmp_path, monk
 
     captured.clear()
     declared = section_settings({"max_iterations": 5, "doi": False})
-    magnetics._ip_inversion_support(
+    magnetic_context.ip_inversion_support(
         SimpleNamespace(lines=pd.DataFrame({"line_id": ["L1"]})),
         tmp_path / "campaign",
         data_prefix="Test",
