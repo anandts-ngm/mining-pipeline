@@ -413,6 +413,11 @@ def _collar_record(extra: HoleTables, position, row, terrain, plan: DatabaseSpec
     sheet_z = float(row.elevation_m) if pd.notna(row.elevation_m) else math.nan
     if math.isfinite(sheet_z):
         elevation, elevation_basis = sheet_z, f"collar sheet Z ({source})"
+    elif not math.isfinite(ground):
+        raise ValueError(
+            f"{position.hole_id}: the collar sheet gives no Z and the terrain ({plan.terrain}) "
+            f"has no value at {position.easting:.1f} E, {position.northing:.1f} N"
+        )
     else:
         elevation = ground
         elevation_basis = (

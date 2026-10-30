@@ -594,6 +594,9 @@ class OperationPhase(Phase):
                     "mining_pipeline.core.drilling.hole_evidence",
                     "mining_pipeline.core.drilling.register_readers",
                     "mining_pipeline.core.drilling.rock_classes",
+                    "mining_pipeline.core.drilling.drillholes",
+                    "mining_pipeline.core.geochemistry.pxrf_readers",
+                    "mining_pipeline.core.geochemistry.geochem",
                     "mining_pipeline.products.drill_database",
                 ),
                 "drilling.database-package": (

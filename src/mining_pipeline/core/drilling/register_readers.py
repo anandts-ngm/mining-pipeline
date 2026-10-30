@@ -447,10 +447,16 @@ def read_interval_table(
     table = table[dated | (keep_undated & filled & table.from_m.isna() & table.to_m.isna())]
     intervals = table[table.from_m.notna()]
     if len(intervals) > 1:
+        # A sheet's closing total spans every other interval and its length is theirs added
+        # up. A row that only spans the others (a casing string around a shorter one, a
+        # whole-hole run) is data and is kept.
         whole = (intervals.from_m <= intervals.from_m.min()) & (
             intervals.to_m >= intervals.to_m.max()
         )
-        if whole.sum() < len(intervals):
+        others = intervals[~whole]
+        added = float((others.to_m - others.from_m).sum())
+        span = float(intervals.to_m.max() - intervals.from_m.min())
+        if len(others) and abs(added - span) <= max(0.05, 0.01 * span):
             table = table.drop(index=intervals.index[whole])
     return table.reset_index(drop=True)
 
@@ -461,17 +467,19 @@ def sample_depth(sample_id) -> float | None:
     Core pXRF exports carry depth only inside the ID. The last number after the final hyphen is
     the depth; an ID without one gives ``None`` rather than a guessed depth. A repeat shot is
     written with its count after the depth (``NU26-DTDH2605-181.4-1``), so a short whole number
-    following a decimal depth is that count, not the depth. A depth may carry its unit
-    (``NU26-ZHDH2601-295m``).
+    following a decimal depth, or a depth written with its unit, is that count, not the depth.
+    A depth may carry its unit in either case (``NU26-ZHDH2601-295m``, ``-302.5M``).
     """
 
     if sample_id is None:
         return None
     text = str(sample_id).strip()
-    repeat = re.search(r"-(\d+\.\d+)-\d{1,2}\s*$", text)
+    repeat = re.search(r"-(\d+\.\d+)\s*[mM]?-\d{1,2}\s*$", text) or re.search(
+        r"-(\d+(?:\.\d+)?)\s*[mM]-\d{1,2}\s*$", text
+    )
     if repeat:
         return float(repeat.group(1))
-    match = re.search(r"-(\d+(?:\.\d+)?)\s*m?\s*$", text)
+    match = re.search(r"-(\d+(?:\.\d+)?)\s*[mM]?\s*$", text)
     return float(match.group(1)) if match else None
 
 

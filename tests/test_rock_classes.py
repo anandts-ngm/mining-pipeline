@@ -254,6 +254,12 @@ def test_the_package_draws_each_hole_classified_and_the_test_of_the_logged_ones(
     rock.composites.to_csv(run / "csv" / "pXRF_Rock_Classes.csv", index=False)
     rock.validation.to_csv(run / "csv" / "pXRF_Rock_Class_Test.csv", index=False)
     rock.untrained.to_csv(run / "csv" / "pXRF_Rock_Class_Untrained_Codes.csv", index=False)
+    # A hole with core boxes but no recovery or RQD has nothing to draw down it.
+    collars = pd.concat([collars, collars.iloc[[0]].assign(hole_id="H5")], ignore_index=True)
+    collars.to_csv(run / "csv" / "Collars.csv", index=False)
+    pd.DataFrame([{"hole_id": "H5", "from_m": 0.0, "to_m": 5.0, "box": 1}]).to_csv(
+        run / "csv" / "Geotechnical_Intervals.csv", index=False
+    )
     summary = {
         "project": "T",
         "holes": [{"hole_id": hole, "length_m": 80.0} for hole in LAYOUT],
@@ -267,3 +273,43 @@ def test_the_package_draws_each_hole_classified_and_the_test_of_the_logged_ones(
     sheets = [page["sheet"] for page in facts["pages"]]
     assert sheets[-1] == "Rock_Classes" and facts["strip_logs"] == list(LAYOUT)
     assert facts["pdf_pages"] == 2 + len(LAYOUT) + 2
+
+
+def test_a_reading_below_an_unstated_limit_leaves_its_stretch_unknown():
+    rng = np.random.default_rng(8)
+    series = _series(rng, {"H1": [(0, 30, "GD"), (30, 50, "SK")], "H2": [(0, 20, "SK")]})
+    # The Bruker writes '< LOD' without a limit: Rb at 0-2 m of H1 could lie anywhere below it.
+    rb = (series.hole_id == "H1") & (series.element == "Rb") & (series.depth_m == 0.5)
+    series.loc[rb, ["value_ppm", "censored", "detection_limit_ppm"]] = [np.nan, True, np.nan]
+    geology = pd.DataFrame(
+        [("H1", 0.0, 30.0, "GD"), ("H1", 30.0, 50.0, "SK"), ("H2", 0.0, 20.0, "SK")],
+        columns=["hole_id", "from_m", "to_m", "Code"],
+    )
+    spec = _spec(labels={"H1": {"table": "geology", "column": "Code"}})
+    rock = classify(series, geology, pd.DataFrame(), spec)
+    h1 = rock.composites[rock.composites.hole_id == "H1"]
+    assert 0.0 not in h1.from_m.tolist() and 2.0 in h1.from_m.tolist()
+
+
+def test_a_fold_that_cannot_be_learnt_leaves_its_hole_out_of_the_test(monkeypatch):
+    from mining_pipeline.core.drilling import rock_classes
+
+    rng = np.random.default_rng(9)
+    geology, sampling = _logs()
+    learn = rock_classes._fit
+
+    def collinear_without_h2(features, labels, classes):
+        # Stand-in for a fold whose ratios are collinear: the one learnt without H2.
+        if len(features) == folds["without_h2"]:
+            raise ValueError("the declared elements' ratios are collinear")
+        return learn(features, labels, classes)
+
+    series = _series(rng, LAYOUT)
+    first = classify(series, geology, sampling, _spec())
+    trained = first.composites[first.composites.logged_class != ""]
+    folds = {"without_h2": int((trained.hole_id != "H2").sum())}
+    monkeypatch.setattr(rock_classes, "_fit", collinear_without_h2)
+    rock = classify(series, geology, sampling, _spec())
+    held = rock.composites.groupby("hole_id").held_out.all()
+    assert not held["H2"] and held["H1"] and held["H3"]
+    assert "H2" not in rock.summary["held_out_test"]["accuracy_by_hole"]

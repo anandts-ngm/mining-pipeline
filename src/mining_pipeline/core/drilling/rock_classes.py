@@ -94,23 +94,30 @@ def _code(value) -> str:
 def chemistry_composites(series: pd.DataFrame, spec: RockClassSpec) -> pd.DataFrame:
     """Per hole, the geometric mean of each element's readings in each fixed-length stretch.
 
-    Only a stretch where every declared element was read is kept.
+    Only a stretch where every declared element is known is kept. A reading below detection
+    whose limit the instrument did not state (a Bruker ``< LOD``) could lie anywhere below it, so
+    it leaves its element unknown in that stretch rather than leaving the mean to the readings
+    that were detected.
     """
 
     rows = series[series.element.isin(spec.elements)].copy()
-    censored = rows.censored.astype(bool).to_numpy()
-    value = np.where(
-        censored, rows.detection_limit_ppm.to_numpy(float) / 2, rows.value_ppm.to_numpy(float)
-    )
-    rows = rows.assign(log_ppm=np.log10(np.where(value > 0, value, np.nan)))
-    rows = rows[np.isfinite(rows.log_ppm)]
     if "converted" not in rows:
         rows["converted"] = False
     length = spec.composite_length_m
     rows["bin"] = np.floor(rows.depth_m.to_numpy(float) / length).astype(int)
+    censored = rows.censored.astype(bool).to_numpy()
+    limit = rows.detection_limit_ppm.to_numpy(float)
+    value = np.where(censored, limit / 2, rows.value_ppm.to_numpy(float))
+    unknown = rows[censored & ~np.isfinite(limit)][["hole_id", "bin", "element"]]
+    rows = rows.assign(log_ppm=np.log10(np.where(value > 0, value, np.nan)))
+    rows = rows[np.isfinite(rows.log_ppm)]
     keys = ["hole_id", "bin"]
     chemistry = rows.pivot_table(index=keys, columns="element", values="log_ppm", aggfunc="mean")
-    chemistry = chemistry.reindex(columns=spec.elements).dropna()
+    chemistry = chemistry.reindex(columns=spec.elements)
+    for hole, stretch, element in unknown.drop_duplicates().itertuples(index=False):
+        if (hole, stretch) in chemistry.index:
+            chemistry.loc[(hole, stretch), element] = np.nan
+    chemistry = chemistry.dropna()
     grouped = rows.groupby(keys)
     extra = pd.DataFrame(
         {
@@ -221,13 +228,20 @@ def classify(
     labels = composites.logged_class.to_numpy()
     holes = composites.hole_id.to_numpy()
 
-    def learnt(mask: np.ndarray) -> _Model | None:
+    def learnt(mask: np.ndarray, *, strict: bool = False) -> _Model | None:
         counts = [int(np.sum(mask & (labels == name))) for name in classes]
         if min(counts) < spec.minimum_composites:
             return None
-        return _fit(features[mask], labels[mask], classes)
+        try:
+            return _fit(features[mask], labels[mask], classes)
+        except ValueError:
+            # A fold whose ratios are collinear without one hole cannot be learnt: that hole
+            # takes the classifier of every logged hole and is not counted in the test.
+            if strict:
+                raise
+            return None
 
-    every = learnt(trained)
+    every = learnt(trained, strict=True)
     if every is None:
         raise ValueError(
             f"the logged holes hold fewer than {spec.minimum_composites} composites of a class"

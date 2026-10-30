@@ -280,15 +280,29 @@ def _rows(table: pd.DataFrame, hole: str) -> pd.DataFrame:
 
 
 def _has_strip(c: _Context, hole: str) -> bool:
-    return any(
-        len(_rows(c.run.table(name), hole))
-        for name in (
-            "Geology_Intervals",
-            "Geotechnical_Intervals",
-            "Sampling_Intervals",
-            "pXRF_Rock_Classes",
-        )
-    ) or bool(len(_rows(c.composites, hole)))
+    return bool(_strip_columns(c, hole))
+
+
+def _strip_columns(c: _Context, hole: str) -> list[tuple[str, float]]:
+    """The columns of a hole's strip log, each with its width: only what the hole has."""
+
+    composites = _rows(c.composites, hole)
+    geotech = _rows(c.run.table("Geotechnical_Intervals"), hole)
+    columns: list[tuple[str, float]] = []
+    if len(_rows(c.run.table("Geology_Intervals"), hole)):
+        columns.append(("lithology", 1.7))
+    if len(_rows(c.run.table("pXRF_Rock_Classes"), hole)):
+        columns.append(("rock_class", 0.55))
+    columns += [
+        (f"element:{element}", 0.6)
+        for element in c.spec.elements
+        if element in c.element_ranges and (composites.element == element).any()
+    ]
+    if len(_rows(c.run.table("Sampling_Intervals"), hole)):
+        columns.append(("samples", 0.3))
+    if len(geotech) and {"recovery_pct", "rqd_pct"} <= set(geotech.columns):
+        columns.append(("geotech", 0.65))
+    return columns
 
 
 def _hole_summary(c: _Context, hole: str) -> dict[str, Any]:
@@ -512,19 +526,8 @@ def _strip_sheet(c: _Context, hole: str):
     sampling = _rows(c.run.table("Sampling_Intervals"), hole)
     geotech = _rows(c.run.table("Geotechnical_Intervals"), hole)
     composites = _rows(c.composites, hole)
-    elements = [
-        e for e in c.spec.elements if e in c.element_ranges and (composites.element == e).any()
-    ]
-    columns: list[tuple[str, float]] = []
-    if len(geology):
-        columns.append(("lithology", 1.7))
-    if len(classified):
-        columns.append(("rock_class", 0.55))
-    columns += [(f"element:{element}", 0.6) for element in elements]
-    if len(sampling):
-        columns.append(("samples", 0.3))
-    if len(geotech) and {"recovery_pct", "rqd_pct"} <= set(geotech.columns):
-        columns.append(("geotech", 0.65))
+    columns = _strip_columns(c, hole)
+    elements = [kind.split(":", 1)[1] for kind, _ in columns if kind.startswith("element:")]
     names = _lithology_names(geology)
     entries = len(names) + (len(c.class_colours) if len(classified) else 0)
     bottom = 0.15 + 0.0155 * math.ceil(entries / 4)

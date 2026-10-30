@@ -352,6 +352,43 @@ def test_a_partial_shot_is_set_aside_where_a_full_shot_read_its_depth(tmp_path):
 def test_a_depth_written_with_its_unit_is_read():
     assert sample_depth("NU26-ZHDH2601-295m") == 295.0
     assert sample_depth("NU26-ZHDH2601-295.5") == 295.5
+    assert sample_depth("NU26-ZHDH2601-302.5M") == 302.5
+    # A repeat shot's count follows the depth, whether or not the depth carries its unit.
+    assert sample_depth("NU26-ZHDH2601-295.5m-1") == 295.5
+    assert sample_depth("NU26-ZHDH2601-295m-2") == 295.0
+    assert sample_depth("NU26-DTDH2605-181.4-1") == 181.4
+
+
+def test_a_byte_identical_copy_is_one_reading_and_an_unreadable_file_is_noted(field_files):
+    root, _ = field_files
+    (root / "vanta (1).xlsx").write_bytes((root / "vanta.xlsx").read_bytes())
+    (root / "notes.xlsx").write_bytes(b"not a workbook")
+    recent = _recent(root, core_pxrf=["vanta.xlsx", "vanta (1).xlsx", "vanta.xlsx", "notes.xlsx"])
+    notes: list[str] = []
+    hole = core_pxrf.hole_readings(
+        recent, resolve=lambda value: root / value, notes=notes, sample_depth=sample_depth
+    )
+    assert hole.readings.reading_id.nunique() == 21
+    assert len(hole.duplicates) == 42
+    # The same workbook declared twice is two sources, each counted on its own.
+    counts = [record.get("readings_kept") for record in hole.sources]
+    assert counts[:3] == [21, 0, 0]
+    assert [record.get("readings_already_read") for record in hole.sources][:3] == [0, 21, 21]
+    assert hole.sources[3]["not_read"] and any("notes.xlsx: not read" in n for n in notes)
+
+
+def test_a_row_spanning_the_others_is_a_closing_total_only_where_they_add_up_to_it(tmp_path):
+    path = tmp_path / "casing.xlsx"
+    rows = [
+        ["Size", "From, m", "To, m"],
+        ["PQ", 0, 6],
+        ["HQ", 0, 50],
+    ]
+    pd.DataFrame(rows).to_excel(path, sheet_name="Casing", header=False, index=False)
+    table = read_interval_table(
+        path, "Casing", columns={"size": ["Size"], "from_m": ["From, m"], "to_m": ["To, m"]}
+    )
+    assert table["size"].tolist() == ["PQ", "HQ"]
 
 
 def _collar_book(path):
@@ -543,6 +580,18 @@ def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_recor
     assert _NATIVE_SPEC_KEYS["drilling.database-package"] == set(PackageSpec.model_fields)
     with pytest.raises(ValueError, match="not a drilling.database run"):
         read_run(root)
+
+
+def test_a_collar_without_z_beyond_the_terrain_names_the_hole(field_files, monkeypatch):
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.engine.workflows import drill_database
+
+    root, _ = field_files
+    monkeypatch.setattr(
+        bodies, "terrain_sampler", lambda *_, **__: lambda e, n: np.full(np.shape(e), np.nan)
+    )
+    with pytest.raises(ValueError, match="H2: the collar sheet gives no Z"):
+        drill_database.execute(_database_spec(root), root / "out", prefix="T")
 
 
 def test_the_database_binds_every_file_its_specification_names(field_files):

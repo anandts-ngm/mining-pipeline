@@ -284,7 +284,9 @@ def identify_instrument(export, *, dialect: str) -> InstrumentIdentity:
                 + (", '<El> Err' columns" if errors else "")
                 + "; the export carries no serial number",
             )
-    raise ValueError(
+    from mining_pipeline.core.geochemistry.pxrf_readers import PXRFError
+
+    raise PXRFError(
         f"{Path(export.source).name}: its content names no instrument (no Vanta serial number "
         "with Concentration/Error1s columns, no Bruker Application column)"
     )
@@ -385,12 +387,23 @@ def hole_readings(
     file, it is recorded as a duplicate of the first copy and read once.
     """
 
+    from mining_pipeline.core.geochemistry.pxrf_readers import PXRFError
+
     hole = str(recent["hole_id"])
     frames, sources = [], []
     for order, source in enumerate(core_pxrf_sources(recent)):
         path = resolve(source.path)
-        export, dialect = _read_source(source, path)
-        identity = identify_instrument(export, dialect=dialect)
+        try:
+            export, dialect = _read_source(source, path)
+            identity = identify_instrument(export, dialect=dialect)
+        except PXRFError as error:
+            # A declared file that is not a readable pXRF export, or whose content names no
+            # instrument, gives no reading; the run goes on and says so.
+            notes.append(f"{hole} core pXRF {path.name}: not read: {error}")
+            sources.append(
+                {"hole_id": hole, "file": path.name, "path": str(path), "not_read": str(error)}
+            )
+            continue
         if source.instrument is not None and source.instrument != identity.family:
             raise ValueError(
                 f"{hole} core pXRF {path.name} is declared {source.instrument} but its content "
@@ -399,9 +412,15 @@ def hole_readings(
         frame, counts = _file_readings(
             export, identity, recent, source, sample_depth=sample_depth, notes=notes, path=path
         )
-        frames.append(frame.assign(file_order=order))
+        # A reader keys a reading by its file's content and row, so two declared copies of one
+        # file, or two sheets of one workbook, would share keys: each declared source keys its
+        # own readings.
+        frames.append(
+            frame.assign(file_order=order, reading_key=f"{order}:" + frame.reading_key.astype(str))
+        )
         sources.append(
             {
+                "file_order": order,
                 "hole_id": hole,
                 "file": path.name,
                 "path": str(path),
@@ -419,8 +438,8 @@ def hole_readings(
     columns = [*READING_COLUMNS, "reading_identity"]
     if not frames:
         return HolePXRF(pd.DataFrame(columns=columns), pd.DataFrame(columns=DUPLICATE_COLUMNS))
-    readings = _identified(pd.concat(frames, ignore_index=True))
-    readings, duplicates = _without_copies(readings)
+    every = _identified(pd.concat(frames, ignore_index=True))
+    readings, duplicates = _without_copies(every)
     partial = partial_shots(readings)
     if len(partial):
         notes.append(
@@ -428,14 +447,21 @@ def hole_readings(
             f"the same instrument read the same depth, at "
             f"{', '.join(f'{d:g}' for d in partial.depth_m)} m"
         )
-        readings = readings[~readings.reading_id.isin(partial.reading_id)]
-    kept = readings.groupby("source_file").reading_id.nunique()
-    copied = duplicates.groupby("duplicate_file").reading_identity.size()
-    aside = partial.groupby("source_file").reading_id.nunique()
+    aside = readings[readings.reading_id.isin(partial.reading_id)]
+    readings = readings[~readings.reading_id.isin(partial.reading_id)]
+    # Counted per declared source, not per file name: one workbook may be declared twice.
+    kept = readings.groupby("file_order").reading_key.nunique()
+    copied = every[~every.reading_key.isin(readings.reading_key) & ~every.reading_key.isin(
+        aside.reading_key
+    )].groupby("file_order").reading_key.nunique()  # fmt: skip
+    set_aside = aside.groupby("file_order").reading_key.nunique()
     for record in sources:
-        record["readings_kept"] = int(kept.get(record["file"], 0))
-        record["readings_already_read"] = int(copied.get(record["file"], 0))
-        record["partial_shots_set_aside"] = int(aside.get(record["file"], 0))
+        if "not_read" in record:
+            continue
+        order = record.pop("file_order")
+        record["readings_kept"] = int(kept.get(order, 0))
+        record["readings_already_read"] = int(copied.get(order, 0))
+        record["partial_shots_set_aside"] = int(set_aside.get(order, 0))
     return HolePXRF(readings[columns].reset_index(drop=True), duplicates, sources, partial)
 
 

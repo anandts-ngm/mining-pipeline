@@ -978,8 +978,9 @@ def core_pxrf_analyses(core: CorePXRF, recents: Sequence[dict[str, Any]]) -> lis
     """
 
     declared = {str(recent["hole_id"]): recent for recent in recents if recent.get("core_pxrf")}
+    wanted = {element for recent in declared.values() for element in recent["pxrf_elements"]}
     rows = []
-    for row in core.series.to_dict("records"):
+    for row in core.series[core.series.element.isin(wanted)].to_dict("records"):
         recent = declared[str(row["hole_id"])]
         rule = recent["pxrf_elements"].get(row["element"])
         if rule is None:
