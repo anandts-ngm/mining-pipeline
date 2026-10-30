@@ -20,20 +20,16 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.interpretation import body_inventory as inventory
 
 __all__ = ["execute", "source_paths"]
 
 
-def _resolve(value, base: Path) -> Path:
-    candidate = Path(value)
-    return candidate if candidate.is_absolute() else (base / candidate).resolve()
-
-
 def _section_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     found = []
     for pattern in spec.get("ip", {}).get("section_models", []):
-        found.extend(Path(path) for path in sorted(glob.glob(str(_resolve(pattern, base)))))
+        found.extend(Path(path) for path in sorted(glob.glob(str(beside(pattern, base)))))
     return found
 
 
@@ -45,20 +41,20 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     found: list[Path] = []
     for scope in spec.get("magnetics", {}).get("scopes", []):
         found.extend(
-            _resolve(scope[key], base) for key in ("scalar", "mvi", "metadata") if scope.get(key)
+            beside(scope[key], base) for key in ("scalar", "mvi", "metadata") if scope.get(key)
         )
     for path in _section_paths(spec, base):
         found.extend((path, Path(str(path).replace("_Model_v01.parquet", "_Metadata_v01.json"))))
     volume = spec.get("ip", {}).get("volume")
     if volume:
-        found.extend(_resolve(volume[key], base) for key in ("model", "metadata"))
-    found.append(_resolve(spec["hypotheses"], base))
+        found.extend(beside(volume[key], base) for key in ("model", "metadata"))
+    found.append(beside(spec["hypotheses"], base))
     geochemistry = spec.get("geochemistry")
     if geochemistry:
-        drill_spec = _resolve(geochemistry["drill_spec"], base)
+        drill_spec = beside(geochemistry["drill_spec"], base)
         found.append(drill_spec)
         drill = json.loads(drill_spec.read_text(encoding="utf-8"))
-        found.append(_resolve(drill["terrain"], drill_spec.parent))
+        found.append(beside(drill["terrain"], drill_spec.parent))
         found.extend(hole_source_paths(drill, drill_spec.parent))
     unique = list(dict.fromkeys(path.resolve() for path in found))
     missing = [str(path) for path in unique if not path.exists()]
@@ -70,8 +66,8 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
 def _magnetic(spec: dict[str, Any], base: Path):
     found = []
     for scope in spec.get("magnetics", {}).get("scopes", []):
-        metadata = json.loads(_resolve(scope["metadata"], base).read_text(encoding="utf-8"))
-        paths = {kind: _resolve(scope[kind], base) for kind in ("scalar", "mvi") if scope.get(kind)}
+        metadata = json.loads(beside(scope["metadata"], base).read_text(encoding="utf-8"))
+        paths = {kind: beside(scope[kind], base) for kind in ("scalar", "mvi") if scope.get(kind)}
         for model in inventory.magnetic_models(
             str(scope["scope"]), paths, metadata, reference_pair=scope.get("reference_pair")
         ):
@@ -84,8 +80,8 @@ def _electrical(spec: dict[str, Any], base: Path):
     results = [inventory.section_inventory(section) for section in sections]
     volume = spec.get("ip", {}).get("volume")
     if volume:
-        metadata = json.loads(_resolve(volume["metadata"], base).read_text(encoding="utf-8"))
-        model = inventory.ip_volume_model(_resolve(volume["model"], base), metadata)
+        metadata = json.loads(beside(volume["metadata"], base).read_text(encoding="utf-8"))
+        model = inventory.ip_volume_model(beside(volume["model"], base), metadata)
         if model is not None:
             results.append(inventory.volume_inventory(model))
     return sections, results
@@ -104,10 +100,10 @@ def _composites(spec: dict[str, Any], base: Path, results, reach: float, notes: 
         return None
     stacked = np.concatenate(points)
     low, high = stacked.min(axis=0) - reach, stacked.max(axis=0) + reach
-    drill_spec = _resolve(geochemistry["drill_spec"], base)
+    drill_spec = beside(geochemistry["drill_spec"], base)
     drill = json.loads(drill_spec.read_text(encoding="utf-8"))
     terrain = terrain_sampler(
-        _resolve(drill["terrain"], drill_spec.parent),
+        beside(drill["terrain"], drill_spec.parent),
         epsg=int(spec["epsg"]),
         fallback_elevation=float("nan"),
     )
@@ -136,7 +132,7 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     output.mkdir(parents=True, exist_ok=True)
     notes: list[str] = []
-    hypotheses = deposit_hypotheses.load_hypotheses(_resolve(spec["hypotheses"], base))
+    hypotheses = deposit_hypotheses.load_hypotheses(beside(spec["hypotheses"], base))
     magnetic = _magnetic(spec, base)
     sections, electrical = _electrical(spec, base)
     magnetic_results = [result for _model, result in magnetic]
@@ -182,7 +178,7 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
             "ip_section_patterns": [
                 {
                     "pattern": str(pattern),
-                    "matched": sorted(glob.glob(str(_resolve(pattern, base)))),
+                    "matched": sorted(glob.glob(str(beside(pattern, base)))),
                 }
                 for pattern in spec.get("ip", {}).get("section_models", [])
             ],

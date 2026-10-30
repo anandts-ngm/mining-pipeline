@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.core.drilling.core_pxrf import CorePXRF, ScaleSpec, read_core_pxrf
 from mining_pipeline.core.drilling.hole_evidence import (
     censored_composites,
@@ -457,8 +458,8 @@ def _collar_record(extra: HoleTables, position, row, terrain, plan: DatabaseSpec
         "sheet_azimuth_deg": position.azimuth_deg,
         "dip_deg": position.dip_deg,
         "length_m": position.length_m,
-        "planned_depth_m": _number(row.get("planned_depth_m")),
-        "drilled_depth_m": _number(row.get("drilled_depth_m")),
+        "planned_depth_m": finite_float(row.get("planned_depth_m")),
+        "drilled_depth_m": finite_float(row.get("drilled_depth_m")),
         "started": _text(row.get("started")),
         "finished": _text(row.get("finished")),
         "sheet_elevation_m": sheet_z,
@@ -477,14 +478,6 @@ def _collar_record(extra: HoleTables, position, row, terrain, plan: DatabaseSpec
         "collar_source": source,
         "crs_basis": plan.collar_basis,
     }
-
-
-def _number(value) -> float:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return math.nan
-    return number if math.isfinite(number) else math.nan
 
 
 def _text(value) -> str:

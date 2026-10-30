@@ -25,6 +25,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.geochemistry.zonation import (
     PopulationZonation,
     Quantity,
@@ -225,15 +226,10 @@ def load_spec(path: Path) -> ZonationSpec:
     return ZonationSpec.model_validate(document)
 
 
-def _resolve(value, base: Path) -> Path:
-    candidate = Path(value).expanduser()
-    return candidate if candidate.is_absolute() else (base / candidate).resolve()
-
-
 def _campaign(spec: ZonationSpec, base: Path):
     from mining_pipeline.core.geochemistry.pxrf_campaign import load_spec as load_campaign
 
-    return load_campaign(_resolve(spec.pxrf_spec, base), input_root=_resolve(spec.input_root, base))
+    return load_campaign(beside(spec.pxrf_spec, base), input_root=beside(spec.input_root, base))
 
 
 def source_paths(document: dict[str, Any], base: Path) -> list[Path]:
@@ -243,9 +239,9 @@ def source_paths(document: dict[str, Any], base: Path) -> list[Path]:
     from mining_pipeline.engine.workflows.drill_targeting import hole_source_paths
 
     spec = ZonationSpec.model_validate(document)
-    found = [_resolve(spec.boundary, base), _resolve(spec.pxrf_spec, base)]
+    found = [beside(spec.boundary, base), beside(spec.pxrf_spec, base)]
     if spec.terrain is not None:
-        found.append(_resolve(spec.terrain, base))
+        found.append(beside(spec.terrain, base))
     campaign = _campaign(spec, base)
     found.extend(
         campaign_source_paths(
@@ -256,8 +252,8 @@ def source_paths(document: dict[str, Any], base: Path) -> list[Path]:
     if spec.holes is not None:
         found.extend(hole_source_paths({"holes": spec.holes}, base))
     if spec.trenches is not None:
-        found.append(_resolve(spec.trenches.lines.path, base))
-        found.extend(_resolve(item.path, base) for item in spec.trenches.readings)
+        found.append(beside(spec.trenches.lines.path, base))
+        found.extend(beside(item.path, base) for item in spec.trenches.readings)
     unique = list(dict.fromkeys(path.resolve() for path in found))
     missing = [str(path) for path in unique if not path.exists()]
     if missing:
@@ -439,7 +435,7 @@ def _drill(spec: ZonationSpec, base: Path, calibration, terrain, boundary, notes
         rules=class_rules(spec.log_classes),
         epsg=spec.epsg,
         bounds=_bounds(boundary),
-        resolve=lambda value: _resolve(value, base),
+        resolve=lambda value: beside(value, base),
         notes=notes,
     )
     sources = {name: item.model_dump() for name, item in spec.hole_sources.items()}
@@ -472,7 +468,7 @@ def _bounds(frame) -> tuple[float, float, float, float]:
 def _trench_lines(spec: TrenchSpec, base: Path) -> pd.DataFrame:
     register = spec.lines
     frame = pd.read_excel(
-        _resolve(register.path, base), sheet_name=register.sheet, header=register.header
+        beside(register.path, base), sheet_name=register.sheet, header=register.header
     )
     missing = set(register.columns.values()) - set(frame.columns)
     if missing:
@@ -491,7 +487,7 @@ def _trenches(spec: ZonationSpec, base: Path, calibration, notes: list[str]):
     elements = sorted({e for q in quantities for e in q.elements})
     readings, wide, read_notes = trench_readings(
         [item.model_dump() for item in spec.trenches.readings],
-        resolve=lambda value: _resolve(value, base),
+        resolve=lambda value: beside(value, base),
         elements=elements,
     )
     notes.extend(read_notes)
@@ -609,9 +605,9 @@ def execute(
     spec = load_spec(spec_path)
     output.mkdir(parents=True, exist_ok=True)
     notes: list[str] = []
-    boundary = gpd.read_file(_resolve(spec.boundary, base)).to_crs(spec.epsg)
+    boundary = gpd.read_file(beside(spec.boundary, base)).to_crs(spec.epsg)
     terrain = terrain_sampler(
-        _resolve(spec.terrain, base) if spec.terrain else None,
+        beside(spec.terrain, base) if spec.terrain else None,
         epsg=spec.epsg,
         fallback_elevation=float("nan"),
     )

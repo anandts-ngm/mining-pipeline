@@ -24,6 +24,7 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.strict_json import finite_or_none
 
 __all__ = ["DATABASE_SUMMARY", "LOG_SPECIFICATION", "BASE_SCENE", "write_database"]
@@ -303,14 +304,6 @@ def base_scene(collars: pd.DataFrame, *, project: str, epsg: int) -> dict[str, A
     }
 
 
-def _finite(value) -> float | None:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return None
-    return number if math.isfinite(number) else None
-
-
 def _supports(frame: pd.DataFrame, spacing: float, length: float) -> np.ndarray:
     """The length of core each point reading stands for, within the hole."""
 
@@ -341,8 +334,8 @@ def _summary(database, *, project: str) -> dict[str, Any]:
         for instrument, block in readings.groupby("instrument"):
             instruments[instrument] = {
                 "readings": int(block.reading_id.nunique()),
-                "from_m": _finite(block.depth_m.min()),
-                "to_m": _finite(block.depth_m.max()),
+                "from_m": optional_finite(block.depth_m.min()),
+                "to_m": optional_finite(block.depth_m.max()),
                 "metres_read": round(_metres_read(block, spacing, length), 1),
                 "modes": sorted(block["mode"].dropna().unique()),
             }
@@ -370,11 +363,11 @@ def _summary(database, *, project: str) -> dict[str, Any]:
                     "position_basis": collar["position_basis"],
                     "elevation_basis": collar["elevation_basis"],
                     "whole_metre_coordinates": bool(collar["whole_metre_coordinates"]),
-                    "sheet_minus_terrain_m": _finite(collar["sheet_minus_terrain_m"]),
+                    "sheet_minus_terrain_m": optional_finite(collar["sheet_minus_terrain_m"]),
                 },
                 "length_m": collar["length_m"],
                 "length_basis": collar["length_basis"],
-                "drilled_depth_in_collar_sheet_m": _finite(collar["drilled_depth_m"]),
+                "drilled_depth_in_collar_sheet_m": optional_finite(collar["drilled_depth_m"]),
                 "trace": collar["trace_basis"],
                 "geology_intervals": _count(database.geology, hole),
                 "geology_log": database.log_sources.get(hole),
@@ -592,8 +585,8 @@ def _point_channels(readings: pd.DataFrame, hole: str, elements) -> list[dict[st
                     "value": None if censored else float(row["value_ppm"]),
                     "raw_value": str(row["raw_value"]),
                     "qualifier": "<LOD" if censored else "",
-                    "reported_error": _finite(row["error_ppm"]),
-                    "lod": _finite(row["detection_limit_ppm"]) if censored else None,
+                    "reported_error": optional_finite(row["error_ppm"]),
+                    "lod": optional_finite(row["detection_limit_ppm"]) if censored else None,
                     "error_unit": "ppm",
                     "lod_unit": "ppm",
                     "reported_unit": str(row["reported_unit"]),

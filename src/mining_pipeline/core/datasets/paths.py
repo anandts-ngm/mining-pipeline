@@ -140,3 +140,14 @@ def as_roots(source) -> tuple[Path, ...]:
     if isinstance(source, Sequence):
         return tuple(Path(item) for item in source)
     return (Path(source),)
+
+
+def beside(value, base: Path) -> Path:
+    """A path a specification names: an absolute one as given, a relative one beside ``base``.
+
+    An absolute path is not resolved, so a path on a mounted or linked drive is recorded the way
+    the specification wrote it.
+    """
+
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else (base / path).resolve()

@@ -13,12 +13,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.datasets.paths import beside
+
 __all__ = ["execute", "source_paths"]
-
-
-def _resolve(value, base: Path) -> Path:
-    path = Path(value)
-    return path if path.is_absolute() else (base / path).resolve()
 
 
 def execute(spec_path: Path, output: Path, *, prefix: str) -> dict[str, Any]:
@@ -31,7 +28,7 @@ def execute(spec_path: Path, output: Path, *, prefix: str) -> dict[str, Any]:
     spec_path = Path(spec_path).resolve()
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     plan = DatabaseSpec.model_validate(spec)
-    database = read_database(spec, resolve=lambda value: _resolve(value, spec_path.parent))
+    database = read_database(spec, resolve=lambda value: beside(value, spec_path.parent))
     output = Path(output)
     summary = write_database(
         database,
@@ -64,4 +61,4 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
 
     from mining_pipeline.core.drilling.hole_database import source_paths as database_paths
 
-    return database_paths(spec, lambda value: _resolve(value, base))
+    return database_paths(spec, lambda value: beside(value, base))

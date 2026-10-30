@@ -22,6 +22,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.remote_sensing import provider_names
 
 CMR_GRANULES_URL = "https://cmr.earthdata.nasa.gov/search/granules.json"
@@ -401,14 +402,6 @@ def _stac_items(
     return items[:limit], True
 
 
-def _number(value) -> float | None:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return None
-    return number if number == number else None
-
-
 def _cmr_footprint(entry: dict):
     """CMR polygons are rings of "lat lon" pairs (outer ring first); boxes are "S W N E"."""
     from shapely.geometry import Polygon, box
@@ -547,7 +540,7 @@ def _candidate(
         catalogue="NASA CMR" if product.catalogue == "cmr" else "CDSE STAC",
         collection=product.collection,
         acquired=acquired.isoformat().replace("+00:00", "Z") if acquired else acquired_text,
-        cloud_cover=_number(cloud_cover),
+        cloud_cover=optional_finite(cloud_cover),
         area_coverage=None if coverage is None else round(coverage, 4),
         day_night=day_night,
         swir_usable=swir_usable,

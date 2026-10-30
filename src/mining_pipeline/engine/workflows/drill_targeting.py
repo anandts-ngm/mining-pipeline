@@ -33,6 +33,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, core_pxrf_sources
 from mining_pipeline.core.drilling.positions import (
     HolePosition,
@@ -1484,11 +1485,6 @@ def sensitivity_runs(
 # --------------------------------------------------------------------------- inputs and run
 
 
-def _resolve(value, base: Path) -> Path:
-    candidate = Path(value)
-    return candidate if candidate.is_absolute() else (base / candidate).resolve()
-
-
 def hole_source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """The files the specification reads to place and log its holes and to draw its trenches.
 
@@ -1497,7 +1493,7 @@ def hole_source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """
 
     def resolve(value) -> Path:
-        return _resolve(value, base)
+        return beside(value, base)
 
     historical = spec["holes"]["historical"]
     found = [resolve(historical["register_workbook"])]
@@ -1546,7 +1542,7 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     import glob
 
     def resolve(value) -> Path:
-        return _resolve(value, base)
+        return beside(value, base)
 
     found: list[Path] = [
         resolve(spec[key]) for key in ("terrain", "boundary", "equipment") if key in spec

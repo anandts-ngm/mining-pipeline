@@ -10,14 +10,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
 
 __all__ = ["execute", "source_paths"]
-
-
-def _resolve(value, base: Path) -> Path:
-    path = Path(value)
-    return path if path.is_absolute() else (base / path).resolve()
 
 
 def execute(spec_path: Path, output: Path, *, ip_runs) -> dict[str, Any]:
@@ -33,11 +29,11 @@ def execute(spec_path: Path, output: Path, *, ip_runs) -> dict[str, Any]:
     base = spec_path.parent
     spec = PackageSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
     lines = read_runs([Path(run) for run in ip_runs], spec.epsg)
-    boundary = read_layer_in(_resolve(spec.boundary, base), None, spec.epsg)
+    boundary = read_layer_in(beside(spec.boundary, base), None, spec.epsg)
     details = [
         (
             area.name,
-            read_layer_in(_resolve(area.path, base), area.layer, spec.epsg).geometry.union_all(),
+            read_layer_in(beside(area.path, base), area.layer, spec.epsg).geometry.union_all(),
             area.lines,
         )
         for area in spec.detail_areas
@@ -48,7 +44,7 @@ def execute(spec_path: Path, output: Path, *, ip_runs) -> dict[str, Any]:
         project=spec.project,
         epsg=spec.epsg,
         boundary=[geometry for geometry in boundary.geometry if geometry is not None],
-        terrain=_resolve(spec.terrain, base) if spec.terrain else None,
+        terrain=beside(spec.terrain, base) if spec.terrain else None,
         details=details,
     )
     return {
@@ -66,8 +62,8 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """The files the specification names: the licence boundary, the terrain and the detail
     areas."""
 
-    found = [_resolve(spec[key], base) for key in ("boundary", "terrain") if spec.get(key)]
+    found = [beside(spec[key], base) for key in ("boundary", "terrain") if spec.get(key)]
     found += [
-        _resolve(item["path"], base) for item in spec.get("detail_areas", []) if item.get("path")
+        beside(item["path"], base) for item in spec.get("detail_areas", []) if item.get("path")
     ]
     return [path for path in dict.fromkeys(found) if path.exists()]

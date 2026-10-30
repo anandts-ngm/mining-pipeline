@@ -21,6 +21,7 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.drilling.core_pxrf import (
     CorePXRF,
     CorePXRFSource,
@@ -119,7 +120,7 @@ def map_error(historical: dict[str, Any]) -> MapError:
             "holes.historical.map_error declares scatter_sd_m, offset_sd_m or both, with its "
             f"basis; got {sorted(declared)}"
         )
-    lengths = {key: _number(declared[key]) for key in _MAP_ERROR_LENGTHS if key in declared}
+    lengths = {key: as_float(declared[key]) for key in _MAP_ERROR_LENGTHS if key in declared}
     for key, value in lengths.items():
         if not (math.isfinite(value) and value >= 0):
             raise ValueError(f"holes.historical.map_error.{key} must be a length")
@@ -242,7 +243,7 @@ def _field_fixes(
             if hole in source.excluded:
                 excluded.add(hole)
                 continue
-            accuracy = _number(
+            accuracy = as_float(
                 source.accuracy_m
                 if source.accuracy_column is None
                 else row.get(source.accuracy_column)
@@ -371,13 +372,6 @@ def preferred_analyses(analyses: pd.DataFrame, precedence) -> pd.DataFrame:
     return ranked.drop_duplicates(["hole_id", "element", "source", "from_m", "to_m"]).drop(
         columns="_rank"
     )
-
-
-def _number(value) -> float:
-    try:
-        return float(value)
-    except TypeError, ValueError:
-        return float("nan")
 
 
 def _map_correction(
@@ -665,7 +659,7 @@ def read_hole_evidence(
             # stands, and a later source only fills holes the earlier ones never located.
             if math.isfinite(x) and math.isfinite(y) and hole not in map_positions:
                 map_positions[hole] = (x, y)
-                depth = _number(row.get(source.get("depth_column", "")))
+                depth = as_float(row.get(source.get("depth_column", "")))
                 if math.isfinite(depth) and depth > 0:
                     map_depths[hole] = depth
 
@@ -703,8 +697,8 @@ def read_hole_evidence(
         correction,
         identification_sd_m=float(historical["identification_sd_m"]),
         sources=placed_by,
-        offset_sd_m=_number(declared_error.offset_sd_m),
-        scatter_sd_m=_number(declared_error.scatter_sd_m),
+        offset_sd_m=as_float(declared_error.offset_sd_m),
+        scatter_sd_m=as_float(declared_error.scatter_sd_m),
     )
     # Evidence is taken from the whole analysis grid, including ground just outside the
     # licence; only proposed collars are confined to the licence.

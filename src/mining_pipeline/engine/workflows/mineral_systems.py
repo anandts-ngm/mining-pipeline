@@ -14,12 +14,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.datasets.paths import beside
+
 __all__ = ["execute", "read_layer_in", "source_paths"]
-
-
-def _resolve(value, base: Path) -> Path:
-    path = Path(value)
-    return path if path.is_absolute() else (base / path).resolve()
 
 
 def execute(
@@ -39,15 +36,15 @@ def execute(
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
     spec = core.MineralSystemsSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
-    library = core.load_library(_resolve(spec.library, base))
-    area = to_target_crs(read_boundary(_resolve(spec.boundary, base)), spec.epsg)
+    library = core.load_library(beside(spec.library, base))
+    area = to_target_crs(read_boundary(beside(spec.boundary, base)), spec.epsg)
     products = [
         *(core.satellite_products(satellite_run) if satellite_run is not None else []),
         *(core.geology_products(geology_run) if geology_run is not None else []),
     ]
 
     def read_vector(path, layer):
-        return read_layer_in(_resolve(path, base), layer, spec.epsg)
+        return read_layer_in(beside(path, base), layer, spec.epsg)
 
     output = Path(output)
     summary = core.map_mineral_systems(
@@ -64,7 +61,7 @@ def execute(
         summary,
         output,
         area=area,
-        terrain=_resolve(spec.terrain, base) if spec.terrain else None,
+        terrain=beside(spec.terrain, base) if spec.terrain else None,
         structures=[
             (item.description, list(read_vector(item.path, item.layer).geometry.dropna()))
             for item in spec.structures
@@ -112,11 +109,9 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """The files the specification names: the area, the library, any mapped structures, the
     terrain and the detail areas."""
 
-    found = [
-        _resolve(spec[key], base) for key in ("boundary", "library", "terrain") if spec.get(key)
-    ]
+    found = [beside(spec[key], base) for key in ("boundary", "library", "terrain") if spec.get(key)]
     found += [
-        _resolve(item["path"], base)
+        beside(item["path"], base)
         for key in ("structures", "detail_areas")
         for item in spec.get(key, [])
         if item.get("path")

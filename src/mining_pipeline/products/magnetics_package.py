@@ -23,6 +23,7 @@ from typing import Any
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
+from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics.interpretation import grid_product
 from mining_pipeline.products import (
@@ -992,7 +993,7 @@ def _pick_rows(c: _Context) -> list[tuple[str, ...]]:
         for detail in c.details
         for row in _inside(_picks_in(c, detail.frame), detail.geometry).to_dict("records")
     ]
-    rows.sort(key=lambda item: _float(item[1].get("rank")))
+    rows.sort(key=lambda item: as_float(item[1].get("rank")))
     table: list[tuple[str, ...]] = [
         ("Area", "Pick", "Rank", "Strength", "Polarity", "Residual nT", "AS nT/m")
     ]
@@ -1144,14 +1145,14 @@ def _prediction_note(tags: dict[str, str], prefix: str, block: str | None) -> st
                 "derivatives treat the draped grid as level."
             )
         return ""
-    height = _float(tags.get(f"{prefix}prediction_height_m"))
+    height = as_float(tags.get(f"{prefix}prediction_height_m"))
     return f"Predicted at a constant {height:,.0f} m elevation." if np.isfinite(height) else ""
 
 
 def _inferred_note(tags: dict[str, str]) -> str:
-    beyond = _float(tags.get("merged_inferred_beyond_m"))
-    area = _float(tags.get("merged_inferred_marked_area_ha"))
-    total = _float(tags.get("merged_area_ha"))
+    beyond = as_float(tags.get("merged_inferred_beyond_m"))
+    area = as_float(tags.get("merged_inferred_marked_area_ha"))
+    total = as_float(tags.get("merged_area_ha"))
     if not (np.isfinite(beyond) and np.isfinite(area)):
         return ""
     return (
@@ -1263,25 +1264,18 @@ def _count_list(text) -> str:
     return f"{len([item for item in str(text or '').split(',') if item.strip()]):,}"
 
 
-def _float(value) -> float:
-    try:
-        return float(value)
-    except TypeError, ValueError:
-        return float("nan")
-
-
 def _number(value, digits: int, *, signed: bool = False) -> str:
-    number = _float(value)
+    number = as_float(value)
     if not np.isfinite(number):
         return "n/a"
     return f"{number:+,.{digits}f}" if signed else f"{number:,.{digits}f}"
 
 
 def _int(value) -> str:
-    number = _float(value)
+    number = as_float(value)
     return f"{int(round(number)):,}" if np.isfinite(number) else "n/a"
 
 
 def _percent(value) -> str:
-    number = _float(value)
+    number = as_float(value)
     return f"{100.0 * number:.1f} %" if np.isfinite(number) else "n/a"

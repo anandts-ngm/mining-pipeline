@@ -11,12 +11,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.datasets.paths import beside
+
 __all__ = ["execute", "source_paths"]
-
-
-def _resolve(value, base: Path) -> Path:
-    path = Path(value)
-    return path if path.is_absolute() else (base / path).resolve()
 
 
 def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any]:
@@ -32,17 +29,15 @@ def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any
         Path(magnetics_run).resolve(),
         Path(output),
         spec,
-        boundary=read_layer_in(_resolve(spec.boundary, base), None, spec.epsg),
+        boundary=read_layer_in(beside(spec.boundary, base), None, spec.epsg),
         details=[
             (
                 item.name,
-                read_layer_in(
-                    _resolve(item.path, base), item.layer, spec.epsg
-                ).geometry.union_all(),
+                read_layer_in(beside(item.path, base), item.layer, spec.epsg).geometry.union_all(),
             )
             for item in spec.detail_areas
         ],
-        terrain=_resolve(spec.terrain, base) if spec.terrain else None,
+        terrain=beside(spec.terrain, base) if spec.terrain else None,
     )
     return {
         "run": facts["run_id"],
@@ -61,6 +56,6 @@ def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """The files the specification names: the boundary, the terrain and the detail areas."""
 
-    found = [_resolve(spec[key], base) for key in ("boundary", "terrain") if spec.get(key)]
-    found += [_resolve(item["path"], base) for item in spec.get("detail_areas", [])]
+    found = [beside(spec[key], base) for key in ("boundary", "terrain") if spec.get(key)]
+    found += [beside(item["path"], base) for item in spec.get("detail_areas", [])]
     return [path for path in dict.fromkeys(found) if path.exists()]

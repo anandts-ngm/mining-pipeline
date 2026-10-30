@@ -20,6 +20,8 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.datasets.values import as_float
+
 __all__ = ["beyond_recorded_depth", "composites", "point_supports"]
 
 
@@ -115,15 +117,6 @@ def point_supports(depths, *, maximum_spacing_m: float) -> tuple[np.ndarray, np.
     return first, first + share
 
 
-def _number(value: Any) -> float:
-    """A register cell as a float, or NaN. OCR of a 1983 passport does not always give one."""
-
-    try:
-        return float(value)
-    except TypeError, ValueError:
-        return float("nan")
-
-
 def composites(
     intervals,
     *,
@@ -193,8 +186,8 @@ def _checked_intervals(intervals, hole_column, from_column, to_column):
         furthest = -math.inf
         previous = None
         for index in block.sort_values("_from_depth", kind="stable").index:
-            start = _number(frame.at[index, "_from_depth"])
-            end = _number(frame.at[index, "_to_depth"])
+            start = as_float(frame.at[index, "_from_depth"])
+            end = as_float(frame.at[index, "_to_depth"])
             if start < furthest:
                 frame.at[index, "interval_status"] = "overlapping interval"
                 frame.at[previous, "interval_status"] = "overlapping interval"

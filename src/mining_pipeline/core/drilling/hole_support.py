@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.core.drilling.hole_evidence import (
     HoleEvidence,
     class_rules,
@@ -201,8 +202,8 @@ def read_drill_holes(
             continue
         historical = role == "historical"
         row = declared.loc[position.hole_id] if position.hole_id in declared.index else {}
-        map_e = _number(row.get("map_easting")) if historical else math.nan
-        map_n = _number(row.get("map_northing")) if historical else math.nan
+        map_e = finite_float(row.get("map_easting")) if historical else math.nan
+        map_n = finite_float(row.get("map_northing")) if historical else math.nan
         rows.append(
             {
                 "hole_id": position.hole_id,
@@ -226,7 +227,7 @@ def read_drill_holes(
                 "correction_model": str(correction.get("model") or "") if historical else "",
                 "correction_controls": int(correction.get("controls", 0)) if historical else 0,
                 "correction_loo_rms_m": (
-                    _number(correction.get("loo_rms_m")) if historical else math.nan
+                    finite_float(correction.get("loo_rms_m")) if historical else math.nan
                 ),
                 "logged_intervals": int(logged.get(position.hole_id, 0)),
                 "analyses": int(analysed.get(position.hole_id, 0)),
@@ -260,14 +261,6 @@ def read_drill_holes(
         trenches=_trenches(spec, resolve, int(epsg), (x0, y0, x1, y1)),
         notes=tuple(notes),
     )
-
-
-def _number(value) -> float:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return math.nan
-    return number if math.isfinite(number) else math.nan
 
 
 def _trenches(spec: dict[str, Any], resolve, epsg: int, bounds):

@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
+from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 
 __all__ = ["FOLDER", "AreaOutline", "DatabaseRun", "PackageSpec", "read_run", "write_package"]
@@ -236,16 +237,8 @@ def write_package(
     return facts
 
 
-def _number(value) -> float:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return math.nan
-    return number if math.isfinite(number) else math.nan
-
-
 def _metres(value) -> str:
-    number = _number(value)
+    number = finite_float(value)
     return "" if not math.isfinite(number) else f"{number:g}"
 
 
@@ -339,10 +332,10 @@ def _summary_sheet(c: _Context):
         rows.append(
             (
                 hole,
-                f"{_number(collar['easting']):.1f}",
-                f"{_number(collar['northing']):.1f}",
-                f"{_number(collar['elevation_m']):.1f}",
-                f"{_number(collar['azimuth_deg']):g} / {_number(collar['dip_deg']):g}",
+                f"{finite_float(collar['easting']):.1f}",
+                f"{finite_float(collar['northing']):.1f}",
+                f"{finite_float(collar['elevation_m']):.1f}",
+                f"{finite_float(collar['azimuth_deg']):g} / {finite_float(collar['dip_deg']):g}",
                 _metres(collar["length_m"]),
                 _metres(record.get("drilled_depth_in_collar_sheet_m")),
                 log,
@@ -428,7 +421,7 @@ def _plan_sheet(c: _Context):
             [start[1], float(collar["toe_northing"])],
             color=TRACE_COLOUR, lw=1.0, zorder=6,
         )  # fmt: skip
-        drilled = math.isfinite(_number(collar.get("drilled_depth_m")))
+        drilled = math.isfinite(finite_float(collar.get("drilled_depth_m")))
         axes.plot(
             start[0], start[1], "o", ms=5, mec=TRACE_COLOUR, mew=1.0,
             mfc=TRACE_COLOUR if drilled else "white", zorder=9,
@@ -614,7 +607,7 @@ def _lithology_column(axes, geology: pd.DataFrame, names: list[str], length: flo
 def _rock_class_column(c: _Context, axes, classified: pd.DataFrame) -> None:
     for row in classified.to_dict("records"):
         name = str(row["rock_class"])
-        axes.fill_betweenx([row["from_m"], row["to_m"]], 0, _number(row.get(f"p_{name}")),
+        axes.fill_betweenx([row["from_m"], row["to_m"]], 0, finite_float(row.get(f"p_{name}")),
                            color=c.class_colours.get(name, "white"), lw=0)  # fmt: skip
     axes.set_xlim(0, 1)
     axes.set_xticks([0, 0.5, 1], ["0", "0.5", "1"])
@@ -630,12 +623,12 @@ def _element_column(c: _Context, axes, composites: pd.DataFrame, element: str, L
     best = math.nan
     for row in rows.to_dict("records"):
         span = [row["from_m"], row["to_m"]]
-        if _number(row["censored"]) >= 1.0:
-            bound = _number(row.get("censored_bound_ppm"))
+        if finite_float(row["censored"]) >= 1.0:
+            bound = finite_float(row.get("censored_bound_ppm"))
             if bound > low:
                 axes.plot([min(bound, high)] * 2, span, color=BELOW_DETECTION, lw=0.8)
             continue
-        value = _number(row["value_ppm"])
+        value = finite_float(row["value_ppm"])
         if value > 0:
             best = value if not math.isfinite(best) else max(best, value)
             axes.fill_betweenx(span, low, min(max(value, low), high),
@@ -665,10 +658,10 @@ def _sample_column(axes, sampling: pd.DataFrame) -> None:
 def _geotech_column(axes, geotech: pd.DataFrame) -> None:
     rows = geotech[geotech.from_m.notna() & geotech.to_m.notna()].sort_values("from_m")
     for row in rows.to_dict("records"):
-        rqd = _number(row.get("rqd_pct"))
+        rqd = finite_float(row.get("rqd_pct"))
         if math.isfinite(rqd):
             axes.fill_betweenx([row["from_m"], row["to_m"]], 0, rqd, color="#9ecae1", lw=0)
-        recovery = _number(row.get("recovery_pct"))
+        recovery = finite_float(row.get("recovery_pct"))
         if math.isfinite(recovery):
             axes.plot([recovery, recovery], [row["from_m"], row["to_m"]], color="black", lw=0.8)
     axes.set_xlim(0, 105)
@@ -708,7 +701,7 @@ def _pxrf_sheet(c: _Context):
                 str(row["element"]),
                 str(row["hole_id"]) or "every hole",
                 str(int(row["pairs"])),
-                f"{_number(row['factor']):.3g}",
+                f"{finite_float(row['factor']):.3g}",
             )
         )
     figure.text(0.43, 0.875, f"Converted to the {c.run.reference} scale", fontsize=8,

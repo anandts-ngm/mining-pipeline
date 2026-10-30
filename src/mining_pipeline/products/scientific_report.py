@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.interpretation.target_geometry import THRESHOLD_EXTENT_READING
 from mining_pipeline.products import pdf_map
 
@@ -242,7 +243,7 @@ def _row_qualification(row: Mapping[str, Any]) -> str:
         )
     relation = row.get("ip_line_relation")
     if relation is not None:
-        distance = _as_float(row.get("ip_line_distance_m"))
+        distance = as_float(row.get("ip_line_distance_m"))
         text = f"IP line relation {relation}"
         if math.isfinite(distance):
             text += f" at {_number(distance, 0)} m"
@@ -259,7 +260,7 @@ def _separability_statement(rows: Sequence[Mapping[str, Any]]) -> str | None:
         return None
     named = []
     for row in unresolved:
-        ratio = _as_float(row.get("threshold_volume_ratio"))
+        ratio = as_float(row.get("threshold_volume_ratio"))
         span = f"{_number(ratio)}x" if math.isfinite(ratio) else "ratio unrecorded"
         named.append(f"{_row_identifier(row)} ({span})")
     return (
@@ -325,7 +326,7 @@ def _qualifications(
             for index, item in enumerate(recorded, 1)
             if isinstance(item, Mapping)
         )
-    if _as_float(value.get("anomaly_picks")) > 0:
+    if as_float(value.get("anomaly_picks")) > 0:
         lines.extend(_text_items(value.get("anomaly_pick_qualification")))
     lines.extend(f"Limitation: {item}" for item in _text_items(value.get("limitations")))
     lines.extend(_text_items(value.get("qualifications")))
@@ -756,7 +757,7 @@ def _ip_line_statement(line: Mapping[str, Any]) -> str:
     finite = int(line.get("finite_model_cells") or 0)
     supported = int(line.get("supported_model_cells") or 0)
     unknown_positive = line.get("positive_status") == "unassessed" or not math.isfinite(
-        _as_float(line.get("threshold_mv_v"))
+        as_float(line.get("threshold_mv_v"))
     )
     if line.get("decision_use") == "diagnostic_only":
         outcome = "diagnostic only; no decision corroboration"
@@ -796,20 +797,11 @@ def _ip_line_statement(line: Mapping[str, Any]) -> str:
 def _number(value: Any, digits: int = 0, *, unit: str = "") -> str:
     """A value, or a dash. Never a zero standing in for a missing measurement."""
 
-    number = _as_float(value)
+    number = as_float(value)
     if not math.isfinite(number):
         return "-"
     text = f"{number:,.{digits}f}"
     return f"{text} {unit}".strip() if unit else text
-
-
-def _as_float(value: Any) -> float:
-    """A cell as a float, or NaN. A report row carries whatever its source table held."""
-
-    try:
-        return float(value)
-    except TypeError, ValueError:
-        return float("nan")
 
 
 def _overlap_qualification(row: Mapping[str, Any]) -> str:
@@ -841,7 +833,7 @@ def _body_coverage_statement(item: Mapping[str, Any]) -> str:
     count = int(item.get("model_cells_inside_body") or 0)
     supported = int(item.get("supported_cells_inside_body") or 0)
     unknown_positive = item.get("positive_status") == "unassessed" or not math.isfinite(
-        _as_float(item.get("threshold_mv_v"))
+        as_float(item.get("threshold_mv_v"))
     )
     if item.get("decision_use") == "diagnostic_only":
         outcome = "diagnostic only; no decision corroboration"
