@@ -232,6 +232,9 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
     model.write_bytes(b"ip section")
     native = work / "design.json"
     native.write_text(json.dumps({"epsg": 32649}))
+    magnetics = work / "magnetics-run"
+    magnetics.mkdir()
+    (magnetics / "Magnetic_Merged_tilt_derivative_v01.tif").write_bytes(b"tilt")
     calls = {}
 
     def execute(
@@ -262,17 +265,18 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
     monkeypatch.setattr(drill_package, "source_paths", lambda spec, base: [model])
     document = {
         "source_spec": native.name,
-        "inputs": {"drill_run": str(run)},
+        "inputs": {"drill_run": str(run), "magnetics_run": str(magnetics)},
         "parameters": {"area": "Area"},
     }
     operation = _invocation(work, "drilling.package", document, cfg, register)
     bound = {item.path.resolve() for item in operation.input_candidates()}
-    assert {(run / "Target_Model.npz").resolve(), model.resolve()} <= bound
+    tilt = magnetics / "Magnetic_Merged_tilt_derivative_v01.tif"
+    assert {(run / "Target_Model.npz").resolve(), model.resolve(), tilt.resolve()} <= bound
     operation.run(_context(cfg, register, operation))
     assert calls == {
         "drill_run": run,
         "compare_run": None,
-        "structure_runs": (None, None, None),
+        "structure_runs": (magnetics, None, None),
         "parameters": {"area": "Area"},
     }
     native.write_text(json.dumps({"epsg": 32649, "render": True}))
