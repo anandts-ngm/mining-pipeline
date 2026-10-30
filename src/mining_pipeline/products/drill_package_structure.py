@@ -101,10 +101,14 @@ def structure_figure(D: PackageDrawing):
             labels.append((middle.x, middle.y, f"{T['id']} trench",
                            {"fontsize": 6.4, "color": "saddlebrown", "fontweight": "bold"}))  # fmt: skip
     span = x1 - x0
-    for row in M.attitudes.itertuples():
-        if not view.contains(Point(row.easting, row.northing)):
-            continue
-        _attitude(ax, row.easting, row.northing, row.dip_direction_deg, row.dip_deg, span)
+    shown = (
+        M.attitudes[[view.contains(Point(r.easting, r.northing)) for r in M.attitudes.itertuples()]]
+        if len(M.attitudes)
+        else M.attitudes
+    )
+    written: list[tuple[float, float]] = []
+    for row in shown.itertuples():
+        _attitude(ax, row.easting, row.northing, row.dip_direction_deg, row.dip_deg, span, written)
     for hole, rows in M.logged.groupby("hole_id", sort=True):
         # A hole's logged zones are written together beside one marker: on a near-vertical hole
         # they would lie on top of each other and of its collar.
@@ -161,13 +165,21 @@ def structure_figure(D: PackageDrawing):
                frameon=True)  # fmt: skip
     fig.text(0.72, 0.05, "\n".join(textwrap.fill(n, 62) for n in _notes(D, bounds)), fontsize=6.8,
              va="bottom")  # fmt: skip
+    if len(shown):
+        _pole_net(fig, shown)
     fig.suptitle(f"{S.title}: structure around the drawn holes{S.at}", fontsize=12,
                  fontweight="bold", x=0.04, ha="left", y=0.975)  # fmt: skip
     return fig
 
 
-def _attitude(ax, x: float, y: float, dip_direction: float, dip: float, span: float) -> None:
-    """A strike line with a tick toward the dip direction and the dip written beside it."""
+def _attitude(
+    ax, x: float, y: float, dip_direction: float, dip: float, span: float, written: list
+) -> None:
+    """A strike line with a tick toward the dip direction and the dip written beside it.
+
+    Attitudes measured a few metres apart along a trench overlap at map scale, so a dip is written
+    only clear of those already written; every attitude stands on the pole net.
+    """
 
     half = span * 0.012
     strike = math.radians(dip_direction - 90.0)
@@ -177,8 +189,46 @@ def _attitude(ax, x: float, y: float, dip_direction: float, dip: float, span: fl
     tick = half * 0.45
     ax.plot([x, x + math.sin(toward) * tick], [y, y + math.cos(toward) * tick], color="black",
             lw=1.1, zorder=10)  # fmt: skip
-    ax.text(x + math.sin(toward) * tick * 1.9, y + math.cos(toward) * tick * 1.9, f"{dip:.0f}",
-            fontsize=5.4, ha="center", va="center", path_effects=HALO, zorder=10)  # fmt: skip
+    lx, ly = x + math.sin(toward) * tick * 1.9, y + math.cos(toward) * tick * 1.9
+    if all(math.hypot(lx - a, ly - b) >= half for a, b in written):
+        written.append((lx, ly))
+        ax.text(lx, ly, f"{dip:.0f}", fontsize=5.4, ha="center", va="center", path_effects=HALO,
+                zorder=10)  # fmt: skip
+
+
+def pole_positions(dip_direction, dip) -> tuple[np.ndarray, np.ndarray]:
+    """Poles to planes on a lower-hemisphere equal-area net of unit radius.
+
+    A plane's pole points opposite its dip direction and plunges 90 degrees less than the plane
+    dips, so it lies sqrt(2) sin(dip / 2) from the centre: a flat bed at the centre, a vertical
+    one on the rim.
+    """
+
+    trend = np.radians((np.asarray(dip_direction, float) + 180.0) % 360.0)
+    radius = np.sqrt(2.0) * np.sin(np.radians(np.asarray(dip, float)) / 2.0)
+    return radius * np.sin(trend), radius * np.cos(trend)
+
+
+def _pole_net(fig, attitudes) -> None:
+    ax = fig.add_axes((0.76, 0.27, 0.16, 0.23))
+    circle = np.linspace(0.0, 2.0 * np.pi, 361)
+    ax.plot(np.cos(circle), np.sin(circle), color="black", lw=0.8)
+    ax.plot([0, 0], [1.0, 1.07], color="black", lw=0.8)
+    ax.text(0, 1.1, "N", ha="center", va="bottom", fontsize=7, fontweight="bold")
+    ax.plot(0, 0, "+", color="grey", ms=5, mew=0.6)
+    markers = "o^sDv"
+    for k, (trench, rows) in enumerate(attitudes.groupby("trench", sort=True)):
+        x, y = pole_positions(rows.dip_direction_deg, rows.dip_deg)
+        ax.plot(x, y, markers[k % len(markers)], ms=4.5, mfc="saddlebrown", mec="black", mew=0.5,
+                ls="", label=f"{trench} ({len(rows)})")  # fmt: skip
+    ax.legend(loc="upper left", bbox_to_anchor=(0.92, 1.0), fontsize=6.5, frameon=False,
+              handletextpad=0.2)  # fmt: skip
+    ax.set_title("Trench attitudes: poles to planes,\nlower-hemisphere equal-area net",
+                 fontsize=7, pad=14)  # fmt: skip
+    ax.set_xlim(-1.12, 1.12)
+    ax.set_ylim(-1.12, 1.2)
+    ax.set_aspect("equal")
+    ax.axis("off")
 
 
 def _handles(D: PackageDrawing) -> list[Any]:

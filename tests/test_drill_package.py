@@ -679,3 +679,17 @@ def test_the_structure_sheet_compares_sources_and_keeps_the_euler_dykes_and_cont
     assert set(M.lines.source) == {"terrain lineament", "mapped fault"}
     # The mapped fault and the terrain lineament run 20 m apart in one strike.
     assert (M.pieces.corroborated_by != "").all()
+
+
+def test_a_trench_attitude_is_drawn_as_its_pole_on_a_lower_hemisphere_equal_area_net():
+    from mining_pipeline.products.drill_package_structure import pole_positions
+
+    x, y = pole_positions([90.0, 90.0, 0.0, 225.0], [0.0, 90.0, 90.0, 60.0])
+    # A flat bed's pole is the centre; a vertical one dipping east has its pole on the rim to the
+    # west; one dipping north, on the rim to the south.
+    assert (x[0], y[0]) == pytest.approx((0.0, 0.0))
+    assert (x[1], y[1]) == pytest.approx((-1.0, 0.0))
+    assert (x[2], y[2]) == pytest.approx((0.0, -1.0))
+    # Dipping 60 south-west: the pole plunges 30 north-east, sqrt(2) sin 30 from the centre.
+    assert np.hypot(x[3], y[3]) == pytest.approx(np.sqrt(2.0) * 0.5)
+    assert x[3] > 0 and y[3] > 0
