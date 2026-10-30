@@ -313,16 +313,16 @@ def test_microlevelling_accumulates_over_passes_within_its_limit_on_the_lines_na
 
 
 def test_campaign_joins_halves_microlevels_the_untied_line_and_reports_both():
-    from mining_pipeline.engine.workflows.magnetics import (
-        _accept_levelling,
-        _join_network_parts,
-        _refine_levelling,
+    from mining_pipeline.core.magnetics.levelling import (
+        accept_levelling,
+        join_network_parts,
+        refine_levelling,
     )
 
     observations, lines, crossovers = _two_halves(offset=6.0, untied_stripe=5.0)
     levelled, offsets = corrections.level_lines(observations, crossovers)
     settings = CampaignSettings(target_epsg=EPSG)
-    joined, offsets, overlap = _join_network_parts(levelled, crossovers, offsets, lines, settings)
+    joined, offsets, overlap = join_network_parts(levelled, crossovers, offsets, lines, settings)
     assert overlap is not None and overlap.joins[0]["applied"]
 
     spacing = settings.grid_spacing_m
@@ -353,7 +353,7 @@ def test_campaign_joins_halves_microlevels_the_untied_line_and_reports_both():
         crs=EPSG,
     )
 
-    refined, offsets, overlap, gridded, microlevelled, metrics = _refine_levelling(
+    refined, offsets, overlap, gridded, microlevelled, metrics = refine_levelling(
         joined,
         crossovers,
         offsets,
@@ -386,7 +386,7 @@ def test_campaign_joins_halves_microlevels_the_untied_line_and_reports_both():
     assert 0.0 < metrics["regrid_change_untouched_max_nt"] < 0.8 * record["microlevel_nt"]
 
     state = ProcessingState()
-    _crossovers, lines, coverage, notes = _accept_levelling(
+    _crossovers, lines, coverage, notes = accept_levelling(
         state,
         crossovers,
         offsets,
@@ -485,7 +485,7 @@ def test_iterated_microlevelling_of_a_gridded_survey_approaches_the_true_offset(
     """
 
     from mining_pipeline.core.magnetics.interpretation import build_interpretation_grids
-    from mining_pipeline.engine.workflows.magnetics import _microlevel
+    from mining_pipeline.core.magnetics.levelling import microlevel
 
     offset = 8.0
     observations, lines, coverage = _gridded_survey(offset)
@@ -501,7 +501,7 @@ def test_iterated_microlevelling_of_a_gridded_survey_approaches_the_true_offset(
                 readings, lines, coverage, settings, induced_magnetization_supported=False
             )
 
-        return _microlevel(
+        return microlevel(
             observations.assign(microlevel_nt=0.0),
             lines,
             coverage,
@@ -526,7 +526,7 @@ def test_iterated_microlevelling_of_a_gridded_survey_approaches_the_true_offset(
 
 
 def test_microlevelling_every_line_is_opt_in_and_flagged():
-    from mining_pipeline.engine.workflows.magnetics import _accept_levelling, _microlevel
+    from mining_pipeline.core.magnetics.levelling import accept_levelling, microlevel
 
     observations, lines, coverage = _gridded_survey()
     observations = observations.assign(microlevel_nt=0.0)
@@ -543,20 +543,20 @@ def test_microlevelling_every_line_is_opt_in_and_flagged():
         return ({**grids, "residual_tmi": np.zeros((60, 100))}, *gridded[1:])
 
     default = CampaignSettings(target_epsg=EPSG)
-    _same, _gridded, none = _microlevel(
+    _same, _gridded, none = microlevel(
         observations, lines, coverage, blocks, gridded, settings=default, regrid=grid
     )
     assert none == []
 
     everything = CampaignSettings(target_epsg=EPSG, microlevel_all_lines=True)
-    result, _gridded, records = _microlevel(
+    result, _gridded, records = microlevel(
         observations, lines, coverage, blocks, gridded, settings=everything, regrid=grid
     )
 
     assert records and {record["scope"] for record in records} == {"all"}
     assert "L4" in {record["line_id"] for record in records}
     state = ProcessingState()
-    _crossovers, lines, coverage, notes = _accept_levelling(
+    _crossovers, lines, coverage, notes = accept_levelling(
         state,
         pd.DataFrame(columns=["line_a", "line_b"]),
         {},
@@ -586,7 +586,7 @@ def test_microlevelling_every_line_is_opt_in_and_flagged():
 
 def test_a_join_not_accepted_is_reported_with_its_reason_and_the_settings_are_checked():
     from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
-    from mining_pipeline.engine.workflows.magnetics import _overlap_clause
+    from mining_pipeline.core.magnetics.levelling import overlap_clause
 
     join = {
         "ties_a": ["TW"],
@@ -602,12 +602,12 @@ def test_a_join_not_accepted_is_reported_with_its_reason_and_the_settings_are_ch
         "block_tolerance_nt": 0.5,
     }
 
-    assert _overlap_clause(join) == (
+    assert overlap_clause(join) == (
         "the parts tied by TW and by TE overlap but are not joined (standard error beyond the "
         "0.50 nT levelling tolerance): the first reads 3.50 ± 2.00 nT lower on 4 line pairs "
         "(40 reading pairs)"
     )
-    assert "too few line or reading pairs" in _overlap_clause({**join, "sufficient": False})
+    assert "too few line or reading pairs" in overlap_clause({**join, "sufficient": False})
     for setting in (
         {"overlap_tie_radius_m": 0.0},
         {"overlap_tie_min_line_pairs": 0},

@@ -155,7 +155,7 @@ LARGE_MODULES = {
     "core/geology/geological_model.py": 2650,
     "core/interpretation/target_geometry.py": 1550,
     "engine/workflows/drill_targeting.py": 1750,
-    "engine/workflows/magnetics.py": 2900,
+    "engine/workflows/magnetics.py": 2250,
     "products/drill_package.py": 1850,
     "products/drill_package_sections.py": 1600,
     "products/inversion_figures.py": 2200,

@@ -275,13 +275,13 @@ def test_tie_lines_found_among_a_blocks_lines_are_crossed_with_its_production_li
 
 
 def test_levelling_runs_without_vendor_compensation_and_recovers_line_offsets():
-    from mining_pipeline.engine.workflows.magnetics import _level_survey
+    from mining_pipeline.core.magnetics.levelling import level_survey
 
     readings, lines = _with_tie_line(tie_height=1003.0)
     _, crossovers = qaqc._line_tie_crossovers(
         lines, readings, height_tolerance_m=5.0, start_index=0
     )
-    levelled, offsets, metrics, reason = _level_survey(readings, crossovers)
+    levelled, offsets, metrics, reason = level_survey(readings, crossovers)
 
     assert metrics["level_applied"] and reason == ""
     assert metrics["crossover_rmse_after_nt"] < metrics["crossover_rmse_before_nt"]
@@ -292,7 +292,7 @@ def test_levelling_runs_without_vendor_compensation_and_recovers_line_offsets():
     stray = readings.loc[readings.line_id.eq("L1")].assign(line_id="L9", tmi_anomaly_nt=50.0)
     stray.geometry = stray.geometry.translate(xoff=5_000.0)
     with_stray = gpd.GeoDataFrame(pd.concat([readings, stray], ignore_index=True), crs=32649)  # ty: ignore[no-matching-overload]
-    partly, _offsets, reach, note = _level_survey(with_stray, crossovers)
+    partly, _offsets, reach, note = level_survey(with_stray, crossovers)
     assert reach["level_applied"] and note == ""
     assert (partly.loc[partly.line_id.eq("L9"), "line_level_offset_nt"] == 0).all()
 
@@ -410,7 +410,7 @@ def test_levelling_acceptance_flags_untied_lines_on_lines_coverage_metrics_and_s
     from affine import Affine
 
     from mining_pipeline.core.magnetics.contracts import ProcessingState
-    from mining_pipeline.engine.workflows.magnetics import _accept_levelling, _level_survey
+    from mining_pipeline.core.magnetics.levelling import accept_levelling, level_survey
 
     readings, lines = _with_tie_line(tie_height=1003.0)
     stray = lines.iloc[[0]].assign(line_id="L9")
@@ -423,7 +423,7 @@ def test_levelling_acceptance_flags_untied_lines_on_lines_coverage_metrics_and_s
         crossover_id="MAG-X099", qa_only=True, support_status="different_height_comparison"
     )
     crossovers = gpd.GeoDataFrame(pd.concat([crossovers, beyond], ignore_index=True), crs=32649)  # ty: ignore[no-matching-overload]
-    _, offsets, _, reason = _level_survey(readings, crossovers.loc[~crossovers.qa_only])
+    _, offsets, _, reason = level_survey(readings, crossovers.loc[~crossovers.qa_only])
     coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"block_id": ["MAG-B01"]}, geometry=[box(499_700, 5_499_800, 500_300, 5_500_200)], crs=32649
     )
@@ -431,7 +431,7 @@ def test_levelling_acceptance_flags_untied_lines_on_lines_coverage_metrics_and_s
     transform = Affine(10.0, 0.0, 499_700.0, 0.0, -10.0, 5_500_200.0)
     state = ProcessingState()
 
-    crossovers, lines, coverage, notes = _accept_levelling(
+    crossovers, lines, coverage, notes = accept_levelling(
         state,
         crossovers,
         offsets,
