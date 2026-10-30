@@ -18,7 +18,6 @@ from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
 from mining_pipeline.engine.phase_registry import ScientificOperation, operation_spec
 from mining_pipeline.engine.workflows.operation_support import (
-    RUN_FOLDER_INPUTS,
     declared_paths,
     input_paths,
     resolve_path,
@@ -35,10 +34,6 @@ class Invocation(BaseModel):
     source_spec: Path | None = None
 
 
-_resolve = resolve_path
-_paths = input_paths
-
-
 def _resolved_inputs(inputs, parent):
     def resolve(value):
         if value is None:
@@ -47,7 +42,7 @@ def _resolved_inputs(inputs, parent):
             return {key: resolve(item) for key, item in value.items()}
         if isinstance(value, list | tuple):
             return [resolve(item) for item in value]
-        return str(_resolve(value, parent))
+        return str(resolve_path(value, parent))
 
     return {key: resolve(value) for key, value in inputs.items()}
 
@@ -134,7 +129,7 @@ def _sealed_run_folder(value, runs_root: Path, parent: Path) -> tuple[Path, dict
     from mining_pipeline.engine.storage.run_storage import RunLayout
 
     runs_root = Path(runs_root).absolute()
-    path = _resolve(value, parent)
+    path = resolve_path(value, parent)
     if not path.exists():
         try:
             run_id = validate_run_id(str(value))
@@ -247,23 +242,24 @@ class OperationPhase(Phase):
                 "native input paths resolve against source_spec, not a parameter override"
             )
         self.source_spec = (
-            _resolve(invocation.source_spec, spec_path.parent) if invocation.source_spec else None
+            resolve_path(invocation.source_spec, spec_path.parent)
+            if invocation.source_spec
+            else None
         )
         if operation.native_spec and self.source_spec is None:
             raise ValueError(
                 f"{operation.id} requires source_spec pointing to its native scientific specification"
             )
+        self._native: dict[str, Any] | None = None
         if operation.native_keys is not None and self.source_spec is not None:
-            native = load_json(self.source_spec)
-            if not isinstance(native, dict):
-                raise ValueError("native scientific specification must contain an object")
+            native = self.native_specification()
             unknown = sorted(str(key) for key in set(native) - operation.native_keys)
             if unknown:
                 raise ValueError(
                     f"{operation.id} native specification has keys no consumer reads, so they "
                     f"would be silently ignored: {unknown}"
                 )
-        model = operation.parameters
+        model = operation.parameter_model
         self.settings = model.model_validate(invocation.parameters) if model is not None else None
         self.binding = {
             "id": operation.id,
@@ -282,7 +278,7 @@ class OperationPhase(Phase):
 
     def bind_context(self, config, register):
         self.config, self.register = config, register
-        for key in sorted(RUN_FOLDER_INPUTS & set(self.inputs)):
+        for key in sorted(set(self.operation.run_folder_inputs) & set(self.inputs)):
             value = self.inputs[key]
             if value is None:
                 continue
@@ -312,7 +308,7 @@ class OperationPhase(Phase):
         self._cloned[path] = stamp
 
     def path(self, key, *, optional=False):
-        values = _paths(self.inputs.get(key), self.spec_path.parent)
+        values = input_paths(self.inputs.get(key), self.spec_path.parent)
         if not values and optional:
             return None
         if len(values) != 1:
@@ -320,16 +316,25 @@ class OperationPhase(Phase):
         return values[0]
 
     def paths(self, key):
-        return _paths(self.inputs.get(key), self.spec_path.parent)
+        return input_paths(self.inputs.get(key), self.spec_path.parent)
+
+    def native_specification(self) -> dict[str, Any]:
+        """The native specification, read once; not to be changed by its callers."""
+
+        if self.source_spec is None:
+            raise ValueError(f"{self.operation.id} has no native specification")
+        if self._native is None:
+            native = load_json(self.source_spec)
+            if not isinstance(native, dict):
+                raise ValueError("native scientific specification must contain an object")
+            self._native = cast(dict[str, Any], native)
+        return self._native
 
     def _native_paths(self):
         native_path = self.source_spec
         if native_path is None:
             return []
-        spec = load_json(native_path)
-        if not isinstance(spec, dict):
-            raise ValueError("native scientific specification must contain an object")
-        spec = cast(dict[str, Any], spec)
+        spec = self.native_specification()
         if self.operation.native_sources is not None:
             return list(self.operation.native_sources(self, spec, native_path.parent))
         return declared_paths(spec, lambda value: resolve_path(value, native_path.parent))
@@ -349,13 +354,13 @@ class OperationPhase(Phase):
             if unbound:
                 selected.extend(
                     (key, child)
-                    for path in _paths(value, self.spec_path.parent)
+                    for path in input_paths(value, self.spec_path.parent)
                     if path.is_dir()
                     for child in sorted(path.iterdir())
                     if child.name not in unbound
                 )
                 continue
-            selected.extend((key, path) for path in _paths(value, self.spec_path.parent))
+            selected.extend((key, path) for path in input_paths(value, self.spec_path.parent))
         if self.operation.extra_inputs is not None:
             selected.extend(self.operation.extra_inputs(self))
         candidates = []

@@ -40,6 +40,7 @@ OPERATION = ScientificOperation(
     phase_id="02",
     run=_run,
     input_keys=("satellite_run", "geology_run"),
+    run_folder_inputs=("satellite_run", "geology_run"),
     native_spec=True,
     native_keys=frozenset(
         {

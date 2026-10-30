@@ -25,6 +25,7 @@ __all__ = [
     "measured_attitudes",
     "read_trench_logs",
     "rotated_bearings",
+    "trench_id",
     "zone_attitude",
 ]
 
@@ -45,8 +46,8 @@ def trench_id(name) -> str:
     return re.sub(r"^[КкKk]", "K", first).upper()
 
 
-def _table(folder: Path, trench_id: str, name: str) -> pd.DataFrame:
-    path = folder / "csv" / f"{trench_id}_{name}.csv"
+def _table(folder: Path, trench: str, name: str) -> pd.DataFrame:
+    path = folder / "csv" / f"{trench}_{name}.csv"
     if not path.is_file():
         return pd.DataFrame()
     return pd.read_csv(path, encoding="utf-8-sig")
@@ -57,20 +58,20 @@ def read_trench_logs(root) -> list[TrenchLog]:
 
     logs = []
     for collar_path in sorted(Path(root).glob("*/csv/*_COLLAR.csv")):
-        trench_id = collar_path.name.removesuffix("_COLLAR.csv")
+        trench = collar_path.name.removesuffix("_COLLAR.csv")
         folder = collar_path.parent.parent
         collar = pd.read_csv(collar_path, encoding="utf-8-sig").iloc[0]
-        structures = _table(folder, trench_id, "STRUCT")
+        structures = _table(folder, trench, "STRUCT")
         for column in ("AZ", "DIP", "AT"):
             if column in structures:
                 structures[column] = pd.to_numeric(structures[column], errors="coerce")
-        zones = _table(folder, trench_id, "ZONE")
+        zones = _table(folder, trench, "ZONE")
         for column in ("FROM", "TO"):
             if column in zones:
                 zones[column] = pd.to_numeric(zones[column], errors="coerce")
         logs.append(
             TrenchLog(
-                trench_id=trench_id,
+                trench_id=trench,
                 length_m=float(collar["LENGTH"]),
                 azimuth_deg=float(collar["AZ"]),
                 zones=zones,

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, cast
 from mining_pipeline.engine.workflows.operation_support import (
     ScientificOperation,
     clone_input,
-    parameters,
+    invocation_parameters,
 )
 
 if TYPE_CHECKING:
@@ -36,7 +36,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         epsg=cfg.target_epsg,
         support=support,
         sections=workflow.load_ip_inversion(output, cfg.data_prefix),
-        **parameters(operation),
+        **invocation_parameters(operation),
     )
     inventory = campaign.write_run_inventory(output, cfg.data_prefix)
     return {
@@ -53,6 +53,7 @@ OPERATION = ScientificOperation(
     phase_id="11",
     run=_run,
     input_keys=("previous_delivery",),
+    run_folder_inputs=("previous_delivery",),
     # A report rebuild never reads the numerical checkpoints, so they are neither copied nor
     # bound as inputs.
     unbound_children=(("previous_delivery", ".ip_cache"),),

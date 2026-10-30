@@ -1,6 +1,7 @@
 """Standalone scientific operations share sealed inputs and phase execution semantics."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -11,9 +12,10 @@ from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.engine.phase_registry import (
-    SCIENTIFIC_OPERATIONS,
+    OPERATION_IDS,
     adapter_module,
     phase_spec,
+    scientific_operations,
 )
 from mining_pipeline.engine.workflows.operations import resolve_operation
 from mining_pipeline.phases.base import RunContext
@@ -39,7 +41,7 @@ def _context(cfg, register, operation, *, dry_run=False):
     )
 
 
-@pytest.mark.parametrize("specification", SCIENTIFIC_OPERATIONS, ids=lambda item: item.id)
+@pytest.mark.parametrize("specification", scientific_operations(), ids=lambda item: item.id)
 def test_each_operation_is_declared_in_the_adapter_named_for_it(specification):
     assert phase_spec(specification.phase_id).id == specification.phase_id
     assert len(specification.input_keys) == len(set(specification.input_keys))
@@ -48,6 +50,59 @@ def test_each_operation_is_declared_in_the_adapter_named_for_it(specification):
     assert callable(specification.run)
     assert specification.native_keys is None or specification.native_spec
     assert {key for key, _ in specification.unbound_children} <= set(specification.input_keys)
+    # A run-folder input skipped here would bind an unverified folder with no run record.
+    run_like = {
+        key
+        for key in specification.input_keys
+        if key == "previous" or key.endswith(("_run", "_runs", "_delivery"))
+    }
+    assert set(specification.run_folder_inputs) == run_like
+
+
+def test_every_adapter_module_is_registered():
+    from mining_pipeline.engine.workflows import adapters
+
+    folder = Path(adapters.__file__).parent
+    files = {path.stem for path in folder.glob("*.py") if not path.stem.startswith("_")}
+    assert files == {adapter_module(item).rsplit(".", 1)[1] for item in OPERATION_IDS}
+
+
+def test_one_operation_is_looked_up_without_importing_the_others():
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; from mining_pipeline.engine import phase_registry as r; "
+        "r.operation_spec('drilling.depth'); "
+        "print(sorted(m for m in sys.modules if '.adapters.' in m))"
+    )
+    loaded = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    ).stdout
+    assert loaded.strip() == "['mining_pipeline.engine.workflows.adapters.drilling_depth']"
+
+
+def _borrowed_run(operation, ctx, output):
+    return {}
+
+
+def test_an_adapter_must_define_the_run_it_declares(monkeypatch):
+    """The run function's module seeds the code identity, so it must be the adapter itself."""
+
+    import sys
+    from types import ModuleType
+
+    from mining_pipeline.engine import phase_registry
+    from mining_pipeline.engine.workflows.operation_support import ScientificOperation
+
+    fake = ModuleType(adapter_module("test.borrowed"))
+    vars(fake)["OPERATION"] = ScientificOperation(
+        id="test.borrowed", phase_id="11", run=_borrowed_run
+    )
+    monkeypatch.setitem(sys.modules, fake.__name__, fake)
+    monkeypatch.setattr(phase_registry, "OPERATION_IDS", (*OPERATION_IDS, "test.borrowed"))
+    with pytest.raises(RuntimeError, match="not its adapter"):
+        phase_registry.operation_spec("test.borrowed")
 
 
 def test_an_operations_code_identity_covers_the_code_its_adapter_calls():

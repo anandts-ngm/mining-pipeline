@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Any
 from mining_pipeline.engine.workflows.adapters._drill_specification import NATIVE_KEYS
 from mining_pipeline.engine.workflows.operation_support import (
     ScientificOperation,
+    invocation_parameters,
     native_path,
-    parameters,
 )
 
 if TYPE_CHECKING:
@@ -31,7 +31,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         magnetics_run=operation.path("magnetics_run", optional=True),
         terrain_run=operation.path("terrain_run", optional=True),
         geology_run=operation.path("geology_run", optional=True),
-        **parameters(operation),
+        **invocation_parameters(operation),
     )
 
 
@@ -54,6 +54,7 @@ OPERATION = ScientificOperation(
         "terrain_run",
         "geology_run",
     ),
+    run_folder_inputs=("drill_run", "compare_run", "magnetics_run", "terrain_run", "geology_run"),
     native_spec=True,
     # A package is drawn from the native specification of the run it draws.
     native_keys=NATIVE_KEYS,

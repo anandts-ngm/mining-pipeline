@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -31,6 +31,10 @@ class ScientificOperation:
     #: scientific output folder; what it returns is recorded as the result facts.
     run: Callable[[OperationPhase, RunContext, Path], Any]
     input_keys: tuple[str, ...] = ()
+    #: Inputs that name a completed delivery folder, or a list of them. Inside the runs root, or
+    #: inside the run folder of another work root, each must resolve to a completed sealed phase
+    #: whose seal still verifies, and its run is recorded; elsewhere it is an external delivery.
+    run_folder_inputs: tuple[str, ...] = ()
     native_spec: bool = False
     #: Top-level keys the native specification's consumers read. A key outside them would be
     #: silently ignored by the domain method, so it is refused before any work starts; None
@@ -38,7 +42,7 @@ class ScientificOperation:
     native_keys: frozenset[str] | None = None
     #: The typed model the invocation's parameters must satisfy, available to ``run`` as
     #: ``operation.settings``; None leaves the parameters to ``run``.
-    parameters: type[BaseModel] | None = None
+    parameter_model: type[BaseModel] | None = None
     #: Glob patterns, relative to the operation's scientific output folder, that must match at
     #: least one file the operation itself wrote. A copied input never satisfies them.
     required_outputs: tuple[str, ...] = ()
@@ -65,25 +69,6 @@ class ScientificOperation:
 
         return self.run.__module__
 
-
-#: Inputs that name a completed delivery folder, or a list of them. Inside the runs root, or
-#: inside the run folder of another work root, each must resolve to a completed sealed phase whose
-#: seal still verifies; elsewhere they are external deliveries.
-RUN_FOLDER_INPUTS = frozenset(
-    {
-        "previous_delivery",
-        "previous",
-        "drill_run",
-        "compare_run",
-        "magnetics_run",
-        "database_run",
-        "ip_delivery",
-        "terrain_run",
-        "satellite_run",
-        "geology_run",
-        "ip_runs",
-    }
-)
 
 #: Fields of a native specification that hold a path, bound when an operation declares no
 #: ``native_sources`` of its own.
@@ -149,15 +134,13 @@ def native_path(operation: OperationPhase) -> Path:
 
 
 def native_object(operation: OperationPhase) -> dict[str, Any]:
-    from mining_pipeline.strict_json import load_json
+    """A fresh copy of the native specification, read once by the operation."""
 
-    spec = load_json(native_path(operation))
-    if not isinstance(spec, dict):
-        raise ValueError("scientific processing specification must be an object")
-    return cast(dict[str, Any], spec)
+    native_path(operation)
+    return dict(operation.native_specification())
 
 
-def parameters(operation: OperationPhase) -> dict[str, Any]:
+def invocation_parameters(operation: OperationPhase) -> dict[str, Any]:
     """A fresh copy of the invocation's parameters, for ``run`` to consume."""
 
     return dict(operation.invocation.parameters)

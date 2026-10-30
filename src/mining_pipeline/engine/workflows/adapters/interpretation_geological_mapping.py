@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 from mining_pipeline.engine.workflows.operation_support import (
     ScientificOperation,
+    invocation_parameters,
     native_path,
-    parameters,
 )
 
 if TYPE_CHECKING:
@@ -20,7 +20,9 @@ if TYPE_CHECKING:
 def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     from mining_pipeline.engine.workflows import geological_mapping
 
-    return geological_mapping.execute(native_path(operation), output, **parameters(operation))
+    return geological_mapping.execute(
+        native_path(operation), output, **invocation_parameters(operation)
+    )
 
 
 OPERATION = ScientificOperation(

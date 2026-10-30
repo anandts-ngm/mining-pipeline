@@ -21,6 +21,12 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src" / "mining_pipeline"
 
 
+def _package(path: Path) -> str:
+    """The package a module's relative imports resolve against."""
+
+    return ".".join(("mining_pipeline", *path.relative_to(SRC).parts[:-1]))
+
+
 def _imports(path: Path) -> set[str]:
     names: set[str] = set()
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -28,9 +34,8 @@ def _imports(path: Path) -> set[str]:
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            package = "mining_pipeline." + ".".join(path.relative_to(SRC).parts[:-1])
             module = (
-                resolve_name("." * node.level + (node.module or ""), package)
+                resolve_name("." * node.level + (node.module or ""), _package(path))
                 if node.level
                 else node.module or ""
             )
@@ -135,18 +140,11 @@ def test_phase_modules_stop_growing() -> None:
         # data work already lives in core/soil_grid.py.
         "phase09_soil_grid.py": 950,
     }
-    default_budget = 800
-    phases = sorted((SRC / "phases").glob("phase*.py"))
-    stale = sorted(set(grandfathered) - {path.name for path in phases})
-    assert not stale, f"budgets for phase modules that no longer exist: {stale}"
-    for path in phases:
-        lines = len(path.read_text(encoding="utf-8").splitlines())
-        budget = grandfathered.get(path.name, default_budget)
-        assert lines <= budget, (
-            f"{path.name} is {lines} lines against a budget of {budget}. Move data work into "
-            "core/, rendering into products/, and if the budget is genuinely too small, raising "
-            "it is a deliberate edit here - not a side effect."
-        )
+    sizes = {
+        path.name: len(path.read_text(encoding="utf-8").splitlines())
+        for path in sorted((SRC / "phases").glob("phase*.py"))
+    }
+    _hold_budgets(sizes, grandfathered, default=800, margin=100, kind="phase module")
 
 
 #: Modules outside ``phases/`` over the 1,500-line default, pinned near their size when the
@@ -225,6 +223,37 @@ def _modules() -> dict[str, Path]:
     }
 
 
+def _hold_budgets(
+    sizes: dict[str, int], budgets: dict[str, int], *, default: int, margin: int, kind: str
+) -> None:
+    """Each size within its budget, and each budget no looser than it must be.
+
+    A pinned entry is stale once its code is gone, back under the default, or more than
+    ``margin`` lines below its budget: a split module could otherwise grow back to its old size.
+    """
+
+    over = {
+        name: (lines, budgets.get(name, default))
+        for name, lines in sizes.items()
+        if lines > budgets.get(name, default)
+    }
+    assert not over, (
+        f"{kind}s over their line budget (lines, budget): {over}. Split it; raising a budget is "
+        "a deliberate edit here, not a side effect."
+    )
+    gone = sorted(set(budgets) - set(sizes))
+    assert not gone, f"budgets for {kind}s that no longer exist: {gone}"
+    loose = {
+        name: (sizes[name], budget)
+        for name, budget in budgets.items()
+        if name in sizes and (sizes[name] <= default or budget - sizes[name] > margin)
+    }
+    assert not loose, (
+        f"{kind} budgets looser than their code (lines, budget): {loose}. Lower each to near "
+        f"its size, or remove it once the code is within the default of {default}."
+    )
+
+
 def test_modules_stop_growing() -> None:
     """The phase budget's rule for every other module: past 1,500 lines a module stops growing.
 
@@ -236,57 +265,52 @@ def test_modules_stop_growing() -> None:
         for name, path in _modules().items()
         if not name.startswith("phases/")
     }
-    stale = sorted(set(LARGE_MODULES) - set(sizes))
-    assert not stale, f"budgets for modules that no longer exist: {stale}"
-    over = {
-        name: (lines, LARGE_MODULES.get(name, 1500))
-        for name, lines in sizes.items()
-        if lines > LARGE_MODULES.get(name, 1500)
-    }
-    assert not over, (
-        f"modules over their line budget (lines, budget): {over}. Split the module; raising a "
-        "budget is a deliberate edit to LARGE_MODULES, not a side effect."
-    )
+    _hold_budgets(sizes, LARGE_MODULES, default=1500, margin=100, kind="module")
+
+
+def _function_lengths(name: str, tree: ast.Module) -> dict[str, int]:
+    """Every function and method by qualified name, also under module-level ``if``, ``try`` or
+    ``with`` and in nested classes; a function's own nested functions count as its lines. A
+    property's getter and setter share a name, so the longer one stands for both."""
+
+    lengths: dict[str, int] = {}
+
+    def visit(nodes: list, prefix: str) -> None:
+        for node in nodes:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                key = f"{name}::{prefix}{node.name}"
+                length = (node.end_lineno or node.lineno) - node.lineno + 1
+                lengths[key] = max(lengths.get(key, 0), length)
+            elif isinstance(node, ast.ClassDef):
+                visit(node.body, f"{prefix}{node.name}.")
+            else:
+                for field in ("body", "orelse", "finalbody", "handlers", "cases"):
+                    children = getattr(node, field, None)
+                    if isinstance(children, list):
+                        visit(children, prefix)
+
+    visit(tree.body, "")
+    return lengths
 
 
 def test_functions_stop_growing() -> None:
-    lengths = {}
+    lengths: dict[str, int] = {}
     for name, path in _modules().items():
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in tree.body:
-            prefix = ""
-            members = [node] if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) else []
-            if isinstance(node, ast.ClassDef):
-                prefix = node.name + "."
-                members = [
-                    member
-                    for member in node.body
-                    if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef)
-                ]
-            for member in members:
-                end = member.end_lineno or member.lineno
-                lengths[f"{name}::{prefix}{member.name}"] = end - member.lineno + 1
-    stale = sorted(set(LONG_FUNCTIONS) - set(lengths))
-    assert not stale, f"budgets for functions that no longer exist: {stale}"
-    over = {
-        name: (lines, LONG_FUNCTIONS.get(name, 300))
-        for name, lines in lengths.items()
-        if lines > LONG_FUNCTIONS.get(name, 300)
-    }
-    assert not over, (
-        f"functions over their line budget (lines, budget): {over}. Split the function; raising "
-        "a budget is a deliberate edit to LONG_FUNCTIONS, not a side effect."
-    )
+        lengths.update(
+            _function_lengths(name, ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
+        )
+    _hold_budgets(lengths, LONG_FUNCTIONS, default=300, margin=50, kind="function")
 
 
 def _runtime_imports(path: Path, modules: set[str]) -> set[str]:
     """The package modules ``path`` imports when it runs, inside functions too.
 
     Imports under ``if TYPE_CHECKING:`` never run, so they are left out. ``from package import
-    name`` reaches the submodule ``name`` when there is one, else the package itself.
+    name`` reaches the submodule ``name`` when there is one, else the package itself, and every
+    import reaches the packages above the module it names.
     """
 
-    package = "mining_pipeline." + ".".join(path.relative_to(SRC).parts[:-1])
+    package = _package(path)
     found: set[str] = set()
 
     def visit(node: ast.AST) -> None:
@@ -316,7 +340,15 @@ def _runtime_imports(path: Path, modules: set[str]) -> set[str]:
             visit(child)
 
     visit(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
-    return found
+    # Importing a.b.c runs a/__init__.py and a/b/__init__.py first, unless the importing module
+    # lies inside them: importing it already ran them.
+    own = {".".join(package.split(".")[:end]) for end in range(2, package.count(".") + 2)}
+    parents = {
+        ".".join(module.split(".")[:end])
+        for module in found
+        for end in range(2, module.count(".") + 1)
+    }
+    return found | ((parents - own) & modules)
 
 
 def test_no_new_import_cycles() -> None:

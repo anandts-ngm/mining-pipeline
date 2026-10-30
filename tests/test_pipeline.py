@@ -228,21 +228,21 @@ def test_registry_order_and_phase_selection():
 def test_phase_11_runs_only_its_registered_operations():
     from mining_pipeline.engine.phase_registry import (
         PHASE_ORDER,
-        SCIENTIFIC_OPERATIONS,
         PhaseImplementation,
         phase_spec,
+        scientific_operations,
     )
 
     spec = phase_spec("11")
     assert spec.implementation is PhaseImplementation.OPERATIONS and not spec.executable
     # The id still owns run storage, predecessor selectors and delivery for its operations.
     assert "11" in PHASE_ORDER
-    assert {item.id for item in SCIENTIFIC_OPERATIONS if item.phase_id == "11"} >= {
+    assert {item.id for item in scientific_operations() if item.phase_id == "11"} >= {
         "drilling.calculate",
         "magnetics.process",
         "ip.process",
     }
-    assert "magnetics.followup" not in {item.id for item in SCIENTIFIC_OPERATIONS}
+    assert "magnetics.followup" not in {item.id for item in scientific_operations()}
     assert select_phase_ids(from_="09", to="99") == ["09", "99"]
     with pytest.raises(ValueError, match="--workflow"):
         select_phase_ids(only=["11"])

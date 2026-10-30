@@ -37,6 +37,7 @@ OPERATION = ScientificOperation(
     phase_id="11",
     run=_run,
     input_keys=("database_run",),
+    run_folder_inputs=("database_run",),
     native_spec=True,
     native_keys=frozenset(
         {"project", "epsg", "terrain", "boundary", "areas", "elements", "plan_margin_m"}

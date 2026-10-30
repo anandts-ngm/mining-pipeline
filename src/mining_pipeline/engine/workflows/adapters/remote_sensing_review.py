@@ -78,5 +78,6 @@ OPERATION = ScientificOperation(
     phase_id="02",
     run=_run,
     input_keys=("terrain_run", "satellite_run", "geology_run", "boundary"),
+    run_folder_inputs=("terrain_run", "satellite_run", "geology_run"),
     required_outputs=("*_Satellite_Review.qgz",),
 )

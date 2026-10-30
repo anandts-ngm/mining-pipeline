@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cache
 from importlib import import_module
 from typing import TYPE_CHECKING
 
@@ -215,8 +216,8 @@ def build_registry(phase_ids: Collection[str] | None = None) -> list[Phase]:
 
 #: The registered scientific operations, in the order they are listed. Each is declared in its
 #: own adapter module, ``engine/workflows/adapters/<id>.py`` with the id's dots and hyphens as
-#: underscores. The modules are imported by name so that one operation's code identity does not
-#: take in every other operation's adapter.
+#: underscores. The modules are imported by name, and only when asked for, so that one
+#: operation's code identity does not take in every other operation's adapter.
 OPERATION_IDS: tuple[str, ...] = (
     "remote-sensing.process",
     "terrain.process",
@@ -250,20 +251,28 @@ def adapter_module(operation_id: str) -> str:
     return f"mining_pipeline.engine.workflows.adapters.{name}"
 
 
-def _declared(operation_id: str) -> ScientificOperation:
-    operation = import_module(adapter_module(operation_id)).OPERATION
+@cache
+def operation_spec(operation_id: str) -> ScientificOperation:
+    """The declaration of one operation, importing only its own adapter.
+
+    Run storage and every phase import this registry, so a broken adapter must break only its
+    own operation, not every command.
+    """
+
+    if operation_id not in OPERATION_IDS:
+        raise ValueError(f"unknown scientific workflow: {operation_id}")
+    module = adapter_module(operation_id)
+    operation = import_module(module).OPERATION
     if operation.id != operation_id:
-        raise RuntimeError(f"{adapter_module(operation_id)} declares {operation.id}")
+        raise RuntimeError(f"{module} declares {operation.id}")
+    # The adapter seeds the operation's code identity through its run function's module, so
+    # run must be defined there, not borrowed from a shared helper or a domain module.
+    if operation.module != module:
+        raise RuntimeError(f"{operation_id} runs {operation.module}, not its adapter {module}")
     return operation
 
 
-SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = tuple(
-    _declared(operation_id) for operation_id in OPERATION_IDS
-)
+def scientific_operations() -> tuple[ScientificOperation, ...]:
+    """Every registered operation, in listing order; imports every adapter."""
 
-
-def operation_spec(operation_id: str) -> ScientificOperation:
-    for specification in SCIENTIFIC_OPERATIONS:
-        if specification.id == operation_id:
-            return specification
-    raise ValueError(f"unknown scientific workflow: {operation_id}")
+    return tuple(operation_spec(operation_id) for operation_id in OPERATION_IDS)

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from mining_pipeline.engine.workflows.operation_support import (
     ScientificOperation,
-    parameters,
+    invocation_parameters,
 )
 
 if TYPE_CHECKING:
@@ -25,7 +25,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         data_prefix=ctx.config.data_prefix,
         target_epsg=ctx.config.target_epsg,
         location_sources=operation.paths("location_sources"),
-        **parameters(operation),
+        **invocation_parameters(operation),
     )
 
 

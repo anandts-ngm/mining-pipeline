@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING
 from mining_pipeline.engine.workflows.operation_support import (
     ScientificOperation,
     clone_input,
+    invocation_parameters,
     ip_section_overrides,
-    parameters,
     resolve_path,
 )
 
@@ -36,7 +36,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     from mining_pipeline.products import ip
 
     cfg = ctx.config
-    params = parameters(operation)
+    params = invocation_parameters(operation)
     previous = operation.path("previous_delivery", optional=True)
     if previous is not None:
         # Only numerical checkpoints cross runs; prior interpreted products retain
@@ -94,6 +94,7 @@ OPERATION = ScientificOperation(
     phase_id="11",
     run=_run,
     input_keys=("source_roots", "previous_delivery"),
+    run_folder_inputs=("previous_delivery",),
     bind=_bind,
     extra_inputs=_extra_inputs,
 )

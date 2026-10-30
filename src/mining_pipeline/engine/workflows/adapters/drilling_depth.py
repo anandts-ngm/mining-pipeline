@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from mining_pipeline.engine.workflows.operation_support import (
     ScientificOperation,
-    parameters,
+    invocation_parameters,
 )
 
 if TYPE_CHECKING:
@@ -24,7 +24,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         operation.path("dem"),
         output,
         **{key: operation.path(key, optional=True) for key in ("model_profile", "intersections")},
-        **parameters(operation),
+        **invocation_parameters(operation),
     )
 
 

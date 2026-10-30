@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from mining_pipeline.engine.workflows.operation_support import (
     ScientificOperation,
-    parameters,
+    invocation_parameters,
     read_boundary,
 )
 
@@ -39,7 +39,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     from mining_pipeline.engine.workflows import radiometrics
 
     cfg = ctx.config
-    params = parameters(operation)
+    params = invocation_parameters(operation)
     settings = RadiometricSettings(**params.pop("settings", {}))
     if params:
         raise ValueError(f"radiometrics.process takes only settings, not {sorted(params)}")

@@ -37,6 +37,7 @@ OPERATION = ScientificOperation(
     phase_id="11",
     run=_run,
     input_keys=("magnetics_run",),
+    run_folder_inputs=("magnetics_run",),
     native_spec=True,
     native_keys=frozenset(
         {

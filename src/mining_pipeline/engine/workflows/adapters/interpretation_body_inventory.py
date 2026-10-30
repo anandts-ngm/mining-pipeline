@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING, Any
 
 from mining_pipeline.engine.workflows.operation_support import (
     ScientificOperation,
+    invocation_parameters,
     native_path,
-    parameters,
 )
 
 if TYPE_CHECKING:
@@ -20,7 +20,9 @@ if TYPE_CHECKING:
 def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     from mining_pipeline.engine.workflows import body_inventory
 
-    return body_inventory.execute(native_path(operation), output, **parameters(operation))
+    return body_inventory.execute(
+        native_path(operation), output, **invocation_parameters(operation)
+    )
 
 
 def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):

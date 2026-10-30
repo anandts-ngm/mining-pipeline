@@ -8,8 +8,8 @@ from mining_pipeline.engine.workflows.adapters._drill_specification import NATIV
 from mining_pipeline.engine.workflows.operation_support import (
     ScientificOperation,
     clone_input,
+    invocation_parameters,
     native_path,
-    parameters,
 )
 
 if TYPE_CHECKING:
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     from mining_pipeline.engine.workflows import drill_targeting
 
-    params = parameters(operation)
+    params = invocation_parameters(operation)
     previous = operation.path("previous", optional=True)
     if previous is not None:
         # Only the geological ensemble crosses runs; every later stage is recomputed here
@@ -43,6 +43,7 @@ OPERATION = ScientificOperation(
     phase_id="11",
     run=_run,
     input_keys=("previous",),
+    run_folder_inputs=("previous",),
     native_spec=True,
     native_keys=NATIVE_KEYS,
     native_sources=_sources,

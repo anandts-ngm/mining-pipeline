@@ -97,6 +97,6 @@ OPERATION = ScientificOperation(
     phase_id="01",
     run=_run,
     input_keys=("source", "derivative"),
-    parameters=GeoreferenceRecording,
+    parameter_model=GeoreferenceRecording,
     required_outputs=("*_Georeference_Record.json",),
 )

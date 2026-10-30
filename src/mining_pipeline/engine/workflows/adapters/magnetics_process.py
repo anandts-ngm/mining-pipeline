@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from mining_pipeline.engine.workflows.operation_support import (
     ScientificOperation,
+    invocation_parameters,
     ip_section_overrides,
-    parameters,
     read_boundary,
     resolve_path,
 )
@@ -69,7 +69,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     from mining_pipeline.engine.workflows import magnetics
 
     cfg = ctx.config
-    params = parameters(operation)
+    params = invocation_parameters(operation)
     settings = dict(params.pop("settings", {}))
     if settings.get("inversion_sensitivity_directory") is not None:
         settings["inversion_sensitivity_directory"] = resolve_path(
@@ -117,6 +117,7 @@ OPERATION = ScientificOperation(
         "ip_delivery",
         "drill_spec",
     ),
+    run_folder_inputs=("ip_delivery",),
     bind=_bind,
     extra_inputs=_extra_inputs,
 )

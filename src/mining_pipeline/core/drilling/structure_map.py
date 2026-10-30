@@ -26,6 +26,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.trench_tables import trench_id
+
 __all__ = [
     "LOGGED_STRUCTURE",
     "StructureMap",
@@ -175,8 +177,6 @@ def trench_attitudes(tables: Sequence[Path], trench: str) -> tuple[pd.DataFrame,
     ``DIP``) and a digitisation package (``STRUCT.csv`` in the trench's folder or archive:
     ``AT_M``, ``AZIMUTH_DEG``, ``DIP_DEG``).
     """
-
-    from mining_pipeline.core.drilling.trench_tables import trench_id
 
     frames, sources = [], []
 
