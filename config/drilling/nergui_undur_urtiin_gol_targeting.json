@@ -302,6 +302,16 @@
     "context_holes": [],
     "declared": [
       {
+        "hole_id": "UGDH-01-R5",
+        "easting": 680858.6622417227,
+        "northing": 5457223.812124139,
+        "azimuth_deg": 270.0,
+        "dip_deg": -80.0,
+        "length_m": 190.0,
+        "region_id": "TV01",
+        "basis": "The delivered UGDH-01 (NU_Drill_Packages_2026-10-28_v3, run nu-drill-urtiin-gol-20261026-r2, the same hole in nu-drill-urtiin-gol-20261030-r5): the best searched hole into TV01 at the 0.3 belief cutoff, declared so it is scored and drawn beside UGDH2601 in the same way."
+      },
+      {
         "hole_id": "UGDH2601",
         "easting": 681395.0,
         "northing": 5457450.0,
