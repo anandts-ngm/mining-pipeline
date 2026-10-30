@@ -140,7 +140,9 @@ class PackageSettings(BaseModel):
         description="declared hole ids (Declared_Designs.csv) drawn in this order instead of the "
         "programme; the first is the green one",
     )
-    labels: dict[str, str] = Field(default_factory=dict, description="label of each drawn hole")
+    labels: dict[str, str] = Field(
+        default_factory=dict, description="label of each drawn hole, keyed by its id in the run"
+    )
     renumber_by: Literal["none", "hit"] = "none"
     hole_data: bool = Field(
         default=False, description="write the data each drawn hole was read from (Hole_Data/)"
@@ -1218,7 +1220,7 @@ def _build_designs(S: PackageScene) -> None:
             if in_programme
             else f"{name} (Pareto-optimal option)"
         )
-        d["label"] = settings.labels.get(name, d["label"])
+        d["label"] = settings.labels.get(run_id or name, d["label"])
         d.update(collar_azimuths(S, e, n, z, float(row["azimuth_deg"])))
         d["md"], d["e"], d["n"], d["z"] = straight_trace(
             e, n, z, d["azimuth_grid"], d["dip"], d["length"]
@@ -1243,6 +1245,11 @@ def _build_designs(S: PackageScene) -> None:
         )
         d["paths"], d["path_depths"] = deviation_paths(S, d, seed=seed)
         S.designs.append(d)
+    # Labels are keyed by the run's own hole id, which renumbering does not change; a key that
+    # names no drawn hole would otherwise be dropped without notice.
+    unlabelled = sorted(set(settings.labels) - {d["run_hole_id"] or d["name"] for d in S.designs})
+    if unlabelled:
+        raise ValueError(f"labels name no drawn hole: {unlabelled}")
 
 
 def _rows_of(table: pd.DataFrame, key: str, value: str) -> pd.DataFrame:

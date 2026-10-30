@@ -10,7 +10,12 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.drilling.package_models import admitted_cells, class_runs
-from mining_pipeline.core.drilling.package_scene import PackageScene, PackageSettings, renumbered
+from mining_pipeline.core.drilling.package_scene import (
+    PackageScene,
+    PackageSettings,
+    load_scene,
+    renumbered,
+)
 from mining_pipeline.engine.workflows.drill_package import execute
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.drill_package_plan import SOIL_CLASSES
@@ -370,6 +375,27 @@ def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(t
             area="Test",
             declination_date="2026-10-28",
             declared=["V-3"],
+        )
+    # Renumbering renames the holes, but a label stays with the hole the run calls V-2.
+    settings = PackageSettings(
+        area="Test",
+        declination_date="2026-10-28",
+        declared=["V-2", "V-1"],
+        labels={"V-2": "V-2 (the suggested hole)"},
+        renumber_by="hit",
+    )
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    labels = {d["run_hole_id"]: d["label"] for d in scene.designs}
+    assert labels["V-2"] == "V-2 (the suggested hole)" and labels["V-1"] != labels["V-2"]
+    with pytest.raises(ValueError, match="labels name no drawn hole"):
+        execute(
+            spec,
+            run,
+            tmp_path / "unlabelled",
+            area="Test",
+            declination_date="2026-10-28",
+            declared=["V-2"],
+            labels={"V-1": "V-1"},
         )
 
 
