@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from mining_pipeline.core.radiometrics.gridding import GRIDDED, RATIOS, median_relative_sigmas
-from mining_pipeline.products import color_ramps, map_sheets
+from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 
 TITLES = {
     "k_pct": "Potassium (K)",
@@ -332,6 +332,4 @@ def _render(
     notes = [*sheet.notes, sheet.caveat, *([f"Stretch: {stretch}."] if stretch else [])]
     map_sheets.wrapped(figure, notes, x=0.71, y=0.335, width=58, bottom=0.075, size=7)
     figure.text(0.04, 0.035, destination.stem, fontsize=7.5, color="#333333")
-    destination.unlink(missing_ok=True)
-    figure.savefig(destination, dpi=map_sheets.SHEET_DPI, facecolor="white")
-    return destination
+    return sheet_package.save_sheet(figure, destination)

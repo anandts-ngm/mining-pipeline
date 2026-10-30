@@ -36,7 +36,7 @@ from mining_pipeline.core.drilling.package_scene import (
     quantiles,
     region_footprint,
 )
-from mining_pipeline.products import color_ramps
+from mining_pipeline.products import color_ramps, sheet_package
 from mining_pipeline.products.drill_package_plan import A3L, plan_figure
 from mining_pipeline.products.drill_package_sections import (
     A4L,
@@ -241,25 +241,21 @@ def write_package(S: PackageScene, out: Path, *, compare_run: Path | None = None
         for d in S.designs
     ]
     log_figures = log_pages(D, near)
+    sheets = [sheet_package.Sheet(name, lambda fig=fig: fig) for fig, name in pages]
+    sheets += [sheet_package.Sheet(name, maker) for maker, name in makers]
+    sheets += [
+        sheet_package.Sheet(
+            f"{stem}_Log_{'_'.join(h['hole_id'] for h, _ in near[3 * i : 3 * i + 3])}.png",
+            lambda fig=fig: fig,
+        )
+        for i, fig in enumerate(log_figures)
+    ]
     pdf_path = out / f"{stem}_Drill_Design_Package.pdf"
-    png: list[str] = []
-    dpi = S.settings.dpi
-    from matplotlib.backends.backend_pdf import PdfPages
-
-    with PdfPages(pdf_path) as pdf:
-        for fig, name in pages:
-            _save(fig, out / name, pdf, dpi, png)
-        for maker, name in makers:
-            _save(maker(), out / name, pdf, dpi, png)
-        for i, fig in enumerate(log_figures):
-            chunk = near[3 * i : 3 * i + 3]
-            _save(
-                fig,
-                out / f"{stem}_Log_{'_'.join(h['hole_id'] for h, _ in chunk)}.png",
-                pdf,
-                dpi,
-                png,
-            )
+    # The drill package's sheets carry their own names and the run's resolution.
+    records = sheet_package.write_sheets(
+        sheets, out, pdf_path, file_name=lambda index, sheet: sheet.name, dpi=S.settings.dpi
+    )
+    png = [record["file"] for record in records]
 
     hole_data = (
         write_hole_data(S, out / "Hole_Data", table, survey, along) if S.settings.hole_data else []
@@ -276,13 +272,6 @@ def write_package(S: PackageScene, out: Path, *, compare_run: Path | None = None
         encoding="utf-8",
     )
     return facts
-
-
-def _save(fig, path: Path, pdf, dpi: int, names: list[str]) -> None:
-    fig.savefig(path, dpi=dpi)
-    pdf.savefig(fig)
-    names.append(path.name)
-    plt.close(fig)
 
 
 def _plain(value):

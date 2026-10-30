@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -23,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.products import color_ramps, map_sheets
+from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
     DOI_LINE,
@@ -111,7 +110,10 @@ class _Context:
     sections: dict[str, _Section]
     frame: tuple[float, float, float, float]
     created: str
-    shades: dict[tuple[float, ...], np.ndarray | None] = field(default_factory=dict)
+    shade: sheet_package.FrameShade = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.shade = sheet_package.FrameShade(self.terrain, self.epsg)
 
     def area_of(self, line_id: str) -> str:
         return next((name for name, _, ids, _ in self.areas if line_id in ids), "")
@@ -138,8 +140,6 @@ def write_package(
     crossing it. Returns the facts.
     """
 
-    from matplotlib.backends.backend_pdf import PdfPages
-
     if not lines:
         raise ValueError("the IP package needs at least one inverted line")
     output = Path(output)
@@ -163,10 +163,10 @@ def write_package(
         lines=list(lines),
         areas=areas,
         sections={line.line_id: _section(line) for line in lines},
-        frame=_padded((west, east, south, north), 0.03),
+        frame=sheet_package.padded((west, east, south, north), 0.03),
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
     )
-    stem = _safe(project)
+    stem = sheet_package.safe_name(project, "area")
     by_id = {line.line_id: line for line in lines}
     # Each page names the PDFs it belongs to: the package's, and an area's for that area's pages.
     makers: list[tuple[str, Callable[[], Any], tuple[str, ...]]] = [
@@ -177,7 +177,7 @@ def write_package(
         owners = tuple(name for name, _, ids, _ in areas if line.line_id in ids)
         makers.append(
             (
-                f"Line_{_safe(line.line_id)}_Sections",
+                f"Line_{sheet_package.safe_name(line.line_id, 'area')}_Sections",
                 lambda line=line: _line_sheet(context, line),
                 owners,
             )
@@ -185,7 +185,7 @@ def write_package(
         if _has_fit(line):
             makers.append(
                 (
-                    f"Line_{_safe(line.line_id)}_Data_Fit",
+                    f"Line_{sheet_package.safe_name(line.line_id, 'area')}_Data_Fit",
                     lambda line=line: _fit_sheet(context, line),
                     owners,
                 )
@@ -193,7 +193,7 @@ def write_package(
     for name, geometry, ids, colour in areas:
         makers.append(
             (
-                f"{_safe(name)}_Plan",
+                f"{sheet_package.safe_name(name, 'area')}_Plan",
                 lambda n=name, g=geometry, i=ids, c=colour: _area_plan(context, n, g, i, c),
                 (name,),
             )
@@ -204,41 +204,47 @@ def write_package(
             suffix = f"_{start // 2 + 1}" if len(held) > 2 else ""
             makers.append(
                 (
-                    f"{_safe(name)}_Sections{suffix}",
+                    f"{sheet_package.safe_name(name, 'area')}_Sections{suffix}",
                     lambda n=name, p=part: _area_sections(context, n, p),
                     (name,),
                 )
             )
     pdf_path = folder / f"{stem}_IP_Package.pdf"
-    pages: dict[str, str] = {}
 
-    def sheet(name: str, make: Callable[[], Any]):
-        figure = make()
-        map_sheets.footer(
-            figure,
-            f"DC/IP sections | EPSG:{context.epsg} | generated {context.created} | {pages[name]}",
-        )
-        return figure
+    def footer(file: str) -> str:
+        return f"DC/IP sections | EPSG:{context.epsg} | generated {context.created} | {file}"
 
-    with PdfPages(pdf_path, metadata={"Title": f"{project}: DC/IP sections"}) as pdf:
-        for index, (name, make, _) in enumerate(makers, start=1):
-            destination = folder / f"{stem}_{index:02d}_{name}.png"
-            pages[name] = destination.name
-            figure = sheet(name, make)
-            destination.unlink(missing_ok=True)
-            figure.savefig(destination, dpi=map_sheets.SHEET_DPI, facecolor="white")
-            pdf.savefig(figure)
+    records = sheet_package.write_sheets(
+        [sheet_package.Sheet(name, make) for name, make, _ in makers],
+        folder,
+        pdf_path,
+        file_name=sheet_package.numbered(stem),
+        title=f"{project}: DC/IP sections",
+        footer=footer,
+    )
+    files = {record["sheet"]: record["file"] for record in records}
     # An area's own document opens with its plan and sections and then gives its lines' sheets,
-    # so its sheets are drawn again in that order rather than taken in the package's order.
-    area_paths = {name: folder / f"{stem}_IP_{_safe(name)}.pdf" for name, _, _, _ in areas}
+    # so its sheets are drawn again in that order rather than taken in the package's order. Each
+    # keeps the footer naming its sheet's PNG in the package.
+    area_paths = {
+        name: folder / f"{stem}_IP_{sheet_package.safe_name(name, 'area')}.pdf"
+        for name, _, _, _ in areas
+    }
     for area, path in area_paths.items():
-        own = [(name, make) for name, make, owners in makers if area in owners]
-        ordered = [item for item in own if item[0].startswith(_safe(area) + "_")]
-        ordered += [item for item in own if item not in ordered]
-        with PdfPages(path, metadata={"Title": f"{project}: DC/IP sections, {area}"}) as pdf:
-            for name, make in ordered:
-                pdf.savefig(sheet(name, make))
-    facts = _facts(context, pdf_path, area_paths, list(pages.values()))
+        own = [sheet_package.Sheet(name, make) for name, make, owners in makers if area in owners]
+        ordered = [
+            sheet
+            for sheet in own
+            if sheet.name.startswith(sheet_package.safe_name(area, "area") + "_")
+        ]
+        ordered += [sheet for sheet in own if sheet not in ordered]
+        sheet_package.write_document(
+            ordered,
+            path,
+            title=f"{project}: DC/IP sections, {area}",
+            footer=lambda sheet: footer(files[sheet.name]),
+        )
+    facts = _facts(context, pdf_path, area_paths, list(files.values()))
     (output / FACTS).write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
     return facts
 
@@ -697,7 +703,7 @@ def _area_plan(c: _Context, name: str, geometry, ids: Sequence[str], colour: str
     map_sheets.titles(figure, c.project, f"{name}: DC/IP lines")
     held = [line for line in c.lines if line.line_id in ids]
     west, south, east, north = _bounds([geometry, *(line.trace for line in held)])
-    frame = _padded((west, east, south, north), 0.08)
+    frame = sheet_package.padded((west, east, south, north), 0.08)
     axes = _map(figure, c, _MAP, frame)
     for other_name, other, _, other_colour in c.areas:
         if other_name != name:
@@ -736,7 +742,7 @@ def _map(figure, c: _Context, rect, frame):
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
     axes.set_aspect("equal", adjustable="box", anchor="C")
-    relief = _shade(c, frame)
+    relief = c.shade(frame)
     if relief is not None:
         axes.imshow(
             relief, cmap=color_ramps.colormap("hillshade"), vmin=0.0, vmax=1.0, extent=frame,
@@ -750,15 +756,6 @@ def _map(figure, c: _Context, rect, frame):
             dashes=(5, 3),
         )  # fmt: skip
     return axes
-
-
-def _shade(c: _Context, frame) -> np.ndarray | None:
-    if c.terrain is None:
-        return None
-    key = tuple(round(v, 1) for v in frame)
-    if key not in c.shades:
-        c.shades[key] = map_sheets.frame_hillshade(c.terrain, frame, c.epsg)
-    return c.shades[key]
 
 
 def _locator(figure, c: _Context, rect, line_id: str) -> None:
@@ -1100,13 +1097,3 @@ def _bounds(geometries) -> tuple[float, float, float, float]:
         float(boxes[:, 2].max()),
         float(boxes[:, 3].max()),
     )
-
-
-def _padded(frame, share: float) -> tuple[float, float, float, float]:
-    west, east, south, north = (float(v) for v in frame)
-    pad = max(east - west, north - south) * share
-    return (west - pad, east + pad, south - pad, north + pad)
-
-
-def _safe(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]+", "_", text).strip("_") or "area"

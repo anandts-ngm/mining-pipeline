@@ -24,7 +24,7 @@ from mining_pipeline.core.magnetics.interpretation import (
     GridProduct,
     grid_product,
 )
-from mining_pipeline.products import color_ramps, map_sheets
+from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 from mining_pipeline.products.map_sheets import (
     BACKGROUND,
     BOUNDARY_COLOUR,
@@ -243,7 +243,9 @@ def write_map_sheets(
                 continue
             product = grid_product(name)
             colour_scale = scale(name, values)
-            destination = directory / f"{_safe(scope.key)}_{index:02d}_{name}.png"
+            destination = (
+                directory / f"{sheet_package.safe_name(scope.key, 'scope')}_{index:02d}_{name}.png"
+            )
             figure, _axes = draw_sheet(
                 values=values,
                 extent=extent,
@@ -267,8 +269,7 @@ def write_map_sheets(
                 epsg=epsg,
                 notes=scope.notes,
             )
-            destination.unlink(missing_ok=True)
-            figure.savefig(destination, dpi=SHEET_DPI, facecolor="white")
+            sheet_package.save_sheet(figure, destination)
             written.append(destination)
             record = colour_scale.as_dict()
             record.pop("palette_stops")
@@ -311,10 +312,6 @@ def write_map_sheets(
         encoding="utf-8",
     )
     return (*written, methods)
-
-
-def _safe(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]+", "_", text).strip("_") or "scope"
 
 
 def _scope_values(scope: SheetScope, grid):

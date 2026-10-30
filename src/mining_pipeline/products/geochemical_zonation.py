@@ -18,7 +18,6 @@ lays them out; it derives no scientific quantity.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.geochemistry.zonation import PopulationZonation, Quantity, Surface
-from mining_pipeline.products import color_ramps, map_sheets, qgis_project
+from mining_pipeline.products import color_ramps, map_sheets, qgis_project, sheet_package
 from mining_pipeline.strict_json import dump_json, json_facts
 
 __all__ = ["AFFINITY_COLOURS", "write_delivery"]
@@ -75,10 +74,6 @@ def value_scale(quantity: Quantity, surface: Surface | None, points: pd.DataFram
     return color_ramps.resolve_scale(_style(quantity, "p50"), values, comparison_values=comparison)
 
 
-def _safe(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]+", "_", text).strip("_") or "sheet"
-
-
 def _extent(xs: np.ndarray, ys: np.ndarray) -> tuple[float, float, float, float]:
     cell = float(xs[1] - xs[0]) if len(xs) > 1 else 1.0
     return (xs[0] - cell / 2, xs[-1] + cell / 2, ys[0] - cell / 2, ys[-1] + cell / 2)
@@ -104,21 +99,6 @@ def _outline(mask: np.ndarray | None, xs: np.ndarray, ys: np.ndarray):
         if value == 1
     ]
     return shapely.union_all(polygons)
-
-
-def _figure():
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
-
-    figure = Figure(figsize=map_sheets.SHEET_SIZE_IN, dpi=map_sheets.SHEET_DPI, facecolor="white")
-    FigureCanvasAgg(figure)
-    return figure
-
-
-def _save(figure, destination: Path) -> Path:
-    destination.unlink(missing_ok=True)
-    figure.savefig(destination, dpi=map_sheets.SHEET_DPI, facecolor="white")
-    return destination
 
 
 def _map_axes(figure, rect, frame, epsg: int, *, labels: bool = True):
@@ -282,7 +262,7 @@ def _quantity_sheet(
     quantity = surface.quantity
     points = population.points
     frame = _frame(population)
-    figure = _figure()
+    figure = map_sheets.new_sheet()
     figure.text(
         0.04, 0.955, f"{context['project']} | {population.label}", fontsize=14,
         fontweight="bold", va="top",
@@ -362,7 +342,7 @@ def _quantity_sheet(
         size=6.8,
     )  # fmt: skip
     _footer(figure, destination, context)
-    _save(figure, destination)
+    sheet_package.save_sheet(figure, destination)
     record.update(
         {
             "file": destination.name,
@@ -393,7 +373,7 @@ def _footer(figure, destination: Path, context: dict[str, Any]) -> None:
 
 
 def _index_sheet(destination: Path, *, population: PopulationZonation, context) -> dict:
-    figure = _figure()
+    figure = map_sheets.new_sheet()
     figure.text(
         0.04, 0.955, f"{context['project']} | {population.label}", fontsize=14,
         fontweight="bold", va="top",
@@ -456,7 +436,7 @@ def _index_sheet(destination: Path, *, population: PopulationZonation, context) 
         )
     map_sheets.wrapped(figure, notes, x=0.60, y=0.76, width=84, bottom=0.07, size=7.2)
     _footer(figure, destination, context)
-    _save(figure, destination)
+    sheet_package.save_sheet(figure, destination)
     return {
         "file": destination.name,
         "population": population.id,
@@ -482,7 +462,7 @@ def _downhole_sheet(
     )
     order = {hole: index for index, hole in enumerate(holes.index)}
     scale = color_ramps.resolve_scale(_style(quantity, "p50"), _measured(drilled, name))
-    figure = _figure()
+    figure = map_sheets.new_sheet()
     figure.text(
         0.04, 0.955, f"{context['project']} | drilled intervals", fontsize=14,
         fontweight="bold", va="top",
@@ -551,7 +531,7 @@ def _downhole_sheet(
     ]
     map_sheets.wrapped(figure, notes, x=0.735, y=0.6, width=46, bottom=0.07, size=7)
     _footer(figure, destination, context)
-    _save(figure, destination)
+    sheet_package.save_sheet(figure, destination)
     return {
         "file": destination.name,
         "quantity": name,
@@ -600,7 +580,7 @@ def _hole_median_sheet(
     outside = sorted(table.loc[~inside, "hole_id"].astype(str).unique())
     table = table[inside].reset_index(drop=True)
     x, y = table["collar_easting_trace"], table["collar_northing_trace"]
-    figure = _figure()
+    figure = map_sheets.new_sheet()
     figure.text(
         0.04, 0.955, f"{context['project']} | drilled intervals in plan", fontsize=14,
         fontweight="bold", va="top",
@@ -671,7 +651,7 @@ def _hole_median_sheet(
     ]
     map_sheets.wrapped(figure, notes, x=0.74, y=0.86, width=44, bottom=0.07, size=7)
     _footer(figure, destination, context)
-    _save(figure, destination)
+    sheet_package.save_sheet(figure, destination)
     return {"file": destination.name, "color_scales": scales, "holes_outside_frame": outside}
 
 
@@ -682,7 +662,7 @@ def _trench_sheet(
     trenches = sorted(points.trench_id.unique())
     if not shown or not trenches:
         return None
-    figure = _figure()
+    figure = map_sheets.new_sheet()
     figure.text(
         0.04, 0.955, f"{context['project']} | trench channel pXRF", fontsize=14,
         fontweight="bold", va="top",
@@ -731,7 +711,7 @@ def _trench_sheet(
     ]
     map_sheets.wrapped(figure, notes, x=0.74, y=0.86, width=44, bottom=0.07, size=7)
     _footer(figure, destination, context)
-    _save(figure, destination)
+    sheet_package.save_sheet(figure, destination)
     return {"file": destination.name, "quantities": [q.name for q in shown]}
 
 
@@ -740,7 +720,7 @@ def _affinity_sheet(destination: Path, *, table: pd.DataFrame, summary: dict, co
 
     if table.empty:
         return None
-    figure = _figure()
+    figure = map_sheets.new_sheet()
     figure.text(
         0.04, 0.955, f"{context['project']} | intrusion affinity", fontsize=14,
         fontweight="bold", va="top",
@@ -794,14 +774,14 @@ def _affinity_sheet(destination: Path, *, table: pd.DataFrame, summary: dict, co
     ]
     map_sheets.wrapped(figure, notes, x=0.75, y=0.62, width=44, bottom=0.07, size=7)
     _footer(figure, destination, context)
-    _save(figure, destination)
+    sheet_package.save_sheet(figure, destination)
     return {"file": destination.name, "classes": AFFINITY_COLOURS}
 
 
 def _summary_sheet(
     destination: Path, *, populations: Sequence[PopulationZonation], summary: dict, context
 ) -> dict:
-    figure = _figure()
+    figure = map_sheets.new_sheet()
     figure.text(
         0.04, 0.955, f"{context['project']} | metal zonation summary", fontsize=14,
         fontweight="bold", va="top",
@@ -867,7 +847,7 @@ def _summary_sheet(
     figure.text(0.70, 0.88, "Findings", fontsize=10, fontweight="bold")
     map_sheets.wrapped(figure, context["findings"], x=0.70, y=0.86, width=48, bottom=0.07, size=6.9)
     _footer(figure, destination, context)
-    _save(figure, destination)
+    sheet_package.save_sheet(figure, destination)
     for scale in scales:
         scale["palette_stops"] = None
     return {"file": destination.name, "color_scales": scales}
@@ -1286,7 +1266,8 @@ def write_delivery(
         if population.index.size and np.isfinite(population.index).any():
             records.append(
                 _index_sheet(
-                    sheets / f"{_safe(population.id)}_00_proximity_index.png",
+                    sheets
+                    / f"{sheet_package.safe_name(population.id, 'sheet')}_00_proximity_index.png",
                     population=population,
                     context=context,
                 )
@@ -1305,7 +1286,8 @@ def write_delivery(
                 continue
             records.append(
                 _quantity_sheet(
-                    sheets / f"{_safe(population.id)}_{number:02d}_{surface.quantity.name}.png",
+                    sheets
+                    / f"{sheet_package.safe_name(population.id, 'sheet')}_{number:02d}_{surface.quantity.name}.png",
                     population=population,
                     surface=surface,
                     context=context,

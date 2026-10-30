@@ -13,7 +13,6 @@ scientific quantity: the stretches, counts and medians describe what is drawn.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -26,7 +25,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics.interpretation import grid_product
-from mining_pipeline.products import color_ramps, magnetic_grids, magnetic_maps, map_sheets
+from mining_pipeline.products import (
+    color_ramps,
+    magnetic_grids,
+    magnetic_maps,
+    map_sheets,
+    sheet_package,
+)
 
 __all__ = [
     "DEFAULT_DETAIL_QUANTITIES",
@@ -251,9 +256,12 @@ class _Context:
     details: list[_Detail]
     terrain: Path | None
     created: str
-    shades: dict[tuple[float, ...], np.ndarray | None] = field(default_factory=dict)
+    shade: sheet_package.FrameShade = field(init=False)
     solutions: dict[tuple[float, ...], Any] = field(default_factory=dict)
     records: list[dict[str, Any]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.shade = sheet_package.FrameShade(self.terrain, self.epsg)
 
     @property
     def project(self) -> str:
@@ -279,8 +287,6 @@ def write_package(
     (name, geometry), both in ``spec.epsg``. Returns the package's facts, also written beside it.
     """
 
-    from matplotlib.backends.backend_pdf import PdfPages
-
     run = read_run(Path(run_folder), spec.epsg)
     scope = next((name for name in ("merged", "airborne", "ground") if name in run.grids), None)
     if scope is None:
@@ -292,7 +298,7 @@ def write_package(
         run=run,
         spec=spec,
         boundary=[geometry for geometry in boundary.geometry if geometry is not None],
-        frame=_padded((west, east, south, north), 0.03),
+        frame=sheet_package.padded((west, east, south, north), 0.03),
         licence_scope=scope,
         quantities=quantities,
         details=[_detail(run, spec, name, geometry) for name, geometry in details],
@@ -310,33 +316,47 @@ def write_package(
         if detail.scope is None:
             continue
         makers += [
-            (f"{_safe(detail.name)}_{name}", lambda d=detail, n=name: _detail_sheet(context, d, n))
+            (
+                f"{sheet_package.safe_name(detail.name, 'Area')}_{name}",
+                lambda d=detail, n=name: _detail_sheet(context, d, n),
+            )
             for name in detail.quantities
         ]
         # The run solves Euler depths on the flown blocks' grids only; a walking block's picks
         # are drawn on its grid sheets and listed on the summary.
         if len(_euler_in(context, detail.frame)):
             makers.append(
-                (f"{_safe(detail.name)}_Euler", lambda d=detail: _euler_sheet(context, d))
+                (
+                    f"{sheet_package.safe_name(detail.name, 'Area')}_Euler",
+                    lambda d=detail: _euler_sheet(context, d),
+                )
             )
 
     folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
-    stem = _safe(spec.project)
+    stem = sheet_package.safe_name(spec.project, "Area")
     pdf_path = folder / f"{stem}_Magnetics_Package.pdf"
-    pages = []
-    with PdfPages(pdf_path, metadata={"Title": f"{spec.project}: magnetics"}) as pdf:
-        for index, (name, make) in enumerate(makers, start=1):
-            destination = folder / f"{stem}_{index:02d}_{name}.png"
+
+    def fresh(make: Callable[[], Any]) -> Callable[[], Any]:
+        """A sheet records what it drew into the context; each starts from an empty record."""
+
+        def draw():
             context.records.clear()
-            figure = make()
-            _footer(figure, context, destination.name)
-            destination.unlink(missing_ok=True)
-            figure.savefig(destination, dpi=map_sheets.SHEET_DPI, facecolor="white")
-            pdf.savefig(figure)
-            pages.append(
-                {"page": index, "sheet": name, "file": destination.name, **_page_record(context)}
-            )
+            return make()
+
+        return draw
+
+    pages = sheet_package.write_sheets(
+        [sheet_package.Sheet(name, fresh(make)) for name, make in makers],
+        folder,
+        pdf_path,
+        file_name=sheet_package.numbered(stem),
+        title=f"{spec.project}: magnetics",
+        footer=lambda file: (
+            f"Run {context.run.run_id} | EPSG:{context.epsg} | generated {context.created} | {file}"
+        ),
+        describe=lambda sheet: _page_record(context),
+    )
     facts = _facts(context, pdf_path.name, pages)
     facts_path = folder / f"{stem}_Magnetics_Package_Facts.json"
     facts_path.write_text(
@@ -428,7 +448,7 @@ def _field_sheet(c: _Context, name: str):
         epsg=c.epsg,
         notes=[note for note in notes if note],
         frame=c.frame,
-        relief=_shade(c, c.frame),
+        relief=c.shade(c.frame),
         legend=_area_handles(c),
     )
     _draw_areas(axes, c.details, labels=True)
@@ -463,7 +483,7 @@ def _detail_sheet(c: _Context, detail: _Detail, name: str):
         epsg=c.epsg,
         notes=[note for note in notes if note],
         frame=detail.frame,
-        relief=_shade(c, detail.frame),
+        relief=c.shade(detail.frame),
         legend=[_area_handle(detail.name), *_pick_handles(picks)],
     )
     _draw_areas(axes, [detail], labels=False)
@@ -1025,12 +1045,6 @@ def _titles(figure, c: _Context, title: str, *, sub: str = "") -> None:
     map_sheets.titles(figure, c.project, title + (f" | {sub}" if sub else ""))
 
 
-def _footer(figure, c: _Context, name: str) -> None:
-    map_sheets.footer(
-        figure, f"Run {c.run.run_id} | EPSG:{c.epsg} | generated {c.created} | {name}"
-    )
-
-
 def _status(c: _Context) -> str:
     return f"Colour standard {color_ramps.STYLE_VERSION}"
 
@@ -1041,7 +1055,7 @@ def _map(figure, c: _Context, rect, frame):
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
     axes.set_aspect("equal", adjustable="box", anchor="C")
-    relief = _shade(c, frame)
+    relief = c.shade(frame)
     if relief is not None:
         axes.imshow(
             relief, cmap=color_ramps.colormap("hillshade"), vmin=0.0, vmax=1.0, extent=frame,
@@ -1055,15 +1069,6 @@ def _map(figure, c: _Context, rect, frame):
             dashes=(5, 3),
         )  # fmt: skip
     return axes
-
-
-def _shade(c: _Context, frame) -> np.ndarray | None:
-    if c.terrain is None:
-        return None
-    key = tuple(round(value, 1) for value in frame)
-    if key not in c.shades:
-        c.shades[key] = map_sheets.frame_hillshade(c.terrain, frame, c.epsg)
-    return c.shades[key]
 
 
 def _draw_areas(axes, details: Sequence[_Detail], *, labels: bool) -> None:
@@ -1247,12 +1252,6 @@ def _union(frames):
     return unary_union([geometry for frame in frames for geometry in frame.geometry])
 
 
-def _padded(frame, share: float) -> tuple[float, float, float, float]:
-    west, east, south, north = (float(value) for value in frame)
-    pad = max(east - west, north - south) * share
-    return (west - pad, east + pad, south - pad, north + pad)
-
-
 def _json_list(text) -> list[dict[str, Any]]:
     if not text:
         return []
@@ -1286,7 +1285,3 @@ def _int(value) -> str:
 def _percent(value) -> str:
     number = _float(value)
     return f"{100.0 * number:.1f} %" if np.isfinite(number) else "n/a"
-
-
-def _safe(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]+", "_", text).strip("_") or "Area"

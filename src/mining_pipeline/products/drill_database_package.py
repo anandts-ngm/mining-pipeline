@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -25,7 +24,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
-from mining_pipeline.products import color_ramps, map_sheets
+from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 
 __all__ = ["FOLDER", "AreaOutline", "DatabaseRun", "PackageSpec", "read_run", "write_package"]
 
@@ -164,8 +163,6 @@ def write_package(
     geometry), both in ``spec.epsg``. Returns the package's facts, also written beside it.
     """
 
-    from matplotlib.backends.backend_pdf import PdfPages
-
     run = read_run(Path(run_folder))
     composites = run.table("pXRF_Composites")
     series = f"{run.reference} scale" if run.reference else None
@@ -195,7 +192,11 @@ def write_package(
         ("Plan", lambda: _plan_sheet(context)),
     ]
     makers += [
-        (f"Log_{_safe(hole)}", lambda hole=hole: _strip_sheet(context, hole)) for hole in strips
+        (
+            f"Log_{sheet_package.safe_name(hole, 'Package')}",
+            lambda hole=hole: _strip_sheet(context, hole),
+        )
+        for hole in strips
     ]
     makers.append(("Core_pXRF", lambda: _pxrf_sheet(context)))
     if run.rock_classes:
@@ -203,22 +204,19 @@ def write_package(
 
     folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
-    stem = _safe(spec.project)
+    stem = sheet_package.safe_name(spec.project, "Package")
     pdf_path = folder / f"{stem}_Drillhole_Package.pdf"
-    pages = []
-    with PdfPages(pdf_path, metadata={"Title": f"{spec.project}: drill holes"}) as pdf:
-        for index, (name, make) in enumerate(makers, start=1):
-            destination = folder / f"{stem}_{index:02d}_{name}.png"
-            figure = make()
-            map_sheets.footer(
-                figure,
-                f"Run {run.run_id} | EPSG:{spec.epsg} | colour standard "
-                f"{color_ramps.STYLE_VERSION} | generated {context.created} | {destination.name}",
-            )
-            destination.unlink(missing_ok=True)
-            figure.savefig(destination, dpi=map_sheets.SHEET_DPI, facecolor="white")
-            pdf.savefig(figure)
-            pages.append({"page": index, "sheet": name, "file": destination.name})
+    pages = sheet_package.write_sheets(
+        [sheet_package.Sheet(name, make) for name, make in makers],
+        folder,
+        pdf_path,
+        file_name=sheet_package.numbered(stem),
+        title=f"{spec.project}: drill holes",
+        footer=lambda file: (
+            f"Run {run.run_id} | EPSG:{spec.epsg} | colour standard "
+            f"{color_ramps.STYLE_VERSION} | generated {context.created} | {file}"
+        ),
+    )
     facts = {
         "run_id": run.run_id,
         "run_folder": str(run.folder),
@@ -236,10 +234,6 @@ def write_package(
         json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8"
     )
     return facts
-
-
-def _safe(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]+", "_", text).strip("_") or "Package"
 
 
 def _number(value) -> float:

@@ -10,7 +10,6 @@ of the terrain when one is given. Nothing here computes a scientific quantity.
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -20,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.products import map_sheets
+from mining_pipeline.products import map_sheets, sheet_package
 from mining_pipeline.products.mineral_systems import GROUP_COLOURS, SUPPORT_COLOURS, SYSTEM_COLOURS
 
 __all__ = ["FOLDER", "write_sheets"]
@@ -49,7 +48,10 @@ class _Context:
     rasters: dict[tuple[str, str], dict[str, Any]]
     inside: np.ndarray
     created: str
-    shades: dict[tuple[float, ...], np.ndarray | None] = field(default_factory=dict)
+    shade: sheet_package.FrameShade = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.shade = sheet_package.FrameShade(self.terrain, self.epsg)
 
     @property
     def project(self) -> str:
@@ -79,7 +81,6 @@ def write_sheets(
     import geopandas as gpd
     import pyogrio
     import rasterio
-    from matplotlib.backends.backend_pdf import PdfPages
     from rasterio.features import geometry_mask
 
     output = Path(output)
@@ -102,7 +103,7 @@ def write_sheets(
         summary=summary,
         epsg=int(summary["epsg"]),
         boundary=[g for g in area.geometry if g is not None],
-        frame=_padded((west, east, south, north), 0.03),
+        frame=sheet_package.padded((west, east, south, north), 0.03),
         terrain=terrain,
         structures=structures,
         details=details,
@@ -111,7 +112,7 @@ def write_sheets(
         inside=inside,
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
     )
-    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", summary["project"]).strip("_") or "Area"
+    stem = sheet_package.safe_name(summary["project"], "Area")
     makers: list[tuple[str, Callable[[], Any]]] = [
         ("Summary", lambda: _summary_sheet(context)),
     ]
@@ -135,7 +136,7 @@ def write_sheets(
         )
     makers += [
         (
-            f"Detail_{_safe(name)}",
+            f"Detail_{sheet_package.safe_name(name, 'area')}",
             lambda name=name, geometry=geometry: _detail_sheet(context, name, geometry),
         )
         for name, geometry in details
@@ -152,17 +153,17 @@ def write_sheets(
                 )
             )
     pdf_path = folder / f"{stem}_Mineral_Systems.pdf"
-    pages = []
-    with PdfPages(pdf_path, metadata={"Title": f"{context.project}: mineral systems"}) as pdf:
-        for index, (name, make) in enumerate(makers, start=1):
-            destination = folder / f"{stem}_{index:02d}_{name}.png"
-            figure = make()
-            _footer(figure, context, destination.name)
-            destination.unlink(missing_ok=True)
-            figure.savefig(destination, dpi=map_sheets.SHEET_DPI, facecolor="white")
-            pdf.savefig(figure)
-            pages.append(destination.name)
-    return {"folder": FOLDER, "pdf": pdf_path.name, "pages": pages}
+    pages = sheet_package.write_sheets(
+        [sheet_package.Sheet(name, make) for name, make in makers],
+        folder,
+        pdf_path,
+        file_name=sheet_package.numbered(stem),
+        title=f"{context.project}: mineral systems",
+        footer=lambda file: (
+            f"Mineral systems | EPSG:{context.epsg} | generated {context.created} | {file}"
+        ),
+    )
+    return {"folder": FOLDER, "pdf": pdf_path.name, "pages": [page["file"] for page in pages]}
 
 
 # ---- sheets --------------------------------------------------------------------------------------
@@ -431,7 +432,7 @@ def _detail_sheet(c: _Context, name: str, geometry):
     west, south, east, north = geometry.bounds
     span = max(east - west, north - south, 1500.0)
     middle_x, middle_y = (west + east) / 2, (south + north) / 2
-    frame = _padded(
+    frame = sheet_package.padded(
         (middle_x - span / 2, middle_x + span / 2, middle_y - span / 2, middle_y + span / 2), 0.2
     )
     figure = map_sheets.new_sheet()
@@ -531,17 +532,13 @@ def _zone_sheet(c: _Context, rows, page: int):
 
 
 # ---- drawing -------------------------------------------------------------------------------------
-def _footer(figure, c: _Context, name: str) -> None:
-    map_sheets.footer(figure, f"Mineral systems | EPSG:{c.epsg} | generated {c.created} | {name}")
-
-
 def _map(figure, c: _Context, rect, frame, *, labels: bool = True, shade: bool = True):
     axes = figure.add_axes(rect)
     axes.set_facecolor("white")
     axes.set_xlim(frame[0], frame[1])
     axes.set_ylim(frame[2], frame[3])
     axes.set_aspect("equal", adjustable="box", anchor="C")
-    relief = _shade(c, frame) if shade else None
+    relief = c.shade(frame) if shade else None
     if relief is not None:
         axes.imshow(
             relief, cmap="gray", vmin=0.0, vmax=1.0, extent=frame, origin="upper",
@@ -559,15 +556,6 @@ def _map(figure, c: _Context, rect, frame, *, labels: bool = True, shade: bool =
             dashes=(5, 3),
         )  # fmt: skip
     return axes
-
-
-def _shade(c: _Context, frame) -> np.ndarray | None:
-    if c.terrain is None:
-        return None
-    key = tuple(round(v, 1) for v in frame)
-    if key not in c.shades:
-        c.shades[key] = map_sheets.frame_hillshade(c.terrain, frame, c.epsg)
-    return c.shades[key]
 
 
 def _raster(axes, c: _Context, path, colours: dict[int, tuple[str, float]]) -> None:
@@ -658,12 +646,6 @@ def _labels(axes, frame, column: str, *, size: float = 5.8) -> None:
 
 
 # ---- values --------------------------------------------------------------------------------------
-def _padded(frame, share: float) -> tuple[float, float, float, float]:
-    west, east, south, north = (float(v) for v in frame)
-    pad = max(east - west, north - south) * share
-    return (west - pad, east + pad, south - pad, north + pad)
-
-
 def _box(frame):
     from shapely.geometry import box
 
@@ -681,10 +663,6 @@ def _support(k: int) -> str:
 
 def _group(name: str) -> str:
     return name.replace("_", "-")
-
-
-def _safe(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]+", "_", text).strip("_") or "area"
 
 
 def _hectares(square_metres) -> str:
