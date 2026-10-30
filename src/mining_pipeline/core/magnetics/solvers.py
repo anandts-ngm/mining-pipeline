@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
 from mining_pipeline.core.magnetics.solver_resources import (
     admit_sensitivity_memory,
@@ -581,13 +582,6 @@ def _optimizer_diagnostics(optimizer, problem) -> dict[str, float | int | bool |
     iterations = int(getattr(optimizer, "iter", 0))
     maximum = int(getattr(optimizer, "maxIter", 0))
 
-    def finite_value(value):
-        try:
-            number = float(value)
-        except TypeError, ValueError:
-            return None
-        return number if np.isfinite(number) else None
-
     function_change = None
     function_tolerance = None
     step_norm = None
@@ -595,11 +589,11 @@ def _optimizer_diagnostics(optimizer, problem) -> dict[str, float | int | bool |
     projected_gradient_norm = None
     try:
         if iterations:
-            function_change = finite_value(abs(optimizer.f - optimizer.f_last))
-            function_tolerance = finite_value(optimizer.tolF * (1.0 + abs(optimizer.f0)))
-            step_norm = finite_value(np.linalg.norm(optimizer.xc - optimizer.x_last))
-            step_tolerance = finite_value(optimizer.tolX * (1.0 + np.linalg.norm(optimizer.x0)))
-        projected_gradient_norm = finite_value(
+            function_change = optional_finite(abs(optimizer.f - optimizer.f_last))
+            function_tolerance = optional_finite(optimizer.tolF * (1.0 + abs(optimizer.f0)))
+            step_norm = optional_finite(np.linalg.norm(optimizer.xc - optimizer.x_last))
+            step_tolerance = optional_finite(optimizer.tolX * (1.0 + np.linalg.norm(optimizer.x0)))
+        projected_gradient_norm = optional_finite(
             np.linalg.norm(optimizer.projection(optimizer.xc - optimizer.g) - optimizer.xc)
         )
     except AttributeError, TypeError, ValueError:
@@ -612,7 +606,7 @@ def _optimizer_diagnostics(optimizer, problem) -> dict[str, float | int | bool |
     step_tolerance_reached = bool(
         step_norm is not None and step_tolerance is not None and step_norm <= step_tolerance
     )
-    gradient_tolerance = finite_value(getattr(optimizer, "tolG", None))
+    gradient_tolerance = optional_finite(getattr(optimizer, "tolG", None))
     gradient_tolerance_reached = bool(
         projected_gradient_norm is not None
         and gradient_tolerance is not None
@@ -620,7 +614,7 @@ def _optimizer_diagnostics(optimizer, problem) -> dict[str, float | int | bool |
     )
     return {
         "cg_max_iterations": int(getattr(optimizer, "cg_maxiter", 0)),
-        "cg_relative_tolerance": finite_value(getattr(optimizer, "cg_rtol", None)),
+        "cg_relative_tolerance": optional_finite(getattr(optimizer, "cg_rtol", None)),
         "line_search_max_iterations": int(getattr(optimizer, "maxIterLS", 0)),
         "iterations": iterations,
         "maximum_iterations": maximum,
@@ -637,7 +631,7 @@ def _optimizer_diagnostics(optimizer, problem) -> dict[str, float | int | bool |
         "optimizer_tolerance_reached": bool(
             function_tolerance_reached and step_tolerance_reached and gradient_tolerance_reached
         ),
-        "phi_d": finite_value(getattr(problem, "phi_d", None)),
-        "phi_m": finite_value(getattr(problem, "phi_m", None)),
-        "beta": finite_value(getattr(problem, "beta", None)),
+        "phi_d": optional_finite(getattr(problem, "phi_d", None)),
+        "phi_m": optional_finite(getattr(problem, "phi_m", None)),
+        "beta": optional_finite(getattr(problem, "beta", None)),
     }

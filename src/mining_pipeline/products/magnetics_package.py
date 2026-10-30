@@ -23,6 +23,7 @@ from typing import Any
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics.interpretation import grid_product
@@ -360,8 +361,9 @@ def write_package(
     )
     facts = _facts(context, pdf_path.name, pages)
     facts_path = folder / f"{stem}_Magnetics_Package_Facts.json"
-    facts_path.write_text(
-        json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8"
+    atomic_bytes(
+        facts_path,
+        (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
     return facts
 

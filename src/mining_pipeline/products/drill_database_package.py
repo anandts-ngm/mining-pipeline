@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 
@@ -231,8 +232,9 @@ def write_package(
         "colour_standard": color_ramps.STYLE_VERSION,
         "created": context.created,
     }
-    (folder / f"{stem}_Drillhole_Package_Facts.json").write_text(
-        json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8"
+    atomic_bytes(
+        (folder / f"{stem}_Drillhole_Package_Facts.json"),
+        (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
     return facts
 

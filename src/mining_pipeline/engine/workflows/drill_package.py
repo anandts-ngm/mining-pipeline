@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.drilling.package_scene import PackageSettings, load_scene
 
 __all__ = ["execute", "source_paths"]
@@ -74,8 +75,7 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     footprints, and the IP sections and magnetic models with their records."""
 
     def resolve(value) -> Path:
-        path = Path(value)
-        return path if path.is_absolute() else (base / path).resolve()
+        return beside(value, base)
 
     found = [resolve(spec[key]) for key in ("terrain", "boundary") if spec.get(key)]
     extent = spec.get("grid", {}).get("extent", {})

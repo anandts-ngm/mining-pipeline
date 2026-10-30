@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
 
+from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.drilling.package_models import (
     CHI_EDGES,
     Grid3D,
@@ -243,8 +244,7 @@ class PackageScene:
     designs: list[dict[str, Any]]
 
     def resolve(self, value) -> Path:
-        path = Path(value)
-        return path if path.is_absolute() else (self.spec_path.parent / path).resolve()
+        return beside(value, self.spec_path.parent)
 
     def read_vector(self, path, layer=None):
         """A vector layer in the run's EPSG; a GeoPackage is read from a private copy. A layer

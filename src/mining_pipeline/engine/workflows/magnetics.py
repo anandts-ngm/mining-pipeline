@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.core.drilling import hole_support
 from mining_pipeline.core.geology import geological_model
 from mining_pipeline.core.interpretation import delivered_vectors
@@ -245,7 +246,6 @@ class _Survey:
     terrain_samples_complete: bool
     exports: tuple = ()
     normalization_manifest: Path | None = None
-    base: Any = None
     cv_rows: list = field(default_factory=list)
     grid_metrics: dict = field(default_factory=dict)
     grid_surface: Any = None
@@ -502,20 +502,18 @@ def _airborne_survey(
         vertical_alignment_metrics=vertical_alignment_metrics,
         drill_sources=drill_sources,
     )
-    (
-        exports,
-        normalization_manifest,
-        state,
-        delivered,
-        observations,
-        lines,
-        coverage,
-        gaps,
-        ties,
-        crossovers,
-        dem_path,
-        production_geometry_valid,
-    ) = flights
+    exports = flights.exports
+    normalization_manifest = flights.normalization_manifest
+    state = flights.state
+    delivered = flights.delivered
+    observations = flights.observations
+    lines = flights.lines
+    coverage = flights.coverage
+    gaps = flights.gaps
+    ties = flights.ties
+    crossovers = flights.crossovers
+    dem_path = flights.dem_path
+    production_geometry_valid = flights.production_geometry_valid
     if inputs.navigation:
         navigation_applied = bool(state.metrics["navigation_sensor_position_applied"])
         state.checks["precision_sensor_navigation_applied"] = navigation_applied
@@ -585,8 +583,8 @@ def _airborne_survey(
     )
     observations["uncertainty_nt"] = corrections.observation_uncertainty(
         observations,
-        base_nt=_finite_or(state.metrics.get("base_noise_nt"), 1.0),
-        level_nt=_finite_or(state.metrics.get("crossover_rmse_after_nt"), 1.0),
+        base_nt=finite_float(state.metrics.get("base_noise_nt"), 1.0),
+        level_nt=finite_float(state.metrics.get("crossover_rmse_after_nt"), 1.0),
     )
     state.metrics["measurement_uncertainty_recorded_observations"] = int(
         np.isfinite(corrections.recorded_measurement_uncertainty(observations)).sum()
@@ -694,7 +692,6 @@ def _airborne_survey(
         terrain_samples_complete=bool(terrain_samples_complete),
         exports=tuple(exports),
         normalization_manifest=normalization_manifest,
-        base=base,
         cv_rows=cv_rows,
         grid_metrics=grid_metrics,
         grid_surface=grid_surface,
@@ -819,7 +816,6 @@ def _ground_only_survey(
         fallback_elevation=float(observations["gps_altitude_m"].median()),
         # The walked readings stand on the ground, so the inversion needs no flight clearance.
         terrain_samples_complete=True,
-        base=base,
     )
 
 
@@ -1600,10 +1596,10 @@ def _prediction_note(metrics, *, prefix: str = "") -> str:
             clearance = float(np.median(values)) if values else float("nan")
         return (
             "Equivalent-source grid predicted on the terrain draped "
-            f"{_finite_or(clearance, float('nan')):,.0f} m above the smoothed DEM (the median "
+            f"{finite_float(clearance, float('nan')):,.0f} m above the smoothed DEM (the median "
             "clearance); derivatives treat the draped grid as level."
         )
-    height = _finite_or(metrics.get(f"{prefix}prediction_height_m"), float("nan"))
+    height = finite_float(metrics.get(f"{prefix}prediction_height_m"), float("nan"))
     if not np.isfinite(height):
         return interpretation.PREDICTION_SURFACE_CAVEAT
     return (
@@ -1988,14 +1984,6 @@ def _drape_terrain_fallback(
     return observations, recovered.path
 
 
-def _finite_or(value, default: float) -> float:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return default
-    return number if np.isfinite(number) else default
-
-
 def _set_aside_base_gaps(base) -> list[str]:
     if base is None:
         return []
@@ -2023,7 +2011,7 @@ def _inversion_execution_allowed(*, terrain_complete: bool, mode: str) -> bool:
 
 
 def _provisional_inversion_uncertainty(observations, metrics) -> tuple[float, str]:
-    lolo_rmse = _finite_or(metrics.get("lolo_rmse_nt"), float("nan"))
+    lolo_rmse = finite_float(metrics.get("lolo_rmse_nt"), float("nan"))
     if np.isfinite(lolo_rmse) and lolo_rmse > 0:
         return lolo_rmse, "leave-one-production-line-out RMSE"
     line_medians = observations.groupby("line_id")["levelled_nt"].median().to_numpy(float)

@@ -195,8 +195,7 @@ def write_map_sheets(
         frame.north - frame.rows * frame.cell_m,
         frame.north,
     )
-    pad = max(extent[1] - extent[0], extent[3] - extent[2]) * 0.04
-    view = (extent[0] - pad, extent[1] + pad, extent[2] - pad, extent[3] + pad)
+    view = sheet_package.padded(extent, 0.04)
     shade = _terrain_shade(dem_path, view, epsg)
     outlines = list(boundary.geometry) if boundary is not None else []
     reach = grids.coverage.union_all() if not grids.coverage.empty else None

@@ -22,6 +22,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
@@ -245,7 +246,7 @@ def write_package(
             footer=lambda sheet: footer(files[sheet.name]),
         )
     facts = _facts(context, pdf_path, area_paths, list(files.values()))
-    (output / FACTS).write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
+    atomic_bytes((output / FACTS), (json.dumps(facts, indent=2) + "\n").encode("utf-8"))
     return facts
 
 

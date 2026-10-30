@@ -9,6 +9,7 @@ scientific quantity.
 
 from __future__ import annotations
 
+import io
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import map_sheets
 
 __all__ = [
@@ -75,12 +77,14 @@ class FrameShade:
 def save_sheet(figure, destination: Path, *, dpi: int = map_sheets.SHEET_DPI) -> Path:
     """Write ``figure`` as a PNG at ``destination``.
 
-    A file already there is removed first rather than written through: run folders are
-    deduplicated with hard links, and writing into a linked file would change every copy.
+    The sheet is rendered in memory and then replaces the file (:func:`atomic_bytes`), so a
+    failed save leaves the earlier sheet in place, and a file hard-linked into another run (run
+    folders are deduplicated with hard links) is replaced rather than written through.
     """
 
-    destination.unlink(missing_ok=True)
-    figure.savefig(destination, dpi=dpi, facecolor="white")
+    buffer = io.BytesIO()
+    figure.savefig(buffer, format="png", dpi=dpi, facecolor="white")
+    atomic_bytes(destination, buffer.getvalue())
     return destination
 
 
@@ -105,25 +109,30 @@ def write_sheets(
 
     ``footer`` gives a sheet's footer from its PNG's file name; ``describe`` adds what a page
     record should carry beyond its number, sheet and file, read right after the sheet is drawn.
-    Returns one record per page, in order.
+    The PDF replaces the earlier one only once every page is drawn. Returns one record per page,
+    in order.
     """
 
     from matplotlib.backends.backend_pdf import PdfPages
 
     pages: list[dict[str, Any]] = []
-    with PdfPages(pdf_path, metadata={"Title": title} if title else None) as pdf:
+    document = io.BytesIO()
+    with PdfPages(document, metadata={"Title": title} if title else None) as pdf:
         for index, sheet in enumerate(sheets, start=1):
             destination = folder / file_name(index, sheet)
             figure = sheet.draw()
-            if footer is not None:
-                map_sheets.footer(figure, footer(destination.name))
-            save_sheet(figure, destination, dpi=dpi)
-            pdf.savefig(figure)
-            record = {"page": index, "sheet": sheet.name, "file": destination.name}
-            if describe is not None:
-                record.update(describe(sheet))
-            pages.append(record)
-            _release(figure)
+            try:
+                if footer is not None:
+                    map_sheets.footer(figure, footer(destination.name))
+                save_sheet(figure, destination, dpi=dpi)
+                pdf.savefig(figure)
+                record = {"page": index, "sheet": sheet.name, "file": destination.name}
+                if describe is not None:
+                    record.update(describe(sheet))
+                pages.append(record)
+            finally:
+                _release(figure)
+    atomic_bytes(pdf_path, document.getvalue())
     return pages
 
 
@@ -139,13 +148,17 @@ def write_document(
 
     from matplotlib.backends.backend_pdf import PdfPages
 
-    with PdfPages(pdf_path, metadata={"Title": title} if title else None) as pdf:
+    document = io.BytesIO()
+    with PdfPages(document, metadata={"Title": title} if title else None) as pdf:
         for sheet in sheets:
             figure = sheet.draw()
-            if footer is not None:
-                map_sheets.footer(figure, footer(sheet))
-            pdf.savefig(figure)
-            _release(figure)
+            try:
+                if footer is not None:
+                    map_sheets.footer(figure, footer(sheet))
+                pdf.savefig(figure)
+            finally:
+                _release(figure)
+    atomic_bytes(pdf_path, document.getvalue())
 
 
 def _release(figure) -> None:

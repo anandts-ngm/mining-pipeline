@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.core.drilling.hole_evidence import (
     HoleEvidence,
@@ -166,8 +167,7 @@ def read_drill_holes(
     base = specification.parent
 
     def resolve(value) -> Path:
-        candidate = Path(value)
-        return candidate if candidate.is_absolute() else (base / candidate).resolve()
+        return beside(value, base)
 
     notes = [] if notes is None else notes
     evidence = read_hole_evidence(

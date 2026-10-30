@@ -19,11 +19,11 @@ def as_float(value) -> float:
         return math.nan
 
 
-def finite_float(value) -> float:
-    """``value`` as a finite float, or NaN."""
+def finite_float(value, default: float = math.nan) -> float:
+    """``value`` as a finite float, or ``default``."""
 
     number = as_float(value)
-    return number if math.isfinite(number) else math.nan
+    return number if math.isfinite(number) else default
 
 
 def optional_finite(value) -> float | None:

@@ -27,6 +27,7 @@ def test_a_cell_that_is_not_a_finite_number_reads_as_nan_or_none(cell, number, f
     assert as_float(cell) == pytest.approx(number, nan_ok=True)
     assert finite_float(cell) == pytest.approx(finite, nan_ok=True)
     assert optional_finite(cell) == optional
+    assert finite_float(cell, default=-1.0) == (finite if math.isfinite(finite) else -1.0)
 
 
 def test_a_relative_path_is_taken_beside_the_specification_and_an_absolute_one_as_given(tmp_path):

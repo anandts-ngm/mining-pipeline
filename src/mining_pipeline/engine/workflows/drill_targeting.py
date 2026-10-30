@@ -64,8 +64,7 @@ class Context:
     notes: list[str] = field(default_factory=list)
 
     def path(self, value) -> Path:
-        candidate = Path(value)
-        return candidate if candidate.is_absolute() else (self.spec_dir / candidate).resolve()
+        return beside(value, self.spec_dir)
 
     def stage(self, name: str) -> Path:
         folder = self.output / name

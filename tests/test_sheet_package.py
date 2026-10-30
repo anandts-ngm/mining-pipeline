@@ -73,6 +73,19 @@ def test_a_sheet_replaces_a_hard_linked_file_without_changing_the_other_copy(tmp
     assert linked.read_bytes().startswith(b"\x89PNG")
 
 
+def test_a_failed_save_keeps_the_sheet_that_was_there(tmp_path):
+    sheet = tmp_path / "Sheet.png"
+    sheet.write_bytes(b"the earlier sheet")
+
+    class Broken:
+        def savefig(self, *args, **kwargs):
+            raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        sheet_package.save_sheet(Broken(), sheet)
+    assert sheet.read_bytes() == b"the earlier sheet"
+
+
 def test_names_and_frames():
     assert sheet_package.safe_name("Urtiin Gol / K-15", "area") == "Urtiin_Gol_K-15"
     assert sheet_package.safe_name("  //  ", "area") == "area"

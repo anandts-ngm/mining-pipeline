@@ -25,6 +25,7 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import LineString, Point
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.drilling.package_scene import (
@@ -261,15 +262,20 @@ def write_package(S: PackageScene, out: Path, *, compare_run: Path | None = None
         write_hole_data(S, out / "Hole_Data", table, survey, along) if S.settings.hole_data else []
     )
     facts = package_facts(D, pdf_path, png, gpkg_layers, hole_data)
-    (out / f"{stem}_Package_Facts.json").write_text(
-        json.dumps(facts, indent=1, ensure_ascii=False, default=_plain), encoding="utf-8"
+    atomic_bytes(
+        (out / f"{stem}_Package_Facts.json"),
+        (json.dumps(facts, indent=1, ensure_ascii=False, default=_plain)).encode("utf-8"),
     )
-    (out / "README.txt").write_text(
-        "\n".join(
-            readme_lines(D, pdf_path, png, written, gpkg_path, gpkg_layers, hole_data, compare_run)
-        )
-        + "\n",
-        encoding="utf-8",
+    atomic_bytes(
+        (out / "README.txt"),
+        (
+            "\n".join(
+                readme_lines(
+                    D, pdf_path, png, written, gpkg_path, gpkg_layers, hole_data, compare_run
+                )
+            )
+            + "\n"
+        ).encode("utf-8"),
     )
     return facts
 
