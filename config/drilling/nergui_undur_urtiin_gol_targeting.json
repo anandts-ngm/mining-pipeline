@@ -299,7 +299,19 @@
     },
     "minimum_target_depth_m": 30.0,
     "designs_per_region": 60,
-    "context_holes": []
+    "context_holes": [],
+    "declared": [
+      {
+        "hole_id": "UGDH2601",
+        "easting": 681395.0,
+        "northing": 5457450.0,
+        "azimuth_deg": 270.0,
+        "dip_deg": -80.0,
+        "length_m": 200.0,
+        "region_id": "TV02",
+        "basis": "Urtiin_Gol_UGDH2601_Site_Selection_2026-10-30: a molybdenum hole 41 m north-west of SGS soil station UT120 (Mo 131 ppm, repeat 133 ppm), 44 m inside the licence, at 270 degrees grid and -80 degrees so that it crosses the flat quartz veins measured in the 1980s trenches K-10 and K-15 at 50-75 degrees; 200 m, up to 250 m if molybdenite veins continue at 180-200 m. It aims at no target volume of this run; it is scored against TV02, the nearest, so its predicted log and grades are read beside the programme's."
+      }
+    ]
   },
   "holdout": {
     "blind_holes": [],
