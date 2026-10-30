@@ -177,7 +177,6 @@ LONG_FUNCTIONS = {
     "core/remote_sensing/thermal.py::process_scene": 400,
     "engine/workflows/magnetics.py::process_campaign": 900,
     "engine/workflows/magnetics.py::_process_ground_only_campaign": 400,
-    "engine/workflows/operations.py::_execute": 400,
     "engine/workflows/radiometrics.py::process_campaign": 325,
     "pipeline.py::run_pipeline": 525,
     "products/ip.py::_write_delivery": 325,

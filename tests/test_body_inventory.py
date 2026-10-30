@@ -632,14 +632,16 @@ def test_drilling_reads_the_inventory_product_with_its_body_summaries(built):
 
 def test_the_checked_in_inventory_specifications_name_only_read_keys():
     from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
-    from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS
+    from mining_pipeline.engine.phase_registry import operation_spec
 
     folder = Path(__file__).resolve().parents[1] / "config" / "interpretation"
     specs = sorted(folder.glob("*_body_inventory.json"))
     assert specs
     for path in specs:
         spec = json.loads(path.read_text(encoding="utf-8"))
-        assert set(spec) <= _NATIVE_SPEC_KEYS["interpretation.body-inventory"]
+        assert set(spec) <= (
+            operation_spec("interpretation.body-inventory").native_keys or frozenset()
+        )
         hypotheses.load_hypotheses(path.parent / spec["hypotheses"])
         assert spec["relation"]["basis"] and spec["relation"]["adjacent_distance_m"] > 0
         for scope in spec["magnetics"]["scopes"]:

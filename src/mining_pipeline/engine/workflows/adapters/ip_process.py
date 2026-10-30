@@ -1,0 +1,99 @@
+"""``ip.process``: DC/IP lines from raw readings to 2.5-D sections and the optional volume."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from mining_pipeline.engine.workflows.operation_support import (
+    ScientificOperation,
+    clone_input,
+    ip_section_overrides,
+    parameters,
+    resolve_path,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from mining_pipeline.engine.workflows.operations import OperationPhase
+    from mining_pipeline.phases.base import RunContext
+
+
+def _bind(operation: OperationPhase, config, register) -> None:
+    operation.inputs.setdefault("source_roots", list(config.phase11_ip_roots))
+
+
+def _extra_inputs(operation: OperationPhase):
+    from mining_pipeline.core.magnetics import processing
+
+    for path in processing.resolve_registered_support_paths(operation.config, operation.register):
+        if path is not None:
+            yield "registered_support", path
+
+
+def _run(operation: OperationPhase, ctx: RunContext, output: Path):
+    from mining_pipeline.core.ip import campaign, contracts
+    from mining_pipeline.products import ip
+
+    cfg = ctx.config
+    params = parameters(operation)
+    previous = operation.path("previous_delivery", optional=True)
+    if previous is not None:
+        # Only numerical checkpoints cross runs; prior interpreted products retain
+        # their original source/parameter identity in the previous sealed delivery.
+        clone_input(operation, previous / ".ip_cache", output / ".ip_cache")
+    declared = dict(cfg.ip_survey.inversion_settings)
+    # An explicit null still disables the sections or the volume. Both start from the
+    # declared common controls and may refine them.
+    section = (
+        None
+        if "section_settings" in params and params["section_settings"] is None
+        else {**declared, **ip_section_overrides(params, "settings", "section_settings")}
+    )
+    params.pop("section_settings", None)
+    volume = params.pop("volume_settings", {})
+    volume = None if volume is None else {**declared, **volume}
+    if volume is not None and volume.get("sensitivity_directory") is not None:
+        volume["sensitivity_directory"] = resolve_path(
+            volume["sensitivity_directory"], operation.spec_path.parent
+        )
+    result = campaign.process(
+        tuple(operation.paths("source_roots")),
+        output,
+        cfg=cfg,
+        register=ctx.register,
+        section_settings=contracts.section_settings(section) if section is not None else None,
+        volume_settings=contracts.Settings3D(**volume) if volume is not None else None,
+        **params,
+    )
+    ip.write_delivery(
+        output,
+        prefix=cfg.data_prefix,
+        project_name=cfg.project.name,
+        epsg=cfg.target_epsg,
+        support=result.support,
+        sections=result.sections,
+        volume=result.volume,
+    )
+    campaign.write_run_inventory(
+        output,
+        cfg.data_prefix,
+        roots=tuple(operation.paths("source_roots")),
+        dem_path=result.dem_path,
+    )
+    return {
+        "fit_status": result.fit_status,
+        "terrain_source": str(result.dem_path)
+        if result.dem_path
+        else "surveyed station elevations, interpolated",
+    }
+
+
+OPERATION = ScientificOperation(
+    id="ip.process",
+    phase_id="11",
+    run=_run,
+    input_keys=("source_roots", "previous_delivery"),
+    bind=_bind,
+    extra_inputs=_extra_inputs,
+)

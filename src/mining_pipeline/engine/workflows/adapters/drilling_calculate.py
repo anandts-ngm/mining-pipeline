@@ -1,0 +1,61 @@
+"""``drilling.calculate``: targets and drill designs from the combined evidence of an area."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from mining_pipeline.engine.workflows.adapters._drill_specification import NATIVE_KEYS
+from mining_pipeline.engine.workflows.operation_support import (
+    ScientificOperation,
+    clone_input,
+    native_path,
+    parameters,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from mining_pipeline.engine.workflows.operations import OperationPhase
+    from mining_pipeline.phases.base import RunContext
+
+
+def _run(operation: OperationPhase, ctx: RunContext, output: Path):
+    from mining_pipeline.engine.workflows import drill_targeting
+
+    params = parameters(operation)
+    previous = operation.path("previous", optional=True)
+    if previous is not None:
+        # Only the geological ensemble crosses runs; every later stage is recomputed here
+        # from the declared sources, so the earlier run is an input, not a result.
+        clone_input(operation, previous / "02_geology", output / "02_geology")
+        params.setdefault("reuse", ("geology",))
+    return drill_targeting.execute(native_path(operation), output, **params)
+
+
+def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):
+    from mining_pipeline.engine.workflows import drill_targeting
+
+    return drill_targeting.source_paths(spec, base)
+
+
+OPERATION = ScientificOperation(
+    id="drilling.calculate",
+    phase_id="11",
+    run=_run,
+    input_keys=("previous",),
+    native_spec=True,
+    native_keys=NATIVE_KEYS,
+    native_sources=_sources,
+    required_outputs=("Targeting_Run.json",),
+    result_artifacts=(
+        "Targeting_Run.json",
+        "01_holes/Holes_Summary.json",
+        "02_geology/Geology_Summary.json",
+        "04_surface/Surface_Summary.json",
+        "04_surface/Satellite_Summary.json",
+        "05_targets/Target_Regions.csv",
+        "06_designs/Drill_Programme.csv",
+        "06_designs/Design_Options.csv",
+        "07_holdout/Historical_Holdout_Summary.json",
+    ),
+)

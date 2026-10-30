@@ -21,8 +21,8 @@ from mining_pipeline.core.interpretation.fractionation import (
     screen_intrusion_affinity,
     wide_values,
 )
+from mining_pipeline.engine.phase_registry import operation_spec
 from mining_pipeline.engine.workflows import geochemical_zonation as workflow
-from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS
 from mining_pipeline.products import color_ramps
 
 CU_ZN = zonation.Quantity("Cu_Zn", numerator="Cu", denominator="Zn", proximal="high")
@@ -413,7 +413,7 @@ def test_the_operation_delivers_its_package_sheets_and_summary(tmp_path):
 
 
 def test_the_specification_names_its_keys_and_every_instrument_s_calibration(tmp_path):
-    assert _NATIVE_SPEC_KEYS["interpretation.geochemical-zonation"] == workflow.SPEC_KEYS
+    assert operation_spec("interpretation.geochemical-zonation").native_keys == workflow.SPEC_KEYS
     spec = _spec(tmp_path)
     spec["calibration"]["instruments"] = {"Bruker": "soil"}
     with pytest.raises(ValueError, match="without a calibration population"):

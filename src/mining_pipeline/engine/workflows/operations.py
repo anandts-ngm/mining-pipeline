@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
-from importlib import import_module
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, cast
+from typing import Any, cast
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field
 
-from mining_pipeline.core.datasets import raw_guard
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.scene_transport import (
@@ -20,10 +17,14 @@ from mining_pipeline.core.datasets.scene_transport import (
 from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
 from mining_pipeline.engine.phase_registry import ScientificOperation, operation_spec
+from mining_pipeline.engine.workflows.operation_support import (
+    RUN_FOLDER_INPUTS,
+    declared_paths,
+    input_paths,
+    resolve_path,
+)
 from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
 from mining_pipeline.strict_json import JSON_UNSUPPORTED, dump_json, json_facts, load_json
-
-Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class Invocation(BaseModel):
@@ -34,261 +35,8 @@ class Invocation(BaseModel):
     source_spec: Path | None = None
 
 
-class _Parameters(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class _GroundControlPoint(_Parameters):
-    gcp_id: Text
-    source_pixel_x: float = Field(allow_inf_nan=False)
-    source_pixel_y: float = Field(allow_inf_nan=False)
-    target_x: float = Field(allow_inf_nan=False)
-    target_y: float = Field(allow_inf_nan=False)
-    residual_x_metres: float = Field(allow_inf_nan=False)
-    residual_y_metres: float = Field(allow_inf_nan=False)
-    evidence_source: Text
-
-
-class _GeoreferenceRecording(_Parameters):
-    source_id: Text
-    proposed_source_crs: Text | None = None
-    source_crs_evidence: tuple[Text, ...] = ()
-    transformation: Text
-    resampling: Text
-    gcps: tuple[_GroundControlPoint, ...] = ()
-    spatial_distribution_findings: tuple[Text, ...] = Field(min_length=1)
-    limitations: tuple[Text, ...] = Field(min_length=1)
-    # A scan georeferenced outside the pipeline has no producing run; saying so is truthful,
-    # inventing a run identity would not be.
-    source_run_id: Text = "not-produced-by-a-pipeline-run"
-    actor: Text
-
-
-_PARAMETER_MODELS: dict[str, type[_Parameters]] = {
-    "spatial.georeference-record": _GeoreferenceRecording,
-}
-
-#: Top-level keys each native specification's consumers read. A key outside this set would be
-#: silently ignored by the domain workflow, so it is rejected before any work starts.
-_NATIVE_SPEC_KEYS: dict[str, frozenset[str]] = {
-    "remote-sensing.process": frozenset(
-        {
-            "project",
-            "epsg",
-            "boundary",
-            "scenes",
-            "screening",
-            "mosaics",
-            "run_id",
-            "profile",
-            "view",
-            "area_id_column",
-        }
-    ),
-    "terrain.process": frozenset(
-        {
-            "target_crs",
-            "resolution_m",
-            "bounds",
-            "sources",
-            "comparisons",
-            "workers",
-            "boundary",
-            "hydrology",
-            "lineaments",
-            "profile",
-            "derivatives",
-        }
-    ),
-    "drilling.calculate": frozenset(
-        {
-            "boundary",
-            "designs",
-            "epsg",
-            "equipment",
-            "geology",
-            "geophysics",
-            "grade_model",
-            "grid",
-            "holdout",
-            "holes",
-            "hypothesis",
-            "limits",
-            "project",
-            "seed",
-            "sensitivity",
-            "structure",
-            "surface",
-            "targets",
-            "terrain",
-            "vertical_datum",
-        }
-    ),
-    "interpretation.body-inventory": frozenset(
-        {
-            "epsg",
-            "geochemistry",
-            "hypotheses",
-            "ip",
-            "magnetics",
-            "project",
-            "relation",
-            "rock_classes",
-            "sheets",
-        }
-    ),
-    "interpretation.geochemical-zonation": frozenset(
-        {
-            "affinity",
-            "boundary",
-            "calibration",
-            "epsg",
-            "grid",
-            "hole_sources",
-            "holes",
-            "hypothesis",
-            "input_root",
-            "limits",
-            "log_classes",
-            "project",
-            "pxrf_spec",
-            "quantities",
-            "surface",
-            "terrain",
-            "trenches",
-        }
-    ),
-    "interpretation.geological-mapping": frozenset(
-        {
-            "analysis_boundary",
-            "boundary",
-            "epsg",
-            "geological_mapping",
-            "minimum_polygon_area_m2",
-            "output_profile",
-            "project",
-            "scenes",
-            "spectral_percentile",
-        }
-    ),
-}
-
-_NATIVE_SPEC_KEYS["interpretation.mineral-systems"] = frozenset(
-    {
-        "project",
-        "epsg",
-        "boundary",
-        "library",
-        "systems",
-        "resolution_m",
-        "percentile",
-        "minimum_polygon_area_m2",
-        "vegetation_ndvi",
-        "minimum_valid_pixels",
-        "structures",
-        "silica_trend",
-        "terrain",
-        "detail_areas",
-    }
-)
-# A package is drawn from the native specification of the run it draws.
-_NATIVE_SPEC_KEYS["drilling.package"] = _NATIVE_SPEC_KEYS["drilling.calculate"]
-_NATIVE_SPEC_KEYS["drilling.database"] = frozenset(
-    {
-        "project",
-        "rock_classes",
-        "epsg",
-        "geographic_epsg",
-        "terrain",
-        "terrain_basis",
-        "collar_basis",
-        "composite_length_m",
-        "minimum_coverage",
-        "core_pxrf_scale",
-        "scene_elements",
-        "holes",
-        "unlocated_holes",
-    }
-)
-_NATIVE_SPEC_KEYS["magnetics.package"] = frozenset(
-    {
-        "project",
-        "epsg",
-        "boundary",
-        "terrain",
-        "detail_areas",
-        "quantities",
-        "detail_quantities",
-        "detail_margin_m",
-    }
-)
-_NATIVE_SPEC_KEYS["ip.package"] = frozenset(
-    {"project", "epsg", "boundary", "terrain", "detail_areas"}
-)
-_NATIVE_SPEC_KEYS["drilling.database-package"] = frozenset(
-    {"project", "epsg", "terrain", "boundary", "areas", "elements", "plan_margin_m"}
-)
-
-#: Inputs that name a completed delivery folder, or a list of them. Inside the runs root, or
-#: inside the run folder of another work root, each must resolve to a completed sealed phase whose
-#: seal still verifies; elsewhere they are external deliveries.
-_RUN_FOLDER_INPUTS = frozenset(
-    {
-        "previous_delivery",
-        "previous",
-        "drill_run",
-        "compare_run",
-        "magnetics_run",
-        "database_run",
-        "ip_delivery",
-        "terrain_run",
-        "satellite_run",
-        "geology_run",
-        "ip_runs",
-    }
-)
-#: remote-sensing.review: run-folder input, section heading, and the QGIS project it contributes.
-_REVIEW_SECTIONS = (
-    ("terrain_run", "Terrain", "Terrain_Processing.qgz"),
-    ("satellite_run", "Satellite evidence", "Satellite_Evidence.qgz"),
-    ("geology_run", "ASTER geological mapping", "Geological_Mapping.qgz"),
-)
-
-
-def _ip_section_overrides(params: dict, *keys: str) -> dict:
-    """A run's own 2.5-D section settings, applied over the project's declared ones.
-
-    Both ip.process and a magnetic campaign that inverts its IP lines itself start from
-    ``ip_survey.inversion_settings``, so neither falls back to bare defaults; a run may still
-    refine them (a robust misfit for one noisy line, say), and the settings it used are
-    recorded with every section.
-    """
-
-    present = [key for key in keys if params.get(key) is not None]
-    if len(present) > 1:
-        raise ValueError(f"give the IP section settings once, not as both {' and '.join(present)}")
-    return dict(params.pop(present[0])) if present else {}
-
-
-def _module(name):
-    return import_module("mining_pipeline." + name)
-
-
-def _resolve(value, parent):
-    path = Path(value).expanduser()
-    return (path if path.is_absolute() else parent / path).resolve()
-
-
-def _paths(value, parent):
-    if value is None:
-        return []
-    if isinstance(value, Mapping):
-        return [path for item in value.values() for path in _paths(item, parent)]
-    if isinstance(value, list | tuple):
-        return [path for item in value for path in _paths(item, parent)]
-    if not isinstance(value, str | Path):
-        raise ValueError("operation inputs must declare paths, path lists or named path mappings")
-    return [_resolve(value, parent)]
+_resolve = resolve_path
+_paths = input_paths
 
 
 def _resolved_inputs(inputs, parent):
@@ -336,24 +84,8 @@ def _artifact_facts(path, output):
     }
 
 
-def _result_facts(identifier, result, output):
-    artifacts = []
-    if identifier == "drilling.calculate":
-        artifacts = [
-            output / name
-            for name in (
-                "Targeting_Run.json",
-                "01_holes/Holes_Summary.json",
-                "02_geology/Geology_Summary.json",
-                "04_surface/Surface_Summary.json",
-                "04_surface/Satellite_Summary.json",
-                "05_targets/Target_Regions.csv",
-                "06_designs/Drill_Programme.csv",
-                "06_designs/Design_Options.csv",
-                "07_holdout/Historical_Holdout_Summary.json",
-            )
-            if (output / name).is_file()
-        ]
+def _result_facts(operation: ScientificOperation, result, output):
+    artifacts = [output / name for name in operation.result_artifacts if (output / name).is_file()]
     return (
         {
             "summary": _facts(result),
@@ -494,24 +226,6 @@ def _domain_qualifications(value, key: str = "") -> list[str]:
     return []
 
 
-def _clone(operation, source: Path, destination: Path, *, exclude: tuple[str, ...] = ()):
-    """Copy a completed delivery as an input and remember which copies are unchanged inputs."""
-
-    records = _module("engine.publication.delivery_refresh").clone_delivery(
-        source, destination, exclude=exclude
-    )
-    for row in records:
-        copied = (destination / row["path"]).resolve()
-        if not copied.is_file():
-            # The source delivery manifest is not carried into the copy.
-            continue
-        status = copied.stat()
-        # copy2 keeps the source modification time, so a copy the operation later rewrites
-        # always differs from this record in size or modification time.
-        operation._cloned[copied] = (status.st_size, status.st_mtime_ns)
-    return records
-
-
 class OperationPhase(Phase):
     # Native dependencies come from input_candidates rather than numbered register ownership.
     # The runner checks their snapshots for archive inputs before choosing an integrity baseline.
@@ -539,81 +253,26 @@ class OperationPhase(Phase):
             raise ValueError(
                 f"{operation.id} requires source_spec pointing to its native scientific specification"
             )
-        if operation.id in _NATIVE_SPEC_KEYS and self.source_spec is not None:
+        if operation.native_keys is not None and self.source_spec is not None:
             native = load_json(self.source_spec)
             if not isinstance(native, dict):
                 raise ValueError("native scientific specification must contain an object")
-            unknown = sorted(str(key) for key in set(native) - _NATIVE_SPEC_KEYS[operation.id])
+            unknown = sorted(str(key) for key in set(native) - operation.native_keys)
             if unknown:
                 raise ValueError(
                     f"{operation.id} native specification has keys no consumer reads, so they "
                     f"would be silently ignored: {unknown}"
                 )
-        model = _PARAMETER_MODELS.get(operation.id)
+        model = operation.parameters
         self.settings = model.model_validate(invocation.parameters) if model is not None else None
         self.binding = {
             "id": operation.id,
             "spec": str(spec_path),
             "spec_sha256": sha256_file(spec_path),
         }
-        self.code_modules = (
-            "mining_pipeline.engine.workflows.operations",
-            "mining_pipeline." + operation.module,
-            *(
-                ("mining_pipeline.core.magnetics.processing",)
-                if operation.id == "magnetics.process"
-                else ()
-            ),
-            *{
-                "ip.process": ("mining_pipeline.products.ip",),
-                "ip.report": (
-                    "mining_pipeline.core.ip.survey",
-                    "mining_pipeline.core.ip.workflow",
-                    "mining_pipeline.core.ip.campaign",
-                ),
-                "pxrf.process": ("mining_pipeline.products.pxrf",),
-                "radiometrics.process": (
-                    "mining_pipeline.core.radiometrics.medusa_readers",
-                    "mining_pipeline.core.radiometrics.normalization",
-                    "mining_pipeline.core.radiometrics.fsa_operator",
-                    "mining_pipeline.core.radiometrics.contracts",
-                ),
-                "interpretation.geochemical-zonation": (
-                    "mining_pipeline.core.geochemistry.zonation",
-                    "mining_pipeline.core.geochemistry.zonation_sources",
-                    "mining_pipeline.products.geochemical_zonation",
-                ),
-                "terrain.process": ("mining_pipeline.products.terrain",),
-                "magnetics.package": (
-                    "mining_pipeline.products.magnetics_package",
-                    "mining_pipeline.products.magnetic_grids",
-                ),
-                "drilling.package": (
-                    "mining_pipeline.core.drilling.package_scene",
-                    "mining_pipeline.core.drilling.structure_map",
-                    "mining_pipeline.products.drill_package",
-                    "mining_pipeline.products.drill_package_plan",
-                    "mining_pipeline.products.drill_package_sections",
-                    "mining_pipeline.products.drill_package_structure",
-                ),
-                "drilling.database": (
-                    "mining_pipeline.core.drilling.hole_database",
-                    "mining_pipeline.core.drilling.core_pxrf",
-                    "mining_pipeline.core.drilling.hole_evidence",
-                    "mining_pipeline.core.drilling.register_readers",
-                    "mining_pipeline.core.drilling.rock_classes",
-                    "mining_pipeline.core.drilling.drillholes",
-                    "mining_pipeline.core.geochemistry.pxrf_readers",
-                    "mining_pipeline.core.geochemistry.geochem",
-                    "mining_pipeline.products.drill_database",
-                ),
-                "drilling.database-package": (
-                    "mining_pipeline.products.drill_database_package",
-                    "mining_pipeline.products.map_sheets",
-                ),
-                "remote-sensing.review": ("mining_pipeline.products.qgis_project",),
-            }.get(operation.id, ()),
-        )
+        # The adapter imports what the operation calls, so the static closure of these two
+        # modules is the operation's code.
+        self.code_modules = ("mining_pipeline.engine.workflows.operations", operation.module)
         self._completed = False
         self._output_count = 0
         self._written: tuple[Path, ...] = ()
@@ -623,8 +282,7 @@ class OperationPhase(Phase):
 
     def bind_context(self, config, register):
         self.config, self.register = config, register
-        identifier = self.operation.id
-        for key in sorted(_RUN_FOLDER_INPUTS & set(self.inputs)):
+        for key in sorted(RUN_FOLDER_INPUTS & set(self.inputs)):
             value = self.inputs[key]
             if value is None:
                 continue
@@ -642,45 +300,16 @@ class OperationPhase(Phase):
             self.inputs[key] = str(path)
             if record is not None:
                 self.sealed_run_inputs[key] = record
-        if identifier in {"magnetics.process", "ip.process"}:
-            roots = (
-                config.phase11_ip_roots
-                if identifier == "ip.process"
-                else config.phase11_magnetic_roots
-            )
-            self.inputs.setdefault("source_roots", list(roots))
-        if identifier == "radiometrics.process":
-            self.inputs.setdefault(
-                "source_roots", [str(path) for path in config.phase11_radiometric_roots]
-            )
-            if "boundary" not in self.inputs:
-                boundary, dem = raw_guard.registered_support_paths(config, register)
-                self.inputs["boundary"] = str(boundary)
-            elif "dem" not in self.inputs:
-                dem = raw_guard.registered_terrain_path(config, register)
-            else:
-                dem = None
-            if dem is not None:
-                self.inputs.setdefault("dem", str(dem))
-        if identifier == "magnetics.process":
-            if any(key not in self.inputs for key in ("boundary", "dem")):
-                boundary, dem = _module(
-                    "core.magnetics.processing"
-                ).resolve_registered_support_paths(config, register)
-                self.inputs.setdefault("boundary", boundary)
-                self.inputs.setdefault("dem", dem)
-            roots = tuple(self.paths("source_roots"))
-            if roots and all(path.is_dir() for path in roots):
-                inputs = _module("core.magnetics.acquisition").discover_campaign(roots)
-                if any(path.suffix.casefold() == ".magdata" for path in inputs.survey):
-                    self.inputs["converter"] = _module(
-                        "core.magnetics.processing"
-                    ).discover_magarrow_converter(self.path("converter", optional=True))
+        if self.operation.bind is not None:
+            self.operation.bind(self, config, register)
 
-    def magnetic_context(self):
-        return _module("products.magnetic_maps").resolve_atlas_context_for_config(
-            self.config, self.register
-        )
+    def record_copy(self, path: Path, stamp: tuple[int, int]) -> None:
+        """Remember a copied input file by its size and modification time.
+
+        A copy the operation leaves untouched is not one of its own outputs.
+        """
+
+        self._cloned[path] = stamp
 
     def path(self, key, *, optional=False):
         values = _paths(self.inputs.get(key), self.spec_path.parent)
@@ -697,66 +326,13 @@ class OperationPhase(Phase):
         native_path = self.source_spec
         if native_path is None:
             return []
-        identifier = self.operation.id
         spec = load_json(native_path)
         if not isinstance(spec, dict):
             raise ValueError("native scientific specification must contain an object")
         spec = cast(dict[str, Any], spec)
-        campaign = None
-        if identifier == "pxrf.process":
-            campaign = _module("core.geochemistry.pxrf_campaign").load_spec(
-                native_path, input_root=self.path("input_root", optional=True)
-            )
-
-        def resolve(value):
-            if campaign is not None:
-                return campaign.resolve(Path(value))
-            return _resolve(value, native_path.parent)
-
-        if identifier in {
-            "drilling.calculate",
-            "drilling.database",
-            "drilling.package",
-            "interpretation.geochemical-zonation",
-            "interpretation.mineral-systems",
-            "magnetics.package",
-            "ip.package",
-            "drilling.database-package",
-        }:
-            return _module(self.operation.module).source_paths(spec, native_path.parent)
-        if identifier == "interpretation.body-inventory":
-            return _module("engine.workflows.body_inventory").source_paths(spec, native_path.parent)
-        if identifier in {"remote-sensing.process", "terrain.process"}:
-            return list(_module(self.operation.module).source_paths(spec, base=native_path.parent))
-        path_fields = {
-            "path",
-            "boundary",
-            "analysis_boundary",
-            "terrain",
-            "scene",
-            "valid_mask",
-            "metadata_path",
-            "scientific_manifest",
-            "dataset_manifest",
-            "canonical_dataset",
-            "magnetic_campaign_manifest",
-            "ip_campaign_manifest",
-        }
-        found = []
-
-        def visit(value):
-            if isinstance(value, dict):
-                for key, item in value.items():
-                    if key in path_fields and isinstance(item, str):
-                        found.append(resolve(item))
-                    elif isinstance(item, dict | list):
-                        visit(item)
-            elif isinstance(value, list):
-                for item in value:
-                    visit(item)
-
-        visit(spec)
-        return found
+        if self.operation.native_sources is not None:
+            return list(self.operation.native_sources(self, spec, native_path.parent))
+        return declared_paths(spec, lambda value: resolve_path(value, native_path.parent))
 
     def input_candidates(self) -> tuple[InputCandidate, ...]:
         from mining_pipeline.core.datasets.files import dataset_files
@@ -769,43 +345,19 @@ class OperationPhase(Phase):
         for key, value in self.inputs.items():
             if key == "input_root":
                 continue
-            if self.operation.id == "ip.report" and key == "previous_delivery":
-                # A report rebuild never reads the numerical checkpoints, so they are neither
-                # copied nor bound as inputs.
+            unbound = {child for name, child in self.operation.unbound_children if name == key}
+            if unbound:
                 selected.extend(
                     (key, child)
                     for path in _paths(value, self.spec_path.parent)
                     if path.is_dir()
                     for child in sorted(path.iterdir())
-                    if child.name != ".ip_cache"
+                    if child.name not in unbound
                 )
                 continue
             selected.extend((key, path) for path in _paths(value, self.spec_path.parent))
-        if self.operation.id == "ip.process":
-            selected.extend(
-                ("registered_support", path)
-                for path in _module("core.magnetics.processing").resolve_registered_support_paths(
-                    self.config, self.register
-                )
-                if path is not None
-            )
-        if self.operation.id == "magnetics.process":
-            selected.extend(
-                ("magnetic_context", path)
-                for path in _module("products.magnetic_maps").context_dependencies(
-                    self.magnetic_context()
-                )
-            )
-            drill_spec = self.path("drill_spec", optional=True)
-            if drill_spec is not None and drill_spec.is_file():
-                # The run draws these holes, so it binds the collar, log and trench files the
-                # specification names as well as the specification itself.
-                selected.extend(
-                    ("drill_spec source", path)
-                    for path in _module("engine.workflows.drill_targeting").hole_source_paths(
-                        load_json(drill_spec), drill_spec.parent
-                    )
-                )
+        if self.operation.extra_inputs is not None:
+            selected.extend(self.operation.extra_inputs(self))
         candidates = []
         seen = set()
 
@@ -831,9 +383,11 @@ class OperationPhase(Phase):
                     for member in scene_asset_dependencies(scene, path.parent):
                         add(source_role + " display asset", member, source_role=source_role)
                     if scene.get("epsg") is not None:
-                        for member in _module("products.scene_surfaces").model_scene_dependencies(
-                            [{"path": path}]
-                        ):
+                        from mining_pipeline.products.scene_surfaces import (
+                            model_scene_dependencies,
+                        )
+
+                        for member in model_scene_dependencies([{"path": path}]):
                             if member.resolve() != path.resolve():
                                 add(source_role + " native asset", member, source_role=source_role)
                 if path.suffix.casefold() == ".vrt":
@@ -869,7 +423,7 @@ class OperationPhase(Phase):
                 messages=[f"Planned {self.operation.id}; no scientific products created."],
             )
         output = ctx.phase_dir(self.id) / "scientific"
-        result = _execute(self, ctx, output)
+        result = self.operation.run(self, ctx, output)
         outputs = sorted(path for path in output.rglob("*") if path.is_file())
         self._written = tuple(path for path in outputs if not self._unchanged_copy(path))
         self._completed, self._output_count = True, len(self._written)
@@ -909,7 +463,7 @@ class OperationPhase(Phase):
             "written_outputs": len(self._written),
             "copied_input_files": len(self._cloned),
             "sealed_run_inputs": self.sealed_run_inputs,
-            "result": _result_facts(self.operation.id, result, output),
+            "result": _result_facts(self.operation, result, output),
         }
         if facts["result"] is _UNSUPPORTED:
             facts["result"] = {"output_count": len(self._written)}
@@ -974,393 +528,3 @@ def resolve_operation(workflow_id: str, spec_path: Path) -> OperationPhase:
     return OperationPhase(
         operation_spec(workflow_id), path, Invocation.model_validate(load_json(path))
     )
-
-
-def _boundary(operation):
-    config = operation.config
-    return (
-        _module("core.spatial.vector_io")
-        .read_boundary(
-            operation.path("boundary"),
-            assume_epsg=config.boundary.source_epsg or config.crs.source_geographic_epsg,
-        )
-        .to_crs(epsg=config.target_epsg)
-    )
-
-
-def _execute(operation, ctx, output):
-    identifier, params = operation.operation.id, dict(operation.invocation.parameters)
-    cfg, register = ctx.config, ctx.register
-    module = _module(operation.operation.module)
-    function = getattr(module, operation.operation.function)
-    if identifier in {"remote-sensing.process", "terrain.process"}:
-        if params:
-            raise ValueError("satellite/terrain processing parameters belong in source_spec")
-        spec = load_json(operation.source_spec)
-        if not isinstance(spec, dict):
-            raise ValueError("scientific processing specification must be an object")
-        spec = cast(dict[str, Any], spec)
-        if identifier == "remote-sensing.process":
-            spec = dict(spec, run_id=ctx.run_id)
-        result = function(spec, output, base=operation.source_spec.parent)
-        if identifier == "terrain.process":
-            result["view"] = _module("products.terrain").write_project(
-                result["products"],
-                output,
-                target_epsg=cfg.target_epsg,
-                title=f"{cfg.project.name} terrain",
-                default_source=result.get("default_derivative_source"),
-            )
-        if identifier == "remote-sensing.process":
-            view = spec.get("view", {})
-            if not isinstance(view, dict) or set(view) - {"profile", "selection"}:
-                raise ValueError("satellite view accepts profile and selection only")
-            inventory = cast(dict[str, Any], load_json(output / module.MANIFEST))
-            products = list(module.load_evidence(output / module.MANIFEST))
-            for product in products:
-                matches = [
-                    row
-                    for row in inventory.get("area_coverage", [])
-                    if row["scene_id"] == product["scene_id"] and row["product"] == product["name"]
-                ]
-                if len(matches) == 1:
-                    product["area_coverage"] = matches[0]
-            result["view"] = _module("products.satellite").write_project(
-                products,
-                output,
-                target_epsg=int(spec.get("epsg", cfg.target_epsg)),
-                base=output,
-                title=f"{cfg.project.name} satellite surface evidence",
-                profile=view.get("profile", "essentials"),
-                selection=view.get("selection"),
-            )
-        return result
-    if identifier == "magnetics.process":
-        contracts = _module("core.magnetics.contracts")
-        settings = dict(params.pop("settings", {}))
-        if (
-            "inversion_sensitivity_directory" in settings
-            and settings["inversion_sensitivity_directory"] is not None
-        ):
-            settings["inversion_sensitivity_directory"] = _resolve(
-                settings["inversion_sensitivity_directory"], operation.spec_path.parent
-            )
-        settings.setdefault("target_epsg", cfg.target_epsg)
-        common = {
-            "source_root": tuple(operation.paths("source_roots")),
-            "output_dir": output,
-            "project_name": cfg.project.name,
-            "data_prefix": cfg.data_prefix,
-            "target_epsg": cfg.target_epsg,
-            "boundary": _boundary(operation),
-            "dem_path": operation.path("dem", optional=True),
-            "run_id": ctx.run_id,
-            "converter_path": operation.path("converter", optional=True),
-        }
-        targets = operation.path("targets", optional=True)
-        if targets:
-            common["targets"] = import_module("geopandas").read_file(targets)
-        overrides = _ip_section_overrides(params, "ip_section_settings")
-        return function(
-            **common,
-            atlas_context=operation.magnetic_context(),
-            cache_root=cfg.cache_root / "magnetics",
-            settings=contracts.CampaignSettings(**settings),
-            ip_station_options=params.pop("ip_station_options", cfg.ip_survey.station_options()),
-            ip_section_settings=_module("core.ip.contracts").section_settings(
-                {**cfg.ip_survey.inversion_settings, **overrides}
-            ),
-            ip_delivery=operation.path("ip_delivery", optional=True),
-            drill_spec=operation.path("drill_spec", optional=True),
-            **params,
-        )
-    if identifier == "radiometrics.process":
-        settings = _module("core.radiometrics.contracts").RadiometricSettings(
-            **params.pop("settings", {})
-        )
-        if params:
-            raise ValueError(f"radiometrics.process takes only settings, not {sorted(params)}")
-        return function(
-            tuple(operation.paths("source_roots")),
-            output,
-            project_name=cfg.project.name,
-            data_prefix=cfg.data_prefix,
-            target_epsg=cfg.target_epsg,
-            boundary=_boundary(operation),
-            dem_path=operation.path("dem", optional=True),
-            run_id=ctx.run_id,
-            cache_root=cfg.cache_root / "radiometrics",
-            settings=settings,
-        )
-    if identifier == "ip.process":
-        previous = operation.path("previous_delivery", optional=True)
-        if previous is not None:
-            # Only numerical checkpoints cross runs; prior interpreted products retain
-            # their original source/parameter identity in the previous sealed delivery.
-            _clone(operation, previous / ".ip_cache", output / ".ip_cache")
-        settings = _module("core.ip.contracts")
-        declared = dict(cfg.ip_survey.inversion_settings)
-        # An explicit null still disables the sections or the volume. Both start from the
-        # declared common controls and may refine them.
-        section = (
-            None
-            if "section_settings" in params and params["section_settings"] is None
-            else {**declared, **_ip_section_overrides(params, "settings", "section_settings")}
-        )
-        params.pop("section_settings", None)
-        volume = params.pop("volume_settings", {})
-        volume = None if volume is None else {**declared, **volume}
-        if volume is not None and volume.get("sensitivity_directory") is not None:
-            volume["sensitivity_directory"] = _resolve(
-                volume["sensitivity_directory"], operation.spec_path.parent
-            )
-        result = function(
-            tuple(operation.paths("source_roots")),
-            output,
-            cfg=cfg,
-            register=register,
-            section_settings=settings.section_settings(section) if section is not None else None,
-            volume_settings=settings.Settings3D(**volume) if volume is not None else None,
-            **params,
-        )
-        _module("products.ip").write_delivery(
-            output,
-            prefix=cfg.data_prefix,
-            project_name=cfg.project.name,
-            epsg=cfg.target_epsg,
-            support=result.support,
-            sections=result.sections,
-            volume=result.volume,
-        )
-        module.write_run_inventory(
-            output,
-            cfg.data_prefix,
-            roots=tuple(operation.paths("source_roots")),
-            dem_path=result.dem_path,
-        )
-        return {
-            "fit_status": result.fit_status,
-            "terrain_source": str(result.dem_path)
-            if result.dem_path
-            else "surveyed station elevations, interpolated",
-        }
-    if identifier == "ip.report":
-        survey = _module("core.ip.survey")
-        workflow = _module("core.ip.workflow")
-        # A report rebuild renders saved numerical results; the numerical checkpoints stay with
-        # the delivery that produced them.
-        _clone(operation, operation.path("previous_delivery"), output, exclude=(".ip_cache",))
-        support = survey.load_ip_support(output, cfg.data_prefix)
-        if support is None:
-            raise ValueError("the previous IP delivery holds no located IP line support")
-        paths = function(
-            output,
-            prefix=cfg.data_prefix,
-            project_name=cfg.project.name,
-            epsg=cfg.target_epsg,
-            support=support,
-            sections=workflow.load_ip_inversion(output, cfg.data_prefix),
-            **params,
-        )
-        inventory = _module("core.ip.campaign").write_run_inventory(output, cfg.data_prefix)
-        return {
-            "outputs": paths,
-            "run_inventory": inventory,
-            "fit_status": cast(dict[str, Any], load_json(inventory)).get("fit_status", {}),
-            "qualification": "Rebuilt from saved numerical results without re-inversion; fit "
-            "status and depth support are those recorded by the original inversion.",
-        }
-    if identifier == "pxrf.process":
-        spec = module.load_spec(
-            operation.source_spec, input_root=operation.path("input_root", optional=True)
-        )
-        if params:
-            raise ValueError("pXRF scientific options belong in its typed native source_spec")
-        return _module("products.pxrf").write_delivery(function(spec), output)
-    if identifier == "drilling.calculate":
-        previous = operation.path("previous", optional=True)
-        if previous is not None:
-            # Only the geological ensemble crosses runs; every later stage is recomputed here
-            # from the declared sources, so the earlier run is an input, not a result.
-            _clone(operation, previous / "02_geology", output / "02_geology")
-            params.setdefault("reuse", ("geology",))
-        return function(operation.source_spec, output, **params)
-    if identifier == "interpretation.mineral-systems":
-        if params:
-            raise ValueError("mineral-system settings belong in the native source_spec")
-        return function(
-            operation.source_spec,
-            output,
-            satellite_run=operation.path("satellite_run", optional=True),
-            geology_run=operation.path("geology_run", optional=True),
-        )
-    if identifier == "magnetics.package":
-        if params:
-            raise ValueError("magnetics package settings belong in the native source_spec")
-        return function(operation.source_spec, operation.path("magnetics_run"), output)
-    if identifier == "drilling.package":
-        return function(
-            operation.source_spec,
-            operation.path("drill_run"),
-            output,
-            trenches=operation.path("trenches", optional=True),
-            trench_tables=operation.paths("trench_tables"),
-            compare_run=operation.path("compare_run", optional=True),
-            magnetics_run=operation.path("magnetics_run", optional=True),
-            terrain_run=operation.path("terrain_run", optional=True),
-            geology_run=operation.path("geology_run", optional=True),
-            **params,
-        )
-    if identifier == "ip.package":
-        if params:
-            raise ValueError("IP package settings belong in the native source_spec")
-        return function(operation.source_spec, output, ip_runs=operation.paths("ip_runs"))
-    if identifier == "drilling.database":
-        if params:
-            raise ValueError("drillhole database settings belong in the native source_spec")
-        return function(operation.source_spec, output, prefix=cfg.data_prefix)
-    if identifier == "drilling.database-package":
-        if params:
-            raise ValueError("drillhole package settings belong in the native source_spec")
-        return function(operation.source_spec, operation.path("database_run"), output)
-    if identifier in {"interpretation.geological-mapping", "interpretation.body-inventory"}:
-        return function(operation.source_spec, output, **params)
-    if identifier == "interpretation.geochemical-zonation":
-        if params:
-            raise ValueError("geochemical zonation options belong in its native source_spec")
-        return function(
-            operation.source_spec,
-            output,
-            data_prefix=cfg.data_prefix,
-            project_name=cfg.project.name,
-            run_id=ctx.run_id,
-        )
-    if identifier == "remote-sensing.review":
-        if params:
-            raise ValueError("remote-sensing.review takes its runs as inputs and no parameters")
-        sections = []
-        for key, heading, name in _REVIEW_SECTIONS:
-            run = operation.path(key, optional=True)
-            if run is None:
-                continue
-            # A sealed run keeps its files under phases/; staging copies are not deliverables.
-            folder = run / "phases" if (run / "phases").is_dir() else run
-            projects = sorted(folder.rglob(name))
-            if not projects:
-                raise ValueError(f"{key} {run.name} holds no {name}")
-            for project in projects:
-                label = heading if len(projects) == 1 else f"{heading} - {project.parent.name}"
-                sections.append((label, project))
-        if not sections:
-            raise ValueError(
-                "remote-sensing.review needs at least one of terrain_run, satellite_run, geology_run"
-            )
-        extent = None
-        if operation.path("boundary", optional=True) is not None:
-            extent = _module("products.qgis_project").QgzExtent(
-                *(float(value) for value in _boundary(operation).total_bounds)
-            )
-        review = function(
-            sections,
-            output / f"{cfg.data_prefix}_Satellite_Review.qgz",
-            title=f"{cfg.project.name} - terrain and satellite review",
-            epsg=cfg.target_epsg,
-            initial_extent=extent,
-        )
-        return {
-            **review,
-            "qualification": "Presentation project: layers reference the sealed terrain, satellite "
-            "and geological-mapping runs and keep their own styling and qualifications; nothing "
-            "was recomputed. Satellite layers are review context; a mineral-system map enters a "
-            "drill calculation only as its tested satellite source.",
-            "limitations": [
-                f"No {key} was supplied."
-                for key, _, _ in _REVIEW_SECTIONS
-                if key not in operation.inputs
-            ],
-        }
-    if identifier == "drilling.depth":
-        return function(
-            operation.path("scene_path"),
-            operation.path("dem"),
-            output,
-            **{
-                key: operation.path(key, optional=True)
-                for key in ("model_profile", "intersections")
-            },
-            **params,
-        )
-    if identifier == "drilling.core-photos":
-        return function(
-            operation.path("photo_root"),
-            output,
-            annotations=operation.path("annotations", optional=True),
-            source_manifest=operation.path("source_manifest", optional=True),
-            **params,
-        )
-    if identifier == "drilling.log-scene":
-        return function(
-            operation.path("scene_path"),
-            output / "Drill_Logs.html",
-            specification=operation.source_spec,
-            core_photos=operation.paths("core_photos") or None,
-            **params,
-        )
-    if identifier == "interpretation.fractionation":
-        return function(
-            operation.path("lab_root"),
-            output,
-            data_prefix=cfg.data_prefix,
-            samples=operation.path("samples", optional=True),
-            **params,
-        )
-    if identifier == "interpretation.sample-elements":
-        return function(
-            operation.path("lab_root"),
-            output,
-            data_prefix=cfg.data_prefix,
-            target_epsg=cfg.target_epsg,
-            location_sources=operation.paths("location_sources"),
-            **params,
-        )
-    if identifier == "spatial.georeference-record":
-        settings = cast(_GeoreferenceRecording, operation.settings)
-        source, derivative = operation.path("source"), operation.path("derivative")
-        record = function(
-            processing_run_id=ctx.run_id,
-            source_run_id=settings.source_run_id,
-            source_root=source.parent,
-            source_path=source,
-            derivative_root=derivative.parent,
-            derivative_path=derivative,
-            proposed_source_crs=settings.proposed_source_crs,
-            source_crs_evidence=settings.source_crs_evidence,
-            target_epsg=cfg.target_epsg,
-            transformation=settings.transformation,
-            resampling=settings.resampling,
-            gcps=tuple(
-                module.GcpMeasurement(
-                    **point.model_dump(),
-                    residual_metres=math.hypot(point.residual_x_metres, point.residual_y_metres),
-                )
-                for point in settings.gcps
-            ),
-            spatial_distribution_findings=settings.spatial_distribution_findings,
-            limitations=settings.limitations,
-            recorded_by=settings.actor,
-        )
-        path = module.write_georeference_record(
-            record, output / f"{settings.source_id}_Georeference_Record.json"
-        )
-        return {
-            "source_id": settings.source_id,
-            "record": path.name,
-            "record_id": record.record_id,
-            "status": record.status.value,
-            "residual_summary": record.residual_summary,
-            "recorded_by": record.recorded_by,
-            "qualification": "Measured ground-control residuals; the record implies no "
-            "acceptance or review of the georeferenced map.",
-            "limitations": list(record.limitations),
-        }
-    raise ValueError(f"operation adapter is missing: {identifier}")

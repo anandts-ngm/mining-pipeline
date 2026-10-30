@@ -1,0 +1,46 @@
+"""``drilling.database-package``: a drillhole database run drawn as A4 sheets."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from mining_pipeline.engine.workflows.operation_support import (
+    ScientificOperation,
+    native_path,
+    refuse_parameters,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from mining_pipeline.engine.workflows.operations import OperationPhase
+    from mining_pipeline.phases.base import RunContext
+
+
+def _run(operation: OperationPhase, ctx: RunContext, output: Path):
+    from mining_pipeline.engine.workflows import drill_database_package
+
+    refuse_parameters(operation, "drillhole package settings belong in the native source_spec")
+    return drill_database_package.execute(
+        native_path(operation), operation.path("database_run"), output
+    )
+
+
+def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):
+    from mining_pipeline.engine.workflows import drill_database_package
+
+    return drill_database_package.source_paths(spec, base)
+
+
+OPERATION = ScientificOperation(
+    id="drilling.database-package",
+    phase_id="11",
+    run=_run,
+    input_keys=("database_run",),
+    native_spec=True,
+    native_keys=frozenset(
+        {"project", "epsg", "terrain", "boundary", "areas", "elements", "plan_margin_m"}
+    ),
+    native_sources=_sources,
+    required_outputs=("package/*_Drillhole_Package.pdf", "package/*_Drillhole_Package_Facts.json"),
+)

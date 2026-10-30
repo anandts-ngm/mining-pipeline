@@ -1,0 +1,64 @@
+"""``interpretation.mineral-systems``: where declared mineral systems' assemblages show."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from mining_pipeline.engine.workflows.operation_support import (
+    ScientificOperation,
+    native_path,
+    refuse_parameters,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from mining_pipeline.engine.workflows.operations import OperationPhase
+    from mining_pipeline.phases.base import RunContext
+
+
+def _run(operation: OperationPhase, ctx: RunContext, output: Path):
+    from mining_pipeline.engine.workflows import mineral_systems
+
+    refuse_parameters(operation, "mineral-system settings belong in the native source_spec")
+    return mineral_systems.execute(
+        native_path(operation),
+        output,
+        satellite_run=operation.path("satellite_run", optional=True),
+        geology_run=operation.path("geology_run", optional=True),
+    )
+
+
+def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):
+    from mining_pipeline.engine.workflows import mineral_systems
+
+    return mineral_systems.source_paths(spec, base)
+
+
+OPERATION = ScientificOperation(
+    id="interpretation.mineral-systems",
+    phase_id="02",
+    run=_run,
+    input_keys=("satellite_run", "geology_run"),
+    native_spec=True,
+    native_keys=frozenset(
+        {
+            "project",
+            "epsg",
+            "boundary",
+            "library",
+            "systems",
+            "resolution_m",
+            "percentile",
+            "minimum_polygon_area_m2",
+            "vegetation_ndvi",
+            "minimum_valid_pixels",
+            "structures",
+            "silica_trend",
+            "terrain",
+            "detail_areas",
+        }
+    ),
+    native_sources=_sources,
+    required_outputs=("Mineral_Systems.json", "package/*_Mineral_Systems.pdf"),
+)

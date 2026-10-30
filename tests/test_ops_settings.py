@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from mining_pipeline.engine.workflows import operations
+from mining_pipeline.engine.phase_registry import operation_spec
 from mining_pipeline.engine.workflows.operations import resolve_operation
 from mining_pipeline.phases.base import RunContext
 
@@ -40,7 +40,7 @@ def test_native_specifications_reject_keys_no_consumer_reads(project, identifier
 def test_terrain_native_controls_match_the_executed_domain_contract():
     from mining_pipeline.core.terrain.processing import TerrainProcessing
 
-    assert operations._NATIVE_SPEC_KEYS["terrain.process"] == set(TerrainProcessing.model_fields)
+    assert operation_spec("terrain.process").native_keys == set(TerrainProcessing.model_fields)
 
 
 def test_terrain_worker_count_is_validated_before_inputs_are_read(project):

@@ -15,8 +15,8 @@ from mining_pipeline.core.drilling.hole_evidence import method_precedence
 from mining_pipeline.core.geostatistics import Anisotropy
 from mining_pipeline.core.interpretation.evidence_sources import magnetic_hypothesis_prior
 from mining_pipeline.core.interpretation.geophysical_members import MEMBER_DOI_CHOICES
+from mining_pipeline.engine.phase_registry import operation_spec
 from mining_pipeline.engine.workflows.drill_targeting import _with_overrides, variant_rebuilds
-from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS
 
 SPECS = sorted((Path(__file__).resolve().parents[1] / "config" / "drilling").glob("*.json"))
 
@@ -24,7 +24,7 @@ SPECS = sorted((Path(__file__).resolve().parents[1] / "config" / "drilling").glo
 @pytest.mark.parametrize("path", SPECS, ids=[path.stem for path in SPECS])
 def test_a_drill_specification_is_consistent(path):
     spec = json.loads(path.read_text(encoding="utf-8"))
-    assert set(spec) <= _NATIVE_SPEC_KEYS["drilling.calculate"]
+    assert set(spec) <= (operation_spec("drilling.calculate").native_keys or frozenset())
     TrajectorySearch(**{k: v for k, v in spec["designs"]["search"].items() if k != "basis"})
     window = spec["grid"]["extent"].get("window")
     if window:

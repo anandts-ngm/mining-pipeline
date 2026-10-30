@@ -22,6 +22,7 @@ from mining_pipeline.core.remote_sensing import (
     thermal,
 )
 from mining_pipeline.engine.input_snapshot import InputStatus
+from mining_pipeline.engine.phase_registry import operation_spec
 from mining_pipeline.engine.workflows import geological_mapping, operations
 from tests.helpers.rasters import write_raster
 
@@ -163,7 +164,7 @@ def _spec(out: Path, name: str) -> dict:
 def test_written_specifications_pass_the_operation_and_adapter_readers(built):
     summary, out, _folder, _bounds = built
     satellite = _spec(out, download_specs.SATELLITE_SPEC)
-    assert set(satellite) <= operations._NATIVE_SPEC_KEYS["remote-sensing.process"]
+    assert set(satellite) <= (operation_spec("remote-sensing.process").native_keys or frozenset())
     assert _spec(out, download_specs.SATELLITE_OPERATION) == {"source_spec": "satellite.json"}
     assert (satellite["project"], satellite["epsg"], satellite["profile"]) == (
         "Test licence",
@@ -298,7 +299,9 @@ def test_ecostress_grid_comes_from_the_files_own_structural_metadata(tmp_path):
 def test_aster_l1b_goes_to_the_geological_mapping_specification(built):
     summary, out, _folder, _bounds = built
     geology = _spec(out, download_specs.GEOLOGY_SPEC)
-    assert set(geology) <= operations._NATIVE_SPEC_KEYS["interpretation.geological-mapping"]
+    assert set(geology) <= (
+        operation_spec("interpretation.geological-mapping").native_keys or frozenset()
+    )
     assert _spec(out, download_specs.GEOLOGY_OPERATION) == {"source_spec": "aster_geology.json"}
     reference = json.loads((REFERENCE / "nergui_undur_aster_geology.json").read_text())
     for key in ("spectral_percentile", "minimum_polygon_area_m2", "output_profile"):

@@ -556,8 +556,8 @@ def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_recor
     field_files, monkeypatch
 ):
     from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.engine.phase_registry import operation_spec
     from mining_pipeline.engine.workflows import drill_database, drill_database_package
-    from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS
     from mining_pipeline.products.drill_database_package import PackageSpec, read_run
 
     root, _ = field_files
@@ -577,7 +577,7 @@ def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_recor
     assert [page["sheet"] for page in facts["pages"]] == ["Summary", "Plan", "Log_H1", "Core_pXRF"]
     assert all((root / "drawn" / "package" / page["file"]).is_file() for page in facts["pages"])
     assert (root / "drawn" / "package" / "Test_Drillhole_Package.pdf").stat().st_size > 0
-    assert _NATIVE_SPEC_KEYS["drilling.database-package"] == set(PackageSpec.model_fields)
+    assert operation_spec("drilling.database-package").native_keys == set(PackageSpec.model_fields)
     with pytest.raises(ValueError, match="not a drilling.database run"):
         read_run(root)
 
@@ -595,13 +595,13 @@ def test_a_collar_without_z_beyond_the_terrain_names_the_hole(field_files, monke
 
 
 def test_the_database_binds_every_file_its_specification_names(field_files):
+    from mining_pipeline.engine.phase_registry import operation_spec
     from mining_pipeline.engine.workflows.drill_database import source_paths
-    from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS
 
     root, _ = field_files
     spec_path = _database_spec(root)
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    assert set(spec) <= _NATIVE_SPEC_KEYS["drilling.database"]
+    assert set(spec) <= (operation_spec("drilling.database").native_keys or frozenset())
     names = {path.name for path in source_paths(spec, root)}
     assert {"collars.xlsx", "log.xlsx", "vanta.xlsx", "vanta_copy.csv", "bruker.xlsx"} <= names
     assert "terrain.tif" in names

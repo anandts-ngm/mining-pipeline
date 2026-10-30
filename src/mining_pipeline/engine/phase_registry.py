@@ -8,6 +8,8 @@ from enum import StrEnum
 from importlib import import_module
 from typing import TYPE_CHECKING
 
+from mining_pipeline.engine.workflows.operation_support import ScientificOperation
+
 if TYPE_CHECKING:
     from mining_pipeline.phases.base import Phase
 
@@ -211,246 +213,52 @@ def build_registry(phase_ids: Collection[str] | None = None) -> list[Phase]:
     return [spec.instantiate() for spec in PHASE_SPECS if spec.id in wanted]
 
 
-@dataclass(frozen=True, slots=True)
-class ScientificOperation:
-    """A scientific execution that uses the same sealed lifecycle as its owning phase."""
+#: The registered scientific operations, in the order they are listed. Each is declared in its
+#: own adapter module, ``engine/workflows/adapters/<id>.py`` with the id's dots and hyphens as
+#: underscores. The modules are imported by name so that one operation's code identity does not
+#: take in every other operation's adapter.
+OPERATION_IDS: tuple[str, ...] = (
+    "remote-sensing.process",
+    "terrain.process",
+    "spatial.georeference-record",
+    "magnetics.process",
+    "ip.process",
+    "radiometrics.process",
+    "ip.report",
+    "ip.package",
+    "pxrf.process",
+    "drilling.calculate",
+    "drilling.package",
+    "drilling.database",
+    "drilling.database-package",
+    "magnetics.package",
+    "interpretation.body-inventory",
+    "drilling.depth",
+    "drilling.core-photos",
+    "drilling.log-scene",
+    "interpretation.fractionation",
+    "interpretation.geochemical-zonation",
+    "interpretation.sample-elements",
+    "interpretation.geological-mapping",
+    "interpretation.mineral-systems",
+    "remote-sensing.review",
+)
 
-    id: str
-    phase_id: str
-    module: str
-    function: str
-    input_keys: tuple[str, ...]
-    native_spec: bool = False
-    #: Glob patterns, relative to the operation's scientific output folder, that must match at
-    #: least one file the operation itself wrote. A copied input never satisfies them.
-    required_outputs: tuple[str, ...] = ()
 
-    @property
-    def name(self) -> str:
-        return self.id.replace(".", ": ").replace("-", " ")
+def adapter_module(operation_id: str) -> str:
+    name = operation_id.replace(".", "_").replace("-", "_")
+    return f"mining_pipeline.engine.workflows.adapters.{name}"
 
 
-SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = (
-    ScientificOperation(
-        "remote-sensing.process",
-        "02",
-        "core.remote_sensing.processing",
-        "process",
-        (),
-        native_spec=True,
-        required_outputs=("Satellite_Evidence.json",),
-    ),
-    ScientificOperation(
-        "terrain.process",
-        "02",
-        "core.terrain.processing",
-        "process",
-        (),
-        native_spec=True,
-        required_outputs=("Terrain_Processing.json",),
-    ),
-    ScientificOperation(
-        "spatial.georeference-record",
-        "01",
-        "core.spatial.georeference",
-        "create_georeference_record",
-        ("source", "derivative"),
-        required_outputs=("*_Georeference_Record.json",),
-    ),
-    ScientificOperation(
-        "magnetics.process",
-        "11",
-        "engine.workflows.magnetics",
-        "process_campaign",
-        (
-            "source_roots",
-            "boundary",
-            "dem",
-            "converter",
-            "targets",
-            "ip_delivery",
-            "drill_spec",
-        ),
-    ),
-    ScientificOperation(
-        "ip.process", "11", "core.ip.campaign", "process", ("source_roots", "previous_delivery")
-    ),
-    ScientificOperation(
-        "radiometrics.process",
-        "11",
-        "engine.workflows.radiometrics",
-        "process_campaign",
-        ("source_roots", "boundary", "dem"),
-        required_outputs=("*_Phase11_Radiometric_Ingest.json",),
-    ),
-    ScientificOperation(
-        "ip.report",
-        "11",
-        "products.ip",
-        "write_delivery",
-        ("previous_delivery",),
-        required_outputs=("*_IP_Run.json",),
-    ),
-    ScientificOperation(
-        "ip.package",
-        "11",
-        "engine.workflows.ip_package",
-        "execute",
-        ("ip_runs",),
-        True,
-        required_outputs=("package/*_IP_Package.pdf", "IP_Package_Facts.json"),
-    ),
-    ScientificOperation(
-        "pxrf.process",
-        "06",
-        "core.geochemistry.pxrf_campaign",
-        "process_campaign",
-        ("input_root",),
-        True,
-        required_outputs=("pXRF_Field_Screening_Register.xlsx",),
-    ),
-    ScientificOperation(
-        "drilling.calculate",
-        "11",
-        "engine.workflows.drill_targeting",
-        "execute",
-        ("previous",),
-        True,
-        required_outputs=("Targeting_Run.json",),
-    ),
-    ScientificOperation(
-        "drilling.package",
-        "11",
-        "engine.workflows.drill_package",
-        "execute",
-        (
-            "drill_run",
-            "compare_run",
-            "trenches",
-            "trench_tables",
-            "magnetics_run",
-            "terrain_run",
-            "geology_run",
-        ),
-        True,
-        required_outputs=("*_Drill_Design_Package.pdf", "*_Package_Facts.json"),
-    ),
-    ScientificOperation(
-        "drilling.database",
-        "11",
-        "engine.workflows.drill_database",
-        "execute",
-        (),
-        True,
-        required_outputs=(
-            "*_Drillhole_Database.gpkg",
-            "Drillhole_Database.json",
-            "Drill_Log_Specification.json",
-            "csv/Collars.csv",
-        ),
-    ),
-    ScientificOperation(
-        "drilling.database-package",
-        "11",
-        "engine.workflows.drill_database_package",
-        "execute",
-        ("database_run",),
-        True,
-        required_outputs=(
-            "package/*_Drillhole_Package.pdf",
-            "package/*_Drillhole_Package_Facts.json",
-        ),
-    ),
-    ScientificOperation(
-        "magnetics.package",
-        "11",
-        "engine.workflows.magnetics_package",
-        "execute",
-        ("magnetics_run",),
-        True,
-        required_outputs=(
-            "package/*_Magnetics_Package.pdf",
-            "package/*_Magnetics_Package_Facts.json",
-        ),
-    ),
-    ScientificOperation(
-        "interpretation.body-inventory",
-        "11",
-        "engine.workflows.body_inventory",
-        "execute",
-        (),
-        True,
-        required_outputs=("Body_Inventory.json", "Body_Inventory.csv", "Body_Inventory.gpkg"),
-    ),
-    ScientificOperation(
-        "drilling.depth",
-        "11",
-        "engine.workflows.drill_depth",
-        "execute",
-        ("scene_path", "dem", "model_profile", "intersections"),
-    ),
-    ScientificOperation(
-        "drilling.core-photos",
-        "11",
-        "engine.workflows.core_logging",
-        "execute",
-        ("photo_root", "annotations", "source_manifest"),
-    ),
-    ScientificOperation(
-        "drilling.log-scene",
-        "11",
-        "engine.workflows.drill_logs",
-        "execute",
-        ("scene_path", "core_photos"),
-    ),
-    ScientificOperation(
-        "interpretation.fractionation",
-        "07",
-        "core.interpretation.fractionation",
-        "write_fractionation_screen",
-        ("lab_root", "samples"),
-    ),
-    ScientificOperation(
-        "interpretation.geochemical-zonation",
-        "07",
-        "engine.workflows.geochemical_zonation",
-        "execute",
-        (),
-        True,
-        required_outputs=("*_Geochemical_Zonation_Summary.json", "*_Geochemical_Zonation.gpkg"),
-    ),
-    ScientificOperation(
-        "interpretation.sample-elements",
-        "07",
-        "core.interpretation.sample_elements",
-        "write_element_points",
-        ("lab_root", "location_sources"),
-    ),
-    ScientificOperation(
-        "interpretation.geological-mapping",
-        "02",
-        "engine.workflows.geological_mapping",
-        "execute",
-        (),
-        True,
-    ),
-    ScientificOperation(
-        "interpretation.mineral-systems",
-        "02",
-        "engine.workflows.mineral_systems",
-        "execute",
-        ("satellite_run", "geology_run"),
-        True,
-        required_outputs=("Mineral_Systems.json", "package/*_Mineral_Systems.pdf"),
-    ),
-    ScientificOperation(
-        "remote-sensing.review",
-        "02",
-        "products.qgis_profile",
-        "merge_projects",
-        ("terrain_run", "satellite_run", "geology_run", "boundary"),
-        required_outputs=("*_Satellite_Review.qgz",),
-    ),
+def _declared(operation_id: str) -> ScientificOperation:
+    operation = import_module(adapter_module(operation_id)).OPERATION
+    if operation.id != operation_id:
+        raise RuntimeError(f"{adapter_module(operation_id)} declares {operation.id}")
+    return operation
+
+
+SCIENTIFIC_OPERATIONS: tuple[ScientificOperation, ...] = tuple(
+    _declared(operation_id) for operation_id in OPERATION_IDS
 )
 
 

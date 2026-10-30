@@ -1,0 +1,44 @@
+"""``interpretation.geological-mapping``: ASTER geological mapping of declared scenes."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from mining_pipeline.engine.workflows.operation_support import (
+    ScientificOperation,
+    native_path,
+    parameters,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from mining_pipeline.engine.workflows.operations import OperationPhase
+    from mining_pipeline.phases.base import RunContext
+
+
+def _run(operation: OperationPhase, ctx: RunContext, output: Path):
+    from mining_pipeline.engine.workflows import geological_mapping
+
+    return geological_mapping.execute(native_path(operation), output, **parameters(operation))
+
+
+OPERATION = ScientificOperation(
+    id="interpretation.geological-mapping",
+    phase_id="02",
+    run=_run,
+    native_spec=True,
+    native_keys=frozenset(
+        {
+            "analysis_boundary",
+            "boundary",
+            "epsg",
+            "geological_mapping",
+            "minimum_polygon_area_m2",
+            "output_profile",
+            "project",
+            "scenes",
+            "spectral_percentile",
+        }
+    ),
+)

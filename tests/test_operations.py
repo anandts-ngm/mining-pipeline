@@ -1,7 +1,6 @@
 """Standalone scientific operations share sealed inputs and phase execution semantics."""
 
 import json
-from importlib import import_module
 
 import numpy as np
 import pandas as pd
@@ -11,7 +10,11 @@ from pydantic import ValidationError
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.core.qaqc import Decision
-from mining_pipeline.engine.phase_registry import SCIENTIFIC_OPERATIONS, phase_spec
+from mining_pipeline.engine.phase_registry import (
+    SCIENTIFIC_OPERATIONS,
+    adapter_module,
+    phase_spec,
+)
 from mining_pipeline.engine.workflows.operations import resolve_operation
 from mining_pipeline.phases.base import RunContext
 from mining_pipeline.products.scene_assets import write_scene_document
@@ -37,11 +40,34 @@ def _context(cfg, register, operation, *, dry_run=False):
 
 
 @pytest.mark.parametrize("specification", SCIENTIFIC_OPERATIONS, ids=lambda item: item.id)
-def test_registered_scientific_entrypoints_exist(specification):
+def test_each_operation_is_declared_in_the_adapter_named_for_it(specification):
     assert phase_spec(specification.phase_id).id == specification.phase_id
     assert len(specification.input_keys) == len(set(specification.input_keys))
-    module = import_module("mining_pipeline." + specification.module)
-    assert callable(getattr(module, specification.function))
+    # The adapter module seeds the operation's code identity, so it must be the one named for it.
+    assert specification.module == adapter_module(specification.id)
+    assert callable(specification.run)
+    assert specification.native_keys is None or specification.native_spec
+    assert {key for key, _ in specification.unbound_children} <= set(specification.input_keys)
+
+
+def test_an_operations_code_identity_covers_the_code_its_adapter_calls():
+    """No hand-kept list of modules: the adapter's own imports give the identity's closure."""
+
+    from mining_pipeline.core.datasets.code_identity import static_dependency_records
+    from mining_pipeline.engine.phase_registry import operation_spec
+
+    def covered(operation_id):
+        seeds = ["mining_pipeline.engine.workflows.operations", operation_spec(operation_id).module]
+        return {record.module for record in static_dependency_records(seeds)}
+
+    assert {
+        "mining_pipeline.products.drill_package_structure",
+        "mining_pipeline.core.drilling.structure_map",
+    } <= covered("drilling.package")
+    assert "mining_pipeline.core.magnetics.processing" in covered("magnetics.process")
+    assert "mining_pipeline.core.radiometrics.fsa_operator" in covered("radiometrics.process")
+    assert "mining_pipeline.products.terrain" in covered("terrain.process")
+    assert "mining_pipeline.engine.workflows.magnetics" not in covered("drilling.package")
 
 
 def test_operation_invocation_rejects_ignored_inputs_and_fields(project):
@@ -418,10 +444,10 @@ def test_a_magnetics_package_binds_its_run_and_refuses_unread_settings(project, 
 
 
 def test_the_magnetics_package_settings_are_the_keys_the_operation_accepts():
-    from mining_pipeline.engine.workflows.operations import _NATIVE_SPEC_KEYS
+    from mining_pipeline.engine.phase_registry import operation_spec
     from mining_pipeline.products.magnetics_package import PackageSpec
 
-    assert _NATIVE_SPEC_KEYS["magnetics.package"] == set(PackageSpec.model_fields)
+    assert operation_spec("magnetics.package").native_keys == set(PackageSpec.model_fields)
 
 
 def test_design_facts_preserve_qualified_rows_and_explicit_omissions(project, monkeypatch):
