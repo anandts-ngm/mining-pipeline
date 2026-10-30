@@ -1762,8 +1762,11 @@ def design_expectations(S: PackageScene, d: dict) -> None:
     if volume:
         r = volume["row"]
         sources = ", ".join(volume["sources"]) or "-"
+        # A declared hole is scored against the region its specification names, which need not be
+        # the ground it was sited for.
+        verb = "Scored against" if S.settings.declared else "Test"
         d["purpose"] = (
-            f"Test target volume {vname}: centred E {r['centroid_easting']:.0f} N "
+            f"{verb} target volume {vname}: centred E {r['centroid_easting']:.0f} N "
             f"{r['centroid_northing']:.0f} RL {r['centroid_elevation_m']:.0f} ({volume['depth']:.0f} m "
             f"below ground), {len(volume['cells'])} cells of {S.grid.cell:.0f} m ({r['volume_m3']:,.0f} "
             f"m3), mean persistence {r['persistence_mean']:.2f} (up to {r['persistence_max']:.2f}); "

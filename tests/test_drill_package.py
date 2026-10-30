@@ -387,6 +387,14 @@ def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(t
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     labels = {d["run_hole_id"]: d["label"] for d in scene.designs}
     assert labels["V-2"] == "V-2 (the suggested hole)" and labels["V-1"] != labels["V-2"]
+    # A declared hole is scored against its region, not said to be sited on it, and a hole that
+    # never meets its target shows dashes, not nan, in its interval table.
+    from mining_pipeline.products.drill_package import design_lines
+
+    missed = dict(scene.designs[0], entry=[np.nan] * 3, exit=[np.nan] * 3, target_m=[0.0] * 3)
+    text = "\n".join(design_lines(scene, missed))
+    assert "Scored against target volume" in text and "Test target volume" not in text
+    assert "nan" not in text and "entry, along the hole (m)           -" in text
     with pytest.raises(ValueError, match="labels name no drawn hole"):
         execute(
             spec,

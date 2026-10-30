@@ -831,6 +831,12 @@ def _wrap(text: str, indent: str = "  ") -> list[str]:
     return textwrap.wrap(text, 150, initial_indent=indent, subsequent_indent=indent + "  ")
 
 
+def _cells(values) -> str:
+    """Quantiles in fixed columns, '-' where the hole never meets the target."""
+
+    return "  ".join(f"{v:7.1f}" if np.isfinite(v) else f"{'-':>7}" for v in values)
+
+
 def design_lines(S: PackageScene, d: dict) -> list[str]:
     e, n, z = d["collar"]
     row, dip = d["row"], d["dip"]
@@ -849,11 +855,11 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
         f"rig {row.get('rig', '')}   terrain slope {num(row.get('terrain_slope_deg')):.1f} deg",
         "",
         "PREDICTED TARGET INTERVAL           p10      p50      p90",
-        f"  entry, along the hole (m)     {entry[0]:7.1f}  {entry[1]:7.1f}  {entry[2]:7.1f}",
-        f"  entry, vertical (m)           {vertical(entry[0], dip):7.1f}  {vertical(entry[1], dip):7.1f}  {vertical(entry[2], dip):7.1f}",
-        f"  exit, along the hole (m)      {exit_[0]:7.1f}  {exit_[1]:7.1f}  {exit_[2]:7.1f}",
-        f"  exit, vertical (m)            {vertical(exit_[0], dip):7.1f}  {vertical(exit_[1], dip):7.1f}  {vertical(exit_[2], dip):7.1f}",
-        f"  metres in the target          {metres[0]:7.1f}  {metres[1]:7.1f}  {metres[2]:7.1f}",
+        f"  entry, along the hole (m)     {_cells(entry)}",
+        f"  entry, vertical (m)           {_cells([vertical(v, dip) for v in entry])}",
+        f"  exit, along the hole (m)      {_cells(exit_)}",
+        f"  exit, vertical (m)            {_cells([vertical(v, dip) for v in exit_])}",
+        f"  metres in the target          {_cells(metres)}",
         f"  hit fraction {num(row.get('hit_fraction')):.3f}; expected {num(row.get('expected_target_m')):.1f} m in the target; "
         f"information gain {num(row.get('information_gain_nats')):.2f} nats",
     ]
@@ -866,7 +872,11 @@ def design_lines(S: PackageScene, d: dict) -> list[str]:
                 if np.isfinite(num(row.get("deviated_true_width_m_p50")))
                 else ""
             )
-            + f"; toe spread p90 {num(row.get('toe_lateral_spread_p90_m')):.1f} m"
+            + (
+                f"; toe spread p90 {num(row['toe_lateral_spread_p90_m']):.1f} m"
+                if np.isfinite(num(row.get("toe_lateral_spread_p90_m")))
+                else ""
+            )
         )
     out += ["", "WHAT IT SHOULD CUT"]
     for line in d["expect"]:
