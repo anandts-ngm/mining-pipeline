@@ -192,15 +192,6 @@ KNOWN_CYCLES = {
     frozenset({"engine.storage.run_manifest", "engine.storage.run_storage"}): (
         "run_storage loads the manifest of a run it resolves"
     ),
-    frozenset({"core.magnetics.measurements", "core.magnetics.processing"}): (
-        "measurements borrows processing's private observation frame and raster sampler"
-    ),
-    frozenset({"core.magnetics.acquisition", "core.magnetics.points"}): (
-        "points borrows acquisition's hashing and field-column helpers"
-    ),
-    frozenset({"core.magnetics.numerical_inversion", "core.magnetics.response_validation"}): (
-        "response_validation borrows numerical_inversion's private _off_node_planes"
-    ),
     frozenset({"core.ip.ensemble", "core.ip.inversion"}): (
         "the ensemble re-solves through inversion, which hands its ensembles back to it"
     ),

@@ -105,8 +105,6 @@ def predict_response(
     from simpeg import maps
     from simpeg.potential_fields import magnetics
 
-    from mining_pipeline.core.magnetics.numerical_inversion import _off_node_planes
-
     if isinstance(batch_size, bool) or not isinstance(batch_size, Integral) or batch_size < 1:
         raise MagneticCampaignError("response batch size must be a positive integer")
     positions = np.asarray(locations, dtype=float)
@@ -139,7 +137,7 @@ def predict_response(
     if cell_size_m is not None:
         if not np.isfinite(cell_size_m) or cell_size_m <= 0:
             raise MagneticCampaignError("receiver node-plane cell size must be positive and finite")
-        positions = _off_node_planes(positions, mesh, cell_size_m)
+        positions = off_node_planes(positions, mesh, cell_size_m)
     output = np.empty((len(positions), len(components)), dtype=float)
     from types import SimpleNamespace
 
@@ -299,9 +297,7 @@ def validate_original_response(
         )
     )
     if cell_size_m is not None:
-        from mining_pipeline.core.magnetics.numerical_inversion import _off_node_planes
-
-        locations = _off_node_planes(locations, mesh, cell_size_m)
+        locations = off_node_planes(locations, mesh, cell_size_m)
     components = ("tmi", "bx", "by", "bz") if include_total_field_diagnostic else ("tmi",)
     predictions = predict_response(
         mesh,
@@ -479,3 +475,23 @@ def write_response_validation(result, prefix: Path, *, model_path: Path, prepare
     }
     atomic_bytes(paths[2], (json.dumps(summary, indent=2, allow_nan=False) + "\n").encode())
     return paths, summary
+
+
+def off_node_planes(locations, mesh, cell: float):
+    """Receivers nudged off the mesh's node planes, where the prism kernel is undefined.
+
+    The analytic response of a prism has a logarithm of the distance to each corner, and a
+    receiver that sits exactly on a corner makes it log(0): the forward response is NaN and the
+    inversion cannot start. Flown readings never land there, but a walked block on flat ground
+    has every sensor at the same height and the bin centres on a 25 m lattice, so its receivers
+    sit on the mesh nodes by construction. Each coordinate on a node plane moves by a
+    thousandth of a cell (2.5 cm at 25 m), far below any positioning accuracy.
+    """
+
+    nudged = np.array(locations, dtype=float, copy=True)
+    step = max(cell * 1e-3, 1e-3)
+    for axis in range(3):
+        planes = np.unique(np.round(mesh.nodes[:, axis], 6))
+        on_plane = np.isin(np.round(nudged[:, axis], 6), planes)
+        nudged[on_plane, axis] += step
+    return nudged

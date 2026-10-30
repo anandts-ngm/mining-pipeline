@@ -16,6 +16,7 @@ from mining_pipeline.core.magnetics.contracts import (
     ExportSet,
     MagneticCampaignError,
 )
+from mining_pipeline.core.magnetics.measurements import sample_raster
 from mining_pipeline.core.magnetics.processing import (
     LineDetectionSettings,
     _at_fix_times,
@@ -23,7 +24,6 @@ from mining_pipeline.core.magnetics.processing import (
     _detect_production_lines,
     _fourth_difference_noise,
     _production_observations,
-    _sample_raster,
     _survey_axis,
     _true_groups,
 )
@@ -154,7 +154,7 @@ def prepare_survey(
         lines["geometry"] = lines.geometry.intersection(boundary_union)
     lines = lines[~lines.geometry.is_empty].copy()
     if dem_path is not None and dem_path.is_file():
-        observations["terrain_raw_m"] = _sample_raster(dem_path, observations)
+        observations["terrain_raw_m"] = sample_raster(dem_path, observations)
         observations["terrain_vertical_offset_m"] = float(settings.dem_vertical_offset_m or 0.0)
         observations["terrain_m"] = (
             observations["terrain_raw_m"] + observations["terrain_vertical_offset_m"]

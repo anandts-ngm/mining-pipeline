@@ -87,10 +87,10 @@ def dataset_files(path):
 
 
 def fingerprint(path):
-    from mining_pipeline.core.magnetics.acquisition import sha256
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
 
     records = [
-        {"name": p.name, "bytes": p.stat().st_size, "sha256": sha256(p)}
+        {"name": p.name, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
         for p in dataset_files(path)
     ]
     import hashlib
@@ -99,7 +99,7 @@ def fingerprint(path):
 
 
 def read_points(path):
-    from mining_pipeline.core.magnetics.acquisition import measured_field_columns
+    from mining_pipeline.core.magnetics.field_columns import measured_field_columns
 
     frames = []
     for layer in survey_layers(path):

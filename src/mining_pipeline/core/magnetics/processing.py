@@ -444,7 +444,11 @@ def _production_observations(
     import geopandas as gpd
     import pandas as pd
 
-    from mining_pipeline.core.magnetics.measurements import usable_readings
+    from mining_pipeline.core.magnetics.measurements import (
+        OBSERVATION_COLUMNS,
+        observation_frame,
+        usable_readings,
+    )
     from mining_pipeline.core.magnetics.navigation import interpolate_navigation_speed
 
     frames = {name: interpolate_navigation_speed(frame) for name, frame in frames.items()}
@@ -479,11 +483,11 @@ def _production_observations(
         selected.append(part)
     if not selected:
         return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            columns=[*_OBSERVATION_COLUMNS, "geometry"],
+            columns=[*OBSERVATION_COLUMNS, "geometry"],
             geometry="geometry",
             crs=f"EPSG:{target_epsg}",
         )
-    return _observation_frame(pd.concat(selected, ignore_index=True), target_epsg)
+    return observation_frame(pd.concat(selected, ignore_index=True), target_epsg)
 
 
 def _at_fix_times(gps, column: str, timestamps) -> np.ndarray:
@@ -493,91 +497,6 @@ def _at_fix_times(gps, column: str, timestamps) -> np.ndarray:
         fixes["timestamp"].astype("int64").to_numpy(dtype=float),
         fixes[column].to_numpy(dtype=float),
     )
-
-
-_OBSERVATION_COLUMNS = [
-    "line_id",
-    "block_id",
-    "source_file",
-    "timestamp_utc",
-    "easting_m",
-    "northing_m",
-    "gps_altitude_m",
-    "mag_nt",
-    "latitude",
-    "longitude",
-    "mag_valid",
-    "track_deg",
-    "speed_knots",
-    "speed_interpolated",
-]
-
-
-def _observation_frame(frame, target_epsg):
-    import geopandas as gpd
-    from pyproj import Transformer
-
-    frame = frame.copy()
-    transformer = Transformer.from_crs(4326, target_epsg, always_xy=True)
-    x, y = transformer.transform(
-        frame["Longitude"].to_numpy(dtype=float),
-        frame["Latitude"].to_numpy(dtype=float),
-    )
-    frame["easting_m"] = x
-    frame["northing_m"] = y
-    frame["mag_nt"] = frame["Mag"].astype(float)
-    frame["timestamp_utc"] = frame["timestamp"].map(lambda value: value.isoformat())
-    frame["source_file"] = frame["source_stem"] + ".magdata"
-    frame["latitude"] = frame["Latitude"]
-    frame["longitude"] = frame["Longitude"]
-    frame["mag_valid"] = frame["MagValid"]
-    frame["track_deg"] = frame.get("Track")
-    frame["speed_knots"] = frame.get("SpeedOverGround")
-    keep = list(_OBSERVATION_COLUMNS)
-    keep.extend(
-        column
-        for column in (
-            "source_id",
-            "source_record",
-            "normalization_valid",
-            "mag_valid_recorded",
-            "measurement_uncertainty_nt",
-            "geoid_separation_m",
-            "vertical_reference",
-            "field_kind",
-            "correction_history",
-            "instrument_id",
-            "CompassX",
-            "CompassY",
-            "CompassZ",
-            "GyroscopeX",
-            "GyroscopeY",
-            "GyroscopeZ",
-            "AccelerometerX",
-            "AccelerometerY",
-            "AccelerometerZ",
-            "ImuTemperature",
-        )
-        if column in frame
-    )
-    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        frame[keep],
-        geometry=gpd.points_from_xy(frame["easting_m"], frame["northing_m"]),
-        crs=f"EPSG:{target_epsg}",
-    )
-
-
-def _sample_raster(path: Path, points) -> np.ndarray:
-    from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
-
-    if points.crs is None:
-        raise ValueError("magnetic observation CRS is missing")
-    epsg = points.crs.to_epsg()
-    if epsg is None:
-        points = points.to_crs(4326)
-        epsg = 4326
-    terrain = RasterTerrain(path, epsg=epsg, fallback=np.nan)
-    return terrain(points.geometry.x.to_numpy(float), points.geometry.y.to_numpy(float))
 
 
 def _fourth_difference_noise(values: np.ndarray) -> float:

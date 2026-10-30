@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from mining_pipeline.core.datasets.directory_transaction import destination_lock
+from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.paths import as_roots as as_roots
 from mining_pipeline.core.magnetics.base_readers import has_gsm19w_header
 from mining_pipeline.core.magnetics.contracts import (
@@ -225,7 +226,7 @@ def _unique_datasets(candidates: Sequence[Path]):
             digest = sha256_value(
                 {
                     "components": [
-                        {"suffix": item.suffix.casefold(), "sha256": sha256(item)}
+                        {"suffix": item.suffix.casefold(), "sha256": sha256_file(item)}
                         for item in components[path]
                     ],
                     "date_interpretation": (
@@ -293,7 +294,7 @@ def build_export_cache(
     if not native:
         return ()
     converter = discover_magarrow_converter(converter_path)
-    converter_hash = sha256(converter)
+    converter_hash = sha256_file(converter)
 
     def cache(path: Path) -> ExportSet:
         return _cache_native_file(
@@ -316,7 +317,7 @@ def _cache_native_file(
     *,
     refresh: bool,
 ) -> ExportSet:
-    source_hash = sha256(source)
+    source_hash = sha256_file(source)
     directory = cache_root / source_hash / converter_hash
     directory.mkdir(parents=True, exist_ok=True)
     result = ExportSet(
@@ -352,14 +353,14 @@ def _convert_native_file(source: Path, converter: Path, result: ExportSet) -> No
         "converter": str(converter.resolve()),
         "converter_sha256": result.converter_sha256,
         "artifacts": {
-            "10_hz_csv": {"path": result.csv_10hz.name, "sha256": sha256(result.csv_10hz)},
+            "10_hz_csv": {"path": result.csv_10hz.name, "sha256": sha256_file(result.csv_10hz)},
             "100_hz_parquet": {
                 "path": result.parquet_100hz.name,
-                "sha256": sha256(result.parquet_100hz),
+                "sha256": sha256_file(result.parquet_100hz),
             },
             "1000_hz_parquet": {
                 "path": result.parquet_1000hz.name,
-                "sha256": sha256(result.parquet_1000hz),
+                "sha256": sha256_file(result.parquet_1000hz),
             },
         },
     }
@@ -387,7 +388,7 @@ def _cache_is_valid(result: ExportSet) -> bool:
                 or not path.is_file()
                 or path.stat().st_size < 1
                 or record.get("path") != path.name
-                or record.get("sha256") != sha256(path)
+                or record.get("sha256") != sha256_file(path)
             ):
                 return False
         return True
@@ -482,47 +483,6 @@ def read_export(path: Path):
     return normalize_survey_frame(frame, source_name=path.stem)
 
 
-def measured_field_columns(frame):
-    """Validate measured-field aliases and declared units before any adapter renames them."""
-    import numpy as np
-    import pandas as pd
-
-    raw = frame
-    aliases = {str(c).strip().casefold().replace("_", ""): c for c in raw}
-    if not any(k in aliases for k in ("mag", "magnt", "totalfieldnt", "fieldnt")):
-        raise MagneticCampaignError(
-            "magnetic observations require a measured total field column in nT"
-        )
-    field_columns = [
-        aliases[k] for k in ("mag", "magnt", "totalfieldnt", "fieldnt") if k in aliases
-    ]
-    if len(field_columns) > 1:
-        first = pd.to_numeric(raw[field_columns[0]], errors="coerce").to_numpy(float)
-        for name in field_columns[1:]:
-            if not np.allclose(
-                first,
-                pd.to_numeric(raw[name], errors="coerce").to_numpy(float),
-                rtol=0,
-                atol=1e-8,
-                equal_nan=True,
-            ):
-                raise MagneticCampaignError("conflicting measured total field columns")
-    unit_column = aliases.get("magunit")
-    if (
-        unit_column is not None
-        and any(str(c).strip().casefold().replace("_", "").endswith("nt") for c in field_columns)
-        and not raw[unit_column]
-        .astype("string")
-        .str.strip()
-        .str.casefold()
-        .eq("nt")
-        .fillna(False)
-        .all()
-    ):
-        raise MagneticCampaignError("magnetic unit declaration conflicts with a field named in nT")
-    return field_columns
-
-
 def normalize_survey_frame(frame, *, source_name: str):
     import numpy as np
     import pandas as pd
@@ -560,14 +520,6 @@ def normalize_survey_frame(frame, *, source_name: str):
     result["location_source"] = column("locationsource", "location_source").astype("string")
     result["source_file"] = source_name
     return result
-
-
-def sha256(path: Path) -> str:
-    digest = __import__("hashlib").sha256()
-    with Path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _atomic_json(path: Path, payload: Mapping[str, object]) -> None:

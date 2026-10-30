@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from rasterio.transform import from_origin
 
-from mining_pipeline.core.magnetics.processing import _sample_raster
+from mining_pipeline.core.magnetics.measurements import sample_raster
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
@@ -45,7 +45,7 @@ def test_terrain_sampling_preserves_valid_zero_and_rejects_masks_and_outside(tmp
         points = points.to_crs(target_crs)
 
     np.testing.assert_allclose(
-        _sample_raster(path, points), [0.0, np.nan, 150.0, np.nan, np.nan, np.nan], equal_nan=True
+        sample_raster(path, points), [0.0, np.nan, 150.0, np.nan, np.nan, np.nan], equal_nan=True
     )
 
 
@@ -67,4 +67,4 @@ def test_terrain_sampling_does_not_expand_the_nodata_sentinel(tmp_path):
         geometry=gpd.points_from_xy([500_005, 500_015], [5_499_995, 5_499_995]),
         crs=32649,
     )
-    np.testing.assert_allclose(_sample_raster(path, points), [np.nan, -9998.99], equal_nan=True)
+    np.testing.assert_allclose(sample_raster(path, points), [np.nan, -9998.99], equal_nan=True)

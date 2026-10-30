@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import box
 
+from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.magnetics import acquisition, qaqc
 from mining_pipeline.core.magnetics.contracts import CampaignInputs, CampaignSettings, ExportSet
 from tests.helpers.rasters import write_raster as _write_test_raster
@@ -177,7 +178,7 @@ def test_native_and_point_reexport_use_same_preparation(tmp_path):
     native.write_bytes(b"native")
     export = ExportSet(
         native,
-        acquisition.sha256(native),
+        sha256_file(native),
         "converter",
         tmp_path,
         converted,

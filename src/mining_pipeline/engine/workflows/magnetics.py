@@ -10,6 +10,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.drilling import hole_support
 from mining_pipeline.core.geology import geological_model
 from mining_pipeline.core.interpretation import delivered_vectors
@@ -1815,7 +1816,7 @@ def _provenance(inputs, exports, lines, observations, ground_campaign, *, point_
                     "source_file": path.name,
                     "source_path": str(path.resolve()),
                     "role": role,
-                    "sha256": acquisition.sha256(path),
+                    "sha256": sha256_file(path),
                     "bytes": path.stat().st_size,
                     "cache_metadata": str(export.metadata) if export else "",
                 }
@@ -1927,7 +1928,7 @@ def _drape_terrain_fallback(
     """
 
     from mining_pipeline.core.magnetics import drape_terrain
-    from mining_pipeline.core.magnetics.processing import _sample_raster
+    from mining_pipeline.core.magnetics.measurements import sample_raster
 
     if dem_path is None or not Path(dem_path).is_file():
         state.metrics["terrain_source"] = "none"
@@ -1953,7 +1954,7 @@ def _drape_terrain_fallback(
             f"DEM and was not recovered from the flight: {exc}."
         )
         return observations, dem_path
-    sampled = np.asarray(_sample_raster(recovered.path, observations.loc[missing]), dtype=float)
+    sampled = np.asarray(sample_raster(recovered.path, observations.loc[missing]), dtype=float)
     filled = np.flatnonzero(missing)[np.isfinite(sampled)]
     raw = observations["terrain_raw_m"].to_numpy(float).copy()
     raw[filled] = sampled[np.isfinite(sampled)]

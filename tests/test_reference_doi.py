@@ -140,7 +140,8 @@ def test_the_magnetic_pair_sees_a_drone_survey_from_the_top_down():
 
     from mining_pipeline.core.magnetics.contracts import CampaignSettings
     from mining_pipeline.core.magnetics.depth_of_investigation import estimate_scalar_doi
-    from mining_pipeline.core.magnetics.numerical_inversion import _mesh, _off_node_planes
+    from mining_pipeline.core.magnetics.numerical_inversion import _mesh
+    from mining_pipeline.core.magnetics.response_validation import off_node_planes
     from mining_pipeline.core.magnetics.solvers import _survey
 
     # Lines 50 m apart flown at 30 m over flat ground; a background half-space with one shallow
@@ -150,7 +151,7 @@ def test_the_magnetic_pair_sees_a_drone_survey_from_the_top_down():
     locations = np.column_stack((east, north, np.full(east.size, 30.0)))
     topography = np.column_stack((east, north, np.zeros(east.size)))
     mesh, active = _mesh(locations, topography, 25.0, 200.0)
-    locations = _off_node_planes(locations, mesh, 25.0)
+    locations = off_node_planes(locations, mesh, 25.0)
     centres = mesh.cell_centers[active]
     depth = -centres[:, 2]
     true = np.full(int(active.sum()), 1e-3)

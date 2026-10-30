@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -194,8 +195,6 @@ def select_measurements(frames, settings, *, dem_path=None, deduplicate=True):
 
 
 def observations_from_paths(frames, paths, target_epsg):
-    from mining_pipeline.core.magnetics.processing import _observation_frame
-
     parts = []
     for path in paths.itertuples():
         part = (
@@ -206,7 +205,7 @@ def observations_from_paths(frames, paths, target_epsg):
         part["line_id"], part["block_id"] = path.line_id, path.block_id
         part["gps_altitude_m"] = part.Altitude
         parts.append(part)
-    result = _observation_frame(pd.concat(parts, ignore_index=True), target_epsg)
+    result = observation_frame(pd.concat(parts, ignore_index=True), target_epsg)
     result["survey_selection"] = "all_valid"
     return result
 
@@ -218,13 +217,11 @@ def _terrain_clearance(frame, altitude, located, projector, dem_path, settings):
         return clearance
     import geopandas as gpd
 
-    from mining_pipeline.core.magnetics.processing import _sample_raster
-
     x, y = projector.transform(
         frame.Longitude.to_numpy(float)[located], frame.Latitude.to_numpy(float)[located]
     )
     points = gpd.GeoDataFrame(geometry=gpd.points_from_xy(x, y), crs=settings.target_epsg)  # ty: ignore[no-matching-overload]
-    terrain = _sample_raster(dem_path, points) + float(settings.dem_vertical_offset_m or 0.0)
+    terrain = sample_raster(dem_path, points) + float(settings.dem_vertical_offset_m or 0.0)
     clearance[located] = altitude[located] - terrain
     return clearance
 
@@ -323,3 +320,89 @@ def _navigation_heights(frame, maximum_gap_s, column="Altitude"):
     )
     result[supported] = np.interp(times[supported], fix_times, fixes[column])
     return result
+
+
+#: The columns of an observation frame, in order.
+OBSERVATION_COLUMNS = [
+    "line_id",
+    "block_id",
+    "source_file",
+    "timestamp_utc",
+    "easting_m",
+    "northing_m",
+    "gps_altitude_m",
+    "mag_nt",
+    "latitude",
+    "longitude",
+    "mag_valid",
+    "track_deg",
+    "speed_knots",
+    "speed_interpolated",
+]
+
+
+def observation_frame(frame, target_epsg):
+    import geopandas as gpd
+    from pyproj import Transformer
+
+    frame = frame.copy()
+    transformer = Transformer.from_crs(4326, target_epsg, always_xy=True)
+    x, y = transformer.transform(
+        frame["Longitude"].to_numpy(dtype=float),
+        frame["Latitude"].to_numpy(dtype=float),
+    )
+    frame["easting_m"] = x
+    frame["northing_m"] = y
+    frame["mag_nt"] = frame["Mag"].astype(float)
+    frame["timestamp_utc"] = frame["timestamp"].map(lambda value: value.isoformat())
+    frame["source_file"] = frame["source_stem"] + ".magdata"
+    frame["latitude"] = frame["Latitude"]
+    frame["longitude"] = frame["Longitude"]
+    frame["mag_valid"] = frame["MagValid"]
+    frame["track_deg"] = frame.get("Track")
+    frame["speed_knots"] = frame.get("SpeedOverGround")
+    keep = list(OBSERVATION_COLUMNS)
+    keep.extend(
+        column
+        for column in (
+            "source_id",
+            "source_record",
+            "normalization_valid",
+            "mag_valid_recorded",
+            "measurement_uncertainty_nt",
+            "geoid_separation_m",
+            "vertical_reference",
+            "field_kind",
+            "correction_history",
+            "instrument_id",
+            "CompassX",
+            "CompassY",
+            "CompassZ",
+            "GyroscopeX",
+            "GyroscopeY",
+            "GyroscopeZ",
+            "AccelerometerX",
+            "AccelerometerY",
+            "AccelerometerZ",
+            "ImuTemperature",
+        )
+        if column in frame
+    )
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        frame[keep],
+        geometry=gpd.points_from_xy(frame["easting_m"], frame["northing_m"]),
+        crs=f"EPSG:{target_epsg}",
+    )
+
+
+def sample_raster(path: Path, points) -> np.ndarray:
+    from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
+
+    if points.crs is None:
+        raise ValueError("magnetic observation CRS is missing")
+    epsg = points.crs.to_epsg()
+    if epsg is None:
+        points = points.to_crs(4326)
+        epsg = 4326
+    terrain = RasterTerrain(path, epsg=epsg, fallback=np.nan)
+    return terrain(points.geometry.x.to_numpy(float), points.geometry.y.to_numpy(float))

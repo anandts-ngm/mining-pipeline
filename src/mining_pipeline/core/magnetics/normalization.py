@@ -16,7 +16,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
-from mining_pipeline.core.magnetics import acquisition, points
+from mining_pipeline.core.magnetics import acquisition, field_columns, points
 from mining_pipeline.core.magnetics.contracts import (
     CampaignInputs,
     ExportSet,
@@ -238,7 +238,7 @@ def _read_canonical(frame, metadata):
 
 def _canonical(raw, source_id):
     aliases = {str(c).strip().casefold().replace("_", ""): c for c in raw}
-    acquisition.measured_field_columns(raw)
+    field_columns.measured_field_columns(raw)
     raw = raw.rename(columns={c: str(c).strip() for c in raw})
     values = acquisition.normalize_survey_frame(raw, source_name="")
     if "timestamp" in raw and pd.api.types.is_datetime64_any_dtype(raw.timestamp):
@@ -353,7 +353,7 @@ def normalize_source(
     source_id = sha256_value(components)
     dependency = {"source_id": source_id}
     if export is not None:
-        if export.source_sha256 != acquisition.sha256(source):
+        if export.source_sha256 != sha256_file(source):
             raise MagneticCampaignError(f"native export source changed: {source}")
         dependency.update(
             converter_sha256=export.converter_sha256, export_sha256=sha256_file(export.csv_10hz)

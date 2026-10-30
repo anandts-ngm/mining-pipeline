@@ -24,6 +24,7 @@ from mining_pipeline.core.magnetics.depth_of_investigation import (
 from mining_pipeline.core.magnetics.field_basis import uniform_grid_field
 from mining_pipeline.core.magnetics.model_quality import fit_quality
 from mining_pipeline.core.magnetics.response_validation import (
+    off_node_planes,
     original_observation_identity,
     validate_original_response,
     write_response_validation,
@@ -181,7 +182,7 @@ def run_inversions(
             prepared, (cell, representative_spacing, representative_agl), depth, scope_geometry
         )
         mesh, active = _mesh(prepared["locations"], prepared["topography"], cell, depth)
-        prepared["locations"] = _off_node_planes(prepared["locations"], mesh, cell)
+        prepared["locations"] = off_node_planes(prepared["locations"], mesh, cell)
         constraint_model = constraint_models.build_for_scope(
             mesh,
             active,
@@ -961,26 +962,6 @@ def _mesh(locations, topography, cell: float, depth: float):
     if int(active.sum()) < 8:
         raise MagneticCampaignError("inversion mesh has too few active cells")
     return mesh, active
-
-
-def _off_node_planes(locations, mesh, cell: float):
-    """Receivers nudged off the mesh's node planes, where the prism kernel is undefined.
-
-    The analytic response of a prism has a logarithm of the distance to each corner, and a
-    receiver that sits exactly on a corner makes it log(0): the forward response is NaN and the
-    inversion cannot start. Flown readings never land there, but a walked block on flat ground
-    has every sensor at the same height and the bin centres on a 25 m lattice, so its receivers
-    sit on the mesh nodes by construction. Each coordinate on a node plane moves by a
-    thousandth of a cell (2.5 cm at 25 m), far below any positioning accuracy.
-    """
-
-    nudged = np.array(locations, dtype=float, copy=True)
-    step = max(cell * 1e-3, 1e-3)
-    for axis in range(3):
-        planes = np.unique(np.round(mesh.nodes[:, axis], 6))
-        on_plane = np.isin(np.round(nudged[:, axis], 6), planes)
-        nudged[on_plane, axis] += step
-    return nudged
 
 
 def _write_model(mesh, active, models, path: Path, epsg: int):

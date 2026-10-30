@@ -22,7 +22,7 @@ def test_flights_convert_side_by_side_and_keep_their_order(monkeypatch, tmp_path
         return path.name
 
     monkeypatch.setattr(acquisition, "discover_magarrow_converter", lambda path: Path("conv.exe"))
-    monkeypatch.setattr(acquisition, "sha256", lambda path: "hash")
+    monkeypatch.setattr(acquisition, "sha256_file", lambda path: "hash")
     monkeypatch.setattr(acquisition, "_cache_native_file", fake_cache)
 
     result = acquisition.build_export_cache(
