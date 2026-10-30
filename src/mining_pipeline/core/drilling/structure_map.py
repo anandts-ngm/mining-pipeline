@@ -176,7 +176,7 @@ def trench_attitudes(tables: Sequence[Path], trench: str) -> tuple[pd.DataFrame,
     ``AT_M``, ``AZIMUTH_DEG``, ``DIP_DEG``).
     """
 
-    from mining_pipeline.core.drilling.package_scene import trench_id
+    from mining_pipeline.core.drilling.trench_tables import trench_id
 
     frames, sources = [], []
 

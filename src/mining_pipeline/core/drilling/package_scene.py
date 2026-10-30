@@ -45,6 +45,7 @@ from mining_pipeline.core.drilling.package_models import (
     straight_trace,
     vertical,
 )
+from mining_pipeline.core.drilling.trench_tables import trench_id
 
 __all__ = ["PackageScene", "PackageSettings", "load_scene"]
 
@@ -656,13 +657,6 @@ def _read_soil(S: PackageScene) -> None:
 
 
 # ---- trenches ----------------------------------------------------------------------------------
-def trench_id(name) -> str:
-    """A trench's id from its name: the first word, with a Cyrillic К written as Latin K."""
-
-    first = str(name).strip().split()[0] if str(name).strip() else str(name)
-    return re.sub(r"^[КкKk]", "K", first).upper()
-
-
 def trench_zones(tables: tuple[Path, ...], tid: str):
     """Logged zones of a trench as (from, to, name, colour), from house-layout or staged interval
     tables, and the files they came from."""

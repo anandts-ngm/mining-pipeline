@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +36,13 @@ class TrenchLog:
     azimuth_deg: float
     zones: pd.DataFrame
     structures: pd.DataFrame
+
+
+def trench_id(name) -> str:
+    """A trench's id from its name: the first word, with a Cyrillic К written as Latin K."""
+
+    first = str(name).strip().split()[0] if str(name).strip() else str(name)
+    return re.sub(r"^[КкKk]", "K", first).upper()
 
 
 def _table(folder: Path, trench_id: str, name: str) -> pd.DataFrame:
