@@ -1,0 +1,269 @@
+"""The structure sheet of a drill design package: faults, contacts, veins and dykes around the
+drawn holes, each source as its run drew it, with the lines another source corroborates."""
+
+from __future__ import annotations
+
+import math
+import textwrap
+from typing import Any
+
+import matplotlib.patheffects as pe
+import matplotlib.pyplot as plt
+import numpy as np
+from shapely.geometry import Point, box
+
+from mining_pipeline.core.drilling.package_scene import STRUCTURE_SOURCES
+from mining_pipeline.products import color_ramps
+from mining_pipeline.products.drill_package_plan import (
+    A3L,
+    SOIL_CLASSES,
+    draw_polygons,
+    hillshade_grid,
+    nice_bar,
+    place_labels,
+    soil_ratios,
+)
+from mining_pipeline.products.drill_package_sections import HALO, PackageDrawing, design_colour
+
+#: How each source's lines are drawn: colour, width and dash.
+LINE_STYLES: dict[str, tuple[str, float, str]] = {
+    "mapped fault": ("black", 1.7, "-"),
+    "mapped quartz vein": ("#d95f02", 1.5, "-"),
+    "magnetic edge": ("#3b528b", 0.7, "-"),
+    "terrain lineament": ("#6b6b6b", 0.9, "--"),
+    "ASTER edge": ("#2c7fb8", 0.9, ":"),
+}
+CORROBORATED = "#e31a1c"
+LOGGED_COLOUR = "#c51b8a"
+
+
+def structure_bounds(D: PackageDrawing, margin: float = 300.0):
+    """The drawn holes, the trench attitudes and the logged zones, ``margin`` metres around."""
+
+    S = D.scene
+    points = [np.c_[d["e"], d["n"]] for d in S.designs if d["programme"]]
+    for table in (S.structure.attitudes, S.structure.logged):
+        if len(table):
+            points.append(table[["easting", "northing"]].to_numpy(float))
+    if not points:
+        x0, y0, x1, y1 = S.extent.total_bounds
+        return (x0, x1, y0, y1)
+    xy = np.vstack(points)
+    cx, cy = (xy[:, 0].min() + xy[:, 0].max()) / 2, (xy[:, 1].min() + xy[:, 1].max()) / 2
+    half_x = (xy[:, 0].max() - xy[:, 0].min()) / 2 + margin
+    half_y = (xy[:, 1].max() - xy[:, 1].min()) / 2 + margin
+    # The map panel is about 1.3 times as wide as it is high.
+    half_x, half_y = max(half_x, 1.3 * half_y), max(half_y, half_x / 1.3)
+    return (cx - half_x, cx + half_x, cy - half_y, cy + half_y)
+
+
+def structure_figure(D: PackageDrawing):
+    S = D.scene
+    M = S.structure
+    x0, x1, y0, y1 = bounds = structure_bounds(D)
+    view = box(x0, y0, x1, y1)
+    fig = plt.figure(figsize=A3L)
+    ax = fig.add_axes((0.04, 0.05, 0.66, 0.87))
+    labels: list = []
+    shade, extent = hillshade_grid(S.terrain_path, S.epsg, (x0 - 60, y0 - 60, x1 + 60, y1 + 60))
+    ax.imshow(shade, extent=extent, cmap=color_ramps.colormap("hillshade"), alpha=0.55, zorder=0,
+              interpolation="bilinear")  # fmt: skip
+    if M.tilt is not None:
+        grid, tilt_extent = M.tilt
+        ax.imshow(grid, extent=tilt_extent, cmap=color_ramps.colormap("tilt_derivative"),
+                  vmin=-90, vmax=90, alpha=0.22, zorder=0.5, interpolation="bilinear")  # fmt: skip
+    if S.licence is not None:
+        draw_polygons(ax, S.licence, color="black", lw=1.8, zorder=3)
+    for _, frame in S.areas:
+        draw_polygons(ax, frame, color="darkgreen", lw=1.3, ls="--", zorder=3)
+    corroborated = M.pieces[M.pieces.corroborated_by.astype(str) != ""] if len(M.pieces) else []
+    for row in getattr(corroborated, "itertuples", lambda: [])():
+        xs, ys = row.geometry.xy
+        ax.plot(xs, ys, color=CORROBORATED, lw=5.0, alpha=0.45, solid_capstyle="round", zorder=4)
+    for source, (colour, width, dash) in LINE_STYLES.items():
+        rows = M.lines[M.lines.source == source] if len(M.lines) else []
+        for geometry in getattr(rows, "geometry", []):
+            for part in getattr(geometry, "geoms", [geometry]):
+                if part.is_empty or not hasattr(part, "xy"):
+                    continue
+                xs, ys = part.xy
+                ax.plot(xs, ys, color=colour, lw=width, ls=dash, zorder=5)
+    if len(M.euler):
+        for index, marker, colour in ((1.0, "+", "#006d2c"), (0.0, "x", "#525252")):
+            points = M.euler[M.euler.structural_index == index]
+            ax.plot(points.easting, points.northing, marker, ms=3.2, mew=0.7, color=colour,
+                    ls="", zorder=6)  # fmt: skip
+    for T in S.trenches:
+        xs, ys = T["geometry"].xy
+        ax.plot(xs, ys, color="saddlebrown", lw=2.6, alpha=0.8, solid_capstyle="butt", zorder=6)
+        middle = T["geometry"].interpolate(0.5, normalized=True)
+        if view.contains(middle):
+            labels.append((middle.x, middle.y, f"{T['id']} trench",
+                           {"fontsize": 6.4, "color": "saddlebrown", "fontweight": "bold"}))  # fmt: skip
+    span = x1 - x0
+    for row in M.attitudes.itertuples():
+        if not view.contains(Point(row.easting, row.northing)):
+            continue
+        _attitude(ax, row.easting, row.northing, row.dip_direction_deg, row.dip_deg, span)
+    for hole, rows in M.logged.groupby("hole_id", sort=True):
+        # A hole's logged zones are written together beside one marker: on a near-vertical hole
+        # they would lie on top of each other and of its collar.
+        first = rows.iloc[0]
+        ax.plot(first.easting, first.northing, "D", ms=4.5, mfc=LOGGED_COLOUR, mec="black",
+                mew=0.5, zorder=10)  # fmt: skip
+        if view.contains(Point(first.easting, first.northing)):
+            spans = ", ".join(f"{a:g}-{b:g}" for a, b in zip(rows.from_m, rows.to_m, strict=True))
+            labels.append((first.easting, first.northing, f"{hole}: crushed {spans} m",
+                           {"fontsize": 5.8, "color": LOGGED_COLOUR}))  # fmt: skip
+    stations = soil_ratios(D)
+    if len(stations):
+        stations = stations[stations.ratio >= 1.0]
+        for low, high, colour, _ in SOIL_CLASSES:
+            part = stations[(stations.ratio >= low) & (stations.ratio < high)]
+            ax.plot(part.easting, part.northing, "o", ms=5, mfc=colour, mec="black", mew=0.4,
+                    ls="", zorder=7)  # fmt: skip
+        for row in stations.itertuples():
+            if view.contains(Point(row.easting, row.northing)):
+                labels.append((row.easting, row.northing, f"{row.element} {row.value_ppm:.3g}",
+                               {"fontsize": 5.6, "color": "darkred"}))  # fmt: skip
+    for L in S.ip_lines:
+        s = np.arange(L.electrode_from, L.electrode_to + 0.1, 5.0)
+        e, n = L.line.xy(s)
+        ax.plot(e, n, color="purple", lw=1.4, zorder=6)
+    for h in S.holes:
+        ax.plot(h["e"], h["n"], "s", mfc="white", mec="black", ms=6, zorder=9)
+        if view.contains(Point(h["e"], h["n"])):
+            labels.append((h["e"], h["n"], h["hole_id"], {"fontsize": 6.0}))
+    for d in [d for d in S.designs if d["programme"]]:
+        lift = 1.0 if d["best"] else 0.0
+        ax.plot(d["e"], d["n"], color=design_colour(d), lw=2.6, zorder=13 + 2 * lift,
+                path_effects=[pe.withStroke(linewidth=4.0, foreground="black")])  # fmt: skip
+        ax.plot(d["e"][0], d["n"][0], "o", color=design_colour(d), mec="black", ms=7,
+                zorder=14 + 1.5 * lift)  # fmt: skip
+        if view.contains(Point(d["e"][0], d["n"][0])):
+            labels.insert(0, (d["e"][0], d["n"][0], d["name"],
+                              {"fontsize": 8.0, "fontweight": "bold", "zorder": 18}))  # fmt: skip
+    ax.set_xlim(x0, x1)
+    ax.set_ylim(y0, y1)
+    ax.set_aspect("equal")
+    place_labels(ax, labels)
+    ax.ticklabel_format(useOffset=False, style="plain")
+    ax.tick_params(labelsize=6.5)
+    bar = nice_bar(span)
+    sx, sy = x0 + 0.05 * span, y0 + 0.04 * (y1 - y0)
+    ax.plot([sx, sx + bar], [sy, sy], color="black", lw=3, zorder=16)
+    ax.text(sx + bar / 2, sy + 0.012 * (y1 - y0), f"{bar:.0f} m", ha="center", fontsize=7,
+            path_effects=HALO, zorder=16)  # fmt: skip
+    ax.annotate("N", (x1 - 0.04 * span, y1 - 0.04 * (y1 - y0)),
+                xytext=(x1 - 0.04 * span, y1 - 0.12 * (y1 - y0)), ha="center", fontsize=9,
+                fontweight="bold", arrowprops={"arrowstyle": "-|>", "color": "black"}, zorder=16)  # fmt: skip
+    fig.legend(handles=_handles(D), loc="upper left", bbox_to_anchor=(0.72, 0.93), fontsize=7.0,
+               frameon=True)  # fmt: skip
+    fig.text(0.72, 0.05, "\n".join(textwrap.fill(n, 62) for n in _notes(D, bounds)), fontsize=6.8,
+             va="bottom")  # fmt: skip
+    fig.suptitle(f"{S.title}: structure around the drawn holes{S.at}", fontsize=12,
+                 fontweight="bold", x=0.04, ha="left", y=0.975)  # fmt: skip
+    return fig
+
+
+def _attitude(ax, x: float, y: float, dip_direction: float, dip: float, span: float) -> None:
+    """A strike line with a tick toward the dip direction and the dip written beside it."""
+
+    half = span * 0.012
+    strike = math.radians(dip_direction - 90.0)
+    dx, dy = math.sin(strike) * half, math.cos(strike) * half
+    ax.plot([x - dx, x + dx], [y - dy, y + dy], color="black", lw=1.1, zorder=10)
+    toward = math.radians(dip_direction)
+    tick = half * 0.45
+    ax.plot([x, x + math.sin(toward) * tick], [y, y + math.cos(toward) * tick], color="black",
+            lw=1.1, zorder=10)  # fmt: skip
+    ax.text(x + math.sin(toward) * tick * 1.9, y + math.cos(toward) * tick * 1.9, f"{dip:.0f}",
+            fontsize=5.4, ha="center", va="center", path_effects=HALO, zorder=10)  # fmt: skip
+
+
+def _handles(D: PackageDrawing) -> list[Any]:
+    S = D.scene
+    M = S.structure
+    present = set(M.lines.source) if len(M.lines) else set()
+    handles: list[Any] = [
+        plt.Line2D(
+            [], [], color=colour, lw=width, ls=dash, label=f"{name}: {STRUCTURE_SOURCES[name]}"
+        )
+        for name, (colour, width, dash) in LINE_STYLES.items()
+        if name in present
+    ]
+    handles.append(plt.Line2D([], [], color=CORROBORATED, lw=5, alpha=0.45,
+                              label="line another source also draws nearby, in the same strike"))  # fmt: skip
+    if M.tilt is not None:
+        handles.append(plt.Rectangle((0, 0), 1, 1, fc=(0.5, 0.5, 0.8, 0.3), ec="none",
+                                     label="magnetic tilt derivative (-90 to 90 degrees), faint"))  # fmt: skip
+    if len(M.euler):
+        handles += [
+            plt.Line2D([], [], marker="+", ls="", color="#006d2c", label="Euler solution, index 1: thin dyke or sill edge"),
+            plt.Line2D([], [], marker="x", ls="", color="#525252", label="Euler solution, index 0: contact"),
+        ]  # fmt: skip
+    if len(M.attitudes):
+        handles.append(plt.Line2D([], [], color="black", lw=1.1, marker="|", ms=6,
+                                  label="trench attitude: strike, tick to the dip direction, dip"))  # fmt: skip
+    if S.trenches:
+        handles.append(plt.Line2D([], [], color="saddlebrown", lw=2.6, label="trench"))
+    if len(M.logged):
+        handles.append(plt.Line2D([], [], marker="D", ls="", mfc=LOGGED_COLOUR, mec="black",
+                                  label="crushed, brecciated or faulted core (drill log)"))  # fmt: skip
+    if len(soil_ratios(D)):
+        handles.append(plt.Line2D([], [], marker="o", ls="", mfc=SOIL_CLASSES[-1][2], mec="black",
+                                  label="soil station at or over its element's fence"))  # fmt: skip
+    if S.ip_lines:
+        handles.append(plt.Line2D([], [], color="purple", lw=1.4, label="IP line"))
+    handles.append(plt.Line2D([], [], marker="s", ls="", mfc="white", mec="black",
+                              label="drilled hole, 1980s"))  # fmt: skip
+    kind = "compared" if S.settings.declared else "programme"
+    handles += [
+        plt.Line2D(
+            [],
+            [],
+            color=design_colour(d),
+            lw=2.6,
+            marker="o",
+            mec="black",
+            path_effects=[pe.withStroke(linewidth=4.0, foreground="black")],
+            label=f"{d['name']} ({kind}): az {d['azimuth_grid']:.0f}, dip {d['dip']:.0f}, "
+            f"{d['length']:.0f} m",
+        )  # fmt: skip
+        for d in S.designs
+        if d["programme"]
+    ]
+    return handles
+
+
+def _notes(D: PackageDrawing, bounds) -> list[str]:
+    S = D.scene
+    M = S.structure
+    x0, x1, y0, y1 = bounds
+    view = box(x0, y0, x1, y1)
+    notes = []
+    if len(M.pieces):
+        inside = M.pieces[[view.intersects(g) for g in M.pieces.geometry]]
+        for source in LINE_STYLES:
+            rows = inside[inside.source == source]
+            if not len(rows):
+                continue
+            length = float(rows.length_m.sum())
+            shared = float(rows[rows.corroborated_by.astype(str) != ""].length_m.sum())
+            notes.append(
+                f"{source}: {length / 1000:.1f} km on the map, {shared / length:.0%} of it beside "
+                "another source's line in the same strike."
+            )
+    notes.append(
+        f"Corroborated: another source draws a line within {S.settings.structure_distance_m:g} m "
+        f"whose strike differs by at most {S.settings.structure_azimuth_tolerance_deg:g} degrees, "
+        f"compared in {S.settings.structure_piece_m:g} m pieces."
+    )
+    if len(M.attitudes):
+        trenches = ", ".join(sorted(set(M.attitudes.trench)))
+        notes.append(
+            f"Trench attitudes ({trenches}) are placed along the trench by the chainage written "
+            "on the digitised log."
+        )
+    notes.append(f"Relief: terrain hillshade at 10 m. Coordinates: EPSG:{S.epsg}. Run {S.run_id}.")
+    return notes

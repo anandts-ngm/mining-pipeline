@@ -154,6 +154,17 @@ class PackageSettings(BaseModel):
     doi_fade_floor: float = Field(default=1.0, ge=0, le=1)
     doi_fade_band: float = Field(default=0.2, ge=0)
     mag_smooth_m: float = Field(default=12.5, ge=0)
+    structure_distance_m: float = Field(
+        default=50.0,
+        gt=0,
+        description="how near another source's line must run to corroborate a structural line: "
+        "a few cells of the 10 m magnetic grids and under two of the 30 m terrain",
+    )
+    structure_azimuth_tolerance_deg: float = Field(default=20.0, gt=0, le=90)
+    structure_piece_m: float = Field(default=100.0, gt=0)
+    structure_minimum_length_m: float = Field(
+        default=250.0, gt=0, description="shortest magnetic tilt-derivative zero line drawn"
+    )
 
 
 class PackageScene:
@@ -216,6 +227,7 @@ class PackageScene:
     coverage: list[Any]
     extent: Any
     trenches: list[dict[str, Any]]
+    structure: Any
     soil: pd.DataFrame | None
     soil_fences: dict[str, float]
     holes_table: pd.DataFrame
@@ -333,13 +345,17 @@ def load_scene(
     *,
     trenches: Path | None = None,
     trench_tables: tuple[Path, ...] = (),
+    magnetics_run: Path | None = None,
+    terrain_run: Path | None = None,
+    geology_run: Path | None = None,
 ) -> PackageScene:
     """Read a finished drill calculation for drawing.
 
     ``run`` is the run's scientific folder and ``spec_path`` the specification it was made with,
     whose content must equal the run's own record of it (``Operation_Native_Spec.json``); relative
     paths resolve beside it. The magnetics along each design are sampled here, so the
-    expectations quote each model's own cells.
+    expectations quote each model's own cells. ``magnetics_run``, ``terrain_run`` and
+    ``geology_run``, sealed runs of the area, add a structure sheet (:func:`_read_structure`).
     """
 
     S = PackageScene()
@@ -387,6 +403,13 @@ def load_scene(
     _read_trenches(S, trenches, trench_tables)
     _read_soil(S)
     _build_holes(S)
+    _read_structure(
+        S,
+        magnetics_run=magnetics_run,
+        terrain_run=terrain_run,
+        geology_run=geology_run,
+        trench_tables=trench_tables,
+    )
     _build_designs(S)
     along = sample_magnetics(S.mag_paths, {d["name"]: d["mag_points"] for d in S.designs})
     for d in S.designs:
@@ -736,6 +759,110 @@ def _read_trenches(S: PackageScene, path: Path | None, tables: tuple[Path, ...])
                 ),
             }
         )
+
+
+# ---- structure ---------------------------------------------------------------------------------
+#: What each source of the structure sheet draws, by the name the sheet gives it.
+STRUCTURE_SOURCES = {
+    "mapped fault": "fault traces of the geological map (STD_CLASS FAULT)",
+    "mapped quartz vein": "quartz veins and stockworks of the geological map (STD_CLASS ORE_VEIN)",
+    "magnetic edge": "zero line of the magnetic tilt derivative: the edge of a magnetised body",
+    "terrain lineament": "machine-drafted straight break in the terrain relief, not reviewed",
+    "ASTER edge": "ASTER spectral edge: a contact, fracture, drainage or cultural edge",
+}
+
+
+def _read_structure(S: PackageScene, *, magnetics_run, terrain_run, geology_run, trench_tables):
+    """The structural evidence around the area from sealed runs, for the structure sheet.
+
+    Each source is read as its run wrote it, within 300 m of the analysis extent: the
+    geological map's fault and quartz-vein traces and the ASTER spectral edges of a geology run,
+    the terrain run's lineament draft, and the magnetic run's tilt derivative (its zero lines)
+    and Euler solutions of structural index 0 (contacts) and 1 (dykes and sill edges). The
+    trenches' measured attitudes and the holes' logged crushed or faulted intervals come with
+    them. Lines are corroborated piece by piece (:func:`structure_map.corroborate`).
+    """
+
+    import geopandas as gpd
+    import pyogrio
+    from shapely.geometry import box
+
+    from mining_pipeline.core.drilling import structure_map as sm
+
+    S.structure = None
+    if magnetics_run is None and terrain_run is None and geology_run is None:
+        return
+    settings = S.settings
+    west, south, east, north = S.extent.total_bounds
+    frame = (west - 300.0, east + 300.0, south - 300.0, north + 300.0)
+    window = box(frame[0], frame[2], frame[1], frame[3])
+    found = sm.StructureMap()
+    lines: list[pd.DataFrame] = []
+
+    def take(path: Path, layer: str, source: str, kind: str | None = None) -> None:
+        table = gpd.read_file(path, layer=layer).to_crs(S.epsg)
+        if kind is not None:
+            table = table[table["STD_CLASS"].astype(str).eq(kind)]
+        table = table[table.intersects(window)]
+        if len(table):
+            clipped = [geometry.intersection(window) for geometry in table.geometry]
+            lines.append(pd.DataFrame({"source": source, "geometry": clipped}))
+
+    if geology_run is not None:
+        mapped = False
+        for path in sorted(Path(geology_run).rglob("Geological_Mapping.gpkg")):
+            names = {name for name, _ in pyogrio.list_layers(path)}
+            # Every scene's mapping carries the same map traces; they are read once.
+            if "mapped_geological_trace" in names and not mapped:
+                take(path, "mapped_geological_trace", "mapped fault", "FAULT")
+                take(path, "mapped_geological_trace", "mapped quartz vein", "ORE_VEIN")
+                mapped = True
+            if "aster_structure" in names:
+                take(path, "aster_structure", "ASTER edge")
+            S.inputs.append(("structure: ASTER geological mapping", path, True))
+    if terrain_run is not None:
+        for path in sorted(Path(terrain_run).rglob("lineaments.gpkg")):
+            take(path, "lineament_draft", "terrain lineament")
+            S.inputs.append(("structure: terrain lineament draft", path, True))
+    if magnetics_run is not None:
+        folder = Path(magnetics_run)
+        grids = sorted(folder.glob("*Magnetic_Merged_tilt_derivative_v01.tif")) or sorted(
+            folder.glob("*Ground_Magnetic_tilt_derivative_v01.tif")
+        )
+        if grids:
+            found.tilt, zero = sm.tilt_zero_lines(
+                grids[0], frame, minimum_length_m=settings.structure_minimum_length_m
+            )
+            if zero:
+                lines.append(pd.DataFrame({"source": "magnetic edge", "geometry": zero}))
+            S.inputs.append(("structure: magnetic tilt derivative", grids[0], True))
+        for path in sorted(folder.glob("*Magnetic_Euler_Solutions_v01.gpkg")):
+            euler = gpd.read_file(path).to_crs(S.epsg)
+            euler = euler[euler.within(window) & euler.structural_index.isin([0.0, 1.0])]
+            euler = euler.assign(easting=euler.geometry.x, northing=euler.geometry.y)
+            found.euler = pd.DataFrame(euler.drop(columns="geometry")).reset_index(drop=True)
+            S.inputs.append(("structure: magnetic Euler solutions", path, True))
+    if lines:
+        found.lines = pd.concat(lines, ignore_index=True)
+        found.pieces = sm.corroborate(
+            sm.pieces(found.lines, settings.structure_piece_m),
+            distance_m=settings.structure_distance_m,
+            azimuth_tolerance_deg=settings.structure_azimuth_tolerance_deg,
+        )
+    rows = []
+    for T in S.trenches:
+        attitudes, sources = sm.trench_attitudes(trench_tables, T["id"])
+        scale = T["geometry"].length / T["length"] if T["length"] else 1.0
+        for row in attitudes.to_dict("records"):
+            point = T["geometry"].interpolate(float(row["at_m"]) * scale)
+            rows.append({"trench": T["id"], "easting": point.x, "northing": point.y, **row})
+        S.inputs += [(f"structure: trench {T['id']} attitudes", path, True) for path in sources]
+    found.attitudes = pd.DataFrame(
+        rows,
+        columns=["trench", "easting", "northing", "at_m", "dip_direction_deg", "dip_deg"],
+    )
+    found.logged = sm.logged_structure(S.logged, S.holes)
+    S.structure = found
 
 
 # ---- sampling ----------------------------------------------------------------------------------

@@ -588,6 +588,14 @@ class OperationPhase(Phase):
                     "mining_pipeline.products.magnetics_package",
                     "mining_pipeline.products.magnetic_grids",
                 ),
+                "drilling.package": (
+                    "mining_pipeline.core.drilling.package_scene",
+                    "mining_pipeline.core.drilling.structure_map",
+                    "mining_pipeline.products.drill_package",
+                    "mining_pipeline.products.drill_package_plan",
+                    "mining_pipeline.products.drill_package_sections",
+                    "mining_pipeline.products.drill_package_structure",
+                ),
                 "drilling.database": (
                     "mining_pipeline.core.drilling.hole_database",
                     "mining_pipeline.core.drilling.core_pxrf",
@@ -1198,6 +1206,9 @@ def _execute(operation, ctx, output):
             trenches=operation.path("trenches", optional=True),
             trench_tables=operation.paths("trench_tables"),
             compare_run=operation.path("compare_run", optional=True),
+            magnetics_run=operation.path("magnetics_run", optional=True),
+            terrain_run=operation.path("terrain_run", optional=True),
+            geology_run=operation.path("geology_run", optional=True),
             **params,
         )
     if identifier == "ip.package":

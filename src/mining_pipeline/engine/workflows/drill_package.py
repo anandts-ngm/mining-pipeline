@@ -25,13 +25,17 @@ def execute(
     trenches: Path | None = None,
     trench_tables: list[Path] | tuple[Path, ...] = (),
     compare_run: Path | None = None,
+    magnetics_run: Path | None = None,
+    terrain_run: Path | None = None,
+    geology_run: Path | None = None,
     **parameters: Any,
 ) -> dict[str, Any]:
     """Draw the package of the run in ``drill_run`` (its scientific folder) into ``output``.
 
     ``spec_path`` is the specification the run was made with; ``parameters`` are the
     :class:`PackageSettings`. ``compare_run``, another run of the same area, adds a page and a
-    table of what changed.
+    table of what changed. ``magnetics_run``, ``terrain_run`` and ``geology_run``, sealed runs of
+    the area, add a structure sheet.
     """
 
     from mining_pipeline.products.drill_package import write_package
@@ -46,6 +50,9 @@ def execute(
             Path(cache),
             trenches=Path(trenches) if trenches is not None else None,
             trench_tables=tuple(Path(path) for path in trench_tables),
+            magnetics_run=Path(magnetics_run).resolve() if magnetics_run else None,
+            terrain_run=Path(terrain_run).resolve() if terrain_run else None,
+            geology_run=Path(geology_run).resolve() if geology_run else None,
         )
         facts = write_package(
             scene, output, compare_run=Path(compare_run).resolve() if compare_run else None

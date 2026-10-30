@@ -557,3 +557,99 @@ def test_a_layer_without_a_crs_is_refused_as_the_calculation_refuses_it(tmp_path
     scene = SimpleNamespace(epsg=EPSG, private_copy=lambda path: path)
     with pytest.raises(ValueError, match="declares no CRS"):
         PackageScene.read_vector(scene, tmp_path / "area.shp")  # ty: ignore[invalid-argument-type]
+
+
+def test_sealed_magnetics_terrain_and_geology_runs_add_a_structure_sheet(tmp_path):
+    import geopandas as gpd
+    import rasterio
+    from rasterio.transform import from_origin
+    from shapely.geometry import LineString, Point
+
+    spec, run = _synthetic_run(tmp_path)
+    magnetics = tmp_path / "magnetics"
+    magnetics.mkdir()
+    x = 599700.0 + 10.0 * (np.arange(110) + 0.5)
+    tilt = np.tile(np.clip((x - 600250.0) / 2.0, -80, 80), (110, 1)).astype("float32")
+    profile = {"driver": "GTiff", "width": 110, "height": 110, "count": 1, "dtype": "float32",
+               "crs": f"EPSG:{EPSG}", "transform": from_origin(599700.0, 5400800.0, 10.0, 10.0)}  # fmt: skip
+    with rasterio.open(magnetics / "T_Phase11_Magnetic_Merged_tilt_derivative_v01.tif", "w",
+                       **profile) as target:  # fmt: skip
+        target.write(tilt, 1)
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"structural_index": [1.0, 2.0]},
+        geometry=[Point(600250, 5400250), Point(600100, 5400100)],
+        crs=f"EPSG:{EPSG}",
+    ).to_file(magnetics / "T_Phase11_Magnetic_Euler_Solutions_v01.gpkg")
+    terrain = tmp_path / "terrain_run" / "glo30"
+    terrain.mkdir(parents=True)
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=[LineString([(600270, 5400000), (600270, 5400500)])], crs=f"EPSG:{EPSG}"
+    ).to_file(terrain / "lineaments.gpkg", layer="lineament_draft")
+    geology = tmp_path / "geology_run" / "ASTER_20040101"
+    geology.mkdir(parents=True)
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"STD_CLASS": ["FAULT", "ORE_VEIN", "FAULT"]},
+        geometry=[
+            LineString([(600000, 5400400), (600500, 5400400)]),
+            LineString([(600100, 5400000), (600100, 5400500)]),
+            LineString([(650000, 5400000), (650100, 5400000)]),
+        ],
+        crs=f"EPSG:{EPSG}",
+    ).to_file(geology / "Geological_Mapping.gpkg", layer="mapped_geological_trace")
+    out = tmp_path / "package"
+    execute(
+        spec,
+        run,
+        out,
+        area="Test Area",
+        declination_date="2026-10-28",
+        dpi=30,
+        magnetics_run=magnetics,
+        terrain_run=tmp_path / "terrain_run",
+        geology_run=tmp_path / "geology_run",
+    )
+    assert (out / "Test_Area_Structure.png").is_file()
+    facts = json.loads((out / "Test_Area_Package_Facts.json").read_text(encoding="utf-8"))
+    assert "Test_Area_Structure.png" in json.dumps(facts)
+    readme = (out / "README.txt").read_text(encoding="utf-8")
+    for role in ("magnetic tilt derivative", "terrain lineament draft", "ASTER geological mapping"):
+        assert f"structure: {role}" in readme
+
+
+def test_the_structure_sheet_compares_sources_and_keeps_the_euler_dykes_and_contacts(tmp_path):
+    import geopandas as gpd
+    from shapely.geometry import LineString, Point
+
+    from mining_pipeline.core.drilling.package_scene import load_scene
+
+    spec, run = _synthetic_run(tmp_path)
+    magnetics = tmp_path / "magnetics"
+    magnetics.mkdir()
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"structural_index": [1.0, 0.0, 2.0]},
+        geometry=[Point(600250, 5400250), Point(600300, 5400300), Point(600100, 5400100)],
+        crs=f"EPSG:{EPSG}",
+    ).to_file(magnetics / "T_Phase11_Magnetic_Euler_Solutions_v01.gpkg")
+    terrain = tmp_path / "terrain_run" / "glo30"
+    terrain.mkdir(parents=True)
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=[LineString([(600270, 5400000), (600270, 5400500)])], crs=f"EPSG:{EPSG}"
+    ).to_file(terrain / "lineaments.gpkg", layer="lineament_draft")
+    geology = tmp_path / "geology_run" / "ASTER_20040101"
+    geology.mkdir(parents=True)
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"STD_CLASS": ["FAULT"]},
+        geometry=[LineString([(600250, 5400000), (600250, 5400500)])],
+        crs=f"EPSG:{EPSG}",
+    ).to_file(geology / "Geological_Mapping.gpkg", layer="mapped_geological_trace")
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    S = load_scene(
+        spec, run, settings, tmp_path / "cache",
+        magnetics_run=magnetics, terrain_run=tmp_path / "terrain_run",
+        geology_run=tmp_path / "geology_run",
+    )  # fmt: skip
+    M = S.structure
+    assert sorted(M.euler.structural_index) == [0.0, 1.0]
+    assert set(M.lines.source) == {"terrain lineament", "mapped fault"}
+    # The mapped fault and the terrain lineament run 20 m apart in one strike.
+    assert (M.pieces.corroborated_by != "").all()

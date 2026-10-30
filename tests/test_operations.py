@@ -234,8 +234,25 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
     native.write_text(json.dumps({"epsg": 32649}))
     calls = {}
 
-    def execute(spec, drill_run, output, *, trenches, trench_tables, compare_run, **parameters):
-        calls.update(drill_run=drill_run, compare_run=compare_run, parameters=parameters)
+    def execute(
+        spec,
+        drill_run,
+        output,
+        *,
+        trenches,
+        trench_tables,
+        compare_run,
+        magnetics_run,
+        terrain_run,
+        geology_run,
+        **parameters,
+    ):
+        calls.update(
+            drill_run=drill_run,
+            compare_run=compare_run,
+            structure_runs=(magnetics_run, terrain_run, geology_run),
+            parameters=parameters,
+        )
         output.mkdir(parents=True, exist_ok=True)
         (output / "Area_Drill_Design_Package.pdf").write_bytes(b"pdf")
         (output / "Area_Package_Facts.json").write_text("{}")
@@ -252,7 +269,12 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
     bound = {item.path.resolve() for item in operation.input_candidates()}
     assert {(run / "Target_Model.npz").resolve(), model.resolve()} <= bound
     operation.run(_context(cfg, register, operation))
-    assert calls == {"drill_run": run, "compare_run": None, "parameters": {"area": "Area"}}
+    assert calls == {
+        "drill_run": run,
+        "compare_run": None,
+        "structure_runs": (None, None, None),
+        "parameters": {"area": "Area"},
+    }
     native.write_text(json.dumps({"epsg": 32649, "render": True}))
     with pytest.raises(ValueError, match="no consumer reads"):
         _invocation(work, "drilling.package", document, cfg, register)

@@ -228,6 +228,10 @@ def write_package(S: PackageScene, out: Path, *, compare_run: Path | None = None
             for i, fig in enumerate(figures)
         ]
     makers = [(lambda: plan_figure(D), f"{stem}_Plan.png")]
+    if S.structure is not None:
+        from mining_pipeline.products.drill_package_structure import structure_figure
+
+        makers.append((lambda: structure_figure(D), f"{stem}_Structure.png"))
     makers += [
         (lambda ls=ls: long_section_figure(D, ls), f"{stem}_Long_Section_{ls.name}.png")
         for ls in longs
