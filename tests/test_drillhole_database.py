@@ -594,6 +594,19 @@ def test_a_collar_without_z_beyond_the_terrain_names_the_hole(field_files, monke
         drill_database.execute(_database_spec(root), root / "out", prefix="T")
 
 
+def test_a_drill_calculation_places_a_hole_at_its_declared_trace_azimuth(field_files):
+    from mining_pipeline.core.drilling.hole_evidence import recent_position
+
+    root, _ = field_files
+    spec = json.loads(_database_spec(root).read_text(encoding="utf-8"))
+    second = next(hole for hole in spec["holes"] if hole["hole_id"] == "H2")
+    position, row = recent_position(second, lambda path: root / path)
+    assert position.azimuth_deg == 10.0 and float(row.azimuth_deg) == 0.0
+    del second["trace_azimuth_basis"]
+    with pytest.raises(ValueError, match="H2: a trace azimuth replacing"):
+        recent_position(second, lambda path: root / path)
+
+
 def test_the_database_binds_every_file_its_specification_names(field_files):
     from mining_pipeline.engine.phase_registry import operation_spec
     from mining_pipeline.engine.workflows.drill_database import source_paths

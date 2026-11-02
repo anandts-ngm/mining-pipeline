@@ -281,11 +281,17 @@ def test_the_zuun_recent_holes_read_both_pxrf_instruments_on_the_database_scale(
         (SPECS[0].parents[1] / "drillholes" / "nergui_undur_2026.json").read_text(encoding="utf-8")
     )
     recent = {hole["hole_id"]: hole for hole in spec["holes"]["recent"]}
-    # Every recent hole stands on the collar table of 29 October 2026.
+    # Every hole of the drillhole database is evidence, on the collar table of 2 November 2026,
+    # and is placed where the database places it.
+    held = {hole["hole_id"]: hole for hole in database["holes"]}
+    assert set(recent) == set(held)
     assert {Path(hole["collar_workbook"]).name for hole in recent.values()} == {
-        "NUDH_COLLAR (2026-10-29).xlsx"
+        "NUDH_COLLAR (2026-11-02).xlsx"
     }
     assert {hole["collar_sheet"] for hole in recent.values()} == {"NU_DH collar"}
+    for hole_id, hole in recent.items():
+        for key in ("length_m", "trace_azimuth_deg"):
+            assert hole.get(key) == held[hole_id].get(key), (hole_id, key)
     instruments = {
         hole_id: {source.instrument for source in core_pxrf_sources(hole)}
         for hole_id, hole in recent.items()

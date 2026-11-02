@@ -113,23 +113,16 @@ class IntervalTable(_Contract):
 class HoleTables(_Contract):
     """What a database keeps of a hole beside its drill-calculation declaration.
 
-    ``trace_azimuth_deg`` replaces the collar sheet's azimuth for the trace where the sheet
-    gives the hole's azimuth in another reference than the grid, with ``trace_azimuth_basis``.
+    A trace azimuth replacing the collar sheet's belongs to the declaration, because a drill
+    calculation must place the hole where the database does
+    (:func:`~mining_pipeline.core.drilling.hole_evidence.recent_position`).
     """
 
     geotechnical: list[IntervalTable] = Field(default_factory=list)
     sampling: list[IntervalTable] = Field(default_factory=list)
     shift_reports: list[IntervalTable] = Field(default_factory=list)
     length_basis: str = Field(min_length=1)
-    trace_azimuth_deg: float | None = Field(default=None, ge=0, lt=360)
-    trace_azimuth_basis: str = ""
     notes: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def azimuth_explained(self) -> Self:
-        if self.trace_azimuth_deg is not None and not self.trace_azimuth_basis.strip():
-            raise ValueError("a trace azimuth replacing the collar sheet's needs its basis")
-        return self
 
 
 class UnlocatedHole(_Contract):
@@ -284,6 +277,9 @@ def read_database(
                 terrain,
                 plan,
                 source=f"{sheet_path.name}:{hole['collar_sheet']}",
+                trace_basis=str(hole.get("trace_azimuth_basis", ""))
+                if hole.get("trace_azimuth_deg") is not None
+                else "",
             )
         )
         if hole.get("geology_log"):
@@ -407,7 +403,9 @@ def _compact(value) -> str:
     return "".join(character for character in str(value).casefold() if character.isalnum())
 
 
-def _collar_record(extra: HoleTables, position, row, terrain, plan: DatabaseSpec, *, source):
+def _collar_record(
+    extra: HoleTables, position, row, terrain, plan: DatabaseSpec, *, source, trace_basis
+):
     from pyproj import Transformer
 
     ground = float(np.asarray(terrain([position.easting], [position.northing]), float)[0])
@@ -427,7 +425,8 @@ def _collar_record(extra: HoleTables, position, row, terrain, plan: DatabaseSpec
     longitude, latitude = Transformer.from_crs(
         plan.epsg, plan.geographic_epsg, always_xy=True
     ).transform(position.easting, position.northing)
-    azimuth = position.azimuth_deg if extra.trace_azimuth_deg is None else extra.trace_azimuth_deg
+    azimuth = position.azimuth_deg
+    sheet_azimuth = float(row.azimuth_deg)
     toe = trace_points(
         (position.easting, position.northing, elevation),
         azimuth,
@@ -442,11 +441,8 @@ def _collar_record(extra: HoleTables, position, row, terrain, plan: DatabaseSpec
         "no downhole survey: a straight line from the collar at grid azimuth "
         f"{azimuth:g} and dip {position.dip_deg:g} to {position.length_m:g} m"
     )
-    if extra.trace_azimuth_deg is not None:
-        trace += (
-            f"; the collar sheet's azimuth {position.azimuth_deg:g} is replaced: "
-            f"{extra.trace_azimuth_basis}"
-        )
+    if trace_basis:
+        trace += f"; the collar sheet's azimuth {sheet_azimuth:g} is replaced: {trace_basis}"
     return {
         "hole_id": position.hole_id,
         "easting": position.easting,
@@ -455,7 +451,7 @@ def _collar_record(extra: HoleTables, position, row, terrain, plan: DatabaseSpec
         "latitude": latitude,
         "longitude": longitude,
         "azimuth_deg": azimuth,
-        "sheet_azimuth_deg": position.azimuth_deg,
+        "sheet_azimuth_deg": sheet_azimuth,
         "dip_deg": position.dip_deg,
         "length_m": position.length_m,
         "planned_depth_m": finite_float(row.get("planned_depth_m")),

@@ -896,7 +896,10 @@ def recent_position(recent: dict[str, Any], resolve: Callable[[Any], Path]):
 
     The collar comes from the sheet; its uncertainty, length and basis from the declaration,
     because the collar sheets leave drilled depth blank while a hole is in progress, so the
-    specification states the length the logs and samples actually reach.
+    specification states the length the logs and samples actually reach. A declared
+    ``trace_azimuth_deg`` replaces the sheet's azimuth where the sheet gives it in another
+    reference than the grid (a plan's true azimuth), with its ``trace_azimuth_basis``; the
+    sheet's own value stays on the returned row.
     """
 
     from mining_pipeline.core.drilling.register_readers import read_collar_sheet
@@ -906,6 +909,16 @@ def recent_position(recent: dict[str, Any], resolve: Callable[[Any], Path]):
     if match.empty:
         raise ValueError(f"{recent['hole_id']} is absent from its collar sheet")
     row = match.iloc[0]
+    azimuth = float(row.azimuth_deg)
+    if recent.get("trace_azimuth_deg") is not None:
+        azimuth = float(recent["trace_azimuth_deg"])
+        if not 0.0 <= azimuth < 360.0:
+            raise ValueError(f"{recent['hole_id']}: trace_azimuth_deg must lie in [0, 360)")
+        if not str(recent.get("trace_azimuth_basis", "")).strip():
+            raise ValueError(
+                f"{recent['hole_id']}: a trace azimuth replacing the collar sheet's needs its "
+                "trace_azimuth_basis"
+            )
     dev = recent.get("deviation")
     position = HolePosition(
         recent["hole_id"],
@@ -914,7 +927,7 @@ def recent_position(recent: dict[str, Any], resolve: Callable[[Any], Path]):
         float(recent["position_sd_m"]),
         float(recent["position_sd_m"]),
         float(recent["elevation_sd_m"]),
-        float(row.azimuth_deg),
+        azimuth,
         float(row.dip_deg),
         float(recent["length_m"]),
         DeviationModel(float(dev["sd_azimuth_deg_per_100m"]), float(dev["sd_dip_deg_per_100m"]))
