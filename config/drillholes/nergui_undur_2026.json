@@ -54,7 +54,7 @@
       },
       "DTDH2602": {
         "table": "geology",
-        "column": "Lith"
+        "column": "Code"
       },
       "DTDH2603": {
         "table": "geology",
@@ -67,6 +67,10 @@
       "ZHDH2601": {
         "table": "sampling",
         "column": "lith"
+      },
+      "DTDH2605": {
+        "table": "geology",
+        "column": "Lith code"
       }
     },
     "elements": [
@@ -89,13 +93,13 @@
   "holes": [
     {
       "hole_id": "ZHDH2601",
-      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-10-29).xlsx",
+      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-11-02).xlsx",
       "collar_sheet": "NU_DH collar",
       "length_m": 377.0,
       "length_basis": "377.0 m in the collar sheet, the geology, geotechnical and sampling logs; the shift reports close the hole at 374.0 m and hold no shift for run 129 (374-377 m).",
       "position_sd_m": 5.0,
       "elevation_sd_m": 3.0,
-      "position_basis": "685523.957/5452508.086/892.071, within 0.1 m of the planned DDH-01 / ZN-26-DD05 set-out (plan RL 892.1): the set-out, not an independent survey. The collar sheet (NUDH_COLLAR 2026-10-29) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
+      "position_basis": "685523.957/5452508.086/892.071, within 0.1 m of the planned DDH-01 / ZN-26-DD05 set-out (plan RL 892.1): the set-out, not an independent survey. The collar sheet (NUDH_COLLAR 2026-11-02) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
       "pxrf_id_token": "2601",
       "pxrf_maximum_spacing_m": 1.0,
       "pxrf_rock_element": "Fe",
@@ -408,36 +412,28 @@
     },
     {
       "hole_id": "DTDH2602",
-      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-10-29).xlsx",
+      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-11-02).xlsx",
       "collar_sheet": "NU_DH collar",
       "length_m": 305.4,
-      "length_basis": "305.4 m in the collar sheet, the geotechnical runs, the sampling plan and the shift reports (the older 'DTDH collar' sheet says 305.0 m).",
+      "length_basis": "305.4 m in the collar sheet, the geology log, the geotechnical runs, the sampling plan and the shift reports (the older 'DTDH collar' sheet says 305.0 m).",
       "position_sd_m": 10.0,
       "elevation_sd_m": 5.0,
-      "position_basis": "686452/5452250/970: whole-metre coordinates, read as the planned set-out, not a survey. The collar sheet (NUDH_COLLAR 2026-10-29) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state. 13 m west of the planned DDH-2602.",
+      "position_basis": "686452/5452250/970: whole-metre coordinates, read as the planned set-out, not a survey. The collar sheet (NUDH_COLLAR 2026-11-02) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state. 13 m west of the planned DDH-2602.",
       "pxrf_id_token": [
         "DTDH2602",
         "DTDH-2602"
       ],
       "pxrf_maximum_spacing_m": 0.5,
       "pxrf_rock_element": "Fe",
-      "notes": [
-        "No tabular geology log is held: the logs are PDFs only (Rev C, combined Rev 5/9/10); the sampling register carries each interval's 'Lith' and 'Geology (Log Rev C)'."
-      ],
+      "notes": [],
       "geology_log": {
-        "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2602/06. Sampling & Dispatch/Drill Sample Register/DTDH2602_Sampling_Intervals (2026-10-29).xlsx",
-        "sheet": "Sampling intervals",
+        "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2602/04. Geological Logging/DTDH2602_Geological_Log.xlsx",
+        "sheet": "Interval log",
         "text_columns": [
-          "Lith",
-          "Geology (Log Rev C)"
+          "Lithology",
+          "Description (from the logsheet, Rev C)"
         ],
-        "select": {
-          "Type": [
-            "CORE"
-          ]
-        },
-        "merge_repeats": true,
-        "basis": "DTDH2602's geological log is held only as drawn PDFs (Rev C, Rev 10) and five handwritten scans; its sampling sheet copies Log Rev C onto every core sample (column 'Geology (Log Rev C)' with the code in 'Lith'), and its 305 core samples tile 0-305.4 m, so the log is read from them: field duplicates left out, touching samples of one unit joined. Its boundaries are sample boundaries, which the sheet breaks at the log's contacts ('Interval break reason')."
+        "basis": "The geologists' typed interval log of logsheet Rev C (filed 2 November 2026). Its codes agree with the sampling sheet's copy of Rev C on 96.8 % of the hole; the rest is diorite, written DIO here and DI or MD there."
       },
       "geotechnical": [
         {
@@ -675,13 +671,13 @@
     },
     {
       "hole_id": "DTDH2603",
-      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-10-29).xlsx",
+      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-11-02).xlsx",
       "collar_sheet": "NU_DH collar",
       "length_m": 258.4,
       "length_basis": "258.4 m in the collar sheet, the geology and geotechnical logs, the sampling plan and the shift reports.",
       "position_sd_m": 5.0,
       "elevation_sd_m": 3.0,
-      "position_basis": "686385.076/5452435.888/958.76 to the millimetre, 71 m west of the planned DDH-2603, so where the hole was drilled. The collar sheet (NUDH_COLLAR 2026-10-29) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
+      "position_basis": "686385.076/5452435.888/958.76 to the millimetre, 71 m west of the planned DDH-2603, so where the hole was drilled. The collar sheet (NUDH_COLLAR 2026-11-02) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
       "pxrf_id_token": [
         "DTDH2603",
         "DTDH-2603"
@@ -905,13 +901,13 @@
     },
     {
       "hole_id": "DTDH2601",
-      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-10-29).xlsx",
+      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-11-02).xlsx",
       "collar_sheet": "NU_DH collar",
       "length_m": 221.4,
       "length_basis": "221.4 m in the collar sheet, the geology and geotechnical logs, the sampling plan, the shift reports and the Bruker core pXRF.",
       "position_sd_m": 5.0,
       "elevation_sd_m": 3.0,
-      "position_basis": "686451.796/5452041.372/973.84 to the millimetre, the 'DTDH2601 as set out' collar of the Hole 1 design, 38 m from the planned DDH-2601, so where the hole was drilled. The collar sheet (NUDH_COLLAR 2026-10-29) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
+      "position_basis": "686451.796/5452041.372/973.84 to the millimetre, the 'DTDH2601 as set out' collar of the Hole 1 design, 38 m from the planned DDH-2601, so where the hole was drilled. The collar sheet (NUDH_COLLAR 2026-11-02) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
       "pxrf_id_token": [
         "DTDH2601",
         "DTDH-2601"
@@ -1146,13 +1142,13 @@
     },
     {
       "hole_id": "DTDH2605",
-      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-10-29).xlsx",
+      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-11-02).xlsx",
       "collar_sheet": "NU_DH collar",
       "length_m": 200.4,
       "length_basis": "200.4 m in the collar sheet, the geotechnical runs and the core pXRF; the shift reports reach 158 m and miss 77.4-107.4 m and 158-200.4 m.",
       "position_sd_m": 10.0,
       "elevation_sd_m": 5.0,
-      "position_basis": "686254/5450911/975: whole-metre coordinates, read as the planned set-out, not a survey. The collar sheet (NUDH_COLLAR 2026-10-29) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state. No plan lies within 150 m.",
+      "position_basis": "686254/5450911/975: whole-metre coordinates, read as the planned set-out, not a survey. The collar sheet (NUDH_COLLAR 2026-11-02) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state. No plan lies within 150 m.",
       "pxrf_id_token": [
         "DTDH2605",
         "DTDH-2605"
@@ -1160,7 +1156,6 @@
       "pxrf_maximum_spacing_m": 1.0,
       "pxrf_rock_element": "Fe",
       "notes": [
-        "No geology log and no sampling plan are held (the folder's own notes say its geological logging is empty).",
         "Its own shift-report export is an .ods file, which this environment cannot read (odfpy is not installed); its four shifts are in the multi-hole report."
       ],
       "geotechnical": [
@@ -1214,6 +1209,57 @@
               "Length, m"
             ]
           }
+        },
+        {
+          "name": "run log (geotechnical log)",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2605/07. Geotechnical Data/DTDH2605_Geotechnical_Log_Rev0.1.xlsx",
+          "sheet": "Run log",
+          "columns": {
+            "run_no": [
+              "Run"
+            ],
+            "from_m": [
+              "From (m)"
+            ],
+            "to_m": [
+              "To (m)"
+            ],
+            "recovered_m": [
+              "Recovered (m)"
+            ],
+            "recovery_pct": [
+              "Recovery (%)"
+            ],
+            "rqd_cm": [
+              "RQD (cm)"
+            ],
+            "rqd_pct": [
+              "RQD (%)"
+            ],
+            "rqd_class": [
+              "RQD class (Deere)"
+            ],
+            "boxes": [
+              "Core box(es)"
+            ],
+            "weathering": [
+              "Weathering (W1–W6)"
+            ],
+            "strength": [
+              "Strength (R0–R6)"
+            ],
+            "remarks": [
+              "Remarks"
+            ],
+            "domain": [
+              "Zone"
+            ]
+          },
+          "factors": {
+            "recovery_pct": 100.0,
+            "rqd_pct": 100.0
+          },
+          "factor_basis": "Recovery and RQD are written as fractions (1 for a whole run) under their % headers."
         }
       ],
       "shift_reports": [
@@ -1317,34 +1363,84 @@
           "sheet": "Raw_All"
         }
       ],
-      "pxrf_basis": "Two exports cover 3.4-200.4 m; the third file (named without its instrument, a Vanta 801119 export) is a cell-identical copy, and the consolidated workbook's Raw_All sheet holds the same readings."
+      "pxrf_basis": "Two exports cover 3.4-200.4 m; the third file (named without its instrument, a Vanta 801119 export) is a cell-identical copy, and the consolidated workbook's Raw_All sheet holds the same readings.",
+      "geology_log": {
+        "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2605/04. Geological Logging/DTDH2605_Geological_Log.xlsx",
+        "sheet": "Interval log",
+        "text_columns": [
+          "Rock name",
+          "Description (English, from logsheet + handwritten log)"
+        ],
+        "basis": "The geologists' typed interval log, from the logsheet and the handwritten summary log (filed 2 November 2026)."
+      },
+      "sampling": [
+        {
+          "name": "sampling intervals",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2605/06. Sampling & Dispatch/DTDH2605_Sampling_Intervals.xlsx",
+          "sheet": "Sampling intervals",
+          "keep_undated": true,
+          "columns": {
+            "sample_id": [
+              "Sample ticket no."
+            ],
+            "sample_type": [
+              "Type"
+            ],
+            "from_m": [
+              "From (m)"
+            ],
+            "to_m": [
+              "To (m)"
+            ],
+            "length_m": [
+              "Length (m)"
+            ],
+            "lith": [
+              "Lith"
+            ],
+            "geology": [
+              "Geology (Geological Log)"
+            ],
+            "box": [
+              "Box no."
+            ],
+            "assay_priority": [
+              "Assay priority"
+            ],
+            "qc_note": [
+              "QC note"
+            ],
+            "control_id": [
+              "CRM / blank ID"
+            ]
+          }
+        }
+      ]
     },
     {
       "hole_id": "DTDH2606",
-      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-10-29).xlsx",
+      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-11-02).xlsx",
       "collar_sheet": "NU_DH collar",
       "length_m": 161.4,
       "length_basis": "161.4 m in the collar sheet, the geotechnical runs, the shift reports and the core pXRF.",
       "position_sd_m": 5.0,
       "elevation_sd_m": 3.0,
-      "position_basis": "686151.98/5450727.71/971.2 to the centimetre, 3.4 m from a South candidate collar, so where the hole was drilled. The collar sheet (NUDH_COLLAR 2026-10-29) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
+      "position_basis": "686151.98/5450727.71/971.2 to the centimetre, 3.4 m from a South candidate collar, so where the hole was drilled. The collar sheet (NUDH_COLLAR 2026-11-02) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
       "pxrf_id_token": [
         "DTDH2606",
         "DTDH-2606"
       ],
       "pxrf_maximum_spacing_m": 1.0,
       "pxrf_rock_element": "Fe",
-      "notes": [
-        "No geology log and no sampling plan are held."
-      ],
+      "notes": [],
       "geology_log": {
-        "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/02. Processing & QA-QC/2026/Zuun/DTDH2606/03. Geological Logging QA-QC/DTDH2606_Geological_Log_Transcribed (2026-10-29).xlsx",
+        "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2606/04. Geological Logging/DTDH2606_Geological_Log.xlsx",
         "sheet": "Interval log",
         "text_columns": [
           "Lithology",
           "Description (transcribed from the field log)"
         ],
-        "basis": "DTDH2606's log exists only as three handwritten summary-log sheets (scanned 27 October 2026, filed beside the field data). Transcribed on 29 October 2026 at the owner's request as an interim record (depths, codes, structure angles, descriptions; not the intensity bars), to be replaced by the team's typed log when it appears."
+        "basis": "The geologists' typed interval log of the three handwritten summary-log sheets (filed 2 November 2026). It replaces the interim transcription of 29 October, whose codes it matches on 85.6 % of the hole: diorite is DIO here and MD there, and 1.2 m read as andesite there is granodiorite here."
       },
       "geotechnical": [
         {
@@ -1402,6 +1498,55 @@
               "Length, m"
             ]
           }
+        },
+        {
+          "name": "run log (geotechnical log)",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2606/07. Geotechnical Data/DTDH2606_Geotechnical_Log.xlsx",
+          "sheet": "Run log",
+          "columns": {
+            "run_no": [
+              "Run"
+            ],
+            "from_m": [
+              "From (m)"
+            ],
+            "to_m": [
+              "To (m)"
+            ],
+            "recovered_m": [
+              "Recovered (m)"
+            ],
+            "recovery_pct": [
+              "TCR %"
+            ],
+            "rqd_cm": [
+              "RQD (m)"
+            ],
+            "rqd_pct": [
+              "RQD %"
+            ],
+            "rqd_class": [
+              "RQD class"
+            ],
+            "boxes": [
+              "Box(es)"
+            ],
+            "fracture_frequency_per_m": [
+              "Photo FF (/m)"
+            ],
+            "remarks": [
+              "Note"
+            ],
+            "domain": [
+              "Zone"
+            ]
+          },
+          "factors": {
+            "recovery_pct": 100.0,
+            "rqd_pct": 100.0,
+            "rqd_cm": 100.0
+          },
+          "factor_basis": "TCR and RQD % are written as fractions (1 for a whole run) and RQD in metres. The fracture frequency is counted on the tray photographs, not on the core."
         }
       ],
       "shift_reports": [
@@ -1501,17 +1646,60 @@
           "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2606/08. Field Working Products/Core pXRF/DTDH2606_pXRF_100.4-161.4m_3beam.xlsx"
         }
       ],
-      "pxrf_basis": "The 3-beam file (Vanta 801119, 1.4-161.4 m) holds every reading of the 100.4-161.4 m file. The 2-beam file is Vanta 804716 (GeoChem(2) - Full (Au)) and reads 20.4-99.4 m of this hole only; none of its rows is DTDH2601, whatever its name says."
+      "pxrf_basis": "The 3-beam file (Vanta 801119, 1.4-161.4 m) holds every reading of the 100.4-161.4 m file. The 2-beam file is Vanta 804716 (GeoChem(2) - Full (Au)) and reads 20.4-99.4 m of this hole only; none of its rows is DTDH2601, whatever its name says.",
+      "sampling": [
+        {
+          "name": "sampling intervals",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2606/06. Sampling/DTDH2606_Sampling_Intervals.xlsx",
+          "sheet": "Sampling intervals",
+          "keep_undated": true,
+          "columns": {
+            "sample_id": [
+              "Sample ticket no."
+            ],
+            "sample_type": [
+              "Type"
+            ],
+            "from_m": [
+              "From (m)"
+            ],
+            "to_m": [
+              "To (m)"
+            ],
+            "length_m": [
+              "Length (m)"
+            ],
+            "lith": [
+              "Lith"
+            ],
+            "geology": [
+              "Geology (Geological Log)"
+            ],
+            "box": [
+              "Box no."
+            ],
+            "assay_priority": [
+              "Assay priority"
+            ],
+            "qc_note": [
+              "QC note"
+            ],
+            "control_id": [
+              "CRM / blank ID"
+            ]
+          }
+        }
+      ]
     },
     {
       "hole_id": "ZHDH2602",
-      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-10-29).xlsx",
+      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-11-02).xlsx",
       "collar_sheet": "NU_DH collar",
       "length_m": 489.3,
       "length_basis": "489.3 m in the collar sheet, the shift reports and the core pXRF.",
       "position_sd_m": 10.0,
       "elevation_sd_m": 5.0,
-      "position_basis": "686280/5453249: equal to its plan's collar, so the plan's set-out, not a survey; the sheet gives no Z. Its plan, ZN-26-DD12P, is marked 'PROPOSED - collar not surveyed'. The collar sheet (NUDH_COLLAR 2026-10-29) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
+      "position_basis": "686280/5453249: equal to its plan's collar, so the plan's set-out, not a survey; the sheet gives no Z. Its plan, ZN-26-DD12P, is marked 'PROPOSED - collar not surveyed'. The collar sheet (NUDH_COLLAR 2026-11-02) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
       "pxrf_id_token": [
         "ZHDH2602",
         "ZHDH-2602"
@@ -1519,7 +1707,7 @@
       "pxrf_maximum_spacing_m": 1.0,
       "pxrf_rock_element": "Fe",
       "notes": [
-        "No geology log, geotechnical data or sampling plan is held."
+        "No geology log or sampling plan is held."
       ],
       "shift_reports": [
         {
@@ -1772,19 +1960,92 @@
         },
         {
           "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2602/08. Field Working Products/Core pXRF/ZHDH2602_pXRF_Vanta_1-489.3 (30м interval).xlsx"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2602/08. Field Working Products/Core pXRF/ZHDH2602_Vanta_pXRF_1-90m.xlsx"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2602/08. Field Working Products/Core pXRF/ZHDH2602_Vanta_pXRF_91-210m.xlsx"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2602/08. Field Working Products/Core pXRF/ZHDH2602_Vanta_pXRF_152-170m.xlsx"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2602/08. Field Working Products/Core pXRF/ZHDH2602_Vanta_pXRF_211-270m.xlsx"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2602/08. Field Working Products/Core pXRF/ZHDH2602_Vanta_pXRF_371-470m.xlsx"
         }
       ],
-      "pxrf_basis": "Four Vanta 801119 files share no reading and cover 152-489.3 m; the '30 m interval' file is Vanta 804716 and reads the hole every 30 m. No 801119 reading lies above 152 m or at 171-210, 312-331, 435 or 447 m."
+      "pxrf_basis": "Vanta 801119: four files that share no reading cover 152-489.3 m, and the 1-90 m and 91-210 m exports (read 28-29 October) add the hole above; the 152-170, 211-270 and 371-470 m exports repeat readings of the 152-470 m file. The 2 November copies of the 152-470 m and 271-371 m files hold the same readings and values and are not read. The '30 m interval' file is Vanta 804716 and reads the hole every 30 m.",
+      "geotechnical": [
+        {
+          "name": "core runs (technical data)",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2602/07. Geotechnical Data/ZHDH2602_GeoTechnical Data.xlsx",
+          "sheet": "Geotehnical log eng",
+          "header_rows": 2,
+          "columns": {
+            "run_no": [
+              "№"
+            ],
+            "from_m": [
+              "From, m"
+            ],
+            "to_m": [
+              "to, m"
+            ],
+            "length_m": [
+              "length, m"
+            ],
+            "recovered_m": [
+              "Recovered core, m"
+            ],
+            "recovery_pct": [
+              "Recovery %"
+            ],
+            "rqd_cm": [
+              "RQD cm"
+            ],
+            "rqd_pct": [
+              "RQD %"
+            ]
+          },
+          "factors": {
+            "rqd_cm": 100.0,
+            "rqd_pct": 100.0
+          },
+          "factor_basis": "The RQD columns hold metres and fractions: under 'cm' the RQD length of a 3 m run is at most 3, and under '%' at most 1. Recovery is 100 % on every run, which may be placeholders."
+        },
+        {
+          "name": "core boxes",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2602/07. Geotechnical Data/ZHDH2602_GeoTechnical Data.xlsx",
+          "sheet": "Core boxing",
+          "columns": {
+            "box": [
+              "Box No"
+            ],
+            "from_m": [
+              "From, m"
+            ],
+            "to_m": [
+              "To, m"
+            ],
+            "length_m": [
+              "Length, m"
+            ]
+          }
+        }
+      ]
     },
     {
       "hole_id": "ZHDH2603",
-      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-10-29).xlsx",
+      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-11-02).xlsx",
       "collar_sheet": "NU_DH collar",
       "length_m": 350.4,
       "length_basis": "350.4 m in the collar sheet, the shift reports and the core pXRF.",
       "position_sd_m": 10.0,
       "elevation_sd_m": 5.0,
-      "position_basis": "684071.45/5453270.72: equal to its plan's collar, so the plan's set-out, not a survey; the sheet gives no Z. Its plan is the partner plan ZHDH2619. The collar sheet (NUDH_COLLAR 2026-10-29) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
+      "position_basis": "684071.45/5453270.72: equal to its plan's collar, so the plan's set-out, not a survey; the sheet gives no Z. Its plan is the partner plan ZHDH2619. The collar sheet (NUDH_COLLAR 2026-11-02) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
       "pxrf_id_token": [
         "ZHDH2603",
         "ZHDH-2603"
@@ -1792,7 +2053,7 @@
       "pxrf_maximum_spacing_m": 1.0,
       "pxrf_rock_element": "Fe",
       "notes": [
-        "No geology log, geotechnical data or sampling plan is held."
+        "No geology log or sampling plan is held."
       ],
       "shift_reports": [
         {
@@ -1876,32 +2137,90 @@
           "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2603/08. Field Working Products/Core pXRF/ZHDH2603_Vanta_pXRF_350.4-317.4m.xlsx"
         }
       ],
-      "pxrf_basis": "The second file repeats the first's readings over 317.4-350.4 m."
+      "pxrf_basis": "The second file repeats the first's readings over 317.4-350.4 m. The 2 November copy of the first file holds 352 of its 365 readings with the same values; the 13 it leaves out (noted 'Sudal') are partial shots beside a full shot of the same depth, which are set aside in any case, so that copy is not read.",
+      "geotechnical": [
+        {
+          "name": "core runs (technical data)",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2603/07. Geotechnical Data/ZHDH2603 GeoTechnical Data.xlsx",
+          "sheet": "Geotehnical log eng",
+          "header_rows": 2,
+          "columns": {
+            "run_no": [
+              "№"
+            ],
+            "from_m": [
+              "From, m"
+            ],
+            "to_m": [
+              "to, m"
+            ],
+            "length_m": [
+              "length, m"
+            ],
+            "recovered_m": [
+              "Recovered core, m"
+            ],
+            "recovery_pct": [
+              "Recovery %"
+            ],
+            "rqd_cm": [
+              "RQD cm"
+            ],
+            "rqd_pct": [
+              "RQD %"
+            ]
+          },
+          "factors": {
+            "rqd_cm": 100.0,
+            "rqd_pct": 100.0
+          },
+          "factor_basis": "The RQD columns hold metres and fractions: under 'cm' the RQD length of a 3 m run is at most 3, and under '%' at most 1. Recovery is 100 % on every run, which may be placeholders."
+        },
+        {
+          "name": "core boxes",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2603/07. Geotechnical Data/ZHDH2603 GeoTechnical Data.xlsx",
+          "sheet": "Core boxing",
+          "columns": {
+            "box": [
+              "Box No"
+            ],
+            "from_m": [
+              "From, m"
+            ],
+            "to_m": [
+              "To, m"
+            ],
+            "length_m": [
+              "Length, m"
+            ]
+          }
+        }
+      ]
     },
     {
       "hole_id": "ZHDH2604",
-      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-10-29).xlsx",
+      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-11-02).xlsx",
       "collar_sheet": "NU_DH collar",
-      "length_m": 338.0,
-      "length_basis": "In progress: the collar sheet gives no drilled depth; the shift reports reach 338 m on 28 October and do not confirm the end of the hole.",
+      "length_m": 499.0,
+      "length_basis": "In progress: the collar sheet gives no drilled depth; the shift reports reach 428 m on 29 October and the core pXRF reads 499 m on 1 November.",
       "position_sd_m": 10.0,
       "elevation_sd_m": 5.0,
-      "position_basis": "685264/5452318: equal to its plan's collar, so the plan's set-out, not a survey; the sheet gives no Z. Its plan is ZH-M v17. The collar sheet (NUDH_COLLAR 2026-10-29) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
+      "position_basis": "685264/5452318: equal to its plan's collar, so the plan's set-out, not a survey; the sheet gives no Z. Its plan is ZH-M v17. The collar sheet (NUDH_COLLAR 2026-11-02) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
       "pxrf_id_token": [
         "ZHDH2604",
         "ZHDH-2604"
       ],
-      "pxrf_maximum_spacing_m": 1.0,
+      "pxrf_maximum_spacing_m": 2.0,
       "pxrf_rock_element": "Fe",
       "trace_azimuth_deg": 50.1,
       "trace_azimuth_basis": "the collar sheet's 52 is the true azimuth of the plan ZH-M v17, whose grid azimuth is 50.1 (the meridian convergence is 1.9 degrees there)",
       "notes": [
-        "No geology log, geotechnical data, sampling plan or core pXRF is held."
+        "No geology log, geotechnical data or sampling plan is held."
       ],
       "shift_reports": [
         {
           "name": "drilling shifts",
-          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2604/02. Daily Drilling & Shift Reports/ZHDH2604 - Drilling Shift Report Table.gsheet.xlsx",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2604/02. Daily Drilling & Shift Reports/ZHDH2604 - Drilling Shift Report Table (2026-11-02).gsheet.xlsx",
           "sheet": "2_Ээлжийн_бүртгэл",
           "select": {
             "hole": [
@@ -1940,7 +2259,7 @@
         },
         {
           "name": "casing",
-          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2604/02. Daily Drilling & Shift Reports/ZHDH2604 - Drilling Shift Report Table.gsheet.xlsx",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2604/02. Daily Drilling & Shift Reports/ZHDH2604 - Drilling Shift Report Table (2026-11-02).gsheet.xlsx",
           "sheet": "6_Хамгаалалтын_хоолой",
           "select": {
             "hole": [
@@ -1971,17 +2290,38 @@
             ]
           }
         }
-      ]
+      ],
+      "core_pxrf": [
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2604/08. Field Working Products/Core pXRF/ZHDH2604_Vanta_pXRF_004-033_(1m).gsheet.xlsx"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2604/08. Field Working Products/Core pXRF/ZHDH2604_Vanta_pXRF_191-289_(1m).gsheet.xlsx"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2604/08. Field Working Products/Core pXRF/ZHDH2604_Vanta_pXRF_290-408_(2m).xlsx"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2604/08. Field Working Products/Core pXRF/ZHDH2604_Vanta_pXRF_410-430_(1m).xlsx"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2604/08. Field Working Products/Core pXRF/ZHDH2604_Vanta_pXRF_431-464_(1m).gsheet.xlsx"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2604/08. Field Working Products/Core pXRF/ZHDH2604_Vanta_pXRF_464-499_(1m).gsheet.xlsx"
+        }
+      ],
+      "pxrf_basis": "Six Vanta 801119 exports read 4-33 m and 191-499 m, every metre except 290-408 m (every 2 m); they share only the shots of the reference materials. No reading of 34-190 m is held."
     },
     {
       "hole_id": "ZHDH2605",
-      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-10-29).xlsx",
+      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-11-02).xlsx",
       "collar_sheet": "NU_DH collar",
       "length_m": 170.4,
       "length_basis": "170.4 m in the collar sheet and the core pXRF; the shift reports end at 170.0 m and hold no report of 0-26.4 m.",
       "position_sd_m": 10.0,
       "elevation_sd_m": 5.0,
-      "position_basis": "683751.2/5452395.8: equal to its plan's collar, so the plan's set-out, not a survey; the sheet gives no Z. Its plan is TW-26 v17 (vertical). The collar sheet (NUDH_COLLAR 2026-10-29) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
+      "position_basis": "683751.2/5452395.8: equal to its plan's collar, so the plan's set-out, not a survey; the sheet gives no Z. Its plan is TW-26 v17 (vertical). The collar sheet (NUDH_COLLAR 2026-11-02) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
       "pxrf_id_token": [
         "ZHDH2605",
         "ZHDH-2605"
@@ -1989,8 +2329,7 @@
       "pxrf_maximum_spacing_m": 1.0,
       "pxrf_rock_element": "Fe",
       "notes": [
-        "The hole's own shift sheet says its first report (0-26.4 m) was not found and was not filled from ZHDH2606; it stays missing here too.",
-        "No geology log, geotechnical data or sampling plan is held."
+        "No geology log or sampling plan is held. Its geotechnical file is named ZHDH2505; the sheet itself names ZHDH2605."
       ],
       "shift_reports": [
         {
@@ -2074,17 +2413,75 @@
           "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2605/08. Field Working Products/Core pXRF/ZHDH2605_Core_pXRF_Vanta-(159.4-170.4).xlsx"
         }
       ],
-      "pxrf_basis": "Two files that share no reading cover 0-170.4 m."
+      "pxrf_basis": "Two files that share no reading cover 0-170.4 m.",
+      "geotechnical": [
+        {
+          "name": "core runs (technical data)",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2605/07. Geotechnical Data/ZHDH2505_Geochnical Data.xlsx",
+          "sheet": "Geotehnical log eng",
+          "header_rows": 2,
+          "columns": {
+            "run_no": [
+              "№"
+            ],
+            "from_m": [
+              "From, m"
+            ],
+            "to_m": [
+              "to, m"
+            ],
+            "length_m": [
+              "length, m"
+            ],
+            "recovered_m": [
+              "Recovered core, m"
+            ],
+            "recovery_pct": [
+              "Recovery %"
+            ],
+            "rqd_cm": [
+              "RQD cm"
+            ],
+            "rqd_pct": [
+              "RQD %"
+            ]
+          },
+          "factors": {
+            "rqd_cm": 100.0,
+            "rqd_pct": 100.0
+          },
+          "factor_basis": "The RQD columns hold metres and fractions: under 'cm' the RQD length of a 3 m run is at most 3, and under '%' at most 1. Recovery is 100 % on every run, which may be placeholders."
+        },
+        {
+          "name": "core boxes",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2605/07. Geotechnical Data/ZHDH2505_Geochnical Data.xlsx",
+          "sheet": "Core boxing",
+          "columns": {
+            "box": [
+              "Box No"
+            ],
+            "from_m": [
+              "From, m"
+            ],
+            "to_m": [
+              "To, m"
+            ],
+            "length_m": [
+              "Length, m"
+            ]
+          }
+        }
+      ]
     },
     {
       "hole_id": "ZHDH2606",
-      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-10-29).xlsx",
+      "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR (2026-11-02).xlsx",
       "collar_sheet": "NU_DH collar",
-      "length_m": 161.0,
-      "length_basis": "In progress: the collar sheet gives no drilled depth; the shift reports reach 161 m on 28 October.",
+      "length_m": 233.4,
+      "length_basis": "233.4 m in the collar sheet, the shift reports and the core pXRF.",
       "position_sd_m": 10.0,
       "elevation_sd_m": 5.0,
-      "position_basis": "683668.7/5452369.7: equal to its plan's collar, so the plan's set-out, not a survey; the sheet gives no Z. Its plan is AG-1W v17. The collar sheet (NUDH_COLLAR 2026-10-29) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
+      "position_basis": "683668.7/5452369.7: equal to its plan's collar, so the plan's set-out, not a survey; the sheet gives no Z. Its plan is AG-1W v17. The collar sheet (NUDH_COLLAR 2026-11-02) names no survey method and no CRS; its coordinates are read in UTM 49N (EPSG:32649), as the pre-drill design files state.",
       "pxrf_id_token": [
         "ZHDH2606",
         "ZHDH-2606"
@@ -2094,12 +2491,12 @@
       "trace_azimuth_deg": 71.1,
       "trace_azimuth_basis": "the collar sheet's 73 is the true azimuth of the plan AG-1W v17, whose grid azimuth is 71.1 (the meridian convergence is 1.9 degrees there)",
       "notes": [
-        "No geology log, geotechnical data, sampling plan or core pXRF is held."
+        "No geology log, geotechnical data or sampling plan is held."
       ],
       "shift_reports": [
         {
           "name": "drilling shifts",
-          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2606/02. Daily Drilling & Shift Reports/ZHDH2606 - Drilling Shift Report Table.gsheet.xlsx",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2606/02. Daily Drilling & Shift Reports/ZHDH2606 - Drilling Shift Report Table (2026-11-02).gsheet.xlsx",
           "sheet": "2_Ээлжийн_бүртгэл",
           "select": {
             "hole": [
@@ -2138,7 +2535,7 @@
         },
         {
           "name": "casing",
-          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2606/02. Daily Drilling & Shift Reports/ZHDH2606 - Drilling Shift Report Table.gsheet.xlsx",
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2606/02. Daily Drilling & Shift Reports/ZHDH2606 - Drilling Shift Report Table (2026-11-02).gsheet.xlsx",
           "sheet": "6_Хамгаалалтын_хоолой",
           "select": {
             "hole": [
@@ -2169,7 +2566,19 @@
             ]
           }
         }
-      ]
+      ],
+      "core_pxrf": [
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2606/08. Field Working Products/Core pXRF/ZHDH2606_pXRF_0-197.4m_3beam.xlsx"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2606/08. Field Working Products/Core pXRF/ZHDH2606_pXRF_136.4-197.4m_3beam.csv"
+        },
+        {
+          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2606/08. Field Working Products/Core pXRF/ZHDH2606_pXRF_198.4-233.4m_3beam.xlsx"
+        }
+      ],
+      "pxrf_basis": "Vanta 801119 reads 1.4-233.4 m in two exports; the 136.4-197.4 m CSV repeats readings of the 0-197.4 m file."
     }
   ],
   "unlocated_holes": [
