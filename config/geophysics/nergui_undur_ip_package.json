@@ -18,6 +18,12 @@
       "name": "Khargant",
       "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Subarea Boundaries/Khargant/NU04_Khargant_Boundary.shp",
       "lines": ["HRG-1", "HRG-2"]
+    },
+    {
+      "name": "Zuun",
+      "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Subarea Boundaries/Zuun/NU26_ZN_plan.gpkg",
+      "layer": "ZN_area",
+      "lines": ["ZN-L1", "ZN-L2", "ZN-L3", "ZN-L4", "ZN-L5", "ZN-L6", "ZN-L7", "ZN-L8", "ZN-L9"]
     }
   ]
 }
