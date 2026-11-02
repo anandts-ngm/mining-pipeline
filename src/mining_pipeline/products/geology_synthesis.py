@@ -96,5 +96,4 @@ def phase02_raster_support(paths: Iterable[Path]):
 #: File-name markers of the terrain.process vectors shown with the synthesis.
 PHASE02_SUPPORT_VECTORS: tuple[tuple[str, str, float], ...] = (
     ("lineaments.gpkg", "150,60,150,255", 0.3),
-    ("drainage.gpkg", "30,120,220,255", 0.3),
 )

@@ -1,4 +1,4 @@
-"""The QGIS project of a terrain.process run: elevations, derivatives, hydrology, lineament draft.
+"""The QGIS project of a terrain.process run: elevations, derivatives, lineament draft.
 
 Every raster is drawn with the shared scientific colour scheme from the unit its contract
 records. Layers of the same quantity and unit share one stretch, so two elevation surfaces or
@@ -25,13 +25,12 @@ from mining_pipeline.products import color_ramps, qgis_project
 PROJECT = "Terrain_Processing.qgz"
 
 STRUCTURE = "Structure - lineament draft (hypothesis, not mapped)"
-HYDROLOGY = "Hydrology"
 RELIEF = "Hillshade and local relief"
 DERIVATIVES = "Terrain derivatives"
 ELEVATION = "Elevation"
 COMPARISON = "Elevation comparisons"
 #: Tree order, top first: what a reader looks for before the surfaces it is read against.
-GROUP_ORDER = (STRUCTURE, HYDROLOGY, RELIEF, DERIVATIVES, ELEVATION, COMPARISON)
+GROUP_ORDER = (STRUCTURE, RELIEF, DERIVATIVES, ELEVATION, COMPARISON)
 
 _RASTER_GROUPS = {
     "hillshade_intensity": RELIEF,
@@ -52,17 +51,6 @@ _VECTORS = {
         STRUCTURE,
         ("line", {"line_color": "190,30,45,255", "line_width": "0.45", "line_style": "dash"}),
         True,
-    ),
-    "drainage": (HYDROLOGY, ("line", {"line_color": "31,120,180,255", "line_width": "0.35"}), True),
-    "watersheds": (
-        HYDROLOGY,
-        ("fill", {"style": "no", "outline_color": "70,70,70,255", "outline_width": "0.3"}),
-        False,
-    ),
-    "contours": (
-        HYDROLOGY,
-        ("line", {"line_color": "140,110,80,200", "line_width": "0.15"}),
-        False,
     ),
 }
 #: Cells read per raster to set its stretch; the stretch is a display choice, not a statistic.

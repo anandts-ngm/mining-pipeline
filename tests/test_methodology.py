@@ -44,7 +44,4 @@ def test_terrain_profiles_keep_each_product_on_its_own_surface_and_datum():
         "GEDTM30": ("estimated_DTM", "EGM2008"),
         "ALOS_AW3D30": ("DSM", "EGM96"),
     }
-    assert {
-        (p.clip_buffer_m, p.contour_interval_m, p.stream_threshold_cells, p.minimum_basin_area_ha)
-        for p in profiles.values()
-    } == {(5000, 20.0, 1000, 25.0)}
+    assert {p.clip_buffer_m for p in profiles.values()} == {5000}

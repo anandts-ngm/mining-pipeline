@@ -50,9 +50,9 @@ dependencies = [
 
 [project.optional-dependencies]
 visualization = ["pyvista==0.48.4", "vtk==9.6.2"]
-# Optional Phase-02 tooling: whitebox (vector hydrology), scikit-image (lineament draft).
-# Phase 02 degrades gracefully (notes instead of outputs) when these are absent.
-dem = ["whitebox>=2.3", "scikit-image>=0.22"]
+# Optional Phase-02 tooling: scikit-image (lineament draft).
+# Phase 02 degrades gracefully (a note instead of the draft) when it is absent.
+dem = ["scikit-image>=0.22"]
 gpu = [
     "cupy-cuda13x==14.2.0; (platform_system == 'Windows' or platform_system == 'Linux') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
     "cuda-pathfinder==1.8.3; (platform_system == 'Windows' or platform_system == 'Linux') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
@@ -154,9 +154,5 @@ error-on-warning = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# loadgroup so xdist_group is honoured. WhiteboxTools keeps one settings.json inside its own
-# installed package and the binary writes it on every invocation, so two workers each running a
-# WBT tool race on that single file and one of them fails intermittently. Grouping the tests that
-# shell out to it onto a single worker removes the race without serialising the whole suite.
-addopts = "-q --dist loadgroup --strict-config --strict-markers"
+addopts = "-q --strict-config --strict-markers"
 xfail_strict = true

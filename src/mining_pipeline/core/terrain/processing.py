@@ -97,18 +97,6 @@ class Comparison(_Spec):
     vertical_offset: VerticalOffset | None = None
 
 
-class TerrainHydrology(_Spec):
-    source: Identifier
-    contour_interval_m: Positive = 20.0
-    contour_resolution_m: Positive | None = None
-    stream_threshold_cells: Annotated[int, Field(ge=1)] = 1000
-    min_basin_area_ha: Annotated[float, Field(ge=0)] = 25.0
-    #: Source terrain routed beyond the delivered area, so streams and catchments that cross its
-    #: edge carry the ground draining into it. Contours and drainage are then cut to the area;
-    #: a catchment that reaches into it is kept whole with the fraction lying inside.
-    context_buffer_m: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 0.0
-
-
 class TerrainLineaments(_Spec):
     """A machine-drafted lineament layer from one source's requested hillshades."""
 
@@ -123,7 +111,6 @@ class TerrainProcessing(_Spec):
     bounds: tuple[float, float, float, float] | None = None
     boundary: Path | None = None
     comparisons: list[Comparison] | None = None
-    hydrology: TerrainHydrology | None = None
     lineaments: TerrainLineaments | None = None
     workers: Annotated[int, Field(ge=1)] | None = None
     profile: Literal["essentials", "all"] = "essentials"
@@ -518,67 +505,6 @@ def _compare(comparison, records, output, base):
     }
 
 
-def _hydrology(request, records, output, *, settings, boundary):
-    from shapely.geometry import box
-
-    from mining_pipeline.core.terrain.hydrology import (
-        HydrologyParams,
-        build_hydrology,
-        find_whitebox,
-    )
-
-    record = records[request.source]
-    tool = find_whitebox()
-    if tool is None:
-        return {
-            "status": "blocked",
-            "reason": "WhiteboxTools is not provisioned; no download attempted",
-        }, []
-    folder = output / request.source / "hydrology"
-    params = HydrologyParams(**request.model_dump(exclude={"source", "context_buffer_m"}))
-    area = _area(settings, boundary)
-    dem, cut = Path(record["path"]), None
-    if request.context_buffer_m and area is not None:
-        folder.mkdir(parents=True, exist_ok=True)
-        dem = folder / "context_elevation.tif"
-        _stage(
-            Path(record["source"]),
-            dem,
-            settings=settings,
-            resolution=record["output_resolution_m"],
-            area=_area(settings, boundary, request.context_buffer_m),
-        )
-        cut = boundary if boundary is not None else box(*area)
-    frames = build_hydrology(dem, folder, wbt=tool, params=params)
-    if cut is not None:
-        contours, drainage, watersheds = frames
-        watersheds = watersheds[watersheds.intersects(cut)].copy()
-        watersheds["inside_fraction"] = (
-            watersheds.geometry.intersection(cut).area / watersheds.geometry.area
-        ).round(4)
-        frames = (contours.clip(cut), drainage.clip(cut), watersheds)
-    products = []
-    for name, frame in zip(("contours", "drainage", "watersheds"), frames, strict=True):
-        path = folder / f"{name}.gpkg"
-        frame.to_file(path, layer=name, driver="GPKG")
-        products.append(
-            {
-                "name": f"{request.source}:{name}",
-                "path": str(path),
-                "quantity": name,
-                "evidence_role": "terrain_support",
-                "role": record["role"],
-            }
-        )
-    return {
-        "status": "completed",
-        "source": request.source,
-        "surface_type": record["surface_type"],
-        "parameters": request.model_dump(mode="json"),
-        "limitations": "Conditional DEM drainage; no field validation of catchments or connectivity.",
-    }, products
-
-
 def _lineaments(request, records, output):
     """Draft lineament segments from one source's hillshades; never fails the terrain run."""
 
@@ -674,8 +600,6 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
     ids = [source.id for source in settings.sources]
     if len(ids) != len(set(ids)):
         raise ValueError("terrain source IDs must be unique")
-    if settings.hydrology and settings.hydrology.source not in ids:
-        raise ValueError("hydrology must name a declared terrain source")
     if settings.lineaments and settings.lineaments.source not in ids:
         raise ValueError("lineaments must name a declared terrain source")
     comparisons = settings.comparisons
@@ -803,14 +727,6 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
             limitations.append(
                 f"{comparison.candidate} versus {comparison.reference}: {facts['reason']}"
             )
-    hydrology = None
-    if settings.hydrology is not None:
-        hydrology, vectors = _hydrology(
-            settings.hydrology, records, output, settings=settings, boundary=boundary
-        )
-        products.extend(vectors)
-        if hydrology["status"] != "completed":
-            limitations.append(hydrology["reason"])
     lineament_facts = None
     if settings.lineaments is not None:
         lineament_facts, vectors = _lineaments(settings.lineaments, records, output)
@@ -823,7 +739,6 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
         "products": products,
         "sources": list(records.values()),
         "comparisons": comparison_facts,
-        "hydrology": hydrology,
         "lineaments": lineament_facts,
         "limitations": limitations,
     }

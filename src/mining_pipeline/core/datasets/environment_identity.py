@@ -41,7 +41,6 @@ _DISTRIBUTIONS = (
     "simpeg",
     "verde",
     "vtk",
-    "whitebox",
     "xarray",
     "xrft",
 )

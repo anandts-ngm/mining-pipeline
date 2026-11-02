@@ -27,15 +27,10 @@ class DemProcessingProfile(BaseModel):
     source_qualification: str = "Native terrain support and vertical datum unverified"
     clip_buffer_m: int = Field(gt=0)
     raster_derivatives: bool
-    vector_hydrology: bool
-    sink_treatment: Literal["fill-depressions", "not-applied"]
-    contour_interval_m: float | None = Field(default=None, gt=0)
-    stream_threshold_cells: int | None = Field(default=None, gt=0)
-    minimum_basin_area_ha: float | None = Field(default=None, ge=0)
     rationale: str
 
     @model_validator(mode="after")
-    def _hydrology_parameters_are_complete(self) -> DemProcessingProfile:
+    def _declared_product_support(self) -> DemProcessingProfile:
         if "palsar" in self.profile_id.casefold():
             raise ValueError(
                 "PALSAR terrain profiles are retired; preserve source snapshots and select a supported elevation product"
@@ -49,19 +44,6 @@ class DemProcessingProfile(BaseModel):
             raise ValueError(
                 "global terrain product requires its declared surface model, datum and 30 m nominal native support"
             )
-
-        parameters = (
-            self.contour_interval_m,
-            self.stream_threshold_cells,
-            self.minimum_basin_area_ha,
-        )
-        if self.vector_hydrology:
-            if self.sink_treatment != "fill-depressions" or any(
-                value is None for value in parameters
-            ):
-                raise ValueError("vector hydrology requires complete processing parameters")
-        elif self.sink_treatment != "not-applied" or any(value is not None for value in parameters):
-            raise ValueError("non-hydrology DEM profile cannot carry hydrology parameters")
         return self
 
 

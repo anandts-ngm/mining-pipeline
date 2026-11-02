@@ -46,13 +46,6 @@
       "candidate": "gedtm30_v11"
     }
   ],
-  "hydrology": {
-    "source": "gedtm30_v11",
-    "contour_interval_m": 10.0,
-    "stream_threshold_cells": 500,
-    "min_basin_area_ha": 25.0,
-    "context_buffer_m": 3000.0
-  },
   "lineaments": {
     "source": "gedtm30_v11",
     "min_length_m": 500

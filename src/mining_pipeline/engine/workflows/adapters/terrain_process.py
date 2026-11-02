@@ -1,4 +1,4 @@
-"""``terrain.process``: terrain derivatives, hydrology and lineaments, and their QGIS view."""
+"""``terrain.process``: terrain derivatives, comparisons and lineaments, and their QGIS view."""
 
 from __future__ import annotations
 
@@ -57,7 +57,6 @@ OPERATION = ScientificOperation(
             "comparisons",
             "workers",
             "boundary",
-            "hydrology",
             "lineaments",
             "profile",
             "derivatives",

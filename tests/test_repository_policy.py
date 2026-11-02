@@ -106,9 +106,6 @@ def test_windows_ci_preserves_capabilities_and_exact_wheel_validation() -> None:
         "uv lock --check",
         "uv sync --locked --all-extras",
         "pip-audit --no-deps --disable-pip",
-        "find_whitebox, provision_whitebox",
-        "os.environ['RUNNER_TOOL_CACHE']",
-        "stream.write(f'WBT_PATH={executable.parent}\\n')",
         'MINING_PIPELINE_REQUIRE_BROWSER: "1"',
         "python -m pytest -q -n ${{ vars.CI_PYTEST_WORKERS || (vars.CI_RUNS_ON && 2) || 8 }}",
         # Hosted runners get the time two cores need; a stalled workstation run stops sooner.

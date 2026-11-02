@@ -17,8 +17,6 @@ GEDTM30 = {
     "native_resolution_m": 30.0,
     "clip_buffer_m": 5000,
     "raster_derivatives": True,
-    "vector_hydrology": False,
-    "sink_treatment": "not-applied",
     "rationale": "Declared global product",
 }
 
@@ -32,6 +30,11 @@ def test_declared_global_product_profile_validates() -> None:
 def test_retired_or_undeclared_elevation_products_are_refused(product: str) -> None:
     with pytest.raises(ValidationError):
         DemProcessingProfile.model_validate({**GEDTM30, "product_id": product})
+
+
+def test_dem_profile_declares_no_vector_hydrology() -> None:
+    with pytest.raises(ValidationError, match="vector_hydrology"):
+        DemProcessingProfile.model_validate({**GEDTM30, "vector_hydrology": True})
 
 
 @pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), 12.5])

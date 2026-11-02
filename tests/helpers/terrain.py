@@ -40,8 +40,6 @@ def terrain_products(directory: Path, *, product_id="COPERNICUS_GLO30", prefix="
         vertical_datum=datum,
         clip_buffer_m=1000,
         raster_derivatives=True,
-        vector_hydrology=False,
-        sink_treatment="not-applied",
         rationale="Constructed declared product fixture",
     )
     bind_terrain_product(

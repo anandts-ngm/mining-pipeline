@@ -1,4 +1,4 @@
-"""Terrain vector products: hydrology (whitebox) + lineament draft (scikit-image).
+"""Terrain vector products: the lineament draft (scikit-image).
 
 The development environment exercises the scikit-image path. The skip preserves support for
 minimal runtime environments, while the degradation paths remain environment-independent.
@@ -11,13 +11,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.core import lineaments
 from mining_pipeline.core.lineaments import LineamentError, extract_lineaments
-from mining_pipeline.core.terrain import hydrology
-from mining_pipeline.core.terrain.hydrology import HydrologyParams
 from tests.helpers.rasters import write_raster
 
 
@@ -112,88 +109,6 @@ def test_extract_lineaments_requires_two_hillshades(tmp_path):
     p = _write_raster(tmp_path / "hs.tif", np.full((50, 50), 100, dtype="uint8"))
     with pytest.raises(LineamentError):
         extract_lineaments([p])
-
-
-def test_aggregation_factor_only_coarsens():
-    # A target at or below the DEM's own cell size must leave the surface alone rather than
-    # resample it upward, which would invent detail the survey never measured.
-    assert hydrology._aggregation_factor(0.5, 2.0) == 4
-    assert hydrology._aggregation_factor(0.5, None) == 1
-    assert hydrology._aggregation_factor(12.5, 2.0) == 1
-    assert hydrology._aggregation_factor(0.5, 0.5) == 1
-
-
-@pytest.mark.xdist_group("whitebox")
-@pytest.mark.skipif(hydrology.find_whitebox() is None, reason="whitebox not installed")
-def test_whitebox_discovery_does_not_rewrite_installation_settings():
-    tool = hydrology.find_whitebox()
-    settings = Path(tool.exe_path) / "settings.json"
-
-    def snapshot():
-        return (settings.read_bytes(), settings.stat().st_mtime_ns) if settings.exists() else None
-
-    before = snapshot()
-    discovered = hydrology.find_whitebox()
-    assert discovered is not None and not discovered.verbose
-    assert snapshot() == before
-
-
-@pytest.mark.xdist_group("whitebox")
-@pytest.mark.skipif(hydrology.find_whitebox() is None, reason="whitebox not installed")
-def test_contour_resolution_coarsens_contours_and_leaves_streams_alone(tmp_path):
-    """The point of the setting: fewer contour vertices, identical flow routing.
-
-    Tracing a fine grid is what made Phase 05 unusable - 558 levels over a 0.5 m drone DTM ran
-    past forty minutes without finishing. Coarsening only the contour surface has to buy that
-    back without moving the channels, which are still routed on every cell.
-    """
-
-    rr, cc = np.mgrid[0:120, 0:120]
-    dem = (np.abs(cc - 60) * 2.0 + rr * 0.5).astype("float32")
-    dem_path = _write_raster(tmp_path / "dem.tif", dem)
-    wbt = hydrology.find_whitebox()
-
-    def build(work, resolution):
-        return hydrology.build_hydrology(
-            dem_path,
-            tmp_path / work,
-            wbt=wbt,
-            params=HydrologyParams(
-                contour_interval_m=20.0,
-                stream_threshold_cells=50,
-                contour_resolution_m=resolution,
-            ),
-        )
-
-    fine_contours, fine_streams, _ = build("native", None)
-    coarse_contours, coarse_streams, _ = build("coarse", 50.0)  # 4x the 12.5 m cell
-
-    def vertices(frame):
-        return sum(len(g.coords) for g in frame.geometry if g is not None)
-
-    assert len(coarse_contours) >= 1
-    assert vertices(coarse_contours) < vertices(fine_contours)
-    assert vertices(coarse_streams) == vertices(fine_streams)
-
-
-@pytest.mark.xdist_group("whitebox")
-@pytest.mark.skipif(hydrology.find_whitebox() is None, reason="whitebox not installed")
-def test_build_hydrology_valley_dem(tmp_path):
-    # a V-valley draining down-rows: streams along the valley, contours across the slope
-    rr, cc = np.mgrid[0:100, 0:100]
-    dem = (np.abs(cc - 50) * 2.0 + rr * 0.5).astype("float32")
-    dem_path = _write_raster(tmp_path / "dem.tif", dem)
-    wbt = hydrology.find_whitebox()
-    contours, streams, basins = hydrology.build_hydrology(
-        dem_path,
-        tmp_path / "work",
-        wbt=wbt,
-        params=HydrologyParams(contour_interval_m=20.0, stream_threshold_cells=50),
-    )
-    assert len(contours) >= 1
-    assert len(streams) >= 1
-    assert len(basins) >= 1
-    assert streams.crs is not None and streams.crs.to_epsg() == 32647
 
 
 def test_illumination_family_folds_reciprocal_azimuths():
@@ -291,45 +206,3 @@ def test_consensus_tolerates_small_illumination_edge_shift(tmp_path):
     assert exact.empty
     assert not tolerant.empty
     assert (tolerant["evidence_axes"] >= 2).all()
-
-
-def test_working_dem_normalizes_positive_nodata(tmp_path):
-    """int16 nodata 32767 must not survive into the surface WhiteboxTools fills.
-
-    The clipped ALOS DEM is int16/32767 with about a third of its bounding box nodata. Read as
-    terrain, that walls the real ground into one huge depression: the shipped run came back with a
-    filled surface spanning 1673..98303 m and contours that were 98.6% spurious.
-    """
-
-    arr = np.full((40, 40), 32767, dtype="int16")
-    arr[10:30, 10:30] = np.arange(1500, 1900, dtype="int16").reshape(20, 20)
-    dem = _write_raster(tmp_path / "dem.tif", arr, nodata=32767)
-
-    low, high = hydrology._working_dem(dem, tmp_path / "work.tif")
-
-    assert (low, high) == (1500.0, 1899.0)
-    with rasterio.open(tmp_path / "work.tif") as ds:
-        assert ds.dtypes[0] == "float32"
-        assert ds.nodata == hydrology._WORKING_NODATA
-        band = ds.read(1, masked=True)
-    assert band.max() == 1899.0
-    assert int(band.mask.sum()) == arr.size - 400
-
-
-def test_fill_guard_rejects_a_surface_outside_its_source_range(tmp_path):
-    """The guard, not the eye, is what catches nodata-as-terrain next time."""
-
-    filled = _write_raster(
-        tmp_path / "filled.tif",
-        np.full((10, 10), 98303.0, dtype="float32"),
-        nodata=hydrology._WORKING_NODATA,
-    )
-    with pytest.raises(hydrology.HydrologyError, match="outside its source range"):
-        hydrology._assert_fill_preserved_terrain(filled, 1509.0, 2170.0)
-
-    ok = _write_raster(
-        tmp_path / "ok.tif",
-        np.full((10, 10), 1600.0, dtype="float32"),
-        nodata=hydrology._WORKING_NODATA,
-    )
-    hydrology._assert_fill_preserved_terrain(ok, 1509.0, 2170.0)

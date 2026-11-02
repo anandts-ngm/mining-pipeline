@@ -37,16 +37,20 @@ def _terrain_run(tmp_path):
     )
     out = tmp_path / "out"
     result = processing.process(spec, out, base=tmp_path)
-    drainage = out / "ground" / "hydrology" / "drainage.gpkg"
-    drainage.parent.mkdir(parents=True)
+    draft = out / "ground" / "lineaments.gpkg"
     gpd.GeoDataFrame(
-        {"order": [1]},
+        {"length_m": [380.0]},
         geometry=[LineString([(600030, 5099970), (600300, 5099700)])],
         crs="EPSG:32649",
-    ).to_file(drainage, layer="drainage_lines")  # ty: ignore[no-matching-overload]
+    ).to_file(draft, layer="lineament_draft")  # ty: ignore[no-matching-overload]
     products = [
         *result["products"],
-        {"name": "ground:drainage", "path": str(drainage), "quantity": "drainage", "role": "x"},
+        {
+            "name": "ground:lineaments",
+            "path": str(draft),
+            "quantity": "lineament_draft",
+            "role": "x",
+        },
     ]
     return out, products
 
@@ -62,9 +66,9 @@ def test_terrain_project_groups_and_styles_every_product_from_its_contract(tmp_p
     assert project == out / terrain.PROJECT
     layers = _layers_by_name(project)
     assert layers["ground / hillshade_315 [1]"]["checked"] == "Qt::Checked"
-    assert layers["ground / drainage"]["checked"] == "Qt::Checked"
-    assert layers["ground / drainage"]["group"] == terrain.HYDROLOGY
-    assert layers["ground / drainage"]["datasource"].endswith("|layername=drainage_lines")
+    assert layers["ground / lineaments"]["checked"] == "Qt::Checked"
+    assert layers["ground / lineaments"]["group"] == terrain.STRUCTURE
+    assert layers["ground / lineaments"]["datasource"].endswith("|layername=lineament_draft")
     hidden = {name for name, layer in layers.items() if layer["checked"] != "Qt::Checked"}
     assert "ground / hillshade_045 [1]" in hidden and "regional / elevation [m]" in hidden
     assert layers["ground / lrm_60m [m]"]["group"] == terrain.RELIEF

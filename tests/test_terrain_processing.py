@@ -163,16 +163,14 @@ def test_declared_provider_calibration_cannot_disagree_with_stored_scaling(tmp_p
         processing.process(_spec(source), tmp_path / "out", base=tmp_path)
 
 
-def test_optional_hydrology_reports_missing_tools_without_discarding_derivatives(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr("mining_pipeline.core.terrain.hydrology.find_whitebox", lambda: None)
+def test_terrain_specification_declares_no_hydrology(tmp_path):
+    from pydantic import ValidationError
+
     source = _source(tmp_path, "ground", "GEDTM30")
-    result = processing.process(
-        _spec(source, hydrology={"source": "ground"}), tmp_path / "out", base=tmp_path
-    )
-    assert result["hydrology"]["status"] == "blocked"
-    assert _product(result, "ground:slope").is_file()
+    with pytest.raises(ValidationError, match="hydrology"):
+        processing.process(
+            _spec(source, hydrology={"source": "ground"}), tmp_path / "out", base=tmp_path
+        )
 
 
 def test_declared_polygon_masks_terrain_and_is_bound_as_a_processing_source(tmp_path):
@@ -247,7 +245,7 @@ def test_default_terrain_essentials_derive_only_selected_ground_support(tmp_path
         "ground:slope",
         "ground:hillshade_315",
     }
-    assert result["comparisons"] == [] and result["hydrology"] is None
+    assert result["comparisons"] == [] and "hydrology" not in result
     assert not list((tmp_path / "out").rglob("aspect.tif"))
 
 
@@ -338,49 +336,6 @@ def test_derivatives_near_a_boundary_read_the_terrain_beyond_it(tmp_path):
             assert np.array_equal(np.ma.getmaskarray(values), np.ma.getmaskarray(expected))
             assert values[-1].count() == values.shape[1]
             np.testing.assert_allclose(values.compressed(), expected.compressed(), atol=1e-4)
-
-
-def test_hydrology_routes_the_buffer_and_keeps_crossing_catchments_whole(tmp_path, monkeypatch):
-    import geopandas as gpd
-    from shapely.geometry import LineString, box
-
-    seen = {}
-
-    def routed(dem, workdir, *, wbt, params):
-        with rasterio.open(dem) as dataset:
-            seen["bounds"] = tuple(dataset.bounds)
-        line = LineString([(600000, 5099700), (600600, 5099700)])
-        crossing = box(600000, 5099600, 600300, 5099800)
-        outside = box(600000, 5099400, 600100, 5099450)
-        return tuple(
-            gpd.GeoDataFrame(columns).set_crs("EPSG:32649")
-            for columns in (
-                {"geometry": [line]},
-                {"geometry": [line]},
-                {"basin_id": [1, 2], "geometry": [crossing, outside]},
-            )
-        )
-
-    monkeypatch.setattr("mining_pipeline.core.terrain.hydrology.find_whitebox", lambda: object())
-    monkeypatch.setattr("mining_pipeline.core.terrain.hydrology.build_hydrology", routed)
-    source = _source(tmp_path, "ground", "GEDTM30")
-    result = processing.process(
-        _spec(
-            source,
-            derivatives=[],
-            boundary=str(_inner_boundary(tmp_path)),
-            hydrology={"source": "ground", "context_buffer_m": 120},
-        ),
-        tmp_path / "out",
-        base=tmp_path,
-    )
-
-    assert seen["bounds"] == (600030.0, 5099430.0, 600570.0, 5099970.0)
-    drainage = gpd.read_file(_product(result, "ground:drainage"))
-    assert drainage.total_bounds[[0, 2]].tolist() == [600150.0, 600450.0]
-    watersheds = gpd.read_file(_product(result, "ground:watersheds"))
-    assert watersheds["basin_id"].tolist() == [1]
-    assert watersheds["inside_fraction"].iloc[0] == pytest.approx(150 * 200 / (300 * 200))
 
 
 def test_lineament_draft_follows_a_scarp_and_needs_two_illuminations(tmp_path):

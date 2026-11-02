@@ -11,7 +11,7 @@ from rasterio.warp import transform
 from shapely.geometry import Point, Polygon, box
 
 from mining_pipeline.core.spatial import raster_writers, vector_io
-from mining_pipeline.core.terrain import hydrology, stack
+from mining_pipeline.core.terrain import stack
 from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
 
 
@@ -219,53 +219,12 @@ def test_cog_archive_is_restored_by_subsequent_clip(tmp_path):
         assert ds.tags(ns="PROVENANCE")["observation"] == "measured elevation"
 
 
-def test_hydrology_executable_receives_calibrated_elevations(tmp_path):
-    source = _scaled(tmp_path / "source.tif", count=1)
-    seen = []
-
-    class WhiteboxProbe:
-        def fill_depressions(self, source_path, _destination):
-            with rasterio.open(source_path) as ds:
-                seen.append(float(ds.read(1)[0, 1]))
-                assert ds.scales == (1,)
-                assert ds.offsets == (0,)
-            return 1
-
-    with pytest.raises(hydrology.HydrologyError, match="FillDepressions failed"):
-        hydrology.build_hydrology(source, tmp_path / "hydrology", wbt=WhiteboxProbe())
-    assert seen == pytest.approx([1001.1])
-
-
 def test_declared_feet_converted_before_metre_terrain_offset(tmp_path):
     source = _scaled(tmp_path / "feet.tif", count=1, mask=False)
     with rasterio.open(source, "r+") as ds:
         ds.set_band_unit(1, "ft")
     terrain = RasterTerrain(source, epsg=32649, fallback=np.nan, offset=26)
     assert terrain([500015], [5099995])[0] == pytest.approx(1001.1 * 0.3048 + 26)
-
-
-@pytest.mark.parametrize("raises", [False, True])
-def test_hydrology_keeps_bounded_failure_diagnostics_and_restores_sdk(tmp_path, raises):
-    source = _scaled(tmp_path / "source.tif", count=1)
-
-    class FailingSdk:
-        verbose = False
-        default_callback = print
-
-        def fill_depressions(self, _source, _destination):
-            if self.verbose:
-                for number in range(100):
-                    self.default_callback(f"child failure {number}")
-            if raises:
-                raise RuntimeError("SDK execution error")
-            return 0
-
-    sdk = FailingSdk()
-    with pytest.raises(hydrology.HydrologyError, match="child failure 99") as caught:
-        hydrology.build_hydrology(source, tmp_path / "hydrology", wbt=sdk)
-    assert "child failure 0\n" not in str(caught.value)
-    assert sdk.verbose is False
-    assert sdk.default_callback is print
 
 
 @pytest.mark.parametrize("operation", ["clip", "warp"])
