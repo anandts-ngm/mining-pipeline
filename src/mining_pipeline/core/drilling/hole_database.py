@@ -35,6 +35,7 @@ from mining_pipeline.core.drilling.hole_evidence import (
     recent_log,
     recent_position,
 )
+from mining_pipeline.core.drilling.log_features import LogFeatureSpec, read_log_features
 from mining_pipeline.core.drilling.rock_classes import RockClasses, RockClassSpec, classify
 from mining_pipeline.core.drilling.trajectories import desurvey
 
@@ -155,6 +156,7 @@ class DatabaseSpec(_Contract):
     minimum_coverage: float = Field(gt=0, le=1)
     core_pxrf_scale: ScaleSpec | None = None
     rock_classes: RockClassSpec | None = None
+    log_features: LogFeatureSpec | None = None
     scene_elements: list[str] = Field(min_length=1)
     holes: list[dict[str, Any]] = Field(min_length=1)
     unlocated_holes: list[UnlocatedHole] = Field(default_factory=list)
@@ -230,6 +232,10 @@ class HoleDatabase:
     rock_classes: RockClasses | None = None
     #: Each logged hole's geology log: its file and the declared basis for reading it.
     log_sources: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: The declared intensities each geology log writes, one row per interval and feature, and
+    #: the logged structure angles to the core axis (``log_features.read_log_features``).
+    log_features: pd.DataFrame = field(default_factory=pd.DataFrame)
+    log_structures: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
 def read_database(
@@ -359,6 +365,11 @@ def read_database(
     }
     geology_table = _concat(geology)
     sampling = _concat(tables["sampling"])
+    features, structures = (
+        read_log_features(geology_table, plan.log_features)
+        if plan.log_features is not None and len(geology_table)
+        else (pd.DataFrame(), pd.DataFrame())
+    )
     return HoleDatabase(
         collars=collars,
         geology=geology_table,
@@ -389,6 +400,8 @@ def read_database(
             else classify(core.series, geology_table, sampling, plan.rock_classes)
         ),
         log_sources=log_sources,
+        log_features=features,
+        log_structures=structures,
     )
 
 

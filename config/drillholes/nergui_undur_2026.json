@@ -90,6 +90,184 @@
     "minimum_composites": 10,
     "basis": "Owner, 29 October 2026: a rock log from core chemistry for the holes nobody logged. Tested on 29 October 2026 by leaving each logged hole out in turn: the chemistry tells skarn from granodiorite and granite in a hole it never saw (granitoid 98 %, skarn 77-82 % of composites), but it does not tell diorite and microdiorite dykes, rhyolite, andesite or the DTDH2602 sandstone from granodiorite, so those codes train nothing and what they are called is reported. GDBX is brecciated granodiorite, a texture rather than a chemistry. The elements are the rock-forming ones Vanta 801119 detects in nearly every reading and that Vanta 804716 converts to its scale; Ti and Th, which 804716 does not convert, add nothing in the test. ZHDH2601's geology log names no codes, so its sampling sheet's codes, copied from that log, label it."
   },
+  "log_features": {
+    "levels": {
+      "0": "none",
+      "1": "weak",
+      "2": "moderate",
+      "3": "strong"
+    },
+    "basis": "The typed logs' 'Codes & guide' sheets: intensities 1 weak, 2 moderate and 3 strong, read from the bars of the handwritten logsheets (DTDH2601, DTDH2603, DTDH2605, DTDH2606), and 0 where nothing is logged. DTDH2602's are the team's reading of its Rev C descriptions ('weakly' 1, a mineral named without a qualifier 2, 'strongly' or 'pervasive' 3).",
+    "features": [
+      {
+        "name": "mineralisation",
+        "group": "state",
+        "headers": [
+          "Mineral- isation",
+          "MIN"
+        ]
+      },
+      {
+        "name": "sulphides",
+        "group": "state",
+        "headers": [
+          "Sulphides (%Sulph)",
+          "SULPH"
+        ]
+      },
+      {
+        "name": "oxidation",
+        "group": "state",
+        "headers": [
+          "Oxid- ation",
+          "OX"
+        ]
+      },
+      {
+        "name": "weathering",
+        "group": "state",
+        "headers": [
+          "Weather- ing",
+          "WTH"
+        ]
+      },
+      {
+        "name": "silica",
+        "group": "alteration",
+        "headers": [
+          "Silica (sil)",
+          "SIL"
+        ]
+      },
+      {
+        "name": "sericite",
+        "group": "alteration",
+        "headers": [
+          "Sericite (ser)",
+          "SER"
+        ]
+      },
+      {
+        "name": "k_feldspar",
+        "group": "alteration",
+        "headers": [
+          "K-feldspar (ksp)",
+          "KSP"
+        ]
+      },
+      {
+        "name": "biotite",
+        "group": "alteration",
+        "headers": [
+          "Biotite (bio)",
+          "BIO"
+        ]
+      },
+      {
+        "name": "chlorite",
+        "group": "alteration",
+        "headers": [
+          "Chlorite (chl)",
+          "CHL"
+        ]
+      },
+      {
+        "name": "epidote",
+        "group": "alteration",
+        "headers": [
+          "Epidote (ep)",
+          "EP"
+        ]
+      },
+      {
+        "name": "carbonate",
+        "group": "alteration",
+        "headers": [
+          "Carbonate (car)",
+          "CARB"
+        ]
+      },
+      {
+        "name": "clay",
+        "group": "alteration",
+        "headers": [
+          "Clay (cl)",
+          "CL"
+        ]
+      },
+      {
+        "name": "pyrite",
+        "group": "mineral",
+        "headers": [
+          "Pyrite (py)",
+          "PY"
+        ]
+      },
+      {
+        "name": "chalcopyrite",
+        "group": "mineral",
+        "headers": [
+          "Chalco- pyrite (cpy)",
+          "Chalcopyrite (cpy, visible)"
+        ]
+      },
+      {
+        "name": "magnetite",
+        "group": "mineral",
+        "headers": [
+          "Magnetite (mag)",
+          "MT"
+        ]
+      },
+      {
+        "name": "hematite",
+        "group": "mineral",
+        "headers": [
+          "Hematite (he)",
+          "HE"
+        ]
+      },
+      {
+        "name": "limonite",
+        "group": "mineral",
+        "headers": [
+          "Limonite (li)",
+          "LI"
+        ]
+      },
+      {
+        "name": "hematite_limonite",
+        "group": "mineral",
+        "headers": [
+          "Hematite / limonite (he/li)"
+        ]
+      },
+      {
+        "name": "goethite",
+        "group": "mineral",
+        "headers": [
+          "Goethite (go)"
+        ]
+      },
+      {
+        "name": "fe_oxide",
+        "group": "mineral",
+        "headers": [
+          "Fe-oxide (FeOx)"
+        ]
+      },
+      {
+        "name": "mn_oxide",
+        "group": "mineral",
+        "headers": [
+          "Mn oxide (MnOx)"
+        ]
+      }
+    ],
+    "structure_angle": [
+      "Structure °TCA"
+    ]
+  },
   "holes": [
     {
       "hole_id": "ZHDH2601",

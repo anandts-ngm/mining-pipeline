@@ -40,6 +40,7 @@ OPERATION = ScientificOperation(
         {
             "project",
             "rock_classes",
+            "log_features",
             "epsg",
             "geographic_epsg",
             "terrain",

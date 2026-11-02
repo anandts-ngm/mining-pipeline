@@ -157,6 +157,8 @@ def write_database(
     tables = {
         "Collars": collars,
         "Geology_Intervals": database.geology,
+        "Log_Features": database.log_features,
+        "Log_Structures": database.log_structures,
         "Geotechnical_Intervals": database.geotechnical,
         "Sampling_Intervals": database.sampling,
         "Shift_Reports": database.shift_reports,
@@ -222,6 +224,8 @@ def write_database(
     )
     for layer, frame in (
         ("geology_intervals", database.geology),
+        ("log_features", database.log_features),
+        ("log_structures", database.log_structures),
         ("geotechnical_intervals", database.geotechnical),
         ("sampling_intervals", database.sampling),
         ("shift_report_intervals", database.shift_reports),

@@ -34,6 +34,8 @@ FOLDER = "package"
 TABLES = (
     "Collars",
     "Geology_Intervals",
+    "Log_Features",
+    "Log_Structures",
     "Geotechnical_Intervals",
     "Sampling_Intervals",
     "pXRF_Composites",
@@ -200,6 +202,14 @@ def write_package(
         )
         for hole in strips
     ]
+    logged = [hole for hole in context.collars if len(_rows(run.table("Log_Features"), hole))]
+    makers += [
+        (
+            f"Logged_{sheet_package.safe_name(hole, 'Package')}",
+            lambda hole=hole: _logged_sheet(context, hole),
+        )
+        for hole in logged
+    ]
     makers.append(("Core_pXRF", lambda: _pxrf_sheet(context)))
     if run.rock_classes:
         makers.append(("Rock_Classes", lambda: _rock_class_sheet(context)))
@@ -227,6 +237,7 @@ def write_package(
         "pages": pages,
         "holes": list(context.collars),
         "strip_logs": strips,
+        "logged_feature_sheets": logged,
         "elements": list(spec.elements),
         "reference_scale": run.reference,
         "colour_standard": color_ramps.STYLE_VERSION,
@@ -559,6 +570,101 @@ def _strip_sheet(c: _Context, hole: str):
         )
     map_sheets.wrapped(figure, notes, x=0.07, y=0.095, width=235, bottom=0.04, size=6.3)
     return figure
+
+
+#: The groups of logged features, in the order their columns are drawn.
+FEATURE_GROUPS = ("state", "alteration", "mineral")
+
+
+def _logged_sheet(c: _Context, hole: str):
+    """A hole's logged lithology beside every intensity its log writes and its structure angles.
+
+    Each feature is a column of its intervals coloured by their level on the declared scale, so
+    the sheet shows what the geologist wrote and nothing read from chemistry.
+    """
+
+    from matplotlib.patches import Patch
+
+    figure = map_sheets.new_sheet()
+    collar = c.collars[hole]
+    length = float(collar["length_m"])
+    record = _hole_summary(c, hole)
+    log = (record.get("geology_log") or {}).get("file", "")
+    map_sheets.titles(
+        figure, c.spec.project, f"Drill hole {hole}: logged alteration, minerals and structures"
+    )
+    figure.text(0.04, 0.875, f"Geology log: {log}", fontsize=7.5, va="top", color="#333333")
+    geology = _rows(c.run.table("Geology_Intervals"), hole)
+    features = _rows(c.run.table("Log_Features"), hole)
+    structures = _rows(c.run.table("Log_Structures"), hole)
+    order = [
+        name
+        for group in FEATURE_GROUPS
+        for name in dict.fromkeys(features[features.group == group].feature)
+    ]
+    levels = (
+        features[["intensity", "level"]].drop_duplicates().sort_values("intensity")
+        if len(features)
+        else pd.DataFrame(columns=["intensity", "level"])
+    )
+    colours = _level_colours(int(levels.intensity.max()) if len(levels) else 3)
+    names = _lithology_names(geology)
+    widths = [1.7, 0.42 * max(len(order), 1)] + ([0.9] if len(structures) else [])
+    grid = figure.add_gridspec(
+        1, len(widths), width_ratios=widths, left=0.07, right=0.95, top=0.76, bottom=0.2,
+        wspace=0.06,
+    )  # fmt: skip
+    lithology = figure.add_subplot(grid[0, 0])
+    lithology.set_ylim(length, 0.0)
+    legend = _lithology_column(lithology, geology, names, length)
+    lithology.set_ylabel("down-hole depth (m)", fontsize=7)
+    lithology.tick_params(labelsize=6)
+    matrix = figure.add_subplot(grid[0, 1], sharey=lithology)
+    for column, name in enumerate(order):
+        rows = features[features.feature == name]
+        for start, end, level in zip(rows.from_m, rows.to_m, rows.intensity, strict=True):
+            matrix.fill_between([column, column + 1], start, end, color=colours[int(level)], lw=0)
+    for boundary in range(1, len(order)):
+        matrix.axvline(boundary, color="white", lw=0.6)
+    matrix.set_xlim(0, max(len(order), 1))
+    matrix.set_xticks([index + 0.5 for index in range(len(order))])
+    matrix.set_xticklabels([name.replace("_", " ") for name in order], rotation=60, ha="right",
+                           fontsize=6.5)  # fmt: skip
+    matrix.xaxis.tick_top()
+    matrix.tick_params(labelleft=False, labelsize=6)
+    matrix.grid(axis="y", alpha=0.3, lw=0.4)
+    if len(structures):
+        angles = figure.add_subplot(grid[0, 2], sharey=lithology)
+        middle = (structures.from_m.astype(float) + structures.to_m.astype(float)) / 2
+        angles.plot(structures.angle_to_core_axis_deg.astype(float), middle, "o", ms=3,
+                    mfc="#222222", mec="white", mew=0.3)  # fmt: skip
+        angles.set_xlim(0, 90)
+        angles.set_xticks([0, 30, 60, 90])
+        angles.tick_params(labelleft=False, labelsize=6)
+        angles.grid(alpha=0.3, lw=0.4)
+        angles.set_title("Structure angle to\nthe core axis (deg)", fontsize=6.5)
+    legend += [
+        Patch(fc=colours[level], ec="none", label=f"{level} {name}")
+        for level, name in zip(
+            levels.intensity.astype(int).tolist(), levels.level.astype(str).tolist(), strict=True
+        )
+    ]
+    figure.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.07, 0.165), ncol=5,
+                  fontsize=6, frameon=False)  # fmt: skip
+    return figure
+
+
+def _level_colours(top: int) -> dict[int, str]:
+    """A colour per level of a logged scale: the lowest (none logged) pale grey, the others from
+    light to dark on the shared magnitude ramp."""
+
+    from matplotlib.colors import to_hex
+
+    colours = {0: "#eeeeee"}
+    if top >= 1:
+        ramp = color_ramps.sample_colours("magnitude", max(top, 2))[::-1]
+        colours |= {level: to_hex(ramp[level - 1]) for level in range(1, top + 1)}
+    return colours
 
 
 def _lithology_labels(geology: pd.DataFrame) -> pd.Series:

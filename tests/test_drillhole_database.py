@@ -414,11 +414,18 @@ def _collar_book(path):
 
 def _log_book(path):
     rows = [
-        ["Interval log", None, None, None],
-        ["From\n(m)", "To\n(m)", "Lithology", "Description (transcribed from the field log)"],
-        [0.0, 0.7, "Soil", "soil cover"],
-        [0.7, 50.0, "Granite", "pink granite"],
-        [0.0, 50.0, None, "Total"],
+        ["Interval log", None, None, None, None, None],
+        [
+            "From\n(m)",
+            "To\n(m)",
+            "Lithology",
+            "Description (transcribed from the field log)",
+            "Silica\n(sil)",
+            "Structure\n°TCA",
+        ],
+        [0.0, 0.7, "Soil", "soil cover", 0, None],
+        [0.7, 50.0, "Granite", "pink granite", 2, 35],
+        [0.0, 50.0, None, "Total", None, None],
     ]
     pd.DataFrame(rows).to_excel(path, sheet_name="Interval log", header=False, index=False)
 
@@ -463,6 +470,14 @@ def _database_spec(root):
         "minimum_coverage": 0.5,
         "scene_elements": ["Cu", "Fe"],
         "core_pxrf_scale": SCALE.model_dump(),
+        "log_features": {
+            "levels": {"0": "none", "1": "weak", "2": "moderate", "3": "strong"},
+            "basis": "synthetic logsheet bars",
+            "features": [
+                {"name": "silica", "group": "alteration", "headers": ["SIL", "Silica (sil)"]}
+            ],
+            "structure_angle": ["Structure °TCA"],
+        },
         "holes": [hole, second],
         "unlocated_holes": [
             {"hole_id": "H9", "same_as": "H2", "reason": "the register renamed it"}
@@ -574,7 +589,20 @@ def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_recor
     facts = json.loads(
         (root / "drawn" / "package" / "Test_Drillhole_Package_Facts.json").read_text("utf-8")
     )
-    assert [page["sheet"] for page in facts["pages"]] == ["Summary", "Plan", "Log_H1", "Core_pXRF"]
+    assert [page["sheet"] for page in facts["pages"]] == [
+        "Summary",
+        "Plan",
+        "Log_H1",
+        "Logged_H1",
+        "Core_pXRF",
+    ]
+    features = pd.read_csv(database / "csv" / "Log_Features.csv")
+    assert features[["feature", "intensity", "level"]].values.tolist() == [
+        ["silica", 0, "none"],
+        ["silica", 2, "moderate"],
+    ]
+    angles = pd.read_csv(database / "csv" / "Log_Structures.csv")
+    assert angles.angle_to_core_axis_deg.tolist() == [35.0]
     assert all((root / "drawn" / "package" / page["file"]).is_file() for page in facts["pages"])
     assert (root / "drawn" / "package" / "Test_Drillhole_Package.pdf").stat().st_size > 0
     assert operation_spec("drilling.database-package").native_keys == set(PackageSpec.model_fields)
@@ -660,3 +688,34 @@ def test_the_holes_stage_of_a_drill_calculation_writes_the_instrument_relation(
     assert len(pd.read_csv(out / "Core_pXRF_Duplicates.csv")) == 21
     summary = json.loads((out / "Holes_Summary.json").read_text(encoding="utf-8"))
     assert summary["core_pxrf"]["reference"] == "Vanta 801119"
+
+
+def test_a_logged_feature_is_read_under_each_header_a_template_writes_and_kept_on_its_scale():
+    from mining_pipeline.core.drilling.log_features import LogFeatureSpec, read_log_features
+
+    spec = LogFeatureSpec.model_validate(
+        {
+            "levels": {"0": "none", "1": "weak", "2": "moderate", "3": "strong"},
+            "basis": "synthetic",
+            "features": [
+                {"name": "silica", "group": "alteration", "headers": ["Silica (sil)", "SIL"]}
+            ],
+        }
+    )
+    geology = pd.DataFrame(
+        {
+            "hole_id": ["A", "A", "B"],
+            "from_m": [0.0, 1.0, 0.0],
+            "to_m": [1.0, 2.0, 3.0],
+            "Silica (sil)": [1, None, None],
+            "SIL": [None, None, 3],
+        }
+    )
+    features, structures = read_log_features(geology, spec)
+    assert features[["hole_id", "intensity", "source_column"]].values.tolist() == [
+        ["A", 1, "Silica (sil)"],
+        ["B", 3, "SIL"],
+    ]
+    assert structures.empty
+    with pytest.raises(ValueError, match="off the declared scale"):
+        read_log_features(geology.assign(SIL=np.array([np.nan, np.nan, 5.0])), spec)
