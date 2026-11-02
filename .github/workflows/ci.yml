@@ -29,10 +29,13 @@ jobs:
   test:
     name: Full suite (Windows, Python 3.14)
     if: github.ref == 'refs/heads/main'
-    # The project's own Windows workstation. Hosted Windows runners take about forty minutes on two
-    # cores, and the account's shared Actions allowance ran out under that load.
-    runs-on: [self-hosted, Windows, X64, mining-pipeline]
-    timeout-minutes: 60
+    # The project's own Windows workstation by default. While the account's Actions allowance
+    # lasts, the repository variable CI_RUNS_ON (a runner label as JSON, such as "windows-latest")
+    # moves every job to GitHub's hosted runners, and CI_PYTEST_WORKERS sets the suite's workers to
+    # their cores; removing the variables returns CI to the workstation. A hosted Windows runner
+    # takes about forty minutes on two cores, and a month of pushes can use up the allowance.
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "Windows", "X64", "mining-pipeline"]') }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Caching stays at the action's default, which is off on self-hosted runners: uv's own cache
@@ -120,7 +123,7 @@ jobs:
         # A short base directory keeps git's object paths in the temporary-repository tests under
         # the Windows path limit, and keeps each job's files apart from local runs on the same host.
         run: |
-          uv run --no-sync python -m pytest -q -n 8 -ra --durations=20 `
+          uv run --no-sync python -m pytest -q -n ${{ vars.CI_PYTEST_WORKERS || 8 }} -ra --durations=20 `
             --basetemp="$env:RUNNER_TEMP\pytest" `
             --junitxml=artifacts/tests.xml `
             --cov=mining_pipeline --cov-branch --cov-report=xml:artifacts/coverage.xml `
@@ -170,8 +173,8 @@ jobs:
   pydantic-floor:
     name: Base install at Pydantic 2.12 (Windows, Python 3.14)
     if: github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, Windows, X64, mining-pipeline]
-    timeout-minutes: 20
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "Windows", "X64", "mining-pipeline"]') }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
@@ -229,7 +232,7 @@ jobs:
     name: CI passed
     if: always() && github.ref == 'refs/heads/main'
     needs: [test, pydantic-floor]
-    runs-on: [self-hosted, Windows, X64, mining-pipeline]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "Windows", "X64", "mining-pipeline"]') }}
     timeout-minutes: 5
     steps:
       - name: Require every validation job

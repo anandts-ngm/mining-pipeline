@@ -59,7 +59,11 @@ def test_ci_targets_windows_on_the_one_declared_python() -> None:
 
     workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
     runners = re.findall(r"^\s+runs-on: (.+)$", workflow, re.MULTILINE)
-    assert runners and set(runners) == {"[self-hosted, Windows, X64, mining-pipeline]"}
+    # Every job runs on the workstation unless the repository variable names hosted runners.
+    assert runners and set(runners) == {
+        "${{ fromJSON(vars.CI_RUNS_ON || "
+        "'[\"self-hosted\", \"Windows\", \"X64\", \"mining-pipeline\"]') }}"
+    }
     # On a self-hosted runner an explicit cache request uploads the machine's whole uv cache.
     assert "enable-cache" not in workflow
     project = tomllib.loads((REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf8"))
@@ -106,7 +110,7 @@ def test_windows_ci_preserves_capabilities_and_exact_wheel_validation() -> None:
         "os.environ['RUNNER_TOOL_CACHE']",
         "stream.write(f'WBT_PATH={executable.parent}\\n')",
         'MINING_PIPELINE_REQUIRE_BROWSER: "1"',
-        "python -m pytest -q -n 8",
+        "python -m pytest -q -n ${{ vars.CI_PYTEST_WORKERS || 8 }}",
         "python -m build --wheel --no-isolation",
         "tests/test_wheel_prompts.py",
         "tests/test_network_policy.py",
