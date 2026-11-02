@@ -11,37 +11,20 @@ import json
 from pathlib import Path
 from typing import Any
 
-from mining_pipeline.core.datasets.paths import beside
-
-__all__ = ["execute", "source_paths"]
+__all__ = ["execute"]
 
 
 def execute(spec_path: Path, database_run: Path, output: Path) -> dict[str, Any]:
     """Draw the run in ``database_run`` (its scientific folder) into ``output/package``."""
 
-    from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
+    from mining_pipeline.engine.workflows.package_layers import presentation_layers
     from mining_pipeline.products.drill_database_package import PackageSpec, write_package
 
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
     spec = PackageSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
     facts = write_package(
-        Path(database_run).resolve(),
-        Path(output),
-        spec,
-        boundary=(
-            None
-            if spec.boundary is None
-            else read_layer_in(beside(spec.boundary, base), None, spec.epsg)
-        ),
-        areas=[
-            (
-                item.name,
-                read_layer_in(beside(item.path, base), item.layer, spec.epsg).geometry.union_all(),
-            )
-            for item in spec.areas
-        ],
-        terrain=beside(spec.terrain, base) if spec.terrain else None,
+        Path(database_run).resolve(), Path(output), spec, **presentation_layers(spec, base)
     )
     return {
         "run": facts["run_id"],
@@ -52,11 +35,3 @@ def execute(spec_path: Path, database_run: Path, output: Path) -> dict[str, Any]
         "composite and rock class drawn is the run's own; the sheets colour them with the "
         "current shared colour standard and compute nothing.",
     }
-
-
-def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """The files the specification names: the terrain, the boundary and the area outlines."""
-
-    found = [beside(spec[key], base) for key in ("terrain", "boundary") if spec.get(key)]
-    found += [beside(item["path"], base) for item in spec.get("areas", [])]
-    return [path for path in dict.fromkeys(found) if path.exists()]

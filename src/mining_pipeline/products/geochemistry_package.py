@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps, map_sheets, sheet_package
@@ -37,22 +37,15 @@ __all__ = [
 ]
 
 FOLDER = "package"
-AREA_COLOUR = "#1d5c3a"
-BELOW_DETECTION = "#8c8c8c"
 VERDICT_COLOURS = {"PASS": "#4d4d4d", "WARNING": "#f28e2b", "FAIL": "#d62728"}
 PANELS = (2, 3)
 _MAP_RECT = (0.05, 0.1, 0.9, 0.76)
 
 
-class AreaOutline(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    name: str = Field(min_length=1)
-    path: str = Field(min_length=1)
-    layer: str | None = None
+AreaOutline = sheet_package.AreaOutline
 
 
-class PackageSpec(BaseModel):
+class PackageSpec(sheet_package.PresentationSpec):
     """What a geochemistry package draws beside its runs.
 
     ``elements`` are the elements mapped, in order, wherever a population reports them;
@@ -60,14 +53,6 @@ class PackageSpec(BaseModel):
     outlines. ``plan_margin_m`` widens each map around its samples.
     """
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    project: str = Field(min_length=1)
-    epsg: int
-    terrain: str | None = None
-    boundary: str | None = None
-    areas: tuple[AreaOutline, ...] = ()
-    elements: tuple[str, ...] = Field(min_length=1)
     plan_margin_m: float = Field(default=150.0, ge=0.0)
 
 
@@ -97,21 +82,13 @@ class Population:
         return self.values.drop_duplicates("sample_id")[["sample_id", "easting", "northing"]]
 
     def fence(self, element: str) -> float | None:
+        """The element's fence where one method gives it; ``None`` where the run drew none or
+        drew one per method (each result is then screened against its own method's fence)."""
+
         rows = self.fences[self.fences.element == element]
-        if rows.empty or pd.isna(rows.threshold_ppm.iloc[0]):
+        if len(rows) != 1 or pd.isna(rows.threshold_ppm.iloc[0]):
             return None
         return float(rows.threshold_ppm.iloc[0])
-
-
-def _run_folder(folder: Path, operation: str) -> tuple[Path, str]:
-    folder = Path(folder)
-    facts = folder / "Operation_Facts.json"
-    if facts.is_file():
-        found = json.loads(facts.read_text(encoding="utf-8")).get("operation")
-        if found != operation:
-            raise ValueError(f"{folder} is a {found} run, not a {operation} run")
-    run_id = folder.parents[2].name if folder.parents[1].name == "phases" else folder.name
-    return folder, run_id
 
 
 def _csv(path: Path) -> pd.DataFrame:
@@ -130,10 +107,8 @@ def _flag(series: pd.Series) -> pd.Series:
 def read_pxrf_run(folder: Path) -> list[Population]:
     """The populations of a ``pxrf.process`` run's scientific folder."""
 
-    folder, run_id = _run_folder(folder, "pxrf.process")
+    folder, run_id = sheet_package.run_folder(folder, "pxrf.process", "pXRF_samples.csv")
     samples = _csv(folder / "pXRF_samples.csv")
-    if samples.empty:
-        raise ValueError(f"{folder} is not a pxrf.process run: no pXRF_samples.csv")
     thresholds = _csv(folder / "pXRF_thresholds.csv")
     crm, blanks = _csv(folder / "pXRF_crm.csv"), _csv(folder / "pXRF_blanks.csv")
     duplicates = _csv(folder / "pXRF_duplicates.csv")
@@ -207,11 +182,8 @@ def read_pxrf_run(folder: Path) -> list[Population]:
 def read_assay_run(folder: Path) -> list[Population]:
     """The populations of an ``assays.process`` run's scientific folder."""
 
-    folder, run_id = _run_folder(folder, "assays.process")
-    summary_path = folder / "Assay_Summary.json"
-    if not summary_path.is_file():
-        raise ValueError(f"{folder} is not an assays.process run: no Assay_Summary.json")
-    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    folder, run_id = sheet_package.run_folder(folder, "assays.process", "Assay_Summary.json")
+    summary = json.loads((folder / "Assay_Summary.json").read_text(encoding="utf-8"))
     observations = _csv(folder / "Assay_Observations.csv")
     fences = _csv(folder / "Assay_Fences.csv")
     controls = _csv(folder / "Assay_QC_Controls.csv")
@@ -257,34 +229,46 @@ def read_assay_run(folder: Path) -> list[Population]:
 
 
 def _pxrf_crm(frame: pd.DataFrame) -> pd.DataFrame:
-    return frame.assign(kind="crm").rename(columns={"value_ppm": "measured_ppm"})
+    # Every pXRF reference reading is judged against its certificate where it has one.
+    return frame.assign(kind="crm", judges=True).rename(columns={"value_ppm": "measured_ppm"})
 
 
 def _pxrf_blanks(frame: pd.DataFrame) -> pd.DataFrame:
-    return frame.assign(kind="blank").rename(
+    return frame.assign(kind="blank", judges=True).rename(
         columns={"mean_detected_ppm": "measured_ppm", "certified_ceiling_ppm": "certified_ppm"}
     )
 
 
 def _fences(frame: pd.DataFrame) -> pd.DataFrame:
-    columns = ["element", "threshold_ppm", "reason"]
+    columns = ["element", "method", "threshold_ppm", "reason"]
     if frame.empty:
         return pd.DataFrame(columns=columns)
     return frame.reindex(columns=columns).reset_index(drop=True)
 
 
 def _controls(frame: pd.DataFrame) -> pd.DataFrame:
-    columns = ["kind", "code", "element", "measured_ppm", "certified_ppm", "bias_pct", "verdict"]
+    columns = [
+        "kind", "code", "element", "measured_ppm", "certified_ppm", "bias_pct", "verdict", "judges"
+    ]  # fmt: skip
     if frame.empty:
         return pd.DataFrame(columns=columns)
-    return frame.reindex(columns=columns).reset_index(drop=True)
+    table = frame.reindex(columns=columns).reset_index(drop=True)
+    # A control the run says judges nothing (a certified level within the detection limit's
+    # reach) is shown but never counted.
+    table["judges"] = _flag(table.judges.fillna(True))
+    return table
 
 
 def _pairs(frame: pd.DataFrame) -> pd.DataFrame:
-    columns = ["element", "original_ppm", "duplicate_ppm", "rpd_pct", "verdict"]
+    columns = [
+        "comparison_kind", "original_id", "duplicate_id", "element", "original_ppm",
+        "duplicate_ppm", "rpd_pct", "verdict",
+    ]  # fmt: skip
     if frame.empty:
         return pd.DataFrame(columns=columns)
-    return frame.reindex(columns=columns).reset_index(drop=True)
+    table = frame.reindex(columns=columns).reset_index(drop=True)
+    table["comparison_kind"] = table.comparison_kind.fillna("field_duplicate")
+    return table
 
 
 @dataclass
@@ -408,16 +392,24 @@ BLANK_FAIL = ("FAIL", "ABOVE_CERTIFIED")
 
 def _judged(population: Population) -> tuple[str, str]:
     controls = population.controls
-    crm = controls[controls.kind == "crm"].verdict.astype(str)
-    blank = controls[controls.kind == "blank"].verdict.astype(str)
-    reference = "-"
+    judging = controls[controls.judges.astype(bool)] if len(controls) else controls
+    crm = judging[judging.kind == "crm"].verdict.astype(str)
+    blank = judging[judging.kind == "blank"].verdict.astype(str)
+    reference = map_sheets.MISSING
     if crm.isin(CRM_JUDGED).any():
         counts = crm.value_counts()
         reference = " / ".join(str(int(counts.get(verdict, 0))) for verdict in CRM_JUDGED)
-    blanks = "-"
+    blanks = map_sheets.MISSING
     if blank.isin(BLANK_PASS + BLANK_FAIL).any():
         blanks = f"{int(blank.isin(BLANK_PASS).sum())} / {int(blank.isin(BLANK_FAIL).sum())}"
     return reference, blanks
+
+
+def _duplicate_samples(population: Population) -> int:
+    """How many duplicate samples were paired with their originals, whatever their elements."""
+
+    pairs = population.duplicates[["original_id", "duplicate_id"]].dropna()
+    return len(pairs.drop_duplicates())
 
 
 def _summary_sheet(c: _Context):
@@ -425,12 +417,13 @@ def _summary_sheet(c: _Context):
     map_sheets.titles(figure, c.spec.project, "Surface geochemistry: populations and fences")
     rows: list[tuple[str, ...]] = [
         ("Population", "Method", "Samples", "Elements", "Fences", "Anomalous",
-         "CRM pass/warn/fail", "Blank pass/fail", "Pairs")
+         "CRM pass/warn/fail", "Blank pass/fail", "Duplicates")
     ]  # fmt: skip
     for population in c.populations:
         elements = c.elements(population)
         fenced = [element for element in elements if population.fence(element) is not None]
-        anomalous = population.values[population.values.anomalous].sample_id.nunique()
+        mapped = population.values[population.values.element.isin(elements)]
+        anomalous = mapped[mapped.anomalous].sample_id.nunique()
         reference, blanks = _judged(population)
         rows.append(
             (
@@ -442,10 +435,10 @@ def _summary_sheet(c: _Context):
                 str(anomalous),
                 reference,
                 blanks,
-                str(len(population.duplicates)) if len(population.duplicates) else "-",
+                str(_duplicate_samples(population) or map_sheets.MISSING),
             )
         )
-    widths = (0.25, 0.2, 0.055, 0.06, 0.05, 0.065, 0.12, 0.09, 0.045)
+    widths = (0.23, 0.2, 0.055, 0.06, 0.05, 0.065, 0.12, 0.09, 0.065)
     bottom = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0)
     elements = [
         element
@@ -500,35 +493,10 @@ def _frame(
 
 
 def _base(c: _Context, figure, rect, frame, *, labels: bool, furniture: bool):
-    axes = figure.add_axes(rect)
-    axes.set_facecolor(map_sheets.BACKGROUND)
-    axes.set_xlim(frame[0], frame[1])
-    axes.set_ylim(frame[2], frame[3])
-    axes.set_aspect("equal", adjustable="box", anchor="C")
-    relief = c.shade(frame)
-    if relief is not None:
-        axes.imshow(
-            relief, cmap=color_ramps.colormap("hillshade"), vmin=0.0, vmax=1.0, extent=frame,
-            origin="upper", interpolation="bilinear", alpha=0.55, zorder=0,
-        )  # fmt: skip
-    if furniture:
-        map_sheets.graticule(axes, frame, c.spec.epsg, labelsize=6)
-        map_sheets.scale_bar(axes, frame)
-    else:
-        axes.set_xticks([])
-        axes.set_yticks([])
-    for geometry in c.boundary:
-        map_sheets.draw_outline(
-            axes, map_sheets.exterior(geometry), colour=map_sheets.BOUNDARY_COLOUR, width=0.9,
-            dashes=(5, 3),
-        )  # fmt: skip
-    for name, geometry in c.areas:
-        map_sheets.draw_outline(axes, geometry, colour=AREA_COLOUR, width=0.9)
-        point = geometry.representative_point()
-        if labels and frame[0] < point.x < frame[1] and frame[2] < point.y < frame[3]:
-            axes.text(point.x, point.y, name, fontsize=7.5, color=AREA_COLOUR, ha="center",
-                      weight="bold", zorder=4)  # fmt: skip
-    return axes
+    return map_sheets.base_map(
+        figure, rect, frame, epsg=c.spec.epsg, relief=c.shade(frame), boundary=c.boundary,
+        areas=c.areas, labels=labels, furniture=furniture,
+    )  # fmt: skip
 
 
 def _plan_sheet(c: _Context):
@@ -560,7 +528,7 @@ def _plan_sheet(c: _Context):
     if c.boundary:
         handles.append(Line2D([], [], color=map_sheets.BOUNDARY_COLOUR, ls="--", label="licence"))
     if c.areas:
-        handles.append(Line2D([], [], color=AREA_COLOUR, label="area outline"))
+        handles.append(Line2D([], [], color=map_sheets.AREA_COLOUR, label="area outline"))
     figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.74, 0.86), fontsize=6.6,
                   frameon=False, labelspacing=0.9)  # fmt: skip
     map_sheets.north_arrow(figure, x=0.83, y=0.2)
@@ -596,7 +564,7 @@ def _element_sheet(c: _Context, population: Population, elements: Sequence[str])
         detected = rows[~rows.censored & rows.value_ppm.notna()]
         axes = _base(c, figure, rect, frame, labels=False, furniture=False)
         below = rows[rows.censored]
-        axes.plot(below.easting, below.northing, "o", ms=2.2, mfc="none", mec=BELOW_DETECTION,
+        axes.plot(below.easting, below.northing, "o", ms=2.2, mfc="none", mec=map_sheets.BELOW_DETECTION,
                   mew=0.5, zorder=5)  # fmt: skip
         fence = population.fence(element)
         heading = f"{element} (ppm)  fence {map_sheets.format_value(fence)}"
@@ -626,9 +594,9 @@ def _map_legend(figure) -> None:
     handles = [
         Line2D([], [], marker="o", ls="", mfc="#fd8d3c", mec="none", label="detected, coloured by value"),
         Line2D([], [], marker="o", ls="", mfc="#fd8d3c", mec="black", ms=7, label="above the fence"),
-        Line2D([], [], marker="o", ls="", mfc="none", mec=BELOW_DETECTION, label="below detection"),
+        Line2D([], [], marker="o", ls="", mfc="none", mec=map_sheets.BELOW_DETECTION, label="below detection"),
         Line2D([], [], color=map_sheets.BOUNDARY_COLOUR, ls="--", label="licence"),
-        Line2D([], [], color=AREA_COLOUR, label="area outline"),
+        Line2D([], [], color=map_sheets.AREA_COLOUR, label="area outline"),
     ]  # fmt: skip
     figure.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.045), ncol=5,
                   fontsize=6.8, frameon=False)  # fmt: skip
@@ -636,62 +604,83 @@ def _map_legend(figure) -> None:
 
 # ---- quality control -------------------------------------------------------------------------
 def _quality_sheet(c: _Context, population: Population):
+    """A population's reference materials of the mapped elements beside its duplicate pairs.
+
+    The bias axis spans the bulk of the readings; a reading beyond it is drawn as an arrow at
+    the edge with its value, so no failure leaves the sheet. A control that judges nothing is
+    drawn hollow. Field duplicates and laboratory replicates take their own markers, and a pair
+    the run could not compare is not drawn.
+    """
+
+    from matplotlib.lines import Line2D
+
     figure = map_sheets.new_sheet()
     map_sheets.titles(
         figure, c.spec.project, f"{population.name}: controls and duplicates ({population.method})"
     )
     mapped = set(c.elements(population))
-    crm = population.controls[
-        (population.controls.kind == "crm")
-        & population.controls.bias_pct.notna()
-        & population.controls.element.isin(mapped)
+    controls = population.controls
+    crm = controls[
+        (controls.kind == "crm") & controls.bias_pct.notna() & controls.element.isin(mapped)
     ]
     left = figure.add_axes((0.07, 0.17, 0.4, 0.66))
     if len(crm):
         elements = list(dict.fromkeys(e for e in c.spec.elements if e in set(crm.element)))
-        elements += sorted(set(crm.element) - set(elements))
         position = {element: index for index, element in enumerate(elements)}
+        bias = crm.bias_pct.astype(float).to_numpy()
+        limit = max(float(np.nanpercentile(np.abs(bias), 98)) * 1.15, 10.0)
         jitter = np.linspace(-0.25, 0.25, 5)
         readings = zip(
-            crm.element.astype(str),
-            crm.bias_pct.astype(float),
-            crm.verdict.astype(str),
+            crm.element.astype(str), bias, crm.verdict.astype(str), crm.judges.astype(bool),
             strict=True,
-        )
-        for index, (element, bias, verdict) in enumerate(readings):
-            left.plot(
-                position[element] + jitter[index % len(jitter)], bias, "o", ms=4,
-                mfc=VERDICT_COLOURS.get(verdict, "#bbbbbb"), mec="white", mew=0.4,
-            )  # fmt: skip
+        )  # fmt: skip
+        for index, (element, value, verdict, judges) in enumerate(readings):
+            x = position[element] + jitter[index % len(jitter)]
+            colour = VERDICT_COLOURS.get(verdict, "#bbbbbb")
+            face = colour if judges else "none"
+            if abs(value) <= limit:
+                left.plot(x, value, "o", ms=4, mfc=face, mec=colour if not judges else "white",
+                          mew=0.6)  # fmt: skip
+                continue
+            edge = limit if value > 0 else -limit
+            left.plot(x, edge * 0.97, "^" if value > 0 else "v", ms=5, mfc=face, mec=colour,
+                      mew=0.6)  # fmt: skip
+            left.text(x, edge * 0.9, f"{value:+.0f}%", fontsize=5.5, ha="center",
+                      va="top" if value > 0 else "bottom", color=colour)  # fmt: skip
         left.axhline(0.0, color="black", lw=0.8)
         left.set_xticks(range(len(elements)))
-        left.set_xticklabels(elements, fontsize=7)
-        limit = float(np.nanpercentile(np.abs(crm.bias_pct.astype(float)), 98)) * 1.15
-        left.set_ylim(-max(limit, 10.0), max(limit, 10.0))
+        left.set_xticklabels(elements, fontsize=7.5)
+        left.set_ylim(-limit, limit)
     left.set_ylabel("reference material: reading against certified value (%)", fontsize=7.5)
     left.tick_params(labelsize=7)
     left.set_title(
         "Reference materials of the mapped elements, by their verdict", fontsize=8.5, loc="left"
     )
-    from matplotlib.lines import Line2D
-
-    left.legend(
-        handles=[
-            Line2D([], [], marker="o", ls="", mfc=colour, mec="white", label=verdict.lower())
-            for verdict, colour in VERDICT_COLOURS.items()
-        ],
-        fontsize=6.8, loc="upper right", frameon=False,
-    )  # fmt: skip
+    handles = [
+        Line2D([], [], marker="o", ls="", mfc=colour, mec="white", label=verdict.lower())
+        for verdict, colour in VERDICT_COLOURS.items()
+    ]
+    handles += [
+        Line2D([], [], marker="o", ls="", mfc="none", mec="#777777", label="judges nothing"),
+        Line2D([], [], marker="^", ls="", mfc="#777777", mec="#777777", label="beyond the axis"),
+    ]
+    left.legend(handles=handles, fontsize=6.8, loc="upper right", frameon=False)
 
     right = figure.add_axes((0.58, 0.17, 0.36, 0.66))
     pairs = population.duplicates.dropna(subset=["original_ppm", "duplicate_ppm"])
-    pairs = pairs[(pairs.original_ppm > 0) & (pairs.duplicate_ppm > 0) & pairs.element.isin(mapped)]
+    pairs = pairs[
+        (pairs.original_ppm > 0)
+        & (pairs.duplicate_ppm > 0)
+        & pairs.element.isin(mapped)
+        & pairs.verdict.astype(str).ne("NOT_COMPARABLE")
+    ]
+    markers = {"field_duplicate": "o", "laboratory_replicate": "s"}
     if len(pairs):
-        names = list(dict.fromkeys(pairs.element.astype(str)))
+        names = list(dict.fromkeys(e for e in c.spec.elements if e in set(pairs.element)))
         colours = dict(zip(names, color_ramps.categorical_colours(len(names)), strict=True))
-        for element, group in pairs.groupby("element", sort=False):
-            right.plot(group.original_ppm, group.duplicate_ppm, "o", ms=3.5,
-                       mfc=colours[str(element)], mec="white", mew=0.3, label=str(element))  # fmt: skip
+        for (kind, element), group in pairs.groupby(["comparison_kind", "element"], sort=False):
+            right.plot(group.original_ppm, group.duplicate_ppm, markers.get(str(kind), "D"), ms=3.5,
+                       mfc=colours[str(element)], mec="white", mew=0.3)  # fmt: skip
         low = float(min(pairs.original_ppm.min(), pairs.duplicate_ppm.min())) / 1.5
         high = float(max(pairs.original_ppm.max(), pairs.duplicate_ppm.max())) * 1.5
         span = np.geomspace(low, high, 50)
@@ -702,16 +691,33 @@ def _quality_sheet(c: _Context, population: Population):
         right.set_yscale("log")
         right.set_xlim(low, high)
         right.set_ylim(low, high)
-        right.legend(fontsize=6.5, ncol=2, loc="upper left", frameon=False)
+        legend = [
+            Line2D([], [], marker="o", ls="", mfc=colour, mec="white", label=name)
+            for name, colour in colours.items()
+        ]
+        legend += [
+            Line2D(
+                [],
+                [],
+                marker=markers.get(str(kind), "D"),
+                ls="",
+                mfc="#999999",
+                mec="white",
+                label=str(kind).replace("_", " "),
+            )  # fmt: skip
+            for kind in dict.fromkeys(pairs.comparison_kind)
+        ]
+        right.legend(handles=legend, fontsize=6.5, ncol=2, loc="upper left", frameon=False)
     right.set_xlabel("original (ppm)", fontsize=7.5)
     right.set_ylabel("duplicate (ppm)", fontsize=7.5)
     right.tick_params(labelsize=7)
+    samples = len(pairs[["original_id", "duplicate_id"]].drop_duplicates()) if len(pairs) else 0
     right.set_title(
-        f"Duplicate pairs ({len(pairs)}); line 1:1, dotted a factor 1.5", fontsize=8.5, loc="left"
+        f"Duplicates: {samples} pairs ({len(pairs)} results); 1:1 line, dotted x1.5",
+        fontsize=8.5,
+        loc="left",
     )
-    blank = population.controls[population.controls.kind == "blank"]
-    if len(blank):
-        _, blanks = _judged(population)
-        if blanks != "-":
-            figure.text(0.07, 0.1, f"Blanks judged (pass / fail): {blanks}.", fontsize=7.5)
+    _, blanks = _judged(population)
+    if blanks != map_sheets.MISSING:
+        figure.text(0.07, 0.1, f"Blanks judged (pass / fail): {blanks}.", fontsize=7.5)
     return figure

@@ -48,6 +48,7 @@ __all__ = [
     "element_fences",
     "load_assay_spec",
     "read_assay_population",
+    "screen_results",
 ]
 
 _REQUIRED_COLUMNS = frozenset({"laboratory_id", "sample_id", "kind", "easting", "northing"})
@@ -359,52 +360,77 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
 
 
 def element_fences(observations: pd.DataFrame) -> pd.DataFrame:
-    """Each element's background fence over a population's routine results.
+    """Each element's background fence over a population's routine results, per method.
 
-    The fence is :func:`~mining_pipeline.core.geochemistry.geochem.background_fence` on the
-    detected values, with each result below detection entering as its limit, so a population
-    whose lower quartile lies below detection has no fence rather than one drawn from its
-    detections alone. An over-range result enters at its ceiling, a value below its true one.
-    A result is anomalous where its value lies above its element's fence.
+    The fence is :func:`~mining_pipeline.core.geochemistry.geochem.element_thresholds` over the
+    results of one element by one method, so two digestions of one element are never pooled
+    into one fence. Results below detection enter as their limits where every limit is known
+    (otherwise the fence is drawn from the detections, and says so); an over-range result enters
+    at its ceiling, a value below its true one. ``anomalies`` counts the results
+    :func:`screen_results` finds certainly above the fence.
     """
 
-    from mining_pipeline.core.geochemistry.geochem import background_fence
+    from mining_pipeline.core.geochemistry.geochem import element_thresholds
 
     rows = []
-    for element, group in observations.groupby("element", sort=True):
-        values = group.value_ppm.astype(float)
-        detected = values[~group.censored & values.notna()]
-        limits = group.detection_limit_ppm[group.censored].astype(float).dropna()
-        fence, reason = background_fence(detected.to_numpy(), detection_limits=limits.to_numpy())
+    for (element, method), group in observations.groupby(["element", "method"], sort=True):
+        found = element_thresholds(group, elements=(str(element),)).iloc[0]
+        fence = float(found.fence_ppm) if found.fence_ppm is not None else math.nan
         rows.append(
             {
                 "element": str(element),
-                "method": "; ".join(sorted(set(group.method.astype(str)))),
+                "method": str(method),
                 "results": len(group),
-                "detections": len(detected),
+                "detections": int(found.detections),
                 "below_detection": int(group.censored.sum()),
                 "over_range": int(group.over_limit.sum()),
                 "threshold_ppm": fence,
-                "reason": reason,
-                "anomalies": int((detected > fence).sum()) if fence is not None else 0,
-                "max_ppm": float(detected.max()) if len(detected) else None,
+                "reason": str(found.reason or ""),
+                "population_method": str(found.population_method),
+                "anomalies": int(_screen(group, fence).fillna(False).sum()),
+                "max_ppm": found.max_ppm,
             }
         )
-    return pd.DataFrame(
-        rows,
-        columns=[
-            "element",
-            "method",
-            "results",
-            "detections",
-            "below_detection",
-            "over_range",
-            "threshold_ppm",
-            "reason",
-            "anomalies",
-            "max_ppm",
+    columns = [
+        "element", "method", "results", "detections", "below_detection", "over_range",
+        "threshold_ppm", "reason", "population_method", "anomalies", "max_ppm",
+    ]  # fmt: skip
+    return pd.DataFrame(rows, columns=columns).astype({"threshold_ppm": float})
+
+
+def screen_results(observations: pd.DataFrame, fences: pd.DataFrame) -> pd.Series:
+    """Whether each result lies above its element and method's fence: ``True``, ``False`` or
+    unknown (``<NA>``).
+
+    A result is unknown where no fence was drawn, where it is below a detection limit that lies
+    above the fence, and where it is over range with a ceiling at or below the fence: its bound
+    cannot settle which side of the fence its true value lies.
+    """
+
+    keyed = fences.set_index(["element", "method"]).threshold_ppm
+    fence = pd.Series(
+        [
+            keyed.get((e, m), math.nan)
+            for e, m in zip(observations.element, observations.method, strict=True)
         ],
+        index=observations.index,
+        dtype=float,
     )
+    return _screen(observations, fence)
+
+
+def _screen(results: pd.DataFrame, fence) -> pd.Series:
+    fence = pd.Series(fence, index=results.index, dtype=float)
+    value = results.value_ppm.astype(float)
+    censored = results.censored.astype(bool)
+    over = results.over_limit.astype(bool)
+    limit = results.detection_limit_ppm.astype(float)
+    screened = pd.Series(pd.NA, index=results.index, dtype="boolean")
+    measured = fence.notna() & ~censored & ~over & value.notna()
+    screened[measured] = (value > fence)[measured]
+    screened[fence.notna() & over & (value > fence)] = True
+    screened[fence.notna() & censored & (limit <= fence)] = False
+    return screened
 
 
 def _text(value) -> str | None:

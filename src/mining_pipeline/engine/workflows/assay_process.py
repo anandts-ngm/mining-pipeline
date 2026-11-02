@@ -25,6 +25,7 @@ def execute(spec_path: Path, output: Path, *, input_root: Path | None = None) ->
         element_fences,
         load_assay_spec,
         read_assay_population,
+        screen_results,
     )
     from mining_pipeline.strict_json import dump_json, finite_or_none
 
@@ -35,21 +36,27 @@ def execute(spec_path: Path, output: Path, *, input_root: Path | None = None) ->
     tables: dict[str, list[pd.DataFrame]] = {name: [] for name in TABLES}
     for population in spec.populations:
         data = read_assay_population(spec, population)
-        fence = element_fences(data.observations).assign(population=population.id)
-        threshold = fence.set_index("element").threshold_ppm
-        kept = data.observations.assign(population=population.id)
-        kept["anomalous"] = kept.value_ppm.gt(kept.element.map(threshold)).where(
-            kept.element.map(threshold).notna()
+        fence = element_fences(data.observations)
+        kept = data.observations.assign(
+            population=population.id, anomalous=screen_results(data.observations, fence)
         )
+        fence = fence.assign(population=population.id)
         observations.append(kept)
         fences.append(fence)
         for name in TABLES:
             tables[name].append(data.tables[name].assign(population=population.id))
         facts[population.id] = data.facts | {
-            "fences": {
-                row.element: {"threshold_ppm": row.threshold_ppm, "reason": row.reason}
-                for row in fence.itertuples()
-            }
+            "fences": [
+                {
+                    "element": element,
+                    "method": method,
+                    "threshold_ppm": threshold,
+                    "reason": reason,
+                }
+                for element, method, threshold, reason in zip(
+                    fence.element, fence.method, fence.threshold_ppm, fence.reason, strict=True
+                )
+            ]
         }
     _write(output / "Assay_Observations.csv", observations)
     _write(output / "Assay_Fences.csv", fences)

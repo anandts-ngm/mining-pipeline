@@ -236,6 +236,9 @@ class HoleDatabase:
     #: the logged structure angles to the core axis (``log_features.read_log_features``).
     log_features: pd.DataFrame = field(default_factory=pd.DataFrame)
     log_structures: pd.DataFrame = field(default_factory=pd.DataFrame)
+    #: The declared scale of the logged intensities, level to name, and its basis.
+    log_levels: dict[int, str] = field(default_factory=dict)
+    log_levels_basis: str = ""
 
 
 def read_database(
@@ -402,6 +405,8 @@ def read_database(
         log_sources=log_sources,
         log_features=features,
         log_structures=structures,
+        log_levels=dict(plan.log_features.levels) if plan.log_features is not None else {},
+        log_levels_basis=plan.log_features.basis if plan.log_features is not None else "",
     )
 
 

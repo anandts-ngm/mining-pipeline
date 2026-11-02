@@ -113,3 +113,13 @@ def test_a_frames_hillshade_is_computed_once(monkeypatch, tmp_path):
     assert frames((0.0, 1.0, 0.0, 1.0)) is frames((0.0, 1.0, 0.0, 1.0))
     assert len(calls) == 1
     assert sheet_package.FrameShade(None, 32649)((0.0, 1.0, 0.0, 1.0)) is None
+
+
+def test_an_unrecorded_inversion_state_reads_as_a_dash():
+    from mining_pipeline.products.inversion_figures import _stated
+
+    assert _stated(None, ".0f") == "-"
+    assert _stated(float("nan"), ",.0f") == "-"
+    assert _stated(True, ".0f") == "-"
+    assert _stated(12, ".0f") == "12"
+    assert _stated(1234.5, ",.0f") == "1,234"

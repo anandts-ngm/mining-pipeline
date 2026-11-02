@@ -404,6 +404,12 @@ def _summary(database, *, project: str) -> dict[str, Any]:
         },
         "notes": database.notes,
         "rock_classes": None if database.rock_classes is None else database.rock_classes.summary,
+        "log_features": {
+            "levels": {str(level): name for level, name in sorted(database.log_levels.items())},
+            "basis": database.log_levels_basis,
+        }
+        if database.log_levels
+        else None,
     }
 
 

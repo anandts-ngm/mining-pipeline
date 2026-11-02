@@ -1269,15 +1269,15 @@ def _count_list(text) -> str:
 def _number(value, digits: int, *, signed: bool = False) -> str:
     number = as_float(value)
     if not np.isfinite(number):
-        return "-"
+        return map_sheets.MISSING
     return f"{number:+,.{digits}f}" if signed else f"{number:,.{digits}f}"
 
 
 def _int(value) -> str:
     number = as_float(value)
-    return f"{int(round(number)):,}" if np.isfinite(number) else "-"
+    return f"{int(round(number)):,}" if np.isfinite(number) else map_sheets.MISSING
 
 
 def _percent(value) -> str:
     number = as_float(value)
-    return f"{100.0 * number:.1f} %" if np.isfinite(number) else "-"
+    return f"{100.0 * number:.1f} %" if np.isfinite(number) else map_sheets.MISSING

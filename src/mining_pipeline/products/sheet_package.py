@@ -17,15 +17,19 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import map_sheets
 
 __all__ = [
+    "AreaOutline",
     "FrameShade",
+    "PresentationSpec",
     "Sheet",
     "numbered",
     "padded",
+    "run_folder",
     "safe_name",
     "save_sheet",
     "write_document",
@@ -39,6 +43,59 @@ class Sheet:
 
     name: str
     draw: Callable[[], Any]
+
+
+class AreaOutline(BaseModel):
+    """A named outline drawn on a package's maps: a vector file and, where it holds several, its
+    layer."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+    layer: str | None = None
+
+
+class PresentationSpec(BaseModel):
+    """What a package draws beside its runs; every setting is presentation.
+
+    ``terrain`` is the hillshade under the maps, ``boundary`` the licence and ``areas`` the named
+    outlines; ``elements`` are the elements drawn and ``plan_margin_m`` the ground drawn around
+    what a map shows.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    project: str = Field(min_length=1)
+    epsg: int
+    terrain: str | None = None
+    boundary: str | None = None
+    areas: tuple[AreaOutline, ...] = ()
+    elements: tuple[str, ...] = Field(min_length=1)
+    plan_margin_m: float = Field(default=250.0, ge=0.0)
+
+
+def run_folder(folder: Path, operation: str, marker: str) -> tuple[Path, str]:
+    """``folder``, the scientific folder of a finished ``operation`` run, and the run's id.
+
+    The folder must hold ``marker``; an ``Operation_Facts.json`` beside it must name the
+    operation. A sealed run's scientific folder is ``<run id>/phases/<phase>/scientific``; a
+    folder outside that layout is its own id.
+    """
+
+    import json
+
+    folder = Path(folder)
+    facts = folder / "Operation_Facts.json"
+    if facts.is_file():
+        found = json.loads(facts.read_text(encoding="utf-8")).get("operation")
+        if found != operation:
+            raise ValueError(f"{folder} is a {found} run, not a {operation} run")
+    if not (folder / marker).is_file():
+        raise ValueError(f"{folder} is not a {operation} run: no {marker}")
+    parents = folder.parents
+    sealed = len(parents) >= 3 and parents[1].name == "phases"
+    return folder, parents[2].name if sealed else folder.name
 
 
 def safe_name(text: str, fallback: str) -> str:

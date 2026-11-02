@@ -603,6 +603,23 @@ def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_recor
     ]
     angles = pd.read_csv(database / "csv" / "Log_Structures.csv")
     assert angles.angle_to_core_axis_deg.tolist() == [35.0]
+    # The run states its scale, so every sheet colours one level alike.
+    stated = json.loads((database / "Drillhole_Database.json").read_text("utf-8"))["log_features"]
+    assert stated["levels"] == {"0": "none", "1": "weak", "2": "moderate", "3": "strong"}
+    # A hole whose log writes angles but no intensities still gets its sheet.
+    pd.DataFrame(columns=features.columns).to_csv(
+        database / "csv" / "Log_Features.csv", index=False
+    )
+    angles_only = drill_database_package.execute(spec, database, root / "angles_only")
+    assert "Logged_H1" in [
+        page["sheet"]
+        for page in json.loads(
+            (root / "angles_only" / "package" / "Test_Drillhole_Package_Facts.json").read_text(
+                "utf-8"
+            )
+        )["pages"]
+    ]
+    assert angles_only["strip_logs"] == ["H1"]
     assert all((root / "drawn" / "package" / page["file"]).is_file() for page in facts["pages"])
     assert (root / "drawn" / "package" / "Test_Drillhole_Package.pdf").stat().st_size > 0
     assert operation_spec("drilling.database-package").native_keys == set(PackageSpec.model_fields)
@@ -719,3 +736,8 @@ def test_a_logged_feature_is_read_under_each_header_a_template_writes_and_kept_o
     assert structures.empty
     with pytest.raises(ValueError, match="off the declared scale"):
         read_log_features(geology.assign(SIL=np.array([np.nan, np.nan, 5.0])), spec)
+    angled = spec.model_copy(update={"structure_angle": ("Structure °TCA",)})
+    for written in ("45-50", 120):
+        with pytest.raises(ValueError, match="not one angle of 0-90"):
+            angle = pd.Series([30, written, None], index=geology.index, dtype=object)
+            read_log_features(geology.assign(**{"Structure °TCA": angle}), angled)

@@ -29,7 +29,7 @@ from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics import sections as section_module
 from mining_pipeline.core.magnetics import units
 from mining_pipeline.core.magnetics.anomalies import grid_axes
-from mining_pipeline.products import color_ramps, pdf_map
+from mining_pipeline.products import color_ramps, map_sheets, pdf_map
 
 PAGE_WIDTH, PAGE_HEIGHT = 842.0, 595.0
 LEGEND_X = 664.0
@@ -260,8 +260,17 @@ def body_dimension_pages(
     return pages, notes
 
 
+def _stated(value, spec: str) -> str:
+    """``value`` formatted by ``spec``, or the missing-value mark where it is not a finite
+    number."""
+
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return map_sheets.MISSING
+    return format(value, spec)
+
+
 def _body_page(row, body_image, graphs, subtitle: str, page_number: int) -> pdf_map.PdfPage:
-    target_id = str(row.get("target_id") or "-")
+    target_id = str(row.get("target_id") or map_sheets.MISSING)
     content = _header(
         f"Body {target_id}: {row.get('source', '')}",
         subtitle,
@@ -275,7 +284,7 @@ def _body_page(row, body_image, graphs, subtitle: str, page_number: int) -> pdf_
         number = row.get(key)
         low, high = row.get(f"{key}_low"), row.get(f"{key}_high")
         if not isinstance(number, int | float) or not math.isfinite(number):
-            return "-"
+            return map_sheets.MISSING
         band = (
             f" ({low:,.0f}-{high:,.0f})"
             if isinstance(low, int | float) and isinstance(high, int | float)
@@ -643,9 +652,10 @@ def _qc_page(scope, label, frame, metadata, history_path, fit_key, subtitle, pag
             (
                 "No per-iteration history was recorded for this model (the run predates convergence "
                 "logging); the final state is:",
-                f"iterations {final.get('iterations', 'n/a')} of {final.get('maximum_iterations', 'n/a')}; "
-                f"phi_d {final.get('phi_d', float('nan')):,.0f} against a target of {target:,.0f}; "
-                f"phi_m {final.get('phi_m', float('nan')):,.0f}; beta {final.get('beta', float('nan')):.3g}.",
+                f"iterations {_stated(final.get('iterations'), '.0f')} of "
+                f"{_stated(final.get('maximum_iterations'), '.0f')}; "
+                f"phi_d {_stated(final.get('phi_d'), ',.0f')} against a target of {target:,.0f}; "
+                f"phi_m {_stated(final.get('phi_m'), ',.0f')}; beta {_stated(final.get('beta'), '.3g')}.",
             ),
             width=80,
             size=6.5,
@@ -1206,7 +1216,7 @@ def euler_page(
             f"{record['structural_index']:.0f}",
             f"{record['solutions']}",
             f"{record['depth_median_m']:.0f} ({record['depth_p25_m']:.0f}-{record['depth_p75_m']:.0f})",
-            "-" if top is None else f"{top:.0f}",
+            map_sheets.MISSING if top is None else f"{top:.0f}",
         )
         for (dx, _heading), cell in zip(columns, cells, strict=True):
             content.append(pdf_map.pdf_text(LEGEND_X + dx, y, cell, 6.2))

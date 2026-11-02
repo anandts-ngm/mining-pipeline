@@ -1,6 +1,7 @@
 """Laboratory populations as a run of their own, and the package that draws them beside the pXRF."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -22,17 +23,21 @@ def test_an_assay_run_writes_every_population_with_its_fences_and_controls(tmp_p
     assert fences.loc["Mo", "below_detection"] == 10
     fence = fences.loc["Mo", "threshold_ppm"]
     molybdenum = observations[observations.element == "Mo"]
-    assert set(molybdenum[molybdenum.anomalous.astype(bool)].sample_id) == set(
+    flagged = molybdenum.anomalous.astype("string").str.casefold()
+    assert set(molybdenum[flagged.eq("true").fillna(False)].sample_id) == set(
         molybdenum[molybdenum.value_ppm > fence].sample_id
     )
-    assert not molybdenum[molybdenum.censored].anomalous.astype(bool).any()
+    # Below a limit under the fence a result is certainly not anomalous.
+    assert flagged[molybdenum.censored].eq("false").all()
     # An element the controls could not fence says why and marks nothing.
     assert pd.isna(fences.threshold_ppm["Au"])
     assert "detection" in str(fences.loc["Au", "reason"])
     for name in TABLES:
         assert set(pd.read_csv(out / f"Assay_{name}.csv").population) == {"soil"}
     summary = json.loads((out / "Assay_Summary.json").read_text(encoding="utf-8"))
-    assert summary["populations"]["soil"]["fences"]["Mo"]["threshold_ppm"] == pytest.approx(fence)
+    stated = {item["element"]: item for item in summary["populations"]["soil"]["fences"]}
+    assert stated["Mo"]["threshold_ppm"] == pytest.approx(fence)
+    assert stated["Mo"]["method"] == "IC40M"
 
 
 def test_a_fence_needs_a_background_above_detection():
@@ -128,7 +133,7 @@ def test_the_operations_take_their_declared_settings_and_runs():
 
 
 def test_only_control_results_a_rule_judged_are_counted():
-    from mining_pipeline.products.geochemistry_package import Population, _judged
+    from mining_pipeline.products.geochemistry_package import Population, _controls, _judged
 
     controls = pd.DataFrame(
         {
@@ -140,9 +145,107 @@ def test_only_control_results_a_rule_judged_are_counted():
         }
     )  # fmt: skip
     population = Population(
-        "assay/x", "X", "laboratory", "r1", pd.DataFrame(), pd.DataFrame(), controls, pd.DataFrame()
+        "assay/x",
+        "X",
+        "laboratory",
+        "r1",
+        pd.DataFrame(),
+        pd.DataFrame(),
+        _controls(controls),
+        pd.DataFrame(),
     )
     assert _judged(population) == ("1 / 0 / 1", "1 / 1")
     unjudged = controls.assign(verdict=["NOT_CERTIFIED"] * 3 + ["NO_CERTIFICATE"] * 4)
-    population.controls = unjudged
+    population.controls = _controls(unjudged)
     assert _judged(population) == ("-", "-")
+
+
+def _results(**columns):
+    base = {
+        "element": "Cu",
+        "method": "IC40A",
+        "value_ppm": np.nan,
+        "censored": False,
+        "detection_limit_ppm": 0.5,
+        "over_limit": False,
+    }
+    return pd.DataFrame(base | columns)
+
+
+def test_a_bound_that_cannot_settle_the_fence_leaves_the_result_unknown():
+    from mining_pipeline.core.geochemistry.assay_populations import screen_results
+
+    fences = pd.DataFrame({"element": ["Cu"], "method": ["IC40A"], "threshold_ppm": [100.0]})
+    results = _results(
+        value_ppm=[150.0, 50.0, 80.0, 120.0, np.nan, np.nan],
+        over_limit=[False, False, True, True, False, False],
+        censored=[False, False, False, False, True, True],
+        detection_limit_ppm=[0.5, 0.5, 0.5, 0.5, 5.0, 200.0],
+    )
+    screened = screen_results(results, fences)
+    # above; below; over range at a ceiling under the fence; over range above it; below a low
+    # limit; below a limit above the fence.
+    assert screened.tolist() == [True, False, pd.NA, True, False, pd.NA]
+    no_fence = fences.assign(threshold_ppm=np.nan)
+    assert screen_results(results, no_fence).isna().all()
+
+
+def test_each_method_of_an_element_gets_its_own_fence_and_none_crashes_the_run(tmp_path):
+    from mining_pipeline.core.geochemistry.assay_populations import element_fences
+
+    rng = np.random.default_rng(4)
+    four_acid = _results(value_ppm=[*rng.lognormal(np.log(20.0), 0.4, 30), 900.0])
+    aqua_regia = _results(method="IC10A", value_ppm=[*rng.lognormal(np.log(5.0), 0.4, 30), 300.0])
+    fences = element_fences(pd.concat([four_acid, aqua_regia], ignore_index=True))
+    assert fences[["element", "method"]].values.tolist() == [["Cu", "IC10A"], ["Cu", "IC40A"]]
+    assert fences.threshold_ppm.notna().all()
+    # Too few detections for any fence: every threshold is missing, and still a number column.
+    sparse = element_fences(_results(value_ppm=[3.0, 4.0]))
+    assert sparse.threshold_ppm.isna().all() and sparse.threshold_ppm.dtype == float
+
+
+def test_the_package_counts_pairs_of_samples_and_only_controls_that_judge():
+    from mining_pipeline.products.geochemistry_package import (
+        Population,
+        _controls,
+        _duplicate_samples,
+        _judged,
+        _pairs,
+    )
+
+    controls = _controls(
+        pd.DataFrame(
+            {
+                "kind": ["crm", "crm", "blank"],
+                "verdict": ["PASS", "FAIL", "PASS"],
+                "judges": [True, False, True],
+            }
+        )
+    )
+    pairs = _pairs(
+        pd.DataFrame(
+            {
+                "original_id": ["S1", "S1", "S2"],
+                "duplicate_id": ["D1", "D1", "D2"],
+                "element": ["Cu", "Zn", "Cu"],
+            }
+        )
+    )
+    population = Population(
+        "assay/x", "X", "laboratory", "r1", pd.DataFrame(), pd.DataFrame(), controls, pairs
+    )
+    # The failing reference material judges nothing (its level is within the limit's reach).
+    assert _judged(population) == ("1 / 0 / 0", "1 / 0")
+    assert _duplicate_samples(population) == 2
+    assert set(pairs.comparison_kind) == {"field_duplicate"}
+
+
+def test_a_run_folder_outside_the_sealed_layout_is_its_own_id(tmp_path, monkeypatch):
+    from mining_pipeline.products.sheet_package import run_folder
+
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "Assay_Summary.json").write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert run_folder(Path("run"), "assays.process", "Assay_Summary.json")[1] == "run"
+    with pytest.raises(ValueError, match="not a assays.process run: no Missing.json"):
+        run_folder(Path("run"), "assays.process", "Missing.json")

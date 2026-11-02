@@ -35,7 +35,7 @@ from mining_pipeline.core.interpretation.body_inventory import (
     plan_trace,
 )
 from mining_pipeline.core.interpretation.rock_classes import ROCK_CLASSES
-from mining_pipeline.products import pdf_map
+from mining_pipeline.products import map_sheets, pdf_map
 
 __all__ = [
     "CELLS",
@@ -399,7 +399,7 @@ _CHART = (48.0, 40.0, 600.0, 144.0)
 
 def _span_text(span: Mapping[str, Any] | None, unit: str = "m", digits: int = 0) -> str:
     if not span or span.get("base") is None:
-        return "-"
+        return map_sheets.MISSING
     fmt = f"{{:,.{digits}f}}"
     text = fmt.format(span["base"]) + f" {unit}"
     if span.get("low") is not None and span.get("high") is not None:

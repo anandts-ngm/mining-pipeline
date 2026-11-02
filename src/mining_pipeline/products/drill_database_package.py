@@ -22,7 +22,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import finite_float
@@ -44,39 +43,22 @@ TABLES = (
     "pXRF_Rock_Class_Test",
     "pXRF_Rock_Class_Untrained_Codes",
 )
-AREA_COLOUR = "#1d5c3a"
 TRACE_COLOUR = "#222222"
-BELOW_DETECTION = "#8c8c8c"
 #: Rock classes are drawn in strong colours and logged lithologies in tab20's light ones, so a
 #: class read from chemistry never takes the colour of a logged rock beside it.
 CLASS_COLOURS = ("#525252", "#e31a1c", "#1f78b4", "#33a02c", "#6a3d9a", "#ff7f00")
 
 
-class AreaOutline(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    name: str = Field(min_length=1)
-    path: str = Field(min_length=1)
-    layer: str | None = None
+AreaOutline = sheet_package.AreaOutline
 
 
-class PackageSpec(BaseModel):
+class PackageSpec(sheet_package.PresentationSpec):
     """The native specification of ``drilling.database-package``. Every setting is presentation.
 
     ``elements`` are the strip logs' element columns, drawn from the run's reference-scale
     composites. ``areas`` are outlines drawn on the plan and ``boundary`` the licence;
     ``plan_margin_m`` is the ground drawn around the holes.
     """
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    project: str = Field(min_length=1)
-    epsg: int
-    terrain: str | None = None
-    boundary: str | None = None
-    areas: tuple[AreaOutline, ...] = ()
-    elements: tuple[str, ...] = Field(min_length=1)
-    plan_margin_m: float = Field(default=250.0, ge=0.0)
 
 
 @dataclass(frozen=True)
@@ -110,15 +92,10 @@ def read_run(folder: Path) -> DatabaseRun:
     An ``Operation_Facts.json`` beside them must name ``drilling.database``.
     """
 
-    folder = Path(folder)
-    facts = folder / "Operation_Facts.json"
-    if facts.is_file():
-        operation = json.loads(facts.read_text(encoding="utf-8")).get("operation")
-        if operation != "drilling.database":
-            raise ValueError(f"{folder} is a {operation} run, not a drilling.database run")
+    folder, run_id = sheet_package.run_folder(
+        folder, "drilling.database", "Drillhole_Database.json"
+    )
     summary = folder / "Drillhole_Database.json"
-    if not summary.is_file():
-        raise ValueError(f"{folder} is not a drilling.database run: no Drillhole_Database.json")
     tables = {}
     for name in TABLES:
         path = folder / "csv" / f"{name}.csv"
@@ -129,8 +106,6 @@ def read_run(folder: Path) -> DatabaseRun:
                 tables[name] = pd.DataFrame()
     if tables.get("Collars", pd.DataFrame()).empty:
         raise ValueError(f"{folder} holds no collars")
-    # A sealed run's scientific folder is <run id>/phases/<phase>/scientific.
-    run_id = folder.parents[2].name if folder.parents[1].name == "phases" else folder.name
     return DatabaseRun(folder, run_id, json.loads(summary.read_text(encoding="utf-8")), tables)
 
 
@@ -150,6 +125,17 @@ class _Context:
     @property
     def classes(self) -> list[str]:
         return list(self.class_colours)
+
+    @property
+    def log_top(self) -> int:
+        """The highest level of the declared intensity scale, so one level takes one colour on
+        every sheet; the highest level logged where the run states no scale."""
+
+        declared = ((self.run.summary.get("log_features") or {}).get("levels")) or {}
+        if declared:
+            return max(int(level) for level in declared)
+        features = self.run.table("Log_Features")
+        return int(features.intensity.max()) if len(features) else 3
 
 
 def write_package(
@@ -202,7 +188,12 @@ def write_package(
         )
         for hole in strips
     ]
-    logged = [hole for hole in context.collars if len(_rows(run.table("Log_Features"), hole))]
+    logged = [
+        hole
+        for hole in context.collars
+        if len(_rows(run.table("Log_Features"), hole))
+        or len(_rows(run.table("Log_Structures"), hole))
+    ]
     makers += [
         (
             f"Logged_{sheet_package.safe_name(hole, 'Package')}",
@@ -393,31 +384,12 @@ def _plan_sheet(c: _Context):
     frame = sheet_package.to_aspect(
         (xs.min() - margin, xs.max() + margin, ys.min() - margin, ys.max() + margin), aspect
     )
-    axes = figure.add_axes(rect)
-    axes.set_facecolor(map_sheets.BACKGROUND)
-    axes.set_xlim(frame[0], frame[1])
-    axes.set_ylim(frame[2], frame[3])
-    axes.set_aspect("equal", adjustable="box", anchor="C")
-    if c.terrain is not None:
-        relief = map_sheets.frame_hillshade(c.terrain, frame, c.spec.epsg)
-        if relief is not None:
-            axes.imshow(
-                relief, cmap=color_ramps.colormap("hillshade"), vmin=0.0, vmax=1.0, extent=frame,
-                origin="upper", interpolation="bilinear", alpha=0.6, zorder=0,
-            )  # fmt: skip
-    map_sheets.graticule(axes, frame, c.spec.epsg, labelsize=6)
-    map_sheets.scale_bar(axes, frame)
-    for geometry in c.boundary:
-        map_sheets.draw_outline(
-            axes, map_sheets.exterior(geometry), colour=map_sheets.BOUNDARY_COLOUR, width=1.0,
-            dashes=(5, 3),
-        )  # fmt: skip
-    for name, geometry in c.areas:
-        map_sheets.draw_outline(axes, geometry, colour=AREA_COLOUR, width=1.1)
-        point = geometry.representative_point()
-        if frame[0] < point.x < frame[1] and frame[2] < point.y < frame[3]:
-            axes.text(point.x, point.y, name, fontsize=8, color=AREA_COLOUR, ha="center",
-                      weight="bold", zorder=4)  # fmt: skip
+    relief = (
+        map_sheets.frame_hillshade(c.terrain, frame, c.spec.epsg) if c.terrain is not None else None
+    )
+    axes = map_sheets.base_map(
+        figure, rect, frame, epsg=c.spec.epsg, relief=relief, boundary=c.boundary, areas=c.areas
+    )
     classified = c.run.table("pXRF_Rock_Classes")
     span = max(frame[1] - frame[0], frame[3] - frame[2])
     for hole, collar in c.collars.items():
@@ -450,7 +422,7 @@ def _plan_sheet(c: _Context):
         for name, colour in c.class_colours.items()
     ]
     if c.areas:
-        handles.append(Patch(fc="none", ec=AREA_COLOUR, label="area outline"))
+        handles.append(Patch(fc="none", ec=map_sheets.AREA_COLOUR, label="area outline"))
     if c.boundary:
         handles.append(Line2D([], [], color=map_sheets.BOUNDARY_COLOUR, ls="--", label="licence"))
     figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.75, 0.86), fontsize=7,
@@ -607,9 +579,9 @@ def _logged_sheet(c: _Context, hole: str):
         if len(features)
         else pd.DataFrame(columns=["intensity", "level"])
     )
-    colours = _level_colours(int(levels.intensity.max()) if len(levels) else 3)
+    colours = _level_colours(c.log_top)
     names = _lithology_names(geology)
-    widths = [1.7, 0.42 * max(len(order), 1)] + ([0.9] if len(structures) else [])
+    widths = [1.7] + ([0.42 * len(order)] if order else []) + ([0.9] if len(structures) else [])
     grid = figure.add_gridspec(
         1, len(widths), width_ratios=widths, left=0.07, right=0.95, top=0.76, bottom=0.2,
         wspace=0.06,
@@ -619,22 +591,25 @@ def _logged_sheet(c: _Context, hole: str):
     legend = _lithology_column(lithology, geology, names, length)
     lithology.set_ylabel("down-hole depth (m)", fontsize=7)
     lithology.tick_params(labelsize=6)
-    matrix = figure.add_subplot(grid[0, 1], sharey=lithology)
-    for column, name in enumerate(order):
-        rows = features[features.feature == name]
-        for start, end, level in zip(rows.from_m, rows.to_m, rows.intensity, strict=True):
-            matrix.fill_between([column, column + 1], start, end, color=colours[int(level)], lw=0)
-    for boundary in range(1, len(order)):
-        matrix.axvline(boundary, color="white", lw=0.6)
-    matrix.set_xlim(0, max(len(order), 1))
-    matrix.set_xticks([index + 0.5 for index in range(len(order))])
-    matrix.set_xticklabels([name.replace("_", " ") for name in order], rotation=60, ha="right",
-                           fontsize=6.5)  # fmt: skip
-    matrix.xaxis.tick_top()
-    matrix.tick_params(labelleft=False, labelsize=6)
-    matrix.grid(axis="y", alpha=0.3, lw=0.4)
+    if order:
+        matrix = figure.add_subplot(grid[0, 1], sharey=lithology)
+        for column, name in enumerate(order):
+            rows = features[features.feature == name]
+            for start, end, level in zip(rows.from_m, rows.to_m, rows.intensity, strict=True):
+                matrix.fill_between(
+                    [column, column + 1], start, end, color=colours[int(level)], lw=0
+                )
+        for boundary in range(1, len(order)):
+            matrix.axvline(boundary, color="white", lw=0.6)
+        matrix.set_xlim(0, len(order))
+        matrix.set_xticks([index + 0.5 for index in range(len(order))])
+        matrix.set_xticklabels([name.replace("_", " ") for name in order], rotation=60,
+                               ha="right", fontsize=6.5)  # fmt: skip
+        matrix.xaxis.tick_top()
+        matrix.tick_params(labelleft=False, labelsize=6)
+        matrix.grid(axis="y", alpha=0.3, lw=0.4)
     if len(structures):
-        angles = figure.add_subplot(grid[0, 2], sharey=lithology)
+        angles = figure.add_subplot(grid[0, len(widths) - 1], sharey=lithology)
         middle = (structures.from_m.astype(float) + structures.to_m.astype(float)) / 2
         angles.plot(structures.angle_to_core_axis_deg.astype(float), middle, "o", ms=3,
                     mfc="#222222", mec="white", mew=0.3)  # fmt: skip
@@ -722,7 +697,7 @@ def _element_column(c: _Context, axes, composites: pd.DataFrame, element: str, L
         if finite_float(row["censored"]) >= 1.0:
             bound = finite_float(row.get("censored_bound_ppm"))
             if bound > low:
-                axes.plot([min(bound, high)] * 2, span, color=BELOW_DETECTION, lw=0.8)
+                axes.plot([min(bound, high)] * 2, span, color=map_sheets.BELOW_DETECTION, lw=0.8)
             continue
         value = finite_float(row["value_ppm"])
         if value > 0:

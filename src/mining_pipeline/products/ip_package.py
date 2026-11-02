@@ -685,7 +685,7 @@ def _licence_sheet(c: _Context):
         table.append(
             (
                 line.line_id,
-                c.area_of(line.line_id) or "-",
+                c.area_of(line.line_id) or map_sheets.MISSING,
                 f"{line.length_m:,.0f}",
                 f"{line.metadata.get('electrodes')} @ {line.metadata.get('electrode_spacing_m', 0):g} m",
                 f"{qc.get('input_readings', '')}",
@@ -890,7 +890,7 @@ def _summary_sheet(c: _Context):
         table.append(
             (
                 line.line_id,
-                c.area_of(line.line_id) or "-",
+                c.area_of(line.line_id) or map_sheets.MISSING,
                 f"{line.length_m:,.0f}",
                 f"{meta.get('electrodes')} @ {meta.get('electrode_spacing_m', 0):g} m",
                 str(qc.get("input_readings", "")),
@@ -1079,7 +1079,7 @@ def _reading_words(qc: dict) -> str:
 def _beyond(residuals) -> str:
     values = np.asarray(residuals, float)
     values = values[np.isfinite(values)]
-    return f"{np.mean(np.abs(values) > 2.0):.0%}" if len(values) else "-"
+    return f"{np.mean(np.abs(values) > 2.0):.0%}" if len(values) else map_sheets.MISSING
 
 
 def _palette(quantity: str) -> str:
@@ -1087,7 +1087,7 @@ def _palette(quantity: str) -> str:
 
 
 def _value(value) -> str:
-    return map_sheets.format_value(value) if value is not None else "-"
+    return map_sheets.format_value(value) if value is not None else map_sheets.MISSING
 
 
 def _bounds(geometries) -> tuple[float, float, float, float]:

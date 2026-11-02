@@ -27,9 +27,9 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
 
 
 def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):
-    from mining_pipeline.engine.workflows import drill_database_package
+    from mining_pipeline.engine.workflows.package_layers import source_paths
 
-    return drill_database_package.source_paths(spec, base)
+    return source_paths(spec, base)
 
 
 OPERATION = ScientificOperation(

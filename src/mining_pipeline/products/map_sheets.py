@@ -48,6 +48,12 @@ SHEET_DPI = 200
 BOUNDARY_COLOUR = "#bf0d0d"
 #: The map panel's background where a grid has no value, as on the PDF map sheets.
 BACKGROUND = "#f7f7f7"
+#: Named area outlines and their labels on every package map.
+AREA_COLOUR = "#1d5c3a"
+#: A result read below detection, drawn hollow or as a tick at its limit.
+BELOW_DETECTION = "#8c8c8c"
+#: What every sheet, table and report prints for a missing value.
+MISSING = "-"
 #: Terrain is resampled to this many pixels across a sheet's frame for its hillshade.
 TERRAIN_PIXELS = 1200
 
@@ -289,7 +295,7 @@ def plain_log_ticks(axis, low: float, high: float) -> None:
 
 def format_value(value) -> str:
     if value is None or not math.isfinite(float(value)):
-        return "-"
+        return MISSING
     magnitude = abs(float(value))
     if magnitude >= 100:
         return f"{float(value):,.0f}"
@@ -391,3 +397,49 @@ def hillshade(
 
     shade = dem.illumination_cosine(padded, cell, cell, azimuth=azimuth, altitude=altitude)
     return np.clip(shade.filled(np.nan)[1:-1, 1:-1], 0.0, 1.0)
+
+
+def base_map(
+    figure,
+    rect,
+    frame,
+    *,
+    epsg: int,
+    relief=None,
+    boundary=(),
+    areas=(),
+    labels: bool = True,
+    furniture: bool = True,
+):
+    """A map panel at ``rect`` over ``frame`` (west, east, south, north): the hillshade
+    ``relief`` where given, the licence ``boundary`` dashed and the named ``areas`` (name,
+    geometry) outlined, labelled where ``labels``, with the graticule and scale bar where
+    ``furniture``. Returns the axes."""
+
+    axes = figure.add_axes(rect)
+    axes.set_facecolor(BACKGROUND)
+    axes.set_xlim(frame[0], frame[1])
+    axes.set_ylim(frame[2], frame[3])
+    axes.set_aspect("equal", adjustable="box", anchor="C")
+    if relief is not None:
+        from mining_pipeline.products import color_ramps
+
+        axes.imshow(
+            relief, cmap=color_ramps.colormap("hillshade"), vmin=0.0, vmax=1.0, extent=frame,
+            origin="upper", interpolation="bilinear", alpha=0.6, zorder=0,
+        )  # fmt: skip
+    if furniture:
+        graticule(axes, frame, epsg, labelsize=6)
+        scale_bar(axes, frame)
+    else:
+        axes.set_xticks([])
+        axes.set_yticks([])
+    for geometry in boundary:
+        draw_outline(axes, exterior(geometry), colour=BOUNDARY_COLOUR, width=1.0, dashes=(5, 3))
+    for name, geometry in areas:
+        draw_outline(axes, geometry, colour=AREA_COLOUR, width=1.1)
+        point = geometry.representative_point()
+        if labels and frame[0] < point.x < frame[1] and frame[2] < point.y < frame[3]:
+            axes.text(point.x, point.y, name, fontsize=8, color=AREA_COLOUR, ha="center",
+                      weight="bold", zorder=4)  # fmt: skip
+    return axes

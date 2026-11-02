@@ -120,8 +120,16 @@ def read_log_features(
             )
         column = _column(columns, spec.structure_angle) if spec.structure_angle else None
         if column is not None:
+            written = rows[column].notna()
             angles = pd.to_numeric(rows[column], errors="coerce")
-            kept = rows[angles.notna()]
+            unread = written & (angles.isna() | (angles < 0) | (angles > 90))
+            if unread.any():
+                bad = sorted({str(value) for value in rows[column][unread]})
+                raise ValueError(
+                    f"{hole}: structure angle ({column!r}) holds {bad}, not one angle of 0-90 "
+                    "degrees to the core axis"
+                )
+            kept = rows[written]
             structures.append(
                 pd.DataFrame(
                     {
