@@ -10,6 +10,8 @@
 
 ## Repository workflow
 
+- Data intake takes text and numeric files only: spreadsheets, CSV and text exports, instrument files, GIS vector layers and numeric rasters (DEMs, satellite scenes, grids). PDFs, photographs, scans, drawings and other images are not processed or filed as inputs, because they are made from the numbers. A value that exists only on a scan (a handwritten log not yet typed) is transcribed only when the owner asks.
+
 - Read and follow [architecture.md](architecture.md) before changing source adapters, data contracts, scientific processing, module boundaries or shared interfaces. It defines the general-purpose design, canonical data flow and module extension rules.
 
 - Update architecture.md in the same change whenever you add, remove or rename an operation, phase, product, input, setting or default; change a data contract, scientific method, processing convention or module boundary; or retire a feature. Describe the code as it now is rather than its history, and move or remove items in its open-items list when they are resolved or newly found. A change is not complete until architecture.md matches it.
