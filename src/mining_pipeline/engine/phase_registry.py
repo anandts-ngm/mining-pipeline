@@ -228,6 +228,8 @@ OPERATION_IDS: tuple[str, ...] = (
     "ip.report",
     "ip.package",
     "pxrf.process",
+    "assays.process",
+    "geochemistry.package",
     "drilling.calculate",
     "drilling.package",
     "drilling.database",

@@ -379,7 +379,7 @@ def _plan_sheet(c: _Context):
     rect = (0.06, 0.08, 0.66, 0.79)
     aspect = (rect[2] * map_sheets.SHEET_SIZE_IN[0]) / (rect[3] * map_sheets.SHEET_SIZE_IN[1])
     margin = c.spec.plan_margin_m
-    frame = _to_aspect(
+    frame = sheet_package.to_aspect(
         (xs.min() - margin, xs.max() + margin, ys.min() - margin, ys.max() + margin), aspect
     )
     axes = figure.add_axes(rect)
@@ -474,18 +474,6 @@ def _collar_labels(axes, collars: dict[str, dict[str, Any]], span: float) -> Non
             ha="left" if dx > 0 else "right", va="center",
             bbox={"boxstyle": "round,pad=0.15", "fc": "white", "ec": "none", "alpha": 0.75},
         )  # fmt: skip
-
-
-def _to_aspect(frame, aspect: float):
-    west, east, south, north = frame
-    width, height = east - west, north - south
-    if width / height < aspect:
-        grow = (height * aspect - width) / 2
-        west, east = west - grow, east + grow
-    else:
-        grow = (width / aspect - height) / 2
-        south, north = south - grow, north + grow
-    return (west, east, south, north)
 
 
 # ---- strip log -------------------------------------------------------------------------------

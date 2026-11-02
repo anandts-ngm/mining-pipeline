@@ -57,6 +57,21 @@ def padded(frame, share: float) -> tuple[float, float, float, float]:
     return (west - pad, east + pad, south - pad, north + pad)
 
 
+def to_aspect(frame, aspect: float) -> tuple[float, float, float, float]:
+    """A (west, east, south, north) frame widened on its short side to width / height
+    ``aspect``, centred where it was."""
+
+    west, east, south, north = (float(value) for value in frame)
+    width, height = east - west, north - south
+    if width / height < aspect:
+        grow = (height * aspect - width) / 2
+        west, east = west - grow, east + grow
+    else:
+        grow = (width / aspect - height) / 2
+        south, north = south - grow, north + grow
+    return (west, east, south, north)
+
+
 @dataclass
 class FrameShade:
     """The hillshade under a package's map frames, each frame's computed once."""

@@ -45,6 +45,7 @@ __all__ = [
     "AssaySpec",
     "Register",
     "assay_source_paths",
+    "element_fences",
     "load_assay_spec",
     "read_assay_population",
 ]
@@ -355,6 +356,55 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
         "elements": _element_facts(primary[primary.kind.eq(_ROUTINE)], observations, set_aside),
     }
     return AssayPopulationData(population, observations, pairs, tables, facts)
+
+
+def element_fences(observations: pd.DataFrame) -> pd.DataFrame:
+    """Each element's background fence over a population's routine results.
+
+    The fence is :func:`~mining_pipeline.core.geochemistry.geochem.background_fence` on the
+    detected values, with each result below detection entering as its limit, so a population
+    whose lower quartile lies below detection has no fence rather than one drawn from its
+    detections alone. An over-range result enters at its ceiling, a value below its true one.
+    A result is anomalous where its value lies above its element's fence.
+    """
+
+    from mining_pipeline.core.geochemistry.geochem import background_fence
+
+    rows = []
+    for element, group in observations.groupby("element", sort=True):
+        values = group.value_ppm.astype(float)
+        detected = values[~group.censored & values.notna()]
+        limits = group.detection_limit_ppm[group.censored].astype(float).dropna()
+        fence, reason = background_fence(detected.to_numpy(), detection_limits=limits.to_numpy())
+        rows.append(
+            {
+                "element": str(element),
+                "method": "; ".join(sorted(set(group.method.astype(str)))),
+                "results": len(group),
+                "detections": len(detected),
+                "below_detection": int(group.censored.sum()),
+                "over_range": int(group.over_limit.sum()),
+                "threshold_ppm": fence,
+                "reason": reason,
+                "anomalies": int((detected > fence).sum()) if fence is not None else 0,
+                "max_ppm": float(detected.max()) if len(detected) else None,
+            }
+        )
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "element",
+            "method",
+            "results",
+            "detections",
+            "below_detection",
+            "over_range",
+            "threshold_ppm",
+            "reason",
+            "anomalies",
+            "max_ppm",
+        ],
+    )
 
 
 def _text(value) -> str | None:
