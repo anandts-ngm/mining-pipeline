@@ -163,6 +163,26 @@ def _at(dx, dy):
     return (ORIGIN[0] + dx, ORIGIN[1] + dy)
 
 
+def _close(found, expected) -> bool:
+    """Whether two nested results agree: numbers to a relative 1e-9, everything else exactly."""
+
+    if isinstance(expected, dict):
+        return (
+            isinstance(found, dict)
+            and found.keys() == expected.keys()
+            and all(_close(found[key], expected[key]) for key in expected)
+        )
+    if isinstance(expected, (list, tuple)):
+        return (
+            isinstance(found, (list, tuple))
+            and len(found) == len(expected)
+            and all(_close(a, b) for a, b in zip(found, expected, strict=True))
+        )
+    if isinstance(expected, float) and not isinstance(found, bool):
+        return found == pytest.approx(expected, rel=1e-9, abs=1e-9)
+    return found == expected
+
+
 def test_a_zuun_like_control_set_places_every_hole_exactly_as_before(tmp_path):
     path, spec = _area(
         tmp_path,
@@ -174,11 +194,16 @@ def test_a_zuun_like_control_set_places_every_hole_exactly_as_before(tmp_path):
     notes: list[str] = []
     evidence = _read(path, spec, notes=notes)
     table = _historical(evidence)
-    assert json.dumps(evidence.summary["correction"]) == ZUUN_CORRECTION
-    assert {
-        hole: (row.easting, row.northing, row.sd_easting_m, row.sd_northing_m)
-        for hole, row in table.iterrows()
-    } == ZUUN_POSITIONS
+    # Least squares on another processor's maths library differs in the last digits, so the
+    # numbers are held to a relative 1e-9 and everything else exactly.
+    assert _close(evidence.summary["correction"], json.loads(ZUUN_CORRECTION))
+    assert _close(
+        {
+            hole: (row.easting, row.northing, row.sd_easting_m, row.sd_northing_m)
+            for hole, row in table.iterrows()
+        },
+        ZUUN_POSITIONS,
+    )
     corrected = [f"DH-3694-{n}" for n in ZUUN_MAP_ONLY]
     assert set(table.loc[corrected, "position_basis"]) == {ZUUN_CORRECTED_BASIS}
     assert set(table.loc[corrected, "position_source"]) == {"corrected map position"}
