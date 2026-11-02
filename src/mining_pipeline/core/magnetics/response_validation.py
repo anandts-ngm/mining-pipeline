@@ -325,7 +325,12 @@ def validate_original_response(
         if centroid_predicted is None
         else np.asarray(centroid_predicted, dtype=float)
     )
-    uncertainty = np.asarray(prepared["uncertainty"], dtype=float)
+    # The aggregation error is measured against the readings' own uncertainty: a block-averaged
+    # bin's uncertainty also carries its representation error (``reading_uncertainty`` beside
+    # ``uncertainty``), which is the very error this test measures and would hide it.
+    uncertainty = np.asarray(
+        prepared.get("reading_uncertainty", prepared["uncertainty"]), dtype=float
+    )
     if (
         fitted.shape != (count,)
         or not np.isfinite(fitted).all()

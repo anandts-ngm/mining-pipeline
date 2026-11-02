@@ -624,7 +624,17 @@ def _logged_sheet(c: _Context, hole: str):
         hues = color_ramps.categorical_colours(len(declared))
         for column, (rule, hue) in enumerate(zip(declared, hues, strict=True)):
             rows = assemblages[assemblages.assemblage == rule["name"]]
-            for start, end, status in zip(rows.from_m, rows.to_m, rows.status, strict=True):
+            if "status" in rows:
+                statuses = rows.status
+            else:
+                # A database run written before assemblages had a status says present or not,
+                # and leaves out a hole whose log does not write the minerals that decide it.
+                present = rows.get("present", pd.Series(dtype=object)).astype(str).str.casefold()
+                statuses = present.map({"true": "present"}).fillna("absent")
+                if rows.empty:
+                    axes.fill_between([column, column + 1], 0.0, length, facecolor="none",
+                                      edgecolor="#bbbbbb", hatch="////", lw=0)  # fmt: skip
+            for start, end, status in zip(rows.from_m, rows.to_m, statuses, strict=True):
                 if status == "present":
                     axes.fill_between([column, column + 1], start, end, color=hue, lw=0)
                 elif status == "not_logged":

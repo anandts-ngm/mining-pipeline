@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -56,23 +57,48 @@ VERDICT_LABELS = {
 }
 
 
+def legend_record(
+    palette: str,
+    *,
+    minimum: float,
+    maximum: float,
+    units: str,
+    normalization: str,
+    note: str = "",
+    colours: list[str] | None = None,
+) -> dict[str, Any]:
+    """The page's legend record of one palette: nine swatches unless ``colours`` are given, the
+    limits and normalization, and the versions ``ColorScale.as_dict`` records (``version`` the
+    colour standard, ``palette_version`` the palette library's)."""
+
+    return {
+        "palette": color_ramps.PALETTE_NAMES[palette],
+        "version": color_ramps.STYLE_VERSION,
+        "palette_version": color_ramps.PALETTE_VERSION,
+        "colours": colours
+        or [
+            "#{:02x}{:02x}{:02x}".format(*(round(channel * 255) for channel in rgb))
+            for rgb in color_ramps.sample_colours(palette, 9)
+        ],
+        "minimum": float(minimum),
+        "maximum": float(maximum),
+        "units": units,
+        "normalization": normalization,
+        "note": note,
+    }
+
+
 def legend(scale: color_ramps.ColorScale, *, note: str = "") -> dict[str, Any]:
     """The page's legend record of a colour scale: its swatches, limits and normalization."""
 
-    colours = [
-        "#{:02x}{:02x}{:02x}".format(*(round(channel * 255) for channel in rgb))
-        for rgb in color_ramps.sample_colours(scale.palette, 9)
-    ]
-    return {
-        "palette": color_ramps.PALETTE_NAMES[scale.palette],
-        "palette_version": color_ramps.STYLE_VERSION,
-        "colours": colours,
-        "minimum": float(scale.minimum),
-        "maximum": float(scale.maximum),
-        "units": scale.unit,
-        "normalization": scale.normalization,
-        "note": note,
-    }
+    return legend_record(
+        scale.palette,
+        minimum=scale.minimum,
+        maximum=scale.maximum,
+        units=scale.unit,
+        normalization=scale.normalization,
+        note=note,
+    )
 
 
 def hillshade_drape(terrain: Path, extent, epsg: int) -> dict | None:
@@ -91,15 +117,15 @@ def hillshade_drape(terrain: Path, extent, epsg: int) -> dict | None:
         "extent": [float(west), float(south), float(east), float(north)],
         "image": png_data_uri(rgb),
         "role": "terrain_context",
-        "legend": {
-            "palette": color_ramps.PALETTE_NAMES["hillshade"],
-            "palette_version": color_ramps.STYLE_VERSION,
-            "colours": ["#000000", "#ffffff"],
-            "minimum": 0.0,
-            "maximum": 1.0,
-            "units": "illumination",
-            "note": f"Relief shading of {Path(terrain).name}, as under the package maps.",
-        },
+        "legend": legend_record(
+            "hillshade",
+            minimum=0.0,
+            maximum=1.0,
+            units="illumination",
+            normalization="linear",
+            note=f"Relief shading of {Path(terrain).name}, as under the package maps.",
+            colours=["#000000", "#ffffff"],
+        ),
     }
 
 
@@ -111,12 +137,22 @@ def magnetic_field_drapes(run: Path, label: str) -> list[dict]:
     from mining_pipeline.products import magnetic_maps
 
     found = []
-    for pattern, name in (
-        ("*_Magnetic_Merged_residual_tmi_v01.tif", "merged residual field"),
-        ("*_Magnetic_residual_tmi_v01.tif", "residual field"),
-        ("*_Ground_Magnetic_residual_tmi_v01.tif", "residual field, walking survey"),
+    walking = "_Ground_Magnetic_residual_tmi_v01.tif"
+    for suffix, name in (
+        ("_Magnetic_Merged_residual_tmi_v01.tif", "merged residual field"),
+        ("_Magnetic_residual_tmi_v01.tif", "residual field"),
+        (walking, "residual field, walking survey"),
     ):
-        path = next(iter(sorted(Path(run).glob(pattern))), None)
+        # A walking grid's name also ends in the flown grid's suffix, so the flown grid is the
+        # one that is not the walking grid.
+        path = next(
+            (
+                candidate
+                for candidate in sorted(Path(run).glob(f"*{suffix}"))
+                if suffix == walking or not candidate.name.endswith(walking)
+            ),
+            None,
+        )
         if path is None:
             continue
         with rasterio.open(path) as source:
@@ -132,19 +168,14 @@ def magnetic_field_drapes(run: Path, label: str) -> list[dict]:
                 "extent": [bounds.left, bounds.bottom, bounds.right, bounds.top],
                 "image": png_data_uri(rgba),
                 "role": "observation",
-                "legend": {
-                    "palette": color_ramps.PALETTE_NAMES[palette],
-                    "palette_version": color_ramps.STYLE_VERSION,
-                    "colours": [
-                        "#{:02x}{:02x}{:02x}".format(*(round(c * 255) for c in rgb))
-                        for rgb in color_ramps.sample_colours(palette, 9)
-                    ],
-                    "minimum": float(low),
-                    "maximum": float(high),
-                    "normalization": "symmetric",
-                    "units": "nT",
-                    "note": f"{path.name}, on the magnetic atlas' symmetric stretch.",
-                },
+                "legend": legend_record(
+                    palette,
+                    minimum=low,
+                    maximum=high,
+                    units="nT",
+                    normalization="symmetric",
+                    note=f"{path.name}, on the magnetic atlas' symmetric stretch.",
+                ),
             }
         )
         if name != "residual field, walking survey":
@@ -161,13 +192,17 @@ MODEL_VOLUMES = (
 
 def model_shells(scope_dir: Path, output_dir: Path, terrain, epsg: int) -> list[dict]:
     """The shells of a scope whose run kept its models but drew no bodies, contoured by the body
-    code the run itself uses (``bodies.write_scope_bodies``) at the cutoffs the scope's metadata
-    records: its display sensitivity cutoff, its absolute levels and its core depth. The surfaces
-    are display geometry written beside the view; the sealed run is not touched."""
+    code the run itself uses (``bodies.write_scope_bodies``) with what the scope's metadata
+    records: its display sensitivity cutoff, absolute levels, core depth, DOI threshold, inducing
+    field, fit and DOI support, and the survey coverage of its block, so a shell carries the same
+    qualification it would have had the run drawn it. The surfaces are display geometry written
+    beside the view; the sealed run is not touched."""
 
     import pyvista as pv
 
+    from mining_pipeline.core.body_model_support import body_model_support
     from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.magnetics.model_quality import magnetic_doi_basis
 
     scope_dir = Path(scope_dir)
     scope = scope_dir.name
@@ -199,6 +234,17 @@ def model_shells(scope_dir: Path, output_dir: Path, terrain, epsg: int) -> list[
     if not quantities or centres is None or widths is None:
         return []
     cutoff = (metadata.get("display_cutoff") or {}).get("min_sensitivity_percentile")
+    field = metadata.get("inducing_field") or {}
+    inducing = (
+        (
+            float(field["amplitude_nt"]),
+            float(field["inclination_deg"]),
+            float(field["declination_deg"]),
+        )
+        if {"amplitude_nt", "inclination_deg", "declination_deg"} <= set(field)
+        else None
+    )
+    footprint = _scope_footprint(scope_dir, scope)
     target = Path(output_dir) / scope
     bodies.write_scope_bodies(
         centres=centres,
@@ -214,8 +260,40 @@ def model_shells(scope_dir: Path, output_dir: Path, terrain, epsg: int) -> list[
         min_sensitivity_percentile=cutoff,
         absolute_levels_si=metadata.get("body_absolute_levels_si") or (),
         doi_index=doi or None,
+        doi_threshold=float((metadata.get("depth_of_investigation") or {}).get("threshold", 0.2)),
+        doi_basis={
+            quantity: magnetic_doi_basis(
+                metadata, "scalar" if quantity == "susceptibility" else "mvi"
+            )
+            for quantity in doi
+        },
+        model_support={quantity: body_model_support(metadata, quantity) for quantity in quantities},
+        inducing_field=inducing,
+        footprint_geometry=footprint,
+        footprint_basis="survey coverage of the inversion scope" if footprint is not None else None,
     )
     return bodies.load_bodies(target)
+
+
+def _scope_footprint(scope_dir: Path, scope: str):
+    """The survey coverage of a scope's block from its run's campaign data, or ``None``."""
+
+    import pyogrio
+
+    run = scope_dir.parents[1] if scope_dir.parent.name == "inversion" else scope_dir.parent
+    block = scope.removeprefix("block_").replace("_", "-")
+    for data in sorted(run.glob("*_Magnetic_Campaign_Data_v01.gpkg")):
+        held = {str(name) for name, _ in pyogrio.list_layers(data)}
+        for layer in ("survey_coverage", "ground_magnetic_coverage"):
+            if layer not in held:
+                continue
+            coverage = pyogrio.read_dataframe(data, layer=layer)
+            if "block_id" not in coverage:
+                continue
+            own = coverage[coverage.block_id.astype(str) == block]
+            if len(own):
+                return own.geometry.union_all()
+    return None
 
 
 def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
@@ -367,7 +445,7 @@ def geochemistry_layers(population, elements: Sequence[str], terrain, *, visible
         if not keep.any():
             continue
         radius = np.where(above, FENCE_RADIUS_M, POINT_RADIUS_M)[keep]
-        points, faces, index = _octahedra(np.c_[e, n, ground][keep], radius)
+        points, faces, index = _markers(np.c_[e, n, ground][keep], radius)
         u = (swatch[keep][index] + 0.5) / (STRIP + 1)
         uv = np.c_[u, np.full(len(u), 0.5)]
         strip = np.vstack(
@@ -398,17 +476,26 @@ def geochemistry_layers(population, elements: Sequence[str], terrain, *, visible
     return layers
 
 
-def _octahedra(centres: np.ndarray, radius: np.ndarray):
-    """A small octahedron standing on each ground point; ``index`` maps vertices to points."""
+def _markers(centres: np.ndarray, radius: np.ndarray):
+    """A small tetrahedron standing on each ground point, its apex up; ``index`` maps vertices to
+    points. Four corners and four faces a sample keep a layer of thousands of samples small: each
+    element of a population needs its own markers, sized by that element's fence."""
 
-    unit = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
-    shape = np.array(
-        [[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]]
+    # A regular tetrahedron of unit circumradius, apex up and its base a third of that below.
+    third, side = 1.0 / 3.0, np.sqrt(8.0) / 3.0
+    unit = np.array(
+        [
+            [0.0, 0.0, 1.0],
+            [side, 0.0, -third],
+            [-side / 2, side * np.sqrt(3.0) / 2, -third],
+            [-side / 2, -side * np.sqrt(3.0) / 2, -third],
+        ]
     )
-    lifted = centres + np.c_[np.zeros((len(centres), 2)), radius]
+    shape = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 1], [1, 3, 2]])
+    lifted = centres + np.c_[np.zeros((len(centres), 2)), radius / 3]
     points = (lifted[:, None, :] + unit[None, :, :] * radius[:, None, None]).reshape(-1, 3)
-    faces = (shape[None, :, :] + 6 * np.arange(len(centres))[:, None, None]).reshape(-1, 3)
-    return points, faces, np.repeat(np.arange(len(centres)), 6)
+    faces = (shape[None, :, :] + 4 * np.arange(len(centres))[:, None, None]).reshape(-1, 3)
+    return points, faces, np.repeat(np.arange(len(centres)), 4)
 
 
 def assemblage_channels(table: pd.DataFrame, labels: dict[str, str]) -> dict[str, list[dict]]:
@@ -444,13 +531,20 @@ def assemblage_channels(table: pd.DataFrame, labels: dict[str, str]) -> dict[str
 
 
 def model_check_channels(table: pd.DataFrame) -> dict[str, list[dict]]:
-    """Per hole, one categorical channel per model quantity a ``drilling.model-check`` run read,
-    each interval labelled with its verdict."""
+    """Per hole, one categorical channel per comparison and model source a
+    ``drilling.model-check`` run read, each interval labelled with its verdict. Two sources of
+    one quantity (a 2.5-D section and a 3-D model) judge the same ground separately, so each
+    keeps its own channel rather than overlapping in one."""
 
     out: dict[str, list[dict]] = {}
     if table.empty:
         return out
-    for (hole, quantity), rows in table.groupby(["hole_id", "quantity"], sort=False):
+    keys = (
+        ["hole_id", "comparison", "source"]
+        if "comparison" in table
+        else ["hole_id", "quantity", "source"]
+    )
+    for (hole, comparison, source), rows in table.groupby(keys, sort=False):
         intervals = []
         for row in rows.to_dict("records"):
             if not float(row["to_m"]) > float(row["from_m"]):
@@ -463,15 +557,21 @@ def model_check_channels(table: pd.DataFrame) -> dict[str, list[dict]]:
                     "value": VERDICT_LABELS.get(verdict, verdict.replace("_", " ")),
                     "source": f"{MODEL_CHECK_TABLE}: {row['source']}",
                     "method": f"peak {_number(row['peak'])} against {_number(row['threshold'])}; "
-                    f"inside the DOI: {row['inside_doi']}",
+                    f"inside the DOI: {row['inside_doi']}"
+                    + (
+                        f"; ensemble members reaching it: {_number(row['ensemble_agreement'])}"
+                        if pd.notna(row.get("ensemble_agreement"))
+                        else ""
+                    ),
                     "notes": "" if pd.isna(row["logged"]) else str(row["logged"]),
                 }
             )
         if intervals:
             out.setdefault(str(hole), []).append(
                 {
-                    "key": f"model_check_{quantity}",
-                    "label": f"Model check: {quantity}",
+                    "key": "model_check_"
+                    + re.sub(r"[^A-Za-z0-9]+", "_", f"{comparison}_{source}").strip("_"),
+                    "label": f"Model check: {comparison} ({source})",
                     "type": "categorical",
                     "intervals": intervals,
                 }

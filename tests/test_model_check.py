@@ -11,7 +11,9 @@ from mining_pipeline.core.drilling.model_check import (
     CheckSettings,
     ModelSeries,
     check_holes,
+    ensemble_agreement,
     hole_samples,
+    ip_volume_series,
     magnetic_series,
 )
 
@@ -39,7 +41,7 @@ def _hole(length: float = 20.0) -> pd.DataFrame:
     return hole_samples(collars, 2.0)
 
 
-def _series(values, inside, threshold=0.01, agreement=None) -> ModelSeries:
+def _series(values, inside, threshold=0.01, members=None) -> ModelSeries:
     n = len(values)
     return ModelSeries(
         quantity="susceptibility_si",
@@ -49,7 +51,7 @@ def _series(values, inside, threshold=0.01, agreement=None) -> ModelSeries:
         inside=np.asarray(inside, bool),
         threshold=np.full(n, threshold),
         part=np.full(n, "B01", dtype=object),
-        agreement=np.full(n, np.nan) if agreement is None else np.asarray(agreement, float),
+        members=None if members is None else np.asarray(members, float),
     )
 
 
@@ -76,9 +78,12 @@ def test_the_log_explains_an_intersection_sample_by_sample_and_never_reads_an_un
          "element": "Fe", "value_ppm": [1e4, 1e4, 9e4, 8e4, 1e4, 1e4, 1e4, 7e4, 1e4, 1e4],
          "censored": False}
     )  # fmt: skip
-    agreement = [0.0, 0.0, 1.0, 5 / 9, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0]
+    # Nine ensemble members: all strong at 5 and 15 m, five of nine at 7 m.
+    members = np.full((9, 10), 0.001)
+    members[:, [2, 7, 9]] = 0.02
+    members[:5, 3] = 0.02
     tables = check_holes(
-        samples, [_series(values, inside, agreement=agreement)], features, composites, _settings()
+        samples, [_series(values, inside, members=members)], features, composites, _settings()
     )
     crossings = tables["intersections"]
     # 5 m is explained by logged magnetite, 7 m is logged without it, 15 m is past the log's
@@ -166,8 +171,8 @@ def test_magnetic_models_give_each_point_their_finest_cell_and_their_own_thresho
     assert series.threshold[1] == pytest.approx(np.percentile(np.arange(8) / 100, 90))
     assert series.threshold[0] == pytest.approx(0.5)
     assert series.inside.tolist() == [False, True, False]
-    # Without an ensemble no agreement is read.
-    assert np.isnan(series.agreement).all()
+    # Without an ensemble no members are read.
+    assert series.members is None
     chi = np.arange(8) / 100
     members = [chi, chi * 0.5, chi * 2.0]
     ensemble = _model(
@@ -175,9 +180,13 @@ def test_magnetic_models_give_each_point_their_finest_cell_and_their_own_thresho
     )
     top = np.array([[15.0, 15.0, 15.0]])
     read = magnetic_series([ensemble], ["B01"], top, "susceptibility_si", 0.2)
-    # The upper corner cell (0.07) is above the model's 90th percentile (0.0630); the half-strength
-    # member (0.035) is not, so two members of three agree.
-    assert read.agreement.tolist() == pytest.approx([2 / 3])
+    assert read.members is not None and read.members[:3, 0].tolist() == pytest.approx(
+        [0.07, 0.035, 0.14]
+    )
+    # Against the model's own 90th percentile (0.0630) the half-strength member falls short, so two
+    # members of three agree; against a declared 0.03 all three do.
+    assert ensemble_agreement(read.members, read.threshold).tolist() == pytest.approx([2 / 3])
+    assert ensemble_agreement(read.members, np.array([0.03])).tolist() == pytest.approx([1.0])
 
 
 def _database(folder: Path) -> Path:
@@ -240,3 +249,53 @@ def test_the_operation_writes_its_tables_and_sheets(tmp_path):
     assert (out / "package" / "Test_Model_Check.pdf").stat().st_size > 0
     with pytest.raises(ValueError, match="at least one magnetics or IP run"):
         execute(spec, tmp_path / "none", database_run=database)
+    # A database whose holes have neither log features nor core pXRF is still checked and drawn.
+    (database / "csv" / "Log_Features.csv").unlink()
+    (database / "csv" / "pXRF_Composites.csv").unlink()
+    bare = execute(spec, tmp_path / "bare", database_run=database, magnetics_runs=[run])
+    verdicts = pd.read_csv(tmp_path / "bare" / "Model_Check_Intersections.csv").verdict
+    assert bare["intersections"] == 1 and verdicts.tolist() == ["not_logged"]
+    assert (tmp_path / "bare" / "package" / "Test_Model_Check.pdf").stat().st_size > 0
+
+
+def test_a_3d_ip_model_is_judged_at_its_recorded_threshold_and_a_cell_at_a_bound_is_unknown(
+    tmp_path,
+):
+    import pyvista as pv
+
+    grid = pv.ImageData(dimensions=(3, 3, 3), spacing=(10.0,) * 3, origin=(0.0, 0.0, 0.0))
+    charge = np.array([5.0, 8.0, 12.0, 20.0, 6.0, 9.0, 15.0, 100.0])
+    grid.cell_data["chargeability_mv_v"] = charge
+    grid.cell_data["resistivity_ohm_m"] = np.full(8, 300.0)
+    grid.cell_data["sensitivity_doi_ip_index"] = np.full(8, 0.1)
+    grid.cell_data["sensitivity_doi_dc_index"] = np.full(8, 0.1)
+    grid.cell_data["in_core"] = np.ones(8)
+    path = tmp_path / "IP_3D_Chargeability_Model_v01.vtu"
+    grid.cast_to_unstructured_grid().save(str(path))
+    # The run's own threshold (floored above its 90th percentile) and its fits' bounds: the
+    # chargeability ceiling of 0.1 V/V is 100 mV/V.
+    metadata = {
+        "chargeable_threshold_mv_v": 25.0,
+        "dc": {"bounds": [-12.0, 2.0]},
+        "ip": {"bounds": [0.0, 0.1]},
+    }
+    points = np.array([[15.0, 15.0, 5.0], [15.0, 15.0, 15.0]])
+    charge_series, _ = ip_volume_series(path, points, 0.4, metadata)
+    assert charge_series.threshold.tolist() == [25.0, 25.0]
+    # The upper cell sits at the chargeability ceiling, a value the bound set, so it is unknown.
+    assert charge_series.value[0] == 20.0 and np.isnan(charge_series.value[1])
+    # Without a recorded threshold the model's in-core cells inside the DOI give their 90th
+    # percentile, as a 2.5-D section's do.
+    fallback, _ = ip_volume_series(path, points, 0.4, {})
+    assert fallback.threshold[0] == pytest.approx(np.percentile(charge, 90))
+
+
+def test_a_database_without_mineral_logs_or_core_pxrf_is_still_checked():
+    samples = _hole()
+    tables = check_holes(
+        samples, [_series(np.full(10, 0.05), [True] * 10)], pd.DataFrame(), pd.DataFrame(),
+        _settings(),
+    )  # fmt: skip
+    crossings = tables["intersections"]
+    assert crossings.verdict.tolist() == ["not_logged"] and crossings.logged.tolist() == [""]
+    assert tables["logged_zones"].empty

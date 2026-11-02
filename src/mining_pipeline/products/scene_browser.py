@@ -281,10 +281,10 @@ const textured=(S.textured||[]).map((td,i)=>{const v=surfaceVertices(td);const f
  const m={name:td.name,group:td.group||td.name,vb:positionBuffer(v),nb:buf(normals(v,f)),uvb:buf(b64f(td.uv)),ib:buf(wide?f:new Uint16Array(f),gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,tex:null,image:null,status:'idle',index:i,alpha:td.alpha==null?1:td.alpha};
  (texturedGroups[m.group]=texturedGroups[m.group]||[]).push(i);return m;});
 const texturedVisible={};Object.keys(texturedGroups).forEach(g=>{texturedVisible[g]=texturedGroups[g].some(i=>S.textured[i].visible_default!==false);});
-function releaseTexturedTexture(m){if(m.image){m.image.onload=m.image.onerror=null;m.image.removeAttribute('src');m.image=null;}if(m.tex&&!contextLost)gl.deleteTexture(m.tex);m.tex=null;m.status='idle';}
+function releaseTexturedTexture(m){m.loadToken=null;if(m.image){m.image.onload=m.image.onerror=null;m.image.removeAttribute('src');m.image=null;}if(m.tex&&!contextLost)gl.deleteTexture(m.tex);m.tex=null;m.status='idle';}
 function ensureTexturedTexture(m){if(m.tex||m.image||m.status==='loading'||m.status==='error'||contextLost)return;
- const record=S.textured[m.index],generation=textureGeneration;m.status='loading';
- function loadImage(source){if(contextLost||generation!==textureGeneration||!texturedVisible[m.group])return;const image=new Image();m.image=image;
+ const record=S.textured[m.index],generation=textureGeneration,token={};m.status='loading';m.loadToken=token;
+ function loadImage(source){if(m.loadToken!==token||contextLost||generation!==textureGeneration)return;if(!texturedVisible[m.group]){m.loadToken=null;m.status='idle';return;}const image=new Image();m.image=image;
   image.onload=()=>{if(contextLost||gl.isContextLost()||generation!==textureGeneration||m.image!==image)return;let texture=null;
    try{texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);const filter=record.interpolation==='nearest'?gl.NEAREST:gl.LINEAR;gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);m.tex=texture;m.status='ready';}
    catch{if(texture&&!gl.isContextLost())gl.deleteTexture(texture);m.status='error';}
@@ -292,8 +292,8 @@ function ensureTexturedTexture(m){if(m.tex||m.image||m.status==='loading'||m.sta
   image.onerror=()=>{if(m.image!==image)return;image.onload=image.onerror=null;m.image=null;m.status='error';};
   image.src=source;}
  const source=record.image;
- if(source&&typeof source==='object')SceneAssets.load(source).then(loadImage).catch(()=>{m.status='error';});else loadImage(source);}
-function syncTexturedTextures(){textured.forEach(m=>{if(texturedVisible[m.group])ensureTexturedTexture(m);else if(m.tex||m.image)releaseTexturedTexture(m);});}
+ if(source&&typeof source==='object')SceneAssets.load(source).then(loadImage).catch(()=>{if(m.loadToken!==token)return;m.loadToken=null;m.status='error';});else loadImage(source);}
+function syncTexturedTextures(){textured.forEach(m=>{if(texturedVisible[m.group])ensureTexturedTexture(m);else if(m.tex||m.image||m.status==='loading')releaseTexturedTexture(m);});}
 // Ground elevation for anything drawn on the surface; without terrain or a drape, the model top.
 const GZ=(TER||surfaces.length)?terrainZ:function(){return B.zmax;};
 // A trace on the ground is densified to about one terrain cell, so it follows the relief
@@ -560,7 +560,7 @@ function updateSurfaceLegend(){
  const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));
  if(colours.length>1){const bar=document.createElement('div');bar.style.cssText='height:12px;margin:6px 0 2px;background:linear-gradient(to right,'+colours.join(',')+')';panel.append(bar);}
  const values=document.createElement('div');values.textContent=legend.kind==='rgb'?`RGB source bands ${legend.bands.join(', ')} | separate display stretches`: `${Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2})} to ${Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2})} ${legend.units||legend.unit||''} | ${legend.normalization||'linear'} scale${legend.center===0?' | centre 0':''}`;panel.append(values);
- if(legend.palette){const policy=document.createElement('div');policy.textContent=`Palette: ${legend.palette}${legend.palette_version?' ('+legend.palette_version+')':''}`;panel.append(policy);}
+ if(legend.palette){const policy=document.createElement('div');policy.textContent=`Palette: ${legend.palette}${legend.version?' (colour standard '+legend.version+')':''}`;panel.append(policy);}
  const surface=S.surfaces[surfaceIndex];if(legend.note||surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Source, bands and qualification';details.append(summary);if(legend.note){const note=document.createElement('div');note.textContent=legend.note;details.append(note);}if(surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const record=document.createElement('pre');record.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px';record.textContent=JSON.stringify({role:surface.role||'unrecorded',qualification:surface.qualification,dataset_manifest:surface.dataset_manifest,scientific_metadata:surface.scientific_metadata},null,2);details.append(record);}panel.append(details);}
 }
 const drape=document.getElementById('drape');if(drape){drape.value=String(surfaceIndex);drape.addEventListener('change',e=>{const index=parseInt(e.target.value,10);if(index===surfaceIndex&&surfaces[index]?.status==='error')releaseSurfaceTexture(index);surfaceIndex=index;updateSurfaceLegend();draw();});updateSurfaceLegend();}

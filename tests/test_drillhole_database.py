@@ -631,6 +631,13 @@ def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_recor
         ["silicified", "absent"],
         ["silicified", "present"],
     ]
+    # A database run from before assemblages had a status (present true or false) still draws.
+    assemblages.assign(present=assemblages.status.eq("present")).drop(columns="status").to_csv(
+        database / "csv" / "Log_Assemblages.csv", index=False
+    )
+    earlier = drill_database_package.execute(spec, database, root / "earlier")
+    assert "H1" in earlier["strip_logs"]
+    assemblages.to_csv(database / "csv" / "Log_Assemblages.csv", index=False)
     # The run states its scale, so every sheet colours one level alike.
     stated = json.loads((database / "Drillhole_Database.json").read_text("utf-8"))["log_features"]
     assert stated["levels"] == {"0": "none", "1": "weak", "2": "moderate", "3": "strong"}

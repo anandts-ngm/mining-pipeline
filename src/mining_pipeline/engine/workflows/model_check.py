@@ -22,6 +22,7 @@ SCALAR_MODELS = "inversion/*/*_Scalar_Susceptibility_Model_v01.vtu"
 MVI_MODELS = "inversion/*/*_MVI_*_Model_v01.vtu"
 SECTION_MODELS = "inversion/IP_2D/*_Model_v01.parquet"
 VOLUME_MODEL = "inversion/IP_3D/IP_3D_Chargeability_Model_v01.vtu"
+VOLUME_METADATA = "IP_3D_Inversion_Metadata_v01.json"
 
 
 class CheckSpec(CheckSettings):
@@ -67,6 +68,7 @@ def execute(
     wanted = {comparison.quantity for comparison in spec.comparisons}
     series: list[model_check.ModelSeries] = []
     inputs: dict[str, list[str]] = {"magnetics": [], "ip_sections": [], "ip_volume": []}
+    ip_run_ids: set[str] = set()
 
     runs = [
         run_folder(Path(folder), "magnetics.process", "Operation_Facts.json")
@@ -103,7 +105,8 @@ def execute(
 
         lines = []
         for folder in ip_runs:
-            folder, _ = run_folder(Path(folder), "ip.process", "Operation_Facts.json")
+            folder, run_id = run_folder(Path(folder), "ip.process", "Operation_Facts.json")
+            ip_run_ids.add(run_id)
             for path in sorted(folder.glob(SECTION_MODELS)):
                 lines.append(
                     read_ip_line(
@@ -117,13 +120,16 @@ def execute(
             )
 
     if ip_volume_run is not None:
-        folder, _ = run_folder(Path(ip_volume_run), "ip.process", "Operation_Facts.json")
+        folder, run_id = run_folder(Path(ip_volume_run), "ip.process", "Operation_Facts.json")
+        ip_run_ids.add(run_id)
         path = folder / VOLUME_MODEL
         if not path.is_file():
             raise ValueError(f"{folder} holds no 3-D IP model ({VOLUME_MODEL})")
-        series += model_check.ip_volume_series(
-            path, points, spec.ip_doi_threshold, _volume_threshold(path, spec.ip_doi_threshold)
+        metadata_path = path.with_name(VOLUME_METADATA)
+        metadata = (
+            json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.is_file() else {}
         )
+        series += model_check.ip_volume_series(path, points, spec.ip_doi_threshold, metadata)
         inputs["ip_volume"].append(str(path))
 
     composites = database.table("pXRF_Composites")
@@ -142,9 +148,7 @@ def execute(
         ("logged_zones", "Model_Check_Logged_Zones.csv"),
     ):
         tables[name].to_csv(output / file, index=False)
-    run_ids = sorted(
-        {database.run_id, *(run_id for _, run_id in runs)} | _run_ids(ip_runs, ip_volume_run)
-    )
+    run_ids = sorted({database.run_id, *(run_id for _, run_id in runs)} | ip_run_ids)
     levels = (database.summary.get("log_features") or {}).get("levels") or {}
     sheets = write_sheets(
         output,
@@ -189,44 +193,6 @@ def execute(
         "investigation is shown but not judged, and a mineral a log does not record is never read "
         "as absent.",
     }
-
-
-def _volume_threshold(path: Path, doi_level: float) -> float:
-    """The 3-D IP model's chargeable threshold: the run's recorded one, else, as for a 2.5-D
-    section, the 90th percentile of its in-core cells inside the DOI."""
-
-    import pyvista as pv
-
-    for metadata in sorted(path.parent.glob("*Metadata*.json")):
-        recorded = (
-            json.loads(metadata.read_text(encoding="utf-8")).get("class_section") or {}
-        ).get("chargeable_threshold_mv_v")
-        if recorded is not None:
-            return float(recorded)
-    mesh = pv.read(path)
-    charge = np.asarray(mesh.cell_data["chargeability_mv_v"], float)
-    doi = next(
-        (
-            np.asarray(mesh.cell_data[name], float)
-            for name in ("sensitivity_doi_ip_index", "doi_ip_index")
-            if name in mesh.cell_data
-        ),
-        np.zeros(len(charge)),
-    )
-    core = (
-        np.asarray(mesh.cell_data["in_core"], float) > 0
-        if "in_core" in mesh.cell_data
-        else np.ones(len(charge), bool)
-    )
-    kept = charge[core & np.isfinite(charge) & (doi <= doi_level)]
-    return float(np.percentile(kept, 90)) if kept.size else float("nan")
-
-
-def _run_ids(ip_runs, ip_volume_run) -> set[str]:
-    from mining_pipeline.products.sheet_package import run_folder
-
-    folders = [*ip_runs, *([ip_volume_run] if ip_volume_run is not None else [])]
-    return {run_folder(Path(folder), "ip.process", "Operation_Facts.json")[1] for folder in folders}
 
 
 def _counts(frame: pd.DataFrame, keys: tuple[str, ...]) -> list[dict[str, Any]]:

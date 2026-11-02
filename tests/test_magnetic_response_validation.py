@@ -80,6 +80,14 @@ def test_fitted_original_response_compares_true_means_without_changing_median(mo
     )
     assert np.abs(result.aggregates["centroid_minus_pooled_nt"]).max() > 1.0
     assert result.summary["aggregation_adequacy"]["status"] == "EXCEEDS_TOLERANCE"
+    # A bin's representation error widens what the fit must match, not the test of the binning:
+    # the binning is judged against the readings' own uncertainty however wide the bin's is.
+    widened = dict(prepared, uncertainty=np.full_like(prepared["uncertainty"], 1e6))
+    again = validate_original_response(
+        mesh, np.ones(1, dtype=bool), np.array([0.2]), frame, widened, model_type="scalar",
+        batch_size=1,
+    )  # fmt: skip
+    assert again.summary["aggregation_adequacy"]["status"] == "EXCEEDS_TOLERANCE"
     assert result.summary["validation_scope"] == "ALL_ORIGINAL_OBSERVATIONS"
     assert list(result.original["source_record"]) == ["1", "2", "3", "4"]
     np.testing.assert_array_equal(

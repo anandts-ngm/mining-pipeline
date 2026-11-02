@@ -53,6 +53,7 @@ __all__ = [
     "CheckSettings",
     "Comparison",
     "ModelSeries",
+    "ensemble_agreement",
     "check_holes",
     "hole_samples",
     "magnetic_series",
@@ -114,8 +115,9 @@ class CheckSettings(_Contract):
 class ModelSeries:
     """One model quantity along every sample: its value, DOI index, whether inside the depth of
     investigation, the threshold that applies there, the model part that gave it (a block or
-    a line) and the share of its ensemble members at or above that threshold, NaN or empty where
-    no model (or no ensemble) reaches a sample."""
+    a line) and its ensemble members' values (one row per member, NaN where a member does not
+    reach a sample), NaN or empty where no model reaches a sample. ``members`` is ``None`` for a
+    model without an ensemble."""
 
     quantity: str
     source: str
@@ -124,7 +126,18 @@ class ModelSeries:
     inside: np.ndarray
     threshold: np.ndarray
     part: np.ndarray
-    agreement: np.ndarray
+    members: np.ndarray | None = None
+
+
+def ensemble_agreement(members: np.ndarray | None, threshold: np.ndarray) -> np.ndarray:
+    """Per sample, the share of the ensemble members holding a value there that reach
+    ``threshold``; NaN where none does or there is no ensemble."""
+
+    if members is None:
+        return np.full(len(threshold), np.nan)
+    counted = np.isfinite(members).sum(axis=0)
+    above = (np.nan_to_num(members, nan=-np.inf) >= threshold).sum(axis=0)
+    return np.where(counted > 0, above / np.maximum(counted, 1), np.nan)
 
 
 def hole_samples(collars: pd.DataFrame, step_m: float) -> pd.DataFrame:
@@ -164,8 +177,7 @@ def magnetic_series(
     model records no threshold, so each is judged at the 90th percentile of its own cells inside
     its depth of investigation (of all its cells where it has no DOI index), the lower of the
     shells the magnetic bodies are drawn at. Where a model holds its sensitivity ensemble
-    (``<quantity>_member_NN``), each sample's agreement is the share of members at or above that
-    same threshold."""
+    (``<quantity>_member_NN``) the members' values are read too."""
 
     def own_threshold(fields: dict[str, np.ndarray]) -> float:
         value, doi = fields["value"], fields["doi"]
@@ -186,8 +198,6 @@ def magnetic_series(
     threshold = np.full(len(points), np.nan)
     threshold[reached] = sampled["per_model"][model[reached]]
     held = np.array([sampled[name] for name in members])
-    counted = np.isfinite(held).sum(axis=0)
-    above = (np.nan_to_num(held, nan=-np.inf) >= threshold).sum(axis=0)
     return ModelSeries(
         quantity=quantity,
         source="magnetics 3-D",
@@ -196,7 +206,7 @@ def magnetic_series(
         inside=np.isfinite(doi) & (doi <= doi_level),
         threshold=threshold,
         part=np.array([names[i] if i >= 0 else "" for i in model], dtype=object),
-        agreement=np.where(counted > 0, above / np.maximum(counted, 1), np.nan),
+        members=held if np.isfinite(held).any() else None,
     )
 
 
@@ -228,17 +238,29 @@ def ip_line_series(
                 inside=np.isfinite(doi) & (doi <= doi_level),
                 threshold=limit,
                 part=part,
-                agreement=np.full(len(points), np.nan),
             )
         )
     return out
 
 
 def ip_volume_series(
-    path, points: np.ndarray, doi_level: float, chargeable: float
+    path, points: np.ndarray, doi_level: float, metadata: dict
 ) -> list[ModelSeries]:
-    """Chargeability and resistivity of a 3-D IP model at ``points``, chargeability judged at the
-    model's own ``chargeable`` threshold."""
+    """Chargeability and resistivity of a 3-D IP model at ``points``, read as the 2.5-D sections
+    are: a cell its inversion held at a bound (``metadata``'s fit bounds) is unknown, and a value
+    without a DOI index is not inside the depth of investigation. Chargeability is judged at the
+    threshold the run recorded (``chargeable_threshold_mv_v``); a run that recorded none is
+    judged, as a section is, at the 90th percentile of its in-core cells inside the DOI (of all of
+    them where the model holds no DOI index)."""
+
+    from mining_pipeline.core.ip.model_support import at_bound, member_bounds
+
+    def own_threshold(fields: dict[str, np.ndarray]) -> float:
+        charge, doi, core = fields["charge"], fields["doi_ip"], fields["core"]
+        kept = np.isfinite(charge) & (~np.isfinite(core) | (core > 0))
+        if np.isfinite(doi).any():
+            kept &= np.isfinite(doi) & (doi <= doi_level)
+        return float(np.percentile(charge[kept], 90)) if kept.any() else np.nan
 
     sampled = sample_cells(
         [path],
@@ -248,24 +270,34 @@ def ip_volume_series(
             "rho": ("resistivity_ohm_m",),
             "doi_ip": ("sensitivity_doi_ip_index", "doi_ip_index"),
             "doi_dc": ("sensitivity_doi_dc_index", "doi_dc_index"),
+            "core": ("in_core",),
         },
+        per_model=own_threshold,
     )["all"]
+    recorded = metadata.get("chargeable_threshold_mv_v")
+    chargeable = float(recorded) if recorded is not None else float(sampled["per_model"][0])
+    charge, rho = sampled["charge"], sampled["rho"]
+    bounds = member_bounds({"dc_fit": metadata.get("dc", {}), "ip_fit": metadata.get("ip", {})})
+    unknown = np.zeros(len(points), bool)
+    if bounds is not None:
+        unknown = np.asarray(at_bound(rho, bounds.resistivity_ohm_m), bool) | np.asarray(
+            at_bound(charge, bounds.chargeability_mv_v), bool
+        )
     part = np.where(sampled["model"] >= 0, "IP_3D", "").astype(object)
     out = []
     for quantity, value, doi, limit in (
-        ("chargeability_mv_v", sampled["charge"], sampled["doi_ip"], chargeable),
-        ("resistivity_ohm_m", sampled["rho"], sampled["doi_dc"], np.nan),
+        ("chargeability_mv_v", charge, sampled["doi_ip"], chargeable),
+        ("resistivity_ohm_m", rho, sampled["doi_dc"], np.nan),
     ):
         out.append(
             ModelSeries(
                 quantity=quantity,
                 source="IP 3-D",
-                value=value,
+                value=np.where(unknown, np.nan, value),
                 doi=doi,
                 inside=np.isfinite(doi) & (doi <= doi_level),
                 threshold=np.full(len(points), limit, float),
                 part=part,
-                agreement=np.full(len(points), np.nan),
             )
         )
     return out
@@ -278,7 +310,7 @@ def _logged(features: pd.DataFrame, samples: pd.DataFrame, names) -> tuple[np.nd
 
     level = np.full(len(samples), np.nan)
     complete = np.zeros(len(samples), bool)
-    if features.empty or not names:
+    if features.empty or "hole_id" not in features or not names:
         return level, complete
     for hole, rows in samples.groupby("hole_id", sort=False):
         logged = features[features.hole_id.astype(str) == hole]
@@ -305,7 +337,9 @@ def _element(composites: pd.DataFrame, samples: pd.DataFrame, element: str) -> n
     does or it lies below detection."""
 
     out = np.full(len(samples), np.nan)
-    rows = composites[composites.element.astype(str) == element] if len(composites) else composites
+    if composites.empty or "element" not in composites:
+        return out
+    rows = composites[composites.element.astype(str) == element]
     if rows.empty:
         return out
     rows = rows[~rows.censored.astype(bool)]
@@ -347,6 +381,8 @@ def _auc(model: np.ndarray, state: np.ndarray, kept: np.ndarray) -> tuple[int, i
 
 
 def _logged_text(features: pd.DataFrame, hole: str, top: float, bottom: float) -> str:
+    if features.empty or "hole_id" not in features:
+        return ""
     rows = features[
         (features.hole_id.astype(str) == hole)
         & (features.from_m.astype(float) < bottom)
@@ -382,7 +418,6 @@ def check_holes(
                 doi_index=one.doi,
                 inside_doi=one.inside,
                 threshold=one.threshold,
-                ensemble_agreement=one.agreement,
             )[np.isfinite(one.value)]
         )
     for comparison in settings.comparisons:
@@ -442,7 +477,9 @@ def check_holes(
                 # only samples inside it can be judged against the log.
                 above = inside & np.isfinite(value) & np.isfinite(limit[i]) & (value >= limit[i])
                 known = level[i]
-                agreement = one.agreement[i]
+                agreement = ensemble_agreement(
+                    None if one.members is None else one.members[:, i], limit[i]
+                )
                 for code, verdict in enumerate(INTERSECTION_VERDICTS):
                     for top, bottom in runs_of(above & (state[i] == code), depth):
                         span = (depth >= top) & (depth <= bottom)

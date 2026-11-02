@@ -451,6 +451,7 @@ def run_inversions(
                     "source_production_lines": int(frame["line_id"].nunique()),
                     "observations": len(prepared["observed"]),
                     "observation_selection": prepared["selection"],
+                    "observation_uncertainty_nt": _uncertainty_summary(prepared),
                     "original_observation_sha256": prepared["original_observation_sha256"],
                     "original_response_validation": response_validation
                     or {
@@ -1012,6 +1013,23 @@ def _write_model(mesh, active, models, path: Path, epsg: int):
     return path
 
 
+def _uncertainty_summary(prepared) -> dict[str, float]:
+    """The median and 95th percentile of the uncertainty the fit used and, for block-averaged
+    bins, of its two parts: the readings' own and the representation error."""
+
+    out = {}
+    for key, label in (
+        ("uncertainty", "fit"),
+        ("reading_uncertainty", "reading"),
+        ("representation_uncertainty", "representation"),
+    ):
+        if key in prepared:
+            values = np.asarray(prepared[key], float)
+            out[f"{label}_median"] = float(np.median(values))
+            out[f"{label}_p95"] = float(np.percentile(values, 95))
+    return out
+
+
 def _write_residuals(frame, indices, observed, predicted, path: Path, *, prepared=None):
     selected = frame.iloc[indices].copy()
     if prepared is not None:
@@ -1028,6 +1046,11 @@ def _write_residuals(frame, indices, observed, predicted, path: Path, *, prepare
         selected["terrain_m"] = prepared["topography"][:, 2]
         selected["agl_m"] = locations[:, 2] - prepared["topography"][:, 2]
         selected["uncertainty_nt"] = prepared["uncertainty"]
+        # A block-averaged bin's uncertainty is its readings' and its representation error
+        # together; both parts are kept so a reader can tell sensor noise from binning.
+        for key in ("reading_uncertainty", "representation_uncertainty"):
+            if key in prepared:
+                selected[f"{key}_nt"] = prepared[key]
         selected["observation_selection"] = prepared["selection"]
         selected["removed_median_nt"] = prepared["removed_median_nt"]
     selected["observed_nt"] = observed

@@ -227,8 +227,17 @@ def _hole_sheet(project, settings, hole, collar, geology, features, composites, 
     rows = (
         geology[geology.hole_id.astype(str) == hole] if "hole_id" in geology else geology.iloc[0:0]
     )
-    logged = features[features.hole_id.astype(str) == hole] if len(features) else features
-    mine = composites[composites.hole_id.astype(str) == hole] if len(composites) else composites
+    # A database without log features or core pXRF writes those tables without any columns.
+    logged = (
+        features[features.hole_id.astype(str) == hole]
+        if "hole_id" in features
+        else pd.DataFrame(columns=["feature", "from_m", "to_m", "intensity"])
+    )
+    mine = (
+        composites[composites.hole_id.astype(str) == hole]
+        if "hole_id" in composites
+        else pd.DataFrame(columns=["element", "censored", "from_m", "to_m", "value_ppm"])
+    )
     samples = tables["samples"]
     samples = samples[samples.hole_id == hole]
     crossings = tables["intersections"]
@@ -248,7 +257,7 @@ def _hole_sheet(project, settings, hole, collar, geology, features, composites, 
     colours = level_colours(log_top)
     for k, comparison in enumerate(comparisons):
         strip = figure.add_subplot(grid[0, 1 + 2 * k], sharey=lithology)
-        written = logged[logged.feature.isin(comparison.features)] if len(logged) else logged
+        written = logged[logged.feature.isin(comparison.features)]
         if written.empty:
             strip.fill_between([0, 1], 0.0, length, facecolor="none", edgecolor="#bbbbbb",
                                hatch="////", lw=0)  # fmt: skip
