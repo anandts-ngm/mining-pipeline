@@ -1,0 +1,17 @@
+{
+  "project": "Nergui Undur, Zuun",
+  "epsg": 32649,
+  "terrain": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Global Terrain Sources/2026-10-12/GEDTM30_v1.1/gedtm_rf_m_Nergui_licence_plus_5km_v1.1.tif",
+  "step_m": 2.0,
+  "ip_lateral_support_m": 50.0,
+  "ip_doi_threshold": 0.4,
+  "magnetic_doi_threshold": 0.2,
+  "minimum_pairs": 10,
+  "comparisons": [
+    {"name": "magnetite", "quantity": "susceptibility_si", "features": ["magnetite"], "level": 2, "elements": ["Fe"]},
+    {"name": "magnetite_mvi", "quantity": "magnetization_amplitude_si", "features": ["magnetite"], "level": 2, "elements": ["Fe"]},
+    {"name": "sulphides", "quantity": "chargeability_mv_v", "features": ["pyrite"], "level": 2, "elements": ["S", "Cu"]},
+    {"name": "silica", "quantity": "resistivity_ohm_m", "features": ["silica"], "level": 2, "elements": ["Si"]}
+  ],
+  "basis": "Magnetite carries nearly all of a rock's induced magnetisation and pyrite is the commonest chargeable sulphide, so they are the logged causes of susceptibility and chargeability; silica flooding raises resistivity. Level 2 (moderate) on the logs' 0-3 scale counts as present. Each model is judged at its own threshold: the IP models at the chargeable threshold their runs record, the magnetic models at the 90th percentile of their cells inside their depth of investigation."
+}

@@ -27,7 +27,17 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 
-__all__ = ["FOLDER", "AreaOutline", "DatabaseRun", "PackageSpec", "read_run", "write_package"]
+__all__ = [
+    "FOLDER",
+    "AreaOutline",
+    "DatabaseRun",
+    "PackageSpec",
+    "level_colours",
+    "lithology_column",
+    "lithology_names",
+    "read_run",
+    "write_package",
+]
 
 FOLDER = "package"
 TABLES = (
@@ -489,7 +499,7 @@ def _strip_sheet(c: _Context, hole: str):
     composites = _rows(c.composites, hole)
     columns = _strip_columns(c, hole)
     elements = [kind.split(":", 1)[1] for kind, _ in columns if kind.startswith("element:")]
-    names = _lithology_names(geology)
+    names = lithology_names(geology)
     entries = len(names) + (len(c.class_colours) if len(classified) else 0)
     bottom = 0.15 + 0.0155 * math.ceil(entries / 4)
     grid = figure.add_gridspec(
@@ -505,7 +515,7 @@ def _strip_sheet(c: _Context, hole: str):
         axes.tick_params(labelsize=6, labelleft=index == 0)
         axes.grid(axis="y", alpha=0.3, lw=0.4)
         if kind == "lithology":
-            legend += _lithology_column(axes, geology, names, length)
+            legend += lithology_column(axes, geology, names, length)
         elif kind == "rock_class":
             _rock_class_column(c, axes, classified)
         elif kind.startswith("element:"):
@@ -587,8 +597,8 @@ def _logged_sheet(c: _Context, hole: str):
         if len(features)
         else pd.DataFrame(columns=["intensity", "level"])
     )
-    colours = _level_colours(c.log_top)
-    names = _lithology_names(geology)
+    colours = level_colours(c.log_top)
+    names = lithology_names(geology)
     panels = ["lithology"]
     widths = [1.7]
     if declared:
@@ -606,7 +616,7 @@ def _logged_sheet(c: _Context, hole: str):
     )  # fmt: skip
     lithology = figure.add_subplot(grid[0, 0])
     lithology.set_ylim(length, 0.0)
-    legend = _lithology_column(lithology, geology, names, length)
+    legend = lithology_column(lithology, geology, names, length)
     lithology.set_ylabel("down-hole depth (m)", fontsize=7)
     lithology.tick_params(labelsize=6)
     if declared:
@@ -674,7 +684,7 @@ def _logged_sheet(c: _Context, hole: str):
     return figure
 
 
-def _level_colours(top: int) -> dict[int, str]:
+def level_colours(top: int) -> dict[int, str]:
     """A colour per level of a logged scale: the lowest (none logged) pale grey, the others from
     light to dark on the shared magnitude ramp."""
 
@@ -692,13 +702,13 @@ def _lithology_labels(geology: pd.DataFrame) -> pd.Series:
     return labels.astype("string").fillna("").str.strip()
 
 
-def _lithology_names(geology: pd.DataFrame) -> list[str]:
+def lithology_names(geology: pd.DataFrame) -> list[str]:
     if geology.empty:
         return []
     return list(dict.fromkeys(label or "unrecorded" for label in _lithology_labels(geology)))
 
 
-def _lithology_column(axes, geology: pd.DataFrame, names: list[str], length: float) -> list:
+def lithology_column(axes, geology: pd.DataFrame, names: list[str], length: float) -> list:
     from matplotlib.patches import Patch
 
     labels = _lithology_labels(geology)

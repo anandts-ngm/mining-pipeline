@@ -10,6 +10,7 @@ cell by cell, and the run's flat-indexed block grid.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -426,29 +427,49 @@ def ip_sample(lines: list[IPLine], pick, station, offset, z) -> dict[str, np.nda
     return out
 
 
-def sample_magnetics(paths: list[Path], requests: dict[str, np.ndarray]) -> dict[str, dict]:
-    """Susceptibility and its sensitivity DOI index at every requested point, loading each model
-    once.
+def sample_cells(
+    paths: list[Path],
+    requests: dict[str, np.ndarray],
+    fields: dict[str, tuple[str, ...]],
+    *,
+    required: tuple[str, ...] = (),
+    per_model: Callable[[dict[str, np.ndarray]], float] | None = None,
+) -> dict[str, dict]:
+    """Every field of ``fields`` at every requested point of the cell models at ``paths``, loading
+    each model once, with the index of the model that gave each point (``model``, -1 where none
+    reaches it).
 
-    Where several models reach a point the one with the smallest cell there keeps it, so a walking
-    survey's fine core wins over an airborne block's coarser cells, as in the drill calculation's
-    magnetics source.
+    A field is read under the first of its names a model holds, and is NaN where the model holds
+    none; a model holding none of a ``required`` field's names is refused. Where several models
+    reach a point the one with the smallest cell there keeps it, so a walking survey's fine core
+    wins over an airborne block's coarser cells, as in the drill calculation's magnetics source.
+    ``per_model``, given each model's whole fields, says one number of it while it is loaded; the
+    numbers are returned with every request's values under ``"per_model"``, in model order.
     """
 
     import pyvista as pv
 
     out = {
         k: {
-            "chi": np.full(len(p), np.nan),
-            "doi": np.full(len(p), np.nan),
+            **{name: np.full(len(p), np.nan) for name in fields},
             "size": np.full(len(p), np.inf),
+            "model": np.full(len(p), -1),
         }
         for k, p in requests.items()
     }
-    for path in paths:
+    numbers: list[float] = []
+    for index, path in enumerate(paths):
         mesh = pv.read(path)
-        chi = np.asarray(mesh.cell_data["susceptibility_si"], float)
-        doi = np.asarray(mesh.cell_data[magnetic_doi_field(mesh)], float)
+        values = {}
+        for name, candidates in fields.items():
+            held = next((c for c in candidates if c in mesh.cell_data), None)
+            if held is None and name in required:
+                raise KeyError(f"{path} holds none of {list(candidates)}")
+            values[name] = (
+                np.asarray(mesh.cell_data[held], float) if held else np.full(mesh.n_cells, np.nan)
+            )
+        if per_model is not None:
+            numbers.append(per_model(values))
         size = cell_volumes(mesh)
         for k, points in requests.items():
             if not len(points):
@@ -457,15 +478,35 @@ def sample_magnetics(paths: list[Path], requests: dict[str, np.ndarray]) -> dict
             hit = ids >= 0
             better = np.zeros(len(points), bool)
             better[hit] = size[ids[hit]] < out[k]["size"][hit]
-            out[k]["chi"][better] = chi[ids[better]]
-            out[k]["doi"][better] = doi[ids[better]]
+            for name in fields:
+                out[k][name][better] = values[name][ids[better]]
             out[k]["size"][better] = size[ids[better]]
+            out[k]["model"][better] = index
         del mesh
+    for result in out.values():
+        result["per_model"] = np.asarray(numbers, float)
     return out
 
 
+def sample_magnetics(paths: list[Path], requests: dict[str, np.ndarray]) -> dict[str, dict]:
+    """Susceptibility and its sensitivity DOI index at every requested point
+    (:func:`sample_cells`); every model must hold a DOI index."""
+
+    return sample_cells(
+        paths,
+        requests,
+        {"chi": ("susceptibility_si",), "doi": MAGNETIC_DOI_FIELDS},
+        required=("chi", "doi"),
+    )
+
+
+#: A magnetic model's DOI index: the sensitivity index where the run wrote one, else the reference
+#: pair's.
+MAGNETIC_DOI_FIELDS = ("sensitivity_doi_index", "doi_index")
+
+
 def magnetic_doi_field(mesh) -> str:
-    return "sensitivity_doi_index" if "sensitivity_doi_index" in mesh.cell_data else "doi_index"
+    return next((name for name in MAGNETIC_DOI_FIELDS if name in mesh.cell_data), "doi_index")
 
 
 def cell_volumes(mesh) -> np.ndarray:

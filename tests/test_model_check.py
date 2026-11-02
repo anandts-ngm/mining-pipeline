@@ -1,0 +1,216 @@
+"""The geophysical models sampled along drilled holes and judged against their logs and core pXRF."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.core.drilling.model_check import (
+    CheckSettings,
+    ModelSeries,
+    check_holes,
+    hole_samples,
+    magnetic_series,
+)
+
+BASIS = "synthetic"
+
+
+def _settings(**comparison) -> CheckSettings:
+    return CheckSettings.model_validate(
+        {
+            "minimum_pairs": 3,
+            "comparisons": [
+                {"name": "magnetite", "quantity": "susceptibility_si", "features": ["magnetite"],
+                 "level": 2, "elements": ["Fe"], **comparison}
+            ],
+            "basis": BASIS,
+        }
+    )  # fmt: skip
+
+
+def _hole(length: float = 20.0) -> pd.DataFrame:
+    collars = pd.DataFrame(
+        {"hole_id": ["H1"], "easting": [100.0], "northing": [200.0], "elevation_m": [50.0],
+         "azimuth_deg": [0.0], "dip_deg": [90.0], "length_m": [length]}
+    )  # fmt: skip
+    return hole_samples(collars, 2.0)
+
+
+def _series(values, inside, threshold=0.01) -> ModelSeries:
+    n = len(values)
+    return ModelSeries(
+        quantity="susceptibility_si",
+        source="magnetics 3-D",
+        value=np.asarray(values, float),
+        doi=np.where(inside, 0.1, 0.9),
+        inside=np.asarray(inside, bool),
+        threshold=np.full(n, threshold),
+        part=np.full(n, "B01", dtype=object),
+    )
+
+
+def test_a_hole_is_sampled_at_the_centre_of_every_step_down_its_trace():
+    samples = _hole(19.0)
+    assert samples.depth_m.tolist() == [1.0, 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0, 17.0, 18.5]
+    # A vertical hole keeps its collar position and drops by its depth.
+    assert np.allclose(samples.easting, 100.0) and np.allclose(samples.northing, 200.0)
+    assert np.allclose(samples.elevation_m, 50.0 - samples.depth_m)
+
+
+def test_the_log_explains_an_intersection_sample_by_sample_and_never_reads_an_unlogged_mineral():
+    samples = _hole()
+    # Samples at 1, 3, ..., 19 m. The model is strong at 5 and 7 m inside its DOI, at 15 m inside
+    # and at 19 m beyond it.
+    values = [0.001, 0.001, 0.02, 0.02, 0.001, 0.001, 0.001, 0.02, 0.001, 0.05]
+    inside = [True] * 9 + [False]
+    features = pd.DataFrame(
+        {"hole_id": "H1", "from_m": [0.0, 4.0, 6.0, 8.0], "to_m": [4.0, 6.0, 8.0, 14.0],
+         "feature": "magnetite", "intensity": [0, 3, 0, 0]}
+    )  # fmt: skip
+    composites = pd.DataFrame(
+        {"hole_id": "H1", "from_m": np.arange(0.0, 20.0, 2.0), "to_m": np.arange(2.0, 22.0, 2.0),
+         "element": "Fe", "value_ppm": [1e4, 1e4, 9e4, 8e4, 1e4, 1e4, 1e4, 7e4, 1e4, 1e4],
+         "censored": False}
+    )  # fmt: skip
+    tables = check_holes(samples, [_series(values, inside)], features, composites, _settings())
+    crossings = tables["intersections"]
+    # 5 m is explained by logged magnetite, 7 m is logged without it, 15 m is past the log's
+    # end, and 19 m lies beyond the model's depth of investigation, so it is not judged.
+    assert crossings[["from_m", "to_m", "verdict"]].values.tolist() == [
+        [4.0, 6.0, "explained"],
+        [6.0, 8.0, "not_explained"],
+        [14.0, 16.0, "not_logged"],
+    ]
+    assert crossings.Fe_mean_ppm.tolist() == [9e4, 8e4, 7e4]
+    zones = tables["logged_zones"]
+    assert zones[["from_m", "to_m", "verdict"]].values.tolist() == [[4.0, 6.0, "seen"]]
+    row = tables["comparisons"].iloc[0]
+    assert row.inside_doi == 9 and row.Fe_pairs == 9
+    assert row.rank_vs_Fe == pytest.approx(
+        pd.Series(values[:9])
+        .rank()
+        .corr(pd.Series([1e4, 1e4, 9e4, 8e4, 1e4, 1e4, 1e4, 7e4, 1e4]).rank())
+    )
+    # A second mineral the hole never logs leaves the strong ground at 7 m undecided.
+    either = _settings(features=["magnetite", "pyrite"])
+    verdicts = check_holes(samples, [_series(values, inside)], features, composites, either)[
+        "intersections"
+    ].verdict.tolist()
+    assert verdicts == ["explained", "not_logged", "not_logged"]
+
+
+def test_a_logged_zone_is_seen_missed_deep_or_outside_the_models():
+    samples = _hole()
+    features = pd.DataFrame(
+        {"hole_id": "H1", "from_m": [0.0, 4.0, 8.0, 12.0, 16.0], "to_m": [4.0, 6.0, 10.0, 14.0, 20.0],
+         "feature": "magnetite", "intensity": [2, 0, 2, 2, 2]}
+    )  # fmt: skip
+    values = [0.02, 0.001, 0.001, 0.001, 0.001, 0.001, 0.02, 0.001, np.nan, np.nan]
+    inside = [True, True, True, True, False, True, False, True, True, True]
+    zones = check_holes(samples, [_series(values, inside)], features, pd.DataFrame(), _settings())[
+        "logged_zones"
+    ]
+    assert zones[["from_m", "verdict"]].values.tolist() == [
+        [0.0, "seen"],
+        [8.0, "beyond_doi"],
+        [12.0, "beyond_doi"],
+        [16.0, "outside_model"],
+    ]
+    missed = check_holes(
+        samples, [_series(np.full(10, 0.001), [True] * 10)], features, pd.DataFrame(), _settings()
+    )["logged_zones"]
+    assert set(missed.verdict) == {"missed"}
+
+
+def _model(path: Path, origin, cell: float, chi, doi=None) -> Path:
+    import pyvista as pv
+
+    grid = pv.ImageData(dimensions=(3, 3, 3), spacing=(cell,) * 3, origin=origin)
+    grid.cell_data["susceptibility_si"] = np.asarray(chi, float)
+    if doi is not None:
+        grid.cell_data["sensitivity_doi_index"] = np.asarray(doi, float)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    grid.cast_to_unstructured_grid().save(str(path))
+    return path
+
+
+def test_magnetic_models_give_each_point_their_finest_cell_and_their_own_threshold(tmp_path):
+    coarse = _model(
+        tmp_path / "coarse.vtu", (0.0, 0.0, 0.0), 10.0, np.arange(8) / 100, np.full(8, 0.1)
+    )
+    fine = _model(tmp_path / "fine.vtu", (0.0, 0.0, 0.0), 5.0, np.full(8, 0.5))
+    points = np.array([[2.0, 2.0, 2.0], [15.0, 15.0, 15.0], [50.0, 50.0, 50.0]])
+    series = magnetic_series([coarse, fine], ["coarse", "fine"], points, "susceptibility_si", 0.2)
+    # The fine model covers the first point only; the third lies outside both.
+    assert series.value[:2].tolist() == [0.5, 0.07] and np.isnan(series.value[2])
+    assert series.part.tolist() == ["fine", "coarse", ""]
+    # Each model's threshold is the 90th percentile of its own cells inside its DOI, or of all
+    # its cells where it has no DOI index (then no value counts as inside it).
+    assert series.threshold[1] == pytest.approx(np.percentile(np.arange(8) / 100, 90))
+    assert series.threshold[0] == pytest.approx(0.5)
+    assert series.inside.tolist() == [False, True, False]
+
+
+def _database(folder: Path) -> Path:
+    csv = folder / "csv"
+    csv.mkdir(parents=True)
+    pd.DataFrame(
+        {"hole_id": ["H1"], "easting": [5.0], "northing": [5.0], "elevation_m": [20.0],
+         "azimuth_deg": [0.0], "dip_deg": [90.0], "length_m": [20.0]}
+    ).to_csv(csv / "Collars.csv", index=False)  # fmt: skip
+    pd.DataFrame(
+        {"hole_id": "H1", "from_m": [0.0, 6.0], "to_m": [6.0, 20.0], "feature": "magnetite",
+         "group": "mineral", "intensity": [3, 0], "level": ["strong", "none"]}
+    ).to_csv(csv / "Log_Features.csv", index=False)  # fmt: skip
+    pd.DataFrame(
+        {"hole_id": "H1", "from_m": np.arange(0.0, 20.0, 2.0), "to_m": np.arange(2.0, 22.0, 2.0),
+         "element": "Fe", "value_ppm": np.linspace(9e4, 1e4, 10), "censored": False,
+         "series": "Vanta"}
+    ).to_csv(csv / "pXRF_Composites.csv", index=False)  # fmt: skip
+    summary = {
+        "core_pxrf": {"reference": "Vanta"},
+        "log_features": {"levels": {"0": "none", "3": "strong"}},
+    }
+    (folder / "Drillhole_Database.json").write_text(json.dumps(summary), encoding="utf-8")
+    return folder
+
+
+def test_the_operation_writes_its_tables_and_sheets(tmp_path):
+    from mining_pipeline.engine.phase_registry import operation_spec
+    from mining_pipeline.engine.workflows.model_check import CheckSpec, execute
+
+    assert operation_spec("drilling.model-check").native_keys == set(CheckSpec.model_fields)
+    database = _database(tmp_path / "database")
+    run = tmp_path / "magnetics"
+    chi = np.full(8, 0.001)
+    chi[4:] = 0.05  # the upper cells: magnetic near the collar
+    _model(run / "inversion" / "block_B01" / "block_B01_Scalar_Susceptibility_Model_v01.vtu",
+           (0.0, 0.0, 0.0), 10.0, chi, np.full(8, 0.1))  # fmt: skip
+    (run / "Operation_Facts.json").write_text(json.dumps({"operation": "magnetics.process"}))
+    spec = tmp_path / "spec.json"
+    spec.write_text(
+        json.dumps(
+            {"project": "Test", "epsg": 32649, "terrain": "unused.tif", "minimum_pairs": 3,
+             "comparisons": [{"name": "magnetite", "quantity": "susceptibility_si",
+                              "features": ["magnetite"], "elements": ["Fe"]}],
+             "basis": BASIS}
+        ),
+        encoding="utf-8",
+    )  # fmt: skip
+    result = execute(spec, tmp_path / "out", database_run=database, magnetics_runs=[run])
+    out = tmp_path / "out"
+    crossings = pd.read_csv(out / "Model_Check_Intersections.csv")
+    # The top 10 m are magnetic in the model; the log has strong magnetite over the top 6 m.
+    assert crossings[["from_m", "to_m", "verdict"]].values.tolist() == [
+        [0.0, 6.0, "explained"],
+        [6.0, 10.0, "not_explained"],
+    ]
+    summary = json.loads((out / "Model_Check_Summary.json").read_text(encoding="utf-8"))
+    assert summary["database_run"] == "database" and summary["holes"] == ["H1"]
+    assert result["intersections"] == 2
+    assert (out / "package" / "Test_Model_Check.pdf").stat().st_size > 0
+    with pytest.raises(ValueError, match="at least one magnetics or IP run"):
+        execute(spec, tmp_path / "none", database_run=database)
