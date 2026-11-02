@@ -20,6 +20,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 __all__ = [
+    "ASSEMBLAGE_STATUS",
     "Assemblage",
     "LogFeature",
     "LogFeatureSpec",
@@ -81,6 +82,9 @@ class LogFeatureSpec(_Contract):
         names = [feature.name for feature in self.features]
         if len(set(names)) != len(names):
             raise ValueError(f"a log feature is declared more than once: {names}")
+        assemblages = [assemblage.name for assemblage in self.assemblages]
+        if len(set(assemblages)) != len(assemblages):
+            raise ValueError(f"an assemblage is declared more than once: {assemblages}")
         if self.assemblages and not self.assemblage_basis.strip():
             raise ValueError("alteration assemblages need their assemblage_basis")
         for assemblage in self.assemblages:
@@ -190,36 +194,49 @@ def read_log_features(
     )
 
 
-def read_log_assemblages(features: pd.DataFrame, spec: LogFeatureSpec) -> pd.DataFrame:
-    """Whether each logged interval holds each declared assemblage (``present``).
+#: What a logged interval says of an assemblage. ``not_logged``: the minerals that would decide
+#: it are not written in the hole's log, so it can be neither seen nor ruled out.
+ASSEMBLAGE_STATUS = ("present", "absent", "not_logged")
 
-    An assemblage is read only in a hole whose log writes every feature of its ``all_of`` and,
-    where it has an ``any_of``, at least one of those: elsewhere a missing feature would read as
-    an absent assemblage, so the hole has no row for it. A feature the log leaves blank in one
-    interval does not reach its level there.
+
+def _term(wide: pd.DataFrame, name: str, level: int) -> tuple[np.ndarray, np.ndarray]:
+    """Where a feature is known to reach its level in each interval of ``wide``, and where it is
+    known to fall short; neither where the log never writes it."""
+
+    if name not in wide:
+        return np.zeros(len(wide), bool), np.zeros(len(wide), bool)
+    reached = (wide[name].fillna(-1) >= level).to_numpy(bool)
+    return reached, ~reached
+
+
+def read_log_assemblages(features: pd.DataFrame, spec: LogFeatureSpec) -> pd.DataFrame:
+    """What each logged interval of each hole says of each declared assemblage (``status``, one
+    of :data:`ASSEMBLAGE_STATUS`).
+
+    A feature the hole's log writes reaches its level in an interval or does not; a blank cell
+    of a written column does not reach it. A feature the log never writes is unknown. The rule
+    is then read with unknowns carried through: an assemblage is absent where one ``all_of``
+    feature falls short or every ``any_of`` feature does, present where every ``all_of`` feature
+    and one ``any_of`` feature reach their levels, and not logged otherwise.
     """
 
-    columns = ["hole_id", "from_m", "to_m", "assemblage", "present"]
+    columns = ["hole_id", "from_m", "to_m", "assemblage", "status"]
     rows = []
     for hole, logged in features.groupby("hole_id", sort=False):
         wide = logged.pivot_table(
             index=["from_m", "to_m"], columns="feature", values="intensity", aggfunc="max"
         )
-        written = set(wide.columns)
         for assemblage in spec.assemblages:
-            if not set(assemblage.all_of) <= written:
-                continue
-            if assemblage.any_of and not set(assemblage.any_of) & written:
-                continue
-            present = pd.Series(True, index=wide.index)
+            holds = np.ones(len(wide), bool)
+            fails = np.zeros(len(wide), bool)
             for name, level in assemblage.all_of.items():
-                present &= wide[name].fillna(-1) >= level
+                reached, short = _term(wide, name, level)
+                holds &= reached
+                fails |= short
             if assemblage.any_of:
-                reached = pd.Series(False, index=wide.index)
-                for name, level in assemblage.any_of.items():
-                    if name in written:
-                        reached |= wide[name].fillna(-1) >= level
-                present &= reached
+                terms = [_term(wide, name, level) for name, level in assemblage.any_of.items()]
+                holds &= np.logical_or.reduce([reached for reached, _ in terms])
+                fails |= np.logical_and.reduce([short for _, short in terms])
             rows.append(
                 pd.DataFrame(
                     {
@@ -227,7 +244,9 @@ def read_log_assemblages(features: pd.DataFrame, spec: LogFeatureSpec) -> pd.Dat
                         "from_m": wide.index.get_level_values("from_m").astype(float),
                         "to_m": wide.index.get_level_values("to_m").astype(float),
                         "assemblage": assemblage.name,
-                        "present": present.to_numpy(bool),
+                        "status": np.where(
+                            fails, "absent", np.where(holds, "present", "not_logged")
+                        ),
                     }
                 )
             )

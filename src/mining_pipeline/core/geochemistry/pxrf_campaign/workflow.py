@@ -109,7 +109,9 @@ def sample_values(samples: pd.DataFrame) -> pd.DataFrame:
             errors="coerce",
         )
         flag = samples.get(f"{element}_anomalous", pd.Series(False, samples.index))
-        anomalous = flag.astype("string").str.casefold().eq("true").fillna(False).astype(bool)
+        anomalous = (
+            flag.astype("string").str.strip().str.casefold().eq("true").fillna(False).astype(bool)
+        )
         reported = (value.notna() | censored).to_numpy()
         frames.append(
             pd.DataFrame(

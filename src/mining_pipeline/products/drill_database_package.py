@@ -614,13 +614,12 @@ def _logged_sheet(c: _Context, hole: str):
         hues = color_ramps.categorical_colours(len(declared))
         for column, (rule, hue) in enumerate(zip(declared, hues, strict=True)):
             rows = assemblages[assemblages.assemblage == rule["name"]]
-            if rows.empty:
-                axes.fill_between([column, column + 1], 0.0, length, facecolor="none",
-                                  edgecolor="#bbbbbb", hatch="////", lw=0)  # fmt: skip
-                continue
-            held = rows[rows.present.astype(str).str.casefold().eq("true")]
-            for start, end in zip(held.from_m, held.to_m, strict=True):
-                axes.fill_between([column, column + 1], start, end, color=hue, lw=0)
+            for start, end, status in zip(rows.from_m, rows.to_m, rows.status, strict=True):
+                if status == "present":
+                    axes.fill_between([column, column + 1], start, end, color=hue, lw=0)
+                elif status == "not_logged":
+                    axes.fill_between([column, column + 1], start, end, facecolor="none",
+                                      edgecolor="#bbbbbb", hatch="////", lw=0)  # fmt: skip
         for boundary in range(1, len(declared)):
             axes.axvline(boundary, color="white", lw=0.6)
         axes.set_xlim(0, len(declared))
@@ -635,7 +634,7 @@ def _logged_sheet(c: _Context, hole: str):
             for rule, hue in zip(declared, hues, strict=True)
         ]
         legend.append(
-            Patch(fc="none", ec="#bbbbbb", hatch="////", label="minerals not logged in this hole")
+            Patch(fc="none", ec="#bbbbbb", hatch="////", label="deciding minerals not logged")
         )
     if order:
         matrix = figure.add_subplot(grid[0, panels.index("features")], sharey=lithology)

@@ -105,6 +105,13 @@ class AssayPopulation(NamedPopulation):
     #: symbols and materials as the register's codes, whatever their case and spacing.
     accepted_failures: dict[str, dict[str, str]] = Field(default_factory=dict)
 
+    @field_validator("pxrf_populations")
+    @classmethod
+    def named_once(cls, declared: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(declared)) != len(declared):
+            raise ValueError(f"a pXRF population is named more than once: {list(declared)}")
+        return declared
+
     @field_validator("accepted_failures")
     @classmethod
     def reasoned_acceptance(cls, declared: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:

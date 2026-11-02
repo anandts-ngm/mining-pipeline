@@ -606,9 +606,9 @@ def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_recor
     angles = pd.read_csv(database / "csv" / "Log_Structures.csv")
     assert angles.angle_to_core_axis_deg.tolist() == [35.0]
     assemblages = pd.read_csv(database / "csv" / "Log_Assemblages.csv")
-    assert assemblages[["assemblage", "present"]].values.tolist() == [
-        ["silicified", False],
-        ["silicified", True],
+    assert assemblages[["assemblage", "status"]].values.tolist() == [
+        ["silicified", "absent"],
+        ["silicified", "present"],
     ]
     # The run states its scale, so every sheet colours one level alike.
     stated = json.loads((database / "Drillhole_Database.json").read_text("utf-8"))["log_features"]
@@ -750,7 +750,7 @@ def test_a_logged_feature_is_read_under_each_header_a_template_writes_and_kept_o
             read_log_features(geology.assign(**{"Structure °TCA": angle}), angled)
 
 
-def test_an_assemblage_is_read_only_where_the_log_writes_its_minerals():
+def test_an_assemblage_a_hole_does_not_log_the_minerals_of_is_not_read_as_absent():
     from pydantic import ValidationError
 
     from mining_pipeline.core.drilling.log_features import LogFeatureSpec, read_log_assemblages
@@ -773,28 +773,43 @@ def test_an_assemblage_is_read_only_where_the_log_writes_its_minerals():
         "assemblage_basis": "synthetic rule",
     }
     spec = LogFeatureSpec.model_validate(base)
+    logged = [
+        # Hole A logs all three: sericite with pyrite, then neither pyrite nor enough silica.
+        ("A", 0.0, {"sericite": 2, "pyrite": 1, "silica": 0}),
+        ("A", 5.0, {"sericite": 2, "pyrite": 0, "silica": 1}),
+        # Hole B logs no sericite: strong pyrite cannot show phyllic, but no pyrite and no
+        # silica rule it out.
+        ("B", 0.0, {"pyrite": 3, "silica": 3}),
+        ("B", 4.0, {"pyrite": 0, "silica": 0}),
+        # Hole C logs no pyrite: silica short of its level leaves phyllic open, silica at its
+        # level shows it, and weak sericite rules it out.
+        ("C", 0.0, {"sericite": 2, "silica": 0}),
+        ("C", 3.0, {"sericite": 2, "silica": 2}),
+        ("C", 6.0, {"sericite": 1, "silica": 2}),
+    ]
     features = pd.DataFrame(
-        {
-            "hole_id": ["A"] * 6 + ["B"] * 2,
-            "from_m": [0.0, 0.0, 0.0, 5.0, 5.0, 5.0, 0.0, 0.0],
-            "to_m": [5.0, 5.0, 5.0, 9.0, 9.0, 9.0, 4.0, 4.0],
-            "feature": ["sericite", "pyrite", "silica"] * 2 + ["pyrite", "silica"],
-            "intensity": [2, 1, 0, 2, 0, 1, 3, 3],
-        }
+        [
+            {"hole_id": hole, "from_m": top, "to_m": top + 1.0, "feature": name, "intensity": value}
+            for hole, top, values in logged
+            for name, value in values.items()
+        ]
     )
     found = read_log_assemblages(features, spec)
-    # Hole A: 0-5 m meets sericite with pyrite, 5-9 m has neither pyrite nor enough silica.
-    assert found[["hole_id", "from_m", "present"]].values.tolist() == [
-        ["A", 0.0, True],
-        ["A", 5.0, False],
+    assert found[["hole_id", "from_m", "status"]].values.tolist() == [
+        ["A", 0.0, "present"],
+        ["A", 5.0, "absent"],
+        ["B", 0.0, "not_logged"],
+        ["B", 4.0, "absent"],
+        ["C", 0.0, "not_logged"],
+        ["C", 3.0, "present"],
+        ["C", 6.0, "absent"],
     ]
-    # Hole B logs no sericite, so phyllic is not read there at all.
-    assert "B" not in set(found.hole_id)
     for broken in (
         {"assemblage_basis": ""},
         {"assemblages": [{"name": "x", "label": "x", "all_of": {"chlorite": 1}}]},
         {"assemblages": [{"name": "x", "label": "x", "all_of": {"silica": 5}}]},
         {"assemblages": [{"name": "x", "label": "x"}]},
+        {"assemblages": [{"name": "x", "label": "x", "all_of": {"silica": 1}}] * 2},
     ):
         with pytest.raises(ValidationError):
             LogFeatureSpec.model_validate(base | broken)

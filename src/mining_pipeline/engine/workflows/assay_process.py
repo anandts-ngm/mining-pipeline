@@ -44,7 +44,7 @@ def execute(
     from mining_pipeline.strict_json import dump_json, finite_or_none
 
     spec = load_assay_spec(Path(spec_path), input_root=input_root)
-    field = _pxrf_values(Path(pxrf_run)) if pxrf_run is not None else None
+    field, field_run = _pxrf_values(Path(pxrf_run)) if pxrf_run is not None else (None, None)
     accuracy: list[pd.DataFrame] = []
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -64,15 +64,18 @@ def execute(
         for pxrf_population in population.pxrf_populations:
             if field is None:
                 break
-            readings = field[field.population == pxrf_population]
-            if readings.empty:
+            if pxrf_population not in field:
                 raise ValueError(
                     f"{population.id}: the pXRF run holds no population {pxrf_population!r}"
                 )
+            try:
+                compared = pxrf_accuracy(field[pxrf_population], data.observations)
+            except ValueError as exc:
+                raise ValueError(
+                    f"{population.id} against pXRF {pxrf_population!r}: {exc}"
+                ) from exc
             accuracy.append(
-                pxrf_accuracy(readings, data.observations).assign(
-                    population=population.id, pxrf_population=pxrf_population
-                )
+                compared.assign(population=population.id, pxrf_population=pxrf_population)
             )
         facts[population.id] = data.facts | {
             "fences": [
@@ -96,6 +99,7 @@ def execute(
     summary = {
         "name": spec.name,
         "epsg": spec.epsg,
+        "pxrf_run": field_run,
         "populations": facts,
     }
     (output / "Assay_Summary.json").write_text(dump_json(finite_or_none(summary)), encoding="utf-8")
@@ -116,11 +120,15 @@ def _write(path: Path, frames: list[pd.DataFrame]) -> None:
     table.to_csv(path, index=False)
 
 
-def _pxrf_values(folder: Path) -> pd.DataFrame:
-    """The field readings of a finished ``pxrf.process`` run, one row per sample and element."""
+def _pxrf_values(folder: Path) -> tuple[dict[str, pd.DataFrame], str]:
+    """The readings of each population of a finished ``pxrf.process`` run, one row per sample
+    and element, read as the geochemistry package reads them, and the run's id."""
 
-    from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import sample_values
+    from mining_pipeline.products.geochemistry_package import read_pxrf_run
     from mining_pipeline.products.sheet_package import run_folder
 
-    folder, _ = run_folder(folder, "pxrf.process", "pXRF_samples.csv")
-    return sample_values(pd.read_csv(folder / "pXRF_samples.csv", low_memory=False))
+    folder, run_id = run_folder(folder, "pxrf.process", "pXRF_samples.csv")
+    values = {
+        population.key.split("/", 1)[1]: population.values for population in read_pxrf_run(folder)
+    }
+    return values, run_id

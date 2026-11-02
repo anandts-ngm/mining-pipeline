@@ -62,7 +62,7 @@ def test_ci_targets_windows_on_the_one_declared_python() -> None:
     # Every job runs on the workstation unless the repository variable names hosted runners.
     assert runners and set(runners) == {
         "${{ fromJSON(vars.CI_RUNS_ON || "
-        "'[\"self-hosted\", \"Windows\", \"X64\", \"mining-pipeline\"]') }}"
+        '\'["self-hosted", "Windows", "X64", "mining-pipeline"]\') }}'
     }
     # On a self-hosted runner an explicit cache request uploads the machine's whole uv cache.
     assert "enable-cache" not in workflow
@@ -110,7 +110,10 @@ def test_windows_ci_preserves_capabilities_and_exact_wheel_validation() -> None:
         "os.environ['RUNNER_TOOL_CACHE']",
         "stream.write(f'WBT_PATH={executable.parent}\\n')",
         'MINING_PIPELINE_REQUIRE_BROWSER: "1"',
-        "python -m pytest -q -n ${{ vars.CI_PYTEST_WORKERS || 8 }}",
+        "python -m pytest -q -n ${{ vars.CI_PYTEST_WORKERS || (vars.CI_RUNS_ON && 2) || 8 }}",
+        # Hosted runners get the time two cores need; a stalled workstation run stops sooner.
+        "timeout-minutes: ${{ vars.CI_RUNS_ON && 90 || 60 }}",
+        "timeout-minutes: ${{ vars.CI_RUNS_ON && 45 || 20 }}",
         "python -m build --wheel --no-isolation",
         "tests/test_wheel_prompts.py",
         "tests/test_network_policy.py",

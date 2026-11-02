@@ -30,12 +30,13 @@ jobs:
     name: Full suite (Windows, Python 3.14)
     if: github.ref == 'refs/heads/main'
     # The project's own Windows workstation by default. While the account's Actions allowance
-    # lasts, the repository variable CI_RUNS_ON (a runner label as JSON, such as "windows-latest")
-    # moves every job to GitHub's hosted runners, and CI_PYTEST_WORKERS sets the suite's workers to
-    # their cores; removing the variables returns CI to the workstation. A hosted Windows runner
-    # takes about forty minutes on two cores, and a month of pushes can use up the allowance.
+    # lasts, the repository variable CI_RUNS_ON moves every job to GitHub's hosted runners. Its
+    # value is JSON, so a label keeps its quotes: "windows-latest", not windows-latest. On hosted
+    # runners the suite takes two workers and 90 minutes unless CI_PYTEST_WORKERS sets the workers;
+    # the workstation keeps eight workers and 60 minutes. Removing the variables returns CI to the
+    # workstation. A month of hosted pushes can use up the allowance.
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "Windows", "X64", "mining-pipeline"]') }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ vars.CI_RUNS_ON && 90 || 60 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Caching stays at the action's default, which is off on self-hosted runners: uv's own cache
@@ -123,7 +124,7 @@ jobs:
         # A short base directory keeps git's object paths in the temporary-repository tests under
         # the Windows path limit, and keeps each job's files apart from local runs on the same host.
         run: |
-          uv run --no-sync python -m pytest -q -n ${{ vars.CI_PYTEST_WORKERS || 8 }} -ra --durations=20 `
+          uv run --no-sync python -m pytest -q -n ${{ vars.CI_PYTEST_WORKERS || (vars.CI_RUNS_ON && 2) || 8 }} -ra --durations=20 `
             --basetemp="$env:RUNNER_TEMP\pytest" `
             --junitxml=artifacts/tests.xml `
             --cov=mining_pipeline --cov-branch --cov-report=xml:artifacts/coverage.xml `
@@ -174,7 +175,7 @@ jobs:
     name: Base install at Pydantic 2.12 (Windows, Python 3.14)
     if: github.ref == 'refs/heads/main'
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "Windows", "X64", "mining-pipeline"]') }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ vars.CI_RUNS_ON && 45 || 20 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
