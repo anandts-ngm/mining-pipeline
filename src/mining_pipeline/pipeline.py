@@ -63,6 +63,7 @@ from mining_pipeline.engine.storage.run_manifest import (
     PhaseOutcome,
     RunManifest,
     load_run_manifest,
+    resolve_source_phase,
     run_consumers,
 )
 from mining_pipeline.engine.storage.run_storage import (
@@ -71,7 +72,6 @@ from mining_pipeline.engine.storage.run_storage import (
     RunLayout,
     generate_run_id,
     prepare_staging_phase,
-    resolve_source_phase,
     seal_and_finalize_phase,
     validate_execution_roots,
 )

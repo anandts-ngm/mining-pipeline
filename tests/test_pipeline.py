@@ -19,7 +19,7 @@ from mining_pipeline.core.execution_policy import (
 )
 from mining_pipeline.core.gates import GateDecision, GateStatus, evaluate_gate
 from mining_pipeline.core.qaqc import Decision, new_report
-from mining_pipeline.engine.storage.run_storage import resolve_source_phase
+from mining_pipeline.engine.storage.run_manifest import resolve_source_phase
 from mining_pipeline.phases.base import Phase, PhaseResult
 from mining_pipeline.phases.phase03_geology_synthesis import Phase03GeologySynthesis
 from mining_pipeline.pipeline import (

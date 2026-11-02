@@ -86,6 +86,15 @@ def test_a_failed_save_keeps_the_sheet_that_was_there(tmp_path):
     assert sheet.read_bytes() == b"the earlier sheet"
 
 
+def test_a_missing_value_reads_as_a_dash_on_every_sheet():
+    from mining_pipeline.products import magnetics_package
+
+    assert map_sheets.format_value(None) == "-"
+    assert map_sheets.format_value(float("nan")) == "-"
+    assert magnetics_package._number(float("nan"), 1) == "-"
+    assert magnetics_package._number(12.34, 1) == "12.3"
+
+
 def test_names_and_frames():
     assert sheet_package.safe_name("Urtiin Gol / K-15", "area") == "Urtiin_Gol_K-15"
     assert sheet_package.safe_name("  //  ", "area") == "area"

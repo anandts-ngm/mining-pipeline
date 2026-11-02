@@ -14,6 +14,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     QuantityDeclaration,
     ScientificDeclaration,
     SpatialDeclaration,
+    contract_from_normalized,
 )
 
 
@@ -177,7 +178,9 @@ def read_register(
     """
 
     data = normalize_drilling(Path(path), cache_root=cache_root, columns=columns)
-    contract = data.scientific_contract(historical_declaration(data.tables, family=data.family))
+    contract = contract_from_normalized(
+        data, historical_declaration(data.tables, family=data.family)
+    )
     frames = tuple(
         data.frame_with_provenance(name).rename(
             columns={
@@ -339,7 +342,7 @@ def historical_csv_table(source: Path, *, bundle_id: str):
     declaration = ScientificDeclaration.model_validate_json(
         json.dumps(data.metadata["scientific_declaration"])
     )
-    contract = data.scientific_contract(declaration)
+    contract = contract_from_normalized(data, declaration)
     frame = data.frame_with_provenance("records").rename(
         columns={
             "_source_id": "normalization_source_id",

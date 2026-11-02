@@ -22,6 +22,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     SpatialDeclaration,
     UncertaintyDeclaration,
     canonical_parameters,
+    contract_from_normalized,
 )
 from mining_pipeline.core.datasets.tabular_normalization import normalize_table
 
@@ -78,7 +79,7 @@ def test_provenance_frame_preserves_original_locator_separately_from_transport_o
 
 
 def test_unknown_declarations_are_preserved_and_physical_operations_abstain(portable_data):
-    contract = portable_data.scientific_contract(declaration())
+    contract = contract_from_normalized(portable_data, declaration())
     assert contract.quantities[0].unit is None
     assert contract.spatial.processing_crs is None
     assert contract.spatial.processing_vertical_datum is None
@@ -122,7 +123,7 @@ def test_explicit_physical_prerequisites_keep_validation_categories_separate(por
         ),
         acquisition_ids=("survey-2026",),
     )
-    contract = portable_data.scientific_contract(declared)
+    contract = contract_from_normalized(portable_data, declared)
     assert contract.quantities == (quantity,)
     assert contract.require_spatial(horizontal=True, vertical=True, support=True)
     assert contract.quality.decision_qualification == "eligible"
@@ -132,13 +133,14 @@ def test_explicit_physical_prerequisites_keep_validation_categories_separate(por
 
 @pytest.mark.parametrize("unknown", ["unknown", "unspecified", "UNDECLARED", "not_supplied"])
 def test_explicit_unknown_labels_do_not_satisfy_physical_prerequisites(portable_data, unknown):
-    contract = portable_data.scientific_contract(
+    contract = contract_from_normalized(
+        portable_data,
         declaration(
             quantities=(QuantityDeclaration(name="measurement", unit=unknown),),
             spatial=SpatialDeclaration(
                 processing_crs=unknown, processing_vertical_datum=unknown, horizontal_unit=unknown
             ),
-        )
+        ),
     )
     assert contract.quantities[0].unit is None
     assert contract.spatial.processing_crs is None
@@ -148,11 +150,12 @@ def test_explicit_unknown_labels_do_not_satisfy_physical_prerequisites(portable_
 
 
 def test_known_unit_does_not_invent_calibration_uncertainty_or_support(portable_data):
-    contract = portable_data.scientific_contract(
+    contract = contract_from_normalized(
+        portable_data,
         declaration(
             quantities=(QuantityDeclaration(name="measurement", unit="ppm"),),
             quality=QualityDeclaration(decision_qualification="eligible"),
-        )
+        ),
     )
     quantity = contract.quantities[0]
     assert quantity.unit == "ppm"
@@ -170,7 +173,7 @@ def test_provider_uncertainty_is_retained_without_inventing_standard_deviation(p
             kind="reported", unit="K", field="ST_QA", basis="provider temperature uncertainty"
         ),
     )
-    contract = portable_data.scientific_contract(declaration(quantities=(quantity,)))
+    contract = contract_from_normalized(portable_data, declaration(quantities=(quantity,)))
     assert contract.quantities[0].uncertainty.kind == "reported"
     assert contract.quantities[0].uncertainty.coverage_probability is None
     with pytest.raises(ValidationError, match="no invented coverage"):
@@ -228,12 +231,12 @@ def test_uncertainty_unit_and_locator_semantics_are_explicit():
 
 
 def test_contract_is_immutable_and_copy_updates_are_validated(portable_data):
-    contract = portable_data.scientific_contract(declaration())
+    contract = contract_from_normalized(portable_data, declaration())
     quantity = contract.quantities[0]
     with pytest.raises(ValidationError, match="frozen"):
-        contract.quantities = ()
+        contract.quantities = ()  # ty: ignore[invalid-assignment]
     with pytest.raises(ValidationError, match="frozen"):
-        quantity.unit = "ppm"
+        quantity.unit = "ppm"  # ty: ignore[invalid-assignment]
     with pytest.raises(ValidationError):
         quantity.model_copy(update={"calibration_scale": float("nan")})
     with pytest.raises(TypeError, match="validated construction"):
@@ -244,7 +247,7 @@ def test_contract_is_immutable_and_copy_updates_are_validated(portable_data):
 
 
 def test_hash_and_serialization_are_deterministic_and_bind_every_identity(portable_data):
-    contract = portable_data.scientific_contract(declaration())
+    contract = contract_from_normalized(portable_data, declaration())
     serialized = contract.model_dump_json()
     assert ScientificDatasetContract.model_validate_json(serialized) == contract
     independent_json = json.dumps(
@@ -297,7 +300,7 @@ def test_existing_v1_portable_payload_is_unchanged_and_needs_no_raw_source(porta
     from mining_pipeline.core.datasets.normalized_data import load_dataset
 
     loaded = load_dataset(copied, family="independent_observations")
-    contract = loaded.scientific_contract(declaration())
+    contract = contract_from_normalized(loaded, declaration())
     assert loaded.manifest["version"] == 1
     assert contract.provenance.source_id == loaded.manifest["dependency"]["source_id"]
     payload = next(item for item in contract.provenance.payloads if item.name == "records")
@@ -311,20 +314,22 @@ def test_existing_v1_portable_payload_is_unchanged_and_needs_no_raw_source(porta
 
 def test_wrong_family_and_missing_explicit_fields_fail_before_contract_publication(portable_data):
     with pytest.raises(ValueError, match="family differs"):
-        portable_data.scientific_contract(declaration(family="different"))
+        contract_from_normalized(portable_data, declaration(family="different"))
     with pytest.raises(ValueError, match="field is absent"):
-        portable_data.scientific_contract(
+        contract_from_normalized(
+            portable_data,
             declaration(
                 quantities=(QuantityDeclaration(name="missing", table="records", field="x"),)
-            )
+            ),
         )
     with pytest.raises(ValueError, match="locator fields are absent"):
-        portable_data.scientific_contract(
+        contract_from_normalized(
+            portable_data,
             declaration(
                 original_record_locators=(
                     OriginalRecordLocator(table="records", fields=("absent",), basis="raw"),
                 )
-            )
+            ),
         )
 
 
@@ -332,4 +337,4 @@ def test_corrupted_published_payload_cannot_receive_scientific_contract(portable
     payload = portable_data.directory / portable_data.manifest["tables"]["records"]["file"]
     payload.write_bytes(b"corrupted")
     with pytest.raises(ValueError, match="integrity verification"):
-        portable_data.scientific_contract(declaration())
+        contract_from_normalized(portable_data, declaration())

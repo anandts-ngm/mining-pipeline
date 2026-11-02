@@ -26,10 +26,7 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes as _atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
 
 if TYPE_CHECKING:
-    from mining_pipeline.core.datasets.scientific_contract import (
-        ScientificDatasetContract,
-        ScientificDeclaration,
-    )
+    pass
 
 _KEY = b"mining_pipeline.normalized_data"
 _VERSION = 1
@@ -56,12 +53,6 @@ class NormalizedData:
         the original source's sheet, row, analyte or other record identity.
         """
         return self.tables[name].copy()
-
-    def scientific_contract(self, declaration: ScientificDeclaration) -> ScientificDatasetContract:
-        """Bind explicit scientific meaning to the verified published dataset."""
-        from mining_pipeline.core.datasets.scientific_contract import contract_from_normalized
-
-        return contract_from_normalized(self, declaration)
 
 
 def cache_directory() -> Path:

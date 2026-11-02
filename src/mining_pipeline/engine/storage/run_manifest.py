@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +17,12 @@ from mining_pipeline.core.datasets.run_artifacts import (
     require_regular_file_under,
     sha256_file,
 )
-from mining_pipeline.core.datasets.run_records import RunStorageError, SourcePhaseBinding
+from mining_pipeline.core.datasets.run_records import (
+    RunStorageError,
+    SourcePhaseBinding,
+    _validate_phase_id,
+    validate_run_id,
+)
 from mining_pipeline.core.datasets.sealed_records import Sha256, StrictRecord
 from mining_pipeline.core.execution_policy import (
     ExecutionAuthorization,
@@ -33,6 +39,7 @@ from mining_pipeline.engine.storage.run_storage import (
     RUN_LAYOUT_VERSION,
     RUN_MANIFEST_FORMAT_VERSION,
     SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS,
+    ResolvedSourcePhase,
     RunLayout,
     validate_v3_phase_outcome_record,
     verify_sealed_artifacts,
@@ -593,3 +600,68 @@ def run_consumers(runs_root: Path, run_id: str) -> tuple[str, ...]:
         ):
             consumers.append(manifest_path.parent.name)
     return tuple(consumers)
+
+
+def resolve_source_phase(
+    runs_root: Path,
+    phase_id: str,
+    source_run_id: str,
+    *,
+    require_advance: bool,
+    require_qaqc_passed: bool = True,
+    accepted_workflows: Collection[str] = (),
+    cache: InputHashCache | None = None,
+) -> ResolvedSourcePhase:
+    """Resolve a predecessor through the same reader used by resume, inspect and export.
+
+    Only the selected phase's seal is hashed. Its sibling phases are not inputs to the consumer,
+    so drift there must neither cost a full re-hash nor hide this phase's evidence.
+
+    A scientific operation seals its own results under its owning phase's number. Those files
+    are not that numbered phase's products, so an operation run resolves only for a consumer
+    that names the operation in ``accepted_workflows``.
+    """
+    _validate_phase_id(phase_id)
+    layout = RunLayout(Path(runs_root).absolute(), validate_run_id(source_run_id))
+    try:
+        manifest_sha256 = sha256_file(layout.manifest_path)
+    except OSError as exc:
+        raise RunStorageError(f"run manifest is unreadable: {layout.manifest_path}") from exc
+    manifest = load_run_manifest(layout, verify=False)
+    workflow_id = manifest.workflow.get("id") if isinstance(manifest.workflow, dict) else None
+    if manifest.workflow is not None and workflow_id not in set(accepted_workflows):
+        raise RunStorageError(
+            f"run {layout.run_id} executed operation {workflow_id}; its Phase {phase_id} "
+            "results are that operation's products and cannot stand in for the numbered phase"
+        )
+    if manifest.dry_run or not manifest.finished_at:
+        raise RunStorageError("unfinished or dry runs cannot supply predecessor evidence")
+    if manifest.manifest_format_version not in {"3.0.0", "4.0.0"} and manifest.error:
+        raise RunStorageError("failed historical runs cannot supply predecessor evidence")
+    phase = next((item for item in manifest.phases if item.phase_id == phase_id), None)
+    if phase is None or phase.status != "ok" or phase.error:
+        raise RunStorageError(f"source Phase {phase_id} did not complete successfully")
+    if require_qaqc_passed and not phase.qaqc_passed:
+        raise RunStorageError(f"source Phase {phase_id} did not pass deterministic QA/QC")
+    if require_advance and phase.gate_status != "go":
+        raise RunStorageError(f"source Phase {phase_id} gate did not permit advancement")
+    verify_sealed_artifacts(layout, phase.sealed_files, cache=cache)
+    if sha256_file(layout.manifest_path) != manifest_sha256:
+        raise RunStorageError("source run manifest changed while it was being resolved")
+    binding = SourcePhaseBinding(
+        phase_id=phase_id,
+        source_run_id=layout.run_id,
+        source_manifest_sha256=manifest_sha256,
+        source_phase_sha256=phase.source_record_sha256,
+    )
+    return ResolvedSourcePhase(
+        binding,
+        layout.sealed_phase(phase_id).resolve(),
+        tuple(phase.output_artifacts),
+        tuple(phase.sealed_files),
+        phase.gate_status,
+        phase.gate_provisional,
+        phase.execution_mode,
+        phase.qaqc_pending,
+        phase_record=phase.as_dict(),
+    )

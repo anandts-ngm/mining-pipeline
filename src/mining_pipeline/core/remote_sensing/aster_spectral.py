@@ -35,6 +35,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     SoftwareVersion,
     SpatialDeclaration,
     canonical_parameters,
+    contract_from_normalized,
 )
 from mining_pipeline.core.remote_sensing import aster_products, gpu, spectral_contract
 from mining_pipeline.core.remote_sensing.spectral_contract import (
@@ -360,7 +361,8 @@ def _canonical_sources(hdf, output, products, scene):
             basis="Original hashed HDF swath/ImageData member or supplied raster band; original pixel indices remain in the immutable source. Warped pixels are derived support, not original pixel observations.",
         ),
     )
-    source_contract = data.scientific_contract(
+    source_contract = contract_from_normalized(
+        data,
         ScientificDeclaration(
             family=data.family,
             representation="table",
@@ -392,7 +394,7 @@ def _canonical_sources(hdf, output, products, scene):
                 data_validation="conditional",
                 limitations=(WAVELENGTH_REFERENCE["basis"],),
             ),
-        )
+        ),
     )
     source_assets = tuple(
         HashedAsset(

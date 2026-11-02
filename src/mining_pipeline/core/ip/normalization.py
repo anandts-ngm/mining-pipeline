@@ -12,6 +12,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     ScientificDatasetContract,
     ScientificDeclaration,
     SpatialDeclaration,
+    contract_from_normalized,
 )
 
 _UNITS = {
@@ -221,4 +222,4 @@ def ip_scientific_declaration(data: NormalizedData) -> ScientificDeclaration:
 
 def ip_scientific_contract(data: NormalizedData) -> ScientificDatasetContract:
     """Bind receiver declarations to verified payload, source, method and software identities."""
-    return data.scientific_contract(ip_scientific_declaration(data))
+    return contract_from_normalized(data, ip_scientific_declaration(data))

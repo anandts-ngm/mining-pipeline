@@ -144,7 +144,7 @@ class SurveyCertificates:
     it carries; ``foreign`` holds the parsed jobs of other campaigns filed beside them. Matched
     jobs mostly made of survey samples are ``primaries``; a job that revisits a few survey
     samples inside another campaign's batch is a ``repeat`` - QA/QC evidence, never database
-    rows (see :func:`soil_grid.split_primary_and_repeat_jobs`).
+    rows (see :func:`split_primary_and_repeat_jobs`).
     """
 
     harvest: CertificateHarvest
@@ -172,7 +172,7 @@ class SurveyCertificates:
 def survey_certificates(roots, survey_ids) -> SurveyCertificates:
     """Read the certificates under ``roots`` and select those carrying ``survey_ids``."""
 
-    from mining_pipeline.core.geochemistry import sample_ids, soil_grid
+    from mining_pipeline.core.geochemistry import sample_ids
 
     harvest = read_certificates_under(*roots)
     survey = set(survey_ids)
@@ -185,7 +185,7 @@ def survey_certificates(roots, survey_ids) -> SurveyCertificates:
         else:
             foreign.append(certificate)
     matched.sort(key=lambda item: item[0].source.name.casefold())
-    primaries, repeats = soil_grid.split_primary_and_repeat_jobs(matched)
+    primaries, repeats = split_primary_and_repeat_jobs(matched)
     return SurveyCertificates(
         harvest=harvest,
         matched=tuple(matched),
@@ -424,3 +424,21 @@ def reconcile_certificate_copies(
             if path != chosen
         )
     return candidates, superseded
+
+
+def split_primary_and_repeat_jobs(certificates_with_overlap):
+    """Separate a survey's own laboratory jobs from jobs that merely revisit a few samples.
+
+    ``certificates_with_overlap`` pairs each certificate with the count of its samples that
+    belong to the survey. A job mostly made of survey samples is a primary batch; a job where
+    the survey appears only incidentally (a handful of soils re-run inside a rock-chip batch)
+    is an inter-batch laboratory repeat. Merging the two would force one analytical contract
+    over methods the lab never claimed were the same - the repeats are QA/QC evidence, not
+    database rows.
+    """
+
+    primaries, repeats = [], []
+    for certificate, overlap in certificates_with_overlap:
+        total = len(certificate.sample_ids)
+        (primaries if total and overlap / total >= 0.5 else repeats).append(certificate)
+    return primaries, repeats

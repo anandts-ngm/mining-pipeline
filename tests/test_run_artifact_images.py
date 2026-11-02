@@ -15,9 +15,9 @@ from mining_pipeline.core.datasets.run_artifacts import (
     sha256_file,
 )
 from mining_pipeline.core.datasets.run_records import RunStorageError
+from mining_pipeline.engine.storage.run_manifest import resolve_source_phase
 from mining_pipeline.engine.storage.run_storage import (
     RunLayout,
-    resolve_source_phase,
     seal_and_finalize_phase,
 )
 

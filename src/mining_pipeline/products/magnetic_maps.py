@@ -1091,7 +1091,7 @@ def _colour_bar(
 
 def _format_value(value: float) -> str:
     if not math.isfinite(value):
-        return "n/a"
+        return "-"
     magnitude = abs(value)
     if magnitude >= 1000:
         return f"{value:,.0f}"

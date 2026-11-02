@@ -14,6 +14,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     ScientificDeclaration,
     SpatialDeclaration,
     UncertaintyDeclaration,
+    contract_from_normalized,
 )
 
 from ..datasets.fields import spreadsheet_fields
@@ -204,7 +205,7 @@ def scientific_declaration(data: NormalizedData) -> ScientificDeclaration:
 def _scientific_contract(data: NormalizedData, family: str) -> ScientificDatasetContract:
     if data.family != family:
         raise ValueError("geochemistry scientific contract family mismatch")
-    return data.scientific_contract(scientific_declaration(data))
+    return contract_from_normalized(data, scientific_declaration(data))
 
 
 def pxrf_scientific_contract(data: NormalizedData) -> ScientificDatasetContract:

@@ -399,7 +399,7 @@ _CHART = (48.0, 40.0, 600.0, 144.0)
 
 def _span_text(span: Mapping[str, Any] | None, unit: str = "m", digits: int = 0) -> str:
     if not span or span.get("base") is None:
-        return "n/a"
+        return "-"
     fmt = f"{{:,.{digits}f}}"
     text = fmt.format(span["base"]) + f" {unit}"
     if span.get("low") is not None and span.get("high") is not None:

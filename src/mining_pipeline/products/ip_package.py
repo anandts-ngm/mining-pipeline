@@ -1079,7 +1079,7 @@ def _reading_words(qc: dict) -> str:
 def _beyond(residuals) -> str:
     values = np.asarray(residuals, float)
     values = values[np.isfinite(values)]
-    return f"{np.mean(np.abs(values) > 2.0):.0%}" if len(values) else "n/a"
+    return f"{np.mean(np.abs(values) > 2.0):.0%}" if len(values) else "-"
 
 
 def _palette(quantity: str) -> str:
@@ -1087,7 +1087,7 @@ def _palette(quantity: str) -> str:
 
 
 def _value(value) -> str:
-    return map_sheets.format_value(value) if value is not None else "n/a"
+    return map_sheets.format_value(value) if value is not None else "-"
 
 
 def _bounds(geometries) -> tuple[float, float, float, float]:

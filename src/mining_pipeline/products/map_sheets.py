@@ -289,7 +289,7 @@ def plain_log_ticks(axis, low: float, high: float) -> None:
 
 def format_value(value) -> str:
     if value is None or not math.isfinite(float(value)):
-        return "n/a"
+        return "-"
     magnitude = abs(float(value))
     if magnitude >= 100:
         return f"{float(value):,.0f}"

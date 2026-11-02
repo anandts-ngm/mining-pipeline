@@ -28,6 +28,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     ScientificDeclaration,
     SpatialDeclaration,
     UncertaintyDeclaration,
+    contract_from_normalized,
 )
 from mining_pipeline.core.radiometrics import medusa_readers
 
@@ -557,7 +558,7 @@ def scientific_declaration(data: NormalizedData) -> ScientificDeclaration:
 def scientific_contract(data: NormalizedData) -> ScientificDatasetContract:
     """Bind the declaration to the verified published recording payload."""
 
-    return data.scientific_contract(scientific_declaration(data))
+    return contract_from_normalized(data, scientific_declaration(data))
 
 
 @dataclass(frozen=True)

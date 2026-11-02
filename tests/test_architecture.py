@@ -183,15 +183,6 @@ LONG_FUNCTIONS = {
 #: Import cycles that existed when the cycle rule landed, each with what ties it. Each goes
 #: through an import inside a function; untangle one, then remove it here.
 KNOWN_CYCLES = {
-    frozenset({"core.datasets.normalized_data", "core.datasets.scientific_contract"}): (
-        "NormalizedData.scientific_contract is a shortcut to contract_from_normalized"
-    ),
-    frozenset({"core.geochemistry.assay_lab", "core.geochemistry.soil_grid"}): (
-        "assay_lab splits repeat jobs with soil_grid's splitter"
-    ),
-    frozenset({"engine.storage.run_manifest", "engine.storage.run_storage"}): (
-        "run_storage loads the manifest of a run it resolves"
-    ),
     frozenset({"core.ip.ensemble", "core.ip.inversion"}): (
         "the ensemble re-solves through inversion, which hands its ensembles back to it"
     ),

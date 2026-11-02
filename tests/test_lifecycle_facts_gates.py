@@ -7,8 +7,8 @@ import pytest
 from mining_pipeline.core.datasets.run_records import RunStorageError
 from mining_pipeline.core.gates import GateDecision, GateStatus
 from mining_pipeline.core.qaqc import Decision, new_report
-from mining_pipeline.engine.storage.run_manifest import load_run_manifest
-from mining_pipeline.engine.storage.run_storage import RunLayout, resolve_source_phase
+from mining_pipeline.engine.storage.run_manifest import load_run_manifest, resolve_source_phase
+from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.phases.base import Phase, PhaseResult
 from mining_pipeline.pipeline import run_pipeline
 from tests.helpers.runs import use_literal_phases

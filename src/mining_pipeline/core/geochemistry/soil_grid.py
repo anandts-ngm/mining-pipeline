@@ -459,24 +459,6 @@ def open_directions(
     return frame
 
 
-def split_primary_and_repeat_jobs(certificates_with_overlap):
-    """Separate a survey's own laboratory jobs from jobs that merely revisit a few samples.
-
-    ``certificates_with_overlap`` pairs each certificate with the count of its samples that
-    belong to the survey. A job mostly made of survey samples is a primary batch; a job where
-    the survey appears only incidentally (a handful of soils re-run inside a rock-chip batch)
-    is an inter-batch laboratory repeat. Merging the two would force one analytical contract
-    over methods the lab never claimed were the same - the repeats are QA/QC evidence, not
-    database rows.
-    """
-
-    primaries, repeats = [], []
-    for certificate, overlap in certificates_with_overlap:
-        total = len(certificate.sample_ids)
-        (primaries if total and overlap / total >= 0.5 else repeats).append(certificate)
-    return primaries, repeats
-
-
 def repeat_pairs(primary_tidy: pd.DataFrame, repeat_certificates, survey_ids) -> pd.DataFrame:
     """Pair every repeated survey sample's primary value against its re-analysis.
 

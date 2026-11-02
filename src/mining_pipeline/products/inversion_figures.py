@@ -275,7 +275,7 @@ def _body_page(row, body_image, graphs, subtitle: str, page_number: int) -> pdf_
         number = row.get(key)
         low, high = row.get(f"{key}_low"), row.get(f"{key}_high")
         if not isinstance(number, int | float) or not math.isfinite(number):
-            return "n/a"
+            return "-"
         band = (
             f" ({low:,.0f}-{high:,.0f})"
             if isinstance(low, int | float) and isinstance(high, int | float)

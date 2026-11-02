@@ -10,7 +10,10 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.datasets.normalized_data import normalize
-from mining_pipeline.core.datasets.scientific_contract import ScientificPrerequisiteError
+from mining_pipeline.core.datasets.scientific_contract import (
+    ScientificPrerequisiteError,
+    contract_from_normalized,
+)
 from mining_pipeline.core.ip import iris_binary
 from mining_pipeline.core.ip.normalization import (
     _UNITS,
@@ -257,7 +260,7 @@ def test_contract_binds_payload_method_and_software_and_is_portable(tmp_path):
     _receiver(source)
     data = normalize_ip(source, cache_root=tmp_path / "cache")
     contract = ip_scientific_contract(data)
-    assert data.scientific_contract(ip_scientific_declaration(data)) == contract
+    assert contract_from_normalized(data, ip_scientific_declaration(data)) == contract
     assert contract.provenance.payloads[0].sha256 == data.manifest["tables"]["readings"]["sha256"]
     assert {asset.name for asset in contract.provenance.reader_code} >= {
         "iris_binary.py",
