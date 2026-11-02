@@ -60,6 +60,9 @@ __all__ = [
     "ip_volume_series",
 ]
 
+#: The sensitivity ensemble a magnetic model may carry (``core/magnetics/ensemble.py``).
+ENSEMBLE = 9
+
 Quantity = Literal[
     "susceptibility_si", "magnetization_amplitude_si", "chargeability_mv_v", "resistivity_ohm_m"
 ]
@@ -110,8 +113,9 @@ class CheckSettings(_Contract):
 @dataclass(frozen=True)
 class ModelSeries:
     """One model quantity along every sample: its value, DOI index, whether inside the depth of
-    investigation, the threshold that applies there and the model part that gave it (a block or
-    a line), NaN or empty where no model reaches a sample."""
+    investigation, the threshold that applies there, the model part that gave it (a block or
+    a line) and the share of its ensemble members at or above that threshold, NaN or empty where
+    no model (or no ensemble) reaches a sample."""
 
     quantity: str
     source: str
@@ -120,6 +124,7 @@ class ModelSeries:
     inside: np.ndarray
     threshold: np.ndarray
     part: np.ndarray
+    agreement: np.ndarray
 
 
 def hole_samples(collars: pd.DataFrame, step_m: float) -> pd.DataFrame:
@@ -158,7 +163,9 @@ def magnetic_series(
     """``quantity`` of the magnetic models at ``paths`` (named ``names``) at ``points``. A magnetic
     model records no threshold, so each is judged at the 90th percentile of its own cells inside
     its depth of investigation (of all its cells where it has no DOI index), the lower of the
-    shells the magnetic bodies are drawn at."""
+    shells the magnetic bodies are drawn at. Where a model holds its sensitivity ensemble
+    (``<quantity>_member_NN``), each sample's agreement is the share of members at or above that
+    same threshold."""
 
     def own_threshold(fields: dict[str, np.ndarray]) -> float:
         value, doi = fields["value"], fields["doi"]
@@ -167,16 +174,20 @@ def magnetic_series(
             kept &= np.isfinite(doi) & (doi <= doi_level)
         return float(np.percentile(value[kept], 90)) if kept.any() else np.nan
 
+    members = {f"member_{k:02d}": (f"{quantity}_member_{k:02d}",) for k in range(1, ENSEMBLE + 1)}
     sampled = sample_cells(
         list(paths),
         {"all": points},
-        {"value": (quantity,), "doi": MAGNETIC_DOI_FIELDS},
+        {"value": (quantity,), "doi": MAGNETIC_DOI_FIELDS, **members},
         per_model=own_threshold,
     )["all"]
     doi, model = sampled["doi"], sampled["model"]
     reached = model >= 0
     threshold = np.full(len(points), np.nan)
     threshold[reached] = sampled["per_model"][model[reached]]
+    held = np.array([sampled[name] for name in members])
+    counted = np.isfinite(held).sum(axis=0)
+    above = (np.nan_to_num(held, nan=-np.inf) >= threshold).sum(axis=0)
     return ModelSeries(
         quantity=quantity,
         source="magnetics 3-D",
@@ -185,6 +196,7 @@ def magnetic_series(
         inside=np.isfinite(doi) & (doi <= doi_level),
         threshold=threshold,
         part=np.array([names[i] if i >= 0 else "" for i in model], dtype=object),
+        agreement=np.where(counted > 0, above / np.maximum(counted, 1), np.nan),
     )
 
 
@@ -216,6 +228,7 @@ def ip_line_series(
                 inside=np.isfinite(doi) & (doi <= doi_level),
                 threshold=limit,
                 part=part,
+                agreement=np.full(len(points), np.nan),
             )
         )
     return out
@@ -252,6 +265,7 @@ def ip_volume_series(
                 inside=np.isfinite(doi) & (doi <= doi_level),
                 threshold=np.full(len(points), limit, float),
                 part=part,
+                agreement=np.full(len(points), np.nan),
             )
         )
     return out
@@ -316,6 +330,22 @@ def _rank(a: np.ndarray, b: np.ndarray, minimum: int) -> tuple[int, float]:
     return n, float(pd.Series(a[ok]).rank().corr(pd.Series(b[ok]).rank()))
 
 
+def _auc(model: np.ndarray, state: np.ndarray, kept: np.ndarray) -> tuple[int, int, float]:
+    """How often the model is higher at a sample the log explains than at one it rules out
+    (Mann-Whitney, ties counting half): 0.5 is no skill, 1 a perfect ordering. Counts positives
+    and negatives among ``kept`` samples with a value."""
+
+    ok = kept & np.isfinite(model)
+    positive, negative = model[ok & (state == 0)], model[ok & (state == 1)]
+    if not len(positive) or not len(negative):
+        return len(positive), len(negative), np.nan
+    ranks = pd.Series(np.r_[positive, negative]).rank().to_numpy()
+    score = (ranks[: len(positive)].sum() - len(positive) * (len(positive) + 1) / 2) / (
+        len(positive) * len(negative)
+    )
+    return len(positive), len(negative), float(score)
+
+
 def _logged_text(features: pd.DataFrame, hole: str, top: float, bottom: float) -> str:
     rows = features[
         (features.hole_id.astype(str) == hole)
@@ -337,10 +367,11 @@ def check_holes(
     settings: CheckSettings,
 ) -> dict[str, pd.DataFrame]:
     """The check's tables: ``samples`` (every model value along every hole), ``comparisons`` (per
-    hole, comparison and model source: the pairs and rank correlations inside the depth of
-    investigation), ``intersections`` and ``logged_zones``."""
+    hole, comparison and model source: the pairs, rank correlations and AUC inside the depth of
+    investigation), ``skill`` (the AUC of every hole's samples together, per comparison and model
+    source), ``intersections`` and ``logged_zones``."""
 
-    long, rows, crossings, zones = [], [], [], []
+    long, rows, crossings, zones, pooled = [], [], [], [], []
     for one in series:
         long.append(
             samples[["hole_id", "depth_m", "easting", "northing", "elevation_m"]].assign(
@@ -351,16 +382,33 @@ def check_holes(
                 doi_index=one.doi,
                 inside_doi=one.inside,
                 threshold=one.threshold,
+                ensemble_agreement=one.agreement,
             )[np.isfinite(one.value)]
         )
     for comparison in settings.comparisons:
         level, complete = _logged(features, samples, comparison.features)
         elements = {name: _element(composites, samples, name) for name in comparison.elements}
+        # What the log says at each sample: 0 explained, 1 not explained, 2 not logged.
+        state = np.full(len(samples), 2)
+        if comparison.features:
+            state[complete & np.isfinite(level)] = 1
+            state[np.isfinite(level) & (level >= comparison.level)] = 0
         for one in (s for s in series if s.quantity == comparison.quantity):
             limit = (
                 np.full(len(samples), comparison.threshold)
                 if comparison.threshold is not None
                 else one.threshold
+            )
+            positives, negatives, auc = _auc(one.value, state, one.inside)
+            pooled.append(
+                {
+                    "comparison": comparison.name,
+                    "quantity": comparison.quantity,
+                    "source": one.source,
+                    "positives": positives,
+                    "negatives": negatives,
+                    "auc": auc,
+                }
             )
             for hole, picked in samples.groupby("hole_id", sort=False):
                 hole = str(hole)
@@ -385,6 +433,7 @@ def check_holes(
                     row[f"{name}_pairs"], row[f"rank_vs_{name}"] = _rank(
                         kept, measured[i], settings.minimum_pairs
                     )
+                row["positives"], row["negatives"], row["auc"] = _auc(value, state[i], inside)
                 rows.append(row)
                 half = settings.step_m / 2
                 depth = picked.depth_m.to_numpy(float)
@@ -393,13 +442,9 @@ def check_holes(
                 # only samples inside it can be judged against the log.
                 above = inside & np.isfinite(value) & np.isfinite(limit[i]) & (value >= limit[i])
                 known = level[i]
-                # What the log says at each sample: 0 explained, 1 not explained, 2 not logged.
-                state = np.full(len(depth), 2)
-                if comparison.features:
-                    state[complete[i] & np.isfinite(known)] = 1
-                    state[np.isfinite(known) & (known >= comparison.level)] = 0
+                agreement = one.agreement[i]
                 for code, verdict in enumerate(INTERSECTION_VERDICTS):
-                    for top, bottom in runs_of(above & (state == code), depth):
+                    for top, bottom in runs_of(above & (state[i] == code), depth):
                         span = (depth >= top) & (depth <= bottom)
                         a, b = max(0.0, top - half), min(length, bottom + half)
                         logged_here = known[span]
@@ -425,6 +470,9 @@ def check_holes(
                                     else np.nan
                                     for name, measured in elements.items()
                                 },
+                                "ensemble_agreement": float(np.nanmean(agreement[span]))
+                                if np.isfinite(agreement[span]).any()
+                                else np.nan,
                                 "verdict": verdict,
                             }
                         )
@@ -465,6 +513,7 @@ def check_holes(
     return {
         "samples": pd.concat(long, ignore_index=True) if long else pd.DataFrame(),
         "comparisons": pd.DataFrame(rows),
+        "skill": pd.DataFrame(pooled),
         "intersections": pd.DataFrame(crossings),
         "logged_zones": pd.DataFrame(zones),
     }

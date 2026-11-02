@@ -16,7 +16,7 @@ def test_exact_vector_sensitivity_code_is_bound_into_public_solver_identity():
     assert "mining_pipeline.core.magnetics.sensitivity" in {record.module for record in records}
 
 
-@pytest.mark.parametrize("kind,expected", [("scalar", 12), ("vector", 15)])
+@pytest.mark.parametrize("kind,expected", [("scalar", 30), ("vector", 15)])
 def test_default_and_configured_cg_controls_reach_actual_optimizer(monkeypatch, kind, expected):
     from discretize import TensorMesh
     from simpeg import optimization
@@ -193,7 +193,7 @@ def test_solver_controls_and_path_roundtrip_and_change_cache_identity(tmp_path):
     assert restored.to_dict() == settings.to_dict()
     identity = cache.solver_identity(None, settings=settings)
     for name, value in (
-        ("inversion_scalar_cg_max_iterations", 30),
+        ("inversion_scalar_cg_max_iterations", 31),
         ("inversion_vector_cg_max_iterations", 31),
         ("inversion_line_search_max_iterations", 22),
         ("inversion_cg_relative_tolerance", 1e-4),

@@ -190,7 +190,7 @@ def test_disk_solver_matches_ram_result_and_closes_file(tmp_path, kind):
             else [diagnostics["cartesian"], diagnostics["spherical"]]
         )
         assert all(
-            stage["cg_max_iterations"] == (12 if kind == "scalar" else 15) for stage in stages
+            stage["cg_max_iterations"] == (30 if kind == "scalar" else 15) for stage in stages
         )
         if kind == "vector":
             diagonal = diagnostics["sensitivity_diagonal"]

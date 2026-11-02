@@ -137,6 +137,7 @@ def execute(
     for name, file in (
         ("samples", "Model_Check_Samples.csv"),
         ("comparisons", "Model_Check_Comparisons.csv"),
+        ("skill", "Model_Check_Skill.csv"),
         ("intersections", "Model_Check_Intersections.csv"),
         ("logged_zones", "Model_Check_Logged_Zones.csv"),
     ):
@@ -164,6 +165,10 @@ def execute(
         "settings": spec.model_dump(mode="json", exclude={"project", "epsg", "terrain"}),
         "terrain": str(terrain_path),
         "holes": [str(hole) for hole in collars.hole_id],
+        "skill": [
+            {str(key): value for key, value in row.items()}
+            for row in tables["skill"].to_dict("records")
+        ],
         "verdicts": {
             name: _counts(tables[name], ("comparison", "source", "verdict"))
             for name in ("intersections", "logged_zones")

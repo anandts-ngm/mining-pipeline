@@ -22,7 +22,7 @@ from mining_pipeline.products.drill_database_package import (
 __all__ = ["FOLDER", "VERDICT_COLOURS", "write_sheets"]
 
 FOLDER = "package"
-SUMMARY_ROWS = 30
+SUMMARY_ROWS = 24
 #: An intersection's shade on a hole's model panel, by what the log says of it.
 VERDICT_COLOURS = {"explained": "#1b9e77", "not_explained": "#d95f02", "not_logged": "#bdbdbd"}
 QUANTITY_LABELS = {
@@ -62,8 +62,8 @@ def write_sheets(
     sheets = [
         sheet_package.Sheet(
             "Summary" if start == 0 else f"Summary_{start // SUMMARY_ROWS + 1}",
-            lambda part=rows[start : start + SUMMARY_ROWS]: _summary_sheet(
-                project, settings, part, run_ids
+            lambda part=rows[start : start + SUMMARY_ROWS], first=start == 0: _summary_sheet(
+                project, settings, part, run_ids, tables.get("skill") if first else None
             ),
         )
         for start in range(0, max(len(rows), 1), SUMMARY_ROWS)
@@ -135,6 +135,7 @@ def _summary_rows(tables: dict[str, pd.DataFrame]) -> list[tuple[str, ...]]:
             and np.isfinite(finite_float(value))
         ]
         logged = finite_float(row.get("rank_vs_logged"))
+        auc = finite_float(row.get("auc"))
         rows.append(
             (
                 str(row["hole_id"]),
@@ -142,6 +143,9 @@ def _summary_rows(tables: dict[str, pd.DataFrame]) -> list[tuple[str, ...]]:
                 f"{row['source']} ({row['parts']})" if row.get("parts") else str(row["source"]),
                 str(int(row["inside_doi"])),
                 map_sheets.MISSING if not np.isfinite(logged) else f"{logged:.2f}",
+                map_sheets.MISSING
+                if not np.isfinite(auc)
+                else f"{auc:.2f} ({int(row['positives'])}/{int(row['negatives'])})",
                 ", ".join(ranks) or map_sheets.MISSING,
                 _metres(mine(crossings), INTERSECTION_VERDICTS),
                 _count(mine(zones), ZONE_VERDICTS),
@@ -150,15 +154,32 @@ def _summary_rows(tables: dict[str, pd.DataFrame]) -> list[tuple[str, ...]]:
     return rows
 
 
-def _summary_sheet(project: str, settings, rows: Sequence[tuple[str, ...]], run_ids):
+def _summary_sheet(
+    project: str, settings, rows: Sequence[tuple[str, ...]], run_ids, skill: pd.DataFrame | None
+):
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, project, "The geophysical models against the drilled holes")
+    y = 0.86
+    if skill is not None and len(skill):
+        pooled = [("Every hole together", "Model", "Logged with / without", "AUC")]
+        for row in skill.to_dict("records"):
+            auc = finite_float(row.get("auc"))
+            pooled.append(
+                (
+                    str(row["comparison"]),
+                    str(row["source"]),
+                    f"{int(row['positives'])} / {int(row['negatives'])}",
+                    map_sheets.MISSING if not np.isfinite(auc) else f"{auc:.2f}",
+                )
+            )
+        y = map_sheets.table(figure, pooled, x=0.04, y=y, widths=(0.16, 0.12, 0.12, 0.06), size=6.4)
+        y -= 0.025
     header = (
-        "Hole", "Comparison", "Model", "In DOI", "Rank vs log", "Rank vs core pXRF",
-        "Above threshold (m)", "Logged zones",
+        "Hole", "Comparison", "Model", "In DOI", "Rank vs log", "AUC (with/without)",
+        "Rank vs core pXRF", "Above threshold (m)", "Logged zones",
     )  # fmt: skip
-    widths = (0.075, 0.09, 0.2, 0.05, 0.07, 0.13, 0.17, 0.15)
-    bottom = map_sheets.table(figure, [header, *rows], x=0.04, y=0.86, widths=widths, size=6.2)
+    widths = (0.07, 0.085, 0.18, 0.045, 0.065, 0.085, 0.12, 0.14, 0.13)
+    bottom = map_sheets.table(figure, [header, *rows], x=0.04, y=y, widths=widths, size=6.2)
     notes = [
         f"Each hole's straight trace is sampled every {settings.step_m:g} m. Where several magnetic "
         "models reach a sample the one with the smallest cell gives it; an IP section speaks for "
@@ -175,7 +196,10 @@ def _summary_sheet(project: str, settings, rows: Sequence[tuple[str, ...]], run_
         "Above threshold (m) gives the metres of intersection the log explains / does not explain / "
         "does not log; Logged zones gives how many the model saw / reached only beyond its DOI / "
         "missed / did not reach. Rank agreement is the Spearman correlation inside the DOI of the "
-        "model with the logged level and with the reference-scale core pXRF composites.",
+        "model with the logged level and with the reference-scale core pXRF composites. AUC is how "
+        "often, inside the DOI, the model is higher where the logged mineral reaches its level "
+        "(with) than where the log rules it out (without), ties counting half: 0.5 is no skill, 1 "
+        "a perfect ordering; it needs no threshold.",
         settings.basis,
         f"Runs read: {', '.join(run_ids)}.",
     ]

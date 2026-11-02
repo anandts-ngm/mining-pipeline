@@ -39,7 +39,7 @@ def _hole(length: float = 20.0) -> pd.DataFrame:
     return hole_samples(collars, 2.0)
 
 
-def _series(values, inside, threshold=0.01) -> ModelSeries:
+def _series(values, inside, threshold=0.01, agreement=None) -> ModelSeries:
     n = len(values)
     return ModelSeries(
         quantity="susceptibility_si",
@@ -49,6 +49,7 @@ def _series(values, inside, threshold=0.01) -> ModelSeries:
         inside=np.asarray(inside, bool),
         threshold=np.full(n, threshold),
         part=np.full(n, "B01", dtype=object),
+        agreement=np.full(n, np.nan) if agreement is None else np.asarray(agreement, float),
     )
 
 
@@ -75,7 +76,10 @@ def test_the_log_explains_an_intersection_sample_by_sample_and_never_reads_an_un
          "element": "Fe", "value_ppm": [1e4, 1e4, 9e4, 8e4, 1e4, 1e4, 1e4, 7e4, 1e4, 1e4],
          "censored": False}
     )  # fmt: skip
-    tables = check_holes(samples, [_series(values, inside)], features, composites, _settings())
+    agreement = [0.0, 0.0, 1.0, 5 / 9, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0]
+    tables = check_holes(
+        samples, [_series(values, inside, agreement=agreement)], features, composites, _settings()
+    )
     crossings = tables["intersections"]
     # 5 m is explained by logged magnetite, 7 m is logged without it, 15 m is past the log's
     # end, and 19 m lies beyond the model's depth of investigation, so it is not judged.
@@ -85,10 +89,18 @@ def test_the_log_explains_an_intersection_sample_by_sample_and_never_reads_an_un
         [14.0, 16.0, "not_logged"],
     ]
     assert crossings.Fe_mean_ppm.tolist() == [9e4, 8e4, 7e4]
+    # Every ensemble member sees the explained 5 m sample; five of nine the 7 m one.
+    assert crossings.ensemble_agreement.tolist() == pytest.approx([1.0, 5 / 9, 1.0])
     zones = tables["logged_zones"]
     assert zones[["from_m", "to_m", "verdict"]].values.tolist() == [[4.0, 6.0, "seen"]]
     row = tables["comparisons"].iloc[0]
     assert row.inside_doi == 9 and row.Fe_pairs == 9
+    # Inside the DOI the log explains one sample (5 m, 0.02) and rules out six (1, 3, 7, 9, 11 and
+    # 13 m); only 7 m (0.02) ties it, so the model orders them 5.5 times out of 6.
+    assert (row.positives, row.negatives) == (1, 6)
+    assert row.auc == pytest.approx(5.5 / 6)
+    skill = tables["skill"].iloc[0]
+    assert (skill.positives, skill.negatives, skill.auc) == (1, 6, pytest.approx(5.5 / 6))
     assert row.rank_vs_Fe == pytest.approx(
         pd.Series(values[:9])
         .rank()
@@ -125,11 +137,13 @@ def test_a_logged_zone_is_seen_missed_deep_or_outside_the_models():
     assert set(missed.verdict) == {"missed"}
 
 
-def _model(path: Path, origin, cell: float, chi, doi=None) -> Path:
+def _model(path: Path, origin, cell: float, chi, doi=None, members=()) -> Path:
     import pyvista as pv
 
     grid = pv.ImageData(dimensions=(3, 3, 3), spacing=(cell,) * 3, origin=origin)
     grid.cell_data["susceptibility_si"] = np.asarray(chi, float)
+    for k, member in enumerate(members, start=1):
+        grid.cell_data[f"susceptibility_si_member_{k:02d}"] = np.asarray(member, float)
     if doi is not None:
         grid.cell_data["sensitivity_doi_index"] = np.asarray(doi, float)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -152,6 +166,18 @@ def test_magnetic_models_give_each_point_their_finest_cell_and_their_own_thresho
     assert series.threshold[1] == pytest.approx(np.percentile(np.arange(8) / 100, 90))
     assert series.threshold[0] == pytest.approx(0.5)
     assert series.inside.tolist() == [False, True, False]
+    # Without an ensemble no agreement is read.
+    assert np.isnan(series.agreement).all()
+    chi = np.arange(8) / 100
+    members = [chi, chi * 0.5, chi * 2.0]
+    ensemble = _model(
+        tmp_path / "ensemble.vtu", (0.0, 0.0, 0.0), 10.0, chi, np.full(8, 0.1), members
+    )
+    top = np.array([[15.0, 15.0, 15.0]])
+    read = magnetic_series([ensemble], ["B01"], top, "susceptibility_si", 0.2)
+    # The upper corner cell (0.07) is above the model's 90th percentile (0.0630); the half-strength
+    # member (0.035) is not, so two members of three agree.
+    assert read.agreement.tolist() == pytest.approx([2 / 3])
 
 
 def _database(folder: Path) -> Path:

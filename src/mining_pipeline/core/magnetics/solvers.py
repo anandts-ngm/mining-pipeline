@@ -118,7 +118,7 @@ def _optimizer_options(settings, *, vector: bool):
             "inversion_vector_cg_max_iterations"
             if vector
             else "inversion_scalar_cg_max_iterations",
-            15 if vector else 12,
+            15 if vector else 30,
         ),
         "cg_rtol": getattr(settings, "inversion_cg_relative_tolerance", 1e-3),
     }

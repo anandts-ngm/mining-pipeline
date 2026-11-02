@@ -76,8 +76,10 @@ def test_block_selection_averages_every_line_into_cell_sized_bins(survey_frame):
     # Every line is represented: the bin eastings span all three traverses.
     eastings = prepared["locations"][:, 0]
     assert eastings.min() < 683_020.0 and eastings.max() > 683_060.0
-    # The aggregate includes systematic errors; their uncertainty does not shrink with n.
-    assert np.allclose(prepared["uncertainty"], 2.0)
+    # The aggregate includes systematic errors; their uncertainty does not shrink with n, and
+    # what the field does across a bin only adds to it.
+    assert np.allclose(prepared["reading_uncertainty"], 2.0)
+    assert np.all(prepared["uncertainty"] >= prepared["reading_uncertainty"])
     assert np.isclose(np.median(prepared["observed"]), 0.0)
     assert prepared["topography"][:, 2].min() == pytest.approx(1_200.0)
     assert len(prepared["indices"]) == count and prepared["indices"].max() < len(survey_frame)

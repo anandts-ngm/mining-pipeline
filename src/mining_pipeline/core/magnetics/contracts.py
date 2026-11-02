@@ -153,7 +153,10 @@ class CampaignSettings:
     #: Gauss-Newton iteration budget per inversion stage and IRLS (sparse-norm) iterations.
     inversion_max_iterations: int = 40
     inversion_irls_iterations: int = 10
-    inversion_scalar_cg_max_iterations: int = 12
+    #: A scalar step solved by at most 12 CG iterations left the Zuun walking block short of its
+    #: target misfit after 40 Gauss-Newton iterations; 30 reached it by the 19th and settled the
+    #: sparse stage by the 29th. Each solve still stops at ``inversion_cg_relative_tolerance``.
+    inversion_scalar_cg_max_iterations: int = 30
     inversion_vector_cg_max_iterations: int = 15
     inversion_cg_relative_tolerance: float = 1e-3
     inversion_line_search_max_iterations: int = 12

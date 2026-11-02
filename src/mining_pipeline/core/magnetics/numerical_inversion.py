@@ -792,11 +792,40 @@ def _prepare(frame, settings: CampaignSettings):
     }
 
 
+def _bin_spread(x: np.ndarray, y: np.ndarray, values: np.ndarray, groups) -> np.ndarray:
+    """Each bin's readings' scatter about a plane fitted to them, in nT; 0 where a bin has too
+    few readings to show any.
+
+    The model is evaluated at the bin's mean position. A field that changes linearly across the
+    bin averages exactly to its value there, but its curvature does not, and over a steep
+    near-surface source the curvature is far larger than the sensor noise. The scatter about the
+    plane is of the order of that difference, so it is the bin's representation error.
+    """
+
+    out = np.zeros(len(groups))
+    for ordinal, members in enumerate(groups.values()):
+        if len(members) < 4:
+            continue
+        design = np.column_stack(
+            (np.ones(len(members)), x[members] - x[members].mean(), y[members] - y[members].mean())
+        )
+        own = values[members]
+        kept = np.isfinite(own)
+        if kept.sum() < 4:
+            continue
+        coefficients, *_ = np.linalg.lstsq(design[kept], own[kept], rcond=None)
+        residual = own[kept] - design[kept] @ coefficients
+        out[ordinal] = float(np.sqrt(np.sum(residual**2) / (kept.sum() - 3)))
+    return out
+
+
 def _prepare_block_averaged(frame, settings: CampaignSettings):
     """Average readings into square bins sized to the inversion mesh core cell.
 
     All contributing readings are retained through their means. Aggregate uncertainties include
-    correlated base, line and position errors, so averaging cannot divide them by sqrt(n).
+    correlated base, line and position errors, so averaging cannot divide them by sqrt(n). Each
+    bin's uncertainty also carries its representation error (:func:`_bin_spread`): the model is
+    evaluated at the bin's mean position, which a bin mean over a steep source does not equal.
     """
 
     import pandas as pd
@@ -832,11 +861,13 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
     altitude = bin_means("gps_altitude_m")
     terrain = bin_means("terrain_m")
     if "uncertainty_nt" not in frame:
-        uncertainty = np.full(len(observed), max(float(np.std(observed)) * 0.05, 1.0))
+        reading = np.full(len(observed), max(float(np.std(observed)) * 0.05, 1.0))
     else:
-        uncertainty = np.maximum(bin_means("uncertainty_nt"), 0.25)
+        reading = np.maximum(bin_means("uncertainty_nt"), 0.25)
     if settings.inversion_noise_floor_nt is not None:
-        uncertainty = np.maximum(uncertainty, float(settings.inversion_noise_floor_nt))
+        reading = np.maximum(reading, float(settings.inversion_noise_floor_nt))
+    spread = _bin_spread(x, y, frame["levelled_nt"].to_numpy(float), groups)
+    uncertainty = np.hypot(reading, spread)
     bin_x = np.array([float(np.mean(x[members])) for members in groups.values()])
     bin_y = np.array([float(np.mean(y[members])) for members in groups.values()])
     membership = np.empty(len(frame), dtype=np.int64)
@@ -851,6 +882,8 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
         "observed": observed,
         "removed_median_nt": removed_median,
         "uncertainty": uncertainty,
+        "reading_uncertainty": reading,
+        "representation_uncertainty": spread,
         **uniform_grid_field(frame, settings.target_epsg),
         "selection": f"block averages on {bin_size:.1f} m bins ({int(counts.sum())} readings)"
         + (

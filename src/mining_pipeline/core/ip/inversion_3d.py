@@ -179,10 +179,13 @@ def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, spacing: fl
         mesh.refine_surface(core_topo, level=-1, padding_cells_by_level=[2, 2], finalize=False)
     # Electrodes: the finest cells around each, so the potential singularity is resolved.
     mesh.refine_points(electrodes, level=-1, padding_cells_by_level=[4, 4, 2], finalize=False)
-    # The volume under and between the lines, down to the modelled depth, one level coarser:
-    # the ground the data can speak about must not be padding cells.
-    corridor = np.vstack([electrodes, electrodes - np.r_[0.0, 0.0, depth]])
-    mesh.refine_bounding_box(corridor, level=-2, padding_cells_by_level=[2, 2], finalize=False)
+    # The ground under each line, down to the modelled depth, one level coarser: the ground the
+    # data can speak about must not be padding cells. A curtain under every line rather than the
+    # box around them all, so the unmeasured ground between lines a few hundred metres apart
+    # coarsens with distance from them instead of costing the finest cells but one.
+    steps = np.arange(0.0, depth + 2 * cell, 2 * cell)
+    curtain = np.vstack([electrodes - np.r_[0.0, 0.0, step] for step in steps])
+    mesh.refine_points(curtain, level=-2, padding_cells_by_level=[2, 2], finalize=False)
     mesh.finalize()
     active = active_from_xyz(mesh, topo)
     return mesh, active, topo, cell, depth
