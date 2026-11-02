@@ -11,7 +11,7 @@ import pytest
 from affine import Affine
 
 from mining_pipeline.core.magnetics import anomalies, bodies
-from mining_pipeline.products import magnetic_maps, magnetic_scene, qgis_project
+from mining_pipeline.products import magnetic_maps, qgis_project, scene_compose
 from tests.helpers.browser import require_node, run_node
 from tests.helpers.rasters import write_raster
 
@@ -202,7 +202,6 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
 
     records = bodies.load_bodies(tmp_path / "inversion")
     assert len(records) == 4 and records[0]["path"].is_file()
-    assert bodies.surface_elevation_for(records) == GROUND
     records[0]["elevation_shift_m"] = -26.0
 
     boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
@@ -214,7 +213,7 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
     eastings, northings = anomalies.grid_axes((30, 30), transform)
     xx, yy = np.meshgrid(eastings, northings)
     residual = 60.0 * np.exp(-((xx - BODY_CENTRE[0]) ** 2 + (yy - BODY_CENTRE[1]) ** 2) / 20_000.0)
-    scene = magnetic_scene.write_scene_html(
+    scene = scene_compose.write_scene_html(
         tmp_path,
         "XV023099_Test",
         project_name="Nergui Undur",
@@ -465,7 +464,7 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
     )
     transform = Affine(CELL, 0.0, 683_000.0, 0.0, -CELL, 5_452_600.0)
     residual = np.zeros((30, 30))
-    scene = magnetic_scene.write_scene_html(
+    scene = scene_compose.write_scene_html(
         tmp_path,
         "XV023099_Test",
         project_name="Nergui Undur",
@@ -499,12 +498,12 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
     assert 'id="toggle"' in html and "Hide panels" in html and "Show panels" in html
 
 
-def test_four_bodies_get_four_distinct_colours_by_quantity_and_level():
-    """Hue separates the two quantities, shade separates halo from core.
+def test_shells_take_their_quantitys_palette_and_stay_apart_by_level():
+    """A shell is drawn in the colour its model takes on the package sheets, and the four shells
+    of two magnetic quantities at two levels remain four colours."""
 
-    A three-colour palette cycled by index gave the MVI halo and the susceptibility core the same
-    orange, so two of the four surfaces were indistinguishable in the scene, atlas and QGIS.
-    """
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.scene_compose import SHELL_POSITIONS, shell_colour
 
     surfaces = [
         ("mvi_amplitude", 90.0),
@@ -512,14 +511,22 @@ def test_four_bodies_get_four_distinct_colours_by_quantity_and_level():
         ("susceptibility", 90.0),
         ("susceptibility", 97.0),
     ]
-    colours = [bodies.body_colour(q, p, i) for i, (q, p) in enumerate(surfaces)]
+    colours = [shell_colour(q, p, i) for i, (q, p) in enumerate(surfaces)]
     assert len(set(colours)) == 4
-    # Within a quantity the core is the darker shade; across quantities the hue differs.
-    assert sum(colours[0]) > sum(colours[1]) and sum(colours[2]) > sum(colours[3])
-    assert colours[0][0] > colours[0][2] and colours[2][2] > colours[2][0]
-    # An unknown quantity still gets a colour rather than failing.
-    assert bodies.body_colour("something_else", 97.0, 1) in bodies.BODY_COLOURS
-    assert bodies.body_colour(None, None, 0) in bodies.BODY_COLOURS
+    # Each is a sample of its quantity's palette: inferno for both magnetic quantities.
+    assert colours[3] == color_ramps.sample(
+        "susceptibility", SHELL_POSITIONS["susceptibility"][0][1]
+    )
+    assert color_ramps.palette_of("mvi_amplitude") == color_ramps.palette_of("susceptibility")
+    assert shell_colour("chargeability", 97.0) == color_ramps.sample(
+        color_ramps.palette_of("chargeability"), SHELL_POSITIONS["chargeability"][0][1]
+    )
+    # Absolute cutoffs climb the palette; an unknown quantity takes a categorical colour.
+    assert shell_colour("mvi_amplitude", None, level_kind="absolute", rank=1) != shell_colour(
+        "mvi_amplitude", 97.0
+    )
+    categorical = {color_ramps.hex_to_rgb(c) for c in color_ramps.categorical_colours(10)}
+    assert shell_colour("something_else", 97.0, 1) in categorical
 
 
 def test_open_parts_get_a_voxel_counted_volume_from_the_grid():
@@ -570,53 +577,6 @@ def test_body_volume_ignores_auxiliary_vertex_cells():
     assert parts[0]["volume_m3"] == pytest.approx(expected)
 
 
-def test_block_summaries_name_and_place_each_flight_block():
-    """A block heading has to say which survey a body surface came from, and how well it fitted."""
-
-    import geopandas as gpd
-    from shapely.geometry import LineString
-
-    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "block_id": ["MAG-B01", "MAG-B01", "MAG-B02"],
-            "source_stem": ["SRVY0-ACQU58", "SRVY0-ACQU59", "SRVY0-ACQU1"],
-            "start_utc": [
-                "2026-09-05T01:00:00Z",
-                "2026-09-06T02:00:00Z",
-                "2026-08-22T03:00:00Z",
-            ],
-        },
-        geometry=[
-            LineString([(681_600.0, 5_455_000.0), (683_600.0, 5_455_000.0)]),
-            LineString([(681_600.0, 5_455_100.0), (683_600.0, 5_455_100.0)]),
-            LineString([(684_000.0, 5_450_000.0), (687_000.0, 5_450_000.0)]),
-        ],
-        crs=f"EPSG:{EPSG}",
-    )
-    metrics = {
-        "block_MAG_B01_observations": 2030,
-        "block_MAG_B01_representative_line_spacing_m": 49.7,
-        "block_MAG_B01_scalar_normalized_rmse": 1.3378,
-        "block_MAG_B01_mvi_normalized_rmse": 1.2812,
-    }
-
-    blocks = bodies.block_summaries(frame, metrics)
-
-    assert [block["scope"] for block in blocks] == ["block_MAG_B01", "block_MAG_B02"]
-    first = blocks[0]
-    assert "MAG-B01" in first["title"] and "north-west of the survey centre" in first["title"]
-    assert "2 lines about 50 m apart" in first["facts"]
-    assert "flown 2026-09-05 to 2026-09-06, 2 flight file(s)" in first["facts"]
-    assert "2,030 block-averaged readings inverted" in first["facts"]
-    assert "fit 1.34 x the noise floor (susceptibility), 1.28 x (MVI)" in first["facts"]
-    assert "E 681.6-683.6 km, N 5455.0-5455.1 km" in first["facts"]
-    # A block the inversion skipped has no metrics, and still says where it is and when it flew.
-    assert "south-east of the survey centre" in blocks[1]["title"]
-    assert "1 line;" in blocks[1]["facts"] and "readings inverted" not in blocks[1]["facts"]
-    assert bodies.block_summaries(None) == ()
-    assert bodies.block_summaries(frame.drop(columns="block_id")) == ()
-
-
 def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_floor(tmp_path):
     """The scene has to say which block a surface belongs to, which hole tests it, and where the
     contouring floor is: a flat base is that cut, not geology."""
@@ -663,7 +623,7 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
         }
     ]
 
-    scene = magnetic_scene.write_scene_html(
+    scene = scene_compose.write_scene_html(
         tmp_path,
         "XV023099_Test",
         project_name="Nergui Undur",
@@ -790,7 +750,7 @@ def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_wh
 
     def build(folder: str, terrain_of=None):
         (tmp_path / folder).mkdir()
-        return magnetic_scene.write_scene_html(
+        return scene_compose.write_scene_html(
             tmp_path / folder,
             "XV_T",
             project_name="Nergui Undur",

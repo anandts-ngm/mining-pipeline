@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.magnetics import bodies, constraints, units
-from mining_pipeline.products import magnetic_scene
+from mining_pipeline.products import scene_compose
 
 EPSG = 32649
 CELL = 20.0
@@ -265,16 +265,13 @@ def test_absolute_shells_sensitivity_cutoff_and_vector_direction_reach_the_bodie
     records = bodies.load_bodies(tmp_path)
     assert {r["level_kind"] for r in records} == {"percentile", "absolute"}
     assert all(r["field_nt"] == FIELD[0] for r in records)
-    assert bodies.body_colour(
-        "mvi_amplitude", None, 0, level_kind="absolute", rank=1
-    ) != bodies.body_colour("mvi_amplitude", 97.0, 0)
     assert bodies.level_tag({"percentile": 90.0}) == "p90"
     assert (
         bodies.level_tag({"percentile": None, "level": 0.02, "level_kind": "absolute"})
         == "0.02 SI shell"
     )
 
-    scene = magnetic_scene.write_scene_html(
+    scene = scene_compose.write_scene_html(
         tmp_path,
         "XV_Test",
         project_name="Test",

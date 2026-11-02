@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from affine import Affine
 
-from mining_pipeline.products import color_ramps, magnetic_maps, map_sheets, pdf_map
+from mining_pipeline.products import color_ramps, magnetic_maps, map_sheets
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 EPSG = 32647
@@ -57,19 +57,6 @@ def test_vector_and_raster_styles_share_the_stretch():
     assert float(ranges[-1].get("upper", "nan")) == pytest.approx(high)
 
 
-def test_a_drape_pixel_matching_the_background_colour_stays_opaque():
-    """Transparency comes from where the data is, never from what colour a pixel happens to be."""
-
-    background = np.full((2, 3, 3), magnetic_maps.BACKGROUND, dtype=np.uint8)
-    opaque = pdf_map.PdfImage(width=3, height=2, rgb=background.tobytes())
-    assert (magnetic_maps._pdf_image_rgba(opaque)[..., 3] == 255).all()
-    masked = pdf_map.PdfImage(
-        width=3, height=2, rgb=background.tobytes(), alpha=bytes([0, 255, 255, 255, 255, 0])
-    )
-    alpha = magnetic_maps._pdf_image_rgba(masked)[..., 3]
-    assert alpha.tolist() == [[0, 255, 255], [255, 255, 0]]
-
-
 def _plane(rows: int, columns: int, slope: tuple[float, float]) -> np.ndarray:
     """Elevation (m) on 20 m cells rising ``slope`` metres per metre along rows and columns."""
 
@@ -89,37 +76,6 @@ def _bright_slope() -> tuple[float, float]:
         if round(120 + shade * 135) == magnetic_maps.BACKGROUND[0]:
             return slope
     raise AssertionError("no plane gives the background grey")
-
-
-def test_dem_hillshade_drape_is_transparent_only_where_the_dem_has_no_data(tmp_path):
-    rows, columns = 40, 60
-    elevation = 2_000.0 + _plane(rows, columns, _bright_slope())
-    elevation[:, :15] = np.nan  # the western quarter has no DEM coverage
-    dem = tmp_path / "dem.tif"
-    _write_test_raster(
-        dem,
-        width=columns,
-        height=rows,
-        count=1,
-        dtype="float32",
-        crs=f"EPSG:{EPSG}",
-        transform=Affine(20.0, 0.0, 500_000.0, 0.0, -20.0, 5_000_800.0),
-        nodata=np.nan,
-        values=elevation.astype("float32"),
-        indexes=1,
-    )
-    extent = (500_000.0, 5_000_000.0, 501_200.0, 5_000_800.0)
-
-    ((name, rgba, _extent),) = magnetic_maps.context_drapes(
-        magnetic_maps.AtlasContext(dem=dem), extent, epsg=EPSG, pixels=120
-    )
-
-    assert name == "DEM hillshade"
-    covered = rgba[:, 40:]
-    # The sunlit slope renders in the background grey, and it is still data.
-    assert (covered[..., :3] == magnetic_maps.BACKGROUND).all(axis=2).any()
-    assert (covered[..., 3] == 255).all()
-    assert (rgba[:, :25, 3] == 0).all()
 
 
 def _sloping_dem(path, *, rises_towards: str) -> None:

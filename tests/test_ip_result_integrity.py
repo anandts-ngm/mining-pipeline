@@ -8,7 +8,7 @@ from shapely.geometry import LineString
 
 from mining_pipeline.core.ip import workflow
 from mining_pipeline.core.ip.contracts import LineInversion
-from mining_pipeline.core.ip.survey import IpLineSupport, inversion_coverage
+from mining_pipeline.core.ip.survey import IpLineSupport
 
 
 def _support(tmp_path, ids):
@@ -87,17 +87,6 @@ def writer_stub(monkeypatch):
 
 def _write(support, output):
     return workflow.invert_delivered_lines(support, output, data_prefix="Test", target_epsg=32649)
-
-
-def test_reduced_rerun_does_not_load_removed_lines(tmp_path, writer_stub):
-    output = tmp_path / "output"
-    _write(_support(tmp_path, ["A", "B"]), output)
-    _write(_support(tmp_path, ["A"]), output)
-    loaded = workflow.load_ip_inversion(output, "Test")
-    assert loaded is not None
-    assert [item.line_id for item in loaded.lines] == ["A"]
-    assert inversion_coverage(output, "Test")[0] == frozenset({"A"})
-    assert not any("_B_" in path.name for path in loaded.outputs)
 
 
 def test_failed_rerun_preserves_previous_complete_results(tmp_path, writer_stub, monkeypatch):

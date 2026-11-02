@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from mining_pipeline.core.interpretation import delivered_vectors
-from mining_pipeline.products import magnetic_scene
+from mining_pipeline.products import scene_compose
 
 EPSG = 32649
 
@@ -122,36 +122,7 @@ def test_support_copy_scene_outlines_and_project_layers(tmp_path):
     assert loaded.layers[0].source_layer == "hesegUul_magnetic_anomaly_final — h"
     assert delivered_vectors.load_delivered_vectors(out, "nobody") is None
 
-    # Scene outlines: clipped to the frame, coloured by the contour convention, capped per ring.
-    overlays = delivered_vectors.scene_overlays(
-        loaded, bounds=(800.0, 400.0, 2600.0, 2600.0), max_vertices=4
-    )
-    assert [ov["name"] for ov in overlays] == [
-        "hesegUul_magnetic_anomaly_final_h",
-        "structures",
-        "points",
-    ]
-    anomaly = overlays[0]
-    assert anomaly["title"] == "HesegUul_magnetic_anomaly.gpkg: hesegUul_magnetic_anomaly_final — h"
-    classes = {c["key"]: c for c in anomaly["classes"]}
-    assert classes["solid"]["label"] == "solid (positive)" and classes["solid"]["colour"] == [
-        0.9,
-        0.2,
-        0.15,
-    ]
-    assert classes["dashed"]["label"] == "dashed (negative)" and classes["dashdot"]["count"] == 1
-    # The far-away square is outside the frame and the unclassified one has no geometry inside it.
-    assert sum(c["count"] for c in anomaly["classes"]) == 3
-    assert len(anomaly["rings"]) == 3 and all(len(r["pts"]) <= 4 for r in anomaly["rings"])
-    assert {r["cls"] for r in anomaly["rings"]} == {"solid", "dashed", "dashdot"}
-    assert overlays[1]["classes"][0]["label"] == "outline"
-    assert len(overlays[2]["rings"]) == 2  # a point becomes a small cross
-    assert delivered_vectors.scene_overlays(None) == []
-    assert all(
-        np.isfinite(np.asarray(r["pts"], dtype=float)).all() for ov in overlays for r in ov["rings"]
-    )
-
-    # The QGIS project lists one toggleable layer per class, styled like the scene.
+    # The QGIS project lists one toggleable layer per class.
     from mining_pipeline.products import magnetics as magnetic_products
 
     layers = magnetic_products._delivered_qgis_layers(out / "p.qgz", out, "XV_Test")
@@ -193,7 +164,7 @@ def test_scene_html_carries_the_overlays_and_their_toggle(tmp_path):
             ],
         }
     ]
-    scene = magnetic_scene.write_scene_html(
+    scene = scene_compose.write_scene_html(
         tmp_path,
         "XV_Test",
         project_name="Test",

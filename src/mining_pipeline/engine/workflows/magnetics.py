@@ -12,10 +12,6 @@ import numpy as np
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.values import finite_float
-from mining_pipeline.core.drilling import hole_support
-from mining_pipeline.core.geology import geological_model
-from mining_pipeline.core.interpretation import delivered_vectors
-from mining_pipeline.core.ip import survey as ip_survey
 from mining_pipeline.core.ip.contracts import InversionSettings
 from mining_pipeline.core.magnetics import (
     acquisition,
@@ -37,7 +33,7 @@ from mining_pipeline.core.magnetics.contracts import (
     ProcessingState,
 )
 from mining_pipeline.engine.workflows import magnetic_context
-from mining_pipeline.products import magnetic_grids, magnetic_maps, magnetic_scene
+from mining_pipeline.products import magnetic_grids, magnetic_maps
 from mining_pipeline.products import magnetics as products
 
 
@@ -184,18 +180,12 @@ def process_campaign(
     )
     inversion_outputs = _invert_campaign(
         survey,
-        support,
-        merged,
         roots,
         targets=targets,
         output_dir=output_dir,
-        project_name=project_name,
         data_prefix=data_prefix,
         target_epsg=target_epsg,
-        boundary=boundary,
-        run_id=run_id,
         settings=settings,
-        atlas_context=atlas_context,
     )
     return _write_campaign(
         inputs,
@@ -987,21 +977,16 @@ def _merged_field(
 
 def _invert_campaign(
     survey: _Survey,
-    support: _Support,
-    merged: _Merged,
     roots,
     *,
     targets,
     output_dir: Path,
-    project_name: str,
     data_prefix: str,
     target_epsg: int,
-    boundary,
-    run_id: str,
     settings: CampaignSettings,
-    atlas_context,
 ) -> tuple[Path, ...]:
-    """The inversions the settings ask for and the scene of the bodies they draw."""
+    """The inversions the settings ask for; the bodies they draw are written beside each
+    model and drawn in 3-D by ``interpretation.scene``."""
 
     state = survey.state
     walked = survey.ground_campaign
@@ -1113,131 +1098,9 @@ def _invert_campaign(
     if settings.inversion_models_only:
         state.gaps.append(MODELS_ONLY_NOTE)
     body_records = bodies.load_bodies(output_dir / "inversion")
-    if not body_records:
-        return outputs
-    scene = _write_body_scene(
-        survey,
-        support,
-        merged,
-        body_records,
-        output_dir=output_dir,
-        project_name=project_name,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
-        boundary=boundary,
-        run_id=run_id,
-        atlas_context=atlas_context,
-    )
-    state.metrics["inversion_bodies"] = len(body_records)
-    return (*outputs, scene)
-
-
-def _write_body_scene(
-    survey: _Survey,
-    support: _Support,
-    merged: _Merged,
-    body_records,
-    *,
-    output_dir: Path,
-    project_name: str,
-    data_prefix: str,
-    target_epsg: int,
-    boundary,
-    run_id: str,
-    atlas_context,
-) -> Path:
-    """The inverted bodies in 3-D over the field they were inverted from."""
-
-    state, walked = survey.state, survey.ground_campaign
-    field_drapes = []
-    if not survey.airborne:
-        extent = magnetic_maps.grid_extent(survey.grids["residual_tmi"].shape, survey.transform)
-        surface_rgba = magnetic_maps.residual_rgba(survey.grids["residual_tmi"])
-        surface_name = "Residual field, ground walking survey"
-    else:
-        airborne_extent = magnetic_maps.grid_extent(
-            survey.grids["residual_tmi"].shape, survey.transform
-        )
-        airborne_rgba = magnetic_maps.residual_rgba(survey.grids["residual_tmi"])
-        if merged.model is not None:
-            # The merged field leads the scene: no holes, both systems. UAV-only stays as a
-            # second drape for comparison.
-            extent = magnetic_maps.grid_extent(
-                merged.model["field"].shape, merged.model["transform"]
-            )
-            surface_rgba = magnetic_maps.residual_rgba(merged.model["field"])
-            surface_name = "Merged residual field"
-            field_drapes = [("Residual field, UAV survey only", airborne_rgba, airborne_extent)]
-            # The walking survey reads at the surface and covers ground no flight reached, so
-            # it earns a drape of its own: inside the merged model its own contrast is set by
-            # the far larger airborne area, and the reader cannot see it by itself.
-            if walked is not None and "residual_tmi" in walked.grids:
-                walked_grid = walked.grids["residual_tmi"]
-                field_drapes.append(
-                    (
-                        "Residual field, ground walking survey only",
-                        magnetic_maps.residual_rgba(walked_grid),
-                        magnetic_maps.grid_extent(walked_grid.shape, walked.transform),
-                    )
-                )
-        else:
-            extent, surface_rgba = airborne_extent, airborne_rgba
-            surface_name = "Residual field, UAV survey only"
-    walked_blocks = (
-        bodies.block_summaries(
-            walked.lines,
-            # The inversion's fit and DOI for a walked block live in the run metrics; the
-            # ground metrics say how it was walked and gridded.
-            {**walked.metrics, **state.metrics},
-            label="Walking block",
-            note=bodies.WALKING_NOTE,
-        )
-        if walked is not None
-        else ()
-    )
-    return magnetic_scene.write_scene_html(
-        output_dir,
-        data_prefix,
-        project_name=project_name,
-        run_id=run_id,
-        epsg=target_epsg,
-        bodies=body_records,
-        surface_rgb=surface_rgba,
-        surface_extent=extent,
-        surface_elevation_m=bodies.surface_elevation_for(body_records, survey.fallback_elevation),
-        boundary=boundary,
-        status=state.status.value,
-        context_drapes=(
-            *field_drapes,
-            *(
-                magnetic_maps.context_drapes(atlas_context, extent, epsg=target_epsg)
-                if atlas_context is not None and not atlas_context.is_empty
-                else ()
-            ),
-        ),
-        surface_name=surface_name,
-        overlays=[
-            *ip_survey.scene_overlays(
-                support.ip_support,
-                *ip_survey.inversion_coverage(output_dir, data_prefix),
-                bounds=extent,
-            ),
-            *(
-                ground.scene_overlays(walked.coverage, walked.lines, extent)
-                if walked is not None
-                else ()
-            ),
-            *delivered_vectors.scene_overlays(survey.delivered, bounds=extent),
-            *hole_support.scene_overlays(support.drill_holes),
-        ],
-        drillholes=hole_support.scene_drillholes(support.drill_holes),
-        geology=geological_model.scene_meshes(support.geomodel),
-        terrain_of=support.terrain_of,
-        blocks=[
-            *(bodies.block_summaries(survey.lines, state.metrics) if survey.airborne else ()),
-            *walked_blocks,
-        ],
-    )
+    if body_records:
+        state.metrics["inversion_bodies"] = len(body_records)
+    return outputs
 
 
 def _write_campaign(

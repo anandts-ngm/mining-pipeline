@@ -10,14 +10,11 @@ project and in the 3-D scene so the new magnetics can be read against the old in
 from __future__ import annotations
 
 import json
-import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-import numpy as np
 
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.spatial import vector_io
@@ -377,73 +374,6 @@ def load_delivered_vectors(directory: Path, prefix: str) -> DeliveredVectors | N
 # --------------------------------------------------------------------------- scene overlays
 
 
-def scene_overlays(
-    support: DeliveredVectors | None,
-    *,
-    bounds: tuple[float, float, float, float] | None = None,
-    tolerance_m: float = 4.0,
-    max_vertices: int = 400,
-) -> list[dict[str, Any]]:
-    """Outlines for the WebGL scene: rings in projected metres, coloured by class.
-
-    A digitised contour map carries hundreds of thousands of vertices; the scene keeps only what
-    falls inside its own frame, simplified to a few metres and capped per ring, so the page stays
-    light while the outlines still read against the bodies.
-    """
-
-    from shapely.geometry import box
-
-    if support is None:
-        return []
-    window = None
-    if bounds is not None:
-        xmin, ymin, xmax, ymax = (float(v) for v in bounds)
-        pad = 0.1 * max(xmax - xmin, ymax - ymin)
-        window = box(xmin - pad, ymin - pad, xmax + pad, ymax + pad)
-    overlays: list[dict[str, Any]] = []
-    for index, layer in enumerate(support.layers):
-        colours = class_colours(layer, index)
-        rings: list[dict[str, Any]] = []
-        counts: dict[str, int] = dict.fromkeys(colours, 0)
-        for record in layer.frame.to_dict("records"):
-            geometry = record["geometry"]
-            if geometry is None or geometry.is_empty:
-                continue
-            if window is not None:
-                if not geometry.intersects(window):
-                    continue
-                geometry = geometry.intersection(window)
-            geometry = geometry.simplify(tolerance_m, preserve_topology=True)
-            key = _class_key(record, layer.class_column, colours)
-            for ring in _rings(geometry):
-                if len(ring) < 2:
-                    continue
-                if len(ring) > max_vertices:
-                    picks = np.linspace(0, len(ring) - 1, max_vertices).round().astype(int)
-                    ring = [ring[i] for i in picks]
-                rings.append({"cls": key, "pts": [[float(x), float(y)] for x, y in ring]})
-            counts[key] = counts.get(key, 0) + 1
-        if not rings:
-            continue
-        overlays.append(
-            {
-                "name": layer.name,
-                "title": f"{layer.source_file}: {layer.source_layer}",
-                "classes": [
-                    {
-                        "key": key,
-                        "label": class_label(key, layer.class_column),
-                        "colour": [round(c, 3) for c in colour],
-                        "count": counts.get(key, 0),
-                    }
-                    for key, colour in colours.items()
-                ],
-                "rings": rings,
-            }
-        )
-    return overlays
-
-
 def class_colours(layer: DeliveredLayer, index: int = 0) -> dict[str, tuple[float, float, float]]:
     """A colour per class: the contour convention where the codes are cartographic, else a palette."""
 
@@ -460,16 +390,6 @@ def class_label(key: str, class_column: str | None) -> str:
         return "outline"
     meaning = STYLE_MEANING.get(key.casefold())
     return f"{key} ({meaning})" if meaning else key
-
-
-def _class_key(record: dict[str, Any], class_column: str | None, colours) -> str:
-    if class_column is None:
-        return "all"
-    value = record.get(class_column)
-    if value is None or (isinstance(value, float) and math.isnan(value)):
-        return next(iter(colours))
-    key = str(value).strip()
-    return key if key in colours else next(iter(colours))
 
 
 def _rings(geometry):

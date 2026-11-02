@@ -10,7 +10,6 @@ import numpy as np
 
 from mining_pipeline.products import (
     color_ramps,
-    magnetic_scene,
     magnetics,
     qgis_project,
 )
@@ -121,69 +120,6 @@ def _ensemble_summary(metadata, scope):
             row[f"{kind}_objective_normalised_rms"] = fit.get("objective_normalised_rms")
         rows.append(row)
     return facts, rows
-
-
-def _scene(output, prefix, project_name, epsg, support, sections, metadata):
-    import pyvista as pv
-    from scipy.interpolate import NearestNDInterpolator
-
-    from mining_pipeline.core.ip.survey import scene_overlays
-    from mining_pipeline.core.magnetics import bodies
-
-    scope = output / "inversion" / "IP_3D"
-    grid = pv.read(scope / "IP_3D_Chargeability_Model_v01.vtu")
-    points = np.asarray(grid.cell_centers().points)
-    heights = points[:, 2] + np.asarray(grid.cell_data["depth_below_surface_m"])
-    valid = np.isfinite(heights)
-    terrain = NearestNDInterpolator(points[valid, :2], heights[valid])
-    elevation = float(np.median(heights[valid]))
-    dem = Path(metadata.get("terrain_source") or "")
-    terrain_name = "terrain sampled from the inversion mesh"
-    if dem.is_file():
-        terrain = bodies.terrain_sampler(dem, epsg=epsg, fallback_elevation=elevation)
-        terrain_name = "the inversion DEM"
-    xmin, ymin, xmax, ymax = (float(v) for v in support.lines.total_bounds)
-    doi_status = (
-        "unknown"
-        if metadata["body_doi_support"] == "unknown"
-        else "fraction within conditional IP DOI reported per body"
-    )
-    return magnetic_scene.write_scene_html(
-        output,
-        prefix,
-        project_name=project_name,
-        run_id=output.name,
-        epsg=epsg,
-        bodies=[
-            body
-            for body in bodies.load_bodies(scope.parent)
-            if body.get("quantity") == "chargeability"
-        ],
-        surface_rgb=None,
-        surface_extent=(xmin, ymin, xmax, ymax),
-        surface_elevation_m=elevation,
-        boundary=None,
-        status=f"DC: {metadata['dc']['status']}; IP: {metadata['ip']['status']}; smooth-model bodies; DOI support: {doi_status}",
-        surface_name="IP survey terrain",
-        overlays=scene_overlays(
-            support,
-            (line.line_id for line in sections.lines) if sections else (),
-            (line["line_id"] for line in metadata["lines"]),
-        ),
-        terrain_of=terrain,
-        terrain_name=terrain_name,
-        filename=f"{prefix}_IP_3D_Scene.html",
-        method="ip",
-        blocks=(
-            {
-                "scope": "IP_3D",
-                "id": "IP3D",
-                "title": "Joint DC/IP inversion",
-                "facts": metadata["cross_line_statement"],
-                "note": "Smooth chargeability bodies. Sparse comparison is stored separately. DOI is not a resolution estimate.",
-            },
-        ),
-    )
 
 
 def _essential_depth_slices(paths, preferred_depth_m=100.0):
@@ -533,8 +469,4 @@ def _write_delivery(
     qgis_project.write_layered_qgz(
         project, epsg=epsg, title=f"{project_name} DC / IP", layers=layers, initial_extent=extent
     )
-    if metadata:
-        diagnostic_outputs.append(
-            _scene(output, prefix, project_name, epsg, support, sections, metadata)
-        )
     return fact_path, project, *diagnostic_outputs

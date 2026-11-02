@@ -325,46 +325,6 @@ def _write_context_raster(path, *, values, epsg=EPSG):
     )
 
 
-def test_context_drapes_render_every_registered_image_on_one_extent(tmp_path):
-    """The scene swaps drapes in place, so each must share the survey extent and pixel grid."""
-
-    ramp = np.tile(np.linspace(0.0, 1.0, 40, dtype="float32"), (30, 1))
-    ratio = _write_context_raster(tmp_path / "Clay_AlOH_B05_B06_LicenseOnly.tif", values=ramp)
-    truecolour = _write_context_raster(
-        tmp_path / "T49UFQ_True.tif", values=np.stack([ramp, ramp * 0.5, ramp * 0.2])
-    )
-    dem = _write_context_raster(tmp_path / "dem.tif", values=ramp * 100.0 + 900.0)
-    lithology = _write_context_raster(
-        tmp_path / "T49UFQ_Lith.tif", values=np.stack([ramp * 0.2, ramp, ramp * 0.5])
-    )
-    context = magnetic_maps.AtlasContext(
-        dem=dem,
-        basemap=truecolour,
-        basemap_title="Satellite composite",
-        composites=(("Satellite composite lithology", lithology),),
-        rasters=(("ASTER Clay AlOH", ratio),),
-    )
-    extent = (559_800.0, 4_945_600.0, 560_600.0, 4_946_200.0)
-    drapes = magnetic_maps.context_drapes(context, extent, epsg=EPSG, pixels=64)
-
-    assert [name for name, _rgb, _extent in drapes] == [
-        "Satellite composite",
-        "Satellite composite lithology",
-        "DEM hillshade",
-        "ASTER Clay AlOH",
-    ]
-    for _name, rgb, drape_extent in drapes:
-        assert drape_extent == extent
-        assert rgb.shape == (48, 64, 4) and rgb.dtype == np.uint8  # 800 x 600 m at 64 px wide
-        assert rgb[..., 3].max() == 255  # the raster covers this extent
-
-    # Ground with no source data is transparent, so it cannot hide a body beneath it.
-    off_extent = (600_000.0, 4_945_600.0, 600_800.0, 4_946_200.0)
-    off = magnetic_maps.context_drapes(context, off_extent, epsg=EPSG, pixels=32)
-    assert all(rgb[..., 3].max() == 0 for _name, rgb, _extent in off)
-    assert magnetic_maps.context_drapes(magnetic_maps.AtlasContext(), extent, epsg=EPSG) == ()
-
-
 def test_context_qgis_layers_add_imagery_and_geology_without_stacking_them(tmp_path):
     import geopandas as gpd
     from shapely.geometry import LineString, box

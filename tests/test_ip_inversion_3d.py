@@ -267,15 +267,13 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
         out, prefix="XV_Test", project_name="Test IP", epsg=EPSG, support=support, volume=result
     )
     assert all(path.is_file() for path in outputs)
-    scene = next(path for path in outputs if path.suffix == ".html")
-    assert scene.name == "XV_Test_IP_3D_Scene.html"
-    assert "Joint DC/IP inversion" in scene.read_text(encoding="utf-8")
+    # The joint model's bodies are drawn in 3-D by interpretation.scene, not by the run.
+    assert not any(path.suffix == ".html" for path in outputs)
     from mining_pipeline.core.ip.campaign import write_run_inventory
 
     inventory_path = write_run_inventory(out, "XV_Test", roots=[out.parent / "IP"])
     inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
     assert inventory["fit_status"]["3D"]["ip_sparse"] == sparse["status"]
-    assert scene.name in inventory["products"]
     # A report refresh preserves source provenance and inventories the actual saved volume.
     write_run_inventory(out, "XV_Test")
     assert json.loads(inventory_path.read_text(encoding="utf-8")) == inventory

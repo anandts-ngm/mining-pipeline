@@ -239,7 +239,7 @@ OPERATION_IDS: tuple[str, ...] = (
     "interpretation.body-inventory",
     "drilling.depth",
     "drilling.core-photos",
-    "drilling.log-scene",
+    "interpretation.scene",
     "interpretation.fractionation",
     "interpretation.geochemical-zonation",
     "interpretation.sample-elements",

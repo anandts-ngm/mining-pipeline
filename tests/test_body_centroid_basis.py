@@ -8,7 +8,7 @@ import pytest
 
 from mining_pipeline.core.datasets.scientific_scene import scene_body_context
 from mining_pipeline.core.magnetics import bodies
-from mining_pipeline.products import magnetic_scene
+from mining_pipeline.products import scene_compose
 
 
 def test_asymmetric_pyramid_vertex_mean_is_qualified_separately_from_volume_centroid():
@@ -79,7 +79,7 @@ def test_native_body_manifest_gis_and_shared_scene_preserve_geometry_metric_base
     assert "volume" in metadata["centroid_basis_description"].lower()
     assert metadata["part_orientation_basis"] == "horizontal_surface_vertex_pca"
 
-    scene_path = magnetic_scene.write_scene_html(
+    scene_path = scene_compose.write_scene_html(
         tmp_path,
         "CENTRE",
         project_name="Geometry basis fixture",

@@ -155,7 +155,7 @@ LARGE_MODULES = {
     "core/geology/geological_model.py": 2650,
     "core/interpretation/target_geometry.py": 1550,
     "engine/workflows/drill_targeting.py": 1750,
-    "engine/workflows/magnetics.py": 2100,
+    "engine/workflows/magnetics.py": 1900,
     "products/drill_package.py": 1850,
     "products/drill_package_sections.py": 1600,
     "products/inversion_figures.py": 2200,
@@ -185,12 +185,6 @@ LONG_FUNCTIONS = {
 KNOWN_CYCLES = {
     frozenset({"core.ip.ensemble", "core.ip.inversion"}): (
         "the ensemble re-solves through inversion, which hands its ensembles back to it"
-    ),
-    frozenset(
-        {"core.ip.inversion_2d", "core.ip.model_support", "core.ip.survey", "core.ip.workflow"}
-    ): (
-        "model_support places stations through survey, which loads a finished inversion through "
-        "workflow"
     ),
 }
 

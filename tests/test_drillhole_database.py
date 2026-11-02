@@ -544,23 +544,44 @@ def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
     assert h1["converted_metres"]["Bruker"]["Fe"] == pytest.approx(29.0)
     assert summary["duplicates"] == {"copies": 21, "copies_differing": 0, "copies_relabelled": 1}
     assert summary["unlocated_holes"][0]["same_as"] == "H2"
-    # The base scene is a projected scene in its own right: a run of drilling.log-scene
-    # inventories it as a model scene before it draws anything on it.
-    base = output / "Drillhole_Scene.json"
+    # The log specification draws on any projected scene of its CRS, as interpretation.scene
+    # draws it on the view it composes; a scene with one ground image and no model is enough.
+    assert not (output / "Drillhole_Scene.json").exists()
+    from mining_pipeline.products import scene_compose
+
+    west, south = collars[["easting", "northing"]].min() - 100.0
+    east, north = collars[["easting", "northing"]].max() + 100.0
+    base = scene_compose.write_scene_html(
+        output,
+        "T",
+        project_name="T",
+        run_id="test",
+        epsg=32649,
+        bodies=[],
+        surface_rgb=None,
+        surface_extent=None,
+        surface_elevation_m=880.0,
+        boundary=None,
+        status="test",
+        drapes=[
+            {
+                "name": "ground",
+                "extent": [west, south, east, north],
+                "image": scene_compose.png_data_uri(np.zeros((2, 2, 3), np.uint8)),
+            }
+        ],
+        filename="Base.json",
+    )
     assert model_scene_dependencies([{"path": base}]) == [base.resolve()]
     scene = output / "Drill_Logs.html"
-    report = drill_logs.execute(
-        output / "Drillhole_Scene.json",
-        scene,
-        specification=output / "Drill_Log_Specification.json",
-    )
+    report = drill_logs.execute(base, scene, specification=output / "Drill_Log_Specification.json")
     assert report["holes"] == 2 and not report["issues"]
     drawn = read_scene_payload(scene)["drillholes"][0]
     keys = {channel["key"] for channel in drawn["point_logs"]}
     assert {"pxrf_vanta_801119_cu", "pxrf_bruker_cu"} <= keys
     assert drawn["logs"][0]["key"] == "logged_lithology"
-    # The base scene has no licence boundary, terrain or model: the page still starts and draws.
-    browser = require_browser("starting the drill-log page on the database's base scene")
+    # The scene has no licence boundary, terrain or model: the page still starts and draws.
+    browser = require_browser("starting the drill-log page on a scene without models")
     started = (
         "const out=document.createElement('pre');out.id='started';"
         "out.textContent=JSON.stringify({holes:S.drillholes.length});document.body.append(out);"

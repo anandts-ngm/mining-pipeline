@@ -6,7 +6,7 @@ import numpy as np
 
 from mining_pipeline.core.datasets import scene_transport
 from mining_pipeline.core.datasets.scientific_scene import ScientificScene
-from mining_pipeline.products import magnetic_scene, scene_assets
+from mining_pipeline.products import scene_assets, scene_compose
 
 
 def test_public_model_scene_writer_packages_original_images_and_hidden_features(
@@ -42,7 +42,7 @@ def test_public_model_scene_writer_packages_original_images_and_hidden_features(
         "role": "observation",
         "scientific_metadata": {"decision_use": "diagnostic_only", "vertical_datum": "unknown"},
     }
-    path = magnetic_scene.write_scene_html(
+    path = scene_compose.write_scene_html(
         tmp_path,
         "Test",
         project_name="Qualified model scene",
@@ -62,7 +62,7 @@ def test_public_model_scene_writer_packages_original_images_and_hidden_features(
     assert calls == [path]
     assert len(scene_transport.scene_asset_dependencies(transport, path.parent)) == 2
     canonical = ScientificScene.read(path).payload
-    assert canonical["surfaces"][0]["image"] == magnetic_scene._png_data_uri(pixels)
+    assert canonical["surfaces"][0]["image"] == scene_compose.png_data_uri(pixels)
     assert canonical["overlays"][0]["rings"] == features
     assert canonical["overlays"][0]["scientific_metadata"] == overlay["scientific_metadata"]
     assert canonical["epsg"] == 32649

@@ -154,7 +154,7 @@ const S=JSON.parse(document.getElementById('scene').textContent);
 const drillLogData=JSON.parse(document.getElementById('drill-log-data').textContent);
 const drillStyle=JSON.parse(document.getElementById('drillhole-style').textContent);
 const localHole=S.coordinate_mode==='local_hole';
-const ipOnly=S.method==='ip';document.title=localHole?'Illustrative local hole log':(ipOnly?'DC/IP':'Magnetic')+' inversion 3-D scene';
+const ipOnly=S.method==='ip';document.title=localHole?'Illustrative local hole log':(S.title||((ipOnly?'DC/IP':'Magnetic')+' inversion 3-D scene'));
 const canvas=document.getElementById('c');const gl=canvas.getContext('webgl',{antialias:true,powerPreference:'high-performance'});
 let inspector=null,sceneRevision=0;
 if(!gl){document.getElementById('warn').hidden=false;document.getElementById('warn').textContent='WebGL is not available in this viewer.';return;}
@@ -176,13 +176,13 @@ function shown(p,i){if(!visible[p.body])return false;if(selected>=0)return selec
  return labelAll||p.major;}
 const vsrc=`attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat3 nm;uniform float vex;uniform vec3 org;varying vec3 vn;varying vec2 vuv;varying float vz;
 void main(){vec3 q=vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex);gl_Position=mvp*vec4(q,1.0);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=uv;vz=p.z;}`;
-const fsrc=`precision mediump float;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int transparencyPass;uniform float alpha;varying vec3 vn;varying vec2 vuv;
-void main(){vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){c=texture2D(tex,vuv);}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=c.rgb*(0.45+0.55*d);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+const fsrc=`precision mediump float;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int unlit;uniform int transparencyPass;uniform float alpha;varying vec3 vn;varying vec2 vuv;
+void main(){vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){c=texture2D(tex,vuv);}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
 function shader(t,s){const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);return sh;}
 const prog=gl.createProgram();gl.attachShader(prog,shader(gl.VERTEX_SHADER,vsrc));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fsrc));gl.linkProgram(prog);gl.useProgram(prog);
 const transparency=SceneTransparency.create(gl),transparencyPass=gl.getUniformLocation(prog,'transparencyPass');
 const A={p:gl.getAttribLocation(prog,'p'),n:gl.getAttribLocation(prog,'nrm'),uv:gl.getAttribLocation(prog,'uv')};
-const U={mvp:gl.getUniformLocation(prog,'mvp'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),alpha:gl.getUniformLocation(prog,'alpha')};
+const U={mvp:gl.getUniformLocation(prog,'mvp'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),unlit:gl.getUniformLocation(prog,'unlit'),alpha:gl.getUniformLocation(prog,'alpha')};
 function localPositions(arr){const out=new Float32Array(arr.length);for(let i=0;i<arr.length;i++)out[i]=arr[i]-O[i%3];return out;}
 function positionBuffer(arr){return buf(localPositions(arr));}
 function surfaceVertices(record){const local=b64f(record.vertices),out=new Float64Array(local.length),o=record.encoding==='local_float32'?record.render_origin_m:[0,0,0];for(let i=0;i<local.length;i++)out[i]=local[i]+o[i%3];return out;}
@@ -273,6 +273,27 @@ function ensureSurfaceTexture(index){const surface=surfaces[index];if(!surface||
  else loadImage(source);
 }
 function syncSurfaceTexture(){const index=surfaceAlpha>0?surfaceIndex:-1;if(requestedSurfaceIndex!==index){releaseSurfaceTexture(requestedSurfaceIndex);requestedSurfaceIndex=index;}if(index>=0)ensureSurfaceTexture(index);surfaceTextureStatus();}
+// Textured meshes carry their own colours in an image: a section hung below its line, or sample
+// points indexing a colour strip. Each toggles with its group, and its image is decoded only
+// while that group is shown.
+const texturedGroups={};
+const textured=(S.textured||[]).map((td,i)=>{const v=surfaceVertices(td);const f=b64u(td.faces);const wide=v.length/3>65535;if(wide)gl.getExtension('OES_element_index_uint');
+ const m={name:td.name,group:td.group||td.name,vb:positionBuffer(v),nb:buf(normals(v,f)),uvb:buf(b64f(td.uv)),ib:buf(wide?f:new Uint16Array(f),gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,tex:null,image:null,status:'idle',index:i,alpha:td.alpha==null?1:td.alpha};
+ (texturedGroups[m.group]=texturedGroups[m.group]||[]).push(i);return m;});
+const texturedVisible={};Object.keys(texturedGroups).forEach(g=>{texturedVisible[g]=texturedGroups[g].some(i=>S.textured[i].visible_default!==false);});
+function releaseTexturedTexture(m){if(m.image){m.image.onload=m.image.onerror=null;m.image.removeAttribute('src');m.image=null;}if(m.tex&&!contextLost)gl.deleteTexture(m.tex);m.tex=null;m.status='idle';}
+function ensureTexturedTexture(m){if(m.tex||m.image||m.status==='loading'||m.status==='error'||contextLost)return;
+ const record=S.textured[m.index],generation=textureGeneration;m.status='loading';
+ function loadImage(source){if(contextLost||generation!==textureGeneration||!texturedVisible[m.group])return;const image=new Image();m.image=image;
+  image.onload=()=>{if(contextLost||gl.isContextLost()||generation!==textureGeneration||m.image!==image)return;let texture=null;
+   try{texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,0);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);const filter=record.interpolation==='nearest'?gl.NEAREST:gl.LINEAR;gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);m.tex=texture;m.status='ready';}
+   catch{if(texture&&!gl.isContextLost())gl.deleteTexture(texture);m.status='error';}
+   image.onload=image.onerror=null;image.removeAttribute('src');m.image=null;draw();};
+  image.onerror=()=>{if(m.image!==image)return;image.onload=image.onerror=null;m.image=null;m.status='error';};
+  image.src=source;}
+ const source=record.image;
+ if(source&&typeof source==='object')SceneAssets.load(source).then(loadImage).catch(()=>{m.status='error';});else loadImage(source);}
+function syncTexturedTextures(){textured.forEach(m=>{if(texturedVisible[m.group])ensureTexturedTexture(m);else if(m.tex||m.image)releaseTexturedTexture(m);});}
 // Ground elevation for anything drawn on the surface; without terrain or a drape, the model top.
 const GZ=(TER||surfaces.length)?terrainZ:function(){return B.zmax;};
 // A trace on the ground is densified to about one terrain cell, so it follows the relief
@@ -400,13 +421,13 @@ function fmt(v,d){return v==null||!isFinite(v)?'-':v.toFixed(d===undefined?0:d);
 function mat4(){return new Float32Array(16);}
 function persp(fov,asp,near,far){const f=1/Math.tan(fov/2),m=mat4();m[0]=f/asp;m[5]=f;m[10]=(far+near)/(near-far);m[11]=-1;m[14]=2*far*near/(near-far);return m;}
 function mul(a,b){const o=mat4();for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s;}return o;}
-function draw(){if(contextLost||applyingRestoredState||gl.isContextLost())return;syncSurfaceTexture();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}transparency.begin(w,h);
+function draw(){if(contextLost||applyingRestoredState||gl.isContextLost())return;syncSurfaceTexture();syncTexturedTextures();sceneRevision++;if(inspector)inspector.changed();gl.useProgram(prog);gl.bindFramebuffer(gl.FRAMEBUFFER,null);const w=canvas.clientWidth,h=canvas.clientHeight;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}transparency.begin(w,h);
  // Near and far follow the camera distance, so zooming to a metre or out to orbit both
  // still render instead of clipping the model away.
  const dist=camera.distance;const near=Math.max(span*1e-10,dist*1e-3),far=Math.max(span*40,dist*20);
  const view=camera.view();const mvp=mul(persp(camera.fov,w/h,near,far),view);
  currentMvp=mvp;viewW=w;viewH=h;
- gl.uniformMatrix4fv(U.mvp,false,mvp);gl.uniformMatrix3fv(U.nm,false,new Float32Array([view[0],view[1],view[2],view[4],view[5],view[6],view[8],view[9],view[10]]));gl.uniform1f(U.vex,vexag);gl.uniform3f(U.org,0,0,0);
+ gl.uniformMatrix4fv(U.mvp,false,mvp);gl.uniformMatrix3fv(U.nm,false,new Float32Array([view[0],view[1],view[2],view[4],view[5],view[6],view[8],view[9],view[10]]));gl.uniform1f(U.vex,vexag);gl.uniform3f(U.org,0,0,0);gl.uniform1i(U.unlit,0);
  function drawMesh(m,alpha){gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);gl.uniform1f(U.alpha,alpha);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);}
  gl.uniform1i(transparencyPass,0);gl.disable(gl.BLEND);gl.depthMask(true);
  if(bodyAlpha===1)meshes.forEach((m,i)=>{if(visible[i])drawMesh(m,1);});
@@ -416,6 +437,10 @@ function draw(){if(contextLost||applyingRestoredState||gl.isContextLost())return
   geoMeshes.forEach((m,i)=>{if(geoVisible[i])drawMesh(m,0.45);});
   const surf=surfaceIndex>=0?surfaces[surfaceIndex]:null;
   if(surf&&surf.tex&&surfaceAlpha>0){gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,surf.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,surfaceAlpha);gl.bindBuffer(gl.ARRAY_BUFFER,surf.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,surf.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,surf.ib);gl.drawElements(gl.TRIANGLES,surf.count,gl.UNSIGNED_SHORT,0);}
+  // Sections and sample points keep the colours of their images: no shading.
+  gl.uniform1i(U.unlit,1);
+  textured.forEach(m=>{if(!texturedVisible[m.group]||!m.tex)return;gl.uniform1i(U.useTex,1);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,m.tex);gl.uniform1i(U.tex,0);gl.uniform1f(U.alpha,m.alpha);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(gl.TRIANGLES,m.count,m.type,0);});
+  gl.uniform1i(U.unlit,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);
  });
  gl.uniform1i(transparencyPass,0);gl.depthMask(true);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
  gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.95,0.2,0.2,1);gl.uniform1f(U.alpha,1.0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);lines.forEach(l=>{gl.bindBuffer(gl.ARRAY_BUFFER,l.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINE_STRIP,0,l.count);});
@@ -466,7 +491,7 @@ function vol(v){return v==null||!isFinite(v)?'-':Math.round(v).toLocaleString('e
 function onFloor(v){return FLOOR_M>0&&v!=null&&isFinite(v)&&v>=FLOOR_M-30;}
 function escapeHTML(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 const hud=document.getElementById('hud');let html=`<h1>${escapeHTML(S.project)}</h1><div>${escapeHTML(S.status)}</div><div class="grpnote">Drag: rotate · Shift-drag: pan · Wheel: zoom<br>R: reset · H: panels · Click: inspect</div>`;
-let qualifications=`<div class="grpnote">${localHole?'Illustrative local hole log':(ipOnly?'DC/IP':'Magnetic')+' inversion bodies'} · Run ${escapeHTML(S.run_id)}</div><div class="grpnote">Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels</div><div class="grpnote">Click a feature for details in the right sidebar. Esc returns to the overview.</div>`;
+let qualifications=`<div class="grpnote">${localHole?'Illustrative local hole log':escapeHTML(S.title||((ipOnly?'DC/IP':'Magnetic')+' inversion bodies'))} · Run ${escapeHTML(S.run_id)}</div><div class="grpnote">Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels</div><div class="grpnote">Click a feature for details in the right sidebar. Esc returns to the overview.</div>`;
 for(const note of S.scene_notes||[])qualifications+=`<div class="grpnote" data-scene-note>${escapeHTML(note)}</div>`;
 if(S.bodies.some(body=>body.planning_excluded))html+='<div id="scene-status-cue" class="grpnote">Diagnostic models excluded from planning</div>';
 if(localHole){html+='<div class="grpnote"><b>LOCAL metres · no geospatial alignment</b></div>';qualifications+=`<div class="grpnote"><b>LOCAL metres; no licence or model alignment.</b> ${escapeHTML(S.coordinate_basis)}<br>Point pXRF observations are not interval grades; logged lengths are not true widths. Path and display extent are assumptions or recorded log coverage, not an end-of-hole declaration.</div>`;}
@@ -497,6 +522,17 @@ if(targets.length){qualifications+=`<div class="grp">Where this survey says to t
  targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);
   const q=idx>=0?parts[idx].p:null;
   qualifications+=`<div class="grpnote"><b>${escapeHTML(o.h.id)}</b>${o.h.depth_m?` ${fmt(o.h.depth_m)} m planned`:''}${q?`, into ${escapeHTML(parts[idx].label)}: top ${fmt(q.depth_to_top_m)} m below ground, ${vol(q.volume_m3)} m3`:''}.</div>`;});}
+// A group's limits are stated only where its members share one stretch; a line or population on
+// its own stretch says so instead of quoting the first member's numbers for all.
+function legendHTML(members){const legends=members.map(i=>S.textured[i].legend||{}),legend=legends[0];if(!legend)return '';const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));let out='';
+ if(colours.length>1)out+=`<div style="height:10px;margin:4px 0 2px;background:linear-gradient(to right,${colours.join(',')})"></div>`;
+ const shared=legends.every(l=>l.minimum===legend.minimum&&l.maximum===legend.maximum);
+ out+=`<div>${shared&&legend.minimum!=null?`${Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:3})} to ${Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:3})} ${escapeHTML(legend.units||'')} · `:`low to high, each on its own stretch · `}${escapeHTML(legend.normalization||'linear')} · ${escapeHTML(legend.palette||'')}</div>`;
+ if(legend.note)out+=`<div>${escapeHTML(legend.note)}</div>`;return out;}
+const groupNames=Object.keys(texturedGroups);
+if(groupNames.length){html+=`<details id="textured-layer-controls" open><summary>Sections and samples (${textured.length})</summary>`;
+ groupNames.forEach(g=>{html+=`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(g)}" ${texturedVisible[g]?'checked':''}> ${escapeHTML(g)} (${texturedGroups[g].length})</label></div><div class="grpnote">${legendHTML(texturedGroups[g])}</div>`;});
+ html+='</details>';}
 html+=`<div class="row"><label><input id="grd" type="checkbox" checked> ${localHole?'Relative origin grid (not ground)':'Ground grid and coordinates'}</label></div>`;
 if(floorGrid){html+=`<div class="row"><label><input id="flr" type="checkbox" checked> Model floor: ${FLOOR_M.toFixed(0)} m below ground</label></div>`;}
 if(S.overlays&&S.overlays.length){html+=`<details id="mapped-layer-controls"><summary>Mapped layers (${S.overlays.length})</summary>`;
@@ -535,6 +571,7 @@ document.getElementById('dep').addEventListener('change',e=>{showDepths=e.target
 const hol=document.getElementById('hol');if(hol){hol.addEventListener('change',e=>{showHoles=e.target.checked;draw();});}
 
 document.querySelectorAll('input[data-g]').forEach(cb=>cb.addEventListener('change',e=>{geoVisible[parseInt(e.target.dataset.g,10)]=e.target.checked;draw();}));
+document.querySelectorAll('input[data-tx]').forEach(cb=>cb.addEventListener('change',e=>{texturedVisible[e.target.dataset.tx]=e.target.checked;draw();}));
 document.getElementById('stk').addEventListener('change',e=>{showStrikes=e.target.checked;draw();});
 const arw=document.getElementById('arw');if(arw){arw.addEventListener('change',e=>{showArrows=e.target.checked;draw();});}
 document.getElementById('all').addEventListener('change',e=>{labelAll=e.target.checked;draw();});
@@ -577,7 +614,7 @@ canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();contex
 canvas.addEventListener('webglcontextrestored',()=>{
  // Shaders, picking targets and mesh buffers are invalid too. A fresh document
  // rebuilds all GPU objects and event handlers from the unchanged shared payload.
- const controls=Array.from(hud.querySelectorAll('input,select')).map(control=>({selector:control.id?'#'+control.id:['i','g','ov'].filter(key=>control.dataset[key]!=null).map(key=>`input[data-${key}="${control.dataset[key]}"]`)[0],value:control.value,checked:control.checked})).filter(item=>item.selector);
+ const controls=Array.from(hud.querySelectorAll('input,select')).map(control=>({selector:control.id?'#'+control.id:['i','g','ov','tx'].filter(key=>control.dataset[key]!=null).map(key=>`input[data-${key}="${control.dataset[key]}"]`)[0],value:control.value,checked:control.checked})).filter(item=>item.selector);
  controls.sort((a,b)=>(b.selector==='#drape')-(a.selector==='#drape'));
  try{sessionStorage.setItem(restoreKey,JSON.stringify({run_id:S.run_id,project:S.project,controls,cameraActions,selected,panelsOn}));}catch{}
  window.location.reload();

@@ -6,8 +6,8 @@ import json
 import numpy as np
 
 from mining_pipeline.core.datasets.scene_transport import SceneDocument
-from mining_pipeline.products.magnetic_scene import _png_data_uri
 from mining_pipeline.products.scene_browser import render_scene_html
+from mining_pipeline.products.scene_compose import png_data_uri
 from tests.helpers.browser import browser_result, require_browser
 from tests.helpers.scenes import _scene
 
@@ -34,7 +34,7 @@ def test_sidebar_discloses_exact_notes_with_compact_controls_and_typed_status(tm
         {
             "name": "Qualified original acquisition with immutable source band identity " * 20,
             "extent": [-100, -100, 100, 100],
-            "image": _png_data_uri(np.zeros((2, 2, 3), dtype=np.uint8)),
+            "image": png_data_uri(np.zeros((2, 2, 3), dtype=np.uint8)),
             "legend": {
                 "kind": "scalar",
                 "minimum": 0,

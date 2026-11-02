@@ -146,21 +146,6 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
     assert all(layer.group == magnetic_products.IP_GROUP and layer.read_only for layer in layers)
     assert magnetic_products._ip_qgis_layers(out / "project.qgz", out, "nobody") == ()
 
-    # The scene names each line on the ground and says how it was inverted.
-    loaded = ip_survey.load_ip_support(out, "XV_Test")
-    assert loaded is not None
-    overlays = ip_survey.scene_overlays(loaded, {"ZN-T1"}, set())
-    assert len(overlays) == 1 and overlays[0]["classes"][0]["key"] == "ZN-T1"
-    assert overlays[0]["classes"][0]["label"].startswith("ZN-T1 - inverted 2.5-D (")
-    assert all(ring["label"] == "ZN-T1 (inverted 2.5-D)" for ring in overlays[0]["rings"])
-    both = ip_survey.scene_overlays(loaded, {"ZN-T1"}, {"ZN-T1"})
-    assert both[0]["rings"][0]["label"] == "ZN-T1 (inverted 2.5-D + 3-D)"
-    none = ip_survey.scene_overlays(loaded)
-    assert "not inverted by the pipeline" in none[0]["classes"][0]["label"]
-    assert ip_survey.scene_overlays(None) == []
-    # Nothing inverted yet in this folder: the coverage reads the products, not the intent.
-    assert ip_survey.inversion_coverage(out, "XV_Test") == (frozenset(), frozenset())
-
 
 def test_a_line_delivered_without_the_data_suffix_is_still_discovered(tmp_path):
     """ZN-L1 arrived as ``ZN-L1_data.xls`` and ZN-L6 as plain ``ZN-L6.xls``.

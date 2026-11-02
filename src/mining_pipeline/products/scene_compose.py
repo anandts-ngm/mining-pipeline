@@ -1,4 +1,5 @@
-"""Shared offline rendering of existing, qualified scientific body results."""
+"""One offline WebGL scene composed from sealed results: model shells, draped images, hung
+sections, sample points and drill holes at true coordinates over one terrain."""
 
 from __future__ import annotations
 
@@ -10,9 +11,9 @@ from pathlib import Path
 import numpy as np
 
 from mining_pipeline.core.magnetics.bodies import (
+    BODY_LEVELS,
     MIN_STRIKE_ELONGATION,
     QUANTITY_UNITS,
-    body_colour,
     body_label,
     level_tag,
     terrain_grid,
@@ -47,12 +48,18 @@ def write_scene_html(
     method: str = "magnetics",
     scene_notes: Sequence[str] = (),
     initial_focus=None,
+    drapes: Sequence[dict] = (),
+    textured: Sequence[dict] = (),
+    title: str | None = None,
 ) -> Path:
     """An offline WebGL view: bodies at true coordinates beneath the residual-field image.
 
     ``context_drapes`` are further named images over the same ground - satellite composite, DEM
     hillshade, ASTER alteration ratios - that the page can swap in for the residual field, so the
-    bodies can be read against imagery as well as against the magnetics.
+    bodies can be read against imagery as well as against the magnetics. ``drapes`` are draped
+    images already encoded (``name``, ``extent``, ``image``, ``legend``). ``textured`` are meshes
+    coloured by their own image (:func:`textured_mesh`): a section hung below its line, sample
+    points indexing a colour strip.
     """
 
     from mining_pipeline.core.datasets.scientific_scene import (
@@ -72,7 +79,7 @@ def write_scene_html(
         points[:, 2] += elevation_shift
         all_points.append(points)
         level_kind = str(body.get("level_kind") or "percentile")
-        colour = body_colour(
+        colour = shell_colour(
             body.get("quantity"),
             body.get("percentile"),
             index,
@@ -142,6 +149,14 @@ def write_scene_html(
                 ]
             )
         )
+    for record in textured:
+        low, high = record["extent_m"][:3], record["extent_m"][3:]
+        all_points.append(np.array([low, high], dtype=float))
+    for record in drapes:
+        xmin, ymin, xmax, ymax = record["extent"]
+        all_points.append(
+            np.array([[xmin, ymin, surface_elevation_m], [xmax, ymax, surface_elevation_m]])
+        )
     if not all_points:
         raise MagneticCampaignError("the 3-D scene has neither bodies nor a surface image")
     stacked = np.vstack(all_points)
@@ -167,7 +182,7 @@ def write_scene_html(
             {
                 "name": str(surface_name),
                 "extent": [float(value) for value in surface_extent],
-                "image": _png_data_uri(surface_rgb),
+                "image": png_data_uri(surface_rgb),
             }
         )
     for name, rgb, extent in context_drapes:
@@ -177,16 +192,18 @@ def write_scene_html(
             {
                 "name": str(name),
                 "extent": [float(value) for value in extent],
-                "image": _png_data_uri(rgb),
+                "image": png_data_uri(rgb),
             }
         )
+    surfaces.extend(dict(record) for record in drapes)
     boundary_lines = []
     if boundary is not None:
         for geometry in boundary.geometry:
-            for ring in _rings(geometry):
+            for ring in outline_rings(geometry):
                 boundary_lines.append([[float(x), float(y)] for x, y in ring])
     scene = {
         "project": project_name,
+        "title": title,
         "method": method,
         "scene_notes": list(scene_notes),
         "run_id": run_id,
@@ -226,6 +243,7 @@ def write_scene_html(
             for block in blocks
         ],
         "bodies": body_records,
+        "textured": [dict(record) for record in textured],
         # Geological model unit surfaces (GemPy), drawn translucent so the bodies stay legible.
         "geology": [
             {
@@ -248,6 +266,45 @@ def write_scene_html(
     return write_scene_document(path, scene)
 
 
+#: Where on its quantity's palette in the shared colour standard a shell is drawn: the wider
+#: halo and the tighter core of a percentile pair, then the absolute cutoffs from low to high.
+#: Magnetisation amplitude shares the magnetic palette with susceptibility, so it takes the
+#: brighter end and the two stay apart at the same level.
+SHELL_POSITIONS: dict[str, tuple[tuple[float, float], tuple[float, ...]]] = {
+    "susceptibility": ((0.42, 0.62), (0.34, 0.5, 0.66)),
+    "mvi_amplitude": ((0.76, 0.92), (0.72, 0.84, 0.96)),
+    "chargeability": ((0.55, 0.85), (0.45, 0.65, 0.85)),
+}
+
+
+def shell_colour(
+    quantity=None,
+    percentile=None,
+    index: int = 0,
+    *,
+    level_kind: str = "percentile",
+    rank: int = 0,
+) -> tuple[float, float, float]:
+    """A shell's colour on its quantity's palette (``color_ramps``), so a body is drawn in the
+    colour its model takes on the package sheets: susceptibility and magnetisation amplitude
+    inferno, chargeability plasma. The core of a percentile pair sits higher on the palette than
+    its halo; absolute cutoffs climb it by ``rank``. A quantity without a palette position takes
+    the categorical palette by ``index``."""
+
+    from mining_pipeline.products import color_ramps
+
+    key = str(quantity or "").casefold()
+    positions = SHELL_POSITIONS.get(key)
+    if positions is None:
+        return color_ramps.hex_to_rgb(color_ramps.categorical_colours(10)[index % 10])
+    if level_kind == "absolute":
+        position = positions[1][int(rank) % len(positions[1])]
+    else:
+        core = percentile is not None and float(percentile) >= max(BODY_LEVELS)
+        position = positions[0][1] if core else positions[0][0]
+    return color_ramps.sample(color_ramps.palette_of(key), position)
+
+
 def _scene_terrain(terrain_of, surfaces, bounds, name: str, cells: int = 192) -> dict | None:
     """The terrain grid for a scene: over every drape, or over the bodies when there is none."""
 
@@ -265,21 +322,21 @@ def _scene_terrain(terrain_of, surfaces, bounds, name: str, cells: int = 192) ->
     return terrain_grid(terrain_of, extent, cells=cells, name=name)
 
 
-def _rings(geometry):
+def outline_rings(geometry):
     if geometry is None or geometry.is_empty:
         return []
     if geometry.geom_type == "Polygon":
         return [list(geometry.exterior.coords), *(list(ring.coords) for ring in geometry.interiors)]
     if geometry.geom_type == "MultiPolygon":
-        return [ring for part in geometry.geoms for ring in _rings(part)]
+        return [ring for part in geometry.geoms for ring in outline_rings(part)]
     if geometry.geom_type in {"LineString", "LinearRing"}:
         return [list(geometry.coords)]
     if geometry.geom_type in {"MultiLineString", "GeometryCollection"}:
-        return [ring for part in geometry.geoms for ring in _rings(part)]
+        return [ring for part in geometry.geoms for ring in outline_rings(part)]
     return []
 
 
-def _png_data_uri(rgb: np.ndarray) -> str:
+def png_data_uri(rgb: np.ndarray) -> str:
     from PIL import Image
 
     mode = "RGBA" if np.shape(rgb)[-1] == 4 else "RGB"
@@ -287,3 +344,42 @@ def _png_data_uri(rgb: np.ndarray) -> str:
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)
     return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def textured_mesh(
+    name: str,
+    group: str,
+    points,
+    faces,
+    uv,
+    rgba: np.ndarray,
+    *,
+    legend: dict,
+    visible: bool,
+    nearest: bool = False,
+    alpha: float = 1.0,
+) -> dict:
+    """A display mesh coloured by its own image: each vertex samples ``rgba`` at its ``uv``.
+
+    ``group`` is the toggle the page lists it under; ``nearest`` keeps a colour strip's swatches
+    apart instead of blending neighbours.
+    """
+
+    from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
+
+    points = np.asarray(points, dtype=float)
+    uv = np.asarray(uv, dtype="<f4")
+    if uv.shape != (len(points), 2) or not np.isfinite(uv).all():
+        raise ValueError("a textured mesh needs one finite texture coordinate per vertex")
+    return {
+        "name": str(name),
+        "group": str(group),
+        **encode_display_surface(points, faces),
+        "uv": base64.b64encode(uv.tobytes()).decode("ascii"),
+        "image": png_data_uri(rgba),
+        "legend": legend,
+        "visible_default": bool(visible),
+        "interpolation": "nearest" if nearest else "linear",
+        "alpha": float(alpha),
+        "extent_m": [*points.min(axis=0).tolist(), *points.max(axis=0).tolist()],
+    }

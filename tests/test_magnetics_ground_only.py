@@ -393,107 +393,6 @@ def test_contractor_processed_tables_are_not_read_as_acquisitions(ground_only_ro
     assert not processed & {path.name for path in inputs.survey}
 
 
-def test_the_walking_survey_reaches_the_scene_as_coverage_and_a_named_block():
-    """The 3-D view has to show the walk, not just fold it into the merged drape.
-
-    Inside the merged model the walking survey's contrast is set by the far larger flown area, so
-    a reader cannot see the walked ground on its own. The scene therefore carries its coverage
-    outline, labelled with the day it was walked, and names the block in the sidebar with the
-    reason it has no body surfaces.
-    """
-
-    import geopandas as gpd
-    import pandas as pd
-    from shapely.geometry import LineString, box
-
-    from mining_pipeline.core.magnetics import bodies, ground
-
-    epsg = 32649
-    coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"block_id": ["GROUND-B02", "GROUND-B01"]},
-        geometry=[
-            box(685_600.0, 5_451_600.0, 687_100.0, 5_453_000.0),
-            box(679_800.0, 5_456_800.0, 681_600.0, 5_458_000.0),
-        ],
-        crs=f"EPSG:{epsg}",
-    )
-    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "block_id": ["GROUND-B02", "GROUND-B01"],
-            "start_utc": pd.to_datetime(["2026-08-06T01:01:21Z", "2026-08-07T00:20:07Z"], utc=True),
-            "source_stem": ["Walk_006_0806", "Walk_006_0807"],
-        },
-        geometry=[
-            LineString([(685_700.0, 5_451_700.0), (687_000.0, 5_451_700.0)]),
-            LineString([(679_900.0, 5_456_900.0), (681_500.0, 5_456_900.0)]),
-        ],
-        crs=f"EPSG:{epsg}",
-    )
-
-    overlays = ground.scene_overlays(
-        coverage, lines, (679_000.0, 5_449_000.0, 688_000.0, 5_459_000.0)
-    )
-
-    assert len(overlays) == 1
-    overlay = overlays[0]
-    assert "GSM-19W" in overlay["name"]
-    labels = {c["key"]: c["label"] for c in overlay["classes"]}
-    # The day is on the label, which is how a reader finds the August 6th walk.
-    assert labels["GROUND-B02"] == "B02 - walked 2026-08-06"
-    assert labels["GROUND-B01"] == "B01 - walked 2026-08-07"
-    assert len(overlay["rings"]) == 2
-    assert all(len(ring["pts"]) >= 4 for ring in overlay["rings"])
-    assert ground.scene_overlays(None, lines) == []
-    assert ground.scene_overlays(coverage.iloc[0:0], lines) == []
-
-    walking = bodies.block_summaries(lines, {}, label="Walking block", note=bodies.WALKING_NOTE)
-    assert len(walking) == 2
-    assert all(block["note"] == bodies.WALKING_NOTE for block in walking)
-    assert "not inverted" in bodies.WALKING_NOTE
-    titles = sorted(block["title"] for block in walking)
-    assert titles[0].startswith("Walking block B01") and titles[1].startswith("Walking block B02")
-
-
-def test_an_inverted_walking_block_loses_the_not_inverted_note_and_says_it_was_walked():
-    import geopandas as gpd
-    import pandas as pd
-    from shapely.geometry import LineString
-
-    from mining_pipeline.core.magnetics import bodies
-
-    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {
-            "block_id": ["GROUND-B02", "GROUND-B01"],
-            "start_utc": pd.to_datetime(["2026-08-06T01:01:21Z", "2026-08-07T00:20:07Z"], utc=True),
-            "source_stem": ["Walk_006_0806", "Walk_006_0807"],
-        },
-        geometry=[
-            LineString([(685_700.0, 5_451_700.0), (687_000.0, 5_451_700.0)]),
-            LineString([(679_900.0, 5_456_900.0), (681_500.0, 5_456_900.0)]),
-        ],
-        crs="EPSG:32649",
-    )
-    metrics = {
-        "block_GROUND_B02_observations": 2_960,
-        "block_GROUND_B02_scalar_normalized_rmse": 1.1,
-        "block_GROUND_B02_representative_line_spacing_m": 50.0,
-    }
-    walking = {
-        block["id"]: block
-        for block in bodies.block_summaries(
-            lines, metrics, label="Walking block", note=bodies.WALKING_NOTE
-        )
-    }
-    # B02 was inverted: the "no bodies" note would contradict the shells drawn under it.
-    assert walking["GROUND-B02"]["note"] == ""
-    assert "2,960 block-averaged readings inverted" in walking["GROUND-B02"]["facts"]
-    assert "walked 2026-08-06" in walking["GROUND-B02"]["facts"]
-    assert "flown" not in walking["GROUND-B02"]["facts"]
-    # B01 was not: the note stays, and says so.
-    assert walking["GROUND-B01"]["note"] == bodies.WALKING_NOTE
-    assert "not inverted" in walking["GROUND-B01"]["note"]
-
-
 @pytest.mark.parametrize("mode", ["scalar", "auto"])
 def test_a_ground_only_campaign_inverts_its_walked_block_when_asked(
     ground_only_root, boundary, tmp_path, mode
@@ -611,8 +510,9 @@ def test_a_models_only_campaign_keeps_its_models_and_draws_nothing_from_them(
     drawn = {
         "body meshes": [*scope.glob("*_Body_v01.ply"), *scope.glob("*_Body_v01.obj")],
         "body records": list(scope.glob("*_Inversion_Bodies_v01.*")),
-        "3-D scene": list(result.output_dir.glob("*_3D_Scene_v01.html")),
     }
+    # The bodies are drawn in 3-D by interpretation.scene, never by the campaign itself.
+    assert not list(result.output_dir.glob("*_3D_Scene_v01.html"))
     for name, paths in drawn.items():
         assert bool(paths) is not models_only, name
     assert (MODELS_ONLY_NOTE in result.gaps) is models_only

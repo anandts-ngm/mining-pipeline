@@ -163,7 +163,7 @@ def write_package(
         terrain=terrain,
         lines=list(lines),
         areas=areas,
-        sections={line.line_id: _section(line) for line in lines},
+        sections={line.line_id: line_section(line) for line in lines},
         frame=sheet_package.padded((west, east, south, north), 0.03),
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
     )
@@ -251,7 +251,7 @@ def write_package(
 
 
 # ---- sections ------------------------------------------------------------------------------------
-def _section(line) -> _Section:
+def line_section(line) -> _Section:
     """The line's chargeability and resistivity on the display grid over its electrode spread,
     each panel's DOI line by the run's rule, and the line's colour scales."""
 

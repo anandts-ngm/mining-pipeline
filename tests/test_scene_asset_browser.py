@@ -10,8 +10,8 @@ from mining_pipeline.core.datasets.scene_transport import (
     read_scene_payload,
     scene_asset_dependencies,
 )
-from mining_pipeline.products.magnetic_scene import _png_data_uri
 from mining_pipeline.products.scene_assets import write_scene_document
+from mining_pipeline.products.scene_compose import png_data_uri
 from tests.helpers.browser import browser_result, require_browser
 from tests.helpers.scenes import _scene
 
@@ -147,7 +147,7 @@ def test_packaged_file_scene_preserves_assets_picks_and_bounded_gpu_lifetimes(tm
     scene["drillholes"] = []
     scene["geology"] = []
     pixels = [[17, 41, 93, 255], [203, 61, 7, 255]]
-    images = [_png_data_uri(np.full((2, 2, 4), pixel, dtype=np.uint8)) for pixel in pixels]
+    images = [png_data_uri(np.full((2, 2, 4), pixel, dtype=np.uint8)) for pixel in pixels]
     scene["surfaces"] = [
         {
             "name": f"Qualified preview {index}",

@@ -5,8 +5,8 @@ import json
 import numpy as np
 import pytest
 
-from mining_pipeline.products.magnetic_scene import _png_data_uri
 from mining_pipeline.products.scene_browser import render_scene_html
+from mining_pipeline.products.scene_compose import png_data_uri
 from tests.helpers.browser import browser_result, require_browser, require_node, run_node
 from tests.helpers.scenes import _scene
 
@@ -63,7 +63,7 @@ def _portfolio():
         {
             "name": f"Source band {index}",
             "extent": [-100, -100, 100, 100],
-            "image": _png_data_uri(np.full((2, 2, 4), [index % 256, 40, 90, 255], dtype=np.uint8)),
+            "image": png_data_uri(np.full((2, 2, 4), [index % 256, 40, 90, 255], dtype=np.uint8)),
             "visible_default": index == 0,
             "role": "derived_result",
             "scientific_metadata": {"source_sha256": f"original-{index}"},

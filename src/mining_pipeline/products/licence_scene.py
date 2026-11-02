@@ -1,0 +1,505 @@
+"""The sealed runs of a licence in one offline 3-D view, coloured as the 2-D packages colour them.
+
+The view computes nothing. Its ground is the packages' terrain raster under their grey hillshade.
+The magnetic and IP shells are the bodies their runs wrote. A 2.5-D IP section hangs below its line
+as the IP package draws it: chargeability and resistivity on the line's own stretches, faded below
+the run's depth of investigation, re-hung from the inversion's surface onto the view's terrain.
+Soil and pXRF samples sit on the ground on their population's own stretch, as the geochemistry
+package colours them. The drill holes carry their database logs, the logged alteration
+assemblages and, where a model check is given, the intervals it read.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from mining_pipeline.products import color_ramps, map_sheets
+from mining_pipeline.products.scene_compose import png_data_uri, textured_mesh
+
+__all__ = [
+    "MODEL_CHECK_TABLE",
+    "assemblage_channels",
+    "geochemistry_layers",
+    "hillshade_drape",
+    "line_overlay",
+    "magnetic_field_drapes",
+    "model_check_channels",
+    "outline_overlay",
+    "section_layers",
+]
+
+#: Pixels along the longer side of the hillshade drape.
+HILLSHADE_PIXELS = 2048
+#: Mesh columns a hung section is drawn with; its image keeps the IP package's display grid.
+SECTION_COLUMNS = 240
+#: Opacity (0-255) of a section below its run's depth of investigation.
+BELOW_DOI_ALPHA = 80
+#: Display size of a sample point, and of one above its population's fence.
+POINT_RADIUS_M = 12.0
+FENCE_RADIUS_M = 22.0
+#: Colours of a sample layer's strip; the strip's first swatch is the below-detection grey.
+STRIP = 64
+BELOW_DETECTION_RGB = (190, 190, 190)
+#: The table a ``drilling.model-check`` run writes, one row per interval it read.
+MODEL_CHECK_TABLE = "Model_Check_Intersections.csv"
+VERDICT_LABELS = {
+    "explained": "explained by the log",
+    "not_explained": "not explained by the log",
+    "not_logged": "not logged",
+}
+
+
+def legend(scale: color_ramps.ColorScale, *, note: str = "") -> dict[str, Any]:
+    """The page's legend record of a colour scale: its swatches, limits and normalization."""
+
+    colours = [
+        "#{:02x}{:02x}{:02x}".format(*(round(channel * 255) for channel in rgb))
+        for rgb in color_ramps.sample_colours(scale.palette, 9)
+    ]
+    return {
+        "palette": color_ramps.PALETTE_NAMES[scale.palette],
+        "palette_version": color_ramps.STYLE_VERSION,
+        "colours": colours,
+        "minimum": float(scale.minimum),
+        "maximum": float(scale.maximum),
+        "units": scale.unit,
+        "normalization": scale.normalization,
+        "note": note,
+    }
+
+
+def hillshade_drape(terrain: Path, extent, epsg: int) -> dict | None:
+    """The packages' grey hillshade over ``extent`` (west, south, east, north), as a drape."""
+
+    west, south, east, north = extent
+    relief = map_sheets.frame_hillshade(
+        terrain, (west, east, south, north), epsg, pixels=HILLSHADE_PIXELS
+    )
+    if relief is None:
+        return None
+    positions = np.where(np.isfinite(relief), relief, 0.0)
+    rgb = color_ramps.lut("hillshade", 257)[np.round(positions * 256).astype(int)]
+    return {
+        "name": "Terrain hillshade (sun 315/45)",
+        "extent": [float(west), float(south), float(east), float(north)],
+        "image": png_data_uri(rgb),
+        "role": "terrain_context",
+        "legend": {
+            "palette": color_ramps.PALETTE_NAMES["hillshade"],
+            "palette_version": color_ramps.STYLE_VERSION,
+            "colours": ["#000000", "#ffffff"],
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "units": "illumination",
+            "note": f"Relief shading of {Path(terrain).name}, as under the package maps.",
+        },
+    }
+
+
+def magnetic_field_drapes(run: Path, label: str) -> list[dict]:
+    """The residual magnetic field a magnetics run gridded, on the atlas' diverging stretch."""
+
+    import rasterio
+
+    from mining_pipeline.products import magnetic_maps
+
+    found = []
+    for pattern, name in (
+        ("*_Magnetic_Merged_residual_tmi_v01.tif", "merged residual field"),
+        ("*_Magnetic_residual_tmi_v01.tif", "residual field"),
+        ("*_Ground_Magnetic_residual_tmi_v01.tif", "residual field, walking survey"),
+    ):
+        path = next(iter(sorted(Path(run).glob(pattern))), None)
+        if path is None:
+            continue
+        with rasterio.open(path) as source:
+            grid = source.read(1, masked=True).filled(np.nan).astype(float)
+            bounds = source.bounds
+        # The atlas renders a south-row-first grid; a GeoTIFF band is north-row-first.
+        rgba = magnetic_maps.residual_rgba(np.flipud(grid))
+        low, high = color_ramps.stretch_limits(grid, "signed")
+        palette = color_ramps.palette_of("residual_nt")
+        found.append(
+            {
+                "name": f"{label}: {name}",
+                "extent": [bounds.left, bounds.bottom, bounds.right, bounds.top],
+                "image": png_data_uri(rgba),
+                "role": "observation",
+                "legend": {
+                    "palette": color_ramps.PALETTE_NAMES[palette],
+                    "palette_version": color_ramps.STYLE_VERSION,
+                    "colours": [
+                        "#{:02x}{:02x}{:02x}".format(*(round(c * 255) for c in rgb))
+                        for rgb in color_ramps.sample_colours(palette, 9)
+                    ],
+                    "minimum": float(low),
+                    "maximum": float(high),
+                    "normalization": "symmetric",
+                    "units": "nT",
+                    "note": f"{path.name}, on the magnetic atlas' symmetric stretch.",
+                },
+            }
+        )
+        if name != "residual field, walking survey":
+            break
+    return found
+
+
+#: The sealed volume of each magnetic quantity a scope may hold, and the field contoured.
+MODEL_VOLUMES = (
+    ("mvi_amplitude", "MVI_Sparse_Spherical_Model", "magnetization_amplitude_si"),
+    ("susceptibility", "Scalar_Susceptibility_Model", "susceptibility_si"),
+)
+
+
+def model_shells(scope_dir: Path, output_dir: Path, terrain, epsg: int) -> list[dict]:
+    """The shells of a scope whose run kept its models but drew no bodies, contoured by the body
+    code the run itself uses (``bodies.write_scope_bodies``) at the cutoffs the scope's metadata
+    records: its display sensitivity cutoff, its absolute levels and its core depth. The surfaces
+    are display geometry written beside the view; the sealed run is not touched."""
+
+    import pyvista as pv
+
+    from mining_pipeline.core.magnetics import bodies
+
+    scope_dir = Path(scope_dir)
+    scope = scope_dir.name
+    metadata = bodies.scope_metadata(scope_dir)
+    quantities, sensitivity, doi = {}, {}, {}
+    centres = widths = None
+    for quantity, stem, field in MODEL_VOLUMES:
+        path = scope_dir / f"{scope}_{stem}_v01.vtu"
+        if not path.is_file():
+            continue
+        mesh = pv.read(path)
+        if field not in mesh.cell_data:
+            continue
+        values = np.asarray(mesh.cell_data[field], float)
+        active = np.isfinite(values)
+        here = np.asarray(mesh.cell_centers().points, float)[active]
+        if centres is not None and (len(here) != len(centres) or not np.allclose(here, centres)):
+            continue
+        volumes = mesh.compute_cell_sizes(length=False, area=False, volume=True)
+        size = np.cbrt(np.abs(np.asarray(volumes.cell_data["Volume"], float)))[active]
+        centres, widths = here, np.repeat(size[:, None], 3, axis=1)
+        quantities[quantity] = values[active]
+        if "sensitivity" in mesh.cell_data:
+            sensitivity[quantity] = np.asarray(mesh.cell_data["sensitivity"], float)[active]
+        for name in ("sensitivity_doi_index", "doi_index"):
+            if name in mesh.cell_data:
+                doi[quantity] = np.asarray(mesh.cell_data[name], float)[active]
+                break
+    if not quantities or centres is None or widths is None:
+        return []
+    cutoff = (metadata.get("display_cutoff") or {}).get("min_sensitivity_percentile")
+    target = Path(output_dir) / scope
+    bodies.write_scope_bodies(
+        centres=centres,
+        widths=widths,
+        quantities=quantities,
+        output_dir=target,
+        scope=scope,
+        cell=float(np.median(widths.min(axis=1))),
+        epsg=epsg,
+        terrain_of=terrain,
+        max_depth_m=metadata.get("depth_core_m"),
+        sensitivity=sensitivity or None,
+        min_sensitivity_percentile=cutoff,
+        absolute_levels_si=metadata.get("body_absolute_levels_si") or (),
+        doi_index=doi or None,
+    )
+    return bodies.load_bodies(target)
+
+
+def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
+    """A 2.5-D section hung below its line as two textured curtains, chargeability and
+    resistivity, each on the line's own stretch and faded below the run's depth of investigation.
+
+    The image is the IP package's display grid read in depth below the inversion's surface, and
+    the curtain hangs it the same depth below the view's terrain, so the section's top meets the
+    ground the holes and shells are drawn on.
+    """
+
+    x, z = np.asarray(section.x, float), np.asarray(section.z, float)
+    ground = np.asarray(section.ground, float)
+    step = float(z[1] - z[0]) if len(z) > 1 else 2.5
+    deepest = float(np.nanmax(ground - z.min()))
+    depths = np.arange(0.0, deepest, step)
+    rows = np.rint((ground[None, :] - depths[:, None] - z[0]) / step).astype(int)
+    inside = (rows >= 0) & (rows < len(z))
+    columns = np.broadcast_to(np.arange(len(x))[None, :], rows.shape)
+    stations = line.stations.station_m.to_numpy(float)
+    eastings = np.interp(x, stations, line.stations.easting.to_numpy(float))
+    northings = np.interp(x, stations, line.stations.northing.to_numpy(float))
+    picked = np.unique(np.linspace(0, len(x) - 1, min(SECTION_COLUMNS, len(x))).round().astype(int))
+    top = np.asarray(terrain(eastings[picked], northings[picked]), float)
+    top = np.where(np.isfinite(top), top, ground[picked])
+    bottom = top - len(depths) * step
+    points = np.empty((2 * len(picked), 3))
+    points[0::2] = np.c_[eastings[picked], northings[picked], top]
+    points[1::2] = np.c_[eastings[picked], northings[picked], bottom]
+    u = (picked + 0.5) / len(x)
+    uv = np.empty((2 * len(picked), 2))
+    uv[0::2] = np.c_[u, np.zeros(len(picked))]
+    uv[1::2] = np.c_[u, np.ones(len(picked))]
+    k = np.arange(len(picked) - 1) * 2
+    faces = np.r_[np.c_[k, k + 1, k + 2], np.c_[k + 1, k + 3, k + 2]]
+    layers = []
+    for name, title in (("chargeability", "chargeability"), ("resistivity", "resistivity")):
+        field = np.asarray(section.fields[name], float)
+        values = np.where(inside, field[np.clip(rows, 0, len(z) - 1), columns], np.nan)
+        rgba = color_ramps.colourize(values, section.scales[name])
+        below = depths[:, None] > (ground - np.asarray(section.doi[name], float))[None, :]
+        rgba[..., 3] = np.where(rgba[..., 3] > 0, np.where(below, BELOW_DOI_ALPHA, 255), 0)
+        layers.append(
+            textured_mesh(
+                f"{line.line_id} {title}",
+                f"IP sections: {title}",
+                points,
+                faces,
+                uv,
+                rgba,
+                legend=legend(
+                    section.scales[name],
+                    note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}); "
+                    "faded below the run's depth of investigation.",
+                ),
+                visible=visible and name == "chargeability",
+            )
+        )
+    return layers
+
+
+def line_overlay(lines: Sequence[Any]) -> dict | None:
+    """The IP lines as labelled ground ribbons."""
+
+    rings = [
+        {
+            "pts": np.c_[line.stations.easting, line.stations.northing].tolist(),
+            "cls": "line",
+            "label": line.line_id,
+            "title": f"{line.line_id}, run {line.run_id}",
+        }
+        for line in lines
+        if len(line.stations) > 1
+    ]
+    if not rings:
+        return None
+    colour = list(color_ramps.sample(color_ramps.palette_of("chargeability"), 0.75))
+    return {
+        "name": "IP lines",
+        "title": "IP lines",
+        "role": "observation",
+        "classes": [{"key": "line", "label": "DC/IP line", "colour": colour, "count": len(rings)}],
+        "rings": rings,
+        "visible_default": True,
+    }
+
+
+def outline_overlay(name: str, outlines: Sequence[tuple[str, Any]], colour: str) -> dict | None:
+    """Named outlines (the areas a package draws) as ground ribbons, one class per outline."""
+
+    from mining_pipeline.products.scene_compose import outline_rings
+
+    classes, rings = [], []
+    for label, geometry in outlines:
+        parts = outline_rings(geometry)
+        if not parts:
+            continue
+        classes.append(
+            {
+                "key": label,
+                "label": label,
+                "colour": list(color_ramps.hex_to_rgb(colour)),
+                "count": len(parts),
+            }
+        )
+        rings += [
+            {"pts": [[float(a), float(b)] for a, b in ring], "cls": label, "label": label}
+            for ring in parts
+        ]
+    if not rings:
+        return None
+    return {
+        "name": name,
+        "title": name,
+        "role": "interpretation",
+        "classes": classes,
+        "rings": rings,
+        "visible_default": True,
+    }
+
+
+def geochemistry_layers(population, elements: Sequence[str], terrain, *, visible) -> list[dict]:
+    """One point layer per mapped element of a population: each detected sample on the
+    population's own concentration stretch, a sample below detection in grey, and one above the
+    population's fence drawn larger, as the geochemistry package rings it."""
+
+    values = population.values
+    layers = []
+    for element in elements:
+        rows = values[values.element == element]
+        if rows.empty:
+            continue
+        censored = rows.censored.astype(bool).to_numpy()
+        measured = pd.to_numeric(rows.value_ppm, errors="coerce").to_numpy(float)
+        detected = ~censored & np.isfinite(measured)
+        style = color_ramps.quantity_style("concentration_ppm", unit="ppm")
+        scale = color_ramps.resolve_scale(style, measured[detected])
+        position = color_ramps.normalize(np.where(detected, measured, np.nan), scale).filled(np.nan)
+        swatch = np.where(
+            detected & np.isfinite(position),
+            1 + np.minimum(np.floor(np.nan_to_num(position) * STRIP), STRIP - 1),
+            0,
+        ).astype(int)
+        fence = population.fence(element)
+        above = detected & (measured > fence) if fence is not None else np.zeros(len(rows), bool)
+        e, n = rows.easting.to_numpy(float), rows.northing.to_numpy(float)
+        ground = np.asarray(terrain(e, n), float)
+        keep = np.isfinite(e) & np.isfinite(n) & np.isfinite(ground)
+        if not keep.any():
+            continue
+        radius = np.where(above, FENCE_RADIUS_M, POINT_RADIUS_M)[keep]
+        points, faces, index = _octahedra(np.c_[e, n, ground][keep], radius)
+        u = (swatch[keep][index] + 0.5) / (STRIP + 1)
+        uv = np.c_[u, np.full(len(u), 0.5)]
+        strip = np.vstack(
+            [
+                np.asarray(BELOW_DETECTION_RGB, float)[None, :],
+                np.asarray(color_ramps.sample_colours(scale.palette, STRIP), float) * 255,
+            ]
+        )
+        rgba = np.concatenate([np.round(strip), np.full((STRIP + 1, 1), 255.0)], axis=1)
+        layers.append(
+            textured_mesh(
+                f"{population.name}: {element}",
+                f"Surface samples: {element}",
+                points,
+                faces,
+                uv,
+                rgba.astype(np.uint8)[None, :, :],
+                legend=legend(
+                    scale,
+                    note=f"{population.method}; the population's own stretch. Grey: below "
+                    "detection. Larger: above the population's fence"
+                    + (f" ({fence:.4g} ppm)." if fence is not None else " (none drawn)."),
+                ),
+                visible=visible and element == elements[0],
+                nearest=True,
+            )
+        )
+    return layers
+
+
+def _octahedra(centres: np.ndarray, radius: np.ndarray):
+    """A small octahedron standing on each ground point; ``index`` maps vertices to points."""
+
+    unit = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
+    shape = np.array(
+        [[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]]
+    )
+    lifted = centres + np.c_[np.zeros((len(centres), 2)), radius]
+    points = (lifted[:, None, :] + unit[None, :, :] * radius[:, None, None]).reshape(-1, 3)
+    faces = (shape[None, :, :] + 6 * np.arange(len(centres))[:, None, None]).reshape(-1, 3)
+    return points, faces, np.repeat(np.arange(len(centres)), 6)
+
+
+def assemblage_channels(table: pd.DataFrame, labels: dict[str, str]) -> dict[str, list[dict]]:
+    """Per hole, one categorical log channel per alteration assemblage the database read:
+    present, or not logged where the hole's log does not write the minerals that decide it."""
+
+    out: dict[str, list[dict]] = {}
+    if table.empty or "status" not in table:
+        return out
+    for (hole, name), rows in table.groupby(["hole_id", "assemblage"], sort=False):
+        rows = rows[rows.status.isin(["present", "not_logged"])]
+        intervals = [
+            {
+                "from_m": float(row["from_m"]),
+                "to_m": float(row["to_m"]),
+                "value": "present" if row["status"] == "present" else "not logged",
+                "source": "Log_Assemblages.csv",
+                "method": "Read from the logged intensities by the declared assemblage rule",
+            }
+            for row in rows.to_dict("records")
+            if float(row["to_m"]) > float(row["from_m"])
+        ]
+        if intervals:
+            out.setdefault(str(hole), []).append(
+                {
+                    "key": f"assemblage_{name}",
+                    "label": f"Alteration: {labels.get(str(name), str(name))} (logged)",
+                    "type": "categorical",
+                    "intervals": intervals,
+                }
+            )
+    return out
+
+
+def model_check_channels(table: pd.DataFrame) -> dict[str, list[dict]]:
+    """Per hole, one categorical channel per model quantity a ``drilling.model-check`` run read,
+    each interval labelled with its verdict."""
+
+    out: dict[str, list[dict]] = {}
+    if table.empty:
+        return out
+    for (hole, quantity), rows in table.groupby(["hole_id", "quantity"], sort=False):
+        intervals = []
+        for row in rows.to_dict("records"):
+            if not float(row["to_m"]) > float(row["from_m"]):
+                continue
+            verdict = str(row["verdict"])
+            intervals.append(
+                {
+                    "from_m": float(row["from_m"]),
+                    "to_m": float(row["to_m"]),
+                    "value": VERDICT_LABELS.get(verdict, verdict.replace("_", " ")),
+                    "source": f"{MODEL_CHECK_TABLE}: {row['source']}",
+                    "method": f"peak {_number(row['peak'])} against {_number(row['threshold'])}; "
+                    f"inside the DOI: {row['inside_doi']}",
+                    "notes": "" if pd.isna(row["logged"]) else str(row["logged"]),
+                }
+            )
+        if intervals:
+            out.setdefault(str(hole), []).append(
+                {
+                    "key": f"model_check_{quantity}",
+                    "label": f"Model check: {quantity}",
+                    "type": "categorical",
+                    "intervals": intervals,
+                }
+            )
+    return out
+
+
+def _number(value) -> str:
+    try:
+        number = float(value)
+    except TypeError, ValueError:
+        return str(value)
+    return f"{number:.4g}" if math.isfinite(number) else "-"
+
+
+def read_table(path: Path) -> pd.DataFrame:
+    if not Path(path).is_file():
+        return pd.DataFrame()
+    try:
+        return pd.read_csv(path, dtype={"hole_id": str})
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame()
+
+
+def write_facts(path: Path, facts: dict[str, Any]) -> Path:
+    from mining_pipeline.core.datasets.atomic import atomic_bytes
+
+    atomic_bytes(
+        path, (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+    )
+    return path

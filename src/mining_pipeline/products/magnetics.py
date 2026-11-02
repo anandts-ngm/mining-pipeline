@@ -1407,6 +1407,7 @@ def _body_qgis_layers(layer, package: Path, *, output_profile="technical"):
     """
 
     from mining_pipeline.core.magnetics import bodies as iso_bodies
+    from mining_pipeline.products.scene_compose import shell_colour
 
     rows = vector_io.read_records(package, iso_bodies.BODIES_LAYER)
     from mining_pipeline.core.output_profile import OutputProfile
@@ -1444,9 +1445,7 @@ def _body_qgis_layers(layer, package: Path, *, output_profile="technical"):
         if level_kind == "absolute":
             rank = absolute_rank.get(quantity, 0)
             absolute_rank[quantity] = rank + 1
-        colour = iso_bodies.body_colour(
-            quantity, percentile, index, level_kind=level_kind, rank=rank
-        )
+        colour = shell_colour(quantity, percentile, index, level_kind=level_kind, rank=rank)
         rgb = ",".join(str(round(channel * 255)) for channel in colour)
         dark = ",".join(str(round(channel * 128)) for channel in colour)
         core = level_kind == "percentile" and float(percentile or 0.0) >= tightest.get(

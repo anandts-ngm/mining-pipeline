@@ -468,8 +468,6 @@ def test_model_fills_the_block_and_checks_the_holes(built):
 
     assert unit_code(600_600.0, 5_000_600.0, 800.0) == "γπJ"
     assert unit_code(600_150.0, 5_000_150.0, 800.0) == "D₂"
-    meshes = gm.scene_meshes(loaded)
-    assert any(m["name"].startswith("γπJ") and len(m["vertices"]) > 10 for m in meshes)
     assert gm.load_geological_model(out, "nobody") is None
 
 

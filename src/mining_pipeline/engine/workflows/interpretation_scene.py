@@ -1,0 +1,299 @@
+"""``interpretation.scene``: the sealed runs of a licence in one offline 3-D view.
+
+The workflow only orchestrates. It reads the presentation settings and the sealed runs, has
+``products.licence_scene`` turn each run into layers the way the 2-D packages draw it, and writes
+them through the shared scene writer (``products.scene_compose``) with the drill logs drawn by
+``engine.workflows.drill_logs``. Nothing of any run is recalculated.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
+
+from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.products.sheet_package import AreaOutline
+
+__all__ = ["SceneSpec", "execute", "source_paths"]
+
+BASE_SCENE = "Scene_Base.json"
+LOG_SPECIFICATION = "Scene_Drill_Logs.json"
+FACTS = "Scene_Facts.json"
+
+
+class SceneSpec(BaseModel):
+    """What the view draws beside its runs; every setting is presentation.
+
+    ``terrain`` is the elevation raster the packages draw their hillshade from: the view's ground,
+    its hillshade and the height every section and sample hangs from. ``boundary`` is the licence
+    and ``areas`` the named outlines. ``elements`` are the surface sample elements drawn, the first
+    shown when the page opens. ``margin_m`` widens the licence for the ground drawn around it.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    project: str = Field(min_length=1)
+    epsg: int
+    terrain: str = Field(min_length=1)
+    boundary: str = Field(min_length=1)
+    areas: tuple[AreaOutline, ...] = ()
+    elements: tuple[str, ...] = ("Cu", "Zn", "Pb", "Mo")
+    margin_m: float = Field(default=500.0, ge=0)
+    terrain_cells: int = Field(default=256, ge=16, le=1024)
+    title: str | None = None
+
+
+def _run_id(folder: Path) -> str:
+    parents = Path(folder).parents
+    return (
+        parents[2].name if len(parents) >= 3 and parents[1].name == "phases" else Path(folder).name
+    )
+
+
+def execute(
+    spec_path: Path,
+    output: Path,
+    *,
+    database_run: Path | None = None,
+    magnetics_runs: Sequence[Path] = (),
+    ip_runs: Sequence[Path] = (),
+    ip_volume_run: Path | None = None,
+    assay_run: Path | None = None,
+    pxrf_run: Path | None = None,
+    model_check_run: Path | None = None,
+    core_photos: Sequence[Path] = (),
+) -> dict[str, Any]:
+    """Draw the given sealed runs (their scientific folders) into one view in ``output``."""
+
+    from mining_pipeline.core.ip.package import read_runs
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
+    from mining_pipeline.engine.workflows import drill_logs
+    from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
+    from mining_pipeline.products import color_ramps, licence_scene, map_sheets, scene_compose
+    from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
+    from mining_pipeline.products.ip_package import line_section
+    from mining_pipeline.products.sheet_package import safe_name
+
+    spec_path = Path(spec_path).resolve()
+    base = spec_path.parent
+    spec = SceneSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    terrain_path = beside(spec.terrain, base)
+    terrain = SceneRasterTerrain(terrain_path, epsg=spec.epsg, fallback=np.nan)
+    boundary = read_layer_in(beside(spec.boundary, base), None, spec.epsg)
+    areas = [
+        (
+            area.name,
+            read_layer_in(beside(area.path, base), area.layer, spec.epsg).geometry.union_all(),
+        )
+        for area in spec.areas
+    ]
+    west, south, east, north = boundary.total_bounds
+    extent = (
+        west - spec.margin_m,
+        south - spec.margin_m,
+        east + spec.margin_m,
+        north + spec.margin_m,
+    )
+
+    drapes = []
+    hillshade = licence_scene.hillshade_drape(terrain_path, extent, spec.epsg)
+    if hillshade is not None:
+        drapes.append(hillshade)
+    shells: list[dict] = []
+    runs: dict[str, list[str]] = {"magnetics": [], "ip_lines": [], "ip_volume": []}
+    for run in magnetics_runs:
+        run_id = _run_id(run)
+        runs["magnetics"].append(run_id)
+        drapes += licence_scene.magnetic_field_drapes(Path(run), run_id)
+        written = bodies.load_bodies(Path(run) / "inversion")
+        drawn = {record["scope"] for record in written}
+        for scope_dir in sorted(
+            path for path in (Path(run) / "inversion").glob("*") if path.is_dir()
+        ):
+            if scope_dir.name not in drawn:
+                written += licence_scene.model_shells(
+                    scope_dir, output / "Model_Shells" / run_id, terrain, spec.epsg
+                )
+        shells += _shells(written, run_id)
+    if ip_volume_run is not None:
+        run_id = _run_id(ip_volume_run)
+        runs["ip_volume"].append(run_id)
+        shells += _shells(bodies.load_bodies(Path(ip_volume_run) / "inversion"), run_id)
+
+    textured: list[dict] = []
+    lines = read_runs([Path(run) for run in ip_runs], spec.epsg) if ip_runs else []
+    for line in lines:
+        textured += licence_scene.section_layers(line, line_section(line), terrain, visible=True)
+    runs["ip_lines"] = sorted({line.run_id for line in lines})
+
+    populations = []
+    if assay_run is not None:
+        populations += read_assay_run(Path(assay_run))
+    if pxrf_run is not None:
+        populations += read_pxrf_run(Path(pxrf_run))
+    for population in populations:
+        held = set(population.values.element)
+        elements = [element for element in spec.elements if element in held]
+        textured += licence_scene.geochemistry_layers(population, elements, terrain, visible=True)
+
+    overlays = [
+        layer
+        for layer in (
+            licence_scene.outline_overlay("Areas", areas, map_sheets.AREA_COLOUR),
+            licence_scene.line_overlay(lines),
+        )
+        if layer is not None
+    ]
+    stem = safe_name(spec.project, "Licence")
+    html = output / f"{stem}_3D_View.html"
+    ground = terrain(np.linspace(extent[0], extent[2], 64), np.linspace(extent[1], extent[3], 64))
+    ground = ground[np.isfinite(ground)]
+    title = spec.title or f"{spec.project}: 3-D view"
+    notes = [
+        f"Ground and hillshade: {terrain_path.name}, the raster the 2-D packages draw on.",
+        "Colours follow the shared colour standard "
+        f"{color_ramps.STYLE_VERSION}: susceptibility and magnetisation amplitude inferno, "
+        "chargeability plasma, resistivity viridis, concentration on the geochemistry palette.",
+        "A section hangs below its line from the view's terrain, faded below its run's depth of "
+        "investigation. Shells are the bodies each run wrote.",
+    ]
+    layers: dict[str, Any] = {
+        "project_name": spec.project,
+        "run_id": _run_id(output),
+        "epsg": spec.epsg,
+        "bodies": shells,
+        "surface_rgb": None,
+        "surface_extent": None,
+        "surface_elevation_m": float(np.median(ground)) if ground.size else 0.0,
+        "boundary": boundary,
+        "status": "sealed runs drawn; nothing recalculated",
+        "overlays": overlays,
+        "terrain_of": terrain,
+        "terrain_name": terrain_path.name,
+        "terrain_cells": spec.terrain_cells,
+        "method": "licence",
+        "scene_notes": notes,
+        "drapes": drapes,
+        "textured": textured,
+        "title": title,
+    }
+    holes, channels = 0, 0
+    if database_run is not None:
+        specification = _log_specification(
+            Path(database_run), model_check_run, output, spec.elements
+        )
+        scene_compose.write_scene_html(output, stem, filename=BASE_SCENE, **layers)
+        report = drill_logs.execute(
+            output / BASE_SCENE, html, specification=specification, core_photos=list(core_photos)
+        )
+        holes, channels = report["holes"], report["channels"]
+    else:
+        scene_compose.write_scene_html(output, stem, filename=html.name, **layers)
+    facts = {
+        "project": spec.project,
+        "title": title,
+        "epsg": spec.epsg,
+        "colour_standard": color_ramps.STYLE_VERSION,
+        "terrain": str(terrain_path),
+        "html": html.name,
+        "html_bytes": html.stat().st_size,
+        "runs": {
+            **runs,
+            "database": _run_id(database_run) if database_run is not None else None,
+            "assays": _run_id(assay_run) if assay_run is not None else None,
+            "pxrf": _run_id(pxrf_run) if pxrf_run is not None else None,
+            "model_check": _run_id(model_check_run) if model_check_run is not None else None,
+        },
+        "layers": {
+            "shells": len(shells),
+            "drapes": [drape["name"] for drape in drapes],
+            "sections": sum(record["group"].startswith("IP sections") for record in textured),
+            "sample_layers": sum(
+                record["group"].startswith("Surface samples") for record in textured
+            ),
+            "overlays": [overlay["name"] for overlay in overlays],
+            "holes": holes,
+            "log_channels": channels,
+        },
+    }
+    licence_scene.write_facts(output / FACTS, facts)
+    return facts
+
+
+def _shells(records: list[dict], run_id: str) -> list[dict]:
+    """A run's bodies, their scope named with the run so two runs' blocks stay apart."""
+
+    for record in records:
+        record["scope"] = f"{run_id}: {record.get('scope') or ''}"
+    return records
+
+
+def _drawn_element(key: str, elements: Sequence[str]) -> bool:
+    """Whether a log channel is drawn: a core pXRF channel (``pxrf_<series>_<element>``) only for
+    an element the view declares, every other channel always."""
+
+    parts = key.casefold().split("_")
+    if parts[0] != "pxrf" or len(parts) < 3 or len(parts[-1]) > 2:
+        return True
+    return parts[-1] in {element.casefold() for element in elements}
+
+
+def _log_specification(
+    database_run: Path, model_check_run: Path | None, output: Path, elements: Sequence[str]
+) -> Path:
+    """The database run's drill-log specification with its alteration assemblages and, where a
+    model check is given, its intervals added as categorical channels; written beside the view.
+    Core pXRF channels are kept for the view's declared ``elements``, as the surface samples are."""
+
+    from mining_pipeline.engine.workflows.drill_logs import LogSpecification
+    from mining_pipeline.products import licence_scene
+
+    specification = json.loads(
+        (database_run / "Drill_Log_Specification.json").read_text(encoding="utf-8")
+    )
+    summary_path = database_run / "Drillhole_Database.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+    labels = {
+        str(rule.get("name")): str(rule.get("label") or rule.get("name"))
+        for rule in (summary.get("log_features") or {}).get("assemblages") or []
+    }
+    added = licence_scene.assemblage_channels(
+        licence_scene.read_table(database_run / "csv" / "Log_Assemblages.csv"), labels
+    )
+    if model_check_run is not None:
+        checks = licence_scene.model_check_channels(
+            licence_scene.read_table(Path(model_check_run) / licence_scene.MODEL_CHECK_TABLE)
+        )
+        for hole, items in checks.items():
+            added.setdefault(hole, []).extend(items)
+    logs = {item["hole_id"]: item for item in specification.get("logs", [])}
+    for item in logs.values():
+        for key in ("channels", "point_channels"):
+            item[key] = [
+                channel for channel in item.get(key, []) if _drawn_element(channel["key"], elements)
+            ]
+    for hole, items in added.items():
+        entry = logs.setdefault(hole, {"hole_id": hole, "channels": []})
+        entry.setdefault("channels", []).extend(items)
+    specification["logs"] = list(logs.values())
+    path = output / LOG_SPECIFICATION
+    path.write_text(
+        LogSpecification.model_validate(specification).model_dump_json(), encoding="utf-8"
+    )
+    return path
+
+
+def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
+    """The files the specification names: the terrain, the licence boundary and the areas."""
+
+    from mining_pipeline.engine.workflows.package_layers import source_paths as layer_paths
+
+    return layer_paths(spec, base)

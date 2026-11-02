@@ -14,7 +14,7 @@ from mining_pipeline.core.datasets.scientific_scene import (
     encode_display_surface,
 )
 from mining_pipeline.core.magnetics import bodies
-from mining_pipeline.products import magnetic_scene
+from mining_pipeline.products import scene_compose
 from mining_pipeline.products.scene_native import NativeScene
 from tests.helpers.rasters import write_raster as _write_test_raster
 
@@ -28,8 +28,8 @@ def _written_scene(tmp_path, monkeypatch, **fields):
         ]
     )
     faces = np.array([[0, 1, 2]])
-    monkeypatch.setattr(magnetic_scene, "read_surface", lambda _: (points, faces))
-    path = magnetic_scene.write_scene_html(
+    monkeypatch.setattr(scene_compose, "read_surface", lambda _: (points, faces))
+    path = scene_compose.write_scene_html(
         tmp_path,
         "Analytical",
         project_name="Analytical",
@@ -361,7 +361,7 @@ def test_persisted_body_scene_and_native_keep_exact_model_qualification(tmp_path
     }
     (scope / "block_test_Inversion_Bodies_v01.json").write_text(json.dumps(manifest))
     records = bodies.load_bodies(tmp_path)
-    page = magnetic_scene.write_scene_html(
+    page = scene_compose.write_scene_html(
         tmp_path,
         "Persisted",
         project_name="Test",

@@ -4,7 +4,7 @@ The workflow only orchestrates. The holes are read by ``core.drilling.hole_datab
 the same functions a drill calculation reads its recent holes with (collars, logs and core
 pXRF, ``core.drilling.hole_evidence`` and ``core.drilling.core_pxrf``), and written by
 ``products.drill_database``. The drill-log specification it writes is checked against the
-form ``drilling.log-scene`` reads before it is kept.
+form ``interpretation.scene`` draws before it is kept.
 """
 
 from __future__ import annotations

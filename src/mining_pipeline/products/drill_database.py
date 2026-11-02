@@ -1,16 +1,15 @@
-"""Write a drillhole database: one GeoPackage, its tables as CSV, a summary and a log scene.
+"""Write a drillhole database: one GeoPackage, its tables as CSV, a summary and its logs.
 
 Every interval and reading is placed on its hole's straight trace, so the GeoPackage draws
 the database in plan and in 3-D (``PointZ`` collars and readings, ``LineStringZ`` traces and
 intervals). Collars also carry their WGS84 latitude and longitude for a field GPS. The tables
 are written as read; nothing here converts or composites.
 
-The drill-log specification is the form ``drilling.log-scene`` takes: each hole with its
-straight survey, its logged lithology, its core pXRF as point channels per instrument and its
-reference-scale composites as interval channels, and, where the database classifies them, the
-rock class read from core chemistry as an interval channel of its own, never in place of the
-logged lithology. The base scene beside it holds the holes' coordinate frame only, so the log
-scene can be drawn without any model.
+The drill-log specification is the form ``interpretation.scene`` draws the holes in: each
+hole with its straight survey, its logged lithology, its core pXRF as point channels per
+instrument and its reference-scale composites as interval channels, and, where the database
+classifies them, the rock class read from core chemistry as an interval channel of its own,
+never in place of the logged lithology.
 """
 
 from __future__ import annotations
@@ -27,11 +26,10 @@ import pandas as pd
 from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.strict_json import finite_or_none
 
-__all__ = ["DATABASE_SUMMARY", "LOG_SPECIFICATION", "BASE_SCENE", "write_database"]
+__all__ = ["DATABASE_SUMMARY", "LOG_SPECIFICATION", "write_database"]
 
 DATABASE_SUMMARY = "Drillhole_Database.json"
 LOG_SPECIFICATION = "Drill_Log_Specification.json"
-BASE_SCENE = "Drillhole_Scene.json"
 GEOPACKAGE = "{prefix}_Drillhole_Database.gpkg"
 
 
@@ -267,47 +265,7 @@ def write_database(
         json.dumps(log_spec, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
         encoding="utf-8",
     )
-    (output / BASE_SCENE).write_text(
-        json.dumps(base_scene(collars, project=project, epsg=epsg), indent=2, ensure_ascii=False)
-        + "\n",
-        encoding="utf-8",
-    )
     return summary
-
-
-def base_scene(collars: pd.DataFrame, *, project: str, epsg: int) -> dict[str, Any]:
-    """A projected scene holding only the frame of the holes: their extent, a world origin at
-    its centre and the mean collar elevation as the ground plane. ``drilling.log-scene`` adds
-    the holes and their logs to it."""
-
-    points = np.vstack(
-        [
-            collars[["easting", "northing", "elevation_m"]].to_numpy(float),
-            collars[["toe_easting", "toe_northing", "toe_elevation_m"]].to_numpy(float),
-        ]
-    )
-    low, high = points.min(axis=0), points.max(axis=0)
-    span = float(max(high[0] - low[0], high[1] - low[1], 200.0))
-    return {
-        "project": project,
-        "title": f"{project} drill holes",
-        "epsg": int(epsg),
-        "coordinate_mode": "projected",
-        "coordinate_basis": f"EPSG:{epsg}; {collars.crs_basis.iloc[0]}",
-        "origin": [float(value) for value in (low + high) / 2],
-        "bounds": {
-            "emin": float(low[0]),
-            "emax": float(high[0]),
-            "nmin": float(low[1]),
-            "nmax": float(high[1]),
-            "zmin": float(low[2]),
-            "zmax": float(high[2]),
-        },
-        "view_span_m": span * 1.2,
-        "surface_elevation_m": float(collars.elevation_m.mean()),
-        "drillholes": [],
-        "bodies": [],
-    }
 
 
 def _supports(frame: pd.DataFrame, spacing: float, length: float) -> np.ndarray:
@@ -422,7 +380,7 @@ def _count(table: pd.DataFrame, hole: str) -> int:
 
 
 def log_specification(database, *, scene_elements: list[str]) -> dict[str, Any]:
-    """The holes and their logs in the form ``drilling.log-scene`` reads."""
+    """The holes and their logs in the form ``interpretation.scene`` draws them in."""
 
     core = database.core_pxrf
     holes, logs = [], []

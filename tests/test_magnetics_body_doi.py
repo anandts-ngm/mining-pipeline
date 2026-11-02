@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import math
 
-import geopandas as gpd
 import numpy as np
-from shapely.geometry import LineString
 
-from mining_pipeline.core.magnetics.bodies import block_summaries, constrained_fraction
+from mining_pipeline.core.magnetics.bodies import constrained_fraction
 
 
 def test_constrained_fraction_counts_only_the_cells_the_body_encloses():
@@ -38,60 +36,6 @@ def test_an_inversion_run_without_a_doi_pair_reports_nothing_rather_than_a_defau
     assert math.isnan(constrained_fraction(grid, None, 1.0, 0.2))
     # Nor may an all-NaN DOI cube be silently treated as constrained.
     assert math.isnan(constrained_fraction(grid, np.full_like(grid, np.nan), 1.0, 0.2))
-
-
-def test_a_block_summary_states_the_constrained_share_beside_its_fit():
-    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"block_id": ["MAG_B01"]},
-        geometry=[LineString([(0, 0), (1000, 0)])],
-        crs="EPSG:32649",
-    )
-    metrics = {
-        "block_MAG_B01_scalar_normalized_rmse": 1.34,
-        "block_MAG_B01_doi_constrained_fraction": 0.0956,
-        "block_MAG_B01_doi_depth_m": 180.0,
-    }
-
-    (record,) = block_summaries(lines, metrics)
-
-    assert "10% of the scalar core volume below the threshold" in record["facts"]
-    assert "180 m" in record["facts"]
-    assert "vector DOI not estimated" in record["facts"]
-
-
-def test_a_zero_doi_depth_is_reported_as_a_finding_not_as_zero_metres():
-    """Zero means under half the cells are constrained in the shallowest bin.
-
-    Printing "to about 0 m" reads as a formatting fault and invites a reader to discount it.
-    """
-
-    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"block_id": ["MAG_B01"]},
-        geometry=[LineString([(0, 0), (1000, 0)])],
-        crs="EPSG:32649",
-    )
-    metrics = {
-        "block_MAG_B01_doi_constrained_fraction": 0.0956,
-        "block_MAG_B01_doi_depth_m": 0.0,
-    }
-
-    (record,) = block_summaries(lines, metrics)
-
-    assert "0 m" not in record["facts"]
-    assert "shallowest bin" in record["facts"]
-
-
-def test_a_block_without_a_doi_measurement_claims_nothing_about_it():
-    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"block_id": ["MAG_B02"]},
-        geometry=[LineString([(0, 0), (1000, 0)])],
-        crs="EPSG:32649",
-    )
-
-    (record,) = block_summaries(lines, {"block_MAG_B02_scalar_normalized_rmse": 1.1})
-
-    assert "regularisation" not in record["facts"]
-    assert "constrain" not in record["facts"]
 
 
 def test_a_body_measured_in_one_corner_is_not_reported_as_fully_constrained():

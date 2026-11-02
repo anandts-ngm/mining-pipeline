@@ -15,7 +15,11 @@ from mining_pipeline.strict_json import parse_json
 MAX_SCENE_ASSET_PAYLOAD_BYTES = 16 * 1024 * 1024
 _PREFIX = "window.SceneAssets.receive("
 _SUFFIX = ");\n"
-_FIELDS = (("surfaces", "image", "raster_image"), ("overlays", "rings", "vector_rings"))
+_FIELDS = (
+    ("surfaces", "image", "raster_image"),
+    ("textured", "image", "raster_image"),
+    ("overlays", "rings", "vector_rings"),
+)
 
 
 def _digest(value):

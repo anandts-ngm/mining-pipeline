@@ -10,8 +10,8 @@ from PIL import Image
 
 from mining_pipeline.core.datasets.scientific_scene import ScientificScene, encode_display_surface
 from mining_pipeline.products import color_ramps
-from mining_pipeline.products.magnetic_scene import _png_data_uri
 from mining_pipeline.products.scene_browser import render_scene_html
+from mining_pipeline.products.scene_compose import png_data_uri
 from mining_pipeline.products.scene_native import NativeScene
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.helpers.scenes import _scene
@@ -93,7 +93,7 @@ def test_browser_legend_and_texture_preserve_signed_zero_and_missing_alpha(tmp_p
     surface = {
         "name": "Residual",
         "extent": [-100, 50, 100, 100],
-        "image": _png_data_uri(color_ramps.colourize(values, scale)),
+        "image": png_data_uri(color_ramps.colourize(values, scale)),
         "scientific_metadata": {"display_color_scale": scale.as_dict()},
         "legend": {
             **scale.as_dict(),

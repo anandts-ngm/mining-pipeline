@@ -2575,28 +2575,3 @@ def unit_grid_of(model: GeologicalModel):
     if loaded is None or "unit_index" not in loaded[0]:
         return None
     return loaded[0]["unit_index"], loaded[1], loaded[2]
-
-
-def scene_meshes(model: GeologicalModel | None) -> list[dict[str, Any]]:
-    """Unit surfaces as scene meshes: name, colour, vertices, faces."""
-
-    from mining_pipeline.core.spatial.model_surfaces import read_surface
-
-    if model is None:
-        return []
-    meshes = []
-    for key, path in model.surfaces:
-        unit = model.unit_by_key(key)
-        if unit is None or not Path(path).is_file():
-            continue
-        points, faces = read_surface(path)
-        meshes.append(
-            {
-                "name": f"{unit.code} {unit.name[:40]} ({unit.kind}, GemPy)",
-                "colour": list(unit.colour),
-                "vertices": points,
-                "faces": faces.astype(np.int64),
-                "visible_default": False,
-            }
-        )
-    return meshes

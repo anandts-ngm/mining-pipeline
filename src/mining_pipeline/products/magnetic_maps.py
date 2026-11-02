@@ -7,7 +7,7 @@ import math
 import os
 import re
 import tempfile
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -857,53 +857,10 @@ def _underlay_image(context: AtlasContext, frame, epsg: int, *, pixels: int = CO
     )
 
 
-def _basemap_image(context: AtlasContext, frame, epsg: int, *, pixels: int = CONTEXT_PIXELS):
-    if context.basemap is None:
-        return None
-    import rasterio
-
-    try:
-        with rasterio.open(context.basemap) as dataset:
-            count = dataset.count
-        bands = [1, 2, 3] if count >= 3 else [1]
-        stack, _cell = map_sheets.raster_to_frame(
-            context.basemap, frame, epsg, bands=bands, pixels=pixels
-        )
-    except OSError, ValueError:
-        return None
-    finite = np.isfinite(stack).all(axis=0)
-    if not finite.any():
-        return None
-    rgb = np.empty((*finite.shape, 3), dtype=np.uint8)
-    rgb[...] = BACKGROUND
-    for channel in range(3):
-        band = stack[channel if stack.shape[0] == 3 else 0]
-        low, high = color_ramps.stretch_limits(band[finite])
-        scaled = (band - low) / (high - low)
-        channel_values = np.clip(np.round(scaled[finite] * 255.0), 0, 255).astype(np.uint8)
-        rgb[..., channel][finite] = channel_values
-    return pdf_map.PdfImage(
-        width=rgb.shape[1], height=rgb.shape[0], rgb=rgb.tobytes(), alpha=_coverage_alpha(finite)
-    )
-
-
 def _coverage_alpha(valid: np.ndarray) -> bytes | None:
     """A soft mask hiding the pixels without data; None when the image has data everywhere."""
 
     return None if valid.all() else np.where(valid, 255, 0).astype(np.uint8).tobytes()
-
-
-def _ratio_image(path: Path, frame, epsg: int, *, pixels: int = CONTEXT_PIXELS):
-    try:
-        stack, _cell = map_sheets.raster_to_frame(path, frame, epsg, bands=[1], pixels=pixels)
-    except OSError, ValueError:
-        return None, 0.0, 0.0
-    values = stack[0]
-    if not np.isfinite(values).any():
-        return None, 0.0, 0.0
-    vmin, vmax = color_ramps.stretch_limits(values)
-    image = _render_image(values, ALTERATION, vmin, vmax, opacity=1.0)
-    return image, vmin, vmax
 
 
 def grid_extent(shape: tuple[int, int], transform) -> tuple[float, float, float, float]:
@@ -952,57 +909,6 @@ class _Bounds:
     ymin: float
     xmax: float
     ymax: float
-
-
-def context_drapes(
-    context: AtlasContext,
-    extent: tuple[float, float, float, float],
-    *,
-    epsg: int,
-    pixels: int = 720,
-) -> tuple[tuple[str, np.ndarray, tuple[float, float, float, float]], ...]:
-    """Named RGBA images of the registered context, resampled onto ``extent``.
-
-    The 3-D scene hangs one of these under the bodies at a time, so every image shares the survey
-    extent and the same pixel grid. Alpha is zero where a source has no data there. Returns the
-    satellite composite, a DEM hillshade and one image per ASTER ratio, in that order.
-    """
-
-    xmin, ymin, xmax, ymax = (float(value) for value in extent)
-    bounds = _Bounds(xmin, ymin, xmax, ymax)
-    drapes: list[tuple[str, np.ndarray, tuple[float, float, float, float]]] = []
-    if context.basemap is not None:
-        image = _basemap_image(context, bounds, epsg, pixels=pixels)
-        if image is not None:
-            drapes.append((context.basemap_title, _pdf_image_rgba(image), extent))
-    for title, path in context.composites:
-        image = _basemap_image(replace(context, basemap=path), bounds, epsg, pixels=pixels)
-        if image is not None:
-            drapes.append((title, _pdf_image_rgba(image), extent))
-    if context.dem is not None:
-        image = _underlay_image(context, bounds, epsg, pixels=pixels)
-        if image is not None:
-            drapes.append(("DEM hillshade", _pdf_image_rgba(image), extent))
-    for title, path in context.rasters:
-        image, _vmin, _vmax = _ratio_image(path, bounds, epsg, pixels=pixels)
-        if image is not None:
-            drapes.append((title, _pdf_image_rgba(image), extent))
-    return tuple(drapes)
-
-
-def _pdf_image_rgba(image) -> np.ndarray:
-    """A rendered context image as RGBA, transparent exactly where its soft mask says no data.
-
-    The mask decides, not the colour: a bright hillshade facet or a pale composite pixel can
-    match the flat background colour and still be real data.
-    """
-
-    rgb = np.frombuffer(image.rgb, dtype=np.uint8).reshape(image.height, image.width, 3)
-    if image.alpha is None:
-        alpha = np.full((image.height, image.width), 255, dtype=np.uint8)
-    else:
-        alpha = np.frombuffer(image.alpha, dtype=np.uint8).reshape(image.height, image.width)
-    return np.dstack((rgb, alpha))
 
 
 def _grid_extent(shape: tuple[int, int], transform) -> tuple[float, float, float, float]:

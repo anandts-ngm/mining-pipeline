@@ -232,7 +232,7 @@ def test_scene_snapshots_include_external_native_and_verified_display_assets(pro
     assets = list((scene_path.parent / "Scene_Assets").glob("*.js"))
     operation = _invocation(
         work,
-        "drilling.log-scene",
+        "drilling.depth",
         {
             "inputs": {"scene_path": str(scene_path)},
         },

@@ -136,53 +136,6 @@ def test_holes_outside_the_extent_are_not_drawn(tmp_path):
         hole_support.read_drill_holes(spec, epsg=32650, bounds=bounds, terrain=_terrain)
 
 
-def test_scene_receives_the_holes_with_their_logged_classes_and_analyses(tmp_path):
-    from mining_pipeline.core.datasets.scientific_scene import ScientificScene
-    from mining_pipeline.core.drilling.interval_logs import build_scene_logs
-    from mining_pipeline.products import magnetic_scene
-    from mining_pipeline.products.drill_style import drillhole_path
-
-    _spec, support, _notes = _support(tmp_path)
-    holes = {hole["id"]: hole for hole in hole_support.scene_drillholes(support)}
-    assert holes["DH-3694-1"]["kind"] == "historical" and holes["RC01"]["kind"] == "current"
-    assert all(drillhole_path(hole) is not None for hole in holes.values())
-    classes = holes["DH-3694-1"]["logs"][0]
-    assert classes["type"] == "categorical"
-    assert [row["value"] for row in classes["intervals"]] == ["cover", "granodiorite"]
-    assert [row["value"] for row in holes["RC01"]["logs"][0]["intervals"]] == [
-        "cover",
-        "granodiorite",
-    ]
-    copper = holes["DH-3694-1"]["historical"]["assay_channels"]
-    assert [(c["label"], c["maximum"], c["records"]) for c in copper] == [
-        ("Cu | historical spectral", 0.12, 2)
-    ]
-
-    logs = build_scene_logs({"drillholes": list(holes.values())})
-    channels = {channel["key"]: channel for channel in logs["channels"]}
-    assert channels["logged_class"]["categories"] == ["cover", "granodiorite", "volcanic"]
-    assert not logs["issues"]
-
-    scene = magnetic_scene.write_scene_html(
-        tmp_path,
-        "XV_Test",
-        project_name="Test",
-        run_id="drill-test",
-        epsg=EPSG,
-        bodies=[],
-        surface_rgb=np.full((2, 2, 3), 128, dtype=np.uint8),
-        surface_extent=BOUNDS,
-        surface_elevation_m=1000.0,
-        boundary=None,
-        status="PROVISIONAL_NON_SCORING",
-        overlays=hole_support.scene_overlays(support),
-        drillholes=hole_support.scene_drillholes(support),
-    )
-    payload = ScientificScene.read(scene).payload
-    assert sorted(hole["id"] for hole in payload["drillholes"]) == sorted(holes)
-    assert payload["overlays"][0]["name"] == "Trenches"
-
-
 def test_a_hole_is_projected_onto_a_section_it_passes_near():
     line = sections.SectionLine("S1", "test", 0.0, 0.0, 1000.0, 0.0, 90.0, 1000.0, "east-west")
     vertical = {
@@ -207,7 +160,6 @@ def test_a_hole_is_projected_onto_a_section_it_passes_near():
 
 
 def test_an_ip_line_places_a_projected_hole_at_its_station_chainage():
-    import pandas as pd
 
     from mining_pipeline.products.inversion_figures import _hole_path_commands, _ip_line_geometry
 
@@ -460,35 +412,3 @@ def test_a_campaign_draws_its_drill_holes_and_without_them_is_unchanged(tmp_path
     assert any("(DH-3694-1) Tj" in page.content for page in pages)
     pages, _notes = read_figure_bundle(tmp_path / "plain" / "Test_Scientific_Figures.json")
     assert not any("DH-3694" in page.content for page in pages)
-
-
-def test_a_core_pxrf_series_is_one_channel_whichever_instrument_read_each_depth():
-    from mining_pipeline.core.drilling.hole_support import _analysis_record
-
-    series = "core pXRF on the Vanta 801119 scale"
-    analyses = pd.DataFrame(
-        {
-            "hole_id": "H1",
-            "element": "Cu",
-            "from_m": [0.0, 1.0, 2.0],
-            "to_m": [1.0, 2.0, 3.0],
-            "value": [0.01, 0.02, 0.03],
-            "unit": "%",
-            "method": [
-                "core pXRF Vanta 801119",
-                "core pXRF Bruker on the Vanta 801119 scale",
-                "fire assay",
-            ],
-            "series": [series, series, None],
-            "sample_id": ["a", "b", "c"],
-            "source": ["pxrf.csv", "pxrf.csv", "lab.csv"],
-            "flagged": False,
-        }
-    )
-    record = _analysis_record(analyses, "H1")
-    assert record is not None
-    channels = {channel["field"]: channel["records"] for channel in record["assay_channels"]}
-    assert channels == {"cu_core_pxrf_on_the_vanta_801119_scale": 2, "cu_fire_assay": 1}
-    # Each sample still names the instrument that read it.
-    methods = [sample["method"] for sample in record["samples"]]
-    assert methods[:2] == ["core pXRF Vanta 801119", "core pXRF Bruker on the Vanta 801119 scale"]

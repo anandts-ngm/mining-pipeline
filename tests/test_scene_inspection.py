@@ -11,8 +11,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mining_pipeline.products.magnetic_scene import _png_data_uri
 from mining_pipeline.products.scene_browser import render_scene_html
+from mining_pipeline.products.scene_compose import png_data_uri
 from tests.helpers.browser import browser_executable as _browser_executable
 from tests.helpers.browser import browser_result, require_browser, require_node, run_node
 from tests.helpers.scenes import _scene
@@ -396,7 +396,7 @@ def test_browser_picks_holes_and_bodies_and_respects_hidden_layers_and_drags(tmp
         {
             "name": "Observed TMI",
             "extent": [-100, -100, 100, 100],
-            "image": _png_data_uri(np.zeros((2, 2, 4), dtype="uint8")),
+            "image": png_data_uri(np.zeros((2, 2, 4), dtype="uint8")),
             "legend": {
                 "minimum": -100,
                 "maximum": 200,
