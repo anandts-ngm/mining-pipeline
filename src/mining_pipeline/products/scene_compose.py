@@ -258,7 +258,7 @@ def write_scene_html(
         ],
     }
     scene = ScientificScene.from_portable(scene).payload
-    path = Path(output_dir) / (filename or f"{prefix}_Phase11_Magnetic_3D_Scene_v01.html")
+    path = Path(output_dir) / (filename or f"{prefix}_3D_View.html")
     # Strict JSON: a bare NaN (an unclosed body's volume) makes the browser's parse throw and
     # leaves the page blank.
     from mining_pipeline.products.scene_assets import write_scene_document

@@ -234,7 +234,7 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
         ),
     )
     html = scene.read_text(encoding="utf-8")
-    assert scene.name == "XV023099_Test_Phase11_Magnetic_3D_Scene_v01.html"
+    assert scene.name == "XV023099_Test_3D_View.html"
     assert "data:image/png;base64," in html and '"bodies": [' in html
     assert "EPSG" in html and "vertical exaggeration" in html.lower()
     assert "<script src=" not in html  # self-contained: no external libraries
