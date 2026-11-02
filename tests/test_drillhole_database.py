@@ -477,6 +477,8 @@ def _database_spec(root):
                 {"name": "silica", "group": "alteration", "headers": ["SIL", "Silica (sil)"]}
             ],
             "structure_angle": ["Structure °TCA"],
+            "assemblages": [{"name": "silicified", "label": "silicified", "all_of": {"silica": 2}}],
+            "assemblage_basis": "synthetic rule",
         },
         "holes": [hole, second],
         "unlocated_holes": [
@@ -603,6 +605,11 @@ def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_recor
     ]
     angles = pd.read_csv(database / "csv" / "Log_Structures.csv")
     assert angles.angle_to_core_axis_deg.tolist() == [35.0]
+    assemblages = pd.read_csv(database / "csv" / "Log_Assemblages.csv")
+    assert assemblages[["assemblage", "present"]].values.tolist() == [
+        ["silicified", False],
+        ["silicified", True],
+    ]
     # The run states its scale, so every sheet colours one level alike.
     stated = json.loads((database / "Drillhole_Database.json").read_text("utf-8"))["log_features"]
     assert stated["levels"] == {"0": "none", "1": "weak", "2": "moderate", "3": "strong"}
@@ -741,3 +748,53 @@ def test_a_logged_feature_is_read_under_each_header_a_template_writes_and_kept_o
         with pytest.raises(ValueError, match="not one angle of 0-90"):
             angle = pd.Series([30, written, None], index=geology.index, dtype=object)
             read_log_features(geology.assign(**{"Structure °TCA": angle}), angled)
+
+
+def test_an_assemblage_is_read_only_where_the_log_writes_its_minerals():
+    from pydantic import ValidationError
+
+    from mining_pipeline.core.drilling.log_features import LogFeatureSpec, read_log_assemblages
+
+    base = {
+        "levels": {"0": "none", "1": "weak", "2": "moderate", "3": "strong"},
+        "basis": "synthetic",
+        "features": [
+            {"name": name, "group": "alteration", "headers": [name]}
+            for name in ("sericite", "pyrite", "silica")
+        ],
+        "assemblages": [
+            {
+                "name": "phyllic",
+                "label": "phyllic",
+                "all_of": {"sericite": 2},
+                "any_of": {"pyrite": 1, "silica": 2},
+            }
+        ],
+        "assemblage_basis": "synthetic rule",
+    }
+    spec = LogFeatureSpec.model_validate(base)
+    features = pd.DataFrame(
+        {
+            "hole_id": ["A"] * 6 + ["B"] * 2,
+            "from_m": [0.0, 0.0, 0.0, 5.0, 5.0, 5.0, 0.0, 0.0],
+            "to_m": [5.0, 5.0, 5.0, 9.0, 9.0, 9.0, 4.0, 4.0],
+            "feature": ["sericite", "pyrite", "silica"] * 2 + ["pyrite", "silica"],
+            "intensity": [2, 1, 0, 2, 0, 1, 3, 3],
+        }
+    )
+    found = read_log_assemblages(features, spec)
+    # Hole A: 0-5 m meets sericite with pyrite, 5-9 m has neither pyrite nor enough silica.
+    assert found[["hole_id", "from_m", "present"]].values.tolist() == [
+        ["A", 0.0, True],
+        ["A", 5.0, False],
+    ]
+    # Hole B logs no sericite, so phyllic is not read there at all.
+    assert "B" not in set(found.hole_id)
+    for broken in (
+        {"assemblage_basis": ""},
+        {"assemblages": [{"name": "x", "label": "x", "all_of": {"chlorite": 1}}]},
+        {"assemblages": [{"name": "x", "label": "x", "all_of": {"silica": 5}}]},
+        {"assemblages": [{"name": "x", "label": "x"}]},
+    ):
+        with pytest.raises(ValidationError):
+            LogFeatureSpec.model_validate(base | broken)

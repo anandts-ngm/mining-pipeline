@@ -266,7 +266,61 @@
     ],
     "structure_angle": [
       "Structure °TCA"
-    ]
+    ],
+    "assemblages": [
+      {
+        "name": "potassic",
+        "label": "potassic: K-feldspar or biotite",
+        "any_of": {
+          "k_feldspar": 2,
+          "biotite": 2
+        }
+      },
+      {
+        "name": "phyllic",
+        "label": "phyllic: sericite with pyrite or silica",
+        "all_of": {
+          "sericite": 2
+        },
+        "any_of": {
+          "pyrite": 1,
+          "silica": 2
+        }
+      },
+      {
+        "name": "propylitic",
+        "label": "propylitic: chlorite with epidote or carbonate",
+        "all_of": {
+          "chlorite": 1
+        },
+        "any_of": {
+          "epidote": 1,
+          "carbonate": 1
+        }
+      },
+      {
+        "name": "argillic",
+        "label": "argillic: clay",
+        "all_of": {
+          "clay": 2
+        }
+      },
+      {
+        "name": "silicified",
+        "label": "silicified: strong silica",
+        "all_of": {
+          "silica": 3
+        }
+      },
+      {
+        "name": "carbonate",
+        "label": "carbonate: moderate or strong carbonate",
+        "all_of": {
+          "carbonate": 2
+        }
+      }
+    ],
+    "assemblage_basis": "The alteration assemblages of porphyry and related systems (Lowell and Guilbert 1970; Sillitoe 2010), read from the logged intensities at the levels stated: an interval takes every assemblage it meets, so overprints show together. They are a reading of the logs, not a geologist's mapped alteration; in skarn, chlorite with epidote is retrograde skarn rather than a propylitic halo, and a hole whose log writes no biotite reads potassic from K-feldspar alone."
   },
   "holes": [
     {

@@ -19,7 +19,13 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-__all__ = ["LogFeature", "LogFeatureSpec", "read_log_features"]
+__all__ = [
+    "Assemblage",
+    "LogFeature",
+    "LogFeatureSpec",
+    "read_log_assemblages",
+    "read_log_features",
+]
 
 
 class _Contract(BaseModel):
@@ -35,24 +41,55 @@ class LogFeature(_Contract):
     headers: tuple[str, ...] = Field(min_length=1)
 
 
+class Assemblage(_Contract):
+    """An alteration assemblage read from logged intensities.
+
+    An interval holds it where every feature of ``all_of`` reaches its level and, where
+    ``any_of`` is given, at least one of its features reaches its own.
+    """
+
+    name: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    all_of: dict[str, int] = Field(default_factory=dict)
+    any_of: dict[str, int] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def stated(self) -> Assemblage:
+        if not self.all_of and not self.any_of:
+            raise ValueError(f"assemblage {self.name} names no feature")
+        return self
+
+
 class LogFeatureSpec(_Contract):
     """The features a database reads from its holes' geology logs.
 
     ``levels`` names each value of the intensity scale (``0`` none to ``3`` strong), with the
     ``basis`` for reading the logs on it. ``structure_angle`` lists the header texts of the
-    column that holds a structure's angle to the core axis.
+    column that holds a structure's angle to the core axis. ``assemblages`` are alteration
+    assemblages read from the features, with the ``assemblage_basis`` for their rules.
     """
 
     levels: dict[int, str] = Field(min_length=2)
     basis: str = Field(min_length=1)
     features: tuple[LogFeature, ...] = Field(min_length=1)
     structure_angle: tuple[str, ...] = ()
+    assemblages: tuple[Assemblage, ...] = ()
+    assemblage_basis: str = ""
 
     @model_validator(mode="after")
     def distinct(self) -> LogFeatureSpec:
         names = [feature.name for feature in self.features]
         if len(set(names)) != len(names):
             raise ValueError(f"a log feature is declared more than once: {names}")
+        if self.assemblages and not self.assemblage_basis.strip():
+            raise ValueError("alteration assemblages need their assemblage_basis")
+        for assemblage in self.assemblages:
+            unknown = sorted((set(assemblage.all_of) | set(assemblage.any_of)) - set(names))
+            if unknown:
+                raise ValueError(f"assemblage {assemblage.name} names undeclared {unknown}")
+            levels = {*assemblage.all_of.values(), *assemblage.any_of.values()}
+            if not levels <= set(self.levels):
+                raise ValueError(f"assemblage {assemblage.name} names a level off the scale")
         return self
 
 
@@ -151,3 +188,47 @@ def read_log_features(
         if structures
         else pd.DataFrame(columns=["hole_id", "from_m", "to_m", "angle_to_core_axis_deg"]),
     )
+
+
+def read_log_assemblages(features: pd.DataFrame, spec: LogFeatureSpec) -> pd.DataFrame:
+    """Whether each logged interval holds each declared assemblage (``present``).
+
+    An assemblage is read only in a hole whose log writes every feature of its ``all_of`` and,
+    where it has an ``any_of``, at least one of those: elsewhere a missing feature would read as
+    an absent assemblage, so the hole has no row for it. A feature the log leaves blank in one
+    interval does not reach its level there.
+    """
+
+    columns = ["hole_id", "from_m", "to_m", "assemblage", "present"]
+    rows = []
+    for hole, logged in features.groupby("hole_id", sort=False):
+        wide = logged.pivot_table(
+            index=["from_m", "to_m"], columns="feature", values="intensity", aggfunc="max"
+        )
+        written = set(wide.columns)
+        for assemblage in spec.assemblages:
+            if not set(assemblage.all_of) <= written:
+                continue
+            if assemblage.any_of and not set(assemblage.any_of) & written:
+                continue
+            present = pd.Series(True, index=wide.index)
+            for name, level in assemblage.all_of.items():
+                present &= wide[name].fillna(-1) >= level
+            if assemblage.any_of:
+                reached = pd.Series(False, index=wide.index)
+                for name, level in assemblage.any_of.items():
+                    if name in written:
+                        reached |= wide[name].fillna(-1) >= level
+                present &= reached
+            rows.append(
+                pd.DataFrame(
+                    {
+                        "hole_id": hole,
+                        "from_m": wide.index.get_level_values("from_m").astype(float),
+                        "to_m": wide.index.get_level_values("to_m").astype(float),
+                        "assemblage": assemblage.name,
+                        "present": present.to_numpy(bool),
+                    }
+                )
+            )
+    return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame(columns=columns)

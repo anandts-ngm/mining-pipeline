@@ -87,6 +87,52 @@ def aggregate_samples(pop: PopulationReadings, elements: tuple[str, ...]):
     )
 
 
+def sample_values(samples: pd.DataFrame) -> pd.DataFrame:
+    """The wide sample table (:func:`aggregate_samples`, screened) as one row per sample and
+    element it reports: ``population``, ``sample_id``, ``easting``, ``northing``, ``element``,
+    ``value_ppm`` (empty below detection), ``censored``, ``limit_ppm`` and ``anomalous``.
+
+    An element the sample has no reading of is left out, not written as below detection.
+    """
+
+    elements = [
+        column[: -len("_ppm")]
+        for column in samples.columns
+        if column.endswith("_ppm") and f"{column[: -len('_ppm')]}_raw" in samples
+    ]
+    frames = []
+    for element in elements:
+        censored = samples[f"{element}_raw"].astype("string").eq("<LOD").fillna(False).astype(bool)
+        value = pd.to_numeric(samples[f"{element}_ppm"], errors="coerce")
+        limit = pd.to_numeric(
+            samples.get(f"{element}_detection_limit_ppm", pd.Series(np.nan, samples.index)),
+            errors="coerce",
+        )
+        flag = samples.get(f"{element}_anomalous", pd.Series(False, samples.index))
+        anomalous = flag.astype("string").str.casefold().eq("true").fillna(False).astype(bool)
+        reported = (value.notna() | censored).to_numpy()
+        frames.append(
+            pd.DataFrame(
+                {
+                    "population": samples.population.astype(str),
+                    "sample_id": samples.sample_id.astype(str),
+                    "easting": samples.easting.astype(float),
+                    "northing": samples.northing.astype(float),
+                    "element": element,
+                    "value_ppm": value.where(~censored),
+                    "censored": censored,
+                    "limit_ppm": limit,
+                    "anomalous": anomalous & ~censored,
+                }
+            )[reported]
+        )
+    columns = [
+        "population", "sample_id", "easting", "northing", "element", "value_ppm", "censored",
+        "limit_ppm", "anomalous",
+    ]  # fmt: skip
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=columns)
+
+
 def screen_samples(samples, elements, population):
     rows = []
     for element in elements:

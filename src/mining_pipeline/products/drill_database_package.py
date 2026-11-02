@@ -35,6 +35,7 @@ TABLES = (
     "Geology_Intervals",
     "Log_Features",
     "Log_Structures",
+    "Log_Assemblages",
     "Geotechnical_Intervals",
     "Sampling_Intervals",
     "pXRF_Composites",
@@ -549,10 +550,13 @@ FEATURE_GROUPS = ("state", "alteration", "mineral")
 
 
 def _logged_sheet(c: _Context, hole: str):
-    """A hole's logged lithology beside every intensity its log writes and its structure angles.
+    """A hole's logged lithology beside its alteration types, every intensity its log writes and
+    its structure angles.
 
     Each feature is a column of its intervals coloured by their level on the declared scale, so
-    the sheet shows what the geologist wrote and nothing read from chemistry.
+    the sheet shows what the geologist wrote and nothing read from chemistry. An alteration type
+    is a column filled where the run reads it from those intensities, and hatched where the log
+    does not write the minerals it needs.
     """
 
     from matplotlib.patches import Patch
@@ -569,6 +573,10 @@ def _logged_sheet(c: _Context, hole: str):
     geology = _rows(c.run.table("Geology_Intervals"), hole)
     features = _rows(c.run.table("Log_Features"), hole)
     structures = _rows(c.run.table("Log_Structures"), hole)
+    assemblages = _rows(c.run.table("Log_Assemblages"), hole)
+    declared = list(((c.run.summary.get("log_features") or {}).get("assemblages")) or [])
+    if features.empty:
+        declared = []
     order = [
         name
         for group in FEATURE_GROUPS
@@ -581,7 +589,17 @@ def _logged_sheet(c: _Context, hole: str):
     )
     colours = _level_colours(c.log_top)
     names = _lithology_names(geology)
-    widths = [1.7] + ([0.42 * len(order)] if order else []) + ([0.9] if len(structures) else [])
+    panels = ["lithology"]
+    widths = [1.7]
+    if declared:
+        panels.append("assemblages")
+        widths.append(0.3 * len(declared))
+    if order:
+        panels.append("features")
+        widths.append(0.42 * len(order))
+    if len(structures):
+        panels.append("angles")
+        widths.append(0.9)
     grid = figure.add_gridspec(
         1, len(widths), width_ratios=widths, left=0.07, right=0.95, top=0.76, bottom=0.2,
         wspace=0.06,
@@ -591,8 +609,36 @@ def _logged_sheet(c: _Context, hole: str):
     legend = _lithology_column(lithology, geology, names, length)
     lithology.set_ylabel("down-hole depth (m)", fontsize=7)
     lithology.tick_params(labelsize=6)
+    if declared:
+        axes = figure.add_subplot(grid[0, panels.index("assemblages")], sharey=lithology)
+        hues = color_ramps.categorical_colours(len(declared))
+        for column, (rule, hue) in enumerate(zip(declared, hues, strict=True)):
+            rows = assemblages[assemblages.assemblage == rule["name"]]
+            if rows.empty:
+                axes.fill_between([column, column + 1], 0.0, length, facecolor="none",
+                                  edgecolor="#bbbbbb", hatch="////", lw=0)  # fmt: skip
+                continue
+            held = rows[rows.present.astype(str).str.casefold().eq("true")]
+            for start, end in zip(held.from_m, held.to_m, strict=True):
+                axes.fill_between([column, column + 1], start, end, color=hue, lw=0)
+        for boundary in range(1, len(declared)):
+            axes.axvline(boundary, color="white", lw=0.6)
+        axes.set_xlim(0, len(declared))
+        axes.set_xticks([index + 0.5 for index in range(len(declared))])
+        axes.set_xticklabels([str(rule["name"]) for rule in declared], rotation=90, ha="center",
+                             fontsize=6.5)  # fmt: skip
+        axes.xaxis.tick_top()
+        axes.tick_params(labelleft=False, labelsize=6)
+        axes.grid(axis="y", alpha=0.3, lw=0.4)
+        legend += [
+            Patch(fc=hue, ec="none", label=map_sheets.shortened(str(rule["label"]), 46))
+            for rule, hue in zip(declared, hues, strict=True)
+        ]
+        legend.append(
+            Patch(fc="none", ec="#bbbbbb", hatch="////", label="minerals not logged in this hole")
+        )
     if order:
-        matrix = figure.add_subplot(grid[0, 1], sharey=lithology)
+        matrix = figure.add_subplot(grid[0, panels.index("features")], sharey=lithology)
         for column, name in enumerate(order):
             rows = features[features.feature == name]
             for start, end, level in zip(rows.from_m, rows.to_m, rows.intensity, strict=True):
@@ -603,13 +649,13 @@ def _logged_sheet(c: _Context, hole: str):
             matrix.axvline(boundary, color="white", lw=0.6)
         matrix.set_xlim(0, len(order))
         matrix.set_xticks([index + 0.5 for index in range(len(order))])
-        matrix.set_xticklabels([name.replace("_", " ") for name in order], rotation=60,
-                               ha="right", fontsize=6.5)  # fmt: skip
+        matrix.set_xticklabels([name.replace("_", " ") for name in order], rotation=90,
+                               ha="center", fontsize=6.5)  # fmt: skip
         matrix.xaxis.tick_top()
         matrix.tick_params(labelleft=False, labelsize=6)
         matrix.grid(axis="y", alpha=0.3, lw=0.4)
     if len(structures):
-        angles = figure.add_subplot(grid[0, len(widths) - 1], sharey=lithology)
+        angles = figure.add_subplot(grid[0, panels.index("angles")], sharey=lithology)
         middle = (structures.from_m.astype(float) + structures.to_m.astype(float)) / 2
         angles.plot(structures.angle_to_core_axis_deg.astype(float), middle, "o", ms=3,
                     mfc="#222222", mec="white", mew=0.3)  # fmt: skip
@@ -624,7 +670,7 @@ def _logged_sheet(c: _Context, hole: str):
             levels.intensity.astype(int).tolist(), levels.level.astype(str).tolist(), strict=True
         )
     ]
-    figure.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.07, 0.165), ncol=5,
+    figure.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.07, 0.165), ncol=4,
                   fontsize=6, frameon=False)  # fmt: skip
     return figure
 

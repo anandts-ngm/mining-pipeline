@@ -129,7 +129,9 @@ def test_the_operations_take_their_declared_settings_and_runs():
     package = operation_spec("geochemistry.package")
     assert package.native_keys == set(PackageSpec.model_fields)
     assert set(package.run_folder_inputs) == {"pxrf_run", "assay_run"}
-    assert operation_spec("assays.process").input_keys == ("input_root",)
+    assays = operation_spec("assays.process")
+    assert assays.input_keys == ("input_root", "pxrf_run")
+    assert assays.run_folder_inputs == ("pxrf_run",)
 
 
 def test_only_control_results_a_rule_judged_are_counted():
@@ -249,3 +251,79 @@ def test_a_run_folder_outside_the_sealed_layout_is_its_own_id(tmp_path, monkeypa
     assert run_folder(Path("run"), "assays.process", "Assay_Summary.json")[1] == "run"
     with pytest.raises(ValueError, match="not a assays.process run: no Missing.json"):
         run_folder(Path("run"), "assays.process", "Missing.json")
+
+
+def test_pxrf_is_compared_with_the_laboratory_on_the_samples_both_detected():
+    from mining_pipeline.core.geochemistry.pxrf_accuracy import accuracy
+
+    lab = pd.DataFrame(
+        {
+            "sample_id": [f"NU26-{n}-SS" for n in range(1, 13)],
+            "element": "Cu",
+            "value_ppm": np.linspace(10.0, 120.0, 12),
+            "censored": False,
+        }
+    )
+    # The field reads 0.7 of the laboratory, spells one id differently and misses one sample.
+    pxrf = lab.assign(value_ppm=lab.value_ppm * 0.7)
+    pxrf.loc[0, "sample_id"] = "nu26-1-ss"
+    pxrf.loc[1, ["value_ppm", "censored"]] = [np.nan, True]
+    row = accuracy(pxrf, lab).set_index("element").loc["Cu"]
+    assert row.pairs == 11
+    assert row.pxrf_over_laboratory == pytest.approx(0.7)
+    assert row.within_window == 0.0 and row.within_window_after_factor == 1.0
+    assert row.rank_correlation == pytest.approx(1.0)
+    few = accuracy(pxrf.head(5), lab).set_index("element").loc["Cu"]
+    # Four detected pairs of the first five (one was below detection) describe no relation.
+    assert few.pairs == 4 and pd.isna(few.pxrf_over_laboratory)
+
+
+def test_an_assay_run_compares_each_population_with_the_pxrf_of_the_same_samples(tmp_path):
+    from mining_pipeline.engine.workflows.assay_process import execute
+    from mining_pipeline.products.geochemistry_package import _accuracy_rows, read_assay_run
+
+    spec_path = laboratory(tmp_path / "lab")
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec["populations"][0]["pxrf_populations"] = ["field"]
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    first = execute(spec_path, tmp_path / "first")
+    lab = pd.read_csv(tmp_path / "first" / "Assay_Observations.csv")
+    copper = lab[(lab.element == "Cu") & ~lab.censored.astype(bool)]
+    pxrf_run = tmp_path / "pxrf_run"
+    pxrf_run.mkdir()
+    pd.DataFrame(
+        {
+            "population": "field",
+            "area": "Field",
+            "sample_id": copper.sample_id,
+            "easting": copper.easting,
+            "northing": copper.northing,
+            "instrument": "Bruker",
+            "Cu_ppm": copper.value_ppm * 0.7,
+            "Cu_raw": (copper.value_ppm * 0.7).map("{:.6g}".format),
+        }
+    ).to_csv(pxrf_run / "pXRF_samples.csv", index=False)
+    assert first["populations"] == ["soil"]
+    execute(spec_path, tmp_path / "out", pxrf_run=pxrf_run)
+    table = pd.read_csv(tmp_path / "out" / "Assay_pXRF_Accuracy.csv").set_index("element")
+    assert table.loc["Cu", "pxrf_population"] == "field"
+    assert table.loc["Cu", "pxrf_over_laboratory"] == pytest.approx(0.7)
+    soil = read_assay_run(tmp_path / "out")[0]
+    assert set(soil.accuracy.element) == {"Cu"}
+    spec["populations"][0]["pxrf_populations"] = ["absent"]
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    with pytest.raises(ValueError, match="holds no population 'absent'"):
+        execute(spec_path, tmp_path / "refused", pxrf_run=pxrf_run)
+    from types import SimpleNamespace
+
+    from mining_pipeline.products.geochemistry_package import Population
+
+    # A laboratory and a pXRF population may share an id; the pXRF column names the pXRF one.
+    soil.key, soil.accuracy = "assay/field", soil.accuracy.assign(pxrf_population="field")
+    field = Population(
+        "pxrf/field", "Field (Bruker)", "pXRF", "r1", pd.DataFrame(), pd.DataFrame(),
+        pd.DataFrame(), pd.DataFrame(),
+    )  # fmt: skip
+    context = SimpleNamespace(populations=[field, soil], spec=SimpleNamespace(elements=("Cu",)))
+    rows = _accuracy_rows(context)  # ty: ignore[invalid-argument-type]
+    assert rows[1][1:5] == ("Field (Bruker)", "Cu", str(len(copper)), "0.70")

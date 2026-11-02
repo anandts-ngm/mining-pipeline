@@ -25,6 +25,7 @@
     {
       "id": "urtiin_gol",
       "name": "Urtiin Gol soil (SGS IC40A, IC40M and FAE303)",
+      "pxrf_populations": ["urtiin_gol"],
       "certificates": [
         "4. Geochemistry/4.2 Laboratory Geochemistry/01. Inputs & Submissions/03. Original Laboratory Results & Certificates/SGS/2026/UB125399/Original Result Files/UB125399.CSV",
         "4. Geochemistry/4.2 Laboratory Geochemistry/01. Inputs & Submissions/03. Original Laboratory Results & Certificates/SGS/2026/UB125400/Original Result Files/UB125400.CSV"
@@ -56,6 +57,7 @@
     {
       "id": "sant",
       "name": "Sant soil (SGS IC40A, IC40M and FAE303)",
+      "pxrf_populations": ["sant_geoexploration", "sant_geomining"],
       "certificates": [
         "4. Geochemistry/4.2 Laboratory Geochemistry/01. Inputs & Submissions/03. Original Laboratory Results & Certificates/SGS/2026/UB125476/Original Result Files/UB125476.CSV",
         "4. Geochemistry/4.2 Laboratory Geochemistry/01. Inputs & Submissions/03. Original Laboratory Results & Certificates/SGS/2026/UB125477/Original Result Files/UB125477.CSV",

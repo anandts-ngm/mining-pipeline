@@ -159,6 +159,7 @@ def write_database(
         "Geology_Intervals": database.geology,
         "Log_Features": database.log_features,
         "Log_Structures": database.log_structures,
+        "Log_Assemblages": database.log_assemblages,
         "Geotechnical_Intervals": database.geotechnical,
         "Sampling_Intervals": database.sampling,
         "Shift_Reports": database.shift_reports,
@@ -226,6 +227,7 @@ def write_database(
         ("geology_intervals", database.geology),
         ("log_features", database.log_features),
         ("log_structures", database.log_structures),
+        ("log_assemblages", database.log_assemblages),
         ("geotechnical_intervals", database.geotechnical),
         ("sampling_intervals", database.sampling),
         ("shift_report_intervals", database.shift_reports),
@@ -407,6 +409,8 @@ def _summary(database, *, project: str) -> dict[str, Any]:
         "log_features": {
             "levels": {str(level): name for level, name in sorted(database.log_levels.items())},
             "basis": database.log_levels_basis,
+            "assemblages": database.log_assemblage_rules,
+            "assemblage_basis": database.log_assemblage_basis,
         }
         if database.log_levels
         else None,

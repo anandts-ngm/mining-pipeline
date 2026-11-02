@@ -25,6 +25,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         native_path(operation),
         output,
         input_root=operation.path("input_root", optional=True),
+        pxrf_run=operation.path("pxrf_run", optional=True),
     )
 
 
@@ -44,7 +45,8 @@ OPERATION = ScientificOperation(
     id="assays.process",
     phase_id="09",
     run=_run,
-    input_keys=("input_root",),
+    input_keys=("input_root", "pxrf_run"),
+    run_folder_inputs=("pxrf_run",),
     native_spec=True,
     native_sources=_sources,
     required_outputs=("Assay_Observations.csv", "Assay_Fences.csv", "Assay_Summary.json"),

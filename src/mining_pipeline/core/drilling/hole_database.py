@@ -35,7 +35,11 @@ from mining_pipeline.core.drilling.hole_evidence import (
     recent_log,
     recent_position,
 )
-from mining_pipeline.core.drilling.log_features import LogFeatureSpec, read_log_features
+from mining_pipeline.core.drilling.log_features import (
+    LogFeatureSpec,
+    read_log_assemblages,
+    read_log_features,
+)
 from mining_pipeline.core.drilling.rock_classes import RockClasses, RockClassSpec, classify
 from mining_pipeline.core.drilling.trajectories import desurvey
 
@@ -236,9 +240,15 @@ class HoleDatabase:
     #: the logged structure angles to the core axis (``log_features.read_log_features``).
     log_features: pd.DataFrame = field(default_factory=pd.DataFrame)
     log_structures: pd.DataFrame = field(default_factory=pd.DataFrame)
+    #: Whether each logged interval holds each declared alteration assemblage
+    #: (``log_features.read_log_assemblages``).
+    log_assemblages: pd.DataFrame = field(default_factory=pd.DataFrame)
     #: The declared scale of the logged intensities, level to name, and its basis.
     log_levels: dict[int, str] = field(default_factory=dict)
     log_levels_basis: str = ""
+    #: The declared assemblages (name, label and rules) and the basis for their rules.
+    log_assemblage_rules: list[dict] = field(default_factory=list)
+    log_assemblage_basis: str = ""
 
 
 def read_database(
@@ -405,8 +415,17 @@ def read_database(
         log_sources=log_sources,
         log_features=features,
         log_structures=structures,
+        log_assemblages=read_log_assemblages(features, plan.log_features)
+        if plan.log_features is not None and plan.log_features.assemblages and len(features)
+        else pd.DataFrame(),
         log_levels=dict(plan.log_features.levels) if plan.log_features is not None else {},
         log_levels_basis=plan.log_features.basis if plan.log_features is not None else "",
+        log_assemblage_rules=[item.model_dump() for item in plan.log_features.assemblages]
+        if plan.log_features is not None
+        else [],
+        log_assemblage_basis=plan.log_features.assemblage_basis
+        if plan.log_features is not None
+        else "",
     )
 
 

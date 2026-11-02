@@ -20,16 +20,32 @@ __all__ = ["TABLES", "execute"]
 TABLES = ("Samples", "QC_Controls", "QC_Batches", "QC_Materials", "QC_Duplicates", "Set_Aside")
 
 
-def execute(spec_path: Path, output: Path, *, input_root: Path | None = None) -> dict[str, Any]:
+def execute(
+    spec_path: Path,
+    output: Path,
+    *,
+    input_root: Path | None = None,
+    pxrf_run: Path | None = None,
+) -> dict[str, Any]:
+    """Write every population of the assay specification at ``spec_path`` into ``output``.
+
+    Given a finished ``pxrf.process`` run (its scientific folder), each population is also
+    compared with the pXRF populations it names as reading the same samples
+    (``Assay_pXRF_Accuracy.csv``).
+    """
+
     from mining_pipeline.core.geochemistry.assay_populations import (
         element_fences,
         load_assay_spec,
         read_assay_population,
         screen_results,
     )
+    from mining_pipeline.core.geochemistry.pxrf_accuracy import accuracy as pxrf_accuracy
     from mining_pipeline.strict_json import dump_json, finite_or_none
 
     spec = load_assay_spec(Path(spec_path), input_root=input_root)
+    field = _pxrf_values(Path(pxrf_run)) if pxrf_run is not None else None
+    accuracy: list[pd.DataFrame] = []
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     observations, fences, facts = [], [], {}
@@ -45,6 +61,19 @@ def execute(spec_path: Path, output: Path, *, input_root: Path | None = None) ->
         fences.append(fence)
         for name in TABLES:
             tables[name].append(data.tables[name].assign(population=population.id))
+        for pxrf_population in population.pxrf_populations:
+            if field is None:
+                break
+            readings = field[field.population == pxrf_population]
+            if readings.empty:
+                raise ValueError(
+                    f"{population.id}: the pXRF run holds no population {pxrf_population!r}"
+                )
+            accuracy.append(
+                pxrf_accuracy(readings, data.observations).assign(
+                    population=population.id, pxrf_population=pxrf_population
+                )
+            )
         facts[population.id] = data.facts | {
             "fences": [
                 {
@@ -60,6 +89,8 @@ def execute(spec_path: Path, output: Path, *, input_root: Path | None = None) ->
         }
     _write(output / "Assay_Observations.csv", observations)
     _write(output / "Assay_Fences.csv", fences)
+    if field is not None:
+        _write(output / "Assay_pXRF_Accuracy.csv", accuracy)
     for name, frames in tables.items():
         _write(output / f"Assay_{name}.csv", frames)
     summary = {
@@ -83,3 +114,13 @@ def _write(path: Path, frames: list[pd.DataFrame]) -> None:
     if "population" in table:
         table = table[["population", *(c for c in table.columns if c != "population")]]
     table.to_csv(path, index=False)
+
+
+def _pxrf_values(folder: Path) -> pd.DataFrame:
+    """The field readings of a finished ``pxrf.process`` run, one row per sample and element."""
+
+    from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import sample_values
+    from mining_pipeline.products.sheet_package import run_folder
+
+    folder, _ = run_folder(folder, "pxrf.process", "pXRF_samples.csv")
+    return sample_values(pd.read_csv(folder / "pXRF_samples.csv", low_memory=False))

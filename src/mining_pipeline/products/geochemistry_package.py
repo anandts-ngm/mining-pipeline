@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -76,6 +76,9 @@ class Population:
     fences: pd.DataFrame
     controls: pd.DataFrame
     duplicates: pd.DataFrame
+    #: The laboratory population against the pXRF populations of the same samples, one row per
+    #: pXRF population and element (``Assay_pXRF_Accuracy.csv``); empty for a pXRF population.
+    accuracy: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     @property
     def samples(self) -> pd.DataFrame:
@@ -107,43 +110,16 @@ def _flag(series: pd.Series) -> pd.Series:
 def read_pxrf_run(folder: Path) -> list[Population]:
     """The populations of a ``pxrf.process`` run's scientific folder."""
 
+    from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import sample_values
+
     folder, run_id = sheet_package.run_folder(folder, "pxrf.process", "pXRF_samples.csv")
     samples = _csv(folder / "pXRF_samples.csv")
+    values = sample_values(samples)
     thresholds = _csv(folder / "pXRF_thresholds.csv")
     crm, blanks = _csv(folder / "pXRF_crm.csv"), _csv(folder / "pXRF_blanks.csv")
     duplicates = _csv(folder / "pXRF_duplicates.csv")
-    elements = [column[:-4] for column in samples.columns if column.endswith("_ppm")]
-    elements = [element for element in elements if f"{element}_raw" in samples]
     populations = []
     for population, group in samples.groupby("population", sort=False):
-        rows = []
-        for element in elements:
-            censored = group[f"{element}_raw"].astype("string").eq("<LOD").fillna(False)
-            value = pd.to_numeric(group[f"{element}_ppm"], errors="coerce")
-            reported = value.notna() | censored
-            limit = pd.to_numeric(
-                group.get(f"{element}_detection_limit_ppm", pd.Series(np.nan, group.index)),
-                errors="coerce",
-            )
-            anomalous = (
-                _flag(group[f"{element}_anomalous"])
-                if f"{element}_anomalous" in group
-                else pd.Series(False, group.index)
-            )
-            rows.append(
-                pd.DataFrame(
-                    {
-                        "sample_id": group.sample_id.astype(str),
-                        "easting": group.easting.astype(float),
-                        "northing": group.northing.astype(float),
-                        "element": element,
-                        "value_ppm": value.where(~censored),
-                        "censored": censored.astype(bool),
-                        "limit_ppm": limit,
-                        "anomalous": anomalous.astype(bool) & ~censored,
-                    }
-                )[reported.to_numpy()]
-            )
         instruments = sorted(
             {
                 part.strip()
@@ -166,7 +142,9 @@ def read_pxrf_run(folder: Path) -> list[Population]:
                 name=str(group.area.iloc[0]),
                 method=f"pXRF ({', '.join(instruments) or 'instrument unrecorded'})",
                 run_id=run_id,
-                values=pd.concat(rows, ignore_index=True),
+                values=values[values.population == population]
+                .drop(columns="population")
+                .reset_index(drop=True),
                 fences=_fences(thresholds[thresholds.population == population])
                 if len(thresholds)
                 else _fences(pd.DataFrame()),
@@ -188,6 +166,7 @@ def read_assay_run(folder: Path) -> list[Population]:
     fences = _csv(folder / "Assay_Fences.csv")
     controls = _csv(folder / "Assay_QC_Controls.csv")
     duplicates = _csv(folder / "Assay_QC_Duplicates.csv")
+    accuracy = _csv(folder / "Assay_pXRF_Accuracy.csv")
     populations = []
     for population, facts in summary.get("populations", {}).items():
         rows = observations[observations.population == population]
@@ -223,6 +202,9 @@ def read_assay_run(folder: Path) -> list[Population]:
                     if len(duplicates)
                     else duplicates
                 ),
+                accuracy=accuracy[accuracy.population == population].reset_index(drop=True)
+                if len(accuracy)
+                else pd.DataFrame(),
             )
         )
     return populations
@@ -320,6 +302,8 @@ def write_package(
         ("Summary", lambda: _summary_sheet(context)),
         ("Plan", lambda: _plan_sheet(context)),
     ]
+    if any(len(population.accuracy) for population in context.populations):
+        makers.append(("pXRF_vs_Laboratory", lambda: _accuracy_sheet(context)))
     for population in context.populations:
         stem = sheet_package.safe_name(population.key.replace("/", "_"), "Population")
         elements = context.elements(population)
@@ -475,6 +459,78 @@ def _summary_sheet(c: _Context):
         "judge nothing and are not counted.",
     ]
     map_sheets.wrapped(figure, notes, x=0.04, y=bottom - 0.03, width=210, bottom=0.06, size=7.2)
+    return figure
+
+
+# ---- pXRF against the laboratory -------------------------------------------------------------
+def _number(value) -> float:
+    number = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+    return float(number) if pd.notna(number) else float("nan")
+
+
+def _accuracy_rows(c: _Context) -> list[tuple[str, ...]]:
+    from mining_pipeline.core.geochemistry.pxrf_accuracy import WINDOW
+
+    # A pXRF population and a laboratory one may share an id (both "urtiin_gol"), so the names
+    # are looked up among the pXRF populations alone.
+    names = {
+        population.key.split("/", 1)[1]: population.name
+        for population in c.populations
+        if population.key.startswith("pxrf/")
+    }
+    order = {element: index for index, element in enumerate(c.spec.elements)}
+    rows: list[tuple[str, ...]] = [
+        ("Laboratory population", "pXRF population", "Element", "Pairs", "pXRF / lab",
+         f"Within {WINDOW:.0%}", "After one factor", "Rank agreement")
+    ]  # fmt: skip
+    for population in c.populations:
+        if population.accuracy.empty:
+            continue
+        for pxrf_population, block in population.accuracy.groupby("pxrf_population", sort=False):
+            block = block[block.element.isin(order)]
+            block = block.sort_values("element", key=lambda column: column.map(order))
+            for row in block.to_dict("records"):
+                ratio, rank = (
+                    _number(row.get("pxrf_over_laboratory")),
+                    _number(row.get("rank_correlation")),
+                )
+                within = _number(row.get("within_window"))
+                after = _number(row.get("within_window_after_factor"))
+                rows.append(
+                    (
+                        population.name,
+                        names.get(str(pxrf_population), str(pxrf_population)),
+                        str(row["element"]),
+                        str(int(row["pairs"])),
+                        map_sheets.MISSING if np.isnan(ratio) else f"{ratio:.2f}",
+                        map_sheets.MISSING if np.isnan(within) else f"{within:.0%}",
+                        map_sheets.MISSING if np.isnan(after) else f"{after:.0%}",
+                        map_sheets.MISSING if np.isnan(rank) else f"{rank:.2f}",
+                    )
+                )
+    return rows
+
+
+def _accuracy_sheet(c: _Context):
+    """Each laboratory population against the pXRF populations that read the same samples."""
+
+    from mining_pipeline.core.geochemistry.pxrf_accuracy import WINDOW
+
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, c.spec.project, "pXRF against the laboratory: the same samples")
+    widths = (0.24, 0.2, 0.07, 0.06, 0.08, 0.09, 0.1, 0.1)
+    bottom = map_sheets.table(figure, _accuracy_rows(c), x=0.04, y=0.86, widths=widths, size=6.4)
+    notes = [
+        "Pairs are samples that both the field pXRF and the laboratory detected; a result below "
+        "detection on either side carries no value to compare. pXRF / lab is the median ratio of "
+        "the pXRF reading to the laboratory result.",
+        f"Within {WINDOW:.0%}: the share of pairs whose pXRF reading lies within {WINDOW:.0%} of "
+        "the laboratory result, the window US EPA Method 6200 sets for pXRF calibration checks. "
+        "After one factor: the same share once the median ratio is divided out, what a single "
+        "correction factor per population could achieve. Rank agreement is the Spearman "
+        "correlation: whether the pXRF orders the samples as the laboratory does.",
+    ]
+    map_sheets.wrapped(figure, notes, x=0.04, y=bottom - 0.02, width=215, bottom=0.06, size=6.8)
     return figure
 
 
