@@ -463,11 +463,16 @@ def test_a_magnetics_package_binds_its_run_and_refuses_unread_settings(project, 
     (run / "SYN_Phase11_Magnetic_Merged_residual_tmi_v01.tif").write_bytes(b"merged grid")
     boundary = work / "licence.gpkg"
     boundary.write_bytes(b"licence")
+    governance = work / "governance"
+    governance.mkdir()
+    (governance / "File_Inventory.csv").write_text("current_path,source_tree\n")
     settings = {
         "project": "P",
         "epsg": 32649,
         "boundary": boundary.name,
         "detail_areas": [{"name": "Block", "path": "missing.gpkg"}],
+        "archive_root": str(work),
+        "provenance": [{"folder": governance.name, "root": str(work)}],
     }
     assert set(settings) <= set(PackageSpec.model_fields)
     native = work / "magnetics_package.json"
@@ -476,9 +481,10 @@ def test_a_magnetics_package_binds_its_run_and_refuses_unread_settings(project, 
 
     def execute(spec, magnetics_run, output):
         calls.update(spec=spec, magnetics_run=magnetics_run)
-        (output / "package").mkdir(parents=True, exist_ok=True)
-        (output / "package" / "P_Magnetics_Package.pdf").write_bytes(b"pdf")
-        (output / "package" / "P_Magnetics_Package_Facts.json").write_text("{}")
+        package = output / "package"
+        package.mkdir(parents=True, exist_ok=True)
+        for name in (".pdf", "_Facts.json", ".gpkg", ".qgz", "_Sources.csv", "_Index.json"):
+            (package / f"P_Magnetics_Package{name}").write_bytes(b"written")
         return {"pdf_pages": 1}
 
     monkeypatch.setattr(magnetics_package, "execute", execute)
@@ -486,6 +492,8 @@ def test_a_magnetics_package_binds_its_run_and_refuses_unread_settings(project, 
     operation = _invocation(work, "magnetics.package", document, cfg, register)
     bound = {item.path.resolve() for item in operation.input_candidates()}
     assert {(run / "SYN_Phase11_Magnetic_Merged_residual_tmi_v01.tif").resolve(), boundary} <= bound
+    # The governance records the Sources read are bound with the run.
+    assert (governance / "File_Inventory.csv").resolve() in bound
     ctx = _context(cfg, register, operation)
     operation.run(ctx)
     assert calls == {"spec": native.resolve(), "magnetics_run": run}

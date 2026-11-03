@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import pyogrio
 import pytest
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, Point, box
@@ -230,6 +233,8 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
         "Flown_residual_tmi",
         # Euler depths exist on the flown block only.
         "Flown_Euler",
+        "Methods",
+        "Sources",
     ]
     areas = {item["name"]: item for item in facts["detail_areas"]}
     assert (areas["Walked"]["block_id"], areas["Flown"]["block_id"]) == ("GROUND-B01", "MAG-B01")
@@ -246,7 +251,7 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
     assert pages["Licence_tilt_derivative"]["color_scale"]["minimum"] == -90.0
 
     folder = tmp_path / "out" / "package"
-    assert len(PdfReader(folder / facts["pdf"]).pages) == len(facts["pages"]) == 7
+    assert len(PdfReader(folder / facts["pdf"]).pages) == len(facts["pages"]) == 9
     width, height = map_sheets.SHEET_SIZE_IN
     for page in facts["pages"]:
         with Image.open(folder / page["file"]) as image:
@@ -257,9 +262,142 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
     written = json.loads(
         (folder / "Synthetic_Magnetics_Package_Facts.json").read_text(encoding="utf-8")
     )
-    assert written["run_id"] == "syn-mag-r1" and written["pdf_pages"] == 7
+    assert written["run_id"] == "syn-mag-r1" and written["pdf_pages"] == 9
+    # The closing sheets record no grid of their own.
+    assert {"Methods", "Sources"} <= {
+        page["sheet"] for page in facts["pages"] if "grid" not in page
+    }
+    assert pages["Walked_residual_tmi"]["raster"] == "rasters/Walked_residual_tmi.tif"
     # Reading the run, its GeoPackages included, changes no byte of it and adds no file.
     assert _snapshot(run) == before
+
+
+def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
+    import pandas as pd
+    import rasterio
+
+    from mining_pipeline.core.datasets.package_lineage import RunRecord, SourceFile
+    from mining_pipeline.products.qgis_project import read_qgz_layers
+
+    run = _run(tmp_path / "run")
+    facts = write_package(
+        run,
+        tmp_path / "out",
+        _spec(detail_quantities=("residual_tmi",)),
+        boundary=_licence(),
+        details=[
+            ("Walked", box(X0 + 50, Y1 - 450, X0 + 300, Y1 - 150)),
+            ("Flown", box(X0 + 500, Y1 - 450, X0 + 760, Y1 - 150)),
+        ],
+        provenance=(
+            [RunRecord("syn-mag-r1", "magnetics.process", "2026-11-01T00:00:00", "", str(run))],
+            [SourceFile("C:/raw/flight.csv", "ab" * 32, 10, "native_source", "syn-mag-r1")],
+        ),
+    )
+    folder = tmp_path / "out" / "package"
+    stem = "Synthetic_Magnetics_Package"
+    index = json.loads((folder / f"{stem}_Index.json").read_text(encoding="utf-8"))
+    roles = {item["file"]: item["role"] for item in index["outputs"]}
+    assert index["package"] == "magnetics"
+    assert roles[f"{stem}.pdf"] == "report" and roles[f"{stem}_Facts.json"] == "facts"
+    assert roles[f"{stem}.gpkg"] == "layers" and roles[f"{stem}.qgz"] == "project"
+    assert roles[f"{stem}_Sources.csv"] == "sources"
+    rasters = {
+        "rasters/Coverage_readings_per_hectare.tif",
+        "rasters/Licence_residual_tmi.tif",
+        "rasters/Licence_tilt_derivative.tif",
+        "rasters/Walked_residual_tmi.tif",
+        "rasters/Flown_residual_tmi.tif",
+    }
+    assert {file for file, role in roles.items() if role == "raster"} == rasters
+    tables = {file for file, role in roles.items() if role == "table"}
+    assert tables == {
+        f"tables/{name}.csv"
+        for name in (
+            "survey_blocks",
+            "detail_areas",
+            "anomaly_picks_in_areas",
+            "euler_depths_near_picks",
+        )
+    }
+
+    gpkg = folder / f"{stem}.gpkg"
+    columns = {
+        "licence": set(),
+        "detail_areas": {"area", "block_id", "area_covered", "anomaly_picks"},
+        "coverage_outlines": {"block_id", "survey"},
+        "survey_coverage": {"block_id", "survey", "line_count", "line_spacing_m"},
+        "survey_lines": {"line_id", "block_id", "survey"},
+        "anomaly_picks": {"anomaly_id", "rank", "polarity", "residual_tmi_nt", "detail_area"},
+        "euler_Flown": {"depth_below_ground_m", "structural_index"},
+    }
+    assert {name for name, _ in pyogrio.list_layers(gpkg)} == {*columns, "layer_styles"}
+    # Each table carries the style its sheets draw it in.
+    styles = pyogrio.read_dataframe(gpkg, layer="layer_styles")
+    assert set(styles.f_table_name) == set(columns)
+    for name, wanted in columns.items():
+        assert wanted <= set(gpd.read_file(gpkg, layer=name).columns), name
+    picks = gpd.read_file(gpkg, layer="anomaly_picks").set_index("anomaly_id")
+    assert picks.loc["AN-001", "detail_area"] == "Flown"
+    assert picks.loc["GN-001", "detail_area"] == "Walked"
+    # Every Euler solution of the flown frame, as its sheet colours them.
+    assert len(gpd.read_file(gpkg, layer="euler_Flown")) == 3
+    areas = pd.read_csv(folder / "tables" / "detail_areas.csv").set_index("area")
+    assert (
+        areas.loc["Flown", "block_id"] == "MAG-B01" and areas.loc["Flown", "euler_solutions"] == 3
+    )
+    blocks = pd.read_csv(folder / "tables" / "survey_blocks.csv").set_index("block_id")
+    assert blocks.loc["MAG-B01", "crossovers"] == 10 and blocks.loc["GROUND-B01", "survey"] == (
+        "walking"
+    )
+
+    # A raster holds what its sheet coloured: the merged cells the run marked as interpolated
+    # and a detail area's cells outside its block are no data.
+    with rasterio.open(folder / "rasters" / "Licence_residual_tmi.tif") as dataset:
+        merged = dataset.read(1, masked=True)
+        assert merged.mask[:10, :10].all() and not merged.mask[20:, 20:].any()
+        assert dataset.tags()["source_grid"] == "SYN_Phase11_Magnetic_Merged_residual_tmi_v01.tif"
+    with rasterio.open(folder / "rasters" / "Walked_residual_tmi.tif") as dataset:
+        walked = dataset.read(1, masked=True)
+        # The walking block reaches 400 m east of the grid's west edge, where the window starts.
+        inside = int(400 // CELL)
+        assert dataset.transform.c == X0
+        assert not walked.mask[:, :inside].any() and walked.mask[:, inside:].all()
+
+    qgz = folder / f"{stem}.qgz"
+    entries = read_qgz_layers(qgz)
+    # Every path in the project is relative to it.
+    assert not any(Path(item["datasource"].split("|")[0]).is_absolute() for item in entries)
+    assert list(dict.fromkeys(item["group"] for item in entries)) == [
+        "Outlines",
+        "Anomaly picks",
+        "Coverage",
+        "Walked",
+        "Flown",
+        "Licence field",
+    ]
+    by_source = {item["datasource"]: item for item in entries}
+    assert {f"rasters/{Path(name).name}" for name in rasters} <= set(by_source)
+    assert by_source["rasters/Licence_residual_tmi.tif"]["group"] == "Licence field"
+    # Each grid opens on the colour scale its sheet drew it with.
+    pages = {page["sheet"]: page for page in facts["pages"]}
+    with zipfile.ZipFile(qgz) as archive:
+        document = ET.fromstring(archive.read(f"{stem}.qgs"))
+    for layer in document.iter("maplayer"):
+        source = layer.findtext("datasource") or ""
+        if source.startswith("rasters/Licence_"):
+            renderer = layer.find("pipe/rasterrenderer")
+            assert renderer is not None
+            scale = pages[Path(source).stem]["color_scale"]
+            assert float(renderer.get("classificationMin", "nan")) == pytest.approx(
+                scale["minimum"], abs=1e-5
+            )
+            assert float(renderer.get("classificationMax", "nan")) == pytest.approx(
+                scale["maximum"], abs=1e-5
+            )
+    sources = pd.read_csv(folder / f"{stem}_Sources.csv")
+    assert sources.read_by_run.tolist() == ["syn-mag-r1"]
+    assert [page["sheet"] for page in facts["pages"]][-2:] == ["Methods", "Sources"]
 
 
 def test_a_quantity_the_run_did_not_make_is_refused(tmp_path):

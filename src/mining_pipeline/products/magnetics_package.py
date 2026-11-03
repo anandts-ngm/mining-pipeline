@@ -5,9 +5,13 @@ The sheets draw what a sealed ``magnetics.process`` run wrote, with the shared c
 it is now rather than as it was when the run drew its own sheets: a summary of the survey from
 the run's records; the survey coverage and the reading density; every grid of the licence-wide
 field; and, for each declared detail area, the grids of the survey block covering most of it,
-with the run's anomaly picks and Euler solutions there. Grids are coloured and laid out by
-``products.magnetic_grids``, the renderer of the run's own sheets. Nothing here computes a
-scientific quantity: the stretches, counts and medians describe what is drawn.
+with the run's anomaly picks and Euler solutions there, closing with the Methods and Sources
+sheets every package ends with. Grids are coloured and laid out by ``products.magnetic_grids``,
+the renderer of the run's own sheets. Beside the sheets lie the package's standard outputs
+(``products.magnetics_package_layers``): every vector the sheets draw in a GeoPackage, every grid
+as its sheet draws it, the tables behind the sheets, a QGIS project of them, the sources list and
+the index. Nothing here computes a scientific quantity: the stretches, counts and medians
+describe what is drawn.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
@@ -32,8 +37,11 @@ from mining_pipeline.products import (
     magnetic_grids,
     magnetic_maps,
     map_sheets,
+    package_outputs,
     sheet_package,
 )
+from mining_pipeline.products import magnetics_package_layers as layers
+from mining_pipeline.products.magnetics_package_layers import AREA_COLOUR, LINE_COLOUR
 
 __all__ = [
     "DEFAULT_DETAIL_QUANTITIES",
@@ -56,8 +64,6 @@ DEFAULT_DETAIL_QUANTITIES = (
     "analytic_signal",
     "horizontal_gradient",
 )
-AREA_COLOUR = "#1d5c3a"
-LINE_COLOUR = "#3a3a3a"
 #: Marker of each Euler structural index on the detail areas' Euler sheets.
 EULER_MARKERS = {0.0: "D", 1.0: "o", 2.0: "s", 3.0: "^"}
 #: Readings are counted in cells of this size on the coverage sheet: one hectare.
@@ -79,7 +85,9 @@ class PackageSpec(BaseModel):
     ``quantities`` are the licence-wide sheets (every grid of the field when not given) and
     ``detail_quantities`` the sheets of each detail area (:data:`DEFAULT_DETAIL_QUANTITIES`, those
     the run made, when not given); a quantity named here that the run did not make is refused.
-    ``detail_margin_m`` is the ground drawn around each detail area.
+    ``detail_margin_m`` is the ground drawn around each detail area. ``archive_root`` is the root
+    the package's Sources give archive paths from, and ``provenance`` the governance folders that
+    say where on Drive each file came from (as ``sheet_package.PresentationSpec`` has them).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -92,6 +100,8 @@ class PackageSpec(BaseModel):
     quantities: tuple[str, ...] | None = None
     detail_quantities: tuple[str, ...] | None = None
     detail_margin_m: float = Field(default=300.0, ge=0.0)
+    archive_root: str | None = None
+    provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -258,9 +268,14 @@ class _Context:
     details: list[_Detail]
     terrain: Path | None
     created: str
+    #: The package folder, where each grid sheet writes the grid it draws.
+    folder: Path
     shade: sheet_package.FrameShade = field(init=False)
     solutions: dict[tuple[float, ...], Any] = field(default_factory=dict)
     records: list[dict[str, Any]] = field(default_factory=list)
+    grids: list[layers.Grid] = field(default_factory=list)
+    #: Each Euler sheet's area, the solutions it draws and their depth colour scale.
+    euler: list[tuple[_Detail, Any, color_ramps.ColorScale]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.shade = sheet_package.FrameShade(self.terrain, self.epsg)
@@ -282,11 +297,14 @@ def write_package(
     boundary,
     details: Sequence[tuple[str, Any]] = (),
     terrain: Path | None = None,
+    provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
 ) -> dict[str, Any]:
-    """Draw the run in ``run_folder`` into ``output/package``.
+    """Draw the run in ``run_folder`` into ``output/package`` with the package's standard outputs.
 
     ``boundary`` is the licence as a GeoDataFrame and ``details`` the named areas to draw closer
-    (name, geometry), both in ``spec.epsg``. Returns the package's facts, also written beside it.
+    (name, geometry), both in ``spec.epsg``. ``provenance`` is the package's lineage, its run
+    records and source files (``package_layers.package_lineage``). Returns the package's facts,
+    also written beside it.
     """
 
     run = read_run(Path(run_folder), spec.epsg)
@@ -296,6 +314,8 @@ def write_package(
     available = sorted(run.grids[scope], key=magnetic_grids.order_key)
     quantities = _requested(spec.quantities, available, f"the {scope} field")
     west, south, east, north = boundary.total_bounds
+    folder = Path(output) / FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
     context = _Context(
         run=run,
         spec=spec,
@@ -306,38 +326,49 @@ def write_package(
         details=[_detail(run, spec, name, geometry) for name, geometry in details],
         terrain=terrain,
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
+        folder=folder,
     )
     makers: list[tuple[str, Callable[[], Any]]] = [
         ("Summary", lambda: _summary_sheet(context)),
         ("Coverage", lambda: _coverage_sheet(context)),
     ]
+    # A grid sheet writes the grid it draws as a raster named after the sheet.
     makers += [
-        (f"Licence_{name}", lambda name=name: _field_sheet(context, name)) for name in quantities
+        (f"Licence_{name}", lambda n=name, s=f"Licence_{name}": _field_sheet(context, n, s))
+        for name in quantities
     ]
     for detail in context.details:
         if detail.scope is None:
             continue
+        area = sheet_package.safe_name(detail.name, "Area")
         makers += [
             (
-                f"{sheet_package.safe_name(detail.name, 'Area')}_{name}",
-                lambda d=detail, n=name: _detail_sheet(context, d, n),
+                f"{area}_{name}",
+                lambda d=detail, n=name, s=f"{area}_{name}": _detail_sheet(context, d, n, s),
             )
             for name in detail.quantities
         ]
         # The run solves Euler depths on the flown blocks' grids only; a walking block's picks
         # are drawn on its grid sheets and listed on the summary.
         if len(_euler_in(context, detail.frame)):
-            makers.append(
-                (
-                    f"{sheet_package.safe_name(detail.name, 'Area')}_Euler",
-                    lambda d=detail: _euler_sheet(context, d),
-                )
-            )
+            makers.append((f"{area}_Euler", lambda d=detail: _euler_sheet(context, d)))
 
-    folder = Path(output) / FOLDER
-    folder.mkdir(parents=True, exist_ok=True)
     stem = sheet_package.safe_name(spec.project, "Area")
-    pdf_path = folder / f"{stem}_Magnetics_Package.pdf"
+    package_stem = f"{stem}_Magnetics_Package"
+    pdf_path = folder / f"{package_stem}.pdf"
+    lineage_runs, lineage_files = provenance
+    makers += [
+        (sheet.name, sheet.draw)
+        for sheet in package_outputs.provenance_sheets(
+            spec.project,
+            statements=_methods(context),
+            runs=lineage_runs,
+            files=lineage_files,
+            epsg=spec.epsg,
+            terrain=terrain,
+            sources_name=f"{package_stem}_Sources.csv",
+        )
+    ]
 
     def fresh(make: Callable[[], Any]) -> Callable[[], Any]:
         """A sheet records what it drew into the context; each starts from an empty record."""
@@ -360,12 +391,93 @@ def write_package(
         describe=lambda sheet: _page_record(context),
     )
     facts = _facts(context, pdf_path.name, pages)
-    facts_path = folder / f"{stem}_Magnetics_Package_Facts.json"
+    facts_path = folder / f"{package_stem}_Facts.json"
     atomic_bytes(
         facts_path,
         (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
+    _write_outputs(context, package_stem, lineage_files)
+    package_outputs.write_index(folder, package_stem, project=spec.project, package="magnetics")
     return facts
+
+
+def _methods(c: _Context) -> tuple[str, ...]:
+    """What the package draws and how, for its Methods sheet."""
+
+    relief = (
+        f" Grids are drawn at {100 * magnetic_grids.RELIEF_GRID_ALPHA:.0f} % opacity over the "
+        "hillshade of the terrain, lit from 315 degrees at 45 degrees."
+        if c.terrain is not None
+        else ""
+    )
+    return (
+        "The sheets draw one sealed magnetics.process run: its grids, survey lines, block "
+        "coverage, anomaly picks and Euler solutions, each value as the run wrote it.",
+        "Licence sheets: each grid of the merged field (the airborne, else the walking, field of "
+        "a run without one) on the colour standard's palette for its quantity, over the stretch "
+        "its colour bar states; the cells the run marked as interpolated beyond its stated "
+        "distance from a reading are drawn blank, as on the run's own sheets." + relief,
+        "Detail areas: each area is drawn from the survey block whose coverage holds the largest "
+        "share of it, with that block's cells in the frame, the anomaly picks in the frame and, "
+        "on a flown block, the Euler solutions coloured by depth below ground.",
+        "Coverage: each block's coverage and survey lines, beside the readings per hectare in "
+        f"{DENSITY_CELL_M:.0f} m cells, summed from the run's 10 m reading-count grids.",
+        "GeoPackage: every vector the sheets draw, in the style the sheets draw it. Rasters: "
+        "every grid as its sheet draws it. Tables: the survey blocks, the detail areas, the "
+        "anomaly picks inside them and the Euler depths near each pick. The QGIS project draws "
+        "each grid on the colour scale of its sheet.",
+    )
+
+
+def _write_outputs(c: _Context, stem: str, files) -> None:
+    """The GeoPackage, tables, sources list and QGIS project beside the sheets
+    (``magnetics_package_layers``); the grids were written as their sheets were drawn."""
+
+    import geopandas as gpd
+
+    areas = _areas(c)
+    drawn: dict[Any, list[str]] = {}
+    for detail in c.details:
+        if detail.scope is not None:
+            for index in _picks_in(c, detail.frame).index:
+                drawn.setdefault(index, []).append(detail.name)
+    picks = _empty() if c.run.picks is None else c.run.picks[c.run.picks.index.isin(list(drawn))]
+    picks = picks.assign(detail_area=["; ".join(drawn[index]) for index in picks.index])
+    near = [
+        euler_module.depths_near_picks(solutions, _picks_in(c, detail.frame)).assign(
+            detail_area=detail.name
+        )
+        for detail, solutions, _ in c.euler
+    ]
+    vectors = layers.layers(
+        epsg=c.epsg,
+        boundary=c.boundary,
+        areas=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            areas, geometry=[detail.geometry for detail in c.details], crs=f"EPSG:{c.epsg}"
+        ),
+        coverage=c.run.coverage,
+        lines=c.run.lines,
+        picks=picks,
+        euler=[(detail.name, solutions, scale) for detail, solutions, scale in c.euler],
+    )
+    tables = [
+        package_outputs.Table("survey_blocks", _blocks(c)),
+        package_outputs.Table("detail_areas", areas),
+        package_outputs.Table("anomaly_picks_in_areas", _area_picks(c)),
+        package_outputs.Table(
+            "euler_depths_near_picks",
+            pd.concat(near, ignore_index=True) if near else pd.DataFrame(),
+        ),
+    ]
+    title = f"{c.project}: magnetics"
+    package_outputs.write_outputs(
+        c.folder, stem, title=title, epsg=c.epsg, layers=vectors, tables=tables, files=files
+    )
+    layers.write_project(
+        c.folder, stem, title=title, epsg=c.epsg, frame=c.frame, vectors=vectors, grids=c.grids,
+        groups=[layers.OUTLINES, layers.PICKS, layers.COVERAGE,
+                *(detail.name for detail in c.details), layers.LICENCE],
+    )  # fmt: skip
 
 
 def _requested(names, available: Sequence[str], where: str) -> tuple[str, ...]:
@@ -412,18 +524,18 @@ def _detail(run: MagneticRun, spec: PackageSpec, name: str, geometry) -> _Detail
 
 
 # ---- grid sheets ---------------------------------------------------------------------------------
-def _field_sheet(c: _Context, name: str):
+def _field_sheet(c: _Context, name: str, sheet: str):
     import rasterio
 
     scope = c.licence_scope
     path = c.run.grids[scope][name]
     with rasterio.open(path) as dataset:
         values = dataset.read(1, masked=True).filled(np.nan).astype(float)
-        bounds, transform, tags = dataset.bounds, dataset.transform, dataset.tags()
+        transform, tags, crs = dataset.transform, dataset.tags(), dataset.crs
     blank = _inferred(c.run, values.shape, transform) if scope == "merged" else None
     if blank is not None:
         values[blank] = np.nan
-    extent = (bounds.left, bounds.right, bounds.bottom, bounds.top)
+    extent = _extent(transform, values.shape)
     colour_scale = magnetic_grids.scale(name, values)
     product = grid_product(name)
     label = (
@@ -455,14 +567,19 @@ def _field_sheet(c: _Context, name: str):
         legend=_area_handles(c),
     )
     _draw_areas(axes, c.details, labels=True)
-    c.records.append(_grid_record(scope, None, name, path, colour_scale))
+    raster = _keep_grid(
+        c, sheet, name, path, values, (transform, crs, tags), colour_scale, layers.LICENCE,
+        visible=name == c.quantities[0],
+    )  # fmt: skip
+    c.records.append(_grid_record(scope, None, name, path, colour_scale) | {"raster": raster})
     return figure
 
 
-def _detail_sheet(c: _Context, detail: _Detail, name: str):
+def _detail_sheet(c: _Context, detail: _Detail, name: str, sheet: str):
     scope = str(detail.scope)
     path = c.run.grids[scope][name]
-    values, extent, tags = _block_values(path, detail.block, detail.frame)
+    values, transform, tags, crs = _block_values(path, detail.block, detail.frame)
+    extent = _extent(transform, values.shape)
     colour_scale = magnetic_grids.scale(name, values)
     picks = _picks_in(c, detail.frame)
     notes = [
@@ -491,14 +608,47 @@ def _detail_sheet(c: _Context, detail: _Detail, name: str):
     )
     _draw_areas(axes, [detail], labels=False)
     _draw_picks(axes, picks)
-    c.records.append(_grid_record(scope, detail, name, path, colour_scale))
+    raster = _keep_grid(
+        c, sheet, name, path, values, (transform, crs, tags), colour_scale, detail.name
+    )
+    c.records.append(_grid_record(scope, detail, name, path, colour_scale) | {"raster": raster})
     return figure
+
+
+def _keep_grid(c: _Context, sheet: str, name: str, path: Path, values, where, colour_scale,
+               group: str, *, visible: bool = False) -> str:  # fmt: skip
+    """Write the cells a sheet draws of grid ``name`` (the run's ``path``) as the package's
+    raster named after the sheet; ``where`` is their transform, CRS and the run grid's tags.
+    Returns the raster's path in the package."""
+
+    transform, crs, tags = where
+    product = grid_product(name)
+    grid = layers.write_grid(
+        c.folder, sheet, values, transform, crs, scale=colour_scale,
+        title=f"{product.title} ({product.unit})", group=group, unit=product.unit,
+        tags={**tags, "source_grid": path.name, "source_run_id": c.run.run_id,
+              "package_sheet": sheet},
+        visible=visible,
+    )  # fmt: skip
+    c.grids.append(grid)
+    return grid.file
+
+
+def _extent(transform, shape) -> tuple[float, float, float, float]:
+    """The (left, right, bottom, top) of ``shape`` cells on a north-up ``transform``."""
+
+    return (
+        transform.c,
+        transform.c + transform.a * shape[1],
+        transform.f + transform.e * shape[0],
+        transform.f,
+    )
 
 
 def _block_values(path: Path, block, frame):
     """The block's cells of grid ``path`` inside ``frame``, top row first, the cells outside the
-    block blank, with their extent and the grid's tags. The block overlaps the frame, because it
-    covers part of the detail area the frame is drawn around."""
+    block blank, with their transform, the grid's tags and its CRS. The block overlaps the frame,
+    because it covers part of the detail area the frame is drawn around."""
 
     import rasterio
     from rasterio.features import geometry_mask
@@ -512,16 +662,10 @@ def _block_values(path: Path, block, frame):
         left, right = max(0, min(columns)), min(dataset.width, max(columns) + 1)
         window = Window.from_slices((top, bottom), (left, right))
         values = dataset.read(1, window=window, masked=True).filled(np.nan).astype(float)
-        transform, tags = dataset.window_transform(window), dataset.tags()
+        transform, tags, crs = dataset.window_transform(window), dataset.tags(), dataset.crs
     inside = geometry_mask([block], out_shape=values.shape, transform=transform, invert=True)
     values[~inside] = np.nan
-    extent = (
-        transform.c,
-        transform.c + transform.a * values.shape[1],
-        transform.f + transform.e * values.shape[0],
-        transform.f,
-    )
-    return values, extent, tags
+    return values, transform, tags, crs
 
 
 def _inferred(run: MagneticRun, shape, transform) -> np.ndarray | None:
@@ -692,42 +836,91 @@ def _summary_notes(c: _Context) -> list[str]:
     return notes
 
 
-def _block_rows(c: _Context) -> list[tuple[str, ...]]:
-    rows: list[tuple[str, ...]] = [
-        ("Block", "Survey", "Lines", "Spacing m", "Area ha", "Crossovers", "RMS before nT",
-         "RMS after nT", "Lines tied"),
-    ]  # fmt: skip
+def _blocks(c: _Context) -> pd.DataFrame:
+    """The survey blocks table: each block's survey, lines, spacing and area, and where ties
+    levelled it, its crossovers, their RMS misfit before and after and the lines tied."""
+
     levels = {row.get("block_id"): row for row in _json_list(c.run.metrics.get("level_blocks"))}
+    rows = []
     for scope in ("airborne", "ground"):
         frame = c.run.coverage.get(scope)
         if frame is None:
             continue
         for row in frame.sort_values("block_id").to_dict("records"):
             level = levels.get(row["block_id"], {})
-            crossovers = level.get("crossovers")
+            tied = bool(level.get("crossovers"))
             rows.append(
-                (
-                    str(row["block_id"]),
-                    "UAV" if scope == "airborne" else "walking",
-                    _int(row.get("line_count")),
-                    _number(row.get("line_spacing_m"), 0),
-                    _number(row["geometry"].area / 1e4, 0),
-                    _int(crossovers) if crossovers else "",
-                    _number(level.get("rms_before_nt"), 2) if crossovers else "",
-                    _number(level.get("rms_after_nt"), 2) if crossovers else "",
-                    f"{level.get('tied_lines', 0)} of {level.get('lines', 0)}"
-                    if crossovers
-                    else "",
-                )
+                {
+                    "block_id": str(row["block_id"]),
+                    "survey": layers.SURVEYS[scope],
+                    "line_count": row.get("line_count"),
+                    "line_spacing_m": row.get("line_spacing_m"),
+                    "area_ha": row["geometry"].area / 1e4,
+                    "crossovers": level.get("crossovers") if tied else None,
+                    "rms_before_nt": level.get("rms_before_nt") if tied else None,
+                    "rms_after_nt": level.get("rms_after_nt") if tied else None,
+                    "tied_lines": level.get("tied_lines", 0) if tied else None,
+                    "lines": level.get("lines", 0) if tied else None,
+                }
             )
+    return pd.DataFrame(rows)
+
+
+def _block_rows(c: _Context) -> list[tuple[str, ...]]:
+    rows: list[tuple[str, ...]] = [
+        ("Block", "Survey", "Lines", "Spacing m", "Area ha", "Crossovers", "RMS before nT",
+         "RMS after nT", "Lines tied"),
+    ]  # fmt: skip
+    for row in _blocks(c).to_dict("records"):
+        tied = pd.notna(row["crossovers"])
+        rows.append(
+            (
+                row["block_id"],
+                row["survey"],
+                _int(row["line_count"]),
+                _number(row["line_spacing_m"], 0),
+                _number(row["area_ha"], 0),
+                _int(row["crossovers"]) if tied else "",
+                _number(row["rms_before_nt"], 2) if tied else "",
+                _number(row["rms_after_nt"], 2) if tied else "",
+                f"{_int(row['tied_lines'])} of {_int(row['lines'])}" if tied else "",
+            )
+        )
     return rows
+
+
+def _areas(c: _Context) -> pd.DataFrame:
+    """The detail areas table: the block that draws each area, the share of it covered, and the
+    anomaly picks and Euler solutions inside it."""
+
+    rows = []
+    for detail in c.details:
+        reached = detail.scope is not None
+        rows.append(
+            {
+                "area": detail.name,
+                "survey": layers.SURVEYS.get(str(detail.scope), ""),
+                "block_id": detail.block_id or "",
+                "area_covered": detail.share if reached else None,
+                "anomaly_picks": len(_inside(_picks_in(c, detail.frame), detail.geometry))
+                if reached
+                else None,
+                "euler_solutions": len(_inside(_euler_in(c, detail.frame), detail.geometry))
+                if reached
+                else None,
+            }
+        )
+    return pd.DataFrame(
+        rows,
+        columns=["area", "survey", "block_id", "area_covered", "anomaly_picks", "euler_solutions"],
+    )
 
 
 def _area_rows(c: _Context) -> list[tuple[str, ...]]:
     rows: list[tuple[str, ...]] = [
         ("Area", "Grid drawn", "Area covered", "Picks", "Euler solutions")
     ]
-    for detail in c.details:
+    for detail, row in zip(c.details, _areas(c).to_dict("records"), strict=True):
         if detail.scope is None:
             rows.append((detail.name, "no survey block reaches it", "", "", ""))
             continue
@@ -735,15 +928,16 @@ def _area_rows(c: _Context) -> list[tuple[str, ...]]:
             (
                 detail.name,
                 detail.label,
-                _percent(detail.share),
-                str(len(_inside(_picks_in(c, detail.frame), detail.geometry))),
-                f"{len(_inside(_euler_in(c, detail.frame), detail.geometry)):,}",
+                _percent(row["area_covered"]),
+                _int(row["anomaly_picks"]),
+                _int(row["euler_solutions"]),
             )
         )
     return rows
 
 
 def _coverage_sheet(c: _Context):
+    from affine import Affine
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
 
@@ -791,9 +985,20 @@ def _coverage_sheet(c: _Context):
             figure, colour_scale, (0.56, 0.135, 0.36, 0.018),
             title="Readings per hectare (100 m cell), UAV and walking added", horizontal=True,
         )  # fmt: skip
+        grid = layers.write_grid(
+            c.folder, "Coverage_readings_per_hectare", density,
+            Affine(DENSITY_CELL_M, 0.0, extent[0], 0.0, -DENSITY_CELL_M, extent[3]),
+            f"EPSG:{c.epsg}", scale=colour_scale, title="Readings per hectare (100 m cell)",
+            group=layers.COVERAGE, unit="readings per hectare",
+            tags={"quantity": "Readings per hectare", "units": "readings per hectare",
+                  "definition": "the run's 10 m reading-count grids summed in 100 m cells, UAV "
+                  "and walking added", "source_run_id": c.run.run_id, "package_sheet": "Coverage"},
+        )  # fmt: skip
+        c.grids.append(grid)
         c.records.append(
-            {"product": "reading_count", "scope": "survey", "color_scale": _scale(colour_scale)}
-        )
+            {"product": "reading_count", "scope": "survey", "color_scale": _scale(colour_scale),
+             "raster": grid.file}
+        )  # fmt: skip
     _draw_areas(right, c.details, labels=False)
     map_sheets.north_arrow(figure, x=0.965, y=0.78, height=0.06)
     notes = [
@@ -913,6 +1118,7 @@ def _euler_sheet(c: _Context, detail: _Detail):
             "color_scale": _scale(colour_scale),
         }
     )
+    c.euler.append((detail, solutions, colour_scale))
     _draw_areas(axes, [detail], labels=False)
     _draw_picks(axes, picks)
     handles += [
@@ -987,15 +1193,24 @@ def _pick_table(figure, detail: _Detail, picks, solutions) -> None:
 _LISTED_PICKS = 12
 
 
+def _area_picks(c: _Context) -> pd.DataFrame:
+    """The anomaly picks inside the detail areas, each with its area, strongest rank first."""
+
+    rows = [
+        {"detail_area": detail.name, **row}
+        for detail in c.details
+        for row in pd.DataFrame(
+            _inside(_picks_in(c, detail.frame), detail.geometry).drop(columns="geometry")
+        ).to_dict("records")
+    ]
+    rows.sort(key=lambda row: as_float(row.get("rank")))
+    return pd.DataFrame(rows)
+
+
 def _pick_rows(c: _Context) -> list[tuple[str, ...]]:
     """The anomaly picks inside the detail areas, strongest rank first."""
 
-    rows = [
-        (detail.name, row)
-        for detail in c.details
-        for row in _inside(_picks_in(c, detail.frame), detail.geometry).to_dict("records")
-    ]
-    rows.sort(key=lambda item: as_float(item[1].get("rank")))
+    rows = [(row["detail_area"], row) for row in _area_picks(c).to_dict("records")]
     table: list[tuple[str, ...]] = [
         ("Area", "Pick", "Rank", "Strength", "Polarity", "Residual nT", "AS nT/m")
     ]

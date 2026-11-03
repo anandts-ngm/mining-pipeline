@@ -49,8 +49,17 @@ OPERATION = ScientificOperation(
             "quantities",
             "detail_quantities",
             "detail_margin_m",
+            "archive_root",
+            "provenance",
         }
     ),
     native_sources=_sources,
-    required_outputs=("package/*_Magnetics_Package.pdf", "package/*_Magnetics_Package_Facts.json"),
+    required_outputs=(
+        "package/*_Magnetics_Package.pdf",
+        "package/*_Magnetics_Package_Facts.json",
+        "package/*_Magnetics_Package.gpkg",
+        "package/*_Magnetics_Package.qgz",
+        "package/*_Magnetics_Package_Sources.csv",
+        "package/*_Magnetics_Package_Index.json",
+    ),
 )

@@ -27,5 +27,9 @@
     "tilt_derivative",
     "pseudo_gravity"
   ],
-  "detail_margin_m": 300
+  "detail_margin_m": 300,
+  "archive_root": "C:/MINING_PIPELINE_INPUTS",
+  "provenance": [
+    {"folder": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/0. Data Governance & Control", "root": "C:/MINING_PIPELINE_INPUTS/nergui_undur"}
+  ]
 }

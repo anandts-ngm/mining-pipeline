@@ -20,13 +20,16 @@ def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any
     """Draw the run in ``magnetics_run`` (its scientific folder) into ``output/package``."""
 
     from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
+    from mining_pipeline.engine.workflows.package_layers import package_lineage
     from mining_pipeline.products.magnetics_package import PackageSpec, write_package
 
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
     spec = PackageSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
+    run = Path(magnetics_run).resolve()
+    own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
     facts = write_package(
-        Path(magnetics_run).resolve(),
+        run,
         Path(output),
         spec,
         boundary=read_layer_in(beside(spec.boundary, base), None, spec.epsg),
@@ -38,6 +41,7 @@ def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any
             for item in spec.detail_areas
         ],
         terrain=beside(spec.terrain, base) if spec.terrain else None,
+        provenance=package_lineage(spec, base, [run], own),
     )
     return {
         "run": facts["run_id"],
@@ -54,8 +58,11 @@ def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """The files the specification names: the boundary, the terrain and the detail areas."""
+    """The files the specification names: the boundary, the terrain, the detail areas and the
+    governance records its Sources read (``package_layers.source_paths``)."""
 
-    found = [beside(spec[key], base) for key in ("boundary", "terrain") if spec.get(key)]
+    from mining_pipeline.engine.workflows import package_layers
+
+    found = package_layers.source_paths(spec, base)
     found += [beside(item["path"], base) for item in spec.get("detail_areas", [])]
     return [path for path in dict.fromkeys(found) if path.exists()]
