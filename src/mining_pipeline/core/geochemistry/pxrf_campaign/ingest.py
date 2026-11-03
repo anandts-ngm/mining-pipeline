@@ -51,7 +51,11 @@ def campaign_source_paths(spec: CampaignSpec, population_ids) -> list[Path]:
 
 
 def read_table(path: Path, source: TableSource) -> pd.DataFrame:
-    """The declared table at ``path``, its declared columns renamed to their keys."""
+    """The declared table at ``path``, its declared columns renamed to their keys.
+
+    One column may fill several keys: a register whose field id is also the id the laboratory
+    reported names that column for both. Each key then gets its own copy of the column.
+    """
 
     frame = (
         pd.read_csv(path, header=source.header, encoding="utf-8-sig")
@@ -61,7 +65,14 @@ def read_table(path: Path, source: TableSource) -> pd.DataFrame:
     missing = set(source.columns.values()) - set(frame.columns)
     if missing:
         raise ValueError(f"{path.name}: missing configured columns {sorted(missing)}")
-    return frame.rename(columns={v: k for k, v in source.columns.items()})
+    keys: dict[str, list[str]] = {}
+    for key, column in source.columns.items():
+        keys.setdefault(column, []).append(key)
+    renamed = frame.rename(columns={column: named[0] for column, named in keys.items()})
+    for named in keys.values():
+        for key in named[1:]:
+            renamed[key] = renamed[named[0]]
+    return renamed
 
 
 def table(spec: CampaignSpec, source: TableSource) -> pd.DataFrame:

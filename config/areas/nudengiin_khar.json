@@ -1,0 +1,34 @@
+{
+  "schema_version": "3.0.0",
+  "project": {
+    "name": "Nudengiin Khar",
+    "project_code": "XV-022904",
+    "license_code": "L22904",
+    "slug": "nudengiin_khar",
+    "data_prefix_code": "XV022904"
+  },
+  "crs": {
+    "target_epsg": 32647,
+    "target_name": "WGS 84 / UTM Zone 47N",
+    "source_geographic_epsg": 4326
+  },
+  "paths": {
+    "raw_root": "data/00_Raw_Files_Archive",
+    "output_root": "outputs",
+    "runs_root": "runs",
+    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition"
+  },
+  "input_register": {
+    "path": "config/nudengiin_khar_register.csv"
+  },
+  "boundary": {
+    "input_no": 1
+  },
+  "evidence_groups": [
+    {
+      "group_no": 1,
+      "name": "01_Boundary",
+      "count": 1
+    }
+  ]
+}

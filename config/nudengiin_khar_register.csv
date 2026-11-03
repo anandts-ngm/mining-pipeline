@@ -1,0 +1,2 @@
+no,evidence_group,filename,file_type,primary_phase,methodology_action,is_sidecar,parent_file,processing_role,relative_path,processing_profile_id
+1,01_Boundary,NK_XV022904_LicenseBoundary.gpkg,vector,01,Import licence boundary; validate CRS; reproject to target.,false,,,1. Geospatial Framework & Historical Data/1.3 License & Project Boundary/NK_XV022904_LicenseBoundary.gpkg,

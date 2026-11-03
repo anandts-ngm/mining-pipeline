@@ -176,6 +176,26 @@ def test_both_dialects_are_readable(tmp_path):
         pxrf.read_pxrf(other)
 
 
+def test_a_processed_log_exported_as_csv_reads_as_its_workbook(tmp_path):
+    workbook = _write_processed(
+        tmp_path / "log.xlsx", cu=[10, 0, 20], qa_type=["Primary", "Blank", "Field duplicate"]
+    )
+    exported = tmp_path / "log.csv"
+    exported.write_text(pd.read_excel(workbook).to_csv(index=False), encoding="utf-8-sig")
+
+    expected, actual = pxrf.read_pxrf(workbook), pxrf.read_pxrf(exported)
+
+    assert actual.readings.sample_code.tolist() == expected.readings.sample_code.tolist()
+    assert actual.readings.control_kind.tolist() == ["field", "blank", "field_duplicate"]
+    columns = ["element", "concentration_ppm", "censored", "reported_unit"]
+    pd.testing.assert_frame_equal(actual.results[columns], expected.results[columns])
+    # A CSV in none of the three dialects is refused with the instrument-backup reader's reason.
+    other = tmp_path / "other.csv"
+    other.write_text("Target,Note\nA,b\n", encoding="utf-8")
+    with pytest.raises(pxrf.PXRFError, match="File #"):
+        pxrf.read_pxrf(other)
+
+
 def test_processed_readings_are_found_behind_a_summary_sheet(tmp_path):
     path = tmp_path / "classified.xlsx"
     readings = pd.DataFrame(

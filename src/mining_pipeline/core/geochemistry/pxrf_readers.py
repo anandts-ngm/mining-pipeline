@@ -1113,7 +1113,17 @@ def _read_pxrf(
         try:
             return read_vanta_export(path, projected_epsg=projected_epsg)
         except PXRFError:
+            pass
+        try:
             return read_instrument_backup_csv(path, projected_epsg=projected_epsg)
+        except PXRFError as backup:
+            # A processed log exported from a spreadsheet as CSV keeps the screening dialect
+            # (``<El>_ppm`` and ``QA_Type``). A CSV in none of the three dialects is refused
+            # with the backup reader's message, which says what an instrument export lacks.
+            try:
+                return read_screening_workbook(path, projected_epsg=projected_epsg)
+            except PXRFError:
+                raise backup from None
     try:
         return read_vanta_export(path, projected_epsg=projected_epsg)
     except PXRFError:

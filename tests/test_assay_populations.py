@@ -63,6 +63,21 @@ def test_a_result_below_detection_stays_censored_and_controls_never_become_stati
     assert (replicate.original_ppm, replicate.duplicate_ppm) == pytest.approx((0.003, 0.004))
 
 
+def test_one_register_column_can_name_both_the_laboratory_and_the_sample_id(tmp_path):
+    # A register whose field id is the id the laboratory reported names that column twice.
+    path = laboratory(tmp_path)
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    columns = spec["populations"][0]["sample_register"]["columns"]
+    columns["sample_id"] = columns["laboratory_id"]
+    path.write_text(json.dumps(spec), encoding="utf-8")
+
+    data = _read(path)
+
+    assert set(data.observations.sample_id) == {f"S{n}-SS" for n in range(1, STATIONS + 1)}
+    assert set(data.observations.laboratory_id) == set(data.observations.sample_id)
+    assert data.facts["kinds"]["field"] == 60
+
+
 def test_a_failing_control_sets_its_batch_aside_for_that_element_only(tmp_path):
     data = _read(laboratory(tmp_path, crm_copper="1200"))
     batches = data.tables["QC_Batches"].set_index(["job", "element"]).status

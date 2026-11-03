@@ -78,6 +78,41 @@ def test_the_nergui_undur_soil_assays_read_each_area_from_its_own_certificates()
     assert set(urtiin.accepted_failures) == set(sant.accepted_failures) == {"Mo"}
 
 
+def test_the_nudengiin_khar_soil_assays_leave_the_pit_contract_jobs_out():
+    spec = AssaySpec.model_validate(load_json(CONFIG / "assays" / "nudengiin_khar.json"))
+    jobs = {
+        population.id: {path.stem.rsplit("_", 1)[-1] for path in population.certificates}
+        for population in spec.populations
+    }
+    assert jobs["soil_2025"] == {
+        *(f"UB11592{n}" for n in range(5, 10)),
+        "UB115919",
+        "UB115920",
+        "UB115921",
+        "UB116495",
+    }
+    # UB117922 and UB117988 are pit intervals of the pit contract, filed beside the soil jobs.
+    assert not {"UB117922", "UB117988"} & set().union(*jobs.values())
+    assert jobs["soil_2026"] == {"UB124199", "UB124200"}
+
+
+def test_the_nudengiin_khar_soil_logs_keep_rock_chips_and_rejected_readings_out():
+    spec = CampaignSpec.model_validate(load_json(CONFIG / "pxrf" / "nudengiin_khar.json"))
+    soil = {population.id: population for population in spec.populations}["soil"]
+    assert len(soil.sources) == 14
+    declared = {sample for source in soil.sources for sample in source.unselected_readings}
+    assert {name for name in declared if name.casefold().endswith("rc")} == {
+        "Nk26-016rc",
+        "Nk26-027rc",
+        "Nk26-80-1rc",
+        "Nk26-85-1rc",
+        "Nk26-107-1rc",
+        "Nk26-107-2rc",
+        "Nk26-113-1rc",
+    }
+    assert "Nk26-009ss" in declared
+
+
 @pytest.mark.parametrize("path", CAMPAIGNS, ids=[path.stem for path in CAMPAIGNS])
 def test_each_calibration_split_off_a_sheet_is_judged_as_its_own_instrument(path):
     # CRM bias is measured and applied per instrument label, so two calibrations of one sheet
