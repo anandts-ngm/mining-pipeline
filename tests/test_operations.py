@@ -419,7 +419,7 @@ def test_an_ip_package_binds_every_run_it_draws_and_refuses_unread_settings(proj
 
 
 def test_mineral_systems_bind_their_runs_and_refuse_unread_settings(project, monkeypatch):
-    from mining_pipeline.engine.workflows import mineral_systems
+    from mining_pipeline.engine.workflows import mineral_systems, package_layers
 
     cfg, register, work = project
     satellite = work / "satellite-run"
@@ -435,13 +435,15 @@ def test_mineral_systems_bind_their_runs_and_refuse_unread_settings(project, mon
                 "library": "l.json",
                 "terrain": "dem.tif",
                 "detail_areas": [{"name": "Block", "path": "block.gpkg"}],
+                "archive_root": "inputs",
+                "provenance": [{"folder": "inputs/governance", "root": "inputs"}],
             }
         )
     )
     calls = {}
 
-    def execute(spec, output, *, satellite_run, geology_run):
-        calls.update(satellite_run=satellite_run, geology_run=geology_run)
+    def execute(spec, output, *, satellite_run, geology_run, lineage):
+        calls.update(satellite_run=satellite_run, geology_run=geology_run, lineage=lineage)
         output.mkdir(parents=True, exist_ok=True)
         (output / "Mineral_Systems.json").write_text("{}")
         return {"systems": {}}
@@ -454,7 +456,12 @@ def test_mineral_systems_bind_their_runs_and_refuse_unread_settings(project, mon
         item.path.resolve() for item in operation.input_candidates()
     }
     operation.run(_context(cfg, register, operation))
-    assert calls == {"satellite_run": satellite, "geology_run": None}
+    # The package's Sources follow the runs the mapping read.
+    assert calls == {
+        "satellite_run": satellite,
+        "geology_run": None,
+        "lineage": package_layers.package_lineage,
+    }
     native.write_text(json.dumps({"project": "P", "epsg": 32649, "score": 1}))
     with pytest.raises(ValueError, match="no consumer reads"):
         _invocation(work, "interpretation.mineral-systems", document, cfg, register)

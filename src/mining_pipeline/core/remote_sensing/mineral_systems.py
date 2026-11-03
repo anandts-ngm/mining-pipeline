@@ -102,21 +102,14 @@ class Structure(Contract):
     description: str = Field(min_length=1)
 
 
-class DetailArea(Contract):
-    """A named area the package draws closer, such as a drill area."""
-
-    name: str = Field(min_length=1)
-    path: str
-    layer: str | None = None
-
-
 class SilicaTrend(Contract):
     minimum_length_m: float = Field(default=300.0, gt=0)
     minimum_elongation: float = Field(default=3.0, gt=1)
 
 
 class MineralSystemsSpec(Contract):
-    """The native specification of ``interpretation.mineral-systems``."""
+    """The mapping's settings in the native specification of ``interpretation.mineral-systems``;
+    the settings its package alone reads are ``products.mineral_systems.PackageSpec``'s."""
 
     project: str = Field(min_length=1)
     epsg: int
@@ -130,10 +123,6 @@ class MineralSystemsSpec(Contract):
     minimum_valid_pixels: int = Field(default=100, ge=1)
     structures: list[Structure] = Field(default_factory=list)
     silica_trend: SilicaTrend = Field(default_factory=SilicaTrend)
-    #: The package's sheets only: the terrain whose hillshade lies under the maps, and the areas
-    #: drawn closer. Neither enters the mapping.
-    terrain: str | None = None
-    detail_areas: list[DetailArea] = Field(default_factory=list)
 
 
 def load_library(path: Path) -> Library:
@@ -878,6 +867,7 @@ def map_mineral_systems(
         },
         "indicators": indicators,
         "indicators_not_found": missing,
+        "silica_trend": spec.silica_trend.model_dump(),
         "silica_trends": 0 if trends is None else len(trends),
         "assemblage_zones": [
             {

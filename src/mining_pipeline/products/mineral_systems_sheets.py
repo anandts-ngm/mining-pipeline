@@ -1,15 +1,19 @@
 """The mineral-system package: A4 map sheets of a mineral-system mapping, one PNG per sheet and
-one PDF of them all.
+one PDF of them all, with the package's standard outputs beside them.
 
 The sheets draw what ``core.remote_sensing.mineral_systems`` wrote: the deposit-type ranking of
 the area's zones, one map per system with its groups anomalous and its candidate areas, the
 silica anomalies and their trends beside the mapped structures, the mineral-group maps, a closer
-view of every declared detail area and the table of every ranked zone. Maps lie on the hillshade
-of the terrain when one is given. Nothing here computes a scientific quantity.
+view of every declared detail area and the table of every ranked zone, closing with the Methods
+and Sources sheets every package ends with. Maps lie on the hillshade of the terrain when one is
+given. Beside the sheets lie the GeoPackage, class rasters, tables and QGIS project of
+``products.mineral_systems``, the sources list and the index. Nothing here computes a scientific
+quantity.
 """
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -19,25 +23,32 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.products import map_sheets, sheet_package
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.products import (
+    color_ramps,
+    map_sheets,
+    mineral_systems,
+    package_outputs,
+    sheet_package,
+)
 from mining_pipeline.products.mineral_systems import (
+    CANDIDATE_COLOUR,
+    DETAIL_COLOUR,
     GROUP_CLASSES,
     GROUP_COLOURS,
+    STRUCTURE_STYLES,
     SUPPORT_COLOURS,
     SYSTEM_COLOURS,
+    TREND_COLOUR,
     UNOBSERVED,
+    ZONE_OPACITY,
     class_rgba,
     system_classes,
 )
 
-__all__ = ["FOLDER", "write_sheets"]
+__all__ = ["FOLDER", "write_package"]
 
 FOLDER = "package"
-CANDIDATE_COLOUR = "#1f2a5a"
-TREND_COLOUR = "#5e1a3a"
-DETAIL_COLOUR = "#1d5c3a"
-#: Mapped structure layers take these colours and dash patterns in the order they are declared.
-STRUCTURE_STYLES = (("#222222", None), ("#1f5aa6", None), ("#6b3fa0", (4, 2)), ("#7a5c00", (2, 2)))
 _MAP = (0.05, 0.09, 0.52, 0.80)
 _ZONE_ROWS = 50
 
@@ -69,7 +80,7 @@ class _Context:
         return self.summary["grid"]["resolution_m"] ** 2 / 10000.0
 
 
-def write_sheets(
+def write_package(
     summary: dict[str, Any],
     output: Path,
     *,
@@ -77,22 +88,89 @@ def write_sheets(
     terrain: Path | None = None,
     structures: Sequence[tuple[str, Sequence]] = (),
     details: Sequence[tuple[str, Any]] = (),
+    provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
 ) -> dict[str, Any]:
-    """Draw the sheets of the mapping in ``output`` into ``output/package``.
+    """Draw the sheets of the mapping in ``output`` into ``output/package`` with the package's
+    standard outputs.
 
     ``area`` is the mapped area in the run's CRS; ``structures`` are the mapped line layers
     (description, geometries) and ``details`` the named areas to draw closer (name, geometry),
-    both in the run's CRS. Returns the PDF's name and the PNG of every page.
+    both in the run's CRS. ``provenance`` is the package's lineage, its run records and source
+    files (``package_layers.package_lineage``). Returns the package's facts, also written beside
+    it.
     """
 
+    output = Path(output)
+    folder = output / FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    context = _context(summary, output, area, terrain, structures, details)
+    stem = sheet_package.safe_name(summary["project"], "Area")
+    package_stem = f"{stem}_Mineral_Systems"
+    lineage_runs, lineage_files = provenance
+    sheets = [sheet_package.Sheet(name, make) for name, make in _makers(context)]
+    sheets += package_outputs.provenance_sheets(
+        context.project, statements=_methods(summary), runs=lineage_runs, files=lineage_files,
+        epsg=context.epsg, terrain=terrain, sources_name=f"{package_stem}_Sources.csv",
+    )  # fmt: skip
+    pdf_path = folder / f"{package_stem}.pdf"
+    title = f"{context.project}: mineral systems"
+    pages = sheet_package.write_sheets(
+        sheets,
+        folder,
+        pdf_path,
+        file_name=sheet_package.numbered(stem),
+        title=title,
+        footer=lambda file: (
+            f"Mineral systems | EPSG:{context.epsg} | colour standard "
+            f"{color_ramps.STYLE_VERSION} | generated {context.created} | {file}"
+        ),
+    )
+    rasters = mineral_systems.write_rasters(
+        output, summary["rasters"], folder / "rasters", context.inside
+    )
+    vectors = mineral_systems.layers(
+        summary, context.layers, area=area, structures=structures, details=details
+    )
+    package_outputs.write_outputs(
+        folder, package_stem, title=title, epsg=context.epsg, layers=vectors,
+        tables=mineral_systems.tables(summary, context.layers, details=details),
+        files=lineage_files,
+    )  # fmt: skip
+    project = mineral_systems.write_project(
+        folder, package_stem, title=title, summary=summary, vectors=vectors, rasters=rasters,
+        extent=area.total_bounds,
+    )  # fmt: skip
+    facts = {
+        "folder": FOLDER,
+        "pdf": pdf_path.name,
+        "pdf_pages": len(pages),
+        "pages": [page["file"] for page in pages],
+        "project": project.name,
+        "runs": [run.run_id for run in lineage_runs],
+        "systems": {
+            name: {"label": item["label"], "candidates": item["candidates"]}
+            for name, item in summary["systems"].items()
+        },
+        "rasters": [record["file"] for record in rasters],
+        "colour_standard": color_ramps.STYLE_VERSION,
+        "created": context.created,
+    }
+    atomic_bytes(
+        folder / f"{package_stem}_Facts.json",
+        (json.dumps(facts, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+    )
+    package_outputs.write_index(
+        folder, package_stem, project=context.project, package="mineral systems"
+    )
+    return facts
+
+
+def _context(summary, output: Path, area, terrain, structures, details) -> _Context:
     import geopandas as gpd
     import pyogrio
     import rasterio
     from rasterio.features import geometry_mask
 
-    output = Path(output)
-    folder = output / FOLDER
-    folder.mkdir(parents=True, exist_ok=True)
     package = output / summary["package"]
     names = {str(name) for name, _ in pyogrio.list_layers(package)}
     layers = {name: gpd.read_file(package, layer=name) for name in names if name != "layer_styles"}
@@ -106,7 +184,7 @@ def write_sheets(
             invert=True,
         )
     west, south, east, north = area.total_bounds
-    context = _Context(
+    return _Context(
         summary=summary,
         epsg=int(summary["epsg"]),
         boundary=[g for g in area.geometry if g is not None],
@@ -119,7 +197,10 @@ def write_sheets(
         inside=inside,
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
     )
-    stem = sheet_package.safe_name(summary["project"], "Area")
+
+
+def _makers(context: _Context) -> list[tuple[str, Callable[[], Any]]]:
+    summary, layers, rasters = context.summary, context.layers, context.rasters
     makers: list[tuple[str, Callable[[], Any]]] = [
         ("Summary", lambda: _summary_sheet(context)),
     ]
@@ -146,7 +227,7 @@ def write_sheets(
             f"Detail_{sheet_package.safe_name(name, 'area')}",
             lambda name=name, geometry=geometry: _detail_sheet(context, name, geometry),
         )
-        for name, geometry in details
+        for name, geometry in context.details
     ]
     zones = layers.get("assemblage_ranking")
     if zones is not None and len(zones):
@@ -159,18 +240,41 @@ def write_sheets(
                     lambda rows=rows, page=page: _zone_sheet(context, rows, page),
                 )
             )
-    pdf_path = folder / f"{stem}_Mineral_Systems.pdf"
-    pages = sheet_package.write_sheets(
-        [sheet_package.Sheet(name, make) for name, make in makers],
-        folder,
-        pdf_path,
-        file_name=sheet_package.numbered(stem),
-        title=f"{context.project}: mineral systems",
-        footer=lambda file: (
-            f"Mineral systems | EPSG:{context.epsg} | generated {context.created} | {file}"
-        ),
-    )
-    return {"folder": FOLDER, "pdf": pdf_path.name, "pages": [page["file"] for page in pages]}
+    return makers
+
+
+def _methods(summary: dict[str, Any]) -> list[str]:
+    """What the mapping and its package do, for the Methods sheet."""
+
+    library = summary["library"]
+    sensors = sorted({item["sensor"] for item in summary["indicators"]})
+    trend = summary["silica_trend"]
+    return [
+        f"Mineral-system library {library['version']}: each system is the set of mineral groups "
+        "its declared surface assemblage holds, and each group the satellite indicators that "
+        "map it.",
+        f"{len(summary['indicators'])} indicators ({', '.join(sensors)}) are averaged onto one "
+        f"{summary['grid']['resolution_m']:g} m grid over the area. An indicator is anomalous "
+        f"where its value lies in the top {100 - summary['percentile']:g} % of its own values "
+        "inside the area; a mineral group is anomalous where any of its indicators is, and its "
+        "indicators from several sensors or dates count once.",
+        "A system's map counts the anomalous groups of its assemblage in each cell. A candidate "
+        "area is a connected patch where the count reaches the system's minimum, of at least "
+        f"{_hectares(summary.get('minimum_polygon_area_m2'))}; a group belongs to it where it "
+        "is anomalous in at least a tenth of the patch's cells.",
+        "Each ranked zone, a patch where any deposit system reaches its minimum, carries the "
+        "system whose assemblage best overlaps the groups it shows: the groups both hold over "
+        "the groups either holds (Jaccard similarity).",
+        "An elongate silica anomaly is a connected silica anomaly at least "
+        f"{trend['minimum_length_m']:g} m long and {trend['minimum_elongation']:g} times longer "
+        "than wide; its axis is the long direction of its cells. Each mapped structure layer is "
+        "measured for the share of its length within one cell of a silica anomaly.",
+        "A system's map colours each count of its groups anomalous on one ordinal ramp, counts "
+        "short of the system's minimum faint and cells no indicator observes grey; a group's map "
+        "shows its anomalous, observed and unobserved cells. The GeoPackage holds every outline, "
+        "zone and trend drawn, the rasters each system's and group's classes, and the QGIS "
+        "project draws them in the sheets' colours.",
+    ]
 
 
 # ---- sheets --------------------------------------------------------------------------------------
@@ -242,7 +346,7 @@ def _ranking_sheet(c: _Context):
     counts = Counter(zones["most_like"])
     for name, (_label, colour) in SYSTEM_COLOURS.items():
         for geometry in zones.loc[zones["most_like"] == name, "geometry"]:
-            _fill(axes, geometry, _rgb(colour), alpha=0.8, edge=_rgb(colour), zorder=2)
+            _fill(axes, geometry, _rgb(colour), alpha=ZONE_OPACITY, edge=_rgb(colour), zorder=2)
     _trend_axes(axes, c)
     _structures(axes, c)
     largest = zones.sort_values("area_ha", ascending=False).head(15)
@@ -301,7 +405,8 @@ def _system_sheet(c: _Context, name: str):
     handles.append(
         Line2D(
             [], [], color=CANDIDATE_COLOUR, lw=1.0,
-            label=f"candidate area (at least {item['minimum_groups']} groups)",
+            label=f"candidate area (at least {item['minimum_groups']} group"
+            f"{'' if item['minimum_groups'] == 1 else 's'})",
         )
     )  # fmt: skip
     handles += _context_handles(c)

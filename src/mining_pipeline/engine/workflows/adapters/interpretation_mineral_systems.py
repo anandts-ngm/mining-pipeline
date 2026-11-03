@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 def _run(operation: OperationPhase, ctx: RunContext, output: Path):
-    from mining_pipeline.engine.workflows import mineral_systems
+    from mining_pipeline.engine.workflows import mineral_systems, package_layers
 
     refuse_parameters(operation, "mineral-system settings belong in the native source_spec")
     return mineral_systems.execute(
@@ -26,6 +26,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         output,
         satellite_run=operation.path("satellite_run", optional=True),
         geology_run=operation.path("geology_run", optional=True),
+        lineage=package_layers.package_lineage,
     )
 
 
@@ -58,8 +59,18 @@ OPERATION = ScientificOperation(
             "silica_trend",
             "terrain",
             "detail_areas",
+            "archive_root",
+            "provenance",
         }
     ),
     native_sources=_sources,
-    required_outputs=("Mineral_Systems.json", "package/*_Mineral_Systems.pdf"),
+    required_outputs=(
+        "Mineral_Systems.json",
+        "package/*_Mineral_Systems.pdf",
+        "package/*_Mineral_Systems_Facts.json",
+        "package/*_Mineral_Systems.gpkg",
+        "package/*_Mineral_Systems.qgz",
+        "package/*_Mineral_Systems_Sources.csv",
+        "package/*_Mineral_Systems_Index.json",
+    ),
 )

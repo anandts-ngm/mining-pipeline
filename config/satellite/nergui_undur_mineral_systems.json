@@ -32,5 +32,9 @@
       "name": "Khargant",
       "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Subarea Boundaries/Khargant/NU04_Khargant_Boundary.shp"
     }
+  ],
+  "archive_root": "C:/MINING_PIPELINE_INPUTS",
+  "provenance": [
+    {"folder": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/0. Data Governance & Control", "root": "C:/MINING_PIPELINE_INPUTS/nergui_undur"}
   ]
 }

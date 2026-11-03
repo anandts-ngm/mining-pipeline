@@ -142,15 +142,19 @@ def test_the_porphyry_block_the_silica_strip_and_the_ranking_are_found(tmp_path)
     ).is_file()
 
 
-def test_the_package_draws_every_sheet_into_one_pdf(tmp_path):
-    from PIL import Image
-    from pypdf import PdfReader
-    from shapely.geometry import LineString
+def _package(tmp_path, *, provenance=((), ())):
+    """A mapping of porphyry, greisen and quartz veins drawn as its package, with a terrain, a
+    mapped vein and a detail area; the grid's north-east corner lies outside the area."""
 
-    from mining_pipeline.products import map_sheets
-    from mining_pipeline.products.mineral_systems_sheets import write_sheets
+    from shapely.geometry import LineString, Polygon
 
-    area = gpd.GeoDataFrame(geometry=[box(X0, Y1 - SIZE * CELL, X0 + SIZE * CELL, Y1)], crs=EPSG)  # ty: ignore[no-matching-overload]
+    from mining_pipeline.products.mineral_systems_sheets import write_package
+
+    corner = [
+        (X0, Y1 - SIZE * CELL), (X0 + SIZE * CELL, Y1 - SIZE * CELL),
+        (X0 + SIZE * CELL, Y1 - 20 * CELL), (X0 + 80 * CELL, Y1), (X0, Y1),
+    ]  # fmt: skip
+    area = gpd.GeoDataFrame(geometry=[Polygon(corner)], crs=EPSG)  # ty: ignore[no-matching-overload]
     out = tmp_path / "out"
     summary = ms.map_mineral_systems(
         _spec(systems=["porphyry", "greisen", "quartz_veins"]),
@@ -171,15 +175,26 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path):
     )
     vein = LineString([(X0 + 40 * CELL, Y1 - 71.5 * CELL), (X0 + 80 * CELL, Y1 - 71.5 * CELL)])
     block = box(X0 + 15 * CELL, Y1 - 40 * CELL, X0 + 40 * CELL, Y1 - 15 * CELL)
-    sheets = write_sheets(
+    facts = write_package(
         summary,
         out,
         area=area,
         terrain=terrain,
         structures=[("Mapped quartz vein", [vein])],
         details=[("Porphyry block", block)],
+        provenance=provenance,
     )
-    names = [page.split("_", 2)[2].removesuffix(".png") for page in sheets["pages"]]
+    return summary, out, facts
+
+
+def test_the_package_draws_every_sheet_into_one_pdf(tmp_path):
+    from PIL import Image
+    from pypdf import PdfReader
+
+    from mining_pipeline.products import map_sheets
+
+    _, out, facts = _package(tmp_path)
+    names = [page.split("_", 2)[2].removesuffix(".png") for page in facts["pages"]]
     assert names == [
         "Summary",
         "Ranking",
@@ -190,15 +205,130 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path):
         "Groups",
         "Detail_Porphyry_block",
         "Zones",
+        "Methods",
+        "Sources",
     ]
-    folder = out / sheets["folder"]
-    assert len(PdfReader(folder / sheets["pdf"]).pages) == len(sheets["pages"])
+    folder = out / facts["folder"]
+    assert facts["pdf"] == "Test_Mineral_Systems.pdf"
+    assert len(PdfReader(folder / facts["pdf"]).pages) == len(facts["pages"])
     width, height = map_sheets.SHEET_SIZE_IN
-    with Image.open(folder / sheets["pages"][1]) as image:
+    with Image.open(folder / facts["pages"][1]) as image:
         assert image.size == (
             round(width * map_sheets.SHEET_DPI),
             round(height * map_sheets.SHEET_DPI),
         )
+
+
+def test_the_package_writes_the_standard_outputs_in_its_sheets_colours(tmp_path):
+    import csv
+    import zipfile
+    from xml.etree import ElementTree as ET
+
+    import pandas as pd
+    import pyogrio
+    import rasterio
+
+    from mining_pipeline.core.datasets.package_lineage import RunRecord, SourceFile
+    from mining_pipeline.products import mineral_systems
+
+    runs = [RunRecord("sat-r1", "remote-sensing.process", "2026-11-03T01:00:00", "0.8.1", "f")]
+    files = [SourceFile("C:/INPUTS/lic/scene.tif", "a" * 64, 10, "native_source", "sat-r1")]
+    summary, out, facts = _package(tmp_path, provenance=(runs, files))
+    package = out / "package"
+    index = json.loads((package / "Test_Mineral_Systems_Index.json").read_text(encoding="utf-8"))
+    roles = {item["file"]: item["role"] for item in index["outputs"]}
+    assert roles["Test_Mineral_Systems.gpkg"] == "layers"
+    assert roles["Test_Mineral_Systems.qgz"] == "project"
+    assert roles["Test_Mineral_Systems_Sources.csv"] == "sources"
+    assert roles["Test_Mineral_Systems_Facts.json"] == "facts"
+    assert roles["rasters/system_porphyry.tif"] == roles["rasters/group_silica.tif"] == "raster"
+    assert roles["tables/systems.csv"] == roles["tables/zones.csv"] == "table"
+    assert facts["runs"] == ["sat-r1"] and facts["project"] == "Test_Mineral_Systems.qgz"
+    # The run's own outputs stay where the drill calculation and the 3-D view read them; the run
+    # writes no project of its own beside the package's.
+    assert (out / "systems" / "porphyry.tif").is_file()
+    assert (out / "Mineral_Systems.gpkg").is_file() and not (out / "Mineral_Systems.qgz").exists()
+    # Every vector the sheets draw is a GeoPackage table carrying its style.
+    gpkg = package / "Test_Mineral_Systems.gpkg"
+    held = {str(name) for name, _ in pyogrio.list_layers(gpkg)}
+    assert {
+        "area", "detail_areas", "structures_1", "porphyry_candidates", "assemblage_ranking",
+        "silica_trends", "silica_trend_axes", "layer_styles",
+    } <= held  # fmt: skip
+    assert held - {"layer_styles"} <= set(gpd.read_file(gpkg, layer="layer_styles").f_table_name)
+    # The tables hold the numbers the sheets print.
+    systems = pd.read_csv(package / "tables" / "systems.csv").set_index("system")
+    porphyry = summary["systems"]["porphyry"]["candidates"]
+    assert systems.loc["porphyry", "candidates"] == porphyry
+    candidates = pd.read_csv(package / "tables" / "candidates.csv")
+    assert (candidates.system == "porphyry").sum() == porphyry
+    with (package / "Test_Mineral_Systems_Sources.csv").open(encoding="utf-8") as handle:
+        assert next(csv.DictReader(handle))["read_by_run"] == "sat-r1"
+    # A package raster holds the run's classes inside the area and no data beyond it, so a cell
+    # no indicator observes (255) is told apart from the ground outside the area.
+    with (
+        rasterio.open(out / "systems" / "porphyry.tif") as run,
+        rasterio.open(package / "rasters" / "system_porphyry.tif") as copy,
+    ):
+        before, after = run.read(1), copy.read(1)
+        assert copy.nodata == mineral_systems.OUTSIDE
+    beyond = after == mineral_systems.OUTSIDE
+    assert beyond[0, -1] and before[0, -1] == 255 and 0 < beyond.sum() < beyond.size // 10
+    assert np.array_equal(after[~beyond], before[~beyond])
+    # The project draws each class raster in its sheet's classes and opacities, one layer per
+    # opacity, beside the GeoPackage's tables; every path is relative to it.
+    with zipfile.ZipFile(package / "Test_Mineral_Systems.qgz") as archive:
+        project = ET.fromstring(
+            archive.read(next(n for n in archive.namelist() if n.endswith(".qgs")))
+        )
+    drawn: dict[str, dict[int, tuple]] = {}
+    for layer in project.iter("maplayer"):
+        renderer = layer.find("pipe/rasterrenderer")
+        if renderer is None:
+            continue
+        assert renderer.get("type") == "paletted"
+        drawn.setdefault(str(layer.findtext("datasource")), {}).update(
+            {
+                int(str(entry.get("value"))): (
+                    entry.get("color"),
+                    float(str(renderer.get("opacity"))),
+                )
+                for entry in renderer.iter("paletteEntry")
+            }
+        )
+    record = next(r for r in summary["rasters"] if r["name"] == "porphyry")
+    expected = mineral_systems.system_classes(record["groups"], record["minimum_groups"])
+    assert drawn["rasters/system_porphyry.tif"] == {
+        code: (colour, opacity) for code, (colour, opacity, _) in expected.items()
+    }
+    assert drawn["rasters/group_silica.tif"] == {
+        code: (colour, opacity)
+        for code, (colour, opacity, _) in mineral_systems.GROUP_CLASSES.items()
+    }
+    sources = [str(layer.findtext("datasource")) for layer in project.iter("maplayer")]
+    assert "Test_Mineral_Systems.gpkg|layername=porphyry_candidates" in sources
+    assert not any(Path(source.split("|")[0]).is_absolute() for source in sources)
+
+
+def test_the_native_specification_splits_into_the_mapping_and_its_package(tmp_path):
+    from mining_pipeline.engine.workflows.mineral_systems import read_spec, source_paths
+
+    governance = tmp_path / "governance"
+    governance.mkdir()
+    (governance / "NU_File_Inventory.csv").write_text("current_path\n", encoding="utf-8")
+    document = {
+        "project": "Test", "epsg": EPSG, "boundary": "area.gpkg", "library": str(LIBRARY),
+        "terrain": "dem.tif", "detail_areas": [{"name": "Block", "path": "block.gpkg"}],
+        "archive_root": str(tmp_path),
+        "provenance": [{"folder": str(governance), "root": str(tmp_path)}],
+    }  # fmt: skip
+    mapping, package = read_spec(document)
+    assert mapping.boundary == "area.gpkg" and package.terrain == "dem.tif"
+    assert package.detail_areas[0].name == "Block" and package.provenance[0].root == str(tmp_path)
+    # The governance records the package's Sources read are bound with the run.
+    assert governance / "NU_File_Inventory.csv" in source_paths(document, tmp_path)
+    with pytest.raises(ValueError, match="score"):
+        read_spec({**document, "score": 1})
 
 
 def test_a_structure_layer_without_a_crs_is_refused_not_stamped(tmp_path):
