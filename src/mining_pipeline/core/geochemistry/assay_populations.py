@@ -94,7 +94,9 @@ class Register(TableSource):
     is refused. A control's material is the first filled ``material_columns`` cell, which
     ``materials`` maps to a certified code; a material column may be one a role already names.
     ``laboratory_id_rewrite`` respells the certificate's ids where they spell the register's
-    ids another way.
+    ids another way. ``duplicate_parent_rule`` names the parent of a field duplicate whose
+    register gives none, from the duplicate's own sample id; the data that justify the rule
+    belong in its basis.
     """
 
     kind_values: dict[str, ControlKind]
@@ -102,6 +104,7 @@ class Register(TableSource):
     material_columns: tuple[str, ...] = ()
     materials: dict[str, str] = Field(default_factory=dict)
     laboratory_id_rewrite: IdentifierRewrite | None = None
+    duplicate_parent_rule: IdentifierRewrite | None = None
     basis: str = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -380,6 +383,9 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
                 **declared.laboratory_id_rewrite.model_dump(),
                 "respelled": dict(sorted(respelled.items())),
             },
+            duplicate_parent_rule=None
+            if declared.duplicate_parent_rule is None
+            else declared.duplicate_parent_rule.model_dump(),
         ),
         "certified_values": _certified_facts(spec, certified),
         "judging": {
@@ -561,6 +567,16 @@ def _register(frame: pd.DataFrame, register: Register, *, epsg: int) -> pd.DataF
         parent = frame.parent_id.map(_text).map(sample_ids.normalise, na_action="ignore")
     else:
         parent = pd.Series(None, index=frame.index, dtype=object)
+    rule = register.duplicate_parent_rule
+    if rule is not None:
+        pattern = re.compile(rule.pattern)
+
+        def ruled(sample) -> str | None:
+            matched = pattern.fullmatch(sample_ids.normalise(str(sample)))
+            return sample_ids.normalise(matched.expand(rule.replacement)) if matched else None
+
+        unparented = kind.eq(_DUPLICATE) & parent.isna()
+        parent = parent.mask(unparented, frame.sample_id[unparented].map(ruled))
     contradicted = kind.isin(_CONTROLS) & parent.notna()
     if contradicted.any():
         raise ValueError(

@@ -2,6 +2,6 @@
   "source_spec": "../assays/nudengiin_khar.json",
   "inputs": {
     "input_root": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition",
-    "pxrf_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-pxrf-20261103-r4/phases/06/scientific"
+    "pxrf_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-pxrf-20261103-r5/phases/06/scientific"
   }
 }

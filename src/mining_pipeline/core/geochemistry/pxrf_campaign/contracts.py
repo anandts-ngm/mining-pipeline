@@ -154,6 +154,9 @@ class Population(NamedPopulation):
     sources: tuple[Source, ...] = Field(min_length=1)
     control_codes: dict[str, ControlKind] = Field(default_factory=dict)
     control_aliases: dict[str, str] = Field(default_factory=dict)
+    #: Why a control code or alias is declared as it is, where the source says otherwise (a
+    #: reading labelled one material that measures another). Keyed as the declaration it explains.
+    control_basis: dict[str, str] = Field(default_factory=dict)
     control_register: TableSource | None = None
     control_kind_values: dict[str, ControlKind] = Field(default_factory=dict)
     control_code_prefix: str = ""
@@ -167,6 +170,12 @@ class Population(NamedPopulation):
         ids = [s.id for s in self.sources]
         if len(ids) != len(set(ids)) or not any(s.role == "primary" for s in self.sources):
             raise ValueError("a population needs unique source IDs and a primary source")
+        declared = {key.casefold() for key in (*self.control_codes, *self.control_aliases)}
+        unexplained = sorted(key for key in self.control_basis if key.casefold() not in declared)
+        if unexplained:
+            raise ValueError(f"control basis given for undeclared code(s) {unexplained}")
+        if any(not basis.strip() for basis in self.control_basis.values()):
+            raise ValueError("a control basis cannot be empty")
         return self
 
 

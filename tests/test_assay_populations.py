@@ -138,6 +138,34 @@ def test_a_declared_respelling_joins_the_laboratory_ids_to_the_register(tmp_path
         _read(_rewrite(path, laboratory_id_rewrite=merge))
 
 
+def test_a_declared_parent_rule_names_the_parent_a_register_leaves_out(tmp_path):
+    expected = _read(laboratory(tmp_path / "parented"))
+
+    def unparented(frame):
+        return frame.assign(Type=frame.Type.where(frame.Parent.isna(), "Duplicate"), Parent=None)
+
+    columns = {
+        "laboratory_id": "SGS_ID",
+        "sample_id": "Field_ID",
+        "kind": "Type",
+        "easting": "E",
+        "northing": "N",
+        "crs": "CRS",
+    }
+    path = _rewrite(laboratory(tmp_path / "ruled"), unparented, columns=columns)
+    aside = _read(path).tables["Set_Aside"].set_index("laboratory_id").reason
+    assert "no parent" in aside["D31-SS"]
+
+    rule = {"pattern": r"D(\d+)", "replacement": r"S\1", "basis": "Synthetic"}
+    data = _read(_rewrite(path, duplicate_parent_rule=rule))
+
+    assert data.facts["duplicates"] == expected.facts["duplicates"]
+    pd.testing.assert_frame_equal(data.pairs, expected.pairs)
+    assert data.facts["register"]["duplicate_parent_rule"]["pattern"] == r"D(\d+)"
+    # A duplicate the rule does not match stays without a parent.
+    assert "no parent" in data.tables["Set_Aside"].set_index("laboratory_id").reason["X1-SS"]
+
+
 def test_a_failing_control_sets_its_batch_aside_for_that_element_only(tmp_path):
     data = _read(laboratory(tmp_path, crm_copper="1200"))
     batches = data.tables["QC_Batches"].set_index(["job", "element"]).status

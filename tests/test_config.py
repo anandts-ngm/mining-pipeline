@@ -115,6 +115,26 @@ def test_nergui_sampling_areas_use_the_full_licence_boundary(area):
 
 
 @pytest.mark.parametrize(
+    "area", ["nogoon_tolgoi", "tsagaan_del", "ulaan_del", "altan_jim", "area_3", "area_4"]
+)
+def test_nudengiin_khar_areas_share_the_licence_frame_boundary_and_terrain(area):
+    from mining_pipeline.config import load_register
+    from mining_pipeline.core.datasets.raw_guard import registered_ground_terrain
+
+    licence = load_config(Path("config/areas/nudengiin_khar.json"))
+    scoped = load_config(Path(f"config/areas/nudengiin_khar-{area}.json"))
+    assert (licence.project.project_code, licence.target_epsg) == ("XV-022904", 32647)
+    assert licence.storage_path.as_posix() == "nudengiin_khar"
+    assert scoped.storage_path.as_posix() == f"nudengiin_khar/{area}"
+    assert scoped.boundary == licence.boundary and scoped.raw_root == licence.raw_root
+    register = load_register(scoped.register_path)
+    boundary = next(r for r in register if r.no == scoped.boundary.input_no)
+    assert boundary.filename == "NK_XV022904_LicenseBoundary.gpkg"
+    terrain = registered_ground_terrain(register)
+    assert terrain is not None and terrain.processing_profile_id == "gedtm30-support-v1"
+
+
+@pytest.mark.parametrize(
     ("section", "key", "value"),
     [
         (None, "schema_version", "2.0.0"),

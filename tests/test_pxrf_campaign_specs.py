@@ -105,6 +105,26 @@ def test_the_nudengiin_khar_soil_assays_leave_the_pit_contract_jobs_out():
     assert {
         name for name, population in populations.items() if population.sample_register.blank_kind
     } == {"soil_2026", "channel_2026", "rock_chip_2026", "silicate_2026"}
+    # The owner accepts the OREAS 21f Mo and Nb offset in every 2026 batch it judges.
+    for name in ("soil_2026", "channel_2026", "rock_chip_2026"):
+        assert set(populations[name].accepted_failures) == {"Mo", "Nb"}
+    # Duplicates take a parent only where the data justified a rule.
+    for name, sample in (("soil_2026", "NK26-120-1SS"), ("channel_2026", "NK26-CH003-08-1")):
+        rule = populations[name].sample_register.duplicate_parent_rule
+        assert rule is not None and re.fullmatch(rule.pattern, sample)
+    assert populations["rock_chip_2026"].sample_register.duplicate_parent_rule is None
+
+
+def test_a_control_basis_explains_only_a_declared_control():
+    spec = json.loads((CONFIG / "pxrf" / "nudengiin_khar.json").read_text(encoding="utf-8"))
+    validated = CampaignSpec.model_validate(spec)
+    soil = {population.id: population for population in validated.populations}["soil"]
+    assert soil.control_aliases["nk26-370-1ss"] == "600c"
+    assert "nk26-370-1ss" in soil.control_basis
+    declared = next(population for population in spec["populations"] if population["id"] == "soil")
+    declared["control_basis"] = {"nk26-999-1ss": "A reading no declaration names."}
+    with pytest.raises(ValueError, match="undeclared"):
+        CampaignSpec.model_validate(spec)
 
 
 def test_the_nudengiin_khar_soil_logs_keep_rock_chips_and_rejected_readings_out():

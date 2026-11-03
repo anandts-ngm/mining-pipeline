@@ -364,6 +364,7 @@ def process_campaign(spec: CampaignSpec) -> CampaignData:
             "unlocated_field_readings": int((field.coordinate_source == "none").sum()),
             "qa_readings": len(pop.qa.readings),
             "unclassified_readings": pop.primary.unclassified_readings,
+            "control_basis": dict(pop.spec.control_basis),
             "missing_certificates": sorted(
                 set(
                     pop.qa.readings.loc[pop.qa.readings.control_kind.isin(["crm", "blank"]), "code"]

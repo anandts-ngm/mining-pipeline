@@ -26,7 +26,12 @@
           "id": "log_20260621",
           "path": "3. Field Geology & Surface Sampling/2026/02 pXRF/02 pXRF Log/PROJECT_WIDE/Google-native exports 2026-11-03/2026-06-21-NK26-001-031.csv",
           "instrument": "Vanta",
-          "select": {"qa_type": ["Primary sample", "Field duplicate/replicate"]},
+          "select": {
+            "qa_type": [
+              "Primary sample",
+              "Field duplicate/replicate"
+            ]
+          },
           "select_basis": "The 21 June log holds its soil readings (QA_Type 'Primary sample') and their suffixed insertions ('Field duplicate/replicate'), beside two rock chips read the same day ('RC check') and one reading the crew marked 'Invalid/Check'.",
           "unselected_readings": {
             "Nk26-009ss": "The crew marked this reading 'Invalid/Check'; its soil station has no other reading in the log.",
@@ -48,7 +53,13 @@
           "id": "log_20260625",
           "path": "3. Field Geology & Surface Sampling/2026/02 pXRF/02 pXRF Log/PROJECT_WIDE/2026-06-25-NK26-096-125.csv",
           "instrument": "Vanta",
-          "select": {"coordinate_match_status": ["Exact Sample_ID match", "Source Sample_ID found but no coordinates", "Inferred Sample_ID match"]},
+          "select": {
+            "coordinate_match_status": [
+              "Exact Sample_ID match",
+              "Source Sample_ID found but no coordinates",
+              "Inferred Sample_ID match"
+            ]
+          },
           "select_basis": "The 25 June log also holds five rock chips (its Suffix column reads RC, ids '-n rc'), labelled 'Field duplicate/replicate' like its soil duplicates. They are exactly its rows whose position was matched through a parent id ('Parent Sample_ID match'); every soil reading and soil control was matched by its own id or has none.",
           "unselected_readings": {
             "Nk26-80-1rc": "A rock chip (Suffix RC), not soil.",
@@ -159,7 +170,10 @@
         "NK26-160-1SS": "field_duplicate"
       },
       "duplicate_parent_pattern": "(?i)^(NK26-\\d+)-\\d+(SS)$",
-      "duplicate_parent_replacement": "\\1\\2"
+      "duplicate_parent_replacement": "\\1\\2",
+      "control_basis": {
+        "nk26-370-1ss": "The 13 July 2026 log labels NK26-370-1SS 'Oreos 502d' (QA_Type 'Standard / CRM'), but its reading is OREAS 600c's: Cu 519, Zn 1,893, Pb 1,028 and Fe 17,553 ppm, as the nine other 600c soil readings read Cu 489-796, Zn 1,767-1,862 and Pb 961-1,023 ppm, where every 502d reading reads Cu 6,523-6,719 and Zn 274-291 ppm. Treated as OREAS 600c by the owner's decision of 3 November 2026."
+      }
     },
     {
       "id": "channel",
@@ -199,8 +213,7 @@
     }
   ],
   "certificates": {
-    "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/UT_FINAL_GEOCHEMISTRY/02_Laboratory_QAQC/02A_UB125399_UB125400_Detailed_QAQC_Supporting/01_Core_Reports_and_Tables/Geochemical_QAQC_UB125399_UB125400.xlsx",
-    "sheet": "CRM_Certificates",
+    "path": "4. Geochemistry/4.2 Laboratory Analysis/4.2.4 Laboratory QAQC/PROJECT_WIDE/CRM_Certificates/OREAS_502d_21f_24d_600c_Certified_Values_transcribed_2026-11-03.csv",
     "columns": {
       "code": "CRM",
       "element": "Element",
@@ -209,7 +222,7 @@
       "bounded": "Certified_Less_Than",
       "low": "Acceptance_Low",
       "high": "Acceptance_High",
-      "certificate": "Source_File"
+      "certificate": "Certificate_ID"
     }
   },
   "certificate_code_prefix": "OREAS"

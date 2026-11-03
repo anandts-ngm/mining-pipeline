@@ -3,8 +3,7 @@
   "name": "Nudengiin Khar SGS surface assays",
   "epsg": 32647,
   "certified_values": {
-    "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/UT_FINAL_GEOCHEMISTRY/02_Laboratory_QAQC/02A_UB125399_UB125400_Detailed_QAQC_Supporting/01_Core_Reports_and_Tables/Geochemical_QAQC_UB125399_UB125400.xlsx",
-    "sheet": "CRM_Certificates",
+    "path": "4. Geochemistry/4.2 Laboratory Analysis/4.2.4 Laboratory QAQC/PROJECT_WIDE/CRM_Certificates/OREAS_502d_21f_24d_600c_Certified_Values_transcribed_2026-11-03.csv",
     "columns": {
       "code": "CRM",
       "element": "Element",
@@ -13,12 +12,12 @@
       "bounded": "Certified_Less_Than",
       "low": "Acceptance_Low",
       "high": "Acceptance_High",
-      "certificate": "Source_File"
+      "certificate": "Certificate_ID"
     }
   },
   "certified_code_prefix": "OREAS",
   "judging_detection_multiple": 5.0,
-  "judging_basis": "The certified values are Nergui Undur's transcription of the OREAS 502d and OREAS 21f certificates (COA-1599-OREAS502d-R1, COA-1607-OREAS21f-R0) with their 2SD windows, the materials of the same company's CRM stock that this licence's crews inserted. The Nergui Undur SGS QA/QC workbook (Element_Assessment) does not apply the accuracy gate where a certified value is at most five times the laboratory's lower detection limit, because within that range the laboratory's reporting step is as wide as the certificate's window. No table of OREAS 600c or OREAS 24d is held, so those controls judge nothing.",
+  "judging_basis": "The certified values are OREAS's published certificates of the four materials this licence's crews inserted, transcribed with their 1SD, 2SD and 3SD gates for Pb fire assay and 4-acid digestion (the methods of SGS FAE303 and IC40A/IC40M): OREAS 502d (COA-1599-OREAS502d-R1), 21f (COA-1607-OREAS21f-R0), 24d (COA-1418-OREAS24d-R0) and 600c (COA-1656-OREA600c-R0). The 103 rows of 502d and 21f equal Nergui Undur's transcription of the same certificates in every value, window and bound. The Nergui Undur SGS QA/QC workbook (Element_Assessment) does not apply the accuracy gate where a certified value is at most five times the laboratory's lower detection limit, because within that range the laboratory's reporting step is as wide as the certificate's window.",
   "blank_detection_multiple": 3.0,
   "blank_basis": "A blank tests contamination, not accuracy, so it fails only where it reads above both what its material may itself hold (its certified upper bound, or the top of its certificate's 3SD window) and three times the laboratory's lower detection limit, the level above which the project's SGS QA/QC workbooks count a blank as detected.",
   "populations": [
@@ -63,7 +62,9 @@
     {
       "id": "soil_2026",
       "name": "2026 soil, July order (SGS IC40A, IC40M and FAE303)",
-      "pxrf_populations": ["soil"],
+      "pxrf_populations": [
+        "soil"
+      ],
       "certificates": [
         "4. Geochemistry/4.2 Laboratory Analysis/4.2.2 Laboratory Result/PROJECT_WIDE/NGM_XV-022904_SGS_Assay_UB124199.CSV",
         "4. Geochemistry/4.2 Laboratory Analysis/4.2.2 Laboratory Result/PROJECT_WIDE/NGM_XV-022904_SGS_Assay_UB124200.CSV"
@@ -88,18 +89,37 @@
           "Dub": "field_duplicate"
         },
         "blank_kind": "field",
-        "material_columns": ["QA_QC"],
+        "material_columns": [
+          "QA_QC"
+        ],
         "materials": {
           "Oreos 502d": "502d",
+          "Oreos 600c": "600c",
+          "Oreos 24d": "24d",
           "Oreos 21f": "21f"
         },
-        "basis": "UB124199 and UB124200 (121 rows) name samples by their field ids and give no position or role. The master sample register's soil sheet (the field log) lists every soil with its UTM 47N position and writes a QA_QC entry only for its controls: the OREAS material of a standard or blank ('Oreos 502d', 'Oreos 600c', 'Oreos 24d', 'Oreos 21f') or 'dub' for a field duplicate, and nothing for a routine soil, so a blank entry is a routine soil. OREAS 24d is typed a reference material and judged against its certified values, as OREAS 600c is; the crews log it as a blank and the October dispatch workbook calls it a low-grade standard, and no table of its certified values is held. Its field duplicates name no parent and are set aside. NK26-308-1SS has no row and is set aside. The October dispatch workbook's full soil register places the 108 routine soils it marks as assayed in July within 1 cm of these positions."
+        "basis": "UB124199 and UB124200 (121 rows) name samples by their field ids and give no position or role. The master sample register's soil sheet (the field log) lists every soil with its UTM 47N position and writes a QA_QC entry only for its controls: the OREAS material of a standard or blank ('Oreos 502d', 'Oreos 600c', 'Oreos 24d', 'Oreos 21f') or 'dub' for a field duplicate, and nothing for a routine soil, so a blank entry is a routine soil. OREAS 24d is typed a reference material and judged against its certified values, as OREAS 600c is; the crews log it as a blank and the October dispatch workbook calls it a low-grade standard, but its certificate certifies 43 elements by 4-acid digestion at levels such as Cu 43.2 ppm, Fe 7.97 % and Mo 4.46 ppm, leaving only Au (< 1 ppb) and Ag (< 0.2 ppm) at a blank's level. Its field duplicates name no parent; the declared duplicate_parent_rule names it. NK26-308-1SS has no row and is set aside. The October dispatch workbook's full soil register places the 108 routine soils it marks as assayed in July within 1 cm of these positions.",
+        "duplicate_parent_rule": {
+          "pattern": "(NK26-\\d{3})-\\d+SS",
+          "replacement": "\\1SS",
+          "basis": "Tested against what the duplicates measured (owner's instruction of 3 November 2026 to let the data decide). The parent named by the same base id (NK26-120-1SS of NK26-120SS) agrees far better than chance: over the 24 pXRF soil duplicates the median |ln(duplicate/parent)| of Fe, Mn, Rb, Zr, Sr, Ti, K, Ca, Zn and Cu is 0.052 against 0.22 for a random routine parent (no random pairing in 20,000 as close), and each of the four laboratory duplicates of this order lies 0.020-0.065 from its base sample over Fe, Mn, Rb, Zr, Sr, Ti, K, Ca, Zn, Cu, Ba and Al, closer than all but one or two of its batch's 54-55 routine soils (random median 0.16-0.25). The neighbouring stations agree far less (previous 0.155, next 0.186 over the pXRF duplicates; 0.15-0.22 in the laboratory). The preceding routine row of the field log names the same parent for 21 of the 24. The field log gives each duplicate its base sample's coordinates, which are copied, not measured, and the three QField records of a -1SS insertion (NK26-015-1SS, -069-1SS, -075-1SS) lie about 100 m from their base sample, so the rule rests on the measured agreement, not on position."
+        }
+      },
+      "accepted_failures": {
+        "Mo": {
+          "21f": "OREAS 21f reads Mo 0.69 (UB124199, NK26-135-1SS) and 0.71 (UB124200, NK26-255-1SS) ppm against its certified 0.48 ppm (2SD 0.37-0.59, 3SD ceiling 0.645 ppm) and Nb 1.0 and 0.9 ppm against its certified 0.55 ppm (3SD ceiling 0.7475 ppm), while OREAS 502d (NK26-110-1SS, UB124199) reads Mo 248 ppm against 249 and Nb 9.7 ppm against 9.72, within 2SD. The Mo offset of about +0.2 ppm is the one Nergui Undur's SGS soil shows in every 21f blank of its six batches, accepted there by the owner; the owner accepts both offsets here (3 November 2026), so a blank this close to its certified level does not set the batch's Mo and Nb aside. Low-level Mo and Nb results may read up to about 0.2-0.4 ppm high."
+        },
+        "Nb": {
+          "21f": "OREAS 21f reads Mo 0.69 (UB124199, NK26-135-1SS) and 0.71 (UB124200, NK26-255-1SS) ppm against its certified 0.48 ppm (2SD 0.37-0.59, 3SD ceiling 0.645 ppm) and Nb 1.0 and 0.9 ppm against its certified 0.55 ppm (3SD ceiling 0.7475 ppm), while OREAS 502d (NK26-110-1SS, UB124199) reads Mo 248 ppm against 249 and Nb 9.7 ppm against 9.72, within 2SD. The Mo offset of about +0.2 ppm is the one Nergui Undur's SGS soil shows in every 21f blank of its six batches, accepted there by the owner; the owner accepts both offsets here (3 November 2026), so a blank this close to its certified level does not set the batch's Mo and Nb aside. Low-level Mo and Nb results may read up to about 0.2-0.4 ppm high."
+        }
       }
     },
     {
       "id": "channel_2026",
       "name": "2026 Altan Jim channel samples (SGS IC40A, IC40M, FAE303 and AAS43B)",
-      "pxrf_populations": ["channel"],
+      "pxrf_populations": [
+        "channel"
+      ],
       "certificates": [
         "4. Geochemistry/4.2 Laboratory Analysis/4.2.2 Laboratory Result/PROJECT_WIDE/NGM_XV-022904_SGS_Assay_UB124408.CSV"
       ],
@@ -122,12 +142,29 @@
           "Dub": "field_duplicate"
         },
         "blank_kind": "field",
-        "material_columns": ["QA_QC"],
+        "material_columns": [
+          "QA_QC"
+        ],
         "materials": {
           "502d": "502d",
+          "600c": "600c",
+          "24d": "24d",
           "21f": "21f"
         },
-        "basis": "UB124408 (68 rows) reports the Altan Jim channel samples of trenches NK26-CH001 to CH007 beside 2026 rock chips, which this population does not read. The master sample register's channel sheet lists all 52 channel rows, with the UTM 47N position of each interval's start, and writes a QA_QC entry only for its controls (the OREAS material, or 'Dub' for a field duplicate), so a blank entry is a routine channel sample. Its field duplicates name no parent and are set aside."
+        "basis": "UB124408 (68 rows) reports the Altan Jim channel samples of trenches NK26-CH001 to CH007 beside 2026 rock chips, which this population does not read. The master sample register's channel sheet lists all 52 channel rows, with the UTM 47N position of each interval's start, and writes a QA_QC entry only for its controls (the OREAS material, or 'Dub' for a field duplicate), so a blank entry is a routine channel sample. Its field duplicates name no parent; the declared duplicate_parent_rule names it.",
+        "duplicate_parent_rule": {
+          "pattern": "(NK26-CH\\d{3}-\\d{2})-\\d+",
+          "replacement": "\\1",
+          "basis": "Positional: the channel sheet gives each duplicate (NK26-CH003-08-1, NK26-CH007-08-1) the interval 3.5-4 m and the start coordinates of its base interval (NK26-CH003-08, NK26-CH007-08), cut a day later. In the laboratory NK26-CH003-08-1 lies 0.126 from its base over Fe, Mn, Rb, Zr, Sr, Ti, K, Ca, Zn, Cu, Ba and Al, closer than 48 of the batch's 49 routine samples (random median 0.57); NK26-CH007-08-1 lies 0.426 from its base, closer than only 39 % of them, a disagreement the duplicate check reports."
+        }
+      },
+      "accepted_failures": {
+        "Mo": {
+          "21f": "OREAS 21f reads Mo 0.69 (NK26-CH003-03-1, UB124408) ppm against its certified 0.48 ppm (2SD 0.37-0.59, 3SD ceiling 0.645 ppm) and Nb 0.9 ppm against its certified 0.55 ppm (3SD ceiling 0.7475 ppm), while OREAS 502d (NK26-CH004-10-1) reads Mo 241 ppm against 249 and Nb 9.7 ppm against 9.72, within 2SD. The Mo offset of about +0.2 ppm is the one Nergui Undur's SGS soil shows in every 21f blank of its six batches, accepted there by the owner; the owner accepts both offsets here (3 November 2026), so a blank this close to its certified level does not set the batch's Mo and Nb aside. Low-level Mo and Nb results may read up to about 0.2-0.4 ppm high."
+        },
+        "Nb": {
+          "21f": "OREAS 21f reads Mo 0.69 (NK26-CH003-03-1, UB124408) ppm against its certified 0.48 ppm (2SD 0.37-0.59, 3SD ceiling 0.645 ppm) and Nb 0.9 ppm against its certified 0.55 ppm (3SD ceiling 0.7475 ppm), while OREAS 502d (NK26-CH004-10-1) reads Mo 241 ppm against 249 and Nb 9.7 ppm against 9.72, within 2SD. The Mo offset of about +0.2 ppm is the one Nergui Undur's SGS soil shows in every 21f blank of its six batches, accepted there by the owner; the owner accepts both offsets here (3 November 2026), so a blank this close to its certified level does not set the batch's Mo and Nb aside. Low-level Mo and Nb results may read up to about 0.2-0.4 ppm high."
+        }
       }
     },
     {
@@ -154,17 +191,30 @@
           "Dub": "field_duplicate"
         },
         "blank_kind": "field",
-        "material_columns": ["QA_QC"],
+        "material_columns": [
+          "QA_QC"
+        ],
         "materials": {
+          "600c": "600c",
           "21f": "21f"
         },
-        "basis": "UB124408 reports the 2026 rock chips beside the channel samples, which this population does not read, and UB125185 two more (Nk26-347-1 and NK26-TsE-007). The master sample register's rock-chip sheet lists all 18, 15 of them with a UTM 47N position, and writes a QA_QC entry only for its controls (NK26-113-2RC OREAS 600c, NK26-202-2RC OREAS 21f, NK26-085-2RC 'Dub'), so a blank entry is a routine rock chip. Its field duplicate names no parent and is set aside."
+        "basis": "UB124408 reports the 2026 rock chips beside the channel samples, which this population does not read, and UB125185 two more (Nk26-347-1 and NK26-TsE-007). The master sample register's rock-chip sheet lists all 18, 15 of them with a UTM 47N position, and writes a QA_QC entry only for its controls (NK26-113-2RC OREAS 600c, NK26-202-2RC OREAS 21f, NK26-085-2RC 'Dub'), so a blank entry is a routine rock chip. Its field duplicate, NK26-085-2RC, names no parent and is set aside: it agrees closely with NK26-085-1RC (0.154 over Fe, Mn, Rb, Zr, Sr, Ti, K, Ca, Zn, Cu, Ba and Al, closer than all 49 routine samples of UB124408), but one pair does not establish a field convention, the base-id rule names a sample the sheet does not hold (NK26-085RC), and the duplicate has no position."
+      },
+      "accepted_failures": {
+        "Mo": {
+          "21f": "OREAS 21f reads Mo 0.72 (NK26-202-2RC, UB124408) ppm against its certified 0.48 ppm (2SD 0.37-0.59, 3SD ceiling 0.645 ppm) and Nb 0.9 ppm against its certified 0.55 ppm (3SD ceiling 0.7475 ppm), while OREAS 502d in the same batch (the channel population's NK26-CH004-10-1) reads Mo 241 ppm against 249 and Nb 9.7 ppm against 9.72, within 2SD. The Mo offset of about +0.2 ppm is the one Nergui Undur's SGS soil shows in every 21f blank of its six batches, accepted there by the owner; the owner accepts both offsets here (3 November 2026), so a blank this close to its certified level does not set the batch's Mo and Nb aside. Low-level Mo and Nb results may read up to about 0.2-0.4 ppm high."
+        },
+        "Nb": {
+          "21f": "OREAS 21f reads Mo 0.72 (NK26-202-2RC, UB124408) ppm against its certified 0.48 ppm (2SD 0.37-0.59, 3SD ceiling 0.645 ppm) and Nb 0.9 ppm against its certified 0.55 ppm (3SD ceiling 0.7475 ppm), while OREAS 502d in the same batch (the channel population's NK26-CH004-10-1) reads Mo 241 ppm against 249 and Nb 9.7 ppm against 9.72, within 2SD. The Mo offset of about +0.2 ppm is the one Nergui Undur's SGS soil shows in every 21f blank of its six batches, accepted there by the owner; the owner accepts both offsets here (3 November 2026), so a blank this close to its certified level does not set the batch's Mo and Nb aside. Low-level Mo and Nb results may read up to about 0.2-0.4 ppm high."
+        }
       }
     },
     {
       "id": "silicate_2026",
       "name": "2026 silicate rock samples (SGS GC_XRF72FE1, IC40A and IC40M)",
-      "pxrf_populations": ["silicate"],
+      "pxrf_populations": [
+        "silicate"
+      ],
       "certificates": [
         "4. Geochemistry/4.2 Laboratory Analysis/4.2.2 Laboratory Result/PROJECT_WIDE/NGM_XV-022904_SGS_Assay_UB125187.CSV"
       ],
