@@ -25,7 +25,7 @@ from .geometry import (
 from .inversion import solve_models
 from .model_support import electrical_model_support
 from .quality import assess_readings, qc_summary
-from .readers import read_elrec_bin, receiver_file
+from .readers import read_line
 from .results import attach_fit, inversion_metadata
 from .storage import MANIFEST, publish_collection
 from .survey import ambiguous_station_positions, station_geometry
@@ -59,15 +59,16 @@ def _line_readings(ip_support, terrain_of):
     line_facts = []
     for line in ip_support.lines.to_dict("records"):
         line_id = str(line["line_id"])
-        raw_file = receiver_file(line)
+        acquisition = read_line(line)
         stations = ip_support.stations[ip_support.stations["line_id"] == line_id]
-        if raw_file is None:
+        if acquisition is None:
             continue
         if len(stations) < 2:
             raise ValueError(
                 f"{line_id}: raw acquisition exists but needs at least two located stations"
             )
-        instrument, frame = read_elrec_bin(raw_file)
+        instrument, frame = acquisition.instrument, acquisition.readings
+        raw_file = acquisition.sources[0]
         mapper = chainage_mapper(stations)
         geometry = station_geometry(stations)
         ambiguous = np.zeros(len(frame), dtype=bool)
@@ -99,6 +100,7 @@ def _line_readings(ip_support, terrain_of):
                 "station_geometry": geometry,
                 "array": classify_array(frame),
                 "instrument": instrument,
+                "chargeability": acquisition.chargeability_label,
                 "readings": int(len(frame)),
                 "electrode_spacing_m": float(line.get("electrode_spacing_m") or 0) or None,
                 "station_vs_dem_elevation_median_m": float(np.nanmedian(offsets)),
@@ -301,6 +303,12 @@ def _invert_lines_3d(
         line_facts = tuple(f for f in line_facts if f["line_id"] in line_ids)
     if frame.empty:
         return None
+    definitions = {facts.get("chargeability", "") for facts in line_facts}
+    if len(definitions) > 1:
+        raise ValueError(
+            "lines whose chargeabilities cover different decay windows are not inverted "
+            f"together: {sorted(definitions)}"
+        )
     notes: list[str] = []
     deliverables = Path(deliverables)
     scope_dir = deliverables / "inversion" / IP3D_SCOPE

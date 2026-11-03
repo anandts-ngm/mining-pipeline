@@ -367,6 +367,79 @@ def test_an_ip_package_binds_every_run_it_draws_and_refuses_unread_settings(proj
         _invocation(work, "ip.package", document, cfg, register)
 
 
+def test_ip_process_binds_and_reads_the_lines_its_specification_declares(project, monkeypatch):
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.ip import campaign
+    from mining_pipeline.core.magnetics import processing
+    from mining_pipeline.engine.workflows.adapters import ip_process
+    from mining_pipeline.products import ip as ip_products
+
+    cfg, register, work = project
+    folder = work / "raw" / "Line-4"
+    folder.mkdir(parents=True)
+    for name in ("Line-4.raw", "Line-4-2.raw", "Line-4.csv"):
+        (folder / name).write_bytes(b"declared")
+    native = work / "ip_lines.json"
+    spec = {
+        "root": "raw",
+        "chargeability": {
+            "receiver": "Zonge GDP-32 Mx",
+            "window_ms": [450, 1100],
+            "unit": "mV/V",
+            "basis": "declared",
+        },
+        "lines": [
+            {
+                "line_id": "Line-4",
+                "receiver_files": ["Line-4/Line-4.raw", "Line-4/Line-4-2.raw"],
+                "stations": "Line-4/Line-4.csv",
+            }
+        ],
+    }
+    native.write_text(json.dumps(spec))
+    calls = {}
+
+    def process(roots, output, **kwargs):
+        calls.update(roots=roots, deliveries=kwargs["deliveries"])
+        return SimpleNamespace(
+            support=None, sections=None, volume=None, dem_path=None, fit_status={}
+        )
+
+    monkeypatch.setattr(campaign, "process", process)
+    monkeypatch.setattr(campaign, "write_run_inventory", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ip_products, "write_delivery", lambda *args, **kwargs: None)
+    # The registered boundary and terrain are bound as for any IP run; this project holds none.
+    monkeypatch.setattr(processing, "resolve_registered_support_paths", lambda *args: (None, None))
+    document = {"source_spec": native.name, "parameters": {"volume_settings": None}}
+    operation = _invocation(work, "ip.process", document, cfg, register)
+    assert operation.inputs.get("source_roots") is None
+    bound = {item.path.resolve() for item in operation.input_candidates()}
+    assert {
+        (folder / name).resolve() for name in ("Line-4.raw", "Line-4-2.raw", "Line-4.csv")
+    } <= bound
+
+    ip_process.OPERATION.run(operation, _context(cfg, register, operation), work / "out")
+    (delivery,) = calls["deliveries"]
+    assert [path.name for path in delivery.receivers] == ["Line-4.raw", "Line-4-2.raw"]
+    assert delivery.chargeability is not None and delivery.chargeability.window_ms == (
+        450.0,
+        1100.0,
+    )
+    with pytest.raises(ValueError, match="declared lines or source_roots, not both"):
+        both = _invocation(
+            work,
+            "ip.process",
+            {**document, "inputs": {"source_roots": [str(folder)]}},
+            cfg,
+            register,
+        )
+        ip_process.OPERATION.run(both, _context(cfg, register, both), work / "out")
+    native.write_text(json.dumps({**spec, "stations_crs": 32647}))
+    with pytest.raises(ValidationError, match="stations_crs"):
+        _invocation(work, "ip.process", document, cfg, register).input_candidates()
+
+
 def test_mineral_systems_bind_their_runs_and_refuse_unread_settings(project, monkeypatch):
     from mining_pipeline.engine.workflows import mineral_systems, package_layers
 

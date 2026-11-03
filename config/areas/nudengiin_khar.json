@@ -35,5 +35,37 @@
       "name": "02_Topography",
       "count": 1
     }
-  ]
+  ],
+  "ip_survey": {
+    "source_crs": 32647,
+    "inversion_settings": {
+      "data_loss": "huber",
+      "huber_threshold": 1.5,
+      "uncertainty_scale": 1.0,
+      "dc_relative_error": 0.05,
+      "dc_noise_floor_fraction": 0.02,
+      "ip_relative_error": 0.03,
+      "ip_noise_floor_mv_v": 0.2,
+      "decay_warning_error_factor": 3.0,
+      "minimum_primary_voltage_mv": 1.0,
+      "maximum_nrms": 1.2,
+      "max_iterations": 40,
+      "eta_upper": 0.5,
+      "conductivity_min": 1e-05,
+      "conductivity_max": 10.0,
+      "regularization_alpha_s": 0.01,
+      "doi": true,
+      "doi_reference_factor": 2.0,
+      "doi_threshold": 0.4,
+      "sensitivity_ensemble": false,
+      "chargeable_min_mv_v": 8.0,
+      "weakly_chargeable_fraction": 0.5,
+      "strip_depths_m": [
+        50.0,
+        100.0,
+        150.0,
+        200.0
+      ]
+    }
+  }
 }

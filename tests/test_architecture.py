@@ -78,6 +78,7 @@ def test_raw_acquisition_readers_do_not_import_normalization_or_workflows():
         *SRC.glob("core/magnetics/*_readers.py"),
         *SRC.glob("core/radiometrics/*_readers.py"),
         SRC / "core/ip/iris_binary.py",
+        SRC / "core/ip/zonge_gdp32.py",
     ]
     for path in paths:
         forbidden = {

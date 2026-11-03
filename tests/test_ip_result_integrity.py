@@ -1,5 +1,7 @@
 """Current IP results must match the survey membership and survive failed reruns."""
 
+from pathlib import Path
+
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -8,6 +10,7 @@ from shapely.geometry import LineString
 
 from mining_pipeline.core.ip import workflow
 from mining_pipeline.core.ip.contracts import LineInversion
+from mining_pipeline.core.ip.readers import LineReadings
 from mining_pipeline.core.ip.survey import IpLineSupport
 
 
@@ -78,8 +81,13 @@ def writer_stub(monkeypatch):
 
     monkeypatch.setattr(
         workflow,
-        "read_elrec_bin",
-        lambda path: ({}, pd.DataFrame({"x_a": [0, 100], "z_a": [1000, 1000]})),
+        "read_line",
+        lambda line: LineReadings(
+            {},
+            pd.DataFrame({"x_a": [0, 100], "z_a": [1000, 1000]}),
+            (Path(line["source_file"]),),
+            (),
+        ),
     )
     monkeypatch.setattr(workflow, "invert_line", solve)
     return solve

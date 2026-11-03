@@ -96,6 +96,51 @@ def _validate(settings, dimension):
 
 
 @dataclass(frozen=True)
+class ChargeabilityDefinition:
+    """What a receiver's chargeability measures: the decay interval it covers and its unit.
+
+    The same ground gives different chargeabilities over different intervals after the current
+    is switched off, so two chargeabilities compare only under one definition. Every line's
+    readings carry theirs (``label``), and lines are inverted together only when the labels
+    match. ``unit`` is the unit the receiver stored: ``mV/V`` is a mean over the interval, and
+    ``ms`` an integral over it, which ``in_mv_v`` turns into the mean by dividing by its length.
+    """
+
+    receiver: str
+    window_ms: tuple[float, float]
+    unit: str
+    basis: str = ""
+
+    def __post_init__(self):
+        start, end = (float(value) for value in self.window_ms)
+        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
+            raise ValueError("a chargeability window runs from a start to a later end, in ms")
+        if self.unit not in ("mV/V", "ms"):
+            raise ValueError("a receiver's chargeability unit is mV/V or ms")
+        if not str(self.receiver).strip():
+            raise ValueError("a chargeability definition names its receiver")
+        object.__setattr__(self, "window_ms", (start, end))
+
+    @property
+    def label(self) -> str:
+        start, end = self.window_ms
+        return f"{self.receiver} chargeability over {start:g}-{end:g} ms after turn-off"
+
+    def in_mv_v(self, values):
+        start, end = self.window_ms
+        return values if self.unit == "mV/V" else values / ((end - start) / 1000.0)
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "label": self.label,
+            "receiver": self.receiver,
+            "window_ms": list(self.window_ms),
+            "stored_unit": self.unit,
+            "basis": self.basis,
+        }
+
+
+@dataclass(frozen=True)
 class ExcludedInjection:
     """Current injections of one line whose readings are set aside by declaration.
 

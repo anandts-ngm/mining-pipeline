@@ -10,6 +10,8 @@ from typing import Any
 import numpy as np
 
 REMOTE_M = 9.0e4
+#: The IRIS binary format version this reader decodes, the file's first four bytes.
+FORMAT_VERSION = 0x80000002
 
 #: The chargeability range of an IRIS receiver, in mV/V. The receiver clips each stack's
 #: chargeability to this range and stores the stacks' mean as M and their standard deviation as
@@ -61,7 +63,7 @@ def _read_elrec_bin(path: Path):
         "format_version": int(version),
         "device_type": int.from_bytes(syscal_type, "big"),
     }
-    if version != 0x80000002:
+    if version != FORMAT_VERSION:
         raise ValueError(f"{path.name}: unsupported IRIS binary version {version:#x}")
     offset = _HEADER.size
     rows = []

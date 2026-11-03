@@ -40,6 +40,7 @@ def process(
     section_settings: InversionSettings | None,
     volume_settings: Settings3D | None,
     line_ids=None,
+    deliveries=None,
 ):
     import json
 
@@ -60,6 +61,7 @@ def process(
         station_source_crs=cfg.ip_survey.source_crs,
         station_elevation_unit=cfg.ip_survey.elevation_unit,
         station_vertical_datum=cfg.ip_survey.vertical_datum,
+        deliveries=deliveries,
     )
     if support is None:
         raise ValueError("No located IP acquisitions found")

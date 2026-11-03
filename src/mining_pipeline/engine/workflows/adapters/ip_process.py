@@ -1,4 +1,9 @@
-"""``ip.process``: DC/IP lines from raw readings to 2.5-D sections and the optional volume."""
+"""``ip.process``: DC/IP lines from raw readings to 2.5-D sections and the optional volume.
+
+The lines are discovered under ``source_roots`` (the area's ``paths.phase11_ip_source``), or
+declared one by one in the native specification (``core/ip/declared_lines.py``) when the
+survey's files do not follow the discovered layout.
+"""
 
 from __future__ import annotations
 
@@ -20,7 +25,14 @@ if TYPE_CHECKING:
 
 
 def _bind(operation: OperationPhase, config, register) -> None:
-    operation.inputs.setdefault("source_roots", list(config.phase11_ip_roots))
+    if operation.source_spec is None:
+        operation.inputs.setdefault("source_roots", list(config.phase11_ip_roots))
+
+
+def _native_sources(operation: OperationPhase, spec, base: Path):
+    from mining_pipeline.core.ip.declared_lines import source_paths
+
+    return source_paths(spec, base)
 
 
 def _extra_inputs(operation: OperationPhase):
@@ -33,6 +45,7 @@ def _extra_inputs(operation: OperationPhase):
 
 def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     from mining_pipeline.core.ip import campaign, contracts
+    from mining_pipeline.core.ip.declared_lines import declared_deliveries, source_paths
     from mining_pipeline.products import ip
 
     cfg = ctx.config
@@ -42,6 +55,14 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         # Only numerical checkpoints cross runs; prior interpreted products retain
         # their original source/parameter identity in the previous sealed delivery.
         clone_input(operation, previous / ".ip_cache", output / ".ip_cache")
+    roots = tuple(operation.paths("source_roots"))
+    deliveries = None
+    if operation.source_spec is not None:
+        if roots:
+            raise ValueError("ip.process reads declared lines or source_roots, not both")
+        spec, base = operation.native_specification(), operation.source_spec.parent
+        deliveries = declared_deliveries(spec, base)
+        roots = tuple(source_paths(spec, base))
     declared = dict(cfg.ip_survey.inversion_settings)
     # An explicit null still disables the sections or the volume. Both start from the
     # declared common controls and may refine them.
@@ -58,12 +79,13 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
             volume["sensitivity_directory"], operation.spec_path.parent
         )
     result = campaign.process(
-        tuple(operation.paths("source_roots")),
+        roots,
         output,
         cfg=cfg,
         register=ctx.register,
         section_settings=contracts.section_settings(section) if section is not None else None,
         volume_settings=contracts.Settings3D(**volume) if volume is not None else None,
+        deliveries=deliveries,
         **params,
     )
     ip.write_delivery(
@@ -75,12 +97,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         sections=result.sections,
         volume=result.volume,
     )
-    campaign.write_run_inventory(
-        output,
-        cfg.data_prefix,
-        roots=tuple(operation.paths("source_roots")),
-        dem_path=result.dem_path,
-    )
+    campaign.write_run_inventory(output, cfg.data_prefix, roots=roots, dem_path=result.dem_path)
     return {
         "fit_status": result.fit_status,
         "terrain_source": str(result.dem_path)
@@ -95,6 +112,9 @@ OPERATION = ScientificOperation(
     run=_run,
     input_keys=("source_roots", "previous_delivery"),
     run_folder_inputs=("previous_delivery",),
+    # The specification is optional, so its keys are checked by its model
+    # (``declared_lines.LineSpec`` forbids any it does not read) when its files are bound.
+    native_sources=_native_sources,
     bind=_bind,
     extra_inputs=_extra_inputs,
 )

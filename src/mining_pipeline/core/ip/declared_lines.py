@@ -1,0 +1,126 @@
+"""IP lines declared one by one: their receiver files, station table and chargeability.
+
+Discovery (``survey.discover_ip_lines``) pairs a ``<line>_point`` station table with the
+receiver files beside it. A survey whose files do not follow that layout declares each line
+instead, in the native specification of ``ip.process``::
+
+    {
+      "root": "<folder the paths below are relative to>",
+      "chargeability": {"receiver": "...", "window_ms": [450, 1100], "unit": "mV/V",
+                        "basis": "..."},
+      "lines": [
+        {"line_id": "Line-4", "receiver_files": ["Line-4/Line-4.raw", "Line-4/Line-4-2.raw"],
+         "stations": "Line-4/Line-4.csv", "receiver_line": "4", "area": "Nogoon Tolgoi"}
+      ]
+    }
+
+Several receiver files of one line are parts of one acquisition and are merged
+(``readers.merge_gdp32``). ``chargeability`` declares what a receiver's chargeability measures
+when its files do not say (a Zonge GDP-32 dump states neither its window times nor its unit);
+a line may declare its own. ``receiver_line`` is the ``LINE`` every reading must have been
+recorded under. The station table's CRS is the project's ``ip_survey.source_crs``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from .contracts import ChargeabilityDefinition
+from .survey import IpLineDelivery
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class ChargeabilityDeclaration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    receiver: Text
+    window_ms: tuple[float, float]
+    unit: Literal["mV/V", "ms"]
+    #: The evidence for the window and the unit, since the receiver files do not state them.
+    basis: Text
+
+    def definition(self) -> ChargeabilityDefinition:
+        return ChargeabilityDefinition(
+            receiver=self.receiver, window_ms=self.window_ms, unit=self.unit, basis=self.basis
+        )
+
+
+class LineDeclaration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    line_id: Text
+    receiver_files: Annotated[list[Text], Field(min_length=1)]
+    stations: Text
+    receiver_line: Text | None = None
+    area: Text | None = None
+    chargeability: ChargeabilityDeclaration | None = None
+    #: Why the line is these files, such as the reconciliation that settled it.
+    basis: Text | None = None
+
+
+class LineSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    root: Text | None = None
+    chargeability: ChargeabilityDeclaration | None = None
+    lines: Annotated[list[LineDeclaration], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def _distinct(self):
+        ids = [line.line_id.casefold() for line in self.lines]
+        if len(set(ids)) != len(ids):
+            raise ValueError("each declared IP line has its own line_id")
+        files = [path.casefold() for line in self.lines for path in line.receiver_files]
+        if len(set(files)) != len(files):
+            raise ValueError("a receiver file belongs to one declared IP line")
+        return self
+
+
+def _base(spec: LineSpec, base: Path) -> Path:
+    root = Path(spec.root).expanduser() if spec.root else Path()
+    return root if root.is_absolute() else (Path(base) / root)
+
+
+def declared_deliveries(spec: dict, base: Path) -> tuple[IpLineDelivery, ...]:
+    """The declared lines, their paths resolved against ``root`` (itself against ``base``)."""
+
+    parsed = LineSpec.model_validate(spec)
+    root = _base(parsed, base)
+    deliveries = []
+    for line in parsed.lines:
+        receivers = [(root / path).resolve() for path in line.receiver_files]
+        stations = (root / line.stations).resolve()
+        for path in (*receivers, stations):
+            if not path.is_file():
+                raise FileNotFoundError(f"{line.line_id}: declared file {path} does not exist")
+        declared = line.chargeability or parsed.chargeability
+        deliveries.append(
+            IpLineDelivery(
+                line_id=line.line_id,
+                folder=stations.parent,
+                readings=None,
+                stations=stations,
+                raw_binary=receivers[0],
+                merged_receivers=tuple(receivers[1:]),
+                receiver_line=line.receiver_line,
+                chargeability=declared.definition() if declared is not None else None,
+                area=line.area,
+            )
+        )
+    return tuple(deliveries)
+
+
+def source_paths(spec: dict, base: Path) -> list[Path]:
+    """Every file the declaration names, for the run to bind as inputs."""
+
+    parsed = LineSpec.model_validate(spec)
+    root = _base(parsed, base)
+    return [
+        (root / path).resolve()
+        for line in parsed.lines
+        for path in (*line.receiver_files, line.stations)
+    ]

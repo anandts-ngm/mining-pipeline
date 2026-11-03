@@ -25,6 +25,8 @@ from mining_pipeline.core.datasets.files import dataset_files, dataset_sha256
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.spatial import vector_io
 
+from .contracts import ChargeabilityDefinition
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import geopandas as gpd
     import pandas as pd
@@ -59,6 +61,17 @@ class IpLineDelivery:
     section_images: tuple[Path, ...] = ()
     #: Further receiver files re-measuring quadripoles of ``raw_binary``; compared, not inverted.
     repeat_binaries: tuple[Path, ...] = ()
+    #: Further receiver files holding other parts of the same acquisition, merged with it.
+    merged_receivers: tuple[Path, ...] = ()
+    #: The ``LINE`` every reading of a GDP-32 dump must have been recorded under.
+    receiver_line: str | None = None
+    #: The chargeability definition of receiver files that do not state their own.
+    chargeability: ChargeabilityDefinition | None = None
+    area: str | None = None
+
+    @property
+    def receivers(self) -> tuple[Path, ...]:
+        return () if self.raw_binary is None else (self.raw_binary, *self.merged_receivers)
 
     @property
     def source_files(self) -> tuple[Path, ...]:
@@ -68,7 +81,7 @@ class IpLineDelivery:
                 self.readings,
                 self.stations,
                 self.topography,
-                self.raw_binary,
+                *self.receivers,
                 *self.repeat_binaries,
                 *self.section_images,
             )
@@ -326,7 +339,11 @@ def read_stations(
         eastings = points.x.to_numpy(dtype=float)
         northings = points.y.to_numpy(dtype=float)
     else:
-        table = pd.read_excel(path, header=0)
+        table = (
+            pd.read_excel(path, header=0)
+            if path.suffix.casefold() in TABLE_SUFFIXES
+            else station_text_table(path)
+        )
         columns = {str(c).strip().casefold(): c for c in table.columns}
         missing = set(STATION_HEADER) - set(columns)
         if missing:
@@ -366,6 +383,39 @@ def read_stations(
     if stations["station_m"].duplicated().any():
         raise ValueError(f"{path}: duplicate station chainage requires reconciliation")
     return stations.sort_values("station_m").reset_index(drop=True)
+
+
+def station_text_table(path: Path) -> pd.DataFrame:
+    """A delimited station table, with a ``station,x,y,z`` header or none.
+
+    A table whose first row is all numbers has no header, and its columns are chainage,
+    easting, northing and elevation, the layout of the Zonge station files (``Line-N.csv`` or
+    ``.stn``). Commas, semicolons, tabs or spaces separate the fields.
+    """
+
+    import pandas as pd
+
+    lines = [line for line in path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+    rows = [re.split(r"\s*[,;\t]\s*|\s+", line.strip()) for line in lines]
+    if not rows:
+        raise ValueError(f"{path.name} holds no stations")
+
+    def numeric(value: str) -> bool:
+        try:
+            float(value)
+        except ValueError:
+            return False
+        return True
+
+    if all(numeric(value) for value in rows[0]):
+        if any(len(row) != len(STATION_HEADER) for row in rows):
+            raise ValueError(
+                f"{path.name}: a header-less station table holds chainage, easting, northing "
+                "and elevation on every row"
+            )
+        return pd.DataFrame(rows, columns=list(STATION_HEADER))
+    header = [value.strip().casefold() for value in rows[0]]
+    return pd.DataFrame([row[: len(header)] for row in rows[1:]], columns=header)
 
 
 def read_readings(delivery: IpLineDelivery) -> pd.DataFrame:
@@ -499,7 +549,7 @@ def line_record(
         except Exception:  # noqa: BLE001 - a broken boundary must not sink the record
             inside = None
     depth = readings.get("block_depth_m")
-    raw = _raw_facts(delivery)
+    raw = _raw_facts(delivery, chain)
     return {
         "line_id": delivery.line_id,
         "station_from_m": float(chain.min()) if len(chain) else float("nan"),
@@ -512,17 +562,43 @@ def line_record(
         "max_block_depth_m": (
             round(float(np.nanmax(depth)), 1) if depth is not None and len(depth) else float("nan")
         ),
-        "instrument": header.get("instrument", ""),
-        "acquired_local": header.get("acquired_local", ""),
+        "instrument": header.get("instrument") or raw.get("instrument", ""),
+        "acquired_local": header.get("acquired_local") or raw.get("acquired_local", ""),
         "array": raw.get("array", "unknown (delivered model table only)"),
         "inversion_delivered_as": ("image only" if delivery.section_images else "not delivered"),
         "intersects_licence": inside,
         "source_folder": str(delivery.folder),
-        "source_file": delivery.raw_binary.name if delivery.raw_binary is not None else "",
+        "source_file": _relative_name(delivery.raw_binary, delivery.folder),
+        "merged_files": json.dumps([str(path) for path in delivery.merged_receivers])
+        if delivery.merged_receivers
+        else "",
+        "receiver_line": delivery.receiver_line or "",
+        "chargeability_declaration": json.dumps(
+            {
+                "receiver": delivery.chargeability.receiver,
+                "window_ms": list(delivery.chargeability.window_ms),
+                "unit": delivery.chargeability.unit,
+                "basis": delivery.chargeability.basis,
+            }
+        )
+        if delivery.chargeability is not None
+        else "",
+        "chargeability": raw.get("chargeability", ""),
+        "stored_to_recomputed_rho": raw.get("stored_to_recomputed_rho", float("nan")),
+        "area": delivery.area or "",
         "repeat_files": ", ".join(path.name for path in delivery.repeat_binaries),
         "repeat_pairs": int(sum(item["pairs"] for item in repeats)),
+        "receiver_notes": raw.get("notes", []),
         "geometry": geometry,
     }
+
+
+def _relative_name(path: Path | None, folder: Path) -> str:
+    """The receiver file by name when it lies in the line's folder, else by its full path."""
+
+    if path is None:
+        return ""
+    return path.name if path.parent == folder else str(path)
 
 
 # --------------------------------------------------------------------------- products
@@ -538,10 +614,12 @@ def build_ip_line_support(
     station_source_crs=None,
     station_elevation_unit: str = "m",
     station_vertical_datum: str = "unknown",
+    deliveries=None,
 ) -> IpLineSupport | None:
     """Write ``<prefix>_Phase11_IP_Line_Support_v01.{gpkg,json}`` and the delivered section images.
 
-    Returns ``None`` when the source holds no IP line, so callers add nothing.
+    The lines are those ``deliveries`` declares, or else those discovered under
+    ``source_root``. Returns ``None`` when there is no IP line, so callers add nothing.
     """
 
     import shutil
@@ -549,7 +627,7 @@ def build_ip_line_support(
     import geopandas as gpd
     import pandas as pd
 
-    deliveries = discover_ip_lines(source_root)
+    deliveries = discover_ip_lines(source_root) if deliveries is None else tuple(deliveries)
     if not deliveries:
         return None
     output_dir = Path(output_dir)
@@ -594,6 +672,7 @@ def build_ip_line_support(
             f"readings ({record['array']}); inversion {record['inversion_delivered_as']}."
         )
         notes.extend(_repeat_note(item) for item in repeats)
+        notes.extend(record.pop("receiver_notes"))
         for path in delivery.source_files:
             sources.append(
                 {
@@ -751,22 +830,130 @@ def _repeat_note(record: dict[str, Any]) -> str:
     )
 
 
-def _raw_facts(delivery: IpLineDelivery) -> dict[str, Any]:
-    """Reading count and array type from the receiver file, when it parses."""
+def _raw_facts(delivery: IpLineDelivery, chain=None) -> dict[str, Any]:
+    """Reading count, array, instrument and chargeability from the receiver files.
 
-    if delivery.raw_binary is None or not delivery.raw_binary.is_file():
+    An IRIS file that does not parse leaves the facts blank, as before; a line whose files are
+    in another format must read, so its errors stop the support.
+    """
+
+    if not delivery.receivers or not all(path.is_file() for path in delivery.receivers):
         return {}
     from .geometry import classify_array
-    from .readers import read_elrec_bin
+    from .readers import IRIS, read_receivers, receiver_format
 
     try:
-        _metadata, readings = read_elrec_bin(delivery.raw_binary)
-    except Exception:  # noqa: BLE001 - an unreadable raw file leaves the facts blank
+        iris = receiver_format(delivery.receivers[0]) == IRIS
+    except ValueError:
         return {}
-    return {
+    try:
+        line = read_receivers(
+            delivery.receivers,
+            chargeability=delivery.chargeability,
+            receiver_line=delivery.receiver_line,
+        )
+    except Exception:  # noqa: BLE001 - an unreadable IRIS file leaves the facts blank
+        if not iris:
+            raise
+        return {}
+    readings = line.readings
+    facts: dict[str, Any] = {
         "raw_readings": int(len(readings)),
         "array": f"{classify_array(readings)} (receiver file)",
+        "chargeability": line.chargeability_label,
+        "notes": receiver_notes(delivery.line_id, line, chain),
     }
+    if not iris:
+        facts["instrument"] = str(line.instrument.get("instrument", ""))
+        facts["acquired_local"] = str(line.instrument.get("acquired", ""))
+        facts["stored_to_recomputed_rho"] = float(
+            np.nanmedian(readings["stored_to_recomputed_rho"].to_numpy(float))
+        )
+    return facts
+
+
+def receiver_notes(line_id: str, line, chain=None) -> list[str]:
+    """What a line's receiver files hold that a reader of its sections must know."""
+
+    from .geometry import line_electrodes
+
+    readings, metadata = line.readings, line.instrument
+    notes = []
+    if line.merge:
+        merge = line.merge
+        parts = ", ".join(
+            f"{item['file']} alone holds {item['records_only_here']} "
+            f"({item['channel_readings_only_here']} channel readings)"
+            for item in merge["files"]
+        )
+        notes.append(
+            f"IP line {line_id}: {len(merge['files'])} receiver files hold parts of one "
+            f"acquisition, merged into {merge['records']} records ({merge['channel_readings']} "
+            f"channel readings); {merge['records_in_every_file']} records are in every file, "
+            f"and {parts}."
+        )
+    if "stored_to_recomputed_rho" in readings:
+        ratio = float(np.nanmedian(readings["stored_to_recomputed_rho"].to_numpy(float)))
+        if abs(ratio - 1.0) > 0.01:
+            spacing = sorted(set(readings["receiver_a_spacing_m"].astype(float)))
+            length = sorted(set(readings["dipole_length_m"].astype(float)))
+            notes.append(
+                f"IP line {line_id}: the receiver's stored apparent resistivity assumes its "
+                f"A-SP setting of {', '.join(f'{v:g}' for v in spacing)} m, but the dipoles are "
+                f"{', '.join(f'{v:g}' for v in length)} m long, so it reads {ratio:.2f} times "
+                "the apparent resistivity recomputed from the electrodes, which is the one used."
+            )
+        records = readings.drop_duplicates("record")
+        if len(records) > 1 and records["acquired"].nunique() == 1:
+            notes.append(
+                f"IP line {line_id}: all {len(records)} records carry one time stamp "
+                f"({records['acquired'].iloc[0]}), so their order in time cannot be read; "
+                "the readings are kept."
+            )
+        disagree = int((~readings["sign_agrees"].astype(bool)).sum())
+        if disagree:
+            notes.append(
+                f"IP line {line_id}: {disagree} channel readings have a primary voltage of the "
+                "opposite sign to the rest of their record; they are kept as negative apparent "
+                "resistivities."
+            )
+        stale = int((~records["rx_agrees"].astype(bool)).sum())
+        if stale:
+            notes.append(
+                f"IP line {line_id}: {stale} records give an Rx station that disagrees with "
+                "their Tx station and channel separations; their channels are placed from Tx "
+                "and the separations, which the receiver's own apparent resistivity uses."
+            )
+        held = set(zip(readings["record"], readings["channel"], strict=True))
+        for part in metadata.get("files") or [metadata]:
+            orphans = [
+                (item["record"], channel)
+                for item in part.get("window_columns_without_channel_row", ())
+                for channel in item["channels"]
+            ]
+            if orphans:
+                found = sum(orphan in held for orphan in orphans)
+                notes.append(
+                    f"IP line {line_id}: {len(orphans)} window columns of "
+                    f"{part.get('file', 'the receiver file')} have no channel row above them "
+                    "(no voltage, chargeability or separation); "
+                    + (
+                        f"another file holds {found} of those readings."
+                        if found
+                        else "those readings are left out."
+                    )
+                )
+    if chain is not None and len(chain):
+        electrodes = line_electrodes(readings)
+        nearest = np.min(np.abs(electrodes[:, None] - np.asarray(chain)[None, :]), axis=1)
+        off = electrodes[nearest > 0.5]
+        if len(off):
+            notes.append(
+                f"IP line {line_id}: {len(off)} electrode positions lie on no station of the "
+                f"station table ({', '.join(f'{v:g}' for v in off[:6])} m); they are placed "
+                "along the line by interpolation or extrapolation."
+            )
+    return notes
 
 
 def _source_role(path: Path, delivery: IpLineDelivery) -> str:
@@ -777,6 +964,7 @@ def _source_role(path: Path, delivery: IpLineDelivery) -> str:
         (delivery.stations, "station coordinates"),
         (delivery.topography, "topography along the line"),
         (delivery.raw_binary, "receiver raw file"),
+        *((path, "receiver raw file, merged with the first") for path in delivery.merged_receivers),
         *(
             (repeat, "receiver repeat acquisition (compared, not inverted)")
             for repeat in delivery.repeat_binaries

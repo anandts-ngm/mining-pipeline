@@ -20,7 +20,7 @@ from .inversion_2d import (
     invert_line,
 )
 from .model_support import electrical_model_support, ip_doi_basis
-from .readers import read_elrec_bin, receiver_file
+from .readers import read_line
 from .section_products import classify, depth_strips, resistivity_split, strip_geometries
 from .storage import MANIFEST, publish_collection, verify_collection
 from .survey import station_geometry
@@ -101,15 +101,15 @@ def _invert_delivered_lines(
         raise ValueError("IP line identifiers collide in output filenames")
     for line in ip_support.lines.to_dict("records"):
         line_id = str(line["line_id"])
-        raw_file = receiver_file(line)
-        if raw_file is None:
+        acquisition = read_line(line)
+        if acquisition is None:
             continue
         stations = ip_support.stations[ip_support.stations["line_id"] == line_id]
         if len(stations) < 2:
             raise ValueError(
                 f"{line_id}: raw acquisition exists but needs at least two located stations"
             )
-        metadata, readings = read_elrec_bin(raw_file)
+        metadata, readings = acquisition.instrument, acquisition.readings
         mapper = chainage_mapper(stations)
         chain = stations.sort_values("station_m")["station_m"].to_numpy(float)
         ground = stations.sort_values("station_m")["elevation_m"].to_numpy(float)
@@ -137,8 +137,16 @@ def _invert_delivered_lines(
         result.metadata["instrument"] = metadata
         from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
+        raw_file = acquisition.sources[0]
         result.metadata["source_file"] = str(raw_file.resolve())
         result.metadata["source_sha256"] = sha256_file(raw_file)
+        if len(acquisition.sources) > 1:
+            result.metadata["source_files"] = [
+                {"path": str(path.resolve()), "sha256": sha256_file(path)}
+                for path in acquisition.sources
+            ]
+            result.metadata["receiver_merge"] = acquisition.merge
+        result.metadata["chargeability_definition"] = acquisition.chargeability_record()
         result.metadata["station_crs"] = stations.crs.to_wkt() if stations.crs else None
         result.metadata["stations"] = stations.drop(columns="geometry").to_dict("records")
         result.metadata["station_geometry"] = station_geometry(stations)
