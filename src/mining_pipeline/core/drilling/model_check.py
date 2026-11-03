@@ -46,6 +46,7 @@ from mining_pipeline.core.drilling.package_models import (
     runs_of,
     sample_cells,
 )
+from mining_pipeline.core.drilling.validation import within_group_auc
 
 __all__ = [
     "INTERSECTION_VERDICTS",
@@ -364,20 +365,22 @@ def _rank(a: np.ndarray, b: np.ndarray, minimum: int) -> tuple[int, float]:
     return n, float(pd.Series(a[ok]).rank().corr(pd.Series(b[ok]).rank()))
 
 
-def _auc(model: np.ndarray, state: np.ndarray, kept: np.ndarray) -> tuple[int, int, float]:
+def _auc(
+    model: np.ndarray, state: np.ndarray, kept: np.ndarray, groups: np.ndarray
+) -> tuple[int, int, float]:
     """How often the model is higher at a sample the log explains than at one it rules out
     (Mann-Whitney, ties counting half): 0.5 is no skill, 1 a perfect ordering. Counts positives
-    and negatives among ``kept`` samples with a value."""
+    and negatives among ``kept`` samples with a value.
 
-    ok = kept & np.isfinite(model)
-    positive, negative = model[ok & (state == 0)], model[ok & (state == 1)]
-    if not len(positive) or not len(negative):
-        return len(positive), len(negative), np.nan
-    ranks = pd.Series(np.r_[positive, negative]).rank().to_numpy()
-    score = (ranks[: len(positive)].sum() - len(positive) * (len(positive) + 1) / 2) / (
-        len(positive) * len(negative)
-    )
-    return len(positive), len(negative), float(score)
+    A sample is set only against samples of its own group. Separate inversions (two magnetic
+    blocks, two IP lines) each have their own scale, so a value from one says nothing about a
+    value from another: across them the score would measure which model a hole lies in.
+    """
+
+    ok = kept & np.isfinite(model) & (state < 2)
+    labels = state[ok] == 0
+    auc, _ = within_group_auc(model[ok], labels, groups[ok])
+    return int(labels.sum()), int((~labels).sum()), np.nan if auc is None else auc
 
 
 def _logged_text(features: pd.DataFrame, hole: str, top: float, bottom: float) -> str:
@@ -404,8 +407,10 @@ def check_holes(
 ) -> dict[str, pd.DataFrame]:
     """The check's tables: ``samples`` (every model value along every hole), ``comparisons`` (per
     hole, comparison and model source: the pairs, rank correlations and AUC inside the depth of
-    investigation), ``skill`` (the AUC of every hole's samples together, per comparison and model
-    source), ``intersections`` and ``logged_zones``."""
+    investigation), ``skill`` (per comparison and model source, the AUC of every hole's samples
+    together, each set only against samples of its own model, and the AUC within each hole, which
+    asks whether the model finds the logged depths of a hole rather than which holes are logged),
+    ``intersections`` and ``logged_zones``."""
 
     long, rows, crossings, zones, pooled = [], [], [], [], []
     for one in series:
@@ -434,7 +439,8 @@ def check_holes(
                 if comparison.threshold is not None
                 else one.threshold
             )
-            positives, negatives, auc = _auc(one.value, state, one.inside)
+            part = one.part.astype(str)
+            positives, negatives, auc = _auc(one.value, state, one.inside, part)
             pooled.append(
                 {
                     "comparison": comparison.name,
@@ -443,6 +449,12 @@ def check_holes(
                     "positives": positives,
                     "negatives": negatives,
                     "auc": auc,
+                    "within_hole_auc": _auc(
+                        one.value,
+                        state,
+                        one.inside,
+                        part + "|" + samples.hole_id.astype(str).to_numpy(),
+                    )[2],
                 }
             )
             for hole, picked in samples.groupby("hole_id", sort=False):
@@ -468,7 +480,9 @@ def check_holes(
                     row[f"{name}_pairs"], row[f"rank_vs_{name}"] = _rank(
                         kept, measured[i], settings.minimum_pairs
                     )
-                row["positives"], row["negatives"], row["auc"] = _auc(value, state[i], inside)
+                row["positives"], row["negatives"], row["auc"] = _auc(
+                    value, state[i], inside, part[i]
+                )
                 rows.append(row)
                 half = settings.step_m / 2
                 depth = picked.depth_m.to_numpy(float)

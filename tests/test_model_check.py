@@ -41,7 +41,7 @@ def _hole(length: float = 20.0) -> pd.DataFrame:
     return hole_samples(collars, 2.0)
 
 
-def _series(values, inside, threshold=0.01, members=None) -> ModelSeries:
+def _series(values, inside, threshold=0.01, members=None, parts=None) -> ModelSeries:
     n = len(values)
     return ModelSeries(
         quantity="susceptibility_si",
@@ -50,7 +50,7 @@ def _series(values, inside, threshold=0.01, members=None) -> ModelSeries:
         doi=np.where(inside, 0.1, 0.9),
         inside=np.asarray(inside, bool),
         threshold=np.full(n, threshold),
-        part=np.full(n, "B01", dtype=object),
+        part=np.full(n, "B01", dtype=object) if parts is None else np.asarray(parts, object),
         members=None if members is None else np.asarray(members, float),
     )
 
@@ -117,6 +117,39 @@ def test_the_log_explains_an_intersection_sample_by_sample_and_never_reads_an_un
         "intersections"
     ].verdict.tolist()
     assert verdicts == ["explained", "not_logged", "not_logged"]
+
+
+def test_skill_sets_a_sample_only_against_its_own_model_and_within_holes_against_its_own_hole():
+    collars = pd.DataFrame(
+        {"hole_id": ["H1", "H2"], "easting": [100.0, 300.0], "northing": [200.0, 200.0],
+         "elevation_m": [50.0, 50.0], "azimuth_deg": [0.0, 0.0], "dip_deg": [90.0, 90.0],
+         "length_m": [8.0, 8.0]}
+    )  # fmt: skip
+    samples = hole_samples(collars, 2.0)
+    # H1 logs magnetite at 3 m only, H2 none. H1 lies in strongly magnetic ground, but the
+    # model is weakest in it exactly at the logged 3 m.
+    features = pd.DataFrame(
+        {"hole_id": ["H1", "H1", "H1", "H2"], "from_m": [0.0, 2.0, 4.0, 0.0],
+         "to_m": [2.0, 4.0, 8.0, 8.0], "feature": "magnetite", "intensity": [0, 3, 0, 0]}
+    )  # fmt: skip
+    values = [0.03, 0.02, 0.03, 0.03, 0.001, 0.002, 0.001, 0.001]
+    inside = [True] * 8
+
+    def skill(parts=None):
+        series = _series(values, inside, parts=parts)
+        row = check_holes(samples, [series], features, pd.DataFrame(), _settings())["skill"]
+        return row.iloc[0]
+
+    # One model over both holes: 3 m outranks H2's four samples but none of H1's other three.
+    one = skill()
+    assert (one.positives, one.negatives) == (1, 7)
+    assert one.auc == pytest.approx(4 / 7)
+    assert one.within_hole_auc == pytest.approx(0.0)
+    # Two inversions on their own scales: H2's weak values are another model's and say nothing
+    # about H1's, so only H1's samples are set against each other.
+    two = skill(parts=["AIR"] * 4 + ["GROUND"] * 4)
+    assert (two.positives, two.negatives) == (1, 7)
+    assert two.auc == pytest.approx(0.0)
 
 
 def test_a_logged_zone_is_seen_missed_deep_or_outside_the_models():

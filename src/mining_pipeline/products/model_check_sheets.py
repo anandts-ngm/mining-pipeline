@@ -161,18 +161,27 @@ def _summary_sheet(
     map_sheets.titles(figure, project, "The geophysical models against the drilled holes")
     y = 0.86
     if skill is not None and len(skill):
-        pooled = [("Every hole together", "Model", "Logged with / without", "AUC")]
+        pooled = [
+            ("Every hole together", "Model", "Logged with / without", "AUC", "AUC within holes")
+        ]
         for row in skill.to_dict("records"):
-            auc = finite_float(row.get("auc"))
             pooled.append(
                 (
                     str(row["comparison"]),
                     str(row["source"]),
                     f"{int(row['positives'])} / {int(row['negatives'])}",
-                    map_sheets.MISSING if not np.isfinite(auc) else f"{auc:.2f}",
+                    *(
+                        map_sheets.MISSING if not np.isfinite(auc) else f"{auc:.2f}"
+                        for auc in (
+                            finite_float(row.get("auc")),
+                            finite_float(row.get("within_hole_auc")),
+                        )
+                    ),
                 )
             )
-        y = map_sheets.table(figure, pooled, x=0.04, y=y, widths=(0.16, 0.12, 0.12, 0.06), size=6.4)
+        y = map_sheets.table(
+            figure, pooled, x=0.04, y=y, widths=(0.16, 0.12, 0.12, 0.06, 0.09), size=6.4
+        )
         y -= 0.025
     header = (
         "Hole", "Comparison", "Model", "In DOI", "Rank vs log", "AUC (with/without)",
@@ -199,7 +208,11 @@ def _summary_sheet(
         "model with the logged level and with the reference-scale core pXRF composites. AUC is how "
         "often, inside the DOI, the model is higher where the logged mineral reaches its level "
         "(with) than where the log rules it out (without), ties counting half: 0.5 is no skill, 1 "
-        "a perfect ordering; it needs no threshold.",
+        "a perfect ordering; it needs no threshold. A sample is set only against samples of its own "
+        "model (one magnetic block, one IP line), as each inversion has its own scale. Every hole "
+        "together also rewards a model for being higher in the holes that are logged; within holes "
+        "sets a sample only against samples of the same hole, so it asks whether the model finds "
+        "the logged depths.",
         settings.basis,
         f"Runs read: {', '.join(run_ids)}.",
     ]

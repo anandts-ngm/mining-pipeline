@@ -99,9 +99,10 @@ def roc_auc(scores, labels) -> float | None:
     return float((greater + 0.5 * ties) / (len(positives) * len(negatives)))
 
 
-def _within_group_auc(scores, labels, groups) -> tuple[float | None, int]:
+def within_group_auc(scores, labels, groups) -> tuple[float | None, int]:
     """AUC over positive-negative pairs from the same group only, and how many groups had both."""
 
+    scores, labels, groups = np.asarray(scores, float), np.asarray(labels, bool), np.asarray(groups)
     greater = ties = pairs = 0.0
     counted = 0
     for group in np.unique(groups):
@@ -135,7 +136,7 @@ def holdout_metrics(
     g = np.asarray(groups)
     keep = np.isfinite(s)
     s, y, g = s[keep], y[keep], g[keep]
-    within, counted = _within_group_auc(s, y, g)
+    within, counted = within_group_auc(s, y, g)
     holes = np.unique(g)
     rng = np.random.default_rng(seed)
     resampled = []
