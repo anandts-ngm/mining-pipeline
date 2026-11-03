@@ -455,10 +455,13 @@ def test_the_declared_hypotheses_are_proper_and_every_number_has_its_basis():
         "skarn_lens",
         "buried_intrusion",
         "ag_base_metal_vein",
+        "epithermal_ag_au",
         "greisen",
+        "intrusion_related_gold",
         "barren_lithology",
     }
     assert sum(model.priors.values()) == pytest.approx(1.0)
+    assert set(model.elements["Au"]) == set(model.keys)
     for name, levels in hypotheses.EVIDENCE.items():
         for key in model.keys:
             assert sum(model.likelihoods[name][key][level] for level in levels) == pytest.approx(1)
@@ -511,6 +514,21 @@ def test_unobserved_evidence_is_left_out_and_partial_evidence_sums_its_levels():
     molybdenum = hypotheses.posterior(model, {}, {"Mo": True})
     assert molybdenum["probabilities"]["porphyry_stockwork"] > model.priors["porphyry_stockwork"]
     assert molybdenum["contributions"]["element Mo"]["relative"]["porphyry_stockwork"] > 1.0
+
+
+def test_gold_tells_the_epithermal_and_intrusion_related_readings_from_the_silver_halo():
+    from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
+
+    model = hypotheses.load_hypotheses(HYPOTHESES)
+    # Silver alone cannot choose between the two readings of DH-3694-26, so the halo, with
+    # the larger prior, stays ahead; gold beside the silver turns it to the epithermal vein.
+    silver = hypotheses.posterior(model, {}, {"Ag": True})["probabilities"]
+    assert silver["epithermal_ag_au"] > model.priors["epithermal_ag_au"]
+    assert silver["ag_base_metal_vein"] > silver["epithermal_ag_au"]
+    gold = hypotheses.posterior(model, {}, {"Ag": True, "Au": True})["probabilities"]
+    assert gold["epithermal_ag_au"] > gold["ag_base_metal_vein"]
+    tungsten = hypotheses.posterior(model, {}, {"W": True, "Au": True, "Bi": True})
+    assert tungsten["top"] == "intrusion_related_gold"
 
 
 def test_elements_near_a_body_are_stated_by_fence_never_by_grade():
