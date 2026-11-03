@@ -329,8 +329,8 @@ def _composite_layer(c: _Context) -> tuple[pd.DataFrame, dict[str, str]]:
             values,
             limits=c.element_ranges[element],
         )
-        styles[element] = _as_lines(
-            package_outputs.scale_qml(f"{element}_ppm", scale, values), INTERVAL_WIDTH_MM
+        styles[element] = package_outputs.scale_qml(
+            f"{element}_ppm", scale, values, size_mm=INTERVAL_WIDTH_MM, geometry="line"
         )
     return wide, styles
 
@@ -452,35 +452,3 @@ def _collar_point(collar: dict[str, Any]):
         finite_float(collar["northing"]),
         finite_float(collar["elevation_m"]),
     )
-
-
-def _as_lines(qml: str, width_mm: float) -> str:
-    """A graduated point style from ``package_outputs.scale_qml`` drawn as lines of the same
-    classes and colours, for intervals along a trace.
-
-    The standard's graduated style is written for samples, which are points; a composite is a
-    stretch of core. Only the symbols change, so a composite takes the colour its strip log
-    gives it.
-    """
-
-    import xml.etree.ElementTree as ET
-
-    from mining_pipeline.products.qgis_project import line_symbol
-
-    head, _, body = qml.partition("\n")
-    root = ET.fromstring(body)
-    for symbol in root.iter("symbol"):
-        layer = symbol.find("layer")
-        if layer is None:
-            continue
-        colour = next(p.get("v", "") for p in layer.iter("prop") if p.get("k") == "color")
-        symbol.set("type", "line")
-        layer.set("class", "SimpleLine")
-        for prop in list(layer):
-            layer.remove(prop)
-        for key, value in sorted(line_symbol(colour, width_mm)[1].items()):
-            ET.SubElement(layer, "prop", {"k": key, "v": value})
-    geometry = root.find("layerGeometryType")
-    if geometry is not None:
-        geometry.text = "1"
-    return f"{head}\n{ET.tostring(root, encoding='unicode')}"

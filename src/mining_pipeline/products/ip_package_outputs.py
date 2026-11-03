@@ -206,10 +206,8 @@ def write_outputs(c: _Context, folder: Path, stem: str, *, files: Sequence[Any])
     title = f"{c.project}: DC/IP sections"
     package_outputs.write_outputs(
         folder, stem, title=title, epsg=c.epsg, layers=layers,
-        tables=_tables(c, stretches, slices), files=files,
+        tables=_tables(c, stretches, slices), files=files, rasters=_rasters(slices),
     )  # fmt: skip
-    if slices:
-        _write_project(folder, stem, title=title, epsg=c.epsg, layers=layers, slices=slices)
     package_outputs.write_index(folder, stem, project=c.project, package="ip")
 
 
@@ -409,44 +407,15 @@ def _write_mask(path: Path, like: Path, beyond: np.ndarray) -> None:
         atomic_bytes(path, memory.read())
 
 
-def _write_project(
-    folder: Path,
-    stem: str,
-    *,
-    title: str,
-    epsg: int,
-    layers: Sequence[package_outputs.Layer],
-    slices: Sequence[_Slice],
-) -> None:
-    """The package's QGIS project with its depth slices.
+def _rasters(slices: Sequence[_Slice]) -> list[package_outputs.Raster]:
+    """The depth slices as the project lists them: a group per depth holding each quantity's
+    slice on its sheet's colour scale under its beyond-DOI mask, the first depth's
+    chargeability shown."""
 
-    ``package_outputs.write_outputs`` lists the GeoPackage's tables alone, so where the package
-    has rasters the project it wrote is written again here: the same vector layers, in the same
-    groups and order, and beneath them a group per depth holding each quantity's slice on its
-    sheet's colour scale under its beyond-DOI mask.
-    """
+    from mining_pipeline.products.qgis_project import RasterStyle, style_from_scale
 
-    from mining_pipeline.products.qgis_project import (
-        QgzExtent,
-        QgzLayer,
-        RasterStyle,
-        style_from_scale,
-        write_layered_qgz,
-    )
-
-    kept = [layer for layer in layers if len(layer.frame)]
-    entries = [
-        QgzLayer(
-            name=layer.title,
-            source=f"{stem}.gpkg|layername={layer.name}",
-            geometry=package_outputs._geometry(layer.frame),
-            group=layer.group,
-            visible=layer.visible,
-            renderer_qml=layer.style,
-            read_only=True,
-        )
-        for layer in kept
-    ]
+    if not slices:
+        return []
     mask = RasterStyle(
         kind="paletted",
         categories=((1, "beyond the depth of investigation", "#ffffff"),),
@@ -454,6 +423,7 @@ def _write_project(
     )
     first = (slices[0].run_id, slices[0].depth)
     several = len({item.run_id for item in slices}) > 1
+    found = []
     for item in slices:
         group = f"Joint 3-D model, {item.depth:g} m below ground" + (
             f" ({item.run_id})" if several else ""
@@ -461,40 +431,26 @@ def _write_project(
         shown = (item.run_id, item.depth) == first and item.quantity == "chargeability"
         name = f"{item.label}, {item.depth:g} m"
         if item.mask is not None:
-            entries.append(
-                QgzLayer(
-                    name=f"{name}: beyond its {item.index[-2:].upper()} DOI",
-                    source=item.mask,
-                    geometry="Raster",
-                    provider="gdal",
-                    group=group,
+            found.append(
+                package_outputs.Raster(
+                    item.mask,
+                    f"{name}: beyond its {item.index[-2:].upper()} DOI",
+                    group,
+                    mask,
                     visible=shown,
-                    read_only=True,
-                    raster_style=mask,
                 )  # fmt: skip
             )
-        entries.append(
-            QgzLayer(
-                name=f"{name} ({item.scale.unit})",
-                source=item.raster,
-                geometry="Raster",
-                provider="gdal",
-                group=group,
-                visible=shown,
-                read_only=True,
+        found.append(
+            package_outputs.Raster(
+                item.raster,
+                f"{name} ({item.scale.unit})",
+                group,
                 # The sheets draw each cell as inverted, not smoothed between cells.
-                raster_style=replace(style_from_scale(item.scale), resampling="nearest"),
+                replace(style_from_scale(item.scale), resampling="nearest"),
+                visible=shown,
             )  # fmt: skip
         )
-    bounds = np.array([layer.frame.total_bounds for layer in kept], float)
-    x0, y0 = float(bounds[:, 0].min()), float(bounds[:, 1].min())
-    x1, y1 = float(bounds[:, 2].max()), float(bounds[:, 3].max())
-    # The margin ``write_outputs`` gives its project, so both open on the same view.
-    margin = max(0.05 * max(x1 - x0, y1 - y0), 50.0)
-    extent = QgzExtent(x0 - margin, y0 - margin, x1 + margin, y1 + margin)
-    write_layered_qgz(
-        folder / f"{stem}.qgz", epsg=epsg, title=title, layers=entries, initial_extent=extent
-    )
+    return found
 
 
 # ---- tables --------------------------------------------------------------------------------------

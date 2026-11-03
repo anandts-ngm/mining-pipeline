@@ -729,7 +729,7 @@ def _assert_standard_outputs(package, database):
     holes = pd.read_csv(package / "tables" / "holes.csv")
     assert holes.hole_id.tolist() == ["H1", "H2"]
     sources = pd.read_csv(package / "Test_Drillhole_Package_Sources.csv")
-    assert "package settings" in set(sources.input)
+    assert "read by the package" in set(sources.input)
 
 
 def test_a_collar_without_z_beyond_the_terrain_names_the_hole(field_files, monkeypatch):

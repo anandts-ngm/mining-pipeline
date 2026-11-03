@@ -12,6 +12,7 @@ Nothing here computes a scientific quantity.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -181,6 +182,9 @@ def _outline(colour: str, width: float, *, dash: bool = False, geometry: str = "
 
 
 #: Map tips of the layers whose features a reader reads one at a time.
+#: The project group holding the mineral groups' maps.
+GROUPS_TITLE = "Mineral groups"
+
 MAP_TIPS = {
     "candidates": '[% "candidate_id" %]: [% "groups_anomalous" %] ([% round("area_ha", 1) %] ha)',
     "assemblage_ranking": '[% "zone_id" %]: most like [% "most_like" %] ([% "most_like_share" %]), '
@@ -274,7 +278,13 @@ def layers(
                     group=item["label"], style=_outline(CANDIDATE_COLOUR, 0.4), visible=False,
                 )
             )  # fmt: skip
-    return found
+    return [
+        replace(
+            layer,
+            tip=MAP_TIPS.get("candidates" if layer.name.endswith("_candidates") else layer.name),
+        )
+        for layer in found
+    ]
 
 
 # ---- tables ----------------------------------------------------------------------------------
@@ -386,64 +396,39 @@ def _detail_rows(summary, frames, details) -> Any:
 
 
 # ---- project ---------------------------------------------------------------------------------
-def write_project(
-    folder: Path,
-    stem: str,
-    *,
-    title: str,
-    summary: dict[str, Any],
-    vectors: Sequence[package_outputs.Layer],
-    rasters: Sequence[dict[str, Any]],
-    extent,
-) -> Path:
-    """``<stem>.qgz`` in ``folder``: the package's GeoPackage tables and rasters, grouped and
-    coloured as the sheets draw them, every path relative to the project.
+def project_rasters(summary: dict[str, Any], rasters: Sequence[dict[str, Any]]):
+    """The class rasters as the package's project lists them: each system's in a group named
+    for it (where its candidate areas also sit), the mineral groups' in one group.
 
-    The standard writer (``package_outputs.write_outputs``) projects the GeoPackage alone; this
-    one adds the class rasters, each system's beside its candidate areas. A QGIS paletted
-    renderer draws all its classes at one opacity, so a map whose classes the sheets draw at
-    several (a system's cells short of its minimum are faint) becomes one layer per opacity
-    over the same file.
+    A QGIS paletted renderer draws all its classes at one opacity, so a map whose classes the
+    sheets draw at several (a system's cells short of its minimum are faint) is listed once per
+    opacity over the same file.
     """
 
-    gpkg = f"{stem}.gpkg"
-
-    def vector(layer: package_outputs.Layer) -> qgis_project.QgzLayer:
-        # As write_outputs names a table's geometry: its multi-part form where any feature is.
-        kinds = sorted(set(layer.frame.geom_type.dropna()))
-        tip = "candidates" if layer.name.endswith("_candidates") else layer.name
-        return qgis_project.QgzLayer(
-            name=layer.title, source=f"{gpkg}|layername={layer.name}",
-            geometry=next((kind for kind in kinds if kind.startswith("Multi")), kinds[0]),
-            group=layer.group, visible=layer.visible, renderer_qml=layer.style, read_only=True,
-            map_tip=MAP_TIPS.get(tip),
-        )  # fmt: skip
-
-    # write_outputs leaves a table with no features out of the GeoPackage.
-    kept = {layer.name: layer for layer in vectors if len(layer.frame)}
-    candidates = {f"{name}_candidates" for name in summary["systems"]}
-    entries = [vector(layer) for name, layer in kept.items() if name not in candidates]
-    for record in (r for r in rasters if r["kind"] == "system"):
-        layer = kept.get(f"{record['name']}_candidates")
-        if layer is not None:
-            entries.append(vector(layer))
-        entries += _class_layers(
-            record, map_classes(summary, record),
-            group=summary["systems"][record["name"]]["label"], visible=False,
-        )  # fmt: skip
-    for record in (r for r in rasters if r["kind"] == "group"):
-        entries += _class_layers(
-            record, map_classes(summary, record), group="Mineral groups", visible=False
+    found: list[package_outputs.Raster] = []
+    for record in rasters:
+        group = (
+            summary["systems"][record["name"]]["label"]
+            if record["kind"] == "system"
+            else GROUPS_TITLE
         )
-    path = Path(folder) / f"{stem}.qgz"
-    qgis_project.write_layered_qgz(
-        path, epsg=int(summary["epsg"]), title=title, layers=entries,
-        initial_extent=qgis_project.QgzExtent(*(float(value) for value in extent)),
-    )  # fmt: skip
-    return path
+        found += _class_rasters(record, map_classes(summary, record), group=group)
+    return found
 
 
-def _class_layers(record, classes, *, group: str, visible: bool) -> list[qgis_project.QgzLayer]:
+def project_groups(summary: dict[str, Any], vectors: Sequence[package_outputs.Layer]):
+    """The project's groups from the top: the vectors' own, then each system's (its candidate
+    areas above its map), then the mineral groups."""
+
+    candidates = {f"{name}_candidates" for name in summary["systems"]}
+    return [
+        *dict.fromkeys(layer.group for layer in vectors if layer.name not in candidates),
+        *(item["label"] for item in summary["systems"].values()),
+        GROUPS_TITLE,
+    ]
+
+
+def _class_rasters(record, classes, *, group: str) -> list[package_outputs.Raster]:
     """One class raster as project layers, one per opacity its classes are drawn at, the
     highest classes first."""
 
@@ -454,15 +439,10 @@ def _class_layers(record, classes, *, group: str, visible: bool) -> list[qgis_pr
     for opacity, categories in sorted(parts.items(), key=lambda part: _order(part[1])):
         codes = [code for code, _, _ in categories]
         name = record["label"] if len(parts) == 1 else f"{record['label']}: {_span(codes, record)}"
-        found.append(
-            qgis_project.QgzLayer(
-                name=name, source=record["file"], geometry="Raster", provider="gdal",
-                group=group, visible=visible, read_only=True,
-                raster_style=qgis_project.RasterStyle(
-                    kind="paletted", categories=tuple(categories), opacity=opacity
-                ),
-            )
-        )  # fmt: skip
+        style = qgis_project.RasterStyle(
+            kind="paletted", categories=tuple(categories), opacity=opacity
+        )
+        found.append(package_outputs.Raster(record["file"], name, group, style))
     return found
 
 

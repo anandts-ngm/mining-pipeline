@@ -131,15 +131,15 @@ def write_package(
     vectors = mineral_systems.layers(
         summary, context.layers, area=area, structures=structures, details=details
     )
-    package_outputs.write_outputs(
+    west, south, east, north = (float(value) for value in area.total_bounds)
+    written = package_outputs.write_outputs(
         folder, package_stem, title=title, epsg=context.epsg, layers=vectors,
         tables=mineral_systems.tables(summary, context.layers, details=details),
-        files=lineage_files,
+        files=lineage_files, rasters=mineral_systems.project_rasters(summary, rasters),
+        groups=mineral_systems.project_groups(summary, vectors),
+        extent=(west, south, east, north),
     )  # fmt: skip
-    project = mineral_systems.write_project(
-        folder, package_stem, title=title, summary=summary, vectors=vectors, rasters=rasters,
-        extent=area.total_bounds,
-    )  # fmt: skip
+    project = written["project"]
     facts = {
         "folder": FOLDER,
         "pdf": pdf_path.name,

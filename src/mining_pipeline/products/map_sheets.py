@@ -96,14 +96,22 @@ def table(figure, rows, *, x: float, y: float, widths, size: float, bold_first: 
     below the last row."""
 
     line = size * 1.45 / (SHEET_SIZE_IN[1] * 72)
+    renderer = figure.canvas.get_renderer()
     for index, row in enumerate(rows):
         left = x
         for value, width in zip(row, widths, strict=True):
             chars = max(3, int(width * SHEET_SIZE_IN[0] * 72 / (size * 0.55)))
-            figure.text(
-                left, y, shortened(str(value), chars), fontsize=size, va="top",
+            text = str(value)
+            item = figure.text(
+                left, y, shortened(text, chars), fontsize=size, va="top",
                 fontweight="bold" if index == 0 and bold_first else "normal",
             )  # fmt: skip
+            # The character estimate suits average text; a value of wide letters can still run
+            # into the next column, so a cell is measured as drawn and cut until it fits.
+            room = 0.98 * width * figure.bbox.width
+            while chars > 3 and item.get_window_extent(renderer).width > room:
+                chars -= max(1, chars // 20)
+                item.set_text(shortened(text, chars))
             left += width
         y -= line * (1.4 if index == 0 and bold_first else 1.0)
     return y

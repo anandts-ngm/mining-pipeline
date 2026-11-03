@@ -31,8 +31,8 @@ __all__ = [
     "LINE_COLOUR",
     "Grid",
     "layers",
+    "rasters",
     "write_grid",
-    "write_project",
 ]
 
 AREA_COLOUR = map_sheets.AREA_COLOUR
@@ -45,8 +45,10 @@ LICENCE = "Licence field"
 SURVEYS = {"airborne": "UAV", "ground": "walking"}
 #: The sheets size lines and markers in points; QGIS sizes them in millimetres.
 MM_PER_POINT = 25.4 / 72.0
+#: Pick columns the run keeps for its own record and the package does not repeat: the run's
+#: statement of what a pick is not evidence of, since packages state what they show.
+RUN_ONLY = ("qualification",)
 #: The column each labelled layer is labelled with, as the sheets label it.
-LABELS = {"detail_areas": "area", "anomaly_picks": "anomaly_id"}
 
 
 @dataclass(frozen=True)
@@ -149,7 +151,14 @@ def layers(
             OUTLINES,
             _outline(map_sheets.BOUNDARY_COLOUR, 1.3, dash=True),
         ),
-        Layer("detail_areas", areas, "Detail areas", OUTLINES, _outline(AREA_COLOUR, 1.5)),
+        Layer(
+            "detail_areas",
+            areas,
+            "Detail areas",
+            OUTLINES,
+            _outline(AREA_COLOUR, 1.5),
+            label="area",
+        ),
         Layer(
             "coverage_outlines",
             outlines,
@@ -203,7 +212,16 @@ def layers(
             [(polarity, f"Anomaly pick, {polarity}", _pick(polarity)) for polarity in polarities],
             geometry_type=0,
         )
-        found.append(Layer("anomaly_picks", picks, "Anomaly picks", PICKS, style))
+        found.append(
+            Layer(
+                "anomaly_picks",
+                picks.drop(columns=list(RUN_ONLY), errors="ignore"),
+                "Anomaly picks",
+                PICKS,
+                style,
+                label="anomaly_id",
+            )
+        )
     for name, solutions, scale in euler:
         style = package_outputs.scale_qml(
             "depth_below_ground_m", scale, solutions["depth_below_ground_m"], size_mm=1.0
@@ -221,68 +239,17 @@ def layers(
     return found
 
 
-def write_project(
-    folder: Path,
-    stem: str,
-    *,
-    title: str,
-    epsg: int,
-    frame: tuple[float, float, float, float],
-    vectors: Sequence[package_outputs.Layer],
-    grids: Sequence[Grid],
-    groups: Sequence[str],
-) -> Path:
-    """``<stem>.qgz``: the GeoPackage's tables and the rasters, every path relative to it, in
-    ``groups`` order from the top, a group's vectors above its grids; opened on ``frame`` (west,
-    east, south, north).
+def rasters(grids: Sequence[Grid]) -> list[package_outputs.Raster]:
+    """The grids as the project lists them, each on the colour scale its sheet draws it on."""
 
-    ``package_outputs.write_outputs`` writes a project of the GeoPackage alone; this one replaces
-    it, because the standard writer draws no rasters.
-    """
+    from mining_pipeline.products.qgis_project import style_from_scale
 
-    from mining_pipeline.products.qgis_project import (
-        QgzExtent,
-        QgzLayer,
-        style_from_scale,
-        write_layered_qgz,
-    )
-
-    entries = [
-        QgzLayer(
-            name=layer.title,
-            source=f"{stem}.gpkg|layername={layer.name}",
-            geometry=package_outputs._geometry(layer.frame),
-            group=layer.group,
-            visible=layer.visible,
-            renderer_qml=layer.style,
-            read_only=True,
-            label_field=LABELS.get(layer.name),
-        )
-        for layer in vectors
-        if len(layer.frame)
-    ]
-    entries += [
-        QgzLayer(
-            name=grid.title,
-            source=grid.file,
-            geometry="Raster",
-            provider="gdal",
-            group=grid.group,
-            visible=grid.visible,
-            read_only=True,
-            raster_style=style_from_scale(grid.scale),
+    return [
+        package_outputs.Raster(
+            grid.file, grid.title, grid.group, style_from_scale(grid.scale), visible=grid.visible
         )
         for grid in grids
     ]
-    rank = {group: index for index, group in enumerate(groups)}
-    entries.sort(key=lambda entry: rank.get(entry.group, len(rank)))
-    west, east, south, north = frame
-    path = Path(folder) / f"{stem}.qgz"
-    write_layered_qgz(
-        path, epsg=epsg, title=title, layers=entries,
-        initial_extent=QgzExtent(west, south, east, north),
-    )  # fmt: skip
-    return path
 
 
 def _mm(points: float) -> float:

@@ -470,13 +470,13 @@ def _write_outputs(c: _Context, stem: str, files) -> None:
         ),
     ]
     title = f"{c.project}: magnetics"
+    west, east, south, north = c.frame
     package_outputs.write_outputs(
-        c.folder, stem, title=title, epsg=c.epsg, layers=vectors, tables=tables, files=files
-    )
-    layers.write_project(
-        c.folder, stem, title=title, epsg=c.epsg, frame=c.frame, vectors=vectors, grids=c.grids,
+        c.folder, stem, title=title, epsg=c.epsg, layers=vectors, tables=tables, files=files,
+        rasters=layers.rasters(c.grids),
         groups=[layers.OUTLINES, layers.PICKS, layers.COVERAGE,
                 *(detail.name for detail in c.details), layers.LICENCE],
+        extent=(west, south, east, north),
     )  # fmt: skip
 
 
@@ -1204,7 +1204,7 @@ def _area_picks(c: _Context) -> pd.DataFrame:
         ).to_dict("records")
     ]
     rows.sort(key=lambda row: as_float(row.get("rank")))
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows).drop(columns=list(layers.RUN_ONLY), errors="ignore")
 
 
 def _pick_rows(c: _Context) -> list[tuple[str, ...]]:

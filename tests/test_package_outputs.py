@@ -180,3 +180,85 @@ def test_a_project_opens_on_features_along_one_straight_line():
         layers=[package_outputs.Layer("collars", collars, "Collars", "Holes")],
     )  # fmt: skip
     assert written["project"].is_file()
+
+
+def test_a_graduated_style_for_intervals_draws_lines_of_the_same_classes():
+    import re
+
+    values = np.array([0.5, 3.0, 40.0, 900.0])
+    scale = color_ramps.resolve_scale(
+        color_ramps.quantity_style("concentration_ppm", unit="ppm"), values
+    )
+    points = package_outputs.scale_qml("Cu_ppm", scale, values)
+    lines = package_outputs.scale_qml("Cu_ppm", scale, values, size_mm=2.0, geometry="line")
+    assert 'type="line"' in lines and 'type="marker"' not in lines
+    edges = re.compile(r'lower="([^"]+)"[^>]*upper="([^"]+)"')
+    assert edges.findall(lines) == edges.findall(points)
+
+
+def test_a_project_lists_rasters_in_their_groups_in_the_order_given(tmp_path):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.products.qgis_project import RasterStyle
+
+    folder = tmp_path / "package"
+    (folder / "rasters").mkdir(parents=True)
+    with rasterio.open(
+        folder / "rasters" / "grid.tif", "w", driver="GTiff", width=4, height=4, count=1,
+        dtype="float32", crs="EPSG:32649", transform=from_origin(500000, 5400400, 100, 100),
+    ) as target:  # fmt: skip
+        target.write(np.ones((1, 4, 4), "float32"))
+    outline = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["A"]}, geometry=[box(500000, 5400000, 500400, 5400400)], crs="EPSG:32649"
+    )
+    style = RasterStyle(kind="paletted", categories=((1, "one", "#ff0000"),), opacity=0.5)
+    written = package_outputs.write_outputs(
+        folder, "Grid", title="Grid", epsg=32649,
+        layers=[package_outputs.Layer("areas", outline, "Areas", "Outlines", label="name")],
+        rasters=[package_outputs.Raster("rasters/grid.tif", "The grid", "Grids", style)],
+        groups=["Grids", "Outlines"],
+    )  # fmt: skip
+    with zipfile.ZipFile(written["project"]) as archive:
+        project = archive.read(next(n for n in archive.namelist() if n.endswith(".qgs"))).decode()
+    assert "rasters/grid.tif" in project and "The grid" in project
+    # The groups stand in the order given, whatever order their layers came in.
+    assert project.index('name="Grids"') < project.index('name="Outlines"')
+    # Rasters alone still open the project on their own extent.
+    alone = package_outputs.write_outputs(
+        folder, "Only", title="Only", epsg=32649, layers=[],
+        rasters=[package_outputs.Raster("rasters/grid.tif", "The grid", "Grids", style)],
+    )  # fmt: skip
+    assert alone["project"].is_file()
+
+
+def test_sources_never_name_a_persons_folder_and_name_a_drive_trees_top(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    checkout = tmp_path / "home" / "someone" / "elsewhere" / "repo-copy"
+    (checkout / "src" / "mining_pipeline").mkdir(parents=True)
+    (checkout / "pyproject.toml").write_text("", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home" / "someone"))
+    assert (
+        package_outputs._shown(str(checkout / "config" / "a.json"))
+        == "mining-pipeline/config/a.json"
+    )
+    cache = tmp_path / "home" / "someone" / "AppData" / "tool" / "x.exe"
+    assert package_outputs._shown(str(cache)) == "~/AppData/tool/x.exe"
+    top = SourceFile(
+        "C:/INPUTS/lic/collars.csv", "a" * 64, 1, "native_source", "r1",
+        archive_path="lic/collars.csv", drive_tree=r"Licence\Drilling", drive_path="collars.csv",
+    )  # fmt: skip
+    assert package_outputs._drive_folder(top) == "Drilling"
+
+
+def test_a_table_cell_never_runs_into_the_next_column():
+    from mining_pipeline.products import map_sheets
+
+    figure = map_sheets.new_sheet()
+    wide = "W" * 200
+    map_sheets.table(figure, [("Folder", "Files"), (wide, "3")], x=0.05, y=0.9,
+                     widths=(0.2, 0.05), size=6.0)  # fmt: skip
+    renderer = figure.canvas.get_renderer()
+    cell = next(text for text in figure.texts if text.get_text().startswith("WWW"))
+    assert cell.get_window_extent(renderer).width <= 0.2 * figure.bbox.width

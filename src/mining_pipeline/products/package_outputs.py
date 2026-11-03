@@ -42,6 +42,7 @@ from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 __all__ = [
     "FOLDER",
     "Layer",
+    "Raster",
     "Table",
     "View",
     "provenance_sheets",
@@ -80,6 +81,24 @@ class Layer:
     group: str
     style: str | None = None
     visible: bool = True
+    #: The field each feature is labelled with on the map, if any.
+    label: str | None = None
+    #: The QGIS map tip (an HTML template with ``[% field %]`` expressions), if any.
+    tip: str | None = None
+
+
+@dataclass(frozen=True)
+class Raster:
+    """One grid the package draws: its file relative to ``package/`` (``rasters/<name>.tif``),
+    how the package's QGIS project lists it, and the ``qgis_project.RasterStyle`` it opens with,
+    the colours its sheet draws it in. One file may be listed several times, each with a style
+    of its own (classes drawn at different opacities, say)."""
+
+    file: str
+    title: str
+    group: str
+    style: Any
+    visible: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,16 +121,27 @@ class Table:
     frame: Any
 
 
-def scale_qml(column: str, scale: color_ramps.ColorScale, values, *, size_mm: float = 1.6) -> str:
-    """A graduated point style colouring ``column`` exactly as ``scale`` colours it on a sheet.
+def scale_qml(
+    column: str,
+    scale: color_ramps.ColorScale,
+    values,
+    *,
+    size_mm: float = 1.6,
+    geometry: str = "point",
+) -> str:
+    """A graduated style colouring ``column`` exactly as ``scale`` colours it on a sheet.
 
     The classes follow the scale's normalisation (equal steps of the logarithm on a logarithmic
     scale) and each takes the colour the sheet gives its midpoint, so a sample is the same colour
     in QGIS as on paper. The first and last classes reach the data's own extremes, so no value
-    is left without a colour.
+    is left without a colour. ``geometry`` is ``"point"`` (markers ``size_mm`` across) or
+    ``"line"`` (lines ``size_mm`` wide, for intervals along a hole, say).
     """
 
-    from mining_pipeline.products.qgis_project import graduated_qml, point_symbol
+    from mining_pipeline.products.qgis_project import graduated_qml, line_symbol, point_symbol
+
+    if geometry not in ("point", "line"):
+        raise ValueError(f"a graduated style is drawn on points or lines, not {geometry!r}")
 
     values = np.asarray(values, float)
     values = values[np.isfinite(values)]
@@ -126,11 +156,13 @@ def scale_qml(column: str, scale: color_ramps.ColorScale, values, *, size_mm: fl
         edges[0] = min(edges[0], float(values.min()))
         edges[-1] = max(edges[-1], float(values.max()))
     colours = color_ramps.colourize(middles, scale)
-    symbols = [point_symbol(f"{int(r)},{int(g)},{int(b)},255", size_mm) for r, g, b, _ in colours]
+    symbol = point_symbol if geometry == "point" else line_symbol
+    symbols = [symbol(f"{int(r)},{int(g)},{int(b)},255", size_mm) for r, g, b, _ in colours]
     precision = 0 if high >= 100 else 2 if high >= 1 else 4
     return graduated_qml(
-        column, [float(edge) for edge in edges], symbols, geometry_type=0, label_precision=precision
-    )
+        column, [float(edge) for edge in edges], symbols,
+        geometry_type=0 if geometry == "point" else 1, label_precision=precision,
+    )  # fmt: skip
 
 
 # ---- sheets ----------------------------------------------------------------------------------
@@ -207,7 +239,7 @@ INPUT_WORDS = {
     "native_source component": "data",
     "native_spec": "run settings",
     "invocation": "run invocation",
-    "package": "package settings",
+    "package": "read by the package",
 }
 
 
@@ -221,17 +253,29 @@ def _input_words(role: str) -> str:
 
 
 def _shown(path: str) -> str:
-    """A file outside the archive: inside the repository from its root (``mining-pipeline/``),
-    elsewhere from its drive's root, so no one's own folder names appear."""
-
-    import mining_pipeline
+    """A file outside the archive, written so that no one's own folder names appear: inside a
+    checkout of the repository (the one running, another, or one of its worktrees) from the
+    checkout's root as ``mining-pipeline/``; inside a home folder from ``~/``; elsewhere from
+    its drive's root."""
 
     resolved = Path(path).resolve()
+    for parent in resolved.parents:
+        if (parent / "src" / "mining_pipeline").is_dir() and (parent / "pyproject.toml").is_file():
+            return f"mining-pipeline/{resolved.relative_to(parent).as_posix()}"
     try:
-        repository = Path(mining_pipeline.__file__).resolve().parents[2]
-        return f"mining-pipeline/{resolved.relative_to(repository).as_posix()}"
+        return f"~/{resolved.relative_to(Path.home().resolve()).as_posix()}"
     except ValueError:
         return resolved.relative_to(resolved.anchor).as_posix()
+
+
+def _drive_folder(item: SourceFile) -> str:
+    """The Drive folder a file was pulled from: its path's folder, or for a file at the top of
+    its Drive tree the tree's own name."""
+
+    folder = str(PurePosixPath(item.drive_path).parent)
+    if folder != ".":
+        return folder
+    return PurePosixPath(item.drive_tree.replace("\\", "/")).name or "top of its Drive folder"
 
 
 def _short(path: str, keep: int = 3) -> str:
@@ -260,7 +304,7 @@ def _source_pages(runs: Sequence[RunRecord], files: Sequence[SourceFile]):
             others.append(item)
     folder_rows = []
     for folder, held in sorted(folders.items()):
-        drive = sorted({str(PurePosixPath(f.drive_path).parent) for f in held if f.drive_path})
+        drive = sorted({_drive_folder(f) for f in held if f.drive_path})
         linked = sum(1 for f in held if f.drive_file_id)
         where = drive[0] if len(drive) == 1 else f"{len(drive)} Drive folders" if drive else "-"
         if linked:
@@ -333,9 +377,19 @@ def write_outputs(
     views: Sequence[View] = (),
     tables: Sequence[Table] = (),
     files: Sequence[SourceFile] = (),
+    rasters: Sequence[Raster] = (),
+    groups: Sequence[str] = (),
+    extent: tuple[float, float, float, float] | None = None,
 ) -> dict[str, Path]:
     """Write the package's GeoPackage, tables, sources list and QGIS project into ``folder``
-    (``package/``), named from ``stem`` (``<project>_<Package>``). Returns their paths."""
+    (``package/``), named from ``stem`` (``<project>_<Package>``). Returns their paths.
+
+    The project lists the views, then the tables no view draws, then the ``rasters`` (already
+    written under ``folder``), each in its group. ``groups`` orders the groups from the top
+    (others follow in the order they first appear; within a group the order given is kept).
+    The project opens on ``extent`` (west, south, east, north) where given, else on the
+    layers' extent with a margin.
+    """
 
     from mining_pipeline.core.spatial.vector_io import write_layer
     from mining_pipeline.products.qgis_project import (
@@ -364,46 +418,84 @@ def write_outputs(
     sources = folder / f"{stem}_Sources.csv"
     _write_sources(sources, files)
     written["sources"] = sources
-    if kept:
-        geometry = {layer.name: _geometry(layer.frame) for layer in kept}
-        entries = [
-            QgzLayer(
-                name=view.title,
-                source=f"{gpkg.name}|layername={view.table}",
-                geometry=geometry[view.table],
-                group=view.group,
-                visible=view.visible,
-                renderer_qml=view.style,
-                read_only=True,
-            )  # fmt: skip
-            for view in views
-            if view.table in geometry
-        ]
-        viewed = {view.table for view in views}
-        entries += [
-            QgzLayer(
-                name=layer.title,
-                source=f"{gpkg.name}|layername={layer.name}",
-                geometry=geometry[layer.name],
-                group=layer.group,
-                visible=layer.visible,
-                renderer_qml=layer.style,
-                read_only=True,
-            )  # fmt: skip
-            for layer in kept
-            if layer.name not in viewed
-        ]
-        bounds = np.array([layer.frame.total_bounds for layer in kept], float)
-        x0, y0 = float(bounds[:, 0].min()), float(bounds[:, 1].min())
-        x1, y1 = float(bounds[:, 2].max()), float(bounds[:, 3].max())
-        # A margin of 5% of the longer side, and at least 50 m, so the project also opens on a
-        # lone point or on features along one straight north-south or east-west line.
-        margin = max(0.05 * max(x1 - x0, y1 - y0), 50.0)
-        extent = QgzExtent(x0 - margin, y0 - margin, x1 + margin, y1 + margin)
+    geometry = {layer.name: _geometry(layer.frame) for layer in kept}
+    entries = [
+        QgzLayer(
+            name=view.title,
+            source=f"{gpkg.name}|layername={view.table}",
+            geometry=geometry[view.table],
+            group=view.group,
+            visible=view.visible,
+            renderer_qml=view.style,
+            read_only=True,
+        )  # fmt: skip
+        for view in views
+        if view.table in geometry
+    ]
+    viewed = {view.table for view in views}
+    entries += [
+        QgzLayer(
+            name=layer.title,
+            source=f"{gpkg.name}|layername={layer.name}",
+            geometry=geometry[layer.name],
+            group=layer.group,
+            visible=layer.visible,
+            renderer_qml=layer.style,
+            read_only=True,
+            label_field=layer.label,
+            map_tip=layer.tip,
+        )  # fmt: skip
+        for layer in kept
+        if layer.name not in viewed
+    ]
+    entries += [
+        QgzLayer(
+            name=raster.title,
+            source=raster.file,
+            geometry="Raster",
+            provider="gdal",
+            group=raster.group,
+            visible=raster.visible,
+            read_only=True,
+            raster_style=raster.style,
+        )  # fmt: skip
+        for raster in rasters
+    ]
+    if entries:
+        rank = {group: index for index, group in enumerate(groups)}
+        entries.sort(key=lambda entry: rank.get(entry.group, len(rank)))
         qgz = folder / f"{stem}.qgz"
-        write_layered_qgz(qgz, epsg=epsg, title=title, layers=entries, initial_extent=extent)
+        opening = (
+            QgzExtent(*(float(value) for value in extent))
+            if extent is not None
+            else _opening_extent(kept, [folder / raster.file for raster in rasters])
+        )
+        write_layered_qgz(qgz, epsg=epsg, title=title, layers=entries, initial_extent=opening)
         written["project"] = qgz
     return written
+
+
+def _opening_extent(layers: Sequence[Layer], rasters: Sequence[Path]):
+    """The layers' extent (the rasters' where there are no layers) with a margin of 5% of its
+    longer side and at least 50 m, so a project also opens on a lone point or on features along
+    one straight north-south or east-west line."""
+
+    from mining_pipeline.products.qgis_project import QgzExtent
+
+    if layers:
+        bounds = np.array([layer.frame.total_bounds for layer in layers], float)
+    else:
+        import rasterio
+
+        boxes = []
+        for path in rasters:
+            with rasterio.open(path) as source:
+                boxes.append(tuple(source.bounds))
+        bounds = np.array(boxes, float)
+    x0, y0 = float(bounds[:, 0].min()), float(bounds[:, 1].min())
+    x1, y1 = float(bounds[:, 2].max()), float(bounds[:, 3].max())
+    margin = max(0.05 * max(x1 - x0, y1 - y0), 50.0)
+    return QgzExtent(x0 - margin, y0 - margin, x1 + margin, y1 + margin)
 
 
 def _geometry(frame) -> str:
