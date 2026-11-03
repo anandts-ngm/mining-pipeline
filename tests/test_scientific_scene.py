@@ -69,6 +69,38 @@ def test_scene_preserves_fit_doi_and_explicit_exclusion(tmp_path, monkeypatch):
     assert scene["bodies"][0]["visible_default"] is False
 
 
+def test_a_view_opens_an_excluded_model_only_when_it_chose_to_show_it(tmp_path, monkeypatch):
+    qualification = {
+        "fit_status": "FIT_TARGET_REACHED",
+        "doi_state": "computed",
+        "decision_use": "diagnostic_only",
+        "decision_basis": "Campaign provisional.",
+        "planning_excluded": True,
+    }
+    solid = (np.array([[450000.0, 5100000.0, 90.0], [450010.0, 5100000.0, 90.0],
+                       [450000.0, 5100010.0, 95.0]]), np.array([[0, 1, 2]]))  # fmt: skip
+    scene, _ = _written_scene(
+        tmp_path,
+        monkeypatch,
+        **qualification,
+        shown_despite_exclusion=True,
+        doi_solid=solid,
+        inside_doi_fraction=0.25,
+    )
+    body = scene["bodies"][0]
+    # Opened, yet still excluded from planning, with its basis kept for the details.
+    assert body["visible_default"] is True and body["planning_excluded"] is True
+    assert body["decision_basis"] == "Campaign provisional."
+    points, faces = decode_display_surface(body["doi_solid"])
+    assert np.allclose(points, solid[0], atol=1e-3) and faces.tolist() == [[0, 1, 2]]
+    assert body["inside_doi_fraction"] == 0.25
+    # Nothing above the level resolved: an empty solid, so nothing is drawn in its place.
+    empty, _ = _written_scene(
+        tmp_path, monkeypatch, doi_solid=(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
+    )
+    assert empty["bodies"][0]["doi_solid"]["faces"] == ""
+
+
 def test_scene_terrain_preserves_original_validity():
     grid = bodies.terrain_grid(
         lambda x, y: np.where(x < 50, 100 + x, np.nan), (0, 0, 100, 100), cells=8

@@ -1,4 +1,4 @@
-"""Compact controls keep full scientific qualifications accessible offline."""
+"""A compact layer tree keeps the full scientific qualifications one click away, offline."""
 
 import copy
 import json
@@ -12,10 +12,8 @@ from tests.helpers.browser import browser_result, require_browser
 from tests.helpers.scenes import _scene
 
 
-def test_sidebar_discloses_exact_notes_with_compact_controls_and_typed_status(tmp_path):
-    browser = require_browser(
-        "sidebar discloses exact notes with compact controls and typed status"
-    )
+def test_sidebar_keeps_exact_notes_behind_about_and_layers_in_compact_groups(tmp_path):
+    browser = require_browser("sidebar keeps exact notes behind About and layers in compact groups")
     scene = _scene()
     scene["scene_notes"] = [
         'Source text <img src=x onerror="window.sourceExecuted=true"> & </script> "quoted"',
@@ -70,38 +68,36 @@ def test_sidebar_discloses_exact_notes_with_compact_controls_and_typed_status(tm
 (() => {
  const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
  try{
-  const original=JSON.stringify(S),qual=document.getElementById('scene-qualifications');
-  check(qual?.tagName==='DETAILS'&&!qual.open,'Scientific qualifications are not collapsed by default');
-  const summary=qual.querySelector(':scope > summary');
-  check(summary&&summary.tabIndex>=0,'Disclosure summary is not keyboard focusable');
-  summary.focus();check(document.activeElement===summary,'Disclosure summary cannot receive keyboard focus');
+  const original=JSON.stringify(S),about=document.getElementById('about'),qual=document.getElementById('scene-qualifications');
+  check(about?.tagName==='DIALOG'&&!about.open&&qual&&about.contains(qual),'Scientific qualifications are not kept behind About');
   const notes=Array.from(qual.querySelectorAll('[data-scene-note]'));
   check(JSON.stringify(notes.map(node=>node.textContent))===JSON.stringify(S.scene_notes),'Exact source notes or order changed');
   check(notes.every(node=>!node.checkVisibility()),'Closed qualification text is still displayed');
-  check(!hud.querySelector('img')&&!window.sourceExecuted,'Source text became executable markup');
+  check(!hud.querySelector('img')&&!about.querySelector('img')&&!window.sourceExecuted,'Source text became executable markup');
   check(hud.scrollWidth<=hud.clientWidth+1,'Long raster option creates horizontal sidebar overflow');
   check(document.getElementById('drape').options[0].textContent===S.surfaces[0].name,'Long raster option name was truncated or rewritten');
-  check(document.getElementById('vex').getBoundingClientRect().bottom<500,'Notes displaced the main controls below the viewport');
-  for(const id of ['vex','alp','body-alpha','drape'])check(!document.getElementById(id).closest('details'),'Primary control is hidden inside a disclosure: '+id);
-  const cue=document.getElementById('scene-status-cue');
-  check(cue&&!cue.closest('details')&&cue.textContent.includes('excluded from planning'),'Planning exclusion cue is hidden');
-  const models=document.getElementById('model-layer-controls'),mapped=document.getElementById('mapped-layer-controls');
-  for(const details of [models,mapped]){check(details?.tagName==='DETAILS'&&!details.open,'Layer controls are not initially compact');
-   const heading=details.querySelector(':scope > summary');heading.focus();check(document.activeElement===heading,'Layer summary cannot receive keyboard focus');heading.click();check(details.open,'Layer disclosure does not open');}
+  check(document.getElementById('drape').checkVisibility(),'The ground image choice is not shown when the view opens');
+  check(!document.getElementById('scene-status-cue'),'A planning exclusion banner is back in the layer list');
+  const context=document.getElementById('layers-context');
+  check(context?.tagName==='DETAILS'&&!context.open,'Outline layers are not initially compact');
+  const heading=context.querySelector(':scope > summary');heading.focus();check(document.activeElement===heading,'Layer group summary cannot receive keyboard focus');heading.click();check(context.open,'Layer group does not open');
   check(hud.scrollWidth<=hud.clientWidth+1,'Opening layer controls creates horizontal sidebar overflow');
   const body=document.querySelector('input[data-i="0"]');
-  check(body.closest('label').textContent.includes('diagnostic'),'Planning exclusion is absent from the body control');
+  check(!visible[0]&&!body.checked,'A diagnostic shell no one chose to show opens visible');
+  check(!body.closest('label').textContent.includes('Excluded'),'The layer list repeats the planning exclusion');
   check(body.closest('label').textContent.includes('top 30 m below ground'),'Body depth lost its vertical reference');
   check(body.closest('label').textContent.includes('within DOI 25%'),'Body support fraction lost its DOI basis');
   body.checked=true;body.dispatchEvent(new Event('change'));check(visible[0],'Body checkbox no longer enables the body');
+  inspector.inspect('body:0');check(!panel.hidden&&panel.textContent.includes('Excluded from planning'),'The details lost the planning exclusion');
+  window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));check(panel.hidden,'Closing the details leaves an empty panel open');
   body.checked=false;body.dispatchEvent(new Event('change'));check(!visible[0],'Body checkbox no longer changes visibility');
   const overlay=document.querySelector('input[data-ov="0"]');overlay.checked=true;overlay.dispatchEvent(new Event('change'));
   check(overlayVisible[0]&&overlayBufs.length===1,'Mapped checkbox no longer enables the layer');
   overlay.checked=false;overlay.dispatchEvent(new Event('change'));check(!overlayVisible[0]&&overlayBufs.length===0,'Mapped checkbox no longer releases the layer');
   const source=document.querySelector('#surface-legend details');check(source&&!source.open,'Full raster qualification is not disclosed');
   source.querySelector('summary').click();check(source.textContent.includes('SWIR-6')&&source.textContent.includes('2.185')&&source.textContent.includes(S.surfaces[0].legend.note),'Band metadata or original legend qualification lost');
-  summary.click();check(qual.open&&notes[0].checkVisibility(),'Scientific notes cannot be opened');
-  summary.click();check(!qual.open&&!notes[0].checkVisibility(),'Scientific notes cannot be collapsed again');
+  document.getElementById('about-open').click();check(about.open&&notes[0].checkVisibility(),'Scientific notes cannot be opened');
+  document.getElementById('about-close').click();check(!about.open,'Scientific notes cannot be closed again');
   inspector.inspect('hole:0');const feature=document.getElementById('feature-inspector');
   check(!feature.hidden,'Feature inspector no longer opens');
   check(JSON.stringify(S)===original,'Sidebar interaction mutated the scientific scene');

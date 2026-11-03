@@ -190,11 +190,14 @@ const SceneInspection = (() => {
             return item;
         }
         const program = gl.createProgram();
-        gl.attachShader(program, shader(gl.VERTEX_SHADER, "attribute vec3 p; uniform mat4 mvp; uniform vec3 org; uniform float vex; void main(){gl_Position=mvp*vec4(p.x-org.x,p.y-org.y,(p.z-org.z)*vex,1.0);}"));
-        gl.attachShader(program, shader(gl.FRAGMENT_SHADER, "precision mediump float; uniform vec3 id; void main(){gl_FragColor=vec4(id,1.0);}"));
+        // A slice hides geometry from picking as it hides it from view.
+        const tools = typeof SceneTools !== "undefined" ? SceneTools : null;
+        gl.attachShader(program, shader(gl.VERTEX_SHADER, "attribute vec3 p; uniform mat4 mvp; uniform vec3 org; uniform float vex; varying vec3 wp; void main(){wp=p-org;gl_Position=mvp*vec4(p.x-org.x,p.y-org.y,(p.z-org.z)*vex,1.0);}"));
+        gl.attachShader(program, shader(gl.FRAGMENT_SHADER, "precision mediump float; uniform vec3 id; varying vec3 wp; " + (tools ? tools.CLIP_GLSL + " void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}" : "void main(){gl_FragColor=vec4(id,1.0);}")));
         gl.linkProgram(program);
         if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
         const position = gl.getAttribLocation(program, "p"), matrix = gl.getUniformLocation(program, "mvp"), origin = gl.getUniformLocation(program, "org"), exaggeration = gl.getUniformLocation(program, "vex"), identity = gl.getUniformLocation(program, "id");
+        const clipAt = tools ? tools.clipLocations(gl, program) : null;
         const framebuffer = gl.createFramebuffer(), texture = gl.createTexture(), depth = gl.createRenderbuffer();
         let size = "", revision = -1;
 
@@ -220,6 +223,7 @@ const SceneInspection = (() => {
                 gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
                 for (let i = 0; i < gl.getParameter(gl.MAX_VERTEX_ATTRIBS); i++) gl.disableVertexAttribArray(i);
                 gl.uniformMatrix4fv(matrix, false, view.mvp); gl.uniform3fv(origin, view.gpuLocal ? [0,0,0] : scene.origin); gl.uniform1f(exaggeration, view.vexag);
+                if (clipAt) tools.applyClip(gl, clipAt, view.clip);
                 // Thin field features remain selectable through translucent model shells and drapes.
                 // Within each group the nearest visible geometry wins; hidden layers never participate.
                 for (const priority of [false, true]) {
@@ -270,18 +274,19 @@ const SceneInspection = (() => {
         if(!overview.childNodes.length)overview.textContent="Click a hole, body or mapped feature to see its details.";
         const panel = document.createElement("section"); panel.id = "feature-inspector"; panel.hidden = true; panel.setAttribute("aria-label", "Feature details"); sidebar.append(overview,panel);
         let pinned = null, displayed = null, press = null, moved = false;
-        function clear() { pinned = null; displayed = null; panel.hidden = true; overview.hidden = false; sidebar.scrollTop = 0; canvas.style.cursor = ""; }
+        const say = text => typeof SceneI18n !== "undefined" ? SceneI18n.t(text) : text;
+        function clear() { pinned = null; displayed = null; panel.hidden = true; overview.hidden = false; sidebar.scrollTop = 0; canvas.style.cursor = ""; if (options.onClose) options.onClose(); }
         function show(entry) {
             if (!entry) { clear(); return; }
             if (displayed === entry.key) return;
             pinned = entry;
             displayed = entry.key; panel.dataset.feature = entry.key; panel.dataset.pinned = "true"; panel.replaceChildren(); panel.hidden = false; overview.hidden = true;
             const content = entry.details(), header = document.createElement("header"), heading = document.createElement("h2"); header.className = "inspection-header"; heading.textContent = value(content.title); header.append(heading); panel.append(header);
-            if(content.subtitle){const subtitle=document.createElement("div");subtitle.className="note";subtitle.textContent=value(content.subtitle);header.append(subtitle);}
-            const close = document.createElement("button"); close.type = "button"; close.textContent = "Back"; close.setAttribute("aria-label", "Back to overview"); close.addEventListener("click", clear); header.append(close);
+            if(content.subtitle){const subtitle=document.createElement("div");subtitle.className="note";subtitle.textContent=value(say(content.subtitle));header.append(subtitle);}
+            const close = document.createElement("button"); close.type = "button"; close.textContent = say("Back"); close.setAttribute("aria-label", "Back to overview"); close.addEventListener("click", clear); header.append(close);
             function rows(items, parent) {
                 const list = document.createElement("dl");
-                for (const [label, item] of items) { const term = document.createElement("dt"), detail = document.createElement("dd"); term.textContent = value(label); detail.textContent = value(item); list.append(term, detail); }
+                for (const [label, item] of items) { const term = document.createElement("dt"), detail = document.createElement("dd"); term.textContent = value(say(label)); detail.textContent = value(item); list.append(term, detail); }
                 parent.append(list);
             }
             rows(content.rows, panel);
@@ -324,6 +329,7 @@ const SceneInspection = (() => {
         document.addEventListener("pointerup", () => { press = null; });
         document.addEventListener("pointercancel", () => { press = null; moved = true; });
         document.addEventListener("click", event => {
+            if (options.active && !options.active()) return;
             const label = fromLabel(event); if (event.target !== canvas && !label) return;
             if (moved) { moved = false; return; }
             const entry = label || pick(event.clientX, event.clientY);

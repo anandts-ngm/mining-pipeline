@@ -1,0 +1,128 @@
+"""The view's tools: shells drawn solid inside their depth of investigation, view presets, going
+to an area, the slice, the measuring tape, the language toggle and the snapshot."""
+
+import base64
+
+import numpy as np
+
+from mining_pipeline.products.scene_browser import render_scene_html
+from tests.helpers.browser import browser_result, require_browser
+from tests.helpers.scenes import _scene
+
+
+def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
+    browser = require_browser("the view's slice, measure, presets and language toggle")
+    scene = _scene()
+    body = scene["bodies"][0]
+    # The shell is two triangles; the solid its model makes inside the depth of investigation is
+    # the south-east one.
+    solid = np.array([[-100, -100, 0], [100, -100, 0], [100, 100, 0]], dtype="<f4")
+    body.update(
+        doi_solid={
+            "vertices": base64.b64encode(solid.tobytes()).decode(),
+            "faces": base64.b64encode(np.array([0, 1, 2], dtype="<u4").tobytes()).decode(),
+        },
+        inside_doi_fraction=0.5,
+        inside_doi_basis="sensitivity_doi_ip_index at most 0.4",
+        scope_area="Zuun",
+        scope_method="3-D IP",
+        level_kind="absolute",
+    )
+    scene["focus_areas"] = [
+        {"name": "Inspection test", "bounds": [-100, -100, 100, 100], "elevation_m": 0},
+        {"name": "Zuun", "bounds": [-50, -50, 50, 50], "elevation_m": 0},
+    ]
+    scene["translations"] = {"mn": {"Zuun": "Зүүн", "Inspection test": "Шалгалт"}}
+    page = render_scene_html(scene)
+    checks = r"""
+(() => {
+ const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
+ const near=(a,b,tolerance)=>Math.abs(a-b)<=tolerance;
+ try{
+  SceneI18n.set('en');
+  const row=document.querySelector('input[data-i="0"]').closest('label');
+  check(row.textContent.includes('Chargeability ≥ 12.5 mV/V (chargeable threshold)'),'shell named from its quantity and level: '+row.textContent);
+  check(row.textContent.includes('50% within the depth of investigation'),'shell names its share inside the DOI');
+  check(document.getElementById('hud').textContent.includes('Zuun — 3-D IP'),'shells headed by area and survey');
+  check(meshes[0].judged&&meshes[0].count===3,'the solid inside the DOI is drawn in the shell\'s place');
+  const beyond=document.getElementById('beyond');beyond.checked=true;beyond.dispatchEvent(new Event('change'));
+  check(meshes[0].count===6,'the shell beyond the DOI shows on request');
+  beyond.checked=false;beyond.dispatchEvent(new Event('change'));check(meshes[0].count===3,'and hides again');
+  document.querySelector('[data-view="plan"]').click();
+  check(camera.yaw===0&&camera.pitch===0,'plan view looks straight down, north up');
+  check(near(compassAngle,0,0.01),'the north arrow points up in plan');
+  check(/m · scale at the view centre/.test(document.getElementById('scale-text').textContent),'scale bar labelled');
+  check(document.getElementById('coords').textContent.includes('EPSG:32649')&&document.getElementById('coords').textContent.includes('VE ×1.0'),'status bar names the coordinate system and exaggeration');
+  const inside=project(50,-50,0),outside=project(-50,50,0);
+  check(inspector.pick(inside.x,inside.y)?.key==='body:0','the solid part of a shell is picked');
+  check(inspector.pick(outside.x,outside.y)?.key!=='body:0','the part beyond the DOI is not picked while hidden');
+  const at=depthPicker.pick(pickView(),inside.x,inside.y);
+  check(at&&near(at[0],50,2)&&near(at[1],-50,2)&&near(at[2],0,2),'the depth pick finds the drawn point: '+JSON.stringify(at));
+  // Measuring: two clicks on the shell; the inspector stays closed while measuring.
+  document.getElementById('tool-measure').click();
+  const click=q=>{canvas.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,clientX:q.x,clientY:q.y}));canvas.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:q.x,clientY:q.y}));};
+  click(project(50,-50,0));click(project(80,-60,0));
+  check(measurePoints.length===2,'two points measured');
+  const r=SceneTools.measure(measurePoints[0],measurePoints[1]);
+  check(near(r.slope,Math.hypot(30,10),1)&&near(r.azimuth,108.43,2)&&near(r.vertical,0,1),'distance and bearing: '+JSON.stringify(r));
+  check(document.getElementById('measure-result').textContent.includes('Slope distance'),'the measurement is read out');
+  check(document.getElementById('feature-inspector').hidden,'measuring clicks do not open the details');
+  document.getElementById('tool-measure').click();check(!measurePoints.length&&document.getElementById('measure-panel').hidden,'closing the tape clears it');
+  // Slicing: a horizontal cut below the shell removes it from view and from picking.
+  document.getElementById('tool-slice').click();
+  const mode=document.getElementById('slice-mode');mode.value='horizontal';mode.dispatchEvent(new Event('change'));
+  const z=document.getElementById('slice-z');z.value='-10';z.dispatchEvent(new Event('input'));
+  check(clip.mode===2&&near(clip.z,-10,0.01),'horizontal cut set');draw();
+  check(inspector.pick(inside.x,inside.y)?.key!=='body:0'&&!depthPicker.pick(pickView(),inside.x,inside.y),'a cut-away shell is neither picked nor measured');
+  // A north-south slab 20 m thick through the view centre keeps only the ground near x = 0.
+  mode.value='vertical';mode.dispatchEvent(new Event('change'));
+  const width=document.getElementById('slice-width');width.value='20';width.dispatchEvent(new Event('input'));
+  document.getElementById('slice-centre').click();draw();
+  check(clip.mode===1&&near(clip.w,20,0.01),'vertical slab set');
+  const kept=project(5,-50,0);
+  check(inspector.pick(kept.x,kept.y)?.key==='body:0'&&inspector.pick(inside.x,inside.y)?.key!=='body:0','the slab keeps only what lies inside it');
+  document.getElementById('slice-face').click();check(near(camera.pitch,1.5707,0.001)&&near(camera.yaw,Math.PI/2,0.001),'facing the section looks along its normal');
+  document.getElementById('tool-slice').click();check(clip.mode===0,'closing the slice restores the whole view');
+  // Going to an area frames it.
+  const go=document.getElementById('goto');go.value='1';go.dispatchEvent(new Event('change'));
+  check(near(camera.target[0],0,0.01)&&near(camera.target[1],0,0.01)&&near(camera.distance,640,0.01),'going to an area frames it');
+  // The legend follows what is shown.
+  check(document.getElementById('legend-layers').textContent.includes('Chargeability'),'a shown shell is in the legend');
+  const shell=document.querySelector('input[data-i="0"]');shell.checked=false;shell.dispatchEvent(new Event('change'));
+  check(!document.getElementById('legend-layers').textContent.includes('Chargeability'),'a hidden shell leaves the legend');
+  // Mongolian: the page's words and the project's names change; the data's do not.
+  document.querySelector('[data-language="mn"]').click();
+  check(document.getElementById('layers-geophysics').querySelector('summary').textContent==='Геофизик','layer groups in Mongolian');
+  check(document.getElementById('hud').textContent.includes('Зүүн — 3D ӨТ'),'area and survey in Mongolian');
+  check(document.getElementById('toolbar-title').textContent==='Шалгалт'&&[...go.options].some(o=>o.textContent==='Зүүн'),'project names from the scene translations');
+  check(document.querySelector('input[data-i="0"]').closest('label').textContent.includes('Цэнэглэгдэх чадвар ≥ 12.5 mV/V'),'shell names in Mongolian keep their numbers and units');
+  check(!document.querySelector('input[data-i="0"]').checked,'state survives the language change');
+  document.querySelector('[data-language="en"]').click();
+  check(document.getElementById('layers-geophysics').querySelector('summary').textContent==='Geophysics','and back to English');
+  check(JSON.stringify(Object.keys(S)).length>0&&gl.getError()===gl.NO_ERROR,'no WebGL error');
+  // The snapshot saves the view with its title band as a PNG.
+  HTMLAnchorElement.prototype.click=function(){result.snapshot=[this.download,this.href.slice(0,22)];finish();};
+  document.getElementById('tool-snapshot').click();
+ }catch(error){result.error=String(error);finish();}
+ function finish(){if(document.getElementById('tools-result'))return;if(!result.error&&result.snapshot)result.passed=true;const output=document.createElement('pre');output.id='tools-result';output.textContent=JSON.stringify(result);document.body.append(output);}
+})();
+"""
+    anchor = "window.addEventListener('resize',draw);draw();"
+    assert page.count(anchor) == 1
+    path = tmp_path / "tools.html"
+    path.write_text(page.replace(anchor, anchor + checks), encoding="utf8")
+    result = browser_result(
+        browser,
+        tmp_path,
+        path.read_text(encoding="utf8"),
+        "tools-result",
+        path=path,
+        window="1200,900",
+        budget_ms=5000,
+        timeout=60,
+        headless="--headless=new",
+    )
+    assert result.get("passed"), result
+    name, data = result["snapshot"]
+    assert name.startswith("Inspection_test_3D_View_") and name.endswith(".png")
+    assert data == "data:image/png;base64,"

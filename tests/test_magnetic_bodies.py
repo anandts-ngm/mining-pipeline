@@ -489,7 +489,7 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
         assert body["parts"][0]["orientation_basis"] == "horizontal_surface_vertex_pca"
     # The page draws a ground grid with coordinate ticks and a dropper per part.
     assert 'id="labels"' in html and 'id="panel"' in html
-    assert "groundGrid" in html and "droppers" in html and "Model bodies" in html
+    assert "groundGrid" in html and "droppers" in html and "Table of shell parts" in html
     assert "Ground grid and coordinates" in html and "Depth-to-top droppers" in html
     # The bearing describes surface geometry; geological strike is not established by PCA.
     assert "strikeVerts" in html and "Geometric long-axis bars and bearing" in html
@@ -660,11 +660,11 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     proposed = [hole for hole in data["drillholes"] if hole["kind"] == "proposed"]
     assert proposed and proposed[0]["body"] == stem and proposed[0]["part"] == part_number
     # Volumes read in cubic metres, and the depth columns say what they measure from.
-    assert "<th>Volume m3</th>" in html and "<th>Mm3</th>" not in html
+    assert "'Volume m3'" in html and "Mm3" not in html
     assert "Top m below ground" in html and "Base m below ground" in html
     assert "Test hole" in html and "Where this survey says to test" in html
     # The contouring floor is drawn and named, so a flat base is not a mystery.
-    assert "floorGrid" in html and "Model floor:" in html and "m below ground" in html
+    assert "floorGrid" in html and "say('Model floor')" in html and "m below ground" in html
     # Magnetisation arrows are no longer the drill-hole colour.
     assert "cyan arrow" in html and "purple arrow" not in html
     assert "Left-drag: rotate" in html and "R: reset view" in html

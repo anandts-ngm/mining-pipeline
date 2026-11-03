@@ -300,7 +300,7 @@ check(details.textContent.includes('Point observation; no interval grade or true
 selector.value='bruker_Cu_unknown';selector.dispatchEvent(new Event('change'));
 check(details.hidden,'changed channel clears selected point');
 check(drillLogs.meshes.length===0&&legend.textContent.includes('Units unknown')&&legend.textContent.includes('1 unlocated source observations')&&legend.textContent.includes('Native sheet!M51')&&legend.textContent.includes('<LOD')&&legend.textContent.includes('source error')&&legend.textContent.includes('b'.repeat(64)),'unlocated records remain browsable with complete evidence');
-check(!document.querySelector('#coords').textContent.includes('EPSG:')&&document.querySelector('#coords').textContent.includes('LOCAL metres')&&document.querySelector('#hud').textContent.includes('no licence or model alignment'),'local view never claims projected location');
+check(!document.querySelector('#coords').textContent.includes('EPSG:')&&document.querySelector('#coords').textContent.includes('LOCAL metres')&&document.querySelector('#about').textContent.includes('no licence or model alignment'),'local view never claims projected location');
 inspector.inspect('hole:0');check(details.textContent.includes('Logged display extent')&&details.textContent.includes('not an end-of-hole declaration')&&details.textContent.includes('Relative Z (not RL)')&&!details.textContent.includes('EPSG:'),'collar remains illustrative, not elevation authority');
 selector.value='vanta_Cu_ppm';selector.dispatchEvent(new Event('change'));draw();
 check(inspector.pick(screen.x,screen.y)?.key==='point:0','point picking restored after channel change');

@@ -33,8 +33,20 @@ const SceneCamera = (() => {
             if (!Number.isFinite(pixels)) return;
             distance = Math.max(span*1e-4,Math.min(span*1e4,distance*Math.exp(Math.max(-20,Math.min(20,pixels*0.001)))));
         }
+        // A preset turns the camera about the point it looks at: yaw 0 looks north, pi/2 east;
+        // pitch 0 looks straight down, pi/2 level.
+        function orient(nextYaw, nextPitch) {
+            if (!Number.isFinite(nextYaw) || !Number.isFinite(nextPitch)) return;
+            yaw=nextYaw;pitch=Math.max(-1.5707,Math.min(1.5707,nextPitch));
+        }
+        // Look at a point (scene-relative, displayed metres) from far enough to see ``extent``.
+        function frame(point, extent) {
+            if (!point.every(Number.isFinite) || !Number.isFinite(extent) || extent <= 0) return;
+            target=point.slice();distance=extent*1.6;
+        }
         reset();
-        return {view, rotate, pan, zoom, reset, get distance() { return distance; }, fov: FOV};
+        return {view, rotate, pan, zoom, reset, orient, frame, get distance() { return distance; },
+            get yaw() { return yaw; }, get pitch() { return pitch; }, get target() { return target.slice(); }, fov: FOV};
     }
     function install(camera, canvas, labels, draw) {
         let drag = null;

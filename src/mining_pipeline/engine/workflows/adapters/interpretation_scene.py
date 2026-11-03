@@ -105,6 +105,10 @@ OPERATION = ScientificOperation(
             "margin_m",
             "terrain_cells",
             "title",
+            "focus_area",
+            "magnetic_doi_threshold",
+            "ip_doi_threshold",
+            "translations",
         }
     ),  # fmt: skip
     native_sources=_sources,

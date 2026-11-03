@@ -419,8 +419,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
   check(propMesh.mode===gl.TRIANGLES,'drill renders a smooth tube whose width is a display symbol');
   check(drillLogs.meshes.every(m=>m.mode===gl.TRIANGLES),'coloured depth intervals use the same tube renderer');
   check(!document.body.dataset.injected && !document.querySelector('#hud img'), 'source labels must be text, never executable HTML');
-  check(document.querySelector('#hud h1').textContent.includes('<img'), 'source labels remain readable');
-  check(document.querySelector('#hud').textContent.includes('Conditional trajectories:'), 'scene qualifications are visible');
+  check(document.querySelector('#toolbar-title').textContent.includes('<img'), 'source labels remain readable');
+  check(document.querySelector('#about').textContent.includes('Conditional trajectories:'), 'scene qualifications are kept behind About');
   inspector.inspect('hole:'+S.drillholes.findIndex(h=>h.id==='H2'));
   check(panel.textContent.includes('Logged collar; assumed projected CRS'), 'drill picks retain collar authority');
   check(panel.textContent.includes('DEM collar; surveyed RL and datum unknown'), 'drill picks retain vertical authority');

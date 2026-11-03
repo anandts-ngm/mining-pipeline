@@ -33,9 +33,12 @@ __all__ = [
     "geochemistry_layers",
     "hillshade_drape",
     "historical_holes",
+    "doi_solids",
     "line_overlay",
     "magnetic_field_drapes",
     "model_check_channels",
+    "name_scopes",
+    "open_shells",
     "outline_overlay",
     "section_layers",
     "trench_overlay",
@@ -277,7 +280,203 @@ def model_shells(scope_dir: Path, output_dir: Path, terrain, epsg: int) -> list[
         footprint_geometry=footprint,
         footprint_basis="survey coverage of the inversion scope" if footprint is not None else None,
     )
-    return bodies.load_bodies(target)
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+
+    models = {
+        quantity: scope_dir / f"{scope}_{stem}_v01.vtu"
+        for quantity, stem, _ in MODEL_VOLUMES
+        if quantity in quantities
+    }
+    shells = bodies.load_bodies(target)
+    for shell in shells:
+        model = models.get(str(shell.get("quantity")))
+        if model is not None and not shell.get("authoritative_vtu"):
+            shell["authoritative_vtu"] = {"path": str(model), "sha256": sha256_file(model)}
+    return shells
+
+
+#: Where an IP model records its depth-of-investigation index (the magnetic models' fields are
+#: ``package_models.MAGNETIC_DOI_FIELDS``); the model check reads the same fields.
+IP_DOI_FIELDS = ("sensitivity_doi_ip_index", "doi_ip_index")
+
+
+#: The display field each shell's quantity is contoured from in its model.
+QUANTITY_FIELDS = {
+    "susceptibility": "susceptibility_si",
+    "mvi_amplitude": "magnetization_amplitude_si",
+    "chargeability": "chargeability_mv_v",
+}
+
+
+def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -> None:
+    """Give each shell the closed solid its model makes inside its depth of investigation.
+
+    A run's shell is its model contoured at one level wherever the inversion put values, most of
+    it below the depth the data resolve. The solid is the same model contoured at the same level
+    once every cell beyond the depth of investigation is blanked (a DOI index above ``ip`` for
+    chargeability, ``magnetic`` otherwise, read from the fields the model check reads), by the
+    run's own steps: painted onto a regular grid of the shell's display cell, blanked above the
+    ground and below its core depth, smoothed by one cell and contoured. A blanked cell counts as
+    below the level, so the solid closes where the resolved ground ends, as the shell closes at
+    the ground. The shell stays the run's and gains its solid (``doi_solid``, points and
+    triangles, empty where nothing above the level is resolved), the share of its voxels above
+    the level that are resolved and the index and level it was judged by. A shell whose model is
+    not at hand gains nothing.
+    """
+
+    import pyvista as pv
+
+    from mining_pipeline.core.drilling.package_models import MAGNETIC_DOI_FIELDS
+    from mining_pipeline.core.magnetics import bodies
+
+    stems = {quantity: stem for quantity, stem, _ in MODEL_VOLUMES}
+    by_model: dict[str, list[dict]] = {}
+    for shell in shells:
+        model = (shell.get("authoritative_vtu") or {}).get("path")
+        if not model and shell.get("path") and shell.get("quantity") in stems:
+            # Runs written before their manifests named each shell's model keep it beside the
+            # shell, under the scope's name.
+            scope_dir = Path(shell["path"]).parent
+            model = scope_dir / f"{scope_dir.name}_{stems[shell['quantity']]}_v01.vtu"
+        if model and Path(model).is_file():
+            by_model.setdefault(str(model), []).append(shell)
+    for model, group in by_model.items():
+        mesh = pv.read(model)
+        centres = np.asarray(mesh.cell_centers().points, float)
+        volumes = mesh.compute_cell_sizes(length=False, area=False, volume=True)
+        sizes = np.cbrt(np.abs(np.asarray(volumes.cell_data["Volume"], float)))
+        grids: dict[tuple, tuple] = {}
+        for shell in group:
+            quantity = str(shell.get("quantity") or "").casefold()
+            values_field = shell.get("quantity_field") or QUANTITY_FIELDS.get(quantity)
+            fields, level = (
+                (IP_DOI_FIELDS, ip)
+                if quantity == "chargeability"
+                else (
+                    MAGNETIC_DOI_FIELDS,
+                    magnetic,
+                )
+            )
+            field = next((name for name in fields if name in mesh.cell_data), None)
+            threshold = finite_float(shell.get("level"))
+            if (
+                field is None
+                or values_field is None
+                or values_field not in mesh.cell_data
+                or threshold is None
+            ):
+                continue
+            cell = finite_float(shell.get("display_cell_m"))
+            key = (values_field, field, cell, finite_float(shell.get("core_depth_m")))
+            if key not in grids:
+                values = np.asarray(mesh.cell_data[values_field], float)
+                active = np.isfinite(values)
+                spacing = cell or float(np.median(sizes[active]))
+                widths = np.repeat(sizes[active][:, None], 3, axis=1)
+                grid, origin, spacing = bodies.build_regular_grid(
+                    centres[active], widths, values[active], cell=spacing
+                )
+                index = np.asarray(mesh.cell_data[field], float)[active]
+                doi = bodies.build_regular_grid(
+                    centres[active], widths, index, cell=spacing, lattice=(origin, grid.shape)
+                )[0]
+                grid = bodies.mask_above_terrain(grid, origin, spacing, terrain)
+                grid = bodies.mask_outside_core(grid, origin, spacing, terrain, key[3], None)
+                resolved = np.isfinite(doi) & (doi <= level)
+                grids[key] = (
+                    bodies.smooth_grid(grid, 1.0),
+                    bodies.smooth_grid(np.where(resolved, grid, np.nan), 1.0),
+                    resolved,
+                    origin,
+                    spacing,
+                )
+            whole, kept, resolved, origin, spacing = grids[key]
+            surface = bodies.extract_isosurface(kept, origin, spacing, threshold)
+            above = np.isfinite(whole) & (whole >= threshold)
+            shell["doi_solid"] = (
+                (np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:])
+                if surface is not None
+                else (np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64))
+            )
+            shell["inside_doi_fraction"] = (
+                float((above & resolved).sum()) / float(above.sum()) if above.any() else 0.0
+            )
+            shell["inside_doi_basis"] = f"{field} at most {level:g}"
+        del mesh
+
+
+def name_scopes(shells: Sequence[dict], areas: Sequence[tuple[str, Any]]) -> None:
+    """Name each inversion by the area nearest its shells' centre and the survey it inverted, so
+    the page can head a run's shells with words rather than its run and block identifiers."""
+
+    from shapely.geometry import Point
+
+    groups: dict[str, list[dict]] = {}
+    for shell in shells:
+        groups.setdefault(str(shell.get("scope") or ""), []).append(shell)
+    for scope, group in groups.items():
+        quantity = str(group[0].get("quantity") or "").casefold()
+        method = (
+            "3-D IP"
+            if quantity == "chargeability"
+            else "ground magnetics"
+            if "GROUND" in scope
+            else "airborne magnetics"
+            if "MAG_" in scope
+            else "magnetics"
+        )
+        centres = [
+            (float(shell["centroid_easting_m"]), float(shell["centroid_northing_m"]))
+            for shell in group
+            if finite_float(shell.get("centroid_easting_m")) is not None
+            and finite_float(shell.get("centroid_northing_m")) is not None
+        ]
+        area = None
+        if centres and areas:
+            centre = Point(np.mean(centres, axis=0))
+            area = min(areas, key=lambda item: item[1].distance(centre))[0]
+        for shell in group:
+            shell["scope_method"] = method
+            if area is not None:
+                shell["scope_area"] = area
+
+
+def open_shells(shells: Sequence[dict]) -> None:
+    """The shells the view opens with, one per inversion: a chargeability model's shell at its
+    run's chargeable threshold, else a model's susceptibility or chargeability shell at its 90th
+    percentile. These open even where their campaign keeps them from planning; every other shell
+    opens hidden."""
+
+    groups: dict[str, list[dict]] = {}
+    for shell in shells:
+        groups.setdefault(str(shell.get("scope") or ""), []).append(shell)
+    for group in groups.values():
+        for shell in group:
+            shell["visible_default"] = False
+        kind = {
+            id(shell): (
+                str(shell.get("quantity") or "").casefold(),
+                str(shell.get("level_kind") or "percentile"),
+                finite_float(shell.get("percentile")),
+            )
+            for shell in group
+        }
+        opened = next(
+            (shell for shell in group if kind[id(shell)][:2] == ("chargeability", "absolute")),
+            None,
+        ) or next(
+            (
+                shell
+                for shell in group
+                if kind[id(shell)][0] in {"susceptibility", "chargeability"}
+                and kind[id(shell)][1] == "percentile"
+                and kind[id(shell)][2] == 90.0
+            ),
+            None,
+        )
+        if opened is not None:
+            opened["visible_default"] = True
+            opened["shown_despite_exclusion"] = True
 
 
 def _scope_footprint(scope_dir: Path, scope: str):

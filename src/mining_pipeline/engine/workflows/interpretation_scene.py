@@ -33,6 +33,10 @@ class SceneSpec(BaseModel):
     its hillshade and the height every section and sample hangs from. ``boundary`` is the licence
     and ``areas`` the named outlines. ``elements`` are the surface sample elements drawn, the first
     shown when the page opens. ``margin_m`` widens the licence for the ground drawn around it.
+    ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
+    solid where its model's DOI index is at most ``magnetic_doi_threshold`` (magnetics) or
+    ``ip_doi_threshold`` (IP), the levels the model check judges the holes at. ``translations``
+    maps a language the page offers (``mn``) to the project's own names in it.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -46,6 +50,10 @@ class SceneSpec(BaseModel):
     margin_m: float = Field(default=500.0, ge=0)
     terrain_cells: int = Field(default=256, ge=16, le=1024)
     title: str | None = None
+    focus_area: str | None = None
+    magnetic_doi_threshold: float = Field(default=0.2, gt=0)
+    ip_doi_threshold: float = Field(default=0.4, gt=0)
+    translations: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 def _run_id(folder: Path) -> str:
@@ -124,28 +132,35 @@ def execute(
     drapes = []
     hillshade = licence_scene.hillshade_drape(terrain_path, extent, spec.epsg)
     if hillshade is not None:
-        drapes.append(hillshade)
+        drapes += _tagged([hillshade], "base")
     remote: dict[str, str | None] = {"satellite": None, "mineral_systems": None}
     mineral_overlays: list[dict] = []
     if satellite_run is not None:
         remote["satellite"] = _run_id(satellite_run)
-        drapes += scene_imagery.satellite_drapes(
-            Path(satellite_run), remote["satellite"], spec.epsg
+        drapes += _tagged(
+            scene_imagery.satellite_drapes(Path(satellite_run), remote["satellite"], spec.epsg),
+            "remote_sensing",
         )
     if mineral_systems_run is not None:
         remote["mineral_systems"] = _run_id(mineral_systems_run)
-        drapes += scene_imagery.mineral_system_drapes(
-            Path(mineral_systems_run), remote["mineral_systems"]
+        drapes += _tagged(
+            scene_imagery.mineral_system_drapes(
+                Path(mineral_systems_run), remote["mineral_systems"]
+            ),
+            "remote_sensing",
         )
-        mineral_overlays = scene_imagery.mineral_system_overlays(
-            Path(mineral_systems_run), remote["mineral_systems"]
+        mineral_overlays = _tagged(
+            scene_imagery.mineral_system_overlays(
+                Path(mineral_systems_run), remote["mineral_systems"]
+            ),
+            "remote_sensing",
         )
     shells: list[dict] = []
     runs: dict[str, list[str]] = {"magnetics": [], "ip_lines": [], "ip_volume": []}
     for run in magnetics_runs:
         run_id = _run_id(run)
         runs["magnetics"].append(run_id)
-        drapes += licence_scene.magnetic_field_drapes(Path(run), run_id)
+        drapes += _tagged(licence_scene.magnetic_field_drapes(Path(run), run_id), "geophysics")
         written = bodies.load_bodies(Path(run) / "inversion")
         drawn = {record["scope"] for record in written}
         for scope_dir in sorted(
@@ -160,11 +175,19 @@ def execute(
         run_id = _run_id(ip_volume_run)
         runs["ip_volume"].append(run_id)
         shells += _shells(bodies.load_bodies(Path(ip_volume_run) / "inversion"), run_id)
+    licence_scene.doi_solids(
+        shells, terrain, magnetic=spec.magnetic_doi_threshold, ip=spec.ip_doi_threshold
+    )
+    licence_scene.name_scopes(shells, areas)
+    licence_scene.open_shells(shells)
 
     textured: list[dict] = []
     lines = read_runs([Path(run) for run in ip_runs], spec.epsg) if ip_runs else []
     for line in lines:
-        textured += licence_scene.section_layers(line, line_section(line), terrain, visible=True)
+        textured += _tagged(
+            licence_scene.section_layers(line, line_section(line), terrain, visible=True),
+            "geophysics",
+        )
     runs["ip_lines"] = sorted({line.run_id for line in lines})
 
     populations = []
@@ -175,7 +198,10 @@ def execute(
     for population in populations:
         held = set(population.values.element)
         elements = [element for element in spec.elements if element in held]
-        textured += licence_scene.geochemistry_layers(population, elements, terrain, visible=True)
+        textured += _tagged(
+            licence_scene.geochemistry_layers(population, elements, terrain, visible=True),
+            "geochemistry",
+        )
 
     history_notes: list[str] = []
     supports = [
@@ -187,12 +213,24 @@ def execute(
     overlays = [
         layer
         for layer in (
-            licence_scene.outline_overlay("Areas", areas, map_sheets.AREA_COLOUR),
-            licence_scene.line_overlay(lines),
-            licence_scene.trench_overlay(drawn_trenches, trench_tables),
+            *_tagged(
+                [
+                    licence_scene.outline_overlay("Areas", areas, map_sheets.AREA_COLOUR),
+                    licence_scene.line_overlay(lines),
+                ],
+                "context",
+            ),
+            *_tagged([licence_scene.trench_overlay(drawn_trenches, trench_tables)], "drilling"),
             *mineral_overlays,
         )
         if layer is not None
+    ]
+    focus_areas = [
+        {"name": name, "bounds": tuple(bounds), "elevation_m": _ground(terrain, bounds)}
+        for name, bounds in (
+            (spec.project, extent),
+            *((name, geometry.bounds) for name, geometry in areas),
+        )
     ]
     stem = safe_name(spec.project, "Licence")
     html = output / f"{stem}_3D_View.html"
@@ -243,6 +281,9 @@ def execute(
         "drapes": drapes,
         "textured": textured,
         "title": title,
+        "focus_areas": focus_areas,
+        "initial_focus": _focus(spec.focus_area, focus_areas),
+        "translations": spec.translations,
     }
     holes, channels = 0, 0
     if database_run is not None or historical:
@@ -342,6 +383,37 @@ def _trenches(supports, table: Path | None, extent) -> list[dict]:
         for trench in drawn.values()
         if trench["geometry"] is not None and trench["geometry"].intersects(ground)
     ]
+
+
+def _tagged(records: Sequence[dict | None], category: str) -> list:
+    """The records with the part of the page's layer list each belongs in."""
+
+    for record in records:
+        if record is not None:
+            record["category"] = category
+    return list(records)
+
+
+def _ground(terrain, bounds) -> float:
+    """The median ground elevation over ``bounds`` (west, south, east, north)."""
+
+    heights = terrain(np.linspace(bounds[0], bounds[2], 32), np.linspace(bounds[1], bounds[3], 32))
+    heights = np.asarray(heights, float)
+    heights = heights[np.isfinite(heights)]
+    return float(np.median(heights)) if heights.size else 0.0
+
+
+def _focus(name: str | None, areas: Sequence[dict]) -> np.ndarray | None:
+    """The corners the page opens framed on: the named area's box at its ground, or ``None``
+    (the whole view) for no name. A name no area carries is refused."""
+
+    if name is None:
+        return None
+    area = next((area for area in areas if area["name"] == name), None)
+    if area is None:
+        raise ValueError(f"focus_area {name!r} is not one of the view's areas")
+    west, south, east, north = area["bounds"]
+    return np.array([[west, south, area["elevation_m"]], [east, north, area["elevation_m"]]])
 
 
 def _shells(records: list[dict], run_id: str) -> list[dict]:

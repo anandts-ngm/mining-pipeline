@@ -280,8 +280,11 @@ class ScientificScene:
                 record.update(context)
                 identifier = str(record.get("node_id") or f"{collection}:{index}")
                 record["node_id"] = identifier
-                record["visible_default"] = (
-                    bool(record.get("visible_default", True)) and not context["planning_excluded"]
+                # A model excluded from planning opens hidden unless the view's owner chose to
+                # show it (``shown_despite_exclusion``); its qualification travels with it either
+                # way, for the details a reader opens.
+                record["visible_default"] = bool(record.get("visible_default", True)) and (
+                    not context["planning_excluded"] or bool(record.get("shown_despite_exclusion"))
                 )
                 nodes.append(
                     {

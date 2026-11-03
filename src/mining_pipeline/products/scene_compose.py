@@ -51,6 +51,8 @@ def write_scene_html(
     drapes: Sequence[dict] = (),
     textured: Sequence[dict] = (),
     title: str | None = None,
+    focus_areas: Sequence[dict] = (),
+    translations: dict[str, dict[str, str]] | None = None,
 ) -> Path:
     """An offline WebGL view: bodies at true coordinates beneath the residual-field image.
 
@@ -59,7 +61,9 @@ def write_scene_html(
     bodies can be read against imagery as well as against the magnetics. ``drapes`` are draped
     images already encoded (``name``, ``extent``, ``image``, ``legend``). ``textured`` are meshes
     coloured by their own image (:func:`textured_mesh`): a section hung below its line, sample
-    points indexing a colour strip.
+    points indexing a colour strip. ``focus_areas`` are the named places the page can go to
+    (``name``, ``bounds`` as west, south, east, north, ``elevation_m``); ``translations`` maps a
+    language code to the page's own words in it, for the project's names the page cannot know.
     """
 
     from mining_pipeline.core.datasets.scientific_scene import (
@@ -95,9 +99,15 @@ def write_scene_html(
                 "name": body.get("label") or body_label(body, body.get("field_nt")),
                 "level_kind": level_kind,
                 "level_tag": body.get("level_tag") or level_tag(body),
-                "visible_default": level_kind != "absolute",
+                "visible_default": bool(body.get("visible_default", level_kind != "absolute")),
                 "colour": list(colour),
                 **encode_display_surface(points, faces),
+                **_doi_solid(body, elevation_shift),
+                **{
+                    key: body[key]
+                    for key in ("shown_despite_exclusion", "scope_area", "scope_method")
+                    if key in body
+                },
                 **scene_body_context(body, epsg=epsg),
                 "scope": str(body.get("scope") or ""),
                 "elevation_shift_m": elevation_shift,
@@ -223,6 +233,18 @@ def write_scene_html(
             None,
         ),
         "surfaces": surfaces,
+        "focus_areas": [
+            {
+                "name": str(area["name"]),
+                "bounds": [float(value) for value in area["bounds"]],
+                "elevation_m": float(area["elevation_m"]),
+            }
+            for area in focus_areas
+        ],
+        "translations": {
+            str(language): {str(key): str(value) for key, value in words.items()}
+            for language, words in (translations or {}).items()
+        },
         # The ground the page draws everything on. Sampled over the union of the draped images
         # so every drape, outline and grid line sits on the same surface.
         "terrain": _scene_terrain(terrain_of, surfaces, bounds, terrain_name, cells=terrain_cells),
@@ -266,14 +288,46 @@ def write_scene_html(
     return write_scene_document(path, scene)
 
 
+def _doi_solid(body: dict, elevation_shift: float) -> dict:
+    """A shell's solid inside its model's depth of investigation (``doi_solid``, points and
+    triangles), encoded as the shell is and shifted with it, with the share of the shell it holds
+    and the DOI it was judged against; nothing for a shell no one judged. An empty solid (nothing
+    above the level resolved) is kept, so the page draws nothing rather than the whole shell."""
+
+    from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
+
+    solid = body.get("doi_solid")
+    if solid is None:
+        return {}
+    points, faces = (np.asarray(item) for item in solid)
+    if len(faces):
+        points = points.astype(float).copy()
+        points[:, 2] += elevation_shift
+        encoded = encode_display_surface(points, faces)
+    else:
+        encoded = {
+            "vertices": "",
+            "faces": "",
+            "encoding": "local_float32",
+            "render_origin_m": [0.0, 0.0, 0.0],
+        }
+    return {
+        "doi_solid": encoded,
+        "inside_doi_fraction": body.get("inside_doi_fraction"),
+        "inside_doi_basis": body.get("inside_doi_basis"),
+    }
+
+
 #: Where on its quantity's palette in the shared colour standard a shell is drawn: the wider
 #: halo and the tighter core of a percentile pair, then the absolute cutoffs from low to high.
 #: Magnetisation amplitude shares the magnetic palette with susceptibility, so it takes the
-#: brighter end and the two stay apart at the same level.
+#: brighter end and the two stay apart at the same level. Chargeability keeps to the yellow end
+#: of its palette: its middle is the magenta the susceptibility shells take, and an IP shell
+#: beside a magnetic one must not read as the same model.
 SHELL_POSITIONS: dict[str, tuple[tuple[float, float], tuple[float, ...]]] = {
     "susceptibility": ((0.42, 0.62), (0.34, 0.5, 0.66)),
     "mvi_amplitude": ((0.76, 0.92), (0.72, 0.84, 0.96)),
-    "chargeability": ((0.55, 0.85), (0.45, 0.65, 0.85)),
+    "chargeability": ((0.8, 0.94), (0.88, 0.76, 0.98)),
 }
 
 

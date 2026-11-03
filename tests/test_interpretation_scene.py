@@ -619,6 +619,97 @@ def test_the_view_lists_remote_sensing_by_run_with_class_legends(tmp_path):
         browser, tmp_path, before_first_draw(page.read_text(encoding="utf-8"), checks), "listed"
     )
     assert result == {
-        "groups": [["Satellite (satellite)", 3], ["Mineral systems (minerals)", 2]],
+        "groups": [
+            ["Base map", 1],
+            ["Satellite (satellite)", 3],
+            ["Mineral systems (minerals)", 2],
+        ],
         "swatches": 2,
     }
+
+
+def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
+    import pyvista as pv
+    from shapely.geometry import box
+
+    from mining_pipeline.products.licence_scene import (
+        doi_solids,
+        model_shells,
+        name_scopes,
+        open_shells,
+    )
+
+    scope = tmp_path / "block_GROUND_B01"
+    scope.mkdir()
+    grid = pv.ImageData(
+        dimensions=(21, 21, 11), spacing=(20.0, 20.0, 20.0), origin=(WEST, SOUTH, 600.0)
+    )
+    mesh = grid.cast_to_unstructured_grid()
+    centres = np.asarray(mesh.cell_centers().points)
+    blob = np.exp(-(((centres - [WEST + 200, SOUTH + 200, 720.0]) / 80.0) ** 2).sum(axis=1))
+    mesh.cell_data["susceptibility_si"] = 0.001 + 0.05 * blob
+    # The data resolve the ground above 720 m only.
+    mesh.cell_data["sensitivity_doi_index"] = np.where(centres[:, 2] > 720.0, 0.1, 0.6)
+    model = scope / "block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu"
+    mesh.save(model)
+    shells = model_shells(
+        scope, tmp_path / "shells", lambda e, n: np.full(np.shape(e), 800.0), EPSG
+    )
+    # A shell the view contoured itself names the model it came from.
+    assert {shell["authoritative_vtu"]["path"] for shell in shells} == {str(model)}
+    ground = lambda e, n: np.full(np.shape(e), 800.0)  # noqa: E731
+    doi_solids(shells, ground, magnetic=0.2, ip=0.4)
+    for shell in shells:
+        points, faces = shell["doi_solid"]
+        # A closed solid, not the shell's surface cut open: it ends where the resolved ground
+        # ends, between the cells centred at 710 m and at 730 m.
+        surface = pv.PolyData(points, np.column_stack((np.full(len(faces), 3), faces)).ravel())
+        assert len(faces) and surface.n_open_edges == 0
+        assert points[:, 2].min() > 705.0
+        assert 0.0 < shell["inside_doi_fraction"] < 1.0
+        assert shell["inside_doi_basis"] == "sensitivity_doi_index at most 0.2"
+    # Each inversion opens with its 90th-percentile susceptibility shell, shown although its
+    # campaign keeps it from planning; its other shells open hidden.
+    open_shells(shells)
+    opened = [shell for shell in shells if shell["visible_default"]]
+    assert [(shell["level_kind"], shell["percentile"]) for shell in opened] == [
+        ("percentile", 90.0)
+    ]
+    assert opened[0]["shown_despite_exclusion"] is True
+    name_scopes(
+        shells,
+        [("Far", box(WEST + 5_000, SOUTH, WEST + 6_000, SOUTH + 1_000)),
+         ("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))],
+    )  # fmt: skip
+    assert {(shell["scope_area"], shell["scope_method"]) for shell in shells} == {
+        ("Near", "ground magnetics")
+    }
+
+
+def test_the_view_opens_on_its_focus_area_and_lists_its_layers_by_kind(tmp_path):
+    from mining_pipeline.core.datasets.scene_transport import SceneDocument
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+
+    spec = _spec(tmp_path)
+    declared = json.loads(spec.read_text(encoding="utf-8"))
+    declared["focus_area"] = "Nowhere"
+    spec.write_text(json.dumps(declared), encoding="utf-8")
+    with pytest.raises(ValueError, match="focus_area 'Nowhere'"):
+        execute(spec, tmp_path / "refused")
+    declared["focus_area"] = "Block"
+    declared["translations"] = {"mn": {"Block": "Талбай"}}
+    spec.write_text(json.dumps(declared), encoding="utf-8")
+    facts = execute(spec, tmp_path / "out", pxrf_run=_pxrf_run(tmp_path / "pxrf"))
+    text = (tmp_path / "out" / facts["html"]).read_text(encoding="utf-8")
+    document = SceneDocument(text)
+    scene = json.loads(text[document.start : document.end])
+    assert [area["name"] for area in scene["focus_areas"]] == ["Test licence", "Block"]
+    block = scene["focus_areas"][1]
+    assert block["bounds"] == [WEST + 100, SOUTH + 100, WEST + 900, SOUTH + 900]
+    # The page opens centred on the area, framed to it rather than to the whole view.
+    assert scene["origin"][:2] == [WEST + 500, SOUTH + 500]
+    assert scene["view_span_m"] == pytest.approx(800 * 1.4)
+    assert scene["translations"] == {"mn": {"Block": "Талбай"}}
+    assert [surface["category"] for surface in scene["surfaces"]] == ["base"]
+    assert {record["category"] for record in scene["textured"]} == {"geochemistry"}
+    assert [overlay["category"] for overlay in scene["overlays"]] == ["context"]
