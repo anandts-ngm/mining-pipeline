@@ -31,6 +31,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         magnetics_run=operation.path("magnetics_run", optional=True),
         terrain_run=operation.path("terrain_run", optional=True),
         geology_run=operation.path("geology_run", optional=True),
+        settings_base=operation.spec_path.parent,
         **invocation_parameters(operation),
     )
 
@@ -39,6 +40,19 @@ def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):
     from mining_pipeline.engine.workflows import drill_package
 
     return drill_package.source_paths(spec, base)
+
+
+def _extra_inputs(operation: OperationPhase):
+    """The governance records the package's Sources read to say where on Drive each file came
+    from, named by the invocation's ``provenance``."""
+
+    from mining_pipeline.engine.workflows import drill_package
+
+    tables = drill_package.provenance_tables(
+        invocation_parameters(operation), operation.spec_path.parent
+    )
+    for table in tables:
+        yield "provenance", table
 
 
 OPERATION = ScientificOperation(
@@ -56,8 +70,18 @@ OPERATION = ScientificOperation(
     ),
     run_folder_inputs=("drill_run", "compare_run", "magnetics_run", "terrain_run", "geology_run"),
     native_spec=True,
-    # A package is drawn from the native specification of the run it draws.
+    # A package is drawn from the native specification of the run it draws, which must stay as
+    # the run recorded it; the package's own settings, its archive_root and provenance among
+    # them, are the invocation's parameters.
     native_keys=NATIVE_KEYS,
     native_sources=_sources,
-    required_outputs=("*_Drill_Design_Package.pdf", "*_Package_Facts.json"),
+    extra_inputs=_extra_inputs,
+    required_outputs=(
+        "package/*_Drill_Design_Package.pdf",
+        "package/*_Drill_Design_Package_Facts.json",
+        "package/*_Drill_Design_Package.gpkg",
+        "package/*_Drill_Design_Package.qgz",
+        "package/*_Drill_Design_Package_Sources.csv",
+        "package/*_Drill_Design_Package_Index.json",
+    ),
 )

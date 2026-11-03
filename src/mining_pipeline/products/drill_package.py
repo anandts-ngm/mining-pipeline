@@ -1,11 +1,12 @@
-"""A drill design package from a finished drill calculation: one PDF with a PNG of every page, the
-design tables, a GeoPackage for the field, the package's facts and a README of every input.
+"""A drill design package from a finished drill calculation: one PDF with a PNG of every page and
+the standard outputs of every package beside them (``products.drill_package_outputs``).
 
 Pages, in order: a summary, a design page per drawn hole, the design table, the plan, a long
 section along every IP line (and through every target volume no line passes over), a vertical
-section along every drawn hole and Pareto-optimal option, and the logs of the drilled holes near
-the targets. With ``hole_data`` each drawn hole also gets a folder of the data it was read from;
-with a second run, a comparison page and table say what changed.
+section along every drawn hole and Pareto-optimal option, the logs of the drilled holes near
+the targets, and the Methods and Sources sheets. With ``hole_data`` each drawn hole also gets a
+folder of the data it was read from; with a second run, a comparison page and table say what
+changed.
 """
 
 from __future__ import annotations
@@ -23,10 +24,9 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker
 import numpy as np
 import pandas as pd
-from shapely.geometry import LineString, Point
+from shapely.geometry import Point
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.drilling.package_scene import (
     LOG_WORDS,
@@ -35,17 +35,13 @@ from mining_pipeline.core.drilling.package_scene import (
     log_text,
     logged_near,
     quantiles,
-    region_footprint,
 )
-from mining_pipeline.products import color_ramps, sheet_package
+from mining_pipeline.products import drill_package_outputs, package_outputs, sheet_package
+from mining_pipeline.products.drill_package_outputs import design_stage
 from mining_pipeline.products.drill_package_plan import A3L, plan_figure
 from mining_pipeline.products.drill_package_sections import (
     A4L,
-    CHI_DISPLAY_FLOOR_SI,
     COMPOSITE_CMAP,
-    DISPLAY_STEP_M,
-    DOI_MEDIAN_MAG_CELLS,
-    DOI_MEDIAN_STATIONS,
     PackageDrawing,
     build_norms,
     long_section_figure,
@@ -149,13 +145,24 @@ MAGNETIC_READING_COLUMNS = (
 MAGNETIC_CELL_REACH_M = 200.0
 
 
-def write_package(S: PackageScene, out: Path, *, compare_run: Path | None = None) -> dict[str, Any]:
-    """Draw the package of a loaded scene into ``out``; returns its facts."""
+def write_package(
+    S: PackageScene,
+    out: Path,
+    *,
+    compare_run: Path | None = None,
+    provenance: tuple[Any, Any] = ((), ()),
+) -> dict[str, Any]:
+    """Draw the package of a loaded scene into ``out/package``; returns its facts.
+
+    ``provenance`` is the package's lineage, its run records and source files
+    (``package_layers.package_lineage``), for its Sources sheets and sources list.
+    """
 
     # The pages are only saved, never shown; an interactive backend would also fail in a worker
     # thread or a process without a display.
     matplotlib.use("Agg")
-    out.mkdir(parents=True, exist_ok=True)
+    folder = Path(out) / package_outputs.FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
     D = prepare_drawing(S)
     sections = {d["name"]: section_for(D, d) for d in S.designs}
     longs = long_sections(D)
@@ -175,23 +182,20 @@ def write_package(S: PackageScene, out: Path, *, compare_run: Path | None = None
     build_norms(D, [*sections.values(), *(ls.sec for ls in longs)])
 
     stem = S.stem
+    package_stem = f"{stem}_Drill_Design_Package"
     table, survey, along = design_rows(S)
-    written: list[str] = []
+    # The tables keep the names the design pages give them.
+    tables: dict[str, tuple[pd.DataFrame, str]] = {}
     if S.designs:
         tables = {
-            f"{stem}_Design_Table.csv": (table, "utf-8-sig"),
-            f"{stem}_Design_Survey_10m.csv": (survey, "utf-8"),
-            f"{stem}_Design_Along_Hole.csv": (along, "utf-8"),
-            f"{stem}_Design_Expected_Intervals.csv": (
+            f"{stem}_Design_Table": (table, "utf-8-sig"),
+            f"{stem}_Design_Survey_10m": (survey, "utf-8"),
+            f"{stem}_Design_Along_Hole": (along, "utf-8"),
+            f"{stem}_Design_Expected_Intervals": (
                 pd.DataFrame([i for d in S.designs for i in d["intervals"]]),
                 "utf-8-sig",
             ),
         }
-        for name, (frame, encoding) in tables.items():
-            frame.to_csv(out / name, index=False, encoding=encoding)
-            written.append(name)
-    gpkg_path = out / f"{stem}_Drill_Designs.gpkg"
-    gpkg_layers = write_designs_gpkg(S, gpkg_path, table, survey)
     near = logged_near(S)
     comparison = compare_runs(S, compare_run) if compare_run is not None else None
 
@@ -221,8 +225,7 @@ def write_package(S: PackageScene, out: Path, *, compare_run: Path | None = None
         for i, fig in enumerate(table_figures)
     ]
     if comparison is not None and compare_run is not None:
-        comparison.to_csv(out / f"{stem}_Run_Comparison.csv", index=False, encoding="utf-8-sig")
-        written.append(f"{stem}_Run_Comparison.csv")
+        tables[f"{stem}_Run_Comparison"] = (comparison, "utf-8-sig")
         figures = comparison_pages(S, comparison, compare_run)
         pages += [
             (fig, f"{stem}_Run_Comparison" + (f"_{i + 1}" if len(figures) > 1 else "") + ".png")
@@ -251,32 +254,35 @@ def write_package(S: PackageScene, out: Path, *, compare_run: Path | None = None
         )
         for i, fig in enumerate(log_figures)
     ]
-    pdf_path = out / f"{stem}_Drill_Design_Package.pdf"
-    # The drill package's sheets carry their own names and the run's resolution.
+    sheets += drill_package_outputs.closing_sheets(D, provenance, package_stem)
+    pdf_path = folder / f"{package_stem}.pdf"
+    # The drill package's sheets carry their own names and the run's resolution; the closing
+    # sheets take the area's name before theirs.
     records = sheet_package.write_sheets(
-        sheets, out, pdf_path, file_name=lambda index, sheet: sheet.name, dpi=S.settings.dpi
+        sheets,
+        folder,
+        pdf_path,
+        file_name=lambda index, sheet: (
+            sheet.name if sheet.name.endswith(".png") else f"{stem}_{sheet.name}.png"
+        ),
+        dpi=S.settings.dpi,
     )
     png = [record["file"] for record in records]
 
     hole_data = (
-        write_hole_data(S, out / "Hole_Data", table, survey, along) if S.settings.hole_data else []
+        write_hole_data(S, folder / "Hole_Data", table, survey, along)
+        if S.settings.hole_data
+        else []
+    )
+    gpkg_layers = drill_package_outputs.write_outputs(
+        D, folder, package_stem, table=table, survey=survey, tables=tables, files=provenance[1]
     )
     facts = package_facts(D, pdf_path, png, gpkg_layers, hole_data)
     atomic_bytes(
-        (out / f"{stem}_Package_Facts.json"),
+        folder / f"{package_stem}_Facts.json",
         (json.dumps(facts, indent=1, ensure_ascii=False, default=_plain)).encode("utf-8"),
     )
-    atomic_bytes(
-        (out / "README.txt"),
-        (
-            "\n".join(
-                readme_lines(
-                    D, pdf_path, png, written, gpkg_path, gpkg_layers, hole_data, compare_run
-                )
-            )
-            + "\n"
-        ).encode("utf-8"),
-    )
+    package_outputs.write_index(folder, package_stem, project=S.title, package="drill design")
     return facts
 
 
@@ -285,13 +291,6 @@ def _plain(value):
 
 
 # ---- tables --------------------------------------------------------------------------------------
-def design_stage(d: dict) -> str:
-    """INITIAL or RESERVE for a programme hole (the run's stage), 'option' for a Pareto-optimal
-    design option."""
-
-    return str(d["row"].get("stage", "INITIAL")) if d["programme"] else "option"
-
-
 def design_rows(S: PackageScene):
     """The design table, the 10 m planned survey and the run's models along every design."""
 
@@ -421,251 +420,6 @@ def design_rows(S: PackageScene):
         pd.DataFrame(survey),
         pd.concat(along, ignore_index=True) if along else pd.DataFrame(),
     )
-
-
-def write_designs_gpkg(
-    S: PackageScene, path: Path, table: pd.DataFrame, survey: pd.DataFrame
-) -> list[str]:
-    """The drill designs as a GeoPackage for the field and GIS: collars, traces, 10 m survey
-    stations, target intervals, target footprints, the drilled holes, the IP lines and trenches,
-    all in the run's EPSG."""
-
-    from mining_pipeline.core.spatial.vector_io import write_layer
-
-    crs = f"EPSG:{S.epsg}"
-    if path.exists():
-        path.unlink()
-    by_id = {r["design_id"]: r for r in table.to_dict("records")}
-
-    def ids(d):
-        return {
-            "drill_hole_id": d["name"] if d["programme"] else "",
-            "run_hole_id": d["run_hole_id"],
-            "design_id": d["design_id"],
-            "stage": design_stage(d),
-            "target_id": d["region_id"],
-            "target_volume": d["volume"]["name"] if d["volume"] else "",
-        }
-
-    collar_fields = [
-        "easting",
-        "northing",
-        "rl_m",
-        "longitude",
-        "latitude",
-        "azimuth_grid_deg",
-        "azimuth_true_deg",
-        "azimuth_magnetic_deg",
-        "dip_deg",
-        "planned_depth_m",
-        "end_vertical_depth_m",
-        "terrain_slope_deg",
-        "hit_fraction",
-        "expected_target_m",
-        *[
-            f"{k}_{w}_m_p{q}"
-            for k in ("entry", "exit")
-            for w in ("along", "vertical")
-            for q in (10, 50, 90)
-        ],
-    ]
-    collars, traces, intervals = [], [], []
-    for d in S.designs:
-        r = by_id[d["design_id"]]
-        record = {
-            **ids(d),
-            **{k: r.get(k) for k in collar_fields},
-            "expected_minerals": d["minerals_short"],
-            "rig": str(d["row"].get("rig", "")),
-            "pareto_optimal": bool(d["pareto"]),
-        }
-        record["longitude"], record["latitude"] = (
-            round(float(d["lon"]), 7),
-            round(float(d["lat"]), 7),
-        )
-        collars.append({**record, "geometry": Point(d["collar"][0], d["collar"][1])})
-        traces.append(
-            {
-                **ids(d),
-                "planned_depth_m": d["length"],
-                "dip_deg": d["dip"],
-                "azimuth_grid_deg": round(d["azimuth_grid"], 1),
-                "geometry": LineString(np.c_[d["e"], d["n"], d["z"]]),
-            }
-        )
-        entry, exit_ = d["entry"][1], d["exit"][1]
-        if d["zone"].sum() >= 2:
-            sel = (d["md"] >= entry) & (d["md"] <= exit_)
-            v = d["values"]
-            values: dict[str, Any] = {
-                "from_m": entry,
-                "to_m": exit_,
-                "vertical_from_m": round(float(vertical(entry, d["dip"])), 1),
-                "vertical_to_m": round(float(vertical(exit_, d["dip"])), 1),
-                "rl_from_m": round(d["collar"][2] - float(vertical(entry, d["dip"])), 1),
-                "rl_to_m": round(d["collar"][2] - float(vertical(exit_, d["dip"])), 1),
-            }
-            for key, name in (
-                ("chargeability_mv_v", "charge_q"),
-                ("resistivity_ohm_m", "rho_q"),
-                ("susceptibility_si", None),
-                ("persistence", "persistence"),
-            ):
-                data = d["chi_in_doi"][sel] if name is None else v[name][sel]
-                values[f"{key}_min"] = float(np.nanmin(data)) if np.isfinite(data).any() else None
-                values[f"{key}_max"] = float(np.nanmax(data)) if np.isfinite(data).any() else None
-            for el, s in d["soil"].items():
-                values.update(
-                    {
-                        f"soil_{el}_ppm_min": s["min"],
-                        f"soil_{el}_ppm_median": s["median"],
-                        f"soil_{el}_ppm_max": s["max"],
-                        f"soil_{el}_stations": s["stations"],
-                    }
-                )
-            values["values"] = "; ".join(d["zone_values"])
-            intervals.append(
-                {
-                    **ids(d),
-                    **values,
-                    "geometry": LineString(np.c_[d["e"][sel], d["n"][sel], d["z"][sel]]),
-                }
-            )
-    stations = (
-        survey.merge(
-            pd.DataFrame([{**ids(d), "design": d["name"]} for d in S.designs]),
-            on=["design", "run_hole_id"],
-        )
-        if S.designs
-        else pd.DataFrame(columns=["easting", "northing", "rl_m"])
-    )
-    # A run with no programme and no options writes an evidence-only GeoPackage: no collar, trace
-    # or survey layer.
-    layers: dict[str, Any] = {
-        "collars": _layer(collars, crs) if collars else None,
-        "traces": _layer(traces, crs) if traces else None,
-        "survey_10m": _layer(
-            stations.assign(
-                geometry=[
-                    Point(e, n, z)
-                    for e, n, z in zip(
-                        stations.easting, stations.northing, stations.rl_m, strict=True
-                    )
-                ]
-            ).to_dict("records"),
-            crs,
-        )
-        if len(stations)
-        else None,
-        "target_intervals": _layer(intervals, crs) if intervals else None,
-    }
-    footprints = []
-    e_c, n_c, _ = S.grid.centres()
-    for volume in S.volumes:
-        r = volume["row"]
-        i, j, k = np.unravel_index(volume["cells"], S.grid.shape)
-        z = S.grid.origin[2] + (k + 0.5) * S.grid.cell
-        ground = S.ground(e_c[i], n_c[j])
-        footprint = region_footprint(S, volume["cells"])
-        for part, polygon in enumerate(getattr(footprint, "geoms", [footprint]), start=1):
-            footprints.append(
-                {
-                    "target_id": volume["region_id"],
-                    "target_volume": volume["name"],
-                    "part": part,
-                    "cells": len(volume["cells"]),
-                    "volume_m3": float(r["volume_m3"]),
-                    "centroid_easting": round(float(r["centroid_easting"]), 1),
-                    "centroid_northing": round(float(r["centroid_northing"]), 1),
-                    "centroid_rl_m": round(float(r["centroid_elevation_m"]), 1),
-                    "rl_top_m": round(float(z.max() + S.grid.cell / 2), 1),
-                    "rl_base_m": round(float(z.min() - S.grid.cell / 2), 1),
-                    "depth_from_m": round(
-                        float(max(0.0, np.nanmin(ground - z - S.grid.cell / 2))), 1
-                    ),
-                    "depth_to_m": round(float(np.nanmax(ground - z + S.grid.cell / 2)), 1),
-                    "persistence_mean": float(r["persistence_mean"]),
-                    "persistence_max": float(r["persistence_max"]),
-                    "belief_mean": float(r["belief_mean"]),
-                    "sources_supporting": ", ".join(volume["sources"]),
-                    "ip_line": volume["line"].line_id if volume["line"] else "",
-                    "ip_station": round(volume["station"], 0) if volume["line"] else None,
-                    "targets_at": S.variant_label or "base run",
-                    "geometry": polygon,
-                }
-            )
-    layers["target_footprints"] = _layer(footprints, crs) if footprints else None
-    holes = S.holes_table.set_index("hole_id")
-    drilled = []
-    for h in S.holes:
-        row = holes.loc[h["hole_id"]]
-        best = S.hole_facts[h["hole_id"]]["best"]
-        drilled.append(
-            {
-                "hole_id": h["hole_id"],
-                "role": h["role"],
-                "depth_m": h["length"],
-                "easting": round(h["e"], 1),
-                "northing": round(h["n"], 1),
-                "ground_rl_m": round(h["z"], 1),
-                "position_source": str(row.get("position_source", "")),
-                "sd_easting_m": num(row.get("sd_easting_m")),
-                "sd_northing_m": num(row.get("sd_northing_m")),
-                "field_controlled": bool(row.get("field_controlled", False)),
-                "position_basis": str(row.get("position_basis", "")),
-                "best_composites": "; ".join(
-                    f"{el} {b['value']:.3g} {S.element_units.get(el, '')} at "
-                    f"{b['from_m']:.0f}-{b['to_m']:.0f} m"
-                    for el, b in best.items()
-                ),
-                "geometry": Point(h["e"], h["n"]),
-            }
-        )
-    layers["historical_holes"] = _layer(drilled, crs) if drilled else None
-    lines = []
-    for L in S.ip_lines:
-        s = np.r_[np.arange(L.electrode_from, L.electrode_to, 5.0), L.electrode_to]
-        e, n = L.line.xy(s)
-        lines.append(
-            {
-                "line_id": L.line_id,
-                "first_station_m": L.electrode_from,
-                "last_station_m": L.electrode_to,
-                "ip_run": L.run,
-                "chargeable_threshold_mv_v": round(L.chargeable, 2),
-                "lateral_support_m": S.lateral,
-                "geometry": LineString(np.c_[e, n]),
-            }
-        )
-    layers["ip_lines"] = _layer(lines, crs) if lines else None
-    trenches = [
-        {
-            "trench_id": T["id"],
-            "name": T["name"],
-            "length_m": round(float(T["length"]), 1),
-            "azimuth_grid_deg": round(float(T["azimuth"]), 1),
-            "start_easting": round(T["geometry"].coords[0][0], 1),
-            "start_northing": round(T["geometry"].coords[0][1], 1),
-            "end_easting": round(T["geometry"].coords[-1][0], 1),
-            "end_northing": round(T["geometry"].coords[-1][1], 1),
-            "logged_zones": T["zone_text"],
-            "geometry": T["geometry"],
-        }
-        for T in S.trenches
-    ]
-    layers["trenches"] = _layer(trenches, crs) if trenches else None
-    written = []
-    for name, frame in layers.items():
-        if frame is not None and len(frame):
-            write_layer(frame, path, name)
-            written.append(f"{name} ({len(frame)})")
-    return written
-
-
-def _layer(records: list[dict], crs: str):
-    import geopandas as gpd
-
-    return gpd.GeoDataFrame(records, geometry="geometry", crs=crs)  # ty: ignore[no-matching-overload]
 
 
 # ---- text pages ----------------------------------------------------------------------------------
@@ -1536,7 +1290,7 @@ def comparison_pages(S: PackageScene, comparison: pd.DataFrame, other: Path) -> 
     )
 
 
-# ---- facts and README ----------------------------------------------------------------------------
+# ---- facts ----------------------------------------------------------------------------------
 def package_facts(
     D: PackageDrawing, pdf_path: Path, png: list[str], gpkg_layers: list[str], hole_data: list[str]
 ) -> dict[str, Any]:
@@ -1589,11 +1343,14 @@ def package_facts(
         "chi_display_top_si": D.chi_top,
         "chi_p98_si": D.chi_p98,
         "chi_share_above_display_top": D.chi_display_share,
+        "pdf": pdf_path.name,
         "pdf_pages": len(PdfReader(str(pdf_path)).pages),
         "pages": png,
         "geopackage_layers": gpkg_layers,
         "hole_data_files": hole_data,
         "notes": S.notes,
+        "methods": drill_package_outputs.methods(D),
+        "inputs": drill_package_outputs.inputs(S),
     }
     for d in S.designs:
         collar = Point(*d["collar"][:2])
@@ -1633,164 +1390,3 @@ def package_facts(
             }
         )
     return facts
-
-
-def readme_lines(
-    D: PackageDrawing,
-    pdf_path: Path,
-    png: list[str],
-    written: list[str],
-    gpkg_path: Path,
-    gpkg_layers: list[str],
-    hole_data: list[str],
-    compare_run: Path | None,
-) -> list[str]:
-    S = D.scene
-    settings = S.settings
-    lines = [
-        f"{S.title}: drill design figure package, EPSG:{S.epsg}",
-        "",
-        f"Built by drilling.package from run {S.run_id}.",
-        "",
-        "INPUTS",
-    ]
-    seen = set()
-    for label, path, digest in list(dict.fromkeys(S.inputs)):
-        if (label, str(path)) in seen:
-            continue
-        seen.add((label, str(path)))
-        lines.append(f"  {label}: {path}")
-        if digest and Path(path).is_file():
-            lines.append(f"    sha256 {sha256_file(Path(path))}")
-    if compare_run is not None:
-        lines.append(f"  run compared with: {compare_run}")
-    renamed = [d for d in S.designs if d["programme"] and d["run_hole_id"] != d["name"]]
-    if renamed:
-        lines += [
-            "",
-            "PROGRAMME HOLES RENUMBERED (renumber_by hit; the run's ids in run_hole_id)",
-            "  "
-            + "; ".join(
-                f"{d['name']} = the run's {d['run_hole_id']} (deviated hit "
-                f"{num(d['row'].get('deviated_hit_fraction', d['row'].get('hit_fraction'))):.2f})"
-                for d in renamed
-            ),
-        ]
-    if not S.designs:
-        lines += [
-            "",
-            "NO PROGRAMME: the run proposes no hole, so this is an evidence package (plan, IP long sections, "
-            "logs, GeoPackage without collars).",
-        ]
-    if S.notes:
-        lines += ["", "NOTES", *(f"  {note}" for note in S.notes)]
-    from pypdf import PdfReader
-
-    lines += [
-        "",
-        "OUTPUTS",
-        f"  {pdf_path.name} ({len(PdfReader(str(pdf_path)).pages)} pages)",
-        *[f"  {name}" for name in png],
-        *[f"  {name}" for name in written],
-        f"  {S.stem}_Package_Facts.json",
-        f"  {gpkg_path.name} (EPSG:{S.epsg}; layers and features: {', '.join(gpkg_layers)})",
-        f"    sha256 {sha256_file(gpkg_path)}",
-    ]
-    if hole_data:
-        lines.append(
-            f"  Hole_Data/ ({len(hole_data)} files: per drawn hole, the values along it and the data they were read from)"
-        )
-    mag_core = D.mag_core_m if np.isfinite(D.mag_core_m) else 25.0
-    rule = (
-        "the base of the deepest admitted cell"
-        if settings.doi_surface == "deepest"
-        else "the top of the shallowest cell not admitted"
-    )
-    magnetic_rule = (
-        "deepest depth at which the interpolated sensitivity index is still at or below"
-        if settings.doi_surface == "deepest"
-        else "depth at which the interpolated sensitivity index first exceeds"
-    )
-    fade = (
-        "The models are drawn in full colour throughout and the surface is drawn as a thin line."
-        if settings.doi_fade_floor >= 1.0
-        else f"Full colour above it; below, the opacity falls linearly to {settings.doi_fade_floor:g} at the same surface "
-        f"taken at the threshold + {settings.doi_fade_band:g} (IP {S.ip_doi_level + settings.doi_fade_band:g}, magnetics "
-        f"{S.mag_doi_level + settings.doi_fade_band:g})."
-    )
-    conventions = [
-        "Sections are vertical planes along each hole's grid azimuth, true scale; the long section follows each IP line, and "
-        "one runs through each target volume no line passes over, along its long axis. Holes within the section window are "
-        f"projected with their distance. Hole sections: window {settings.section_window_m:.0f} m; long sections: "
-        f"{settings.long_window_m:.0f} m. Drilled holes carry their 4 m composites.",
-        "Target volumes are the run's regions rebuilt from Target_Model.npz (26-connected cells with persistence at or above "
-        "the run's threshold, at least its minimum cells, ranked largest first, checked cell for cell against "
-        "Target_Regions.csv). Each is named by the nearest IP line and station (line@station) when a line passes within "
-        f"twice its lateral support, else by its centre. Its extent across the run's other {S.sets} (dashed) is the union of "
-        "every region of theirs sharing a cell with it.",
-        *(
-            [
-                f"Targets and designs at {S.variant_label}: 05_targets and 06_designs of {S.design_root}; holes, geology, soil "
-                "and geophysics from the base run and its specification."
-            ]
-            if S.variant
-            else []
-        ),
-        "IP: the nearest declared 2.5-D section within its lateral support of the plane, read at its own elevations shifted "
-        "per station to the package's terrain, and only between the line's first and last electrode. Magnetics: the "
-        "declared scalar susceptibility models; where several reach a point the finest cell keeps it.",
-        f"Drawing: IP and magnetics are interpolated linearly between the models' cell centres onto a {DISPLAY_STEP_M:g} m "
-        "section grid (IP in the line's station-depth frame; resistivity and susceptibility in log10)."
-        + (
-            f" The drawn susceptibility is then smoothed in linear SI by a Gaussian of sigma {settings.mag_smooth_m:g} m along "
-            "and down the section, normalised by the smoothed mask of the model's cells so it neither fades nor spreads at "
-            "the ground or the model's edge; the scale, the DOI line and every quoted value use the unsmoothed field."
-            if settings.mag_smooth_m > 0
-            else ""
-        ),
-        "Depth of investigation in the drawing: one continuous surface per IP line by the drill calculation's own rule "
-        f"(geophysics.ip.member_doi = {S.ip_member_doi}: a section cell is admitted where its {S.ip_doi_words} at or below "
-        f"{S.ip_doi_level:g}, inside the core), at every electrode station {rule}, smoothed by a running median over "
-        f"{DOI_MEDIAN_STATIONS} stations; for magnetics the {magnetic_rule} {S.mag_doi_level:g} in every section column, "
-        f"smoothed over {DOI_MEDIAN_MAG_CELLS} core-cell widths ({DOI_MEDIAN_MAG_CELLS * mag_core:.0f} m). {fade}",
-        "Colours follow the shared scientific colour standard (products/color_ramps.py, version "
-        f"{color_ramps.STYLE_VERSION}). Panels: chargeability, resistivity and magnetic susceptibility, each on its own "
-        f"colour map. Chargeability {palette_name('chargeability')}, linear per IP line from the 2nd to the 98th "
-        "percentile of its admitted cells inside the electrode spread (lower and higher values saturate), with a dashed, "
-        f"labelled contour at the line's chargeable threshold; resistivity {palette_name('resistivity')}, per line in "
-        f"log10 over the same percentiles; susceptibility {palette_name('susceptibility')}, linear from 0 to "
-        f"{D.chi_top:g} SI, the larger of {CHI_DISPLAY_FLOOR_SI:g} SI and the 98th percentile ({D.chi_p98:.4g} SI) of "
-        "the drawn section cells inside the magnetic DOI rounded up to a clean value (higher values saturate; "
-        f"{D.chi_display_share:.1%} of those cells lie above it). Composite strips and bars are geochemistry: "
-        f"{palette_name('concentration')}, log10 from the 5th percentile to the maximum of each element's "
-        "composites.",
-        "Every value quoted in the text, tables and GeoPackage is the model's own cell value along the hole, not the "
-        "interpolated picture. IP values are quoted only from cells the drill calculation counts: a cell outside the "
-        "line's electrode span, or whose resistivity or chargeability lies within the tolerance of an inversion bound the "
-        "base model records (model_support.at_bound), is left out; where every cell of an interval is left out the value "
-        "reads 'not resolved'. The sections draw every cell with its model value; a cell held at a resistivity bound "
-        "takes no part in either colour stretch, so its limit value saturates at the end of the scale.",
-        "Geology (text and tables): the most likely class of the run's weighted geological models (Geology_Classes.npz). "
-        "Deviation envelope: p5-p95 across the hole of the run's deviation model (deviation_draws and desurvey with the "
-        "run's draws, azimuth and dip spreads and set-out error), seeded from the specification's seed and the design id.",
-        "Entry, exit and hit fraction are the run's (its design tables); vertical depth = along-hole depth x sin(dip) on the "
-        "planned path; RL = collar RL minus vertical depth. Azimuths: grid from the run; true = grid + convergence; "
-        f"magnetic = true - IGRF-14 declination at the collar on {settings.declination_date.isoformat()}.",
-        *(
-            [
-                "Trenches: logged zones from the trench interval tables (zones a description names 'Зона ...', or a "
-                "house-layout ZONE table), spread along the trench by the logged length; "
-                + "; ".join(f"{T['id']}: {T['zone_text'] or 'no named zone'}" for T in S.trenches)
-                + "."
-            ]
-            if S.trenches
-            else []
-        ),
-        "Soil values: the stations the run's surface stage used (04_surface/Surface_<element>_Stations.csv), laboratory "
-        "assays as reported and pXRF converted to the laboratory scale where the laboratory took no sample; stations within "
-        "75 m of the target zone's plan trace or the volume's footprint.",
-    ]
-    lines += ["", "CONVENTIONS"]
-    for text in conventions:
-        lines += textwrap.wrap(text, 126, initial_indent="  ", subsequent_indent="  ")
-    return lines

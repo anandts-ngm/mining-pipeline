@@ -298,13 +298,21 @@ def _synthetic_run(tmp_path, *, stations=True, grade=True):
 
 
 def test_a_programme_is_drawn_from_the_runs_own_tables(tmp_path):
+    import sqlite3
+
+    import geopandas as gpd
+
+    from mining_pipeline.products.qgis_project import read_qgz_layers
+
     spec, run = _synthetic_run(tmp_path)
     out = tmp_path / "package"
     result = execute(
         spec, run, out, area="Test Area", declination_date="2026-10-28", dpi=30, hole_data=True
     )
     assert result["designs"] == ["AR-01", "AR-02"] and result["volumes"] == ["TV01"]
-    table = pd.read_csv(out / "Test_Area_Design_Table.csv")
+    assert result["package"] == "package/Test_Area_Drill_Design_Package.pdf"
+    package = out / "package"
+    table = pd.read_csv(package / "tables" / "Test_Area_Design_Table.csv")
     # Programme holes first in the run's order, then the Pareto-optimal option; every entry, exit and
     # hit fraction is the run's.
     assert list(table.design_id) == ["D-0001", "D-0002", "D-0003"]
@@ -313,28 +321,64 @@ def test_a_programme_is_drawn_from_the_runs_own_tables(tmp_path):
     assert table.entry_vertical_m_p50.iloc[0] == pytest.approx(
         90.0 * np.sin(np.radians(60.0)), abs=0.05
     )
-    assert (out / "Test_Area_Drill_Design_Package.pdf").is_file()
-    facts = json.loads((out / "Test_Area_Package_Facts.json").read_text(encoding="utf-8"))
+    # A spreadsheet opens the design table's rock-unit names as written.
+    assert (package / "tables" / "Test_Area_Design_Table.csv").read_bytes()[:3] == b"\xef\xbb\xbf"
+    assert (package / "Test_Area_Drill_Design_Package.pdf").is_file()
+    facts = json.loads(
+        (package / "Test_Area_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
+    )
     assert [d["best"] for d in facts["designs"]] == [True, False, False]
     first = facts["designs"][0]
     assert first["zone_values"][-1].startswith("persistence up to 0.80")
     # The soil statement counts the stations converted from pXRF.
     assert "pXRF converted to the laboratory scale" in " ".join(first["expect"])
     assert any("galena" in line or "chalcopyrite" in line for line in first["expect"])
+    # The report closes with the Methods and Sources sheets.
+    assert facts["pages"][-2:] == ["Test_Area_Methods.png", "Test_Area_Sources.png"]
     layers = set(" ".join(facts["geopackage_layers"]).split())
     assert {"collars", "traces", "survey_10m", "target_footprints", "historical_holes"} <= layers
-    import geopandas as gpd
+    assert {"soil_stations", "analysis_extent"} <= layers
 
-    drilled = gpd.read_file(out / "Test_Area_Drill_Designs.gpkg", layer="historical_holes")
+    gpkg = package / "Test_Area_Drill_Design_Package.gpkg"
+    drilled = gpd.read_file(gpkg, layer="historical_holes")
     assert drilled.best_composites.iloc[0].startswith("Cu 0.3 ppm at")
-    assert (out / "Hole_Data" / "AR-01" / "AR-01_Values_Along_Hole_2.5m.csv").is_file()
-    assert (out / "Hole_Data" / "AR-01" / "AR-01_Predicted_Logs.csv").is_file()
-    readme = (out / "README.txt").read_text(encoding="utf-8")
-    assert "Built by drilling.package from run test-run." in readme and "sha256" in readme
-    # The conventions name the shared standard's palettes, and nothing of the old red-blue scheme.
-    flat = " ".join(readme.split())
+    # Every table carries the style the sheets draw it in: the first hole green, the option sky
+    # blue, the target volumes magenta.
+    with sqlite3.connect(gpkg) as connection:
+        styles = dict(connection.execute("SELECT f_table_name, styleQML FROM layer_styles"))
+    assert set(styles) == {name.split(" ")[0] for name in facts["geopackage_layers"]}
+    assert 'attr="design_id"' in styles["collars"] and "0,255,0,255" in styles["collars"]
+    assert "0,191,255,255" in styles["traces"]
+    assert "255,0,255,64" in styles["target_footprints"]
+    assert 'attr="fence_ratio"' in styles["soil_stations"]
+    # The QGIS project reads the GeoPackage beside it, grouped as the sheets are.
+    project = read_qgz_layers(package / "Test_Area_Drill_Design_Package.qgz")
+    assert all(
+        layer["datasource"].startswith("Test_Area_Drill_Design_Package.gpkg|layername=")
+        for layer in project
+    )
+    assert {"Drill designs", "Target volumes", "Soil", "Outlines"} <= {
+        layer["group"] for layer in project
+    }
+    index = json.loads(
+        (package / "Test_Area_Drill_Design_Package_Index.json").read_text(encoding="utf-8")
+    )
+    roles = {item["file"]: item["role"] for item in index["outputs"]}
+    assert roles["Test_Area_Drill_Design_Package.gpkg"] == "layers"
+    assert roles["Test_Area_Drill_Design_Package.qgz"] == "project"
+    assert roles["Test_Area_Drill_Design_Package_Sources.csv"] == "sources"
+    assert roles["Test_Area_Drill_Design_Package_Facts.json"] == "facts"
+    assert roles["tables/Test_Area_Design_Along_Hole.csv"] == "table"
+    assert roles["Hole_Data/AR-01/AR-01_Values_Along_Hole_2.5m.csv"] == "table"
+    assert (package / "Hole_Data" / "AR-01" / "AR-01_Predicted_Logs.csv").is_file()
+    # Every input is recorded with its fingerprint, and nothing is left at the run's root.
+    assert any(item["input"] == "hole specification" and item["sha256"] for item in facts["inputs"])
+    assert sorted(path.name for path in out.iterdir()) == ["package"]
+    # The methods name the shared standard's palettes, and nothing of the old red-blue scheme.
+    flat = " ".join(" ".join(facts["methods"]).split())
+    assert "Drawn from drill calculation run test-run" in flat
     for words in (
-        "Chargeability plasma",
+        "chargeability plasma",
         "resistivity viridis",
         "susceptibility inferno",
         "YlOrRd",
@@ -358,13 +402,15 @@ def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(t
         labels={"V-2": "V-2 (the suggested hole)"},
         compare_run=run,
     )
-    table = pd.read_csv(out / "Test_Design_Table.csv")
+    table = pd.read_csv(out / "package" / "tables" / "Test_Design_Table.csv")
     assert list(table.drill_hole_id) == ["V-2", "V-1"]
     assert list(table.status) == ["compared hole 1", "compared hole 2"]
-    facts = json.loads((out / "Test_Package_Facts.json").read_text(encoding="utf-8"))
+    facts = json.loads(
+        (out / "package" / "Test_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
+    )
     assert [d["best"] for d in facts["designs"]] == [True, False]
     # A run compared with itself changes nothing.
-    comparison = pd.read_csv(out / "Test_Run_Comparison.csv")
+    comparison = pd.read_csv(out / "package" / "tables" / "Test_Run_Comparison.csv")
     this, other = (comparison[c].fillna("").astype(str) for c in ("this_run", "other_run"))
     assert (this == other).all()
     with pytest.raises(ValueError, match="not evaluated"):
@@ -424,7 +470,9 @@ def test_a_run_without_its_soil_stations_is_drawn_without_soil(tmp_path):
     )
     assert any("no soil stations" in note for note in result["notes"])
     facts = json.loads(
-        (tmp_path / "package" / "Test_Package_Facts.json").read_text(encoding="utf-8")
+        (tmp_path / "package" / "package" / "Test_Drill_Design_Package_Facts.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert all(d["soil"] == {} for d in facts["designs"])
 
@@ -435,8 +483,92 @@ def test_a_run_whose_grade_model_built_no_grids_is_drawn_without_grades(tmp_path
         spec, run, tmp_path / "package", area="Test", declination_date="2026-10-28", dpi=30
     )
     assert result["designs"] == ["AR-01", "AR-02"]
-    readme = (tmp_path / "package" / "README.txt").read_text(encoding="utf-8")
-    assert "Grade_Model.npz" not in readme
+    facts = json.loads(
+        (tmp_path / "package" / "package" / "Test_Drill_Design_Package_Facts.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert not any("Grade_Model.npz" in item["path"] for item in facts["inputs"])
+
+
+def test_the_sources_follow_the_run_back_to_the_archive_and_where_drive_held_it(
+    tmp_path, monkeypatch
+):
+    import csv
+
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.products import package_outputs
+
+    spec, run = _synthetic_run(tmp_path)
+    terrain = tmp_path / "terrain.tif"
+    (run.parents[2] / "run_manifest.json").write_text(
+        json.dumps(
+            {
+                "run_id": "test-run",
+                "finished_at": "2026-10-28T01:00:00+00:00",
+                "workflow": {"id": "drilling.calculate"},
+                "input_snapshots": [
+                    {
+                        "phase_id": "11",
+                        "entries": [
+                            {
+                                "configured_path": str(terrain),
+                                "sha256": sha256_file(terrain),
+                                "size_bytes": terrain.stat().st_size,
+                                "source_keys": ["native_source"],
+                                "status": "consumed",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (run / "Operation_Facts.json").write_text(
+        json.dumps({"result": {"qualification": "A screening level, not a grade."}}),
+        encoding="utf-8",
+    )
+    governance = tmp_path / "governance"
+    governance.mkdir()
+    with (governance / "Inventory.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["Source_Tree", "Source_Path", "Current_Path"])
+        writer.writerow(["Drive 1AbCdEfGhIjK (Licence)", "Terrain/terrain.tif", "terrain.tif"])
+    drawn = {}
+    sheets = package_outputs.provenance_sheets
+
+    def provenance_sheets(project, **records):
+        drawn.update(records)
+        return sheets(project, **records)
+
+    monkeypatch.setattr(package_outputs, "provenance_sheets", provenance_sheets)
+    execute(
+        spec,
+        run,
+        tmp_path / "out",
+        area="Test",
+        declination_date="2026-10-28",
+        dpi=30,
+        archive_root=str(tmp_path),
+        provenance=[{"folder": str(governance), "root": str(tmp_path)}],
+    )
+    sources = pd.read_csv(
+        tmp_path / "out" / "package" / "Test_Drill_Design_Package_Sources.csv",
+        dtype=str,
+        keep_default_na=False,
+    )
+    # The terrain the run read is listed once, as the run read it, with its archive path and the
+    # Drive folder the governance inventory says it was pulled from.
+    row = sources[sources.archive_path == "terrain.tif"]
+    assert len(row) == 1 and row.read_by_run.iloc[0] == "test-run"
+    assert row.drive_folder_id.iloc[0] == "1AbCdEfGhIjK"
+    # The run's own files are followed through its manifest, not listed as the package's.
+    assert not sources.path.str.contains("Target_Model").any()
+    # The Methods sheet names the run without the statement of limits its facts record.
+    assert [record.run_id for record in drawn["runs"]] == ["test-run"]
+    assert all(record.qualification == "" for record in drawn["runs"])
+    assert any("Drawn from drill calculation run test-run" in s for s in drawn["statements"])
 
 
 def test_renumbering_by_hit_puts_initial_holes_first_by_their_deviated_hit_fraction():
@@ -642,12 +774,24 @@ def test_sealed_magnetics_terrain_and_geology_runs_add_a_structure_sheet(tmp_pat
         terrain_run=tmp_path / "terrain_run",
         geology_run=tmp_path / "geology_run",
     )
-    assert (out / "Test_Area_Structure.png").is_file()
-    facts = json.loads((out / "Test_Area_Package_Facts.json").read_text(encoding="utf-8"))
+    assert (out / "package" / "Test_Area_Structure.png").is_file()
+    package = out / "package"
+    facts = json.loads(
+        (package / "Test_Area_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
+    )
     assert "Test_Area_Structure.png" in json.dumps(facts)
-    readme = (out / "README.txt").read_text(encoding="utf-8")
+    read = {item["input"] for item in facts["inputs"]}
     for role in ("magnetic tilt derivative", "terrain lineament draft", "ASTER geological mapping"):
-        assert f"structure: {role}" in readme
+        assert f"structure: {role}" in read
+    # The GeoPackage holds the structure sheet's lines and points, styled as the sheet draws them.
+    import sqlite3
+
+    with sqlite3.connect(package / "Test_Area_Drill_Design_Package.gpkg") as connection:
+        styles = dict(connection.execute("SELECT f_table_name, styleQML FROM layer_styles"))
+    assert 'attr="source"' in styles["structure_lines"]
+    assert 'attr="kind"' in styles["euler_solutions"]
+    lines = gpd.read_file(package / "Test_Area_Drill_Design_Package.gpkg", layer="structure_lines")
+    assert {"mapped fault", "terrain lineament"} <= set(lines.source)
 
 
 def test_the_structure_sheet_compares_sources_and_keeps_the_euler_dykes_and_contacts(tmp_path):

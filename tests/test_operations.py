@@ -316,6 +316,12 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
     magnetics = work / "magnetics-run"
     magnetics.mkdir()
     (magnetics / "Magnetic_Merged_tilt_derivative_v01.tif").write_bytes(b"tilt")
+    # The governance records the package's Sources read are bound with the run, the copies of
+    # superseded register versions left out.
+    governance = work / "governance"
+    (governance / "Previous register versions").mkdir(parents=True)
+    (governance / "Inventory.csv").write_text("Source_Tree,Source_Path,Current_Path\n")
+    (governance / "Previous register versions" / "Old.csv").write_text("sha256\n")
     calls = {}
 
     def execute(
@@ -329,36 +335,50 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
         magnetics_run,
         terrain_run,
         geology_run,
+        settings_base,
         **parameters,
     ):
         calls.update(
             drill_run=drill_run,
             compare_run=compare_run,
             structure_runs=(magnetics_run, terrain_run, geology_run),
+            settings_base=settings_base,
             parameters=parameters,
         )
-        output.mkdir(parents=True, exist_ok=True)
-        (output / "Area_Drill_Design_Package.pdf").write_bytes(b"pdf")
-        (output / "Area_Package_Facts.json").write_text("{}")
+        package = output / "package"
+        package.mkdir(parents=True, exist_ok=True)
+        for name in (".pdf", "_Facts.json", ".gpkg", ".qgz", "_Sources.csv", "_Index.json"):
+            (package / f"Area_Drill_Design_Package{name}").write_bytes(b"{}")
         return {"pdf_pages": 1}
 
     monkeypatch.setattr(drill_package, "execute", execute)
     monkeypatch.setattr(drill_package, "source_paths", lambda spec, base: [model])
+    parameters = {
+        "area": "Area",
+        "archive_root": str(work),
+        "provenance": [{"folder": "governance", "root": str(work)}],
+    }
     document = {
         "source_spec": native.name,
         "inputs": {"drill_run": str(run), "magnetics_run": str(magnetics)},
-        "parameters": {"area": "Area"},
+        "parameters": parameters,
     }
     operation = _invocation(work, "drilling.package", document, cfg, register)
-    bound = {item.path.resolve() for item in operation.input_candidates()}
+    candidates = operation.input_candidates()
+    bound = {item.path.resolve() for item in candidates}
     tilt = magnetics / "Magnetic_Merged_tilt_derivative_v01.tif"
     assert {(run / "Target_Model.npz").resolve(), model.resolve(), tilt.resolve()} <= bound
+    provenance = [item.path.name for item in candidates if item.source_key == "provenance"]
+    assert provenance == ["Inventory.csv"]
     operation.run(_context(cfg, register, operation))
+    # The package's settings, its sources among them, reach it as given, with the folder their
+    # relative paths resolve against: the invocation's.
     assert calls == {
         "drill_run": run,
         "compare_run": None,
         "structure_runs": (magnetics, None, None),
-        "parameters": {"area": "Area"},
+        "settings_base": work,
+        "parameters": parameters,
     }
     native.write_text(json.dumps({"epsg": 32649, "render": True}))
     with pytest.raises(ValueError, match="no consumer reads"):

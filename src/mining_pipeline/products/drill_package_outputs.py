@@ -1,0 +1,823 @@
+"""The drill design package's standard outputs (``products.package_outputs``).
+
+Beside its sheets the package writes a GeoPackage of every vector its plan and structure sheets
+draw, each table carrying the style the sheets draw it in, a QGIS project of them grouped as the
+sheets are, the tables behind the design pages, its sources and an index. Its report closes with
+the Methods and Sources sheets every package ends with; the statements on the Methods sheet are
+the conventions the pages are drawn by.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from pydantic import BaseModel, ConfigDict
+from shapely.geometry import LineString, MultiLineString, Point
+from shapely.ops import substring
+
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.drilling.package_models import num, vertical
+from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
+from mining_pipeline.products import package_outputs, sheet_package
+from mining_pipeline.products.drill_package_plan import SOIL_CLASSES, SOIL_SIZES, soil_ratios
+from mining_pipeline.products.drill_package_sections import (
+    CHI_DISPLAY_FLOOR_SI,
+    DISPLAY_STEP_M,
+    DOI_MEDIAN_MAG_CELLS,
+    DOI_MEDIAN_STATIONS,
+    OPTION_COLOUR,
+    REGION_COLOUR,
+    PackageDrawing,
+    design_colour,
+    palette_name,
+)
+from mining_pipeline.products.drill_package_structure import (
+    CORROBORATED,
+    LINE_STYLES,
+    LOGGED_COLOUR,
+)
+
+__all__ = [
+    "SourceSettings",
+    "closing_sheets",
+    "design_stage",
+    "layers",
+    "methods",
+    "write_outputs",
+]
+
+#: One typographic point in millimetres: the sheets size their marks in points, QGIS in mm.
+POINT_MM = 25.4 / 72
+#: Half the length of a trench attitude's strike line in the GeoPackage, and its dip tick.
+STRIKE_HALF_M = 15.0
+DIP_TICK_M = 7.0
+#: Matplotlib's dashes as QGIS names them.
+DASHES = {"-": "solid", "--": "dash", ":": "dot", "-.": "dash dot"}
+
+
+class SourceSettings(BaseModel):
+    """Where the package's Sources give archive paths from (``archive_root``) and the governance
+    folders that say where on Drive each file came from (``provenance``).
+
+    They are parameters of the invocation beside :class:`PackageSettings`, because the package's
+    native specification is the drill calculation's own and must stay as the run recorded it.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    archive_root: str | None = None
+    provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
+
+
+def design_stage(d: dict) -> str:
+    """INITIAL or RESERVE for a programme hole (the run's stage), 'option' for a Pareto-optimal
+    design option."""
+
+    return str(d["row"].get("stage", "INITIAL")) if d["programme"] else "option"
+
+
+# ---- the GeoPackage ----------------------------------------------------------------------------
+def layers(D: PackageDrawing, table: pd.DataFrame, survey: pd.DataFrame):
+    """Every vector the plan and structure sheets draw, as GeoPackage tables in the run's EPSG,
+    each with the style the sheets draw it in, in the order the QGIS project lists them."""
+
+    S = D.scene
+    frames = _design_frames(S, table, survey)
+    frames.update(_context_frames(D))
+    out = []
+    for name, title, group, style, visible in _catalogue(S):
+        frame = frames.get(name)
+        if frame is not None and len(frame):
+            out.append(
+                package_outputs.Layer(
+                    name=name,
+                    frame=frame,
+                    title=title,
+                    group=group,
+                    style=style(frame),
+                    visible=visible,
+                )  # fmt: skip
+            )
+    return out
+
+
+def _catalogue(S: PackageScene):
+    """(table, title, group, style, shown when the project opens), top of the project first."""
+
+    colours = {d["design_id"]: design_colour(d) for d in S.designs}
+    zones = {name: colour for T in S.trenches for _, _, name, colour in T["zones"]}
+    other = S.sets
+    return (
+        ("collars", "Collars", "Drill designs",
+         _designs(colours, lambda colour, programme: _marker(colour, 7.0 if programme else 3.0),
+                  0), True),
+        ("target_intervals", "Target along each hole", "Drill designs", _interval_style, True),
+        ("traces", "Planned traces", "Drill designs",
+         _designs(colours, lambda colour, programme: _line(colour, 2.6 if programme else 0.9),
+                  1), True),
+        ("survey_10m", "Planned survey every 10 m", "Drill designs",
+         _designs(colours, lambda colour, programme: _marker(colour, 2.4), 0), False),
+        ("historical_holes", "Drilled holes", "Drilled holes and trenches", _hole_style, True),
+        ("trench_zones", "Trench logged zones", "Drilled holes and trenches",
+         lambda frame: _by("zone", [(name, name, _line(colour, 4.2))
+                                    for name, colour in zones.items()], 1), True),
+        ("trenches", "Trenches", "Drilled holes and trenches", _trench_style, True),
+        ("soil_stations", "Soil stations, laboratory", "Soil", _soil_style("circle"), True),
+        ("soil_stations_pxrf", "Soil stations, pXRF infill", "Soil", _soil_style("diamond"),
+         True),  # fmt: skip
+        ("target_footprints", "Target volumes", "Target volumes", _footprint_style, True),
+        ("target_spread", f"Target volume extent across the run's other {other}",
+         "Target volumes", _spread_style, False),  # fmt: skip
+        ("ip_lines", "IP lines (electrode spread)", "Geophysics", _ip_style, True),
+        ("survey_coverage", "Magnetic survey coverage", "Geophysics", _coverage_style, False),
+        ("structure_corroborated", "Lines another source draws nearby, in the same strike",
+         "Structure", _corroborated_style, True),  # fmt: skip
+        ("structure_lines", "Structural lines by source", "Structure", _structure_style, True),
+        ("trench_attitudes", "Trench attitudes (strike, tick to the dip direction)",
+         "Structure", _attitude_style, True),  # fmt: skip
+        ("euler_solutions", "Euler solutions", "Structure", _euler_style, True),
+        ("logged_structure", "Crushed, brecciated or faulted core (drill log)", "Structure",
+         _logged_style, True),  # fmt: skip
+        ("licence", "Licence", "Outlines", _outline("black", 1.8), True),
+        ("areas", f"{S.settings.area} area", "Outlines", _outline("darkgreen", 1.5, "--"), True),
+        ("analysis_extent", "Drill-calculation analysis extent", "Outlines",
+         _outline("black", 0.9, ":"), True),
+    )  # fmt: skip
+
+
+def _frame(records, crs: str):
+    """The records as a table in ``crs``; ``None`` where there are none, so no empty table is
+    written."""
+
+    import geopandas as gpd
+
+    if not len(records):
+        return None
+    return gpd.GeoDataFrame(records, geometry="geometry", crs=crs)  # ty: ignore[no-matching-overload]
+
+
+def _design_frames(S: PackageScene, table: pd.DataFrame, survey: pd.DataFrame) -> dict[str, Any]:
+    """The drill designs for the field and GIS: collars, traces, 10 m survey stations, target
+    intervals, target footprints, the drilled holes, the IP lines and trenches."""
+
+    crs = f"EPSG:{S.epsg}"
+    by_id = {r["design_id"]: r for r in table.to_dict("records")}
+
+    def ids(d):
+        return {
+            "drill_hole_id": d["name"] if d["programme"] else "",
+            "run_hole_id": d["run_hole_id"],
+            "design_id": d["design_id"],
+            "stage": design_stage(d),
+            "target_id": d["region_id"],
+            "target_volume": d["volume"]["name"] if d["volume"] else "",
+        }
+
+    collar_fields = [
+        "easting", "northing", "rl_m", "longitude", "latitude", "azimuth_grid_deg",
+        "azimuth_true_deg", "azimuth_magnetic_deg", "dip_deg", "planned_depth_m",
+        "end_vertical_depth_m", "terrain_slope_deg", "hit_fraction", "expected_target_m",
+        *[f"{k}_{w}_m_p{q}" for k in ("entry", "exit") for w in ("along", "vertical")
+          for q in (10, 50, 90)],
+    ]  # fmt: skip
+    collars, traces, intervals = [], [], []
+    for d in S.designs:
+        r = by_id[d["design_id"]]
+        record = {
+            **ids(d),
+            **{k: r.get(k) for k in collar_fields},
+            "expected_minerals": d["minerals_short"],
+            "rig": str(d["row"].get("rig", "")),
+            "pareto_optimal": bool(d["pareto"]),
+        }
+        record["longitude"], record["latitude"] = (
+            round(float(d["lon"]), 7),
+            round(float(d["lat"]), 7),
+        )
+        collars.append({**record, "geometry": Point(d["collar"][0], d["collar"][1])})
+        traces.append(
+            {
+                **ids(d),
+                "planned_depth_m": d["length"],
+                "dip_deg": d["dip"],
+                "azimuth_grid_deg": round(d["azimuth_grid"], 1),
+                "geometry": LineString(np.c_[d["e"], d["n"], d["z"]]),
+            }
+        )
+        entry, exit_ = d["entry"][1], d["exit"][1]
+        if d["zone"].sum() >= 2:
+            sel = (d["md"] >= entry) & (d["md"] <= exit_)
+            v = d["values"]
+            values: dict[str, Any] = {
+                "from_m": entry,
+                "to_m": exit_,
+                "vertical_from_m": round(float(vertical(entry, d["dip"])), 1),
+                "vertical_to_m": round(float(vertical(exit_, d["dip"])), 1),
+                "rl_from_m": round(d["collar"][2] - float(vertical(entry, d["dip"])), 1),
+                "rl_to_m": round(d["collar"][2] - float(vertical(exit_, d["dip"])), 1),
+            }
+            for key, name in (
+                ("chargeability_mv_v", "charge_q"),
+                ("resistivity_ohm_m", "rho_q"),
+                ("susceptibility_si", None),
+                ("persistence", "persistence"),
+            ):
+                data = d["chi_in_doi"][sel] if name is None else v[name][sel]
+                values[f"{key}_min"] = float(np.nanmin(data)) if np.isfinite(data).any() else None
+                values[f"{key}_max"] = float(np.nanmax(data)) if np.isfinite(data).any() else None
+            for el, s in d["soil"].items():
+                values.update(
+                    {
+                        f"soil_{el}_ppm_min": s["min"],
+                        f"soil_{el}_ppm_median": s["median"],
+                        f"soil_{el}_ppm_max": s["max"],
+                        f"soil_{el}_stations": s["stations"],
+                    }
+                )
+            values["values"] = "; ".join(d["zone_values"])
+            intervals.append(
+                {
+                    **ids(d),
+                    **values,
+                    "geometry": LineString(np.c_[d["e"][sel], d["n"][sel], d["z"][sel]]),
+                }
+            )
+    stations = (
+        survey.merge(
+            pd.DataFrame([{**ids(d), "design": d["name"]} for d in S.designs]),
+            on=["design", "run_hole_id"],
+        )
+        if S.designs
+        else pd.DataFrame(columns=["easting", "northing", "rl_m"])
+    )
+    # A run with no programme and no options writes an evidence-only GeoPackage: no collar, trace
+    # or survey table.
+    frames: dict[str, Any] = {
+        "collars": _frame(collars, crs) if collars else None,
+        "traces": _frame(traces, crs) if traces else None,
+        "survey_10m": _frame(
+            stations.assign(
+                geometry=[
+                    Point(e, n, z)
+                    for e, n, z in zip(
+                        stations.easting, stations.northing, stations.rl_m, strict=True
+                    )
+                ]
+            ).to_dict("records"),
+            crs,
+        )
+        if len(stations)
+        else None,
+        "target_intervals": _frame(intervals, crs) if intervals else None,
+    }
+    footprints, spread = [], []
+    e_c, n_c, _ = S.grid.centres()
+    for volume in S.volumes:
+        r = volume["row"]
+        i, j, k = np.unravel_index(volume["cells"], S.grid.shape)
+        z = S.grid.origin[2] + (k + 0.5) * S.grid.cell
+        ground = S.ground(e_c[i], n_c[j])
+        footprint = region_footprint(S, volume["cells"])
+        for part, polygon in enumerate(getattr(footprint, "geoms", [footprint]), start=1):
+            footprints.append(
+                {
+                    "target_id": volume["region_id"],
+                    "target_volume": volume["name"],
+                    "part": part,
+                    "cells": len(volume["cells"]),
+                    "volume_m3": float(r["volume_m3"]),
+                    "centroid_easting": round(float(r["centroid_easting"]), 1),
+                    "centroid_northing": round(float(r["centroid_northing"]), 1),
+                    "centroid_rl_m": round(float(r["centroid_elevation_m"]), 1),
+                    "rl_top_m": round(float(z.max() + S.grid.cell / 2), 1),
+                    "rl_base_m": round(float(z.min() - S.grid.cell / 2), 1),
+                    "depth_from_m": round(
+                        float(max(0.0, np.nanmin(ground - z - S.grid.cell / 2))), 1
+                    ),
+                    "depth_to_m": round(float(np.nanmax(ground - z + S.grid.cell / 2)), 1),
+                    "persistence_mean": float(r["persistence_mean"]),
+                    "persistence_max": float(r["persistence_max"]),
+                    "belief_mean": float(r["belief_mean"]),
+                    "sources_supporting": ", ".join(volume["sources"]),
+                    "ip_line": volume["line"].line_id if volume["line"] else "",
+                    "ip_station": round(volume["station"], 0) if volume["line"] else None,
+                    "targets_at": S.variant_label or "base run",
+                    "geometry": polygon,
+                }
+            )
+        union = region_footprint(S, volume["union"])
+        if union is not None and not union.equals(footprint):
+            spread += [
+                {"target_id": volume["region_id"], "target_volume": volume["name"],
+                 "cells": len(volume["union"]), "geometry": polygon}
+                for polygon in getattr(union, "geoms", [union])
+            ]  # fmt: skip
+    frames["target_footprints"] = _frame(footprints, crs) if footprints else None
+    frames["target_spread"] = _frame(spread, crs) if spread else None
+    holes = S.holes_table.set_index("hole_id")
+    drilled = []
+    for h in S.holes:
+        row = holes.loc[h["hole_id"]]
+        best = S.hole_facts[h["hole_id"]]["best"]
+        drilled.append(
+            {
+                "hole_id": h["hole_id"],
+                "role": h["role"],
+                "depth_m": h["length"],
+                "easting": round(h["e"], 1),
+                "northing": round(h["n"], 1),
+                "ground_rl_m": round(h["z"], 1),
+                "position_source": str(row.get("position_source", "")),
+                "sd_easting_m": num(row.get("sd_easting_m")),
+                "sd_northing_m": num(row.get("sd_northing_m")),
+                "field_controlled": bool(row.get("field_controlled", False)),
+                "position_basis": str(row.get("position_basis", "")),
+                "best_composites": "; ".join(
+                    f"{el} {b['value']:.3g} {S.element_units.get(el, '')} at "
+                    f"{b['from_m']:.0f}-{b['to_m']:.0f} m"
+                    for el, b in best.items()
+                ),
+                "geometry": Point(h["e"], h["n"]),
+            }
+        )
+    frames["historical_holes"] = _frame(drilled, crs) if drilled else None
+    lines = []
+    for L in S.ip_lines:
+        s = np.r_[np.arange(L.electrode_from, L.electrode_to, 5.0), L.electrode_to]
+        e, n = L.line.xy(s)
+        lines.append(
+            {
+                "line_id": L.line_id,
+                "first_station_m": L.electrode_from,
+                "last_station_m": L.electrode_to,
+                "ip_run": L.run,
+                "chargeable_threshold_mv_v": round(L.chargeable, 2),
+                "lateral_support_m": S.lateral,
+                "geometry": LineString(np.c_[e, n]),
+            }
+        )
+    frames["ip_lines"] = _frame(lines, crs) if lines else None
+    trenches, zones = [], []
+    for T in S.trenches:
+        geometry = T["geometry"]
+        trenches.append(
+            {
+                "trench_id": T["id"],
+                "name": T["name"],
+                "length_m": round(float(T["length"]), 1),
+                "azimuth_grid_deg": round(float(T["azimuth"]), 1),
+                "start_easting": round(geometry.coords[0][0], 1),
+                "start_northing": round(geometry.coords[0][1], 1),
+                "end_easting": round(geometry.coords[-1][0], 1),
+                "end_northing": round(geometry.coords[-1][1], 1),
+                "logged_zones": T["zone_text"],
+                "geometry": geometry,
+            }
+        )
+        # The logged length runs along the drawn trench, as the plan lays each zone.
+        scale = geometry.length / T["length"]
+        for a, b, name, _ in T["zones"]:
+            part = substring(geometry, a * scale, b * scale)
+            if part.length > 0:
+                zones.append({"trench_id": T["id"], "zone": name, "from_m": a, "to_m": b,
+                              "geometry": part})  # fmt: skip
+    frames["trenches"] = _frame(trenches, crs) if trenches else None
+    frames["trench_zones"] = _frame(zones, crs) if zones else None
+    return frames
+
+
+def _context_frames(D: PackageDrawing) -> dict[str, Any]:
+    """The soil stations, the outlines and the structure the sheets draw around the designs."""
+
+    S = D.scene
+    crs = f"EPSG:{S.epsg}"
+    frames: dict[str, Any] = {}
+    stations = soil_ratios(D)
+    if len(stations):
+        soil = stations.assign(
+            fence_ppm=stations.element.map(S.soil_fences),
+            fence_ratio=stations.ratio,
+            geometry=[Point(e, n) for e, n in zip(stations.easting, stations.northing, strict=True)],
+        )[["population", "sample_id", "element", "value_ppm", "fence_ppm", "fence_ratio",
+           "infill", "easting", "northing", "geometry"]]  # fmt: skip
+        frames["soil_stations"] = _frame(soil[~soil.infill].to_dict("records"), crs)
+        frames["soil_stations_pxrf"] = _frame(soil[soil.infill].to_dict("records"), crs)
+    if S.licence is not None:
+        frames["licence"] = _frame([{"geometry": g} for g in S.licence.geometry], crs)
+    frames["areas"] = _frame(
+        [{"name": name, "geometry": g} for name, frame in S.areas for g in frame.geometry], crs
+    )
+    frames["analysis_extent"] = _frame([{"geometry": g} for g in S.extent.geometry], crs)
+    frames["survey_coverage"] = _frame(
+        [{"geometry": g} for frame in S.coverage for g in frame.geometry], crs
+    )
+    if S.structure is not None:
+        frames.update(_structure_frames(S, crs))
+    return frames
+
+
+def _structure_frames(S: PackageScene, crs: str) -> dict[str, Any]:
+    M = S.structure
+    frames: dict[str, Any] = {}
+    lines = []
+    for row in M.lines.to_dict("records") if len(M.lines) else []:
+        for part in getattr(row["geometry"], "geoms", [row["geometry"]]):
+            if isinstance(part, LineString) and not part.is_empty:
+                lines.append({"source": row["source"], "geometry": part})
+    frames["structure_lines"] = _frame(lines, crs)
+    if len(M.pieces):
+        shared = M.pieces[M.pieces.corroborated_by.astype(str) != ""]
+        frames["structure_corroborated"] = _frame(
+            [{"source": r.source, "strike_deg": round(float(r.strike_deg), 1),
+              "corroborated_by": str(r.corroborated_by), "geometry": r.geometry}
+             for r in shared.itertuples()],
+            crs,
+        )  # fmt: skip
+    if len(M.euler):
+        frames["euler_solutions"] = _frame(
+            [{"structural_index": float(r.structural_index), "kind": _euler_kind(r.structural_index),
+              "geometry": Point(r.easting, r.northing)} for r in M.euler.itertuples()],
+            crs,
+        )  # fmt: skip
+    attitudes = []
+    for r in M.attitudes.itertuples() if len(M.attitudes) else []:
+        strike = math.radians(r.dip_direction_deg - 90.0)
+        dx, dy = math.sin(strike) * STRIKE_HALF_M, math.cos(strike) * STRIKE_HALF_M
+        toward = math.radians(r.dip_direction_deg)
+        tick = (
+            r.easting + math.sin(toward) * DIP_TICK_M,
+            r.northing + math.cos(toward) * DIP_TICK_M,
+        )
+        attitudes.append(
+            {"trench": r.trench, "at_m": float(r.at_m), "dip_direction_deg": float(r.dip_direction_deg),
+             "dip_deg": float(r.dip_deg), "easting": float(r.easting), "northing": float(r.northing),
+             "geometry": MultiLineString([[(r.easting - dx, r.northing - dy), (r.easting + dx, r.northing + dy)],
+                                          [(r.easting, r.northing), tick]])}
+        )  # fmt: skip
+    frames["trench_attitudes"] = _frame(attitudes, crs)
+    frames["logged_structure"] = _frame(
+        [{"hole_id": r.hole_id, "from_m": float(r.from_m), "to_m": float(r.to_m), "text": r.text,
+          "geometry": Point(r.easting, r.northing)}
+         for r in (M.logged.itertuples() if len(M.logged) else [])],
+        crs,
+    )  # fmt: skip
+    return frames
+
+
+def _euler_kind(index: float) -> str:
+    return "index 1: thin dyke or sill edge" if float(index) == 1.0 else "index 0: contact"
+
+
+# ---- styles: each table as the sheets draw it ---------------------------------------------------
+def _rgba(colour: str, alpha: float = 1.0) -> str:
+    from matplotlib.colors import to_rgb
+
+    red, green, blue = (round(value * 255) for value in to_rgb(colour))
+    return f"{red},{green},{blue},{round(alpha * 255)}"
+
+
+def _marker(colour: str, size_pt: float, shape: str = "circle", outline: str = "black"):
+    from mining_pipeline.products.qgis_project import point_symbol
+
+    kind, props = point_symbol(_rgba(colour), size_pt * POINT_MM)
+    return kind, {**props, "name": shape, "outline_color": _rgba(outline)}
+
+
+def _line(colour: str, width_pt: float, dash: str = "-", alpha: float = 1.0):
+    from mining_pipeline.products.qgis_project import line_symbol
+
+    kind, props = line_symbol(_rgba(colour, alpha), width_pt * POINT_MM)
+    return kind, {**props, "line_style": DASHES[dash]}
+
+
+def _single(symbol, geometry_type: int) -> str:
+    from mining_pipeline.products.qgis_project import single_symbol_qml
+
+    return single_symbol_qml(symbol, geometry_type=geometry_type)
+
+
+def _by(column: str, categories, geometry_type: int) -> str:
+    from mining_pipeline.products.qgis_project import categorized_qml
+
+    return categorized_qml(column, list(categories), geometry_type=geometry_type)
+
+
+def _designs(colours: dict[str, str], symbol, geometry_type: int):
+    """One category per design in the colour the sheets give it: the first programme hole green,
+    the others in turn, the Pareto-optimal options sky blue."""
+
+    def style(frame) -> str:
+        categories = [
+            (row.design_id, row.drill_hole_id or f"{row.design_id} (option)",
+             symbol(colours.get(row.design_id, OPTION_COLOUR), bool(row.drill_hole_id)))
+            for row in frame.drop_duplicates("design_id").itertuples()
+        ]  # fmt: skip
+        return _by("design_id", categories, geometry_type)
+
+    return style
+
+
+def _interval_style(frame) -> str:
+    return _single(_line(REGION_COLOUR, 4.5, alpha=0.6), 1)
+
+
+def _hole_style(frame) -> str:
+    roles = sorted(set(frame.role.astype(str)))
+    return _by("role", [(role, f"drilled hole ({role})",
+                         _marker("white" if role == "historical" else "royalblue", 7.0, "square"))
+                        for role in roles], 0)  # fmt: skip
+
+
+def _trench_style(frame) -> str:
+    return _single(_line("saddlebrown", 3.0, alpha=0.85), 1)
+
+
+def _soil_style(shape: str):
+    """The plan's four classes of a station's strongest element over its fence."""
+
+    def style(frame) -> str:
+        from mining_pipeline.products.qgis_project import graduated_qml
+
+        # A ratio on a class edge belongs to the higher class on the plan; QGIS gives it to the
+        # lower, so each inner edge sits a hair below its value.
+        top = max(2.0 + 1e-6, float(frame.fence_ratio.max()) + 1e-6)
+        edges = [min(0.0, float(frame.fence_ratio.min())), 0.5 - 1e-6, 1.0 - 1e-6, 2.0 - 1e-6, top]
+        scale = 0.85 if shape == "diamond" else 1.0
+        symbols = [_marker(colour, SOIL_SIZES[low] * 1.35 * scale, shape)
+                   for low, _, colour, _ in SOIL_CLASSES]  # fmt: skip
+        return graduated_qml("fence_ratio", edges, symbols, geometry_type=0, label_precision=2)
+
+    return style
+
+
+def _footprint_style(frame) -> str:
+    from mining_pipeline.products.qgis_project import polygon_fill
+
+    return _single(
+        polygon_fill(_rgba(REGION_COLOUR, 0.25), _rgba(REGION_COLOUR), 1.2 * POINT_MM), 2
+    )
+
+
+def _spread_style(frame) -> str:
+    return _outline(REGION_COLOUR, 0.8, "--")(frame)
+
+
+def _ip_style(frame) -> str:
+    return _single(_line("purple", 1.6), 1)
+
+
+def _coverage_style(frame) -> str:
+    from mining_pipeline.products.qgis_project import polygon_fill
+
+    kind, props = polygon_fill(_rgba("teal", 0.07), _rgba("teal"), 1.0 * POINT_MM)
+    return _single((kind, {**props, "outline_style": DASHES["-."]}), 2)
+
+
+def _outline(colour: str, width_pt: float, dash: str = "-"):
+    def style(frame) -> str:
+        from mining_pipeline.products.qgis_project import polygon_outline
+
+        kind, props = polygon_outline(_rgba(colour), width_pt * POINT_MM)
+        return _single((kind, {**props, "outline_style": DASHES[dash]}), 2)
+
+    return style
+
+
+def _structure_style(frame) -> str:
+    present = set(frame.source)
+    return _by("source", [(source, source, _line(colour, width, dash))
+                          for source, (colour, width, dash) in LINE_STYLES.items()
+                          if source in present], 1)  # fmt: skip
+
+
+def _corroborated_style(frame) -> str:
+    return _single(_line(CORROBORATED, 5.0, alpha=0.45), 1)
+
+
+def _attitude_style(frame) -> str:
+    return _single(_line("black", 1.1), 1)
+
+
+def _euler_style(frame) -> str:
+    return _by("kind", [(_euler_kind(1.0), _euler_kind(1.0), _marker("#006d2c", 3.2, "cross")),
+                        (_euler_kind(0.0), _euler_kind(0.0), _marker("#525252", 3.2, "cross2"))],
+               0)  # fmt: skip
+
+
+def _logged_style(frame) -> str:
+    return _single(_marker(LOGGED_COLOUR, 4.5, "diamond"), 0)
+
+
+# ---- the files ---------------------------------------------------------------------------------
+def write_outputs(
+    D: PackageDrawing,
+    folder: Path,
+    stem: str,
+    *,
+    table: pd.DataFrame,
+    survey: pd.DataFrame,
+    tables: dict[str, tuple[pd.DataFrame, str]],
+    files: Sequence[Any],
+) -> list[str]:
+    """The GeoPackage, the QGIS project, the sources list and the tables behind the design pages,
+    in ``folder``; returns the GeoPackage's tables with their feature counts.
+
+    The tables keep the names the design pages give them and the encoding a spreadsheet opens
+    them in: a byte-order mark where they hold text beyond ASCII, such as rock-unit names.
+    """
+
+    S = D.scene
+    drawn = layers(D, table, survey)
+    package_outputs.write_outputs(
+        folder, stem, title=f"{S.title}: drill designs", epsg=S.epsg, layers=drawn, files=files
+    )
+    for name, (frame, encoding) in tables.items():
+        path = folder / "tables" / f"{name}.csv"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_bytes(path, frame.to_csv(index=False, lineterminator="\n").encode(encoding))
+    return [f"{layer.name} ({len(layer.frame)})" for layer in drawn]
+
+
+# ---- the closing sheets ------------------------------------------------------------------------
+def closing_sheets(D: PackageDrawing, provenance, stem: str) -> list[sheet_package.Sheet]:
+    """The Methods and Sources sheets every report ends with.
+
+    The runs are listed without the statements their facts record: the package's own statements
+    describe what each page draws, and a drill design package carries no statement of limits.
+    """
+
+    from dataclasses import replace
+
+    S = D.scene
+    runs, files = provenance
+    return package_outputs.provenance_sheets(
+        S.title, statements=methods(D), runs=[replace(run, qualification="") for run in runs],
+        files=files, epsg=S.epsg, terrain=S.terrain_path, sources_name=f"{stem}_Sources.csv",
+    )  # fmt: skip
+
+
+def methods(D: PackageDrawing) -> list[str]:
+    """What the package draws and how, in the words of its Methods sheet."""
+
+    S = D.scene
+    settings = S.settings
+    deepest = settings.doi_surface == "deepest"
+    drawn = (
+        f"the declared holes {', '.join(settings.declared)} in that order"
+        if settings.declared
+        else "its programme and Pareto-optimal options"
+    )
+    designs = (
+        f"Drawn from drill calculation run {S.run_id}{S.at}: its target volumes and {drawn}, with "
+        "entry, exit and hit fraction as the run's design tables give them. The first drawn hole "
+        "is green and lies over every other hole on every page."
+    )
+    if settings.renumber_by == "hit":
+        designs += (
+            " Programme holes are numbered by deviated hit fraction; the run's ids are kept in "
+            "run_hole_id."
+        )
+    statements = [
+        designs,
+        "Target volumes: the run's regions rebuilt from Target_Model.npz (26-connected cells at or "
+        "above the run's persistence threshold, at least its minimum cells, ranked largest first, "
+        "checked cell for cell against Target_Regions.csv), each named by the nearest IP line and "
+        "station (line@station) where a line passes within twice its lateral support, else by "
+        f"its centre; its dashed extent is the union of the regions of the run's other {S.sets} "
+        "that share a cell with it.",
+    ]
+    if S.variant:
+        statements.append(
+            f"Targets and designs at {S.variant_label} from {S.design_root.name}; holes, geology, "
+            "soil and geophysics from the base run."
+        )
+    geophysics = (
+        "Geophysics: the nearest declared 2.5-D IP section within its lateral support, at its "
+        "own elevations shifted per station to the package's terrain, between the line's first "
+        "and last electrode; the declared scalar susceptibility models, the finest cell where "
+        f"several reach a point. Drawn on a {DISPLAY_STEP_M:g} m section grid, interpolated "
+        "linearly between cell centres (IP in the line's station-depth frame; resistivity and "
+        "susceptibility in log10)."
+    )
+    if settings.mag_smooth_m > 0:
+        geophysics += (
+            f" The drawn susceptibility is smoothed by a Gaussian of sigma "
+            f"{settings.mag_smooth_m:g} m; its scale, DOI line and quoted values use the "
+            "unsmoothed field."
+        )
+    ip_rule = (
+        "the base of the deepest admitted cell"
+        if deepest
+        else "the top of the shallowest cell not admitted"
+    )
+    magnetic_rule = (
+        "deepest depth at which the interpolated sensitivity index is still at or below"
+        if deepest
+        else "depth at which the interpolated sensitivity index first exceeds"
+    )
+    mag_core = D.mag_core_m if np.isfinite(D.mag_core_m) else 25.0
+    doi = (
+        "Depth of investigation: one surface per IP line by the run's own rule "
+        f"(geophysics.ip.member_doi = {S.ip_member_doi}: a cell is admitted where its "
+        f"{S.ip_doi_words} at or below {S.ip_doi_level:g}), at every electrode station "
+        f"{ip_rule}, a running median over {DOI_MEDIAN_STATIONS} stations; for magnetics the "
+        f"{magnetic_rule} {S.mag_doi_level:g} in every section column, a running median over "
+        f"{DOI_MEDIAN_MAG_CELLS * mag_core:.0f} m. "
+    )
+    if settings.doi_fade_floor >= 1.0:
+        doi += "The models are drawn in full colour throughout, the surface as a thin line."
+    else:
+        doi += (
+            f"Full colour above it; below, the opacity falls linearly to "
+            f"{settings.doi_fade_floor:g} at the same surface taken at the threshold + "
+            f"{settings.doi_fade_band:g}."
+        )
+    statements += [
+        "Sections: vertical planes along each hole's grid azimuth at true scale "
+        f"({settings.section_window_m:.0f} m window); long sections along each IP line and along "
+        "the long axis of each target volume no line passes over "
+        f"({settings.long_window_m:.0f} m window). Holes within the window are projected with "
+        "their distance; drilled holes carry their 4 m composites.",
+        geophysics,
+        doi,
+        f"Colours: chargeability {palette_name('chargeability')}, linear per IP line from the "
+        "2nd to the 98th percentile of its admitted cells inside the electrode spread, with a "
+        "dashed contour at the line's chargeable threshold; resistivity "
+        f"{palette_name('resistivity')}, per line in log10 over the same percentiles, cells held "
+        "at a resistivity bound left out of the stretch; susceptibility "
+        f"{palette_name('susceptibility')}, linear from 0 to {D.chi_top:g} SI (the larger of "
+        f"{CHI_DISPLAY_FLOOR_SI:g} SI and the 98th percentile, {D.chi_p98:.4g} SI, of the drawn "
+        f"cells inside the magnetic DOI; {D.chi_display_share:.1%} of them lie above it); "
+        f"composites {palette_name('concentration')}, log10 from the 5th percentile to the "
+        "maximum of each element's composites.",
+        "Quoted values: every value in the text, tables and GeoPackage is the model's own cell "
+        "value along the planned path, sampled every 2.5 m. IP values come from the cells the "
+        "drill calculation counts, inside the electrode span and clear of the inversion bounds "
+        "the base model records (model_support.at_bound); an interval with none reads 'not "
+        "resolved'. Rock: the most likely class of the run's weighted geological models.",
+        "Holes: deviation envelope p5-p95 of the run's deviation model, seeded from the "
+        "specification's seed and the design id; vertical depth = along-hole depth x sin(dip) on "
+        "the planned path; RL = collar RL minus vertical depth. Azimuths: grid from the run; true "
+        "= grid + convergence; magnetic = true - IGRF-14 declination at the collar on "
+        f"{settings.declination_date.isoformat()}.",
+        "Soil: the stations the run's surface stage used (04_surface/Surface_<element>_Stations"
+        ".csv), laboratory assays as reported and pXRF converted to the laboratory scale where "
+        "the laboratory took no sample; a design quotes the stations within 75 m of its target "
+        "zone's plan trace or its volume's footprint. On the plan each station takes the class "
+        "of its strongest element over that element's fence.",
+    ]
+    if S.trenches:
+        zones = "; ".join(f"{T['id']}: {T['zone_text'] or 'no named zone'}" for T in S.trenches)
+        statements.append(
+            "Trenches: logged zones from the trench interval tables, laid along the trench by "
+            f"the logged length; {zones}."
+        )
+    held = [
+        *(["collars with WGS 84 longitude and latitude, planned traces, the 10 m survey, the "
+           "target along each hole"] if S.designs else []),
+        *(["target volumes"] if S.volumes else []),
+        *(["drilled holes"] if S.holes else []),
+        *(["IP lines"] if S.ip_lines else []),
+        *(["trenches and their logged zones"] if S.trenches else []),
+        *(["soil stations"] if S.soil is not None and S.soil_fences else []),
+        "outlines",
+        *(["the structure sheet's lines and points"] if S.structure is not None else []),
+    ]  # fmt: skip
+    outputs = (
+        f"GeoPackage: {', '.join(held[:-1])} and {held[-1]}, each table styled as the sheets "
+        "draw it; the QGIS project groups them as the sheets do."
+    )
+    if S.designs:
+        outputs += (
+            " Tables: the design table, the planned survey, the values along each hole and the "
+            "expected intervals."
+        )
+    statements.append(outputs)
+    return statements
+
+
+def inputs(S: PackageScene) -> list[dict[str, str]]:
+    """Every file the package read, with what it was read as."""
+
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+
+    out = []
+    for label, path, digest in dict.fromkeys(S.inputs):
+        path = Path(path)
+        record = {"input": label, "path": str(path)}
+        if digest and path.is_file():
+            record["sha256"] = sha256_file(path)
+        if record not in out:
+            out.append(record)
+    return out
+
+
+def read_files(S: PackageScene) -> list[Path]:
+    """The files the package read itself, for its lineage."""
+
+    return [Path(path) for _, path, _ in dict.fromkeys(S.inputs) if Path(path).is_file()]
