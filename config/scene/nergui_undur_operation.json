@@ -41,6 +41,7 @@
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/7. Trenching/02. Processing & QA-QC/Historical Trench Digitization/Source snapshot 2026-10-26"
     ],
     "satellite_run": "C:/MINING_PIPELINE_WORK/nergui_undur/work/runs/nergui-satellite-std-20261028-r2/phases/02/scientific",
-    "mineral_systems_run": "C:/MINING_PIPELINE_WORK/nergui_undur/work/runs/nergui-mineral-systems-20261028-r3/phases/02/scientific"
+    "mineral_systems_run": "C:/MINING_PIPELINE_WORK/nergui_undur/work/runs/nergui-mineral-systems-20261028-r3/phases/02/scientific",
+    "zonation_run": "C:/MINING_PIPELINE_WORK/nergui_undur/geochem_zonation_20261021/runs/geochem-zonation-20261103-r1/phases/07/scientific"
   }
 }

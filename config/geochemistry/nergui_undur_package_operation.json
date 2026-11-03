@@ -1,0 +1,8 @@
+{
+  "source_spec": "nergui_undur_package.json",
+  "inputs": {
+    "pxrf_run": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/geochemistry-20261102/nergui_undur/work/runs/nu-pxrf-20261102-r1/phases/06/scientific",
+    "assay_run": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/geochemistry-20261102/nergui_undur/work/runs/nu-assays-20261102-r4/phases/09/scientific",
+    "zonation_run": "C:/MINING_PIPELINE_WORK/nergui_undur/geochem_zonation_20261021/runs/geochem-zonation-20261103-r1/phases/07/scientific"
+  }
+}
