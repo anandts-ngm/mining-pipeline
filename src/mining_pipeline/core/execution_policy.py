@@ -19,10 +19,12 @@ from pydantic import (
 
 from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_value
 from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
+from mining_pipeline.core.datasets.run_records import RECORDED_PHASE_IDS
 from mining_pipeline.core.datasets.sealed_records import Sha256
 from mining_pipeline.strict_json import StrictJSONError, load_json, parse_json
 
-_PHASE_IDS = tuple(f"{value:02d}" for value in range(12)) + ("99",)
+#: The policy covers every phase id a run may record, including those of removed phases.
+_PHASE_IDS = RECORDED_PHASE_IDS
 _AUTH_PREFIX = "exec-auth-"
 
 

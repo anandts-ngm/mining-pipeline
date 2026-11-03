@@ -11,7 +11,6 @@ from rasterio.transform import from_origin
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.remote_sensing.evidence_products import load_support
-from mining_pipeline.engine.publication.deliverables import export_run, verify_delivery
 from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.pipeline import run_pipeline
@@ -67,7 +66,7 @@ def _native_operation(config, work):
     return source, invocation
 
 
-def test_native_satellite_screening_seals_support_and_exports(
+def test_native_satellite_screening_seals_relocatable_support(
     project,
 ):
     config, register, work = project
@@ -91,11 +90,9 @@ def test_native_satellite_screening_seals_support_and_exports(
     assert len(support) == 1 and support.geometry.area.sum() == pytest.approx(2 * 90**2)
     assert len(policies) == 1
     sealed = {path: sha256_file(path) for path in layout.run_dir.rglob("*") if path.is_file()}
-    destination = export_run(config, result.run_id, work / "delivery")
-    moved = work / "relocated_delivery"
-    shutil.move(destination, moved)
+    moved = work / "relocated_support"
+    shutil.copytree(layout.sealed_phase("02"), moved)
     source.rename(work / "provider_unavailable")
-    verify_delivery(moved)
     portable_manifest = next(moved.rglob("Satellite_Support.json"))
     portable, portable_policies = load_support(portable_manifest, target_epsg=config.target_epsg)
     assert portable.geometry.iloc[0].equals(support.geometry.iloc[0])

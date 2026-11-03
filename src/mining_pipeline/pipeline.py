@@ -428,8 +428,7 @@ def candidate_output_paths(
 ) -> list[Path]:
     """Representative paths the pipeline will create (for the length pre-flight).
 
-    Dominated by the 79 working copies (which hold the longest filenames) plus the
-    known Phase 01 GIS deliverables.
+    Dominated by the Phase 00 working copies, which hold the longest filenames.
     """
     selected = set(PHASE_ORDER if selected_phases is None else selected_phases)
     out: list[Path] = []
@@ -441,15 +440,6 @@ def candidate_output_paths(
     if "00" in selected:
         for r in register:
             out.append(archive / r.evidence_group / r.filename)
-    p1 = (
-        execution_root / "01"
-        if execution_root is not None
-        else paths.phase_dir(config.output_root, "01")
-    )
-    if "01" in selected:
-        prefix = config.register_prefix
-        out.append(p1 / "06_Master_GeoPackage_Schema" / f"{prefix}_Master_GIS_Database.gpkg")
-        out.append(p1 / "03_CRS_Check" / f"{prefix}_CRS_Georeference_QAQC_Log.xlsx")
     return out
 
 
@@ -507,12 +497,10 @@ def _project_configuration_identity(config: ProjectConfig, selected_phases: list
     if "05" not in selected_phases:
         data.pop("phase05_survey", None)
     configured_paths = data.get("paths")
-    if isinstance(configured_paths, dict):
-        for phase_id in ("05", "06", "07", "08"):
-            if phase_id not in selected_phases:
-                for key in tuple(configured_paths):
-                    if key.startswith(f"phase{phase_id}"):
-                        configured_paths.pop(key)
+    if isinstance(configured_paths, dict) and "05" not in selected_phases:
+        for key in tuple(configured_paths):
+            if key.startswith("phase05"):
+                configured_paths.pop(key)
     return sha256_json(data)
 
 

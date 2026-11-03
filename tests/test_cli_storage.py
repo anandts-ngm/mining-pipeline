@@ -45,7 +45,7 @@ def test_scoped_registry_imports_only_selected_phase_implementation() -> None:
     probe = (
         "import json, sys\n"
         "from mining_pipeline.engine.phase_registry import build_registry\n"
-        "registry = build_registry(['06'])\n"
+        "registry = build_registry(['05'])\n"
         "loaded = sorted(name for name in sys.modules "
         "if name.startswith('mining_pipeline.phases.phase'))\n"
         "print(json.dumps({'ids': [phase.id for phase in registry], 'loaded': loaded}))\n"
@@ -61,13 +61,14 @@ def test_scoped_registry_imports_only_selected_phase_implementation() -> None:
     assert completed.returncode == 0, completed.stderr
     result = json.loads(completed.stdout.strip())
     assert result == {
-        "ids": ["06"],
-        "loaded": ["mining_pipeline.phases.phase06_recon_pxrf"],
+        "ids": ["05"],
+        "loaded": ["mining_pipeline.phases.phase05_drone_lidar"],
     }
 
 
 @pytest.mark.parametrize(
-    "retired", ["storage", "publish", "results", "backup-raw", "config", "readiness"]
+    "retired",
+    ["storage", "publish", "results", "backup-raw", "config", "readiness", "export", "normalize"],
 )
 def test_retired_administrative_commands_are_absent(retired):
     result = runner.invoke(app, [retired, "--help"])

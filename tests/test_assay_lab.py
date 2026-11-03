@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -227,3 +228,56 @@ def test_the_same_element_in_two_columns_keeps_each_column_its_own_units(tmp_pat
     from mining_pipeline.core.geochemistry.geochem import PHYSICAL_CEILING_PPM
 
     assert results["value_ppm"].max() <= PHYSICAL_CEILING_PPM
+
+
+def _copper_certificate(job: str, sample_id: str, value: float) -> assay_lab.SgsCertificate:
+    analyte = assay_lab.Analyte(
+        name="Cu",
+        element="Cu",
+        variant="Cu",
+        method="IC40A",
+        unit="PPM",
+        lower_detection_ppm=1.0,
+        upper_detection_ppm=10000.0,
+    )
+    results = pd.DataFrame(
+        [
+            {
+                "sample_id": sample_id,
+                "analyte": "Cu",
+                "element": "Cu",
+                "method": "IC40A",
+                "value_ppm": value,
+                "censored": False,
+                "over_limit": False,
+                "not_analysed": False,
+            }
+        ]
+    )
+    return assay_lab.SgsCertificate(
+        source=Path(f"{job}.CSV"),
+        job=job,
+        batch=job,
+        received=None,
+        reported=None,
+        analytes=(analyte,),
+        results=results,
+    )
+
+
+def test_combine_certificates_merges_jobs_and_refuses_contradictions():
+    combined = assay_lab.combine_certificates(
+        [
+            _copper_certificate("UB1", "BK26-001S", 10.0),
+            _copper_certificate("UB2", "BK26-002S", 20.0),
+        ]
+    )
+    assert combined.job == "UB1 + UB2"
+    assert sorted(combined.results["sample_id"]) == ["BK26-001S", "BK26-002S"]
+    with pytest.raises(assay_lab.AssayLabError, match="conflicting results"):
+        assay_lab.combine_certificates(
+            [
+                _copper_certificate("UB1", "BK26-001S", 10.0),
+                _copper_certificate("UB2", "BK26-001S", 99.0),
+            ]
+        )

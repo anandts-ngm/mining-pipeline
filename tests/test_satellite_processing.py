@@ -254,9 +254,8 @@ def test_mixed_hyperspectral_and_thermal_sources_share_a_portable_inventory(tmp_
         assert dataset.read(1)[0, 0] == pytest.approx(0.95)
 
 
-def test_registered_satellite_run_exports_and_relocates_verified_evidence(project):
+def test_registered_satellite_run_seals_relocatable_evidence(project):
     from mining_pipeline.core.datasets.fingerprints import sha256_file
-    from mining_pipeline.engine.publication import deliverables
     from mining_pipeline.engine.storage.run_manifest import load_run_manifest
     from mining_pipeline.engine.storage.run_storage import RunLayout
     from mining_pipeline.pipeline import run_pipeline
@@ -270,10 +269,8 @@ def test_registered_satellite_run_exports_and_relocates_verified_evidence(projec
     assert not result.error
     layout = RunLayout(config.runs_root, result.run_id)
     sealed = {path: sha256_file(path) for path in layout.run_dir.rglob("*") if path.is_file()}
-    destination = deliverables.export_run(config, result.run_id, work / "delivery")
-    relocated = work / "relocated_delivery"
-    shutil.move(destination, relocated)
-    deliverables.verify_delivery(relocated)
+    relocated = work / "relocated_evidence"
+    shutil.copytree(layout.sealed_phase("02"), relocated)
     evidence = next(relocated.rglob(processing.MANIFEST))
     assert {item["name"] for item in processing.load_evidence(evidence)} == {
         "NaturalRGB",

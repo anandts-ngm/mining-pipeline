@@ -6,9 +6,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from mining_pipeline.config import InputRecord, ProjectConfig
-from mining_pipeline.core.datasets import paths, raw_guard
-from mining_pipeline.core.geochemistry import assay_lab, rock_sampling
-from mining_pipeline.core.geology import field_mapping
+from mining_pipeline.core.datasets import raw_guard
 from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
 from mining_pipeline.phases.base import Phase
 
@@ -24,7 +22,7 @@ def phase_input_candidates(
     """Return all files selected or explicitly rejected by one phase's input rules."""
 
     candidates: list[InputCandidate] = []
-    if phase.id == "00" or phase.id == "01" and not dry_run:
+    if phase.id == "00":
         candidates.extend(_exact_candidate("raw_manifest", config.manifest_path))
 
     if dry_run:
@@ -35,103 +33,10 @@ def phase_input_candidates(
     elif phase.consumes_raw_archive:
         candidates.extend(_registered_raw_candidates(config, register, phase, raw_index))
 
-    if phase.id == "01":
-        candidates.extend(_georeference_candidates(config))
     if phase.id == "05":
         candidates.extend(_dpp_terrain_candidates(config.phase05_source_root))
         if config.phase05_imagery is not None:
             candidates.extend(_exact_candidate("phase05_dpp_imagery", config.phase05_imagery))
-    elif phase.id == "06":
-        candidates.extend(
-            _directory_candidates(
-                "phase06_capture",
-                config.phase06_capture_root,
-                selected=field_mapping.is_capture_archive,
-                considered=lambda path: path.suffix.casefold() == ".zip",
-                selection_reason="attachment-only sidecar; Phase 06 reads QField database archives",
-            )
-        )
-        from mining_pipeline.phases.phase06_recon_pxrf import pxrf_campaign_inputs
-
-        for path in pxrf_campaign_inputs(config):
-            candidates.extend(_exact_candidate("phase06_pxrf_campaign", path))
-    elif phase.id == "07":
-        candidates.extend(_exact_candidate("phase07_journal", config.phase07_journal_root))
-        candidates.extend(
-            _directory_candidates(
-                "phase07_geochemistry",
-                config.phase07_geochem_root,
-                selected=lambda path: (
-                    (rock_sampling.is_lab_submission_workbook(path))
-                    or assay_lab.is_sgs_certificate_path(path)
-                ),
-                considered=lambda path: path.suffix.casefold() in {".xlsx", ".csv"},
-                selection_reason="not a Phase 07 submission workbook or SGS certificate",
-            )
-        )
-        candidates.extend(
-            _directory_candidates(
-                "phase07_photos",
-                config.phase07_photo_root,
-                selected=lambda path: path.suffix.casefold() in {".jpg", ".jpeg", ".heic", ".zip"},
-                considered=lambda path: (
-                    path.suffix.casefold() in {".jpg", ".jpeg", ".heic", ".zip"}
-                ),
-                selection_reason="not a sampling photograph or QField attachment archive",
-            )
-        )
-        for index, root in enumerate(config.phase07_lab_roots, start=1):
-            candidates.extend(
-                _directory_candidates(
-                    f"phase07_lab:{index}",
-                    root,
-                    selected=lambda path: assay_lab.is_sgs_certificate_path(path),
-                    considered=lambda path: path.suffix.casefold() in {".csv", ".xlsx"},
-                    selection_reason="not an SGS certificate considered by Phase 07",
-                )
-            )
-    elif phase.id == "08":
-        candidates.extend(_exact_candidate("phase08_journal", config.phase08_journal_root))
-        candidates.extend(_exact_candidate("phase08_pxrf", config.phase08_pxrf_root))
-        candidates.extend(
-            _directory_candidates(
-                "phase08_geochemistry",
-                config.phase08_geochem_root,
-                selected=lambda path: assay_lab.is_sgs_certificate_path(path),
-                considered=lambda path: path.suffix.casefold() in {".csv", ".xlsx"},
-                selection_reason="not a Phase 08 SGS certificate",
-            )
-        )
-    elif phase.id == "09":
-        candidates.extend(_exact_candidate("phase09_journal", config.phase09_journal_root))
-        candidates.extend(
-            _directory_candidates(
-                "phase09_lab",
-                config.phase09_lab_root,
-                selected=lambda path: (
-                    assay_lab.is_sgs_certificate_path(path)
-                    or "soil_lab_qaqc_workbook" in path.name.casefold()
-                ),
-                considered=lambda path: path.suffix.casefold() in {".csv", ".xlsx"},
-                selection_reason="not an SGS certificate or soil QA/QC workbook",
-            )
-        )
-        candidates.extend(
-            _directory_candidates(
-                "phase09_geochemistry",
-                config.phase09_geochem_root,
-                selected=lambda path: any(
-                    fragment in path.name.casefold().replace(" ", "_")
-                    for fragment in (
-                        "vanta_xrf_vs_sgs_comparison_workbook",
-                        "au_pathfinder_dispatch",
-                        "soil_sample_lab_submit",
-                    )
-                ),
-                considered=lambda path: path.suffix.casefold() == ".xlsx",
-                selection_reason="not a Phase 09 soil submission, dispatch or comparison workbook",
-            )
-        )
     return tuple(candidates)
 
 
@@ -226,31 +131,6 @@ def _exact_candidate(source_key: str, value: Path | None) -> list[InputCandidate
     ]
 
 
-def _georeference_candidates(config: ProjectConfig) -> list[InputCandidate]:
-    """Bind the georeferenced maps and measurement records Phase 01 reads into its snapshot.
-
-    A map given relative to the project is an imported asset under the protected snapshot root
-    and is already frozen there; an absolute map path and every record are read from outside it,
-    so their bytes must be hashed into the run like any other source.
-    """
-
-    candidates: list[InputCandidate] = []
-    for source in config.georeferenced_maps:
-        declared = Path(source.path)
-        if declared.is_absolute():
-            candidates.extend(
-                _exact_candidate(f"phase01_georeferenced_map:{source.source_id}", declared)
-            )
-        if source.georeference_record is not None:
-            candidates.extend(
-                _exact_candidate(
-                    f"phase01_georeference_record:{source.source_id}",
-                    config._resolve(Path(source.georeference_record)),
-                )
-            )
-    return candidates
-
-
 def _dpp_terrain_candidates(root: Path | None) -> list[InputCandidate]:
     """A DPP terrain delivery's manifest and the products it lists, and nothing else."""
 
@@ -267,52 +147,3 @@ def _dpp_terrain_candidates(root: Path | None) -> list[InputCandidate]:
     for path in dpp_delivery.product_files(delivery, root).values():
         candidates.extend(_exact_candidate("phase05_dpp_terrain", path))
     return candidates
-
-
-def _directory_candidates(
-    source_key: str,
-    root: Path | None,
-    *,
-    selected,
-    selection_reason: str,
-    considered=lambda _path: True,
-) -> list[InputCandidate]:
-    if root is None:
-        return [
-            InputCandidate(
-                source_key=source_key,
-                configured_path="<not-configured>",
-                status=InputStatus.MISSING,
-                reason="source is not configured",
-            )
-        ]
-    path = Path(root)
-    if not path.is_dir():
-        return [
-            InputCandidate(
-                source_key=source_key,
-                configured_path=str(path),
-                status=InputStatus.MISSING,
-                reason="configured directory does not exist",
-            )
-        ]
-    files = [item for item in paths.iter_file_paths(path) if considered(item)]
-    if not files:
-        return [
-            InputCandidate(
-                source_key=source_key,
-                configured_path=str(path),
-                status=InputStatus.MISSING,
-                reason="configured directory contains no matching input files",
-            )
-        ]
-    return [
-        InputCandidate(
-            source_key=source_key,
-            configured_path=str(path),
-            path=item,
-            status=InputStatus.CONSUMED if selected(item) else InputStatus.EXCLUDED,
-            reason="" if selected(item) else selection_reason,
-        )
-        for item in files
-    ]

@@ -11,17 +11,7 @@ import pytest
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.phases.base import Phase, PhaseResult
 
-MODULES = (
-    "phase00_archive",
-    "phase01_data_audit",
-    "phase03_geology_synthesis",
-    "phase05_drone_lidar",
-    "phase06_recon_pxrf",
-    "phase07_rock_chip_sampling",
-    "phase08_orientation_geochem",
-    "phase09_soil_grid",
-    "phase99_deliverables",
-)
+MODULES = ("phase00_archive", "phase05_drone_lidar")
 
 
 def _phase(module: str) -> Phase:

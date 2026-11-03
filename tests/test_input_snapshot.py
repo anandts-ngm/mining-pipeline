@@ -12,8 +12,6 @@ from mining_pipeline.engine.input_snapshot import (
 )
 from mining_pipeline.engine.phase_registry import phase_spec
 from mining_pipeline.phases.phase00_archive import Phase00Archive
-from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
-from mining_pipeline.phases.phase07_rock_chip_sampling import Phase07RockChipSampling
 
 
 def test_snapshot_is_content_bound_and_cache_invalidates(tmp_path):
@@ -44,58 +42,6 @@ def test_snapshot_is_content_bound_and_cache_invalidates(tmp_path):
         )
     assert changed.snapshot_sha256 != first.snapshot_sha256
     assert changed.entries[0].sha256 != first.entries[0].sha256
-
-
-def test_phase06_campaign_snapshots_exact_sources_and_references(project):
-    from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
-        CampaignSpec,
-        Population,
-        Source,
-        TableSource,
-    )
-    from mining_pipeline.phases.phase06_recon_pxrf import Phase06ReconPXRF
-
-    config, register, tmp_path = project
-    root = tmp_path / "pxrf_input"
-    root.mkdir()
-    for name in ("primary.xlsx", "qa.xlsx", "reference.csv", "controls.csv", "certificates.csv"):
-        (root / name).write_bytes(b"input identity only; not parsed by discovery")
-    spec = CampaignSpec(
-        name="Test",
-        epsg=config.target_epsg,
-        input_root=root,
-        populations=(
-            Population(
-                id="area",
-                name="Area",
-                sources=(
-                    Source(id="primary", path=root / "primary.xlsx"),
-                    Source(id="qa", path=root / "qa.xlsx", role="qa"),
-                ),
-                reference_samples=TableSource(path=root / "reference.csv"),
-                control_register=TableSource(path=root / "controls.csv"),
-            ),
-        ),
-        certificates=TableSource(path=root / "certificates.csv"),
-    )
-    spec_path = tmp_path / "pxrf.json"
-    spec_path.write_text(spec.model_dump_json(), encoding="utf8")
-    configured = config.model_copy(
-        update={
-            "paths": config.paths.model_copy(
-                update={"phase06_pxrf_campaign": spec_path, "phase06_capture_source": None}
-            )
-        }
-    )
-    candidates = phase_input_candidates(
-        configured, register, Phase06ReconPXRF(), raw_index={}, dry_run=False
-    )
-    selected = {
-        candidate.path
-        for candidate in candidates
-        if candidate.source_key == "phase06_pxrf_campaign"
-    }
-    assert selected == {spec_path, *root.iterdir()}
 
 
 def test_hash_cache_does_not_reuse_unsafe_windows_metadata(tmp_path, monkeypatch):
@@ -146,51 +92,6 @@ def test_snapshot_preserves_missing_and_excluded_inputs(tmp_path):
         InputStatus.MISSING,
     }
     assert all(entry.reason for entry in snapshot.entries)
-
-
-def test_phase07_discovery_accounts_for_selected_and_rejected_geochemistry(project):
-    config, register, tmp_path = project
-    journal = tmp_path / "journal.xlsx"
-    journal.write_bytes(b"journal")
-    geochemistry = tmp_path / "geochemistry"
-    geochemistry.mkdir()
-    submission = geochemistry / "Lab_submission_batch.xlsx"
-    second_submission = geochemistry / "LAB_SUBMISSION_followup.XLSX"
-    certificate = geochemistry / "UB123456.CSV"
-    unrelated = geochemistry / "processed.xlsx"
-    for path in (submission, second_submission, certificate, unrelated):
-        path.write_bytes(path.name.encode())
-    photos = tmp_path / "photos"
-    photos.mkdir()
-    (photos / "RC-001.jpg").write_bytes(b"photo")
-    (photos / "RC-002.JPEG").write_bytes(b"photo")
-
-    paths = config.paths.model_copy(
-        update={
-            "phase07_journal_source": journal,
-            "phase07_geochem_source": geochemistry,
-            "phase07_photo_source": photos,
-        }
-    )
-    configured = config.model_copy(update={"paths": paths})
-    candidates = phase_input_candidates(
-        configured,
-        register,
-        Phase07RockChipSampling(),
-        raw_index={},
-        dry_run=False,
-    )
-
-    statuses = {candidate.path.name: candidate.status for candidate in candidates if candidate.path}
-    assert statuses == {
-        "journal.xlsx": InputStatus.CONSUMED,
-        "Lab_submission_batch.xlsx": InputStatus.CONSUMED,
-        "LAB_SUBMISSION_followup.XLSX": InputStatus.CONSUMED,
-        "UB123456.CSV": InputStatus.CONSUMED,
-        "processed.xlsx": InputStatus.EXCLUDED,
-        "RC-001.jpg": InputStatus.CONSUMED,
-        "RC-002.JPEG": InputStatus.CONSUMED,
-    }
 
 
 def test_phase00_inventory_covers_registered_sources_documents_and_manifest(raw_archive):
@@ -249,18 +150,21 @@ def test_phase00_snapshot_ignores_processed_exports_but_binds_registered_rasters
         assert snapshot(cache).snapshot_sha256 != original.snapshot_sha256
 
 
-def test_sealed_phase_consumers_snapshot_only_direct_configured_inputs(raw_archive):
+def test_phases_outside_the_archive_snapshot_only_their_configured_inputs(raw_archive):
+    from mining_pipeline.phases.phase05_drone_lidar import Phase05DroneLidar
+
     config, register, raw_root = raw_archive
     raw_index = raw_guard.registered_input_index(raw_root, register)
     candidates = phase_input_candidates(
         config,
         register,
-        Phase01DataAudit(),
+        Phase05DroneLidar(),
         raw_index=raw_index,
         dry_run=False,
     )
 
-    assert [candidate.source_key for candidate in candidates] == ["raw_manifest"]
-    assert candidates[0].path == config.manifest_path
-    assert all(not phase_spec(phase_id).consumes_raw_archive for phase_id in ("01", "02", "03"))
-    assert phase_spec("06").optional_predecessors == frozenset()
+    assert candidates == ()
+    assert all(
+        not phase_spec(phase_id).consumes_raw_archive
+        for phase_id in ("02", "05", "06", "07", "09", "11")
+    )

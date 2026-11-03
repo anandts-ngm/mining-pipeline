@@ -22,7 +22,7 @@ from mining_pipeline.config import (
     load_config,
 )
 from mining_pipeline.core.datasets.paths import PHASE_DIRS
-from tests.conftest import BUDUUNKHAD_CONFIG_DIR
+from mining_pipeline.engine.phase_registry import PHASE_ORDER
 
 
 def test_config_loads(project):
@@ -35,7 +35,6 @@ def test_config_loads(project):
     assert config.data_prefix == "XV023222_Buduunkhad"
     assert config.register_prefix == "XV-023222_Buduunkhad"
     assert config.boundary.input_no == 8
-    assert config.boundary.buffers_m == [500, 1000, 5000, 10000, 20000, 25000]
     current_dump = config.model_dump(context={"config_serialization_version": "v2"})
     assert current_dump["schema_version"] == CURRENT_CONFIG_SCHEMA_VERSION
 
@@ -97,9 +96,9 @@ def test_deep_project_copy_does_not_share_nested_configuration(project):
     config, _register, _work = project
     copied = config.model_copy(deep=True)
     copied.project.name = "Independent project"
-    copied.boundary.buffers_m.append(123456)
+    copied.evidence_groups.append(copied.evidence_groups[0].model_copy(update={"group_no": 99}))
     assert config.project.name != copied.project.name
-    assert 123456 not in config.boundary.buffers_m
+    assert 99 not in {group.group_no for group in config.evidence_groups}
 
 
 @pytest.mark.parametrize("area", ["kheseg_uul", "urtiin_gol"])
@@ -115,20 +114,6 @@ def test_nergui_sampling_areas_use_the_full_licence_boundary(area):
     assert record.no == 1
 
 
-def test_buduunkhad_georeferenced_maps_are_project_inputs() -> None:
-    config = load_config(BUDUUNKHAD_CONFIG_DIR / "areas" / "buduunkhad.json")
-
-    assert tuple(item.source_id for item in config.georeferenced_maps) == (
-        "regional-geology-1987-200k",
-        "detailed-geology-2013-50k",
-        "regional-metallogeny-2020-500k",
-        "mineral-distribution-2013-100k",
-        "prospectivity-2013-50k",
-        "source-materials-2013-50k",
-    )
-    assert all(item.source_scale for item in config.georeferenced_maps)
-
-
 @pytest.mark.parametrize(
     ("section", "key", "value"),
     [
@@ -137,6 +122,10 @@ def test_buduunkhad_georeferenced_maps_are_project_inputs() -> None:
         (None, "aster_processing", {"spectral_backend": "auto"}),
         ("paths", "phase99_drone_results_source", "retired"),
         ("paths", "interpretation_root", "retired"),
+        ("paths", "phase07_journal_source", "retired"),
+        (None, "master_gpkg_layers", []),
+        (None, "known_gaps", ["retired"]),
+        ("boundary", "buffers_m", [500]),
         ("input_register", "phase_binding", "pinned"),
     ],
 )
@@ -299,17 +288,6 @@ def test_register_sidecar_parents_exist(project):
             assert r.parent_file in names
 
 
-def test_master_gpkg_layers(project):
-    config, _register, _tmp = project
-    names = {layer.name for layer in config.master_gpkg_layers}
-    assert "license_boundary" in names
-    assert "pXRF_reading_table" in names
-    assert len(config.master_gpkg_layers) == 13
-    # exactly one aspatial layer
-    aspatial = [layer for layer in config.master_gpkg_layers if not layer.is_spatial]
-    assert [layer.name for layer in aspatial] == ["pXRF_reading_table"]
-
-
 def test_raw_root_env_override(project, monkeypatch):
     config, _register, _tmp = project
     # default: resolves under the project base dir
@@ -415,9 +393,8 @@ def test_buduunkhad_specific_settings_win_over_generic_bases(project, monkeypatc
 
 def test_phase_dirs_cover_workflow():
     assert PHASE_DIRS["00"] == "00_Raw_Files_Archive"
-    assert PHASE_DIRS["01"] == "01_Phase_1_Data_Audit_and_Master_GIS_Setup"
-    assert PHASE_DIRS["99"] == "99_Final_Deliverables"
-    assert len(PHASE_DIRS) == 11
+    assert PHASE_DIRS["06"] == "06_Phase_6_Recon_Mapping_and_Portable_XRF_Field_Screening"
+    assert tuple(PHASE_DIRS) == PHASE_ORDER
 
 
 def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path):
@@ -438,7 +415,7 @@ def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path
     assert sant.project.name == licence.project.name
     assert sant.project.project_code == licence.project.project_code
     assert sant.target_epsg == licence.target_epsg
-    assert sant.master_gpkg_layers == licence.master_gpkg_layers
+    assert sant.evidence_groups == licence.evidence_groups
 
     # The survey area contributes what is true only of itself.
     assert sant.survey_area is not None
@@ -503,24 +480,3 @@ def test_drone_imagery_path_resolves_from_project_base(project):
     config, _register, _work = project
     config.paths.phase05_imagery = Path("imagery/visual_mosaic.tif")
     assert config.phase05_imagery == config.base_dir / "imagery/visual_mosaic.tif"
-
-
-@pytest.mark.parametrize(
-    ("area", "fragment", "count"),
-    [
-        ("nergui_undur", "context layers resolve only from the working archive", 4),
-        ("nergui_undur-sant", "No chain-of-custody record exists", 5),
-        ("nergui_undur-urtiin_gol", "NU26-UT grid series", 2),
-        ("nergui_undur-kheseg_uul", "155 soil samples were submitted to SGS", 3),
-        ("nergui_undur-khargant", "planned line HRG-3 was not delivered", 2),
-        (
-            "nergui_undur-zuun",
-            "returned laboratory assays matching the 269-sample Zuun submission",
-            4,
-        ),
-    ],
-)
-def test_nergui_undur_known_gaps_are_declared_per_area(area, fragment, count):
-    config = load_config(Path(f"config/areas/{area}.json"))
-    assert len(config.known_gaps) == count
-    assert any(fragment in gap for gap in config.known_gaps)

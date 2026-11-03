@@ -111,7 +111,7 @@ def test_shared_elevation_reader_rejects_retired_palsar_without_deleting_sources
     assert sha256_file(path) == original
 
 
-def test_derivatives_bind_parent_and_selectors_use_quantity_and_identity(tmp_path):
+def test_derivatives_bind_parent_quantity_and_identity(tmp_path):
     source, output, profile, _ = _source(tmp_path)
     global_dem.bind_terrain_product(source, output, profile=profile)
     slope = tmp_path / "arbitrary_name.tif"
@@ -121,11 +121,7 @@ def test_derivatives_bind_parent_and_selectors_use_quantity_and_identity(tmp_pat
     )
     assert contract.quantities[0].unit == "degree"
     assert contract.provenance.parameters["parent_elevation_sha256"] == sha256_file(output)
-    assert global_dem.select_terrain([slope, output]) == output
     assert global_dem.read_terrain_contract(slope) == contract
-    output.write_bytes(output.read_bytes() + b"changed")
-    with pytest.raises(ValueError, match="payload changed"):
-        global_dem.select_terrain([output])
 
 
 def test_terrain_declarations_travel_with_source_and_canonical_rasters(tmp_path):

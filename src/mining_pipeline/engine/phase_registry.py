@@ -19,8 +19,8 @@ class PhaseImplementation(StrEnum):
     """Whether a phase runs its own implementation or only owns registered operations."""
 
     AUTOMATED = "automated"
-    #: The phase id keeps its run storage, execution policy and delivery position for the
-    #: scientific operations registered under it, but there is no phase to run on its own.
+    #: The phase id keeps its run storage and execution policy for the scientific operations
+    #: registered under it, but there is no phase to run on its own.
     OPERATIONS = "operations"
 
 
@@ -83,16 +83,6 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         results_dir="00_inventory",
     ),
     PhaseSpec(
-        "01",
-        "Data Audit and Master GIS Setup",
-        "build",
-        "mining_pipeline.phases.phase01_data_audit",
-        "Phase01DataAudit",
-        PhaseImplementation.AUTOMATED,
-        required_predecessors=frozenset({"00"}),
-        results_dir="01_master_gis",
-    ),
-    PhaseSpec(
         "02",
         "Remote Sensing Preprocessing",
         "build",
@@ -100,17 +90,6 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         None,
         PhaseImplementation.OPERATIONS,
         results_dir="02_remote_sensing",
-    ),
-    PhaseSpec(
-        "03",
-        "Geological, Metallogenic and CMCS Synthesis (incl. 03A Deposit Model)",
-        "orchestrate",
-        "mining_pipeline.phases.phase03_geology_synthesis",
-        "Phase03GeologySynthesis",
-        PhaseImplementation.AUTOMATED,
-        required_predecessors=frozenset({"00", "01"}),
-        optional_predecessors=frozenset({"02"}),
-        results_dir="03_geology",
     ),
     PhaseSpec(
         "05",
@@ -126,45 +105,27 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         "06",
         "Recon Mapping and Portable XRF Field Screening",
         "orchestrate",
-        "mining_pipeline.phases.phase06_recon_pxrf",
-        "Phase06ReconPXRF",
-        PhaseImplementation.AUTOMATED,
-        external_sources=("phase06_capture", "phase06_pxrf"),
+        None,
+        None,
+        PhaseImplementation.OPERATIONS,
         results_dir="06_recon_pxrf",
     ),
     PhaseSpec(
         "07",
         "Rock Chip, Channel and Verification Sampling",
         "orchestrate",
-        "mining_pipeline.phases.phase07_rock_chip_sampling",
-        "Phase07RockChipSampling",
-        PhaseImplementation.AUTOMATED,
-        external_sources=(
-            "phase07_journal",
-            "phase07_geochemistry",
-            "phase07_photos",
-            "phase07_lab",
-        ),
+        None,
+        None,
+        PhaseImplementation.OPERATIONS,
         results_dir="07_rock_chip_sampling",
-    ),
-    PhaseSpec(
-        "08",
-        "Orientation Soil / Stream Sediment and Heavy Mineral Check",
-        "orchestrate",
-        "mining_pipeline.phases.phase08_orientation_geochem",
-        "Phase08OrientationGeochem",
-        PhaseImplementation.AUTOMATED,
-        external_sources=("phase08_journal", "phase08_geochemistry", "phase08_pxrf"),
-        results_dir="08_orientation_geochem",
     ),
     PhaseSpec(
         "09",
         "Systematic Soil Grid and Laboratory QA/QC",
         "build",
-        "mining_pipeline.phases.phase09_soil_grid",
-        "Phase09SoilGrid",
-        PhaseImplementation.AUTOMATED,
-        external_sources=("phase09_journal", "phase09_lab", "phase09_geochemistry"),
+        None,
+        None,
+        PhaseImplementation.OPERATIONS,
         results_dir="09_soil_geochemistry",
     ),
     PhaseSpec(
@@ -176,21 +137,11 @@ PHASE_SPECS: tuple[PhaseSpec, ...] = (
         PhaseImplementation.OPERATIONS,
         results_dir="11_followup_planning",
     ),
-    PhaseSpec(
-        "99",
-        "Final Deliverables",
-        "build",
-        "mining_pipeline.phases.phase99_deliverables",
-        "Phase99Deliverables",
-        PhaseImplementation.AUTOMATED,
-        required_predecessors=frozenset(),
-        optional_predecessors=frozenset({"01", "02", "03", "05", "06", "07", "08", "09", "11"}),
-        results_dir="99_final_deliverables",
-    ),
 )
 
-#: Every phase id, including those that only own operations: run storage, input-run selectors
-#: and delivery accept them all.
+#: Every registered phase id, including those that only own operations: run storage and
+#: input-run selectors accept them all. A sealed run may also record a phase id that is no
+#: longer registered (``run_records.RECORDED_PHASE_IDS``).
 PHASE_ORDER: tuple[str, ...] = tuple(spec.id for spec in PHASE_SPECS)
 #: The phase ids a phase selection can run.
 EXECUTABLE_PHASES: tuple[str, ...] = tuple(spec.id for spec in PHASE_SPECS if spec.executable)
@@ -221,7 +172,6 @@ def build_registry(phase_ids: Collection[str] | None = None) -> list[Phase]:
 OPERATION_IDS: tuple[str, ...] = (
     "remote-sensing.process",
     "terrain.process",
-    "spatial.georeference-record",
     "magnetics.process",
     "ip.process",
     "radiometrics.process",

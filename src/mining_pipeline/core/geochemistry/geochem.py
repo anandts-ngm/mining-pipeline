@@ -14,18 +14,14 @@ tidy frames; judgements about what a value *is* belong to the reader that produc
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
 
 __all__ = [
     "PHYSICAL_CEILING_PPM",
-    "CensorConvention",
     "RatioConversion",
     "background_fence",
-    "deposit_index",
     "element_thresholds",
     "flag_anomalies",
     "median_ratio_conversion",
-    "substitute_censored",
 ]
 
 #: One million ppm is 100 wt%. A threshold above it is an artefact of extrapolating a fence, not
@@ -34,38 +30,6 @@ PHYSICAL_CEILING_PPM: float = 1_000_000.0
 
 #: Below this many detections a population cannot describe its own background.
 MIN_DETECTIONS_FOR_FENCE: int = 8
-
-
-class CensorConvention(StrEnum):
-    """What to write in place of a censored value when a computation cannot carry a gap.
-
-    Substitution is a last resort - statistics here exclude censored readings rather than invent
-    values for them - but some downstream consumers (a grid interpolation, an export to software
-    that has no notion of censoring) need a number. The convention is then recorded next to the
-    numbers, because half-DL and full-DL populations are not comparable.
-    """
-
-    HALF_DETECTION_LIMIT = "half-detection-limit"
-    DETECTION_LIMIT = "detection-limit"
-    ZERO = "zero"
-
-
-def substitute_censored(values, detection_limits, *, convention: CensorConvention):
-    """Fill censored (NaN) values from their own detection limits under one stated convention."""
-
-    import pandas as pd
-
-    values = pd.Series(values, dtype="float64")
-    limits = pd.Series(detection_limits, dtype="float64")
-    if len(values) != len(limits):
-        raise ValueError("values and detection limits must be the same length")
-    match convention:
-        case CensorConvention.ZERO:
-            return values.fillna(0.0)
-        case CensorConvention.HALF_DETECTION_LIMIT:
-            return values.fillna(limits.div(2.0))  # ty: ignore[no-matching-overload]
-        case CensorConvention.DETECTION_LIMIT:
-            return values.fillna(limits)
 
 
 @dataclass(frozen=True)
@@ -279,34 +243,3 @@ def flag_anomalies(wide, thresholds, *, suffix: str = "_ppm"):
             continue
         frame[f"{row.element}_anomalous"] = frame[column] > row.fence_ppm
     return frame
-
-
-def deposit_index(wide, suite: tuple[str, ...], *, suffix: str = "_ppm"):
-    """A multi-element pathfinder index: the mean z-score of log values across ``suite``.
-
-    Returns ``None`` when any suite element has no column or no spread - a "porphyry index"
-    computed without S, or against a constant column, is a different quantity wearing the same
-    name. Rows missing any suite value carry NaN rather than a mean of what happened to be
-    present, for the same reason.
-    """
-
-    import numpy as np
-    import pandas as pd
-
-    scores = []
-    for element in suite:
-        column = f"{element}{suffix}"
-        if column not in wide.columns:
-            return None
-        values = pd.to_numeric(wide[column], errors="coerce")
-        logged = np.log10(values.where(values > 0))
-        spread = logged.std()
-        if not np.isfinite(spread) or spread == 0:
-            return None
-        scores.append((logged - logged.mean()) / spread)
-    stacked = pd.concat(scores, axis=1)
-    # any() rather than mean-of-available: a row missing one pathfinder is not comparable to a
-    # row carrying all of them.
-    index = stacked.mean(axis=1)
-    index[stacked.isna().any(axis=1)] = np.nan
-    return index

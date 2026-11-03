@@ -13,7 +13,6 @@ from shapely.geometry import Point, box
 
 from mining_pipeline.core.geology import chronostratigraphy as chrono
 from mining_pipeline.core.geology import geological_model as gm
-from mining_pipeline.core.geology.evidence_ledger import EvidenceLedger
 from mining_pipeline.engine.workflows import geological_mapping
 
 
@@ -91,45 +90,6 @@ def test_scene_names_obey_the_existing_windows_component_contract(tmp_path, valu
     with pytest.raises(ValueError, match="portable|directory|identifier"):
         geological_mapping.execute(spec, output, render=False)
     assert not output.exists()
-
-
-def test_geometry_reconciliation_retains_identical_and_empty_attributes_from_every_source(tmp_path):
-    ledger = EvidenceLedger("AREA", {"geology": "GEO"})
-    for name, values in [
-        ("A", {"lithology": "granite"}),
-        ("B", {"lithology": "granite"}),
-        ("C", {}),
-    ]:
-        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            {"source_raw_filename": [name], "source_group": [name]},
-            geometry=[box(0, 0, 10, 10)],
-            crs=32649,
-        )
-        ledger.admit(tmp_path / "evidence.gpkg", "geology", frame, [values])
-        ledger.admit(tmp_path / "evidence.gpkg", "geology", frame, [values])
-    assert {row["source_raw_filename"] for row in ledger.attributes} == {"A", "B", "C"}
-    assert {row["feature_id"] for row in ledger.attributes} == {"AREA-GEO-0001"}
-    assert len(ledger.attributes) == 3
-
-
-def test_source_attribute_joins_are_scoped_to_their_actual_geopackage(tmp_path):
-    from mining_pipeline.core.spatial import vector_io
-
-    ledger = EvidenceLedger("AREA", {"geology": "GEO", "alteration": "ALT"})
-    packages = []
-    for layer in ("geology", "alteration"):
-        path = tmp_path / f"{layer}.gpkg"
-        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            {"source_raw_filename": [f"{layer}.csv"]}, geometry=[box(0, 0, 10, 10)], crs=32649
-        )
-        fresh, _ = ledger.admit(path, layer, frame, [{}])
-        vector_io.write_layer(fresh, path, layer)
-        packages.append((path, layer))
-    for path, layer in packages:
-        ledger.write_attributes(path, "source_attributes")
-        recorded = vector_io.read_layer(path, "source_attributes")
-        assert recorded["evidence_layer"].tolist() == [layer]
-        assert recorded["source_raw_filename"].tolist() == [f"{layer}.csv"]
 
 
 @pytest.mark.parametrize("text", ["150 +/- 5 Ma", "150 ± 5 Ma", "150 ± 5 Ma (2σ)"])

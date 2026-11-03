@@ -12,6 +12,7 @@ from mining_pipeline.engine.storage.run_storage import (
     validate_v3_phase_outcome_record,
 )
 from mining_pipeline.phases.base import Phase, PhaseResult
+from tests.helpers.runs import LiteralSuccessor, register_literal_phases
 
 
 def _run_with_failure(raw_archive, monkeypatch, failure):
@@ -49,13 +50,7 @@ def _run_with_failure(raw_archive, monkeypatch, failure):
             # A plugin's optimistic gate cannot override the runner's own failed QA/QC.
             return GateDecision(self.id, GateStatus.GO, "Literal pre-seal GO", provisional=True)
 
-    original_registry = pipeline.build_registry
-
-    def registry(phase_ids):
-        phases = original_registry([phase_id for phase_id in phase_ids if phase_id != "03"])
-        return [*phases, LaterPhase()]
-
-    monkeypatch.setattr(pipeline, "build_registry", registry)
+    register_literal_phases(monkeypatch, LiteralSuccessor(), LaterPhase())
     original_seal = pipeline.seal_and_finalize_phase
 
     def seal(layout, phase_id, *args, **kwargs):

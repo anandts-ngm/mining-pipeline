@@ -35,7 +35,7 @@ def _sealed_scene(project, monkeypatch, *, epsg=32649):
     }
 
     class ScenePhase(Phase):
-        id = "06"
+        id = "05"
         name = "Projected scene fixture"
         mode = "build"
         consumes_raw_archive = False
@@ -52,7 +52,7 @@ def _sealed_scene(project, monkeypatch, *, epsg=32649):
             return report
 
     monkeypatch.setattr("mining_pipeline.pipeline.build_registry", lambda *_: [ScenePhase()])
-    manifest = run_pipeline(config, register, only=["06"], run_id="scene", dry_run=False)
+    manifest = run_pipeline(config, register, only=["05"], run_id="scene", dry_run=False)
     assert not manifest.error, manifest.error
     layout = RunLayout(config.runs_root, manifest.run_id)
     return config, work / "config/areas/buduunkhad.json", layout
@@ -70,7 +70,7 @@ def test_cli_renders_a_supported_sealed_projected_drill_scene(project, monkeypat
             "--config",
             str(config_path),
             "--artifact",
-            "phases/06/planned scene.json",
+            "phases/05/planned scene.json",
             "--viewer",
             "native",
             "--snapshot",
@@ -118,7 +118,7 @@ def test_cli_rejects_unknown_crs_as_a_clear_failure(project, monkeypatch, tmp_pa
             "--config",
             str(config_path),
             "--artifact",
-            "phases/06/planned scene.json",
+            "phases/05/planned scene.json",
             "--viewer",
             "native",
             "--snapshot",
@@ -147,7 +147,7 @@ def test_inspection_snapshot_cannot_edit_source_or_run_storage(project, monkeypa
             "--config",
             str(config_path),
             "--artifact",
-            "phases/06/planned scene.json",
+            "phases/05/planned scene.json",
             "--viewer",
             "native",
             "--snapshot",
@@ -162,7 +162,7 @@ def test_inspection_snapshot_cannot_edit_source_or_run_storage(project, monkeypa
 
 @pytest.mark.parametrize(
     "selectors",
-    [[], ["--artifact", "phases/06/planned scene.json"], ["--viewer", "native"]],
+    [[], ["--artifact", "phases/05/planned scene.json"], ["--viewer", "native"]],
 )
 def test_inspection_snapshot_requires_native_artifact_selectors(tmp_path, selectors):
     result = CliRunner().invoke(

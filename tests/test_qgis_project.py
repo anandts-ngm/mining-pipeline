@@ -17,7 +17,6 @@ from mining_pipeline.products.qgis_project import (
     QgzExtent,
     QgzLayer,
     RasterStyle,
-    copy_qgz_rebased,
     diverging_style,
     gray_style,
     layers_from_geopackages,
@@ -31,7 +30,7 @@ from mining_pipeline.products.qgis_project import (
 )
 
 
-def _qgis_delivery_case(tmp_path, mode):
+def _qgis_delivery_case(tmp_path):
     from mining_pipeline.products.qgis_profile import ProjectProfile, write_project_profile
 
     (tmp_path / "evidence.gpkg").touch()
@@ -44,31 +43,24 @@ def _qgis_delivery_case(tmp_path, mode):
     target = write_layered_qgz(
         tmp_path / "delivery" / "target.qgz", epsg=32649, title="Existing", layers=[]
     )
-    if mode == "copy":
-        operation = partial(copy_qgz_rebased, source, target)
-    else:
-        profile = ProjectProfile.model_validate(
-            {
-                "title": "Selected evidence",
-                "layers": [
-                    {
-                        "source": "evidence.gpkg|layername=evidence",
-                        "name": "Evidence",
-                        "group": "Data",
-                    }
-                ],
-            }
-        )
-        operation = partial(write_project_profile, source, target, profile)
-    return source, target, operation
+    profile = ProjectProfile.model_validate(
+        {
+            "title": "Selected evidence",
+            "layers": [
+                {
+                    "source": "evidence.gpkg|layername=evidence",
+                    "name": "Evidence",
+                    "group": "Data",
+                }
+            ],
+        }
+    )
+    return source, target, partial(write_project_profile, source, target, profile)
 
 
-@pytest.mark.parametrize("mode", ["copy", "profile"])
 @pytest.mark.parametrize("invalid", ["duplicate", "unsafe"])
-def test_qgis_delivery_rejects_invalid_archive_without_replacing_previous_output(
-    tmp_path, mode, invalid
-):
-    source, target, operation = _qgis_delivery_case(tmp_path, mode)
+def test_qgis_delivery_rejects_invalid_archive_without_replacing_previous_output(tmp_path, invalid):
+    source, target, operation = _qgis_delivery_case(tmp_path)
     previous = target.read_bytes()
     with zipfile.ZipFile(source, "a") as archive:
         if invalid == "duplicate":
@@ -82,9 +74,8 @@ def test_qgis_delivery_rejects_invalid_archive_without_replacing_previous_output
     assert target.read_bytes() == previous
 
 
-@pytest.mark.parametrize("mode", ["copy", "profile"])
-def test_qgis_delivery_retains_auxiliary_members_and_writes_deterministic_archive(tmp_path, mode):
-    source, target, operation = _qgis_delivery_case(tmp_path, mode)
+def test_qgis_delivery_retains_auxiliary_members_and_writes_deterministic_archive(tmp_path):
+    source, target, operation = _qgis_delivery_case(tmp_path)
     auxiliary = b"QGIS auxiliary data remains bound to its original bytes"
     with zipfile.ZipFile(source, "a") as archive:
         archive.writestr("source.qgd", auxiliary)
@@ -344,89 +335,6 @@ def test_write_layered_qgz_is_deterministic(tmp_path):
         xb = zb.read(next(n for n in zb.namelist() if n.endswith(".qgs")))
     assert xa == xb
     assert a.read_bytes() == b.read_bytes()
-
-
-def test_copy_qgz_rebased_preserves_and_relocates_datasources(tmp_path):
-    source_data = tmp_path / "sealed" / "data.gpkg"
-    source_data.parent.mkdir()
-    source_data.write_bytes(b"sealed-data")
-    source_project = write_layered_qgz(
-        tmp_path / "sealed" / "project.qgz",
-        epsg=32647,
-        title="Source",
-        layers=[
-            QgzLayer(
-                name="Evidence",
-                source="data.gpkg|layername=evidence",
-                geometry="Polygon",
-            )
-        ],
-    )
-    copied_data = tmp_path / "results" / "data" / "data.gpkg"
-    copied_data.parent.mkdir(parents=True)
-    copied_data.write_bytes(source_data.read_bytes())
-    first = copy_qgz_rebased(
-        source_project,
-        tmp_path / "results" / "projects" / "project.qgz",
-        copied_sources={source_data: copied_data},
-    )
-    second = copy_qgz_rebased(
-        source_project,
-        tmp_path / "results-2" / "projects" / "project.qgz",
-        copied_sources={source_data: tmp_path / "results-2" / "data" / "data.gpkg"},
-    )
-
-    first_source = read_qgz_layers(first)[0]["datasource"].partition("|")[0]
-    assert (first.parent / Path(first_source)).resolve() == copied_data.resolve()
-    with zipfile.ZipFile(first) as archive:
-        first_xml = archive.read(next(name for name in archive.namelist() if name.endswith(".qgs")))
-    with zipfile.ZipFile(second) as archive:
-        second_xml = archive.read(
-            next(name for name in archive.namelist() if name.endswith(".qgs"))
-        )
-    assert first_xml == second_xml
-
-
-def test_copy_qgz_rebased_fails_when_datasource_is_missing(tmp_path):
-    source_project = write_layered_qgz(
-        tmp_path / "source.qgz",
-        epsg=32647,
-        title="Source",
-        layers=[
-            QgzLayer(
-                name="Missing",
-                source="missing.gpkg|layername=missing",
-                geometry="Polygon",
-            )
-        ],
-    )
-
-    with pytest.raises(FileNotFoundError):
-        copy_qgz_rebased(source_project, tmp_path / "results" / "project.qgz")
-
-
-def test_copy_qgz_rebased_can_require_every_datasource_to_be_curated(tmp_path):
-    source_data = tmp_path / "source.gpkg"
-    source_data.write_bytes(b"source")
-    source_project = write_layered_qgz(
-        tmp_path / "source.qgz",
-        epsg=32647,
-        title="Source",
-        layers=[
-            QgzLayer(
-                name="Source",
-                source="source.gpkg|layername=source",
-                geometry="Polygon",
-            )
-        ],
-    )
-
-    with pytest.raises(ValueError, match="has no curated copy"):
-        copy_qgz_rebased(
-            source_project,
-            tmp_path / "results" / "project.qgz",
-            require_mapped_sources=True,
-        )
 
 
 def _project_xml(path: Path) -> ET.Element:
@@ -1293,3 +1201,11 @@ def test_a_group_path_nests_groups_and_opens_only_the_outermost(tmp_path):
     assert [node.get("name") for node in core.findall("layer-tree-layer")] == ["Holes"]
     # Every layer is still listed once in the project and in the drawing order.
     assert len(root.findall("projectlayers/maplayer")) == len(root.findall("layerorder/layer")) == 4
+
+
+def test_terrain_support_ramps_render_with_current_palette():
+    from mining_pipeline.products import color_ramps
+
+    for quantity, palette in (("elevation", "elevation"), ("slope_angle", "slope")):
+        style = pseudocolor_style(0.0, 100.0, quantity=quantity)
+        assert style.ramp == color_ramps.stops(palette)

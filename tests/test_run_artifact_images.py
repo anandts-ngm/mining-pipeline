@@ -126,45 +126,6 @@ def test_working_copy_images_remain_inputs_and_undeclared_images_cannot_be_publi
     assert stage.is_dir() and not layout.sealed_phase("11").exists()
 
 
-@pytest.mark.parametrize("suffix", [".jpg", ".jpeg", ".png"])
-def test_export_recovers_historical_sealed_images_without_rewriting_the_source(
-    tmp_path, project, suffix
-):
-    from mining_pipeline.engine.publication.deliverables import (
-        DeliverablesError,
-        export_run,
-        verify_delivery,
-    )
-
-    config, _register, _base = project
-    layout, image, payload, manifest = _image_run(config.runs_root.parent, suffix)
-    manifest["phases"][0]["output_artifacts"] = []
-    layout.manifest_path.write_text(json.dumps(manifest), encoding="utf8")
-    original_manifest = layout.manifest_path.read_bytes()
-    destination = export_run(config, layout.run_id, tmp_path / "delivery")
-    document = verify_delivery(destination)
-    record = next(row for row in document["files"] if row.get("phase_id") == "11")
-    assert record["source_sha256"] == hashlib.sha256(payload).hexdigest()
-    assert (destination / record["path"]).read_bytes() == payload
-    assert image.read_bytes() == payload
-    assert layout.manifest_path.read_bytes() == original_manifest
-    (destination / record["path"]).write_bytes(b"changed delivered bytes")
-    with pytest.raises(DeliverablesError, match="changed"):
-        verify_delivery(destination)
-
-
-def test_export_cannot_recover_an_image_without_its_historical_seal(tmp_path, project):
-    from mining_pipeline.engine.publication.deliverables import export_run
-
-    config, _register, _base = project
-    layout, _image, _payload, manifest = _image_run(config.runs_root.parent, ".jpg")
-    manifest["phases"][0]["output_artifacts"] = []
-    manifest["phases"][0]["sealed_files"] = []
-    layout.manifest_path.write_text(json.dumps(manifest), encoding="utf8")
-    with pytest.raises(RunStorageError, match="inventory is inconsistent"):
-        export_run(config, layout.run_id, tmp_path / "delivery")
-
-
 @pytest.mark.parametrize("suffix", [".html", ".js", ".npz", ".ply", ".obj"])
 def test_explicit_native_scientific_outputs_are_all_sealed(tmp_path, suffix):
     layout = RunLayout(tmp_path / "runs", "native-science")

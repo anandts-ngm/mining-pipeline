@@ -16,7 +16,6 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
-from mining_pipeline.config import GpkgLayer
 from mining_pipeline.core.datasets.files import dataset_files as dataset_files
 
 GEOMETRY_TYPES = frozenset(
@@ -25,28 +24,6 @@ GEOMETRY_TYPES = frozenset(
 
 #: Field types an empty layer can be created with, as the numpy dtype GDAL maps to it.
 FIELD_TYPES: dict[str, str] = {"int": "int64", "float": "float64", "str": "object"}
-
-# Minimal generic attribute schema for the (empty) master GIS layers.
-_LAYER_PROPS: dict[str, str] = {
-    "id": "int",
-    "name": "str",
-    "source_input": "str",
-    "confidence": "str",
-    "notes": "str",
-}
-
-# Attribute-only schema for the pXRF reading table.
-_PXRF_PROPS: dict[str, str] = {
-    "reading_id": "int",
-    "sample_id": "str",
-    "instrument": "str",
-    "element": "str",
-    "value_ppm": "float",
-    "unit": "str",
-    "datetime": "str",
-    "operator": "str",
-    "notes": "str",
-}
 
 
 class VectorDatasetError(ValueError):
@@ -185,34 +162,6 @@ def write_typed_layer(
         crs=crs_wkt if geometry_type is not None else None,
         append=False,
     )
-
-
-@dataclass(frozen=True)
-class PointIngestResult:
-    """Point-table data plus the exact coordinate handling applied during ingest."""
-
-    gdf: Any
-    x_column: Any
-    y_column: Any
-    coordinate_mode: Literal["geographic", "projected"]
-    source_epsg: int
-    target_epsg: int
-    reprojection_applied: bool
-    input_row_count: int
-    accepted_row_count: int
-    rejected_row_count: int
-
-    @property
-    def crs_description(self) -> str:
-        action = (
-            f"reprojected to EPSG:{self.target_epsg}"
-            if self.reprojection_applied
-            else "no reprojection"
-        )
-        return (
-            f"{self.coordinate_mode} coordinates; configured source CRS "
-            f"EPSG:{self.source_epsg}; {action}"
-        )
 
 
 @dataclass(frozen=True)
@@ -387,72 +336,6 @@ def _read_vector(path: Path):
     return gpd.read_file(path, layer=layer, engine="pyogrio"), layer
 
 
-def create_master_gpkg(path: Path, layers: list[GpkgLayer], epsg: int) -> Path:
-    """Create a GeoPackage with empty, typed layers (spatial + aspatial) in ``epsg``.
-
-    Spatial layers get the generic attribute schema and the layer's geometry type;
-    aspatial layers (``geometry == 'None'``) get a tabular schema.
-    """
-    from pyproj import CRS as PyCRS
-
-    path = Path(path)
-    if path.exists():
-        path.unlink()
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    crs_wkt = PyCRS.from_epsg(epsg).to_wkt()
-    for layer in layers:
-        if layer.is_spatial:
-            write_typed_layer(path, layer.name, layer.geometry, _LAYER_PROPS, crs_wkt=crs_wkt)
-        else:
-            write_typed_layer(path, layer.name, None, _PXRF_PROPS)
-    return path
-
-
-def create_evidence_gpkg(
-    path: Path,
-    layers: list[tuple[str, str]],
-    props: dict[str, str],
-    epsg: int,
-) -> Path:
-    """Create a GeoPackage of empty, typed spatial layers sharing one property schema.
-
-    ``layers`` is a list of ``(layer_name, geometry_type)`` where geometry_type is one
-    of :data:`GEOMETRY_TYPES` (``Point`` / ``LineString`` / ``Polygon`` / their
-    Multi- variants). Every layer carries the same ``props`` attribute schema (used for
-    Phase 03's 17-layer evidence package: the 13 provenance fields + ``feature_id`` = 14 columns).
-    """
-    from pyproj import CRS as PyCRS
-
-    path = Path(path)
-    if path.exists():
-        path.unlink()
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    crs_wkt = PyCRS.from_epsg(epsg).to_wkt()
-    for name, geometry in layers:
-        write_typed_layer(path, name, geometry, props, crs_wkt=crs_wkt)
-    return path
-
-
-def buffer_rings(boundary_gdf, distances_m: list[int], epsg: int):
-    """Build a multi-ring buffer GeoDataFrame off ``boundary_gdf``.
-
-    Returns a GeoDataFrame with one row per distance (ascending), a ``distance_m``
-    column and the buffered geometry, in ``EPSG:<epsg>``. The boundary geometry is
-    dissolved first so overlapping parts produce a single ring per distance.
-    """
-    import geopandas as gpd
-
-    merged = (
-        boundary_gdf.geometry.union_all()
-        if hasattr(boundary_gdf.geometry, "union_all")
-        else boundary_gdf.geometry.unary_union
-    )
-    rings = [{"distance_m": dist, "geometry": merged.buffer(dist)} for dist in sorted(distances_m)]
-    return gpd.GeoDataFrame(rings, crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
-
-
 def line_rings(geometry) -> list[list[tuple[float, float]]]:
     """The XY vertex lists of a LineString or each part of a MultiLineString; ``[]`` otherwise."""
 
@@ -463,120 +346,6 @@ def line_rings(geometry) -> list[list[tuple[float, float]]]:
     if geometry.geom_type == "MultiLineString":
         return [[(x, y) for x, y, *_z in part.coords] for part in geometry.geoms]
     return []
-
-
-# Degrees-minutes-seconds like 96°41'16" or 45°59'26.8"N (seconds/hemisphere optional).
-_DMS_RE = re.compile(
-    r"(?P<deg>-?\d+(?:\.\d+)?)\s*[°ºd]\s*"
-    r"(?:(?P<min>\d+(?:\.\d+)?)\s*['′m]\s*)?"
-    r"(?:(?P<sec>\d+(?:\.\d+)?)\s*[\"″s]?\s*)?"
-    r"(?P<hemi>[NSEWnsew])?"
-)
-
-
-def _to_decimal_degrees(value):
-    """Coerce a coordinate cell to a float. Numeric values pass through; a DMS string such
-    as ``96°41'16"`` (e.g. a Mongolian register's Уртраг/Өргөрөг columns) is parsed to decimal
-    degrees, honouring a leading sign or an N/S/E/W hemisphere. Returns ``None`` when unparseable.
-    """
-    if value is None:
-        return None
-    try:
-        return float(value)
-    except TypeError, ValueError:
-        pass
-    m = _DMS_RE.search(str(value).strip())
-    if not m or not m.group("deg"):
-        return None
-    deg = float(m.group("deg"))
-    dd = abs(deg) + float(m.group("min") or 0) / 60 + float(m.group("sec") or 0) / 3600
-    negative = deg < 0 or (m.group("hemi") or "").upper() in ("S", "W")
-    return -dd if negative else dd
-
-
-def xlsx_points_with_provenance(
-    path: Path,
-    source_epsg: int = 4326,
-    target_epsg: int = 32647,
-    *,
-    projected_epsg: int | None = None,
-) -> PointIngestResult | None:
-    """Read an XLSX point table and retain truthful coordinate-ingest provenance.
-
-    Detects lon/lat / x/y / easting-northing column pairs case-insensitively — including the
-    Mongolian register headers Уртраг (lon) / Өргөрөг (lat) — and parses DMS strings like
-    ``96°41'16"`` to decimal degrees. Coordinate magnitude distinguishes geographic from projected
-    values, but it never establishes a projected CRS: callers must provide ``projected_epsg`` for
-    metre-scale coordinates. Mixed geographic/projected rows fail closed. Returns ``None`` when the
-    workbook is unreadable, empty, or has no detectable coordinate column pair.
-    """
-    try:
-        import geopandas as gpd
-        import pandas as pd
-    except Exception:
-        return None
-
-    path = Path(path)
-    if not path.exists():
-        return None
-    try:
-        df = pd.read_excel(path)
-    except Exception:
-        return None
-    if df is None or df.empty:
-        return None
-
-    lower = {str(c).strip().lower(): c for c in df.columns}
-    x_keys = ("lon", "long", "longitude", "x", "easting", "east", "уртраг")
-    y_keys = ("lat", "latitude", "y", "northing", "north", "өргөрөг")
-    x_col = next((lower[k] for k in x_keys if k in lower), None)
-    y_col = next((lower[k] for k in y_keys if k in lower), None)
-    if x_col is None or y_col is None:
-        return None
-
-    # Coerce to numbers, parsing DMS strings (e.g. 96°41'16") to decimal degrees, then drop bad rows.
-    coords = pd.DataFrame(
-        {"x": df[x_col].map(_to_decimal_degrees), "y": df[y_col].map(_to_decimal_degrees)}
-    ).dropna()
-    if coords.empty:
-        return None
-    geographic_rows = (coords["x"].abs() <= 180) & (coords["y"].abs() <= 90)
-    if geographic_rows.any() and not geographic_rows.all():
-        raise ValueError("point table mixes geographic and projected coordinate magnitudes")
-
-    geographic = bool(geographic_rows.all())
-    if geographic:
-        coordinate_mode: Literal["geographic", "projected"] = "geographic"
-        detected_epsg = source_epsg
-    else:
-        coordinate_mode = "projected"
-        if projected_epsg is None:
-            raise ValueError("projected point coordinates require an explicit projected_epsg")
-        detected_epsg = projected_epsg
-
-    attrs = df.loc[coords.index].reset_index(drop=True)
-    gdf = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        attrs,
-        geometry=gpd.points_from_xy(
-            coords["x"].reset_index(drop=True), coords["y"].reset_index(drop=True)
-        ),
-        crs=f"EPSG:{detected_epsg}",
-    )
-    reprojection_applied = detected_epsg != target_epsg
-    if reprojection_applied:
-        gdf = gdf.to_crs(epsg=target_epsg)
-    return PointIngestResult(
-        gdf=gdf,
-        x_column=x_col,
-        y_column=y_col,
-        coordinate_mode=coordinate_mode,
-        source_epsg=detected_epsg,
-        target_epsg=target_epsg,
-        reprojection_applied=reprojection_applied,
-        input_row_count=len(df),
-        accepted_row_count=len(coords),
-        rejected_row_count=len(df) - len(coords),
-    )
 
 
 def source_epsg(frame) -> int | None:

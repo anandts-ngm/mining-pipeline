@@ -179,46 +179,6 @@ def test_picks_say_they_have_no_depth_thickness_or_volume(tmp_path):
     assert "qualification" in empty.columns
 
 
-def _report_text(path, facts) -> str:
-    from pypdf import PdfReader
-
-    from mining_pipeline.products import scientific_report
-
-    scientific_report.write_run_report(
-        path,
-        project_name="Test",
-        run_id="caveats",
-        epsg=EPSG,
-        phases=[],
-        artifacts=[],
-        facts=facts,
-    )
-    text = "\n".join(page.extract_text() for page in PdfReader(path).pages)
-    # The base PDF font encodes an apostrophe as a right single quote, so text extraction
-    # returns it as one.
-    return " ".join(text.replace("’", "'").split())
-
-
-def test_the_campaign_pick_caveat_is_a_report_bullet_only_when_picks_exist(tmp_path):
-    grids, transform = _bump_grid()
-    boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        geometry=[box(500_000.0, 5_500_000.0, 500_600.0, 5_500_600.0)], crs=EPSG
-    )
-    picked = anomalies.pick_anomalies(grids, transform, boundary, epsg=EPSG)
-    flat = {"residual_tmi": np.zeros((5, 5))}
-    empty = anomalies.pick_anomalies(flat, transform, boundary, epsg=EPSG)
-    assert len(picked) and not len(empty)
-    for name, metrics, bullets in (
-        ("picked", anomalies.pick_summary(picked, grids), 1),
-        ("empty", anomalies.pick_summary(empty, flat), 0),
-    ):
-        text = _report_text(
-            tmp_path / f"{name}.pdf",
-            [{"title": "Phase 11: Magnetic campaign", "result": {"metrics": metrics}}],
-        )
-        assert text.count(f"- {anomalies.INTERPRETATION_CAVEAT}") == bullets
-
-
 def test_a_body_states_what_its_depth_to_top_means():
     grid = np.zeros((6, 8, 8))
     grid[3:6, 2:5, 2:5] = 1.0
@@ -351,12 +311,3 @@ def test_interpreted_scalar_and_joint_ip_bodies_carry_their_qualifications(
         assert "T1" in row["ip_line_relation_note"]
         if relation == "between_lines":
             assert any("regularisation" in item for item in row["qualification"])
-
-    text = _report_text(tmp_path / "report.pdf", [{"title": "Bodies", "result": {"bodies": rows}}])
-    for row in joint:
-        assert row["target_id"] in text
-    assert f"IP line relation {relation}" in text
-    if relation == "between_lines":
-        assert "Between IP lines the joint inversion is regularisation" in text
-    else:
-        assert "Between IP lines the joint inversion is regularisation" not in text

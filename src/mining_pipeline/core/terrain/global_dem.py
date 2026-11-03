@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, cast
 
@@ -120,41 +119,6 @@ def _validate_source_status(metadata):
         raise ScientificPrerequisiteError(
             f"Terrain source use remains pending: {metadata.get('access_use_basis', 'provider use prerequisite is unresolved')}"
         )
-
-
-def is_retired_terrain(path: Path) -> bool:
-    path = Path(path)
-    if "palsar" in path.name.casefold():
-        return True
-    for sidecar in (source_metadata_path(path), contract_path(path)):
-        if sidecar.is_file():
-            document = load_json(sidecar, label="terrain declaration")
-            if not isinstance(document, dict):
-                raise ValueError("terrain declaration must be an object")
-            identity = document.get("product_id")
-            if identity is None:
-                declaration = ScientificDatasetContract.model_validate_json(
-                    sidecar.read_text(encoding="utf8")
-                )
-                identity = declaration.provenance.parameters.get("terrain_product", {}).get(
-                    "product_id"
-                )
-            if "palsar" in str(identity).casefold():
-                return True
-    if path.is_file() and path.suffix.casefold() in {".tif", ".tiff"}:
-        with rasterio.open(path) as dataset:
-            tags = dataset.tags()
-            if (
-                "palsar"
-                in str(
-                    {
-                        key: tags.get(key)
-                        for key in ("terrain_product_id", "product_id", "source_raster_contract")
-                    }
-                ).casefold()
-            ):
-                return True
-    return False
 
 
 def _source_declaration(source, profile, supplied):
@@ -538,23 +502,3 @@ def bind_terrain_derivative(
             }
         ),
     )
-
-
-def select_terrain(candidates: Iterable[Path], *, purpose: str = "surface") -> Path | None:
-    if purpose not in {"surface", "ground"}:
-        raise ValueError("terrain purpose must be surface or ground")
-    order = (
-        ("GEDTM30", "COPERNICUS_GLO30", "ALOS_AW3D30")
-        if purpose == "ground"
-        else ("COPERNICUS_GLO30", "ALOS_AW3D30", "GEDTM30")
-    )
-    selected = []
-    for path in candidates:
-        if is_retired_terrain(path):
-            continue
-        contract = read_terrain_contract(path)
-        if contract is not None and contract.quantities[0].name == "elevation":
-            product = contract.provenance.parameters["terrain_product"]["product_id"]
-            if product in order:
-                selected.append((order.index(product), str(path), Path(path)))
-    return min(selected)[2] if selected else None

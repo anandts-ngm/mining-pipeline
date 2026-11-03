@@ -249,21 +249,6 @@ def test_portable_native_pxrf_inherits_declarations_and_rejects_conflicts(tmp_pa
         read_native_element_table(data.directory, native_unit="ppm")
 
 
-@pytest.mark.parametrize("domain", ["pxrf", "assays", "sampling", "ground-magnetics"])
-def test_normalize_cli_reports_domain_input_errors(tmp_path, domain):
-    from typer.testing import CliRunner
-
-    from mining_pipeline.cli import app
-
-    source = tmp_path / "unsupported.csv"
-    source.write_text("unknown\n1\n")
-    result = CliRunner().invoke(app, ["normalize", domain, str(source)])
-    assert result.exit_code == 1
-    assert result.output.strip()
-    assert "Traceback" not in result.output
-    assert isinstance(result.exception, SystemExit)
-
-
 def test_lab_annotations_limits_methods_and_repeats_survive(tmp_path):
     from mining_pipeline.core.geochemistry.assay_lab import read_sgs_certificate
     from mining_pipeline.core.geochemistry.normalization import normalize_assays
@@ -347,21 +332,6 @@ def test_configured_spatial_tables_preserve_geometry_crs_and_unlocated_rows(tmp_
     assert frame.geometry.iloc[0].equals_exact(original.geometry.iloc[0], tolerance=0)
     assert frame.geometry.iloc[0].z == 900
     assert len(frame) == 2 and frame.geometry.iloc[1] is None
-
-
-def test_normalize_cli_runs_without_inversion(tmp_path):
-    from typer.testing import CliRunner
-
-    from mining_pipeline.cli import app
-
-    source = tmp_path / "receiver.bin"
-    _receiver(source)
-    result = CliRunner().invoke(
-        app, ["normalize", "ip", str(source), "--cache-root", str(tmp_path / "cache")]
-    )
-    assert result.exit_code == 0, result.output
-    output = json.loads(result.output)
-    assert output["family"] == "ip_observations" and output["tables"] == {"readings": 1}
 
 
 def test_identical_headerless_base_bytes_on_different_days_are_distinct_acquisitions(tmp_path):

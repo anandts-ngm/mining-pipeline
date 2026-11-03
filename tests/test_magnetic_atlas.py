@@ -132,27 +132,8 @@ def context_layers(tmp_path):
     }
 
 
-def test_pdf_document_embeds_images_and_soft_masks(tmp_path):
-    image = pdf_map.PdfImage(width=2, height=2, rgb=bytes(range(12)))
-    masked = pdf_map.PdfImage(
-        width=2, height=2, rgb=bytes(range(12)), alpha=bytes([0, 128, 255, 64])
-    )
-    pages = (
-        pdf_map.PdfPage(
-            "0 0 1 rg 0 0 100 100 re f\nq 50 0 0 50 10 10 cm /Im1 Do Q\nq 50 0 0 50 60 60 cm /Im2 Do Q",
-            {"Im1": image, "Im2": masked},
-        ),
-        pdf_map.PdfPage(pdf_map.pdf_text(20, 20, "second page", 10)),
-    )
-    path = pdf_map.write_pdf_document(tmp_path / "doc.pdf", pages, page_width=200, page_height=200)
-    data = path.read_bytes()
-    assert data.startswith(b"%PDF-1.4")
-    assert b"/Count 2" in data
-    assert data.count(b"/Type /Page ") == 2
-    assert b"/Subtype /Image /Width 2 /Height 2" in data and b"/Filter /FlateDecode" in data
-    assert data.count(b"/SMask ") == 1 and b"/ColorSpace /DeviceGray" in data
-    assert data.rstrip().endswith(b"%%EOF")
-
+def test_pdf_images_refuse_pixel_buffers_of_the_wrong_size():
+    pdf_map.PdfImage(width=2, height=2, rgb=bytes(range(12)), alpha=bytes([0, 128, 255, 64]))
     with pytest.raises(ValueError):
         pdf_map.PdfImage(width=2, height=2, rgb=b"short")
     with pytest.raises(ValueError):

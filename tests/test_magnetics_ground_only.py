@@ -241,9 +241,6 @@ def test_discovery_still_rejects_a_root_with_no_survey_at_all(tmp_path):
 
 def test_ground_only_campaign_runs_end_to_end_as_non_scoring(ground_only_root, boundary, tmp_path):
     import geopandas as gpd
-    from pypdf import PdfReader
-
-    from mining_pipeline.products.scientific_report import write_run_report
 
     result = process_campaign(
         source_root=ground_only_root / "01_RAW DATA",
@@ -313,21 +310,6 @@ def test_ground_only_campaign_runs_end_to_end_as_non_scoring(ground_only_root, b
         "ground walking magnetic survey",
         "ground walking magnetic survey",
     ]
-    report = write_run_report(
-        tmp_path / "report.pdf",
-        project_name="Darhan Suujiin Hudag",
-        run_id="ground-only",
-        epsg=EPSG,
-        phases=[],
-        artifacts=[],
-        facts=[manifest],
-        gaps=result.gaps,
-    )
-    text = " ".join(" ".join(page.extract_text() for page in PdfReader(report).pages).split())
-    assert CampaignStatus.PROVISIONAL_NON_SCORING.value in text
-    assert CampaignStage.BASE_CORRECTED.value in text
-    assert "Ground-only campaign" in text
-    assert "2 malformed GSM-19W row(s)" in text
 
 
 def test_identical_rover_export_does_not_reweight_the_field(ground_only_root, boundary, tmp_path):

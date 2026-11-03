@@ -29,22 +29,10 @@
   },
   "boundary": {
     "input_no": 1,
-    "source_epsg": 32646,
-    "buffers_m": [500, 1000, 5000]
+    "source_epsg": 32646
   },
   "evidence_groups": [
     {"group_no": 1, "name": "01_Boundary", "count": 1},
     {"group_no": 2, "name": "02_Topography", "count": 2}
-  ],
-  "master_gpkg_layers": [
-    {"name": "license_boundary", "geometry": "MultiPolygon"}
-  ],
-  "confidence_levels": ["High", "Medium", "Low", "Needs verification"],
-  "known_gaps": [
-    "Radiometrics only: Artsat is configured for the Medusa MS-700 gamma-ray survey and nothing else (owner exception, 2026-10-21).",
-    "The MS-700.0050 calibration file is encrypted and the unit's Stonehenge calibration report is not held, so K, eU and eTh are relative values.",
-    "No background, cosmic, radon, reference-line or calibration-pad measurements were made during the gamma-ray survey.",
-    "The gamma-ray survey covers 1,053 of 2,160 ha; no Medusa flight has taken place since 2026-09-25.",
-    "The gamma-ray survey's GNSS ran without RTK, its DJI flight logs are encrypted, and no mission plans exist for 09-12, 09-13, 09-14 or 09-25."
   ]
 }

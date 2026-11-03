@@ -17,35 +17,23 @@ def test_version_tag():
         naming.version_tag(0)
 
 
-def test_epsg_tag():
-    assert naming.epsg_tag(32647) == "EPSG32647"
+def test_register_name_matches_methodology():
+    name = naming.register_name(REG_PREFIX, "79Input_Master_Inventory", ext="xlsx")
+    assert name == "XV-023222_Buduunkhad_79Input_Master_Inventory.xlsx"
 
 
-def test_buffer_param():
-    assert naming.buffer_param([500, 1000, 5000, 10000, 20000]) == "Buffer_500m_1km_5km_10km_20km"
-    assert naming.buffer_param([250]) == "Buffer_250m"
-
-
-def test_data_name_boundary_matches_methodology():
+def test_data_name_matches_methodology():
     name = naming.data_name(
-        DATA_PREFIX,
-        "L23222_LicenseBoundary",
-        crs_or_param=naming.epsg_tag(32647),
-        version=1,
-        ext="gpkg",
+        DATA_PREFIX, "L23222_LicenseBoundary", crs_or_param="EPSG32647", version=1, ext="gpkg"
     )
     assert name == "XV023222_Buduunkhad_L23222_LicenseBoundary_EPSG32647_v01.gpkg"
 
 
-def test_data_name_buffer_no_version():
-    param = f"{naming.buffer_param([500, 1000, 5000, 10000, 20000])}_{naming.epsg_tag(32647)}"
-    name = naming.data_name(DATA_PREFIX, "Project", crs_or_param=param, version=None, ext="gpkg")
-    assert name == "XV023222_Buduunkhad_Project_Buffer_500m_1km_5km_10km_20km_EPSG32647.gpkg"
-
-
-def test_register_name_matches_methodology():
-    name = naming.register_name(REG_PREFIX, "79Input_Master_Inventory", ext="xlsx")
-    assert name == "XV-023222_Buduunkhad_79Input_Master_Inventory.xlsx"
+def test_data_name_without_a_version():
+    name = naming.data_name(
+        DATA_PREFIX, "Project", crs_or_param="Buffer_500m_EPSG32647", version=None, ext="gpkg"
+    )
+    assert name == "XV023222_Buduunkhad_Project_Buffer_500m_EPSG32647.gpkg"
 
 
 def test_draft_suffix():

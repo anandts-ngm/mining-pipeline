@@ -1823,46 +1823,6 @@ def _remove_layer_references(root, removed):
                 parent.remove(child)
 
 
-def copy_qgz_rebased(
-    source: Path,
-    target: Path,
-    *,
-    copied_sources: Mapping[Path, Path] | None = None,
-    require_mapped_sources: bool = False,
-) -> Path:
-    """Copy a generated QGIS project while preserving every datasource relationship.
-
-    A curated view may relocate declared deliverables while leaving large internal or editable
-    review artifacts in their run directories. Exact mapped sources follow their curated copies;
-    all other sources remain linked to their original bytes using a new relative path.
-    """
-
-    source = Path(source).resolve(strict=True)
-    target = Path(target)
-    if source == target.resolve(strict=False):
-        raise ValueError("QGIS project copy target must differ from its source")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    mappings = {
-        Path(original).resolve(strict=True): Path(copied).resolve(strict=False)
-        for original, copied in (copied_sources or {}).items()
-    }
-    qgs_name, members, root = _read_qgz(source)
-    options = {"copied_sources": mappings, "require_mapped_sources": require_mapped_sources}
-
-    for node in root.iter("layer-tree-layer"):
-        value = node.get("source")
-        if value:
-            node.set("source", _rebase_source(value, source, target, **options))
-    for datasource in root.iter("datasource"):
-        if datasource.text:
-            datasource.text = _rebase_source(datasource.text, source, target, **options)
-
-    ET.indent(root)
-    members[qgs_name] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-    _write_qgz(target, members)
-    return target
-
-
 #: GeoPandas geometry names -> the ``layerGeometryType`` QGIS writes in a .qml.
 _QML_GEOMETRY = {
     "Point": 0,

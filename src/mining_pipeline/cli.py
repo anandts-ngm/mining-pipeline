@@ -1,4 +1,4 @@
-"""Public entrypoints for scientific exploration, satellite scene intake and verified delivery."""
+"""Public entrypoints for scientific exploration, satellite scene intake and run inspection."""
 
 from __future__ import annotations
 
@@ -16,16 +16,15 @@ from mining_pipeline.core.datasets.run_artifacts import (
     require_regular_file_under,
 )
 from mining_pipeline.engine.phase_registry import PHASE_ORDER, PHASE_SPECS
-from mining_pipeline.engine.publication.deliverables import export_run, verify_delivery
+from mining_pipeline.engine.publication.deliverables import verify_delivery
 from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
-from mining_pipeline.normalization_cli import normalize_data
 from mining_pipeline.pipeline import load_project, run_pipeline
 
 app = typer.Typer(
     no_args_is_help=True,
     pretty_exceptions_enable=False,
-    help="Scientific exploration: canonical inputs, sealed runs, local delivery.",
+    help="Scientific exploration: canonical inputs, sealed runs and their inspection.",
 )
 _CONFIG = typer.Option(
     Path("config/areas/nergui_undur.json"), "--config", exists=True, dir_okay=False
@@ -143,9 +142,6 @@ def validate(config: Path = _CONFIG) -> None:
         _abort(exc)
     if unexpected or any(item["status"] == "failed" for item in gaps):
         raise typer.Exit(1)
-
-
-app.command("normalize")(normalize_data)
 
 
 def _input_runs(values: list[str] | None) -> dict[str, str]:
@@ -282,28 +278,6 @@ def inspect_run(
             open_scene(path, snapshot=snapshot)
         else:
             _echo(inventory[artifact].model_dump(mode="json"))
-    except (ValueError, OSError, RuntimeError) as exc:
-        _abort(exc)
-
-
-@app.command("export")
-def export(
-    run_id: str = typer.Argument(...),
-    destination: Path = typer.Option(..., "--destination", file_okay=False),
-    config: Path = _CONFIG,
-    profile: Path | None = typer.Option(None, "--profile", exists=True, dir_okay=False),
-) -> None:
-    """Assemble one verified local package and one PDF from sealed scientific results."""
-    try:
-        cfg, _ = load_project(config)
-        path = export_run(cfg, run_id, destination, profile_path=profile)
-        _echo(
-            {
-                "delivery": str(path),
-                "manifest": str(path / "manifest.json"),
-                "report": str(path / "report.pdf"),
-            }
-        )
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
 

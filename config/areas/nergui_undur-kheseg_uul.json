@@ -5,27 +5,7 @@
     "name": "Kheseg Uul",
     "slug": "kheseg_uul"
   },
-  "known_gaps": [
-    "155 soil samples were submitted to SGS on 2026-09-10; no results have been issued, so the laboratory half of Phase 09 is a submission record.",
-    "The area's own sampling workbook has an empty Master Sample ID column on its soil sheet - 832 rows with no identifiers - so phases 08 and 09 read the licence-wide journal instead. The area workbook should be repaired or withdrawn.",
-    "Portable-XRF readings were recovered from three zipped instrument backups; their concentration scale is undocumented and is retained, not converted."
-  ],
   "paths": {
-    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
-    "phase06_capture_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/01. QField Source Packages/02. Field Returns/Kheseg Uul",
-    "phase07_journal_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/04. Sample Photo Library/Kheseg Uul/NU26_all_sampling_HU_20260831_updated.xlsx",
-    "phase07_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Kheseg Uul/Legacy integrated geochemistry package",
-    "phase07_lab_sources": [
-      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Kheseg Uul/Legacy integrated geochemistry package"
-    ],
-    "phase08_journal_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/03. Master Sample Register & Chain of Custody/Archive/NU26_all_sampling(08 28).xlsx",
-    "phase08_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Kheseg Uul/Legacy integrated geochemistry package",
-    "phase09_journal_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/01. Raw Data Collection/2026/03. Master Sample Register & Chain of Custody/Archive/NU26_all_sampling(08 28).xlsx",
-    "phase09_lab_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Kheseg Uul/Legacy integrated geochemistry package/1. Raw_Data",
-    "phase09_geochem_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Kheseg Uul/Legacy integrated geochemistry package",
-    "phase08_pxrf_source": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Kheseg Uul/Legacy integrated geochemistry package/1. Raw_Data/SGS selection/3. Kheseg uul/NU26_HU_SGS_Soil_155_Master_FINAL_20260910.xlsx"
-  },
-  "phase09_soil_grid": {
-    "series_pattern": "^NU26-HU-\\d+-SS$"
+    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition"
   }
 }

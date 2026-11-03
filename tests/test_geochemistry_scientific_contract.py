@@ -11,9 +11,8 @@ import pytest
 from mining_pipeline.core.datasets.normalized_data import load_dataset
 from mining_pipeline.core.datasets.scientific_contract import (
     ScientificDatasetContract,
-    ScientificPrerequisiteError,
 )
-from mining_pipeline.core.geochemistry import assay_lab, normalization, pxrf, rock_sampling
+from mining_pipeline.core.geochemistry import assay_lab, normalization, pxrf
 
 
 def _quantity(contract, name):
@@ -205,21 +204,6 @@ def test_pxrf_csv_locators_include_preamble_blank_records_and_quoted_multiline_c
     assert results.concentration_ppm.tolist() == [10, 20]
 
 
-def test_sampling_csv_locators_keep_blank_and_multiline_record_positions(tmp_path):
-    source = tmp_path / "journal.csv"
-    source.write_bytes(
-        b"sample_id,easting,northing,length_m,description\r\n"
-        b"A,500000,5100000,2,first\r\n\r\n"
-        b'B,500010,5100010,3,"two\r\nlines"\r\n'
-        b"C,500020,5100020,4,last\r\n"
-    )
-    data = normalization.normalize_sampling(source, cache_root=tmp_path / "cache")
-    samples = data.frame("samples")
-    assert samples.source_record.tolist() == [2, 4, 5]
-    assert samples.length_m.tolist() == [2, 3, 4]
-    assert samples.sample_id.tolist() == ["A", "B", "C"]
-
-
 def test_assay_contract_preserves_method_unit_censoring_limits_and_cell_locator(tmp_path):
     source = _certificate(tmp_path / "UB991111.csv")
     data = normalization.normalize_assays(source, cache_root=tmp_path / "cache")
@@ -244,45 +228,17 @@ def test_assay_contract_preserves_method_unit_censoring_limits_and_cell_locator(
     )
 
 
-def test_sampling_contract_preserves_source_rows_cm_and_unknown_spatial_datum(tmp_path):
-    data = normalization.normalize_sampling(
-        _journal(tmp_path / "journal.xlsx"), cache_root=tmp_path / "cache"
-    )
-    frame = data.frame_with_provenance("samples")
-    assert frame.source_record.tolist() == [5, 7]
-    assert frame.source_sheet.tolist() == ["07_Ховилон"] * 2
-    assert frame._source_record.tolist() == [1, 2]
-    assert frame.channel_width_cm.tolist() == [25, 50]
-    assert frame.length_m.tolist() == [2.5, 2]
-    assert frame.control_kind.tolist() == ["field", "field_duplicate"]
-    contract = normalization.sampling_scientific_contract(data)
-    width = _quantity(contract, "channel_width")
-    assert (width.unit, width.field) == ("cm", "channel_width_cm")
-    length = _quantity(contract, "sample_length")
-    assert (length.unit, length.field) == ("m", "length_m")
-    assert contract.spatial.processing_crs is None
-    assert contract.spatial.processing_vertical_datum is None
-    with pytest.raises(ScientificPrerequisiteError):
-        contract.require_spatial(horizontal=True, vertical=True)
-
-
-@pytest.mark.parametrize("family", ["pxrf", "assay", "sampling"])
+@pytest.mark.parametrize("family", ["pxrf", "assay"])
 def test_public_domain_readers_add_contract_attrs_without_transport_columns(tmp_path, family):
     cache = tmp_path / "cache"
     if family == "pxrf":
         export = pxrf.read_pxrf(_vanta(tmp_path / "vanta.xlsx"), cache_root=cache)
         frames = [export.readings, export.results]
-    elif family == "assay":
+    else:
         frames = [
             assay_lab.read_sgs_certificate(
                 _certificate(tmp_path / "UB991111.csv"), cache_root=cache
             ).results
-        ]
-    else:
-        frames = [
-            rock_sampling.read_sampling_journal(
-                _journal(tmp_path / "journal.xlsx"), cache_root=cache
-            )
         ]
     for frame in frames:
         assert "_source_id" not in frame and "_source_record" not in frame

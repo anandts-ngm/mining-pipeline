@@ -21,7 +21,6 @@ from mining_pipeline.core.gates import GateDecision, GateStatus, evaluate_gate
 from mining_pipeline.core.qaqc import Decision, new_report
 from mining_pipeline.engine.storage.run_manifest import resolve_source_phase
 from mining_pipeline.phases.base import Phase, PhaseResult
-from mining_pipeline.phases.phase03_geology_synthesis import Phase03GeologySynthesis
 from mining_pipeline.pipeline import (
     MissingRawDataError,
     ResumeError,
@@ -29,6 +28,7 @@ from mining_pipeline.pipeline import (
     run_pipeline,
     select_phase_ids,
 )
+from tests.helpers.runs import LiteralPhase, LiteralSuccessor, register_literal_phases
 
 
 def _run(config, register, *phases, **options):
@@ -96,6 +96,48 @@ def _register_only(monkeypatch, phase):
     monkeypatch.setattr("mining_pipeline.pipeline.build_registry", lambda *_args: [phase])
 
 
+class _LiteralDependent(LiteralPhase):
+    """Copies its bound Phase 01 listing, as a phase with two required predecessors would."""
+
+    id = "03"
+    name = "Literal dependent"
+
+    def run(self, ctx):
+        listing = ctx.phase_dir("01") / "archive_listing.csv"
+        output = ctx.phase_dir(self.id) / "dependent.csv"
+        output.write_text(listing.read_text(encoding="utf-8"), encoding="utf-8")
+        return PhaseResult(self.id, outputs=[output])
+
+
+class _LiteralCollector(LiteralPhase):
+    """Lists the files of whichever optional predecessors are bound."""
+
+    id = "99"
+    name = "Literal collector"
+
+    def run(self, ctx):
+        names = [
+            f"{phase_id}/{path.name}"
+            for phase_id in ("01", "03")
+            if (root := ctx.optional_phase_dir(phase_id)) is not None
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+        ]
+        output = ctx.phase_dir(self.id) / "collected.csv"
+        output.write_text("\n".join(["file", *names]) + "\n", encoding="utf-8")
+        return PhaseResult(self.id, outputs=[output])
+
+
+@pytest.fixture
+def chain(monkeypatch):
+    """Literal phases 01, 03 and 99 carrying the predecessors the lifecycle tests bind."""
+
+    register_literal_phases(
+        monkeypatch, LiteralSuccessor(), _LiteralDependent(), _LiteralCollector()
+    )
+
+
+@pytest.mark.usefixtures("chain")
 def test_later_phase_records_missing_exact_predecessor_as_a_gap(raw_archive):
     config, register, _raw = raw_archive
     result = _run(config, register, "01")
@@ -141,6 +183,7 @@ _INCOHERENT_V3 = "v3 phase state is inconsistent"
         "ingest-failures",
     ],
 )
+@pytest.mark.usefixtures("chain")
 def test_predecessor_rejects_forged_source_manifest(raw_archive, keys, value, message):
     config, register, _raw = raw_archive
     source = _run(config, register, "00")
@@ -163,12 +206,16 @@ def test_resume_rejects_incoherent_v3_phase_state(raw_archive):
         _resume(config, register, source.run_id)
 
 
+@pytest.mark.usefixtures("chain")
 def test_later_phase_reads_sealed_predecessor_not_raw_or_compatibility_view(raw_archive):
-    from mining_pipeline.engine.workflows.boundary_validation import BoundaryValidationRecord
-
     config, register, raw_root = raw_archive
     source = _run(config, register, "00")
     assert not phase_dir(config.output_root, "00").exists()
+    sealed = sorted(
+        artifact.path.removeprefix("phases/00/")
+        for artifact in source.phases[0].sealed_files
+        if artifact.path.startswith("phases/00/")
+    )
     shutil.rmtree(raw_root)
 
     result = _run(config, register, "01", input_phase_runs={"00": source.run_id})
@@ -177,28 +224,18 @@ def test_later_phase_reads_sealed_predecessor_not_raw_or_compatibility_view(raw_
     assert result.source_phases[0].source_run_id == source.run_id
     assert result.phases[0].phase_id == "01"
     assert result.phases[0].status == "ok"
-    validation_path = next(
-        config.runs_root / result.run_id / artifact.path
-        for artifact in result.phases[0].output_artifacts
-        if artifact.path.endswith("_Licence_Boundary_Validation_Record.json")
-    )
-    validation = BoundaryValidationRecord.model_validate_json(
-        validation_path.read_text(encoding="utf-8")
-    )
-    assert validation.processing_run_id == result.run_id
-    assert validation.source_run_id == source.run_id
+    listing = config.runs_root / result.run_id / "phases" / "01" / "archive_listing.csv"
+    assert listing.read_text(encoding="utf-8").splitlines()[1:] == sealed
     resumed = _resume(config, register, result.run_id, "01", input_phase_runs={"00": source.run_id})
     assert resumed.as_dict() == result.as_dict()
 
 
+@pytest.mark.usefixtures("chain")
 def test_predecessor_mutation_during_phase_execution_is_detected(raw_archive, monkeypatch):
-    from mining_pipeline.engine.phase_registry import phase_spec
-
     config, register, _raw = raw_archive
     source = _run(config, register, "00")
     source_artifact = config.runs_root / source.run_id / source.phases[0].sealed_files[0].path
-    phase_class = phase_spec("01").load_class()
-    original_run = phase_class.run
+    original_run = LiteralSuccessor.run
 
     def run_then_mutate(self, ctx):
         result = original_run(self, ctx)
@@ -206,7 +243,7 @@ def test_predecessor_mutation_during_phase_execution_is_detected(raw_archive, mo
             stream.write(b"changed-during-dependent-phase")
         return result
 
-    monkeypatch.setattr(phase_class, "run", run_then_mutate)
+    monkeypatch.setattr(LiteralSuccessor, "run", run_then_mutate)
 
     result = _run(config, register, "01", input_phase_runs={"00": source.run_id})
 
@@ -216,13 +253,18 @@ def test_predecessor_mutation_during_phase_execution_is_detected(raw_archive, mo
 
 
 def test_registry_order_and_phase_selection():
+    from mining_pipeline.engine.phase_registry import EXECUTABLE_PHASES, PHASE_ORDER
+
     ids = [phase.id for phase in build_registry()]
-    assert ids == [phase_id for phase_id in PHASE_DIRS if phase_id not in ("02", "11")]
-    assert ids[0] == "00" and ids[-1] == "99"
-    assert select_phase_ids(from_="00", to="01") == ["00", "01"]
-    assert select_phase_ids(only=["01", "03"]) == ["01", "03"]
+    assert ids == list(EXECUTABLE_PHASES) == ["00", "05"]
+    assert PHASE_ORDER == ("00", "02", "05", "06", "07", "09", "11")
+    assert select_phase_ids(from_="00", to="05") == ["00", "05"]
+    assert select_phase_ids(only=["05", "00"]) == ["00", "05"]
     # A trailing comma in --only yields an empty id; it must be dropped, NOT resolved to Phase 00.
-    assert select_phase_ids(only=["03", ""]) == ["03"]
+    assert select_phase_ids(only=["05", ""]) == ["05"]
+    for removed in ("01", "03", "08", "99"):
+        with pytest.raises(ValueError):
+            select_phase_ids(only=[removed])
 
 
 def test_phase_11_runs_only_its_registered_operations():
@@ -235,7 +277,7 @@ def test_phase_11_runs_only_its_registered_operations():
 
     spec = phase_spec("11")
     assert spec.implementation is PhaseImplementation.OPERATIONS and not spec.executable
-    # The id still owns run storage, predecessor selectors and delivery for its operations.
+    # The id still owns run storage and predecessor selectors for its operations.
     assert "11" in PHASE_ORDER
     assert {item.id for item in scientific_operations() if item.phase_id == "11"} >= {
         "drilling.calculate",
@@ -243,7 +285,7 @@ def test_phase_11_runs_only_its_registered_operations():
         "ip.process",
     }
     assert "magnetics.followup" not in {item.id for item in scientific_operations()}
-    assert select_phase_ids(from_="09", to="99") == ["09", "99"]
+    assert select_phase_ids(from_="05", to="11") == ["05"]
     with pytest.raises(ValueError, match="--workflow"):
         select_phase_ids(only=["11"])
     with pytest.raises(ValueError, match="--workflow"):
@@ -428,9 +470,7 @@ def test_dry_run_snapshots_inputs_and_writes_no_scientific_products(project):
     data = json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
     assert data["dry_run"] is True
     assert data["manifest_format_version"] == "4.0.0"
-    assert data["selected_phases"] == [
-        phase_id for phase_id in PHASE_DIRS if phase_id not in ("02", "11")
-    ]
+    assert data["selected_phases"] == ["00", "05"]
     assert data["phases"] == []
     assert [item["phase_id"] for item in data["input_snapshots"]] == data["selected_phases"]
     assert data["execution_environment"]["python_version"]
@@ -538,11 +578,10 @@ def test_public_runner_signature_has_no_generic_scientific_override():
     assert "override" not in signature(run_pipeline).parameters
 
 
+@pytest.mark.usefixtures("chain")
 def test_automated_mode_does_not_hide_deterministic_qaqc_failures(raw_archive, monkeypatch):
-    from mining_pipeline.phases.phase01_data_audit import Phase01DataAudit
-
     config, register, _raw = raw_archive
-    monkeypatch.setattr(Phase01DataAudit, "qaqc", _qaqc_with(Decision.FAIL))
+    monkeypatch.setattr(LiteralSuccessor, "qaqc", _qaqc_with(Decision.FAIL))
     manifest = _run(config, register, "00", "01")
 
     assert manifest.stopped_at == "01"
@@ -552,11 +591,12 @@ def test_automated_mode_does_not_hide_deterministic_qaqc_failures(raw_archive, m
     assert not manifest.phases[1].outputs
 
 
+@pytest.mark.usefixtures("chain")
 def test_failed_phase03_cannot_feed_a_consumer_but_completed_phase01_remains_a_source(
     raw_archive, monkeypatch
 ):
     config, register, _raw = raw_archive
-    monkeypatch.setattr(Phase03GeologySynthesis, "qaqc", _qaqc_with(Decision.FAIL))
+    monkeypatch.setattr(_LiteralDependent, "qaqc", _qaqc_with(Decision.FAIL))
     source = _run(config, register, "00", "01", "03")
     assert source.stopped_at == "03"
     assert source.error
@@ -579,6 +619,7 @@ def test_failed_phase03_cannot_feed_a_consumer_but_completed_phase01_remains_a_s
     assert resolved.binding.source_run_id == source.run_id
 
 
+@pytest.mark.usefixtures("chain")
 def test_historical_gate_remains_attributed_while_science_is_validated_directly(
     raw_archive,
     monkeypatch,
@@ -588,8 +629,7 @@ def test_historical_gate_remains_attributed_while_science_is_validated_directly(
     def blocked_gate(self, qaqc, ctx):  # noqa: ARG001
         return GateDecision("03", GateStatus.BLOCKED, "Synthetic non-pending block")
 
-    monkeypatch.setattr(Phase03GeologySynthesis, "qaqc", _qaqc_with(Decision.PASS))
-    monkeypatch.setattr(Phase03GeologySynthesis, "gate", blocked_gate)
+    monkeypatch.setattr(_LiteralDependent, "gate", blocked_gate)
     source = _run(config, register, "00", "01", "03")
     # The sealed block stays attributed to Phase 03 and stops the run there without an error.
     assert source.stopped_at == "03"
@@ -681,6 +721,7 @@ def test_acknowledged_gap_does_not_block(raw_archive):
     assert eula.filename not in missing
 
 
+@pytest.mark.usefixtures("chain")
 def test_unexpected_missing_source_stops_the_real_run_before_any_phase(raw_archive):
     config, register, raw_root = raw_archive
     boundary = next(record for record in register if record.no == config.boundary.input_no)
@@ -704,7 +745,8 @@ def test_missing_data_message_flags_an_incomplete_directory_walk(raw_archive):
     assert "manifest" in text and "local" in text and "found" in text
 
 
-def test_phase01_does_not_require_raw_gap_or_identity_authorizations(raw_archive):
+@pytest.mark.usefixtures("chain")
+def test_a_dependent_phase_does_not_require_raw_gap_or_identity_authorizations(raw_archive):
     config, register, raw_root = raw_archive
     source = _run(config, register, "00")
     boundary = next(r for r in register if r.no == config.boundary.input_no)
@@ -761,11 +803,10 @@ def test_phase05_fails_on_data_not_on_a_binding(raw_archive):
     assert "MINING_PIPELINE_PHASE05_SOURCE_ROOT" in str(manifest.phases[0].error)
 
 
+@pytest.mark.usefixtures("chain")
 def test_optional_source_mutation_during_execution_prevents_the_dependent_seal(
     raw_archive, monkeypatch
 ):
-    from mining_pipeline.phases.phase99_deliverables import Phase99Deliverables
-
     config, register, _raw = raw_archive
     source = _run(config, register, "00", "01")
     assert not source.error
@@ -778,7 +819,7 @@ def test_optional_source_mutation_during_execution_prevents_the_dependent_seal(
             stream.write(b"changed optional predecessor")
         return PhaseResult(self.id, outputs=[output])
 
-    monkeypatch.setattr(Phase99Deliverables, "run", run_then_mutate)
+    monkeypatch.setattr(_LiteralCollector, "run", run_then_mutate)
     result = _run(config, register, "99", input_phase_runs={"01": source.run_id})
     assert "sealed run artifact changed" in result.error
     assert result.phases[0].execution_status == "failed"

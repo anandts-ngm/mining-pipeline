@@ -1,4 +1,4 @@
-"""Seal verification stays proportional to what a run or export actually binds."""
+"""Seal verification stays proportional to what a run actually binds."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.phases.base import Phase, PhaseResult
 from mining_pipeline.pipeline import run_pipeline
-from tests.helpers.runs import use_literal_phases
+from tests.helpers.runs import LiteralSuccessor, register_literal_phases
 
 
 class LiteralDeliverable(Phase):
@@ -27,7 +27,7 @@ class LiteralDeliverable(Phase):
     consumes_raw_archive = False
 
     def run(self, ctx):
-        names = sorted(path.name for path in ctx.phase_dir("01").rglob("*.gpkg"))
+        names = sorted(path.name for path in ctx.phase_dir("01").rglob("*.csv"))
         output = ctx.phase_dir(self.id) / "bound_inputs.csv"
         output.write_text("file\n" + "\n".join(names) + "\n", encoding="utf-8")
         return PhaseResult(self.id, outputs=[output])
@@ -61,13 +61,11 @@ def _count_seal_verifications(monkeypatch) -> Counter[tuple[str, str]]:
     return counts
 
 
-def test_bound_predecessor_verification_is_bounded_through_run_and_export(raw_archive, monkeypatch):
-    from mining_pipeline.engine.publication.deliverables import export_run
-
+def test_bound_predecessor_verification_is_bounded(raw_archive, monkeypatch):
     config, register, _raw = raw_archive
+    register_literal_phases(monkeypatch, LiteralSuccessor(), LiteralDeliverable())
     source = run_pipeline(config, register, only=["00", "01"])
     assert not source.error
-    use_literal_phases(monkeypatch, LiteralDeliverable())
     counts = _count_seal_verifications(monkeypatch)
 
     dependent = run_pipeline(config, register, only=["99"], input_phase_runs={"01": source.run_id})
@@ -77,13 +75,6 @@ def test_bound_predecessor_verification_is_bounded_through_run_and_export(raw_ar
     # again before and after the dependent phase executes, which is what detects drift.
     assert counts[(source.run_id, "00")] == 0
     assert counts[(source.run_id, "01")] <= 3
-
-    counts.clear()
-    export_run(config, dependent.run_id, config.base_dir / "delivery")
-
-    assert counts[(source.run_id, "00")] <= 3
-    assert counts[(source.run_id, "01")] <= 3
-    assert counts[(dependent.run_id, "99")] <= 3
 
 
 def test_policy_contract_errors_surface_as_storage_errors(raw_archive):

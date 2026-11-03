@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.interpretation import target_table
-from mining_pipeline.products import body_figures, color_ramps, scientific_report
+from mining_pipeline.products import body_figures, color_ramps
 
 pytest.importorskip("matplotlib")
 pytest.importorskip("skimage")
@@ -367,7 +367,7 @@ def test_data_graphs_render_from_a_residual_file_and_a_convergence_history(tmp_p
     assert ip.width == 1000 and ip.height == 240
 
 
-def test_the_sheet_gains_one_figure_page_per_body_with_its_numbers_as_text(tmp_path):
+def test_a_body_gets_its_three_view_figure_and_its_data_graphs(tmp_path):
     cells = _ellipsoid_cells()
     deliverables = tmp_path / "deliverables"
     scope = deliverables / "inversion" / "block_MAG_B01"
@@ -395,30 +395,8 @@ def test_the_sheet_gains_one_figure_page_per_body_with_its_numbers_as_text(tmp_p
     image = body_figures.body_figure(_row("B01-MVI-01"), cells, method="MVI")
     graphs = body_figures.FigureSources(deliverables, "X").graphs_for("B01-MVI-01")
     assert graphs is not None
-    path = scientific_report.write_report(
-        scientific_report.Report(
-            "T",
-            sections=(
-                scientific_report.Section(
-                    "Body dimensions",
-                    (
-                        scientific_report.Figure(
-                            image,
-                            "B01-MVI-01: depth to top 150 m; thickness 175 m; length 625 m; width 325 m",
-                        ),
-                        scientific_report.Figure(
-                            graphs, "Observed, predicted and residual data; nT"
-                        ),
-                    ),
-                ),
-            ),
-        ),
-        tmp_path / "report.pdf",
-    )
-    raw = path.read_bytes()
-    assert raw.count(b"/Subtype /Image") == 2
-    text = raw.decode("latin-1")
-    assert "depth to top 150 m" in text and "thickness 175 m" in text
+    for drawn in (image, graphs):
+        assert len(drawn.rgb) == drawn.width * drawn.height * 3 > 0
 
 
 def test_missing_archive_does_not_invent_data_figures(tmp_path):

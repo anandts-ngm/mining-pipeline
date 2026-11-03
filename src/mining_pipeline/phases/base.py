@@ -238,9 +238,9 @@ class Phase:
     name: str = ""
     mode: Mode = "build"
     #: Whether the phase reads the registered raw archive. Registered inputs naming a phase are not
-    #: a reliable answer: Phases 04 and 05 read only upstream phase outputs and the acquired
-    #: campaign respectively. The raw-archive preflight is scoped by this flag so a phase that
-    #: never opens the archive is not blocked by it.
+    #: a reliable answer: Phase 05 reads only the drone pipeline's terrain delivery. The raw-archive
+    #: preflight is scoped by this flag so a phase that never opens the archive is not blocked by
+    #: it.
     consumes_raw_archive: bool = True
     #: Methodology decision-gate / next-phase condition text.
     gate_condition: str = ""

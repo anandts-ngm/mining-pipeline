@@ -17,14 +17,9 @@
     "output_root": "outputs",
     "runs_root": "runs",
     "raw_archive": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
-    "phase06_pxrf_campaign": "config/pxrf/nergui_undur.json",
-    "phase06_pxrf_input_root": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition",
     "phase11_magnetic_source": [
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.1 MagArrow II/01. Raw Data Collection"
     ]
-  },
-  "phase09_soil_grid": {
-    "series_pattern": "^[A-Za-z]+\\d*-\\d+(?:-\\d+)?-SS$"
   },
   "input_register": {
     "path": "config/nergui_undur_register.csv"
@@ -34,15 +29,7 @@
   },
   "boundary": {
     "input_no": 1,
-    "source_epsg": 32649,
-    "buffers_m": [
-      500,
-      1000,
-      5000,
-      10000,
-      20000,
-      25000
-    ]
+    "source_epsg": 32649
   },
   "evidence_groups": [
     {
@@ -76,70 +63,6 @@
       "count": 11
     }
   ],
-  "master_gpkg_layers": [
-    {
-      "name": "license_boundary",
-      "geometry": "MultiPolygon"
-    },
-    {
-      "name": "geology_units_polygon",
-      "geometry": "MultiPolygon"
-    },
-    {
-      "name": "faults_structures_line",
-      "geometry": "LineString"
-    },
-    {
-      "name": "intrusive_contacts_line",
-      "geometry": "LineString"
-    },
-    {
-      "name": "mineral_occurrences_point",
-      "geometry": "Point"
-    },
-    {
-      "name": "stream_sediment_anomaly_polygon",
-      "geometry": "MultiPolygon"
-    },
-    {
-      "name": "heavy_mineral_anomaly_polygon",
-      "geometry": "MultiPolygon"
-    },
-    {
-      "name": "lineament_interpretation_line",
-      "geometry": "LineString"
-    },
-    {
-      "name": "preliminary_prospect_polygon",
-      "geometry": "MultiPolygon"
-    },
-    {
-      "name": "target_polygon",
-      "geometry": "MultiPolygon"
-    },
-    {
-      "name": "field_observation_point",
-      "geometry": "Point"
-    },
-    {
-      "name": "sample_point",
-      "geometry": "Point"
-    },
-    {
-      "name": "pXRF_reading_table",
-      "geometry": "None"
-    }
-  ],
-  "confidence_levels": [
-    "High",
-    "Medium",
-    "Low",
-    "Needs verification"
-  ],
-  "versioning": {
-    "default_version": 1,
-    "draft_suffix": "_DRAFT"
-  },
   "phase05_survey": {
     "block_pattern": "^N(\\d+)$",
     "expected_block_count": 23,
@@ -186,11 +109,5 @@
         200.0
       ]
     }
-  },
-  "known_gaps": [
-    "Magnetic campaign projects drape licence imagery, geology and terrain (Phase 02/03 products) that this delivery does not carry; those context layers resolve only from the working archive. All magnetic layers are present.",
-    "Default terrain: GEDTM30 v1.1 modelled ground and Copernicus GLO-30 DSM are registered separately in EGM2008. PALSAR is retired; dependent historical models require regenerated terrain alignment.",
-    "GEDTM30 v1.2 is archived for calibration review; its GeoTIFF scale conflicts with current provider documentation.",
-    "ALOS AW3D30 v3.2 EGM96 is archived pending confirmation of applicable JAXA commercial-use notification. No notification has been sent; no cross-datum averaging is allowed."
-  ]
+  }
 }

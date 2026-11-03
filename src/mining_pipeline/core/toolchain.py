@@ -177,7 +177,7 @@ def capabilities() -> tuple[Capability, ...]:
         ),
         Capability(
             "QField",
-            "Phase 06+ field acquisition",
+            "field acquisition",
             "Core",
             "integrated",
             location="QField/QGIS capture readers and QField package outputs",

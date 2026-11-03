@@ -82,7 +82,13 @@ def test_spatial_contract_requires_features_and_resolved_qgis_sources(project):
     gpkg = root / "result.gpkg"
     qgz = root / "result.qgz"
 
-    vector_io.create_master_gpkg(gpkg, config.master_gpkg_layers, config.target_epsg)
+    vector_io.write_typed_layer(
+        gpkg,
+        "license_boundary",
+        "MultiPolygon",
+        {"feature_id": "str"},
+        crs_wkt=f"EPSG:{config.target_epsg}",
+    )
     layers = [
         qgis_project.QgzLayer(
             "Evidence",

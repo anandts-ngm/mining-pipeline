@@ -20,14 +20,12 @@ reading a verdict can always see which rule made it.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from mining_pipeline.core.datasets.ingestion import IngestFailure
-from mining_pipeline.core.geochemistry.pxrf_readers import CRM_ROLE_LABELS, ControlKind
 from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT
 
 __all__ = [
@@ -36,16 +34,11 @@ __all__ = [
     "PrecisionModel",
     "blank_contamination",
     "certified_value_table",
-    "control_counts",
-    "control_key",
     "crm_assessment",
     "duplicate_rpd",
     "insertion_rate",
-    "journal_certified_values",
-    "laboratory_crm_assessment",
     "read_certified_values",
     "repeat_precision",
-    "routine_mask",
 ]
 
 #: ``"Au 0.499 ppm"`` / ``"Au <1 ppb"`` / ``"Cu 0.776 wt.%"`` inside a semicolon-separated list.
@@ -58,104 +51,6 @@ _CERTIFIED_TERM = re.compile(
 _TOLERANCE_TERM = re.compile(
     r"(?P<element>[A-Z][a-z]?)\s+(?:(?P<low>\d+(?:\.\d+)?)\s*-\s*(?P<high>\d+(?:\.\d+)?)|IND)"
 )
-
-
-def routine_mask(kinds):
-    """Screen declared field records and the existing presumptive-ground unknown category."""
-
-    return kinds.isin((ControlKind.FIELD, ControlKind.UNKNOWN))
-
-
-def control_counts(kinds) -> dict[str, int]:
-    """Count control categories separately from routine field observations."""
-
-    return {
-        str(kind): int(count) for kind, count in kinds[~routine_mask(kinds)].value_counts().items()
-    }
-
-
-def control_key(
-    journal,
-    laboratory_ids: Set[str],
-    *,
-    crm_codes: Mapping[str, str],
-    duplicate_ids: Set[str],
-):
-    """Keep journal control roles authoritative while filling material identity independently.
-
-    A generic CRM role identifies a control, not a certified material. The keyed team record
-    may supply that missing identity; differing explicit declarations remain visible without
-    replacing the journal's role or material code.
-    """
-
-    import pandas as pd
-
-    def material_code(value):
-        if pd.isna(value):
-            return None
-        text = str(value)
-        folded = text.strip().casefold()
-        return (
-            None
-            if folded in CRM_ROLE_LABELS or folded in {"", "nan", "none", "<na>", "nat"}
-            else text
-        )
-
-    def team_record(sample_id):
-        if sample_id in crm_codes:
-            return ControlKind.CRM, material_code(crm_codes[sample_id])
-        if sample_id in duplicate_ids:
-            return ControlKind.FIELD_DUPLICATE, "dub"
-        return None
-
-    rows = []
-    for entry in journal[~routine_mask(journal["control_kind"])].itertuples():
-        code = material_code(entry.qa_qc) if entry.control_kind == "crm" else str(entry.qa_qc)
-        row = {
-            "sample_id": entry.sample_id,
-            "kind": entry.control_kind,
-            "code": code,
-            "typing_source": "journal",
-            "code_source": "journal" if code is not None else None,
-            "code_conflict": None,
-        }
-        team = team_record(entry.sample_id)
-        if team is not None:
-            team_kind, team_code = team
-            if entry.control_kind == team_kind and code is None:
-                row["code"] = team_code
-                row["code_source"] = "team_qaqc_workbook" if team_code is not None else None
-            elif entry.control_kind != team_kind or (
-                entry.control_kind == ControlKind.CRM
-                and team_code is not None
-                and str(code).strip().casefold() != team_code.strip().casefold()
-            ):
-                row["code_conflict"] = (
-                    f"Journal declaration retained: role={entry.control_kind}, code={code!r}; "
-                    f"team_qaqc_workbook declares role={team_kind}, code={team_code!r}."
-                )
-        rows.append(row)
-    typed = {row["sample_id"] for row in rows}
-    routine_ids = set(journal.loc[routine_mask(journal["control_kind"]), "sample_id"])
-    for sample_id in sorted((laboratory_ids | routine_ids) - typed):
-        team = team_record(sample_id)
-        if team is None:
-            continue
-        kind, code = team
-        rows.append(
-            {
-                "sample_id": sample_id,
-                "kind": kind,
-                "code": code,
-                "typing_source": "team_qaqc_workbook",
-                "code_source": "team_qaqc_workbook" if code is not None else None,
-                "code_conflict": None,
-            }
-        )
-    return pd.DataFrame(
-        rows,
-        columns=["sample_id", "kind", "code", "typing_source", "code_source", "code_conflict"],
-    )
 
 
 @dataclass(frozen=True)
@@ -654,116 +549,3 @@ class CertifiedValueSource:
         if self.gap:
             return [self.gap]
         return [f"configured input failed: {failure.note()}" for failure in self.ingest_failures]
-
-
-def journal_certified_values(
-    path: str | Path | None, *, sheet: str = "03_QAQC_Эталон"
-) -> CertifiedValueSource:
-    """Read a sampling journal's certified values without letting their absence stop a phase.
-
-    A compiled CSV journal, or a workbook without the certified-value sheet, states no
-    certificate: that is a gap to report. A sheet that exists but cannot be read is an ingest
-    failure, recorded like any other configured input that failed.
-    """
-
-    import pandas as pd
-
-    if path is None:
-        return CertifiedValueSource(
-            gap="no sampling journal is configured, so no certified CRM value is available"
-        )
-    path = Path(path)
-    if path.suffix.casefold() not in {".xls", ".xlsm", ".xlsx"}:
-        return CertifiedValueSource(
-            gap="certified CRM values were not supplied in the compiled CSV journal"
-        )
-    try:
-        if sheet not in pd.ExcelFile(path).sheet_names:
-            return CertifiedValueSource(
-                gap=f"the sampling journal has no {sheet!r} certified-value sheet; laboratory "
-                "CRM verdicts cannot be computed"
-            )
-        values = read_certified_values(path, sheet=sheet)
-    except Exception as exc:  # noqa: BLE001 - a configured input that fails is recorded
-        return CertifiedValueSource(
-            failure=IngestFailure.from_exception(
-                path, input_kind="certified_values", stage="parse", error=exc
-            )
-        )
-    if not values:
-        return CertifiedValueSource(
-            gap="the certified-value sheet declares no certified element; laboratory CRM "
-            "verdicts cannot be computed"
-        )
-    return CertifiedValueSource(values=values)
-
-
-def resolve_crm_code(code, certified_codes) -> object:
-    """A journal's shorthand code resolved to the one certified code that ends with it.
-
-    Journals write ``24d`` where the certificate says ``Oreas 24d``. The code is left as written
-    when it already names a certified code, and when no certified code, or more than one, ends
-    with it - a guess between two standards is not a resolution.
-    """
-
-    folded = str(code).casefold()
-    if any(folded == known.casefold() for known in certified_codes):
-        return code
-    matches = [known for known in certified_codes if known.casefold().endswith(f" {folded}")]
-    return matches[0] if len(matches) == 1 else code
-
-
-def laboratory_crm_assessment(controls, results, certified: tuple[CertifiedValue, ...]):
-    """CRM recovery at laboratory grade: declared standards, measured by the laboratory.
-
-    ``controls`` has one row per CRM insertion with ``sample_id`` and the declared ``code``
-    (other columns are carried into the assessment); ``results`` is a tidy laboratory table.
-    Returns ``None`` when there is nothing to judge: no certified value, no declared standard,
-    or no declared standard the laboratory measured.
-    """
-
-    from mining_pipeline.core.geochemistry import sample_ids
-
-    if not certified or controls.empty:
-        return None
-    tidy = results[results["element"].notna()].copy()
-    tidy["sample_id"] = tidy["sample_id"].map(lambda value: sample_ids.normalise(str(value)))
-    measured = controls.merge(tidy, on="sample_id")
-    if measured.empty:
-        return None
-    codes = sorted({item.code for item in certified})
-    measured["code"] = measured["code"].map(lambda code: resolve_crm_code(code, codes))
-    return crm_assessment(measured, certified)
-
-
-def crm_decision(assessment):
-    """The QA/QC decision for laboratory CRM verdicts.
-
-    Any FAIL fails. Anything short of an all-PASS table - warnings, unassessable readings,
-    standards measured for an uncertified element, or no assessment at all - awaits a person,
-    because an adverse laboratory verdict is never passable by computation.
-    """
-
-    from mining_pipeline.core.qaqc import Decision
-
-    if assessment is None or not len(assessment):
-        return Decision.PENDING
-    verdicts = assessment["verdict"]
-    if verdicts.eq("FAIL").any():
-        return Decision.FAIL
-    return Decision.PASS if verdicts.eq("PASS").all() else Decision.PENDING
-
-
-def crm_note(
-    assessment, failures=(), *, absent: str = "no laboratory-measured standard resolved."
-) -> str:
-    """Per-insertion CRM verdicts, preceded by any certified-value source that failed to read."""
-
-    parts = [f"DATA GAP: {failure.note()}" for failure in failures]
-    if assessment is not None and len(assessment):
-        parts.append(
-            ", ".join(f"{row.code}/{row.element}: {row.verdict}" for row in assessment.itertuples())
-        )
-    else:
-        parts.append(absent)
-    return "; ".join(parts)

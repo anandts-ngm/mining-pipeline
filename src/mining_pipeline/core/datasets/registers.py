@@ -46,18 +46,6 @@ INVENTORY_COLUMNS: list[str] = [
     "manifest_status",
 ]
 
-CONFIDENCE_COLUMNS: list[str] = [
-    "no",
-    "evidence_group",
-    "filename",
-    "primary_phase",
-    "data_confidence",  # High / Medium / Low / Needs verification
-    "evidence_role",  # support / decision
-    "limitation_note",
-    "reviewer",
-    "date",
-]
-
 
 def _autosize(ws, widths: Sequence[int]) -> None:
     for idx, w in enumerate(widths, start=1):
@@ -166,17 +154,6 @@ def read_inventory_xlsx(path: Path) -> list[dict[str, str]]:
         ]
     finally:
         workbook.close()
-
-
-def write_confidence_ranking_xlsx(rows: Iterable[dict[str, object]], path: Path) -> Path:
-    """Write the data confidence ranking."""
-    return write_table_xlsx(
-        rows,
-        CONFIDENCE_COLUMNS,
-        path,
-        sheet_title="Data Confidence",
-        widths=[5, 28, 44, 8, 18, 12, 40, 16, 12],
-    )
 
 
 def write_integrity_log_xlsx(records: Sequence[ChecksumRecord], path: Path) -> Path:

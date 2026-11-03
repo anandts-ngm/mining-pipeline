@@ -1,4 +1,24 @@
+import json
+
+import pytest
+
 from mining_pipeline.products import pdf_map
+
+
+def test_scientific_figure_bundle_rejects_unverified_parent_escape(tmp_path):
+    path = tmp_path / "Example_Scientific_Figures.json"
+    path.write_text(
+        json.dumps(
+            {
+                "format": "scientific-figures/1",
+                "qualifications": [],
+                "pages": [{"content": "", "images": {"Image": "../outside.png"}}],
+            }
+        ),
+        encoding="utf8",
+    )
+    with pytest.raises(ValueError, match="portable"):
+        pdf_map.figure_bundle_dependencies(path)
 
 
 def test_map_furniture_labels_remain_visible_after_white_scale_segment():

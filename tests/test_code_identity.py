@@ -231,7 +231,7 @@ def test_pipeline_dependency_closure_does_not_expand_phase_registry_strings() ->
     modules = {record.module for record in records}
 
     assert "mining_pipeline.phases.phase00_archive" in modules
-    assert "mining_pipeline.phases.phase01_data_audit" not in modules
+    assert "mining_pipeline.phases.phase05_drone_lidar" not in modules
 
 
 def test_numerical_dependencies_exclude_presentation_but_include_solvers():

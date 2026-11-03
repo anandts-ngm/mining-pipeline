@@ -23,11 +23,6 @@ def version_tag(version: int) -> str:
     return f"v{version:02d}"
 
 
-def epsg_tag(epsg: int) -> str:
-    """``32647 -> 'EPSG32647'`` (no colon, filename-safe)."""
-    return f"EPSG{epsg}"
-
-
 def _clean(part: str) -> str:
     return part.strip().strip("_")
 
@@ -78,17 +73,3 @@ def register_name(
     if draft:
         stem += DRAFT_SUFFIX
     return f"{stem}.{ext.lstrip('.')}"
-
-
-def buffer_param(buffers_m: list[int]) -> str:
-    """Format a buffer-distance list as a filename token.
-
-    ``[500, 1000, 5000, 10000, 20000] -> 'Buffer_500m_1km_5km_10km_20km'``
-    """
-    tokens: list[str] = []
-    for m in buffers_m:
-        if m % 1000 == 0:
-            tokens.append(f"{m // 1000}km")
-        else:
-            tokens.append(f"{m}m")
-    return "Buffer_" + "_".join(tokens)

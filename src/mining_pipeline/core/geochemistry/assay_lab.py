@@ -136,65 +136,6 @@ def read_certificates_under(*roots: str | Path | None) -> CertificateHarvest:
     )
 
 
-@dataclass(frozen=True)
-class SurveyCertificates:
-    """The laboratory jobs that cover one survey, split the way the geochemistry phases use them.
-
-    ``matched`` pairs each parsed certificate carrying at least one survey sample with how many
-    it carries; ``foreign`` holds the parsed jobs of other campaigns filed beside them. Matched
-    jobs mostly made of survey samples are ``primaries``; a job that revisits a few survey
-    samples inside another campaign's batch is a ``repeat`` - QA/QC evidence, never database
-    rows (see :func:`split_primary_and_repeat_jobs`).
-    """
-
-    harvest: CertificateHarvest
-    matched: tuple[tuple[SgsCertificate, int], ...]
-    foreign: tuple[SgsCertificate, ...]
-    primaries: tuple[SgsCertificate, ...]
-    repeats: tuple[SgsCertificate, ...]
-
-    def require_parsed(self) -> None:
-        """Refuse a configured laboratory source of which no candidate could be read."""
-
-        if self.harvest.candidates and not self.harvest.certificates:
-            raise AssayLabError(
-                f"none of {len(self.harvest.candidates)} configured SGS certificate candidate(s) "
-                "could be parsed: "
-                + "; ".join(failure.note() for failure in self.harvest.ingest_failures[:6])
-            )
-
-    def combined(self) -> SgsCertificate | None:
-        """The primary jobs merged into one assay table, or ``None`` when none cover the survey."""
-
-        return combine_certificates(self.primaries) if self.primaries else None
-
-
-def survey_certificates(roots, survey_ids) -> SurveyCertificates:
-    """Read the certificates under ``roots`` and select those carrying ``survey_ids``."""
-
-    from mining_pipeline.core.geochemistry import sample_ids
-
-    harvest = read_certificates_under(*roots)
-    survey = set(survey_ids)
-    matched: list[tuple[SgsCertificate, int]] = []
-    foreign: list[SgsCertificate] = []
-    for certificate in harvest.certificates:
-        count = sum(1 for value in certificate.sample_ids if sample_ids.normalise(value) in survey)
-        if count:
-            matched.append((certificate, count))
-        else:
-            foreign.append(certificate)
-    matched.sort(key=lambda item: item[0].source.name.casefold())
-    primaries, repeats = split_primary_and_repeat_jobs(matched)
-    return SurveyCertificates(
-        harvest=harvest,
-        matched=tuple(matched),
-        foreign=tuple(foreign),
-        primaries=tuple(primaries),
-        repeats=tuple(repeats),
-    )
-
-
 def read_sgs_certificate(path: str | Path, *, cache_root: Path | None = None) -> SgsCertificate:
     from mining_pipeline.core.geochemistry.normalization import (
         assay_scientific_contract,
@@ -424,21 +365,3 @@ def reconcile_certificate_copies(
             if path != chosen
         )
     return candidates, superseded
-
-
-def split_primary_and_repeat_jobs(certificates_with_overlap):
-    """Separate a survey's own laboratory jobs from jobs that merely revisit a few samples.
-
-    ``certificates_with_overlap`` pairs each certificate with the count of its samples that
-    belong to the survey. A job mostly made of survey samples is a primary batch; a job where
-    the survey appears only incidentally (a handful of soils re-run inside a rock-chip batch)
-    is an inter-batch laboratory repeat. Merging the two would force one analytical contract
-    over methods the lab never claimed were the same - the repeats are QA/QC evidence, not
-    database rows.
-    """
-
-    primaries, repeats = [], []
-    for certificate, overlap in certificates_with_overlap:
-        total = len(certificate.sample_ids)
-        (primaries if total and overlap / total >= 0.5 else repeats).append(certificate)
-    return primaries, repeats

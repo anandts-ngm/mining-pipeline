@@ -9,7 +9,6 @@ import numpy as np
 import pandas as pd
 import pytest
 import rasterio
-from pypdf import PdfReader
 from rasterio.transform import from_origin
 from shapely.geometry import Point, box
 
@@ -40,7 +39,6 @@ from mining_pipeline.core.remote_sensing.spectral_contract import (
     bind_spectral_processing,
 )
 from mining_pipeline.products.qgis_project import categorized_qml
-from mining_pipeline.products.scientific_report import write_run_report
 from tests.helpers.rasters import write_raster
 
 
@@ -140,16 +138,7 @@ def test_stratigraphy_requires_a_real_source_and_does_not_invent_thickness(tmp_p
         ],
     }
     context = stratigraphic_context(spec, resolve=Path, fingerprint=lambda *a: None)
-    report = write_run_report(
-        tmp_path / "report.pdf",
-        project_name="Geological context",
-        run_id="stratigraphy",
-        epsg=32646,
-        phases=[],
-        artifacts=[],
-        facts=[{"stratigraphy": context}],
-    )
-    text = " ".join(page.extract_text() for page in PdfReader(report).pages)
+    text = json.dumps(context)
     assert "Devonian" in text
     assert "not measured thickness" in text
     assert "ages are not assigned to ASTER domains" in text

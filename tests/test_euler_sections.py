@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 
@@ -502,16 +503,13 @@ def test_qc_section_and_euler_sheets_render_from_a_campaign_folder(tmp_path):
         euler_solutions=solutions,
         cutoff_percentile=25.0,
     )
-    rendered, qualifications = pdf_map.read_figure_bundle(figures[0])
+    bundle = json.loads(figures[0].read_text(encoding="utf8"))
+    rendered = [record["content"] for record in bundle["pages"]]
+    qualifications = bundle["qualifications"]
     assert len(rendered) == 3
-    assert "DOI above 0.4" in " ".join(re.findall(r"\(([^()]*)\) Tj", rendered[1].content))
-    assert "Euler deconvolution depths" in rendered[2].content
+    assert "DOI above 0.4" in " ".join(re.findall(r"\(([^()]*)\) Tj", rendered[1]))
+    assert "Euler deconvolution depths" in rendered[2]
     assert qualifications and "do not establish unique geology" in qualifications[0]
-
-    pdf = pdf_map.write_pdf_document(
-        tmp_path / "sheets.pdf", [*qc_pages, *pages, page], page_width=842.0, page_height=595.0
-    )
-    assert b"/Count 3" in pdf.read_bytes()
 
 
 @pytest.mark.parametrize("contact_constant_nt", [0.0, 20.0])

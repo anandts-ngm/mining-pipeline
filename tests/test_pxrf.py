@@ -270,47 +270,6 @@ def test_native_scale_element_table_is_retained_without_inventing_ppm(tmp_path):
     assert copper["reported_unit"].unique().tolist() == ["unverified native scale"]
 
 
-def test_classified_aggregate_without_acquisition_identity_cannot_overwrite_raw_readings(tmp_path):
-    raw = write_vanta_export(
-        tmp_path / "raw.xlsx",
-        cu=[100.0, 0.0],
-        cu_error=[2.0, 1.0],
-        extra={
-            "info": ["AR26-001", "AR26-002"],
-            "Zn Concentration": [20.0, 21.0],
-            "Zn Error1s": [1.0, 1.0],
-            "Fe Concentration": [30.0, 31.0],
-            "Fe Error1s": [1.0, 1.0],
-            "Mn Concentration": [40.0, 41.0],
-            "Mn Error1s": [1.0, 1.0],
-            "As Concentration": [50.0, 51.0],
-            "As Error1s": [1.0, 1.0],
-        },
-    )
-    classified = tmp_path / "classified.xlsx"
-    pd.DataFrame(
-        {
-            "Sample_ID": ["AR26-001", "AR26-002"],
-            "QA_Type": ["Primary", "Blank"],
-            "Cu_ppm": [100.0, 0.0],
-            "Zn_ppm": [20.0, 21.0],
-            "Fe_ppm": [30.0, 31.0],
-            "Mn_ppm": [40.0, 41.0],
-            "As_ppm": [50.0, 51.0],
-        }
-    ).to_excel(classified, index=False)
-
-    combined = pxrf.combine_exports([pxrf.read_pxrf(raw), pxrf.read_pxrf(classified)])
-
-    assert len(combined.readings) == 4
-    classified_rows = combined.readings[combined.readings.source.eq("classified.xlsx")]
-    assert classified_rows["control_kind"].tolist() == ["field", "blank"]
-    assert (
-        combined.readings[combined.readings.source.eq("raw.xlsx")].control_kind.eq("unknown").all()
-    )
-    assert combined.results["error_1s_ppm"].notna().any()
-
-
 def test_declared_controls_are_excluded_from_the_background(tmp_path):
     """A check standard must not set the background nor count as an anomaly.
 
@@ -371,41 +330,6 @@ def test_reading_keys_are_namespaced_so_two_exports_cannot_collide(tmp_path):
     second = pxrf.read_pxrf(write_vanta_export(tmp_path / "day2.xlsx", cu=[20], cu_error=[1]))
     keys = set(first.readings["reading_key"]) | set(second.readings["reading_key"])
     assert len(keys) == 2, "two exports numbered from 1 must not share a join key"
-
-
-def test_reading_identity_survives_copy_and_rename_without_double_counting(tmp_path):
-    import shutil
-
-    source = write_vanta_export(tmp_path / "source.xlsx", cu=[10, 20], cu_error=[1, 1])
-    copy = tmp_path / "another_mount" / "renamed.xlsx"
-    copy.parent.mkdir()
-    shutil.copy2(source, copy)
-    first, second = (pxrf.read_pxrf(path) for path in (source, copy))
-    assert first.readings.reading_key.tolist() == second.readings.reading_key.tolist()
-    combined = pxrf.combine_exports([first, second])
-    assert len(combined.readings) == 2
-    assert combined.results.query("element == 'Cu'").concentration_ppm.tolist() == [10, 20]
-
-
-def test_same_named_workbooks_without_full_acquisition_keys_preserve_equal_spectra(tmp_path):
-    folders = [tmp_path / name for name in ("daily", "archive")]
-    for folder in folders:
-        folder.mkdir()
-    paths = [folder / "readings.xlsx" for folder in folders]
-    for path, copper in zip(paths, ([10, 20], [10, 30]), strict=True):
-        write_vanta_export(path, cu=copper, cu_error=[1, 1])
-        frame = pd.read_excel(path)
-        for element, value in (("Zn", 40), ("Fe", 50), ("Mn", 60), ("As", 70)):
-            frame[f"{element} Concentration"] = value
-            frame[f"{element} Error1s"] = 1
-        frame.to_excel(path, index=False)
-    first, second = (pxrf.read_pxrf(path) for path in paths)
-    assert set(first.readings.reading_key).isdisjoint(second.readings.reading_key)
-    combined = pxrf.combine_exports([first, second])
-    assert len(combined.readings) == 4
-    assert combined.readings.reading_key.is_unique
-    assert set(combined.readings.source_path) == {str(path.resolve()) for path in paths}
-    assert sorted(combined.results.query("element == 'Cu'").concentration_ppm) == [10, 10, 20, 30]
 
 
 def test_projected_coordinates_are_preferred_over_the_instrument_fix(tmp_path):

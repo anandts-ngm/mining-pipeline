@@ -18,6 +18,7 @@ from mining_pipeline.core.datasets.run_artifacts import (
     sha256_file,
 )
 from mining_pipeline.core.datasets.run_records import (
+    RECORDED_PHASE_IDS,
     RunStorageError,
     SourcePhaseBinding,
     _validate_phase_id,
@@ -33,7 +34,6 @@ from mining_pipeline.core.execution_policy import (
     validate_execution_policy_binding,
 )
 from mining_pipeline.engine.input_snapshot import InputHashCache, InputSnapshot
-from mining_pipeline.engine.phase_registry import PHASE_ORDER
 from mining_pipeline.engine.storage.run_storage import (
     POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS,
     RUN_LAYOUT_VERSION,
@@ -475,9 +475,9 @@ def load_run_manifest(
     except ValueError as exc:
         raise RunStorageError("run manifest timestamps are invalid") from exc
     selected = manifest.selected_phases
-    if any(item not in PHASE_ORDER for item in selected):
+    if any(item not in RECORDED_PHASE_IDS for item in selected):
         raise RunStorageError("run manifest contains an unknown phase")
-    if not selected or selected != sorted(set(selected), key=PHASE_ORDER.index):
+    if not selected or selected != sorted(set(selected), key=RECORDED_PHASE_IDS.index):
         raise RunStorageError("run manifest selection must be unique and in workflow order")
     if [item.phase_id for item in manifest.phases] != selected[: len(manifest.phases)]:
         raise RunStorageError("run manifest phases are not an ordered prefix of its selection")

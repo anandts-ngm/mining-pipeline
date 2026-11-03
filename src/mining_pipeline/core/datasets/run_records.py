@@ -10,6 +10,11 @@ from mining_pipeline.core.datasets.sealed_records import Sha256, StrictRecord
 
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
+#: Every phase id a sealed run may record, in workflow order. It includes the ids of phases that
+#: have since been removed from the registry (01, 03, 04, 08, 10 and 99), so the runs that
+#: recorded them stay readable.
+RECORDED_PHASE_IDS: tuple[str, ...] = (*(f"{value:02d}" for value in range(12)), "99")
+
 
 class RunStorageError(RuntimeError):
     """Raised when run-local storage cannot be used without ambiguity or mutation."""
@@ -53,5 +58,5 @@ def validate_run_id(value: str) -> str:
 
 
 def _validate_phase_id(value: str) -> None:
-    if re.fullmatch(r"(0[0-9]|1[01]|99)", value) is None:
+    if value not in RECORDED_PHASE_IDS:
         raise RunStorageError(f"invalid phase ID: {value}")

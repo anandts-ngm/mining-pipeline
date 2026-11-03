@@ -45,25 +45,6 @@ def test_population_statistics_record_unknown_limits_and_use_known_limits():
     assert result.unknown_detection_limits == 2
 
 
-def test_substitution_is_per_reading_and_names_its_convention():
-    values = pd.Series([np.nan, 120.0, np.nan])
-    limits = pd.Series([9.0, 15.0, 12.0])
-
-    half = geochem.substitute_censored(
-        values, limits, convention=geochem.CensorConvention.HALF_DETECTION_LIMIT
-    )
-    assert half.tolist() == [4.5, 120.0, 6.0]
-    full = geochem.substitute_censored(
-        values, limits, convention=geochem.CensorConvention.DETECTION_LIMIT
-    )
-    assert full.tolist() == [9.0, 120.0, 12.0]
-    zero = geochem.substitute_censored(values, limits, convention=geochem.CensorConvention.ZERO)
-    assert zero.tolist() == [0.0, 120.0, 0.0]
-
-    with pytest.raises(ValueError, match="same length"):
-        geochem.substitute_censored(values, limits[:2], convention=geochem.CensorConvention.ZERO)
-
-
 def _tidy(element: str, detected: list[float], censored: int = 0) -> pd.DataFrame:
     rows: list[dict[str, object]] = [
         {"element": element, "value_ppm": v, "censored": False} for v in detected
@@ -106,31 +87,6 @@ def test_flag_anomalies_writes_null_not_false_where_no_threshold_exists():
     assert flagged["Cu_anomalous"].tolist() == [False, True]
     # "Not screened" must not read as "not anomalous".
     assert flagged["Ag_anomalous"].isna().all()
-
-
-def test_deposit_index_requires_the_whole_suite():
-    rng = np.random.default_rng(5)
-    wide = pd.DataFrame(
-        {
-            "Cu_ppm": 10 ** rng.normal(2, 0.3, 50),
-            "Mo_ppm": 10 ** rng.normal(1, 0.3, 50),
-        }
-    )
-    index = geochem.deposit_index(wide, ("Cu", "Mo"))
-    assert index is not None and len(index) == 50
-
-    # An absent element makes the index a different quantity wearing the same name.
-    assert geochem.deposit_index(wide, ("Cu", "Mo", "S")) is None
-    # So does one with no spread.
-    wide["S_ppm"] = 100.0
-    assert geochem.deposit_index(wide, ("Cu", "Mo", "S")) is None
-
-    # A row missing one pathfinder carries NaN, not a mean of what happened to be present.
-    wide2 = wide[["Cu_ppm", "Mo_ppm"]].copy()
-    wide2.loc[0, "Mo_ppm"] = np.nan
-    partial = geochem.deposit_index(wide2, ("Cu", "Mo"))
-    assert partial is not None
-    assert np.isnan(partial.iloc[0]) and not np.isnan(partial.iloc[1])
 
 
 def test_a_median_ratio_conversion_ignores_a_few_far_readings_and_keeps_their_scatter():

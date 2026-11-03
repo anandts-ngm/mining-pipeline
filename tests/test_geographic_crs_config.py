@@ -7,7 +7,6 @@ from pathlib import Path
 
 import geopandas as gpd
 import pytest
-from openpyxl import Workbook
 from pydantic import ValidationError
 from shapely.geometry import box
 
@@ -42,56 +41,6 @@ def test_nergui_declares_separate_geographic_and_boundary_sources(area: str) -> 
     config = load_config(Path(f"config/areas/{area}.json"))
     assert config.crs.source_geographic_epsg == 4326
     assert config.boundary.source_epsg == 32649
-
-
-def _point_workbook(path: Path, x: float, y: float) -> None:
-    workbook = Workbook()
-    sheet = workbook.active
-    assert sheet is not None
-    sheet.append(["x", "y", "sample_id"])
-    sheet.append([x, y, "observed-point"])
-    workbook.save(path)
-    workbook.close()
-
-
-def test_nergui_degree_table_reprojects_to_utm_central_meridian(tmp_path: Path) -> None:
-    config = load_config(Path("config/areas/nergui_undur.json"))
-    path = tmp_path / "geographic.xlsx"
-    _point_workbook(path, 111.0, 49.0)
-    result = vector_io.xlsx_points_with_provenance(
-        path,
-        source_epsg=config.crs.source_geographic_epsg,
-        target_epsg=config.target_epsg,
-        projected_epsg=config.target_epsg,
-    )
-
-    assert result is not None
-    assert result.coordinate_mode == "geographic"
-    assert result.source_epsg == 4326
-    assert result.gdf.crs.to_epsg() == 32649
-    assert result.reprojection_applied
-    # UTM zone 49N's central meridian maps to the false easting independently of latitude.
-    assert result.gdf.geometry.iloc[0].x == pytest.approx(500000.0, abs=1e-6)
-    assert 5_420_000 < result.gdf.geometry.iloc[0].y < 5_430_000
-
-
-def test_nergui_projected_table_preserves_metres_and_source_identity(tmp_path: Path) -> None:
-    config = load_config(Path("config/areas/nergui_undur.json"))
-    path = tmp_path / "projected.xlsx"
-    _point_workbook(path, 685524.0, 5452380.7)
-    result = vector_io.xlsx_points_with_provenance(
-        path,
-        source_epsg=config.crs.source_geographic_epsg,
-        target_epsg=config.target_epsg,
-        projected_epsg=config.target_epsg,
-    )
-
-    assert result is not None
-    assert result.coordinate_mode == "projected"
-    assert result.source_epsg == 32649
-    assert not result.reprojection_applied
-    assert result.gdf.geometry.iloc[0].x == 685524.0
-    assert result.gdf.geometry.iloc[0].y == 5452380.7
 
 
 def test_nergui_declared_boundary_crs_is_preserved(tmp_path: Path) -> None:

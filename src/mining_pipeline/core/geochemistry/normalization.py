@@ -166,29 +166,6 @@ def scientific_declaration(data: NormalizedData) -> ScientificDeclaration:
         locators = _locators(
             data, [("results", ("source_sheet", "source_record", "analyte_column"))]
         )
-    elif data.family == "geochemistry_sampling":
-        quantities = [
-            QuantityDeclaration(name=name, table="samples", field=field, unit=unit)
-            for name, field, unit in (
-                ("sample_length", "length_m", "m"),
-                ("interval_from", "from_m", "m"),
-                ("interval_to", "to_m", "m"),
-                ("channel_width", "channel_width_cm", "cm"),
-                ("sample_weight", "weight_kg", "kg"),
-                ("elevation", "elevation", None),
-            )
-            if field in data.tables["samples"]
-        ]
-        spatial = SpatialDeclaration(support_kind="point")
-        quality = QualityDeclaration(
-            validity_fields=("samples.control_kind", "samples.qa_qc", "samples.validation_status"),
-            limitations=(
-                "Collection mode and original QA/QC labels are observations, not evidence of human approval or universal geological eligibility.",
-                "Dimensions retain the units explicitly named by their source fields; easting/northing and RL do not by themselves declare CRS, elevation units or vertical datum.",
-                "Sampling support volume, positional uncertainty, independent QA/QC and any geological interpretation require separate declarations.",
-            ),
-        )
-        locators = _locators(data, [("samples", ("source_sheet", "source_record"))])
     else:
         raise ValueError(f"unsupported geochemistry scientific declaration: {data.family}")
     return ScientificDeclaration(
@@ -214,10 +191,6 @@ def pxrf_scientific_contract(data: NormalizedData) -> ScientificDatasetContract:
 
 def assay_scientific_contract(data: NormalizedData) -> ScientificDatasetContract:
     return _scientific_contract(data, "geochemistry_laboratory")
-
-
-def sampling_scientific_contract(data: NormalizedData) -> ScientificDatasetContract:
-    return _scientific_contract(data, "geochemistry_sampling")
 
 
 def _validate_pxrf(data: NormalizedData) -> None:
@@ -386,44 +359,5 @@ def normalize_assays(source: Path, *, cache_root: Path | None = None) -> Normali
         reader=read,
         validator=_validate_assays,
         code_paths=[Path(__file__), Path(assay_lab.__file__)],
-        cache_root=cache_root,
-    )
-
-
-def normalize_sampling(source: Path, *, cache_root: Path | None = None) -> NormalizedData:
-    from mining_pipeline.core.geochemistry import pxrf_readers as pxrf
-    from mining_pipeline.core.geochemistry import sample_ids
-    from mining_pipeline.core.geochemistry import sampling_readers as rock_sampling
-
-    def validate(data):
-        require_columns(
-            data.tables["samples"],
-            {"sample_id", "sample_id_raw", "control_kind", "source_sheet"},
-            "sampling journal",
-        )
-
-    def read():
-        frame = rock_sampling._read_sampling_journal(source)
-        # Identifiers and descriptive fields in spreadsheets can mix numbers and text.
-        for name in frame:
-            if frame[name].dtype == object:
-                frame[name] = frame[name].map(lambda value: str(value) if pd.notna(value) else None)
-        return {"samples": frame}, {
-            "coordinate_reference": "undeclared; resolved by project configuration",
-            "vertical_reference": "unspecified",
-            "distance_unit": "m",
-        }
-
-    return normalize(
-        source,
-        family="geochemistry_sampling",
-        reader=read,
-        validator=validate,
-        code_paths=[
-            Path(__file__),
-            Path(rock_sampling.__file__),
-            Path(sample_ids.__file__),
-            Path(pxrf.__file__),
-        ],
         cache_root=cache_root,
     )

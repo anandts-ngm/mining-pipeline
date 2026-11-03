@@ -123,28 +123,16 @@ def test_no_phase_imports_another_phase() -> None:
 
 
 def test_phase_modules_stop_growing() -> None:
-    """Per-module line budgets: current size plus slack, ratcheting down as modules are split.
+    """A phase module is orchestration - resolve inputs, call core, call products, declare outputs.
 
-    A phase module is orchestration - resolve inputs, call core, call products, declare outputs.
-    The existing giants are grandfathered at their current size so the budget can land at all;
-    the default for any module not named here is what a phase should cost once core/ and
-    products/ carry the weight.
+    The budget is what a phase should cost once core/ and products/ carry the weight.
     """
 
-    grandfathered = {
-        "phase01_data_audit.py": 1350,
-        # Phase 03's registered-layer ingest helpers are the next candidates to move into core/.
-        "phase03_geology_synthesis.py": 1750,
-        "phase08_orientation_geochem.py": 900,
-        # Phase 09 carries its deliverable products plus a QGIS master and anomaly map; its
-        # data work already lives in core/soil_grid.py.
-        "phase09_soil_grid.py": 950,
-    }
     sizes = {
         path.name: len(path.read_text(encoding="utf-8").splitlines())
         for path in sorted((SRC / "phases").glob("phase*.py"))
     }
-    _hold_budgets(sizes, grandfathered, default=800, margin=100, kind="phase module")
+    _hold_budgets(sizes, {}, default=800, margin=100, kind="phase module")
 
 
 #: Modules outside ``phases/`` over the 1,500-line default, pinned near their size when the
@@ -158,7 +146,7 @@ LARGE_MODULES = {
     "products/drill_package_sections.py": 1600,
     "products/inversion_figures.py": 2200,
     "products/magnetics.py": 1850,
-    "products/qgis_project.py": 2000,
+    "products/qgis_project.py": 1900,
 }
 
 #: Functions and methods over the 300-line default, pinned the same way.

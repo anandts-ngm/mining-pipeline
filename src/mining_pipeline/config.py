@@ -8,13 +8,12 @@ import re
 from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, Literal, Self, cast
+from typing import Any, Literal, Self, cast
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -234,36 +233,6 @@ class PathsConfig(BaseModel):
     #: The drone photogrammetry pipeline's full-resolution visual mosaic (a GeoTIFF), shown with
     #: the adopted terrain. Optional.
     phase05_imagery: Path | None = None
-
-    #: The QField sync archives, and nothing else.
-    phase06_capture_source: Path | None = None
-    #: The pXRF campaign specification (``config/pxrf/*.json``) Phase 06 screens through the
-    #: campaign processor, and the root its relative source paths resolve against. Without one,
-    #: Phase 06 states pXRF screening as a data gap.
-    phase06_pxrf_campaign: Path | None = None
-    phase06_pxrf_input_root: Path | None = None
-    #: The sampling journal workbook (one file: the project's "all sampling" register).
-    phase07_journal_source: Path | None = None
-    #: The geochemistry tree - lab submissions and SGS certificates live under it.
-    phase07_geochem_source: Path | None = None
-    #: Where sample photographs live; filenames are sample identifiers.
-    phase07_photo_source: Path | None = None
-    #: Additional roots holding rock-chip SGS certificates that were archived outside the
-    #: geochemistry tree (the 2026 campaign filed three of its four rock batches with the
-    #: drone raw data).
-    phase07_lab_sources: tuple[Path, ...] = ()
-    #: The sampling journal workbook Phase 08 reads its soil/stream/pan sheets from.
-    phase08_journal_source: Path | None = None
-    #: The geochemistry tree carrying the laboratory certificates.
-    phase08_geochem_source: Path | None = None
-    #: The processed pXRF workbook paired against the laboratory.
-    phase08_pxrf_source: Path | None = None
-    #: The sampling journal workbook Phase 09 reads the systematic-grid soil series from.
-    phase09_journal_source: Path | None = None
-    #: Where the systematic-grid SGS certificates and the team QA/QC workbook were archived.
-    phase09_lab_source: Path | None = None
-    #: The geochemistry tree carrying the soil submission, dispatch and comparison workbooks.
-    phase09_geochem_source: Path | None = None
     #: Acquired MagArrow inputs and/or delivered processed geophysics consumed by the magnetics and
     #: IP operations; one folder, or a list when the campaign is delivered in several.
     phase11_magnetic_source: Path | list[Path] | None = None
@@ -294,7 +263,6 @@ class BoundaryConfig(BaseModel):
     #: Native CRS of the registered boundary when it is already projected. ``None`` falls back to
     #: the project's general source-geographic CRS for legacy KMZ/KML boundaries.
     source_epsg: int | None = None
-    buffers_m: list[int] = Field(default_factory=lambda: [500, 1000, 5000, 10000, 20000, 25000])
 
 
 class EvidenceGroup(BaseModel):
@@ -308,42 +276,6 @@ class EvidenceGroup(BaseModel):
     @classmethod
     def _archive_component(cls, value: str) -> str:
         return _portable_component(value)
-
-
-class GpkgLayer(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    name: str
-    geometry: str  # "Point" | "LineString" | "Polygon" | "None"
-
-    @property
-    def is_spatial(self) -> bool:
-        return self.geometry.lower() not in ("none", "")
-
-
-class GeoreferencedMapConfig(BaseModel):
-    """One human-georeferenced map available as deterministic spatial evidence."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    source_id: str = Field(min_length=1)
-    path: Path
-    source_scale: int | None = Field(default=None, gt=0)
-    #: Horizontal positional uncertainty of features read from this map, in metres, as stated by
-    #: whoever assessed it (for example from the georeference RMSE and the source scale). Left
-    #: unset when nobody has assessed it; the pipeline never derives one.
-    positional_uncertainty_m: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    #: The measured ground-control record for this map, written by the
-    #: ``spatial.georeference-record`` operation. Phase 01 reports it only if it binds the exact
-    #: bytes of ``path``.
-    georeference_record: Path | None = None
-
-    @field_validator("source_id")
-    @classmethod
-    def _portable_source_id(cls, value: str) -> str:
-        if re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value) is None:
-            raise ValueError("georeferenced map source ID must be a lowercase portable slug")
-        return value
 
 
 class Phase05SurveyConfig(BaseModel):
@@ -376,30 +308,6 @@ class Phase05SurveyConfig(BaseModel):
     @property
     def block_regex(self) -> re.Pattern[str]:
         return re.compile(self.block_pattern, re.IGNORECASE)
-
-
-class Phase09SoilGridConfig(BaseModel):
-    """How one campaign codes the soil series Phase 09 delineates its grid from.
-
-    Buduunkhad codes its systematic grid ``<area>-NNNS`` and a later orientation batch
-    ``...SS``, and the default keeps that reading. Nergui Undur codes its systematic
-    100 x 100 m grid ``NU26-1-SS``, so under the default its 387 stations look like an
-    orientation batch and Phase 09 reports no grid at all - which is a statement about the
-    naming, not about the ground. The pattern selects Phase 09's dataset only; Phase 08
-    chooses its own, so declaring one here never takes a survey away from the other phase.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    #: Regex matching a systematic-grid sample identifier, anchored at both ends.
-    series_pattern: str = r"^[A-Za-z]+\d*-\d+(?:-\d+)?S$"
-
-
-class VersioningConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    default_version: int = 1
-    draft_suffix: str = "_DRAFT"
 
 
 class IpSurveyConfig(BaseModel):
@@ -464,18 +372,7 @@ class ProjectConfig(BaseModel):
     raw_manifest: RawManifestConfig | None = None
     boundary: BoundaryConfig
     evidence_groups: list[EvidenceGroup]
-    master_gpkg_layers: list[GpkgLayer]
-    confidence_levels: list[str]
-    georeferenced_maps: tuple[GeoreferencedMapConfig, ...] = ()
-    versioning: VersioningConfig = Field(default_factory=VersioningConfig)
     phase05_survey: Phase05SurveyConfig = Field(default_factory=Phase05SurveyConfig)
-    phase09_soil_grid: Phase09SoilGridConfig = Field(default_factory=Phase09SoilGridConfig)
-    #: Gaps the data cannot reveal by themselves - work never done, records never delivered,
-    #: sources held elsewhere. Every export of this area lists them beside the run's own gaps.
-    #: A survey area states its own list; it does not inherit the licence's.
-    known_gaps: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]] = (
-        Field(default_factory=list)
-    )
     survey_area: SurveyArea | None = None
     ip_survey: IpSurveyConfig = Field(default_factory=IpSurveyConfig)
 
@@ -598,75 +495,9 @@ class ProjectConfig(BaseModel):
         return Path(value).expanduser() if value else None
 
     @property
-    def phase06_capture_root(self) -> Path | None:
-        """The QField archive set selected for Phase 06."""
-
-        if self.paths.phase06_capture_source is None:
-            return None
-        return Path(self.paths.phase06_capture_source).expanduser()
-
-    @property
-    def phase07_journal_root(self) -> Path | None:
-        if self.paths.phase07_journal_source is None:
-            return None
-        return Path(self.paths.phase07_journal_source).expanduser()
-
-    @property
-    def phase07_geochem_root(self) -> Path | None:
-        if self.paths.phase07_geochem_source is None:
-            return None
-        return Path(self.paths.phase07_geochem_source).expanduser()
-
-    @property
-    def phase07_photo_root(self) -> Path | None:
-        if self.paths.phase07_photo_source is None:
-            return None
-        return Path(self.paths.phase07_photo_source).expanduser()
-
-    @property
-    def phase07_lab_roots(self) -> tuple[Path, ...]:
-        return tuple(Path(value).expanduser() for value in self.paths.phase07_lab_sources)
-
-    @property
     def phase05_imagery(self) -> Path | None:
         path = self.paths.phase05_imagery
         return self._resolve(path.expanduser()) if path is not None else None
-
-    @property
-    def phase08_journal_root(self) -> Path | None:
-        if self.paths.phase08_journal_source is None:
-            return None
-        return Path(self.paths.phase08_journal_source).expanduser()
-
-    @property
-    def phase08_geochem_root(self) -> Path | None:
-        if self.paths.phase08_geochem_source is None:
-            return None
-        return Path(self.paths.phase08_geochem_source).expanduser()
-
-    @property
-    def phase08_pxrf_root(self) -> Path | None:
-        if self.paths.phase08_pxrf_source is None:
-            return None
-        return Path(self.paths.phase08_pxrf_source).expanduser()
-
-    @property
-    def phase09_journal_root(self) -> Path | None:
-        if self.paths.phase09_journal_source is None:
-            return None
-        return Path(self.paths.phase09_journal_source).expanduser()
-
-    @property
-    def phase09_lab_root(self) -> Path | None:
-        if self.paths.phase09_lab_source is None:
-            return None
-        return Path(self.paths.phase09_lab_source).expanduser()
-
-    @property
-    def phase09_geochem_root(self) -> Path | None:
-        if self.paths.phase09_geochem_source is None:
-            return None
-        return Path(self.paths.phase09_geochem_source).expanduser()
 
     @property
     def phase11_magnetic_roots(self) -> tuple[Path, ...]:
@@ -751,19 +582,6 @@ class ProjectConfig(BaseModel):
         if negative:
             raise ValueError(f"evidence_groups declare a negative count: {sorted(negative)}")
         return v
-
-    @field_validator("georeferenced_maps")
-    @classmethod
-    def _unique_georeferenced_maps(
-        cls, value: tuple[GeoreferencedMapConfig, ...]
-    ) -> tuple[GeoreferencedMapConfig, ...]:
-        source_ids = tuple(item.source_id for item in value)
-        if len(source_ids) != len(set(source_ids)):
-            raise ValueError("georeferenced map source IDs must be unique")
-        paths = tuple(item.path for item in value)
-        if len(paths) != len(set(paths)):
-            raise ValueError("georeferenced map paths must be unique")
-        return value
 
 
 # --------------------------------------------------------------------------- #

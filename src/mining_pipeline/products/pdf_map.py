@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import math
-import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -125,30 +124,6 @@ def figure_bundle_dependencies(path: Path) -> tuple[Path, ...]:
                 raise ValueError("Scientific figure image escapes its bundle")
             outputs.append(resolved)
     return tuple(dict.fromkeys(outputs))
-
-
-def read_figure_bundle(path: Path) -> tuple[tuple[PdfPage, ...], tuple[str, ...]]:
-    """Load presentation assets; numerical results and scientific qualification remain unchanged."""
-    from PIL import Image
-
-    path = Path(path)
-    document = _figure_bundle(path)
-    figure_bundle_dependencies(path)
-    pages = []
-    for record in document["pages"]:
-        images = {}
-        for name, relative in record["images"].items():
-            with Image.open(path.parent / relative) as original:
-                rgba = original.convert("RGBA")
-                alpha = rgba.getchannel("A").tobytes()
-                images[name] = PdfImage(
-                    rgba.width,
-                    rgba.height,
-                    rgba.convert("RGB").tobytes(),
-                    alpha if alpha != b"\xff" * (rgba.width * rgba.height) else None,
-                )
-        pages.append(PdfPage(record["content"], images))
-    return tuple(pages), tuple(document["qualifications"])
 
 
 @dataclass(frozen=True)
@@ -298,107 +273,6 @@ def circle_commands(x: float, y: float, radius: float, *, fill: bool = False) ->
 
 def pdf_text(x: float, y: float, text: str, size: float) -> str:
     return f"BT /F1 {size:g} Tf {x:.2f} {y:.2f} Td ({_escape_text(text)}) Tj ET"
-
-
-def write_pdf_document(
-    path: Path,
-    pages: Sequence[PdfPage],
-    *,
-    page_width: float,
-    page_height: float,
-) -> Path:
-    """Write a multi-page PDF whose pages may embed Flate-compressed RGB images.
-
-    Object layout: 1 catalog, 2 page tree, 3 Helvetica, then per page the page object, its
-    content stream and its image XObjects. Everything is written deterministically so the file
-    hash depends only on the content.
-    """
-
-    if not pages:
-        raise ValueError("a PDF document needs at least one page")
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    objects: list[bytes] = [
-        b"",  # 1 catalog - filled once the page ids are known
-        b"",  # 2 pages
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    ]
-    page_ids: list[int] = []
-    for page in pages:
-        page_id = len(objects) + 1
-        content_id = page_id + 1
-        image_ids: dict[str, int] = {}
-        next_id = content_id + 1
-        for name, image in page.images.items():
-            image_ids[name] = next_id
-            next_id += 2 if image.alpha is not None else 1  # a soft mask follows its image
-        xobjects = "".join(f"/{name} {ident} 0 R " for name, ident in image_ids.items())
-        resources = f"/Resources << /Font << /F1 3 0 R >> /XObject << {xobjects}>> >>"
-        objects.append(
-            (
-                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width:g} {page_height:g}] "
-                f"{resources} /Contents {content_id} 0 R >>"
-            ).encode("ascii")
-        )
-        stream = page.content.encode("latin-1", errors="replace")
-        objects.append(
-            b"<< /Length "
-            + str(len(stream)).encode("ascii")
-            + b" >>\nstream\n"
-            + stream
-            + b"\nendstream"
-        )
-        for name, image in page.images.items():
-            data = zlib.compress(image.rgb, 6)
-            smask = f" /SMask {image_ids[name] + 1} 0 R" if image.alpha is not None else ""
-            objects.append(
-                (
-                    f"<< /Type /XObject /Subtype /Image /Width {image.width} /Height {image.height} "
-                    f"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode{smask} "
-                    f"/Length {len(data)} >>\nstream\n"
-                ).encode("ascii")
-                + data
-                + b"\nendstream"
-            )
-            if image.alpha is not None:
-                mask = zlib.compress(image.alpha, 6)
-                objects.append(
-                    (
-                        f"<< /Type /XObject /Subtype /Image /Width {image.width} "
-                        f"/Height {image.height} /ColorSpace /DeviceGray /BitsPerComponent 8 "
-                        f"/Filter /FlateDecode /Length {len(mask)} >>\nstream\n"
-                    ).encode("ascii")
-                    + mask
-                    + b"\nendstream"
-                )
-        page_ids.append(page_id)
-    objects[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
-    objects[1] = (
-        "<< /Type /Pages /Kids ["
-        + " ".join(f"{ident} 0 R" for ident in page_ids)
-        + f"] /Count {len(page_ids)} >>"
-    ).encode("ascii")
-    chunks = [b"%PDF-1.4\n"]
-    offsets: list[int] = []
-    for index, obj in enumerate(objects, start=1):
-        offsets.append(sum(len(chunk) for chunk in chunks))
-        chunks.extend((f"{index} 0 obj\n".encode("ascii"), obj, b"\nendobj\n"))
-    xref_offset = sum(len(chunk) for chunk in chunks)
-    chunks.extend(
-        (
-            f"xref\n0 {len(objects) + 1}\n".encode("ascii"),
-            b"0000000000 65535 f \n",
-        )
-    )
-    chunks.extend(f"{offset:010d} 00000 n \n".encode("ascii") for offset in offsets)
-    chunks.append(
-        (
-            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
-            f"startxref\n{xref_offset}\n%%EOF\n"
-        ).encode("ascii")
-    )
-    path.write_bytes(b"".join(chunks))
-    return path
 
 
 def _geometry_commands(

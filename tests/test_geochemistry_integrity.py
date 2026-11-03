@@ -1,18 +1,10 @@
 """Unit, qualifier and control identity survive geochemical processing."""
 
-from types import SimpleNamespace
-from typing import Any
-
-import geopandas as gpd
 import pandas as pd
 import pytest
 
 from mining_pipeline.core.geochemistry import assay_lab, pxrf, pxrf_readers, qc_controls
 from mining_pipeline.core.interpretation import fractionation
-from mining_pipeline.core.qaqc import Decision
-from mining_pipeline.phases.phase07_rock_chip_sampling import Phase07RockChipSampling
-from mining_pipeline.phases.phase08_orientation_geochem import Phase08OrientationGeochem
-from mining_pipeline.phases.phase09_soil_grid import Phase09SoilGrid
 
 
 def test_vanta_declared_units_scale_values_errors_and_limits(tmp_path):
@@ -104,40 +96,6 @@ def test_crm_uses_the_certified_asymmetric_window():
     certified = (qc_controls.CertifiedValue("STD", "Cu", 100, None, 97, 102, None),)
     measured = pd.DataFrame({"code": ["STD"], "element": ["Cu"], "value_ppm": [97.1]})
     assert qc_controls.crm_assessment(measured, certified).verdict.tolist() == ["PASS"]
-
-
-@pytest.mark.parametrize("phase_number", [7, 8, 9])
-def test_declared_field_samples_stay_in_ground_observation_layers(tmp_path, phase_number):
-    journal = pd.DataFrame(
-        {
-            "sample_id": ["PRIMARY", "ROUTINE", "UNLABELLED", "STANDARD"],
-            "control_kind": ["field", "field", "unknown", "crm"],
-            "easting": [500000.0, 500001.0, 500002.0, 500003.0],
-            "northing": [5100000.0] * 4,
-            "regolith": [None] * 4,
-            "line_id": [None] * 4,
-            "station_id": ["A", "B", "C", "D"],
-        }
-    )
-    ctx: Any = SimpleNamespace(
-        config=SimpleNamespace(target_epsg=32649),
-        data_name=lambda description, **kwargs: f"{description}.{kwargs['ext']}",
-    )
-    if phase_number == 7:
-        per_sample = journal[["sample_id"]].assign(in_submission=True, has_certificate=True)
-        path = Phase07RockChipSampling()._write_sampling_gpkg(ctx, tmp_path, journal, per_sample)
-        layer = "rockchip_sample_point"
-    elif phase_number == 8:
-        path = Phase08OrientationGeochem()._write_soil_gpkg(ctx, tmp_path, journal, None)
-        layer = "soil_sample_point"
-    else:
-        points = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-            journal, geometry=gpd.points_from_xy(journal.easting, journal.northing), crs=32649
-        )
-        path = Phase09SoilGrid()._write_points_gpkg(ctx, tmp_path, points)
-        layer = "soil_sample_point"
-    assert set(gpd.read_file(path, layer=layer).sample_id) == {"PRIMARY", "ROUTINE", "UNLABELLED"}
-    assert gpd.read_file(path, layer="qaqc_sample_point").sample_id.tolist() == ["STANDARD"]
 
 
 @pytest.mark.parametrize(
@@ -251,23 +209,3 @@ def test_vanta_scales_a_reported_percent_detection_limit(tmp_path):
     assert result.detection_limit_ppm == pytest.approx(1.5)
     assert result.error_1s_ppm == 100.0
     assert result.censored and not result.missing
-
-
-@pytest.mark.parametrize("phase_number", [8, 9])
-@pytest.mark.parametrize("verdict", ["PASS", "WARNING", "FAIL", "UNASSESSABLE", "NOT_CERTIFIED"])
-def test_crm_gate_requires_acceptable_individual_verdicts(phase_number, verdict):
-    assessment = pd.DataFrame({"code": ["STD"], "element": ["Cu"], "verdict": [verdict]})
-    ctx: Any = SimpleNamespace(dry_run=False)
-    if phase_number == 8:
-        phase = Phase08OrientationGeochem()
-        phase._crm_lab = assessment
-        report = phase.qaqc(ctx)
-        name = "Laboratory CRM recovery assessed"
-    else:
-        grid_phase = Phase09SoilGrid()
-        grid_phase._crm = assessment
-        report = grid_phase.qaqc(ctx)
-        name = "CRM performance assessed"
-    item = next(item for item in report.items if item.item == name)
-    expected = {"PASS": Decision.PASS, "FAIL": Decision.FAIL}.get(verdict, Decision.PENDING)
-    assert item.decision == expected

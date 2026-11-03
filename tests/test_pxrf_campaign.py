@@ -5,8 +5,6 @@ import shutil
 import sqlite3
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
 
 import geopandas as gpd
 import numpy as np
@@ -22,7 +20,6 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
     Source,
     TableSource,
 )
-from mining_pipeline.phases.phase06_recon_pxrf import Phase06ReconPXRF
 from mining_pipeline.products.pxrf import write_delivery
 from tests.helpers.pxrf_campaign import export, spec_for
 
@@ -154,7 +151,7 @@ def test_products_keep_nondetects_and_all_qa_rows(tmp_path):
     assert not Path(chemistry["path"]).is_absolute()
 
 
-def test_cli_and_phase06_execute_the_same_campaign_without_qfield(tmp_path, project):
+def test_cli_runs_the_campaign_through_its_operation(tmp_path, project):
     spec = spec_for(tmp_path)
     path = tmp_path / "campaign.json"
     path.write_text(spec.model_dump_json(), encoding="utf8")
@@ -183,26 +180,11 @@ def test_cli_and_phase06_execute_the_same_campaign_without_qfield(tmp_path, proj
     cli_directory = config.runs_root / "pxrf-test/phases/06/scientific"
 
     assert result.exit_code == 0, result.output
-    config = SimpleNamespace(
-        paths=SimpleNamespace(phase06_pxrf_campaign=path, phase06_pxrf_input_root=tmp_path),
-        _resolve=lambda value: value,
-        target_epsg=32649,
-        phase06_capture_root=None,
-        data_prefix="TEST",
-        register_prefix="TEST",
-        project=SimpleNamespace(name="Test", project_code="TEST", license_code="TEST"),
-        crs=SimpleNamespace(target_authority="EPSG:32649"),
-    )
-    root = tmp_path / "phase06"
-    ctx = SimpleNamespace(config=config, dry_run=False, phase_dir=lambda _: root, run_id="test")
-    phase = Phase06ReconPXRF()
-    phase.run(cast(Any, ctx))
     direct = pd.read_csv(cli_directory / "pXRF_samples.csv")
-    routed = pd.read_csv(root / "03_pXRF_VantaM_Primary/pXRF_samples.csv")
-    pd.testing.assert_frame_equal(direct, routed)
-    assert phase._control_counts["blank"] == 1
-    assert not list(root.rglob("*.docx"))
-    assert phase._control_counts["blank"] == 1
+    expected = write_delivery(process_campaign(spec), tmp_path / "direct")
+    assert expected
+    pd.testing.assert_frame_equal(direct, pd.read_csv(tmp_path / "direct" / "pXRF_samples.csv"))
+    assert not list(cli_directory.rglob("*.docx"))
 
 
 def test_relative_input_root_resolves_from_campaign_location(tmp_path):
@@ -303,29 +285,3 @@ def test_native_scale_is_checked_against_configured_reference(tmp_path):
     reference.to_csv(tmp_path / "reference.csv", index=False)
     with pytest.raises(ValueError, match="reference concentrations disagree"):
         process_campaign(spec)
-
-
-def test_phase06_campaign_note_names_only_delivered_files(tmp_path):
-    import re
-
-    spec = spec_for(tmp_path)
-    path = tmp_path / "campaign.json"
-    path.write_text(spec.model_dump_json(), encoding="utf8")
-    config = SimpleNamespace(
-        paths=SimpleNamespace(phase06_pxrf_campaign=path, phase06_pxrf_input_root=tmp_path),
-        _resolve=lambda value: value,
-        target_epsg=32649,
-        phase06_capture_root=None,
-        data_prefix="TEST",
-        register_prefix="TEST",
-        project=SimpleNamespace(name="Test", project_code="TEST", license_code="TEST"),
-        crs=SimpleNamespace(target_authority="EPSG:32649"),
-    )
-    root = tmp_path / "phase06"
-    ctx = SimpleNamespace(config=config, dry_run=False, phase_dir=lambda _: root, run_id="test")
-    phase = Phase06ReconPXRF()
-    phase.run(cast(Any, ctx))
-    note = next(item for item in phase._notes if "Configured pXRF campaign" in item)
-    named = re.findall(r"[\w./-]+\.(?:pdf|docx|xlsx|json|csv)", note)
-    assert named
-    assert all((root / name).is_file() for name in named), named

@@ -353,7 +353,6 @@ def _bury_a_dipole(package):
 def test_a_campaign_draws_its_drill_holes_and_without_them_is_unchanged(tmp_path):
     from mining_pipeline.core.magnetics.contracts import CampaignSettings
     from mining_pipeline.engine.workflows.magnetics import process_campaign
-    from mining_pipeline.products.pdf_map import read_figure_bundle
     from tests.test_mag_drape_terrain import EPSG as SURVEY_EPSG
     from tests.test_mag_drape_terrain import _survey
 
@@ -407,8 +406,11 @@ def test_a_campaign_draws_its_drill_holes_and_without_them_is_unchanged(tmp_path
         project_text = qgz.read(next(n for n in qgz.namelist() if n.endswith(".qgs"))).decode()
     assert 'name="Drill holes"' in project_text
     assert "Historical drill hole (collar)" in project_text
+
     # The map sheets carry the collars and their labels.
-    pages, _notes = read_figure_bundle(tmp_path / "drawn" / "Test_Scientific_Figures.json")
-    assert any("(DH-3694-1) Tj" in page.content for page in pages)
-    pages, _notes = read_figure_bundle(tmp_path / "plain" / "Test_Scientific_Figures.json")
-    assert not any("DH-3694" in page.content for page in pages)
+    def page_contents(name):
+        bundle = tmp_path / name / "Test_Scientific_Figures.json"
+        return [page["content"] for page in json.loads(bundle.read_text(encoding="utf8"))["pages"]]
+
+    assert any("(DH-3694-1) Tj" in content for content in page_contents("drawn"))
+    assert not any("DH-3694" in content for content in page_contents("plain"))

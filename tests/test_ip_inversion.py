@@ -349,7 +349,6 @@ def test_depth_strips_carry_the_cell_the_cut_passes_through(inverted):
 def test_sheets_and_project_layers_read_the_inversion(inverted):
     from mining_pipeline.products import inversion_figures as qc
     from mining_pipeline.products import magnetics as magnetic_products
-    from mining_pipeline.products import pdf_map
 
     result, out, stations = inverted
     pages = qc.ip_inversion_pages(result, "test | run", 5, stations=stations)
@@ -357,8 +356,6 @@ def test_sheets_and_project_layers_read_the_inversion(inverted):
     assert r"IP inversion QC: line T1 \(pole-pole" in pages[0].content  # PDF escapes parentheses
     assert "IP inversion models: line T1" in pages[1].content
     assert {"Sec0", "Sec1"} <= set(pages[1].images) and len(pages[0].images) == 6
-    pdf = pdf_map.write_pdf_document(out / "ip.pdf", pages, page_width=842.0, page_height=595.0)
-    assert b"/Count 2" in pdf.read_bytes()
     assert qc.ip_inversion_pages(None, "s", 1) == []
 
     layers = magnetic_products._ip_inversion_qgis_layers(out / "p.qgz", out, "XV_Test")

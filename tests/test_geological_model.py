@@ -705,77 +705,12 @@ def test_an_unknown_age_stays_unknown_and_its_place_is_labelled_assumed():
     assert by_code["B"].age_label == "Devonian, 419.62-358.86 Ma"
 
 
-def test_the_model_map_sheet_keeps_long_ages_and_notes_on_the_page(built, tmp_path):
-    """Real Nergui Undur: "J3K1cc volcanic, Late Jurassic - Early Cretaceous, 161.5-100.5 Ma"
-    ran off the legend, and the scenario notes ran down beside the page number."""
-
-    import dataclasses
-
-    import geopandas as gpd
-    import pypdfium2
-    from shapely.geometry import Point
-
-    from mining_pipeline.products import inversion_figures as qc
-    from mining_pipeline.products import pdf_map
-
-    model, _out = built
-    long_age = {"age_term": "Late Jurassic - Early Cretaceous", "age_interval_ma": (100.5, 161.5)}
-    folded = "unit(s) without enough contact points inside the block, folded into the basement: "
-    model = dataclasses.replace(
-        model,
-        units=tuple(dataclasses.replace(unit, **long_age) for unit in model.units),
-        manifest={**model.manifest, "notes": [folded + "Q1-2, J2, K1dz, P1gd"] * 4},
-    )
-    boundary = gpd.GeoDataFrame(
-        geometry=[Point(600_600.0, 5_000_600.0).buffer(800.0)], crs=f"EPSG:{EPSG}"
-    )  # ty: ignore[no-matching-overload]
-    empty = gpd.GeoDataFrame({"anomaly_id": []}, geometry=[], crs=f"EPSG:{EPSG}")  # ty: ignore[no-matching-overload]
-    pages = qc.geomodel_pages(
-        model,
-        "test | run",
-        7,
-        extent=BLOCK,
-        boundary=boundary,
-        lines=empty,
-        anomalies=empty,
-        context=None,
-        epsg=EPSG,
-        terrain_of=_terrain,
-    )
-    path = pdf_map.write_pdf_document(
-        tmp_path / "map.pdf", pages[:1], page_width=qc.PAGE_WIDTH, page_height=qc.PAGE_HEIGHT
-    )
-    document = pypdfium2.PdfDocument(path)
-    try:
-        text = document[0].get_textpage()
-        glyphs = [
-            (index, text.get_charbox(index))
-            for index in range(text.count_chars())
-            if text.get_text_range(index, 1).strip()
-        ]
-        found = text.search("Page 7").get_next()
-        words = " ".join(text.get_text_range().split())
-    finally:
-        document.close()
-    assert all(left >= 0.0 and right <= qc.PAGE_WIDTH for _i, (left, _b, right, _t) in glyphs)
-    assert found is not None
-    page_number = set(range(found[0], found[0] + found[1]))
-    footer_top = max(box[3] for index, box in glyphs if index in page_number)
-    column = [box for index, box in glyphs if box[0] >= qc.LEGEND_X and index not in page_number]
-    assert column and all(bottom > footer_top for _l, bottom, _r, _t in column)
-    # The north arrow stands at x 778-792, y 485-513 on every map sheet.
-    assert all(right < 778.0 or top < 485.0 for _l, _b, right, top in column if _b < 513.0)
-    assert "Late Jurassic - Early Cretaceous, 161.5-100.5 Ma" in words
-    assert words.count(folded.strip()) == 4
-
-
 def test_products_read_the_model(built):
     import geopandas as gpd
     from shapely.geometry import Point
 
     from mining_pipeline.products import inversion_figures as qc
     from mining_pipeline.products import magnetics as magnetic_products
-    from mining_pipeline.products import pdf_map
 
     model, out = built
     boundary = gpd.GeoDataFrame(
@@ -800,8 +735,6 @@ def test_products_read_the_model(built):
         and "cross-sections" in pages[1].content
     )
     assert "Geo0" in pages[1].images and "Geo1" in pages[1].images
-    pdf = pdf_map.write_pdf_document(out / "geo.pdf", pages, page_width=842.0, page_height=595.0)
-    assert b"/Count 2" in pdf.read_bytes()
     assert (
         qc.geomodel_pages(
             None,

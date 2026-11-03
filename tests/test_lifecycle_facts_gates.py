@@ -11,7 +11,7 @@ from mining_pipeline.engine.storage.run_manifest import load_run_manifest, resol
 from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.phases.base import Phase, PhaseResult
 from mining_pipeline.pipeline import run_pipeline
-from tests.helpers.runs import use_literal_phases
+from tests.helpers.runs import LiteralSuccessor, register_literal_phases
 from tests.helpers.terrain_operation import terrain_operation
 
 
@@ -52,7 +52,7 @@ class LiteralMeasurement(Phase):
 
 def test_non_finite_facts_are_recorded_as_null_and_the_run_stays_readable(raw_archive, monkeypatch):
     config, register, _raw = raw_archive
-    use_literal_phases(monkeypatch, LiteralMeasurement())
+    register_literal_phases(monkeypatch, LiteralMeasurement())
 
     manifest = run_pipeline(config, register, only=["99"])
 
@@ -68,7 +68,7 @@ def test_failure_after_sealing_keeps_the_seal_and_a_readable_record(raw_archive,
     config, register, _raw = raw_archive
     phase = LiteralMeasurement()
     phase.fail_after_seal = True
-    use_literal_phases(monkeypatch, phase)
+    register_literal_phases(monkeypatch, phase)
 
     manifest = run_pipeline(config, register, only=["99"])
 
@@ -83,6 +83,7 @@ def test_a_sealed_phase_whose_gate_forbids_advance_stops_its_dependents(raw_arch
     from mining_pipeline.phases.phase00_archive import Phase00Archive
 
     config, register, _raw = raw_archive
+    register_literal_phases(monkeypatch, LiteralSuccessor())
     monkeypatch.setattr(
         Phase00Archive,
         "gate",
@@ -98,8 +99,9 @@ def test_a_sealed_phase_whose_gate_forbids_advance_stops_its_dependents(raw_arch
         run_pipeline(config, register, only=["01"], input_phase_runs={"00": manifest.run_id})
 
 
-def test_provisional_predecessor_still_feeds_supported_processing(raw_archive):
+def test_provisional_predecessor_still_feeds_supported_processing(raw_archive, monkeypatch):
     config, register, _raw = raw_archive
+    register_literal_phases(monkeypatch, LiteralSuccessor())
     source = run_pipeline(config, register, only=["00"])
     assert source.phases[0].gate_provisional and source.phases[0].advance_allowed
 
@@ -108,8 +110,9 @@ def test_provisional_predecessor_still_feeds_supported_processing(raw_archive):
     assert dependent.phases[0].status == "ok"
 
 
-def test_operation_run_cannot_stand_in_for_a_numbered_phase(project):
+def test_operation_run_cannot_stand_in_for_a_numbered_phase(project, monkeypatch):
     config, register, work = project
+    register_literal_phases(monkeypatch, LiteralMeasurement())
     operation = run_pipeline(
         config,
         register,

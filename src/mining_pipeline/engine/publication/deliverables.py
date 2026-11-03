@@ -1,27 +1,24 @@
-"""Verified portable local delivery from exact sealed scientific results."""
+"""Verification of portable local deliveries made from exact sealed scientific results.
+
+No command writes such a delivery; ``mining-pipeline inspect --delivery`` re-checks an existing
+one (manifest formats 1.0 to 1.2) against its files and the run records frozen inside it.
+"""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import shutil
 import zipfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping
 from csv import reader as csv_reader
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, cast
 from xml.etree import ElementTree as ET
 
-from mining_pipeline.config import ProjectConfig
-from mining_pipeline.core.datasets import paths, registers
-from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets import registers
 from mining_pipeline.core.datasets.run_artifacts import (
-    RunOutputArtifact,
     canonical_relative_path,
-    has_symlink_component,
     require_regular_file_under,
     sha256_file,
 )
@@ -39,9 +36,8 @@ from mining_pipeline.engine.publication.source_lineage import (
 from mining_pipeline.engine.storage.run_manifest import RunManifest, load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.products.pdf_map import figure_bundle_dependencies
-from mining_pipeline.products.qgis_project import copy_qgz_rebased, read_qgz_layers
-from mining_pipeline.products.scientific_report import write_run_report
-from mining_pipeline.strict_json import dump_json, load_json, parse_json
+from mining_pipeline.products.qgis_project import read_qgz_layers
+from mining_pipeline.strict_json import load_json
 
 
 def long_path(path: Path) -> str:
@@ -68,71 +64,6 @@ class CollectedFile:
 
 class DeliverablesError(RuntimeError):
     """A sealed predecessor inventory cannot be collected exactly."""
-
-
-def crs_of(path: Path) -> str | None:
-    """The EPSG authority string of a spatial file, or None when unreadable."""
-
-    suffix = path.suffix.casefold()
-    try:
-        if suffix == ".gpkg":
-            from pyproj import CRS
-
-            from mining_pipeline.core.spatial import vector_io
-
-            resolved = long_path(path)
-            authorities: set[str] = set()
-            for layer_name in vector_io.layer_names(resolved):
-                layer = vector_io.layer_info(resolved, layer_name)
-                if (layer.geometry_type or "").casefold() in {"", "none", "unknown"}:
-                    continue
-                if not layer.crs:
-                    return None
-                crs = CRS.from_user_input(layer.crs)
-                epsg = _horizontal_epsg(crs)
-                authorities.add(f"EPSG:{epsg}" if epsg else crs.to_string())
-            if not authorities:
-                return "not applicable"
-            return (
-                next(iter(authorities)) if len(authorities) == 1 else ", ".join(sorted(authorities))
-            )
-        if suffix in {".tif", ".tiff", ".vrt"}:
-            import rasterio
-
-            with rasterio.open(long_path(path)) as raster:
-                if not raster.crs:
-                    return None
-                epsg = _horizontal_epsg(raster.crs)
-                return f"EPSG:{epsg}" if epsg else str(raster.crs)
-        if suffix == ".parquet":
-            import geopandas as gpd
-
-            frame = gpd.read_parquet(long_path(path))
-            if frame.crs is None:
-                return "not applicable"
-            epsg = _horizontal_epsg(frame.crs)
-            return f"EPSG:{epsg}" if epsg else str(frame.crs)
-        if suffix in {".vtk", ".vtu"}:
-            import pyvista as pv
-
-            mesh = pv.read(long_path(path))
-            value = mesh.field_data.get("crs_epsg")
-            return f"EPSG:{int(value[0])}" if value is not None and len(value) else None
-    except Exception:  # noqa: BLE001 - unreadable is itself the finding
-        return None
-    return "not applicable"
-
-
-def _horizontal_epsg(crs: Any) -> int | None:
-    epsg = crs.to_epsg()
-    if epsg is not None:
-        return epsg
-    try:
-        from pyproj import CRS
-
-        return CRS.from_wkt(crs.to_wkt()).to_2d().to_epsg()
-    except AttributeError, TypeError, ValueError:
-        return None
 
 
 def readability_findings(files: list[CollectedFile]) -> list[str]:
@@ -227,12 +158,11 @@ def _open_raster(path: Path) -> None:
         )
 
 
-def validate_vrt_sources(path: Path, *, required_root: Path | None = None) -> None:
+def validate_vrt_sources(path: Path) -> None:
     root = ET.parse(long_path(path)).getroot()
     sources = list(root.iter("SourceFilename"))
     if not sources:
         raise OSError("VRT has no source rasters")
-    package_root = required_root.resolve() if required_root is not None else None
     for source in sources:
         value = (source.text or "").strip()
         if not value:
@@ -243,8 +173,6 @@ def validate_vrt_sources(path: Path, *, required_root: Path | None = None) -> No
         resolved = candidate.resolve()
         if not resolved.is_file():
             raise OSError(f"VRT source is missing: {value}")
-        if package_root is not None and not resolved.is_relative_to(package_root):
-            raise OSError(f"VRT source is outside the package: {value}")
 
 
 def _references(path: Path) -> tuple[Path, ...]:
@@ -270,68 +198,6 @@ def _references(path: Path) -> tuple[Path, ...]:
         scene = read_scene_payload(path, hydrate=False)
         return tuple(scene_asset_dependencies(scene, path.parent))
     return ()
-
-
-def run_gaps(manifest: RunManifest) -> list[str]:
-    """Gaps a run record states: failed or unexecuted phases and inputs that were not consumed."""
-
-    gaps = list(manifest.warnings)
-    if manifest.error:
-        gaps.append(f"Run error: {manifest.error}")
-    recorded = {item.phase_id: item for item in manifest.phases}
-    for phase_id in manifest.selected_phases:
-        outcome = recorded.get(phase_id)
-        if outcome is None:
-            gaps.append(f"Phase {phase_id} was selected but not executed; it supplies no evidence.")
-        elif outcome.status not in {"ok", "dry-run"}:
-            gaps.append(
-                f"Phase {phase_id} {outcome.status}: "
-                f"{outcome.error or 'failure reason unrecorded'}; it supplies no evidence."
-            )
-    for snapshot in manifest.input_snapshots:
-        for entry in snapshot.entries:
-            if entry.status in {InputStatus.MISSING, InputStatus.FAILED}:
-                gaps.append(
-                    f"Phase {snapshot.phase_id} input {entry.status.value}: "
-                    f"{entry.configured_path}: {entry.reason or 'reason unrecorded'}"
-                )
-    return gaps
-
-
-def _registered_raw_origins(
-    runs: Iterable[tuple[RunLayout, RunManifest]],
-    register_files: dict[Path, tuple[str, RunOutputArtifact]],
-) -> dict[str, list[dict[str, str]]] | None:
-    """Phase 00 register rows keyed by raw checksum, from every bound Phase 00 run.
-
-    ``None`` means no completed Phase 00 run in the producing closure sealed a register, which
-    is different from a register that lists no matching input.
-    """
-    origins: dict[str, list[dict[str, str]]] | None = None
-    for layout, manifest in runs:
-        outcome = next((item for item in manifest.phases if item.phase_id == "00"), None)
-        if outcome is None or outcome.status != "ok" or manifest.dry_run:
-            continue
-        for artifact in outcome.sealed_files:
-            if not artifact.path.endswith(registers.INVENTORY_FILENAME_SUFFIX):
-                continue
-            path = require_regular_file_under(
-                layout.run_dir, layout.run_dir / artifact.path, description="Phase 00 register"
-            )
-            if path.stat().st_size != artifact.size_bytes or sha256_file(path) != artifact.sha256:
-                raise DeliverablesError(f"sealed Phase 00 register changed: {artifact.path}")
-            register_files[path] = (manifest.run_id, artifact)
-            origins = {} if origins is None else origins
-            for row in registers.read_inventory_xlsx(path):
-                if row["raw_path"] and row["checksum_sha256"]:
-                    origins.setdefault(row["checksum_sha256"], []).append(
-                        {
-                            **row,
-                            "source_run_id": manifest.run_id,
-                            "register_path": f"provenance/{manifest.run_id}/{artifact.path}",
-                        }
-                    )
-    return origins
 
 
 def _raw_lineage(sha256: str, origins: Mapping[str, list[dict[str, str]]] | None) -> dict[str, str]:
@@ -373,283 +239,6 @@ def _raw_lineage(sha256: str, origins: Mapping[str, list[dict[str, str]]] | None
         "drive_file_id": drive_ids[0] if len(drive_ids) == 1 else "",
         "original_raw_reason": reason,
     }
-
-
-def assemble_delivery(
-    destination: Path,
-    *,
-    config: ProjectConfig,
-    run_id: str,
-    phase_sources: Mapping[str, tuple[Path, tuple[RunOutputArtifact, ...]]],
-    phases: Sequence[Mapping[str, object]] = (),
-    gaps: Sequence[str] = (),
-    manifests: Mapping[str, RunManifest] | None = None,
-) -> tuple[Path, ...]:
-    """Collect only declared results and their verified native reference closure.
-
-    Native payloads keep their phase-relative layout so scene asset identities survive copying.
-    QGIS and VRT reference rebasing changes presentation paths only; their source and delivered
-    hashes are both recorded. Unsealed files cannot enter through a project reference.
-    ``manifests`` holds run records the caller already verified, keyed by run ID, so they are
-    not verified again here; every copied payload is still checked against its seal.
-    """
-    run_id = validate_run_id(run_id)
-    destination = Path(destination).absolute()
-    if has_symlink_component(destination):
-        raise DeliverablesError("delivery must not use a symlink")
-    if destination.exists() and any(item.is_file() for item in destination.rglob("*")):
-        raise DeliverablesError("delivery destination already contains files")
-    destination.mkdir(parents=True, exist_ok=True)
-    admitted: dict[Path, tuple[RunOutputArtifact, str, Path]] = {}
-    selected: set[Path] = set()
-    provenance: list[dict[str, object]] = []
-    manifest_snapshots: dict[str, bytes] = {}
-    phase_records = {str(item.get("phase_id")): dict(item) for item in phases}
-    loaded = dict(manifests or {})
-    record_locations: dict[str, str] = {}
-    retired_reports: list[str] = []
-    closure: dict[str, tuple[RunLayout, RunManifest]] = {}
-
-    def verified_manifest(layout: RunLayout) -> RunManifest:
-        if layout.run_id not in loaded:
-            loaded[layout.run_id] = load_run_manifest(layout)
-        return loaded[layout.run_id]
-
-    def capture_manifest(layout: RunLayout, expected_sha256: str | None = None) -> tuple[str, str]:
-        relative = f"provenance/{layout.run_id}/run_manifest.json"
-        if relative not in manifest_snapshots:
-            snapshot = layout.manifest_path.read_bytes()
-            if expected_sha256 is not None and hashlib.sha256(snapshot).hexdigest() != (
-                expected_sha256
-            ):
-                raise DeliverablesError(f"bound predecessor manifest changed: {layout.run_id}")
-            # A predecessor's record is bound by its manifest hash; the package's provenance
-            # check re-verifies the whole closure from these frozen bytes.
-            source_manifest = loaded.get(layout.run_id) or load_run_manifest(layout, verify=False)
-            manifest_snapshots[relative] = snapshot
-            closure[layout.run_id] = (layout, source_manifest)
-            for binding in source_manifest.source_phases:
-                capture_manifest(
-                    RunLayout(layout.runs_root, binding.source_run_id),
-                    binding.source_manifest_sha256,
-                )
-        return relative, hashlib.sha256(manifest_snapshots[relative]).hexdigest()
-
-    all_gaps = list(gaps)
-    for phase_id, (directory, artifacts) in sorted(phase_sources.items()):
-        directory = Path(directory).resolve(strict=True)
-        if directory.name != phase_id or directory.parent.name != "phases":
-            raise DeliverablesError("phase sources must be exact sealed run directories")
-        layout = RunLayout(directory.parent.parent.parent, directory.parent.parent.name)
-        manifest = verified_manifest(layout)
-        outcome = next((item for item in manifest.phases if item.phase_id == phase_id), None)
-        if outcome is None or outcome.status != "ok" or not outcome.qaqc_passed or manifest.dry_run:
-            raise DeliverablesError(
-                f"Phase {phase_id} does not supply completed scientific evidence"
-            )
-        if tuple(outcome.output_artifacts) != artifacts:
-            raise DeliverablesError(f"Phase {phase_id} artifact selection differs from its seal")
-        phase_records[phase_id] = outcome.as_dict()
-        source_inventory = {item.path: item for item in outcome.sealed_files}
-        for artifact in outcome.sealed_files:
-            source = require_regular_file_under(
-                layout.run_dir, layout.run_dir / artifact.path, description="delivery source"
-            )
-            relative = source.relative_to(directory)
-            admitted[source] = (artifact, phase_id, Path("data") / phase_id / relative)
-        for artifact in artifacts:
-            if artifact.path not in source_inventory:
-                raise DeliverablesError("declared artifact lacks a seal")
-            # Historical generated reports are retired; canonical facts remain attributed.
-            if Path(artifact.path).suffix.lower() not in {".pdf", ".docx"}:
-                selected.add((layout.run_dir / artifact.path).resolve())
-            else:
-                retired_reports.append(artifact.path)
-        for snapshot in manifest.input_snapshots:
-            for entry in snapshot.entries:
-                if (
-                    entry.status is InputStatus.CONSUMED
-                    and entry.resolved_path
-                    and entry.sha256 is not None
-                    and entry.size_bytes is not None
-                ):
-                    path = paths.logical_path(Path(entry.resolved_path))
-                    identity = RunOutputArtifact(
-                        path=f"sources/{entry.sha256}/{path.name}",
-                        sha256=entry.sha256,
-                        size_bytes=entry.size_bytes,
-                    )
-                    admitted.setdefault(path, (identity, phase_id, Path(identity.path)))
-        snapshot_path, snapshot_hash = capture_manifest(layout)
-        record_locations[phase_id] = f"{snapshot_path} (Phase {phase_id} facts)"
-        provenance.append(
-            {
-                "phase_id": phase_id,
-                "run_id": manifest.run_id,
-                "source_manifest": snapshot_path,
-                "source_manifest_state": "finished" if manifest.finished_at else "in_progress",
-                "source_manifest_sha256": snapshot_hash,
-                "source_phase_sha256": outcome.source_record_sha256,
-                "execution_identity": manifest.execution_identity,
-            }
-        )
-        if outcome.evidence_status != "complete":
-            all_gaps.append(
-                f"Phase {phase_id}: {outcome.evidence_status}; recorded qualifications apply."
-            )
-    if retired_reports:
-        all_gaps.append(
-            "Retired generated reports were sealed but are not delivered; report.pdf replaces "
-            "them and their facts stay attributed: " + ", ".join(sorted(retired_reports))
-        )
-    all_gaps.extend(f"Known gap: {gap}" for gap in config.known_gaps)
-    if not selected:
-        raise DeliverablesError("no verified scientific artifacts are available for delivery")
-    pending = list(selected)
-    while pending:
-        for reference in _references(pending.pop()):
-            if reference not in admitted:
-                raise DeliverablesError(
-                    f"referenced payload has no sealed or snapshot identity: {reference}"
-                )
-            if reference not in selected:
-                selected.add(reference)
-                pending.append(reference)
-    copied = {source: destination / admitted[source][2] for source in selected}
-    register_files: dict[Path, tuple[str, RunOutputArtifact]] = {}
-    raw_origins = _registered_raw_origins(closure.values(), register_files)
-    lineage = {
-        lineage_id(str(item["run_id"]), str(item["phase_id"])): phase_input_lineage(
-            str(item["run_id"]),
-            str(item["phase_id"]),
-            {identifier: manifest for identifier, (_, manifest) in closure.items()},
-            raw_origins,
-        )
-        for item in provenance
-    }
-    phase_lineage = {
-        str(item["phase_id"]): lineage_id(str(item["run_id"]), str(item["phase_id"]))
-        for item in provenance
-    }
-    records: list[dict[str, Any]] = []
-    for relative, snapshot in sorted(manifest_snapshots.items()):
-        atomic_bytes(destination / relative, snapshot)
-        records.append(
-            {
-                "path": relative,
-                "sha256": hashlib.sha256(snapshot).hexdigest(),
-                "size_bytes": len(snapshot),
-                "role": "execution_record",
-            }
-        )
-    for source, (source_run_id, artifact) in sorted(register_files.items()):
-        relative = f"provenance/{source_run_id}/{artifact.path}"
-        payload = source.read_bytes()
-        if (
-            len(payload) != artifact.size_bytes
-            or hashlib.sha256(payload).hexdigest() != artifact.sha256
-        ):
-            raise DeliverablesError(f"sealed Phase 00 register changed: {artifact.path}")
-        atomic_bytes(destination / relative, payload)
-        records.append(
-            {
-                "path": relative,
-                "sha256": artifact.sha256,
-                "size_bytes": artifact.size_bytes,
-                "role": "raw_source_register",
-                "source_run_id": source_run_id,
-                "source_path": artifact.path,
-            }
-        )
-    for source, target in sorted(copied.items(), key=lambda item: item[1].as_posix()):
-        artifact, phase_id, relative = admitted[source]
-        require_regular_file_under(source.parent, source, description="delivery payload")
-        if source.stat().st_size != artifact.size_bytes or sha256_file(source) != artifact.sha256:
-            raise DeliverablesError(f"source payload changed: {source}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if source.suffix.lower() == ".qgz":
-            copy_qgz_rebased(source, target, copied_sources=copied, require_mapped_sources=True)
-        elif source.suffix.lower() == ".vrt":
-            root = ET.parse(long_path(source)).getroot()
-            for node in root.iter("SourceFilename"):
-                reference = (source.parent / (node.text or "")).resolve()
-                node.text = os.path.relpath(copied[reference], target.parent).replace("\\", "/")
-                node.set("relativeToVRT", "1")
-            atomic_bytes(target, ET.tostring(root, encoding="utf8", xml_declaration=True))
-        else:
-            shutil.copy2(long_path(source), long_path(target))
-            if sha256_file(target) != artifact.sha256:
-                raise DeliverablesError(f"copied payload differs from source: {source}")
-        if sha256_file(source) != artifact.sha256:
-            raise DeliverablesError(f"source payload changed during copying: {source}")
-        role = (
-            "scientific_figures"
-            if target.name.endswith("_Scientific_Figures.json")
-            else "figure"
-            if target.suffix.lower() in {".png", ".jpg", ".jpeg"}
-            and "thumbnail" not in relative.as_posix().lower()
-            else "scientific_payload"
-        )
-        records.append(
-            {
-                "path": relative.as_posix(),
-                "sha256": sha256_file(target),
-                "size_bytes": target.stat().st_size,
-                "phase_id": phase_id,
-                "role": role,
-                "source_path": artifact.path,
-                "source_sha256": artifact.sha256,
-                **_raw_lineage(artifact.sha256, raw_origins),
-                "input_lineage_id": phase_lineage[phase_id],
-                "crs": crs_of(target),
-            }
-        )
-    phases = tuple(phase_records[key] for key in sorted(phase_records))
-    facts = [
-        {
-            "title": f"Phase {item.get('phase_id', '')}: {item.get('name', '')}",
-            "record_location": record_locations.get(
-                str(item.get("phase_id")), "the producing run manifest"
-            ),
-            **dict(cast(Mapping[str, object], item["facts"])),
-        }
-        for item in phases
-        if isinstance(item.get("facts"), Mapping)
-    ]
-    report_path = write_run_report(
-        destination / "report.pdf",
-        project_name=config.project.name,
-        run_id=run_id,
-        epsg=config.target_epsg,
-        phases=phases,
-        artifacts=records,
-        facts=facts,
-        gaps=tuple(dict.fromkeys(all_gaps)),
-    )
-    records.append(
-        {
-            "path": "report.pdf",
-            "sha256": sha256_file(report_path),
-            "size_bytes": report_path.stat().st_size,
-            "role": "run_report",
-        }
-    )
-    document = {
-        "format_version": "1.2.0",
-        "run_id": run_id,
-        "project": config.project.name,
-        "source_phases": provenance,
-        "input_lineage": lineage,
-        "artifact_source_lineage": canonical_artifact_lineage(destination, records, raw_origins),
-        "phases": list(phases),
-        "gaps": list(dict.fromkeys(all_gaps)),
-        "files": records,
-        "live_ai_provider_used": False,
-        "external_delivery_used": False,
-    }
-    atomic_bytes(destination / "manifest.json", dump_json(document).encode("utf8"))
-    verify_delivery(destination)
-    return tuple([destination / item["path"] for item in records] + [destination / "manifest.json"])
 
 
 def verify_delivery(root: Path) -> dict[str, Any]:
@@ -846,130 +435,3 @@ def _verify_input_lineage(
         raise ValueError(
             "artifact source ancestry differs from the canonical contracts and sealed registers"
         )
-
-
-def _write_export_profile(staged: Path, profile_path: Path) -> None:
-    from mining_pipeline.products.qgis_profile import ProjectProfile, write_project_profile
-
-    specification_path = require_regular_file_under(
-        profile_path.parent, profile_path, description="QGIS profile specification"
-    )
-    payload = specification_path.read_bytes()
-    specification = parse_json(payload, label="QGIS export profile")
-    if not isinstance(specification, dict) or set(specification) != {"project", "profile"}:
-        raise DeliverablesError("QGIS export profile requires project and profile fields")
-    specification = cast(dict[str, object], specification)
-    project_value = specification["project"]
-    if not isinstance(project_value, str):
-        raise DeliverablesError("QGIS export profile project must be a string")
-    project = Path(canonical_relative_path(project_value))
-    if (
-        len(project.parts) < 3
-        or project.parts[0] != "phases"
-        or len(project.parts[1]) != 2
-        or not project.parts[1].isdigit()
-        or project.suffix.lower() != ".qgz"
-    ):
-        raise DeliverablesError("profile project must name phases/NN/path.qgz")
-    source_relative = Path("data", *project.parts[1:]).as_posix()
-    document = cast(dict[str, Any], load_json(staged / "manifest.json"))
-    if not any(item["path"] == source_relative for item in document["files"]):
-        raise DeliverablesError("profile project is absent from the verified delivery")
-    source = require_regular_file_under(
-        staged, staged / source_relative, description="profile source project"
-    )
-    target = staged / "profile.qgz"
-    metadata = write_project_profile(
-        source, target, ProjectProfile.model_validate(specification["profile"])
-    )
-    recorded_specification = staged / "profile_specification.json"
-    atomic_bytes(recorded_specification, payload)
-    for path, role in (
-        (target, "native_project_profile"),
-        (recorded_specification, "presentation_specification"),
-    ):
-        document["files"].append(
-            {
-                "path": path.relative_to(staged).as_posix(),
-                "sha256": sha256_file(path),
-                "size_bytes": path.stat().st_size,
-                "role": role,
-            }
-        )
-    document["profile"] = {
-        "project": project.as_posix(),
-        "source_project": source_relative,
-        "output": target.name,
-        "specification_path": recorded_specification.name,
-        "specification_sha256": hashlib.sha256(payload).hexdigest(),
-        "writer_metadata": metadata,
-    }
-    atomic_bytes(staged / "manifest.json", dump_json(document).encode("utf8"))
-
-
-def export_run(
-    config: ProjectConfig,
-    run_id: str,
-    destination: Path,
-    *,
-    profile_path: Path | None = None,
-) -> Path:
-    """Atomically publish a local copy; sealed run bytes are never edited."""
-    layout = RunLayout(config.runs_root, validate_run_id(run_id))
-    manifest = load_run_manifest(layout)
-    manifest_sha256 = sha256_file(layout.manifest_path)
-    if manifest.dry_run or not manifest.finished_at:
-        raise DeliverablesError("export requires a completed execution record")
-    sources = {
-        item.phase_id: (layout.sealed_phase(item.phase_id), tuple(item.output_artifacts))
-        for item in manifest.phases
-        if item.status == "ok" and item.phase_id not in {"00", "99"}
-    }
-    phase_records = {item.phase_id: item.as_dict() for item in manifest.phases}
-    verified = {manifest.run_id: manifest}
-    for binding in manifest.source_phases:
-        source_layout = RunLayout(config.runs_root, binding.source_run_id)
-        if sha256_file(source_layout.manifest_path) != binding.source_manifest_sha256:
-            raise DeliverablesError("bound predecessor manifest changed")
-        # Loading the exported run already checked this binding; the predecessor's payloads are
-        # verified against their seals as they are copied, so the record is not re-hashed here.
-        source_manifest = verified.get(binding.source_run_id) or load_run_manifest(
-            source_layout, verify=False
-        )
-        verified[binding.source_run_id] = source_manifest
-        outcome = next(item for item in source_manifest.phases if item.phase_id == binding.phase_id)
-        if binding.phase_id not in sources and binding.phase_id not in {"00", "99"}:
-            sources[binding.phase_id] = (
-                source_layout.sealed_phase(binding.phase_id),
-                tuple(outcome.output_artifacts),
-            )
-            phase_records.setdefault(binding.phase_id, outcome.as_dict())
-    destination = Path(destination).absolute()
-    if has_symlink_component(destination) or destination.exists():
-        raise DeliverablesError("export destination must be a new local directory without symlinks")
-    for protected in (config.raw_root, config.runs_root):
-        resolved = protected.resolve()
-        if destination.resolve().is_relative_to(resolved) or resolved.is_relative_to(
-            destination.resolve()
-        ):
-            raise DeliverablesError("export destination overlaps source or execution storage")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".delivery-", dir=destination.parent) as temporary:
-        staged = Path(temporary) / "package"
-        assemble_delivery(
-            staged,
-            config=config,
-            run_id=run_id,
-            phase_sources=sources,
-            phases=tuple(phase_records.values()),
-            gaps=tuple(run_gaps(manifest)),
-            manifests=verified,
-        )
-        if profile_path is not None:
-            _write_export_profile(staged, Path(profile_path))
-            verify_delivery(staged)
-        if sha256_file(layout.manifest_path) != manifest_sha256:
-            raise DeliverablesError("the exported run record changed during export")
-        staged.replace(destination)
-    verify_delivery(destination)
-    return destination

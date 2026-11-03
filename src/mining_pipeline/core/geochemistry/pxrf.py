@@ -39,7 +39,6 @@ __all__ = [
     "VantaExport",
     "acquisition_identity",
     "classify_reading",
-    "combine_exports",
     "read_native_element_table",
     "read_pxrf",
 ]
@@ -77,108 +76,6 @@ def acquisition_identity(row, *, fallback: str | None = None) -> str:
                     [str(value).strip() for value in values[:2]] + [timestamp.isoformat()]
                 )
     return "source:" + (fallback if fallback is not None else str(row["reading_key"]))
-
-
-def _merge_acquisition_results(frames, key):
-    import numpy as np
-    import pandas as pd
-
-    frame = pd.concat(frames, ignore_index=True)
-    measurements = ["concentration_ppm", "error_1s_ppm", "detection_limit_ppm", "censored"]
-    rows = []
-    for element, group in frame.groupby("element", sort=False):
-        reported = group[~group["missing"]]
-        available = reported if len(reported) else group
-        checked = list(measurements)
-        if available.concentration_ppm.isna().all() and "reported_value" in available:
-            checked.append("reported_value")
-            if available.get("reported_unit", pd.Series(dtype=str)).dropna().nunique() > 1:
-                raise PXRFError(f"conflicting pXRF re-export native units for {element}")
-        for column in checked:
-            values = available[column].dropna().to_numpy(dtype=float)
-            if len(values) > 1 and not np.isclose(values, values[0], rtol=1e-12, atol=1e-12).all():
-                raise PXRFError(f"conflicting pXRF re-export values for {element}")
-        row = available.iloc[0].copy()
-        for column in frame.columns:
-            values = available[column].dropna()
-            if pd.isna(row[column]) and len(values):
-                row[column] = values.iloc[0]
-        row["reading_key"] = key
-        rows.append(row)
-    return pd.DataFrame(rows, columns=frame.columns)
-
-
-def combine_exports(exports: list[VantaExport]) -> VantaExport:
-    """Combine proven re-exports, preserving distinct acquisitions and source references."""
-    import json
-
-    import numpy as np
-    import pandas as pd
-
-    if not exports:
-        raise PXRFError("no pXRF exports to combine")
-    readings = pd.concat(
-        [item.readings.dropna(axis="columns", how="all") for item in exports],
-        ignore_index=True,
-        sort=False,
-    )
-    results = pd.concat([item.results for item in exports], ignore_index=True, sort=False)
-    results_by_key = dict(tuple(results.groupby("reading_key", sort=False)))
-    readings["acquisition_identity"] = readings.apply(acquisition_identity, axis=1)
-    kept, analytical = [], []
-    for _, group in readings.groupby("acquisition_identity", sort=False):
-        row = group.iloc[0].copy()
-        for column in ("sample_code", "control_kind", "method"):
-            if column not in group:
-                continue
-            values = group[column].dropna().astype(str)
-            values = values[~values.isin(("", ControlKind.UNKNOWN.value))].unique()
-            if len(values) > 1:
-                raise PXRFError(f"conflicting pXRF re-export {column}")
-            if len(values):
-                row[column] = values[0]
-        for column, tolerance in (
-            ("easting", 0.01),
-            ("northing", 0.01),
-            ("latitude", 1e-7),
-            ("longitude", 1e-7),
-        ):
-            if column in group:
-                values = pd.to_numeric(group[column], errors="coerce").dropna()
-                if (
-                    len(values) > 1
-                    and not np.isclose(values, values.iloc[0], rtol=0, atol=tolerance).all()
-                ):
-                    raise PXRFError(f"conflicting pXRF re-export {column}")
-        for column in group.columns:
-            values = group[column].dropna()
-            if pd.isna(row[column]) and len(values):
-                row[column] = values.iloc[0]
-        located = group[group.coordinate_source.ne("none")]
-        if len(located):
-            row["coordinate_source"] = located.iloc[0].coordinate_source
-        sources = []
-        for record in group.to_dict(orient="records"):
-            if pd.notna(record.get("source_records")):
-                sources.extend(json.loads(record["source_records"]))
-            else:
-                sources.append(
-                    {name: str(record.get(name, "")) for name in ("source_path", "reading_key")}
-                )
-        row["source_records"] = json.dumps(
-            list({json.dumps(source, sort_keys=True): source for source in sources}.values())
-        )
-        kept.append(row)
-        frames = [results_by_key[key] for key in group.reading_key.unique()]
-        if len(frames) == 1 and frames[0].element.is_unique:
-            analytical.append(frames[0])
-        else:
-            analytical.append(_merge_acquisition_results(frames, row.reading_key))
-    return VantaExport(
-        source=exports[0].source,
-        readings=pd.DataFrame(kept).reset_index(drop=True),
-        results=pd.concat(analytical, ignore_index=True),
-    )
 
 
 def read_native_element_table(
