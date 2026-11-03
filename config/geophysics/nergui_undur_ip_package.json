@@ -25,5 +25,9 @@
       "layer": "ZN_area",
       "lines": ["ZN-L1", "ZN-L2", "ZN-L3", "ZN-L4", "ZN-L5", "ZN-L6", "ZN-L7", "ZN-L8", "ZN-L9"]
     }
+  ],
+  "archive_root": "C:/MINING_PIPELINE_INPUTS",
+  "provenance": [
+    {"folder": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/0. Data Governance & Control", "root": "C:/MINING_PIPELINE_INPUTS/nergui_undur"}
   ]
 }

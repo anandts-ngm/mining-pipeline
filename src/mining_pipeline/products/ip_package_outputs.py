@@ -1,0 +1,640 @@
+"""The IP package's standard outputs (``products.package_outputs``), beside its sheets.
+
+The GeoPackage holds the lines, their electrodes with station chainage, the stretches where each
+section reaches its run's chargeable threshold inside its IP depth of investigation, the shell
+footprints of each joint 3-D model, the detail areas and the licence. ``rasters/`` holds the
+depth slices the sheets draw, each with a layer marking the cells beyond the model's depth of
+investigation, which the sheets fade. The tables are the numbers behind the sheets: the lines,
+the readings set aside, the fits, the colour stretches, the chargeable stretches and the depth
+slices. Everything is read from what the package drew; nothing is recalculated.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pandas as pd
+
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_package
+from mining_pipeline.products.ip_section_display import DOI_MEDIAN_STATIONS
+
+if TYPE_CHECKING:
+    from mining_pipeline.products.ip_package import _Context, _Section
+
+__all__ = [
+    "BEYOND_ALPHA",
+    "RESOLVED_ALPHA",
+    "chargeable_stretches",
+    "fit_record",
+    "methods",
+    "write_outputs",
+]
+
+#: The opacity, of 255, a depth sheet gives a slice's cells inside and beyond the model's depth
+#: of investigation. The project draws the slice opaque and lays a white mask over the cells
+#: beyond, at the opacity that leaves them the same share of the colour the cells inside keep.
+RESOLVED_ALPHA, BEYOND_ALPHA = 235, 70
+#: The reason a reading stays in the fits with a larger IP uncertainty rather than being set aside.
+DOWNWEIGHTED = "decay_shape_warning_downweighted"
+FIT_KEYS = (
+    "status",
+    "normalised_rms",
+    "objective_normalised_rms",
+    "iterations",
+    "data_loss",
+    "target_phi_d",
+    "phi_d",
+)
+QUANTITIES = (
+    ("chargeability", "Chargeability", "doi_ip", "IP"),
+    ("resistivity", "Resistivity", "doi_dc", "DC"),
+)
+STRETCH_COLUMNS = (
+    "line_id", "run_id", "from_m", "to_m", "length_m", "peak_mv_v", "peak_depth_m",
+    "top_depth_m", "threshold_mv_v",
+)  # fmt: skip
+
+
+def fit_record(fit: dict) -> dict:
+    """A fit's status, misfit and iterations as its run recorded them."""
+
+    return {key: fit.get(key) for key in FIT_KEYS}
+
+
+def methods(c: _Context) -> list[str]:
+    """What the package does, for its Methods sheet."""
+
+    charge = color_ramps.PALETTE_NAMES[color_ramps.palette_of("chargeability")]
+    rho = color_ramps.PALETTE_NAMES[color_ramps.palette_of("resistivity")]
+    statements = [
+        "Each line was inverted on its own by ip.process: DC readings recover a bounded "
+        "log-conductivity model, then the chargeability is recovered with that conductivity fixed "
+        "(two-stage DC-to-IP inversion in SimPEG 2.5-D). Each section is drawn from its run's "
+        "model cells, interpolated between cell centres on a 2.5 m display grid, with the run's "
+        "depth of investigation, chargeable threshold and fit records.",
+        f"Colours: chargeability on {charge}, linear, and resistivity on {rho}, logarithmic, each "
+        "line over the 2nd-98th percentiles of its cells inside that quantity's depth of "
+        "investigation and electrode spread.",
+        "Depth of investigation: each quantity's judged index (the reference-model pair where the "
+        "run found it usable, else the sensitivity index) at or below the run's threshold; on a "
+        "section, the base of the deepest such cell at each electrode, as a running median over "
+        f"{DOI_MEDIAN_STATIONS} stations.",
+        "Chargeable stretches: where a section, as drawn, reaches its run's chargeable threshold "
+        "(8 mV/V or the line's 90th percentile inside its IP depth of investigation, whichever is "
+        "higher) between the ground and its IP depth of investigation, with the peak value, its "
+        "depth and the shallowest depth at the threshold.",
+    ]
+    if c.volumes:
+        statements.append(
+            "Joint 3-D model: the model cell under each point of the vertical plane through a "
+            "line's stations, as inverted, on the line's colour stretch; and the depth slices its "
+            "run wrote, on one stretch per quantity over the cells inside the model's depth of "
+            "investigation (DOI index at or below its level), the cells beyond it faded. Shell "
+            "footprints: the outline in plan of each body the run drew at its chargeability "
+            "levels, as the run wrote them."
+        )
+    statements.append(
+        "GeoPackage: the lines, their electrodes with station chainage, the chargeable stretches"
+        + (", the shell footprints" if c.volumes else "")
+        + ", the detail areas and the licence, each with the style it is drawn in. "
+        + (
+            "Rasters: the depth slices as their run wrote them, with a layer marking the cells "
+            "beyond the depth of investigation. "
+            if c.volumes
+            else ""
+        )
+        + "Tables: the lines, the readings set aside, the fits, the colour stretches, the "
+        "chargeable stretches" + (" and the depth slices." if c.volumes else ".")
+    )
+    return statements
+
+
+# ---- chargeable stretches ------------------------------------------------------------------------
+def chargeable_stretches(s: _Section) -> list[dict[str, Any]]:
+    """The stretches along a line where its section, as drawn, reaches the run's chargeable
+    threshold between the ground and its IP depth of investigation.
+
+    A display column belongs to a stretch where any of its points inside that depth reaches the
+    threshold. Each stretch runs from the first column's edge to the last's, within the electrode
+    spread, and carries its peak value, the peak's depth below ground and the shallowest depth at
+    which the threshold is reached, with its trace along the line in ``geometry``.
+    """
+
+    from shapely.geometry import LineString
+
+    line = s.line
+    threshold = float(line.chargeable_mv_v)
+    if not math.isfinite(threshold) or len(s.x) < 2:
+        return []
+    inside = (s.z[:, None] >= s.doi["chargeability"][None, :]) & (s.z[:, None] <= s.ground[None, :])
+    field = s.fields["chargeability"]
+    values = np.where(inside & np.isfinite(field), field, -np.inf)
+    peaks = values.max(axis=0)
+    reached = peaks >= threshold
+    edges = np.flatnonzero(np.diff(np.r_[0, reached.astype(np.int8), 0]))
+    half = float(s.x[1] - s.x[0]) / 2
+    stations = line.stations
+    along = stations.station_m.to_numpy(float)
+    found = []
+    for start, stop in zip(edges[::2], edges[1::2], strict=True):
+        columns = np.arange(start, stop)
+        begin = max(float(s.x[start]) - half, line.electrode_from)
+        end = min(float(s.x[stop - 1]) + half, line.electrode_to)
+        peak = int(columns[np.argmax(peaks[columns])])
+        peak_depth = s.ground[peak] - s.z[int(np.argmax(values[:, peak]))]
+        tops = [
+            s.ground[column] - s.z[np.flatnonzero(values[:, column] >= threshold).max()]
+            for column in columns
+        ]
+        chainage = np.unique(np.r_[begin, s.x[columns], end].clip(begin, end))
+        trace = LineString(
+            np.c_[
+                np.interp(chainage, along, stations.easting.to_numpy(float)),
+                np.interp(chainage, along, stations.northing.to_numpy(float)),
+            ]
+        )
+        found.append(
+            {
+                "line_id": line.line_id,
+                "run_id": line.run_id,
+                "from_m": round(begin, 2),
+                "to_m": round(end, 2),
+                "length_m": round(end - begin, 2),
+                "peak_mv_v": round(float(peaks[peak]), 2),
+                "peak_depth_m": round(float(peak_depth), 1),
+                "top_depth_m": round(float(min(tops)), 1),
+                "threshold_mv_v": round(threshold, 2),
+                "geometry": trace,
+            }
+        )
+    return found
+
+
+# ---- the outputs ---------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class _Slice:
+    """A depth slice copied into ``rasters/``, with its beyond-DOI mask and their counts."""
+
+    run_id: str
+    depth: float
+    quantity: str
+    label: str
+    index: str
+    scale: color_ramps.ColorScale
+    raster: str
+    mask: str | None
+    cells: int
+    cells_inside_doi: int | None
+
+
+def write_outputs(c: _Context, folder: Path, stem: str, *, files: Sequence[Any]) -> None:
+    """Write the package's GeoPackage, rasters, tables, sources, QGIS project and index into
+    ``folder`` (``package/``), named from ``stem`` (``<project>_IP_Package``), after its sheets
+    and facts."""
+
+    stretches = [
+        item for line in c.lines for item in chargeable_stretches(c.sections[line.line_id])
+    ]
+    slices = _write_rasters(c, folder)
+    layers = _layers(c, stretches)
+    title = f"{c.project}: DC/IP sections"
+    package_outputs.write_outputs(
+        folder, stem, title=title, epsg=c.epsg, layers=layers,
+        tables=_tables(c, stretches, slices), files=files,
+    )  # fmt: skip
+    if slices:
+        _write_project(folder, stem, title=title, epsg=c.epsg, layers=layers, slices=slices)
+    package_outputs.write_index(folder, stem, project=c.project, package="ip")
+
+
+def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
+    import geopandas as gpd
+
+    from mining_pipeline.core.ip.package import read_footprints
+    from mining_pipeline.products.qgis_project import (
+        categorized_qml,
+        line_symbol,
+        point_symbol,
+        polygon_outline,
+        single_symbol_qml,
+    )
+
+    crs = f"EPSG:{c.epsg}"
+    summary = _line_rows(c, stretches)
+    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        summary, geometry=[line.trace for line in c.lines], crs=crs
+    )
+    colours = {c.area_of(line.line_id): c.colour_of(line.line_id) for line in c.lines}
+    line_style = categorized_qml(
+        "detail_area",
+        [
+            (area, f"{area} lines" if area else "other lines", line_symbol(_rgba(colour), 0.6))
+            for area, colour in colours.items()
+        ],
+        geometry_type=1,
+    )
+    stations = pd.concat(
+        [
+            line.stations.assign(line_id=line.line_id, run_id=line.run_id)[
+                ["line_id", "run_id", "station_m", "elevation_m", "easting", "northing"]
+            ]
+            for line in c.lines
+        ],
+        ignore_index=True,
+    )
+    electrodes = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        stations, geometry=gpd.points_from_xy(stations.easting, stations.northing), crs=crs
+    )
+    top = color_ramps.stops(color_ramps.palette_of("chargeability"))[-1][1]
+    stretch_frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        pd.DataFrame(stretches, columns=list(STRETCH_COLUMNS)),
+        geometry=[item["geometry"] for item in stretches],
+        crs=crs,
+    )
+    layers = [
+        package_outputs.Layer("lines", lines, "DC/IP lines", "Lines", style=line_style),
+        package_outputs.Layer(
+            "chargeable_stretches", stretch_frame, "Chargeable stretches inside the IP DOI",
+            "Lines", style=single_symbol_qml(line_symbol(_rgba(top), 1.4), geometry_type=1),
+        ),
+        package_outputs.Layer(
+            "electrodes", electrodes, "Electrodes (station chainage)", "Lines",
+            style=single_symbol_qml(point_symbol("0,0,0,255", 0.9), geometry_type=0),
+        ),
+    ]  # fmt: skip
+    for volume in c.volumes:
+        shells = read_footprints(volume, c.epsg)
+        if shells is None:
+            continue
+        style = _shell_style(shells, c.volume_scales[(volume.run_id, "chargeability")])
+        layers.append(
+            package_outputs.Layer(
+                f"shell_footprints_{_table_name(volume.run_id)}",
+                shells.assign(run_id=volume.run_id, lines=", ".join(volume.lines)),
+                f"Joint 3-D model shell footprints ({volume.run_id})",
+                "Joint 3-D model shells",
+                style=style,
+                visible=False,
+            )  # fmt: skip
+        )
+    if c.areas:
+        areas = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {
+                "name": [name for name, _, _, _ in c.areas],
+                "lines": [", ".join(ids) for _, _, ids, _ in c.areas],
+            },
+            geometry=[geometry for _, geometry, _, _ in c.areas],
+            crs=crs,
+        )
+        style = categorized_qml(
+            "name",
+            [(name, name, polygon_outline(_rgba(colour), 0.6)) for name, _, _, colour in c.areas],
+            geometry_type=2,
+        )
+        layers.append(
+            package_outputs.Layer("areas", areas, "Detail areas", "Outlines", style=style)
+        )
+    if c.boundary:
+        licence = gpd.GeoDataFrame(geometry=list(c.boundary), crs=crs)  # ty: ignore[no-matching-overload]
+        style = single_symbol_qml(
+            polygon_outline(_rgba(map_sheets.BOUNDARY_COLOUR), 0.5, dash=True), geometry_type=2
+        )
+        layers.append(package_outputs.Layer("licence", licence, "Licence", "Outlines", style=style))
+    return layers
+
+
+def _shell_style(shells, scale: color_ramps.ColorScale) -> str:
+    """Each shell's outline in the colour its chargeability level takes on the depth sheets."""
+
+    from mining_pipeline.products.qgis_project import (
+        categorized_qml,
+        polygon_outline,
+        single_symbol_qml,
+    )
+
+    if not {"body", "level"} <= set(shells.columns):
+        return single_symbol_qml(polygon_outline("0,0,0,255", 0.6), geometry_type=2)
+    bodies = shells.drop_duplicates("body")
+    colours = color_ramps.colourize(bodies.level.to_numpy(float), scale)
+    return categorized_qml(
+        "body",
+        [
+            (str(body.body), _shell_words(body), polygon_outline(f"{r},{g},{b},255", 0.6))
+            for body, (r, g, b, _) in zip(bodies.itertuples(), colours, strict=True)
+        ],
+        geometry_type=2,
+    )
+
+
+def _shell_words(body) -> str:
+    level = f"{float(body.level):.1f} mV/V"
+    if str(getattr(body, "level_kind", "")) == "percentile" and pd.notna(
+        getattr(body, "percentile", None)
+    ):
+        return f"P{float(body.percentile):g} of the model, {level}"
+    return f"chargeable threshold, {level}"
+
+
+def _table_name(text: str) -> str:
+    return sheet_package.safe_name(text.replace("-", "_"), "volume").lower()
+
+
+def _rgba(colour: str) -> str:
+    from matplotlib.colors import to_rgb
+
+    red, green, blue = (round(value * 255) for value in to_rgb(colour))
+    return f"{red},{green},{blue},255"
+
+
+# ---- rasters -------------------------------------------------------------------------------------
+def _write_rasters(c: _Context, folder: Path) -> list[_Slice]:
+    """Each depth slice the sheets draw, copied as its run wrote it, and beside it a mask of its
+    cells beyond the model's depth of investigation (1 there, no data elsewhere)."""
+
+    found = []
+    for volume in c.volumes:
+        run = sheet_package.safe_name(volume.run_id, "run")
+        for depth, held in volume.slices.items():
+            for name, label, index, _ in QUANTITIES:
+                if name not in held:
+                    continue
+                raster = f"rasters/{run}_{label}_{depth:03.0f}m.tif"
+                atomic_bytes(folder / raster, held[name].read_bytes())
+                values = _values(held[name])
+                mask, inside = None, None
+                if index in held:
+                    resolved = _values(held[index])
+                    if resolved.shape != values.shape:
+                        raise ValueError(f"{held[index].name} is not on {held[name].name}'s grid")
+                    resolved = np.isfinite(resolved) & (resolved <= volume.doi_threshold)
+                    mask = f"rasters/{run}_{label}_{depth:03.0f}m_beyond_DOI.tif"
+                    _write_mask(folder / mask, held[name], np.isfinite(values) & ~resolved)
+                    inside = int((np.isfinite(values) & resolved).sum())
+                found.append(
+                    _Slice(
+                        run_id=volume.run_id, depth=depth, quantity=name, label=label,
+                        index=index, scale=c.volume_scales[(volume.run_id, name)], raster=raster,
+                        mask=mask, cells=int(np.isfinite(values).sum()), cells_inside_doi=inside,
+                    )
+                )  # fmt: skip
+    return found
+
+
+def _values(path: Path) -> np.ndarray:
+    import rasterio
+
+    with rasterio.open(path) as source:
+        return source.read(1, masked=True).astype(float).filled(np.nan)
+
+
+def _write_mask(path: Path, like: Path, beyond: np.ndarray) -> None:
+    import rasterio
+    from rasterio.io import MemoryFile
+
+    with rasterio.open(like) as source:
+        profile = {
+            "driver": "GTiff", "width": source.width, "height": source.height, "count": 1,
+            "dtype": "uint8", "nodata": 0, "crs": source.crs, "transform": source.transform,
+            "compress": "deflate",
+        }  # fmt: skip
+    with MemoryFile() as memory:
+        with memory.open(**profile) as target:
+            target.write(beyond.astype("uint8"), 1)
+        atomic_bytes(path, memory.read())
+
+
+def _write_project(
+    folder: Path,
+    stem: str,
+    *,
+    title: str,
+    epsg: int,
+    layers: Sequence[package_outputs.Layer],
+    slices: Sequence[_Slice],
+) -> None:
+    """The package's QGIS project with its depth slices.
+
+    ``package_outputs.write_outputs`` lists the GeoPackage's tables alone, so where the package
+    has rasters the project it wrote is written again here: the same vector layers, in the same
+    groups and order, and beneath them a group per depth holding each quantity's slice on its
+    sheet's colour scale under its beyond-DOI mask.
+    """
+
+    from mining_pipeline.products.qgis_project import (
+        QgzExtent,
+        QgzLayer,
+        RasterStyle,
+        style_from_scale,
+        write_layered_qgz,
+    )
+
+    kept = [layer for layer in layers if len(layer.frame)]
+    entries = [
+        QgzLayer(
+            name=layer.title,
+            source=f"{stem}.gpkg|layername={layer.name}",
+            geometry=package_outputs._geometry(layer.frame),
+            group=layer.group,
+            visible=layer.visible,
+            renderer_qml=layer.style,
+            read_only=True,
+        )
+        for layer in kept
+    ]
+    mask = RasterStyle(
+        kind="paletted",
+        categories=((1, "beyond the depth of investigation", "#ffffff"),),
+        opacity=round(1.0 - BEYOND_ALPHA / RESOLVED_ALPHA, 2),
+    )
+    first = (slices[0].run_id, slices[0].depth)
+    several = len({item.run_id for item in slices}) > 1
+    for item in slices:
+        group = f"Joint 3-D model, {item.depth:g} m below ground" + (
+            f" ({item.run_id})" if several else ""
+        )
+        shown = (item.run_id, item.depth) == first and item.quantity == "chargeability"
+        name = f"{item.label}, {item.depth:g} m"
+        if item.mask is not None:
+            entries.append(
+                QgzLayer(
+                    name=f"{name}: beyond its {item.index[-2:].upper()} DOI",
+                    source=item.mask,
+                    geometry="Raster",
+                    provider="gdal",
+                    group=group,
+                    visible=shown,
+                    read_only=True,
+                    raster_style=mask,
+                )  # fmt: skip
+            )
+        entries.append(
+            QgzLayer(
+                name=f"{name} ({item.scale.unit})",
+                source=item.raster,
+                geometry="Raster",
+                provider="gdal",
+                group=group,
+                visible=shown,
+                read_only=True,
+                # The sheets draw each cell as inverted, not smoothed between cells.
+                raster_style=replace(style_from_scale(item.scale), resampling="nearest"),
+            )  # fmt: skip
+        )
+    bounds = np.array([layer.frame.total_bounds for layer in kept], float)
+    x0, y0 = float(bounds[:, 0].min()), float(bounds[:, 1].min())
+    x1, y1 = float(bounds[:, 2].max()), float(bounds[:, 3].max())
+    # The margin ``write_outputs`` gives its project, so both open on the same view.
+    margin = max(0.05 * max(x1 - x0, y1 - y0), 50.0)
+    extent = QgzExtent(x0 - margin, y0 - margin, x1 + margin, y1 + margin)
+    write_layered_qgz(
+        folder / f"{stem}.qgz", epsg=epsg, title=title, layers=entries, initial_extent=extent
+    )
+
+
+# ---- tables --------------------------------------------------------------------------------------
+def _line_rows(c: _Context, stretches: list[dict]) -> pd.DataFrame:
+    """One row per line: what the summary sheet and the line sheets say of it."""
+
+    rows = []
+    for line in c.lines:
+        meta, s = line.metadata, c.sections[line.line_id]
+        qc = meta.get("qc", {})
+        bases = (meta.get("depth_of_investigation") or {}).get("basis")
+        bases = bases if isinstance(bases, dict) else {}
+        own = [item for item in stretches if item["line_id"] == line.line_id]
+        rows.append(
+            {
+                "line_id": line.line_id, "run_id": line.run_id,
+                "detail_area": c.area_of(line.line_id), "length_m": round(line.length_m, 1),
+                "stations": len(line.stations), "electrodes": meta.get("electrodes"),
+                "electrode_spacing_m": meta.get("electrode_spacing_m"),
+                "array": meta.get("array"), "max_separation_m": meta.get("max_separation_m"),
+                "electrode_from_m": line.electrode_from, "electrode_to_m": line.electrode_to,
+                "instrument": line.support.get("instrument") or "",
+                "recorded": line.support.get("acquired_local") or "",
+                "readings_recorded": qc.get("input_readings"), "readings_dc_fit": qc.get("dc_used"),
+                "readings_ip_fit": qc.get("ip_used"),
+                "readings_downweighted": (qc.get("readings_by_reason") or {}).get(DOWNWEIGHTED, 0),
+                "dc_status": (meta.get("dc") or {}).get("status"),
+                "dc_nrms": (meta.get("dc") or {}).get("normalised_rms"),
+                "ip_status": (meta.get("ip") or {}).get("status"),
+                "ip_nrms": (meta.get("ip") or {}).get("normalised_rms"),
+                "doi_threshold": line.doi_threshold, "doi_basis_ip": bases.get("ip"),
+                "doi_basis_dc": bases.get("dc"), "chargeable_threshold_mv_v": line.chargeable_mv_v,
+                "chargeable_stretches": len(own),
+                "chargeable_length_m": round(sum(item["length_m"] for item in own), 1),
+                "reciprocal_pairs": line.reciprocity.get("paired_observations"),
+                "reciprocal_readings_assessed": line.reciprocity.get("observations"),
+                "cells_held_at_resistivity_bound": s.held_cells,
+                "decision_use": (meta.get("model_support") or {}).get("decision_use"),
+            }
+        )  # fmt: skip
+    return pd.DataFrame(rows)
+
+
+def _tables(c: _Context, stretches: list[dict], slices: list[_Slice]) -> list:
+    set_aside = [
+        {
+            "line_id": line.line_id,
+            "run_id": line.run_id,
+            "reason": reason,
+            "readings": count,
+            "effect": "down-weighted" if reason == DOWNWEIGHTED else "set aside",
+        }  # fmt: skip
+        for line in c.lines
+        for reason, count in sorted(
+            (line.metadata.get("qc", {}).get("readings_by_reason") or {}).items()
+        )
+        if count
+    ]
+    fits, scales = [], []
+    for line in c.lines:
+        s = c.sections[line.line_id]
+        for name, _, _, quantity in QUANTITIES:
+            key = quantity.lower()
+            fits.append(
+                {
+                    "model": "2.5-D", "lines": line.line_id, "run_id": line.run_id,
+                    "quantity": quantity, **fit_record(line.metadata.get(key) or {}),
+                    **_beyond(line.readings, f"{key}_normalised_residual"),
+                }
+            )  # fmt: skip
+            scales.append(
+                _scale_row("2.5-D", line.line_id, line.run_id, s.scales[name])
+                | {"stretched_inside_doi": s.stretched_in_doi[name]}
+            )
+    for volume in c.volumes:
+        for name, _, _, quantity in QUANTITIES:
+            fits.append(
+                {
+                    "model": "joint 3-D", "lines": ", ".join(volume.lines),
+                    "run_id": volume.run_id, "quantity": quantity,
+                    **fit_record(volume.metadata.get(quantity.lower()) or {}),
+                }
+            )  # fmt: skip
+            scales.append(
+                _scale_row(
+                    "joint 3-D", ", ".join(volume.lines), volume.run_id,
+                    c.volume_scales[(volume.run_id, name)],
+                )
+                | {"stretched_inside_doi": True}
+            )  # fmt: skip
+    tables = [
+        package_outputs.Table("lines", _line_rows(c, stretches)),
+        package_outputs.Table("readings_set_aside", pd.DataFrame(set_aside)),
+        package_outputs.Table("fits", pd.DataFrame(fits)),
+        package_outputs.Table("colour_scales", pd.DataFrame(scales)),
+        package_outputs.Table(
+            "chargeable_stretches", pd.DataFrame(stretches, columns=list(STRETCH_COLUMNS))
+        ),
+    ]
+    if slices:
+        levels = {volume.run_id: volume.doi_threshold for volume in c.volumes}
+        tables.append(
+            package_outputs.Table(
+                "depth_slices",
+                pd.DataFrame(
+                    [
+                        {
+                            "run_id": item.run_id,
+                            "depth_m": item.depth,
+                            "quantity": item.quantity,
+                            "raster": item.raster,
+                            "beyond_doi_raster": item.mask or "",
+                            "doi_index": item.index[-2:].upper(),
+                            "doi_level": levels[item.run_id],
+                            "cells": item.cells,
+                            "cells_inside_doi": item.cells_inside_doi,
+                        }  # fmt: skip
+                        for item in slices
+                    ]
+                ),
+            )
+        )
+    return tables
+
+
+def _scale_row(model: str, lines: str, run_id: str, scale: color_ramps.ColorScale) -> dict:
+    return {
+        "model": model, "lines": lines, "run_id": run_id, "quantity": scale.quantity,
+        "unit": scale.unit, "palette": color_ramps.PALETTE_NAMES[scale.palette],
+        "normalization": scale.normalization, "minimum": scale.minimum,
+        "maximum": scale.maximum,
+    }  # fmt: skip
+
+
+def _beyond(readings, column: str) -> dict:
+    """The readings in a fit and the share beyond 2 uncertainties, as the data-fit sheet gives."""
+
+    if column not in readings:
+        return {"readings": None, "share_beyond_2_uncertainties": None}
+    values = readings[column].to_numpy(float)
+    values = values[np.isfinite(values)]
+    share = round(float(np.mean(np.abs(values) > 2.0)), 4) if len(values) else None
+    return {"readings": len(readings), "share_beyond_2_uncertainties": share}

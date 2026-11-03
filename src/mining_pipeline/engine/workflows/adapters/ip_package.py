@@ -42,7 +42,24 @@ OPERATION = ScientificOperation(
     input_keys=("ip_runs", "ip_volume_runs"),
     run_folder_inputs=("ip_runs", "ip_volume_runs"),
     native_spec=True,
-    native_keys=frozenset({"project", "epsg", "boundary", "terrain", "detail_areas"}),
+    native_keys=frozenset(
+        {
+            "project",
+            "epsg",
+            "boundary",
+            "terrain",
+            "detail_areas",
+            "archive_root",
+            "provenance",
+        }
+    ),
     native_sources=_sources,
-    required_outputs=("package/*_IP_Package.pdf", "IP_Package_Facts.json"),
+    required_outputs=(
+        "package/*_IP_Package.pdf",
+        "package/*_IP_Package_Facts.json",
+        "package/*_IP_Package.gpkg",
+        "package/*_IP_Package.qgz",
+        "package/*_IP_Package_Sources.csv",
+        "package/*_IP_Package_Index.json",
+    ),
 )

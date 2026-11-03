@@ -19,6 +19,7 @@ from mining_pipeline.products.ip_section_display import station_doi_depths
 
 EPSG = 32649
 PREFIX = "TEST_Area"
+FACTS = "Test_licence_IP_Package_Facts.json"
 E0, N0 = 600000.0, 5400000.0
 GROUND = 1000.0
 #: The display grid's step, the tolerance of a depth read off a section.
@@ -231,6 +232,10 @@ def _spec(tmp_path, *, detail_lines=(), detail_crs=True):
     return path
 
 
+def _facts(out) -> dict:
+    return json.loads((out / "package" / FACTS).read_text(encoding="utf-8"))
+
+
 def test_a_package_draws_every_line_of_its_runs(tmp_path):
     runs = [_ip_run(tmp_path, "L1"), _ip_run(tmp_path, "L2", northing=N0 + 300.0)]
     out = tmp_path / "out"
@@ -239,7 +244,8 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
     assert result["lines"] == ["L1", "L2"]
     # L2 lies outside the area, so an area declaring no lines holds the line crossing it.
     assert result["detail_areas"] == {"Area A": ["L1"]}
-    facts = json.loads((out / "IP_Package_Facts.json").read_text(encoding="utf-8"))
+    assert result["package"] == "package/Test_licence_IP_Package.pdf"
+    facts = _facts(out)
     pages = facts["pages"]
     assert [page.split("_", 3)[-1] for page in pages] == [
         "Summary.png",
@@ -250,19 +256,24 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
         "Line_L2_Data_Fit.png",
         "Area_A_Plan.png",
         "Area_A_Sections.png",
+        "Methods.png",
+        "Sources.png",
     ]
     assert all((out / "package" / page).is_file() for page in pages)
-    assert len(PdfReader(out / facts["pdf"]).pages) == len(pages)
-    # The area's own document opens with its plan and sections, then gives its line's sheets.
+    assert len(PdfReader(out / "package" / facts["pdf"]).pages) == len(pages)
+    # The area's own document opens with its plan and sections, then gives its line's sheets,
+    # and closes with the package's Methods and Sources.
     area = [
         page.extract_text().replace(" ", "")
-        for page in PdfReader(out / facts["area_pdfs"]["Area A"]).pages
+        for page in PdfReader(out / "package" / facts["area_pdfs"]["Area A"]).pages
     ]
     assert [next(name for name in pages if name in text) for text in area] == [
         pages[6],
         pages[7],
         pages[2],
         pages[3],
+        pages[8],
+        pages[9],
     ]
     line = facts["lines"][0]
     assert line["run_id"] == "ip-l1" and line["area"] == "Area A"
@@ -276,13 +287,105 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
     assert any(item["path"].endswith("IP_Collection.json") for item in facts["inputs"])
 
 
+def test_a_package_writes_the_standard_outputs_beside_its_sheets(tmp_path):
+    import zipfile
+
+    import geopandas as gpd
+
+    runs = [_ip_run(tmp_path, "L1"), _ip_run(tmp_path, "L2", northing=N0 + 300.0)]
+    out = tmp_path / "out"
+    execute(_spec(tmp_path), out, ip_runs=runs)
+    package = out / "package"
+    index = json.loads((package / "Test_licence_IP_Package_Index.json").read_text("utf-8"))
+    roles = {item["file"]: item["role"] for item in index["outputs"]}
+    assert roles[FACTS] == "facts"
+    assert roles["Test_licence_IP_Package.pdf"] == "report"
+    assert roles["Test_licence_IP_Area_A.pdf"] == "report"
+    assert roles["Test_licence_IP_Package.gpkg"] == "layers"
+    assert roles["Test_licence_IP_Package.qgz"] == "project"
+    assert roles["Test_licence_IP_Package_Sources.csv"] == "sources"
+    assert {
+        f"tables/{name}.csv"
+        for name in ("lines", "readings_set_aside", "fits", "colour_scales", "chargeable_stretches")
+    } <= {file for file, role in roles.items() if role == "table"}
+    # No joint 3-D model, so no rasters.
+    assert not any(role == "raster" for role in roles.values())
+
+    gpkg = package / "Test_licence_IP_Package.gpkg"
+    lines = gpd.read_file(gpkg, layer="lines")
+    assert list(lines.line_id) == ["L1", "L2"] and list(lines.detail_area) == ["Area A", ""]
+    assert {"run_id", "length_m", "chargeable_threshold_mv_v", "dc_nrms"} <= set(lines.columns)
+    electrodes = gpd.read_file(gpkg, layer="electrodes")
+    assert len(electrodes) == 22 and {"line_id", "station_m"} <= set(electrodes.columns)
+    assert sorted(electrodes[electrodes.line_id == "L1"].station_m) == list(np.arange(0, 501, 50.0))
+    # The sections' chargeable cells (2-20 mV/V above 100 m) reach the 10 mV/V threshold inside
+    # the IP DOI (75 m), so each line has stretches within its electrode spread.
+    stretches = gpd.read_file(gpkg, layer="chargeable_stretches")
+    assert set(stretches.line_id) == {"L1", "L2"}
+    assert (stretches.from_m >= 0.0).all() and (stretches.to_m <= 500.0).all()
+    assert (stretches.peak_mv_v >= 10.0).all() and (stretches.top_depth_m <= 75.0).all()
+    assert {"areas", "licence"} <= set(gpd.list_layers(gpkg).name)
+    # Each table carries the style it is drawn with.
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(gpkg)) as db:
+        styled = {row[0] for row in db.execute("SELECT f_table_name FROM layer_styles")}
+    assert {"lines", "electrodes", "chargeable_stretches", "areas", "licence"} <= styled
+
+    fits = pd.read_csv(package / "tables" / "fits.csv")
+    assert len(fits) == 4 and set(fits.quantity) == {"DC", "IP"}
+    assert fits[(fits.lines == "L1") & (fits.quantity == "DC")].normalised_rms.item() == 1.01
+    set_aside = pd.read_csv(package / "tables" / "readings_set_aside.csv")
+    assert set(set_aside.effect) == {"set aside", "down-weighted"}
+    with zipfile.ZipFile(package / "Test_licence_IP_Package.qgz") as archive:
+        project = archive.read(archive.namelist()[0]).decode("utf-8")
+    assert "Test_licence_IP_Package.gpkg|layername=chargeable_stretches" in project
+    sources = pd.read_csv(package / "Test_licence_IP_Package_Sources.csv").fillna("")
+    assert any(path.endswith("licence.gpkg") for path in sources.path)
+
+    # Every page closes the same way: Methods, then Sources.
+    pages = _facts(out)["pages"]
+    assert [page.split("_", 3)[-1] for page in pages[-2:]] == ["Methods.png", "Sources.png"]
+
+
+def test_a_chargeable_stretch_is_where_the_section_reaches_its_threshold_inside_its_doi():
+    from mining_pipeline.products.ip_package_outputs import chargeable_stretches
+
+    x = np.arange(0.0, 100.1, DISPLAY)
+    z = np.arange(900.0, 1000.1, DISPLAY)
+    ground = np.full(x.size, 1000.0)
+    field = np.full((z.size, x.size), 5.0)
+    # 20 mV/V between 10 and 20 m deep over stations 25 to 47.5; 30 mV/V at 60 m deep at
+    # station 75, below the 50 m DOI, which no stretch takes.
+    depth = 1000.0 - z
+    field[np.ix_((depth >= 10.0) & (depth <= 20.0), (x >= 25.0) & (x <= 47.5))] = 20.0
+    field[np.ix_(np.abs(depth - 60.0) < 1.0, x == 75.0)] = 30.0
+    stations = pd.DataFrame(
+        {"station_m": [0.0, 100.0], "easting": [E0, E0 + 100.0], "northing": [N0, N0]}
+    )
+    line = SimpleNamespace(
+        line_id="L1", run_id="run", chargeable_mv_v=10.0, stations=stations,
+        electrode_from=0.0, electrode_to=100.0,
+    )  # fmt: skip
+    section = SimpleNamespace(
+        line=line, x=x, z=z, ground=ground, fields={"chargeability": field},
+        doi={"chargeability": np.full(x.size, 950.0)},
+    )  # fmt: skip
+    (stretch,) = chargeable_stretches(section)  # ty: ignore[invalid-argument-type]
+    assert (stretch["from_m"], stretch["to_m"]) == (25.0 - DISPLAY / 2, 47.5 + DISPLAY / 2)
+    assert stretch["peak_mv_v"] == 20.0 and stretch["top_depth_m"] == 10.0
+    assert 10.0 <= stretch["peak_depth_m"] <= 20.0
+    assert stretch["geometry"].bounds == pytest.approx(
+        (E0 + 25.0 - DISPLAY / 2, N0, E0 + 47.5 + DISPLAY / 2, N0)
+    )
+
+
 def test_each_line_is_stretched_over_its_own_cells_inside_its_doi(tmp_path):
     run = _ip_run(tmp_path, "L1")
     out = tmp_path / "out"
     execute(_spec(tmp_path), out, ip_runs=[run])
-    scales = json.loads((out / "IP_Package_Facts.json").read_text(encoding="utf-8"))["lines"][0][
-        "colour_scales"
-    ]
+    scales = _facts(out)["lines"][0]["colour_scales"]
     cells = _cells("L1", N0)
     # Cells inside the electrode spread and not held at the 0.1 ohm m bound may set either stretch.
     kept = (cells.along_m >= 0.0) & (cells.along_m <= 500.0) & (cells.resistivity_ohm_m > 0.2)
@@ -355,11 +458,14 @@ def test_every_panel_of_a_sheet_shares_one_horizontal_scale():
 def _volume_run(root, line_ids=("L1",)):
     """A finished joint 3-D run over the lines: a cell model whose chargeability is 30 mV/V above
     900 m and 5 below, resolved (both DOI indices 0.1) above 850 m and not below (0.9), with two
-    depth slices of each quantity, all listed in its verified 3-D collection."""
+    depth slices of each quantity and the footprints of two shells, all listed in its verified
+    3-D collection."""
 
+    import geopandas as gpd
     import pyvista as pv
     import rasterio
     from rasterio.transform import from_origin
+    from shapely.geometry import box
 
     run = root / "runs" / "ip-3d" / "phases" / "11" / "scientific"
     scope = run / "inversion" / "IP_3D"
@@ -395,6 +501,17 @@ def _volume_run(root, line_ids=("L1",)):
         "ip": {"status": "FIT_TARGET_REACHED", "normalised_rms": 1.2},
     }
     (scope / "IP_3D_Inversion_Metadata_v01.json").write_text(json.dumps(metadata), encoding="utf-8")
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "body": ["IP_3D_chargeability_p90_Body_v01", "IP_3D_chargeability_mvv17p5_Body_v01"],
+            "level": [12.0, 17.5],
+            "level_kind": ["percentile", "absolute"],
+            "percentile": [90.0, None],
+            "depth_to_top_m": [0.0, 10.0],
+        },
+        geometry=[box(E0, N0 - 50, E0 + 400, N0 + 50), box(E0 + 100, N0 - 25, E0 + 300, N0 + 25)],
+        crs=f"EPSG:{EPSG}",
+    ).to_file(scope / "IP_3D_Inversion_Body_Footprints_v01.gpkg")
     files = {
         path.name: {"bytes": path.stat().st_size, "sha256": sha256_file(path)}
         for path in sorted(scope.iterdir())
@@ -423,7 +540,7 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
     out = tmp_path / "out"
     result = execute(_spec(tmp_path), out, ip_runs=[line_run], ip_volume_runs=[volume_run])
     assert result["volumes"] == ["ip-3d"]
-    facts = json.loads((out / "IP_Package_Facts.json").read_text(encoding="utf-8"))
+    facts = _facts(out)
     pages = [page.split("_", 3)[-1] for page in facts["pages"]]
     assert pages[pages.index("Line_L1_Data_Fit.png") + 1] == "Line_L1_3D_Model.png"
     assert {"ip-3d_3D_Depth_025m.png", "ip-3d_3D_Depth_150m.png"} <= set(pages)
@@ -438,7 +555,7 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
     # The line's area document carries the 3-D sheets with its own.
     area = " ".join(
         page.extract_text().replace(" ", "")
-        for page in PdfReader(out / facts["area_pdfs"]["Area A"]).pages
+        for page in PdfReader(out / "package" / facts["area_pdfs"]["Area A"]).pages
     )
     assert "Line_L1_3D_Model" in area and "ip-3d_3D_Depth_025m" in area
 
@@ -453,3 +570,56 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
     assert v.fields["chargeability"][upper, column] == 30.0
     assert v.fields["chargeability"][lower, column] == 5.0
     assert v.doi["chargeability"][column] == pytest.approx(850.0, abs=DISPLAY)
+
+
+def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(tmp_path):
+    import zipfile
+
+    import geopandas as gpd
+    import rasterio
+
+    line_run = _ip_run(tmp_path, "L1")
+    volume_run = _volume_run(tmp_path)
+    out = tmp_path / "out"
+    execute(_spec(tmp_path), out, ip_runs=[line_run], ip_volume_runs=[volume_run])
+    package = out / "package"
+    scope = volume_run / "inversion" / "IP_3D"
+    index = json.loads((package / "Test_licence_IP_Package_Index.json").read_text("utf-8"))
+    rasters = {item["file"] for item in index["outputs"] if item["role"] == "raster"}
+    assert rasters == {
+        f"rasters/ip-3d_{quantity}_{depth}m{mask}.tif"
+        for depth in ("025", "150")
+        for quantity in ("Chargeability", "Resistivity")
+        for mask in ("", "_beyond_DOI")
+    }
+    # A slice is the run's own, byte for byte.
+    copied = package / "rasters" / "ip-3d_Chargeability_025m.tif"
+    assert copied.read_bytes() == (scope / "IP_3D_Chargeability_Depth_025m_v01.tif").read_bytes()
+    # The mask marks the cells beyond the DOI, as the sheets fade them: none at 25 m (index 0.1),
+    # every cell at 150 m (index 0.9).
+    for depth, beyond in (("025", 0), ("150", 32 * 8)):
+        with rasterio.open(
+            package / "rasters" / f"ip-3d_Chargeability_{depth}m_beyond_DOI.tif"
+        ) as mask:
+            assert mask.nodata == 0 and int((mask.read(1) == 1).sum()) == beyond
+    slices = pd.read_csv(package / "tables" / "depth_slices.csv")
+    assert list(slices.cells_inside_doi) == [256, 256, 0, 0]
+
+    shells = gpd.read_file(package / "Test_licence_IP_Package.gpkg", layer="shell_footprints_ip_3d")
+    assert len(shells) == 2 and set(shells.run_id) == {"ip-3d"}
+    assert set(shells.body) == {
+        "IP_3D_chargeability_p90_Body_v01",
+        "IP_3D_chargeability_mvv17p5_Body_v01",
+    }
+
+    with zipfile.ZipFile(package / "Test_licence_IP_Package.qgz") as archive:
+        project = archive.read(archive.namelist()[0]).decode("utf-8")
+    # The project holds the GeoPackage's layers and each slice on its sheet's colour scale, with
+    # paths relative to it.
+    assert "Test_licence_IP_Package.gpkg|layername=lines" in project
+    assert "rasters/ip-3d_Chargeability_025m.tif" in project
+    assert "rasters/ip-3d_Chargeability_025m_beyond_DOI.tif" in project
+    assert "Joint 3-D model, 25 m below ground" in project
+    scale = _facts(out)["volumes"][0]["colour_scales"]["chargeability"]
+    assert f'classificationMax="{scale["maximum"]:.6f}"' in project
+    assert str(tmp_path.resolve()) not in project and str(tmp_path) not in project

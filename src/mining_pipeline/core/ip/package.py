@@ -4,9 +4,10 @@ IP package.
 The package draws what each run wrote and recalculates nothing: the model cells, the fitted
 readings, the run's DOI indices and threshold, its chargeable threshold, its inversion bounds and
 its records of the line, the fits and the readings set aside; for a joint 3-D model, its model
-cells, its depth slices and its records of the fit. Every file is read as it lies in
-the run; GeoPackages in a run are not opened, because opening one in place can create files
-beside it, and the stations the package needs are in each section's metadata.
+cells, its depth slices, the footprints of its shells and its records of the fit. Every file is
+read as it lies in the run. A GeoPackage in a run is opened immutable, because opening one
+otherwise can create files beside it; the stations the package needs are in each section's
+metadata.
 """
 
 from __future__ import annotations
@@ -18,40 +19,15 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
-    "DetailArea",
     "PackageLine",
-    "PackageSpec",
     "PackageVolume",
+    "read_footprints",
     "read_runs",
     "read_volume",
     "sample_volume",
 ]
-
-
-class DetailArea(BaseModel):
-    """An area drawn closer, with the lines it holds: those named, or else those crossing it."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    name: str = Field(min_length=1)
-    path: str = Field(min_length=1)
-    layer: str | None = None
-    lines: tuple[str, ...] = ()
-
-
-class PackageSpec(BaseModel):
-    """How the package is drawn. Every value is presentation; the runs are read as they are."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    project: str = Field(min_length=1)
-    epsg: int
-    boundary: str = Field(min_length=1, description="the licence boundary drawn on the plans")
-    terrain: str | None = Field(default=None, description="elevation raster for the hillshade")
-    detail_areas: tuple[DetailArea, ...] = ()
 
 
 @dataclass
@@ -253,6 +229,8 @@ VOLUME_SLICES = {
     "DOI_IP": "doi_ip",
     "DOI_DC": "doi_dc",
 }
+#: The GeoPackage a 3-D run writes of its shells' outlines in plan, one per connected body.
+FOOTPRINTS = "IP_3D_Inversion_Body_Footprints_v01.gpkg"
 
 
 @dataclass
@@ -261,7 +239,8 @@ class PackageVolume:
 
     ``model`` is its cell model, ``slices`` its depth slices (depth below ground in metres to the
     raster of each quantity), ``chargeable_mv_v`` the threshold the run recorded and
-    ``doi_threshold`` the DOI index level it judges by.
+    ``doi_threshold`` the DOI index level it judges by. ``footprints`` is the GeoPackage of its
+    shells' outlines in plan, where the run wrote one.
     """
 
     run_id: str
@@ -273,6 +252,7 @@ class PackageVolume:
     doi_threshold: float
     slices: dict[float, dict[str, Path]]
     files: list[Path] = field(default_factory=list)
+    footprints: Path | None = None
 
 
 def read_volume(run: Path) -> PackageVolume:
@@ -299,6 +279,7 @@ def read_volume(run: Path) -> PackageVolume:
     doi = (metadata.get("depth_of_investigation") or {}).get("threshold")
     if doi is None:
         raise ValueError(f"{run} records no DOI threshold for its 3-D model")
+    footprints = scope / FOOTPRINTS if FOOTPRINTS in collection["files"] else None
     parts = run.parts
     return PackageVolume(
         run_id=parts[parts.index("runs") + 1] if "runs" in parts[:-1] else run.name,
@@ -309,8 +290,34 @@ def read_volume(run: Path) -> PackageVolume:
         chargeable_mv_v=float(threshold) if threshold is not None else float("nan"),
         doi_threshold=float(doi),
         slices=dict(sorted(slices.items())),
-        files=[scope / MANIFEST, scope / "IP_3D_Inversion_Metadata_v01.json", model],
+        files=[
+            scope / MANIFEST,
+            scope / "IP_3D_Inversion_Metadata_v01.json",
+            model,
+            *([footprints] if footprints is not None else []),
+        ],
+        footprints=footprints,
     )
+
+
+def read_footprints(volume: PackageVolume, epsg: int):
+    """The outlines in plan of the shells the 3-D run drew, in ``epsg``, as the run wrote them;
+    ``None`` where it wrote none. A layer that declares no CRS is refused.
+
+    ``IMMUTABLE`` tells SQLite the file cannot change, so it takes no lock and writes no journal
+    or shared-memory file beside the sealed run's GeoPackage.
+    """
+
+    import pyogrio
+
+    from mining_pipeline.core.spatial.vector_io import to_target_crs
+
+    if volume.footprints is None:
+        return None
+    frame = pyogrio.read_dataframe(volume.footprints, IMMUTABLE="YES")
+    if frame.crs is None:
+        raise ValueError(f"{volume.footprints} declares no CRS")
+    return to_target_crs(frame, epsg)
 
 
 def sample_volume(volume: PackageVolume, points: np.ndarray) -> dict[str, np.ndarray]:

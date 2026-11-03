@@ -384,8 +384,15 @@ def test_an_ip_package_binds_every_run_it_draws_and_refuses_unread_settings(proj
     def execute(spec, output, *, ip_runs, ip_volume_runs):
         calls.update(ip_runs=ip_runs, ip_volume_runs=ip_volume_runs)
         (output / "package").mkdir(parents=True, exist_ok=True)
-        (output / "package" / "P_IP_Package.pdf").write_bytes(b"pdf")
-        (output / "IP_Package_Facts.json").write_text("{}")
+        for name in (
+            "IP_Package.pdf",
+            "IP_Package.gpkg",
+            "IP_Package.qgz",
+            "IP_Package_Sources.csv",
+        ):
+            (output / "package" / f"P_{name}").write_bytes(b"output")
+        for name in ("IP_Package_Facts.json", "IP_Package_Index.json"):
+            (output / "package" / f"P_{name}").write_text("{}")
         return {"lines": []}
 
     monkeypatch.setattr(ip_package, "execute", execute)

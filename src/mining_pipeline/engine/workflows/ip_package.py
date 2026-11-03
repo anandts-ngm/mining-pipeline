@@ -20,10 +20,11 @@ __all__ = ["execute", "source_paths"]
 def execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=()) -> dict[str, Any]:
     """Draw the lines of the runs in ``ip_runs`` (their scientific folders) into ``output``, with
     the joint 3-D models of ``ip_volume_runs`` beside them; ``spec_path`` holds the presentation
-    settings (``core.ip.package.PackageSpec``)."""
+    settings (``products.ip_package.PackageSpec``)."""
 
-    from mining_pipeline.core.ip.package import PackageSpec, read_runs, read_volume
-    from mining_pipeline.products.ip_package import write_package
+    from mining_pipeline.core.ip.package import read_runs, read_volume
+    from mining_pipeline.engine.workflows.package_layers import package_lineage
+    from mining_pipeline.products.ip_package import PackageSpec, write_package
 
     if not ip_runs:
         raise ValueError("ip.package needs at least one ip.process run in ip_runs")
@@ -40,6 +41,8 @@ def execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=()) -> dic
         )
         for area in spec.detail_areas
     ]
+    runs = [Path(run) for run in (*ip_runs, *ip_volume_runs)]
+    own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
     facts = write_package(
         lines,
         Path(output),
@@ -49,13 +52,14 @@ def execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=()) -> dic
         terrain=beside(spec.terrain, base) if spec.terrain else None,
         details=details,
         volumes=[read_volume(Path(run)) for run in ip_volume_runs],
+        provenance=package_lineage(spec, base, runs, own),
     )
     return {
         "runs": [run["run_id"] for run in facts["runs"]],
         "lines": [line["line_id"] for line in facts["lines"]],
         "detail_areas": {item["name"]: item["lines"] for item in facts["detail_areas"]},
-        "package": facts["pdf"],
-        "area_packages": facts["area_pdfs"],
+        "package": f"package/{facts['pdf']}",
+        "area_packages": {name: f"package/{pdf}" for name, pdf in facts["area_pdfs"].items()},
         "sheets": len(facts["pages"]),
         "volumes": [volume["run_id"] for volume in facts["volumes"]],
         "qualification": facts["qualification"],
@@ -63,10 +67,12 @@ def execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=()) -> dic
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """The files the specification names: the licence boundary, the terrain and the detail
-    areas."""
+    """The files the specification names: the licence boundary, the terrain, the detail areas
+    and the governance records its Sources read."""
 
-    found = [beside(spec[key], base) for key in ("boundary", "terrain") if spec.get(key)]
+    from mining_pipeline.engine.workflows import package_layers
+
+    found = package_layers.source_paths(spec, base)
     found += [
         beside(item["path"], base) for item in spec.get("detail_areas", []) if item.get("path")
     ]

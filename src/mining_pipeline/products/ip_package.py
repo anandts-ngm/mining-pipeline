@@ -10,7 +10,9 @@ the line beside its 2.5-D sections on the line's own colour stretch, and each de
 redrawn from the run's own model cells with the shared colour standard
 (``products.ip_section_display``): values are interpolated between cell centres for the picture,
 each line keeps its own colour stretch, and the depth of investigation follows the run's own
-rule. Nothing here computes a scientific quantity.
+rule. Every document closes with the Methods and Sources sheets every package ends with, and
+beside the sheets lie the package's standard outputs (``products.ip_package_outputs``). Nothing
+here computes a scientific quantity.
 """
 
 from __future__ import annotations
@@ -24,9 +26,16 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.products import color_ramps, map_sheets, sheet_package
+from mining_pipeline.products import (
+    color_ramps,
+    ip_package_outputs,
+    map_sheets,
+    package_outputs,
+    sheet_package,
+)
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
     DOI_LINE,
@@ -39,10 +48,9 @@ from mining_pipeline.products.ip_section_display import (
     stretch_cells,
 )
 
-__all__ = ["FOLDER", "FACTS", "write_package"]
+__all__ = ["FOLDER", "DetailArea", "PackageSpec", "write_package"]
 
 FOLDER = "package"
-FACTS = "IP_Package_Facts.json"
 DISPLAY_STEP_M = 2.5
 #: Vertical exaggerations a section may take, so a long line still fills its panel.
 EXAGGERATIONS = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
@@ -74,6 +82,35 @@ FIT_WORDS = {
 FIT_SHORT = {"FIT_TARGET_REACHED": "target", "ITERATION_LIMIT": "iter. limit"}
 DOI_WORDS = {"reference_pair": "reference pair", "sensitivity": "sensitivity"}
 DOI_SHORT = {"reference_pair": "pair", "sensitivity": "sens."}
+
+
+class DetailArea(BaseModel):
+    """An area drawn closer, with the lines it holds: those named, or else those crossing it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+    layer: str | None = None
+    lines: tuple[str, ...] = ()
+
+
+class PackageSpec(BaseModel):
+    """How the package is drawn. Every value is presentation; the runs are read as they are.
+
+    ``archive_root`` and ``provenance`` say where the files behind the package lie in the archive
+    and on Drive, with the meaning ``sheet_package.PresentationSpec`` gives them.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    project: str = Field(min_length=1)
+    epsg: int
+    boundary: str = Field(min_length=1, description="the licence boundary drawn on the plans")
+    terrain: str | None = Field(default=None, description="elevation raster for the hillshade")
+    detail_areas: tuple[DetailArea, ...] = ()
+    archive_root: str | None = None
+    provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
 
 
 @dataclass
@@ -139,14 +176,16 @@ def write_package(
     terrain: Path | None = None,
     details: Sequence[tuple[str, Any, Sequence[str]]] = (),
     volumes: Sequence[Any] = (),
+    provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
 ) -> dict[str, Any]:
-    """Draw ``lines`` (``core.ip.package.PackageLine``) into ``output/package`` and write the
-    package's facts beside it.
+    """Draw ``lines`` (``core.ip.package.PackageLine``) into ``output/package`` with the
+    package's facts and standard outputs beside them.
 
     ``boundary`` is the licence's geometries and ``details`` the areas drawn closer (name,
     geometry, declared line ids), all in ``epsg``. An area that declares no lines holds the lines
     crossing it. ``volumes`` are joint 3-D models of some of the lines
-    (``core.ip.package.PackageVolume``). Returns the facts.
+    (``core.ip.package.PackageVolume``). ``provenance`` is the package's lineage, its run records
+    and source files (``package_layers.package_lineage``). Returns the facts.
     """
 
     if not lines:
@@ -243,13 +282,21 @@ def write_package(
                     (name,),
                 )
             )
-    pdf_path = folder / f"{stem}_IP_Package.pdf"
+    package_stem = f"{stem}_IP_Package"
+    pdf_path = folder / f"{package_stem}.pdf"
+    lineage_runs, lineage_files = provenance
+    # Every document, the package's and each area's, closes with the same Methods and Sources.
+    closing = package_outputs.provenance_sheets(
+        project, statements=ip_package_outputs.methods(context), runs=lineage_runs,
+        files=lineage_files, epsg=context.epsg, terrain=terrain,
+        sources_name=f"{package_stem}_Sources.csv",
+    )  # fmt: skip
 
     def footer(file: str) -> str:
         return f"DC/IP sections | EPSG:{context.epsg} | generated {context.created} | {file}"
 
     records = sheet_package.write_sheets(
-        [sheet_package.Sheet(name, make) for name, make, _ in makers],
+        [*(sheet_package.Sheet(name, make) for name, make, _ in makers), *closing],
         folder,
         pdf_path,
         file_name=sheet_package.numbered(stem),
@@ -273,13 +320,16 @@ def write_package(
         ]
         ordered += [sheet for sheet in own if sheet not in ordered]
         sheet_package.write_document(
-            ordered,
+            [*ordered, *closing],
             path,
             title=f"{project}: DC/IP sections, {area}",
             footer=lambda sheet: footer(files[sheet.name]),
         )
     facts = _facts(context, pdf_path, area_paths, list(files.values()))
-    atomic_bytes((output / FACTS), (json.dumps(facts, indent=2) + "\n").encode("utf-8"))
+    atomic_bytes(
+        folder / f"{package_stem}_Facts.json", (json.dumps(facts, indent=2) + "\n").encode("utf-8")
+    )
+    ip_package_outputs.write_outputs(context, folder, package_stem, files=lineage_files)
     return facts
 
 
@@ -746,7 +796,11 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
         scale = c.volume_scales[(volume.run_id, name)]
         rgba = color_ramps.colourize(values, scale)
         resolved = np.isfinite(index) & (index <= volume.doi_threshold)
-        rgba[..., 3] = np.where(np.isfinite(values), np.where(resolved, 235, 70), 0)
+        rgba[..., 3] = np.where(
+            np.isfinite(values),
+            np.where(resolved, ip_package_outputs.RESOLVED_ALPHA, ip_package_outputs.BEYOND_ALPHA),
+            0,
+        )
         axes.imshow(rgba, extent=extent, origin="upper", interpolation="nearest", zorder=2)
         threshold = volume.chargeable_mv_v
         if name == "chargeability" and math.isfinite(threshold):
@@ -1221,8 +1275,8 @@ def _facts(c: _Context, pdf_path: Path, area_paths: dict[str, Path], pages: list
                 "electrode_spacing_m": meta.get("electrode_spacing_m"),
                 "electrode_span_m": [line.electrode_from, line.electrode_to],
                 "qc": meta.get("qc", {}),
-                "dc_fit": _fit_record(meta.get("dc", {})),
-                "ip_fit": _fit_record(meta.get("ip", {})),
+                "dc_fit": ip_package_outputs.fit_record(meta.get("dc", {})),
+                "ip_fit": ip_package_outputs.fit_record(meta.get("ip", {})),
                 "doi_threshold": line.doi_threshold,
                 "doi_basis": (meta.get("depth_of_investigation") or {}).get("basis"),
                 "chargeable_threshold_mv_v": line.chargeable_mv_v,
@@ -1262,8 +1316,8 @@ def _facts(c: _Context, pdf_path: Path, area_paths: dict[str, Path], pages: list
                 "chargeable_threshold_mv_v": volume.chargeable_mv_v,
                 "doi_threshold": volume.doi_threshold,
                 "depths_m": list(volume.slices),
-                "dc_fit": _fit_record(volume.metadata.get("dc", {})),
-                "ip_fit": _fit_record(volume.metadata.get("ip", {})),
+                "dc_fit": ip_package_outputs.fit_record(volume.metadata.get("dc", {})),
+                "ip_fit": ip_package_outputs.fit_record(volume.metadata.get("ip", {})),
                 "colour_scales": {
                     name: c.volume_scales[(volume.run_id, name)].as_dict()
                     for name in ("chargeability", "resistivity")
@@ -1271,8 +1325,8 @@ def _facts(c: _Context, pdf_path: Path, area_paths: dict[str, Path], pages: list
             }
             for volume in c.volumes
         ],
-        "pdf": f"{FOLDER}/{pdf_path.name}",
-        "area_pdfs": {name: f"{FOLDER}/{path.name}" for name, path in area_paths.items()},
+        "pdf": pdf_path.name,
+        "area_pdfs": {name: path.name for name, path in area_paths.items()},
         "pages": pages,
         "inputs": [{"path": str(path), "sha256": sha256_file(path)} for path in inputs],
         "qualification": "Presentation of finished 2.5-D DC/IP inversions: every section is "
@@ -1306,21 +1360,6 @@ def _fit_words(fit: dict) -> str:
 def _fit_short(fit: dict) -> str:
     status = str(fit.get("status", ""))
     return f"{_value(fit.get('normalised_rms'))} {FIT_SHORT.get(status, status.lower())}"
-
-
-def _fit_record(fit: dict) -> dict:
-    return {
-        key: fit.get(key)
-        for key in (
-            "status",
-            "normalised_rms",
-            "objective_normalised_rms",
-            "iterations",
-            "data_loss",
-            "target_phi_d",
-            "phi_d",
-        )
-    }
 
 
 def _count(qc: dict, reason: str) -> int:
