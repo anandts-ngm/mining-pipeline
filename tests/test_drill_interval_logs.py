@@ -182,28 +182,6 @@ def test_log_refresh_preserves_models_and_rejects_measuring_a_proposal(tmp_path)
         execute(source, output, specification=spec)
 
 
-def test_photo_observations_require_explicit_depths_and_keep_provenance():
-    from mining_pipeline.core.drilling.core_images.annotations import CoreRow
-    from mining_pipeline.core.drilling.core_images.logs import photo_logs
-
-    row = CoreRow(
-        annotation_id="row1",
-        photo_id="a" * 64,
-        rectangle=(0, 0, 1, 1),
-        weathering="Orange-brown staining",
-        observation_basis="visual_draft",
-    )
-    assert photo_logs([row]) == []
-    located = row.model_copy(
-        update={"from_m": 5.0, "to_m": 8.0, "depth_record": "Run 3", "direction": "top_to_bottom"}
-    )
-    logs = photo_logs([located])
-    assert logs[0]["intervals"][0]["from_m"] == 5
-    assert logs[0]["intervals"][0]["source"] == "Run 3"
-    assert "visual_draft" in logs[0]["intervals"][0]["method"]
-    assert logs[0]["label"] == "Core photo · weathering"
-
-
 def test_explicit_photo_projection_retains_the_planned_hole_and_its_basis(tmp_path):
     scene = scene_with_logs([], kind="proposed")
     source = tmp_path / "scene.html"
@@ -254,50 +232,10 @@ def test_explicit_photo_projection_retains_the_planned_hole_and_its_basis(tmp_pa
     assert "Actual collar not yet surveyed" in log["intervals"][0]["notes"]
 
 
-def test_core_catalogue_is_portable_and_does_not_attach_to_proposed_hole(tmp_path):
-    from PIL import Image
-
-    from mining_pipeline.engine.workflows.core_logging import execute as core_photos
-
-    raw = tmp_path / "raw"
-    raw.mkdir()
-    Image.new("RGB", (100, 200), "grey").save(raw / "core.jpg")
-    catalogue = tmp_path / "catalogue"
-    core_photos(raw, catalogue, hole_id="H1")
-    scene = scene_with_logs([], kind="proposed")
-    source = tmp_path / "source.html"
-    source.write_text(
-        '<script id="scene" type="application/json">' + json.dumps(scene) + "</script>"
-    )
-    output = tmp_path / "delivery" / "scene.html"
-    report = execute(source, output, core_photos=[catalogue])
-    reference = report["core_collections"][0]
-    assert reference["spatial_status"] == "awaiting_actual_collar"
-    assert reference["depth_referenced_rows"] == 0
-    copied = output.parent / reference["url"]
-    assert copied.exists()
-    assert not list(copied.parent.glob("*_Template.csv"))
-    for name in ("Core_Photos.csv", "Core_Rows.csv", "Core_Sources.csv", "Core_Interval_Logs.json"):
-        assert (copied.parent / name).read_bytes() == (catalogue / name).read_bytes()
-    # Edits to a published source require renewed validation, rather than a stale seal.
-    (catalogue / "Core_Interval_Logs.json").write_text("{}")
-    with pytest.raises(ValueError, match="republish"):
-        execute(source, output, core_photos=[catalogue])
-
-
 def test_a_scene_exported_to_another_folder_takes_copies_of_everything_it_links_to(tmp_path):
     import shutil
     from urllib.parse import unquote, urlsplit
 
-    from PIL import Image
-
-    from mining_pipeline.engine.workflows.core_logging import execute as core_photos
-
-    raw = tmp_path / "raw"
-    raw.mkdir()
-    Image.new("RGB", (100, 200), "grey").save(raw / "core.jpg")
-    catalogue = tmp_path / "catalogue"
-    core_photos(raw, catalogue, hole_id="H1")
     models = tmp_path / "models"
     models.mkdir()
     (models / "body.vtu").write_bytes(b"model bytes")
@@ -313,7 +251,7 @@ def test_a_scene_exported_to_another_folder_takes_copies_of_everything_it_links_
         encoding="utf8",
     )
     published = delivery / "scene.html"
-    execute(source, published, core_photos=[catalogue])
+    execute(source, published)
     handover = tmp_path / "handover" / "scene.html"
 
     report = execute(published, handover)
@@ -325,8 +263,6 @@ def test_a_scene_exported_to_another_folder_takes_copies_of_everything_it_links_
     document = SceneDocument(page)
     exported = json.loads(page[document.start : document.end])
     links = {
-        "collection": exported["core_collections"][0]["url"],
-        "hole photos": exported["drillholes"][0]["core_photos"],
         "document": exported["drill_documents"][0]["url"],
         "model": exported["bodies"][0]["authoritative_vtu"]["path"],
     }
@@ -336,14 +272,4 @@ def test_a_scene_exported_to_another_folder_takes_copies_of_everything_it_links_
     assert urlsplit(links["document"]).fragment == "page=2"
     assert targets["model"].read_bytes() == b"model bytes"
     assert links["model"].startswith("Linked_Assets/")
-    # A core-photo page brings every file its portable manifest lists.
-    portable = json.loads(
-        (targets["collection"].parent / "Portable_Photo_Manifest.json").read_text()
-    )
-    for name in portable["files"]:
-        assert (targets["collection"].parent / name).is_file()
-    assert set(report["linked_assets_sha256"]) >= {
-        "docs/H1 log.pdf",
-        links["model"],
-        unquote(urlsplit(links["collection"]).path),
-    }
+    assert set(report["linked_assets_sha256"]) >= {"docs/H1 log.pdf", links["model"]}

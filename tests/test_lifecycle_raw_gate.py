@@ -256,7 +256,7 @@ def _operation_spec(config, source, workflow):
         )
         invocation = {"source_spec": str(native)}
     else:
-        invocation = {"inputs": {"samples": str(source)}}
+        invocation = {"inputs": {"boundary": str(source)}}
     spec.write_text(json.dumps(invocation), encoding="utf8")
     return spec
 
@@ -276,7 +276,7 @@ def scientific_calls(monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("workflow", ["interpretation.fractionation", "drilling.calculate"])
+@pytest.mark.parametrize("workflow", ["remote-sensing.review", "drilling.calculate"])
 def test_operation_refuses_changed_raw_before_scientific_processing(
     raw_archive, scientific_calls, workflow
 ):
@@ -298,7 +298,7 @@ def test_operation_refuses_changed_raw_before_scientific_processing(
 
 
 @pytest.mark.parametrize(
-    ("workflow", "phase_id"), [("interpretation.fractionation", "07"), ("drilling.calculate", "11")]
+    ("workflow", "phase_id"), [("remote-sensing.review", "02"), ("drilling.calculate", "11")]
 )
 def test_operation_accepts_only_exact_transition_scoped_to_its_owning_phase(
     raw_archive, scientific_calls, workflow, phase_id
@@ -348,7 +348,7 @@ def test_operation_accepts_only_exact_transition_scoped_to_its_owning_phase(
     assert scientific_calls == [workflow]
 
 
-@pytest.mark.parametrize("workflow", ["interpretation.fractionation", "drilling.calculate"])
+@pytest.mark.parametrize("workflow", ["remote-sensing.review", "drilling.calculate"])
 def test_new_project_operation_without_an_archive_baseline_can_run(
     raw_archive, scientific_calls, workflow
 ):
@@ -370,12 +370,12 @@ def test_derived_only_operation_does_not_depend_on_archive_integrity(raw_archive
     relative, _ = _tamper_archived_raster(config, raw_root, baseline.run_id)
     source = config.base_dir / "derived.tif"
     source.write_bytes((raw_root / relative).read_bytes())
-    spec = _operation_spec(config, source, "interpretation.fractionation")
+    spec = _operation_spec(config, source, "remote-sensing.review")
 
-    manifest = run_pipeline(config, register, workflow="interpretation.fractionation", spec=spec)
+    manifest = run_pipeline(config, register, workflow="remote-sensing.review", spec=spec)
 
     assert not manifest.error
-    assert scientific_calls == ["interpretation.fractionation"]
+    assert scientific_calls == ["remote-sensing.review"]
     assert not manifest.source_phases
 
 
@@ -387,9 +387,9 @@ def test_missing_raw_operation_input_keeps_its_baseline_guard(raw_archive, scien
     )
     source = raw_root / relative
     source.unlink()
-    spec = _operation_spec(config, source, "interpretation.fractionation")
+    spec = _operation_spec(config, source, "remote-sensing.review")
 
     with pytest.raises(RawIntegrityError, match="Raw integrity check failed"):
-        run_pipeline(config, register, workflow="interpretation.fractionation", spec=spec)
+        run_pipeline(config, register, workflow="remote-sensing.review", spec=spec)
 
     assert scientific_calls == []

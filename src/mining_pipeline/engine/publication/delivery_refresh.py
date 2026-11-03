@@ -33,12 +33,8 @@ def inventory(root: Path, *, exclude: tuple[str, ...] = ()) -> list[dict]:
     return rows
 
 
-def clone_delivery(base: Path, output: Path, *, exclude: tuple[str, ...] = ()) -> list[dict]:
-    """Copy a delivery after checking it against its manifest; return the copied records.
-
-    ``exclude`` names top-level folders that are verified but not copied, such as numerical
-    checkpoints a report rebuild does not read.
-    """
+def clone_delivery(base: Path, output: Path) -> list[dict]:
+    """Copy a delivery after checking it against its manifest; return the copied records."""
 
     base, output = base.resolve(strict=True), output.resolve()
     if output.exists() or output.is_relative_to(base) or base.is_relative_to(output):
@@ -56,7 +52,6 @@ def clone_delivery(base: Path, output: Path, *, exclude: tuple[str, ...] = ()) -
                 or by_path[record["path"]]["sha256"] != record["sha256"]
             ):
                 raise ValueError(f"source delivery checksum mismatch: {record['path']}")
-    records = [row for row in records if row["path"].split("/", 1)[0] not in exclude]
     output.mkdir(parents=True)
     for row in records:
         source, target = contained(base, row["path"]), contained(output, row["path"])

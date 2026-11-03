@@ -138,21 +138,6 @@ def test_atlas_and_terrain_hillshades_shade_one_surface_alike(azimuth):
     assert np.abs(atlas[inner] - terrain[inner]).max() <= 1.0 / 255.0 + 1e-9
 
 
-def test_campaign_magnitudes_take_the_magnitude_ramp():
-    from pathlib import Path
-
-    from mining_pipeline.products import magnetics
-
-    for name, role in (
-        ("X_Phase11_Magnetic_analytic_signal_v01.tif", "magnitude"),
-        ("X_Phase11_Magnetic_horizontal_gradient_v01.tif", "magnitude"),
-        ("X_Phase11_Magnetic_residual_tmi_v01.tif", "signed"),
-        ("X_Phase11_Magnetic_reduced_to_pole_v01.tif", "signed"),
-        ("X_Phase11_Ground_Magnetic_tilt_derivative_v01.tif", "signed"),
-    ):
-        assert magnetics._grid_role(Path(name)) == role, name
-
-
 def test_voxel_percentile_classes_follow_the_susceptibility_ramp(tmp_path):
     import geopandas as gpd
     from shapely.geometry import Point

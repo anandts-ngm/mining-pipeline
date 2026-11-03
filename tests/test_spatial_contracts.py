@@ -8,7 +8,7 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 from rasterio.warp import transform
-from shapely.geometry import Point, Polygon, box
+from shapely.geometry import Point
 
 from mining_pipeline.core.spatial import raster_writers, vector_io
 from mining_pipeline.core.terrain import stack
@@ -127,14 +127,12 @@ def test_geographic_transform_roundtrip():
     assert vector_io.to_target_crs(result, 4326).geometry.iloc[0].x == pytest.approx(111)
 
 
-@pytest.mark.parametrize("operation", ["clip", "warp", "cog"])
+@pytest.mark.parametrize("operation", ["warp", "cog"])
 def test_raster_transforms_preserve_calibration_and_metadata(tmp_path, operation):
     source = _scaled(tmp_path / "source.tif")
     output = tmp_path / "output.tif"
     bands = (1, 2)
-    if operation == "clip":
-        raster_writers.clip_to_aoi_raster(source, output, box(500000, 5099880, 500120, 5100000))
-    elif operation == "warp":
+    if operation == "warp":
         _warp(source, output, 32649)
     else:
         raster_writers.write_cog(source, output, compress="DEFLATE")
@@ -147,18 +145,6 @@ def test_raster_transforms_preserve_calibration_and_metadata(tmp_path, operation
             assert (
                 band[0, 0] * ds.scales[index - 1] + ds.offsets[index - 1] == 1000 + bands[index - 1]
             )
-
-
-def test_nodata_free_clip_preserves_valid_zero_and_masks_outside(tmp_path):
-    source = _scaled(tmp_path / "source.tif", mask=False)
-    triangle = Polygon([(500000, 5100000), (500120, 5100000), (500000, 5099880)])
-    output = tmp_path / "triangle.tif"
-    raster_writers.clip_to_aoi_raster(source, output, triangle)
-    with rasterio.open(output) as ds:
-        band = ds.read(1, masked=True)
-        assert band.mask[-1, -1]
-        assert not band.mask[0, 0]
-        assert band[0, 0] == 0
 
 
 def test_warp_masks_uncovered_pixels_and_preserves_source_hole(tmp_path):
@@ -209,16 +195,6 @@ def test_explicit_mask_overrides_nodata_value_during_warp(tmp_path):
         assert band.mask[4, 4]
 
 
-def test_cog_archive_is_restored_by_subsequent_clip(tmp_path):
-    source = _scaled(tmp_path / "source.tif")
-    cog = raster_writers.write_cog(source, tmp_path / "cog.tif", compress="DEFLATE")
-    output = tmp_path / "clipped.tif"
-    raster_writers.clip_to_aoi_raster(cog, output, box(500000, 5099880, 500120, 5100000))
-    with rasterio.open(output) as ds:
-        assert ds.tags(1, ns="CALIBRATION")["certificate"] == "band-1"
-        assert ds.tags(ns="PROVENANCE")["observation"] == "measured elevation"
-
-
 def test_declared_feet_converted_before_metre_terrain_offset(tmp_path):
     source = _scaled(tmp_path / "feet.tif", count=1, mask=False)
     with rasterio.open(source, "r+") as ds:
@@ -227,17 +203,13 @@ def test_declared_feet_converted_before_metre_terrain_offset(tmp_path):
     assert terrain([500015], [5099995])[0] == pytest.approx(1001.1 * 0.3048 + 26)
 
 
-@pytest.mark.parametrize("operation", ["clip", "warp"])
-def test_changed_raster_grid_archives_pixel_geolocation_and_statistics(tmp_path, operation):
+def test_changed_raster_grid_archives_pixel_geolocation_and_statistics(tmp_path):
     source = _scaled(tmp_path / "source.tif", count=1)
     with rasterio.open(source, "r+") as ds:
         ds.update_tags(ns="GEOLOCATION", X_DATASET="original_x.tif", Y_DATASET="original_y.tif")
         ds.update_tags(1, STATISTICS_MINIMUM="0", STATISTICS_MAXIMUM="11")
     output = tmp_path / "output.tif"
-    if operation == "clip":
-        raster_writers.clip_to_aoi_raster(source, output, box(500020, 5099900, 500100, 5099980))
-    else:
-        _warp(source, output, 32648)
+    _warp(source, output, 32648)
     with rasterio.open(output) as ds:
         assert not ds.tags(ns="GEOLOCATION")
         assert "STATISTICS_MAXIMUM" not in ds.tags(1)

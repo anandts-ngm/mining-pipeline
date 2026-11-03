@@ -289,10 +289,14 @@ def test_native_render_small_volume_and_masked_terrain(tmp_path, volume_renderin
 
 
 def test_legacy_absolute_geometry_read_does_not_invent_qualification(tmp_path):
-    from mining_pipeline.core.spatial.model_surfaces import encode_surface
-
     points = np.array([[0, 0, 1], [1, 0, 1], [0, 1, 1]], float)
-    encoded = encode_surface(points, np.array([[0, 1, 2]]))
+    packed_points = points.astype("<f4").tobytes()
+    packed_faces = np.array([[0, 1, 2]]).astype("<u4").tobytes()
+    encoded = {
+        "vertices": base64.b64encode(packed_points).decode("ascii"),
+        "faces": base64.b64encode(packed_faces).decode("ascii"),
+        "geometry_sha256": hashlib.sha256(packed_points + packed_faces).hexdigest(),
+    }
     decoded, _ = decode_display_surface(encoded)
     np.testing.assert_allclose(decoded, points)
     scene = ScientificScene.from_portable({"epsg": 32646, "origin": [0, 0, 0], "bodies": [encoded]})

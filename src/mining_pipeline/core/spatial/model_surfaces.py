@@ -31,21 +31,6 @@ def surface_geometry(points, faces):
     return shapely.multipolygons(shapely.polygons(points[faces]))
 
 
-def encode_surface(points, faces):
-    points, faces = triangle_arrays(points, faces)
-    vertices = points.astype("<f4")
-    if not np.isfinite(vertices).all():
-        raise ValueError("surface coordinates exceed scene precision range")
-    packed_points = vertices.tobytes()
-    packed_faces = faces.astype("<u4").tobytes()
-    return {
-        "vertices": base64.b64encode(packed_points).decode("ascii"),
-        "faces": base64.b64encode(packed_faces).decode("ascii"),
-        "geometry_sha256": hashlib.sha256(packed_points + packed_faces).hexdigest(),
-        "coordinate_rounding_m": float(np.max(np.abs(points - vertices))) if points.size else 0.0,
-    }
-
-
 def decode_surface(record):
     points = base64.b64decode(record["vertices"], validate=True)
     faces = base64.b64decode(record["faces"], validate=True)

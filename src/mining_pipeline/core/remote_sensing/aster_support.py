@@ -127,27 +127,6 @@ def _load(
     )
 
 
-def verify_result(result: AsterSupportResult) -> AsterSupportResult:
-    """Verify native products against the generation captured by their producer."""
-    if not result.fingerprint or not result.generation_sha256:
-        raise ValueError("ASTER producer descriptor lacks a captured generation")
-    loaded = _load(
-        result.record_path.parent,
-        result.fingerprint,
-        cache_reused=result.cache_reused,
-        consuming_run_id=result.consuming_processing_run_id,
-    )
-    if loaded.generation_sha256 != result.generation_sha256 or loaded.metadata != result.metadata:
-        raise ValueError("ASTER processing record changed after production")
-    if (
-        loaded.record_path != result.record_path
-        or loaded.polygon_file != result.polygon_file
-        or loaded.raster_outputs != result.raster_outputs
-    ):
-        raise ValueError("ASTER producer product paths changed")
-    return loaded
-
-
 def process_support_scene(
     source: Path,
     output: Path,

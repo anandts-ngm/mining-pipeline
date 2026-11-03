@@ -15,7 +15,7 @@ from rasterio.transform import from_origin
 from shapely.geometry import Point, box
 
 from mining_pipeline.products import color_ramps, licence_project, package_outputs
-from mining_pipeline.products.qgis_project import RasterStyle, diverging_style
+from mining_pipeline.products.qgis_project import RasterStyle, pseudocolor_style
 from tests.helpers.rasters import write_raster
 
 CRS = "EPSG:32649"
@@ -68,7 +68,7 @@ def _magnetics(folder: Path) -> Path:
         folder / "rasters" / "tmi.tif", np.linspace(-80, 80, 64, dtype="float32").reshape(8, 8),
         crs=CRS, transform=from_origin(499_900, 5_400_500, 50, 50),
     )  # fmt: skip
-    field = diverging_style(80.0, quantity="residual_tmi")
+    field = pseudocolor_style(-80.0, 80.0, quantity="residual_tmi", resampling="nearest")
     classes = RasterStyle(kind="paletted", categories=((1, "high", "#ff0000"),), opacity=0.6)
     picks = _frame([Point(500_000, 5_400_200)], pick_id=["P1"])
     package_outputs.write_outputs(

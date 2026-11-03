@@ -1,18 +1,14 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
 import pytest
-import rasterio
 from rasterio.transform import from_origin
-from shapely.affinity import translate
 from shapely.geometry import box
 
-from mining_pipeline.core.datasets.fingerprints import sha256_value
 from mining_pipeline.core.remote_sensing import aster_spectral, aster_support
 from tests.helpers.rasters import write_raster as _write_test_raster
 
@@ -118,61 +114,3 @@ def test_source_custody_change_invalidates_cache_and_consumer_run_is_explicit(sc
     changed = _run(source, output, aoi, source_run="source-two", run="producer-two")
     assert not changed.cache_reused
     assert changed.metadata["source_run_id"] == "source-two"
-
-
-def test_consumer_verification_preserves_the_actual_producer_and_consuming_run(scene, tmp_path):
-    source, aoi = scene
-    _run(source, tmp_path / "output", aoi)
-    reused = _run(source, tmp_path / "output", aoi, run="consumer")
-    verified = aster_support.verify_result(reused)
-    assert verified.metadata == reused.metadata
-    assert verified.metadata["processing_run_id"] == "producer"
-    assert verified.consuming_processing_run_id == "consumer"
-    assert verified.cache_reused is True
-    assert verified.polygon_file == reused.polygon_file
-    assert verified.raster_outputs == reused.raster_outputs
-
-
-@pytest.mark.parametrize("payload", ["polygon", "raster"])
-def test_consumer_verification_rejects_changed_valid_native_payload(scene, tmp_path, payload):
-    source, aoi = scene
-    produced = _run(source, tmp_path / "output", aoi)
-    if payload == "polygon":
-        frame = gpd.read_file(produced.polygon_file, layer="aster_high_alteration_support")
-        frame.geometry = frame.geometry.map(lambda geometry: translate(geometry, xoff=30))
-        frame.to_file(produced.polygon_file, layer="aster_high_alteration_support", driver="GPKG")
-        assert frame.geometry.is_valid.all()
-    else:
-        with rasterio.open(produced.raster_outputs[0], "r+") as dataset:
-            dataset.write(np.full((2, 2), 3, dtype="float32"), 1)
-    with pytest.raises(ValueError, match="payload changed"):
-        aster_support.verify_result(produced)
-
-
-@pytest.mark.parametrize(
-    "reseal,replace_captured_metadata", [(False, False), (True, False), (True, True)]
-)
-def test_consumer_verification_cannot_authorize_a_rewritten_record(
-    scene, tmp_path, reseal, replace_captured_metadata
-):
-    source, aoi = scene
-    produced = _run(source, tmp_path / "output", aoi)
-    record = json.loads(produced.record_path.read_text(encoding="utf8"))
-    record["scene"]["acquisition_date"] = "2004-01-01"
-    if reseal:
-        record.pop("generation_sha256")
-        record["generation_sha256"] = sha256_value(record)
-    produced.record_path.write_text(json.dumps(record), encoding="utf8")
-    if replace_captured_metadata:
-        produced.metadata.clear()
-        produced.metadata.update(record)
-    with pytest.raises(ValueError, match="record.*changed|generation.*changed"):
-        aster_support.verify_result(produced)
-
-
-def test_consumer_verification_rejects_a_different_native_product_descriptor(scene, tmp_path):
-    source, aoi = scene
-    produced = _run(source, tmp_path / "output", aoi)
-    substituted = replace(produced, polygon_file=produced.record_path.parent / "other.gpkg")
-    with pytest.raises(ValueError, match="paths.*changed|descriptor"):
-        aster_support.verify_result(substituted)

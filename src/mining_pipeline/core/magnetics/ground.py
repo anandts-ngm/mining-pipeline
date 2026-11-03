@@ -46,20 +46,6 @@ _GSM_WALKING_HEADER = re.compile(r"(?im)^/(?:X\s+Y|Easting\s+Northing)\s+elevati
 #: ``/47T`` - the UTM zone and latitude band the v9 firmware records its coordinates in.
 
 
-def _scene_rings(geometry):
-    """Exterior rings of a polygon or multipolygon as coordinate lists."""
-
-    kind = geometry.geom_type
-    if kind == "Polygon":
-        return [list(geometry.exterior.coords)]
-    if kind in {"MultiPolygon", "GeometryCollection"}:
-        rings = []
-        for part in geometry.geoms:
-            rings.extend(_scene_rings(part))
-        return rings
-    return []
-
-
 def is_gsm_walking_survey(path: Path) -> bool:
     """Recognise a GEM GSM-19W/GW rover export from its column header and its rows.
 

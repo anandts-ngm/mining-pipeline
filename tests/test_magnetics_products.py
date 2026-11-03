@@ -297,9 +297,6 @@ def test_smooth_pair_history_and_constraints_on_the_synthetic_block(tmp_path):
     from simpeg import maps
     from simpeg.potential_fields import magnetics
 
-    from mining_pipeline.core.magnetics.depth_of_investigation import (
-        depth_of_investigation_index,
-    )
     from mining_pipeline.core.magnetics.solvers import (
         _scalar_inversion,
         _survey,
@@ -349,7 +346,8 @@ def test_smooth_pair_history_and_constraints_on_the_synthetic_block(tmp_path):
         assert len(diagnostics["history"]["phi_d"]) >= 1
         assert len(diagnostics["history"]["beta"]) == len(diagnostics["history"]["phi_d"])
         smooth.append(model)
-    doi = depth_of_investigation_index(smooth[0], smooth[1], 0.0, 0.02)
+    # The Oldenburg & Li (1999) index: the recovered difference over the reference difference.
+    doi = np.clip(np.abs(smooth[0] - smooth[1]) / 0.02, 0.0, 1.0)
     assert doi.shape == smooth[0].shape and float(doi.min()) >= 0.0 and float(doi.max()) <= 1.0
     # Nine stations 20 m above a 120 m box constrain this tiny mesh almost everywhere, so the
     # index stays well below one; the depth-dependence is exercised on the real campaign.

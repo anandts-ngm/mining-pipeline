@@ -336,18 +336,6 @@ def _read_vector(path: Path):
     return gpd.read_file(path, layer=layer, engine="pyogrio"), layer
 
 
-def line_rings(geometry) -> list[list[tuple[float, float]]]:
-    """The XY vertex lists of a LineString or each part of a MultiLineString; ``[]`` otherwise."""
-
-    if geometry is None or geometry.is_empty:
-        return []
-    if geometry.geom_type == "LineString":
-        return [[(x, y) for x, y, *_z in geometry.coords]]
-    if geometry.geom_type == "MultiLineString":
-        return [[(x, y) for x, y, *_z in part.coords] for part in geometry.geoms]
-    return []
-
-
 def source_epsg(frame) -> int | None:
     """The declared EPSG code, or None for an unknown or non-EPSG CRS.
 

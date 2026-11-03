@@ -2,22 +2,17 @@
 
 import copy
 import hashlib
-import json
 import os
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
-#: Beside a published core-photo page, the files the page shows and their hashes.
-PHOTO_MANIFEST = "Portable_Photo_Manifest.json"
-
 
 def _map_links(scene: dict, relink: Callable[[str, str], str]) -> dict:
     """A copy of ``scene`` with every local relative link replaced by ``relink(path, kind)``.
 
-    ``kind`` says what the link names: ``page`` (a published core-photo page that shows the
-    files beside it), ``directory`` or ``file``. Absolute paths, links with a scheme or host
-    and source-custody fields are left as they are.
+    ``kind`` says what the link names: ``directory`` or ``file``. Absolute paths, links with a
+    scheme or host and source-custody fields are left as they are.
     """
 
     result = copy.deepcopy(scene)
@@ -52,12 +47,9 @@ def _map_links(scene: dict, relink: Callable[[str, str], str]) -> dict:
             asset_reference(metadata, "dataset_manifest")
             rebase(metadata, "dataset_manifest_asset_root", "directory")
 
-    for item in result.get("core_collections", []):
-        rebase(item, "url", "page")
     for item in result.get("drill_documents", []):
         rebase(item, "url")
     for hole in result.get("drillholes", []):
-        rebase(hole, "core_photos", "page")
         for channel in hole.get("logs", []):
             for interval in channel.get("intervals", []):
                 rebase(interval, "photo")
@@ -74,7 +66,7 @@ def _map_links(scene: dict, relink: Callable[[str, str], str]) -> dict:
 
 
 def rebase_scene_links(scene: dict, source_parent: Path, output_parent: Path) -> dict:
-    """Retain local drill/photo references when rendering beside the same asset tree."""
+    """Retain local drill references when rendering beside the same asset tree."""
 
     def relink(relative: str, kind: str) -> str:
         target = (Path(source_parent) / relative).resolve()
@@ -87,13 +79,11 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _copy_file(source: Path, target: Path, expected: str | None = None) -> str:
+def _copy_file(source: Path, target: Path) -> str:
     from mining_pipeline.core.datasets.atomic import atomic_bytes
 
     content = source.read_bytes()
     digest = hashlib.sha256(content).hexdigest()
-    if expected is not None and digest != expected:
-        raise ValueError(f"linked scene asset changed since it was published: {source}")
     if not target.is_file() or _digest(target) != digest:
         atomic_bytes(target, content)
     return digest
@@ -105,13 +95,11 @@ def copy_scene_links(
     """A scene whose local links point at copies of their targets beside ``output_parent``.
 
     A scene exported to another folder must not depend on the folder it came from. Every local
-    file, directory and core-photo page the scene links to is copied under ``output_parent``:
-    at the same relative path when it lies inside ``source_parent``, otherwise under
-    ``Linked_Assets/<folder digest>/`` (one folder per source folder, so a page and its photos
-    stay together). A core-photo page brings every file its ``Portable_Photo_Manifest.json``
-    lists, each checked against its recorded hash. Written to the scene's own folder, nothing
-    moves. Returns the scene and the copied files with their hashes, by path under
-    ``output_parent``.
+    file and directory the scene links to is copied under ``output_parent``: at the same
+    relative path when it lies inside ``source_parent``, otherwise under
+    ``Linked_Assets/<folder digest>/`` (one folder per source folder, so files that sit together
+    stay together). Written to the scene's own folder, nothing moves. Returns the scene and the
+    copied files with their hashes, by path under ``output_parent``.
     """
 
     source_parent, output_parent = Path(source_parent).resolve(), Path(output_parent).resolve()
@@ -126,10 +114,10 @@ def copy_scene_links(
         folder = hashlib.sha256(str(source.parent).encode("utf8")).hexdigest()[:12]
         return f"Linked_Assets/{folder}/{source.name}"
 
-    def bring(source: Path, relative: str, expected: str | None = None) -> None:
+    def bring(source: Path, relative: str) -> None:
         if relative in copied:
             return
-        copied[relative] = _copy_file(source, output_parent / relative, expected)
+        copied[relative] = _copy_file(source, output_parent / relative)
 
     def relink(link: str, kind: str) -> str:
         source = (source_parent / link).resolve()
@@ -150,13 +138,6 @@ def copy_scene_links(
                 bring(path, prefix + path.relative_to(source).as_posix())
         else:
             bring(source, relative)
-        manifest = source.parent / PHOTO_MANIFEST
-        if kind == "page" and manifest.is_file():
-            prefix = relative.rsplit("/", 1)[0] + "/" if "/" in relative else ""
-            listed = json.loads(manifest.read_text(encoding="utf8")).get("files", {})
-            for name, digest in listed.items():
-                bring(source.parent / name, prefix + name, digest)
-            bring(manifest, prefix + PHOTO_MANIFEST)
         placed[source] = relative
         return relative
 

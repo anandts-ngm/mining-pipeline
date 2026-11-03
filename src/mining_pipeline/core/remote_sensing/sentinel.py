@@ -1150,7 +1150,3 @@ def process_safe_archive(
         ),
     )
     return SentinelProcessingResult(record=record, record_path=target, outputs=tuple(written))
-
-
-def load_processing_record(path: Path) -> SentinelProcessingRecord:
-    return SentinelProcessingRecord.model_validate_json(Path(path).read_text(encoding="utf-8"))

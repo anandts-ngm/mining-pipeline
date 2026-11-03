@@ -99,7 +99,6 @@ assert distribution.version == {expected_version!r}
 assert 'visualization' in distribution.metadata.get_all('Provides-Extra')
 products = resources.files('mining_pipeline.products')
 assert 'const SceneInspection' in products.joinpath('scene_inspection.js').read_text(encoding='utf8')
-assert '__CORE_DATA__' in products.joinpath('core_photo_review.html').read_text(encoding='utf8')
 from mining_pipeline.products.scene_browser import render_scene_html
 scene_html = render_scene_html({{}})
 assert 'const SceneCamera' in scene_html and 'const SceneDrillLogs' in scene_html

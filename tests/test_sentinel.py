@@ -44,7 +44,12 @@ def test_safe_archive_produces_complete_cog_set_and_record(tmp_path: Path) -> No
 
     assert result.record.valid_pixel_count == 144
     assert len(result.outputs) == len(sentinel.PRODUCT_KEYS)
-    assert sentinel.load_processing_record(record_path) == result.record
+    assert (
+        sentinel.SentinelProcessingRecord.model_validate_json(
+            record_path.read_text(encoding="utf-8")
+        )
+        == result.record
+    )
     for path in result.outputs:
         assert raster_writers.is_cog(path)
 

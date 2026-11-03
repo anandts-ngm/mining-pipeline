@@ -392,28 +392,6 @@ def class_label(key: str, class_column: str | None) -> str:
     return f"{key} ({meaning})" if meaning else key
 
 
-def _rings(geometry):
-    kind = geometry.geom_type
-    if kind == "Polygon":
-        return [list(geometry.exterior.coords)]
-    if kind in {"LineString", "LinearRing"}:
-        return [list(geometry.coords)]
-    if kind in {"MultiPolygon", "MultiLineString", "GeometryCollection"}:
-        rings = []
-        for part in geometry.geoms:
-            rings.extend(_rings(part))
-        return rings
-    if kind == "Point":
-        x, y = geometry.x, geometry.y
-        return [[(x - 5.0, y), (x + 5.0, y)], [(x, y - 5.0), (x, y + 5.0)]]
-    if kind == "MultiPoint":
-        rings = []
-        for part in geometry.geoms:
-            rings.extend(_rings(part))
-        return rings
-    return []
-
-
 def _attribute_provenance(frame) -> dict[str, str]:
     """The first value of every provenance-like column, so the manifest says where the map came from."""
 

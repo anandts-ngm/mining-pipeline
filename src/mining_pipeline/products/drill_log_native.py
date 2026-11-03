@@ -185,7 +185,6 @@ class NativeDrillLogView:
         result = copy.deepcopy(value)
         if key == "drillholes" and isinstance(result, list):
             for hole in result:
-                hole.pop("core_photos", None)
                 for field, rows in (("logs", "intervals"), ("point_logs", "points")):
                     for channel in hole.get(field, []):
                         for record in channel.get(rows, []):

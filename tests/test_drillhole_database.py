@@ -499,7 +499,6 @@ def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.core.magnetics import bodies
     from mining_pipeline.engine.workflows import drill_database, drill_logs
-    from mining_pipeline.products.scene_surfaces import model_scene_dependencies
 
     root, _ = field_files
     spec = _database_spec(root)
@@ -572,7 +571,6 @@ def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
         ],
         filename="Base.json",
     )
-    assert model_scene_dependencies([{"path": base}]) == [base.resolve()]
     scene = output / "Drill_Logs.html"
     report = drill_logs.execute(base, scene, specification=output / "Drill_Log_Specification.json")
     assert report["holes"] == 2 and not report["issues"]

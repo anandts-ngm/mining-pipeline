@@ -1,8 +1,4 @@
-"""Clip-to-AOI and Cloud-Optimized-GeoTIFF writers for Phase 02 deliverables.
-
-Kept out of ``crs.py`` so the heavy rasterio import stays lazy and the CRS module
-stays focused on audit/transform. Phase 02 routes every raster through
-clip -> reproject -> COG; these are the clip and COG-write primitives.
+"""Masked raster, mosaic and Cloud-Optimized-GeoTIFF writers for Phase 02 deliverables.
 
 The COG driver (verified available: rasterio 1.5 / GDAL 3.12) writes internal tiling,
 internal overviews and compression in one ``rasterio.shutil.copy`` step.
@@ -345,40 +341,6 @@ def merge_rasters(sources, destination, **kwargs):
                         dataset_mask=dataset_mask,
                     )
     return Path(destination)
-
-
-def clip_to_aoi_raster(src: Path, dst: Path, aoi_geom_native, *, nodata=None) -> Path | None:
-    """Clip a raster to ``aoi_geom_native`` (a shapely geometry **already in the
-    raster's CRS**), writing a plain GeoTIFF. Preserves dtype/band-count/nodata.
-
-    Returns the destination path, or ``None`` if the AOI does not overlap the raster
-    (``rasterio.mask`` raises ``ValueError`` for a disjoint geometry when ``crop=True``).
-    """
-    import rasterio
-    from rasterio.mask import mask as rio_mask
-    from shapely.geometry import mapping
-
-    src = Path(src)
-    dst = Path(dst)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    with rasterio.open(src) as ds:
-        nd = nodata if nodata is not None else ds.nodata
-        try:
-            data, transform = rio_mask(ds, [mapping(aoi_geom_native)], crop=True, filled=False)
-        except ValueError as exc:
-            if "do not overlap" in str(exc):
-                return None
-            raise
-        profile = ds.profile.copy()
-        profile.update(
-            height=data.shape[1], width=data.shape[2], transform=transform, driver="GTiff"
-        )
-        if nd is not None:
-            profile.update(nodata=nd)
-        with rasterio.open(dst, "w", **profile) as out:
-            copy_metadata(ds, out, grid_changed=True)
-            write_masked(out, data, dataset_mask=uses_dataset_mask(ds))
-    return dst
 
 
 def write_cog(

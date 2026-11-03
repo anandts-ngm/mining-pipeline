@@ -10,10 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file
-from mining_pipeline.core.datasets.scene_transport import (
-    read_scene_payload,
-    scene_asset_dependencies,
-)
 from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
 from mining_pipeline.engine.phase_registry import ScientificOperation, operation_spec
@@ -350,16 +346,6 @@ class OperationPhase(Phase):
         for key, value in self.inputs.items():
             if key == "input_root":
                 continue
-            unbound = {child for name, child in self.operation.unbound_children if name == key}
-            if unbound:
-                selected.extend(
-                    (key, child)
-                    for path in input_paths(value, self.spec_path.parent)
-                    if path.is_dir()
-                    for child in sorted(path.iterdir())
-                    if child.name not in unbound
-                )
-                continue
             selected.extend((key, path) for path in input_paths(value, self.spec_path.parent))
         if self.operation.extra_inputs is not None:
             selected.extend(self.operation.extra_inputs(self))
@@ -383,18 +369,6 @@ class OperationPhase(Phase):
                 for member in (*dataset_files(path), *find_sidecars(path)):
                     if member.resolve() != path.resolve():
                         add(source_role + " component", member, source_role=source_role)
-                if "scene" in role and path.suffix.casefold() in {".html", ".json"}:
-                    scene = read_scene_payload(path, hydrate=False)
-                    for member in scene_asset_dependencies(scene, path.parent):
-                        add(source_role + " display asset", member, source_role=source_role)
-                    if scene.get("epsg") is not None:
-                        from mining_pipeline.products.scene_surfaces import (
-                            model_scene_dependencies,
-                        )
-
-                        for member in model_scene_dependencies([{"path": path}]):
-                            if member.resolve() != path.resolve():
-                                add(source_role + " native asset", member, source_role=source_role)
                 if path.suffix.casefold() == ".vrt":
                     import rasterio
 

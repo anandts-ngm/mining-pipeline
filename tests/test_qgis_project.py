@@ -17,7 +17,6 @@ from mining_pipeline.products.qgis_project import (
     QgzExtent,
     QgzLayer,
     RasterStyle,
-    diverging_style,
     gray_style,
     layers_from_geopackages,
     line_symbol,
@@ -413,20 +412,6 @@ def test_polygon_fill_keeps_fill_and_outline_visually_distinct():
     assert properties["style"] == "solid"
     assert properties["color"] != properties["outline_color"]
     assert properties["outline_width"] == "1.1"
-
-
-def test_diverging_style_puts_zero_on_the_neutral_centre():
-    """Signed residuals must be stretched symmetrically.
-
-    An asymmetric stretch moves zero off the ramp's neutral colour, which paints flat ground as
-    a consistent rise or hollow — the opposite of what a local-relief model is read for.
-    """
-
-    style = diverging_style(13.8)
-    assert style.minimum == pytest.approx(-13.8)
-    assert style.maximum == pytest.approx(13.8)
-    midpoint = style.ramp[len(style.ramp) // 2]
-    assert midpoint[0] == pytest.approx(0.5)
 
 
 def test_raster_style_rejects_a_degenerate_stretch():

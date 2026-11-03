@@ -6,31 +6,7 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
-from mining_pipeline.core.magnetics.depth_of_investigation import (
-    depth_of_investigation_index,
-    doi_depth_summary,
-)
-
-
-def test_doi_index_is_zero_where_models_agree_and_one_at_the_references():
-    reference = 0.02
-    agree = np.full(5, 0.007)
-    index = depth_of_investigation_index(agree, agree, 0.0, reference)
-    assert np.allclose(index, 0.0)
-
-    # cells that fell back to their own reference differ by exactly the reference gap
-    first = np.zeros(4)
-    second = np.full(4, reference)
-    assert np.allclose(depth_of_investigation_index(first, second, 0.0, reference), 1.0)
-
-    # a difference larger than the reference gap is clipped, never > 1
-    wild = depth_of_investigation_index(np.zeros(3), np.full(3, 5 * reference), 0.0, reference)
-    assert np.all(wild == 1.0)
-
-
-def test_doi_index_rejects_identical_references():
-    with pytest.raises(MagneticCampaignError):
-        depth_of_investigation_index(np.zeros(2), np.zeros(2), 0.01, 0.01)
+from mining_pipeline.core.magnetics.depth_of_investigation import doi_depth_summary
 
 
 def test_doi_depth_summary_finds_where_constraint_is_lost():
@@ -149,7 +125,8 @@ def test_two_reference_models_give_a_doi_field_on_a_synthetic_block():
     )
     assert not np.allclose(first, second), "the reference model must actually steer the fit"
 
-    doi = depth_of_investigation_index(first, second, 0.0, reference)
+    # The Oldenburg & Li (1999) index: the recovered difference over the reference difference.
+    doi = np.clip(np.abs(first - second) / reference, 0.0, 1.0)
     assert doi.shape == (count,)
     assert np.isfinite(doi).all() and doi.min() >= 0.0 and doi.max() <= 1.0
 

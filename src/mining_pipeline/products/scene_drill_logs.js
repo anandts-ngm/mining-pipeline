@@ -151,11 +151,6 @@ const SceneDrillLogs = (() => {
                 const url=SceneInspection.safeLink(item.url);if(!url)continue;
                 const link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener';link.style.cssText='color:#78c7ed;display:block;margin:8px 0';link.textContent=item.label;parent.append(link);
             }
-            for(const item of scene.core_collections||[]){
-                const url=SceneInspection.safeLink(item.url);if(!url)continue;
-                const link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener';link.style.cssText='color:#78c7ed;display:block;margin:8px 0';link.textContent=`${item.hole_id} · ${item.photos} core photographs`;parent.append(link);
-                const note=document.createElement('div');note.style.fontSize='11px';note.textContent=item.depth_referenced_rows?`${item.depth_referenced_rows} depth-referenced rows`:'Depth registration pending';parent.append(note);
-            }
             if(!data.channels.length)return;
             const say=text=>typeof SceneI18n!=='undefined'?SceneI18n.t(text):text;
             const label=document.createElement('label');label.textContent=say('Drillhole log channel');

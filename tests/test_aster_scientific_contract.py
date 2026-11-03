@@ -267,7 +267,6 @@ def test_public_support_installs_and_reuses_the_contract_bound_generation(spectr
         source_run_id="immutable-fixture",
     )
     assert not first.cache_reused
-    assert aster_support.verify_result(first).metadata == first.metadata
     assert all(product["scientific_contract_sha256"] for product in first.metadata["products"])
     assert "scientific_contract.py" in first.metadata["dependencies"]["reader_code"]
     assert "normalized_data.py" in first.metadata["dependencies"]["reader_code"]
@@ -310,7 +309,7 @@ def test_resealed_legacy_product_without_spectral_declaration_is_rejected(spectr
         aster_spectral.verify_scientific_contracts(output, scene)
 
 
-def test_support_loader_rejects_legacy_generation_without_canonical_sources(
+def test_support_regenerates_a_legacy_generation_without_canonical_sources(
     spectral_scene, tmp_path
 ):
     source, geometry = spectral_scene
@@ -329,8 +328,17 @@ def test_support_loader_rejects_legacy_generation_without_canonical_sources(
     record.pop("generation_sha256")
     record["generation_sha256"] = sha256_value(record)
     result.record_path.write_text(json.dumps(record), encoding="utf8")
-    with pytest.raises(ValueError, match="Legacy ASTER"):
-        aster_support.verify_result(result)
+    rerun = aster_support.process_support_scene(
+        source,
+        tmp_path / "support",
+        aoi,
+        target_epsg=32649,
+        data_prefix="fixture",
+        source_run_id="raw",
+        processing_run_id="consumer",
+    )
+    assert not rerun.cache_reused
+    assert "canonical_source_manifest" in rerun.metadata["scene"]
 
 
 def test_index_calculation_requires_shared_declaration_before_evaluating(

@@ -191,7 +191,7 @@ jobs:
             tests/test_scientific_contract.py tests/test_dem_profile_contract.py `
             tests/test_geochemistry_scientific_contract.py `
             tests/test_ip_scientific_contract.py `
-            tests/test_core_photos.py tests/test_drill_interval_logs.py `
+            tests/test_drill_interval_logs.py `
             tests/test_drill_point_logs.py tests/test_drill_log_workflow_points.py `
             tests/test_wheel_prompts.py --junitxml=artifacts/floor-tests.xml
       - name: Preserve floor test results and the tested wheel

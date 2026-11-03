@@ -36,7 +36,6 @@ def log_export(tmp_path):
                 "kind": "historical",
                 "coordinate_mode": "local_hole",
                 "path_basis": "Local vertical display assumption; not a deviation survey",
-                "core_photos": "Core_Catalogue/index.html",
                 "e": 0,
                 "n": 0,
                 "z": 0,
@@ -331,20 +330,6 @@ def test_native_log_external_scene_cannot_change_hash_bound_source_geometry(log_
     scene["drillholes"][0]["z1"] = -100
     with pytest.raises(ValueError, match="scene|geometry|source"):
         NativeDrillLogView(manifest, scene=scene, off_screen=True)
-
-
-def test_native_log_rebased_photo_catalogue_does_not_change_hash_bound_geometry(log_export):
-    from mining_pipeline.products.drill_log_native import NativeDrillLogView
-
-    manifest, scene, _, _, _ = log_export
-    scene["drillholes"][0]["core_photos"] = "../Core_Catalogue/index.html"
-    view = NativeDrillLogView(manifest, scene=scene, off_screen=True)
-    try:
-        assert view.scene["drillholes"][0]["core_photos"] == "../Core_Catalogue/index.html"
-        assert view.records_at(1, 0)[0]["value"] == 0
-        view.verify_source_integrity()
-    finally:
-        view.plotter.close()
 
 
 def test_native_log_external_scene_cannot_invent_raw_observations(log_export):

@@ -3,12 +3,17 @@
 import hashlib
 import json
 import shutil
+from pathlib import Path
 
 import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from mining_pipeline.core.datasets.normalized_data import NormalizedData
+from mining_pipeline.core.datasets.normalized_data import (
+    NormalizedData,
+    normalize,
+    require_columns,
+)
 from mining_pipeline.core.datasets.scientific_contract import (
     HashedAsset,
     OriginalRecordLocator,
@@ -24,18 +29,21 @@ from mining_pipeline.core.datasets.scientific_contract import (
     canonical_parameters,
     contract_from_normalized,
 )
-from mining_pipeline.core.datasets.tabular_normalization import normalize_table
 
 
 @pytest.fixture
 def portable_data(tmp_path):
     source = tmp_path / "observations.csv"
     source.write_text("id,value,source_record,source_sheet\nA,1.5,17,Samples\nB,2.5,42,Samples\n")
-    return normalize_table(
+    return normalize(
         source,
         family="independent_observations",
-        declaration={"sample_id": "id"},
-        required_columns={"id", "value", "source_record", "source_sheet"},
+        reader=lambda: ({"records": pd.read_csv(source, dtype={"id": str})}, {}),
+        validator=lambda data: require_columns(
+            data.tables["records"], {"id", "value", "source_record", "source_sheet"}, "records"
+        ),
+        code_paths=[Path(__file__)],
+        parameters={"sample_id": "id"},
         cache_root=tmp_path / "cache",
     )
 

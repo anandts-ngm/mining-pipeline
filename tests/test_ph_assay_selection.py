@@ -1,9 +1,7 @@
-"""The element screen and the fractionation screen read one value per sample by one rule.
+"""The fractionation screen reads one value per sample by the canonical assay-selection rule.
 
-Both used to choose between a sample's assay rows on their own: the element screen took the
-larger of two in-range readings, replicates included, while the fractionation screen took the
-first row it met. Given the laboratory's own replicate or a second method, the two products
-published different concentrations for the same sample and element.
+Given the laboratory's own replicate or a second method, a screen that chose between a sample's
+assay rows on its own would publish a different concentration than the selection rule gives.
 """
 
 from __future__ import annotations
@@ -13,7 +11,6 @@ import pytest
 
 from mining_pipeline.core.geochemistry import assay_lab
 from mining_pipeline.core.interpretation import fractionation
-from mining_pipeline.core.interpretation import sample_elements as se
 
 
 def _results(rows):
@@ -35,11 +32,11 @@ def _results(rows):
 
 
 def _element_value(frame, sample, element):
-    chosen = se.resolve_methods(frame).set_index(["sample_id", "element"])
+    chosen = assay_lab.selected_assays(frame).set_index(["sample_id", "element"])
     return chosen["value_ppm"].get((sample, element))
 
 
-def test_a_laboratory_replicate_never_becomes_the_value_in_either_screen():
+def test_a_laboratory_replicate_never_becomes_the_value_in_the_screen():
     frame = _results(
         [
             ("S1", "Li", "Li", "IC40A", 40.0, False),
@@ -53,7 +50,7 @@ def test_a_laboratory_replicate_never_becomes_the_value_in_either_screen():
     assert table.loc["S1", "Li_ppm"] == pytest.approx(40.0)
 
 
-def test_two_methods_without_a_declared_preference_are_unresolved_in_both_screens():
+def test_two_methods_without_a_declared_preference_are_unresolved_in_the_screen():
     frame = _results(
         [
             ("S1", "Sn", "Sn", "IC40A", 5.0, False),
@@ -79,7 +76,7 @@ def test_the_selected_row_keeps_its_own_censoring():
         ]
     )
 
-    resolved = se.resolve_methods(frame)
+    resolved = assay_lab.selected_assays(frame)
     chosen = resolved[resolved["element"].eq("Ta")].iloc[0]
     table = fractionation.fractionation_table(frame)
 

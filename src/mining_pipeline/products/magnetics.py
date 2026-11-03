@@ -461,15 +461,6 @@ def _qgis_raster_layer(project_path, raster, *, group, visible, quantity=None):
     )
 
 
-def _grid_role(raster: Path) -> str:
-    """``signed`` for a campaign grid drawn on a diverging palette, ``magnitude`` otherwise."""
-
-    name = magnetic_grids.product_of(raster)
-    if name is not None and color_ramps.PALETTES[magnetic_grids.style(name).ramp].diverging:
-        return "signed"
-    return "magnitude"
-
-
 #: The colour-scheme quantity of each inversion depth slice, by the model in its file name.
 _DEPTH_SLICE_QUANTITIES = {
     "Scalar_Susceptibility": "susceptibility",

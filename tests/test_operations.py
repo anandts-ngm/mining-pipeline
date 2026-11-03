@@ -3,13 +3,11 @@
 import json
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 from pydantic import ValidationError
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
-from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.engine.phase_registry import (
     OPERATION_IDS,
@@ -19,7 +17,6 @@ from mining_pipeline.engine.phase_registry import (
 )
 from mining_pipeline.engine.workflows.operations import resolve_operation
 from mining_pipeline.phases.base import RunContext
-from mining_pipeline.products.scene_assets import write_scene_document
 
 
 def _invocation(work, identifier, document, cfg, register):
@@ -49,7 +46,6 @@ def test_each_operation_is_declared_in_the_adapter_named_for_it(specification):
     assert specification.module == adapter_module(specification.id)
     assert callable(specification.run)
     assert specification.native_keys is None or specification.native_spec
-    assert {key for key, _ in specification.unbound_children} <= set(specification.input_keys)
     # A run-folder input skipped here would bind an unverified folder with no run record.
     run_like = {
         key
@@ -73,13 +69,13 @@ def test_one_operation_is_looked_up_without_importing_the_others():
 
     code = (
         "import sys; from mining_pipeline.engine import phase_registry as r; "
-        "r.operation_spec('drilling.depth'); "
+        "r.operation_spec('pxrf.process'); "
         "print(sorted(m for m in sys.modules if '.adapters.' in m))"
     )
     loaded = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     ).stdout
-    assert loaded.strip() == "['mining_pipeline.engine.workflows.adapters.drilling_depth']"
+    assert loaded.strip() == "['mining_pipeline.engine.workflows.adapters.pxrf_process']"
 
 
 def _borrowed_run(operation, ctx, output):
@@ -128,11 +124,9 @@ def test_an_operations_code_identity_covers_the_code_its_adapter_calls():
 def test_operation_invocation_rejects_ignored_inputs_and_fields(project):
     cfg, register, work = project
     with pytest.raises(ValidationError, match="Extra inputs"):
-        _invocation(work, "interpretation.fractionation", {"render": True}, cfg, register)
+        _invocation(work, "remote-sensing.review", {"render": True}, cfg, register)
     with pytest.raises(ValueError, match="unknown inputs"):
-        _invocation(
-            work, "interpretation.fractionation", {"inputs": {"source": "wrong"}}, cfg, register
-        )
+        _invocation(work, "remote-sensing.review", {"inputs": {"source": "wrong"}}, cfg, register)
     for retired in ("magnetics.retired-report", "ip.plan"):
         with pytest.raises(ValueError, match="unknown scientific workflow"):
             _invocation(work, retired, {}, cfg, register)
@@ -142,7 +136,7 @@ def test_operation_invocation_rejects_ignored_inputs_and_fields(project):
 
 def test_dry_operation_creates_no_scientific_outputs(project):
     cfg, register, work = project
-    operation = _invocation(work, "interpretation.fractionation", {}, cfg, register)
+    operation = _invocation(work, "remote-sensing.review", {}, cfg, register)
     ctx = _context(cfg, register, operation, dry_run=True)
     assert operation.run(ctx).status == "dry-run"
     assert not ctx.phase_dir(operation.id).exists()
@@ -184,71 +178,6 @@ def test_native_specification_paths_resolve_against_the_specification(project):
         analysis,
         scene,
     }
-
-
-def test_scene_snapshots_include_external_native_and_verified_display_assets(project):
-    cfg, register, work = project
-    native = work / "outside" / "source.vtu"
-    native.parent.mkdir()
-    native.write_bytes(b"authoritative model source")
-    canonical = native.parent / "dataset.json"
-    canonical.write_text("{}")
-    scene = {
-        "epsg": cfg.target_epsg,
-        "origin": [314000, 5096000, 110],
-        "bounds": {
-            "emin": 314000,
-            "emax": 314010,
-            "nmin": 5096000,
-            "nmax": 5096010,
-            "zmin": 100,
-            "zmax": 120,
-        },
-        "bodies": [
-            {
-                **encode_display_surface(
-                    np.array(
-                        [[314000, 5096000, 100], [314001, 5096000, 101], [314000, 5096001, 100]]
-                    ),
-                    [[0, 1, 2]],
-                ),
-                "quantity": "susceptibility",
-                "unit": "SI",
-                "authoritative_vtu": {"path": str(native), "sha256": sha256_file(native)},
-                "dataset_manifest": str(canonical),
-            }
-        ],
-        "surfaces": [
-            {
-                "name": "preview",
-                "extent": [314000, 5096000, 314010, 5096010],
-                "image": "data:image/png;base64,aGVsbG8=",
-            }
-        ],
-    }
-    scene_path = write_scene_document(
-        work / "scene" / "source.html", scene, asset_threshold_bytes=0
-    )
-    assets = list((scene_path.parent / "Scene_Assets").glob("*.js"))
-    operation = _invocation(
-        work,
-        "drilling.depth",
-        {
-            "inputs": {"scene_path": str(scene_path)},
-        },
-        cfg,
-        register,
-    )
-    assert {item.path for item in operation.input_candidates()} == {
-        operation.spec_path,
-        scene_path,
-        native,
-        canonical,
-        *assets,
-    }
-    assets[0].write_bytes(assets[0].read_bytes() + b"tampered")
-    with pytest.raises(ValueError, match="hash"):
-        operation.input_candidates()
 
 
 def test_geology_reuse_reads_only_a_verified_copy_of_the_previous_run(project, monkeypatch):

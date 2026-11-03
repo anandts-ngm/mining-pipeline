@@ -74,7 +74,6 @@ def execute(
     assay_run: Path | None = None,
     pxrf_run: Path | None = None,
     model_check_run: Path | None = None,
-    core_photos: Sequence[Path] = (),
     drill_specs: Sequence[Path] = (),
     trenches: Path | None = None,
     trench_tables: Sequence[Path] = (),
@@ -308,9 +307,7 @@ def execute(
             historical=(historical, historical_logs),
         )
         scene_compose.write_scene_html(output, stem, filename=BASE_SCENE, **layers)
-        report = drill_logs.execute(
-            output / BASE_SCENE, html, specification=specification, core_photos=list(core_photos)
-        )
+        report = drill_logs.execute(output / BASE_SCENE, html, specification=specification)
         holes, channels = report["holes"], report["channels"]
     else:
         scene_compose.write_scene_html(output, stem, filename=html.name, **layers)

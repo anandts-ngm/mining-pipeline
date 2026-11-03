@@ -120,7 +120,7 @@ def test_rebase_preserves_packed_assets_and_source_custody_fields(tmp_path):
     assert original["overlays"][0]["rings"][0]["attributes"]["rl_m"] is None
 
 
-def test_multidirectory_scene_views_keep_core_photo_and_document_links(tmp_path):
+def test_multidirectory_scene_views_keep_interval_and_document_links(tmp_path):
     from urllib.parse import urlsplit
 
     photo = tmp_path / "Core Logging" / "photo.jpg"
@@ -128,22 +128,15 @@ def test_multidirectory_scene_views_keep_core_photo_and_document_links(tmp_path)
     photo.write_bytes(b"photo")
     url = "Core%20Logging/photo.jpg?view=1#core"
     scene = {
-        "core_collections": [{"url": url}],
         "drill_documents": [{"url": "https://example.com/core.pdf"}],
-        "drillholes": [{"core_photos": url, "logs": [{"intervals": [{"photo": url}]}]}],
+        "drillholes": [{"logs": [{"intervals": [{"photo": url}]}]}],
     }
     parent = tmp_path / "04_Magnetics"
     moved = rebase_scene_links(scene, tmp_path, parent)
-    links = [
-        moved["core_collections"][0]["url"],
-        moved["drillholes"][0]["core_photos"],
-        moved["drillholes"][0]["logs"][0]["intervals"][0]["photo"],
-    ]
-    for link in links:
-        parsed = urlsplit(link)
-        assert (parent / unquote(parsed.path)).resolve() == photo
-        assert parsed.query == "view=1" and parsed.fragment == "core"
-    assert scene["core_collections"][0]["url"] == url
+    parsed = urlsplit(moved["drillholes"][0]["logs"][0]["intervals"][0]["photo"])
+    assert (parent / unquote(parsed.path)).resolve() == photo
+    assert parsed.query == "view=1" and parsed.fragment == "core"
+    assert scene["drillholes"][0]["logs"][0]["intervals"][0]["photo"] == url
     assert moved["drill_documents"] == scene["drill_documents"]
 
 
@@ -257,15 +250,6 @@ def test_reexport_preserves_the_asset_closure(tmp_path):
         (destination / record["image"]["scene_asset"]["path"]).is_file()
         for record in read_scene_payload(republished, hydrate=False)["surfaces"]
     )
-
-
-def test_model_source_dependencies_bind_all_assets_that_public_reading_hydrates(tmp_path):
-    from mining_pipeline.products.scene_assets import write_scene_document
-    from mining_pipeline.products.scene_surfaces import model_scene_dependencies
-
-    path = write_scene_document(tmp_path / "scene.html", _scene(), asset_threshold_bytes=0)
-    dependencies = model_scene_dependencies([{"path": path}])
-    assert set(dependencies) == {path, *path.parent.rglob("*.js")}
 
 
 def test_default_writer_keeps_small_scene_inline(tmp_path):

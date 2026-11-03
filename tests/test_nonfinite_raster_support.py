@@ -1,64 +1,11 @@
 """Nonfinite received values cannot become valid scientific raster support."""
 
-import hashlib
-
 import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
-from shapely.geometry import box
 
-from mining_pipeline.core.spatial.raster_writers import clip_to_aoi_raster, write_cog, write_masked
-from tests.helpers.rasters import write_raster
-
-
-def _clipped_cog(source, destination, boundary, *, nodata=None):
-    plain = destination.with_name(f"plain_{destination.name}")
-    assert clip_to_aoi_raster(source, plain, boundary, nodata=nodata) is not None
-    return write_cog(plain, destination, compress="DEFLATE")
-
-
-@pytest.mark.parametrize("nodata", [-9999.0, None])
-def test_clipped_cog_masks_nonfinite_values_and_preserves_measured_zero(tmp_path, nodata):
-    source = tmp_path / "received.tif"
-    values = np.array([[0.0, 3.5, np.nan], [np.inf, -np.inf, 7.0]], dtype="float32")
-    write_raster(
-        source,
-        values,
-        crs="EPSG:32649",
-        transform=from_origin(500000, 5400000, 10, 10),
-        nodata=nodata,
-        units="1",
-        tags={"source_observation": "received spectral ratio"},
-    )
-    before = hashlib.sha256(source.read_bytes()).hexdigest()
-    output = _clipped_cog(source, tmp_path / "support.tif", box(500000, 5399980, 500030, 5400000))
-    with rasterio.open(output) as dataset:
-        published = dataset.read(1, masked=True)
-        np.testing.assert_array_equal(
-            np.ma.getmaskarray(published), [[False, False, True], [True, True, False]]
-        )
-        np.testing.assert_array_equal(published.compressed(), [0.0, 3.5, 7.0])
-        assert dataset.units == ("1",)
-        assert dataset.tags()["source_observation"] == "received spectral ratio"
-        assert dataset.tags(ns="IMAGE_STRUCTURE")["LAYOUT"] == "COG"
-    assert hashlib.sha256(source.read_bytes()).hexdigest() == before
-
-
-def test_multiband_clipped_cog_preserves_each_bands_finite_support(tmp_path):
-    source = tmp_path / "received_multiband.tif"
-    values = np.array([[[0.0, np.nan], [3.5, 7.0]], [[2.0, 4.0], [np.inf, 0.0]]], dtype="float32")
-    write_raster(source, values, crs="EPSG:32649", transform=from_origin(500000, 5400000, 10, 10))
-    output = _clipped_cog(
-        source, tmp_path / "multiband.tif", box(500000, 5399980, 500020, 5400000), nodata=-9999
-    )
-    with rasterio.open(output) as dataset:
-        actual = dataset.read(masked=True)
-        np.testing.assert_array_equal(
-            actual.mask, [[[False, True], [False, False]], [[False, False], [True, False]]]
-        )
-        np.testing.assert_array_equal(actual[0].compressed(), [0.0, 3.5, 7.0])
-        np.testing.assert_array_equal(actual[1].compressed(), [2.0, 4.0, 0.0])
+from mining_pipeline.core.spatial.raster_writers import write_masked
 
 
 @pytest.mark.parametrize("windowed", [True, False])

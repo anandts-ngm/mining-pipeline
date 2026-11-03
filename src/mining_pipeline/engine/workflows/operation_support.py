@@ -53,9 +53,6 @@ class ScientificOperation:
     native_sources: Callable[[OperationPhase, dict[str, Any], Path], Iterable[Path]] | None = None
     #: Further (role, path) inputs the operation reads beyond its declared inputs.
     extra_inputs: Callable[[OperationPhase], Iterable[tuple[str, Path]]] | None = None
-    #: (input key, child name) pairs: children of a folder input that are never read, so never
-    #: bound.
-    unbound_children: tuple[tuple[str, str], ...] = ()
     #: Result files, relative to the output folder, quoted in full in the operation's facts.
     result_artifacts: tuple[str, ...] = ()
 
@@ -166,14 +163,12 @@ def ip_section_overrides(params: dict, *keys: str) -> dict:
     return dict(params.pop(present[0])) if present else {}
 
 
-def clone_input(
-    operation: OperationPhase, source: Path, destination: Path, *, exclude: tuple[str, ...] = ()
-):
+def clone_input(operation: OperationPhase, source: Path, destination: Path):
     """Copy a completed delivery as an input and remember which copies are unchanged inputs."""
 
     from mining_pipeline.engine.publication.delivery_refresh import clone_delivery
 
-    records = clone_delivery(source, destination, exclude=exclude)
+    records = clone_delivery(source, destination)
     for row in records:
         copied = (destination / row["path"]).resolve()
         if not copied.is_file():

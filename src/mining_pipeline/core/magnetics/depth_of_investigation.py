@@ -15,7 +15,6 @@ from typing import TypedDict
 
 import numpy as np
 
-from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.magnetics.model_quality import doi_pair_usable
 from mining_pipeline.core.magnetics.solvers import _iterations, _scalar_inversion
 from mining_pipeline.core.reference_doi import (
@@ -359,26 +358,6 @@ def _doi_reference(smooth_zero_model: np.ndarray, settings) -> float | None:
     if reference <= 0.0 or reference < 0.01 * scale:
         return None
     return reference
-
-
-def depth_of_investigation_index(
-    model_a: np.ndarray,
-    model_b: np.ndarray,
-    reference_a: float,
-    reference_b: float,
-) -> np.ndarray:
-    """Oldenburg & Li (1999) DOI index, clipped to [0, 1].
-
-    Two inversions of the same data that differ only in their reference model agree where the
-    data constrain the model and drift toward their references where they do not. The index is
-    the recovered difference normalised by the reference difference: ~0 constrained, ~1 not.
-    """
-
-    denominator = abs(float(reference_a) - float(reference_b))
-    if denominator <= 0.0:
-        raise MagneticCampaignError("DOI needs two distinct reference models")
-    index = np.abs(np.asarray(model_a, float) - np.asarray(model_b, float)) / denominator
-    return np.clip(index, 0.0, 1.0)
 
 
 class DoiSummary(TypedDict):

@@ -1,4 +1,3 @@
-import hashlib
 import json
 
 import pytest
@@ -218,34 +217,3 @@ def test_local_point_projection_requires_explicit_illustration_basis(tmp_path):
     spec.write_text(json.dumps(payload), encoding="utf8")
     with pytest.raises(ValueError, match="basis"):
         execute(source, tmp_path / "result.html", specification=spec)
-
-
-def test_core_catalogue_links_to_local_illustration_without_claiming_recorded_collar(tmp_path):
-    source, _ = write_scene(tmp_path, local=True)
-    catalogue = tmp_path / "photos"
-    catalogue.mkdir()
-    files = {
-        "Core_Photo_Review.html": "<html>source photos</html>",
-        "Core_Interval_Logs.json": json.dumps(
-            {"version": 1, "hole_id": "FIELD-H1", "channels": []}
-        ),
-    }
-    for name, content in files.items():
-        (catalogue / name).write_text(content, encoding="utf8")
-    (catalogue / "Core_Photo_Manifest.json").write_text(
-        json.dumps(
-            {
-                "status": "complete",
-                "hole_id": "FIELD-H1",
-                "unique_photos": 0,
-                "depth_referenced_rows": 0,
-                "files": {
-                    name: hashlib.sha256(content.encode()).hexdigest()
-                    for name, content in files.items()
-                },
-            }
-        ),
-        encoding="utf8",
-    )
-    report = execute(source, tmp_path / "result.html", core_photos=[catalogue])
-    assert report["core_collections"][0]["spatial_status"] == "linked_to_local_illustration"

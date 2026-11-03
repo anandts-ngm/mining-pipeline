@@ -206,28 +206,6 @@ def test_pxrf_mixed_labels_survive_normalization_and_cache(tmp_path):
     assert data.cache_reused
 
 
-def test_declared_table_mixed_identifiers_and_censored_values(tmp_path):
-    from mining_pipeline.core.datasets.tabular_normalization import normalize_table
-
-    source = tmp_path / "samples.xlsx"
-    pd.DataFrame({"id": [1001, "A-2"], "e": [500000.25, 500010.5], "Cu": [10.125, "<2"]}).to_excel(
-        source, index=False
-    )
-    for _ in range(2):
-        data = normalize_table(
-            source,
-            family="geochemistry_declared_table",
-            declaration={"sample_id": "id"},
-            required_columns={"id", "e", "Cu"},
-            cache_root=tmp_path / "cache",
-        )
-        frame = data.frame("records")
-        assert frame.id.tolist() == ["1001", "A-2"]
-        assert frame.e.tolist() == [500000.25, 500010.5]
-        assert frame.Cu.tolist() == ["10.125", "<2"]
-    assert data.cache_reused
-
-
 def test_portable_native_pxrf_inherits_declarations_and_rejects_conflicts(tmp_path):
     from mining_pipeline.core.geochemistry.normalization import normalize_pxrf
     from mining_pipeline.core.geochemistry.pxrf import read_native_element_table
@@ -307,33 +285,6 @@ def test_ground_keeps_measurements_quality_and_rejected_source_lines(tmp_path):
     assert frame.attrs["malformed_rows"] == 1
 
 
-def test_configured_spatial_tables_preserve_geometry_crs_and_unlocated_rows(tmp_path):
-    import geopandas as gpd
-    from shapely.geometry import Point
-
-    from mining_pipeline.core.datasets.tabular_normalization import normalize_table, table_frame
-
-    source = tmp_path / "collars.gpkg"
-    original = gpd.GeoDataFrame(
-        {"hole_id": ["A", "B"], "depth_m": [100.5, 200.0]},
-        geometry=[Point(500000, 5100000, 900), None],
-        crs=32649,
-    )  # ty: ignore[no-matching-overload]
-    original.to_file(source, layer="collars")
-    data = normalize_table(
-        source,
-        family="drilling_collars",
-        declaration={"layer": "collars"},
-        required_columns={"hole_id"},
-        cache_root=tmp_path / "cache",
-    )
-    frame = table_frame(data)
-    assert frame.crs.to_epsg() == 32649
-    assert frame.geometry.iloc[0].equals_exact(original.geometry.iloc[0], tolerance=0)
-    assert frame.geometry.iloc[0].z == 900
-    assert len(frame) == 2 and frame.geometry.iloc[1] is None
-
-
 def test_identical_headerless_base_bytes_on_different_days_are_distinct_acquisitions(tmp_path):
     from mining_pipeline.core.magnetics.corrections import parse_base_files
     from mining_pipeline.core.magnetics.ground_normalization import normalize_base
@@ -368,92 +319,3 @@ def test_reader_code_change_invalidates_dataset(tmp_path, monkeypatch):
     )
     second = normalize_ip(source, cache_root=tmp_path / "cache")
     assert first.directory != second.directory and not second.cache_reused
-
-
-def test_shapefile_attribute_change_invalidates_normalized_collars(tmp_path):
-    import geopandas as gpd
-    from shapely.geometry import Point
-
-    from mining_pipeline.core.datasets.fingerprints import sha256_file
-    from mining_pipeline.core.datasets.tabular_normalization import normalize_table, table_frame
-
-    source = tmp_path / "collars.shp"
-    frame = gpd.GeoDataFrame(
-        {"hole_id": ["A"], "depth_m": [100.0]}, geometry=[Point(500000, 5100000)], crs=32649
-    )  # ty: ignore[no-matching-overload]
-    frame.to_file(source)
-    geometry_hash = sha256_file(source)
-    options = {
-        "family": "drilling_collars",
-        "declaration": {},
-        "required_columns": {"hole_id"},
-        "cache_root": tmp_path / "cache",
-    }
-    first = normalize_table(source, allow_empty=False, **options)
-    frame["depth_m"] = 250.0
-    frame.to_file(source)
-    assert sha256_file(source) == geometry_hash
-    second = normalize_table(source, allow_empty=False, **options)
-    assert first.directory != second.directory
-    assert table_frame(second).iloc[0].depth_m == 250.0
-
-
-def test_optional_empty_spatial_table_preserves_schema_crs_and_provenance(tmp_path):
-    import geopandas as gpd
-
-    from mining_pipeline.core.datasets.fingerprints import sha256_file
-    from mining_pipeline.core.datasets.tabular_normalization import normalize_table, table_frame
-
-    source = tmp_path / "logs.gpkg"
-    original = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"hole_id": pd.Series(dtype=str), "from_m": pd.Series(dtype=float)},
-        geometry=[],
-        crs=32649,
-    )
-    original.to_file(source, layer="lithology")
-    options = {
-        "family": "drilling_lithology",
-        "declaration": {"layer": "lithology", "depth_unit": "m"},
-        "required_columns": {"hole_id", "from_m"},
-        "cache_root": tmp_path / "cache",
-    }
-    with pytest.raises(ValueError, match="no observations"):
-        normalize_table(source, allow_empty=False, **options)
-    first = normalize_table(source, allow_empty=True, **options)
-    cached = normalize_table(source, allow_empty=True, **options)
-    assert cached.cache_reused
-    assert cached.manifest["dependency"]["source_id"] == sha256_file(source)
-    assert cached.metadata["declaration"]["depth_unit"] == "m"
-    assert cached.manifest["tables"]["records"]["rows"] == 0
-    with pytest.raises(ValueError, match="no observations"):
-        normalize_table(source, allow_empty=False, **options)
-    source.unlink()
-    portable = normalize_table(first.directory, allow_empty=True, **options)
-    for data in (first, cached, portable):
-        frame = table_frame(data)
-        assert frame.empty and list(frame.columns) == list(original.columns)
-        assert frame.crs.to_epsg() == 32649
-        assert frame.from_m.dtype == original.from_m.dtype
-    with pytest.raises(ValueError, match="no observations"):
-        normalize_table(first.directory, allow_empty=False, **options)
-    options["required_columns"] = {"missing_column"}
-    with pytest.raises(ValueError, match="missing normalized columns"):
-        normalize_table(first.directory, allow_empty=True, **options)
-
-
-@pytest.mark.parametrize("contents", ["wrong_column\n", ""])
-def test_optional_empty_table_still_requires_successful_parse_and_schema(tmp_path, contents):
-    from mining_pipeline.core.datasets.tabular_normalization import normalize_table
-
-    source = tmp_path / "invalid.csv"
-    source.write_text(contents)
-    with pytest.raises(ValueError):
-        normalize_table(
-            source,
-            family="drilling_lithology",
-            declaration={},
-            required_columns={"hole_id"},
-            allow_empty=True,
-            cache_root=tmp_path / "cache",
-        )
-    assert not list((tmp_path / "cache").rglob("dataset.json"))

@@ -233,16 +233,6 @@ def pseudocolor_style(
     )
 
 
-def diverging_style(magnitude: float, *, quantity: str = "signed") -> RasterStyle:
-    """A signed ``quantity`` stretched symmetrically, so zero lands on the ramp's neutral centre.
-
-    An asymmetric stretch would put zero off-centre and colour flat ground as though it
-    were a consistent rise or hollow.
-    """
-    span = abs(magnitude) or 1.0
-    return pseudocolor_style(-span, span, quantity=quantity, resampling="nearest")
-
-
 def style_from_scale(
     scale: color_ramps.ColorScale, *, opacity: float = 1.0, band: int = 1
 ) -> RasterStyle:

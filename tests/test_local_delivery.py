@@ -46,6 +46,11 @@ def test_public_commands_and_registered_scientific_capabilities():
         "drilling.calculate",
     } <= operations
     retired = {
+        "drilling.core-photos",
+        "drilling.depth",
+        "interpretation.fractionation",
+        "interpretation.sample-elements",
+        "ip.report",
         "drilling.plan",
         "ip.plan",
         "magnetics.inversions",
