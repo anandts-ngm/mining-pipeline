@@ -13,7 +13,7 @@ from rasterio.transform import from_origin
 from shapely.geometry import box
 
 from mining_pipeline.core.remote_sensing import processing
-from tests.helpers.landsat import _scene
+from tests.helpers.emit import REFLECTANCE, emit_scene
 from tests.helpers.rasters import write_raster
 
 
@@ -45,8 +45,8 @@ def _archived_thermal(root: Path, *, cloudy=False):
 def test_explicit_downstream_products_are_planned_before_any_source_is_read():
     spec = {
         "scenes": [
-            {"id": "date1", "sensor": "ENMAP"},
-            {"id": "date2", "sensor": "ENMAP", "products": ["visible_context"]},
+            {"id": "date1", "sensor": "EMIT"},
+            {"id": "date2", "sensor": "EMIT", "products": ["visible_context"]},
         ],
         "mosaics": [
             {
@@ -78,7 +78,7 @@ def test_detailed_profile_preserves_all_products_when_screening_is_also_requeste
 @pytest.mark.parametrize("scene_id", [None, "missing"])
 def test_multidate_requests_require_an_identifiable_acquisition(scene_id):
     spec = {
-        "scenes": [{"id": "first", "sensor": "ENMAP"}, {"id": "second", "sensor": "ENMAP"}],
+        "scenes": [{"id": "first", "sensor": "EMIT"}, {"id": "second", "sensor": "EMIT"}],
         "screening": [{"scene_id": scene_id, "product_name": "absorption"}],
     }
     with pytest.raises(ValueError, match="scene"):
@@ -86,9 +86,9 @@ def test_multidate_requests_require_an_identifiable_acquisition(scene_id):
 
 
 def test_cloudy_scene_does_not_hide_valid_scene_or_publish_partial_rasters(tmp_path):
-    metadata, _ = _scene(tmp_path)
+    valid = emit_scene(tmp_path / "valid.nc")
     cloudy = _archived_thermal(tmp_path / "cloudy", cloudy=True)
-    spec = {"scenes": [{"id": "valid", "sensor": "LANDSAT", "metadata": str(metadata)}, cloudy]}
+    spec = {"scenes": [{"id": "valid", **valid}, cloudy]}
     output = tmp_path / "out"
     result = processing.process(spec, output, base=tmp_path)
     assert result["status"] == "completed"
@@ -99,7 +99,7 @@ def test_cloudy_scene_does_not_hide_valid_scene_or_publish_partial_rasters(tmp_p
     assert not list(output.glob(".cloudy-*"))
     products = processing.load_evidence(output / processing.MANIFEST)
     assert products and {record["scene_id"] for record in products} == {"valid"}
-    assert not any(record["name"].startswith("ST_") for record in products)
+    assert {record["name"] for record in products} == {"EMIT_visible_context"}
 
 
 def test_all_masked_campaign_retains_explicit_gap_with_no_analytical_payload(tmp_path):
@@ -119,8 +119,8 @@ def test_metadata_conflicts_are_not_silently_reclassified_as_unavailable(tmp_pat
     assert not (tmp_path / "out" / processing.MANIFEST).exists()
 
 
-def test_shared_aoi_clips_before_landsat_outputs_and_preserves_source_grid(tmp_path):
-    metadata, _ = _scene(tmp_path)
+def test_shared_aoi_clips_before_native_grid_outputs_and_preserves_source_grid(tmp_path):
+    scene = emit_scene(tmp_path / "emit.nc")
     boundary = tmp_path / "licence.gpkg"
     frame = gpd.GeoDataFrame({"geometry": [box(600000, 5099970, 600030, 5100000)]})
     frame.set_crs(32649, inplace=True)
@@ -130,24 +130,24 @@ def test_shared_aoi_clips_before_landsat_outputs_and_preserves_source_grid(tmp_p
         {
             "epsg": 32749,
             "boundary": str(boundary),
-            "scenes": [{"id": "landsat", "sensor": "LANDSAT", "metadata": str(metadata)}],
+            "scenes": [{"id": "emit", **scene, "products": ["EMIT_reflectance"]}],
         },
         output,
         base=tmp_path,
     )
-    red = next(
+    reflectance = next(
         item
         for item in processing.load_evidence(output / processing.MANIFEST)
-        if item["name"] == "SR_B4"
+        if item["name"] == "EMIT_reflectance"
     )
-    with rasterio.open(red["path"]) as dataset:
+    with rasterio.open(reflectance["path"]) as dataset:
         assert dataset.shape == (1, 1)
         assert dataset.crs.to_epsg() == 32649
-        assert dataset.read(1)[0, 0] == pytest.approx(18639 * 0.0000275 - 0.2)
+        assert dataset.read(1)[0, 0] == pytest.approx(REFLECTANCE)
 
 
-def test_a_scenes_bounds_restrict_the_campaign_area_for_an_optical_adapter(tmp_path):
-    metadata, _ = _scene(tmp_path)
+def test_a_scenes_bounds_restrict_the_campaign_area_for_every_adapter(tmp_path):
+    scene = emit_scene(tmp_path / "emit.nc", shape=(2, 2))
     boundary = tmp_path / "licence.gpkg"
     frame = gpd.GeoDataFrame({"geometry": [box(600000, 5099940, 600060, 5100000)]})
     frame.set_crs(32649, inplace=True)
@@ -159,13 +159,8 @@ def test_a_scenes_bounds_restrict_the_campaign_area_for_an_optical_adapter(tmp_p
         {
             "boundary": str(boundary),
             "scenes": [
-                {"id": "within", "sensor": "LANDSAT", "metadata": str(metadata), "bounds": within},
-                {
-                    "id": "outside",
-                    "sensor": "LANDSAT",
-                    "metadata": str(metadata),
-                    "bounds": outside,
-                },
+                {"id": "within", **scene, "products": ["EMIT_reflectance"], "bounds": within},
+                {"id": "outside", **scene, "products": ["EMIT_reflectance"], "bounds": outside},
             ],
         },
         output,
@@ -173,18 +168,18 @@ def test_a_scenes_bounds_restrict_the_campaign_area_for_an_optical_adapter(tmp_p
     )
     rows = {item["id"]: item for item in result["scenes"]}
     assert rows["within"]["status"] == "completed" and rows["outside"]["status"] == "unavailable"
-    red = next(
+    reflectance = next(
         item
         for item in processing.load_evidence(output / processing.MANIFEST)
-        if item["name"] == "SR_B4"
+        if item["name"] == "EMIT_reflectance"
     )
     # The licence covers the scene's four pixels; the bounds keep only the north-west one.
-    with rasterio.open(red["path"]) as dataset:
+    with rasterio.open(reflectance["path"]) as dataset:
         assert dataset.shape == (1, 1)
 
 
 def test_coverage_retains_separate_licence_ids(tmp_path):
-    metadata, _ = _scene(tmp_path)
+    scene = emit_scene(tmp_path / "emit.nc", flagged=((0, 1),))
     boundary = tmp_path / "licences.gpkg"
     frame = gpd.GeoDataFrame(
         {
@@ -202,22 +197,23 @@ def test_coverage_retains_separate_licence_ids(tmp_path):
         {
             "boundary": str(boundary),
             "area_id_column": "license",
-            "scenes": [{"id": "landsat", "sensor": "LANDSAT", "metadata": str(metadata)}],
+            "scenes": [{"id": "emit", **scene, "products": ["EMIT_reflectance"]}],
         },
         output,
         base=tmp_path,
     )
     manifest = json.loads((output / processing.MANIFEST).read_text())
     rows = {
-        item["area_id"]: item for item in manifest["area_coverage"] if item["product"] == "SR_B4"
+        item["area_id"]: item
+        for item in manifest["area_coverage"]
+        if item["product"] == "EMIT_reflectance"
     }
     assert rows["clear"]["usable_fraction_of_overlap"] == 1.0
     assert rows["masked"]["usable_fraction_of_overlap"] == 0.0
 
 
 def test_owned_cache_reuse_binds_selection_and_aoi_inputs(tmp_path):
-    metadata, _ = _scene(tmp_path)
-    spec = {"scenes": [{"id": "L8", "sensor": "LANDSAT", "metadata": str(metadata)}]}
+    spec = {"scenes": [{"id": "emit", **emit_scene(tmp_path / "emit.nc")}]}
     output = tmp_path / "out"
     processing.process(spec, output, base=tmp_path)
     times = {p: p.stat().st_mtime_ns for p in output.rglob("*") if p.is_file()}

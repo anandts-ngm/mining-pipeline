@@ -132,9 +132,7 @@ class Phase00Archive(Phase):
             else:
                 assert_not_raw_write(working_copy, raw_root)  # never write into raw
                 if not rec.is_sidecar or not working_copy.is_file():
-                    members = raw_guard.source_bundle_files(
-                        src, processing_role=rec.processing_role
-                    )
+                    members = raw_guard.source_bundle_files(src)
                     for member in members:
                         _require_archive_path(
                             archive_dir, group_dir / member.relative_to(src.parent)

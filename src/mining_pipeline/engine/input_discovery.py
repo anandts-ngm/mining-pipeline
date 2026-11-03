@@ -84,9 +84,7 @@ def _archive_candidates(
                 )
             )
         else:
-            for member in raw_guard.source_bundle_files(
-                source, processing_role=record.processing_role
-            ):
+            for member in raw_guard.source_bundle_files(source):
                 candidates.extend(_exact_candidate(f"raw:{record.no:03d}", member))
     if not config.raw_root.is_dir():
         candidates.append(

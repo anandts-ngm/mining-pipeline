@@ -14,67 +14,7 @@ from rasterio.transform import from_origin
 from mining_pipeline.core.remote_sensing import hyperspectral
 from mining_pipeline.core.remote_sensing.satellite_common import verify_product
 from mining_pipeline.core.remote_sensing.spectral_contract import read_spectral_processing
-from tests.helpers.rasters import write_raster
-
-
-def test_enmap_applies_per_band_gain_offset_quality_and_keeps_band_metadata(tmp_path):
-    source, metadata, quality = (
-        tmp_path / name for name in ("spectral.tif", "metadata.xml", "quality.tif")
-    )
-    values = np.array([[[100, 200], [300, -9999]], [[50, 60], [70, 80]]], dtype="int16")
-    transform = from_origin(500000, 5100000, 30, 30)
-    write_raster(
-        source,
-        values=values,
-        count=2,
-        height=2,
-        width=2,
-        dtype="int16",
-        crs="EPSG:32649",
-        transform=transform,
-        nodata=-9999,
-    )
-    write_raster(
-        quality,
-        values=np.array([[0, 1], [0, 0]], dtype="uint8"),
-        count=1,
-        indexes=1,
-        height=2,
-        width=2,
-        dtype="uint8",
-        crs="EPSG:32649",
-        transform=transform,
-    )
-    metadata.write_text(
-        "<root><specific><bandCharacterisation>"
-        + "".join(
-            f"<bandID><wavelengthCenterOfBand>{wl}</wavelengthCenterOfBand><FWHMOfBand>10</FWHMOfBand><GainOfBand>{scale}</GainOfBand><OffsetOfBand>{offset}</OffsetOfBand></bandID>"
-            for wl, scale, offset in ((650, 0.001, -0.1), (2200, 0.002, 0.2))
-        )
-        + "</bandCharacterisation></specific></root>"
-    )
-    result = hyperspectral.process_scene(
-        {
-            "sensor": "EnMAP",
-            "product": "L2A",
-            "source": source.name,
-            "metadata": metadata.name,
-            "quality": {"source": quality.name, "valid_values": [0]},
-            "tile_size": 1,
-        },
-        tmp_path / "out",
-        base=tmp_path,
-    )
-    record = result["products"][0]
-    with rasterio.open(record["path"]) as raster:
-        np.testing.assert_allclose(raster.read(1), [[0, -9999], [0.2, -9999]], atol=1e-7)
-        np.testing.assert_allclose(raster.read(2), [[0.3, -9999], [0.34, 0.36]], atol=1e-7)
-    contract = verify_product(record)
-    processing = read_spectral_processing(contract)
-    assert [band.wavelength_center_um for band in processing.bands] == [0.65, 2.2]
-    assert [band.fwhm_um for band in processing.bands] == [0.01, 0.01]
-    assert contract.provenance.parameters["valid_pixels_by_band"] == [2, 3]
-    assert len(contract.provenance.source_components) == 3
+from tests.helpers.emit import emit_scene
 
 
 def _h5():
@@ -168,40 +108,6 @@ def test_emit_mineral_codes_are_categorical_and_preserve_provider_legend_and_fit
     assert (
         verify_product(depth).quantities[0].uncertainty.field == "EMIT_group_1_band_depth_unc.tif"
     )
-
-
-def test_prisma_transposes_native_axes_calibrates_and_masks_bad_pixels_and_bands(tmp_path):
-    source = tmp_path / "prisma.he5"
-    prefix = "HDFEOS/SWATHS/PRS_L2D_HCO/Data Fields"
-    with _h5().File(source, "w") as file:
-        file.attrs["Epsg_Code"] = 32649
-        for key, value in {
-            "Product_ULcorner_easting": 500015,
-            "Product_ULcorner_northing": 5100015,
-            "Product_LRcorner_easting": 500045,
-            "Product_LRcorner_northing": 5099985,
-        }.items():
-            file.attrs[key] = value
-        file.attrs["List_Cw_Vnir"] = [650.0, 800.0, 0.0]
-        file.attrs["List_Fwhm_Vnir"] = [10.0, 10.0, 0.0]
-        file[f"{prefix}/VNIR_Cube"] = np.full((2, 3, 2), 32768, dtype="uint16")
-        errors = np.zeros((2, 3, 2), dtype="uint8")
-        errors[0, 0, 1] = 1
-        file[f"{prefix}/VNIR_PIXEL_L2_ERR_MATRIX"] = errors
-    result = hyperspectral.process_scene(
-        {"sensor": "PRISMA", "product": "L2D", "source": source.name, "regions": ["VNIR"]},
-        tmp_path / "out",
-        base=tmp_path,
-    )
-    record = result["products"][0]
-    with rasterio.open(record["path"]) as raster:
-        assert raster.count == 3 and raster.width == raster.height == 2
-        assert raster.transform == from_origin(500000, 5100030, 30, 30)
-        np.testing.assert_allclose(
-            raster.read(1), [[32768 / 65535, -9999], [32768 / 65535, 32768 / 65535]]
-        )
-        assert np.all(raster.read(3) == -9999)
-    assert read_spectral_processing(verify_product(record)).bands[2].bad_band
 
 
 def test_emit_refuses_missing_glt_and_categorical_calibration(tmp_path):
@@ -431,34 +337,21 @@ def test_emit_provider_time_and_version_are_preserved_and_conflicts_rejected(tmp
 
 
 @pytest.mark.parametrize("epsg", [32649, 32719])
-def test_enmap_applies_cross_crs_polygon_aoi_and_explicit_qa_validity_mask(tmp_path, epsg):
+def test_emit_applies_cross_crs_polygon_aoi_and_declared_quality_flags(tmp_path, epsg):
     import geopandas as gpd
     from shapely.geometry import box
 
-    source, quality, metadata = (
-        tmp_path / name for name in ("science.tif", "quality.tif", "metadata.xml")
-    )
-    transform = from_origin(500000, 5100000, 30, 30)
-    write_raster(source, values=np.full((4, 4), 100, dtype="int16"), crs=epsg, transform=transform)
-    mask = np.full((4, 4), 255, dtype="uint8")
-    mask[0, 1] = 0
-    write_raster(
-        quality, values=np.zeros((4, 4), dtype="uint8"), crs=epsg, transform=transform, mask=mask
-    )
-    metadata.write_text(
-        "<root><bandCharacterisation><bandID><wavelengthCenterOfBand>650</wavelengthCenterOfBand><FWHMOfBand>10</FWHMOfBand><GainOfBand>0.001</GainOfBand><OffsetOfBand>0</OffsetOfBand></bandID></bandCharacterisation></root>"
+    spec = emit_scene(
+        tmp_path / "science.nc",
+        epsg=epsg,
+        origin=(500000, 5100000),
+        shape=(4, 4),
+        flagged=((0, 1),),
     )
     polygon = box(500000, 5099940, 500060, 5100000).difference(
         box(500030, 5099940, 500060, 5099970)
     )
     aoi = gpd.GeoDataFrame({"geometry": [polygon]}, crs=epsg).to_crs(4326)  # ty: ignore[no-matching-overload]
-    spec = {
-        "sensor": "ENMAP",
-        "product": "L2A",
-        "source": source.name,
-        "metadata": metadata.name,
-        "quality": {"source": quality.name, "valid_values": [0]},
-    }
     result = hyperspectral.process_scene(spec, tmp_path / "out", base=tmp_path, aoi=aoi)
     with rasterio.open(result["products"][0]["path"]) as raster:
         assert raster.crs.to_epsg() == epsg

@@ -1,4 +1,4 @@
-"""Windowed EnMAP L2A, PRISMA L2D and EMIT reflectance/mineral product adapters.
+"""Windowed EMIT reflectance and mineral product adapter.
 
 Provider calibration, spectral sampling and geolocation remain distinct from mineral
 interpretation. EMIT mineral identifiers stay categorical and retain their supplied legend.
@@ -10,7 +10,6 @@ import json
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from xml.etree import ElementTree
 
 import numpy as np
 
@@ -25,12 +24,10 @@ from mining_pipeline.core.remote_sensing.spectral_contract import (
     SpectralStage,
 )
 
-_PRISMA = "HDFEOS/SWATHS/PRS_L2D_HCO/Data Fields"
-
 
 def source_paths(spec: dict, *, base: Path) -> tuple[Path, ...]:
     paths = []
-    for key in ("source", "metadata", "quality", "uncertainty", "geolocation", "band_mask"):
+    for key in ("source", "quality", "uncertainty", "geolocation", "band_mask"):
         value = spec.get(key)
         if isinstance(value, dict):
             value = value.get("source")
@@ -68,7 +65,7 @@ def _stage(name, status, basis):
     return SpectralStage(name=name, status=status, basis=basis)
 
 
-def _processing(sensor, product, quantity, source, bands, *, screened, glt=False, limitations=()):
+def _processing(sensor, product, quantity, source, bands, *, screened, limitations=()):
     return SpectralProcessing(
         sensor=sensor,
         source_product=product,
@@ -85,10 +82,8 @@ def _processing(sensor, product, quantity, source, bands, *, screened, glt=False
             ),
             _stage(
                 "alignment",
-                "applied" if glt else "provider_applied",
-                "Provider 1-based GLT, nearest source pixel; no extrapolation"
-                if glt
-                else "Provider orthorectified affine retained",
+                "applied",
+                "Provider 1-based GLT, nearest source pixel; no extrapolation",
             ),
             _stage(
                 "atmospheric_correction", "provider_applied", f"Provider {product} surface product"
@@ -186,7 +181,6 @@ def _publish(
     *,
     screened,
     parameters,
-    glt=False,
     uncertainty=None,
     companions=(),
 ):
@@ -222,7 +216,6 @@ def _publish(
         sources[0],
         bands,
         screened=screened,
-        glt=glt,
         limitations=limitations,
     )
     processing = processing.model_copy(
@@ -238,7 +231,7 @@ def _publish(
         name=path.stem,
         unit="class_code" if quantity == "mineral_identification" else "1",
         native_resolution_m=max(
-            float(spec.get("native_resolution_m", 60 if spec["sensor"].upper() == "EMIT" else 30)),
+            float(spec.get("native_resolution_m", 60)),
             *sampling,
         ),
         parameters=parameters,
@@ -253,155 +246,8 @@ def _publish(
     )
 
 
-def _enmap(spec, output, *, base):
-    import rasterio
-
-    sources = source_paths(spec, base=base)
-    source = common.resolve_path(spec["source"], base=base)
-    metadata = common.resolve_path(spec["metadata"], base=base)
-    tree = ElementTree.parse(metadata)
-    for node in tree.iter():
-        if (
-            node.tag.split("}")[-1] == "processingLevel"
-            and node.text
-            and node.text.strip().upper() != "L2A"
-        ):
-            raise ValueError("EnMAP XML processing level is not L2A")
-    records = tree.findall(".//bandCharacterisation/bandID")
-    if not records:
-        records = tree.findall(".//{*}bandCharacterisation/{*}bandID")
-
-    def values(tag):
-        result = []
-        for band in records:
-            node = next((child for child in band if child.tag.split("}")[-1] == tag), None)
-            if node is None or node.text is None:
-                raise ValueError(f"EnMAP band metadata has no {tag}")
-            result.append(float(node.text))
-        return result
-
-    with ExitStack() as stack:
-        raster = stack.enter_context(rasterio.open(source))
-        count = raster.count
-        wavelengths = _array(values("wavelengthCenterOfBand"), count, name="wavelengths") / 1000
-        fwhm = _array(values("FWHMOfBand"), count, name="FWHM") / 1000
-        scales = _array(values("GainOfBand"), count, name="gain")
-        offsets = _array(values("OffsetOfBand"), count, name="offset")
-        if raster.crs is None or raster.transform.is_identity:
-            raise ValueError("EnMAP spectral image requires a georeference")
-        if np.any(wavelengths <= 0) or np.any(fwhm <= 0):
-            raise ValueError("EnMAP wavelengths and FWHM must be positive")
-        qa_spec = spec.get("quality")
-        qa = None
-        if qa_spec:
-            qa = stack.enter_context(
-                rasterio.open(common.resolve_path(qa_spec["source"], base=base))
-            )
-            if (qa.width, qa.height, qa.crs, qa.transform) != (
-                raster.width,
-                raster.height,
-                raster.crs,
-                raster.transform,
-            ):
-                raise ValueError("EnMAP quality grid differs from the spectral image")
-            if "valid_values" not in qa_spec:
-                raise ValueError("EnMAP quality mask needs declared valid_values")
-        bad_bands = {int(value) for value in spec.get("bad_bands", ())}
-        if any(index < 1 or index > count for index in bad_bands):
-            raise ValueError("bad band number is outside the spectral cube")
-        destination = output / "EnMAP_surface_reflectance.tif"
-        chosen = selection.band_indices(
-            spec, destination.stem, wavelengths, [i + 1 in bad_bands for i in range(count)], count
-        )
-        selected_area = satellite_area.prepare_area(
-            spec.get("_aoi"),
-            raster.crs,
-            raster.transform,
-            raster.width,
-            raster.height,
-            bounds=spec.get("bounds"),
-        )
-        width, height = int(selected_area.window.width), int(selected_area.window.height)
-        valid_counts = [0] * len(chosen)
-        with rasterio.open(
-            destination,
-            "w",
-            **_profile(width, height, len(chosen), raster.crs, selected_area.transform),
-        ) as target:
-            for window in common.windows(width, height, tile_size=int(spec.get("tile_size", 256))):
-                source_tile = satellite_area.source_window(selected_area, window)
-                valid = satellite_area.valid_pixels(selected_area, window)
-                if qa is not None:
-                    flags = qa.read(int(qa_spec.get("band", 1)), window=source_tile, masked=True)
-                    valid &= (
-                        ~np.ma.getmaskarray(flags)
-                        & np.isfinite(flags.data)
-                        & np.isin(flags.data, qa_spec["valid_values"])
-                    )
-                for output_index, index in enumerate(chosen):
-                    raw = raster.read(index + 1, window=source_tile, masked=True)
-                    values_out, good = _calibrate(
-                        raw.filled(np.nan)
-                        if raw.dtype.kind == "f"
-                        else raw.astype(float).filled(np.nan),
-                        scales[index],
-                        offsets[index],
-                        valid=valid,
-                        bad=index + 1 in bad_bands,
-                    )
-                    target.write(values_out, output_index + 1, window=window)
-                    valid_counts[output_index] += good
-            for output_index, index in enumerate(chosen):
-                target.set_band_unit(output_index + 1, "1")
-                target.set_band_description(
-                    output_index + 1, f"Reflectance {wavelengths[index]:.6f} um"
-                )
-                target.update_tags(
-                    output_index + 1,
-                    wavelength_um=wavelengths[index],
-                    fwhm_um=fwhm[index],
-                    bad_band=index + 1 in bad_bands,
-                )
-        if not any(valid_counts):
-            raise common.NoUsableData("EnMAP has no valid reflectance pixels in the requested area")
-        source_hash = spec["_source_hashes"][str(source)]
-        bands = [
-            _band(
-                source,
-                "spectral_image",
-                i,
-                quantity="surface_reflectance",
-                native=spec.get("native_resolution_m", 30),
-                source_hash=source_hash,
-                wavelength=wavelengths[i],
-                fwhm=fwhm[i],
-                bad=i + 1 in bad_bands,
-            )
-            for i in chosen
-        ]
-        return [
-            _publish(
-                destination,
-                spec,
-                sources,
-                bands,
-                "surface_reflectance",
-                screened=qa is not None,
-                parameters={
-                    "scales": scales[chosen].tolist(),
-                    "offsets": offsets[chosen].tolist(),
-                    "source_band_indices": [i + 1 for i in chosen],
-                    "valid_pixels_by_band": valid_counts,
-                    "bad_bands": sorted(bad_bands),
-                    "quality": qa_spec,
-                    "area": satellite_area.declaration(selected_area),
-                },
-            )
-        ]
-
-
 def _h5_module():
-    return common.h5py_module("Native PRISMA/EMIT")
+    return common.h5py_module("Native EMIT")
 
 
 def _read_cube(dataset, band, rows, columns, *, band_axis):
@@ -451,39 +297,17 @@ def _glt_block(dataset, bands, glt_x, glt_y, window, *, band_axis):
     return result
 
 
-def _h5_grid(file, spec, *, width, height, sensor):
+def _h5_grid(file, spec):
     from affine import Affine
     from pyproj import CRS
 
     if "grid" in spec:
         grid = spec["grid"]
         return CRS.from_user_input(grid["crs"]), Affine(*grid["transform"])
-    if sensor == "EMIT":
-        if "spatial_ref" not in file.attrs or "geotransform" not in file.attrs:
-            raise ValueError(
-                "EMIT requires provider spatial_ref and geotransform or an explicit grid"
-            )
-        return CRS.from_user_input(_plain(file.attrs["spatial_ref"])), Affine.from_gdal(
-            *_array(file.attrs["geotransform"], 6, name="geotransform")
-        )
-    attrs = file.attrs
-    required = (
-        "Epsg_Code",
-        "Product_ULcorner_easting",
-        "Product_ULcorner_northing",
-        "Product_LRcorner_easting",
-        "Product_LRcorner_northing",
-    )
-    if not all(key in attrs for key in required):
-        raise ValueError("PRISMA requires its L2D projected corner metadata or an explicit grid")
-    resolution = float(spec.get("native_resolution_m", 30))
-    west, north, east, south = (float(attrs[key]) for key in required[1:])
-    if not np.isclose(east - west, (width - 1) * resolution) or not np.isclose(
-        north - south, (height - 1) * resolution
-    ):
-        raise ValueError("PRISMA corner centres conflict with cube dimensions and sampling")
-    return CRS.from_epsg(int(attrs["Epsg_Code"])), Affine(
-        resolution, 0, west - resolution / 2, 0, -resolution, north + resolution / 2
+    if "spatial_ref" not in file.attrs or "geotransform" not in file.attrs:
+        raise ValueError("EMIT requires provider spatial_ref and geotransform or an explicit grid")
+    return CRS.from_user_input(_plain(file.attrs["spatial_ref"])), Affine.from_gdal(
+        *_array(file.attrs["geotransform"], 6, name="geotransform")
     )
 
 
@@ -520,17 +344,14 @@ def _h5_product(
     ]
     sensor = spec["sensor"].upper()
     glt = glt_file if glt_file is not None else file
-    glt_x = glt.get(spec.get("glt_x", "location/glt_x")) if sensor == "EMIT" else None
-    glt_y = glt.get(spec.get("glt_y", "location/glt_y")) if sensor == "EMIT" else None
-    if sensor == "EMIT" and (glt_x is None or glt_y is None):
+    glt_x = glt.get(spec.get("glt_x", "location/glt_x"))
+    glt_y = glt.get(spec.get("glt_y", "location/glt_y"))
+    if glt_x is None or glt_y is None:
         raise ValueError("EMIT needs the provider GLT; raw swath indices are not map coordinates")
-    if glt_x is not None and glt_y is not None:
-        if glt_x.ndim != 2 or glt_x.shape != glt_y.shape:
-            raise ValueError("EMIT GLT x/y grids differ")
-        height, width = glt_x.shape
-    else:
-        height, width = shape
-    crs, transform = _h5_grid(glt, spec, width=width, height=height, sensor=sensor)
+    if glt_x.ndim != 2 or glt_x.shape != glt_y.shape:
+        raise ValueError("EMIT GLT x/y grids differ")
+    height, width = glt_x.shape
+    crs, transform = _h5_grid(glt, spec)
     if transform.is_identity or transform.determinant == 0:
         raise ValueError("hyperspectral product requires a nondegenerate georeference")
     selected_area = satellite_area.prepare_area(
@@ -551,20 +372,18 @@ def _h5_product(
         calibration.get("scale", dataset.attrs.get("scale_factor")),
         count,
         name="scale",
-        default=1 / 65535 if sensor == "PRISMA" else 1,
+        default=1,
     )
     offset = _array(
         calibration.get("offset", dataset.attrs.get("add_offset")), count, name="offset", default=0
     )
     if quantity == "mineral_identification" and (np.any(scale != 1) or np.any(offset != 0)):
         raise ValueError("categorical mineral identifiers cannot be calibrated as reflectance")
-    nodata = dataset.attrs.get(
-        "_FillValue", dataset.attrs.get("fill_value", -9999 if sensor == "EMIT" else 0)
-    )
+    nodata = dataset.attrs.get("_FillValue", dataset.attrs.get("fill_value", -9999))
     bad = np.zeros(count, dtype=bool) if bad is None else np.asarray(bad, dtype=bool)
     if len(bad) != count:
         raise ValueError("bad-band metadata length differs from the cube")
-    native = float(spec.get("native_resolution_m", 60 if sensor == "EMIT" else 30))
+    native = float(spec.get("native_resolution_m", 60))
     destination = output / f"{product_name or sensor + '_' + dataset_name.rsplit('/', 1)[-1]}.tif"
     chosen = (
         selection.band_indices(spec, destination.stem, wavelengths, bad, count)
@@ -624,22 +443,10 @@ def _h5_product(
                     window.col_off + source_window.col_off + window.width,
                 ),
             )
-            rows, columns = source_tile.toslices()
 
-            def read_block(
-                variable,
-                start,
-                stop,
-                axis,
-                read_window=source_tile,
-                row_slice=rows,
-                column_slice=columns,
-            ):
-                bands = slice(start, stop)
-                return (
-                    _glt_block(variable, bands, glt_x, glt_y, read_window, band_axis=axis)
-                    if glt_x is not None
-                    else _cube_block(variable, bands, row_slice, column_slice, band_axis=axis)
+            def read_block(variable, start, stop, axis, read_window=source_tile):
+                return _glt_block(
+                    variable, slice(start, stop), glt_x, glt_y, read_window, band_axis=axis
                 )
 
             def read_selected(variable, indices, axis):
@@ -760,7 +567,7 @@ def _h5_product(
             "offset": offset[chosen].tolist(),
             "source_band_indices": [i + 1 for i in chosen],
             "valid_pixels_by_band": counts,
-            "glt_index_base": 1 if glt_x is not None else None,
+            "glt_index_base": 1,
             "quality": spec.get("quality"),
             "quality_dataset": qa_dataset.name if qa_dataset is not None else None,
             "quality_valid_values": qa_valid if qa_dataset is not None else None,
@@ -778,56 +585,8 @@ def _h5_product(
             "resolved_tile_size": tile_size,
             "spectral_batch_size": batch_size,
         },
-        glt=glt_x is not None,
         companions=companions,
     )
-
-
-def _prisma(file, spec, output, source, sources):
-    products = []
-    for region in spec.get("regions", ("VNIR", "SWIR")):
-        if region not in {"VNIR", "SWIR"}:
-            raise ValueError("PRISMA regions must be VNIR or SWIR")
-        if f"PRISMA_{region}_Cube" not in spec["_selection"]["needed"]:
-            continue
-        dataset_name = spec.get("datasets", {}).get(region, f"{_PRISMA}/{region}_Cube")
-        dataset = file[dataset_name]
-        count = dataset.shape[1]
-        attrs = {**file.attrs, **dataset.attrs}
-        native_calibration = {}
-        low_key, high_key = f"L2Scale{region.title()}Min", f"L2Scale{region.title()}Max"
-        if low_key in attrs or high_key in attrs:
-            if low_key not in attrs or high_key not in attrs:
-                raise ValueError("PRISMA calibration range is incomplete")
-            low, high = float(attrs[low_key]), float(attrs[high_key])
-            if not np.isfinite([low, high]).all() or high <= low:
-                raise ValueError("PRISMA calibration range must increase")
-            native_calibration = {"scale": (high - low) / 65535, "offset": low}
-        wavelengths = (
-            _array(attrs.get(f"List_Cw_{region.title()}"), count, name=f"{region} wavelengths")
-            / 1000
-        )
-        fwhm = _array(attrs.get(f"List_Fwhm_{region.title()}"), count, name=f"{region} FWHM") / 1000
-        bad = (wavelengths <= 0) | (fwhm <= 0)
-        qa = file.get(f"{_PRISMA}/{region}_PIXEL_L2_ERR_MATRIX")
-        quality = (qa, 1, [0]) if qa is not None else None
-        products.append(
-            _h5_product(
-                file,
-                dataset_name,
-                {**spec, "calibration": {**native_calibration, **spec.get("calibration", {})}},
-                output,
-                source=source,
-                sources=sources,
-                band_axis=1,
-                product_name=f"PRISMA_{region}_Cube",
-                wavelengths=wavelengths,
-                fwhm=fwhm,
-                bad=bad,
-                quality=quality,
-            )
-        )
-    return products
 
 
 def _link_uncertainty(product, uncertainty_product):
@@ -1045,29 +804,18 @@ def process_scene(spec: dict, output_dir: Path, *, base: Path, aoi=None) -> dict
         raise ValueError("all declared hyperspectral sources must exist")
     spec["_source_hashes"] = {str(path): sha256_file(path) for path in sources}
     sensor = spec["sensor"]
-    if sensor not in {"ENMAP", "PRISMA", "EMIT"}:
+    if sensor != "EMIT":
         raise ValueError(f"unsupported hyperspectral sensor: {sensor}")
     product = str(spec["product"]).upper()
-    if sensor == "ENMAP" and product not in {"L2A", "ENMAP_L2A"}:
-        raise ValueError("EnMAP adapter requires L2A surface reflectance")
-    if sensor == "PRISMA" and product not in {"L2D", "PRISMA_L2D"}:
-        raise ValueError("PRISMA adapter requires geocoded L2D surface reflectance")
     spec["_selection"] = selection.plan(spec)
     output = _safe_output(Path(output_dir), sources)
     chosen = spec["_selection"]
     with TemporaryDirectory(dir=output, prefix="spectral-inputs-") as temporary:
         working = Path(temporary)
-        if sensor == "ENMAP":
-            normalized = _enmap(spec, working, base=base)
-        else:
-            source = common.resolve_path(spec["source"], base=base)
-            with ExitStack() as stack:
-                file = stack.enter_context(_h5_module().File(source, "r"))
-                normalized = (
-                    _prisma(file, spec, working, source, sources)
-                    if sensor == "PRISMA"
-                    else _emit(file, spec, working, source, sources, stack, base=base)
-                )
+        source = common.resolve_path(spec["source"], base=base)
+        with ExitStack() as stack:
+            file = stack.enter_context(_h5_module().File(source, "r"))
+            normalized = _emit(file, spec, working, source, sources, stack, base=base)
         by_name = {record["name"]: record for record in normalized}
         pairs = [
             ("EMIT_reflectance", "EMIT_reflectance_uncertainty"),

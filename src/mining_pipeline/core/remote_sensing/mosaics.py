@@ -33,19 +33,6 @@ from mining_pipeline.core.remote_sensing.spectral_contract import (
 from mining_pipeline.core.spatial.raster_writers import merge_rasters, warp_source, write_cog
 
 
-def _product_family(contract, spectral):
-    if contract.family != "landsat_collection2_l2":
-        return spectral.source_product
-    match = re.fullmatch(
-        r"(LC0[89])_(L2(?:SP|SR))_\d{6}_\d{8}_\d{8}_(02)_(T[12])", spectral.source_product
-    )
-    if match is None:
-        raise ValueError("Landsat mosaic source lacks a recognized Collection 2 Level-2 identity")
-    # Path/row and acquisition/processing dates identify scenes, not distinct measurands.
-    # Keep the spacecraft, processing level, collection and geometric quality tier separate.
-    return "_".join(match.groups())
-
-
 def _compatible(contracts):
     processing = [read_spectral_processing(contract) for contract in contracts]
     signatures = []
@@ -62,7 +49,7 @@ def _compatible(contracts):
             )
         signature = {
             "sensor": spectral.sensor,
-            "product": _product_family(contract, spectral),
+            "product": spectral.source_product,
             "version": spectral.processing_version,
             "quantity": spectral.output_quantity,
             "unit": contract.quantities[0].unit,

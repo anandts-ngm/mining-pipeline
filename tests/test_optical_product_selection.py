@@ -2,26 +2,16 @@
 
 from __future__ import annotations
 
-import json
 from functools import partial
 
 import geopandas as gpd
 import numpy as np
-import pytest
 import rasterio
 from shapely.geometry import box
 
-from mining_pipeline.core.remote_sensing import (
-    aster_spectral,
-    aster_support,
-    gpu,
-    landsat,
-    sentinel,
-)
-from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
+from mining_pipeline.core.remote_sensing import aster_spectral, aster_support, gpu, sentinel
 from mining_pipeline.core.remote_sensing.spectral_contract import require_spectral_processing
 from tests.helpers.aster import synthetic_scene
-from tests.helpers.landsat import _scene
 from tests.helpers.sentinel import _safe_zip
 
 
@@ -68,62 +58,6 @@ def test_selected_sentinel_products_do_not_open_unused_spectral_bands(tmp_path, 
             screened=item.product in sentinel.GEOLOGICAL_INDEX_PRODUCTS
             or item.product == "UsablePixelMask",
         )
-
-
-def test_landsat_requested_optical_bands_bind_only_required_assets_and_clip_geographic_aoi(
-    tmp_path, monkeypatch
-):
-    metadata, _ = _scene(tmp_path)
-    requested = landsat.select_products(metadata)
-    assert requested == ("SR_B4", "SR_B5")
-    dependencies = landsat.scene_files(metadata, products=requested)
-    assert not any("_ST_" in path.name for path in dependencies)
-    aoi = _area(box(600001, 5099971, 600029, 5099999), 32649).to_crs(4326)
-    opened = []
-    original = rasterio.open
-
-    def capture(path, *args, **kwargs):
-        opened.append(str(path))
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(rasterio, "open", capture)
-    output = tmp_path / "selected"
-    result = landsat.normalize_scene(metadata, output, products=requested, aoi=aoi)
-    assert set(result.manifest["products"]) == {
-        "SR_B4",
-        "SR_B5",
-        "QA_PIXEL",
-        "QA_RADSAT",
-        "SR_QA_AEROSOL",
-    }
-    assert not any("_ST_" in path for path in opened)
-    with original(output / "SR_B4.tif") as dataset:
-        assert dataset.shape == (1, 1)
-        assert dataset.read(1)[0, 0] == pytest.approx(18639 * 0.0000275 - 0.2)
-    assert landsat.normalize_scene(metadata, output, products=requested, aoi=aoi).cache_reused
-    other = _area(box(600001, 5099941, 600059, 5099999), 32649)
-    changed = landsat.normalize_scene(metadata, output, products=requested, aoi=other)
-    assert not changed.cache_reused
-    assert changed.manifest["fingerprint"] != result.manifest["fingerprint"]
-
-
-def test_landsat_selection_retains_southern_hemisphere_source_grid_and_no_overlap_abstains(
-    tmp_path,
-):
-    metadata, document = _scene(tmp_path)
-    document["LANDSAT_METADATA_FILE"]["PROJECTION_ATTRIBUTES"]["UTM_ZONE"] = 21
-    metadata.write_text(json.dumps(document))
-    for path in metadata.parent.glob("*.TIF"):
-        with rasterio.open(path, "r+") as dataset:
-            dataset.crs = "EPSG:32721"
-    aoi = _area(box(600001, 5099971, 600029, 5099999), 32721).to_crs(4326)
-    output = tmp_path / "south"
-    landsat.normalize_scene(metadata, output, products=("SR_B4",), aoi=aoi)
-    with rasterio.open(output / "SR_B4.tif") as dataset:
-        assert dataset.crs.to_epsg() == 32721
-    outside = _area(box(700000, 5100000, 701000, 5101000), 32721)
-    with pytest.raises(NoUsableData, match="overlap"):
-        landsat.normalize_scene(metadata, tmp_path / "outside", products=("SR_B4",), aoi=outside)
 
 
 def test_aster_essentials_never_extract_thermal_or_unrequested_swir(tmp_path, monkeypatch):

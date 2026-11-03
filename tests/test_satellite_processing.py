@@ -14,27 +14,27 @@ from mining_pipeline.core.remote_sensing import processing
 from mining_pipeline.core.remote_sensing.satellite_common import verify_product
 from mining_pipeline.engine.workflows.operations import resolve_operation
 from mining_pipeline.phases.base import RunContext
-from tests.helpers.landsat import _scene
+from tests.helpers.emit import REFLECTANCE, emit_scene
 from tests.helpers.rasters import write_raster
 from tests.helpers.sentinel import _safe_zip
 
 
-def test_landsat_public_workflow_publishes_verified_portable_science(tmp_path):
-    metadata, _ = _scene(tmp_path)
-    spec = {"scenes": [{"id": "landsat", "sensor": "LANDSAT", "metadata": str(metadata)}]}
+def test_public_workflow_publishes_verified_portable_science(tmp_path):
+    scene = emit_scene(tmp_path / "emit.nc", flagged=((0, 1),))
+    spec = {"profile": "all", "scenes": [{"id": "emit", **scene}]}
     output = tmp_path / "processed"
     result = processing.process(spec, output, base=tmp_path)
-    assert result["layers"] > 4
+    assert result["layers"] == 1
     products = processing.load_evidence(output / processing.MANIFEST)
-    red = next(item for item in products if item["name"] == "SR_B4")
-    with rasterio.open(red["path"]) as raster:
-        values = raster.read(1)
-    assert values[0, 0] == pytest.approx(18639 * 0.0000275 - 0.2)
-    assert np.isnan(values[0, 1])
+    reflectance = next(item for item in products if item["name"] == "EMIT_reflectance")
+    with rasterio.open(reflectance["path"]) as raster:
+        values = raster.read(1, masked=True)
+    assert values[0, 0] == pytest.approx(REFLECTANCE)
+    assert values.mask[0, 1]
     moved = tmp_path / "portable"
     shutil.move(output, moved)
     assert len(processing.load_evidence(moved / processing.MANIFEST)) == result["layers"]
-    bad = moved / "landsat" / Path(red["path"]).name
+    bad = moved / "emit" / Path(reflectance["path"]).name
     with bad.open("ab") as stream:
         stream.write(b"changed")
     with pytest.raises(ValueError, match="identity changed"):
@@ -45,17 +45,14 @@ def test_satellite_operation_binds_native_assets_and_produces_layers(project):
     cfg, register, _ = project
     folder = cfg.output_root / "satellite-input"
     folder.mkdir(parents=True)
-    metadata, _ = _scene(folder)
+    scene = emit_scene(folder / "emit.nc")
     native = folder / "scene.json"
-    native.write_text(
-        json.dumps({"scenes": [{"id": "L8", "sensor": "LANDSAT", "metadata": str(metadata)}]}),
-        encoding="utf8",
-    )
+    native.write_text(json.dumps({"scenes": [{"id": "emit", **scene}]}), encoding="utf8")
     invocation = folder / "operation.json"
     invocation.write_text(json.dumps({"source_spec": str(native)}), encoding="utf8")
     operation = resolve_operation("remote-sensing.process", invocation)
     operation.bind_context(cfg, register)
-    assert metadata.resolve() in operation._native_paths()
+    assert (folder / "emit.nc").resolve() in operation._native_paths()
     context = RunContext(cfg, register, "satellite-op", run_isolated=True, active_phase_id="02")
     result = operation.run(context)
     assert operation.qaqc(context).passed
@@ -65,7 +62,7 @@ def test_satellite_operation_binds_native_assets_and_produces_layers(project):
 
 @pytest.mark.parametrize("ids", [["same", "same"], ["../escape"]])
 def test_satellite_scene_names_cannot_collide_or_escape(tmp_path, ids):
-    spec = {"scenes": [{"id": value, "sensor": "LANDSAT"} for value in ids]}
+    spec = {"scenes": [{"id": value, "sensor": "EMIT"} for value in ids]}
     with pytest.raises(ValueError, match="id"):
         processing.source_paths(spec, base=tmp_path)
 
@@ -187,19 +184,8 @@ def test_native_aster_wrapper_resolves_corrected_bands_masks_and_preserves_owned
 def test_mixed_hyperspectral_and_thermal_sources_share_a_portable_inventory(tmp_path):
     from rasterio.transform import from_origin
 
-    transform = from_origin(683000, 5454000, 30, 30)
-    spectral = tmp_path / "spectral.tif"
-    write_raster(spectral, np.full((2, 3, 4), 100, dtype="int16"), crs=32649, transform=transform)
-    metadata = tmp_path / "metadata.xml"
-    metadata.write_text(
-        "<root><bandCharacterisation>"
-        + "".join(
-            f"<bandID><wavelengthCenterOfBand>{centre}</wavelengthCenterOfBand><FWHMOfBand>10</FWHMOfBand><GainOfBand>0.001</GainOfBand><OffsetOfBand>0</OffsetOfBand></bandID>"
-            for centre in (650, 2200)
-        )
-        + "</bandCharacterisation></root>",
-        encoding="utf8",
-    )
+    spectral = tmp_path / "spectral.nc"
+    scene = emit_scene(spectral, origin=(683000, 5454000), shape=(3, 4))
     thermal_folder = tmp_path / "thermal"
     for band in range(10, 15):
         write_raster(
@@ -218,13 +204,7 @@ def test_mixed_hyperspectral_and_thermal_sources_share_a_portable_inventory(tmp_
     spec = {
         "profile": "all",
         "scenes": [
-            {
-                "id": "enmap",
-                "sensor": "ENMAP",
-                "product": "L2A",
-                "source": spectral.name,
-                "metadata": metadata.name,
-            },
+            {"id": "emit", **scene},
             {
                 "id": "ast05",
                 "sensor": "ASTER",
@@ -236,14 +216,14 @@ def test_mixed_hyperspectral_and_thermal_sources_share_a_portable_inventory(tmp_
         ],
     }
     paths = set(processing.source_paths(spec, base=tmp_path))
-    assert {spectral, metadata, *thermal_folder.glob("*.tif")} == paths
+    assert {spectral, *thermal_folder.glob("*.tif")} == paths
     output = tmp_path / "out"
     result = processing.process(spec, output, base=tmp_path)
     moved = tmp_path / "relocated"
     shutil.move(output, moved)
     products = processing.load_evidence(moved / processing.MANIFEST)
     assert len(products) == result["layers"]
-    assert {item["sensor"] for item in products} == {"ENMAP", "ASTER"}
+    assert {item["sensor"] for item in products} == {"EMIT", "ASTER"}
     assert {item["quantity"] for item in products} >= {
         "surface_reflectance",
         "surface_emissivity",
@@ -288,7 +268,7 @@ def test_area_coverage_keeps_local_clear_pixels_and_uses_only_actual_overlap(
 ):
     from shapely.geometry import box
 
-    metadata, _ = _scene(tmp_path)
+    scene = emit_scene(tmp_path / "emit.nc")
     boundary = _boundary(
         tmp_path / "local_area.gpkg",
         box(
@@ -301,12 +281,14 @@ def test_area_coverage_keeps_local_clear_pixels_and_uses_only_actual_overlap(
     )
     spec = {
         "boundary": str(boundary),
-        "scenes": [{"id": "L8", "sensor": "LANDSAT", "metadata": str(metadata)}],
+        "scenes": [{"id": "emit", **scene, "products": ["EMIT_reflectance"]}],
     }
     output = tmp_path / "out"
     processing.process(spec, output, base=tmp_path)
     manifest = json.loads((output / processing.MANIFEST).read_text(encoding="utf8"))
-    red = next(row for row in manifest["area_coverage"] if row["product"] == "SR_B4")
-    assert red["area_pixels_in_raster_extent"] == 1
-    assert red["usable_all_declared_good_bands"] == 1
-    assert red["usable_fraction_of_overlap"] == 1.0
+    reflectance = next(
+        row for row in manifest["area_coverage"] if row["product"] == "EMIT_reflectance"
+    )
+    assert reflectance["area_pixels_in_raster_extent"] == 1
+    assert reflectance["usable_all_declared_good_bands"] == 1
+    assert reflectance["usable_fraction_of_overlap"] == 1.0

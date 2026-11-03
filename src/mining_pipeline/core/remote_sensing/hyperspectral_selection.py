@@ -44,18 +44,12 @@ def plan(spec):
                 for suffix in ("fit", "band_depth_unc")
             }
     else:
-        cubes = (
-            ["EnMAP_surface_reflectance"]
-            if sensor == "ENMAP"
-            else [f"PRISMA_{region}_Cube" for region in spec.get("regions", ("VNIR", "SWIR"))]
-            if sensor == "PRISMA"
-            else ["EMIT_reflectance"]
-        )
+        cubes = ["EMIT_reflectance"]
         available = set(cubes)
-        if sensor == "EMIT" and spec.get("uncertainty"):
+        if spec.get("uncertainty"):
             available.add("EMIT_reflectance_uncertainty")
     context = f"{sensor}_visible_context"
-    context_source = "PRISMA_VNIR_Cube" if sensor == "PRISMA" else (cubes[0] if cubes else None)
+    context_source = cubes[0] if cubes else None
     ordinary = available | {item["name"] for item in analyses}
     if available & {item["name"] for item in analyses}:
         raise ValueError("spectral feature names cannot replace native products")

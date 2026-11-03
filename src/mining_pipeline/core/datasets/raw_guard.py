@@ -319,7 +319,7 @@ def resolve_registered_input(
     return min(matches, key=canonical_key)
 
 
-def source_bundle_files(source: Path, *, processing_role: str = "") -> tuple[Path, ...]:
+def source_bundle_files(source: Path) -> tuple[Path, ...]:
     """Expand a registered dataset through its existing native transport rules."""
     from mining_pipeline.core.spatial.sidecars import bundle_members
 
@@ -327,11 +327,7 @@ def source_bundle_files(source: Path, *, processing_role: str = "") -> tuple[Pat
     if source.is_dir():
         return tuple(iter_dataset_files(source))
     companions = ()
-    if processing_role == "landsat-scene":
-        from mining_pipeline.core.remote_sensing.landsat import scene_files
-
-        companions = scene_files(source)[1:]
-    elif Path(str(source) + ".terrain-source.json").is_file():
+    if Path(str(source) + ".terrain-source.json").is_file():
         from mining_pipeline.core.terrain.global_dem import source_files
 
         companions = source_files(source)[1:]
@@ -356,7 +352,7 @@ def archive_input_files(
     for record in records:
         source = resolved.get(record.filename)
         if source is not None:
-            selected.update(source_bundle_files(source, processing_role=record.processing_role))
+            selected.update(source_bundle_files(source))
     for path in iter_files(raw_root):
         suffix = path.suffix.casefold()
         if suffix in _DOCUMENT_SUFFIXES or (

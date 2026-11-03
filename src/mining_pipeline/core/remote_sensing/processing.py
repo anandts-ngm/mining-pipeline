@@ -15,7 +15,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     ScientificDatasetContract,
     canonical_parameters,
 )
-from mining_pipeline.core.remote_sensing import landsat, sentinel
+from mining_pipeline.core.remote_sensing import sentinel
 from mining_pipeline.core.remote_sensing.area import bounded_area
 from mining_pipeline.core.remote_sensing.satellite_common import (
     NoUsableData,
@@ -27,9 +27,6 @@ from mining_pipeline.strict_json import load_json
 
 STANDARD = {
     "SENTINEL2": "regional VNIR/SWIR surface-reflectance base",
-    "LANDSAT": "VNIR/SWIR historical surface-reflectance and separate thermal context",
-    "ENMAP": "hyperspectral surface-reflectance and declared absorption evidence",
-    "PRISMA": "hyperspectral surface-reflectance and declared absorption evidence",
     "EMIT": "surface-reflectance and provider mineral-identification evidence",
     "ASTER_GED": "historical composite multispectral emissivity",
     "ASTER": "archived calibrated spectral and thermal evidence",
@@ -111,7 +108,7 @@ def plan_scenes(spec: dict) -> list[dict]:
 
 
 def _adapter(scene: dict):
-    if scene["sensor"] in {"ENMAP", "PRISMA", "EMIT"}:
+    if scene["sensor"] == "EMIT":
         from mining_pipeline.core.remote_sensing import hyperspectral
 
         return hyperspectral
@@ -155,12 +152,6 @@ def source_paths(spec: dict, *, base: Path) -> tuple[Path, ...]:
         adapter = _adapter(scene)
         if adapter is not None:
             paths.extend(adapter.source_paths(scene, base=base))
-        elif scene["sensor"] == "LANDSAT":
-            metadata = resolve_path(scene["metadata"], base=base)
-            selected = landsat.select_products(
-                metadata, scene.get("products"), profile=scene["product_profile"]
-            )
-            paths.extend(landsat.scene_files(metadata, products=selected))
         elif scene["sensor"] == "SENTINEL2":
             paths.append(resolve_path(scene["source"], base=base))
         elif scene["sensor"] == "ASTER":
@@ -223,29 +214,6 @@ def _record(
 
 
 def _optical(scene: dict, spec: dict, output: Path, base: Path, *, aoi=None) -> dict:
-    if scene["sensor"] == "LANDSAT":
-        source = resolve_path(scene["metadata"], base=base)
-        selected = landsat.select_products(
-            source, scene.get("products"), profile=scene["product_profile"]
-        )
-        result = landsat.normalize_scene(
-            source,
-            output,
-            policy=landsat.QAPolicy(**scene.get("qa", {})),
-            products=selected,
-            aoi=aoi,
-        )
-        products = [
-            _record(
-                output / item["file"],
-                ScientificDatasetContract.model_validate_json(
-                    json.dumps(item["scientific_contract"])
-                ),
-                name,
-            )
-            for name, item in result.manifest["products"].items()
-        ]
-        return {"products": products, "limitations": result.manifest.get("gaps", [])}
     if not spec.get("boundary"):
         raise ValueError("Sentinel/archived ASTER processing requires a declared boundary")
     boundary = aoi
