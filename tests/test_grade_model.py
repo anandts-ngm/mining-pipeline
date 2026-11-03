@@ -536,3 +536,35 @@ def test_designs_carry_metres_above_each_cutoff_and_programme_holes_their_interv
     above = runs[runs.cutoff == 10.0]
     assert len(above) == 1
     assert above.iloc[0].from_m <= 98.0 <= above.iloc[0].to_m
+
+
+def test_a_logged_bin_outside_the_geological_model_is_counted_not_scored(monkeypatch, tmp_path):
+    from mining_pipeline.core.drilling.logged_holes import ClassRule
+    from mining_pipeline.engine.workflows import drill_holdout
+
+    # Every hole is logged granite from top to bottom, but the model has no class below 850 m.
+    logs = pd.DataFrame(
+        [{"hole_id": hole, "from_m": 0.0, "to_m": 260.0, "class_index": 0} for hole in HOLES]
+    )
+    evidence = dataclasses.replace(
+        _evidence(), classes=logs, rules=(ClassRule("granite", ("granite",)),)
+    )
+    ctx, shared = _holdout_case(
+        tmp_path,
+        evidence,
+        {
+            "blind_holes": ["H2"],
+            "realisations": 4,
+            "bin_m": 20.0,
+            "position_draws": 2,
+            "bootstrap_draws": 20,
+        },
+    )
+    _, _, z = (axis.ravel() for axis in np.meshgrid(*GRID.centres(), indexing="ij"))
+    classes = np.where(z < 850.0, -1, 0).astype(np.int8)[None, :]
+    shared = dataclasses.replace(shared, geology={"classes": classes})
+    result = drill_holdout.blind_tests(ctx, evidence, shared)
+    (scores,) = result["holes"]
+    assert scores["logged_bins_outside_model"] > 0
+    # The bins the model does forecast are scored, and all of them read granite.
+    assert scores["class_brier"] == pytest.approx(0.0)

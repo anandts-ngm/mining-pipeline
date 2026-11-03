@@ -223,11 +223,19 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
         step=step,
     )
     class_columns = [f"class_{rule.name}" for rule in rules]
-    known = observed_class >= 0
     probabilities = forecast[class_columns].to_numpy(float)
-    probabilities = probabilities / np.maximum(probabilities.sum(axis=1, keepdims=True), 1e-12)
+    forecast_mass = probabilities.sum(axis=1)
+    # A bin outside the geological model (below its base, or beyond its extent) has no class
+    # forecast at all, so it can be neither right nor wrong: it is counted, not scored.
+    outside = (observed_class >= 0) & (forecast_mass <= 0)
+    known = (observed_class >= 0) & ~outside
+    probabilities = probabilities / np.maximum(forecast_mass[:, None], 1e-12)
     prior = np.full(len(rules), 1.0 / len(rules))
-    scores: dict[str, Any] = {"hole_id": hole_id, "bins": int(len(centres))}
+    scores: dict[str, Any] = {
+        "hole_id": hole_id,
+        "bins": int(len(centres)),
+        "logged_bins_outside_model": int(outside.sum()),
+    }
     if known.any():
         scores["class_brier"] = brier_score(probabilities[known], observed_class[known])
         scores["class_brier_uniform"] = brier_score(
