@@ -2,10 +2,25 @@
   "schema_version": 1,
   "name": "Nudengiin Khar SGS surface assays",
   "epsg": 32647,
+  "certified_values": {
+    "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/UT_FINAL_GEOCHEMISTRY/02_Laboratory_QAQC/02A_UB125399_UB125400_Detailed_QAQC_Supporting/01_Core_Reports_and_Tables/Geochemical_QAQC_UB125399_UB125400.xlsx",
+    "sheet": "CRM_Certificates",
+    "columns": {
+      "code": "CRM",
+      "element": "Element",
+      "unit": "Unit",
+      "value": "Certified_Value",
+      "bounded": "Certified_Less_Than",
+      "low": "Acceptance_Low",
+      "high": "Acceptance_High",
+      "certificate": "Source_File"
+    }
+  },
+  "certified_code_prefix": "OREAS",
   "judging_detection_multiple": 5.0,
-  "judging_basis": "No register of these certificates names the certified material of its controls and no certificate of certified values is held in this archive, so no reference material is mapped and none judges a batch. The multiple is the one the Nergui Undur SGS QA/QC workbook applies, kept so that a material mapped later is judged by the same rule.",
+  "judging_basis": "The certified values are Nergui Undur's transcription of the OREAS 502d and OREAS 21f certificates (COA-1599-OREAS502d-R1, COA-1607-OREAS21f-R0) with their 2SD windows, the materials of the same company's CRM stock that this licence's crews inserted. The Nergui Undur SGS QA/QC workbook (Element_Assessment) does not apply the accuracy gate where a certified value is at most five times the laboratory's lower detection limit, because within that range the laboratory's reporting step is as wide as the certificate's window. No table of OREAS 600c or OREAS 24d is held, so those controls judge nothing.",
   "blank_detection_multiple": 3.0,
-  "blank_basis": "No blank of these registers is mapped to a certified material, so no blank judges a batch. The multiple is three times the laboratory's lower detection limit, the level above which the project's SGS QA/QC workbooks count a blank as detected, kept for a material mapped later.",
+  "blank_basis": "A blank tests contamination, not accuracy, so it fails only where it reads above both what its material may itself hold (its certified upper bound, or the top of its certificate's 3SD window) and three times the laboratory's lower detection limit, the level above which the project's SGS QA/QC workbooks count a blank as detected.",
   "populations": [
     {
       "id": "soil_2025",
@@ -37,7 +52,12 @@
           "Blank": "blank",
           "BLANK": "blank"
         },
-        "basis": "The nine SL certificates of the 2025 contractor's soil grid (UB115919-UB115929 and UB116495, 822 rows) name samples by their field ids and give no position or role. The contractor's soil field sheet lists all 822 (SL0001-SL0822) with QC_Type (Original 798, Standard 16, Blank 8) and a UTM 47N position for every original sample (UTM zone '47N'; its standards and blanks have none). It names no control material and no field duplicate. Its positions are the crews' GPS records: 782 of its 798 original samples are waypoints of the 2025 soil GPX files (GA_NUDENGIIN KHAR PROJECT_2025/Soil sampling/First Data), all within 0.7 m (median 0 m); SL0001-SL0013 are in that folder's CSV and SL0157, SL0278 and SL0381 have no waypoint. UB116495 reports SL0740-SL0822 as 'SL-0740' to 'SL-0822', a spelling the sheet does not use, so those 83 results find no register row and are set aside. The 2025 results folder also holds UB117922 and UB117988, the pit contract's jobs (pit intervals Sh-1-1 to Sh-2-4 and their controls), which are neither soil nor rock chips and are not read."
+        "laboratory_id_rewrite": {
+          "pattern": "SL-(\\d{4})",
+          "replacement": "SL\\1",
+          "basis": "UB116495 reports the soil samples SL0740-SL0822 as 'SL-0740' to 'SL-0822'; every other certificate and the field sheet write 'SL' and four digits with no hyphen (the eight other certificates as 'SL 0001', a space the identifiers drop). No certificate reports both spellings of one number."
+        },
+        "basis": "The nine SL certificates of the 2025 contractor's soil grid (UB115919-UB115929 and UB116495, 822 rows) name samples by their field ids and give no position or role. The contractor's soil field sheet lists all 822 (SL0001-SL0822) with QC_Type (Original 798, Standard 16, Blank 8) and a UTM 47N position for every original sample (UTM zone '47N'; its standards and blanks have none). It names neither the material of a standard or blank, so those judge nothing, nor any field duplicate. Its positions are the crews' GPS records: 782 of its 798 original samples are waypoints of the 2025 soil GPX files (GA_NUDENGIIN KHAR PROJECT_2025/Soil sampling/First Data), all within 0.7 m (median 0 m); SL0001-SL0013 are in that folder's CSV and SL0157, SL0278 and SL0381 have no waypoint. The 2025 results folder also holds UB117922 and UB117988, the pit contract's jobs (pit intervals Sh-1-1 to Sh-2-4 and their controls), which are neither soil nor rock chips and are not read."
       }
     },
     {
@@ -49,22 +69,96 @@
         "4. Geochemistry/4.2 Laboratory Analysis/4.2.2 Laboratory Result/PROJECT_WIDE/NGM_XV-022904_SGS_Assay_UB124200.CSV"
       ],
       "sample_register": {
-        "path": "4. Geochemistry/4.2 Laboratory Analysis/4.2.1 Lab Submission/WHOLE AREA/2026.10.29/v5/NK26_SGS_Soil_236_Master_v5_DISPATCHED_20261030.xlsx",
-        "sheet": "Soil_Register_Full",
-        "header": 2,
+        "path": "3. Field Geology & Surface Sampling/2026/01 Mapping and Sampling/5 Sample Register & Chain of Custody/Master Sample Register/Google-native exports 2026-11-03/NKH_all sampling.xlsx",
+        "sheet": "05_Soil_Хөрс",
+        "header": 4,
         "columns": {
-          "laboratory_id": "Sample ID",
-          "sample_id": "Sample ID",
-          "kind": "Dispatch status",
+          "laboratory_id": "Master Sample ID",
+          "sample_id": "Master Sample ID",
+          "kind": "QA_QC",
           "easting": "Easting",
           "northing": "Northing"
         },
         "kind_values": {
-          "ASSAYED JULY 2026 (UB124199/200)": "field",
-          "IN THIS BATCH": "field",
-          "LOGGED — NOT RECEIVED, NOT ASSAYED": "field"
+          "Oreos 502d": "crm",
+          "Oreos 600c": "crm",
+          "Oreos 24d": "crm",
+          "Oreos 21f": "blank",
+          "dub": "field_duplicate",
+          "Dub": "field_duplicate"
         },
-        "basis": "UB124199 and UB124200 (121 rows) name samples by their field ids and give no position or role. The full soil register of the October 2026 dispatch workbook lists every measured soil NK26-001SS to NK26-349SS, all routine, with its dispatch status and its UTM 47N position; the 108 it marks as assayed in July sit within 1 cm of their positions in the field log (NKH_all sampling, 05_Soil_Хөрс). The field log itself cannot type them: its QA_QC column is blank for every routine soil. The register holds no control or duplicate bag, so the July order's 12 controls and field duplicates (NK26-110-1SS ... NK26-320-1SS) and NK26-112SS, which it does not list, find no register row and are set aside unjudged."
+        "blank_kind": "field",
+        "material_columns": ["QA_QC"],
+        "materials": {
+          "Oreos 502d": "502d",
+          "Oreos 21f": "21f"
+        },
+        "basis": "UB124199 and UB124200 (121 rows) name samples by their field ids and give no position or role. The master sample register's soil sheet (the field log) lists every soil with its UTM 47N position and writes a QA_QC entry only for its controls: the OREAS material of a standard or blank ('Oreos 502d', 'Oreos 600c', 'Oreos 24d', 'Oreos 21f') or 'dub' for a field duplicate, and nothing for a routine soil, so a blank entry is a routine soil. OREAS 24d is typed a reference material and judged against its certified values, as OREAS 600c is; the crews log it as a blank and the October dispatch workbook calls it a low-grade standard, and no table of its certified values is held. Its field duplicates name no parent and are set aside. NK26-308-1SS has no row and is set aside. The October dispatch workbook's full soil register places the 108 routine soils it marks as assayed in July within 1 cm of these positions."
+      }
+    },
+    {
+      "id": "channel_2026",
+      "name": "2026 Altan Jim channel samples (SGS IC40A, IC40M, FAE303 and AAS43B)",
+      "pxrf_populations": ["channel"],
+      "certificates": [
+        "4. Geochemistry/4.2 Laboratory Analysis/4.2.2 Laboratory Result/PROJECT_WIDE/NGM_XV-022904_SGS_Assay_UB124408.CSV"
+      ],
+      "sample_register": {
+        "path": "3. Field Geology & Surface Sampling/2026/01 Mapping and Sampling/5 Sample Register & Chain of Custody/Master Sample Register/Google-native exports 2026-11-03/NKH_all sampling.xlsx",
+        "sheet": "07_Ховилон",
+        "header": 4,
+        "columns": {
+          "laboratory_id": "Master Sample ID",
+          "sample_id": "Master Sample ID",
+          "kind": "QA_QC",
+          "easting": "Easting",
+          "northing": "Northing"
+        },
+        "kind_values": {
+          "502d": "crm",
+          "600c": "crm",
+          "24d": "crm",
+          "21f": "blank",
+          "Dub": "field_duplicate"
+        },
+        "blank_kind": "field",
+        "material_columns": ["QA_QC"],
+        "materials": {
+          "502d": "502d",
+          "21f": "21f"
+        },
+        "basis": "UB124408 (68 rows) reports the Altan Jim channel samples of trenches NK26-CH001 to CH007 beside 2026 rock chips, which this population does not read. The master sample register's channel sheet lists all 52 channel rows, with the UTM 47N position of each interval's start, and writes a QA_QC entry only for its controls (the OREAS material, or 'Dub' for a field duplicate), so a blank entry is a routine channel sample. Its field duplicates name no parent and are set aside."
+      }
+    },
+    {
+      "id": "rock_chip_2026",
+      "name": "2026 rock chips (SGS IC40A, IC40M, FAE303 and AAS43B)",
+      "certificates": [
+        "4. Geochemistry/4.2 Laboratory Analysis/4.2.2 Laboratory Result/PROJECT_WIDE/NGM_XV-022904_SGS_Assay_UB124408.CSV",
+        "4. Geochemistry/4.2 Laboratory Analysis/4.2.2 Laboratory Result/PROJECT_WIDE/NGM_XV-022904_SGS_Assay_UB125185.CSV"
+      ],
+      "sample_register": {
+        "path": "3. Field Geology & Surface Sampling/2026/01 Mapping and Sampling/5 Sample Register & Chain of Custody/Master Sample Register/Google-native exports 2026-11-03/NKH_all sampling.xlsx",
+        "sheet": "06_Цэглэн",
+        "header": 4,
+        "columns": {
+          "laboratory_id": "Master Sample ID",
+          "sample_id": "Master Sample ID",
+          "kind": "QA_QC",
+          "easting": "Easting",
+          "northing": "Northing"
+        },
+        "kind_values": {
+          "600c": "crm",
+          "21f": "blank",
+          "Dub": "field_duplicate"
+        },
+        "blank_kind": "field",
+        "material_columns": ["QA_QC"],
+        "materials": {
+          "21f": "21f"
+        },
+        "basis": "UB124408 reports the 2026 rock chips beside the channel samples, which this population does not read, and UB125185 two more (Nk26-347-1 and NK26-TsE-007). The master sample register's rock-chip sheet lists all 18, 15 of them with a UTM 47N position, and writes a QA_QC entry only for its controls (NK26-113-2RC OREAS 600c, NK26-202-2RC OREAS 21f, NK26-085-2RC 'Dub'), so a blank entry is a routine rock chip. Its field duplicate names no parent and is set aside."
       }
     },
     {
@@ -81,14 +175,13 @@
         "columns": {
           "laboratory_id": "Master Sample ID",
           "sample_id": "Master Sample ID",
-          "kind": "Sample mode (chip/channel)",
+          "kind": "QA_QC",
           "easting": "Easting",
           "northing": "Northing"
         },
-        "kind_values": {
-          "Chip": "field"
-        },
-        "basis": "UB125187 (16 rows) reports the silicate rock samples NK26-FE-001-Sil to NK26-FE-015-Sil and NK26-FE-015-1-Sil. The master sample register's silicate sheet lists the 15 routine samples, every one a chip sample (its QA_QC column is blank on every row) with a UTM 47N position. NK26-FE-015-1-Sil has no row, so it is set aside."
+        "kind_values": {},
+        "blank_kind": "field",
+        "basis": "UB125187 (16 rows) reports the silicate rock samples NK26-FE-001-Sil to NK26-FE-015-Sil and NK26-FE-015-1-Sil. The master sample register's silicate sheet lists the 15 routine samples with a UTM 47N position; its QA_QC column is blank on every row, as the register leaves it for a routine sample. NK26-FE-015-1-Sil has no row, so it is set aside."
       }
     }
   ]

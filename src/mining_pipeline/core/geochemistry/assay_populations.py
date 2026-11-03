@@ -23,6 +23,7 @@ material the population declares accepted, with its basis, is reported and sets 
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
@@ -33,6 +34,7 @@ from pydantic import Field, field_validator, model_validator
 
 from mining_pipeline.core.geochemistry import qc_controls, sample_ids
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
+    Contract,
     NamedPopulation,
     PopulationSpec,
     TableSource,
@@ -63,19 +65,43 @@ _JUDGED = ("PASS", "WARNING", "FAIL")
 _UNRESOLVED = ("ambiguous_method", "ambiguous_result", "requested_method_missing")
 
 
+class IdentifierRewrite(Contract):
+    """One declared respelling of the ids a laboratory reported, applied before the join.
+
+    An id the whole ``pattern`` matches becomes ``replacement`` (with the pattern's groups), so
+    a laboratory's ``SL-0740`` meets the register's ``SL0740``. Every id it respells is recorded.
+    """
+
+    pattern: str = Field(min_length=1)
+    replacement: str
+    basis: str = Field(min_length=1)
+
+    @field_validator("pattern")
+    @classmethod
+    def compiles(cls, value: str) -> str:
+        re.compile(value)
+        return value
+
+
 class Register(TableSource):
     """The sample register that places and types every laboratory result.
 
     ``columns`` names the ``laboratory_id`` (the id the certificate reports), ``sample_id``,
     ``kind``, ``easting`` and ``northing`` columns, and may name ``parent_id`` and ``crs``.
     ``kind_values`` gives each value of the kind column its role, and a row whose parent is
-    filled is a field duplicate of that sample. A control's material is the first filled
-    ``material_columns`` cell, which ``materials`` maps to a certified code.
+    filled is a field duplicate of that sample. ``blank_kind`` is the role of a row whose kind
+    cell is blank, for a register that writes only its controls' kind; without it a blank kind
+    is refused. A control's material is the first filled ``material_columns`` cell, which
+    ``materials`` maps to a certified code; a material column may be one a role already names.
+    ``laboratory_id_rewrite`` respells the certificate's ids where they spell the register's
+    ids another way.
     """
 
     kind_values: dict[str, ControlKind]
+    blank_kind: ControlKind | None = None
     material_columns: tuple[str, ...] = ()
     materials: dict[str, str] = Field(default_factory=dict)
+    laboratory_id_rewrite: IdentifierRewrite | None = None
     basis: str = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -87,6 +113,8 @@ class Register(TableSource):
         if unknown:
             raise ValueError(f"a sample register has no {sorted(unknown)} column role(s)")
         roles = set(self.kind_values.values())
+        if self.blank_kind is not None:
+            roles.add(self.blank_kind)
         if roles - _ROLES:
             raise ValueError(f"a sample register cannot declare {sorted(roles - _ROLES)} samples")
         if ControlKind.FIELD not in roles:
@@ -187,6 +215,9 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
         columns={"sample_id": "laboratory_id", "source_job": "job"}
     )
     declared = population.sample_register
+    respelled: dict[str, str] = {}
+    if declared.laboratory_id_rewrite is not None:
+        results, respelled = _respell(results, declared.laboratory_id_rewrite)
     register_path = spec.resolve(declared.path)
     register = _register(read_table(register_path, declared), declared, epsg=spec.epsg)
     certified: tuple[qc_controls.CertifiedValue, ...] = ()
@@ -342,6 +373,13 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
             sheet=population.sample_register.sheet,
             header=population.sample_register.header,
             basis=population.sample_register.basis,
+            blank_kind=None if declared.blank_kind is None else declared.blank_kind.value,
+            laboratory_id_rewrite=None
+            if declared.laboratory_id_rewrite is None
+            else {
+                **declared.laboratory_id_rewrite.model_dump(),
+                "respelled": dict(sorted(respelled.items())),
+            },
         ),
         "certified_values": _certified_facts(spec, certified),
         "judging": {
@@ -443,6 +481,36 @@ def _screen(results: pd.DataFrame, fence) -> pd.Series:
     return screened
 
 
+def _respell(
+    results: pd.DataFrame, rewrite: IdentifierRewrite
+) -> tuple[pd.DataFrame, dict[str, str]]:
+    """The results with their ids respelled by ``rewrite``, and each id it changed.
+
+    A respelled id that another result of the same certificate already carries would merge two
+    samples into one, so it is refused.
+    """
+
+    pattern = re.compile(rewrite.pattern)
+    respelled = {}
+    for reported in results.laboratory_id.dropna().unique():
+        matched = pattern.fullmatch(str(reported))
+        if matched is not None:
+            spelled = sample_ids.normalise(matched.expand(rewrite.replacement))
+            if spelled != reported:
+                respelled[str(reported)] = spelled
+    if not respelled:
+        return results, respelled
+    for job, ids in results.groupby("job").laboratory_id:
+        held = set(ids) - set(respelled)
+        merged = sorted(new for old, new in respelled.items() if old in set(ids) and new in held)
+        if merged:
+            raise ValueError(
+                f"{job}: respelling its ids would merge them with ids it already reports: "
+                f"{merged[:5]}"
+            )
+    return results.assign(laboratory_id=results.laboratory_id.replace(respelled)), respelled
+
+
 def _text(value) -> str | None:
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return None
@@ -462,7 +530,16 @@ def _aside(laboratory_id, sample_id, job, element, reason) -> dict[str, Any]:
 
 def _register(frame: pd.DataFrame, register: Register, *, epsg: int) -> pd.DataFrame:
     name = register.path.name
-    missing = set(register.material_columns) - set(frame.columns)
+    # A material column a role already names was renamed to that role when the table was read.
+    named = {}
+    for role, column in register.columns.items():
+        named.setdefault(column, role)
+    material_columns = [named.get(column, column) for column in register.material_columns]
+    missing = {
+        column
+        for column, read in zip(register.material_columns, material_columns, strict=True)
+        if read not in frame.columns
+    }
     if missing:
         raise ValueError(f"{name}: missing material column(s) {sorted(missing)}")
     # Rows never sent to the laboratory carry no laboratory id and are not this population's.
@@ -474,9 +551,12 @@ def _register(frame: pd.DataFrame, register: Register, *, epsg: int) -> pd.DataF
         raise ValueError(f"{name}: laboratory id(s) {repeated[:5]} appear more than once")
     kinds = frame.kind.map(_text)
     undeclared = sorted(set(kinds.dropna()) - set(register.kind_values))
-    if undeclared or kinds.isna().any():
+    blank = kinds.isna()
+    if undeclared or (blank.any() and register.blank_kind is None):
         raise ValueError(f"{name}: sample kind(s) {undeclared or ['<blank>']} are not declared")
     kind = kinds.map({text: role.value for text, role in register.kind_values.items()})
+    if register.blank_kind is not None:
+        kind = kind.mask(blank, register.blank_kind.value)
     if "parent_id" in register.columns:
         parent = frame.parent_id.map(_text).map(sample_ids.normalise, na_action="ignore")
     else:
@@ -488,7 +568,7 @@ def _register(frame: pd.DataFrame, register: Register, *, epsg: int) -> pd.DataF
         )
     kind = kind.mask(parent.notna(), _DUPLICATE)
     material = pd.Series(None, index=frame.index, dtype=object)
-    for column in register.material_columns:
+    for column in material_columns:
         material = material.fillna(frame[column].map(_text))
     mapped = {text: code.strip().casefold() for text, code in register.materials.items()}
     material = material.map(lambda text: mapped.get(text, text.casefold()), na_action="ignore")

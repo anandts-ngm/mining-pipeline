@@ -5,6 +5,7 @@ finds out only after hours of other stages that the name is wrong or the campaig
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -94,6 +95,16 @@ def test_the_nudengiin_khar_soil_assays_leave_the_pit_contract_jobs_out():
     # UB117922 and UB117988 are pit intervals of the pit contract, filed beside the soil jobs.
     assert not {"UB117922", "UB117988"} & set().union(*jobs.values())
     assert jobs["soil_2026"] == {"UB124199", "UB124200"}
+    assert jobs["channel_2026"] == {"UB124408"}
+    assert jobs["rock_chip_2026"] == {"UB124408", "UB125185"}
+    populations = {population.id: population for population in spec.populations}
+    # UB116495 spells SL0740-SL0822 'SL-0740'; the respelling is declared, not guessed.
+    rewrite = populations["soil_2025"].sample_register.laboratory_id_rewrite
+    assert rewrite is not None and re.fullmatch(rewrite.pattern, "SL-0740")
+    # The 2026 registers write a kind for their controls alone.
+    assert {
+        name for name, population in populations.items() if population.sample_register.blank_kind
+    } == {"soil_2026", "channel_2026", "rock_chip_2026", "silicate_2026"}
 
 
 def test_the_nudengiin_khar_soil_logs_keep_rock_chips_and_rejected_readings_out():

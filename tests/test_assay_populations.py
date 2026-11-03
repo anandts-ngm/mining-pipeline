@@ -78,6 +78,66 @@ def test_one_register_column_can_name_both_the_laboratory_and_the_sample_id(tmp_
     assert data.facts["kinds"]["field"] == 60
 
 
+def _rewrite(path: Path, register=None, **declared) -> Path:
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    spec["populations"][0]["sample_register"].update(declared)
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    if register is not None:
+        frame = pd.read_excel(path.parent / "register.xlsx")
+        register(frame).to_excel(path.parent / "register.xlsx", index=False)
+    return path
+
+
+def test_a_register_that_types_only_its_controls_declares_its_blank_kind(tmp_path):
+    expected = _read(laboratory(tmp_path / "typed"))
+
+    def controls_only(frame):
+        # The kind column names each control's material and is blank on every soil row.
+        named = frame.Material.where(frame.Type.isin(["CRM", "Blank"]), frame.Type)
+        return frame.assign(Type=named.where(frame.Type.ne("Soil")))
+
+    declared = {
+        "kind_values": {
+            "Standard 999x": "crm",
+            "Blank 9z": "blank",
+            "Duplicate": "field_duplicate",
+        },
+        "material_columns": ["Type"],
+    }
+    path = _rewrite(laboratory(tmp_path / "blank"), controls_only, **declared)
+    # Without the declaration no kind names the routine samples.
+    with pytest.raises(ValueError, match="routine sample"):
+        _read(path)
+
+    data = _read(_rewrite(path, blank_kind="field"))
+
+    assert data.facts["kinds"] == expected.facts["kinds"]
+    assert data.facts["register"]["blank_kind"] == "field"
+    assert data.facts["controls"] == expected.facts["controls"]
+    assert data.facts["batches"] == expected.facts["batches"]
+    pd.testing.assert_frame_equal(data.observations, expected.observations)
+
+
+def test_a_declared_respelling_joins_the_laboratory_ids_to_the_register(tmp_path):
+    def unhyphenated(frame):
+        return frame.assign(SGS_ID=frame.SGS_ID.str.replace(r"^S(\d+)-SS$", r"S\1SS", regex=True))
+
+    path = _rewrite(laboratory(tmp_path), unhyphenated)
+    assert _read(path).observations.empty
+
+    rewrite = {"pattern": r"S(\d+)-SS", "replacement": r"S\1SS", "basis": "Synthetic"}
+    data = _read(_rewrite(path, laboratory_id_rewrite=rewrite))
+
+    assert set(data.observations.sample_id) == {f"S{n}" for n in range(1, STATIONS + 1)}
+    assert set(data.observations.laboratory_id) == {f"S{n}SS" for n in range(1, STATIONS + 1)}
+    record = data.facts["register"]["laboratory_id_rewrite"]
+    assert record["respelled"]["S1-SS"] == "S1SS" and len(record["respelled"]) == STATIONS
+    # A respelling onto an id the same certificate reports would merge two samples.
+    merge = {"pattern": "Z9-SS", "replacement": "S1-SS", "basis": "Synthetic"}
+    with pytest.raises(ValueError, match="merge"):
+        _read(_rewrite(path, laboratory_id_rewrite=merge))
+
+
 def test_a_failing_control_sets_its_batch_aside_for_that_element_only(tmp_path):
     data = _read(laboratory(tmp_path, crm_copper="1200"))
     batches = data.tables["QC_Batches"].set_index(["job", "element"]).status

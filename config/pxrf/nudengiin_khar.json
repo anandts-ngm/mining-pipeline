@@ -109,22 +109,53 @@
           "instrument": "Vanta"
         }
       ],
+      "control_aliases": {
+        "nk26-030-1ss": "502d",
+        "nk26-070-1ss": "502d",
+        "nk26-110-1ss": "502d",
+        "nk26-150-1ss": "502d",
+        "nk26-190-1ss": "502d",
+        "nk26-230-1ss": "502d",
+        "nk26-270-1ss": "502d",
+        "nk26-310-1ss": "502d",
+        "nk26-350-1ss": "502d",
+        "nk26-390-1ss": "502d",
+        "nk26-010-1ss": "600c",
+        "nk26-050-1ss": "600c",
+        "nk26-090-1ss": "600c",
+        "nk26-130-1ss": "600c",
+        "nk26-170-1ss": "600c",
+        "nk26-210-1ss": "600c",
+        "nk26-250-1ss": "600c",
+        "nk26-290-1ss": "600c",
+        "nk26-330-1ss": "600c",
+        "nk26-370-1ss": "600c",
+        "nk26-035-1ss": "24d",
+        "nk26-075-2ss": "24d",
+        "nk26-115-1ss": "24d",
+        "nk26-155-1ss": "24d",
+        "nk26-195-1ss": "24d",
+        "nk26-235-1ss": "24d",
+        "nk26-275-1ss": "24d",
+        "nk26-315-1ss": "24d",
+        "nk26-355-1ss": "24d",
+        "nk26-395-1ss": "24d",
+        "nk26-015-2ss": "21f",
+        "nk26-055-1ss": "21f",
+        "nk26-095-1ss": "21f",
+        "nk26-135-1ss": "21f",
+        "nk26-175-1ss": "21f",
+        "nk26-215-1ss": "21f",
+        "nk26-255-1ss": "21f",
+        "nk26-295-1ss": "21f",
+        "nk26-335-1ss": "21f",
+        "nk26-375-1ss": "21f"
+      },
       "control_codes": {
-        "Nk26-010-1ss": "crm",
-        "Nk26-030-1ss": "crm",
-        "Nk26-050-1ss": "crm",
-        "Nk26-070-1ss": "crm",
-        "Nk26-090-1ss": "crm",
-        "Nk26-110-1ss": "crm",
-        "NK26-150-1SS": "crm",
-        "NK26-170-1SS": "crm",
-        "Nk26-015-2ss": "blank",
-        "Nk26-055-1ss": "blank",
-        "Nk26-095-1ss": "blank",
-        "Nk26-035-1ss": "blank",
-        "Nk26-075-2ss": "blank",
-        "Nk26-115-1ss": "blank",
-        "NK26-155-1SS": "blank",
+        "502d": "crm",
+        "600c": "crm",
+        "24d": "crm",
+        "21f": "blank",
         "NK26-160-1SS": "field_duplicate"
       },
       "duplicate_parent_pattern": "(?i)^(NK26-\\d+)-\\d+(SS)$",
@@ -140,6 +171,18 @@
           "instrument": "Vanta"
         }
       ],
+      "control_aliases": {
+        "nk26-ch004-10-1": "502d",
+        "nk26-ch002-02-1": "600c",
+        "nk26-ch007-03-1": "24d",
+        "nk26-ch003-03-1": "21f"
+      },
+      "control_codes": {
+        "502d": "crm",
+        "600c": "crm",
+        "24d": "crm",
+        "21f": "blank"
+      },
       "duplicate_parent_pattern": "^(NK26-CH\\d+-\\d+)-\\d+$",
       "duplicate_parent_replacement": "\\1"
     },
@@ -154,5 +197,20 @@
         }
       ]
     }
-  ]
+  ],
+  "certificates": {
+    "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/4. Geochemistry/4.2 Laboratory Geochemistry/02. Processing, QA-QC & Validation/SGS/04. Validation Workspace/Urtiin Gol/UT_FINAL_GEOCHEMISTRY/02_Laboratory_QAQC/02A_UB125399_UB125400_Detailed_QAQC_Supporting/01_Core_Reports_and_Tables/Geochemical_QAQC_UB125399_UB125400.xlsx",
+    "sheet": "CRM_Certificates",
+    "columns": {
+      "code": "CRM",
+      "element": "Element",
+      "unit": "Unit",
+      "value": "Certified_Value",
+      "bounded": "Certified_Less_Than",
+      "low": "Acceptance_Low",
+      "high": "Acceptance_High",
+      "certificate": "Source_File"
+    }
+  },
+  "certificate_code_prefix": "OREAS"
 }
