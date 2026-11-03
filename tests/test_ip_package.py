@@ -21,6 +21,8 @@ EPSG = 32649
 PREFIX = "TEST_Area"
 E0, N0 = 600000.0, 5400000.0
 GROUND = 1000.0
+#: The display grid's step, the tolerance of a depth read off a section.
+DISPLAY = 2.5
 
 
 def _terrain(path):
@@ -348,3 +350,106 @@ def test_every_panel_of_a_sheet_shares_one_horizontal_scale():
     # The deeper line takes the taller panel, in proportion to its elevation range.
     assert height_b / height_a == pytest.approx(450.0 / 300.0)
     assert top_a + height_a == pytest.approx(0.86) and top_b + height_b == pytest.approx(0.66)
+
+
+def _volume_run(root, line_ids=("L1",)):
+    """A finished joint 3-D run over the lines: a cell model whose chargeability is 30 mV/V above
+    900 m and 5 below, resolved (both DOI indices 0.1) above 850 m and not below (0.9), with two
+    depth slices of each quantity, all listed in its verified 3-D collection."""
+
+    import pyvista as pv
+    import rasterio
+    from rasterio.transform import from_origin
+
+    run = root / "runs" / "ip-3d" / "phases" / "11" / "scientific"
+    scope = run / "inversion" / "IP_3D"
+    scope.mkdir(parents=True)
+    grid = pv.ImageData(
+        dimensions=(33, 9, 13), spacing=(25.0, 25.0, 25.0), origin=(E0 - 100.0, N0 - 100.0, 700.0)
+    ).cast_to_unstructured_grid()
+    z = np.asarray(grid.cell_centers().points)[:, 2]
+    grid.cell_data["chargeability_mv_v"] = np.where(z > 900.0, 30.0, 5.0)
+    grid.cell_data["resistivity_ohm_m"] = np.where(z > 900.0, 1000.0, 100.0)
+    for name in ("sensitivity_doi_ip_index", "sensitivity_doi_dc_index"):
+        grid.cell_data[name] = np.where(z > 850.0, 0.1, 0.9)
+    grid.save(scope / "IP_3D_Chargeability_Model_v01.vtu")
+    profile = {
+        "driver": "GTiff", "width": 32, "height": 8, "count": 1, "dtype": "float32",
+        "crs": f"EPSG:{EPSG}", "transform": from_origin(E0 - 100.0, N0 + 100.0, 25.0, 25.0),
+    }  # fmt: skip
+    for depth, charge, doi in ((25, 30.0, 0.1), (150, 5.0, 0.9)):
+        for name, value in (
+            ("Chargeability", charge),
+            ("Resistivity", charge * 30.0),
+            ("DOI_IP", doi),
+            ("DOI_DC", doi),
+        ):
+            with rasterio.open(
+                scope / f"IP_3D_{name}_Depth_{depth:03d}m_v01.tif", "w", **profile
+            ) as out:
+                out.write(np.full((8, 32), value, dtype="float32"), 1)
+    metadata = {
+        "chargeable_threshold_mv_v": 17.5,
+        "depth_of_investigation": {"threshold": 0.4},
+        "dc": {"status": "FIT_TARGET_REACHED", "normalised_rms": 1.1},
+        "ip": {"status": "FIT_TARGET_REACHED", "normalised_rms": 1.2},
+    }
+    (scope / "IP_3D_Inversion_Metadata_v01.json").write_text(json.dumps(metadata), encoding="utf-8")
+    files = {
+        path.name: {"bytes": path.stat().st_size, "sha256": sha256_file(path)}
+        for path in sorted(scope.iterdir())
+    }
+    (scope / "IP_Collection.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "prefix": PREFIX,
+                "method": "3D",
+                "line_ids": list(line_ids),
+                "files": files,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return run
+
+
+def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path):
+    from mining_pipeline.core.ip.package import read_volume
+    from mining_pipeline.products.ip_package import _volume_section, line_section
+
+    line_run = _ip_run(tmp_path, "L1")
+    volume_run = _volume_run(tmp_path)
+    out = tmp_path / "out"
+    result = execute(_spec(tmp_path), out, ip_runs=[line_run], ip_volume_runs=[volume_run])
+    assert result["volumes"] == ["ip-3d"]
+    facts = json.loads((out / "IP_Package_Facts.json").read_text(encoding="utf-8"))
+    pages = [page.split("_", 3)[-1] for page in facts["pages"]]
+    assert pages[pages.index("Line_L1_Data_Fit.png") + 1] == "Line_L1_3D_Model.png"
+    assert {"ip-3d_3D_Depth_025m.png", "ip-3d_3D_Depth_150m.png"} <= set(pages)
+    volume = facts["volumes"][0]
+    assert volume["lines"] == ["L1"] and volume["depths_m"] == [25.0, 150.0]
+    assert volume["chargeable_threshold_mv_v"] == 17.5
+    # The depth slices share one stretch over their resolved cells only: the 25 m slice.
+    assert volume["colour_scales"]["chargeability"]["minimum"] == pytest.approx(30.0, abs=1e-6)
+    assert any(
+        item["path"].endswith("IP_3D_Chargeability_Model_v01.vtu") for item in facts["inputs"]
+    )
+    # The line's area document carries the 3-D sheets with its own.
+    area = " ".join(
+        page.extract_text().replace(" ", "")
+        for page in PdfReader(out / facts["area_pdfs"]["Area A"]).pages
+    )
+    assert "Line_L1_3D_Model" in area and "ip-3d_3D_Depth_025m" in area
+
+    # The 3-D panel holds the model's cells along the line on the line's own frame and stretch,
+    # with its DOI where the resolved cells end (850 m) and the 3-D run's threshold.
+    line = read_runs([line_run], EPSG)[0]
+    s = line_section(line)
+    v = _volume_section(line, s, read_volume(volume_run))
+    assert v.scales is s.scales and v.line.chargeable_mv_v == 17.5
+    column = int(np.argmin(np.abs(s.x - 250.0)))
+    upper, lower = np.argmin(np.abs(s.z - 950.0)), np.argmin(np.abs(s.z - 800.0))
+    assert v.fields["chargeability"][upper, column] == 30.0
+    assert v.fields["chargeability"][lower, column] == 5.0
+    assert v.doi["chargeability"][column] == pytest.approx(850.0, abs=DISPLAY)

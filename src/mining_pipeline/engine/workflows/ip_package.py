@@ -1,4 +1,5 @@
-"""``ip.package``: A4 sheets of the 2.5-D DC/IP sections of finished ``ip.process`` runs.
+"""``ip.package``: A4 sheets of the 2.5-D DC/IP sections, and joint 3-D models, of finished
+``ip.process`` runs.
 
 The workflow only orchestrates. The runs are read by ``core.ip.package`` and drawn by
 ``products.ip_package``; nothing of the runs' results is recalculated.
@@ -16,11 +17,12 @@ from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
 __all__ = ["execute", "source_paths"]
 
 
-def execute(spec_path: Path, output: Path, *, ip_runs) -> dict[str, Any]:
-    """Draw the lines of the runs in ``ip_runs`` (their scientific folders) into ``output``;
-    ``spec_path`` holds the presentation settings (``core.ip.package.PackageSpec``)."""
+def execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=()) -> dict[str, Any]:
+    """Draw the lines of the runs in ``ip_runs`` (their scientific folders) into ``output``, with
+    the joint 3-D models of ``ip_volume_runs`` beside them; ``spec_path`` holds the presentation
+    settings (``core.ip.package.PackageSpec``)."""
 
-    from mining_pipeline.core.ip.package import PackageSpec, read_runs
+    from mining_pipeline.core.ip.package import PackageSpec, read_runs, read_volume
     from mining_pipeline.products.ip_package import write_package
 
     if not ip_runs:
@@ -46,6 +48,7 @@ def execute(spec_path: Path, output: Path, *, ip_runs) -> dict[str, Any]:
         boundary=[geometry for geometry in boundary.geometry if geometry is not None],
         terrain=beside(spec.terrain, base) if spec.terrain else None,
         details=details,
+        volumes=[read_volume(Path(run)) for run in ip_volume_runs],
     )
     return {
         "runs": [run["run_id"] for run in facts["runs"]],
@@ -54,6 +57,7 @@ def execute(spec_path: Path, output: Path, *, ip_runs) -> dict[str, Any]:
         "package": facts["pdf"],
         "area_packages": facts["area_pdfs"],
         "sheets": len(facts["pages"]),
+        "volumes": [volume["run_id"] for volume in facts["volumes"]],
         "qualification": facts["qualification"],
     }
 

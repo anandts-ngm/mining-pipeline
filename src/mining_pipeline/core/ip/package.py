@@ -1,8 +1,10 @@
-"""The 2.5-D DC/IP sections of finished ``ip.process`` runs, read for the IP package.
+"""The 2.5-D DC/IP sections and joint 3-D models of finished ``ip.process`` runs, read for the
+IP package.
 
 The package draws what each run wrote and recalculates nothing: the model cells, the fitted
 readings, the run's DOI indices and threshold, its chargeable threshold, its inversion bounds and
-its records of the line, the fits and the readings set aside. Every file is read as it lies in
+its records of the line, the fits and the readings set aside; for a joint 3-D model, its model
+cells, its depth slices and its records of the fit. Every file is read as it lies in
 the run; GeoPackages in a run are not opened, because opening one in place can create files
 beside it, and the stations the package needs are in each section's metadata.
 """
@@ -18,7 +20,15 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
-__all__ = ["DetailArea", "PackageLine", "PackageSpec", "read_runs"]
+__all__ = [
+    "DetailArea",
+    "PackageLine",
+    "PackageSpec",
+    "PackageVolume",
+    "read_runs",
+    "read_volume",
+    "sample_volume",
+]
 
 
 class DetailArea(BaseModel):
@@ -225,3 +235,100 @@ def _stations(metadata: dict[str, Any], epsg: int, run_id: str) -> pd.DataFrame:
 
 def _json(path: Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+#: The 3-D model's quantities a package draws, each read under the first name its model holds:
+#: chargeability and resistivity, and the DOI index each is judged by (the fields the model
+#: check reads).
+VOLUME_FIELDS = {
+    "chargeability": ("chargeability_mv_v",),
+    "resistivity": ("resistivity_ohm_m",),
+    "doi_ip": ("sensitivity_doi_ip_index", "doi_ip_index"),
+    "doi_dc": ("sensitivity_doi_dc_index", "doi_dc_index"),
+}
+#: The depth-slice rasters a 3-D run writes, by the quantity they hold.
+VOLUME_SLICES = {
+    "Chargeability": "chargeability",
+    "Resistivity": "resistivity",
+    "DOI_IP": "doi_ip",
+    "DOI_DC": "doi_dc",
+}
+
+
+@dataclass
+class PackageVolume:
+    """A joint 3-D DC/IP model of several lines (the ``IP_3D`` scope of an ``ip.process`` run).
+
+    ``model`` is its cell model, ``slices`` its depth slices (depth below ground in metres to the
+    raster of each quantity), ``chargeable_mv_v`` the threshold the run recorded and
+    ``doi_threshold`` the DOI index level it judges by.
+    """
+
+    run_id: str
+    run: Path
+    metadata: dict[str, Any]
+    model: Path
+    lines: tuple[str, ...]
+    chargeable_mv_v: float
+    doi_threshold: float
+    slices: dict[float, dict[str, Path]]
+    files: list[Path] = field(default_factory=list)
+
+
+def read_volume(run: Path) -> PackageVolume:
+    """The joint 3-D model of one run, read from its verified 3-D collection."""
+
+    import re
+
+    from mining_pipeline.core.ip.storage import MANIFEST, verify_collection
+
+    run = Path(run)
+    scope = run / "inversion" / "IP_3D"
+    if not (scope / MANIFEST).is_file():
+        raise ValueError(f"{run} holds no joint 3-D IP model ({MANIFEST})")
+    collection = verify_collection(scope)
+    metadata = _json(scope / "IP_3D_Inversion_Metadata_v01.json")
+    model = scope / "IP_3D_Chargeability_Model_v01.vtu"
+    slices: dict[float, dict[str, Path]] = {}
+    for name in collection["files"]:
+        found = re.fullmatch(r"IP_3D_(\w+?)_Depth_(\d+)m_v01\.tif", name)
+        if found and found.group(1) in VOLUME_SLICES:
+            depth = float(found.group(2))
+            slices.setdefault(depth, {})[VOLUME_SLICES[found.group(1)]] = scope / name
+    threshold = metadata.get("chargeable_threshold_mv_v")
+    doi = (metadata.get("depth_of_investigation") or {}).get("threshold")
+    if doi is None:
+        raise ValueError(f"{run} records no DOI threshold for its 3-D model")
+    parts = run.parts
+    return PackageVolume(
+        run_id=parts[parts.index("runs") + 1] if "runs" in parts[:-1] else run.name,
+        run=run,
+        metadata=metadata,
+        model=model,
+        lines=tuple(str(line_id) for line_id in collection["line_ids"]),
+        chargeable_mv_v=float(threshold) if threshold is not None else float("nan"),
+        doi_threshold=float(doi),
+        slices=dict(sorted(slices.items())),
+        files=[scope / MANIFEST, scope / "IP_3D_Inversion_Metadata_v01.json", model],
+    )
+
+
+def sample_volume(volume: PackageVolume, points: np.ndarray) -> dict[str, np.ndarray]:
+    """Each of ``VOLUME_FIELDS`` at ``points`` (easting, northing, elevation): the value of the
+    model cell holding each point, NaN where no cell does. Cells are read as inverted, not
+    interpolated."""
+
+    import pyvista as pv
+
+    mesh = pv.read(volume.model)
+    points = np.asarray(points, float).reshape(-1, 3)
+    cells = np.asarray(mesh.find_containing_cell(points)) if len(points) else np.zeros(0, int)
+    held = cells >= 0
+    out = {}
+    for name, candidates in VOLUME_FIELDS.items():
+        values = np.full(len(points), np.nan)
+        found = next((key for key in candidates if key in mesh.cell_data), None)
+        if found is not None:
+            values[held] = np.asarray(mesh.cell_data[found], float)[cells[held]]
+        out[name] = values
+    return out

@@ -3,7 +3,10 @@ PNG per sheet, one PDF of them all and one PDF per detail area.
 
 The sheets are a summary of the lines and their fits, a plan of every line on the licence, a sheet
 of chargeability and resistivity sections and a sheet of the data fit for each line, and for each
-detail area a plan of its lines and their sections side by side at one scale. Each section is
+detail area a plan of its lines and their sections side by side at one scale. Where a joint 3-D
+model of the lines is given, each of its lines gets a sheet setting the 3-D model's cells along
+the line beside its 2.5-D sections on the line's own colour stretch, and each depth slice the
+3-D run wrote gets a plan sheet. Each section is
 redrawn from the run's own model cells with the shared colour standard
 (``products.ip_section_display``): values are interpolated between cell centres for the picture,
 each line keeps its own colour stretch, and the depth of investigation follows the run's own
@@ -15,7 +18,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -111,6 +114,9 @@ class _Context:
     sections: dict[str, _Section]
     frame: tuple[float, float, float, float]
     created: str
+    volumes: list = field(default_factory=list)
+    volume_sections: dict[tuple[str, str], _Section] = field(default_factory=dict)
+    volume_scales: dict[tuple[str, str], color_ramps.ColorScale] = field(default_factory=dict)
     shade: sheet_package.FrameShade = field(init=False)
 
     def __post_init__(self) -> None:
@@ -132,13 +138,15 @@ def write_package(
     boundary: Sequence,
     terrain: Path | None = None,
     details: Sequence[tuple[str, Any, Sequence[str]]] = (),
+    volumes: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Draw ``lines`` (``core.ip.package.PackageLine``) into ``output/package`` and write the
     package's facts beside it.
 
     ``boundary`` is the licence's geometries and ``details`` the areas drawn closer (name,
     geometry, declared line ids), all in ``epsg``. An area that declares no lines holds the lines
-    crossing it. Returns the facts.
+    crossing it. ``volumes`` are joint 3-D models of some of the lines
+    (``core.ip.package.PackageVolume``). Returns the facts.
     """
 
     if not lines:
@@ -166,7 +174,11 @@ def write_package(
         sections={line.line_id: line_section(line) for line in lines},
         frame=sheet_package.padded((west, east, south, north), 0.03),
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
+        volumes=list(volumes),
     )
+    for volume in context.volumes:
+        for name in ("chargeability", "resistivity"):
+            context.volume_scales[(volume.run_id, name)] = _volume_scale(volume, name)
     stem = sheet_package.safe_name(project, "area")
     by_id = {line.line_id: line for line in lines}
     # Each page names the PDFs it belongs to: the package's, and an area's for that area's pages.
@@ -188,6 +200,27 @@ def write_package(
                 (
                     f"Line_{sheet_package.safe_name(line.line_id, 'area')}_Data_Fit",
                     lambda line=line: _fit_sheet(context, line),
+                    owners,
+                )
+            )
+        for volume in context.volumes:
+            if line.line_id in volume.lines:
+                makers.append(
+                    (
+                        f"Line_{sheet_package.safe_name(line.line_id, 'area')}_3D_Model",
+                        lambda line=line, volume=volume: _volume_line_sheet(context, line, volume),
+                        owners,
+                    )
+                )
+    for volume in context.volumes:
+        owners = tuple(
+            name for name, _, ids, _ in areas if any(line_id in volume.lines for line_id in ids)
+        )
+        for depth in volume.slices:
+            makers.append(
+                (
+                    f"{sheet_package.safe_name(volume.run_id, 'run')}_3D_Depth_{depth:03.0f}m",
+                    lambda volume=volume, depth=depth: _volume_depth_sheet(context, volume, depth),
                     owners,
                 )
             )
@@ -543,6 +576,220 @@ def _area_sections(c: _Context, name: str, lines: Sequence[Any]):
     map_sheets.wrapped(
         figure, notes, x=left, y=0.86, width=int(34 * (0.97 - left) / 0.14), bottom=0.06, size=6.4
     )
+    return figure
+
+
+# ---- joint 3-D models ----------------------------------------------------------------------------
+def _volume_section(line, s: _Section, volume) -> _Section:
+    """The joint 3-D model in the line's own section frame: the model cell under each display
+    point of the vertical plane through the line's stations, on the line's colour stretch, with
+    each panel's depth of investigation from the 3-D model's own index and level and the 3-D
+    run's chargeable threshold."""
+
+    from mining_pipeline.core.ip.package import sample_volume
+
+    along = line.stations.station_m.to_numpy(float)
+    east = np.interp(s.x, along, line.stations.easting.to_numpy(float))
+    north = np.interp(s.x, along, line.stations.northing.to_numpy(float))
+    rows, columns = np.meshgrid(np.arange(len(s.z)), np.arange(len(s.x)), indexing="ij")
+    points = np.c_[east[columns.ravel()], north[columns.ravel()], s.z[rows.ravel()]]
+    values = {
+        key: value.reshape(rows.shape) for key, value in sample_volume(volume, points).items()
+    }
+    below = s.z[:, None] <= s.ground[None, :]
+    return replace(
+        s,
+        line=replace(line, chargeable_mv_v=volume.chargeable_mv_v),
+        fields={
+            name: np.where(below, values[name], np.nan) for name in ("chargeability", "resistivity")
+        },
+        doi={
+            name: _volume_doi(s, np.where(below, values[index], np.nan), volume.doi_threshold)
+            for name, index in (("chargeability", "doi_ip"), ("resistivity", "doi_dc"))
+        },
+        held_cells=0,
+    )
+
+
+def _volume_doi(s: _Section, index: np.ndarray, level: float) -> np.ndarray:
+    """The 3-D model's depth of investigation along the section, by the 2.5-D sections' rule: at
+    each electrode station, the base of the run of resolved cells (DOI index at most ``level``)
+    reached from the ground down (none where the top cell is not resolved), then a running
+    median over ``DOI_MEDIAN_STATIONS`` stations."""
+
+    resolved = np.isfinite(index) & (index <= level)
+    depths = []
+    for station in s.stations:
+        column = int(np.argmin(np.abs(s.x - station)))
+        held = np.flatnonzero(resolved[:, column])
+        row = held.max() if held.size else -1
+        while row > 0 and resolved[row - 1, column]:
+            row -= 1
+        base = s.z[row] - DISPLAY_STEP_M / 2 if row >= 0 else s.ground[column]
+        depths.append(s.ground[column] - base)
+    smoothed = running_median(depths, DOI_MEDIAN_STATIONS)
+    return s.ground - np.interp(s.x, s.stations, smoothed)
+
+
+def _volume_line_sheet(c: _Context, line, volume):
+    """The line's 2.5-D sections beside the joint 3-D model's cells along the same line, at one
+    scale and on the line's own colour stretch."""
+
+    s = c.sections[line.line_id]
+    key = (volume.run_id, line.line_id)
+    if key not in c.volume_sections:
+        c.volume_sections[key] = _volume_section(line, s, volume)
+    v = c.volume_sections[key]
+    figure = map_sheets.new_sheet()
+    area = c.area_of(line.line_id)
+    map_sheets.titles(
+        figure, c.project,
+        f"Line {line.line_id}{f' ({area})' if area else ''}: 2.5-D model and joint 3-D model",
+    )  # fmt: skip
+    panels = (
+        (s, "chargeability", "Chargeability", "2.5-D model"),
+        (s, "resistivity", "Resistivity", "2.5-D model"),
+        (v, "chargeability", "Chargeability", "joint 3-D model"),
+        (v, "resistivity", "Resistivity", "joint 3-D model"),
+    )
+    slots = ((0.05, 0.86, 0.37, 0.30), (0.05, 0.50, 0.37, 0.30))
+    slots += ((0.53, 0.86, 0.37, 0.30), (0.53, 0.50, 0.37, 0.30))
+    exaggeration, rects = _layout(slots, [panel[0] for panel in panels], s.x_span)
+    for rect, (section, name, label, kind) in zip(rects, panels, strict=True):
+        _draw_section(
+            figure, rect, section, name, exaggeration=exaggeration, x_span=s.x_span,
+            title=f"{label}, {line.line_id}, {kind}", size=6.4,
+        )  # fmt: skip
+    charge, rho = s.scales["chargeability"], s.scales["resistivity"]
+    meta = volume.metadata
+    notes = [
+        f"Left: the line's 2.5-D model (run {line.run_id}), interpolated between cell centres. "
+        f"Right: the joint 3-D model of {', '.join(volume.lines)} (run {volume.run_id}), the "
+        "model cell under each point of the vertical plane through the line's stations, as "
+        "inverted.",
+        f"Both on the line's own colour stretch, so one colour is one value in both models: "
+        f"chargeability {_palette('chargeability')}, linear {_value(charge.minimum)}-"
+        f"{_value(charge.maximum)} mV/V; resistivity {_palette('resistivity')}, logarithmic "
+        f"{_value(rho.minimum)}-{_value(rho.maximum)} ohm m.",
+        "Black line: the depth of investigation by each run's rule; in the 3-D model the base of "
+        "the cells from the ground down whose DOI index (IP for chargeability, DC for resistivity) "
+        f"is at most {volume.doi_threshold:g} at each electrode, running median over "
+        f"{DOI_MEDIAN_STATIONS} stations. Dashed contour: each run's chargeable threshold, "
+        f"{line.chargeable_mv_v:.1f} mV/V (2.5-D) and {volume.chargeable_mv_v:.1f} mV/V (3-D).",
+        f"Joint 3-D fit: DC {_fit_words(meta.get('dc', {}))}, IP {_fit_words(meta.get('ip', {}))}. "
+        f"One horizontal scale for every panel; vertical exaggeration {exaggeration:g}x.",
+    ]
+    map_sheets.wrapped(figure, notes, x=0.05, y=0.15, width=200, bottom=0.05, size=6.4)
+    return figure
+
+
+def _read_slice(path: Path, epsg: int):
+    """A depth slice's values (NaN off the model) and its extent (west, east, south, north)."""
+
+    import rasterio
+
+    with rasterio.open(path) as source:
+        if source.crs is None or source.crs.to_epsg() != epsg:
+            raise ValueError(f"{path.name} is not in EPSG:{epsg}")
+        values = source.read(1, masked=True).astype(float).filled(np.nan)
+        left, bottom, right, top = source.bounds
+    return values, (left, right, bottom, top)
+
+
+def _volume_scale(volume, name: str) -> color_ramps.ColorScale:
+    """One colour stretch for a 3-D model's quantity at every depth: its resolved slice cells."""
+
+    index = "doi_ip" if name == "chargeability" else "doi_dc"
+    unit = "mV/V" if name == "chargeability" else "ohm m"
+    resolved = []
+    for slices in volume.slices.values():
+        if name not in slices or index not in slices:
+            continue
+        values = _read_slice_values(slices[name])
+        doi = _read_slice_values(slices[index])
+        resolved.append(
+            values[np.isfinite(values) & np.isfinite(doi) & (doi <= volume.doi_threshold)]
+        )
+    found = np.concatenate(resolved) if resolved else np.zeros(0)
+    return color_ramps.resolve_scale(color_ramps.quantity_style(name, unit=unit), found)
+
+
+def _read_slice_values(path: Path) -> np.ndarray:
+    import rasterio
+
+    with rasterio.open(path) as source:
+        return source.read(1, masked=True).astype(float).filled(np.nan)
+
+
+def _volume_depth_sheet(c: _Context, volume, depth: float):
+    """The joint 3-D model's chargeability and resistivity slices at one depth below ground over
+    its lines, faded where the model does not resolve them."""
+
+    figure = map_sheets.new_sheet()
+    held = [line for line in c.lines if line.line_id in volume.lines]
+    names = sorted({c.area_of(line.line_id) for line in held} - {""})
+    map_sheets.titles(
+        figure, c.project,
+        f"{' and '.join(names) + ': ' if names else ''}joint 3-D model, {depth:g} m below ground",
+    )  # fmt: skip
+    traces = [line.trace for line in held]
+    west, south, east, north = _bounds(traces or list(c.boundary))
+    frame = sheet_package.padded((west, east, south, north), 0.12)
+    for rect, name, label in (
+        ((0.04, 0.17, 0.38, 0.68), "chargeability", "Chargeability"),
+        ((0.55, 0.17, 0.38, 0.68), "resistivity", "Resistivity"),
+    ):
+        axes = _map(figure, c, rect, frame)
+        slices = volume.slices[depth]
+        values, extent = _read_slice(slices[name], c.epsg)
+        index = _read_slice_values(slices["doi_ip" if name == "chargeability" else "doi_dc"])
+        scale = c.volume_scales[(volume.run_id, name)]
+        rgba = color_ramps.colourize(values, scale)
+        resolved = np.isfinite(index) & (index <= volume.doi_threshold)
+        rgba[..., 3] = np.where(np.isfinite(values), np.where(resolved, 235, 70), 0)
+        axes.imshow(rgba, extent=extent, origin="upper", interpolation="nearest", zorder=2)
+        threshold = volume.chargeable_mv_v
+        if name == "chargeability" and math.isfinite(threshold):
+            finite = values[np.isfinite(values)]
+            if finite.size > 10 and finite.min() < threshold < finite.max():
+                ys = np.linspace(extent[3], extent[2], values.shape[0])
+                xs = np.linspace(extent[0], extent[1], values.shape[1])
+                axes.contour(
+                    xs, ys, np.ma.masked_invalid(values), levels=[threshold], colors="black",
+                    linewidths=0.6, linestyles=[CONTOUR_DASHES], zorder=3,
+                )  # fmt: skip
+        for area_name, geometry, _, colour in c.areas:
+            if area_name in names:
+                map_sheets.draw_outline(
+                    axes, map_sheets.exterior(geometry), colour=colour, width=1.0
+                )
+        for line in held:
+            _draw_line(axes, line, "black", width=0.9)
+            _line_label(axes, line, frame, size=5.8)
+        axes.set_title(f"{label}, {depth:g} m below ground", fontsize=8, loc="left", pad=3)
+        axes.apply_aspect()
+        box = axes.get_position()
+        ramp = map_sheets.ramp_bar(
+            figure, scale, (box.x1 + 0.006, box.y0 + box.height * 0.2, 0.009, box.height * 0.6),
+            title=scale.unit, size=6.2,
+        )  # fmt: skip
+        _decades(ramp, scale)
+        if name == "chargeability" and scale.minimum < threshold < scale.maximum:
+            ramp.axhline(threshold, color="black", lw=0.9, ls=CONTOUR_DASHES)
+    map_sheets.north_arrow(figure, x=0.95, y=0.10, height=0.06)
+    charge = c.volume_scales[(volume.run_id, "chargeability")]
+    rho = c.volume_scales[(volume.run_id, "resistivity")]
+    notes = [
+        f"The joint 3-D model of {', '.join(volume.lines)} (run {volume.run_id}) {depth:g} m below "
+        "ground, the slice its run wrote. Faded: cells whose DOI index (IP for chargeability, DC "
+        f"for resistivity) is above {volume.doi_threshold:g}, beyond its depth of investigation.",
+        f"One colour stretch at every depth, over the resolved slice cells: chargeability "
+        f"{_palette('chargeability')}, linear {_value(charge.minimum)}-{_value(charge.maximum)} "
+        f"mV/V; resistivity {_palette('resistivity')}, logarithmic {_value(rho.minimum)}-"
+        f"{_value(rho.maximum)} ohm m. Dashed contour: the run's chargeable threshold, "
+        f"{volume.chargeable_mv_v:.1f} mV/V.",
+    ]
+    map_sheets.wrapped(figure, notes, x=0.04, y=0.12, width=200, bottom=0.04, size=6.4)
     return figure
 
 
@@ -986,7 +1233,17 @@ def _facts(c: _Context, pdf_path: Path, area_paths: dict[str, Path], pages: list
                 "reciprocity": line.reciprocity,
             }
         )
-    inputs = sorted({path for line in c.lines for path in line.files} | set(_terrain_inputs(c)))
+    inputs = sorted(
+        {path for line in c.lines for path in line.files}
+        | {path for volume in c.volumes for path in volume.files}
+        | {
+            path
+            for volume in c.volumes
+            for item in volume.slices.values()
+            for path in item.values()
+        }
+        | set(_terrain_inputs(c))
+    )
     return {
         "project": c.project,
         "epsg": c.epsg,
@@ -997,13 +1254,31 @@ def _facts(c: _Context, pdf_path: Path, area_paths: dict[str, Path], pages: list
         ],
         "lines": lines,
         "detail_areas": [{"name": name, "lines": ids} for name, _, ids, _ in c.areas],
+        "volumes": [
+            {
+                "run_id": volume.run_id,
+                "path": str(volume.run),
+                "lines": list(volume.lines),
+                "chargeable_threshold_mv_v": volume.chargeable_mv_v,
+                "doi_threshold": volume.doi_threshold,
+                "depths_m": list(volume.slices),
+                "dc_fit": _fit_record(volume.metadata.get("dc", {})),
+                "ip_fit": _fit_record(volume.metadata.get("ip", {})),
+                "colour_scales": {
+                    name: c.volume_scales[(volume.run_id, name)].as_dict()
+                    for name in ("chargeability", "resistivity")
+                },
+            }
+            for volume in c.volumes
+        ],
         "pdf": f"{FOLDER}/{pdf_path.name}",
         "area_pdfs": {name: f"{FOLDER}/{path.name}" for name, path in area_paths.items()},
         "pages": pages,
         "inputs": [{"path": str(path), "sha256": sha256_file(path)} for path in inputs],
         "qualification": "Presentation of finished 2.5-D DC/IP inversions: every section is "
         "the run's own model, interpolated between cell centres for display only, with the "
-        "run's own DOI rule, chargeable threshold and fit records.",
+        "run's own DOI rule, chargeable threshold and fit records. A joint 3-D model is drawn "
+        "from its own cells and depth slices with its own DOI index, level, threshold and fit.",
     }
 
 

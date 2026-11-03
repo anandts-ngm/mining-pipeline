@@ -381,8 +381,8 @@ def test_an_ip_package_binds_every_run_it_draws_and_refuses_unread_settings(proj
     native.write_text(json.dumps({"project": "P", "epsg": 32649, "boundary": boundary.name}))
     calls = {}
 
-    def execute(spec, output, *, ip_runs):
-        calls.update(ip_runs=ip_runs)
+    def execute(spec, output, *, ip_runs, ip_volume_runs):
+        calls.update(ip_runs=ip_runs, ip_volume_runs=ip_volume_runs)
         (output / "package").mkdir(parents=True, exist_ok=True)
         (output / "package" / "P_IP_Package.pdf").write_bytes(b"pdf")
         (output / "IP_Package_Facts.json").write_text("{}")
@@ -397,7 +397,8 @@ def test_an_ip_package_binds_every_run_it_draws_and_refuses_unread_settings(proj
         *((run / "inversion" / "IP_2D" / "IP_Collection.json").resolve() for run in runs),
     } <= bound
     result = operation.run(_context(cfg, register, operation))
-    assert calls == {"ip_runs": runs}
+    # No joint 3-D model given: the package draws the sections alone.
+    assert calls == {"ip_runs": runs, "ip_volume_runs": []}
     report = operation.qaqc(_context(cfg, register, operation))
     assert {item.decision for item in report.items} == {Decision.PASS}
     assert result.facts["result"] == {"lines": []}

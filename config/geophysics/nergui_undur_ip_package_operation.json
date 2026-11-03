@@ -17,6 +17,9 @@
       "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l7-20261026/nergui_undur/zuun/work/runs/zuun-ip-l7-20261026/phases/11/scientific",
       "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l8-20261026/nergui_undur/zuun/work/runs/zuun-ip-l8-20261026/phases/11/scientific",
       "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l9-20261026/nergui_undur/zuun/work/runs/zuun-ip-l9-20261026/phases/11/scientific"
+    ],
+    "ip_volume_runs": [
+      "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-3d-zuun-20261102/nergui_undur/zuun/work/runs/zuun-ip-3d-20261102/phases/11/scientific"
     ]
   }
 }
