@@ -548,6 +548,47 @@ def test_the_magnetics_package_settings_are_the_keys_the_operation_accepts():
     assert operation_spec("magnetics.package").native_keys == set(PackageSpec.model_fields)
 
 
+def test_a_licence_project_binds_every_package_it_draws_and_its_outlines(project, monkeypatch):
+    from mining_pipeline.engine.phase_registry import operation_spec
+    from mining_pipeline.engine.workflows import licence_project
+    from mining_pipeline.products.licence_project import LicenceProjectSpec
+
+    assert operation_spec("interpretation.licence-project").native_keys == set(
+        LicenceProjectSpec.model_fields
+    )
+    cfg, register, work = project
+    runs = [work / "geochemistry-package", work / "magnetics-package"]
+    for run in runs:
+        (run / "package").mkdir(parents=True)
+        (run / "package" / f"{run.name}.gpkg").write_bytes(b"layers")
+    boundary = work / "licence.gpkg"
+    boundary.write_bytes(b"licence")
+    native = work / "licence_project.json"
+    native.write_text(json.dumps({"project": "P", "epsg": 32649, "boundary": boundary.name}))
+    calls = {}
+
+    def execute(spec, output, *, package_runs):
+        calls.update(spec=spec, package_runs=package_runs)
+        folder = output / "project"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in (".qgz", "_Facts.json", "_Sources.csv", "_Index.json"):
+            (folder / f"P_Licence{name}").write_bytes(b"written")
+        return {"layers": 1}
+
+    monkeypatch.setattr(licence_project, "execute", execute)
+    document = {"source_spec": native.name, "inputs": {"package_runs": [str(r) for r in runs]}}
+    operation = _invocation(work, "interpretation.licence-project", document, cfg, register)
+    bound = {item.path.resolve() for item in operation.input_candidates()}
+    assert {boundary, *((r / "package" / f"{r.name}.gpkg").resolve() for r in runs)} <= bound
+    ctx = _context(cfg, register, operation)
+    operation.run(ctx)
+    assert calls == {"spec": native.resolve(), "package_runs": runs}
+    assert all(item.decision is Decision.PASS for item in operation.qaqc(ctx).items)
+    native.write_text(json.dumps({"project": "P", "epsg": 32649, "boundary": "x", "dpi": 300}))
+    with pytest.raises(ValueError, match="no consumer reads"):
+        _invocation(work, "interpretation.licence-project", document, cfg, register)
+
+
 def test_design_facts_preserve_qualified_rows_and_explicit_omissions(project, monkeypatch):
     from mining_pipeline.engine.workflows import drill_targeting
 

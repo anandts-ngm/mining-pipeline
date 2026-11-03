@@ -13,7 +13,9 @@ and beside it:
   to the raw data (``core.datasets.package_lineage``), with its archive path, size, SHA-256 and
   the Drive file or folder it was pulled from;
 - ``<stem>_<Package>_Facts.json``: the package's own values;
-- ``<stem>_<Package>_Index.json``: every file above with its role, size and SHA-256.
+- ``<stem>_<Package>_Index.json``: every file above with its role, size and SHA-256, and every
+  layer of the QGIS project as the project draws it (``qgis_project``), so another project can
+  draw the same layers from the package's files without reading the package's project.
 
 Every report ends with a Methods sheet (what the package and each run behind it did, the
 coordinate system, the colour standard and the software) and Sources sheets (the runs and the
@@ -41,17 +43,27 @@ from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 
 __all__ = [
     "FOLDER",
+    "OUTLINES",
     "Layer",
     "Raster",
     "Table",
     "View",
+    "opening_extent",
+    "project_layer",
     "provenance_sheets",
+    "raster_style",
     "scale_qml",
+    "style_record",
     "write_index",
     "write_outputs",
+    "write_project",
+    "write_sources",
 ]
 
 FOLDER = "package"
+#: The project group of the outlines a package draws its maps in: the licence, its areas, a
+#: survey's coverage. A licence project draws the licence and areas once, for every package.
+OUTLINES = "Outlines"
 #: The Sources sheet's three tables in the order they are set: font size and the gap below.
 SOURCE_TABLES = (("runs", 6.8, 0.025), ("folders", 6.0, 0.025), ("others", 6.2, 0.02))
 #: Where the tables start on a Sources sheet, and how low they may reach above its notes.
@@ -389,15 +401,13 @@ def write_outputs(
     (others follow in the order they first appear; within a group the order given is kept).
     The project opens on ``extent`` (west, south, east, north) where given, else on the
     layers' extent with a margin.
+
+    The project's layers are recorded as ``<stem>_Index.json`` is started, and ``write_index``,
+    called once every other file is written, completes the index around them.
     """
 
     from mining_pipeline.core.spatial.vector_io import write_layer
-    from mining_pipeline.products.qgis_project import (
-        QgzExtent,
-        QgzLayer,
-        write_geopackage_styles,
-        write_layered_qgz,
-    )
+    from mining_pipeline.products.qgis_project import QgzExtent, QgzLayer, write_geopackage_styles
 
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
@@ -416,7 +426,7 @@ def write_outputs(
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_bytes(path, table.frame.to_csv(index=False, lineterminator="\n").encode("utf-8"))
     sources = folder / f"{stem}_Sources.csv"
-    _write_sources(sources, files)
+    write_sources(sources, files)
     written["sources"] = sources
     geometry = {layer.name: _geometry(layer.frame) for layer in kept}
     entries = [
@@ -461,29 +471,132 @@ def write_outputs(
         )  # fmt: skip
         for raster in rasters
     ]
-    if entries:
-        rank = {group: index for index, group in enumerate(groups)}
-        entries.sort(key=lambda entry: rank.get(entry.group, len(rank)))
-        qgz = folder / f"{stem}.qgz"
-        opening = (
-            QgzExtent(*(float(value) for value in extent))
-            if extent is not None
-            else _opening_extent(kept, [folder / raster.file for raster in rasters])
-        )
-        write_layered_qgz(qgz, epsg=epsg, title=title, layers=entries, initial_extent=opening)
-        written["project"] = qgz
+    if not entries:
+        _start_index(folder, stem, None)
+        return written
+    rank = {group: index for index, group in enumerate(groups)}
+    entries.sort(key=lambda entry: rank.get(entry.group, len(rank)))
+    opening = (
+        QgzExtent(*(float(value) for value in extent))
+        if extent is not None
+        else opening_extent([layer.frame for layer in kept], [folder / r.file for r in rasters])
+    )
+    written["project"] = write_project(
+        folder, stem, title=title, epsg=epsg, layers=entries, extent=opening
+    )
     return written
 
 
-def _opening_extent(layers: Sequence[Layer], rasters: Sequence[Path]):
-    """The layers' extent (the rasters' where there are no layers) with a margin of 5% of its
-    longer side and at least 50 m, so a project also opens on a lone point or on features along
-    one straight north-south or east-west line."""
+def write_project(folder: Path, stem: str, *, title: str, epsg: int, layers, extent) -> Path:
+    """``<stem>.qgz`` drawing ``layers`` (``qgis_project.QgzLayer``, sources relative to
+    ``folder``) and opening on ``extent`` (a ``qgis_project.QgzExtent``); the index is started
+    with a record of every layer, which ``write_index`` keeps."""
+
+    from mining_pipeline.products.qgis_project import write_layered_qgz
+
+    qgz = Path(folder) / f"{stem}.qgz"
+    write_layered_qgz(qgz, epsg=epsg, title=title, layers=list(layers), initial_extent=extent)
+    _start_index(
+        folder,
+        stem,
+        {
+            "file": qgz.name,
+            "title": title,
+            "epsg": epsg,
+            "extent": [extent.xmin, extent.ymin, extent.xmax, extent.ymax],
+            "layers": [_layer_record(entry) for entry in layers],
+        },
+    )
+    return qgz
+
+
+def _start_index(folder: Path, stem: str, project: dict[str, Any] | None) -> None:
+    """``<stem>_Index.json`` holding the project's layers alone, until ``write_index`` lists
+    every output around them. It is always rewritten, so no earlier project's layers remain."""
+
+    document = json.dumps({"qgis_project": project}, indent=2, ensure_ascii=False) + "\n"
+    atomic_bytes(Path(folder) / f"{stem}_Index.json", document.encode("utf-8"))
+
+
+def _layer_record(entry) -> dict[str, Any]:
+    """One project layer as the index records it: its title, group, source relative to
+    ``package/``, kind, provider and geometry, whether it is shown when the project opens, its
+    label field and map tip, and its style (the QML of a vector, the raster style of a grid)."""
+
+    return {
+        "title": entry.name,
+        "group": entry.group,
+        "source": entry.source,
+        "kind": "raster" if entry.geometry == "Raster" else "vector",
+        "provider": entry.provider,
+        "geometry": entry.geometry,
+        "visible": entry.visible,
+        "label": entry.label_field,
+        "tip": entry.map_tip,
+        "qml": entry.renderer_qml,
+        "raster_style": None if entry.raster_style is None else style_record(entry.raster_style),
+    }
+
+
+def style_record(style) -> dict[str, Any]:
+    """A ``qgis_project.RasterStyle`` as plain values; ``raster_style`` reads it back."""
+
+    from dataclasses import fields
+
+    record = {item.name: getattr(style, item.name) for item in fields(style)}
+    record["color_scale"] = None if style.color_scale is None else style.color_scale.as_dict()
+    return json.loads(json.dumps(record))
+
+
+def raster_style(record: dict[str, Any]):
+    """The ``qgis_project.RasterStyle`` a ``style_record`` holds. A colour scale recorded on
+    another colour standard is refused (``color_ramps.color_scale_from_dict``)."""
+
+    from mining_pipeline.products.qgis_project import RasterStyle
+
+    scale = record["color_scale"]
+    values: dict[str, Any] = {
+        **record,
+        **{key: tuple(tuple(item) for item in record[key]) for key in ("ramp", "band_limits")},
+        "categories": tuple(
+            (int(code), label, colour) for code, label, colour in record["categories"]
+        ),
+        "color_scale": None if scale is None else color_ramps.color_scale_from_dict(scale),
+    }
+    return RasterStyle(**values)
+
+
+def project_layer(record: dict[str, Any], *, folder: str, group, visible: bool):
+    """The ``qgis_project.QgzLayer`` an index's layer record draws, its source re-based from
+    ``package/`` onto ``folder`` (relative to the project it goes in), in ``group``."""
+
+    from mining_pipeline.products.qgis_project import QgzLayer
+
+    style = record["raster_style"]
+    return QgzLayer(
+        name=record["title"],
+        source=f"{folder.rstrip('/')}/{record['source']}",
+        geometry=record["geometry"],
+        provider=record["provider"],
+        group=group,
+        visible=visible,
+        read_only=True,
+        renderer_qml=record["qml"],
+        label_field=record["label"],
+        map_tip=record["tip"],
+        raster_style=None if style is None else raster_style(style),
+    )
+
+
+def opening_extent(frames: Sequence[Any], rasters: Sequence[Path] = ()):
+    """The extent of ``frames`` (GeoDataFrames; the rasters' where there are none) with a margin
+    of 5% of its longer side and at least 50 m, so a project also opens on a lone point or on
+    features along one straight north-south or east-west line."""
 
     from mining_pipeline.products.qgis_project import QgzExtent
 
-    if layers:
-        bounds = np.array([layer.frame.total_bounds for layer in layers], float)
+    if frames:
+        bounds = np.array([frame.total_bounds for frame in frames], float)
     else:
         import rasterio
 
@@ -516,7 +629,10 @@ SOURCE_COLUMNS = (
 )  # fmt: skip
 
 
-def _write_sources(path: Path, files: Sequence[SourceFile]) -> None:
+def write_sources(path: Path, files: Sequence[SourceFile]) -> None:
+    """``<stem>_Sources.csv``: every file behind a package with its archive path, or its path
+    shown without anyone's own folder names, its size, SHA-256, input and Drive origin."""
+
     import io
 
     buffer = io.StringIO()
@@ -549,10 +665,13 @@ ROLES = (
 
 
 def write_index(folder: Path, stem: str, *, project: str, package: str) -> Path:
-    """``<stem>_Index.json``: every file in ``folder`` with its role, size and SHA-256."""
+    """``<stem>_Index.json``: every file in ``folder`` with its role, size and SHA-256, and the
+    QGIS project's layers as ``write_outputs`` recorded them (``qgis_project``, empty where the
+    package has no project)."""
 
     folder = Path(folder)
     index = folder / f"{stem}_Index.json"
+    started = json.loads(index.read_text(encoding="utf-8")) if index.is_file() else {}
     outputs = []
     for path in sorted(p for p in folder.rglob("*") if p.is_file() and p != index):
         name = path.name
@@ -570,6 +689,7 @@ def write_index(folder: Path, stem: str, *, project: str, package: str) -> Path:
         "package": package,
         "created": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "colour_standard": color_ramps.STYLE_VERSION,
+        "qgis_project": started.get("qgis_project"),
         "outputs": outputs,
     }
     atomic_bytes(index, (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))

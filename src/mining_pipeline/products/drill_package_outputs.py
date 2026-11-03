@@ -143,9 +143,9 @@ def _catalogue(S: PackageScene):
         ("euler_solutions", "Euler solutions", "Structure", _euler_style, True),
         ("logged_structure", "Crushed, brecciated or faulted core (drill log)", "Structure",
          _logged_style, True),  # fmt: skip
-        ("licence", "Licence", "Outlines", _outline("black", 1.8), True),
-        ("areas", f"{S.settings.area} area", "Outlines", _outline("darkgreen", 1.5, "--"), True),
-        ("analysis_extent", "Drill-calculation analysis extent", "Outlines",
+        ("licence", "Licence", package_outputs.OUTLINES, _outline("black", 1.8), True),
+        ("areas", f"{S.settings.area} area", package_outputs.OUTLINES, _outline("darkgreen", 1.5, "--"), True),
+        ("analysis_extent", "Drill-calculation analysis extent", package_outputs.OUTLINES,
          _outline("black", 0.9, ":"), True),
     )  # fmt: skip
 

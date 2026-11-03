@@ -240,6 +240,7 @@ OPERATION_IDS: tuple[str, ...] = (
     "drilling.depth",
     "drilling.core-photos",
     "interpretation.scene",
+    "interpretation.licence-project",
     "interpretation.fractionation",
     "interpretation.geochemical-zonation",
     "interpretation.sample-elements",

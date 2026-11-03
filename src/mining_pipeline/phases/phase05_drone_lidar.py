@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from mining_pipeline.core.datasets.files import adopt_file
 from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.core.terrain import dpp_delivery
 from mining_pipeline.phases.base import Phase, PhaseResult, RequiredProduct, RunContext
@@ -113,7 +114,7 @@ class Phase05DroneLidar(Phase):
                 / folder
                 / ctx.data_name(description, crs_or_param=f"EPSG{epsg}", ext=extension)
             )
-            placement = dpp_delivery.adopt_file(path, destination)
+            placement = adopt_file(path, destination)
             self._adopted[key] = {
                 "path": destination.relative_to(root).as_posix(),
                 "source": str(path),
@@ -210,7 +211,7 @@ class Phase05DroneLidar(Phase):
                 "Drone_Orthomosaic", crs_or_param=f"EPSG{ctx.config.target_epsg}", ext="tif"
             )
         )
-        placement = dpp_delivery.adopt_file(source, destination)
+        placement = adopt_file(source, destination)
         return {
             "path": destination.relative_to(root).as_posix(),
             "source": str(source),

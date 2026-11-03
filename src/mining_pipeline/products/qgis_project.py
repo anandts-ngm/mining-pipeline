@@ -293,9 +293,10 @@ class QgzLayer:
     project CRS. ``visible_in_3d`` controls the saved 3D view independently of the 2D layer
     tree; its default inherits ``visible``. This allows qualified scenario Z geometry to be
     shown in a named 3D view while the ordinary map shows source observations.
-    ``read_only`` prevents ordinary
-    edits through the generated project. Read-only project metadata remains defense in depth;
-    callers must still validate source bytes before consuming them.
+    ``read_only`` prevents ordinary edits through the generated project. Read-only project metadata
+    remains defense in depth; callers must still validate source bytes before consuming them.
+    ``group`` is a group name or a path of nested group names, outermost first; only the
+    outermost groups open expanded.
     """
 
     name: str
@@ -303,7 +304,7 @@ class QgzLayer:
     geometry: str
     symbol: tuple[str, dict[str, str]] | None = None
     visible: bool = True
-    group: str = "Layers"
+    group: str | tuple[str, ...] = "Layers"
     provider: str = "ogr"
     subset_string: str | None = None
     epsg: int | None = None
@@ -1460,7 +1461,7 @@ def write_layered_qgz(
     tree_group = ET.SubElement(qgis, "layer-tree-group")
     project_layers = ET.SubElement(qgis, "projectlayers")
     layer_order = ET.SubElement(qgis, "layerorder")
-    groups: dict[str, ET.Element] = {}
+    groups: dict[tuple[str, ...], ET.Element] = {}
     terrain_layer_id: str | None = None
     terrain_layer_source: str = ""
     scene_layer_ids: list[str] = []
@@ -1498,14 +1499,13 @@ def write_layered_qgz(
             # explicitly selected rasters and 3D vectors, and keep undeclared coordinates out of
             # the spatial scene even when their native layer remains available for inspection.
             scene_layer_ids.append(lid)
-        layer_group = groups.get(lyr.group)
-        if layer_group is None:
-            layer_group = ET.SubElement(
-                tree_group,
-                "layer-tree-group",
-                {"name": lyr.group, "checked": "Qt::Checked", "expanded": "1"},
-            )
-            groups[lyr.group] = layer_group
+        nesting = (lyr.group,) if isinstance(lyr.group, str) else tuple(lyr.group)
+        layer_group = tree_group
+        for depth, name in enumerate(nesting, start=1):
+            if nesting[:depth] not in groups:
+                state = {"name": name, "checked": "Qt::Checked", "expanded": str(int(depth == 1))}
+                groups[nesting[:depth]] = ET.SubElement(layer_group, "layer-tree-group", state)
+            layer_group = groups[nesting[:depth]]
         ET.SubElement(
             layer_group,
             "layer-tree-layer",

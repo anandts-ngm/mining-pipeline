@@ -13,6 +13,7 @@ import pytest
 from rasterio.transform import from_origin
 from shapely.geometry import LineString, Point, box
 
+from mining_pipeline.core.datasets.files import adopt_file
 from mining_pipeline.core.execution_policy import ExecutionMode, resolve_execution_policy
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.core.terrain import dpp_delivery
@@ -310,7 +311,7 @@ def test_adoption_never_writes_to_the_source(tmp_path):
     source = tmp_path / "source.tif"
     source.write_bytes(b"product")
     destination = tmp_path / "run" / "adopted.tif"
-    placement = dpp_delivery.adopt_file(source, destination)
+    placement = adopt_file(source, destination)
     assert placement in {"hardlink", "copy"}
     assert destination.read_bytes() == b"product"
     destination.unlink()

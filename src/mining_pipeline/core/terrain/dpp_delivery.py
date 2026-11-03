@@ -16,8 +16,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import shutil
 from pathlib import Path
 from typing import Literal
 
@@ -227,20 +225,3 @@ def verify_products(delivery: TerrainDelivery, root: Path) -> dict[str, str]:
         elif sha256_of(path) != product.sha256:
             problems[key] = "SHA-256 differs from the manifest"
     return problems
-
-
-def adopt_file(source: Path, destination: Path) -> Literal["hardlink", "copy"]:
-    """Place ``source`` at ``destination`` without changing a byte.
-
-    A hard link costs no space and keeps the run self-contained; it needs both on one volume.
-    Elsewhere the file is copied. Neither ever writes to ``source``.
-    """
-
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.unlink(missing_ok=True)
-    try:
-        os.link(source, destination)
-        return "hardlink"
-    except OSError:
-        shutil.copy2(source, destination)
-        return "copy"

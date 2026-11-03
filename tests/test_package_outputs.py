@@ -262,3 +262,79 @@ def test_a_table_cell_never_runs_into_the_next_column():
     renderer = figure.canvas.get_renderer()
     cell = next(text for text in figure.texts if text.get_text().startswith("WWW"))
     assert cell.get_window_extent(renderer).width <= 0.2 * figure.bbox.width
+
+
+def test_the_index_records_each_project_layer_as_the_project_draws_it(tmp_path):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.products.qgis_project import RasterStyle, pseudocolor_style
+
+    folder = tmp_path / "package"
+    (folder / "rasters").mkdir(parents=True)
+    with rasterio.open(
+        folder / "rasters" / "rho.tif", "w", driver="GTiff", width=4, height=4, count=1,
+        dtype="float32", crs="EPSG:32649", transform=from_origin(500000, 5400400, 100, 100),
+    ) as target:  # fmt: skip
+        target.write(np.full((1, 4, 4), 50.0, "float32"))
+    points = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"sample_id": ["S1", "S2"], "Cu_ppm": [10.0, 100.0]},
+        geometry=[Point(500100, 5400100), Point(500200, 5400200)],
+        crs="EPSG:32649",
+    )
+    scale = color_ramps.resolve_scale(
+        color_ramps.quantity_style("concentration_ppm", unit="ppm"), points.Cu_ppm
+    )
+    qml = package_outputs.scale_qml("Cu_ppm", scale, points.Cu_ppm)
+    tip = "<b>[% sample_id %]</b>"
+    resistivity = pseudocolor_style(1.0, 1000.0, quantity="resistivity", unit="ohm m")
+    classes = RasterStyle(kind="paletted", categories=((1, "one", "#ff0000"),), opacity=0.5)
+    package_outputs.write_outputs(
+        folder, "Rec", title="Rec: test", epsg=32649,
+        layers=[
+            package_outputs.Layer("samples", points, "Samples", "Soil", qml, label="sample_id",
+                                  tip=tip),
+            package_outputs.Layer("tips", points, "Tipped", "Soil", qml, label="sample_id",
+                                  tip=tip),
+        ],
+        views=[package_outputs.View("samples", "Cu (ppm)", "Soil", qml, visible=True)],
+        rasters=[package_outputs.Raster("rasters/rho.tif", "Resistivity", "Grids", resistivity),
+                 package_outputs.Raster("rasters/rho.tif", "Classes", "Grids", classes)],
+    )  # fmt: skip
+    (folder / "Rec_Facts.json").write_text("{}", encoding="utf-8")
+    index = package_outputs.write_index(folder, "Rec", project="P", package="test")
+    document = json.loads(index.read_text(encoding="utf-8"))
+    project = document["qgis_project"]
+    assert (project["file"], project["title"], project["epsg"]) == ("Rec.qgz", "Rec: test", 32649)
+    records = {record["title"]: record for record in project["layers"]}
+    assert list(records) == ["Cu (ppm)", "Tipped", "Resistivity", "Classes"]
+    view = records["Cu (ppm)"]
+    assert view["source"] == "Rec.gpkg|layername=samples" and view["qml"] == qml
+    assert (view["kind"], view["geometry"], view["visible"]) == ("vector", "Point", True)
+    assert (records["Tipped"]["label"], records["Tipped"]["tip"]) == ("sample_id", tip)
+    grid = records["Resistivity"]
+    assert (grid["kind"], grid["provider"], grid["source"]) == ("raster", "gdal", "rasters/rho.tif")
+    # A raster style reads back exactly, its colour scale (logarithmic here) with it.
+    assert package_outputs.raster_style(grid["raster_style"]) == resistivity
+    assert package_outputs.raster_style(records["Classes"]["raster_style"]) == classes
+    # Every output is still listed; the index does not list itself.
+    assert "Rec_Index.json" not in {item["file"] for item in document["outputs"]}
+    assert {"Rec.qgz", "Rec.gpkg", "rasters/rho.tif"} <= {i["file"] for i in document["outputs"]}
+    # A layer drawn in another project keeps its style, label and tip, from its new place.
+    layer = package_outputs.project_layer(
+        records["Tipped"], folder="data/Rec", group=("Geochemistry", "Rec"), visible=False
+    )
+    assert layer.source == "data/Rec/Rec.gpkg|layername=tips"
+    assert (layer.renderer_qml, layer.label_field, layer.map_tip) == (qml, "sample_id", tip)
+    assert (layer.group, layer.visible, layer.read_only) == (("Geochemistry", "Rec"), False, True)
+
+
+def test_a_package_without_a_project_records_none_and_drops_earlier_layers(tmp_path):
+    folder = tmp_path / "package"
+    folder.mkdir()
+    (folder / "Old_Index.json").write_text(
+        json.dumps({"qgis_project": {"layers": [{"title": "stale"}]}}), encoding="utf-8"
+    )
+    package_outputs.write_outputs(folder, "Old", title="Old", epsg=32649, layers=[])
+    index = package_outputs.write_index(folder, "Old", project="P", package="test")
+    assert json.loads(index.read_text(encoding="utf-8"))["qgis_project"] is None

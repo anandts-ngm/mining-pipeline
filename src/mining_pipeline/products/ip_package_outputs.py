@@ -296,14 +296,20 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
             geometry_type=2,
         )
         layers.append(
-            package_outputs.Layer("areas", areas, "Detail areas", "Outlines", style=style)
+            package_outputs.Layer(
+                "areas", areas, "Detail areas", package_outputs.OUTLINES, style=style
+            )
         )
     if c.boundary:
         licence = gpd.GeoDataFrame(geometry=list(c.boundary), crs=crs)  # ty: ignore[no-matching-overload]
         style = single_symbol_qml(
             polygon_outline(_rgba(map_sheets.BOUNDARY_COLOUR), 0.5, dash=True), geometry_type=2
         )
-        layers.append(package_outputs.Layer("licence", licence, "Licence", "Outlines", style=style))
+        layers.append(
+            package_outputs.Layer(
+                "licence", licence, "Licence", package_outputs.OUTLINES, style=style
+            )
+        )
     return layers
 
 

@@ -511,7 +511,7 @@ def _layers(c: _Context, boundary) -> tuple[list, list]:
                 name="areas",
                 frame=frame,
                 title="Areas",
-                group="Outlines",
+                group=package_outputs.OUTLINES,
                 style=outline(map_sheets.AREA_COLOUR, False),
             )  # fmt: skip
         )
@@ -524,7 +524,7 @@ def _layers(c: _Context, boundary) -> tuple[list, list]:
                 name="licence",
                 frame=frame,
                 title="Licence",
-                group="Outlines",
+                group=package_outputs.OUTLINES,
                 style=outline(map_sheets.BOUNDARY_COLOUR, True),
             )  # fmt: skip
         )

@@ -211,7 +211,7 @@ def layers(
     outline = gpd.GeoDataFrame(geometry=area.geometry.values, crs=area.crs)  # ty: ignore[no-matching-overload]
     found = [
         package_outputs.Layer(
-            name="area", frame=outline, title="Area", group="Outlines",
+            name="area", frame=outline, title="Area", group=package_outputs.OUTLINES,
             style=_outline(map_sheets.BOUNDARY_COLOUR, 0.5, dash=True),
         )
     ]  # fmt: skip
@@ -222,7 +222,7 @@ def layers(
         )  # fmt: skip
         found.append(
             package_outputs.Layer(
-                name="detail_areas", frame=frame, title="Detail areas", group="Outlines",
+                name="detail_areas", frame=frame, title="Detail areas", group=package_outputs.OUTLINES,
                 style=_outline(DETAIL_COLOUR, 0.6),
             )
         )  # fmt: skip

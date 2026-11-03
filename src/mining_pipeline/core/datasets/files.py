@@ -1,6 +1,9 @@
-"""Source components required to identify an observation dataset."""
+"""Source components required to identify an observation dataset, and placing a file in a run."""
 
+import os
+import shutil
 from pathlib import Path
+from typing import Literal
 
 
 def dataset_files(path: Path) -> list[Path]:
@@ -29,3 +32,20 @@ def dataset_sha256(path: Path) -> str:
     return sha256_value(
         [{"suffix": p.suffix.casefold(), "sha256": sha256_file(p)} for p in components]
     )
+
+
+def adopt_file(source: Path, destination: Path) -> Literal["hardlink", "copy"]:
+    """Place ``source`` at ``destination`` without changing a byte.
+
+    A hard link costs no space and keeps the run self-contained; it needs both on one volume.
+    Elsewhere the file is copied. Neither ever writes to ``source``.
+    """
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.unlink(missing_ok=True)
+    try:
+        os.link(source, destination)
+        return "hardlink"
+    except OSError:
+        shutil.copy2(source, destination)
+        return "copy"

@@ -258,7 +258,7 @@ def layers(c: _Context, holes: pd.DataFrame) -> tuple[list, list]:
             "areas",
             pd.DataFrame({"name": [name for name, _ in c.areas]}),
             (geometry for _, geometry in c.areas),
-            "Outlines",
+            package_outputs.OUTLINES,
             [("Areas", _outline(map_sheets.AREA_COLOUR, dash=False))],
             visible=True,
         )
@@ -267,7 +267,7 @@ def layers(c: _Context, holes: pd.DataFrame) -> tuple[list, list]:
             "licence",
             pd.DataFrame(index=range(len(c.boundary))),
             c.boundary,
-            "Outlines",
+            package_outputs.OUTLINES,
             [("Licence", _outline(map_sheets.BOUNDARY_COLOUR, dash=True))],
             visible=True,
         )

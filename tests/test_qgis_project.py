@@ -1270,3 +1270,26 @@ def test_vector_layers_can_carry_a_map_tip(tmp_path):
                 )
             ],
         )
+
+
+def test_a_group_path_nests_groups_and_opens_only_the_outermost(tmp_path):
+    layers = [
+        QgzLayer("Cu", "a.gpkg|layername=cu", "Point", group=("Geochemistry", "Soil", "Zuun")),
+        QgzLayer("Zn", "a.gpkg|layername=zn", "Point", group=("Geochemistry", "Soil", "Zuun")),
+        QgzLayer("Holes", "b.gpkg|layername=holes", "Point", group=("Geochemistry", "Core")),
+        QgzLayer("Licence", "c.gpkg|layername=licence", "Polygon", group="Base"),
+    ]
+    root = _project_xml(write_layered_qgz(tmp_path / "n.qgz", epsg=32649, title="N", layers=layers))
+    tree = root.find("layer-tree-group")
+    assert tree is not None
+    top = tree.findall("layer-tree-group")
+    assert [group.get("name") for group in top] == ["Geochemistry", "Base"]
+    assert [group.get("expanded") for group in top] == ["1", "1"]
+    soil, core = top[0].findall("layer-tree-group")
+    assert (soil.get("name"), core.get("name"), soil.get("expanded")) == ("Soil", "Core", "0")
+    zuun = soil.find("layer-tree-group")
+    assert zuun is not None and zuun.get("name") == "Zuun"
+    assert [node.get("name") for node in zuun.findall("layer-tree-layer")] == ["Cu", "Zn"]
+    assert [node.get("name") for node in core.findall("layer-tree-layer")] == ["Holes"]
+    # Every layer is still listed once in the project and in the drawing order.
+    assert len(root.findall("projectlayers/maplayer")) == len(root.findall("layerorder/layer")) == 4
