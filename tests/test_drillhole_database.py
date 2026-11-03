@@ -618,7 +618,10 @@ def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_recor
         "Log_H1",
         "Logged_H1",
         "Core_pXRF",
+        "Methods",
+        "Sources",
     ]
+    _assert_standard_outputs(root / "drawn" / "package", database)
     features = pd.read_csv(database / "csv" / "Log_Features.csv")
     assert features[["feature", "intensity", "level"]].values.tolist() == [
         ["silica", 0, "none"],
@@ -660,6 +663,73 @@ def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_recor
     assert operation_spec("drilling.database-package").native_keys == set(PackageSpec.model_fields)
     with pytest.raises(ValueError, match="not a drilling.database run"):
         read_run(root)
+
+
+def _assert_standard_outputs(package, database):
+    """The package's GeoPackage, tables, project, sources and index, as its sheets draw them."""
+
+    import sqlite3
+
+    import geopandas as gpd
+
+    from mining_pipeline.core.spatial.vector_io import layer_names
+    from mining_pipeline.products.qgis_project import read_qgz_layers
+
+    index = json.loads((package / "Test_Drillhole_Package_Index.json").read_text("utf-8"))
+    roles = {item["file"]: item["role"] for item in index["outputs"]}
+    assert roles["Test_Drillhole_Package.gpkg"] == "layers"
+    assert roles["Test_Drillhole_Package.qgz"] == "project"
+    assert roles["Test_Drillhole_Package_Sources.csv"] == "sources"
+    assert roles["Test_Drillhole_Package_Facts.json"] == "facts"
+    assert roles["tables/holes.csv"] == roles["tables/core_pxrf_instruments.csv"] == "table"
+    gpkg = package / "Test_Drillhole_Package.gpkg"
+    drawn = {"collars", "traces", "lithology", "core_pxrf_composites", "logged_features"}
+    drawn |= {"alteration_assemblages", "structure_angles"}
+    assert drawn <= set(layer_names(gpkg))
+    # Collars and traces stand where the database put them, in 3-D.
+    collars = pd.read_csv(database / "csv" / "Collars.csv").set_index("hole_id")
+    layer = gpd.read_file(gpkg, layer="collars").set_index("hole_id")
+    assert layer.geometry.has_z.all()
+    assert layer.geometry.z.to_dict() == pytest.approx(collars.elevation_m.to_dict())
+    assert layer.collar_sheet_depth_m.isna().to_dict() == {"H1": False, "H2": True}
+    traces = gpd.read_file(gpkg, layer="traces").set_index("hole_id")
+    for hole, trace in traces.geometry.items():
+        toe = collars.loc[hole, ["toe_easting", "toe_northing", "toe_elevation_m"]]
+        assert trace.coords[-1] == pytest.approx(tuple(toe.astype(float)))
+    # Every interval is a 3-D segment of its hole's trace, with what the sheets draw of it.
+    lithology = gpd.read_file(gpkg, layer="lithology")
+    assert lithology.geometry.has_z.all() and set(lithology.lithology) == {"Soil", "Granite"}
+    composites = gpd.read_file(gpkg, layer="core_pxrf_composites")
+    assert {"Cu_ppm", "Cu_censored", "Cu_limit_ppm", "Fe_ppm"} <= set(composites.columns)
+    assert composites.to_m.max() <= collars.loc["H1", "length_m"]
+    features = gpd.read_file(gpkg, layer="logged_features")
+    assert sorted(features.silica.tolist()) == [0, 2]
+    assemblages = gpd.read_file(gpkg, layer="alteration_assemblages")
+    assert sorted(assemblages.silicified) == ["absent", "present"]
+    assert gpd.read_file(gpkg, layer="structure_angles").angle_to_core_axis_deg.tolist() == [35.0]
+    # Each table opens in the style its sheet draws it in: composites as lines on the element's
+    # colours, lithologies by hole as each strip log colours them.
+    with sqlite3.connect(gpkg) as connection:
+        styles = dict(connection.execute("SELECT f_table_name, styleQML FROM layer_styles"))
+    assert 'attr="Cu_ppm"' in styles["core_pxrf_composites"]
+    assert 'type="line"' in styles["core_pxrf_composites"]
+    assert 'type="marker"' not in styles["core_pxrf_composites"]
+    assert 'value="H1: Granite"' in styles["lithology"]
+    # The project is grouped as the sheets are and opens on the plan.
+    project = {
+        layer["name"]: layer for layer in read_qgz_layers(package / "Test_Drillhole_Package.qgz")
+    }
+    assert project["Collars"]["group"] == "Plan" and project["Collars"]["checked"] == "Qt::Checked"
+    cu = project["Cu (ppm), core pXRF composites"]
+    assert cu["group"] == "Strip logs" and cu["checked"] != "Qt::Checked"
+    assert project["silica (logged intensity)"]["group"] == "Logged features"
+    assert all(
+        layer["datasource"].startswith("Test_Drillhole_Package.gpkg|") for layer in project.values()
+    )
+    holes = pd.read_csv(package / "tables" / "holes.csv")
+    assert holes.hole_id.tolist() == ["H1", "H2"]
+    sources = pd.read_csv(package / "Test_Drillhole_Package_Sources.csv")
+    assert "package settings" in set(sources.input)
 
 
 def test_a_collar_without_z_beyond_the_terrain_names_the_hole(field_files, monkeypatch):

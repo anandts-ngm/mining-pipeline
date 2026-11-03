@@ -271,8 +271,23 @@ def test_the_package_draws_each_hole_classified_and_the_test_of_the_logged_ones(
         run, tmp_path / "drawn", PackageSpec(project="T", epsg=32649, elements=("Cu",))
     )
     sheets = [page["sheet"] for page in facts["pages"]]
-    assert sheets[-1] == "Rock_Classes" and facts["strip_logs"] == list(LAYOUT)
-    assert facts["pdf_pages"] == 2 + len(LAYOUT) + 2
+    assert sheets[-3:] == ["Rock_Classes", "Methods", "Sources"]
+    assert facts["strip_logs"] == list(LAYOUT)
+    assert facts["pdf_pages"] == 2 + len(LAYOUT) + 2 + 2
+    # The test table and each hole's classes are written beside the sheets, and the classes lie
+    # along the traces in the GeoPackage, ended at each hole's length.
+    import geopandas as gpd
+
+    package = tmp_path / "drawn" / "package"
+    tested = pd.read_csv(package / "tables" / "rock_class_test.csv")
+    assert {"hole_id", "logged_class", "called_granitoid", "named_as_logged"} <= set(tested)
+    holes = pd.read_csv(package / "tables" / "holes.csv").set_index("hole_id")
+    counts = rock.composites.groupby("hole_id").size()
+    assert (holes.granitoid_composites + holes.skarn_composites)[counts.index].tolist() == (
+        counts.tolist()
+    )
+    classes = gpd.read_file(package / "T_Drillhole_Package.gpkg", layer="rock_classes")
+    assert set(classes.rock_class) <= {"granitoid", "skarn"} and classes.to_m.max() <= 80.0
 
 
 def test_a_reading_below_an_unstated_limit_leaves_its_stretch_unknown():

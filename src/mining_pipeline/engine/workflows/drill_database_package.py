@@ -1,8 +1,9 @@
 """``drilling.database-package``: A4 sheets and one PDF of a finished ``drilling.database`` run.
 
 The workflow only orchestrates. Its native specification names the terrain under the plan, the
-outlines drawn on it and the elements of the strip logs; the run is drawn by
-``products.drill_database_package`` and nothing of it is recalculated.
+outlines drawn on it, the elements of the strip logs and where the package's Sources take each
+file's Drive origin from; the run is drawn by ``products.drill_database_package`` and nothing of
+it is recalculated.
 """
 
 from __future__ import annotations
@@ -17,14 +18,24 @@ __all__ = ["execute"]
 def execute(spec_path: Path, database_run: Path, output: Path) -> dict[str, Any]:
     """Draw the run in ``database_run`` (its scientific folder) into ``output/package``."""
 
-    from mining_pipeline.engine.workflows.package_layers import presentation_layers
+    from mining_pipeline.engine.workflows.package_layers import (
+        package_lineage,
+        presentation_layers,
+        source_paths,
+    )
     from mining_pipeline.products.drill_database_package import PackageSpec, write_package
 
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
     spec = PackageSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
+    database_run = Path(database_run).resolve()
+    own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
     facts = write_package(
-        Path(database_run).resolve(), Path(output), spec, **presentation_layers(spec, base)
+        database_run,
+        Path(output),
+        spec,
+        **presentation_layers(spec, base),
+        provenance=package_lineage(spec, base, [database_run], own),
     )
     return {
         "run": facts["run_id"],

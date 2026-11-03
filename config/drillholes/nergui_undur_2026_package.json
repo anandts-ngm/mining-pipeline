@@ -19,5 +19,12 @@
     "Fe",
     "S"
   ],
-  "plan_margin_m": 250
+  "plan_margin_m": 250,
+  "archive_root": "C:/MINING_PIPELINE_INPUTS",
+  "provenance": [
+    {
+      "folder": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/0. Data Governance & Control",
+      "root": "C:/MINING_PIPELINE_INPUTS/nergui_undur"
+    }
+  ]
 }

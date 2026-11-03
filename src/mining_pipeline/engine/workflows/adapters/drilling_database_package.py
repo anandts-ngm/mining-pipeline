@@ -40,8 +40,25 @@ OPERATION = ScientificOperation(
     run_folder_inputs=("database_run",),
     native_spec=True,
     native_keys=frozenset(
-        {"project", "epsg", "terrain", "boundary", "areas", "elements", "plan_margin_m"}
+        {
+            "project",
+            "epsg",
+            "terrain",
+            "boundary",
+            "areas",
+            "elements",
+            "plan_margin_m",
+            "archive_root",
+            "provenance",
+        }
     ),
     native_sources=_sources,
-    required_outputs=("package/*_Drillhole_Package.pdf", "package/*_Drillhole_Package_Facts.json"),
+    required_outputs=(
+        "package/*_Drillhole_Package.pdf",
+        "package/*_Drillhole_Package_Facts.json",
+        "package/*_Drillhole_Package.gpkg",
+        "package/*_Drillhole_Package.qgz",
+        "package/*_Drillhole_Package_Sources.csv",
+        "package/*_Drillhole_Package_Index.json",
+    ),
 )

@@ -26,7 +26,14 @@ import pandas as pd
 from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.strict_json import finite_or_none
 
-__all__ = ["DATABASE_SUMMARY", "LOG_SPECIFICATION", "write_database"]
+__all__ = [
+    "DATABASE_SUMMARY",
+    "LOG_SPECIFICATION",
+    "depth_points",
+    "interval_lines",
+    "layer_frame",
+    "write_database",
+]
 
 DATABASE_SUMMARY = "Drillhole_Database.json"
 LOG_SPECIFICATION = "Drill_Log_Specification.json"
@@ -52,7 +59,7 @@ def _trace(collar, depths) -> np.ndarray:
     )
 
 
-def _segments(table: pd.DataFrame, collars: pd.DataFrame):
+def interval_lines(table: pd.DataFrame, collars: pd.DataFrame):
     """A 3-D line per interval along its hole's trace; none where the interval has no depths."""
 
     from shapely.geometry import LineString
@@ -69,7 +76,10 @@ def _segments(table: pd.DataFrame, collars: pd.DataFrame):
     return lines
 
 
-def _points(table: pd.DataFrame, collars: pd.DataFrame):
+def depth_points(table: pd.DataFrame, collars: pd.DataFrame):
+    """A 3-D point per row at its ``depth_m`` down its hole's trace; none for a hole with no
+    collar."""
+
     from shapely.geometry import Point
 
     by_hole = _collars(collars)
@@ -82,7 +92,7 @@ def _points(table: pd.DataFrame, collars: pd.DataFrame):
     return points
 
 
-def _text_frame(table: pd.DataFrame) -> pd.DataFrame:
+def layer_frame(table: pd.DataFrame) -> pd.DataFrame:
     """Columns a GeoPackage can hold: object columns as text, names without separators."""
 
     frame = table.copy()
@@ -122,7 +132,7 @@ def _layer(frame: pd.DataFrame, geometry, path: Path, layer: str, epsg: int, mod
 
     from mining_pipeline.core.spatial import vector_io
 
-    data = _text_frame(frame)
+    data = layer_frame(frame)
     gdf = gpd.GeoDataFrame(data, geometry=list(geometry), crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
     vector_io.write_layer(gdf, path, layer, mode=mode)
     return "a"
@@ -131,7 +141,7 @@ def _layer(frame: pd.DataFrame, geometry, path: Path, layer: str, epsg: int, mod
 def _table(frame: pd.DataFrame, path: Path, layer: str) -> None:
     from mining_pipeline.core.spatial import vector_io
 
-    vector_io.write_attribute_table(_text_frame(frame), path, layer, mode="a")
+    vector_io.write_attribute_table(layer_frame(frame), path, layer, mode="a")
 
 
 def write_database(
@@ -231,14 +241,14 @@ def write_database(
         ("shift_report_intervals", database.shift_reports),
     ):
         if len(frame):
-            _layer(frame, _segments(frame, collars), package, layer, epsg, mode)
+            _layer(frame, interval_lines(frame, collars), package, layer, epsg, mode)
     keys = ["hole_id", "instrument", "mode", "serial", "sample_id", "depth_m", "source_file"]
     readings = _wide(core.readings, keys)
     if len(readings):
-        _layer(readings, _points(readings, collars), package, "pxrf_readings", epsg, mode)
+        _layer(readings, depth_points(readings, collars), package, "pxrf_readings", epsg, mode)
     if len(core.series):
         series = _wide(core.series, [*keys, "converted"])
-        _layer(series, _points(series, collars), package, "pxrf_reference_scale", epsg, mode)
+        _layer(series, depth_points(series, collars), package, "pxrf_reference_scale", epsg, mode)
     if len(composites):
         wide = composites.pivot_table(
             index=["series", "hole_id", "from_m", "to_m"],
@@ -247,10 +257,10 @@ def write_database(
             aggfunc="first",
         ).add_suffix("_ppm")
         wide = wide.reset_index()
-        _layer(wide, _segments(wide, collars), package, "pxrf_composites", epsg, mode)
+        _layer(wide, interval_lines(wide, collars), package, "pxrf_composites", epsg, mode)
     if rock is not None and len(rock.composites):
         classes = rock.composites
-        _layer(classes, _segments(classes, collars), package, "pxrf_rock_classes", epsg, mode)
+        _layer(classes, interval_lines(classes, collars), package, "pxrf_rock_classes", epsg, mode)
     for name in ("pXRF_Instrument_Relation", "pXRF_Sources", "Sources", "Unlocated_Holes"):
         if len(tables[name]):
             _table(tables[name], package, name.casefold())

@@ -5,9 +5,13 @@ The sheets draw what a sealed ``drilling.database`` run wrote, with the shared c
 it is now: a summary of every hole, a plan of the collars and traces on the terrain, a strip log
 of every hole logged, sampled or read down its length, the core pXRF instruments and the
 conversions that put them on one scale, and, where the run read rock classes from core
-chemistry, how those compare with the logged holes. Nothing here computes a scientific
-quantity: a depth below the collar is the down-hole depth times the sine of the hole's dip, and
-the counts describe what is drawn.
+chemistry, how those compare with the logged holes, closing with the Methods and Sources sheets
+every package ends with. Beside the sheets lie the package's standard outputs
+(``products.package_outputs``): a GeoPackage of the collars, the traces and every interval the
+sheets draw as 3-D lines along the traces, the tables behind the sheets, a QGIS project drawing
+each layer in its sheet's colours, the sources list and the index. Nothing here computes a
+scientific quantity: a depth below the collar is the down-hole depth times the sine of the hole's
+dip, and the counts describe what is drawn.
 """
 
 from __future__ import annotations
@@ -25,7 +29,23 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import finite_float
-from mining_pipeline.products import color_ramps, map_sheets, sheet_package
+from mining_pipeline.products import (
+    color_ramps,
+    drill_database_layers,
+    map_sheets,
+    package_outputs,
+    sheet_package,
+)
+from mining_pipeline.products.drill_database_layers import (
+    FEATURE_GROUPS,
+    TRACE_COLOUR,
+    assemblage_status,
+    hole_rows,
+    level_colours,
+    lithology_colours,
+    lithology_labels,
+    lithology_names,
+)
 
 __all__ = [
     "FOLDER",
@@ -54,7 +74,6 @@ TABLES = (
     "pXRF_Rock_Class_Test",
     "pXRF_Rock_Class_Untrained_Codes",
 )
-TRACE_COLOUR = "#222222"
 #: Rock classes are drawn in strong colours and logged lithologies in tab20's light ones, so a
 #: class read from chemistry never takes the colour of a logged rock beside it.
 CLASS_COLOURS = ("#525252", "#e31a1c", "#1f78b4", "#33a02c", "#6a3d9a", "#ff7f00")
@@ -68,7 +87,8 @@ class PackageSpec(sheet_package.PresentationSpec):
 
     ``elements`` are the strip logs' element columns, drawn from the run's reference-scale
     composites. ``areas`` are outlines drawn on the plan and ``boundary`` the licence;
-    ``plan_margin_m`` is the ground drawn around the holes.
+    ``plan_margin_m`` is the ground drawn around the holes. ``archive_root`` and ``provenance``
+    say where the Sources sheets and list take each file's archive path and Drive origin from.
     """
 
 
@@ -157,11 +177,15 @@ def write_package(
     boundary=None,
     areas: Sequence[tuple[str, Any]] = (),
     terrain: Path | None = None,
+    provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
 ) -> dict[str, Any]:
-    """Draw the run in ``run_folder`` into ``output/package``.
+    """Draw the run in ``run_folder`` into ``output/package`` with the package's standard
+    outputs.
 
     ``boundary`` is the licence as a GeoDataFrame and ``areas`` the named outlines (name,
-    geometry), both in ``spec.epsg``. Returns the package's facts, also written beside it.
+    geometry), both in ``spec.epsg``. ``provenance`` is the package's lineage, its run records
+    and source files (``package_layers.package_lineage``). Returns the package's facts, also
+    written beside it.
     """
 
     run = read_run(Path(run_folder))
@@ -202,8 +226,8 @@ def write_package(
     logged = [
         hole
         for hole in context.collars
-        if len(_rows(run.table("Log_Features"), hole))
-        or len(_rows(run.table("Log_Structures"), hole))
+        if len(hole_rows(run.table("Log_Features"), hole))
+        or len(hole_rows(run.table("Log_Structures"), hole))
     ]
     makers += [
         (
@@ -219,9 +243,16 @@ def write_package(
     folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     stem = sheet_package.safe_name(spec.project, "Package")
-    pdf_path = folder / f"{stem}_Drillhole_Package.pdf"
+    package_stem = f"{stem}_Drillhole_Package"
+    lineage_runs, lineage_files = provenance
+    sheets = [sheet_package.Sheet(name, make) for name, make in makers]
+    sheets += package_outputs.provenance_sheets(
+        spec.project, statements=METHODS, runs=lineage_runs, files=lineage_files,
+        epsg=spec.epsg, terrain=terrain, sources_name=f"{package_stem}_Sources.csv",
+    )  # fmt: skip
+    pdf_path = folder / f"{package_stem}.pdf"
     pages = sheet_package.write_sheets(
-        [sheet_package.Sheet(name, make) for name, make in makers],
+        sheets,
         folder,
         pdf_path,
         file_name=sheet_package.numbered(stem),
@@ -246,10 +277,39 @@ def write_package(
         "created": context.created,
     }
     atomic_bytes(
-        (folder / f"{stem}_Drillhole_Package_Facts.json"),
+        folder / f"{package_stem}_Facts.json",
         (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
+    layers, views = drill_database_layers.layers(context, _holes_table(context))
+    package_outputs.write_outputs(
+        folder, package_stem, title=f"{spec.project}: drill holes", epsg=spec.epsg,
+        layers=layers, views=views, tables=_tables(context), files=lineage_files,
+    )  # fmt: skip
+    package_outputs.write_index(folder, package_stem, project=spec.project, package="drillholes")
     return facts
+
+
+#: What the package does, for its Methods sheet.
+METHODS = (
+    "Every hole is drawn as the drillhole database run wrote it: collars, traces, logged and "
+    "sampled intervals, core pXRF composites, logged features and rock classes are the run's "
+    "own.",
+    "Traces run straight from the collar in its azimuth and dip to the hole's length, as the run "
+    "places them, and every interval lies on its hole's trace at its down-hole depths. The depth "
+    "below the collar is the down-hole depth times the sine of the dip.",
+    "Strip logs: logged lithology; the rock class read from core pXRF chemistry with its "
+    "probability; each element's composites on the reference instrument's scale, coloured on the "
+    "geochemistry palette with one logarithmic stretch per element over every hole (from the 1st "
+    "to the 99.5th percentile of the detected composites), a composite read below detection "
+    "drawn at its limit; the samples; recovery and RQD.",
+    "Logged features: each feature's intensity on the scale the run declares, one colour per "
+    "level on every hole; alteration assemblages as the run reads them from those intensities; "
+    "structure angles to the core axis as logged.",
+    "Rock classes: the classes the run reads from core pXRF chemistry, each logged hole tested "
+    "on a classifier learnt from the other logged holes.",
+    "GeoPackage: the collars, the traces and every interval drawn, as 3-D lines along the traces; "
+    "the QGIS project draws each layer, element, feature and assemblage in its sheet's colours.",
+)
 
 
 def _metres(value) -> str:
@@ -275,12 +335,6 @@ def _element_ranges(composites: pd.DataFrame, elements) -> dict[str, tuple[float
     return ranges
 
 
-def _rows(table: pd.DataFrame, hole: str) -> pd.DataFrame:
-    if table.empty or "hole_id" not in table:
-        return table.iloc[0:0]
-    return table[table.hole_id.astype(str) == hole]
-
-
 def _has_strip(c: _Context, hole: str) -> bool:
     return bool(_strip_columns(c, hole))
 
@@ -288,19 +342,19 @@ def _has_strip(c: _Context, hole: str) -> bool:
 def _strip_columns(c: _Context, hole: str) -> list[tuple[str, float]]:
     """The columns of a hole's strip log, each with its width: only what the hole has."""
 
-    composites = _rows(c.composites, hole)
-    geotech = _rows(c.run.table("Geotechnical_Intervals"), hole)
+    composites = hole_rows(c.composites, hole)
+    geotech = hole_rows(c.run.table("Geotechnical_Intervals"), hole)
     columns: list[tuple[str, float]] = []
-    if len(_rows(c.run.table("Geology_Intervals"), hole)):
+    if len(hole_rows(c.run.table("Geology_Intervals"), hole)):
         columns.append(("lithology", 1.7))
-    if len(_rows(c.run.table("pXRF_Rock_Classes"), hole)):
+    if len(hole_rows(c.run.table("pXRF_Rock_Classes"), hole)):
         columns.append(("rock_class", 0.55))
     columns += [
         (f"element:{element}", 0.6)
         for element in c.spec.elements
         if element in c.element_ranges and (composites.element == element).any()
     ]
-    if len(_rows(c.run.table("Sampling_Intervals"), hole)):
+    if len(hole_rows(c.run.table("Sampling_Intervals"), hole)):
         columns.append(("samples", 0.3))
     if len(geotech) and {"recovery_pct", "rqd_pct"} <= set(geotech.columns):
         columns.append(("geotech", 0.65))
@@ -309,6 +363,104 @@ def _strip_columns(c: _Context, hole: str) -> list[tuple[str, float]]:
 
 def _hole_summary(c: _Context, hole: str) -> dict[str, Any]:
     return next((item for item in c.run.holes if str(item.get("hole_id")) == hole), {})
+
+
+# ---- tables ----------------------------------------------------------------------------------
+def _holes_table(c: _Context) -> pd.DataFrame:
+    """One row per hole: its collar, direction, length, the collar sheet's depth, its geology log,
+    its sampling intervals and its composites of each rock class."""
+
+    classified = c.run.table("pXRF_Rock_Classes")
+    collar_keys = ("easting", "northing", "elevation_m", "azimuth_deg", "dip_deg", "length_m")
+    rows = []
+    for hole, collar in c.collars.items():
+        record = _hole_summary(c, hole)
+        classes = hole_rows(classified, hole).rock_class if len(classified) else pd.Series()
+        counts = classes.value_counts()
+        rows.append(
+            {
+                "hole_id": hole,
+                **{key: finite_float(collar[key]) for key in collar_keys},
+                "collar_sheet_depth_m": finite_float(record.get("drilled_depth_in_collar_sheet_m")),
+                "geology_log": (record.get("geology_log") or {}).get("file", ""),
+                "sampling_intervals": int(record.get("sampling_intervals") or 0),
+                **{f"{name}_composites": int(counts.get(name, 0)) for name in c.classes},
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _instruments_table(c: _Context) -> pd.DataFrame:
+    """One row per hole and core pXRF instrument: its readings, the depths they span and the core
+    they stand for."""
+
+    rows = [
+        {
+            "hole_id": str(item.get("hole_id")),
+            "instrument": name,
+            "readings": value.get("readings"),
+            "from_m": finite_float(value.get("from_m")),
+            "to_m": finite_float(value.get("to_m")),
+            "metres_read": finite_float(value.get("metres_read")),
+        }
+        for item in c.run.holes
+        for name, value in (item.get("pxrf") or {}).items()
+    ]
+    columns = ["hole_id", "instrument", "readings", "from_m", "to_m", "metres_read"]
+    return pd.DataFrame(rows, columns=columns)
+
+
+def _conversions_table(c: _Context) -> pd.DataFrame:
+    """Every instrument and element the run related to the reference scale, converted or not,
+    with the pairs and factor it was judged on; a blank hole is a relation over every hole."""
+
+    relation = c.run.table("pXRF_Instrument_Relation")
+    if relation.empty:
+        return relation
+    relation = relation.assign(
+        hole_id=relation.hole_id.astype("string").fillna("").str.strip(),
+        converted=relation.converted.astype(str).isin(["True", "1", "true"]),
+    )
+    kept = ("instrument", "reference", "element", "hole_id", "pairs", "factor")
+    kept += ("rank_correlation", "scatter_factor", "converted", "reason")
+    return relation[[column for column in kept if column in relation]]
+
+
+def _rock_class_test_table(c: _Context) -> pd.DataFrame:
+    """Each logged hole's composites by their logged class and the class they were called, with
+    the share named as logged."""
+
+    tested = c.run.table("pXRF_Rock_Class_Test")
+    rows = []
+    if len(tested):
+        for (hole, logged), block in tested.groupby(["hole_id", "logged_class"], sort=True):
+            calls = block.set_index("rock_class").composites
+            total = int(calls.sum())
+            rows.append(
+                {
+                    "hole_id": str(hole),
+                    "logged_class": str(logged),
+                    **{f"called_{name}": int(calls.get(name, 0)) for name in c.classes},
+                    "named_as_logged": int(calls.get(logged, 0)) / total if total else math.nan,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _tables(c: _Context) -> list[package_outputs.Table]:
+    tables = [
+        package_outputs.Table("holes", _holes_table(c)),
+        package_outputs.Table("core_pxrf_instruments", _instruments_table(c)),
+        package_outputs.Table("core_pxrf_conversions", _conversions_table(c)),
+    ]
+    if c.run.rock_classes:
+        tables += [
+            package_outputs.Table("rock_class_test", _rock_class_test_table(c)),
+            package_outputs.Table(
+                "rock_class_untrained_codes", c.run.table("pXRF_Rock_Class_Untrained_Codes")
+            ),
+        ]
+    return tables
 
 
 # ---- summary ---------------------------------------------------------------------------------
@@ -330,31 +482,30 @@ def _summary_sheet(c: _Context):
             "Rock class (composites)",
         )
     ]
-    classified = c.run.table("pXRF_Rock_Classes")
-    for hole, collar in c.collars.items():
-        record = _hole_summary(c, hole)
-        log = (record.get("geology_log") or {}).get("file", "")
+    instruments = _instruments_table(c)
+    for row in _holes_table(c).to_dict("records"):
+        hole = row["hole_id"]
         pxrf = "; ".join(
-            f"{name} {_metres(value.get('metres_read'))}"
-            for name, value in (record.get("pxrf") or {}).items()
+            f"{item['instrument']} {_metres(item['metres_read'])}"
+            for item in instruments[instruments.hole_id == hole].to_dict("records")
         )
-        counts = _rows(classified, hole).rock_class.value_counts() if len(classified) else None
+        counts = [row[f"{name}_composites"] for name in c.classes]
         rock = (
-            ", ".join(f"{name} {int(counts.get(name, 0))}" for name in c.classes)
-            if counts is not None and len(counts)
+            ", ".join(f"{n} {k}" for n, k in zip(c.classes, counts, strict=True))
+            if any(counts)
             else ""
         )
         rows.append(
             (
                 hole,
-                f"{finite_float(collar['easting']):.1f}",
-                f"{finite_float(collar['northing']):.1f}",
-                f"{finite_float(collar['elevation_m']):.1f}",
-                f"{finite_float(collar['azimuth_deg']):g} / {finite_float(collar['dip_deg']):g}",
-                _metres(collar["length_m"]),
-                _metres(record.get("drilled_depth_in_collar_sheet_m")),
-                log,
-                str(record.get("sampling_intervals") or ""),
+                f"{row['easting']:.1f}",
+                f"{row['northing']:.1f}",
+                f"{row['elevation_m']:.1f}",
+                f"{row['azimuth_deg']:g} / {row['dip_deg']:g}",
+                _metres(row["length_m"]),
+                _metres(row["collar_sheet_depth_m"]),
+                row["geology_log"],
+                str(row["sampling_intervals"] or ""),
                 pxrf,
                 rock,
             )
@@ -406,7 +557,7 @@ def _plan_sheet(c: _Context):
     for hole, collar in c.collars.items():
         start = (float(collar["easting"]), float(collar["northing"]), float(collar["elevation_m"]))
         azimuth, dip = float(collar["azimuth_deg"]), float(collar["dip_deg"])
-        for row in _rows(classified, hole).to_dict("records"):
+        for row in hole_rows(classified, hole).to_dict("records"):
             ends = trace_points(
                 start, azimuth, dip, [row["from_m"], min(row["to_m"], collar["length_m"])]
             )
@@ -492,11 +643,11 @@ def _strip_sheet(c: _Context, hole: str):
         f"{float(collar['elevation_m']):.1f} m" + (f" | geology log: {log}" if log else ""),
         fontsize=7.5, va="top", color="#333333",
     )  # fmt: skip
-    geology = _rows(c.run.table("Geology_Intervals"), hole)
-    classified = _rows(c.run.table("pXRF_Rock_Classes"), hole)
-    sampling = _rows(c.run.table("Sampling_Intervals"), hole)
-    geotech = _rows(c.run.table("Geotechnical_Intervals"), hole)
-    composites = _rows(c.composites, hole)
+    geology = hole_rows(c.run.table("Geology_Intervals"), hole)
+    classified = hole_rows(c.run.table("pXRF_Rock_Classes"), hole)
+    sampling = hole_rows(c.run.table("Sampling_Intervals"), hole)
+    geotech = hole_rows(c.run.table("Geotechnical_Intervals"), hole)
+    composites = hole_rows(c.composites, hole)
     columns = _strip_columns(c, hole)
     elements = [kind.split(":", 1)[1] for kind, _ in columns if kind.startswith("element:")]
     names = lithology_names(geology)
@@ -555,10 +706,6 @@ def _strip_sheet(c: _Context, hole: str):
     return figure
 
 
-#: The groups of logged features, in the order their columns are drawn.
-FEATURE_GROUPS = ("state", "alteration", "mineral")
-
-
 def _logged_sheet(c: _Context, hole: str):
     """A hole's logged lithology beside its alteration types, every intensity its log writes and
     its structure angles.
@@ -580,10 +727,10 @@ def _logged_sheet(c: _Context, hole: str):
         figure, c.spec.project, f"Drill hole {hole}: logged alteration, minerals and structures"
     )
     figure.text(0.04, 0.875, f"Geology log: {log}", fontsize=7.5, va="top", color="#333333")
-    geology = _rows(c.run.table("Geology_Intervals"), hole)
-    features = _rows(c.run.table("Log_Features"), hole)
-    structures = _rows(c.run.table("Log_Structures"), hole)
-    assemblages = _rows(c.run.table("Log_Assemblages"), hole)
+    geology = hole_rows(c.run.table("Geology_Intervals"), hole)
+    features = hole_rows(c.run.table("Log_Features"), hole)
+    structures = hole_rows(c.run.table("Log_Structures"), hole)
+    assemblages = hole_rows(c.run.table("Log_Assemblages"), hole)
     declared = list(((c.run.summary.get("log_features") or {}).get("assemblages")) or [])
     if features.empty:
         declared = []
@@ -624,16 +771,12 @@ def _logged_sheet(c: _Context, hole: str):
         hues = color_ramps.categorical_colours(len(declared))
         for column, (rule, hue) in enumerate(zip(declared, hues, strict=True)):
             rows = assemblages[assemblages.assemblage == rule["name"]]
-            if "status" in rows:
-                statuses = rows.status
-            else:
-                # A database run written before assemblages had a status says present or not,
-                # and leaves out a hole whose log does not write the minerals that decide it.
-                present = rows.get("present", pd.Series(dtype=object)).astype(str).str.casefold()
-                statuses = present.map({"true": "present"}).fillna("absent")
-                if rows.empty:
-                    axes.fill_between([column, column + 1], 0.0, length, facecolor="none",
-                                      edgecolor="#bbbbbb", hatch="////", lw=0)  # fmt: skip
+            if rows.empty and "status" not in rows:
+                # A database run written before assemblages had a status leaves out a hole whose
+                # log does not write the minerals that decide it.
+                axes.fill_between([column, column + 1], 0.0, length, facecolor="none",
+                                  edgecolor="#bbbbbb", hatch="////", lw=0)  # fmt: skip
+            statuses = assemblage_status(rows)
             for start, end, status in zip(rows.from_m, rows.to_m, statuses, strict=True):
                 if status == "present":
                     axes.fill_between([column, column + 1], start, end, color=hue, lw=0)
@@ -694,37 +837,11 @@ def _logged_sheet(c: _Context, hole: str):
     return figure
 
 
-def level_colours(top: int) -> dict[int, str]:
-    """A colour per level of a logged scale: the lowest (none logged) pale grey, the others from
-    light to dark on the shared magnitude ramp."""
-
-    from matplotlib.colors import to_hex
-
-    colours = {0: "#eeeeee"}
-    if top >= 1:
-        ramp = color_ramps.sample_colours("magnitude", max(top, 2))[::-1]
-        colours |= {level: to_hex(ramp[level - 1]) for level in range(1, top + 1)}
-    return colours
-
-
-def _lithology_labels(geology: pd.DataFrame) -> pd.Series:
-    labels = geology.get("label", geology.get("text", pd.Series("", index=geology.index)))
-    return labels.astype("string").fillna("").str.strip()
-
-
-def lithology_names(geology: pd.DataFrame) -> list[str]:
-    if geology.empty:
-        return []
-    return list(dict.fromkeys(label or "unrecorded" for label in _lithology_labels(geology)))
-
-
 def lithology_column(axes, geology: pd.DataFrame, names: list[str], length: float) -> list:
     from matplotlib.patches import Patch
 
-    labels = _lithology_labels(geology)
-    palette = color_ramps.categorical_colours(20)
-    light_first = [*palette[1::2], *palette[0::2]]
-    colours = {name: light_first[i % len(light_first)] for i, name in enumerate(names)}
+    labels = lithology_labels(geology)
+    colours = lithology_colours(names)
     for (start, end), label in zip(
         geology[["from_m", "to_m"]].to_numpy(float), labels, strict=True
     ):
@@ -811,24 +928,22 @@ def _pxrf_sheet(c: _Context):
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, c.spec.project, "Core pXRF: the instruments and one scale")
     rows: list[tuple[str, ...]] = [("Hole", "Instrument", "Readings", "From-to (m)", "Metres read")]
-    for item in c.run.holes:
-        for name, value in (item.get("pxrf") or {}).items():
-            rows.append(
-                (
-                    str(item.get("hole_id")),
-                    name,
-                    str(value.get("readings", "")),
-                    f"{_metres(value.get('from_m'))}-{_metres(value.get('to_m'))}",
-                    _metres(value.get("metres_read")),
-                )
+    for item in _instruments_table(c).to_dict("records"):
+        readings = finite_float(item["readings"])
+        rows.append(
+            (
+                item["hole_id"],
+                item["instrument"],
+                str(int(readings)) if math.isfinite(readings) else "",
+                f"{_metres(item['from_m'])}-{_metres(item['to_m'])}",
+                _metres(item["metres_read"]),
             )
+        )
     map_sheets.table(figure, rows, x=0.04, y=0.86, widths=(0.07, 0.09, 0.05, 0.08, 0.06), size=6.4)
-    relation = c.run.table("pXRF_Instrument_Relation")
+    relation = _conversions_table(c)
     if relation.empty or c.run.reference is None:
         return figure
-    hole_ids = relation.hole_id.astype("string").fillna("").str.strip()
-    relation = relation.assign(hole_id=hole_ids)
-    converted = relation[relation.converted.astype(str).isin(["True", "1", "true"])]
+    converted = relation[relation.converted]
     table = [("Instrument", "Element", "Holes", "Pairs", "Factor")]
     for row in converted.sort_values(["instrument", "element", "hole_id"]).to_dict("records"):
         table.append(
@@ -847,7 +962,7 @@ def _pxrf_sheet(c: _Context):
     )
     unconverted = []
     for instrument, block in relation.groupby("instrument"):
-        done = set(block[block.converted.astype(str).isin(["True", "1", "true"])].element)
+        done = set(block[block.converted].element)
         refused = sorted(set(block.element) - done)
         if refused:
             unconverted.append(f"{instrument} keeps its own scale for {', '.join(refused)}.")
@@ -882,22 +997,19 @@ def _rock_class_sheet(c: _Context):
         + f" over {test.get('composites', 0)} composites.",
     ]
     map_sheets.wrapped(figure, lines, x=0.04, y=0.875, width=120, bottom=0.7, size=7.2)
-    tested = c.run.table("pXRF_Rock_Class_Test")
     rows = [
         ("Logged hole", "Logged as", *[f"called {name}" for name in classes], "Named as logged")
     ]
-    if len(tested):
-        for (hole, logged), block in tested.groupby(["hole_id", "logged_class"], sort=True):
-            calls = block.set_index("rock_class").composites
-            total = int(calls.sum())
-            rows.append(
-                (
-                    str(hole),
-                    str(logged),
-                    *[str(int(calls.get(name, 0))) for name in classes],
-                    f"{int(calls.get(logged, 0)) / total:.0%}" if total else "",
-                )
+    for row in _rock_class_test_table(c).to_dict("records"):
+        share = finite_float(row["named_as_logged"])
+        rows.append(
+            (
+                row["hole_id"],
+                row["logged_class"],
+                *[str(row[f"called_{name}"]) for name in classes],
+                f"{share:.0%}" if math.isfinite(share) else "",
             )
+        )
     figure.text(0.04, 0.69, "Logged holes", fontsize=8, weight="bold", va="top")
     bottom = map_sheets.table(
         figure, rows, x=0.04, y=0.66, widths=(0.08, 0.07, *[0.08] * len(classes), 0.07), size=6.4
@@ -922,18 +1034,19 @@ def _rock_class_sheet(c: _Context):
     classified = c.run.table("pXRF_Rock_Classes")
     rows = [("Hole", "Composites", *classes)]
     stretches = []
-    for hole in c.collars:
-        block = _rows(classified, hole).sort_values("from_m")
-        if block.empty:
+    for row in _holes_table(c).to_dict("records"):
+        hole = row["hole_id"]
+        counts = [row[f"{name}_composites"] for name in classes]
+        if not any(counts):
             continue
-        counts = block.rock_class.value_counts()
-        common = str(counts.idxmax())
+        block = hole_rows(classified, hole).sort_values("from_m")
+        common = classes[counts.index(max(counts))]
         stretches += [
             f"{hole}, {name} (m): {_stretches(block[block.rock_class == name])}"
-            for name in classes
-            if name != common and (block.rock_class == name).any()
+            for name, count in zip(classes, counts, strict=True)
+            if name != common and count
         ]
-        rows.append((hole, str(len(block)), *[str(int(counts.get(n, 0))) for n in classes]))
+        rows.append((hole, str(sum(counts)), *[str(count) for count in counts]))
     figure.text(0.5, 0.69, "Every hole read on the reference scale", fontsize=8, weight="bold",
                 va="top")  # fmt: skip
     bottom = map_sheets.table(
