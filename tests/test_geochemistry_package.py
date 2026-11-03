@@ -497,6 +497,20 @@ def test_a_zonation_run_is_drawn_as_a_section_of_the_package(tmp_path):
     assert groups == ["Area", "Zonation"]
 
 
+def test_a_population_without_an_index_draws_no_index_and_steers_none(tmp_path):
+    from mining_pipeline.products import geochemistry_zonation as section
+    from tests.helpers.zonation import zonation_run, zonation_spec
+
+    one = zonation_spec()["quantities"][:1]
+    run = section.read_zonation_run(zonation_run(tmp_path, quantities=one))
+    # The run lists its one signed quantity as the index's, but one is too few for an index.
+    assert run.populations[0].index_quantities == ("Cu_Zn",) and run.indexed() == []
+    assert section._surface_rows(run).in_index.tolist() == [False]
+    assert section._high_rows(run).empty
+    names = [sheet.name for sheet in section.zonation_sheets(run, None, project="Test")]  # ty: ignore[invalid-argument-type]
+    assert names == ["Zonation_Summary", "Zonation_soil_Cu_Zn"]
+
+
 def test_without_a_zonation_run_the_package_draws_no_zonation(tmp_path):
     from mining_pipeline.engine.workflows.geochemistry_package import execute
 

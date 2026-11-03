@@ -335,11 +335,13 @@ def _surface_notes(population: PopulationZonation, surface: Surface, counts: dic
     variogram = facts.get("variogram", {})
     check = facts.get("cross_validation", {})
     settings = population.settings
-    notes = [
-        f"{quantity.label} of {population.label}: {counts['measured']} samples measured, "
-        f"{counts['lower']} bounded below and {counts['upper']} bounded above (hollow triangles "
-        "pointing the way the true value lies).",
-    ]
+    measured = f"{quantity.label} of {population.label}: {counts['measured']} samples measured"
+    if counts["lower"] or counts["upper"]:
+        measured += (
+            f", {counts['lower']} bounded below and {counts['upper']} bounded above (hollow "
+            "triangles pointing the way the true value lies)"
+        )
+    notes = [measured + "."]
     if surface.method == "normal_score":
         notes.append(
             f"Normal-score simple kriging on a {variogram.get('model', 'spherical')} variogram "
@@ -520,8 +522,12 @@ def _affinity_notes(affinity: dict) -> list[str]:
         f"{_ratio_label(name)} {record['side']} {record['level']:g} for {record['points_to']}"
         for name, record in affinity["as_read"]["ratios"].items()
     )
-    screened = ", ".join(f"{k} {v}" for k, v in affinity["intervals_by_class"].items())
-    others = ", ".join(f"{k} {v}" for k, v in affinity.get("core_pxrf_not_screened", {}).items())
+
+    def counts(classes: dict) -> str:
+        return ", ".join(f"{str(k).replace('_', ' ')} {v:,}" for k, v in classes.items())
+
+    screened = counts(affinity["intervals_by_class"])
+    others = counts(affinity.get("core_pxrf_not_screened", {}))
     return [
         f"As read: {affinity['as_read']['verdict']}.",
         f"After the one-point reference-material correction: {affinity['corrected']['verdict']}.",
@@ -584,19 +590,19 @@ def _summary_sheet(run: ZonationRun, project: str):
             widths=(0.2, 0.07, 0.06, 0.06, 0.06, 0.06, 0.1, *([0.09] * len(names))), size=7.0,
         )  # fmt: skip
     drill = run.summary.get("drill") or {}
+    intervals = ", ".join(
+        f"{count:,} intervals of {label}"
+        for label, count in (drill.get("intervals_by_source") or {}).items()
+    )
     notes = [
-        f"Hypothesis read: {run.summary.get('hypothesis')}" if run.summary.get("hypothesis") else "",
-        f"Drill holes: {drill.get('holes', 0)}, with "
-        + ", ".join(f"{count:,} intervals of {label}" for label, count in (drill.get("intervals_by_source") or {}).items())
-        + ".",
-        "Skill is the share of a withheld sample's score variance the kriging explains; a "
-        "quantity steers the proximity index where it is signed and its skill reaches the run's "
-        "declared minimum.",
-    ]  # fmt: skip
-    map_sheets.wrapped(
-        figure, [note for note in notes if note], x=0.04, y=bottom - 0.03, width=210, bottom=0.06,
-        size=7.0,
-    )  # fmt: skip
+        f"Drill holes: {drill.get('holes', 0)}, with {intervals}.",
+        "Skill is the share of a withheld sample's score variance the kriging explains. A "
+        "population's proximity index averages its signed quantities whose skill reaches the "
+        "run's declared minimum, where it has enough of them.",
+        "Intrusion affinity counts each screened hole's intervals by class as read, and its Cu-Mo "
+        "intervals after the one-point reference-material correction.",
+    ]
+    map_sheets.wrapped(figure, notes, x=0.04, y=bottom - 0.03, width=210, bottom=0.06, size=7.0)
     return figure
 
 
@@ -610,6 +616,11 @@ def _number(value, digits: int) -> str:
 
 # ---- tables, layers and grids ----------------------------------------------------------------
 def _surface_rows(run: ZonationRun) -> pd.DataFrame:
+    """Every mapped surface with its variogram and skill. ``in_index`` is true for a quantity
+    that steers a mapped index: a population with too few qualifying quantities lists its
+    one contributor but has no index."""
+
+    indexed = {population.id for population in run.indexed()}
     rows = []
     for population, surface in run.mapped:
         facts = surface.summary
@@ -626,7 +637,8 @@ def _surface_rows(run: ZonationRun) -> pd.DataFrame:
                 "nugget_share": facts.get("variogram", {}).get("nugget_share"),
                 "range_m": facts.get("variogram", {}).get("range_m"),
                 "skill": facts.get("cross_validation", {}).get("skill"),
-                "in_index": surface.quantity.name in population.index_quantities,
+                "in_index": population.id in indexed
+                and surface.quantity.name in population.index_quantities,
                 "informed_cells": facts.get("informed_cells"),
                 "reach_m": population.settings.reach_m,
             }

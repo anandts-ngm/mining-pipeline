@@ -550,6 +550,39 @@ def hole_medians(
     return HoleMedians(shown, table, frame, outside, scales)
 
 
+#: Where a hole's name may stand beside its collar, in points, tried in this order.
+LABEL_OFFSETS = ((3, 3), (3, -8), (-3, 3), (-3, -8), (3, 10), (-3, -15))
+
+
+def _hole_labels(axes, names: Sequence[str], xs, ys) -> None:
+    """Each name beside its collar, at the first offset that keeps it clear of the names
+    already placed; collars a few metres apart would otherwise print their names over each
+    other. A name with no clear offset keeps the first."""
+
+    axes.apply_aspect()
+    renderer = axes.figure.canvas.get_renderer()
+    placed: list[Any] = []
+    for name, east, north in zip(names, xs, ys, strict=True):
+        chosen = None
+        for dx, dy in LABEL_OFFSETS:
+            text = axes.annotate(
+                name, (east, north), xytext=(dx, dy), textcoords="offset points", fontsize=5,
+                ha="left" if dx > 0 else "right", zorder=7,
+            )  # fmt: skip
+            box = text.get_window_extent(renderer)
+            if not any(box.overlaps(other) for other in placed):
+                chosen = box
+                break
+            text.remove()
+        if chosen is None:
+            text = axes.annotate(
+                name, (east, north), xytext=LABEL_OFFSETS[0], textcoords="offset points",
+                fontsize=5, zorder=7,
+            )  # fmt: skip
+            chosen = text.get_window_extent(renderer)
+        placed.append(chosen)
+
+
 def hole_median_figure(
     layout: Layout,
     *,
@@ -601,12 +634,8 @@ def hole_median_figure(
                     c=colours[laboratory[known] == kind][:, :3] / 255.0,
                     edgecolors="black", linewidths=0.5, zorder=6,
                 )  # fmt: skip
-        for hole, east, north, value in zip(table.hole_id, x, y, values, strict=True):
-            if np.isfinite(value):
-                axes.annotate(
-                    str(hole).replace("DH-3694-", ""), (east, north), xytext=(3, 3),
-                    textcoords="offset points", fontsize=5, zorder=7,
-                )  # fmt: skip
+        known_holes = table.hole_id[known].astype(str).str.replace("DH-3694-", "", regex=False)
+        _hole_labels(axes, known_holes.tolist(), x[known].to_numpy(), y[known].to_numpy())
         axes.set_title(quantity.label, fontsize=8.5, loc="left")
         map_sheets.ramp_bar(
             figure, scale, (rect[0] + 0.01, rect[1] - 0.035, rect[2] - 0.02, 0.012), title="",

@@ -98,9 +98,9 @@ def zonation_spec() -> dict[str, Any]:
     }  # fmt: skip
 
 
-def zonation_run(root: Path) -> Path:
+def zonation_run(root: Path, **changes: Any) -> Path:
     """A finished zonation run of the soil campaign in ``root/zonation_run``, marked as the
-    operation's run."""
+    operation's run; ``changes`` replace keys of :func:`zonation_spec`."""
 
     from mining_pipeline.engine.workflows import geochemical_zonation
 
@@ -108,7 +108,7 @@ def zonation_run(root: Path) -> Path:
     inputs.mkdir(parents=True, exist_ok=True)
     soil_campaign(inputs)
     spec = inputs / "zonation.json"
-    spec.write_text(json.dumps(zonation_spec()), encoding="utf-8")
+    spec.write_text(json.dumps(zonation_spec() | changes), encoding="utf-8")
     folder = root / "zonation_run"
     geochemical_zonation.execute(
         spec, folder, data_prefix="T", project_name="Test", run_id="zonation_run"
