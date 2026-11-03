@@ -33,10 +33,9 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
 
 
 def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):
-    from mining_pipeline.core.datasets.paths import beside
+    from mining_pipeline.engine.workflows.package_layers import source_paths
 
-    terrain = beside(spec["terrain"], base) if spec.get("terrain") else None
-    return [terrain] if terrain is not None and terrain.exists() else []
+    return source_paths(spec, base)
 
 
 OPERATION = ScientificOperation(
@@ -58,6 +57,8 @@ OPERATION = ScientificOperation(
             "minimum_pairs",
             "comparisons",
             "basis",
+            "archive_root",
+            "provenance",
         }
     ),
     native_sources=_sources,
@@ -65,5 +66,10 @@ OPERATION = ScientificOperation(
         "Model_Check_Summary.json",
         "Model_Check_Intersections.csv",
         "package/*_Model_Check.pdf",
+        "package/*_Model_Check_Facts.json",
+        "package/*_Model_Check.gpkg",
+        "package/*_Model_Check.qgz",
+        "package/*_Model_Check_Sources.csv",
+        "package/*_Model_Check_Index.json",
     ),
 )

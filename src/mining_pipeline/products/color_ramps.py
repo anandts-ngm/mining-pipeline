@@ -187,6 +187,7 @@ _QUANTITIES_BY_PALETTE: dict[str, tuple[str, ...]] = {
         "mvi_amplitude",
         "mvi_amplitude_percentile",
         "magnetization_amplitude",
+        "magnetization_amplitude_si",
         "magnetisation_amplitude",
         # The magnitude of the magnetisation across the inducing field.
         "mvi_perpendicular",

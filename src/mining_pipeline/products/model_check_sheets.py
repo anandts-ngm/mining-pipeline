@@ -1,9 +1,19 @@
-"""The sheets of a ``drilling.model-check`` run: a summary of every hole and comparison, and one
-strip sheet per hole with each model's values beside the log and the core pXRF that test them."""
+"""The package of a ``drilling.model-check`` run: a summary of every hole and comparison, one strip
+sheet per hole with each model's values beside the log and the core pXRF that test them, and the
+Methods and Sources sheets every package closes with.
+
+Beside the sheets lie the package's standard outputs (``products.package_outputs``): a GeoPackage
+of the hole traces cut into intersections and logged zones by verdict (3-D lines from and to their
+depths), every sample as a 3-D point with each model's value, DOI index and threshold, and the
+collars and traces; the run's tables; a QGIS project grouping them by comparison and model, each
+model's samples coloured on its quantity's colour standard; the sources list, the facts and the
+index.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -11,20 +21,31 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import finite_float
-from mining_pipeline.products import color_ramps, map_sheets, sheet_package
+from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_package
 from mining_pipeline.products.drill_database_package import (
     level_colours,
     lithology_column,
     lithology_names,
 )
+from mining_pipeline.strict_json import dump_json, finite_or_none
 
-__all__ = ["FOLDER", "VERDICT_COLOURS", "write_sheets"]
+__all__ = ["FOLDER", "VERDICT_COLOURS", "ZONE_COLOURS", "methods", "write_package"]
 
 FOLDER = "package"
 SUMMARY_ROWS = 24
 #: An intersection's shade on a hole's model panel, by what the log says of it.
 VERDICT_COLOURS = {"explained": "#1b9e77", "not_explained": "#d95f02", "not_logged": "#bdbdbd"}
+#: A logged zone's colour in the QGIS project, by what the model says of it: the intersections'
+#: green and orange for seen and missed, and the same qualitative family's violet for a zone the
+#: model reaches only beyond its depth of investigation.
+ZONE_COLOURS = {
+    "seen": "#1b9e77",
+    "beyond_doi": "#7570b3",
+    "missed": "#d95f02",
+    "outside_model": "#bdbdbd",
+}
 QUANTITY_LABELS = {
     "susceptibility_si": ("susceptibility", "SI"),
     "magnetization_amplitude_si": ("magnetisation amplitude", "SI"),
@@ -39,10 +60,12 @@ SOURCE_STYLES = {"magnetics 3-D": "-", "IP 2.5-D": "-", "IP 3-D": "--"}
 ELEMENT_COLOUR = "#7f2704"
 
 
-def write_sheets(
+def write_package(
     output: Path,
     *,
     project: str,
+    epsg: int,
+    terrain: Path | None,
     run_ids: Sequence[str],
     settings,
     collars: pd.DataFrame,
@@ -51,13 +74,23 @@ def write_sheets(
     composites: pd.DataFrame,
     log_top: int,
     tables: dict[str, pd.DataFrame],
+    facts: dict[str, Any],
+    provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
 ) -> dict[str, Any]:
-    """Draw the summary and the hole sheets into ``output/package`` (PNGs and one PDF)."""
+    """Draw the check into ``output/package`` with the package's standard outputs.
+
+    ``terrain`` is the raster the 2.5-D IP sections were hung from, where any were read;
+    ``facts`` the run's summary; ``provenance`` the package's lineage, its run records and source
+    files (``package_layers.package_lineage``). Returns ``facts`` with the package's pages, also
+    written beside it as the package's facts.
+    """
 
     folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     created = datetime.now(UTC).strftime("%Y-%m-%d")
     stem = sheet_package.safe_name(project, "Holes")
+    package_stem = f"{stem}_Model_Check"
+    title = f"{project}: the geophysical models against the drilled holes"
     rows = _summary_rows(tables)
     sheets = [
         sheet_package.Sheet(
@@ -81,19 +114,296 @@ def write_sheets(
                 ),
             )
         )
-    pdf = folder / f"{stem}_Model_Check.pdf"
+    lineage_runs, lineage_files = provenance
+    sheets += package_outputs.provenance_sheets(
+        project, statements=methods(settings, terrain), runs=lineage_runs, files=lineage_files,
+        epsg=epsg, terrain=None, sources_name=f"{package_stem}_Sources.csv",
+    )  # fmt: skip
+    pdf = folder / f"{package_stem}.pdf"
     pages = sheet_package.write_sheets(
         sheets,
         folder,
         pdf,
         file_name=sheet_package.numbered(stem),
-        title=f"{project}: the geophysical models against the drilled holes",
+        title=title,
         footer=lambda file: (
             f"{len(run_ids)} runs, listed on the summary | colour standard "
             f"{color_ramps.STYLE_VERSION} | generated {created} | {file}"
         ),
     )
-    return {"pdf": pdf.name, "pages": pages, "created": created}
+    facts = {
+        **facts,
+        "pdf": pdf.name,
+        "pdf_pages": len(pages),
+        "pages": pages,
+        "colour_standard": color_ramps.STYLE_VERSION,
+        "created": created,
+    }
+    atomic_bytes(
+        folder / f"{package_stem}_Facts.json", dump_json(finite_or_none(facts)).encode("utf-8")
+    )
+    layers, views = _layers(settings, collars, tables, epsg)
+    package_outputs.write_outputs(
+        folder, package_stem, title=title, epsg=epsg, layers=layers, views=views,
+        tables=[package_outputs.Table(name, tables[name]) for name in TABLES],
+        files=lineage_files,
+    )  # fmt: skip
+    package_outputs.write_index(folder, package_stem, project=project, package="model check")
+    return facts
+
+
+#: The run's tables the package carries, as its ``tables/<name>.csv``.
+TABLES = ("skill", "comparisons", "intersections", "logged_zones", "samples")
+
+
+def methods(settings, terrain: Path | None = None) -> tuple[str, ...]:
+    """What the check does, for its Methods sheet: what is sampled, how each model is read and
+    judged, the verdicts, the rank agreements and the AUC. ``terrain`` is the raster the 2.5-D IP
+    sections were hung from, where any were read."""
+
+    hung = f", hung from {Path(terrain).name}" if terrain is not None else ""
+    compared = []
+    for comparison in settings.comparisons:
+        label, unit = QUANTITY_LABELS[comparison.quantity]
+        line = f"{comparison.name}, {label} ({unit})"
+        if comparison.features:
+            line += (
+                f" against logged {', '.join(comparison.features)} at level {comparison.level} "
+                "or above"
+            )
+        if comparison.elements:
+            line += f", with core pXRF {', '.join(comparison.elements)}"
+        if comparison.threshold is not None:
+            line += f", judged at {comparison.threshold:g} {unit}"
+        compared.append(line)
+    return (
+        f"Sampling: each hole is sampled at the centre of every {settings.step_m:g} m along the "
+        "straight line from its collar at its azimuth and dip, at the collar position and "
+        "elevation the drillhole database records. No hole entered the inversions read, so the "
+        "holes test the models.",
+        "Models: each magnetic model is read cell by cell, and where several reach a sample the "
+        "one with the smallest cell gives it. A 2.5-D IP section gives the samples within "
+        f"{settings.ip_lateral_support_m:g} m of its line{hung}; a 3-D IP model is read cell by "
+        "cell. An IP cell its inversion held at a bound carries no value.",
+        "Depth of investigation (DOI): a value is inside it where its index is at most "
+        f"{settings.magnetic_doi_threshold:g} for a magnetic model (its sensitivity index) and "
+        f"{settings.ip_doi_threshold:g} for an IP model (its chargeability or DC index). The "
+        "values inside the DOI are judged against the log.",
+        "Thresholds: each model is judged at its own threshold, an IP model at the chargeable "
+        "threshold its run records and a magnetic model at the 90th percentile of its cells "
+        "inside its DOI, unless the comparison declares one. Comparisons: "
+        + "; ".join(compared)
+        + ".",
+        "Intersections: a run of samples inside the DOI where the model reaches its threshold is "
+        "explained where a comparison mineral the hole's log writes reaches the declared level, "
+        "not explained where the log writes every comparison mineral and none reaches it, and "
+        "not logged where the log does not write them.",
+        "Logged zones: a run where a comparison mineral reaches its level is seen where the model "
+        "reaches its threshold there inside its DOI, beyond DOI where it reaches it only outside "
+        "its DOI or has no sample inside, missed where it stays below it, and outside the models "
+        "where no model reaches the zone.",
+        "Rank agreement: the Spearman correlation inside the DOI of the model with the logged "
+        "level and with each element's reference-scale core pXRF composite, from at least "
+        f"{settings.minimum_pairs} pairs.",
+        "AUC: how often, inside the DOI, the model is higher where the log explains it than where "
+        "the log rules it out, ties counting half; 0.5 is no ordering and 1 a perfect one, and it "
+        "needs no threshold. A sample is set only against samples of its own model (one magnetic "
+        "block, one IP line), as each inversion has its own scale. Every hole together sets the "
+        "samples of all holes against each other within one model; within holes sets a sample "
+        "only against samples of its own hole, which asks whether the model finds the logged "
+        "depths.",
+        f"Basis: {settings.basis}",
+        "GeoPackage: the hole traces cut into intersections and logged zones by verdict, as 3-D "
+        "lines from and to their depths; every sample as a 3-D point with each model's value, DOI "
+        "index and threshold; the collars and traces. The QGIS project groups them by comparison "
+        "and model, each model's samples on its quantity's colour standard.",
+    )
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^0-9a-z]+", "_", str(text).casefold()).strip("_")
+
+
+def _model_key(quantity: str, source: str) -> str:
+    """A model's column in the sample layer, named by its quantity and source."""
+
+    return _slug(f"{quantity} {source}")
+
+
+def _rgba(colour: str) -> str:
+    red, green, blue = (round(value * 255) for value in color_ramps.hex_to_rgb(colour))
+    return f"{red},{green},{blue},255"
+
+
+def _trace(collar: Mapping[Any, Any], depths) -> np.ndarray:
+    from mining_pipeline.core.drilling.hole_database import trace_points
+
+    return trace_points(
+        (float(collar["easting"]), float(collar["northing"]), float(collar["elevation_m"])),
+        float(collar["azimuth_deg"]),
+        float(collar["dip_deg"]),
+        depths,
+    )
+
+
+def _frame(frame: pd.DataFrame, geometry, epsg: int):
+    import geopandas as gpd
+
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        frame.reset_index(drop=True), geometry=list(geometry), crs=f"EPSG:{epsg}"
+    )
+
+
+def _intervals(frame: pd.DataFrame, collars: pd.DataFrame, epsg: int):
+    """``frame``'s intervals as 3-D lines along their holes' straight traces."""
+
+    from shapely.geometry import LineString
+
+    by_hole = {str(row["hole_id"]): row for row in collars.to_dict("records")}
+    return _frame(
+        frame,
+        (
+            LineString(_trace(by_hole[str(row["hole_id"])], [row["from_m"], row["to_m"]]))
+            for row in frame.to_dict("records")
+        ),
+        epsg,
+    )
+
+
+def _sample_points(samples: pd.DataFrame, epsg: int):
+    """One 3-D point per sample any model reaches, with each model's value, DOI index, whether
+    it lies inside the DOI, threshold and part, in columns named by ``_model_key``."""
+
+    from shapely.geometry import Point
+
+    keys = ["hole_id", "depth_m"]
+    wide = (
+        samples[[*keys, "easting", "northing", "elevation_m"]].drop_duplicates(keys).set_index(keys)
+    )
+    for (quantity, source), rows in samples.groupby(["quantity", "source"], sort=False):
+        key = _model_key(str(quantity), str(source))
+        rows = rows.set_index(keys)
+        wide[key] = rows.value.astype(float)
+        wide[f"{key}_doi_index"] = rows.doi_index.astype(float)
+        wide[f"{key}_inside_doi"] = rows.inside_doi.astype("boolean")
+        wide[f"{key}_threshold"] = rows.threshold.astype(float)
+        wide[f"{key}_part"] = rows.part.astype("string")
+    wide = wide.reset_index()
+    return _frame(
+        wide,
+        (Point(e, n, z) for e, n, z in wide[["easting", "northing", "elevation_m"]].to_numpy()),
+        epsg,
+    )
+
+
+def _layers(settings, collars: pd.DataFrame, tables: dict[str, pd.DataFrame], epsg: int):
+    """The GeoPackage tables and the project's views of them: per comparison and model source,
+    the samples on the quantity's colour standard, the intersections and the logged zones by
+    verdict; and the holes."""
+
+    from shapely.geometry import LineString, Point
+
+    from mining_pipeline.products.qgis_project import (
+        categorized_qml,
+        line_symbol,
+        point_symbol,
+        single_symbol_qml,
+    )
+
+    def by_verdict(colours: dict[str, str], width: float) -> str:
+        return categorized_qml(
+            "verdict",
+            [
+                (verdict, verdict.replace("_", " "), line_symbol(_rgba(colour), width))
+                for verdict, colour in colours.items()
+            ],
+            geometry_type=1,
+        )
+
+    samples = tables["samples"]
+    layers: list[package_outputs.Layer] = []
+    views: list[package_outputs.View] = []
+    first = True
+    for comparison in settings.comparisons:
+        label, unit = QUANTITY_LABELS[comparison.quantity]
+        mine = samples[samples.quantity == comparison.quantity] if len(samples) else samples
+        for source in dict.fromkeys(mine.source if len(mine) else ()):
+            group = f"{comparison.name}: {source}"
+            key = _model_key(comparison.quantity, str(source))
+            values = mine[mine.source == source].value.to_numpy(float)
+            scale = color_ramps.resolve_scale(
+                color_ramps.quantity_style(comparison.quantity, unit=unit), values
+            )
+            views.append(
+                package_outputs.View(
+                    table="samples",
+                    title=f"Samples: {label} ({unit})",
+                    group=group,
+                    style=package_outputs.scale_qml(key, scale, values),
+                    visible=first,
+                )
+            )
+            suffix = f"{_slug(comparison.name)}_{_slug(str(source))}"
+            for name, colours, width, title in (
+                ("intersections", VERDICT_COLOURS, 1.2, "Intersections by verdict"),
+                ("logged_zones", ZONE_COLOURS, 2.0, "Logged zones by verdict"),
+            ):
+                frame = tables[name]
+                if frame.empty:
+                    continue
+                frame = frame[(frame.comparison == comparison.name) & (frame.source == source)]
+                kept = [
+                    column
+                    for column in frame.columns
+                    if not column.endswith("_mean_ppm")
+                    or column.removesuffix("_mean_ppm") in comparison.elements
+                ]
+                layers.append(
+                    package_outputs.Layer(
+                        name=f"{name}_{suffix}",
+                        frame=_intervals(frame[kept], collars, epsg),
+                        title=title,
+                        group=group,
+                        style=by_verdict(colours, width),
+                        visible=first,
+                    )
+                )
+            first = False
+    if len(samples):
+        layers.append(
+            package_outputs.Layer(
+                name="samples",
+                frame=_sample_points(samples, epsg),
+                title="Samples",
+                group="Holes",
+                style=views[0].style if views else None,
+            )
+        )
+    holes = collars[
+        ["hole_id", "easting", "northing", "elevation_m", "azimuth_deg", "dip_deg", "length_m"]
+    ]
+    records = holes.to_dict("records")
+    layers.append(
+        package_outputs.Layer(
+            name="collars",
+            frame=_frame(holes, (Point(*_trace(r, [0.0])[0]) for r in records), epsg),
+            title="Collars",
+            group="Holes",
+            style=single_symbol_qml(point_symbol("40,40,40,255", 2.4), geometry_type=0),
+        )
+    )
+    layers.append(
+        package_outputs.Layer(
+            name="traces",
+            frame=_frame(
+                holes, (LineString(_trace(r, [0.0, float(r["length_m"])])) for r in records), epsg
+            ),
+            title="Traces",
+            group="Holes",
+            style=single_symbol_qml(line_symbol("90,90,90,255", 0.4), geometry_type=1),
+        )
+    )
+    return layers, views
 
 
 def _count(frame: pd.DataFrame, verdicts: Sequence[str]) -> str:

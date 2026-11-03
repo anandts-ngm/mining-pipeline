@@ -13,5 +13,9 @@
     {"name": "sulphides", "quantity": "chargeability_mv_v", "features": ["pyrite"], "level": 2, "elements": ["S", "Cu"]},
     {"name": "silica", "quantity": "resistivity_ohm_m", "features": ["silica"], "level": 2, "elements": ["Si"]}
   ],
-  "basis": "Magnetite carries nearly all of a rock's induced magnetisation and pyrite is the commonest chargeable sulphide, so they are the logged causes of susceptibility and chargeability; silica flooding raises resistivity. Level 2 (moderate) on the logs' 0-3 scale counts as present. Each model is judged at its own threshold: the IP models at the chargeable threshold their runs record, the magnetic models at the 90th percentile of their cells inside their depth of investigation."
+  "basis": "Magnetite carries nearly all of a rock's induced magnetisation and pyrite is the commonest chargeable sulphide, so they are the logged causes of susceptibility and chargeability; silica flooding raises resistivity. Level 2 (moderate) on the logs' 0-3 scale counts as present. Each model is judged at its own threshold: the IP models at the chargeable threshold their runs record, the magnetic models at the 90th percentile of their cells inside their depth of investigation.",
+  "archive_root": "C:/MINING_PIPELINE_INPUTS",
+  "provenance": [
+    {"folder": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/0. Data Governance & Control", "root": "C:/MINING_PIPELINE_INPUTS/nergui_undur"}
+  ]
 }

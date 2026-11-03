@@ -225,9 +225,11 @@ def test_magnetic_models_give_each_point_their_finest_cell_and_their_own_thresho
 def _database(folder: Path) -> Path:
     csv = folder / "csv"
     csv.mkdir(parents=True)
+    # H2 lies outside every model.
     pd.DataFrame(
-        {"hole_id": ["H1"], "easting": [5.0], "northing": [5.0], "elevation_m": [20.0],
-         "azimuth_deg": [0.0], "dip_deg": [90.0], "length_m": [20.0]}
+        {"hole_id": ["H1", "H2"], "easting": [5.0, 60.0], "northing": [5.0, 60.0],
+         "elevation_m": [20.0, 20.0], "azimuth_deg": [0.0, 0.0], "dip_deg": [90.0, 90.0],
+         "length_m": [20.0, 20.0]}
     ).to_csv(csv / "Collars.csv", index=False)  # fmt: skip
     pd.DataFrame(
         {"hole_id": "H1", "from_m": [0.0, 6.0], "to_m": [6.0, 20.0], "feature": "magnetite",
@@ -277,9 +279,10 @@ def test_the_operation_writes_its_tables_and_sheets(tmp_path):
         [6.0, 10.0, "not_explained"],
     ]
     summary = json.loads((out / "Model_Check_Summary.json").read_text(encoding="utf-8"))
-    assert summary["database_run"] == "database" and summary["holes"] == ["H1"]
+    assert summary["database_run"] == "database" and summary["holes"] == ["H1", "H2"]
     assert result["intersections"] == 2
     assert (out / "package" / "Test_Model_Check.pdf").stat().st_size > 0
+    _check_package(out / "package", spec)
     with pytest.raises(ValueError, match="at least one magnetics or IP run"):
         execute(spec, tmp_path / "none", database_run=database)
     # A database whose holes have neither log features nor core pXRF is still checked and drawn.
@@ -289,6 +292,99 @@ def test_the_operation_writes_its_tables_and_sheets(tmp_path):
     verdicts = pd.read_csv(tmp_path / "bare" / "Model_Check_Intersections.csv").verdict
     assert bare["intersections"] == 1 and verdicts.tolist() == ["not_logged"]
     assert (tmp_path / "bare" / "package" / "Test_Model_Check.pdf").stat().st_size > 0
+
+
+def _check_package(package: Path, spec: Path) -> None:
+    """The package's standard outputs beside its sheets, for the run of
+    ``test_the_operation_writes_its_tables_and_sheets``."""
+
+    import sqlite3
+
+    import geopandas as gpd
+
+    from mining_pipeline.products.qgis_project import read_qgz_layers
+
+    facts = json.loads((package / "Test_Model_Check_Facts.json").read_text(encoding="utf-8"))
+    summary = json.loads((package.parent / "Model_Check_Summary.json").read_text(encoding="utf-8"))
+    assert facts == summary
+    sheets = [page["sheet"] for page in facts["pages"]]
+    # The hole no model reaches has no sheet; the report closes with its Methods and Sources.
+    assert sheets == ["Summary", "Hole_H1", "Methods", "Sources"]
+    index = json.loads((package / "Test_Model_Check_Index.json").read_text(encoding="utf-8"))
+    roles = {item["file"]: item["role"] for item in index["outputs"]}
+    assert roles["Test_Model_Check.gpkg"] == "layers"
+    assert roles["Test_Model_Check.qgz"] == "project"
+    assert roles["Test_Model_Check_Sources.csv"] == "sources"
+    assert roles["Test_Model_Check_Facts.json"] == "facts"
+    assert roles["Test_Model_Check.pdf"] == "report"
+    assert {"tables/intersections.csv", "tables/logged_zones.csv", "tables/skill.csv"} <= set(roles)
+    sources = pd.read_csv(package / "Test_Model_Check_Sources.csv")
+    assert sources.path.str.endswith(spec.name).any()
+
+    gpkg = package / "Test_Model_Check.gpkg"
+    # Each intersection is its hole's trace from and to its depths, in 3-D, with its verdict.
+    cut = gpd.read_file(gpkg, layer="intersections_magnetite_magnetics_3_d")
+    assert np.allclose(
+        [line.coords for line in cut.geometry],
+        [[(5.0, 5.0, 20.0), (5.0, 5.0, 14.0)], [(5.0, 5.0, 14.0), (5.0, 5.0, 10.0)]],
+    )
+    assert cut.verdict.tolist() == ["explained", "not_explained"]
+    assert {"hole_id", "comparison", "source", "peak", "threshold", "Fe_mean_ppm"} <= set(cut)
+    zones = gpd.read_file(gpkg, layer="logged_zones_magnetite_magnetics_3_d")
+    assert zones[["from_m", "to_m", "verdict"]].values.tolist() == [[0.0, 6.0, "seen"]]
+    # One 3-D point per sample with each model's value, DOI index and threshold.
+    samples = gpd.read_file(gpkg, layer="samples")
+    model = "susceptibility_si_magnetics_3_d"
+    assert len(samples) == 10 and samples.geometry.has_z.all()
+    assert {model, f"{model}_doi_index", f"{model}_inside_doi", f"{model}_threshold"} <= set(
+        samples
+    )
+    assert np.allclose(samples.geometry.z, 20.0 - samples.depth_m)
+    assert gpd.read_file(gpkg, layer="collars").hole_id.tolist() == ["H1", "H2"]
+    # Each table carries its style; the samples are coloured on susceptibility's colour standard.
+    connection = sqlite3.connect(gpkg)
+    try:
+        styles = dict(connection.execute("SELECT f_table_name, styleQML FROM layer_styles"))
+    finally:
+        connection.close()
+    assert set(styles) == {
+        "samples",
+        "intersections_magnetite_magnetics_3_d",
+        "logged_zones_magnetite_magnetics_3_d",
+        "collars",
+        "traces",
+    }
+    assert 'type="graduatedSymbol"' in styles["samples"] and f'attr="{model}"' in styles["samples"]
+    assert 'attr="verdict"' in styles["intersections_magnetite_magnetics_3_d"]
+
+    # The project groups the layers by comparison and model, every path relative to it.
+    layers = read_qgz_layers(package / "Test_Model_Check.qgz")
+    assert {(layer["group"], layer["name"]) for layer in layers} == {
+        ("magnetite: magnetics 3-D", "Samples: susceptibility (SI)"),
+        ("magnetite: magnetics 3-D", "Intersections by verdict"),
+        ("magnetite: magnetics 3-D", "Logged zones by verdict"),
+        ("Holes", "Collars"),
+        ("Holes", "Traces"),
+    }
+    assert all(layer["datasource"].startswith(f"{gpkg.name}|layername=") for layer in layers)
+
+
+def test_the_methods_state_the_sampling_the_doi_levels_the_verdicts_and_the_auc():
+    from mining_pipeline.products.model_check_sheets import methods
+
+    text = " ".join(methods(_settings(), Path("ground.tif")))
+    assert "centre of every 2 m" in text
+    assert "at most 0.2 for a magnetic model" in text and "0.4 for an IP model" in text
+    assert "within 50 m of its line, hung from ground.tif" in text
+    assert (
+        "magnetite, susceptibility (SI) against logged magnetite at level 2 or above, with core "
+        "pXRF Fe" in text
+    )
+    assert "explained where" in text and "seen where" in text
+    assert "Every hole together" in text and "within holes" in text
+    assert f"Basis: {BASIS}" in text
+    # Without 2.5-D sections no terrain is named.
+    assert "hung from" not in " ".join(methods(_settings()))
 
 
 def test_a_3d_ip_model_is_judged_at_its_recorded_threshold_and_a_cell_at_a_bound_is_unknown(

@@ -1,7 +1,8 @@
 """``drilling.model-check``: the geophysical models along the drilled holes, against their logs.
 
-The workflow reads the runs and writes the tables and sheets; the sampling and the verdicts are
-``core.drilling.model_check``'s. Nothing of the models is recalculated.
+The workflow reads the runs and writes the tables and the package; the sampling and the verdicts
+are ``core.drilling.model_check``'s, the package ``products.model_check_sheets``'. Nothing of the
+models is recalculated.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.drilling.model_check import CheckSettings
+from mining_pipeline.products.sheet_package import ProvenanceRegister
 
 __all__ = ["CheckSpec", "execute"]
 
@@ -27,11 +29,15 @@ VOLUME_METADATA = "IP_3D_Inversion_Metadata_v01.json"
 
 class CheckSpec(CheckSettings):
     """The native specification: the project named on the sheets, its ``epsg``, the ``terrain``
-    the IP sections are hung from (the one the packages draw), and the check's settings."""
+    the IP sections are hung from (the one the packages draw), the check's settings, and the
+    ``archive_root`` and ``provenance`` registers the package's Sources are traced through
+    (``sheet_package.PresentationSpec``)."""
 
     project: str
     epsg: int
     terrain: str
+    archive_root: str | None = None
+    provenance: tuple[ProvenanceRegister, ...] = ()
 
 
 def execute(
@@ -51,14 +57,16 @@ def execute(
     from mining_pipeline.core.drilling import model_check
     from mining_pipeline.core.drilling.package_models import read_ip_line
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
+    from mining_pipeline.engine.workflows.package_layers import package_lineage, source_paths
     from mining_pipeline.products.drill_database_package import read_run
-    from mining_pipeline.products.model_check_sheets import write_sheets
+    from mining_pipeline.products.model_check_sheets import write_package
     from mining_pipeline.products.sheet_package import run_folder
     from mining_pipeline.strict_json import dump_json, finite_or_none
 
     spec_path = Path(spec_path).resolve()
+    base = spec_path.parent
     spec = CheckSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
-    terrain_path = beside(spec.terrain, spec_path.parent)
+    terrain_path = beside(spec.terrain, base)
     if not magnetics_runs and not ip_runs and ip_volume_run is None:
         raise ValueError("drilling.model-check needs at least one magnetics or IP run")
     database = read_run(Path(database_run))
@@ -150,23 +158,13 @@ def execute(
         tables[name].to_csv(output / file, index=False)
     run_ids = sorted({database.run_id, *(run_id for _, run_id in runs)} | ip_run_ids)
     levels = (database.summary.get("log_features") or {}).get("levels") or {}
-    sheets = write_sheets(
-        output,
-        project=spec.project,
-        run_ids=run_ids,
-        settings=spec,
-        collars=collars,
-        geology=database.table("Geology_Intervals"),
-        features=features,
-        composites=composites,
-        log_top=max((int(level) for level in levels), default=3),
-        tables=tables,
-    )
     summary = {
         "runs": run_ids,
         "database_run": database.run_id,
         "models": inputs,
-        "settings": spec.model_dump(mode="json", exclude={"project", "epsg", "terrain"}),
+        "settings": spec.model_dump(
+            mode="json", exclude={"project", "epsg", "terrain", "archive_root", "provenance"}
+        ),
         "terrain": str(terrain_path),
         "holes": [str(hole) for hole in collars.hole_id],
         "skill": [
@@ -177,21 +175,38 @@ def execute(
             name: _counts(tables[name], ("comparison", "source", "verdict"))
             for name in ("intersections", "logged_zones")
         },
-        "pdf": sheets["pdf"],
-        "pages": sheets["pages"],
     }
+    read = [Path(database_run), *map(Path, magnetics_runs), *map(Path, ip_runs)]
+    read += [Path(ip_volume_run)] if ip_volume_run is not None else []
+    own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
+    facts = write_package(
+        output,
+        project=spec.project,
+        epsg=spec.epsg,
+        terrain=terrain_path if inputs["ip_sections"] else None,
+        run_ids=run_ids,
+        settings=spec,
+        collars=collars,
+        geology=database.table("Geology_Intervals"),
+        features=features,
+        composites=composites,
+        log_top=max((int(level) for level in levels), default=3),
+        tables=tables,
+        facts=summary,
+        provenance=package_lineage(spec, base, read, own),
+    )
     (output / "Model_Check_Summary.json").write_text(
-        dump_json(finite_or_none(summary)), encoding="utf-8"
+        dump_json(finite_or_none(facts)), encoding="utf-8"
     )
     return {
         "holes": len(collars),
         "models": {key: len(value) for key, value in inputs.items()},
         "intersections": len(tables["intersections"]),
         "logged_zones": len(tables["logged_zones"]),
-        "package": sheets["pdf"],
-        "qualification": "The holes test models no hole entered; a value beyond a model's depth of "
-        "investigation is shown but not judged, and a mineral a log does not record is never read "
-        "as absent.",
+        "package": facts["pdf"],
+        "qualification": "The holes test models no hole entered: each model is judged inside its "
+        "own depth of investigation, at its own threshold, against the minerals each hole's log "
+        "records.",
     }
 
 

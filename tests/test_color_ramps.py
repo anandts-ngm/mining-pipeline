@@ -59,7 +59,16 @@ def test_reference_palette_endpoints_and_midpoints(ramp, expected):
             ),
             "BrBG",
         ),
-        (("susceptibility", "mvi_amplitude", "magnetization_amplitude"), "inferno"),
+        (
+            (
+                "susceptibility",
+                "susceptibility_si",
+                "mvi_amplitude",
+                "magnetization_amplitude",
+                "magnetization_amplitude_si",
+            ),
+            "inferno",
+        ),
         (("chargeability", "chargeability_mv_v"), "plasma"),
         (("resistivity", "conductivity", "rho_a_ohm_m", "normalized_chargeability"), "viridis"),
         (("concentration", "concentration_ppm", "element_ratio"), "YlOrRd"),
