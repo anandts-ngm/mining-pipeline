@@ -37,6 +37,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         trench_tables=operation.paths("trench_tables"),
         satellite_run=operation.path("satellite_run", optional=True),
         mineral_systems_run=operation.path("mineral_systems_run", optional=True),
+        zonation_run=operation.path("zonation_run", optional=True),
     )
 
 
@@ -81,6 +82,7 @@ OPERATION = ScientificOperation(
         "trench_tables",
         "satellite_run",
         "mineral_systems_run",
+        "zonation_run",
     ),
     run_folder_inputs=(
         "database_run",
@@ -92,6 +94,7 @@ OPERATION = ScientificOperation(
         "model_check_run",
         "satellite_run",
         "mineral_systems_run",
+        "zonation_run",
     ),
     native_spec=True,
     native_keys=frozenset(

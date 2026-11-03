@@ -593,6 +593,33 @@ def test_mineral_system_maps_are_draped_in_their_package_colours(tmp_path):
     assert overlays[0]["rings"][0]["label"] == "PORPHYRY-001"
 
 
+def test_a_zonation_run_lies_on_the_ground_in_its_package_colours(tmp_path):
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from mining_pipeline.products import color_ramps, zonation_sheets
+    from mining_pipeline.products.geochemistry_zonation import read_zonation_run
+    from mining_pipeline.products.scene_imagery import zonation_drapes
+    from tests.helpers.zonation import zonation_run
+
+    run = zonation_run(tmp_path / "zonation")
+    drapes = zonation_drapes(run, "zon-r1")
+    assert [drape["name"] for drape in drapes] == [
+        "Soil, Vanta: proximity index", "Soil, Vanta: Cu/Zn P50", "Soil, Vanta: Zn/Pb P50"
+    ]  # fmt: skip
+    assert {drape["group"] for drape in drapes} == {"Geochemical zonation (zon-r1)"}
+    assert not any(drape["visible_default"] for drape in drapes)
+    # The index is coloured as the package draws it; cells the run left unmapped are clear.
+    (population,) = read_zonation_run(run).populations
+    expected = color_ramps.colourize(
+        np.flipud(population.index), zonation_sheets.index_scale(population)
+    )
+    assert np.array_equal(_image(drapes[0]), expected)
+    assert (expected[..., 3] == 0).any()
+    assert drapes[1]["legend"]["normalization"] == "log"
+    facts = execute(_spec(tmp_path), tmp_path / "out", zonation_run=run)
+    assert facts["runs"]["zonation"] == "zonation_run"
+    assert "Soil, Vanta: proximity index" in facts["layers"]["drapes"]
+
+
 def test_the_view_lists_remote_sensing_by_run_with_class_legends(tmp_path):
     from mining_pipeline.engine.workflows.interpretation_scene import execute
 

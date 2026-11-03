@@ -80,6 +80,7 @@ def execute(
     trench_tables: Sequence[Path] = (),
     satellite_run: Path | None = None,
     mineral_systems_run: Path | None = None,
+    zonation_run: Path | None = None,
 ) -> dict[str, Any]:
     """Draw the given sealed runs (their scientific folders) into one view in ``output``.
 
@@ -154,6 +155,11 @@ def execute(
                 Path(mineral_systems_run), remote["mineral_systems"]
             ),
             "remote_sensing",
+        )
+    zonation = None if zonation_run is None else _run_id(zonation_run)
+    if zonation_run is not None:
+        drapes += _tagged(
+            scene_imagery.zonation_drapes(Path(zonation_run), str(zonation)), "geochemistry"
         )
     shells: list[dict] = []
     runs: dict[str, list[str]] = {"magnetics": [], "ip_lines": [], "ip_volume": []}
@@ -262,6 +268,12 @@ def execute(
             "colour standard now gives it; mineral-system and mineral-group maps in their "
             "package's class colours."
         )
+    if zonation_run is not None:
+        notes.append(
+            "Geochemical zonation: each soil population's proximity index and mapped P50 "
+            "surfaces lie on the ground in the colours of the geochemistry package's zonation "
+            "section."
+        )
     layers: dict[str, Any] = {
         "project_name": spec.project,
         "run_id": _run_id(output),
@@ -316,6 +328,7 @@ def execute(
             "assays": _run_id(assay_run) if assay_run is not None else None,
             "pxrf": _run_id(pxrf_run) if pxrf_run is not None else None,
             "model_check": _run_id(model_check_run) if model_check_run is not None else None,
+            "zonation": zonation,
             **remote,
         },
         "historical": {

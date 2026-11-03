@@ -8,7 +8,9 @@ the run's common physical limits on the palette the shared colour standard now g
 provider classes in the run's class colours. An ``interpretation.mineral-systems`` run's system
 maps and mineral-group maps are draped in the colours its package draws them in
 (``mineral_systems.system_classes`` and ``GROUP_CLASSES``), and its candidate areas and silica
-trend axes are outlines on the ground. Nothing is recomputed.
+trend axes are outlines on the ground. An ``interpretation.geochemical-zonation`` run's proximity
+index and mapped P50 surfaces are draped in the colours of the geochemistry package's zonation
+section. Nothing is recomputed.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ __all__ = [
     "mineral_system_drapes",
     "mineral_system_overlays",
     "satellite_drapes",
+    "zonation_drapes",
 ]
 
 SATELLITE_STYLES = "Satellite_Layer_Styles.json"
@@ -202,6 +205,58 @@ def mineral_system_drapes(run: Path, label: str) -> list[dict]:
                 "image": png_data_uri(mineral_systems.class_rgba(values, classes, inside)),
                 "role": "interpretation",
                 "legend": class_legend(classes, note=note),
+                "visible_default": False,
+            }
+        )
+    return drapes
+
+
+def zonation_drapes(run: Path, label: str) -> list[dict]:
+    """An ``interpretation.geochemical-zonation`` run's proximity index of each population and
+    each mapped quantity's P50 (or exceedance probability), as draped images coloured as the
+    geochemistry package draws them; unmapped cells are clear."""
+
+    from mining_pipeline.products import zonation_sheets
+    from mining_pipeline.products.geochemistry_zonation import read_zonation_run
+    from mining_pipeline.products.licence_scene import legend
+
+    zonation = read_zonation_run(Path(run))
+    layers = [
+        (
+            f"{population.label}: proximity index",
+            population,
+            population.index,
+            zonation_sheets.index_scale(population),
+            "Mean signed normal score of the ratios with a declared proximal side; positive "
+            "reads proximal.",
+        )
+        for population in zonation.indexed()
+    ]
+    for population, surface in zonation.mapped:
+        quantity = surface.quantity
+        if surface.method == "normal_score":
+            values = surface.layers["p50"]
+            scale = zonation_sheets.value_scale(quantity, surface, population.points)
+            name, note = f"{quantity.label} P50", "The P50 of a sample at each cell."
+        else:
+            values = surface.layers["probability"]
+            scale = color_ramps.resolve_scale(
+                zonation_sheets.layer_style(quantity, "probability"), values
+            )
+            name = f"P({quantity.label} > {quantity.level_ppm:g} ppm)"
+            note = "The probability of exceeding the level at each cell."
+        layers.append((f"{population.label}: {name}", population, values, scale, note))
+    drapes = []
+    for name, population, values, scale, note in layers:
+        west, east, south, north = zonation_sheets.grid_extent(population.xs, population.ys)
+        drapes.append(
+            {
+                "name": name,
+                "group": f"Geochemical zonation ({label})",
+                "extent": [west, south, east, north],
+                "image": png_data_uri(color_ramps.colourize(np.flipud(values), scale)),
+                "role": "interpretation",
+                "legend": legend(scale, note=note),
                 "visible_default": False,
             }
         )
