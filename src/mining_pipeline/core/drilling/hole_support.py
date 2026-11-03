@@ -38,6 +38,7 @@ __all__ = [
     "load_specification",
     "nominal_path",
     "read_drill_holes",
+    "read_specification_holes",
     "write_drill_hole_package",
 ]
 
@@ -257,6 +258,31 @@ def read_drill_holes(
         traces=traces,
         trenches=_trenches(spec, resolve, int(epsg), (x0, y0, x1, y1)),
         notes=tuple(notes),
+    )
+
+
+def read_specification_holes(
+    specification: Path, *, epsg: int, terrain, notes: list[str] | None = None
+) -> DrillHoleSupport:
+    """The specification's holes and trench centre-lines inside its own analysis box.
+
+    ``drilling.calculate`` reads its holes in the box of whole grid columns over its declared
+    extent, and corrects their map positions with the controls inside it, so this is where its
+    run stands each hole. A specification of a neighbouring area may read the same hole with its
+    own controls; each places it where its own calculation does.
+    """
+
+    from mining_pipeline.core.interpretation.analysis_extent import declared_extent, grid_box
+
+    specification = Path(specification).resolve()
+    spec = load_specification(specification, epsg=epsg)
+    area, _, _ = declared_extent(spec, resolve=lambda value: beside(value, specification.parent))
+    return read_drill_holes(
+        specification,
+        epsg=epsg,
+        bounds=grid_box(area.bounds, float(spec["grid"]["cell_m"])),
+        terrain=terrain,
+        notes=notes,
     )
 
 

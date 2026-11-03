@@ -6,7 +6,9 @@ as the IP package draws it: chargeability and resistivity on the line's own stre
 the run's depth of investigation, re-hung from the inversion's surface onto the view's terrain.
 Soil and pXRF samples sit on the ground on their population's own stretch, as the geochemistry
 package colours them. The drill holes carry their database logs, the logged alteration
-assemblages and, where a model check is given, the intervals it read.
+assemblages and, where a model check is given, the intervals it read. Historical holes stand where
+their area's drilling specification places them, with its logged classes and register analyses,
+and historical trenches lie on the ground with their logged zones along them.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.products import color_ramps, map_sheets
 from mining_pipeline.products.scene_compose import png_data_uri, textured_mesh
 
@@ -29,11 +32,13 @@ __all__ = [
     "assemblage_channels",
     "geochemistry_layers",
     "hillshade_drape",
+    "historical_holes",
     "line_overlay",
     "magnetic_field_drapes",
     "model_check_channels",
     "outline_overlay",
     "section_layers",
+    "trench_overlay",
 ]
 
 #: Pixels along the longer side of the hillshade drape.
@@ -577,6 +582,206 @@ def model_check_channels(table: pd.DataFrame) -> dict[str, list[dict]]:
                 }
             )
     return out
+
+
+#: Register units of a historical analysis and the factor to the ppm the database logs use.
+PPM_PER_UNIT = {"ppm": 1.0, "g/t": 1.0, "%": 1.0e4, "ppb": 1.0e-3}
+HISTORICAL_SURVEY = (
+    "No downhole survey: the nominal straight path the drilling specification's calculation "
+    "spreads its plausible positions around."
+)
+
+
+def historical_holes(supports) -> tuple[list[dict], list[dict], dict[str, str]]:
+    """The historical holes of drilling specifications (``hole_support.DrillHoleSupport``), in
+    the drill-log specification's form: the holes, their logs, and the specification each came
+    from.
+
+    A specification places a hole with its own area's position controls, so a hole two of them
+    read is drawn once, from the first given. Its logs are the class its specification reads
+    from each logged interval, the recorded description beside it, and the register analyses
+    the calculation composites (one value per sample, by the declared preferred method) in ppm.
+    """
+
+    holes: list[dict] = []
+    logs: list[dict] = []
+    origin: dict[str, str] = {}
+    for support in supports:
+        source = Path(support.specification).name
+        classes, analyses = support.evidence.classes, support.evidence.analyses
+        for row in support.collars.itertuples():
+            hole = str(row.hole_id)
+            if row.role != "historical" or hole in origin:
+                continue
+            origin[hole] = source
+            holes.append(
+                {
+                    "id": hole,
+                    "kind": "historical",
+                    "e": float(row.easting),
+                    "n": float(row.northing),
+                    "z": float(row.rl_m),
+                    "depth_m": float(row.depth_m),
+                    "position_basis": f"{row.position_basis} ({source})",
+                    "elevation_basis": str(row.elevation_basis),
+                    "survey_record": HISTORICAL_SURVEY,
+                    "path_basis": str(row.path_basis),
+                    "surveys": [
+                        {
+                            "depth_m": 0.0,
+                            "azimuth_deg": float(row.azimuth_deg) % 360.0,
+                            "dip_deg_below_horizontal": float(row.dip_deg),
+                        }
+                    ],
+                }
+            )
+            channels = _class_channel(classes[classes.hole_id == hole], source)
+            channels += _analysis_channels(analyses[analyses.hole_id == hole])
+            if channels:
+                logs.append({"hole_id": hole, "channels": channels})
+    return holes, logs, origin
+
+
+def _class_channel(rows: pd.DataFrame, source: str) -> list[dict]:
+    intervals = [
+        {
+            "from_m": float(row["from_m"]),
+            "to_m": float(row["to_m"]),
+            "value": "not classed"
+            if int(row["class_index"]) < 0
+            else str(row["class_name"]).replace("_", " "),
+            "source": str(row.get("source") or "historical log"),
+            "method": f"class read from the description by {source}",
+            "notes": "" if pd.isna(row.get("text")) else str(row["text"]),
+        }
+        for row in rows.to_dict("records")
+        if float(row["to_m"]) > float(row["from_m"])
+    ]
+    if not intervals:
+        return []
+    return [
+        {
+            "key": "historical_log_class",
+            "label": "Historical log: class read from the description",
+            "type": "categorical",
+            "intervals": intervals,
+        }
+    ]
+
+
+def _analysis_channels(rows: pd.DataFrame) -> list[dict]:
+    if rows.empty:
+        return []
+    if "composited" in rows:
+        rows = rows[rows.composited.astype(bool)]
+    channels = []
+    for (element, unit), group in rows.groupby(["element", "unit"], sort=True):
+        factor = PPM_PER_UNIT.get(str(unit))
+        shown = "ppm" if factor is not None else str(unit)
+        factor = factor or 1.0
+        intervals = []
+        for row in group.sort_values("from_m").to_dict("records"):
+            if not float(row["to_m"]) > float(row["from_m"]):
+                continue
+            censored = bool(row.get("censored"))
+            limit = finite_float(row.get("detection_limit"))
+            if censored:
+                qualifier = f"<{limit * factor:g} {shown}" if math.isfinite(limit) else "<DL"
+            else:
+                qualifier = ""
+            intervals.append(
+                {
+                    "from_m": float(row["from_m"]),
+                    "to_m": float(row["to_m"]),
+                    "value": None if censored else float(row["value"]) * factor,
+                    "qualifier": qualifier,
+                    "sample_id": str(row.get("sample_id") or ""),
+                    "source": str(row.get("source") or "historical analysis"),
+                    "method": str(row.get("method") or ""),
+                    "notes": "" if censored else f"register value {row['value']:g} {unit}",
+                }
+            )
+        if intervals:
+            key = re.sub(r"[^A-Za-z0-9]+", "_", f"{element}_{shown}").strip("_").casefold()
+            channels.append(
+                {
+                    "key": f"historical_{key}",
+                    "label": f"{element}, historical register analyses",
+                    "unit": shown,
+                    "type": "numeric",
+                    "intervals": intervals,
+                }
+            )
+    return channels
+
+
+#: How far above a trench's ribbon its logged zones are lifted, as a multiple of the ribbon's
+#: own lift, so the zones are drawn over the trench rather than flickering against it.
+ZONE_LIFT = 1.6
+
+
+def trench_overlay(trenches: Sequence[dict], tables: Sequence[Path] = ()) -> dict | None:
+    """Trenches (``id``, ``geometry``, optional ``status`` and ``source``) as labelled ground
+    ribbons, with their logged zones (``trench_tables.trench_zones``) laid along them by
+    chainage, metres from the first point of the line."""
+
+    from matplotlib.colors import to_rgb
+    from shapely.ops import substring
+
+    from mining_pipeline.core.drilling.hole_support import TRENCH_COLOUR
+    from mining_pipeline.core.drilling.trench_tables import trench_zones
+
+    colours: dict[str, tuple[str, list[float]]] = {"trench": ("trench", list(TRENCH_COLOUR))}
+    counts: dict[str, int] = {"trench": 0}
+    rings = []
+    folders = tuple(Path(table) for table in tables)
+    for trench in trenches:
+        line = trench["geometry"]
+        if line is None or line.is_empty:
+            continue
+        status = f" ({trench['status']})" if trench.get("status") else ""
+        source = f"; {trench['source']}" if trench.get("source") else ""
+        rings.append(
+            {
+                "pts": [[float(x), float(y)] for x, y, *_ in line.coords],
+                "cls": "trench",
+                "label": trench["id"],
+                "title": f"{trench['id']}{status}, {line.length:.0f} m{source}",
+            }
+        )
+        counts["trench"] += 1
+        zones, _ = trench_zones(folders, trench["id"])
+        for start, end, name, colour in zones:
+            if not end > start or start >= line.length:
+                continue
+            piece = substring(line, start, min(end, line.length))
+            if piece.geom_type != "LineString" or piece.length <= 0:
+                continue
+            key = f"zone_{name}"
+            colours.setdefault(key, (name, list(to_rgb(colour))))
+            counts[key] = counts.get(key, 0) + 1
+            rings.append(
+                {
+                    "pts": [[float(x), float(y)] for x, y, *_ in piece.coords],
+                    "cls": key,
+                    "label": "",
+                    "title": f"{trench['id']} {name}, {start:g}-{end:g} m",
+                    "lift": ZONE_LIFT,
+                }
+            )
+    if not rings:
+        return None
+    return {
+        "name": "Historical trenches",
+        "title": "Historical trenches",
+        "role": "observation",
+        "classes": [
+            {"key": key, "label": label, "colour": colour, "count": counts[key]}
+            for key, (label, colour) in colours.items()
+        ],
+        "rings": rings,
+        "visible_default": True,
+    }
 
 
 def _number(value) -> str:

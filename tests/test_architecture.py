@@ -151,7 +151,7 @@ def test_phase_modules_stop_growing() -> None:
 #: ratchet landed on 30 October 2026. They may only shrink: split one, then lower or remove its
 #: entry here.
 LARGE_MODULES = {
-    "core/drilling/package_scene.py": 1850,
+    "core/drilling/package_scene.py": 1750,
     "core/geology/geological_model.py": 2650,
     "core/interpretation/target_geometry.py": 1550,
     "engine/workflows/drill_targeting.py": 1750,

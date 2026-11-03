@@ -20,12 +20,19 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.products import map_sheets, sheet_package
-from mining_pipeline.products.mineral_systems import GROUP_COLOURS, SUPPORT_COLOURS, SYSTEM_COLOURS
+from mining_pipeline.products.mineral_systems import (
+    GROUP_CLASSES,
+    GROUP_COLOURS,
+    SUPPORT_COLOURS,
+    SYSTEM_COLOURS,
+    UNOBSERVED,
+    class_rgba,
+    system_classes,
+)
 
 __all__ = ["FOLDER", "write_sheets"]
 
 FOLDER = "package"
-UNOBSERVED = "#c9c9c9"
 CANDIDATE_COLOUR = "#1f2a5a"
 TREND_COLOUR = "#5e1a3a"
 DETAIL_COLOUR = "#1d5c3a"
@@ -274,13 +281,7 @@ def _system_sheet(c: _Context, name: str):
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, c.project, f"{item['label']}: groups of its assemblage anomalous")
     axes = _map(figure, c, _MAP, c.frame)
-    # Cells short of the system's minimum are drawn faint, so the candidate areas carry the sheet.
-    colours = {
-        k: (_support(k), 0.9 if k >= item["minimum_groups"] else 0.3)
-        for k in range(1, declared + 1)
-    }
-    colours[255] = (UNOBSERVED, 0.6)
-    _raster(axes, c, record["path"], colours)
+    _raster(axes, c, record["path"], system_classes(declared, item["minimum_groups"]))
     candidates = c.layers.get(f"{name}_candidates")
     if candidates is not None and len(candidates):
         for geometry in candidates.geometry:
@@ -347,7 +348,7 @@ def _silica_sheet(c: _Context):
     axes = _map(figure, c, _MAP, c.frame)
     _raster(
         axes, c, c.rasters[("group", "silica")]["path"],
-        {1: (GROUP_COLOURS[1][1], 0.85), 255: (UNOBSERVED, 0.6)},
+        {1: (GROUP_COLOURS[1][1], 0.85, ""), 255: (UNOBSERVED, 0.6, "")},
     )  # fmt: skip
     trends = c.layers.get("silica_trends")
     if trends is not None:
@@ -405,10 +406,7 @@ def _groups_sheet(c: _Context, groups: list[str]):
             height,
         )
         axes = _map(figure, c, rect, c.frame, labels=False, shade=False)
-        _raster(
-            axes, c, c.rasters[("group", name)]["path"],
-            {0: (GROUP_COLOURS[0][1], 1.0), 1: (GROUP_COLOURS[1][1], 1.0), 255: (UNOBSERVED, 1.0)},
-        )  # fmt: skip
+        _raster(axes, c, c.rasters[("group", name)]["path"], GROUP_CLASSES)
         item = c.summary["groups"][name]
         axes.set_title(
             f"{_group(name)}\nobserved {100 * item['observed_fraction']:.0f} %, "
@@ -558,21 +556,18 @@ def _map(figure, c: _Context, rect, frame, *, labels: bool = True, shade: bool =
     return axes
 
 
-def _raster(axes, c: _Context, path, colours: dict[int, tuple[str, float]]) -> None:
-    """A class raster on the map: each listed class in its colour, every other cell and every
-    cell outside the area left clear."""
+def _raster(axes, c: _Context, path, classes: dict[int, tuple[str, float, str]]) -> None:
+    """A class raster on the map: each listed class in its colour (:func:`class_rgba`), every
+    other cell and every cell outside the area left clear."""
 
     import rasterio
-    from matplotlib.colors import to_rgba
 
     with rasterio.open(path) as dataset:
         values = dataset.read(1)
         bounds = dataset.bounds
-    image = np.zeros((*values.shape, 4))
-    for code, (colour, alpha) in colours.items():
-        image[(values == code) & c.inside] = to_rgba(colour, alpha)
     axes.imshow(
-        image, extent=(bounds.left, bounds.right, bounds.bottom, bounds.top), origin="upper",
+        class_rgba(values, classes, c.inside),
+        extent=(bounds.left, bounds.right, bounds.bottom, bounds.top), origin="upper",
         interpolation="nearest", zorder=1,
     )  # fmt: skip
 

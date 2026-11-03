@@ -7,6 +7,10 @@ confidence flag). Chainage is metres along the trench from its first point. The 
 coordinates; the trench is placed by a separate centre-line. The bearings are as drawn; where
 they were taken against another north than the grid the centre-lines use (a compass's magnetic
 north), :func:`rotated_bearings` turns them to grid.
+
+A trench may instead be placed by an end-point table (:func:`endpoint_trenches`), and its logged
+zones read from house-layout tables or a digitisation archive's Russian descriptions
+(:func:`trench_zones`); the drill package and the 3-D view both read trenches this way.
 """
 
 from __future__ import annotations
@@ -21,13 +25,52 @@ import numpy as np
 import pandas as pd
 
 __all__ = [
+    "HOUSE_ZONE_NAMES",
+    "TRENCH_COLUMNS",
+    "ZONE_WORDS",
     "TrenchLog",
+    "endpoint_trenches",
     "measured_attitudes",
     "read_trench_logs",
     "rotated_bearings",
     "trench_id",
+    "trench_zones",
     "zone_attitude",
 ]
+
+
+TRENCH_COLUMNS = {
+    "name": ("нэр", "name", "trench", "id"),
+    "start_e": ("эхлэл_e", "start_e", "start_easting"),
+    "start_n": ("эхлэл_n", "start_n", "start_northing"),
+    "end_e": ("төгсгөл_e", "end_e", "end_easting"),
+    "end_n": ("төгсгөл_n", "end_n", "end_northing"),
+    "length_m": ("урт_м", "length_m", "length"),
+    "azimuth_deg": ("аз_grid", "azimuth_grid_deg", "azimuth_deg", "azimuth"),
+}
+# A zone a 1980s trench log names ("Зона каолинизации ..."), by the stem of its Russian word.
+ZONE_WORDS = (
+    ("каолин", "kaolinisation", "tan"),
+    ("осветл", "bleaching", "lightgrey"),
+    ("обесцвеч", "bleaching", "lightgrey"),
+    ("окисл", "oxidation", "peru"),
+    ("ожелезн", "iron staining", "sandybrown"),
+    ("дробл", "crushing", "dimgray"),
+    ("тектон", "tectonic", "dimgray"),
+    ("разлом", "fault", "dimgray"),
+    ("окварц", "silicification", "slateblue"),
+    ("сульфид", "sulphide", "goldenrod"),
+    ("пирит", "pyrite", "goldenrod"),
+    ("хлорит", "chloritisation", "darkseagreen"),
+    ("альбит", "albitisation", "lightsteelblue"),
+    ("серицит", "sericitisation", "plum"),
+    ("березит", "beresite", "thistle"),
+)
+HOUSE_ZONE_NAMES = {
+    "CRUSH": ("crush zone", "dimgray"),
+    "QV": ("quartz vein", "deepskyblue"),
+    "VEIN": ("quartz vein", "deepskyblue"),
+}
 
 
 @dataclass(frozen=True)
@@ -144,3 +187,100 @@ def measured_attitudes(logs, *, types) -> np.ndarray:
     if not frames:
         return np.zeros((0, 2))
     return pd.concat(frames).to_numpy(float)
+
+
+def trench_zones(tables: tuple[Path, ...], tid: str):
+    """Logged zones of a trench as (from, to, name, colour), from house-layout or staged interval
+    tables, and the files they came from."""
+
+    import io
+    import zipfile
+
+    zones, sources = [], []
+    for root in tables:
+        for path in Path(root).rglob(f"{tid}_ZONE.csv"):
+            table = pd.read_csv(path, encoding="utf-8-sig")
+            for r in table.to_dict("records"):
+                if str(r["ZONE"]) in HOUSE_ZONE_NAMES:
+                    name, colour = HOUSE_ZONE_NAMES[str(r["ZONE"])]
+                    zones.append((_number(r["FROM"]), _number(r["TO"]), name, colour))
+            sources.append(path)
+        if zones:
+            continue
+        folders = [p for p in Path(root).rglob("*") if p.is_dir() and trench_id(p.name) == tid]
+        for folder in folders:
+            for path in sorted(folder.rglob("*")):
+                found = []
+                if path.suffix.lower() == ".zip":
+                    with zipfile.ZipFile(path) as archive:
+                        found = [
+                            pd.read_csv(io.BytesIO(archive.read(n)), encoding="utf-8-sig")
+                            for n in archive.namelist()
+                            if Path(n).name.upper() == "DESCRIPTION_RU_MN.CSV"
+                        ]
+                elif path.name.upper() == "DESCRIPTION_RU_MN.CSV":
+                    found = [pd.read_csv(path, encoding="utf-8-sig")]
+                for table in found:
+                    for r in table.to_dict("records"):
+                        head = re.match(r"\s*зона\s+(\w+)", str(r["DESCRIPTION_RU"]).lower())
+                        if head:
+                            name, colour = next(
+                                (
+                                    (n, c)
+                                    for stem, n, c in ZONE_WORDS
+                                    if head.group(1).startswith(stem)
+                                ),
+                                (head.group(1), "khaki"),
+                            )
+                            zones.append((_number(r["FROM_M"]), _number(r["TO_M"]), name, colour))
+                    sources.append(path)
+                if zones:
+                    break
+            if zones:
+                break
+    return sorted(set(zones)), list(dict.fromkeys(sources))
+
+
+def endpoint_trenches(path) -> list[dict]:
+    """Trenches of an end-point table, one straight line from start to end per row.
+
+    The columns are found by their names (:data:`TRENCH_COLUMNS`, the owner's Mongolian headers
+    or English ones), the name and end points otherwise by position. Each trench has its ``id``
+    (:func:`trench_id`), the table's ``name``, its ``geometry`` and the tabled ``length`` and
+    grid ``azimuth``, or the line's own where the table has no such column or leaves it blank.
+    """
+
+    from shapely.geometry import LineString
+
+    table = pd.read_csv(path, encoding="utf-8-sig")
+    headers = {str(c).strip().lower(): c for c in table.columns}
+    columns = {}
+    for position, (key, names) in enumerate(TRENCH_COLUMNS.items()):
+        found = next((headers[n] for n in names if n in headers), None)
+        if found is None and key not in {"length_m", "azimuth_deg"}:
+            found = table.columns[position]
+        columns[key] = found
+    trenches = []
+    for row in table.to_dict("records"):
+        start = (float(row[columns["start_e"]]), float(row[columns["start_n"]]))
+        end = (float(row[columns["end_e"]]), float(row[columns["end_n"]]))
+        geometry = LineString([start, end])
+        length = _number(row.get(columns["length_m"]))
+        azimuth = _number(row.get(columns["azimuth_deg"]))
+        trenches.append(
+            {
+                "id": trench_id(row[columns["name"]]),
+                "name": str(row[columns["name"]]),
+                "geometry": geometry,
+                "length": length if np.isfinite(length) else geometry.length,
+                "azimuth": azimuth
+                if np.isfinite(azimuth)
+                else math.degrees(math.atan2(end[0] - start[0], end[1] - start[1])) % 360,
+            }
+        )
+    return trenches
+
+
+def _number(value) -> float:
+    value = pd.to_numeric(value, errors="coerce")
+    return float(value) if pd.notna(value) else math.nan

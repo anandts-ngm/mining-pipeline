@@ -46,7 +46,7 @@ from mining_pipeline.core.drilling.package_models import (
     straight_trace,
     vertical,
 )
-from mining_pipeline.core.drilling.trench_tables import trench_id
+from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
 
 __all__ = ["PackageScene", "PackageSettings", "load_scene"]
 
@@ -85,38 +85,6 @@ LOG_WORDS = {
     "K-feldspar": (r"калишпат", "ksp", "salmon"),
 }
 OXIDE_WORDS = r"лимонит|гематит|окислен"
-TRENCH_COLUMNS = {
-    "name": ("нэр", "name", "trench", "id"),
-    "start_e": ("эхлэл_e", "start_e", "start_easting"),
-    "start_n": ("эхлэл_n", "start_n", "start_northing"),
-    "end_e": ("төгсгөл_e", "end_e", "end_easting"),
-    "end_n": ("төгсгөл_n", "end_n", "end_northing"),
-    "length_m": ("урт_м", "length_m", "length"),
-    "azimuth_deg": ("аз_grid", "azimuth_grid_deg", "azimuth_deg", "azimuth"),
-}
-# A zone a 1980s trench log names ("Зона каолинизации ..."), by the stem of its Russian word.
-ZONE_WORDS = (
-    ("каолин", "kaolinisation", "tan"),
-    ("осветл", "bleaching", "lightgrey"),
-    ("обесцвеч", "bleaching", "lightgrey"),
-    ("окисл", "oxidation", "peru"),
-    ("ожелезн", "iron staining", "sandybrown"),
-    ("дробл", "crushing", "dimgray"),
-    ("тектон", "tectonic", "dimgray"),
-    ("разлом", "fault", "dimgray"),
-    ("окварц", "silicification", "slateblue"),
-    ("сульфид", "sulphide", "goldenrod"),
-    ("пирит", "pyrite", "goldenrod"),
-    ("хлорит", "chloritisation", "darkseagreen"),
-    ("альбит", "albitisation", "lightsteelblue"),
-    ("серицит", "sericitisation", "plum"),
-    ("березит", "beresite", "thistle"),
-)
-HOUSE_ZONE_NAMES = {
-    "CRUSH": ("crush zone", "dimgray"),
-    "QV": ("quartz vein", "deepskyblue"),
-    "VEIN": ("quartz vein", "deepskyblue"),
-}
 OVERRIDE_NAMES = {
     "belief_threshold": "belief cutoff",
     "persistence_threshold": "persistence threshold",
@@ -657,58 +625,6 @@ def _read_soil(S: PackageScene) -> None:
 
 
 # ---- trenches ----------------------------------------------------------------------------------
-def trench_zones(tables: tuple[Path, ...], tid: str):
-    """Logged zones of a trench as (from, to, name, colour), from house-layout or staged interval
-    tables, and the files they came from."""
-
-    import io
-    import zipfile
-
-    zones, sources = [], []
-    for root in tables:
-        for path in Path(root).rglob(f"{tid}_ZONE.csv"):
-            table = pd.read_csv(path, encoding="utf-8-sig")
-            for r in table.to_dict("records"):
-                if str(r["ZONE"]) in HOUSE_ZONE_NAMES:
-                    name, colour = HOUSE_ZONE_NAMES[str(r["ZONE"])]
-                    zones.append((num(r["FROM"]), num(r["TO"]), name, colour))
-            sources.append(path)
-        if zones:
-            continue
-        folders = [p for p in Path(root).rglob("*") if p.is_dir() and trench_id(p.name) == tid]
-        for folder in folders:
-            for path in sorted(folder.rglob("*")):
-                found = []
-                if path.suffix.lower() == ".zip":
-                    with zipfile.ZipFile(path) as archive:
-                        found = [
-                            pd.read_csv(io.BytesIO(archive.read(n)), encoding="utf-8-sig")
-                            for n in archive.namelist()
-                            if Path(n).name.upper() == "DESCRIPTION_RU_MN.CSV"
-                        ]
-                elif path.name.upper() == "DESCRIPTION_RU_MN.CSV":
-                    found = [pd.read_csv(path, encoding="utf-8-sig")]
-                for table in found:
-                    for r in table.to_dict("records"):
-                        head = re.match(r"\s*зона\s+(\w+)", str(r["DESCRIPTION_RU"]).lower())
-                        if head:
-                            name, colour = next(
-                                (
-                                    (n, c)
-                                    for stem, n, c in ZONE_WORDS
-                                    if head.group(1).startswith(stem)
-                                ),
-                                (head.group(1), "khaki"),
-                            )
-                            zones.append((num(r["FROM_M"]), num(r["TO_M"]), name, colour))
-                    sources.append(path)
-                if zones:
-                    break
-            if zones:
-                break
-    return sorted(set(zones)), list(dict.fromkeys(sources))
-
-
 def _read_trenches(S: PackageScene, path: Path | None, tables: tuple[Path, ...]) -> None:
     """Trenches from an end-point table, with their logged zones; only those near the analysis
     extent are kept."""
@@ -716,36 +632,19 @@ def _read_trenches(S: PackageScene, path: Path | None, tables: tuple[Path, ...])
     S.trenches = []
     if path is None:
         return
-    table = pd.read_csv(path, encoding="utf-8-sig")
-    headers = {str(c).strip().lower(): c for c in table.columns}
-    columns = {}
-    for position, (key, names) in enumerate(TRENCH_COLUMNS.items()):
-        found = next((headers[n] for n in names if n in headers), None)
-        columns[key] = found if found is not None else table.columns[position]
     skip = {trench_id(s) for s in S.settings.trench_skip if s.strip()}
     near = S.extent.geometry.union_all().buffer(500.0)
     S.inputs.append(("trench end points", path, True))
-    for r in table.to_dict("records"):
-        tid = trench_id(r[columns["name"]])
-        start = (float(r[columns["start_e"]]), float(r[columns["start_n"]]))
-        end = (float(r[columns["end_e"]]), float(r[columns["end_n"]]))
-        geometry = LineString([start, end])
-        if tid in skip or not geometry.intersects(near):
+    for trench in endpoint_trenches(path):
+        tid = trench["id"]
+        if tid in skip or not trench["geometry"].intersects(near):
             continue
-        length = num(r.get(columns["length_m"]))
-        azimuth = num(r.get(columns["azimuth_deg"]))
         zones, sources = trench_zones(tables, tid)
         S.inputs += [(f"trench {tid} logged zones", source, True) for source in sources]
         names = dict.fromkeys(n for _, _, n, _ in zones)
         S.trenches.append(
             {
-                "id": tid,
-                "name": str(r[columns["name"]]),
-                "geometry": geometry,
-                "length": length if np.isfinite(length) else geometry.length,
-                "azimuth": azimuth
-                if np.isfinite(azimuth)
-                else math.degrees(math.atan2(end[0] - start[0], end[1] - start[1])) % 360,
+                **trench,
                 "zones": zones,
                 "zone_text": "; ".join(
                     f"{name} "

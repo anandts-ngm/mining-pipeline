@@ -307,3 +307,318 @@ def test_the_flown_residual_field_is_drawn_before_a_walking_grid(tmp_path):
     (drape,) = magnetic_field_drapes(tmp_path, "run")
     assert drape["name"] == "run: residual field"
     assert "Ground" not in drape["legend"]["note"]
+
+
+def _area_specifications(tmp_path: Path) -> tuple[Path, Path]:
+    """Two drilling specifications of one register: ``west`` whose extent holds only the west
+    half of the holes, then ``whole`` holding them all."""
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from tests.helpers.historical import write_drill_specification
+
+    x0, y0 = WEST + 300.0, SOUTH + 300.0
+    base = write_drill_specification(tmp_path / "drill", epsg=EPSG, origin=(x0, y0))
+    spec = json.loads(base.read_text(encoding="utf-8"))
+    inputs = tmp_path / "drill" / "inputs"
+    paths = []
+    for name, area in (
+        ("west", box(x0, y0, x0 + 60.0, y0 + 100.0)),
+        ("whole", box(x0 - 20.0, y0 - 20.0, x0 + 160.0, y0 + 120.0)),
+    ):
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"name": [name]}, geometry=[area], crs=f"EPSG:{EPSG}"
+        ).to_file(inputs / f"{name}.gpkg", driver="GPKG")
+        path = base.parent / f"{name}.json"
+        extent = {
+            "footprints": [{"vector": f"../inputs/{name}.gpkg"}],
+            "buffer_m": 0.0,
+            "clip_to_boundary": False,
+        }
+        path.write_text(
+            json.dumps({**spec, "grid": {"extent": extent, "cell_m": 10.0}}), encoding="utf-8"
+        )
+        paths.append(path)
+    return paths[0], paths[1]
+
+
+def test_historical_holes_and_trenches_stand_where_their_specification_places_them(tmp_path):
+    from mining_pipeline.core.drilling.hole_support import read_specification_holes
+    from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+
+    spec = _spec(tmp_path)
+    west, whole = _area_specifications(tmp_path)
+    table = tmp_path / "endpoints.csv"
+    pd.DataFrame(
+        {
+            "Нэр": ["K-1 again", "К-9 test"],
+            "Эхлэл_E": [WEST + 300.0, WEST + 600.0],
+            "Эхлэл_N": [SOUTH + 300.0, SOUTH + 600.0],
+            "Төгсгөл_E": [WEST + 400.0, WEST + 700.0],
+            "Төгсгөл_N": [SOUTH + 300.0, SOUTH + 600.0],
+        }
+    ).to_csv(table, index=False, encoding="utf-8-sig")
+    for trench, zones in (
+        ("K-1", [(0, 10, "CRUSH")]),
+        ("K-9", [(10, 30, "CRUSH"), (40, 45, "QV")]),
+    ):
+        folder = tmp_path / "tables" / trench / "csv"
+        folder.mkdir(parents=True)
+        pd.DataFrame(
+            [{"HOLE_ID": trench, "FROM": a, "TO": b, "ZONE": zone} for a, b, zone in zones]
+        ).to_csv(folder / f"{trench}_ZONE.csv", index=False)
+
+    facts = execute(
+        spec,
+        tmp_path / "out",
+        drill_specs=[west, whole],
+        trenches=table,
+        trench_tables=[tmp_path / "tables"],
+    )
+
+    # Each hole is drawn once, from the first specification whose extent holds it; the recent
+    # hole the specifications also read is the database run's to draw, not theirs.
+    history = facts["historical"]
+    assert history["holes_by_specification"] == {"west.json": 2, "whole.json": 3}
+    assert history["trenches"] == ["K-1", "K-9"]
+    drawn = json.loads((tmp_path / "out" / "Scene_Drill_Logs.json").read_text(encoding="utf-8"))
+    holes = {hole["id"]: hole for hole in drawn["holes"]}
+    assert sorted(holes) == ["DH-3694-1", "DH-3694-2", "DH-3694-3", "DH-3694-4", "DH-3694-7"]
+    assert {hole["kind"] for hole in holes.values()} == {"historical"}
+    terrain = SceneRasterTerrain(Path(tmp_path / "dem.tif"), epsg=EPSG, fallback=np.nan)
+    placed = read_specification_holes(west, epsg=EPSG, terrain=terrain).collars.set_index("hole_id")
+    assert holes["DH-3694-1"]["e"] == pytest.approx(placed.loc["DH-3694-1", "easting"])
+    assert "west.json" in holes["DH-3694-1"]["position_basis"]
+    # The register's per cent is shown in ppm beside the database's logs; the logged class
+    # carries the recorded description.
+    channels = {
+        channel["key"]: channel
+        for log in drawn["logs"]
+        if log["hole_id"] == "DH-3694-1"
+        for channel in log["channels"]
+    }
+    copper = channels["historical_cu_ppm"]
+    assert copper["unit"] == "ppm"
+    assert [row["value"] for row in copper["intervals"]] == pytest.approx([70.0, 1200.0])
+    classes = channels["historical_log_class"]["intervals"]
+    assert [row["value"] for row in classes] == ["cover", "granodiorite"]
+    assert classes[1]["notes"] == "Выветрелые гранодиориты"
+    page = (tmp_path / "out" / facts["html"]).read_text(encoding="utf-8")
+    assert "Historical trenches" in page and "crush zone" in page and "quartz vein" in page
+
+
+def _raster(path: Path, bands: np.ndarray, *, crs: str, transform) -> Path:
+    import rasterio
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with rasterio.open(
+        path, "w", driver="GTiff", height=bands.shape[1], width=bands.shape[2],
+        count=bands.shape[0], dtype=bands.dtype, crs=crs, transform=transform,
+        nodata=255 if bands.dtype == np.uint8 else -9999.0,
+    ) as target:  # fmt: skip
+        target.write(bands)
+    return path
+
+
+def _satellite_run(folder: Path) -> Path:
+    from rasterio.transform import from_origin
+
+    utm = from_origin(WEST, SOUTH + 400.0, 100.0, 100.0)
+    rgb = np.stack([np.full((4, 4), value, dtype="float32") for value in (0.0, 0.1, 0.2)])
+    rgb[:, 0, 0] = -9999.0
+    _raster(folder / "S2" / "NaturalRGB.tif", rgb, crs=f"EPSG:{EPSG}", transform=utm)
+    index = np.linspace(1.0, 2.0, 16, dtype="float32").reshape(1, 4, 4)
+    _raster(
+        folder / "EMIT" / "Ferric.tif",
+        index,
+        crs="EPSG:4326",
+        transform=from_origin(113.45, 49.22, 0.001, 0.001),
+    )
+    classes = np.array([[[0, 8, 8, 0]] * 4], dtype="float32")
+    _raster(folder / "EMIT" / "MineralId.tif", classes, crs=f"EPSG:{EPSG}", transform=utm)
+    layers = [
+        {
+            "scene_id": "S2", "name": "NaturalRGB", "path": "S2/NaturalRGB.tif",
+            "quantity": "surface_reflectance", "unit": "1", "scale": None,
+            "rendering": "RGB wavelengths 0.665/0.560/0.495 um", "bands": [1, 2, 3],
+            "band_limits": [[0.0, 0.2], [0.0, 0.2], [0.0, 0.2]], "categories": [],
+            "purpose": "optical_context", "visible": True,
+        },
+        {
+            "scene_id": "EMIT", "name": "Ferric", "path": "EMIT/Ferric.tif",
+            "quantity": "spectral_index", "unit": "1",
+            "scale": {"minimum": 1.0, "maximum": 2.0, "palette_name": "an older palette"},
+            "rendering": "scalar", "bands": [1], "band_limits": [], "categories": [],
+            "purpose": "geological_support", "visible": True,
+        },
+        {
+            "scene_id": "EMIT", "name": "MineralId", "path": "EMIT/MineralId.tif",
+            "quantity": "mineral_identification", "unit": "class_code", "scale": None,
+            "rendering": "Categorical provider codes", "bands": [1], "band_limits": [],
+            "categories": [[0, "Provider code 0", "#cc5252"], [8, "Provider code 8", "#5295cc"]],
+            "purpose": "geological_support", "visible": True,
+        },
+        {
+            "scene_id": "S2", "name": "UsablePixelMask", "path": "S2/NaturalRGB.tif",
+            "quantity": "quality_flags", "unit": "1", "scale": None, "rendering": "",
+            "bands": [1], "band_limits": [], "categories": [], "visible": False,
+        },
+    ]  # fmt: skip
+    (folder / "Satellite_Layer_Styles.json").write_text(
+        json.dumps({"profile": "essentials", "layers": layers}), encoding="utf-8"
+    )
+    return folder
+
+
+def _mineral_systems_run(folder: Path) -> Path:
+    import geopandas as gpd
+    from rasterio.transform import from_origin
+    from shapely.geometry import LineString, box
+
+    transform = from_origin(WEST, SOUTH + 400.0, 100.0, 100.0)
+    counts = np.array([[[0, 1, 2, 3], [255, 1, 2, 3], [0, 0, 0, 0], [3, 3, 3, 3]]], dtype=np.uint8)
+    _raster(folder / "systems" / "porphyry.tif", counts, crs=f"EPSG:{EPSG}", transform=transform)
+    group = np.array([[[0, 1, 255, 1]] * 4], dtype=np.uint8)
+    _raster(folder / "groups" / "silica.tif", group, crs=f"EPSG:{EPSG}", transform=transform)
+    package = folder / "Mineral_Systems.gpkg"
+    crs = f"EPSG:{EPSG}"
+    # The area leaves out the southern row, so its cells are clear whatever they hold.
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["area"]}, geometry=[box(WEST, SOUTH + 100.0, WEST + 400.0, SOUTH + 400.0)],
+        crs=crs,
+    ).to_file(package, layer="area", driver="GPKG")  # fmt: skip
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"candidate_id": ["PORPHYRY-001"], "groups_anomalous": ["a, b, c"], "area_ha": [4.0]},
+        geometry=[box(WEST + 200.0, SOUTH + 200.0, WEST + 400.0, SOUTH + 400.0)],
+        crs=crs,
+    ).to_file(package, layer="porphyry_candidates", driver="GPKG")
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"trend_id": ["T1"]},
+        geometry=[LineString([(WEST, SOUTH + 250.0), (WEST + 400.0, SOUTH + 350.0)])],
+        crs=crs,
+    ).to_file(package, layer="silica_trend_axes", driver="GPKG")
+    summary = {
+        "package": package.name,
+        "systems": {"porphyry": {"label": "Porphyry Cu-Mo-Au", "minimum_groups": 2}},
+        "rasters": [
+            {
+                "kind": "system", "name": "porphyry", "label": "Porphyry Cu-Mo-Au",
+                "path": "systems/porphyry.tif", "groups": 3, "minimum_groups": 2,
+            },
+            {"kind": "group", "name": "silica", "label": "Silica", "path": "groups/silica.tif"},
+        ],
+    }  # fmt: skip
+    (folder / "Mineral_Systems.json").write_text(json.dumps(summary), encoding="utf-8")
+    return folder
+
+
+def _image(drape: dict) -> np.ndarray:
+    import base64
+    import io
+
+    from PIL import Image
+
+    data = base64.b64decode(drape["image"].split(",", 1)[1])
+    return np.asarray(Image.open(io.BytesIO(data)).convert("RGBA"))
+
+
+def test_satellite_layers_are_draped_as_their_run_styles_them(tmp_path):
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.scene_imagery import satellite_drapes
+
+    drapes = satellite_drapes(_satellite_run(tmp_path / "satellite"), "sat-r1", EPSG)
+    # A layer the run does not show is not draped.
+    assert [drape["name"] for drape in drapes] == [
+        "S2: NaturalRGB",
+        "EMIT: Ferric",
+        "EMIT: MineralId",
+    ]
+    assert {drape["group"] for drape in drapes} == {"Satellite (sat-r1)"}
+    rgb, ferric, classes = drapes
+    # Each band on the run's own limits; a masked cell is clear.
+    image = _image(rgb)
+    assert image[1, 1].tolist() == [0, 128, 255, 255] and image[0, 0, 3] == 0
+    assert rgb["legend"]["kind"] == "rgb"
+    # A quantity takes the palette the colour standard now gives it, between the run's limits;
+    # a raster stored in latitude and longitude is placed in the view's projected metres.
+    assert (
+        ferric["legend"]["palette"]
+        == color_ramps.PALETTE_NAMES[color_ramps.palette_of("spectral_index")]
+    )
+    assert (ferric["legend"]["minimum"], ferric["legend"]["maximum"]) == (1.0, 2.0)
+    assert 600_000 < ferric["extent"][0] < 700_000 and ferric["extent"][1] > 5_000_000
+    # Provider classes keep the run's colours, cell for cell.
+    image = _image(classes)
+    assert image[0, 1, :3].tolist() == [0x52, 0x95, 0xCC]
+    assert [entry["label"] for entry in classes["legend"]["classes"]] == [
+        "Provider code 0",
+        "Provider code 8",
+    ]
+
+
+def test_mineral_system_maps_are_draped_in_their_package_colours(tmp_path):
+    from mining_pipeline.products import mineral_systems
+    from mining_pipeline.products.color_ramps import hex_to_rgb
+    from mining_pipeline.products.scene_imagery import (
+        mineral_system_drapes,
+        mineral_system_overlays,
+    )
+
+    run = _mineral_systems_run(tmp_path / "minerals")
+    system, group = mineral_system_drapes(run, "ms-r1")
+    assert system["name"] == "Porphyry Cu-Mo-Au: groups of its assemblage anomalous"
+    image = _image(system)
+
+    def colour(hex_colour: str, opacity: float) -> list[int]:
+        return [*(round(255 * v) for v in hex_to_rgb(hex_colour)), round(255 * opacity)]
+
+    # Short of the system's minimum is faint, at or above it strong, unobserved grey; no group
+    # anomalous and anything outside the area is clear.
+    assert image[0, 1].tolist() == colour(mineral_systems.SUPPORT_COLOURS[1], 0.3)
+    assert image[0, 2].tolist() == colour(mineral_systems.SUPPORT_COLOURS[2], 0.9)
+    assert image[1, 0].tolist() == colour(mineral_systems.UNOBSERVED, 0.6)
+    assert image[0, 0, 3] == 0 and (image[3, :, 3] == 0).all()
+    assert [entry["label"] for entry in system["legend"]["classes"]][-1] == (
+        "no indicator observes any group"
+    )
+    assert _image(group)[0, 1].tolist() == colour(mineral_systems.GROUP_COLOURS[1][1], 1.0)
+    overlays = mineral_system_overlays(run, "ms-r1")
+    assert [overlay["name"] for overlay in overlays] == [
+        "Porphyry Cu-Mo-Au: candidate areas (ms-r1)",
+        "Silica trend axes (ms-r1)",
+    ]
+    assert not any(overlay["visible_default"] for overlay in overlays)
+    assert overlays[0]["rings"][0]["label"] == "PORPHYRY-001"
+
+
+def test_the_view_lists_remote_sensing_by_run_with_class_legends(tmp_path):
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+
+    facts = execute(
+        _spec(tmp_path),
+        tmp_path / "out",
+        satellite_run=_satellite_run(tmp_path / "satellite"),
+        mineral_systems_run=_mineral_systems_run(tmp_path / "minerals"),
+    )
+    assert facts["runs"]["satellite"] == "satellite"
+    assert facts["layers"]["remote_sensing_drapes"] == 5
+    page = tmp_path / "out" / facts["html"]
+    browser = require_browser("listing the draped images by run")
+    checks = (
+        "const select=document.getElementById('drape');"
+        "const groups=[...select.querySelectorAll('optgroup')].map(g=>[g.label,g.children.length]);"
+        "const index=S.surfaces.findIndex(s=>s.legend&&s.legend.kind==='classes');"
+        "select.value=String(index);select.dispatchEvent(new Event('change'));"
+        "const swatches=document.querySelectorAll('#surface-legend .sw').length;"
+        "const out=document.createElement('pre');out.id='listed';out.textContent=JSON.stringify("
+        "{groups,swatches});document.body.append(out);"
+    )
+    result = browser_result(
+        browser, tmp_path, before_first_draw(page.read_text(encoding="utf-8"), checks), "listed"
+    )
+    assert result == {
+        "groups": [["Satellite (satellite)", 3], ["Mineral systems (minerals)", 2]],
+        "swatches": 2,
+    }

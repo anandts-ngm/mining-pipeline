@@ -67,15 +67,33 @@ def execute(
     pxrf_run: Path | None = None,
     model_check_run: Path | None = None,
     core_photos: Sequence[Path] = (),
+    drill_specs: Sequence[Path] = (),
+    trenches: Path | None = None,
+    trench_tables: Sequence[Path] = (),
+    satellite_run: Path | None = None,
+    mineral_systems_run: Path | None = None,
 ) -> dict[str, Any]:
-    """Draw the given sealed runs (their scientific folders) into one view in ``output``."""
+    """Draw the given sealed runs (their scientific folders) into one view in ``output``.
 
+    ``drill_specs`` are drilling specifications whose historical holes and trench centre-lines
+    are drawn where each places them (the first given wins a hole or trench two of them read);
+    ``trenches`` is an end-point table of further trenches and ``trench_tables`` the folders of
+    trench interval tables their logged zones are read from.
+    """
+
+    from mining_pipeline.core.drilling.hole_support import read_specification_holes
     from mining_pipeline.core.ip.package import read_runs
     from mining_pipeline.core.magnetics import bodies
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
     from mining_pipeline.engine.workflows import drill_logs
     from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
-    from mining_pipeline.products import color_ramps, licence_scene, map_sheets, scene_compose
+    from mining_pipeline.products import (
+        color_ramps,
+        licence_scene,
+        map_sheets,
+        scene_compose,
+        scene_imagery,
+    )
     from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
     from mining_pipeline.products.ip_package import line_section
     from mining_pipeline.products.sheet_package import safe_name
@@ -107,6 +125,21 @@ def execute(
     hillshade = licence_scene.hillshade_drape(terrain_path, extent, spec.epsg)
     if hillshade is not None:
         drapes.append(hillshade)
+    remote: dict[str, str | None] = {"satellite": None, "mineral_systems": None}
+    mineral_overlays: list[dict] = []
+    if satellite_run is not None:
+        remote["satellite"] = _run_id(satellite_run)
+        drapes += scene_imagery.satellite_drapes(
+            Path(satellite_run), remote["satellite"], spec.epsg
+        )
+    if mineral_systems_run is not None:
+        remote["mineral_systems"] = _run_id(mineral_systems_run)
+        drapes += scene_imagery.mineral_system_drapes(
+            Path(mineral_systems_run), remote["mineral_systems"]
+        )
+        mineral_overlays = scene_imagery.mineral_system_overlays(
+            Path(mineral_systems_run), remote["mineral_systems"]
+        )
     shells: list[dict] = []
     runs: dict[str, list[str]] = {"magnetics": [], "ip_lines": [], "ip_volume": []}
     for run in magnetics_runs:
@@ -144,11 +177,20 @@ def execute(
         elements = [element for element in spec.elements if element in held]
         textured += licence_scene.geochemistry_layers(population, elements, terrain, visible=True)
 
+    history_notes: list[str] = []
+    supports = [
+        read_specification_holes(path, epsg=spec.epsg, terrain=terrain, notes=history_notes)
+        for path in drill_specs
+    ]
+    historical, historical_logs, origin = licence_scene.historical_holes(supports)
+    drawn_trenches = _trenches(supports, trenches, extent)
     overlays = [
         layer
         for layer in (
             licence_scene.outline_overlay("Areas", areas, map_sheets.AREA_COLOUR),
             licence_scene.line_overlay(lines),
+            licence_scene.trench_overlay(drawn_trenches, trench_tables),
+            *mineral_overlays,
         )
         if layer is not None
     ]
@@ -165,6 +207,23 @@ def execute(
         "A section hangs below its line from the view's terrain, faded below its run's depth of "
         "investigation. Shells are the bodies each run wrote.",
     ]
+    if historical:
+        notes.append(
+            "Historical holes stand where their area's drilling specification places them, on "
+            "the nominal straight path its calculation spreads their plausible positions around, "
+            "collared on the view's terrain; their register analyses are shown in ppm."
+        )
+    if drawn_trenches:
+        notes.append(
+            "Historical trenches lie on the ground as their centre-lines or end points place "
+            "them, their logged zones along them by chainage from the first point."
+        )
+    if satellite_run is not None or mineral_systems_run is not None:
+        notes.append(
+            "Satellite layers are drawn as their run styles them, a quantity on the palette the "
+            "colour standard now gives it; mineral-system and mineral-group maps in their "
+            "package's class colours."
+        )
     layers: dict[str, Any] = {
         "project_name": spec.project,
         "run_id": _run_id(output),
@@ -186,9 +245,14 @@ def execute(
         "title": title,
     }
     holes, channels = 0, 0
-    if database_run is not None:
+    if database_run is not None or historical:
         specification = _log_specification(
-            Path(database_run), model_check_run, output, spec.elements
+            Path(database_run) if database_run is not None else None,
+            model_check_run,
+            output,
+            spec.elements,
+            epsg=spec.epsg,
+            historical=(historical, historical_logs),
         )
         scene_compose.write_scene_html(output, stem, filename=BASE_SCENE, **layers)
         report = drill_logs.execute(
@@ -211,6 +275,18 @@ def execute(
             "assays": _run_id(assay_run) if assay_run is not None else None,
             "pxrf": _run_id(pxrf_run) if pxrf_run is not None else None,
             "model_check": _run_id(model_check_run) if model_check_run is not None else None,
+            **remote,
+        },
+        "historical": {
+            "specifications": [Path(path).name for path in drill_specs],
+            "holes": len(historical),
+            "holes_by_specification": {
+                name: sum(value == name for value in origin.values())
+                for name in dict.fromkeys(origin.values())
+            },
+            "trenches": [trench["id"] for trench in drawn_trenches],
+            "trench_table": Path(trenches).name if trenches is not None else None,
+            "notes": history_notes,
         },
         "layers": {
             "shells": len(shells),
@@ -222,10 +298,50 @@ def execute(
             "overlays": [overlay["name"] for overlay in overlays],
             "holes": holes,
             "log_channels": channels,
+            "historical_holes": len(historical),
+            "trenches": len(drawn_trenches),
+            "remote_sensing_drapes": sum(
+                str(drape.get("group", "")).startswith(("Satellite", "Mineral systems"))
+                for drape in drapes
+            ),
         },
     }
     licence_scene.write_facts(output / FACTS, facts)
     return facts
+
+
+def _trenches(supports, table: Path | None, extent) -> list[dict]:
+    """The trenches to draw inside the view's ``extent``: each specification's centre-lines,
+    then the end-point table's, a trench two of them name drawn from the first."""
+
+    from shapely.geometry import box
+
+    from mining_pipeline.core.drilling.trench_tables import endpoint_trenches
+
+    ground = box(*extent)
+    drawn: dict[str, dict] = {}
+    for support in supports:
+        lines = support.trenches
+        if lines is None:
+            continue
+        for row in lines.itertuples():
+            drawn.setdefault(
+                str(row.trench_id),
+                {
+                    "id": str(row.trench_id),
+                    "geometry": row.geometry,
+                    "status": str(row.status),
+                    "source": Path(support.specification).name,
+                },
+            )
+    if table is not None:
+        for trench in endpoint_trenches(table):
+            drawn.setdefault(trench["id"], {**trench, "source": Path(table).name})
+    return [
+        trench
+        for trench in drawn.values()
+        if trench["geometry"] is not None and trench["geometry"].intersects(ground)
+    ]
 
 
 def _shells(records: list[dict], run_id: str) -> list[dict]:
@@ -247,27 +363,39 @@ def _drawn_element(key: str, elements: Sequence[str]) -> bool:
 
 
 def _log_specification(
-    database_run: Path, model_check_run: Path | None, output: Path, elements: Sequence[str]
+    database_run: Path | None,
+    model_check_run: Path | None,
+    output: Path,
+    elements: Sequence[str],
+    *,
+    epsg: int,
+    historical: tuple[list[dict], list[dict]] = ([], []),
 ) -> Path:
     """The database run's drill-log specification with its alteration assemblages and, where a
-    model check is given, its intervals added as categorical channels; written beside the view.
-    Core pXRF channels are kept for the view's declared ``elements``, as the surface samples are."""
+    model check is given, its intervals added as categorical channels, and the ``historical``
+    holes with their logs; written beside the view. Core pXRF channels are kept for the view's
+    declared ``elements``, as the surface samples are."""
 
     from mining_pipeline.engine.workflows.drill_logs import LogSpecification
     from mining_pipeline.products import licence_scene
 
-    specification = json.loads(
-        (database_run / "Drill_Log_Specification.json").read_text(encoding="utf-8")
-    )
-    summary_path = database_run / "Drillhole_Database.json"
-    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
-    labels = {
-        str(rule.get("name")): str(rule.get("label") or rule.get("name"))
-        for rule in (summary.get("log_features") or {}).get("assemblages") or []
-    }
-    added = licence_scene.assemblage_channels(
-        licence_scene.read_table(database_run / "csv" / "Log_Assemblages.csv"), labels
-    )
+    specification: dict[str, Any] = {"version": 1, "epsg": epsg, "holes": [], "logs": []}
+    added: dict[str, list[dict]] = {}
+    if database_run is not None:
+        specification = json.loads(
+            (database_run / "Drill_Log_Specification.json").read_text(encoding="utf-8")
+        )
+        summary_path = database_run / "Drillhole_Database.json"
+        summary = (
+            json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+        )
+        labels = {
+            str(rule.get("name")): str(rule.get("label") or rule.get("name"))
+            for rule in (summary.get("log_features") or {}).get("assemblages") or []
+        }
+        added = licence_scene.assemblage_channels(
+            licence_scene.read_table(database_run / "csv" / "Log_Assemblages.csv"), labels
+        )
     if model_check_run is not None:
         checks = licence_scene.model_check_channels(
             licence_scene.read_table(Path(model_check_run) / licence_scene.MODEL_CHECK_TABLE)
@@ -283,6 +411,12 @@ def _log_specification(
     for hole, items in added.items():
         entry = logs.setdefault(hole, {"hole_id": hole, "channels": []})
         entry.setdefault("channels", []).extend(items)
+    holes, history = historical
+    held = {item["id"] for item in specification.get("holes", [])}
+    specification.setdefault("holes", []).extend(item for item in holes if item["id"] not in held)
+    for item in history:
+        if item["hole_id"] not in held:
+            logs.setdefault(item["hole_id"], item)
     specification["logs"] = list(logs.values())
     path = output / LOG_SPECIFICATION
     path.write_text(

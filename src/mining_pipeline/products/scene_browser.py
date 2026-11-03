@@ -329,7 +329,7 @@ function ensureOverlay(oi){if(!overlayVisible[oi]||overlayRings[oi]||overlayLoad
  const ov=S.overlays[oi],token={},generation=textureGeneration;overlayLoads[oi]=token;overlayStatus[oi]='loading';overlayLoadStatus(oi);
  const selected=()=>overlayVisible[oi]&&!contextLost&&generation===textureGeneration&&overlayLoads[oi]===token;
  function installRings(rings){if(!selected())return;const cols={};ov.classes.forEach(c=>{cols[c.key]=c.colour;});
-  overlayRings[oi]=rings;rings.forEach((r,ri)=>{const o=ribbon(r.pts,LIFT);if(o){o.col=cols[r.cls]||[0.9,0.5,0.1];o.ov=oi;o.ri=ri;o.feature=r;overlayBufs.push(o);}});
+  overlayRings[oi]=rings;rings.forEach((r,ri)=>{const o=ribbon(r.pts,LIFT*(r.lift||1));if(o){o.col=cols[r.cls]||[0.9,0.5,0.1];o.ov=oi;o.ri=ri;o.feature=r;overlayBufs.push(o);}});
   overlayLoads[oi]=null;overlayStatus[oi]='ready';overlayLoadStatus(oi);if(inspector){inspector.setOverlays(overlayBufs);draw();}
  }
  if(Array.isArray(ov.rings))installRings(ov.rings);
@@ -501,7 +501,8 @@ html+=`<div class="row"><label>Image opacity <input id="alp" type="range" min="0
 html+=`<div class="row"><label>Body opacity <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
 qualifications+='<div class="grpnote">Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.</div>';
 html+='<div id="transparency-status" class="grpnote" role="status"></div>';
-if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${S.surfaces.map((sd,i)=>`<option value="${i}">${escapeHTML(sd.name)}</option>`).join('')}<option value="-1">None</option></select></label></div><div id="surface-status" class="grpnote" role="status"></div>`;
+function drapeOptions(){let out='',current='';S.surfaces.forEach((sd,i)=>{const g=sd.group||'';if(g!==current){if(current)out+='</optgroup>';if(g)out+=`<optgroup label="${escapeHTML(g)}">`;current=g;}out+=`<option value="${i}">${escapeHTML(sd.name)}</option>`;});if(current)out+='</optgroup>';return out;}
+if(S.surfaces&&S.surfaces.length){html+=`<div class="row"><label>Draped image <select id="drape">${drapeOptions()}<option value="-1">None</option></select></label></div><div id="surface-status" class="grpnote" role="status"></div>`;
  if(TER&&TER.display_fallback){const unsupported=TER.display_fallback.filter(Boolean).length,filled=(TER.derived_interpolated||[]).filter(Boolean).length;qualifications+=`<div class="grpnote">Terrain support: ${TER.observed_valid.filter(Boolean).length}/${TER.nx*TER.ny} cells within source coverage; ${filled} nearest-value display fills; ${unsupported} unsupported cells omitted. Display terrain is not planning evidence.</div>`;}
  html+=`<div id="surface-legend" class="grpnote"></div><div class="grpnote">${TER?`Terrain: ${TER.min.toFixed(0)}–${TER.max.toFixed(0)} m elevation`:`Surface elevation: ${SZ.toFixed(0)} m`}</div>`;}
 // Bodies grouped by the flight block they were inverted from. Colour carries the quantity and
@@ -557,6 +558,9 @@ document.getElementById('body-alpha').addEventListener('input',e=>{bodyAlpha=par
 function updateSurfaceLegend(){
  const panel=document.getElementById('surface-legend');if(!panel)return;panel.replaceChildren();
  const legend=S.surfaces?.[surfaceIndex]?.legend;if(!legend)return;
+ if(legend.kind==='classes'){(legend.classes||[]).forEach(c=>{if(!/^#[0-9a-f]{6}$/i.test(c.colour||''))return;const row=document.createElement('div'),swatch=document.createElement('span');swatch.className='sw';swatch.style.background=c.colour;swatch.style.opacity=String(c.opacity??1);row.append(swatch,document.createTextNode(c.label||''));panel.append(row);});
+  if(legend.version){const policy=document.createElement('div');policy.textContent=`Classes (colour standard ${legend.version})`;panel.append(policy);}
+  if(legend.note){const note=document.createElement('div');note.textContent=legend.note;panel.append(note);}return;}
  const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));
  if(colours.length>1){const bar=document.createElement('div');bar.style.cssText='height:12px;margin:6px 0 2px;background:linear-gradient(to right,'+colours.join(',')+')';panel.append(bar);}
  const values=document.createElement('div');values.textContent=legend.kind==='rgb'?`RGB source bands ${legend.bands.join(', ')} | separate display stretches`: `${Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2})} to ${Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2})} ${legend.units||legend.unit||''} | ${legend.normalization||'linear'} scale${legend.center===0?' | centre 0':''}`;panel.append(values);

@@ -1,0 +1,277 @@
+"""A licence's remote sensing as draped images and outlines in its 3-D view, coloured as its runs
+colour it.
+
+A ``remote-sensing.process`` run records how each of its layers is drawn
+(``Satellite_Layer_Styles.json``, the record its QGIS project is styled from). The view drapes
+every layer the run shows: a colour composite on the run's own band limits, a quantity between
+the run's common physical limits on the palette the shared colour standard now gives it, and
+provider classes in the run's class colours. An ``interpretation.mineral-systems`` run's system
+maps and mineral-group maps are draped in the colours its package draws them in
+(``mineral_systems.system_classes`` and ``GROUP_CLASSES``), and its candidate areas and silica
+trend axes are outlines on the ground. Nothing is recomputed.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from mining_pipeline.products import color_ramps, mineral_systems
+from mining_pipeline.products.scene_compose import outline_rings, png_data_uri
+
+__all__ = [
+    "SATELLITE_STYLES",
+    "class_legend",
+    "mineral_system_drapes",
+    "mineral_system_overlays",
+    "satellite_drapes",
+]
+
+SATELLITE_STYLES = "Satellite_Layer_Styles.json"
+MINERAL_SYSTEMS = "Mineral_Systems.json"
+CANDIDATE_COLOUR = "#1f2a5a"
+TREND_COLOUR = "#5e1a3a"
+
+
+def class_legend(classes: dict[int, tuple[str, float, str]], *, note: str = "") -> dict[str, Any]:
+    """The page's legend of a class image: one swatch per class, with its opacity."""
+
+    return {
+        "kind": "classes",
+        "classes": [
+            {"label": label, "colour": colour, "opacity": float(opacity)}
+            for colour, opacity, label in classes.values()
+        ],
+        "version": color_ramps.STYLE_VERSION,
+        "note": note,
+    }
+
+
+def _extent(bounds) -> list[float]:
+    return [float(bounds.left), float(bounds.bottom), float(bounds.right), float(bounds.top)]
+
+
+def satellite_drapes(run: Path, label: str, epsg: int) -> list[dict]:
+    """Every layer a ``remote-sensing.process`` run shows (``visible`` in its style record), as
+    draped images in the view's ``epsg``. Cells the run masked are clear."""
+
+    from mining_pipeline.products.licence_scene import legend
+
+    run = Path(run)
+    record = json.loads((run / SATELLITE_STYLES).read_text(encoding="utf-8"))
+    drapes = []
+    for layer in record.get("layers", []):
+        if not layer.get("visible"):
+            continue
+        path = run / layer["path"]
+        values, extent = _read_in(path, list(layer["bands"]), epsg)
+        name = str(layer["name"]).replace("_", " ")
+        if len(values) == 3 and layer.get("band_limits"):
+            image, legend_record = _composite(values, layer)
+        elif layer.get("categories"):
+            classes = {
+                int(code): (str(colour), 1.0, str(text))
+                for code, text, colour in layer["categories"]
+            }
+            image = mineral_systems.class_rgba(values[0], classes, np.isfinite(values[0]))
+            legend_record = class_legend(classes, note=f"{path.name}: {layer['rendering']}.")
+        elif layer.get("scale"):
+            scale = color_ramps.resolve_scale(
+                color_ramps.quantity_style(layer["quantity"], unit=layer["unit"]),
+                values[0],
+                limits=(layer["scale"]["minimum"], layer["scale"]["maximum"]),
+            )
+            image = color_ramps.colourize(values[0], scale)
+            legend_record = legend(
+                scale, note=f"{path.name}, between the run's common limits for the quantity."
+            )
+        else:
+            continue
+        drapes.append(
+            {
+                "name": f"{layer['scene_id']}: {name}",
+                "group": f"Satellite ({label})",
+                "extent": extent,
+                "image": png_data_uri(image),
+                "role": str(layer.get("purpose") or "observation"),
+                "legend": legend_record,
+                "visible_default": False,
+            }
+        )
+    return drapes
+
+
+def _read_in(path: Path, bands: list[int], epsg: int) -> tuple[np.ndarray, list[float]]:
+    """A raster's ``bands`` in ``epsg``, north row first, with masked cells NaN, and its extent.
+
+    A raster stored in another CRS (EMIT's latitude-longitude grid) is warped cell for cell by
+    nearest neighbour: a provider class code or a value is moved, never blended with its
+    neighbours into one the run did not hold.
+    """
+
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.transform import array_bounds
+    from rasterio.warp import calculate_default_transform, reproject
+
+    with rasterio.open(path) as dataset:
+        if dataset.crs is not None and dataset.crs.to_epsg() == int(epsg):
+            values = dataset.read(bands, masked=True).astype(float).filled(np.nan)
+            return values, _extent(dataset.bounds)
+        crs = f"EPSG:{int(epsg)}"
+        transform, width, height = calculate_default_transform(
+            dataset.crs, crs, dataset.width, dataset.height, *dataset.bounds
+        )
+        values = np.full((len(bands), height, width), np.nan, dtype="float32")
+        for position, band in enumerate(bands):
+            reproject(
+                source=rasterio.band(dataset, band),
+                destination=values[position],
+                src_nodata=dataset.nodata,
+                dst_transform=transform,
+                dst_crs=crs,
+                dst_nodata=np.nan,
+                resampling=Resampling.nearest,
+            )
+    west, south, east, north = array_bounds(height, width, transform)
+    return values.astype(float), [float(west), float(south), float(east), float(north)]
+
+
+def _composite(values: np.ndarray, layer: dict) -> tuple[np.ndarray, dict]:
+    """A three-band composite stretched band by band between the run's limits, clear where any
+    band is masked."""
+
+    image = np.zeros((*values.shape[1:], 4), dtype=np.uint8)
+    for index, (low, high) in enumerate(layer["band_limits"]):
+        scaled = (values[index] - float(low)) / (float(high) - float(low))
+        image[..., index] = np.round(255 * np.clip(np.nan_to_num(scaled), 0.0, 1.0))
+    image[..., 3] = np.where(np.isfinite(values).all(axis=0), 255, 0)
+    limits = ", ".join(f"{low:.3g}-{high:.3g}" for low, high in layer["band_limits"])
+    return image, {
+        "kind": "rgb",
+        "bands": [str(band) for band in layer["bands"]],
+        "note": f"{layer['rendering']}; each band stretched between the run's limits ({limits}).",
+    }
+
+
+def mineral_system_drapes(run: Path, label: str) -> list[dict]:
+    """An ``interpretation.mineral-systems`` run's system maps (how many groups of each
+    system's assemblage are anomalous) and mineral-group maps, as its package draws them."""
+
+    import geopandas as gpd
+    import rasterio
+    from rasterio.features import geometry_mask
+
+    run = Path(run)
+    summary = json.loads((run / MINERAL_SYSTEMS).read_text(encoding="utf-8"))
+    area = gpd.read_file(run / summary["package"], layer="area")
+    shapes = [geometry for geometry in area.geometry if geometry is not None]
+    drapes = []
+    for record in summary["rasters"]:
+        with rasterio.open(run / record["path"]) as dataset:
+            values = dataset.read(1)
+            bounds = dataset.bounds
+            inside = geometry_mask(
+                shapes,
+                out_shape=(dataset.height, dataset.width),
+                transform=dataset.transform,
+                invert=True,
+            )
+        if record["kind"] == "system":
+            item = summary["systems"][record["name"]]
+            classes = mineral_systems.system_classes(
+                int(record["groups"]), int(record["minimum_groups"])
+            )
+            name = f"{item['label']}: groups of its assemblage anomalous"
+            note = (
+                f"Cells short of the system's minimum of {record['minimum_groups']} groups are "
+                "faint; a group is anomalous above its own percentile inside the area."
+            )
+        else:
+            classes = mineral_systems.GROUP_CLASSES
+            name = str(record["label"])
+            note = "A group is anomalous above its own percentile inside the area."
+        drapes.append(
+            {
+                "name": name,
+                "group": f"Mineral systems ({label})",
+                "extent": _extent(bounds),
+                "image": png_data_uri(mineral_systems.class_rgba(values, classes, inside)),
+                "role": "interpretation",
+                "legend": class_legend(classes, note=note),
+                "visible_default": False,
+            }
+        )
+    return drapes
+
+
+def mineral_system_overlays(run: Path, label: str) -> list[dict]:
+    """A mineral-systems run's candidate areas, one outline layer per system, and its silica
+    trend axes, all off when the page opens."""
+
+    import geopandas as gpd
+    import pyogrio
+
+    run = Path(run)
+    summary = json.loads((run / MINERAL_SYSTEMS).read_text(encoding="utf-8"))
+    package = run / summary["package"]
+    held = {str(name) for name, _ in pyogrio.list_layers(package)}
+    overlays = []
+    for name, item in summary["systems"].items():
+        layer = f"{name}_candidates"
+        if layer not in held:
+            continue
+        frame = gpd.read_file(package, layer=layer)
+        rings = [
+            {
+                "pts": [[float(x), float(y)] for x, y in ring],
+                "cls": "candidate",
+                "label": str(row.candidate_id),
+                "title": f"{row.candidate_id}: {row.groups_anomalous} ({row.area_ha:.1f} ha)",
+            }
+            for row in frame.itertuples()
+            for ring in outline_rings(row.geometry)
+        ]
+        if rings:
+            overlays.append(
+                _overlay(
+                    f"{item['label']}: candidate areas ({label})",
+                    f"at least {item['minimum_groups']} groups anomalous",
+                    CANDIDATE_COLOUR,
+                    rings,
+                )
+            )
+    if "silica_trend_axes" in held:
+        frame = gpd.read_file(package, layer="silica_trend_axes")
+        rings = [
+            {"pts": [[float(x), float(y)] for x, y in part.coords], "cls": "candidate"}
+            for geometry in frame.geometry
+            if geometry is not None
+            for part in getattr(geometry, "geoms", [geometry])
+        ]
+        if rings:
+            overlays.append(
+                _overlay(f"Silica trend axes ({label})", "silica trend axis", TREND_COLOUR, rings)
+            )
+    return overlays
+
+
+def _overlay(name: str, text: str, colour: str, rings: list[dict]) -> dict:
+    return {
+        "name": name,
+        "title": name,
+        "role": "interpretation",
+        "classes": [
+            {
+                "key": "candidate",
+                "label": text,
+                "colour": list(color_ramps.hex_to_rgb(colour)),
+                "count": len(rings),
+            }
+        ],
+        "rings": rings,
+        "visible_default": False,
+    }

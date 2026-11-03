@@ -13,7 +13,13 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-__all__ = ["evidence_extent", "footprint"]
+__all__ = [
+    "declared_extent",
+    "declared_footprint",
+    "evidence_extent",
+    "footprint",
+    "grid_box",
+]
 
 
 def footprint(item: dict[str, Any], *, epsg: int, resolve: Callable[[Any], Path]):
@@ -115,3 +121,63 @@ def evidence_extent(
         alone = shape.difference(others) if others is not None else shape
         record["area_only_this_footprint_m2"] = float(alone.intersection(extent).area)
     return extent, records
+
+
+def declared_footprint(item: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
+    """A footprint that says ``declared`` takes the models the specification already reads."""
+
+    if item.get("ip_sections") == "declared":
+        return dict(item, ip_sections=list(spec["geophysics"]["ip"]["section_models"]))
+    if item.get("magnetic_models") == "declared":
+        return dict(
+            item,
+            magnetic_models=[
+                model["pattern"] for model in spec["geophysics"]["magnetics"]["models"]
+            ],
+        )
+    return item
+
+
+def declared_extent(spec: dict[str, Any], *, resolve: Callable[[Any], Path]):
+    """The analysis extent a drilling specification's ``grid.extent`` declares, in its ``epsg``.
+
+    A declared block is the union of its footprints (:func:`evidence_extent`), clipped to the
+    specification's ``boundary`` unless ``clip_to_boundary`` is false and narrowed by its
+    ``window``; a path is a vector file whose features are the extent. Returns the extent, the
+    record of each footprint (``None`` for a vector file) and the boundary it was clipped to.
+    """
+
+    import geopandas as gpd
+    import shapely
+
+    epsg = int(spec["epsg"])
+    declared = spec["grid"]["extent"]
+    if not isinstance(declared, dict):
+        return gpd.read_file(resolve(declared)).to_crs(epsg).geometry.union_all(), None, None
+    boundary = (
+        gpd.read_file(resolve(spec["boundary"])).to_crs(epsg).geometry.union_all()
+        if declared.get("clip_to_boundary", True)
+        else None
+    )
+    window = declared.get("window")
+    area, records = evidence_extent(
+        [declared_footprint(item, spec) for item in declared["footprints"]],
+        epsg=epsg,
+        resolve=resolve,
+        buffer_m=float(declared["buffer_m"]),
+        boundary=boundary,
+        window=shapely.box(*window["bounds"]) if window else None,
+    )
+    return area, records, boundary
+
+
+def grid_box(bounds, cell: float) -> tuple[float, float, float, float]:
+    """The box of whole ``cell``-sized columns from the south-west corner of ``bounds`` (west,
+    south, east, north) that covers them: the ground a drill calculation's grid spans."""
+
+    import math
+
+    west, south, east, north = (float(value) for value in bounds)
+    columns = math.ceil((east - west) / cell)
+    rows = math.ceil((north - south) / cell)
+    return west, south, west + columns * cell, south + rows * cell

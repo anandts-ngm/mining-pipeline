@@ -1,9 +1,12 @@
 """The QGIS project of a mineral-system mapping run: one group per system, its map and its
-candidate areas, the mineral-group maps behind them, and the silica trends."""
+candidate areas, the mineral-group maps behind them, and the silica trends; and the class
+colours its sheets and the 3-D view draw the maps in."""
 
 from __future__ import annotations
 
 from pathlib import Path
+
+import numpy as np
 
 from mining_pipeline.products import qgis_project
 
@@ -12,6 +15,14 @@ PROJECT = "Mineral_Systems.qgz"
 #: geological legends (core/geology/geology_legend.py): an ordinal class, not a measured value.
 SUPPORT_COLOURS = ("#eeeade", "#efc345", "#ed9b45", "#cc6048", "#bd3b59", "#94234e", "#5e1a3a")
 GROUP_COLOURS = {0: ("observed, not anomalous", "#eeeade"), 1: ("anomalous", "#bd3b59")}
+#: Cells no indicator observes (a map's 255).
+UNOBSERVED = "#c9c9c9"
+#: A mineral-group map's classes as (colour, opacity, label).
+GROUP_CLASSES = {
+    0: (GROUP_COLOURS[0][1], 1.0, GROUP_COLOURS[0][0]),
+    1: (GROUP_COLOURS[1][1], 1.0, GROUP_COLOURS[1][0]),
+    255: (UNOBSERVED, 1.0, "no indicator"),
+}
 #: One distinct colour per deposit system for the best-match ranking (RGB without alpha).
 SYSTEM_COLOURS = {
     "porphyry": ("porphyry", "204,96,72"),
@@ -21,6 +32,39 @@ SYSTEM_COLOURS = {
     "bif": ("iron formation", "148,35,78"),
     "greisen": ("greisen", "178,119,186"),
 }
+
+
+def system_classes(groups: int, minimum: int) -> dict[int, tuple[str, float, str]]:
+    """A system map's classes as (colour, opacity, label): each count of its ``groups``
+    anomalous, those short of the system's ``minimum`` faint so the candidate areas carry the
+    map, and the cells no indicator observes."""
+
+    classes = {
+        k: (
+            SUPPORT_COLOURS[min(k, len(SUPPORT_COLOURS) - 1)],
+            0.9 if k >= minimum else 0.3,
+            f"{k} of {groups} groups anomalous",
+        )
+        for k in range(1, groups + 1)
+    }
+    classes[255] = (UNOBSERVED, 0.6, "no indicator observes any group")
+    return classes
+
+
+def class_rgba(values, classes: dict[int, tuple[str, float, str]], inside) -> np.ndarray:
+    """A class raster as an RGBA image (0-255): each listed class in its colour and opacity,
+    every other cell and every cell outside the area (``inside`` false) clear."""
+
+    from mining_pipeline.products.color_ramps import hex_to_rgb
+
+    values = np.asarray(values)
+    image = np.zeros((*values.shape, 4), dtype=np.uint8)
+    for code, (colour, opacity, _label) in classes.items():
+        image[(values == code) & inside] = [
+            *(round(255 * channel) for channel in hex_to_rgb(colour)),
+            round(255 * opacity),
+        ]
+    return image
 
 
 def write_project(summary: dict, output: Path, *, title: str, epsg: int, extent) -> Path:

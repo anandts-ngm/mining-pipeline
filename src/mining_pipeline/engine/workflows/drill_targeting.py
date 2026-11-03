@@ -25,7 +25,6 @@ was done.
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -76,27 +75,13 @@ class Context:
         return int(self.spec.get("seed", 20261012))
 
 
-def _declared_footprint(item: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
-    """A footprint that says ``declared`` takes the models the specification already reads."""
-
-    if item.get("ip_sections") == "declared":
-        return dict(item, ip_sections=list(spec["geophysics"]["ip"]["section_models"]))
-    if item.get("magnetic_models") == "declared":
-        return dict(
-            item,
-            magnetic_models=[
-                model["pattern"] for model in spec["geophysics"]["magnetics"]["models"]
-            ],
-        )
-    return item
-
-
 def build_grid(ctx: Context) -> None:
     """The common voxel grid: the analysis box, from below the lowest ground to above the highest."""
 
     import geopandas as gpd
     import shapely
 
+    from mining_pipeline.core.interpretation.analysis_extent import declared_extent, grid_box
     from mining_pipeline.core.magnetics.bodies import terrain_sampler
 
     spec = ctx.spec
@@ -106,24 +91,9 @@ def build_grid(ctx: Context) -> None:
     )
     grid_spec = spec["grid"]
     declared = grid_spec["extent"]
-    if isinstance(declared, dict):
-        from mining_pipeline.core.interpretation.analysis_extent import evidence_extent
-
-        boundary = (
-            gpd.read_file(ctx.path(spec["boundary"])).to_crs(epsg).geometry.union_all()
-            if declared.get("clip_to_boundary", True)
-            else None
-        )
-        footprints = [_declared_footprint(item, spec) for item in declared["footprints"]]
+    area, records, boundary = declared_extent(spec, resolve=ctx.path)
+    if records is not None:
         window = declared.get("window")
-        area, records = evidence_extent(
-            footprints,
-            epsg=epsg,
-            resolve=ctx.path,
-            buffer_m=float(declared["buffer_m"]),
-            boundary=boundary,
-            window=shapely.box(*window["bounds"]) if window else None,
-        )
         out = ctx.stage("00_extent")
         gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             {"name": ["analysis extent"]}, geometry=[area], crs=f"EPSG:{epsg}"
@@ -140,12 +110,10 @@ def build_grid(ctx: Context) -> None:
                 "basis": declared.get("basis", ""),
             },
         )
-    else:
-        area = gpd.read_file(ctx.path(declared)).to_crs(epsg).geometry.union_all()
     ctx.extent = area
     cell = float(grid_spec["cell_m"])
-    xmin, ymin, xmax, ymax = area.bounds
-    nx, ny = int(math.ceil((xmax - xmin) / cell)), int(math.ceil((ymax - ymin) / cell))
+    xmin, ymin, xmax, ymax = grid_box(area.bounds, cell)
+    nx, ny = round((xmax - xmin) / cell), round((ymax - ymin) / cell)
     xs = xmin + (np.arange(nx) + 0.5) * cell
     ys = ymin + (np.arange(ny) + 0.5) * cell
     gx, gy = np.meshgrid(xs, ys, indexing="ij")
@@ -1535,6 +1503,31 @@ def satellite_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
     return found
 
 
+def extent_source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
+    """The files the specification's analysis extent is drawn from: the boundary it is clipped
+    to and every footprint (``analysis_extent.declared_extent``)."""
+
+    import glob
+
+    from mining_pipeline.core.interpretation.analysis_extent import declared_footprint
+
+    def resolve(value) -> Path:
+        return beside(value, base)
+
+    found = [resolve(spec["boundary"])] if "boundary" in spec else []
+    extent = spec["grid"]["extent"]
+    if isinstance(extent, dict):
+        for item in (declared_footprint(item, spec) for item in extent["footprints"]):
+            if "vector" in item:
+                found.append(resolve(item["vector"]))
+            for key in ("ip_sections", "magnetic_models"):
+                for pattern in item.get(key, []):
+                    found.extend(Path(path) for path in sorted(glob.glob(str(resolve(pattern)))))
+    else:
+        found.append(resolve(extent))
+    return found
+
+
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """Every file the specification reads, so a sealed run binds and hashes its real inputs."""
 
@@ -1546,16 +1539,7 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     found: list[Path] = [
         resolve(spec[key]) for key in ("terrain", "boundary", "equipment") if key in spec
     ]
-    extent = spec["grid"]["extent"]
-    if isinstance(extent, dict):
-        for item in (_declared_footprint(item, spec) for item in extent["footprints"]):
-            if "vector" in item:
-                found.append(resolve(item["vector"]))
-            for key in ("ip_sections", "magnetic_models"):
-                for pattern in item.get(key, []):
-                    found.extend(Path(path) for path in sorted(glob.glob(str(resolve(pattern)))))
-    else:
-        found.append(resolve(extent))
+    found.extend(extent_source_paths(spec, base))
     found.extend(hole_source_paths(spec, base))
     from mining_pipeline.core.geology.drill_ensemble import map_sources
 

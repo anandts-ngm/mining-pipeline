@@ -26,6 +26,19 @@
       "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l9-20261026/nergui_undur/zuun/work/runs/zuun-ip-l9-20261026/phases/11/scientific"
     ],
     "assay_run": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/geochemistry-20261102/nergui_undur/work/runs/nu-assays-20261102-r4/phases/09/scientific",
-    "pxrf_run": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/geochemistry-20261102/nergui_undur/work/runs/nu-pxrf-20261102-r1/phases/06/scientific"
+    "pxrf_run": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/geochemistry-20261102/nergui_undur/work/runs/nu-pxrf-20261102-r1/phases/06/scientific",
+    "drill_specs": [
+      "../drilling/nergui_undur_zuun_targeting.json",
+      "../drilling/nergui_undur_sant_targeting.json",
+      "../drilling/nergui_undur_urtiin_gol_targeting.json",
+      "../drilling/nergui_undur_khargant_targeting.json"
+    ],
+    "trenches": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.4 Historical & Legacy Data/02. Georeferencing, Digitization & QA-QC/3694/Digitization/Trench/K15_K30_K31_endpoints_owner_2026-10-26.csv",
+    "trench_tables": [
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/7. Trenching/02. Processing & QA-QC/Historical Trench Digitization/Interval Tables 2026-10-22",
+      "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/7. Trenching/02. Processing & QA-QC/Historical Trench Digitization/Source snapshot 2026-10-26"
+    ],
+    "satellite_run": "C:/MINING_PIPELINE_WORK/nergui_undur/work/runs/nergui-satellite-std-20261028-r2/phases/02/scientific",
+    "mineral_systems_run": "C:/MINING_PIPELINE_WORK/nergui_undur/work/runs/nergui-mineral-systems-20261028-r3/phases/02/scientific"
   }
 }

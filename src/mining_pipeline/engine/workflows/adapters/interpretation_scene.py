@@ -32,6 +32,11 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         pxrf_run=operation.path("pxrf_run", optional=True),
         model_check_run=operation.path("model_check_run", optional=True),
         core_photos=operation.paths("core_photos"),
+        drill_specs=operation.paths("drill_specs"),
+        trenches=operation.path("trenches", optional=True),
+        trench_tables=operation.paths("trench_tables"),
+        satellite_run=operation.path("satellite_run", optional=True),
+        mineral_systems_run=operation.path("mineral_systems_run", optional=True),
     )
 
 
@@ -39,6 +44,23 @@ def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):
     from mining_pipeline.engine.workflows.interpretation_scene import source_paths
 
     return source_paths(spec, base)
+
+
+def _extra_inputs(operation: OperationPhase):
+    """The files each drilling specification reads to place and log its holes, draw its trenches
+    and bound its analysis extent: the view draws them, so the run binds them."""
+
+    from typing import cast
+
+    from mining_pipeline.engine.workflows import drill_targeting
+    from mining_pipeline.strict_json import load_json
+
+    for path in operation.paths("drill_specs"):
+        spec = cast(dict[str, Any], load_json(path))
+        for source in drill_targeting.extent_source_paths(spec, path.parent):
+            yield "drill_specs extent", source
+        for source in drill_targeting.hole_source_paths(spec, path.parent):
+            yield "drill_specs source", source
 
 
 OPERATION = ScientificOperation(
@@ -54,6 +76,11 @@ OPERATION = ScientificOperation(
         "pxrf_run",
         "model_check_run",
         "core_photos",
+        "drill_specs",
+        "trenches",
+        "trench_tables",
+        "satellite_run",
+        "mineral_systems_run",
     ),
     run_folder_inputs=(
         "database_run",
@@ -63,6 +90,8 @@ OPERATION = ScientificOperation(
         "assay_run",
         "pxrf_run",
         "model_check_run",
+        "satellite_run",
+        "mineral_systems_run",
     ),
     native_spec=True,
     native_keys=frozenset(
@@ -80,4 +109,5 @@ OPERATION = ScientificOperation(
     ),  # fmt: skip
     native_sources=_sources,
     required_outputs=("*_3D_View.html", "Scene_Facts.json"),
+    extra_inputs=_extra_inputs,
 )
