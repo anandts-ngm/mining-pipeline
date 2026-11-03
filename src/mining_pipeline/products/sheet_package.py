@@ -56,12 +56,23 @@ class AreaOutline(BaseModel):
     layer: str | None = None
 
 
+class ProvenanceRegister(BaseModel):
+    """A licence's governance folder, whose file inventory and intake manifests record where each
+    file in the archive was pulled from, and the folder their archive paths are relative to."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    folder: str = Field(min_length=1)
+    root: str = Field(min_length=1)
+
+
 class PresentationSpec(BaseModel):
     """What a package draws beside its runs; every setting is presentation.
 
     ``terrain`` is the hillshade under the maps, ``boundary`` the licence and ``areas`` the named
     outlines; ``elements`` are the elements drawn and ``plan_margin_m`` the ground drawn around
-    what a map shows.
+    what a map shows. ``archive_root`` is the root the package's Sources give archive paths from,
+    and ``provenance`` the governance folders that say where on Drive each file came from.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -73,6 +84,8 @@ class PresentationSpec(BaseModel):
     areas: tuple[AreaOutline, ...] = ()
     elements: tuple[str, ...] = Field(min_length=1)
     plan_margin_m: float = Field(default=250.0, ge=0.0)
+    archive_root: str | None = None
+    provenance: tuple[ProvenanceRegister, ...] = ()
 
 
 def run_folder(folder: Path, operation: str, marker: str) -> tuple[Path, str]:

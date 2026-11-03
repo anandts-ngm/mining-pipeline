@@ -4,7 +4,10 @@ one PDF of them all.
 The sheets draw what a sealed ``pxrf.process`` run and a sealed ``assays.process`` run wrote, with
 the shared colour standard as it is now: a summary of every population with its fences, a plan
 of every sample, each population's elements as maps, and each population's controls and
-duplicates. A population is one instrument calibration or one laboratory programme on one
+duplicates, closing with the Methods and Sources sheets every package ends with. Beside the
+sheets lie the package's standard outputs (``products.package_outputs``): every sample of each
+population with its values in a GeoPackage, the tables behind the sheets, a QGIS project drawing
+each element on its sheet's colours, the sources list and the index. A population is one instrument calibration or one laboratory programme on one
 medium, so each keeps its own colour stretch and fence and none is pooled with another. Nothing
 here computes a scientific quantity: values, censoring, fences, verdicts and pairs are the
 runs' own.
@@ -25,7 +28,7 @@ from pydantic import Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import finite_float
-from mining_pipeline.products import color_ramps, map_sheets, sheet_package
+from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_package
 
 __all__ = [
     "FOLDER",
@@ -286,11 +289,14 @@ def write_package(
     boundary=None,
     areas: Sequence[tuple[str, Any]] = (),
     terrain: Path | None = None,
+    provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
 ) -> dict[str, Any]:
-    """Draw ``populations`` into ``output/package``.
+    """Draw ``populations`` into ``output/package`` with the package's standard outputs.
 
     ``boundary`` is the licence as a GeoDataFrame and ``areas`` the named outlines (name,
-    geometry), both in ``spec.epsg``. Returns the package's facts, also written beside it.
+    geometry), both in ``spec.epsg``. ``provenance`` is the package's lineage, its run records
+    and source files (``package_layers.package_lineage``). Returns the package's facts, also
+    written beside it.
     """
 
     if not populations:
@@ -350,13 +356,20 @@ def write_package(
     folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     stem = sheet_package.safe_name(spec.project, "Package")
-    pdf_path = folder / f"{stem}_Geochemistry_Package.pdf"
+    package_stem = f"{stem}_Geochemistry_Package"
+    lineage_runs, lineage_files = provenance
+    sheets = [sheet_package.Sheet(name, make) for name, make in makers]
+    sheets += package_outputs.provenance_sheets(
+        spec.project, statements=METHODS, runs=lineage_runs, files=lineage_files,
+        epsg=spec.epsg, terrain=terrain, sources_name=f"{package_stem}_Sources.csv",
+    )  # fmt: skip
+    pdf_path = folder / f"{package_stem}.pdf"
     runs = sorted(
         {population.run_id for population in populations}
         | {population.compared_with for population in populations if population.compared_with}
     )
     pages = sheet_package.write_sheets(
-        [sheet_package.Sheet(name, make) for name, make in makers],
+        sheets,
         folder,
         pdf_path,
         file_name=sheet_package.numbered(stem),
@@ -386,10 +399,178 @@ def write_package(
         "created": context.created,
     }
     atomic_bytes(
-        folder / f"{stem}_Geochemistry_Package_Facts.json",
+        folder / f"{package_stem}_Facts.json",
         (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
+    layers, views = _layers(context, boundary)
+    package_outputs.write_outputs(
+        folder, package_stem, title=f"{spec.project}: surface geochemistry", epsg=spec.epsg,
+        layers=layers, views=views, tables=_tables(context), files=lineage_files,
+    )  # fmt: skip
+    package_outputs.write_index(folder, package_stem, project=spec.project, package="geochemistry")
     return facts
+
+
+#: What the package does, for its Methods sheet.
+METHODS = (
+    "Each population is one instrument calibration or one laboratory programme on one medium, "
+    "drawn as its run wrote it: values, censoring, detection limits, fences, control verdicts and "
+    "duplicate pairs are the runs' own, nothing is pooled across populations and nothing is "
+    "recalculated.",
+    "Element maps: detected results coloured on the geochemistry palette over the population's own "
+    "detected values; results below detection as hollow grey marks; a sample above the "
+    "population's fence drawn larger and outlined. A fence is the Tukey upper fence of the "
+    "population's logarithmic values.",
+    "Controls: reference materials pass, warn or fail against their certified windows and blanks "
+    "against what their material may hold, as the runs judged them; duplicates as the runs paired "
+    "them. pXRF against the laboratory: the comparison the assay run measured between its "
+    "results and the pXRF populations of the same samples.",
+    "GeoPackage: every sample of each population with each element's value, censoring, detection "
+    "limit and fence verdict; the QGIS project draws each mapped element on its sheet's colours.",
+)
+
+
+def element_scale(population: Population, element: str) -> color_ramps.ColorScale | None:
+    """The colours an element of a population is drawn on: the geochemistry palette over the
+    population's detected values, or ``None`` where none is detected."""
+
+    rows = population.values[population.values.element == element]
+    detected = rows[~rows.censored & rows.value_ppm.notna()].value_ppm.to_numpy(float)
+    if not len(detected):
+        return None
+    return color_ramps.resolve_scale(
+        color_ramps.quantity_style("concentration_ppm", unit="ppm"), detected
+    )
+
+
+def _wide(population: Population) -> pd.DataFrame:
+    """One row per sample with each element's value, censoring, limit and fence verdict."""
+
+    values = population.values
+    samples = population.samples.reset_index(drop=True)
+    out = samples.assign(
+        population=population.name, method=population.method, run_id=population.run_id
+    )
+    for element in dict.fromkeys(values.element):
+        rows = values[values.element == element].drop_duplicates("sample_id").set_index("sample_id")
+        for column, key in (("ppm", "value_ppm"), ("censored", "censored"), ("limit_ppm", "limit_ppm"),
+                            ("anomalous", "anomalous")):  # fmt: skip
+            if key in rows:
+                out[f"{element}_{column}"] = out.sample_id.map(rows[key])
+    return out
+
+
+def _layers(c: _Context, boundary) -> tuple[list, list]:
+    import geopandas as gpd
+
+    from mining_pipeline.products.qgis_project import polygon_outline, single_symbol_qml
+
+    crs = f"EPSG:{c.spec.epsg}"
+    layers, views = [], []
+    for order, population in enumerate(c.populations):
+        table = "samples_" + sheet_package.safe_name(population.key.replace("/", "_"), "population")
+        wide = _wide(population)
+        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            wide, geometry=gpd.points_from_xy(wide.easting, wide.northing), crs=crs
+        )
+        styled = []
+        for element in c.elements(population):
+            scale = element_scale(population, element)
+            if scale is None:
+                continue
+            style = package_outputs.scale_qml(f"{element}_ppm", scale, wide[f"{element}_ppm"])
+            styled.append(style)
+            views.append(
+                package_outputs.View(
+                    table=table,
+                    title=f"{element} (ppm)",
+                    group=population.name,
+                    style=style,
+                    visible=order == 0 and len(styled) == 1,
+                )  # fmt: skip
+            )
+        layers.append(
+            package_outputs.Layer(
+                name=table,
+                frame=frame,
+                title=f"{population.name}: samples",
+                group=population.name,
+                style=styled[0] if styled else None,
+            )  # fmt: skip
+        )
+    outline = lambda colour, dash: single_symbol_qml(  # noqa: E731
+        polygon_outline(_rgba(colour), 0.5, dash=dash), geometry_type=2
+    )
+    if c.areas:
+        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"name": [name for name, _ in c.areas]},
+            geometry=[geometry for _, geometry in c.areas], crs=crs,
+        )  # fmt: skip
+        layers.append(
+            package_outputs.Layer(
+                name="areas",
+                frame=frame,
+                title="Areas",
+                group="Outlines",
+                style=outline(map_sheets.AREA_COLOUR, False),
+            )  # fmt: skip
+        )
+    if c.boundary:
+        frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            geometry=list(c.boundary), crs=crs
+        )
+        layers.append(
+            package_outputs.Layer(
+                name="licence",
+                frame=frame,
+                title="Licence",
+                group="Outlines",
+                style=outline(map_sheets.BOUNDARY_COLOUR, True),
+            )  # fmt: skip
+        )
+    return layers, views
+
+
+def _rgba(colour: str) -> str:
+    from matplotlib.colors import to_rgb
+
+    red, green, blue = (round(value * 255) for value in to_rgb(colour))
+    return f"{red},{green},{blue},255"
+
+
+def _tables(c: _Context) -> list:
+    summary = []
+    for population in c.populations:
+        elements = c.elements(population)
+        mapped = population.values[population.values.element.isin(elements)]
+        reference, blanks = _judged(population)
+        summary.append(
+            {
+                "population": population.name, "method": population.method,
+                "run_id": population.run_id, "samples": len(population.samples),
+                "elements_mapped": len(elements),
+                "elements_fenced": sum(population.fence(e) is not None for e in elements),
+                "anomalous_samples": int(mapped[mapped.anomalous].sample_id.nunique()),
+                "crm_pass_warn_fail": reference, "blank_pass_fail": blanks,
+                "duplicate_samples": _duplicate_samples(population),
+            }
+        )  # fmt: skip
+
+    def joined(attribute: str) -> pd.DataFrame:
+        parts = [
+            getattr(population, attribute).assign(population=population.name)
+            for population in c.populations
+            if len(getattr(population, attribute))
+        ]
+        return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+
+    return [
+        package_outputs.Table("populations", pd.DataFrame(summary)),
+        package_outputs.Table("fences", joined("fences")),
+        package_outputs.Table("controls", joined("controls")),
+        package_outputs.Table("duplicates", joined("duplicates")),
+        package_outputs.Table("pxrf_vs_laboratory", joined("accuracy")),
+    ]
 
 
 # ---- summary ---------------------------------------------------------------------------------
@@ -667,7 +848,6 @@ def _element_sheet(c: _Context, population: Population, elements: Sequence[str])
     )
     rects = _panel_rects()
     frame = _frame(c, population.samples, rects[0])
-    style = color_ramps.quantity_style("concentration_ppm", unit="ppm")
     for element, rect in zip(elements, rects, strict=False):
         rows = population.values[population.values.element == element]
         detected = rows[~rows.censored & rows.value_ppm.notna()]
@@ -677,8 +857,8 @@ def _element_sheet(c: _Context, population: Population, elements: Sequence[str])
                   mew=0.5, zorder=5)  # fmt: skip
         fence = population.fence(element)
         heading = f"{element} (ppm)  fence {map_sheets.format_value(fence)}"
-        if len(detected):
-            scale = color_ramps.resolve_scale(style, detected.value_ppm.to_numpy(float))
+        scale = element_scale(population, element)
+        if scale is not None:
             order = detected.sort_values("value_ppm")
             rgba = color_ramps.colourize(order.value_ppm.to_numpy(float), scale) / 255.0
             high = order.anomalous.to_numpy(bool)

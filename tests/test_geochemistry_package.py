@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
@@ -96,8 +97,21 @@ def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
         )
     )
     sheets = [page["sheet"] for page in facts["pages"]]
-    assert sheets[:2] == ["Summary", "Plan"]
+    assert sheets[:2] == ["Summary", "Plan"] and sheets[-2:] == ["Methods", "Sources"]
     assert "assay_soil_Cu_Mo_Zn" in sheets and "assay_soil_QAQC" in sheets
+    # The package's standard outputs lie beside its sheets.
+    package = tmp_path / "out" / "package"
+    index = json.loads(
+        (package / "Test_Geochemistry_Package_Index.json").read_text(encoding="utf-8")
+    )
+    roles = {item["file"]: item["role"] for item in index["outputs"]}
+    assert roles["Test_Geochemistry_Package.gpkg"] == "layers"
+    assert roles["Test_Geochemistry_Package.qgz"] == "project"
+    assert roles["Test_Geochemistry_Package_Sources.csv"] == "sources"
+    assert roles["tables/fences.csv"] == "table"
+    samples = gpd.read_file(package / "Test_Geochemistry_Package.gpkg", layer="samples_assay_soil")
+    assert {"sample_id", "Cu_ppm", "Cu_censored", "Cu_anomalous"} <= set(samples.columns)
+    assert len(samples) == len(read_assay_run(tmp_path / "assay_run")[0].samples)
     assert facts["populations"]["assay/soil"]["elements_mapped"] == ["Cu", "Mo", "Zn"]
     assert (tmp_path / "out" / "package" / "Test_Geochemistry_Package.pdf").stat().st_size > 0
     soil = read_assay_run(tmp_path / "assay_run")[0]

@@ -5,12 +5,13 @@ Every package workflow reads them alike, so a package draws the files its run bi
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from mining_pipeline.core.datasets.paths import beside
 
-__all__ = ["presentation_layers", "source_paths"]
+__all__ = ["package_lineage", "presentation_layers", "source_paths"]
 
 
 def presentation_layers(spec, base: Path) -> dict[str, Any]:
@@ -35,8 +36,51 @@ def presentation_layers(spec, base: Path) -> dict[str, Any]:
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """The files the specification names: the terrain, the boundary and the area outlines."""
+    """The files the specification names: the terrain, the boundary, the area outlines and the
+    governance records its Sources read."""
+
+    from mining_pipeline.core.datasets.package_lineage import origin_tables
 
     found = [beside(spec[key], base) for key in ("terrain", "boundary") if spec.get(key)]
     found += [beside(item["path"], base) for item in spec.get("areas", [])]
+    for register in spec.get("provenance", []):
+        found += origin_tables(beside(register["folder"], base))
     return [path for path in dict.fromkeys(found) if path.exists()]
+
+
+def package_lineage(spec, base: Path, runs, own: Sequence[Path] = ()):
+    """The runs behind ``runs`` and every file behind the package (``package_lineage.lineage``)
+    with its archive path and Drive origin: the files the runs read, back to the raw data, and
+    the files the package reads itself (``own``: its terrain, outlines and specification).
+    Returns the run records and the files."""
+
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.core.datasets.package_lineage import (
+        SourceFile,
+        drive_origins,
+        lineage,
+        with_origins,
+    )
+
+    records, files = lineage(Path(run) for run in runs)
+    held = {(str(item.path).casefold(), item.sha256) for item in files}
+    mine = []
+    for path in dict.fromkeys(Path(item) for item in own):
+        if not path.is_file():
+            continue
+        digest = sha256_file(path)
+        if (str(path).casefold(), digest) not in held:
+            mine.append(
+                SourceFile(
+                    path=str(path),
+                    sha256=digest,
+                    size_bytes=path.stat().st_size,
+                    role="package",
+                    read_by="this package",
+                )  # fmt: skip
+            )
+    origins = {}
+    for register in spec.provenance:
+        origins.update(drive_origins(beside(register.folder, base), beside(register.root, base)))
+    archive = beside(spec.archive_root, base) if spec.archive_root else None
+    return records, with_origins([*mine, *files], archive_root=archive, origins=origins)

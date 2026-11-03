@@ -1,0 +1,131 @@
+"""The outputs every package writes beside its sheets: layers, tables, a QGIS project, sources,
+an index, and the Methods and Sources sheets."""
+
+from __future__ import annotations
+
+import csv
+import json
+import zipfile
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+from shapely.geometry import Point, box
+
+from mining_pipeline.core.datasets.package_lineage import RunRecord, SourceFile
+from mining_pipeline.products import color_ramps, package_outputs
+
+
+def test_a_graduated_style_colours_each_class_as_the_sheet_colours_it():
+    import re
+
+    values = np.array([0.5, 3.0, 40.0, 900.0])
+    scale = color_ramps.resolve_scale(
+        color_ramps.quantity_style("concentration_ppm", unit="ppm"), values
+    )
+    qml = package_outputs.scale_qml("Cu_ppm", scale, values)
+    ranges = [
+        (float(lo), float(hi)) for lo, hi in re.findall(r'lower="([^"]+)"[^>]*upper="([^"]+)"', qml)
+    ]
+    colours = re.findall(r'name="color" type="QString" value="(\d+),(\d+),(\d+),255"', qml)
+    if not colours:
+        colours = re.findall(r'k="color" v="(\d+),(\d+),(\d+),255"', qml)
+    assert len(ranges) == 12 and len(colours) == 12
+    # The outer classes reach the data's own extremes.
+    assert ranges[0][0] <= values.min() and ranges[-1][1] >= values.max()
+    # A class takes the colour the sheet gives its (geometric, on a log scale) midpoint.
+    low, high = float(scale.minimum), float(scale.maximum)
+    edges = (
+        np.geomspace(low, high, 13) if scale.normalization == "log" else np.linspace(low, high, 13)
+    )
+    middle = (
+        np.sqrt(edges[5] * edges[6]) if scale.normalization == "log" else (edges[5] + edges[6]) / 2
+    )
+    expected = color_ramps.colourize(np.array([middle]), scale)[0][:3]
+    assert tuple(int(v) for v in colours[5]) == tuple(int(v) for v in expected)
+
+
+def test_a_package_writes_its_layers_tables_project_sources_and_index(tmp_path):
+    points = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"sample_id": ["S1", "S2"], "Cu_ppm": [10.0, 100.0]},
+        geometry=[Point(500000, 5400000), Point(500100, 5400100)],
+        crs="EPSG:32649",
+    )
+    outline = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["A"]}, geometry=[box(499900, 5399900, 500200, 5400200)], crs="EPSG:32649"
+    )
+    scale = color_ramps.resolve_scale(
+        color_ramps.quantity_style("concentration_ppm", unit="ppm"), points.Cu_ppm
+    )
+    style = package_outputs.scale_qml("Cu_ppm", scale, points.Cu_ppm)
+    files = [
+        SourceFile(
+            "C:/INPUTS/lic/geochem/UB1.csv", "a" * 64, 12, "native_source", "assays-r1",
+            archive_path="lic/geochem/UB1.csv", drive_file_id="1FileId000000",
+            drive_path="3. Geochemistry/UB1.csv",
+        )
+    ]  # fmt: skip
+    folder = tmp_path / "package"
+    written = package_outputs.write_outputs(
+        folder, "Test_Package", title="Test", epsg=32649,
+        layers=[
+            package_outputs.Layer("samples", points, "Samples", "Population", style=style),
+            package_outputs.Layer("areas", outline, "Areas", "Outlines"),
+            package_outputs.Layer("empty", points.iloc[:0], "Empty", "Outlines"),
+        ],
+        views=[package_outputs.View("samples", "Cu (ppm)", "Population", style, visible=True)],
+        tables=[package_outputs.Table("fences", pd.DataFrame({"element": ["Cu"], "ppm": [50.0]}))],
+        files=files,
+    )  # fmt: skip
+    assert set(written) == {"geopackage", "sources", "project"}
+    layers = {name for name, _ in __import__("pyogrio").list_layers(written["geopackage"])}
+    # An empty layer is not written; each written table carries its style for QGIS.
+    assert {"samples", "areas"} <= layers and "empty" not in layers
+    assert "layer_styles" in layers
+    assert pd.read_csv(folder / "tables" / "fences.csv").ppm.tolist() == [50.0]
+    rows = list(csv.DictReader((folder / "Test_Package_Sources.csv").open(encoding="utf-8")))
+    assert rows[0]["archive_path"] == "lic/geochem/UB1.csv" and rows[0]["input"] == "data"
+    assert rows[0]["drive_link"] == "https://drive.google.com/file/d/1FileId000000/view"
+    with zipfile.ZipFile(written["project"]) as archive:
+        project = archive.read(next(n for n in archive.namelist() if n.endswith(".qgs"))).decode()
+    # The view replaces its table's own entry; the other table keeps one; paths are relative.
+    assert "Cu (ppm)" in project and "Areas" in project and ">Samples<" not in project
+    assert "Test_Package.gpkg|layername=samples" in project
+    index = package_outputs.write_index(folder, "Test_Package", project="Test", package="test")
+    roles = {o["file"]: o["role"] for o in json.loads(index.read_text(encoding="utf-8"))["outputs"]}
+    assert roles == {
+        "Test_Package.gpkg": "layers",
+        "Test_Package.qgz": "project",
+        "Test_Package_Sources.csv": "sources",
+        "tables/fences.csv": "table",
+    }
+
+
+def test_the_methods_and_sources_sheets_name_every_run_and_where_its_data_came_from():
+    runs = [
+        RunRecord(
+            "assays-r1", "assays.process", "2026-11-03T01:00:00", "0.8.1", "f", "As reported."
+        )
+    ]
+    files = [
+        SourceFile(
+            f"C:/INPUTS/lic/geochem/batch{i}/UB{i}.csv", f"{i:064x}", 1000, "native_source",
+            "assays-r1", archive_path=f"lic/geochem/batch{i}/UB{i}.csv",
+            drive_path=f"3. Geochemistry/batch{i}/UB{i}.csv", drive_file_id=f"1Id{i:010d}",
+        )
+        for i in range(package_outputs.SOURCE_ROWS + 3)
+    ]  # fmt: skip
+    files.append(SourceFile("C:/elsewhere/spec.json", "f" * 64, 10, "native_spec", "assays-r1"))
+    sheets = package_outputs.provenance_sheets(
+        "Test", statements=["Drawn as the runs wrote it."], runs=runs, files=files, epsg=32649,
+        terrain=None, sources_name="Test_Sources.csv",
+    )  # fmt: skip
+    # One data folder a row: more folders than a sheet holds continue on a second sheet.
+    assert [sheet.name for sheet in sheets] == ["Methods", "Sources", "Sources_2"]
+    texts = []
+    for sheet in sheets:
+        figure = sheet.draw()
+        texts.append(" ".join(text.get_text() for text in figure.texts))
+    assert "As reported." in texts[0] and "EPSG:32649" in texts[0]
+    assert "3. Geochemistry/batch0 (1 file link)" in texts[1] and "Test_Sources.csv" in texts[1]
+    assert "elsewhere/spec.json" in texts[1] + texts[2] and "run settings" in texts[1] + texts[2]

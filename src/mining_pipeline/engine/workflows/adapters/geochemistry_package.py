@@ -43,11 +43,25 @@ OPERATION = ScientificOperation(
     run_folder_inputs=("pxrf_run", "assay_run"),
     native_spec=True,
     native_keys=frozenset(
-        {"project", "epsg", "terrain", "boundary", "areas", "elements", "plan_margin_m"}
+        {
+            "project",
+            "epsg",
+            "terrain",
+            "boundary",
+            "areas",
+            "elements",
+            "plan_margin_m",
+            "archive_root",
+            "provenance",
+        }
     ),
     native_sources=_sources,
     required_outputs=(
         "package/*_Geochemistry_Package.pdf",
         "package/*_Geochemistry_Package_Facts.json",
+        "package/*_Geochemistry_Package.gpkg",
+        "package/*_Geochemistry_Package.qgz",
+        "package/*_Geochemistry_Package_Sources.csv",
+        "package/*_Geochemistry_Package_Index.json",
     ),
 )

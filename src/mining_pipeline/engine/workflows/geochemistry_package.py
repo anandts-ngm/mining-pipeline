@@ -21,7 +21,11 @@ def execute(
     """Draw the populations of ``pxrf_run`` and ``assay_run`` (scientific folders) into
     ``output/package``; at least one is needed."""
 
-    from mining_pipeline.engine.workflows.package_layers import presentation_layers
+    from mining_pipeline.engine.workflows.package_layers import (
+        package_lineage,
+        presentation_layers,
+        source_paths,
+    )
     from mining_pipeline.products.geochemistry_package import (
         PackageSpec,
         read_assay_run,
@@ -39,7 +43,15 @@ def execute(
         populations += read_pxrf_run(Path(pxrf_run).resolve())
     if assay_run is not None:
         populations += read_assay_run(Path(assay_run).resolve())
-    facts = write_package(Path(output), spec, populations, **presentation_layers(spec, base))
+    runs = [Path(run) for run in (pxrf_run, assay_run) if run is not None]
+    own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
+    facts = write_package(
+        Path(output),
+        spec,
+        populations,
+        **presentation_layers(spec, base),
+        provenance=package_lineage(spec, base, runs, own),
+    )
     return {
         "runs": facts["runs"],
         "package": f"package/{facts['pdf']}",
