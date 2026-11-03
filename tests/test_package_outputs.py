@@ -129,3 +129,54 @@ def test_the_methods_and_sources_sheets_name_every_run_and_where_its_data_came_f
     assert "As reported." in texts[0] and "EPSG:32649" in texts[0]
     assert "3. Geochemistry/batch0 (1 file link)" in texts[1] and "Test_Sources.csv" in texts[1]
     assert "elsewhere/spec.json" in texts[1] + texts[2] and "run settings" in texts[1] + texts[2]
+
+
+def test_a_long_lineage_continues_on_further_sheets_and_never_runs_into_the_notes():
+    runs = [
+        RunRecord(f"run-{i:02d}", "assays.process", "2026-11-03T01:00:00", "0.8.1", "f", "")
+        for i in range(12)
+    ]
+    files = [
+        SourceFile(
+            f"C:/INPUTS/lic/data/folder{i:02d}/a.csv", f"{i:064x}", 10, "native_source",
+            "run-00", archive_path=f"lic/data/folder{i:02d}/a.csv",
+        )
+        for i in range(34)
+    ]  # fmt: skip
+    files += [
+        SourceFile(f"C:/elsewhere/config{i:02d}.json", "f" * 64, 10, "native_spec", "run-01")
+        for i in range(20)
+    ]
+    sheets = package_outputs.provenance_sheets(
+        "Test", statements=["Drawn."], runs=runs, files=files, epsg=32649, terrain=None,
+        sources_name="Test_Sources.csv",
+    )  # fmt: skip
+    tokens = (
+        [f"run-{i:02d}" for i in range(12)]
+        + [f"folder{i:02d}" for i in range(34)]
+        + [f"config{i:02d}.json" for i in range(20)]
+    )
+    seen = []
+    lowest = package_outputs.SOURCE_FLOOR - package_outputs._line(6.8)
+    for sheet in sheets[1:]:
+        for text in sheet.draw().texts:
+            found = [token for token in tokens if token in text.get_text()]
+            if found:
+                seen += found
+                assert text.get_position()[1] >= lowest, (sheet.name, text.get_text())
+    # Every row is set once, and they need more than one sheet.
+    assert sorted(seen) == sorted(tokens) and len(sheets) > 2
+
+
+def test_a_project_opens_on_features_along_one_straight_line():
+    collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"hole_id": ["H1", "H2"]},
+        geometry=[Point(500000, 5400000), Point(500000, 5400300)],
+        crs="EPSG:32649",
+    )
+    written = package_outputs.write_outputs(
+        __import__("pathlib").Path(__import__("tempfile").mkdtemp()) / "package", "Line",
+        title="Line", epsg=32649,
+        layers=[package_outputs.Layer("collars", collars, "Collars", "Holes")],
+    )  # fmt: skip
+    assert written["project"].is_file()

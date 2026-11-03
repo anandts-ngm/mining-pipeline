@@ -1052,13 +1052,110 @@ def _fold_rng(ctx: Context, purpose: int, index: int) -> np.random.Generator:
     return np.random.default_rng((ctx.seed, purpose, index))
 
 
-def blind_hole_test(ctx, holes: HoleEvidence, shared: SharedEvidence, *, hole_id: str, index: int):
-    """Predict a drilled hole from everything except that hole, freeze it, then score it.
+def blind_tests(ctx, holes: HoleEvidence, shared: SharedEvidence) -> dict[str, Any]:
+    """Every declared blind hole predicted, frozen and scored, and the skill of them pooled.
 
-    The hole's log leaves the geology weights, its analyses leave the downhole evidence and the
-    reliability fits, and its logged structure leaves the structural source. The forecast along
-    its recorded collar and nominal path - class and target in each bin - is written before
-    the comparison is made, so the comparison cannot shape it.
+    Each hole is predicted from everything except itself, unless ``holdout.blind_together``:
+    then all of them are predicted from one model built without any of them, as if none had
+    been drilled, which asks whether a campaign's results could have been foreseen from what
+    was known before it. The pooled skill ranks every measured bin of every blind hole by its
+    forecast target fraction (``validation.holdout_metrics``).
+    """
+
+    from mining_pipeline.core.drilling.validation import holdout_metrics
+
+    spec = ctx.spec["holdout"]
+    names = [str(hole) for hole in spec.get("blind_holes", ())]
+    together = bool(spec.get("blind_together", False))
+    out = ctx.stage("07_holdout")
+    scored = []
+    if together and names:
+        model = _blind_model(
+            ctx, holes, shared, exclude=tuple(names), rng=_fold_rng(ctx, 21, 0), label="_blind"
+        )
+        for index, hole in enumerate(names):
+            scored.append(
+                _score_blind_hole(ctx, holes, model, hole, rng=_fold_rng(ctx, 22, index), out=out)
+            )
+    else:
+        for index, hole in enumerate(names):
+            # One generator builds the hole's model and then draws its paths, as it always has.
+            rng = _fold_rng(ctx, 21, index)
+            model = _blind_model(
+                ctx, holes, shared, exclude=(hole,), rng=rng, label=f"_blind_{hole}"
+            )
+            scored.append(_score_blind_hole(ctx, holes, model, hole, rng=rng, out=out))
+    bins = pd.concat([table for _, table in scored], ignore_index=True) if scored else None
+    summary: dict[str, Any] = {
+        "blind_holes": names,
+        "together": together,
+        "measured_bins": 0,
+        "roc_auc": None,
+        "basis": (
+            "Every blind hole predicted from one model built without any of them"
+            if together
+            else "Each blind hole predicted from a model built without it"
+        )
+        + "; measured bins of all of them pooled, the interval a bootstrap over holes.",
+    }
+    if bins is not None:
+        bins.to_csv(out / "Blind_Test_Bins.csv", index=False)
+        measured = bins[np.isfinite(bins.observed_target)]
+        summary["measured_bins"] = int(len(measured))
+        if len(measured):
+            metrics = holdout_metrics(
+                measured.target_fraction,
+                measured.observed_target == 1,
+                measured.hole_id,
+                draws=int(spec.get("bootstrap_draws", 2000)),
+                seed=ctx.seed,
+            )
+            summary.update(metrics)
+            summary["roc_auc"] = metrics["roc_auc_pooled"]
+    _json(out / "Blind_Test_Summary.json", summary)
+    return {"holes": [scores for scores, _ in scored], "summary": summary}
+
+
+def _blind_model(ctx, holes: HoleEvidence, shared: SharedEvidence, *, exclude, rng, label: str):
+    """The target model built from everything except the holes in ``exclude``.
+
+    Their logs leave the geology weights, their analyses leave the downhole evidence, the grade
+    model and the reliability fits, and their logged structure leaves the structural source.
+    """
+
+    from mining_pipeline.core.geology.scenario_weighting import posterior_weights
+
+    geology = shared.geology
+    weights = None
+    columns = [geology["holes"].index(hole) for hole in exclude if hole in geology.get("holes", ())]
+    if (
+        geology.get("weighting_applied", True)
+        and geology.get("log_likelihood") is not None
+        and columns
+    ):
+        weights, _, _ = posterior_weights(
+            geology["log_likelihood"],
+            exclude=columns,
+            minimum_ess_fraction=float(ctx.spec["geology"]["likelihood"]["minimum_ess_fraction"]),
+        )
+    return target_model(
+        ctx,
+        holes,
+        shared,
+        rng=rng,
+        exclude_holes=tuple(exclude),
+        label=label,
+        realisations=int(ctx.spec["holdout"]["realisations"]),
+        geology_weights=weights,
+    )
+
+
+def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out: Path):
+    """Freeze a blind model's forecast along a hole, then score it against the hole's record.
+
+    The forecast along the hole's recorded collar and nominal path - class and target in each
+    bin - is written before the comparison is made, so the comparison cannot shape it. Returns
+    the scores and the hole's bins with their forecast and observed target.
     """
 
     from mining_pipeline.core.drilling.validation import (
@@ -1067,36 +1164,11 @@ def blind_hole_test(ctx, holes: HoleEvidence, shared: SharedEvidence, *, hole_id
         interval_iou,
         log_score,
     )
-    from mining_pipeline.core.geology.scenario_weighting import posterior_weights
     from mining_pipeline.core.interpretation.evidence_sources import downhole_favour, outcome_known
 
-    out = ctx.stage("07_holdout")
     spec = ctx.spec["holdout"]
-    geology = shared.geology
     record = next(r for r in holes.records if r["position"].hole_id == hole_id)
     position = record["position"]
-    weights = None
-    if (
-        geology.get("weighting_applied", True)
-        and geology.get("log_likelihood") is not None
-        and hole_id in geology["holes"]
-    ):
-        weights, _, _ = posterior_weights(
-            geology["log_likelihood"],
-            exclude=geology["holes"].index(hole_id),
-            minimum_ess_fraction=float(ctx.spec["geology"]["likelihood"]["minimum_ess_fraction"]),
-        )
-    rng = _fold_rng(ctx, 21, index)
-    blind = target_model(
-        ctx,
-        holes,
-        shared,
-        rng=rng,
-        exclude_holes=(hole_id,),
-        label=f"_blind_{hole_id}",
-        realisations=int(spec["realisations"]),
-        geology_weights=weights,
-    )
     model = blind["model"]
     step = float(spec["bin_m"])
     edges = np.arange(0.0, position.length_m + step, step)
@@ -1186,7 +1258,10 @@ def blind_hole_test(ctx, holes: HoleEvidence, shared: SharedEvidence, *, hole_id
         scores["observed_target_bins"] = int(np.nansum(observed_target))
     scores["reliability_fits"] = [fit.as_record() for fit in blind["fits"]]
     _json(out / f"Blind_Test_{hole_id}.json", scores)
-    return scores
+    bins = forecast[["hole_id", "from_m", "to_m", "target_fraction"]].assign(
+        observed_target=observed_target
+    )
+    return scores, bins
 
 
 def holdout_predictions(ctx, holes: HoleEvidence, shared: SharedEvidence) -> pd.DataFrame:
@@ -1631,12 +1706,13 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
                 designs["programme"].to_dict("records") if len(designs["programme"]) else []
             )
         if "holdout" in wanted:
-            blind = [
-                blind_hole_test(ctx, holes, shared, hole_id=hole, index=index)
-                for index, hole in enumerate(ctx.spec["holdout"]["blind_holes"])
-            ]
+            blind = blind_tests(ctx, holes, shared)
             historical = historical_holdout(ctx, holes, shared, out=ctx.stage("07_holdout"))
-            result["holdout"] = {"blind": blind, "historical": historical["summary"]}
+            result["holdout"] = {
+                "blind": blind["holes"],
+                "blind_summary": blind["summary"],
+                "historical": historical["summary"],
+            }
             if "sensitivity" in wanted:
                 result["sensitivity"] = sensitivity_runs(
                     ctx,
@@ -1655,6 +1731,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
             "notes": ctx.notes,
             "targets": result.get("targets", {}).get("regions"),
             "holdout": result.get("holdout", {}).get("historical"),
+            "blind": result.get("holdout", {}).get("blind_summary"),
             "sensitivity": result.get("sensitivity"),
         },
     )

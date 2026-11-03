@@ -103,7 +103,8 @@ def _normalised(score):
 def posterior_weights(log_likelihood, prior=None, *, exclude=None, minimum_ess_fraction=None):
     """Normalised weights, their effective sample size ``1 / sum w^2`` and the temperature.
 
-    ``exclude`` is a column index (hole) left out of the likelihood, for hold-out checks.
+    ``exclude`` is a column index (hole), or a list of them, left out of the likelihood, for
+    hold-out checks.
 
     Every geological model here is structurally wrong in detail, and hundreds of logged samples
     then let a single realisation take all the weight on differences no model is entitled to.
@@ -115,7 +116,7 @@ def posterior_weights(log_likelihood, prior=None, *, exclude=None, minimum_ess_f
     ll = np.asarray(log_likelihood, dtype=float)
     total = ll.sum(axis=1)
     if exclude is not None:
-        total = total - ll[:, exclude]
+        total = total - ll[:, np.atleast_1d(exclude)].sum(axis=1)
     log_prior = np.zeros(len(total)) if prior is None else np.log(np.asarray(prior, dtype=float))
 
     def tempered(alpha):

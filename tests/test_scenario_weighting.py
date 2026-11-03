@@ -104,3 +104,39 @@ def test_scoring_rules_match_hand_values():
     assert interval_iou([(0, 5)], []) == 0.0
     assert roc_auc([0.9, 0.8, 0.1, 0.8], [True, True, False, False]) == pytest.approx(0.875)
     assert roc_auc([0.5], [True]) is None
+
+
+def test_several_withheld_holes_leave_the_weights_together():
+    ll = np.array([[-1.0, -5.0, -2.0], [-4.0, -1.0, -2.5], [-2.0, -2.0, -0.5]])
+    alone, _, _ = posterior_weights(ll, exclude=1)
+    assert np.allclose(alone, posterior_weights(ll[:, [0, 2]])[0])
+    both, _, _ = posterior_weights(ll, exclude=[0, 1])
+    assert np.allclose(both, posterior_weights(ll[:, [2]])[0])
+
+
+def test_a_blind_hole_never_pins_the_cover_of_the_model_it_is_tested_against():
+    import pandas as pd
+
+    from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
+    from mining_pipeline.core.geology.drill_ensemble import model_drill_logs
+
+    evidence = HoleEvidence(
+        records=[],
+        holes=pd.DataFrame(
+            {"hole_id": ["A", "B"], "easting": [500.0, 600.0], "northing": [100.0, 100.0]}
+        ),
+        classes=pd.DataFrame(
+            {"hole_id": ["A", "B"], "from_m": [0.0, 0.0], "to_m": [10.0, 12.0], "text": ["q", "q"]}
+        ),
+        analyses=pd.DataFrame(),
+        composites=pd.DataFrame(),
+        rules=(),
+    )
+
+    def ground(easting, northing):
+        return np.full(len(easting), 900.0)
+
+    logs = model_drill_logs(evidence, terrain=ground, epsg=32649, exclude=["B"])
+    assert logs is not None
+    assert list(logs.collars.hole_id) == ["A"] and list(logs.lithology.hole_id) == ["A"]
+    assert model_drill_logs(evidence, terrain=ground, epsg=32649, exclude=["A", "B"]) is None

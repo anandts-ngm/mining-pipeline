@@ -51,8 +51,20 @@ __all__ = [
 ]
 
 FOLDER = "package"
-#: Rows of a Sources sheet's tables before the sheet continues on another.
-SOURCE_ROWS = 34
+#: The Sources sheet's three tables in the order they are set: font size and the gap below.
+SOURCE_TABLES = (("runs", 6.8, 0.025), ("folders", 6.0, 0.025), ("others", 6.2, 0.02))
+#: Where the tables start on a Sources sheet, and how low they may reach above its notes.
+SOURCE_TOP, SOURCE_FLOOR = 0.86, 0.16
+
+
+def _line(size: float) -> float:
+    """The height of one table row in figure fractions, as ``map_sheets.table`` sets it."""
+
+    return size * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
+
+
+#: Data-folder rows that fill a Sources sheet on their own.
+SOURCE_ROWS = int((SOURCE_TOP - SOURCE_FLOOR - 1.4 * _line(6.0) - 0.025) / _line(6.0))
 #: Software named on the Methods sheet, as installed.
 SOFTWARE = ("mining-pipeline", "numpy", "pandas", "geopandas", "matplotlib", "rasterio", "pyproj")
 
@@ -257,40 +269,50 @@ def _source_pages(runs: Sequence[RunRecord], files: Sequence[SourceFile]):
             (_short(folder), str(len(held)), f"{sum(f.size_bytes for f in held) / 1e6:.1f}", where)
         )
     other_rows = [(_shown(item.path), _input_words(item.role)) for item in others]
-    chunks = max(1, -(-max(len(folder_rows), len(other_rows), len(run_rows)) // SOURCE_ROWS))
-    return [
-        (
-            run_rows[i * SOURCE_ROWS : (i + 1) * SOURCE_ROWS],
-            folder_rows[i * SOURCE_ROWS : (i + 1) * SOURCE_ROWS],
-            other_rows[i * SOURCE_ROWS : (i + 1) * SOURCE_ROWS],
-        )
-        for i in range(chunks)
-    ]
+    return _paged({"runs": run_rows, "folders": folder_rows, "others": other_rows})
+
+
+def _paged(tables: dict[str, list]) -> list[tuple[list, list, list]]:
+    """The three tables set one after another and continued on as many sheets as they need.
+
+    The tables share each sheet's height: a table that starts on a sheet takes its header, its
+    rows and the gap below it, so a long lineage continues on the next sheet rather than running
+    into the notes.
+    """
+
+    pages: list[dict[str, list]] = [{name: [] for name, _, _ in SOURCE_TABLES}]
+    y = SOURCE_TOP
+    for name, size, gap in SOURCE_TABLES:
+        for row in tables[name]:
+            opening = not pages[-1][name]
+            cost = _line(size) + (1.4 * _line(size) + gap if opening else 0.0)
+            if y - cost < SOURCE_FLOOR and any(pages[-1].values()):
+                pages.append({name: [] for name, _, _ in SOURCE_TABLES})
+                y = SOURCE_TOP
+                cost = _line(size) * 2.4 + gap
+            pages[-1][name].append(row)
+            y -= cost
+    return [(page["runs"], page["folders"], page["others"]) for page in pages]
 
 
 def _sources_sheet(project, runs, folders, others, sources_name, index, total):
     figure = map_sheets.new_sheet()
     title = "Sources" if total == 1 else f"Sources ({index} of {total})"
     map_sheets.titles(figure, project, title)
-    y = 0.86
-    if runs:
-        y = map_sheets.table(
-            figure, [("Run", "Workflow", "Finished", "Files read"), *runs], x=0.05, y=y,
-            widths=(0.30, 0.22, 0.10, 0.08), size=6.8,
-        )  # fmt: skip
-        y -= 0.025
-    if folders:
-        y = map_sheets.table(
-            figure, [("Data folder (archive path)", "Files", "MB", "Pulled from (Drive path)"), *folders],
-            x=0.05, y=y, widths=(0.42, 0.05, 0.05, 0.38), size=6.0,
-        )  # fmt: skip
-        y -= 0.025
-    if others:
-        y = map_sheets.table(
-            figure, [("Configuration and settings", "Input"), *others], x=0.05, y=y,
-            widths=(0.72, 0.18), size=6.2,
-        )  # fmt: skip
-        y -= 0.02
+    y = SOURCE_TOP
+    headers = {
+        "runs": (("Run", "Workflow", "Finished", "Files read"), (0.30, 0.22, 0.10, 0.08)),
+        "folders": (
+            ("Data folder (archive path)", "Files", "MB", "Pulled from (Drive path)"),
+            (0.42, 0.05, 0.05, 0.38),
+        ),
+        "others": (("Configuration and settings", "Input"), (0.72, 0.18)),
+    }
+    for (name, size, gap), rows in zip(SOURCE_TABLES, (runs, folders, others), strict=True):
+        if rows:
+            header, widths = headers[name]
+            y = map_sheets.table(figure, [header, *rows], x=0.05, y=y, widths=widths, size=size)
+            y -= gap
     notes = [
         "Archive paths are relative to the archive root; the Drive column gives the folder on "
         "Drive each file was pulled from, and file links where Drive recorded the file's own id.",
@@ -372,10 +394,12 @@ def write_outputs(
             if layer.name not in viewed
         ]
         bounds = np.array([layer.frame.total_bounds for layer in kept], float)
-        extent = QgzExtent(
-            float(bounds[:, 0].min()), float(bounds[:, 1].min()),
-            float(bounds[:, 2].max()), float(bounds[:, 3].max()),
-        )  # fmt: skip
+        x0, y0 = float(bounds[:, 0].min()), float(bounds[:, 1].min())
+        x1, y1 = float(bounds[:, 2].max()), float(bounds[:, 3].max())
+        # A margin of 5% of the longer side, and at least 50 m, so the project also opens on a
+        # lone point or on features along one straight north-south or east-west line.
+        margin = max(0.05 * max(x1 - x0, y1 - y0), 50.0)
+        extent = QgzExtent(x0 - margin, y0 - margin, x1 + margin, y1 + margin)
         qgz = folder / f"{stem}.qgz"
         write_layered_qgz(qgz, epsg=epsg, title=title, layers=entries, initial_extent=extent)
         written["project"] = qgz

@@ -347,13 +347,11 @@ def test_an_inclined_hole_reports_vertical_depths_and_its_angle_to_the_vein():
     assert run.true_thickness_m == pytest.approx(run.length_m * sine)
 
 
-def test_every_hold_out_fold_refits_the_grade_model_without_its_hole(monkeypatch, tmp_path):
-    from mining_pipeline.core.interpretation import evidence_sources
-    from mining_pipeline.core.interpretation.target_model import SourceModel
-    from mining_pipeline.core.interpretation.volume_stack import BeliefLayer
-    from mining_pipeline.engine.workflows import drill_targeting
+def _recorded_grade_fits(monkeypatch):
+    """Every grade model the calculation fits: the holes it withheld and the holes it read."""
 
-    evidence = _evidence()
+    from mining_pipeline.core.interpretation import evidence_sources
+
     seen = []
     original = evidence_sources.grade_evidence
 
@@ -365,6 +363,17 @@ def test_every_hold_out_fold_refits_the_grade_model_without_its_hole(monkeypatch
         return result
 
     monkeypatch.setattr(evidence_sources, "grade_evidence", recording)
+    return seen
+
+
+def _holdout_case(tmp_path, evidence, holdout):
+    """A calculation context and shared evidence with the grade model as its only source."""
+
+    from mining_pipeline.core.interpretation import evidence_sources
+    from mining_pipeline.core.interpretation.target_model import SourceModel
+    from mining_pipeline.core.interpretation.volume_stack import BeliefLayer
+    from mining_pipeline.engine.workflows import drill_targeting
+
     spec = {
         "seed": 3,
         "grade_model": _settings(),
@@ -381,7 +390,7 @@ def test_every_hold_out_fold_refits_the_grade_model_without_its_hole(monkeypatch
                 "grade_model": {"reliability": 0.6, "fit_prior_count": 10},
             },
         },
-        "holdout": {"fold_realisations": 4, "position_draws": 2, "workers": 2},
+        "holdout": holdout,
     }
     ctx = drill_targeting.Context(
         spec=spec,
@@ -411,6 +420,17 @@ def test_every_hold_out_fold_refits_the_grade_model_without_its_hole(monkeypatch
         intervals=intervals,
         cells=cells,
     )
+    return ctx, shared
+
+
+def test_every_hold_out_fold_refits_the_grade_model_without_its_hole(monkeypatch, tmp_path):
+    from mining_pipeline.engine.workflows import drill_targeting
+
+    evidence = _evidence()
+    seen = _recorded_grade_fits(monkeypatch)
+    ctx, shared = _holdout_case(
+        tmp_path, evidence, {"fold_realisations": 4, "position_draws": 2, "workers": 2}
+    )
     table = drill_targeting.holdout_predictions(ctx, evidence, shared)
     assert sorted(table.hole_id.unique()) == sorted(HOLES)
     assert sorted(excluded for excluded, _ in seen) == [(hole,) for hole in sorted(HOLES)]
@@ -418,6 +438,53 @@ def test_every_hold_out_fold_refits_the_grade_model_without_its_hole(monkeypatch
         assert not set(excluded) & used
         assert used == set(HOLES) - set(excluded)
     assert "reliability_grade_model" in table
+
+
+@pytest.mark.parametrize("together", [False, True])
+def test_blind_holes_are_predicted_without_themselves_or_all_together(
+    monkeypatch, tmp_path, together
+):
+    import json
+
+    from mining_pipeline.core.drilling.logged_holes import ClassRule
+    from mining_pipeline.engine.workflows import drill_targeting
+
+    blind = ["H2", "H3"]
+    evidence = dataclasses.replace(
+        _evidence(),
+        classes=pd.DataFrame(columns=["hole_id", "from_m", "to_m", "class_index"]),
+        rules=(ClassRule("granite", ("granite",)),),
+    )
+    seen = _recorded_grade_fits(monkeypatch)
+    ctx, shared = _holdout_case(
+        tmp_path,
+        evidence,
+        {
+            "blind_holes": blind,
+            "blind_together": together,
+            "realisations": 4,
+            "bin_m": 20.0,
+            "position_draws": 2,
+            "bootstrap_draws": 50,
+        },
+    )
+    result = drill_targeting.blind_tests(ctx, evidence, shared)
+    # Together, one model none of the blind holes shaped predicts them all, as if neither had
+    # been drilled; otherwise each hole's model is shaped by every hole but itself.
+    expected = [tuple(blind)] if together else [(hole,) for hole in blind]
+    assert [excluded for excluded, _ in seen] == expected
+    for excluded, used in seen:
+        assert used == set(HOLES) - set(excluded)
+    assert [scores["hole_id"] for scores in result["holes"]] == blind
+    bins = pd.read_csv(tmp_path / "07_holdout" / "Blind_Test_Bins.csv")
+    assert sorted(bins.hole_id.unique()) == blind
+    summary = json.loads((tmp_path / "07_holdout" / "Blind_Test_Summary.json").read_text())
+    assert summary["together"] is together and summary["blind_holes"] == blind
+    measured = bins[np.isfinite(bins.observed_target)]
+    assert summary["measured_bins"] == len(measured) > 0
+    # Both blind holes cross the vein, so their measured bins hold mineralised and barren ones.
+    assert summary["mineralised"] == int((measured.observed_target == 1).sum()) > 0
+    assert summary["roc_auc"] is not None and summary["roc_auc_within_hole"] is not None
 
 
 def test_designs_carry_metres_above_each_cutoff_and_programme_holes_their_intervals(tmp_path):

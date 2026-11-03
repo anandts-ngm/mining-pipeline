@@ -288,16 +288,33 @@ class _Historical:
         self.lithology = lithology
 
 
-def model_drill_logs(holes: HoleEvidence, *, terrain, epsg: int) -> _Historical | None:
+def _blind_holes_of(folder: Path) -> list[str] | None:
+    """The blind holes a saved ensemble left out of its pins, or ``None`` if it did not say."""
+
+    import json
+
+    summary = folder / "Geology_Summary.json"
+    if not summary.is_file():
+        return None
+    return json.loads(summary.read_text(encoding="utf-8")).get("blind_holes")
+
+
+def model_drill_logs(
+    holes: HoleEvidence, *, terrain, epsg: int, exclude: Iterable[str] = ()
+) -> _Historical | None:
     """The collars and logged descriptions the geological model pins its cover and checks itself on.
 
-    Collars stand on ``terrain``; the model classifies each logged description itself. ``None``
-    when no hole was read.
+    Collars stand on ``terrain``; the model classifies each logged description itself. Holes in
+    ``exclude`` (blind tests) are left out, so a blind hole's logged cover never pins the model it
+    is tested against. ``None`` when no hole was read.
     """
 
     import geopandas as gpd
 
+    excluded = set(exclude)
     table = holes.holes
+    if len(table) and excluded:
+        table = table[~table.hole_id.isin(excluded)]
     if not len(table):
         return None
     collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
@@ -311,7 +328,10 @@ def model_drill_logs(holes: HoleEvidence, *, terrain, epsg: int) -> _Historical 
         geometry=gpd.points_from_xy(table.easting, table.northing),
         crs=f"EPSG:{epsg}",
     )
-    return _Historical(collars, holes.classes.rename(columns={"text": "description"}))
+    logs = holes.classes
+    if excluded and len(logs):
+        logs = logs[~logs.hole_id.isin(excluded)]
+    return _Historical(collars, logs.rename(columns={"text": "description"}))
 
 
 def geology_ensemble(
@@ -371,6 +391,11 @@ def geology_ensemble(
     if unit_contacts is not None:
         unit_contacts.to_csv(out / "Geology_Logged_Contacts.csv", index=False)
     model = gm.load_geological_model(out, prefix) if reuse else None
+    if model is not None and (_blind_holes_of(out) or []) != sorted(blind):
+        # A saved model's cover was pinned by every hole except its own run's blind holes, so it
+        # is reused only where the same holes are blind. A model that records none was pinned by
+        # every hole.
+        model = None
     if model is not None:
         modelled = {unit.code for unit in model.units}
         assignable = (
@@ -401,7 +426,7 @@ def geology_ensemble(
             target_epsg=int(epsg),
             extent_xy=model_extent,
             terrain_of=terrain,
-            historical=model_drill_logs(holes, terrain=terrain, epsg=int(epsg)),
+            historical=model_drill_logs(holes, terrain=terrain, epsg=int(epsg), exclude=blind),
             settings=settings,
             vertical_datum=vertical_datum,
             logged_contacts=unit_contacts,
@@ -574,6 +599,7 @@ def geology_ensemble(
             for unit, c in zip(model.units, unit_class, strict=True)
         },
         "model_manifest": str(model.voxels),
+        "blind_holes": sorted(blind),
     }
     return {
         "classes": target_classes,
