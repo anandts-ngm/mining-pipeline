@@ -1,4 +1,4 @@
-"""``geochemistry.package``: finished pXRF and laboratory runs drawn as A4 sheets."""
+"""``geochemistry.package``: finished pXRF, laboratory and zonation runs drawn as A4 sheets."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         output,
         pxrf_run=operation.path("pxrf_run", optional=True),
         assay_run=operation.path("assay_run", optional=True),
+        zonation_run=operation.path("zonation_run", optional=True),
     )
 
 
@@ -39,8 +40,8 @@ OPERATION = ScientificOperation(
     id="geochemistry.package",
     phase_id="09",
     run=_run,
-    input_keys=("pxrf_run", "assay_run"),
-    run_folder_inputs=("pxrf_run", "assay_run"),
+    input_keys=("pxrf_run", "assay_run", "zonation_run"),
+    run_folder_inputs=("pxrf_run", "assay_run", "zonation_run"),
     native_spec=True,
     native_keys=frozenset(
         {

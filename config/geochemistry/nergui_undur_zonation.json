@@ -39,147 +39,36 @@
     "basis": "25 m cells, a quarter of the 100 m soil station spacing. A cell is mapped within 1.5 station spacings of a sample (about 150 m) and where the kriging explains at least a quarter of the spatial variance; the lag is the measured station spacing. Declustering at 200 m evens out infill stations without touching the regular grid. A variogram needs three lags of 30 pairs and a distribution 30 measured values. The proximity index needs two signed surfaces each explaining at least a tenth of a withheld sample's score; a surface below that is mapped but does not steer the index."
   },
   "holes": {
-    "historical": {
-      "register_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/Historical_F3694/NerguiUndur_F3694_Historical_Drilling_Register.xlsx",
-      "hole_prefix": "DH-3694-",
-      "map_positions": [
-        {"path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/02. Processing & QA-QC/Historical_F3694/Historical_Drill_Register.csv", "id_column": "hole_id"},
-        {"path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.4 Historical & Legacy Data/02. Georeferencing, Digitization & QA-QC/3694/Digitization/Well/SHP/3694_fact_wells.shp", "id_column": "SAMPLE_ID", "depth_column": "Depth"}
-      ],
-      "field_controls": {
-        "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/00. Pre-Drill Planning & Readiness/NU26_ZamtHundii_planned_trench_drill.gpkg",
-        "layer": "field_placemarks_2026",
-        "name_pattern": "C(\\d+)",
-        "accuracy_column": "accuracy_m"
+    "drill_spec": "../drilling/nergui_undur_zuun_targeting.json",
+    "basis": "The holes are read as the Zuun drill specification declares them: the historical holes where its collar survey and corrected map place them, and the eleven 2026 holes of the collar table of 2 November 2026 with their geologists' logs (DTDH2601-DTDH2603, DTDH2605, DTDH2606 and ZHDH2601; ZHDH2602-ZHDH2606 are not logged) and their core pXRF from Vanta 801119, Vanta 804716 and the Bruker, each converted to the Vanta 801119 scale where its pairs allow (holes.core_pxrf_scale). Their logs are classed by its geology classes. The historical analyses and the core pXRF elements are the zonation's own: one method per source, every element in ppm.",
+    "historical_analyses": {
+      "composite_length_m": 4.0,
+      "minimum_coverage": 0.5,
+      "elements": {
+        "Cu": {"unit": "ppm", "columns": [{"column": "cu_pct", "method": "historical spectral", "method_weight": 0.5, "factor": 10000.0}]},
+        "Mo": {"unit": "ppm", "columns": [{"column": "mo_pct", "method": "historical spectral", "method_weight": 0.5, "factor": 10000.0}]},
+        "Pb": {"unit": "ppm", "columns": [{"column": "pb_pct", "method": "historical spectral", "method_weight": 0.5, "factor": 10000.0}]},
+        "Zn": {"unit": "ppm", "columns": [{"column": "zn_pct", "method": "historical spectral", "method_weight": 0.5, "factor": 10000.0}]},
+        "W": {"unit": "ppm", "columns": [{"column": "w_pct", "method": "historical spectral", "method_weight": 0.5, "factor": 10000.0}]}
       },
-      "correction_model": "translation",
-      "identification_sd_m": 5.0,
-      "elevation_sd_m": 3.0,
-      "deviation": {"sd_azimuth_deg_per_100m": 3.0, "sd_dip_deg_per_100m": 2.0},
-      "analyses": {
-        "composite_length_m": 4.0,
-        "minimum_coverage": 0.5,
-        "elements": {
-          "Cu": {"unit": "ppm", "columns": [{"column": "cu_pct", "method": "historical spectral", "method_weight": 0.5, "factor": 10000.0}]},
-          "Mo": {"unit": "ppm", "columns": [{"column": "mo_pct", "method": "historical spectral", "method_weight": 0.5, "factor": 10000.0}]},
-          "Pb": {"unit": "ppm", "columns": [{"column": "pb_pct", "method": "historical spectral", "method_weight": 0.5, "factor": 10000.0}]},
-          "Zn": {"unit": "ppm", "columns": [{"column": "zn_pct", "method": "historical spectral", "method_weight": 0.5, "factor": 10000.0}]},
-          "W": {"unit": "ppm", "columns": [{"column": "w_pct", "method": "historical spectral", "method_weight": 0.5, "factor": 10000.0}]}
-        },
-        "verification_tiers": {
-          "default": 0.85,
-          "checked_tokens": ["ЭХ ЗУРАГТАЙ ТУЛГ", "баталгаажуулав", "2 удаа шалгаж"],
-          "withheld_tokens": ["чанар муутай", "уншиж чадаагүй", "интерполяц"],
-          "notes": [
-            {"tokens": ["БАГА ИТГЭЛЦЭЛТЭЙ"], "factor": 0.4},
-            {"tokens": ["дунд зэргийн итгэлцэлтэй", "тулгахыг зөвлөж"], "factor": 0.7}
-          ],
-          "basis": "As in the Zuun drill specification: unreadable or interpolated register values are withheld."
-        },
-        "basis": "Cu, Mo, Pb, Zn and W are taken from the spectral columns only, one method for every metal of a ratio; the chemical Cu and Mo re-analyses are a different method. Ag is left out: the register's one Ag column holds the spectral result in per cent for DH-3694-1 (2e-05 to 0.0015) and fire assays in g/t for DH-3694-25 and -26, and neither fire-assayed hole has Pb, so no historical Ag/Pb can be formed. The register leaves non-detects blank, so a blank is read as not analysed and no historical value is censored."
-      }
+      "verification_tiers": {
+        "default": 0.85,
+        "checked_tokens": ["ЭХ ЗУРАГТАЙ ТУЛГ", "баталгаажуулав", "2 удаа шалгаж"],
+        "withheld_tokens": ["чанар муутай", "уншиж чадаагүй", "интерполяц"],
+        "notes": [
+          {"tokens": ["БАГА ИТГЭЛЦЭЛТЭЙ"], "factor": 0.4},
+          {"tokens": ["дунд зэргийн итгэлцэлтэй", "тулгахыг зөвлөж"], "factor": 0.7}
+        ],
+        "basis": "As in the Zuun drill specification: unreadable or interpolated register values are withheld."
+      },
+      "basis": "Cu, Mo, Pb, Zn and W are taken from the spectral columns only, one method for every metal of a ratio; the chemical Cu and Mo re-analyses are a different method. Ag is left out: the register's one Ag column holds the spectral result in per cent for DH-3694-1 (2e-05 to 0.0015) and fire assays in g/t for DH-3694-25 and -26, and neither fire-assayed hole has Pb, so no historical Ag/Pb can be formed. The register leaves non-detects blank, so a blank is read as not analysed and no historical value is censored."
     },
-    "recent": [
-      {
-        "hole_id": "ZHDH2601",
-        "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR.xlsx",
-        "collar_sheet": "NU_DH collar",
-        "length_m": 377.0,
-        "position_sd_m": 5.0,
-        "elevation_sd_m": 3.0,
-        "position_basis": "Collar equals the planned ZN-26-DD05 set-out; not independently surveyed.",
-        "deviation": {"sd_azimuth_deg_per_100m": 2.0, "sd_dip_deg_per_100m": 1.0},
-        "geology_log": {
-          "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/02. Processing & QA-QC/2026/Zuun/ZHDH2601/05. Geotechnical QA-QC/ZHDH2601_Geotechnical_Log.xlsx",
-          "sheet": "Geology Log",
-          "text_columns": ["Unit", "Grain size / texture", "Notes"]
-        },
-        "log_source": "2026 log",
-        "pxrf_source": "2026 core pXRF",
-        "pxrf_id_token": "2601",
-        "pxrf_maximum_spacing_m": 1.0,
-        "core_pxrf": [
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(66.1m_109.4m_1m).csv",
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(66.8m_89.0m_0.2m).csv",
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(89.5m_124.0m_0.5m).csv",
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(295m-302.5m, 318.5m-355.0m-0.5m).csv",
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/NU26-ZHDH2601-(304m_318m).xlsx",
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/ZHDH2601/08. Field Working Products/Core pXRF/ZHDH2601_Vanta_pXRF_203-241 (1m), 242-295 (0.5m).xlsx"
-        ],
-        "pxrf_elements": {
-          "Cu": {"unit": "ppm", "reliability": 0.35}, "Mo": {"unit": "ppm", "reliability": 0.35},
-          "Pb": {"unit": "ppm", "reliability": 0.35}, "Zn": {"unit": "ppm", "reliability": 0.35},
-          "Ag": {"unit": "ppm", "reliability": 0.35}, "W": {"unit": "ppm", "reliability": 0.35},
-          "Sn": {"unit": "ppm", "reliability": 0.35}, "Bi": {"unit": "ppm", "reliability": 0.35},
-          "K": {"unit": "ppm", "reliability": 0.35}, "Rb": {"unit": "ppm", "reliability": 0.35},
-          "Sr": {"unit": "ppm", "reliability": 0.35}, "Y": {"unit": "ppm", "reliability": 0.35}
-        }
-      },
-      {
-        "hole_id": "DTDH2602",
-        "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR.xlsx",
-        "collar_sheet": "DTDH collar",
-        "length_m": 305.4,
-        "position_sd_m": 10.0,
-        "elevation_sd_m": 5.0,
-        "position_basis": "Rounded collar coordinates read as the planned set-out, not a survey.",
-        "deviation": {"sd_azimuth_deg_per_100m": 2.0, "sd_dip_deg_per_100m": 1.0},
-        "pxrf_source": "2026 core pXRF",
-        "pxrf_id_token": "2602",
-        "pxrf_maximum_spacing_m": 0.5,
-        "core_pxrf": [
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2602/08. Field Working Products/Core pXRF/DTDH2602_Core_pXRF_Vanta-(121-165.5).xlsx",
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2602/08. Field Working Products/Core pXRF/DTDH2602_Core_pXRF_Vanta-(170-196m).xlsx",
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2602/08. Field Working Products/Core pXRF/DTDH2602_Core_pXRF_Vanta-(196.5-264.5), (95-111.5).xlsx.csv",
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2602/08. Field Working Products/Core pXRF/DTDH2602_Core_pXRF_Vanta-(244-247m), (112-120.5m).xlsx",
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2602/08. Field Working Products/Core pXRF/DTDH2602_Core_pXRF_Vanta-(264.5-305.4m).xlsx.xlsx"
-        ],
-        "pxrf_elements": {
-          "Cu": {"unit": "ppm", "reliability": 0.35}, "Mo": {"unit": "ppm", "reliability": 0.35},
-          "Pb": {"unit": "ppm", "reliability": 0.35}, "Zn": {"unit": "ppm", "reliability": 0.35},
-          "Ag": {"unit": "ppm", "reliability": 0.35}, "W": {"unit": "ppm", "reliability": 0.35},
-          "Sn": {"unit": "ppm", "reliability": 0.35}, "Bi": {"unit": "ppm", "reliability": 0.35},
-          "K": {"unit": "ppm", "reliability": 0.35}, "Rb": {"unit": "ppm", "reliability": 0.35},
-          "Sr": {"unit": "ppm", "reliability": 0.35}, "Y": {"unit": "ppm", "reliability": 0.35}
-        }
-      },
-      {
-        "hole_id": "DTDH2603",
-        "collar_workbook": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/01. Collar Survey & Site Setup/NUDH_COLLAR.xlsx",
-        "collar_sheet": "NU_DH collar",
-        "length_m": 258.4,
-        "position_sd_m": 5.0,
-        "elevation_sd_m": 3.0,
-        "position_basis": "NU_DH collar sheet coordinates; not independently surveyed.",
-        "deviation": {"sd_azimuth_deg_per_100m": 2.0, "sd_dip_deg_per_100m": 1.0},
-        "pxrf_source": "2026 core pXRF",
-        "pxrf_id_token": "2603",
-        "pxrf_maximum_spacing_m": 0.5,
-        "core_pxrf": [
-          "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/9. Drilling/01. Field Data Acquisition/2026/Zuun/DTDH2603/08. Field Working Products/Core pXRF/chemistry-801119-2026-10-15-13-17-42.csv"
-        ],
-        "pxrf_elements": {
-          "Cu": {"unit": "ppm", "reliability": 0.35}, "Mo": {"unit": "ppm", "reliability": 0.35},
-          "Pb": {"unit": "ppm", "reliability": 0.35}, "Zn": {"unit": "ppm", "reliability": 0.35},
-          "Ag": {"unit": "ppm", "reliability": 0.35}, "W": {"unit": "ppm", "reliability": 0.35},
-          "Sn": {"unit": "ppm", "reliability": 0.35}, "Bi": {"unit": "ppm", "reliability": 0.35},
-          "K": {"unit": "ppm", "reliability": 0.35}, "Rb": {"unit": "ppm", "reliability": 0.35},
-          "Sr": {"unit": "ppm", "reliability": 0.35}, "Y": {"unit": "ppm", "reliability": 0.35}
-        }
-      }
-    ]
+    "pxrf_elements": {"Cu": {"unit": "ppm", "reliability": 0.35}, "Mo": {"unit": "ppm", "reliability": 0.35}, "Pb": {"unit": "ppm", "reliability": 0.35}, "Zn": {"unit": "ppm", "reliability": 0.35}, "Ag": {"unit": "ppm", "reliability": 0.35}, "W": {"unit": "ppm", "reliability": 0.35}, "Sn": {"unit": "ppm", "reliability": 0.35}, "Bi": {"unit": "ppm", "reliability": 0.35}, "K": {"unit": "ppm", "reliability": 0.35}, "Rb": {"unit": "ppm", "reliability": 0.35}, "Sr": {"unit": "ppm", "reliability": 0.35}, "Y": {"unit": "ppm", "reliability": 0.35}}
   },
   "hole_sources": {
     "historical analysis": {"label": "1981-83 drill analyses (spectral)", "kind": "laboratory"},
-    "2026 core pXRF": {"label": "2026 core pXRF (Vanta)", "kind": "pxrf", "instrument": "Vanta"}
+    "2026 core pXRF": {"label": "2026 core pXRF (Vanta 801119 scale)", "kind": "pxrf", "instrument": "Vanta"}
   },
-  "log_classes": [
-    {"name": "cover", "tokens": ["почв", "отложен", "residual soil", "дресв", "щебен", "песок", "песк", "sand"], "exclude": ["выветрел", "weathered"]},
-    {"name": "jurassic_intrusive", "tokens": ["порфир", "граносиенит", "сиенит", "лампрофир", "porphyr"], "exclude": ["порфировидн"]},
-    {"name": "granodiorite", "tokens": ["гранодиорит", "granodiorite", "GdBX"]},
-    {"name": "granite", "tokens": ["гранит", "granite"]},
-    {"name": "volcanic", "tokens": ["липарит", "риолит", "дацит", "туф", "лав"]}
-  ],
   "trenches": {
     "lines": {
       "path": "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/7. Trenching/01. Field Data Acquisition/2026/NU26_Master_Trench_Register_2026.xlsx",
@@ -206,6 +95,7 @@
     "Portable XRF is screening, not assay; no laboratory result of a 2026 Zuun or Kheseg Uul sample has been returned.",
     "Surface pXRF is soil only; no rock pXRF exists. Soil ratios integrate weathering and transport as well as bedrock zoning.",
     "Laboratory and pXRF values are never pooled into one surface; each instrument and medium is mapped on its own and drilled intervals are shown beside the surfaces, not interpolated into them.",
-    "Bruker core pXRF (DTDH2601 0-221.4 m, ZHDH2601 2-65 m, DTDH2602 244-264.5 m) declares no unit and is not read by the core adapter."
+    "Core pXRF of Vanta 804716 and the Bruker enters only for the elements their pairs with Vanta 801119 convert (holes.core_pxrf_scale of the Zuun drill specification). DTDH2601 was read mostly by the Bruker, so its Cu and Mo come from 20.4-40.4 m and its K and Y from 1.0-40.4 m alone.",
+    "ZHDH2602-ZHDH2606 have no geology log, so their core enters the downhole sheets and hole medians but not the intrusion-affinity screen."
   ]
 }

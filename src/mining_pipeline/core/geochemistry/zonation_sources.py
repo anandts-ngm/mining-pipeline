@@ -213,8 +213,17 @@ def drill_intervals(
     keys = ["hole_id", "source", "sample_id", "mid_m"]
     table["reread"] = table.groupby([*keys, "element"]).cumcount()
     index = [*keys, "reread"]
-    values = table.pivot_table(index=index, columns="element", values="value_ppm", aggfunc="first")
-    flags = table.pivot_table(index=index, columns="element", values="censored", aggfunc="first")
+    # Values and their censoring come from one grouping, so a reading whose every value is
+    # unknown (each below a limit no one recorded) keeps its row in both tables and they stay
+    # aligned row for row; pivoting them apart dropped such a reading from the values alone and
+    # shifted every later reading's censoring onto its neighbour.
+    grouped = table.groupby([*index, "element"], sort=True)
+    values = grouped.value_ppm.first().unstack("element")
+    flags = (
+        grouped.censored.first()
+        .unstack("element")
+        .reindex(index=values.index, columns=values.columns)
+    )
     spans = table.groupby(index).agg(from_m=("from_m", "min"), to_m=("to_m", "max"))
     intervals = values.index.to_frame(index=False)
     intervals["from_m"] = spans.from_m.reindex(values.index).to_numpy(float)

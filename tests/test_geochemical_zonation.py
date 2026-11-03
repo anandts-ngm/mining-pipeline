@@ -11,7 +11,6 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
-from shapely.geometry import box
 
 from mining_pipeline.core.drilling.positions import HolePosition
 from mining_pipeline.core.geochemistry import zonation, zonation_sources
@@ -24,6 +23,7 @@ from mining_pipeline.core.interpretation.fractionation import (
 from mining_pipeline.engine.phase_registry import operation_spec
 from mining_pipeline.engine.workflows import geochemical_zonation as workflow
 from mining_pipeline.products import color_ramps
+from tests.helpers.zonation import soil_campaign, vanta_export, zonation_spec
 
 CU_ZN = zonation.Quantity("Cu_Zn", numerator="Cu", denominator="Zn", proximal="high")
 
@@ -282,31 +282,39 @@ def test_drilled_readings_keep_limits_rereads_and_their_own_depth():
     assert intervals.loc[first, "elevation"] == pytest.approx(-10.0 * np.sin(np.radians(60)))
 
 
-def _vanta(path: Path, rows):
-    frame = pd.DataFrame(
-        {
-            "Instrument Serial Num": [801119] * len(rows),
-            "Reading #": range(1, len(rows) + 1),
-            "Date": ["2026-09-01"] * len(rows),
-            "Time": [f"11:{i:02d}:00" for i in range(len(rows))],
-            "Units": ["PPM"] * len(rows),
-            "Sample ID": [r[0] for r in rows],
-            "Cu Concentration": [r[1] for r in rows],
-            "Cu Error1s": [1.0] * len(rows),
-            "Zn Concentration": [r[2] for r in rows],
-            "Zn Error1s": [1.0] * len(rows),
-            "Pb Concentration": [r[3] for r in rows],
-            "Pb Error1s": [2.0] * len(rows),
-            "Easting_UTM49N": [r[4] for r in rows],
-            "Northing_UTM49N": [r[5] for r in rows],
-        }
+def test_a_reading_with_no_known_value_keeps_every_later_reading_s_censoring_its_own():
+    position = HolePosition("H1", 100.0, 200.0, 0.0, 0.0, 0.0, 0.0, 90.0, 100.0, None, "test")
+    analyses = pd.DataFrame(
+        [
+            # Every element of A below a limit no one recorded: no value is known at all.
+            ("H1", "A", 1.0, "Mo", 0.0, True, np.nan),
+            ("H1", "A", 1.0, "Cu", 0.0, True, np.nan),
+            ("H1", "B", 2.0, "Mo", 0.0, True, 600.0),
+            ("H1", "B", 2.0, "Cu", 30.0, False, np.nan),
+            ("H1", "C", 3.0, "Mo", 13.0, False, np.nan),
+            ("H1", "C", 3.0, "Cu", 25.0, False, np.nan),
+        ],
+        columns=[
+            "hole_id", "sample_id", "depth_m", "element", "value", "censored", "detection_limit",
+        ],
+    ).assign(from_m=lambda f: f.depth_m, to_m=lambda f: f.depth_m, unit="ppm", source="core",
+             flagged=False)  # fmt: skip
+    holes = SimpleNamespace(analyses=analyses, positions=lambda: {"H1": position})
+    intervals, wide = zonation_sources.drill_intervals(
+        holes, terrain=_flat, sources={"core": {"label": "core", "instrument": "Vanta"}}
     )
-    frame.to_excel(path, index=False)
+    assert intervals.sample_id.tolist() == ["A", "B", "C"]
+    assert wide["censored"]["Mo"].tolist() == [True, True, False]
+    assert wide["value"]["Mo"].tolist()[1:] == [600.0, 13.0]
+    bounds = zonation.quantity_bounds(
+        wide, zonation.Quantity("Mo_Cu", numerator="Mo", denominator="Cu")
+    )
+    assert bounds.state.tolist()[1:] == ["upper", "measured"]
 
 
 def test_trench_readings_are_numbered_from_their_codes_and_leave_controls_out(tmp_path):
     path = tmp_path / "trench.xlsx"
-    _vanta(
+    vanta_export(
         path,
         [
             ("NU26-DT-TR04-CH-001", 20, 40, 10, None, None),
@@ -327,63 +335,10 @@ def test_trench_readings_are_numbered_from_their_codes_and_leave_controls_out(tm
     assert any("without a sample number" in note for note in notes)
 
 
-def _soil_campaign(root: Path) -> None:
-    rng = np.random.default_rng(3)
-    rows = []
-    for i in range(12):
-        for j in range(12):
-            east = 600000.0 + i * 100.0
-            north = 5400000.0 + j * 100.0
-            cu = 20.0 * np.exp(i / 6.0) * rng.lognormal(0, 0.1)
-            zn = 50.0 * rng.lognormal(0, 0.1)
-            pb = 20.0 * np.exp(-j / 8.0) * rng.lognormal(0, 0.1)
-            rows.append((f"S{i:02d}{j:02d}", round(cu, 1), round(zn, 1), round(pb, 1), east, north))
-    _vanta(root / "soil.xlsx", rows)
-    (root / "pxrf.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "name": "Test",
-                "epsg": 32649,
-                "elements": ["Cu", "Zn", "Pb"],
-                "populations": [
-                    {"id": "soil", "name": "Soil", "sources": [{"id": "a", "path": "soil.xlsx"}]}
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        {"name": ["licence"]}, geometry=[box(599900, 5399900, 601200, 5401200)], crs=32649
-    ).to_file(root / "boundary.gpkg", driver="GPKG")
-
-
-def _spec(root: Path) -> dict:
-    return {
-        "project": "Test",
-        "epsg": 32649,
-        "boundary": "boundary.gpkg",
-        "pxrf_spec": "pxrf.json",
-        "input_root": ".",
-        "calibration": {"maximum_crm_bias_pct": 100.0, "instruments": {"Vanta": "soil"},
-                        "basis": "test"},
-        "surface": [
-            {"population": "soil", "label": "Soil, Vanta", "medium": "soil", "instrument": "Vanta"}
-        ],
-        "quantities": [
-            {"name": "Cu_Zn", "numerator": "Cu", "denominator": "Zn", "proximal": "high",
-             "basis": "Cu nearer the source than Zn."},
-            {"name": "Zn_Pb", "numerator": "Zn", "denominator": "Pb", "proximal": "high",
-             "basis": "Zn nearer the source than Pb."},
-        ],
-        "grid": {"cell_m": 50.0, "max_lag_m": 900.0, "minimum_index_skill": 0.0, "basis": "test"},
-    }  # fmt: skip
-
-
 def test_the_operation_delivers_its_package_sheets_and_summary(tmp_path):
-    _soil_campaign(tmp_path)
+    soil_campaign(tmp_path)
     path = tmp_path / "zonation.json"
-    path.write_text(json.dumps(_spec(tmp_path)), encoding="utf-8")
+    path.write_text(json.dumps(zonation_spec()), encoding="utf-8")
     sources = workflow.source_paths(json.loads(path.read_text()), tmp_path)
     assert {p.name for p in sources} == {"boundary.gpkg", "pxrf.json", "soil.xlsx"}
     result = workflow.execute(
@@ -414,19 +369,19 @@ def test_the_operation_delivers_its_package_sheets_and_summary(tmp_path):
 
 def test_the_specification_names_its_keys_and_every_instrument_s_calibration(tmp_path):
     assert operation_spec("interpretation.geochemical-zonation").native_keys == workflow.SPEC_KEYS
-    spec = _spec(tmp_path)
+    spec = zonation_spec()
     spec["calibration"]["instruments"] = {"Bruker": "soil"}
     with pytest.raises(ValueError, match="without a calibration population"):
         workflow.ZonationSpec.model_validate(spec)
     path = tmp_path / "spec.json"
-    path.write_text(json.dumps({**_spec(tmp_path), "colours": "rainbow"}), encoding="utf-8")
+    path.write_text(json.dumps({**zonation_spec(), "colours": "rainbow"}), encoding="utf-8")
     with pytest.raises(ValueError, match="no consumer reads"):
         workflow.load_spec(path)
 
 
 def test_a_population_without_an_index_still_delivers_its_grid(tmp_path):
-    _soil_campaign(tmp_path)
-    spec = _spec(tmp_path)
+    soil_campaign(tmp_path)
+    spec = zonation_spec()
     spec["quantities"] = spec["quantities"][:1]
     path = tmp_path / "zonation.json"
     path.write_text(json.dumps(spec), encoding="utf-8")
@@ -458,7 +413,7 @@ def test_a_consumer_binds_only_the_campaign_populations_it_reads(tmp_path):
     from mining_pipeline.core.geochemistry.pxrf_campaign import load_spec
     from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import campaign_source_paths
 
-    _soil_campaign(tmp_path)
+    soil_campaign(tmp_path)
     campaign = load_spec(tmp_path / "pxrf.json")
     assert [p.name for p in campaign_source_paths(campaign, {"soil"})] == ["soil.xlsx"]
     with pytest.raises(ValueError, match="no population"):
@@ -473,3 +428,124 @@ def test_geochemical_quantities_take_the_shared_scientific_scales():
         color_ramps.quantity_style("exceedance_probability"), [0.2, 0.3]
     )
     assert (scale.minimum, scale.maximum) == (0.0, 1.0)
+
+
+def _drill_spec(root: Path) -> Path:
+    """A drilling specification declaring one historical register and two recent holes, one
+    with core pXRF in per cent, and its geology classes."""
+
+    for name in ("register.xlsx", "map.csv", "controls.gpkg", "collars.xlsx", "log.xlsx",
+                 "core.csv"):  # fmt: skip
+        (root / name).write_text("", encoding="utf-8")
+    spec = {
+        "holes": {
+            "historical": {
+                "register_workbook": "register.xlsx",
+                "map_positions": [{"path": "map.csv", "id_column": "hole_id"}],
+                "field_controls": {"path": "controls.gpkg", "layer": "fixes"},
+                "analyses": {"elements": {"Cu": {"unit": "%", "columns": []}}},
+            },
+            "recent": [
+                {"hole_id": "H1", "collar_workbook": "collars.xlsx", "collar_sheet": "c",
+                 "geology_log": {"path": "log.xlsx", "sheet": "l", "text_columns": ["Rock"]},
+                 "core_pxrf": ["core.csv"],
+                 "pxrf_elements": {"Cu": {"unit": "%", "factor": 0.0001, "reliability": 0.35}}},
+                {"hole_id": "H2", "collar_workbook": "collars.xlsx", "collar_sheet": "c"},
+            ],
+        },
+        "geology": {"classes": [{"name": "granodiorite", "tokens": ["granodiorite"]}]},
+    }  # fmt: skip
+    path = root / "drill.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    return path
+
+
+def test_holes_a_drill_specification_declares_are_read_with_the_zonation_s_own_analyses(
+    tmp_path,
+):
+    soil_campaign(tmp_path)
+    _drill_spec(tmp_path)
+    analyses = {"elements": {"Cu": {"unit": "ppm", "columns": [{"column": "cu_pct"}]}}}
+    elements = {
+        "Cu": {"unit": "ppm", "reliability": 0.35},
+        "Rb": {"unit": "ppm", "reliability": 0.35},
+    }
+    document = zonation_spec() | {
+        "holes": {"drill_spec": "drill.json", "historical_analyses": analyses,
+                  "pxrf_elements": elements, "basis": "the drill specification's holes"},
+        "hole_sources": {
+            "2026 core pXRF": {"label": "core", "kind": "pxrf", "instrument": "Vanta"}
+        },
+    }  # fmt: skip
+    spec = workflow.ZonationSpec.model_validate(document)
+    block, classes, base = workflow.hole_declaration(spec, tmp_path)
+    assert base == tmp_path
+    assert block["historical"]["analyses"] == analyses
+    assert block["historical"]["register_workbook"] == "register.xlsx"
+    # Only a hole read by core pXRF takes the zonation's elements, in ppm.
+    assert block["recent"][0]["pxrf_elements"] == elements
+    assert "pxrf_elements" not in block["recent"][1]
+    assert [item["name"] for item in classes] == ["granodiorite"]
+    names = {path.name for path in workflow.source_paths(document, tmp_path)}
+    assert {"drill.json", "register.xlsx", "log.xlsx", "core.csv", "soil.xlsx"} <= names
+    unknown = document | {
+        "affinity": {
+            "classes": ["granite"],
+            "ratios": [{"name": "Sr_Y", "numerator": "Sr", "denominator": "Y",
+                        "points_to": "Cu-Mo", "side": "above", "level": 35.0, "basis": "b"}],
+            "basis": "b",
+        }
+    }  # fmt: skip
+    with pytest.raises(ValueError, match="not log classes"):
+        workflow.hole_declaration(workflow.ZonationSpec.model_validate(unknown), tmp_path)
+
+
+def test_the_affinity_of_each_screened_hole_is_counted_on_its_own():
+    table = pd.DataFrame(
+        {
+            "hole_id": ["A", "A", "A", "B"],
+            "from_m": [1.0, 2.0, 3.0, 5.0],
+            "to_m": [2.0, 3.0, 4.0, 6.0],
+            "log_class": ["granodiorite", "granodiorite", "granite", "granite"],
+            "as_read_affinity": ["Cu-Mo", "Cu-Mo", "neither", "Sn-W"],
+            "corrected_affinity": ["Cu-Mo", "neither", "neither", "Sn-W"],
+            "as_read_Sr_Y": [50.0, 70.0, 10.0, 5.0],
+            "as_read_Sr_Y_measured": [True, True, True, False],
+        }
+    )
+    ratio = AffinityRatio("Sr_Y", "Sr", "Y", "Cu-Mo", "above", 35.0, "test")
+    holes = workflow._affinity_by_hole(table, [ratio])
+    assert holes["A"]["as_read"]["Cu-Mo"] == 2 and holes["A"]["corrected"]["Cu-Mo"] == 1
+    assert holes["A"]["log_classes"] == {"granodiorite": 2, "granite": 1}
+    assert holes["A"]["median_ratios"]["Sr_Y"] == pytest.approx(50.0)
+    # A hole whose ratio is only a bound has no median.
+    assert holes["B"]["median_ratios"]["Sr_Y"] is None
+    from mining_pipeline.products.zonation_sheets import affinity_by_hole
+
+    assert affinity_by_hole({"by_hole": holes}) == ["A Cu-Mo 2 of 3 (1)", "B Sn-W 1 of 1 (1)"]
+
+
+def test_a_zonation_run_reads_back_as_it_mapped_its_surfaces(tmp_path):
+    from mining_pipeline.products.geochemistry_zonation import read_zonation_run
+    from tests.helpers.zonation import zonation_run
+
+    folder = zonation_run(tmp_path)
+    run = read_zonation_run(folder)
+    assert run.run_id == "zonation_run"
+    (population,) = run.populations
+    assert [s.quantity.name for p, s in run.mapped] == ["Cu_Zn", "Zn_Pb"]
+    assert run.indexed() == [population]
+    assert population.settings.cell_m == pytest.approx(50.0)
+    assert population.settings.reach_m == pytest.approx(150.0)
+    cells = gpd.read_file(folder / "T_Geochemical_Zonation.gpkg", layer="soil_grid")
+    cell = cells.iloc[len(cells) // 2]
+    column = int(np.argmin(np.abs(population.xs - cell.easting)))
+    row = int(np.argmin(np.abs(population.ys - cell.northing)))
+    surface = population.surfaces[0]
+    assert surface.layers["p50"][row, column] == pytest.approx(cell.Cu_Zn_p50)
+    assert population.index[row, column] == pytest.approx(cell.proximity_index)
+    # The rebuilt grid reaches every sample's reach.
+    assert population.xs[0] <= population.points.easting.min() - 150.0 + 50.0
+    assert len(population.vectors) and population.settings.vector_step_cells == 4
+    with pytest.raises(ValueError, match="not a interpretation.geochemical-zonation run"):
+        read_zonation_run(tmp_path)

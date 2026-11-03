@@ -19,7 +19,7 @@ The registered operation ``interpretation.geochemical-zonation`` reads a native 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -40,7 +40,14 @@ from mining_pipeline.core.geochemistry.zonation import (
 )
 from mining_pipeline.strict_json import load_json
 
-__all__ = ["ZonationSpec", "execute", "load_spec", "source_paths"]
+__all__ = [
+    "DrillSpecHoles",
+    "ZonationSpec",
+    "execute",
+    "hole_declaration",
+    "load_spec",
+    "source_paths",
+]
 
 #: Top-level keys of the native specification; the operation layer rejects any other.
 SPEC_KEYS = frozenset(
@@ -178,6 +185,22 @@ class AffinitySpec(_Contract):
     basis: str = Field(min_length=1)
 
 
+class DrillSpecHoles(_Contract):
+    """Holes read as a drilling specification declares them.
+
+    ``drill_spec`` names the specification whose ``holes`` block (collars, logs, core pXRF files
+    and the instrument scale) and log ``geology.classes`` are read, so the zonation reads the
+    same holes as the drill calculation. ``historical_analyses`` replaces that block's
+    historical analyses and ``pxrf_elements`` every recent hole's core pXRF elements: a ratio
+    takes one analytical method per source, and every element is read in ppm.
+    """
+
+    drill_spec: Path
+    historical_analyses: dict[str, Any]
+    pxrf_elements: dict[str, dict[str, Any]] = Field(min_length=1)
+    basis: str = Field(min_length=1)
+
+
 class ZonationSpec(_Contract):
     project: str
     epsg: int = Field(gt=0)
@@ -190,6 +213,8 @@ class ZonationSpec(_Contract):
     surface: tuple[SurfaceSpec, ...] = Field(min_length=1)
     quantities: tuple[QuantitySpec, ...] = Field(min_length=1)
     grid: GridSpec
+    #: A drill-hole evidence ``holes`` block, or a :class:`DrillSpecHoles` naming the drilling
+    #: specification that declares the holes.
     holes: dict[str, Any] | None = None
     hole_sources: dict[str, HoleSource] = Field(default_factory=dict)
     log_classes: tuple[dict[str, Any], ...] = ()
@@ -211,9 +236,52 @@ class ZonationSpec(_Contract):
         undeclared = sorted(instruments - set(self.calibration.instruments))
         if undeclared:
             raise ValueError(f"instruments without a calibration population: {undeclared}")
-        if self.holes is not None and not self.log_classes:
+        if self.holes is not None and "drill_spec" in self.holes:
+            DrillSpecHoles.model_validate(self.holes)
+        elif self.holes is not None and not self.log_classes:
             raise ValueError("holes need log_classes to classify their logged intervals")
         return self
+
+
+def hole_declaration(
+    spec: ZonationSpec, base: Path
+) -> tuple[dict[str, Any], tuple[dict[str, Any], ...], Path]:
+    """The ``holes`` block the zonation reads, the classes its logs are read in, and the folder
+    the block's paths are relative to.
+
+    A block naming a drilling specification (:class:`DrillSpecHoles`) is that specification's
+    ``holes`` with the zonation's historical analyses and core pXRF elements, its logs classed
+    by the specification's ``geology.classes`` unless the zonation declares ``log_classes``.
+    """
+
+    import copy
+
+    if spec.holes is None:
+        raise ValueError("the zonation specification declares no holes")
+    if "drill_spec" not in spec.holes:
+        return spec.holes, spec.log_classes, base
+    declared = DrillSpecHoles.model_validate(spec.holes)
+    path = beside(declared.drill_spec, base)
+    document = load_json(path)
+    if not isinstance(document, dict) or not isinstance(document.get("holes"), dict):
+        raise ValueError(f"{path.name} declares no holes block")
+    drill = cast(dict[str, Any], document)
+    block: dict[str, Any] = copy.deepcopy(drill["holes"])
+    block["historical"]["analyses"] = declared.historical_analyses
+    block["recent"] = [
+        {**recent, "pxrf_elements": declared.pxrf_elements} if recent.get("core_pxrf") else recent
+        for recent in block.get("recent", [])
+    ]
+    classes: tuple[dict[str, Any], ...] = spec.log_classes or tuple(
+        drill.get("geology", {}).get("classes", ())
+    )
+    if not classes:
+        raise ValueError(f"{path.name} declares no geology classes to class the hole logs in")
+    if spec.affinity is not None:
+        unknown = sorted(set(spec.affinity.classes) - {str(item["name"]) for item in classes})
+        if unknown:
+            raise ValueError(f"affinity classes {unknown} are not log classes of {path.name}")
+    return block, classes, path.parent
 
 
 def load_spec(path: Path) -> ZonationSpec:
@@ -250,7 +318,10 @@ def source_paths(document: dict[str, Any], base: Path) -> list[Path]:
         )
     )
     if spec.holes is not None:
-        found.extend(hole_source_paths({"holes": spec.holes}, base))
+        block, _, hole_base = hole_declaration(spec, base)
+        if "drill_spec" in spec.holes:
+            found.append(beside(spec.holes["drill_spec"], base))
+        found.extend(hole_source_paths({"holes": block}, hole_base))
     if spec.trenches is not None:
         found.append(beside(spec.trenches.lines.path, base))
         found.extend(beside(item.path, base) for item in spec.trenches.readings)
@@ -429,13 +500,13 @@ def _drill(spec: ZonationSpec, base: Path, calibration, terrain, boundary, notes
     from mining_pipeline.core.drilling.hole_evidence import class_rules, read_hole_evidence
     from mining_pipeline.core.geochemistry.zonation_sources import drill_intervals, interval_classes
 
-    assert spec.holes is not None
+    block, classes, hole_base = hole_declaration(spec, base)
     holes = read_hole_evidence(
-        spec.holes,
-        rules=class_rules(spec.log_classes),
+        block,
+        rules=class_rules(classes),
         epsg=spec.epsg,
         bounds=_bounds(boundary),
-        resolve=lambda value: beside(value, base),
+        resolve=lambda value: beside(value, hole_base),
         notes=notes,
     )
     sources = {name: item.model_dump() for name, item in spec.hole_sources.items()}
@@ -565,6 +636,7 @@ def _affinity(spec: ZonationSpec, drilled: pd.DataFrame, wide: pd.DataFrame, cal
     summary = {
         "screened_intervals": int(chosen.sum()),
         "intervals_by_class": drilled.loc[chosen, "log_class"].value_counts().to_dict(),
+        "by_hole": _affinity_by_hole(table, ratios),
         "core_pxrf_not_screened": {
             str(k): int(v) for k, v in drilled.loc[excluded, "log_class"].value_counts().items()
         },
@@ -584,6 +656,38 @@ def _affinity(spec: ZonationSpec, drilled: pd.DataFrame, wide: pd.DataFrame, cal
         "basis": spec.affinity.basis,
     }
     return table, summary
+
+
+def _affinity_by_hole(table: pd.DataFrame, ratios) -> dict[str, dict[str, Any]]:
+    """Per screened hole: its intervals and logged classes, the classes as read and after the
+    one-point correction, and the median of each measured ratio as read."""
+
+    from mining_pipeline.core.interpretation.fractionation import AFFINITY_CLASSES
+
+    holes: dict[str, dict[str, Any]] = {}
+    for hole, part in table.groupby("hole_id", sort=True):
+        medians = {}
+        for ratio in ratios:
+            column = f"as_read_{ratio.name}"
+            if column not in part:
+                continue
+            measured = part.loc[part[f"{column}_measured"].astype(bool), column]
+            finite = measured.replace([np.inf, -np.inf], np.nan).dropna()
+            medians[ratio.name] = float(finite.median()) if len(finite) else None
+        holes[str(hole)] = {
+            "intervals": len(part),
+            "from_m": float(part.from_m.min()),
+            "to_m": float(part.to_m.max()),
+            "log_classes": {str(k): int(v) for k, v in part.log_class.value_counts().items()},
+            "as_read": {
+                name: int(part.as_read_affinity.eq(name).sum()) for name in AFFINITY_CLASSES
+            },
+            "corrected": {
+                name: int(part.corrected_affinity.eq(name).sum()) for name in AFFINITY_CLASSES
+            },
+            "median_ratios": medians,
+        }
+    return holes
 
 
 def execute(
@@ -685,6 +789,9 @@ def execute(
         },
         "surface": [p.summary for p in surfaces],
         "drill": {
+            "holes_from": None
+            if spec.holes is None or "drill_spec" not in spec.holes
+            else Path(str(spec.holes["drill_spec"])).name,
             "holes": int(drilled.hole_id.nunique()) if not drilled.empty else 0,
             "intervals_by_source": drilled.label.value_counts().to_dict()
             if not drilled.empty
@@ -735,6 +842,6 @@ def execute(
             "corrected": affinity_summary["corrected"]["verdict"],
         },
         "qualification": "Screening geochemistry: portable XRF and historical spectral analyses, "
-        "each mapped or tabulated within its own population; zonation surfaces and the proximity "
-        "index are declared readings of the data, not probabilities of mineralisation.",
+        "each mapped or tabulated within its own population; the zonation surfaces and the "
+        "proximity index summarise the declared metal ratios.",
     }

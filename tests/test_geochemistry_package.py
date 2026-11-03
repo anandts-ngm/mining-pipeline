@@ -142,7 +142,8 @@ def test_the_operations_take_their_declared_settings_and_runs():
 
     package = operation_spec("geochemistry.package")
     assert package.native_keys == set(PackageSpec.model_fields)
-    assert set(package.run_folder_inputs) == {"pxrf_run", "assay_run"}
+    assert set(package.run_folder_inputs) == {"pxrf_run", "assay_run", "zonation_run"}
+    assert set(package.input_keys) == set(package.run_folder_inputs)
     assays = operation_spec("assays.process")
     assert assays.input_keys == ("input_root", "pxrf_run")
     assert assays.run_folder_inputs == ("pxrf_run",)
@@ -437,3 +438,229 @@ def test_identifiers_are_read_as_written(tmp_path):
     population = read_pxrf_run(tmp_path)[0]
     assert population.key == "pxrf/2026"
     assert population.values.sample_id.tolist() == ["0123"]
+
+
+def _index(package: Path) -> dict:
+    return json.loads((package / "Test_Geochemistry_Package_Index.json").read_text("utf-8"))
+
+
+def test_a_zonation_run_is_drawn_as_a_section_of_the_package(tmp_path):
+    import rasterio
+
+    from mining_pipeline.engine.workflows.geochemistry_package import execute
+    from mining_pipeline.products import package_outputs
+    from tests.helpers.zonation import zonation_run
+
+    spec = _runs(tmp_path)
+    zonation = zonation_run(tmp_path)
+    result = execute(spec, tmp_path / "out", pxrf_run=tmp_path / "pxrf_run", zonation_run=zonation)
+    assert result["zonation"] == "zonation_run" and "zonation_run" in result["runs"]
+    package = tmp_path / "out" / "package"
+    facts = json.loads((package / "Test_Geochemistry_Package_Facts.json").read_text("utf-8"))
+    sheets = [page["sheet"] for page in facts["pages"]]
+    section = [name for name in sheets if name.startswith("Zonation")]
+    assert section == [
+        "Zonation_Summary", "Zonation_soil_Index", "Zonation_soil_Cu_Zn", "Zonation_soil_Zn_Pb"
+    ]  # fmt: skip
+    # The section follows the populations and the report still closes with its sources.
+    assert sheets.index("Zonation_Summary") > sheets.index("Plan")
+    assert sheets[-2:] == ["Methods", "Sources"]
+    assert facts["zonation"]["surfaces"] == {"soil": ["Cu_Zn", "Zn_Pb"]}
+    # Each grid is the run's own, cell for cell, on the colours of its sheet.
+    cells = gpd.read_file(zonation / "T_Geochemical_Zonation.gpkg", layer="soil_grid")
+    cell = cells.iloc[len(cells) // 3]
+    with rasterio.open(package / "rasters" / "zonation_soil_Cu_Zn_p50.tif") as grid:
+        (value,) = next(grid.sample([(cell.easting, cell.northing)]))
+    assert value == pytest.approx(cell.Cu_Zn_p50, rel=1e-5)
+    records = {layer["title"]: layer for layer in _index(package)["qgis_project"]["layers"]}
+    p50 = records["Soil, Vanta: Cu/Zn P50"]
+    assert p50["group"] == "Zonation" and p50["source"] == "rasters/zonation_soil_Cu_Zn_p50.tif"
+    assert package_outputs.raster_style(p50["raster_style"]).color_scale.normalization == "log"
+    index = package_outputs.raster_style(records["Soil, Vanta: proximity index"]["raster_style"])
+    assert index.minimum == pytest.approx(-index.maximum)
+    variance = records["Soil, Vanta: Cu/Zn relative kriging variance"]["raster_style"]
+    assert (variance["minimum"], variance["maximum"]) == (0.0, 1.0)
+    # The arrows, highs and samples are layers of the package's GeoPackage, styled.
+    layers = set(gpd.list_layers(package / "Test_Geochemistry_Package.gpkg").name)
+    assert {"zonation_vectors_soil", "zonation_highs_soil", "zonation_samples_soil"} <= layers
+    zoned = [layer for layer in records.values() if layer["group"] == "Zonation"]
+    assert all(layer["qml"] or layer["raster_style"] for layer in zoned)
+    assert records["Soil, Vanta: proximity index highs"]["label"] == "rank"
+    highs = pd.read_csv(package / "tables" / "zonation_index_highs.csv")
+    summary = json.loads((zonation / "T_Geochemical_Zonation_Summary.json").read_text("utf-8"))
+    stated = summary["surface"][0]["vectors"]["proximity_index"]["highs"]
+    assert highs["rank"].tolist() == [high["rank"] for high in stated]
+    surfaces = pd.read_csv(package / "tables" / "zonation_surfaces.csv")
+    assert surfaces.quantity.tolist() == ["Cu_Zn", "Zn_Pb"]
+    # The project lists the populations, then the zonation (this package draws no outlines).
+    groups = list(dict.fromkeys(layer["group"] for layer in records.values()))
+    assert groups == ["Area", "Zonation"]
+
+
+def test_without_a_zonation_run_the_package_draws_no_zonation(tmp_path):
+    from mining_pipeline.engine.workflows.geochemistry_package import execute
+
+    spec = _runs(tmp_path)
+    result = execute(spec, tmp_path / "out", pxrf_run=tmp_path / "pxrf_run")
+    assert "zonation" not in result
+    package = tmp_path / "out" / "package"
+    facts = json.loads((package / "Test_Geochemistry_Package_Facts.json").read_text("utf-8"))
+    assert "zonation" not in facts
+    assert not any(page["sheet"].startswith("Zonation") for page in facts["pages"])
+    assert not (package / "rasters").exists()
+    assert sorted(path.stem for path in (package / "tables").glob("*.csv")) == [
+        "controls", "duplicates", "fences", "populations", "pxrf_vs_laboratory"
+    ]  # fmt: skip
+    assert {layer["group"] for layer in _index(package)["qgis_project"]["layers"]} <= {
+        "Area", "Outlines"
+    }  # fmt: skip
+
+
+def _with_holes(run):
+    """``run`` with three drilled holes, their medians and a screened affinity table."""
+
+    from dataclasses import replace
+
+    holes = ("H1", "H2", "H3")
+    collars = {
+        "H1": (600300.0, 5400300.0),
+        "H2": (600600.0, 5400600.0),
+        "H3": (600900.0, 5400200.0),
+    }
+    rows = []
+    for hole in holes:
+        east, north = collars[hole]
+        for depth, source, label in ((5.0, "core", "core pXRF"), (15.0, "lab", "lab")):
+            rows.append(
+                {"hole_id": hole, "source": source, "label": label, "sample_id": f"{hole}-{depth}",
+                 "mid_m": depth, "from_m": depth - 1, "to_m": depth + 1, "reread": 0,
+                 "instrument": "Vanta" if source == "core" else None, "easting": east,
+                 "northing": north, "elevation": 1000.0 - depth, "log_class": "granodiorite",
+                 "Cu_Zn_value": 0.5 + depth / 20, "Cu_Zn_state": "measured",
+                 "Zn_Pb_value": 2.0, "Zn_Pb_state": "measured"}
+            )  # fmt: skip
+    drilled = pd.DataFrame(rows)
+    summary = pd.DataFrame(
+        [
+            {"hole_id": hole, "source": label, "intervals": 1, "from_m": 4.0, "to_m": 16.0,
+             "collar_easting": collars[hole][0], "collar_northing": collars[hole][1],
+             "Cu_Zn_measured": 1, "Cu_Zn_median": 0.6 + 0.1 * n, "Zn_Pb_measured": 1,
+             "Zn_Pb_median": 2.0}
+            for n, hole in enumerate(holes)
+            for label in ("core pXRF", "lab")
+        ]
+    )  # fmt: skip
+    traces = pd.DataFrame(
+        {
+            "hole_id": list(holes),
+            "collar_easting": [collars[h][0] for h in holes],
+            "collar_northing": [collars[h][1] for h in holes],
+            "path": [[list(collars[h]), [collars[h][0], collars[h][1] + 50.0]] for h in holes],
+        }
+    )
+    affinity = drilled[drilled.source.eq("core")][
+        ["hole_id", "sample_id", "from_m", "to_m", "log_class", "easting", "northing"]
+    ].assign(
+        as_read_affinity=["Cu-Mo", "Cu-Mo", "neither"],
+        corrected_affinity=["Cu-Mo", "neither", "neither"],
+        as_read_K_Rb=[200.0, 210.0, 140.0],
+        as_read_Rb_Sr=[0.2, 0.1, 1.5],
+        as_read_Sr_Y=[90.0, 80.0, 10.0],
+    )
+    ratios = {
+        "K_Rb": {"level": 150.0, "side": "below", "points_to": "Sn-W"},
+        "Rb_Sr": {"level": 1.0, "side": "above", "points_to": "Sn-W"},
+        "Sr_Y": {"level": 35.0, "side": "above", "points_to": "Cu-Mo"},
+    }
+    classes = ("Cu-Mo", "Sn-W", "mixed", "neither", "indeterminate")
+    by_hole = {
+        hole: {
+            "intervals": 1, "from_m": 4.0, "to_m": 6.0,
+            "as_read": {k: int(k == value) for k in classes},
+            "corrected": {k: int(k == fixed) for k in classes},
+            "median_ratios": {"Sr_Y": sr_y},
+        }
+        for hole, value, fixed, sr_y in zip(
+            holes, affinity.as_read_affinity, affinity.corrected_affinity, affinity.as_read_Sr_Y,
+            strict=True,
+        )
+    }  # fmt: skip
+    statement = {
+        "screened_intervals": 3,
+        "intervals_by_class": {"granodiorite": 3},
+        "core_pxrf_not_screened": {},
+        "as_read": {"verdict": "2 of 3 read Cu-Mo", "ratios": ratios},
+        "corrected": {"verdict": "2 of 3 read neither"},
+        "by_hole": by_hole,
+    }
+    return replace(
+        run,
+        drilled=drilled,
+        hole_summary=summary,
+        traces=traces,
+        affinity=affinity,
+        summary=run.summary | {"affinity": statement},
+        hole_sources={"core": {"label": "core pXRF", "kind": "pxrf"},
+                      "lab": {"label": "lab", "kind": "laboratory"}},
+    )  # fmt: skip
+
+
+def test_the_section_draws_the_holes_in_plan_and_down_the_holes(tmp_path):
+    from mining_pipeline.products.geochemistry_package import PackageSpec, write_package
+    from mining_pipeline.products.geochemistry_zonation import read_zonation_run
+    from tests.helpers.zonation import zonation_run
+
+    run = _with_holes(read_zonation_run(zonation_run(tmp_path)))
+    _runs(tmp_path)
+    from mining_pipeline.products.geochemistry_package import read_pxrf_run
+
+    spec = PackageSpec(project="Test", epsg=32649, elements=("Cu",))
+    facts = write_package(
+        tmp_path / "out", spec, read_pxrf_run(tmp_path / "pxrf_run"), zonation=run
+    )
+    sheets = [page["sheet"] for page in facts["pages"]]
+    assert {
+        "Zonation_Hole_Medians", "Zonation_Downhole_Cu_Zn", "Zonation_Downhole_Zn_Pb",
+        "Zonation_Intrusion_Affinity",
+    } <= set(sheets)  # fmt: skip
+    package = tmp_path / "out" / "package"
+    medians = gpd.read_file(
+        package / "Test_Geochemistry_Package.gpkg", layer="zonation_hole_medians"
+    )
+    assert sorted(set(medians.hole_id)) == ["H1", "H2", "H3"]
+    assert {"zonation_affinity", "zonation_hole_traces"} <= set(
+        gpd.list_layers(package / "Test_Geochemistry_Package.gpkg").name
+    )
+    by_hole = pd.read_csv(package / "tables" / "zonation_affinity_by_hole.csv")
+    assert by_hole["as_read_Cu-Mo"].tolist() == [1, 1, 0]
+
+
+def test_the_zonation_layers_travel_to_the_licence_project(tmp_path):
+    from mining_pipeline.engine.workflows.geochemistry_package import execute
+    from mining_pipeline.products import licence_project
+    from tests.helpers.zonation import zonation_run
+
+    spec = _runs(tmp_path)
+    execute(
+        spec, tmp_path / "out", pxrf_run=tmp_path / "pxrf_run", zonation_run=zonation_run(tmp_path)
+    )
+    package = licence_project.read_package(tmp_path / "out")
+    boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=gpd.points_from_xy([600000.0], [5400000.0]).buffer(3000.0), crs=32649
+    )
+    facts = licence_project.write_licence_project(
+        tmp_path / "licence",
+        licence_project.LicenceProjectSpec(project="Test", epsg=32649, boundary="licence.shp"),
+        [package], run_ids=["geochem-r1"], boundary=boundary, areas=[], terrain=None,
+        provenance=([], []),
+    )  # fmt: skip
+    assert facts
+    folder = tmp_path / "licence" / licence_project.FOLDER
+    index = json.loads((folder / "Test_Licence_Index.json").read_text("utf-8"))
+    zoned = [layer for layer in index["qgis_project"]["layers"] if "Zonation" in layer["group"]]
+    sources = {layer["source"].partition("|")[0] for layer in zoned}
+    stem = "data/Test_Geochemistry_Package"
+    assert f"{stem}/rasters/zonation_soil_proximity_index.tif" in sources
+    assert f"{stem}/Test_Geochemistry_Package.gpkg" in sources
+    assert all(layer["group"][0] == "Geochemistry" for layer in zoned)
+    assert (folder / stem / "rasters" / "zonation_soil_Cu_Zn_p50.tif").is_file()

@@ -4,7 +4,8 @@ one PDF of them all.
 The sheets draw what a sealed ``pxrf.process`` run and a sealed ``assays.process`` run wrote, with
 the shared colour standard as it is now: a summary of every population with its fences, a plan
 of every sample, each population's elements as maps, and each population's controls and
-duplicates, closing with the Methods and Sources sheets every package ends with. Beside the
+duplicates, given a zonation run its zonation section (``products.geochemistry_zonation``), and
+closing with the Methods and Sources sheets every package ends with. Beside the
 sheets lie the package's standard outputs (``products.package_outputs``): every sample of each
 population with its values in a GeoPackage, the tables behind the sheets, a QGIS project drawing
 each element on its sheet's colours, the sources list and the index. A population is one instrument calibration or one laboratory programme on one
@@ -28,7 +29,13 @@ from pydantic import Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import finite_float
-from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_package
+from mining_pipeline.products import (
+    color_ramps,
+    geochemistry_zonation,
+    map_sheets,
+    package_outputs,
+    sheet_package,
+)
 
 __all__ = [
     "FOLDER",
@@ -290,13 +297,16 @@ def write_package(
     areas: Sequence[tuple[str, Any]] = (),
     terrain: Path | None = None,
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
+    zonation: geochemistry_zonation.ZonationRun | None = None,
 ) -> dict[str, Any]:
     """Draw ``populations`` into ``output/package`` with the package's standard outputs.
 
     ``boundary`` is the licence as a GeoDataFrame and ``areas`` the named outlines (name,
     geometry), both in ``spec.epsg``. ``provenance`` is the package's lineage, its run records
-    and source files (``package_layers.package_lineage``). Returns the package's facts, also
-    written beside it.
+    and source files (``package_layers.package_lineage``). ``zonation``, a sealed zonation run
+    (``geochemistry_zonation.read_zonation_run``), adds its section after the populations'
+    sheets, with its grids, layers and tables in the QGIS group ``Zonation``. Returns the
+    package's facts, also written beside it.
     """
 
     if not populations:
@@ -359,14 +369,23 @@ def write_package(
     package_stem = f"{stem}_Geochemistry_Package"
     lineage_runs, lineage_files = provenance
     sheets = [sheet_package.Sheet(name, make) for name, make in makers]
+    statements = METHODS
+    if zonation is not None:
+        furniture = geochemistry_zonation.zonation_layout(
+            spec.project, epsg=spec.epsg, run=zonation, boundary=context.boundary,
+            areas=context.areas, shade=context.shade,
+        )  # fmt: skip
+        sheets += geochemistry_zonation.zonation_sheets(zonation, furniture, project=spec.project)
+        statements = METHODS + geochemistry_zonation.methods(zonation)
     sheets += package_outputs.provenance_sheets(
-        spec.project, statements=METHODS, runs=lineage_runs, files=lineage_files,
+        spec.project, statements=statements, runs=lineage_runs, files=lineage_files,
         epsg=spec.epsg, terrain=terrain, sources_name=f"{package_stem}_Sources.csv",
     )  # fmt: skip
     pdf_path = folder / f"{package_stem}.pdf"
     runs = sorted(
         {population.run_id for population in populations}
         | {population.compared_with for population in populations if population.compared_with}
+        | ({zonation.run_id} if zonation is not None else set())
     )
     pages = sheet_package.write_sheets(
         sheets,
@@ -398,15 +417,29 @@ def write_package(
         "colour_standard": color_ramps.STYLE_VERSION,
         "created": context.created,
     }
+    if zonation is not None:
+        facts["zonation"] = geochemistry_zonation.zonation_facts(zonation)
     atomic_bytes(
         folder / f"{package_stem}_Facts.json",
         (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
     layers, views = _layers(context, boundary)
-    package_outputs.write_outputs(
-        folder, package_stem, title=f"{spec.project}: surface geochemistry", epsg=spec.epsg,
-        layers=layers, views=views, tables=_tables(context), files=lineage_files,
-    )  # fmt: skip
+    if zonation is None:
+        package_outputs.write_outputs(
+            folder, package_stem, title=f"{spec.project}: surface geochemistry", epsg=spec.epsg,
+            layers=layers, views=views, tables=_tables(context), files=lineage_files,
+        )  # fmt: skip
+    else:
+        zonation_layers, zonation_views = geochemistry_zonation.zonation_layers(zonation, spec.epsg)
+        package_outputs.write_outputs(
+            folder, package_stem, title=f"{spec.project}: surface geochemistry", epsg=spec.epsg,
+            layers=[*layers, *zonation_layers], views=[*views, *zonation_views],
+            tables=[*_tables(context), *geochemistry_zonation.zonation_tables(zonation)],
+            files=lineage_files,
+            rasters=geochemistry_zonation.zonation_rasters(zonation, folder),
+            groups=[*dict.fromkeys(p.name for p in context.populations),
+                    geochemistry_zonation.GROUP, package_outputs.OUTLINES],
+        )  # fmt: skip
     package_outputs.write_index(folder, package_stem, project=spec.project, package="geochemistry")
     return facts
 
