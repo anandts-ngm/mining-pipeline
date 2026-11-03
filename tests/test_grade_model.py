@@ -424,14 +424,14 @@ def _holdout_case(tmp_path, evidence, holdout):
 
 
 def test_every_hold_out_fold_refits_the_grade_model_without_its_hole(monkeypatch, tmp_path):
-    from mining_pipeline.engine.workflows import drill_targeting
+    from mining_pipeline.engine.workflows import drill_holdout
 
     evidence = _evidence()
     seen = _recorded_grade_fits(monkeypatch)
     ctx, shared = _holdout_case(
         tmp_path, evidence, {"fold_realisations": 4, "position_draws": 2, "workers": 2}
     )
-    table = drill_targeting.holdout_predictions(ctx, evidence, shared)
+    table = drill_holdout.holdout_predictions(ctx, evidence, shared)
     assert sorted(table.hole_id.unique()) == sorted(HOLES)
     assert sorted(excluded for excluded, _ in seen) == [(hole,) for hole in sorted(HOLES)]
     for excluded, used in seen:
@@ -447,7 +447,7 @@ def test_blind_holes_are_predicted_without_themselves_or_all_together(
     import json
 
     from mining_pipeline.core.drilling.logged_holes import ClassRule
-    from mining_pipeline.engine.workflows import drill_targeting
+    from mining_pipeline.engine.workflows import drill_holdout
 
     blind = ["H2", "H3"]
     evidence = dataclasses.replace(
@@ -468,7 +468,7 @@ def test_blind_holes_are_predicted_without_themselves_or_all_together(
             "bootstrap_draws": 50,
         },
     )
-    result = drill_targeting.blind_tests(ctx, evidence, shared)
+    result = drill_holdout.blind_tests(ctx, evidence, shared)
     # Together, one model none of the blind holes shaped predicts them all, as if neither had
     # been drilled; otherwise each hole's model is shaped by every hole but itself.
     expected = [tuple(blind)] if together else [(hole,) for hole in blind]

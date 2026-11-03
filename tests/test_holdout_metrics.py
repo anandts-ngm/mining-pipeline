@@ -51,3 +51,35 @@ def test_a_bin_reached_only_by_open_composites_is_analysed_but_not_observed():
     assert observed[:2].tolist() == [0.0, 1.0]
     assert np.isnan(observed[2:]).all()
     assert analysed.tolist() == [True, True, True, False]
+
+
+def test_a_variant_is_scored_on_the_blind_holes_beside_the_base_run():
+    from pathlib import Path
+
+    import pandas as pd
+
+    from mining_pipeline.engine.workflows.drill_holdout import _paired_blind
+    from mining_pipeline.engine.workflows.drill_targeting import Context
+
+    rows = []
+    for hole in ("H1", "H2", "H3"):
+        for start in range(0, 100, 10):
+            rows.append({"hole_id": hole, "from_m": float(start), "to_m": start + 10.0,
+                         "observed_target": float(start in (40, 50))})  # fmt: skip
+    bins = pd.DataFrame(rows)
+    # The base forecasts nothing; the variant forecasts the mineralised bins.
+    base = {"bins": bins.assign(target_fraction=0.1)}
+    variant = {
+        "bins": bins.assign(target_fraction=np.where(bins.observed_target == 1, 0.8, 0.1)),
+        "summary": {"roc_auc": 1.0, "roc_auc_within_hole": 1.0},
+    }
+    ctx = Context(
+        spec={"seed": 1, "holdout": {"bootstrap_draws": 50}}, spec_dir=Path("."), output=Path("."),
+        rng=np.random.default_rng(0),
+    )  # fmt: skip
+    found = _paired_blind(ctx, base, variant)
+    assert found["blind_roc_auc"] == 1.0
+    assert found["blind_gain_over_base"] == pytest.approx(0.5)
+    assert found["blind_share_of_draws_with_gain"] == pytest.approx(1.0)
+    # Without the base run's bins a variant still reports its own score.
+    assert set(_paired_blind(ctx, None, variant)) == {"blind_roc_auc", "blind_roc_auc_within_hole"}

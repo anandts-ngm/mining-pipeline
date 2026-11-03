@@ -4,6 +4,7 @@ import pytest
 from mining_pipeline.core.interpretation.volume_stack import (
     BeliefLayer,
     belief_from_values,
+    cautious_combination,
     combine_sources,
     target_components,
 )
@@ -35,6 +36,39 @@ def test_two_products_of_one_survey_count_once_and_two_surveys_corroborate():
     assert same_survey.belief[0] == pytest.approx(0.6)
     independent = combine_sources([scalar, _layer("ip", "ip", 0.6, 0.1)])
     assert independent.belief[0] > 0.75
+
+
+def test_a_dependent_source_agreeing_with_another_adds_nothing_to_it():
+    ip, mag = _layer("ip", "ip", 0.6, 0.1), _layer("mag", "magnetics", 0.4, 0.1)
+    # Combined with itself the cautious rule returns the source unchanged.
+    alone = cautious_combination([ip, ip])
+    assert alone.target[0] == pytest.approx(0.6) and alone.against[0] == pytest.approx(0.1)
+    independent = combine_sources([ip, mag])
+    dependent = combine_sources([ip, mag], dependent=[["ip", "magnetics"]])
+    # Declared dependent, two agreeing sources are about as strong as the stronger, not more.
+    assert dependent.belief[0] < independent.belief[0]
+    assert dependent.belief[0] == pytest.approx(0.6, abs=0.05)
+    # Hand computation: weights for T are 0.3/0.9 and 0.5/0.9, for notT 0.3/0.4 and 0.5/0.6;
+    # the smaller of each recombined by Dempster's rule.
+    w_t, w_f = 0.3 / 0.9, 0.3 / 0.4
+    expected = (1 - w_t) * w_f / (1 - (1 - w_t) * (1 - w_f))
+    assert dependent.belief[0] == pytest.approx(expected)
+
+
+def test_a_dependent_group_leaves_unseen_cells_and_other_sources_as_they_were():
+    soil = _layer("soil", "soil", 0.5, 0.2)
+    blind = _layer("mag", "magnetics", 0.0, 0.0)
+    ip = _layer("ip", "ip", 0.6, 0.1)
+    plain = combine_sources([ip, soil])
+    grouped = combine_sources([ip, blind, soil], dependent=[["ip", "magnetics"]])
+    assert grouped.belief[0] == pytest.approx(plain.belief[0])
+    assert grouped.plausibility[0] == pytest.approx(plain.plausibility[0])
+    # Members that contradict each other report their conflict like independent sources do.
+    split = combine_sources(
+        [_layer("ip", "ip", 0.8, 0.0), _layer("mag", "magnetics", 0.0, 0.8)],
+        dependent=[["ip", "magnetics"]],
+    )
+    assert split.conflict[0] == pytest.approx(0.64)
 
 
 def test_total_contradiction_is_reported_rather_than_resolved():

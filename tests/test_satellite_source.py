@@ -23,7 +23,7 @@ from mining_pipeline.core.remote_sensing.assemblage_support import (
     assemblage_columns,
 )
 from mining_pipeline.core.spatial.raster_writers import write_index_raster
-from mining_pipeline.engine.workflows import drill_targeting
+from mining_pipeline.engine.workflows import drill_holdout, drill_targeting
 from tests.test_grade_model import GRID, GROUND, _evidence, _terrain
 
 EPSG = 32649
@@ -258,7 +258,7 @@ def test_the_drilled_holes_fit_its_reliability_up_where_it_predicts_and_down_whe
         assert written["reliability_fits"][0]["fitted_reliability"] == fit.fitted
         assert any(note.startswith("Satellite source: reliability fitted") for note in ctx.notes)
         # Every hold-out fold refits it, and the summary reports it beside any other source.
-        holdout = drill_targeting.historical_holdout(
+        holdout = drill_holdout.historical_holdout(
             ctx, evidence, shared, out=ctx.stage("07_holdout")
         )
         assert "reliability_satellite" in holdout["table"]
@@ -316,7 +316,7 @@ def test_a_specification_without_the_block_gives_the_results_it_gave_before(tmp_
         assert fit.fitted == pytest.approx(0.1313499422385709, rel=1e-9)
         assert fit.support == pytest.approx(56.84389938132924, rel=1e-9)
         assert model["model"].belief_mean.sum() == pytest.approx(36.263025717576966, rel=1e-9)
-        table = drill_targeting.holdout_predictions(ctx, evidence, shared)
+        table = drill_holdout.holdout_predictions(ctx, evidence, shared)
         assert len(table) == 390 and int(table.mineralised.sum()) == 58
         assert table.belief_without_hole.sum() == pytest.approx(7.913041709456593, rel=1e-9)
         assert sorted(set(table.reliability_surface.round(12))) == pytest.approx(

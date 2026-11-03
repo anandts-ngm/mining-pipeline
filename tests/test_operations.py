@@ -252,7 +252,7 @@ def test_scene_snapshots_include_external_native_and_verified_display_assets(pro
 
 
 def test_geology_reuse_reads_only_a_verified_copy_of_the_previous_run(project, monkeypatch):
-    from mining_pipeline.engine.workflows import drill_targeting
+    from mining_pipeline.engine.workflows import drill_calculation, drill_targeting
 
     cfg, register, work = project
     previous = work / "previous-targeting"
@@ -276,7 +276,7 @@ def test_geology_reuse_reads_only_a_verified_copy_of_the_previous_run(project, m
         (output / "Targeting_Run.json").write_text(json.dumps({"designs": 1}))
         return {"designs": 1}
 
-    monkeypatch.setattr(drill_targeting, "execute", execute)
+    monkeypatch.setattr(drill_calculation, "execute", execute)
     monkeypatch.setattr(drill_targeting, "source_paths", lambda spec, base: [])
     operation = _invocation(
         work,
@@ -590,7 +590,7 @@ def test_a_licence_project_binds_every_package_it_draws_and_its_outlines(project
 
 
 def test_design_facts_preserve_qualified_rows_and_explicit_omissions(project, monkeypatch):
-    from mining_pipeline.engine.workflows import drill_targeting
+    from mining_pipeline.engine.workflows import drill_calculation
 
     cfg, register, work = project
     native = work / "design.json"
@@ -617,7 +617,7 @@ def test_design_facts_preserve_qualified_rows_and_explicit_omissions(project, mo
         )
         return {"designs": columns["drill_hole_id"]}
 
-    monkeypatch.setattr(drill_targeting, "execute", execute)
+    monkeypatch.setattr(drill_calculation, "execute", execute)
     operation = _invocation(
         work, "drilling.calculate", {"source_spec": "design.json"}, cfg, register
     )

@@ -511,7 +511,8 @@ def test_a_specification_without_surface_sampling_records_the_surface_as_unknown
 def test_a_sensitivity_variant_keeps_the_extent_its_collars_are_confined_to(tmp_path):
     from shapely.geometry import box
 
-    from mining_pipeline.engine.workflows.drill_targeting import Context, variant_context
+    from mining_pipeline.engine.workflows.drill_holdout import variant_context
+    from mining_pipeline.engine.workflows.drill_targeting import Context
 
     spec = {"seed": 3, "targets": {"belief_threshold": 0.5}}
     ctx = Context(

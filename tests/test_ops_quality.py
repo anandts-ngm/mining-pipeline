@@ -35,9 +35,9 @@ def _previous_run(work):
 
 
 def _calculation(cfg, register, work, previous, monkeypatch, execute):
-    from mining_pipeline.engine.workflows import drill_targeting
+    from mining_pipeline.engine.workflows import drill_calculation
 
-    monkeypatch.setattr(drill_targeting, "execute", execute)
+    monkeypatch.setattr(drill_calculation, "execute", execute)
     (work / "design.json").write_text("{}")
     path = work / "operation.json"
     path.write_text(

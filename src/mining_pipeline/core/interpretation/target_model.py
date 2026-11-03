@@ -210,11 +210,14 @@ def build_realisations(
     belief_threshold: float,
     rng,
     progress: Callable[[int, int], None] | None = None,
+    dependent: Sequence[Sequence[str]] = (),
 ) -> RealisationSet:
     """Sample realisations, combine their sources, and summarise every cell.
 
     ``geology`` is a source like any other whose options are the geological models; its option
-    index is also the row of ``classes`` used to predict what a hole would log.
+    index is also the row of ``classes`` used to predict what a hole would log. ``dependent``
+    names groups of sources that are not independent evidence; each group is combined by the
+    cautious rule before Dempster's rule (``volume_stack.combine_sources``).
     """
 
     cells = grid.count
@@ -227,6 +230,9 @@ def build_realisations(
     names = [source.name for source in every]
     if len(set(names)) != len(names):
         raise ValueError("source names must be unique")
+    unknown = sorted({name for group in dependent for name in group} - set(names))
+    if unknown:
+        raise ValueError(f"dependent sources name no declared source: {', '.join(unknown)}")
     draws = draw_options({s.name: s.option_weights for s in every}, count, rng)
     group_labels = []
     for r in range(count):
@@ -264,7 +270,7 @@ def build_realisations(
             against_means[source.name] += flat_against
             if flat_target.size:
                 largest[source.name] = max(largest[source.name], float(flat_target.max()))
-        combined = combine_sources(layers)
+        combined = combine_sources(layers, dependent=dependent)
         target[r, active] = combined.belief >= belief_threshold
         belief_sum += combined.belief
         plausibility_sum += combined.plausibility

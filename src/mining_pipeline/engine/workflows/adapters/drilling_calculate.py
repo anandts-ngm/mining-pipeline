@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 
 def _run(operation: OperationPhase, ctx: RunContext, output: Path):
-    from mining_pipeline.engine.workflows import drill_targeting
+    from mining_pipeline.engine.workflows import drill_calculation
 
     params = invocation_parameters(operation)
     previous = operation.path("previous", optional=True)
@@ -29,7 +29,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         # from the declared sources, so the earlier run is an input, not a result.
         clone_input(operation, previous / "02_geology", output / "02_geology")
         params.setdefault("reuse", ("geology",))
-    return drill_targeting.execute(native_path(operation), output, **params)
+    return drill_calculation.execute(native_path(operation), output, **params)
 
 
 def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):

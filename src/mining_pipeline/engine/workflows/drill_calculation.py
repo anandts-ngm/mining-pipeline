@@ -1,0 +1,116 @@
+"""A drill calculation (``drilling.calculate``) from its specification to its results.
+
+The stages run in order: holes, geology, surface, then the targets, the designs and the hold-out
+tests (``drill_targeting``), then the hold-out and sensitivity variants (``drill_holdout``). A
+run asks for some of them (``stages``); a run without designs designs nothing, in its variants
+either.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from mining_pipeline.engine.workflows.drill_holdout import (
+    blind_tests,
+    historical_holdout,
+    sensitivity_runs,
+)
+from mining_pipeline.engine.workflows.drill_targeting import (
+    Context,
+    _json,
+    build_grid,
+    design_programme,
+    geology_ensemble,
+    geophysical_members,
+    load_geology,
+    prepare_holes,
+    satellite_evidence,
+    shared_evidence,
+    surface_geochemistry,
+    target_model,
+)
+
+__all__ = ["execute"]
+
+
+def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
+    spec_path, output = Path(spec_path).resolve(), Path(output).resolve()
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    output.mkdir(parents=True, exist_ok=True)
+    ctx = Context(
+        spec=spec,
+        spec_dir=spec_path.parent,
+        output=output,
+        rng=np.random.default_rng(int(spec.get("seed", 20261012))),
+    )
+    build_grid(ctx)
+    wanted = set(stages or ("holes", "geology", "surface", "targets", "designs", "holdout"))
+    holes = prepare_holes(ctx)
+    result: dict[str, Any] = {"holes": holes.summary}
+    satellite = None
+    if wanted & {"surface", "targets", "designs", "holdout"}:
+        satellite = satellite_evidence(ctx)
+        if satellite is not None:
+            result["satellite"] = satellite["summary"]
+    geology = None
+    if "geology" in wanted:
+        geology = geology_ensemble(ctx, holes, reuse="geology" in reuse)
+        result["geology"] = geology["summary"]
+    surface = None
+    if wanted & {"surface", "targets", "designs", "holdout"}:
+        surface = surface_geochemistry(ctx)
+        result["surface"] = surface["summary"]
+    if wanted & {"targets", "designs", "holdout"}:
+        if geology is None:
+            geology = load_geology(ctx)
+        geophysics = geophysical_members(ctx)
+        result["geophysics"] = {
+            "ip_lines": geophysics["ip"]["lines"],
+            "ip_members": len(geophysics["ip"]["members"]),
+            "magnetic_scopes": geophysics["magnetics"]["scopes"],
+        }
+        assert surface is not None
+        shared = shared_evidence(ctx, holes, geology, geophysics, surface, satellite)
+        targets = target_model(ctx, holes, shared, rng=ctx.rng)
+        result["targets"] = targets["summary"]
+        if "designs" in wanted:
+            designs = design_programme(ctx, holes, targets)
+            result["designs"] = (
+                designs["programme"].to_dict("records") if len(designs["programme"]) else []
+            )
+        if "holdout" in wanted:
+            blind = blind_tests(ctx, holes, shared)
+            historical = historical_holdout(ctx, holes, shared, out=ctx.stage("07_holdout"))
+            result["holdout"] = {
+                "blind": blind["holes"],
+                "blind_summary": blind["summary"],
+                "historical": historical["summary"],
+            }
+            if "sensitivity" in wanted:
+                result["sensitivity"] = sensitivity_runs(
+                    ctx,
+                    holes,
+                    {"geology": geology, "holdout": historical, "blind": blind},
+                    geophysics,
+                    surface,
+                    satellite,
+                    designs="designs" in wanted,
+                )
+    _json(
+        output / "Targeting_Run.json",
+        {
+            "stages": sorted(wanted),
+            "hypothesis": spec.get("hypothesis"),
+            "limits": spec.get("limits", []),
+            "notes": ctx.notes,
+            "targets": result.get("targets", {}).get("regions"),
+            "holdout": result.get("holdout", {}).get("historical"),
+            "blind": result.get("holdout", {}).get("blind_summary"),
+            "sensitivity": result.get("sensitivity"),
+        },
+    )
+    return result
