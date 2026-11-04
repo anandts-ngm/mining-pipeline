@@ -60,6 +60,40 @@ def test_a_map_is_read_by_its_trimmed_names_and_its_file_is_left_untouched(tmp_p
         geology_map.read(item.model_copy(update={"layer": "faults"}), path, EPSG)
 
 
+def test_a_code_two_maps_share_takes_one_colour_on_both(tmp_path):
+    """Nudengiin Khar's licence map and its Nogoon Tolgoi map both hold δ₁C₂b; the colours are
+    assigned once over the union of the licence's codes, and a code one map alone holds takes a
+    slot of its own from the same sequence."""
+
+    def unit_map(name: str, units: list[str]) -> Path:
+        path = tmp_path / f"{name}.gpkg"
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"unit_code": units},
+            geometry=[box(271_000.0 + 100 * i, 5_010_000.0, 271_090.0 + 100 * i, 5_010_090.0)
+                      for i in range(len(units))],
+            crs=EPSG,
+        ).to_file(path, layer="units")  # fmt: skip
+        return path
+
+    licence = unit_map("licence", ["D₁ul", "δ₁C₂b", "νδ₁C₂b", "apQ₂"])
+    detail = unit_map("nogoon_tolgoi", ["δ₁C₂b", "D₁ul", "U01"])
+    items = [
+        geology_map.GeologyMap(title="Licence", path=licence.name, unit="unit_code"),
+        geology_map.GeologyMap(
+            title="Nogoon Tolgoi", path=detail.name, unit="unit_code", area="Nogoon Tolgoi"
+        ),
+    ]
+
+    first, second = geology_map.read_all(items, tmp_path, EPSG)
+
+    assert first.colours["δ₁C₂b"] == second.colours["δ₁C₂b"]
+    assert first.colours["D₁ul"] == second.colours["D₁ul"]
+    union = color_ramps.geology_unit_colours(["D₁ul", "δ₁C₂b", "νδ₁C₂b", "apQ₂", "U01"])
+    assert first.colours | second.colours == union
+    assert set(second.colours) == {"δ₁C₂b", "D₁ul", "U01"}
+    assert geology_map.read_all(list(reversed(items)), tmp_path, EPSG)[1].colours == first.colours
+
+
 def test_an_area_sheet_draws_its_own_map_and_every_other_sheet_the_licence_map(tmp_path):
     path = _map(tmp_path / "geology.gpkg")
     licence = geology_map.read(

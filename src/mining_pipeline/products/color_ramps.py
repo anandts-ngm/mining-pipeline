@@ -11,8 +11,8 @@ field, or the median of what is drawn for a magnetic field that keeps a datum
 (:data:`_DATUM_CENTRED`). No numerical observation is transformed by these display rules.
 Classes with their own legends (alteration, mineralization, IP classes, mineral-system classes,
 chronostratigraphic ages) keep them; lithological classes without one take
-:func:`categorical_colours`. The units of a delivered geological map take
-:func:`geology_unit_colours`, in the sorted order of the map's own codes.
+:func:`categorical_colours`. The units of a licence's delivered geological maps take
+:func:`geology_unit_colours`, in the sorted order of the union of their codes.
 """
 
 from __future__ import annotations
@@ -75,11 +75,11 @@ PALETTE_NAMES = {key: palette.name for key, palette in PALETTES.items()}
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
 #: ten classes, the second beyond.
 CATEGORICAL_PALETTES = ("tab10", "tab20")
-#: The units of a delivered geological map, one fixed qualitative sequence of 60 colours
-#: (Matplotlib's tab20, tab20b and tab20c in turn) taken in the sorted order of the map's unit
-#: codes (:func:`geology_unit_colours`), so a unit keeps its colour on every sheet, project and
-#: view of its map and a rerun never reorders them. Filled under the data at
-#: ``GEOLOGY_UNDERLAY_ALPHA``.
+#: The units of a licence's delivered geological maps, one fixed qualitative sequence of 60
+#: colours (Matplotlib's tab20, tab20b and tab20c in turn) taken in the sorted order of the union
+#: of the unit codes of every map declared for the licence (:func:`geology_unit_colours`), so a
+#: code has one colour on every map, sheet, project and view and a rerun never reorders them.
+#: Filled under the data at ``GEOLOGY_UNDERLAY_ALPHA``.
 GEOLOGY_PALETTES = ("tab20", "tab20b", "tab20c")
 GEOLOGY_UNDERLAY_ALPHA = 0.35
 
@@ -354,8 +354,8 @@ def categorical_colours(count: int) -> tuple[str, ...]:
 
 
 def geology_unit_colours(units) -> dict[str, str]:
-    """Each unit code of one geological map and its colour: the codes sorted and given
-    :data:`GEOLOGY_PALETTES` in turn, repeating beyond sixty units."""
+    """Each unit code and its colour: the codes (the union over every geological map declared
+    for a licence) sorted and given :data:`GEOLOGY_PALETTES` in turn, repeating beyond sixty."""
 
     from matplotlib.colors import to_hex
 

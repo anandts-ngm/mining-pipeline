@@ -4,9 +4,10 @@ A map is the polygons of one vector layer, each holding the code of its rock uni
 declared by :class:`GeologyMap` in a package's, the licence project's or the 3-D view's
 specification and read by :func:`read`. A map without an ``area`` is drawn on every sheet that is
 not an area's own; an area's map is drawn on that area's sheets instead (:func:`for_sheet`). The
-units take the colour standard's geology colours (``color_ramps.geology_unit_colours``) in their
-sorted order, so a unit has one colour on every sheet, project and view of its map. Nothing here
-computes from the map; it is drawn as delivered.
+units take the colour standard's geology colours (``color_ramps.geology_unit_colours``) over the
+sorted union of the unit codes of every map a specification declares (:func:`read_all`), so a
+code has one colour on every map, sheet, project and view of the licence. Nothing here computes
+from the map; it is drawn as delivered.
 """
 
 from __future__ import annotations
@@ -105,11 +106,19 @@ def read(item: GeologyMap, path: Path, epsg: int) -> GeologyLayer:
 
 
 def read_all(items: Sequence[GeologyMap], base: Path, epsg: int) -> tuple[GeologyLayer, ...]:
-    """Every map ``items`` declare, their paths resolved beside ``base``."""
+    """Every map ``items`` declare, their paths resolved beside ``base``, coloured together: the
+    colours are assigned once over the sorted union of every map's unit codes, so a code two
+    maps share takes one colour on both."""
+
+    from dataclasses import replace
 
     from mining_pipeline.core.datasets.paths import beside
 
-    return tuple(read(item, beside(item.path, base), epsg) for item in items)
+    layers = tuple(read(item, beside(item.path, base), epsg) for item in items)
+    shared = color_ramps.geology_unit_colours(unit for layer in layers for unit in layer.colours)
+    return tuple(
+        replace(layer, colours={unit: shared[unit] for unit in layer.colours}) for layer in layers
+    )
 
 
 def for_sheet(layers: Sequence[GeologyLayer], area: str | None = None) -> tuple[GeologyLayer, ...]:
