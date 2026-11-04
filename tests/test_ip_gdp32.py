@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,7 +12,7 @@ import pytest
 
 from mining_pipeline.core.ip import inversion_3d
 from mining_pipeline.core.ip.contracts import ChargeabilityDefinition, Settings3D
-from mining_pipeline.core.ip.declared_lines import declared_deliveries, source_paths
+from mining_pipeline.core.ip.declared_lines import LineSpec, declared_deliveries, source_paths
 from mining_pipeline.core.ip.geometry import chainage_mapper, geometric_factor
 from mining_pipeline.core.ip.readers import (
     GDP32,
@@ -500,3 +501,17 @@ def test_a_declaration_is_refused_when_it_reuses_files_or_names_missing_ones(tmp
         declared_deliveries(missing, tmp_path)
     with pytest.raises(ValueError, match="Extra inputs"):
         declared_deliveries({**spec, "phase": "11"}, tmp_path)
+
+
+def test_nudengiin_khar_reads_mx_as_newmont_msec_over_its_interval():
+    """Mx is 1.87 times the integral of V/Vp over 450-1100 ms, so it is msec, not mV/V."""
+
+    config = Path(__file__).resolve().parents[1] / "config" / "geophysics"
+    spec = json.loads((config / "nudengiin_khar_ip.json").read_text(encoding="utf-8"))
+    declared = LineSpec.model_validate(spec).chargeability
+    assert declared is not None
+    definition = declared.definition()
+
+    assert (definition.unit, definition.window_ms) == ("ms", (450.0, 1100.0))
+    # An Mx of 3.25 ms over the 0.65 s interval is a mean of 5 mV/V.
+    assert definition.in_mv_v(np.array([3.25])).tolist() == pytest.approx([5.0])
