@@ -30,6 +30,14 @@ def atlas_context(operation: OperationPhase):
 def _bind(operation: OperationPhase, config, register) -> None:
     from mining_pipeline.core.magnetics import acquisition, processing
 
+    # Refused here, while the operation is bound, so a misplaced declaration starts no run.
+    settings = invocation_parameters(operation).get("settings") or {}
+    restated = sorted({"base_record_dates", "base_record_dates_basis"} & set(settings))
+    if restated:
+        raise ValueError(
+            f"{', '.join(restated)} describe the licence's base records and are declared in the "
+            "area config's magnetic_survey, not in an invocation"
+        )
     operation.inputs.setdefault("source_roots", list(config.phase11_magnetic_roots))
     if any(key not in operation.inputs for key in ("boundary", "dem")):
         boundary, dem = processing.resolve_registered_support_paths(config, register)
@@ -76,14 +84,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
             settings["inversion_sensitivity_directory"], operation.spec_path.parent
         )
     settings.setdefault("target_epsg", cfg.target_epsg)
-    declared = cfg.magnetic_survey.campaign_settings()
-    restated = sorted({"base_record_dates", "base_record_dates_basis"} & set(settings))
-    if restated:
-        raise ValueError(
-            f"{', '.join(restated)} describe the licence's base records and are declared in the "
-            "area config's magnetic_survey, not in an invocation"
-        )
-    settings.update(declared)
+    settings.update(cfg.magnetic_survey.campaign_settings())
     common: dict[str, Any] = {
         "source_root": tuple(operation.paths("source_roots")),
         "output_dir": output,

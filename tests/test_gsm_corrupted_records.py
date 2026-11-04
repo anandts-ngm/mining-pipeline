@@ -4,6 +4,7 @@ readings the run can take."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -115,14 +116,54 @@ def test_a_declared_day_places_a_base_record_whose_header_kept_the_day_before(tm
     assert "declared_record_date" not in by_name["base_0823.txt"]["date_interpretation"]
 
 
-def test_a_declared_day_must_name_a_base_record_of_one_day(tmp_path):
-    paths = _stale_day_bases(tmp_path / "Base Station")
-    with pytest.raises(MagneticCampaignError, match="not among the base records: base_0825.txt"):
-        corrections.parse_base_files(
-            paths,
-            _declaring({"base_0825.txt": "2025-08-25"}),
-        )
+def test_a_declared_day_for_a_record_outside_the_campaign_is_recorded_not_refused(tmp_path):
+    """A licence declares its mis-dated records once; a campaign over one area or one day holds
+    only some of them."""
 
+    paths = _stale_day_bases(tmp_path / "Base Station")
+    frame = corrections.parse_base_files(
+        paths, _declaring({"BASE_0824.TXT": "2025-08-24", "base_0826.txt": "2025-08-26"})
+    )
+
+    qc = frame.attrs["base_qc"]
+    assert json.loads(qc["base_record_dates_applied"]) == ["BASE_0824.TXT"]
+    assert json.loads(qc["base_record_dates_absent"]) == ["base_0826.txt"]
+    days = set(frame["timestamp_utc"].dt.date.astype(str))
+    assert days == {"2025-08-23", "2025-08-24"}
+
+
+def test_a_declared_name_matching_different_records_is_refused(tmp_path):
+    paths = _stale_day_bases(tmp_path / "Base Station")
+    other = tmp_path / "Another campaign" / "base_0824.txt"
+    other.parent.mkdir()
+    other.write_text(
+        "/Gem Systems GSM-19 1104719 v7.0\n/ID 1 file 07      .b   02IX25\n/time nT sq \n"
+        "090000.0  58700.00 99\n",
+        "utf-8",
+    )
+    with pytest.raises(MagneticCampaignError, match="base records of different content"):
+        corrections.parse_base_files((*paths, other), _declaring({"base_0824.txt": "2025-08-24"}))
+
+
+def test_a_base_record_running_past_utc_midnight_keeps_its_later_readings_in_order(tmp_path):
+    """A base started before 08:00 in Mongolia records across UTC midnight under one header."""
+
+    path = tmp_path / "base.txt"
+    rows = ["235950.0  58650.00 99", "235955.0  58650.10 99", "000000.0  58650.20 99"]
+    rows += ["000005.0  58650.30 99"]
+    path.write_text(BASE_HEADER + "\n".join(rows) + "\n", "utf-8")
+
+    frame = corrections.parse_base_files((path,))
+
+    assert frame["timestamp_utc"].tolist() == [
+        datetime(2025, 8, 20, 23, 59, 50, tzinfo=UTC),
+        datetime(2025, 8, 20, 23, 59, 55, tzinfo=UTC),
+        datetime(2025, 8, 21, 0, 0, 0, tzinfo=UTC),
+        datetime(2025, 8, 21, 0, 0, 5, tzinfo=UTC),
+    ]
+
+
+def test_a_declared_day_must_name_a_base_record_of_one_day(tmp_path):
     two_days = tmp_path / "two_days.txt"
     two_days.write_text(
         BASE_HEADER
@@ -180,6 +221,18 @@ def test_files_the_run_cannot_read_are_kept_with_their_reason_and_named_by_the_p
     not_read = {row["source_file"]: row for row in rows if row["role"] == "not read"}
     assert not_read["Walk_006_0807-2.txt"]["not_read_reason"] == acquisition.NOT_READ_UNRECOGNISED
     assert not_read["Walk_006_0807-2.txt"]["processing_disposition"] == "NOT_READ"
+
+    many = [
+        {"role": "not read", "source_file": f"photo_{n:02d}.jpg", "not_read_reason": "a photo"}
+        for n in range(12)
+    ]
+    summary = acquisition.not_read_statement(many)
+    assert summary is not None
+    assert (
+        "12 files, photo_00.jpg, photo_01.jpg, photo_02.jpg, photo_03.jpg, photo_04.jpg" in summary
+    )
+    assert "and 7 more (a photo)" in summary and "photo_05.jpg" not in summary
+    assert all(row["sha256"] == "" for row in rows if row["role"] == "not read")
 
     statement = acquisition.not_read_statement(rows)
     assert statement is not None

@@ -379,10 +379,7 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
     kept = routine[routine.selection_status.eq("selected") & ~in_failed]
     # An ore-grade result is fenced and screened as the routine result it replaced (see
     # ``element_fences``), so each keeps that result's method and ceiling beside it.
-    replaced = routine[routine.selection_status.eq("over_range_reassayed")]
-    replaced = replaced.drop_duplicates(["laboratory_id", "element"], keep=False).set_index(
-        ["laboratory_id", "element"]
-    )
+    replaced = replaced_routine(routine[routine.selection_status.eq("over_range_reassayed")], kept)
     keys = list(zip(kept.laboratory_id, kept.element, strict=True))
     observations = pd.DataFrame(
         {
@@ -405,12 +402,9 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
             "over_limit": kept.over_limit.astype(bool),
             "upper_detection_ppm": kept.upper_detection_ppm.astype(float),
             "selection_basis": kept.selection_basis,
-            "routine_method": [
-                replaced.method.get(key) if key in replaced.index else None for key in keys
-            ],
+            "routine_method": [replaced[key][0] if key in replaced else None for key in keys],
             "routine_ceiling_ppm": [
-                float(replaced.value_ppm[key]) if key in replaced.index else math.nan
-                for key in keys
+                replaced[key][1] if key in replaced else math.nan for key in keys
             ],
         },
         index=kept.index,
@@ -498,6 +492,28 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
         "ore_grade_reassays": _reassay_facts(routine),
     }
     return AssayPopulationData(population, observations, pairs, tables, facts)
+
+
+def replaced_routine(replaced, kept) -> dict[tuple[str, str], tuple[str, float]]:
+    """The routine method and ceiling each ore-grade result stands for, by (laboratory id,
+    element).
+
+    A sample can have more than one routine result over range for an element: the same method in
+    two jobs, or two routine methods. Its ore-grade result still joins one fence. That is the
+    replaced method when there is one, or else the replaced method by which the population's kept
+    results of that element are most often read (the first by name on a tie). The ceiling is the
+    highest that method's replaced results report, since each says only that the value lies above
+    its own ceiling.
+    """
+
+    counts = kept.groupby(["element", "method"]).size().to_dict()
+    choice: dict[tuple[str, str], tuple[str, float]] = {}
+    for (laboratory_id, element), part in replaced.groupby(["laboratory_id", "element"]):
+        methods = sorted(set(part.method))
+        method = max(methods, key=lambda m: (counts.get((element, m), 0), -methods.index(m)))
+        ceiling = float(part.loc[part.method.eq(method), "value_ppm"].astype(float).max())
+        choice[(laboratory_id, element)] = (method, ceiling)
+    return choice
 
 
 def element_fences(observations: pd.DataFrame) -> pd.DataFrame:

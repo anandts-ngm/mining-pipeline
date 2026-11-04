@@ -188,14 +188,19 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
 
 
 def not_read_records(inputs: CampaignInputs) -> list[dict]:
-    """The campaign's source-provenance rows of the files it reads as nothing, with the reason."""
+    """The campaign's source-provenance rows of the files it reads as nothing, with the reason.
+
+    The files are not hashed here: they lie under the run's source roots, whose input snapshot
+    already records every file's SHA-256, and source folders can hold large grids, scans and
+    reports that a second read on every run would only repeat.
+    """
 
     return [
         {
             "source_file": path.name,
             "source_path": str(path.resolve()),
             "role": "not read",
-            "sha256": sha256_file(path),
+            "sha256": "",
             "bytes": path.stat().st_size,
             "cache_metadata": "",
             "processing_disposition": "NOT_READ",
@@ -205,9 +210,14 @@ def not_read_records(inputs: CampaignInputs) -> list[dict]:
     ]
 
 
+#: How many file names a Methods sentence gives for one reason before it only counts the rest;
+#: the run's source provenance lists every file.
+_NOT_READ_NAMES_SHOWN = 5
+
+
 def not_read_statement(sources: Sequence[Mapping]) -> str | None:
-    """One sentence naming the files of a campaign's source provenance that it read as nothing,
-    grouped by reason; None when it read every file."""
+    """One sentence on the files of a campaign's source provenance that it read as nothing,
+    grouped by reason, naming a few of each; None when it read every file."""
 
     by_reason: dict[str, list[str]] = {}
     for row in sources:
@@ -215,8 +225,17 @@ def not_read_statement(sources: Sequence[Mapping]) -> str | None:
             by_reason.setdefault(str(row.get("not_read_reason")), []).append(row["source_file"])
     if not by_reason:
         return None
-    groups = "; ".join(f"{', '.join(sorted(files))} ({why})" for why, files in by_reason.items())
-    return f"Files in the run's source folders that it set aside, with its reason: {groups}."
+    groups = []
+    for why, files in by_reason.items():
+        names = sorted(files)
+        shown = ", ".join(names[:_NOT_READ_NAMES_SHOWN])
+        more = len(names) - _NOT_READ_NAMES_SHOWN
+        listed = f"{shown} and {more} more" if more > 0 else shown
+        groups.append(f"{len(names)} file{'s' if len(names) != 1 else ''}, {listed} ({why})")
+    return (
+        "Files in the run's source folders that it set aside, with its reason (each is listed in "
+        f"the source provenance): {'; '.join(groups)}."
+    )
 
 
 def _is_magnetic_table(path: Path) -> bool:

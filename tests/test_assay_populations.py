@@ -560,3 +560,28 @@ def test_a_register_must_declare_every_role_and_material_it_uses(tmp_path):
     path.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError, match=r"materials \['9y'\] have no certified values"):
         _read(path)
+
+
+def test_an_ore_grade_result_replacing_several_routine_results_joins_one_fence():
+    """Two over-range routine results of one sample, in two jobs or by two methods, leave its
+    ore-grade result one routine method and ceiling to be fenced as."""
+
+    from mining_pipeline.core.geochemistry.assay_populations import replaced_routine
+
+    replaced = pd.DataFrame(
+        {
+            "laboratory_id": ["S3-SS", "S3-SS", "S7-SS", "S7-SS"],
+            "element": ["Cu", "Cu", "Cu", "Cu"],
+            "method": ["IC40A", "IC40A", "IC40A", "ICP41"],
+            "value_ppm": [10_000.0, 10_000.0, 10_000.0, 20_000.0],
+        }
+    )
+    kept = pd.DataFrame(
+        {"element": ["Cu"] * 5, "method": ["IC40A", "IC40A", "IC40A", "ICP41", "ICP90A"]}
+    )
+
+    choice = replaced_routine(replaced, kept)
+
+    assert choice[("S3-SS", "Cu")] == ("IC40A", 10_000.0)
+    # Cu is read by IC40A for most kept results, so S7's re-assay joins IC40A's fence.
+    assert choice[("S7-SS", "Cu")] == ("IC40A", 10_000.0)

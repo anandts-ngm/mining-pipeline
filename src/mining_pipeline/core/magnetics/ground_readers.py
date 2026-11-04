@@ -11,12 +11,7 @@ from mining_pipeline.core.magnetics import base_readers as corrections
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 
 _UTM_ZONE_LINE = re.compile(r"^/(\d{1,2}[C-HJ-NP-X])\s*$", re.IGNORECASE)
-#: A file's clock passes midnight when a reading's time of day falls this far below the last one.
-#: Smaller steps back are not a new day: Nudengiin Khar's Walk_007_0804.txt repeats a half-second
-#: time at 09:32:34 and Walk_006_0816.txt replays three readings 28 s ahead around a garbled
-#: transfer at 01:10, and moving either file's later readings to the next day would correct them
-#: by the next day's base record.
-_MIDNIGHT_STEP = timedelta(hours=12)
+_MIDNIGHT_STEP = corrections.MIDNIGHT_STEP
 
 
 def _read_gsm_walking_file(path: Path):

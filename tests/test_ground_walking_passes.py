@@ -117,3 +117,36 @@ def test_areas_laid_out_from_different_origins_keep_their_own_spacing():
     weights = np.full(centres.size, 1_000.0)
 
     assert _line_spacing(centres, weights, _alongside(centres.size)) == pytest.approx(50.0)
+
+
+def test_files_of_the_same_name_in_two_folders_are_two_walkers(tmp_path):
+    """Walking files are named by day and walker, so two folders can hold files of one name;
+    reading them as one track would interleave two walkers and break both lines."""
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    paths = []
+    for folder, line in (("Walker A", 560_000.0), ("Walker B", 560_100.0)):
+        rows = [
+            _row(line, northing, START + timedelta(seconds=step), 58_400.0)
+            for step, northing in enumerate(np.arange(4_945_000.0, 4_946_500.0, 1.2))
+        ]
+        path = tmp_path / folder / "walk.txt"
+        path.parent.mkdir()
+        path.write_text(GSM19W_V7_HEADER + "\n".join(rows) + "\n", encoding="utf-8")
+        paths.append(path)
+    boundary = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        geometry=[box(559_800.0, 4_944_800.0, 560_400.0, 4_946_700.0)], crs=f"EPSG:{EPSG}"
+    )
+
+    campaign = process_ground_campaign(
+        tuple(paths),
+        base=None,
+        boundary=boundary,
+        settings=CampaignSettings(target_epsg=EPSG, inversion_mode="off"),
+    )
+
+    assert len(campaign.lines) == 2
+    eastings = sorted(line.centroid.x for line in campaign.lines.geometry)
+    assert eastings == pytest.approx([560_000.0, 560_100.0], abs=1.0)

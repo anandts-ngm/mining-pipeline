@@ -173,16 +173,25 @@ def parse_base_files(paths: tuple[Path, ...], settings: CampaignSettings | None 
 
     from .ground_normalization import base_date_parameters
 
-    declared_days = dict(settings.base_record_dates) if settings is not None else {}
-    unmatched = sorted(set(declared_days) - {path.name for path in paths})
-    if unmatched:
-        raise MagneticCampaignError(
-            "base_record_dates names files that are not among the base records: "
-            + ", ".join(unmatched)
-        )
+    # A licence declares its mis-dated base records once (`magnetic_survey`), and a campaign over
+    # part of the licence (one area, one day) holds only some of them, so a declared file that is
+    # not among this campaign's base records is recorded, not refused. Windows file names ignore
+    # case (the Nudengiin Khar records mix `Base_0820.txt` and `base_0821.txt`), and so does the
+    # match.
+    declared_names = (
+        {name.casefold(): name for name, _day in settings.base_record_dates}
+        if settings is not None
+        else {}
+    )
+    declared_days = (
+        {name.casefold(): day for name, day in settings.base_record_dates}
+        if settings is not None
+        else {}
+    )
+    declared_contents: dict[str, set[str]] = {}
 
     def record_date(path: Path) -> tuple[str, str] | None:
-        day = declared_days.get(path.name)
+        day = declared_days.get(path.name.casefold())
         return None if day is None or settings is None else (day, settings.base_record_dates_basis)
 
     frames = []
@@ -200,6 +209,19 @@ def parse_base_files(paths: tuple[Path, ...], settings: CampaignSettings | None 
         identity = sha256_value({"source": digest, **base_date_parameters(path, record_date(path))})
         content_groups.setdefault(identity, []).append(path)
         source_hashes[identity] = digest
+        if path.name.casefold() in declared_days:
+            declared_contents.setdefault(path.name.casefold(), set()).add(digest)
+    # One declared day names one record: copies of it are the same bytes, but a file of the same
+    # name and other content (another campaign's record) cannot be meant by the same declaration.
+    ambiguous = sorted(
+        declared_names[name] for name, digests in declared_contents.items() if len(digests) > 1
+    )
+    if ambiguous:
+        raise MagneticCampaignError(
+            "base_record_dates names "
+            + ", ".join(ambiguous)
+            + ", which match base records of different content; a declared day names one record"
+        )
     for identity, copies in content_groups.items():
         path = copies[0]
         try:
@@ -300,6 +322,12 @@ def parse_base_files(paths: tuple[Path, ...], settings: CampaignSettings | None 
         "base_spike_rejected": spike_rejected,
         "base_spike_threshold_nt": spike_threshold,
         "base_qc_retained": len(result),
+        "base_record_dates_applied": json.dumps(
+            sorted(declared_names[name] for name in declared_contents)
+        ),
+        "base_record_dates_absent": json.dumps(
+            sorted(declared_names[name] for name in set(declared_days) - set(declared_contents))
+        ),
     }
     return result
 

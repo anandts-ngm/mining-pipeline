@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+
+#: A GSM-19 record's clock passes midnight when a reading's time of day falls this far below the
+#: last one; the base and walking readers both apply it. Smaller steps back are not a new day:
+#: Nudengiin Khar's Walk_007_0804.txt repeats a half-second time at 09:32:34 and Walk_006_0816.txt
+#: replays three readings 28 s ahead around a garbled transfer at 01:10, and moving either file's
+#: later readings to the next day would correct them by the next day's base record. Instrument
+#: time is UTC, so a record started before 08:00 in Mongolia passes UTC midnight.
+MIDNIGHT_STEP = timedelta(hours=12)
 
 _ROMAN_MONTHS = {
     "I": 1,
@@ -184,6 +192,9 @@ def _parse_gsm19w(path: Path, pd, *, record_date: tuple[str, str] | None = None)
     row is skipped and listed with its reason in ``frame.attrs["rejected_records"]``, as the
     walking reader does, so the rest of the day's record still corrects the survey.
 
+    A reading whose time of day falls more than ``MIDNIGHT_STEP`` below the last one is on the
+    next day, so a record that runs past UTC midnight keeps its later readings in order.
+
     A declared ``record_date`` (ISO day, basis) replaces the header's day for the whole record.
     It is refused for a record whose headers name more than one day, because one declared day
     cannot place a record that spans several.
@@ -194,6 +205,7 @@ def _parse_gsm19w(path: Path, pd, *, record_date: tuple[str, str] | None = None)
         declared = datetime.fromisoformat(record_date[0]).replace(tzinfo=UTC)
     date = declared
     header_days: set[datetime] = set()
+    previous: datetime | None = None
     date_basis = "GSM-19W instrument date/time interpreted as UTC (unverified clock assumption)"
     reading = False
     rows = []
@@ -206,6 +218,7 @@ def _parse_gsm19w(path: Path, pd, *, record_date: tuple[str, str] | None = None)
                 header_days.add(header_date)
                 if declared is None:
                     date = header_date
+                previous = None
                 reading = False
                 continue
             if re.match(r"(?i)^/?Gem\s+Systems\s+GSM-", line):
@@ -236,6 +249,8 @@ def _parse_gsm19w(path: Path, pd, *, record_date: tuple[str, str] | None = None)
                         f"base file {path.name} has a GSM-19W row without its time, nT and sq"
                     )
                 timestamp = _gsm_timestamp(date, values[0], path)
+                if previous is not None and timestamp < previous - MIDNIGHT_STEP:
+                    timestamp += timedelta(days=1)
                 try:
                     magnetic = float(values[1])
                 except ValueError as exc:
@@ -251,6 +266,7 @@ def _parse_gsm19w(path: Path, pd, *, record_date: tuple[str, str] | None = None)
                     }
                 )
                 continue
+            previous = timestamp
             rows.append((timestamp, magnetic, values[2]))
     if not rows:
         unreadable = (

@@ -206,6 +206,9 @@ def process_ground_campaign(
             duplicate_rows += len(frame)
         else:
             seen.add(identity)
+            # A walker's record is one file. Files are named by day and walker, so two folders can
+            # hold files of the same name; the track is the file's full path, not its name.
+            frame["_track"] = str(path)
             parsed.append(frame)
     malformed_rows = int(sum(frame.attrs.get("malformed_rows", 0) for frame in parsed))
     raw = pd.concat(parsed, ignore_index=True)
@@ -219,7 +222,7 @@ def process_ground_campaign(
             )
     raw["signal_quality_valid"] = raw["signal_quality_code"].eq(99)
     raw["satellite_quality_valid"] = raw["satellite_count"].ge(5)
-    rolling_median = raw.groupby("source_file", sort=False)["mag_nt"].transform(
+    rolling_median = raw.groupby("_track", sort=False)["mag_nt"].transform(
         lambda values: values.rolling(11, center=True, min_periods=1).median()
     )
     raw["spike_free"] = raw["mag_nt"].sub(rolling_median).abs().le(50.0)
@@ -259,7 +262,7 @@ def process_ground_campaign(
                 "speed_knots": "SpeedOverGround",
             }
         ).assign(LocationSource="G", MagValid=group["qa_usable"].astype(int).to_numpy())
-        for source, group in raw.groupby("source_file", sort=False)
+        for source, group in raw.groupby("_track", sort=False)
     }
     try:
         axis = _survey_axis(frames, settings.target_epsg, ground_settings)
@@ -470,7 +473,7 @@ def process_ground_campaign(
         **{f"grid_{key}": value for key, value in grid_metrics.items()},
         "grid_blanking_by_block": json.dumps(blanking, sort_keys=True),
     }
-    points = points.drop(columns=["_pass", "_along_m", "_cross_m"], errors="ignore")
+    points = points.drop(columns=["_pass", "_along_m", "_cross_m", "_track"], errors="ignore")
     return GroundCampaign(
         observations=points,
         lines=lines,
@@ -500,7 +503,7 @@ def _add_motion(frame):
     import pandas as pd
 
     parts = []
-    for _source, part in frame.groupby("source_file", sort=False):
+    for _track, part in frame.groupby("_track", sort=False):
         part = part.sort_values("timestamp_utc").copy()
         delta_seconds = part["timestamp_utc"].diff().dt.total_seconds()
         distance = np.hypot(part["easting_m"].diff(), part["northing_m"].diff())
@@ -541,7 +544,7 @@ def _label_passes(raw) -> np.ndarray:
     labels = np.full(len(raw), -1, dtype=np.int64)
     position = {index: row for row, index in enumerate(raw.index)}
     next_label = 0
-    for _source, part in raw.groupby("source_file", sort=False):
+    for _track, part in raw.groupby("_track", sort=False):
         part = part.sort_values("timestamp_utc")
         seconds = (part["timestamp_utc"] - part["timestamp_utc"].iloc[0]).dt.total_seconds()
         times = seconds.to_numpy(float)

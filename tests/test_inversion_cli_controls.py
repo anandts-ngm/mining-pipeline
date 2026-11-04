@@ -312,8 +312,10 @@ def test_base_record_dates_declared_by_the_licence_reach_each_area_s_magnetic_ca
         {"settings": {"base_record_dates": {"base_0824.txt": "2025-08-23"}}},
         run_id="restated",
     )
-    assert restated.exit_code == 1, restated.output
+    # Refused while the operation is bound, before a run exists: the CLI's exit code 2.
+    assert restated.exit_code == 2, restated.output
     assert "declared in the area config's magnetic_survey" in restated.output
+    assert not [path for path in output.rglob("restated") if path.is_dir()]
 
 
 def test_a_base_record_date_without_its_basis_fails_when_the_configuration_loads(
