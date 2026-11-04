@@ -27,8 +27,8 @@ def _invocation(work, identifier, document, cfg, register):
     return operation
 
 
-def _context(cfg, register, operation, *, dry_run=False):
-    return RunContext(cfg, register, run_id="operation-test", dry_run=dry_run)
+def _context(cfg, register, operation):
+    return RunContext(cfg, register, run_id="operation-test")
 
 
 @pytest.mark.parametrize("specification", scientific_operations(), ids=lambda item: item.id)
@@ -125,15 +125,6 @@ def test_operation_invocation_rejects_ignored_inputs_and_fields(project):
             _invocation(work, retired, {}, cfg, register)
     with pytest.raises(ValueError, match="requires source_spec"):
         _invocation(work, "drilling.calculate", {}, cfg, register)
-
-
-def test_dry_operation_creates_no_scientific_outputs(project):
-    cfg, register, work = project
-    operation = _invocation(work, "remote-sensing.review", {}, cfg, register)
-    ctx = _context(cfg, register, operation, dry_run=True)
-    assert operation.run(ctx).status == "dry-run"
-    assert not ctx.phase_dir(operation.id).exists()
-    assert operation.qaqc(ctx).items[0].decision is Decision.NA
 
 
 def test_native_specification_paths_resolve_against_the_specification(project):

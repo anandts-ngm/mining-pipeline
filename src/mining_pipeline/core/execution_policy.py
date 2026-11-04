@@ -2,7 +2,7 @@
 
 No run takes an authorization now: they covered the raw-archive checks of the retired
 register-driven phases. A run manifest still records its (empty) authorizations, and the records
-of older runs stay readable.
+of older runs stay readable, except one that claims to waive a non-overridable gate.
 """
 
 from __future__ import annotations
@@ -30,6 +30,11 @@ from mining_pipeline.strict_json import StrictJSONError, parse_json
 #: The policy covers every phase id a run may record, including those of removed phases.
 _PHASE_IDS = RECORDED_PHASE_IDS
 _AUTH_PREFIX = "exec-auth-"
+
+#: The raw-archive (00), scientific (03), comparator (04) and flight (05) gates. Their phases are
+#: retired but their ids stay recordable, so no operational exception may ever waive them: neither
+#: a policy control nor an authorization, including one read back from an older run's manifest.
+NON_OVERRIDABLE_PHASE_IDS: frozenset[str] = frozenset({"00", "03", "04", "05"})
 
 
 class ExecutionPolicyError(RuntimeError):
@@ -120,6 +125,8 @@ class OperationalExceptionControl(BaseModel):
             for mode in self.permitted_modes
         ):
             raise ValueError("operational exceptions cannot grant authoritative execution")
+        if self.phase_id in NON_OVERRIDABLE_PHASE_IDS:
+            raise ValueError("raw, scientific, comparator and flight controls are non-overridable")
         return self
 
 
@@ -276,14 +283,13 @@ class ExecutionAuthorizationIdentity(BaseModel):
             if self.validity != "until-expiry":
                 raise ValueError("data-gap acknowledgement must expire")
         if self.action is AuthorizationAction.OPERATIONAL_EXCEPTION:
-            if (
-                re.fullmatch(
-                    r"phase-gate:(?:0[0-9]|1[01]|99):OPERATIONAL-EXCEPTION-[A-Z0-9-]+",
-                    self.subject,
-                )
-                is None
-            ):
+            gate = re.fullmatch(
+                r"phase-gate:(0[0-9]|1[01]|99):OPERATIONAL-EXCEPTION-[A-Z0-9-]+", self.subject
+            )
+            if gate is None:
                 raise ValueError("operational exception requires an exact phase-gate subject")
+            if {gate.group(1), *self.scope_phase_ids} & NON_OVERRIDABLE_PHASE_IDS:
+                raise ValueError("raw, scientific, comparator and flight gates are non-overridable")
             if self.resulting_permitted_mode is ExecutionMode.AUTHORITATIVE:
                 raise ValueError("an operational exception cannot grant authoritative execution")
             if self.validity != "until-expiry":

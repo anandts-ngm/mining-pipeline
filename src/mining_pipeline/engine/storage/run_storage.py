@@ -192,6 +192,12 @@ class RunLayout:
     def phases_root(self) -> Path:
         return self.run_dir / "phases"
 
+    @property
+    def consumers_dir(self) -> Path:
+        """Notes left by the runs that bind this one, one per consumer run."""
+
+        return self.run_dir / "consumers"
+
     def staging_phase(self, phase_id: str) -> Path:
         _validate_phase_id(phase_id)
         return self.staging_root / phase_id

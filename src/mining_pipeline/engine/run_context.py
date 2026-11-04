@@ -15,7 +15,6 @@ class RunContext:
     config: ProjectConfig
     register: list[InputRecord]
     run_id: str
-    dry_run: bool = False
 
     @property
     def run_dir(self) -> Path:
@@ -35,7 +34,6 @@ class PhaseResult:
     """What an operation's ``run`` returns: its outputs, messages and facts."""
 
     phase_id: str
-    status: str = "ok"  # ok | dry-run
     outputs: list[Path] = field(default_factory=list)
     messages: list[str] = field(default_factory=list)
     facts: dict[str, object] = field(default_factory=dict)

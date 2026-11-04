@@ -392,12 +392,6 @@ class OperationPhase:
         return tuple(candidates)
 
     def run(self, ctx: RunContext) -> PhaseResult:
-        if ctx.dry_run:
-            return PhaseResult(
-                self.id,
-                status="dry-run",
-                messages=[f"Planned {self.operation.id}; no scientific products created."],
-            )
         output = ctx.phase_dir(self.id) / "scientific"
         result = self.operation.run(self, ctx, output)
         outputs = sorted(path for path in output.rglob("*") if path.is_file())
@@ -457,14 +451,6 @@ class OperationPhase:
 
     def qaqc(self, ctx: RunContext) -> QAQCReport:
         report = QAQCReport(self.id, self.name)
-        if ctx.dry_run:
-            report.add(
-                "Scientific operation completed",
-                "The configured domain method completed and produced inspectable scientific artifacts.",
-                decision=Decision.NA,
-                note="Dry run; no scientific products were created.",
-            )
-            return report
         report.add(
             "Scientific operation completed",
             "The domain method completed and wrote at least one new artifact; copied input "

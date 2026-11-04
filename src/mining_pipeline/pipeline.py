@@ -39,6 +39,7 @@ from mining_pipeline.engine.storage.run_manifest import (
     PhaseOutcome,
     RunManifest,
     load_run_manifest,
+    record_consumer,
     run_consumers,
 )
 from mining_pipeline.engine.storage.run_storage import (
@@ -285,7 +286,7 @@ def _execute(
         decision = evaluate_gate(report)
         if not report.passed:
             raise RunStorageError("deterministic QA/QC failed: " + decision.reason)
-        outcome.status = result.status
+        outcome.status = "ok"
         outcome.execution_status = "complete"
         outcome.gate_status = decision.status.value
         outcome.gate_reason = decision.reason
@@ -452,6 +453,7 @@ def run_pipeline(
                     if entry.status in {InputStatus.MISSING, InputStatus.FAILED}
                 )
                 return manifest
+            record_consumer(layout, operation.sealed_run_inputs)
             outcome = PhaseOutcome(
                 operation.id,
                 operation.name,

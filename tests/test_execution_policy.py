@@ -11,6 +11,7 @@ from mining_pipeline.core.execution_policy import (
     ExecutionAuthorization,
     ExecutionMode,
     ExecutionPolicyError,
+    OperationalExceptionControl,
     load_execution_policy,
     resolve_execution_policy,
     validate_execution_policy_binding,
@@ -99,3 +100,35 @@ def test_a_recorded_authorization_is_bound_to_its_identity() -> None:
 def test_operational_exception_must_expire() -> None:
     with pytest.raises(ValueError, match="must expire"):
         _authorization(validity="until-superseded", expires_at=None)
+
+
+@pytest.mark.parametrize("phase_id", ["00", "03", "04", "05"])
+def test_raw_scientific_comparator_and_flight_gates_cannot_be_waived(phase_id) -> None:
+    """Their phases are retired, but a policy control or an authorization may still name them."""
+
+    with pytest.raises(ValueError, match="non-overridable"):
+        OperationalExceptionControl(
+            control_id=f"OPERATIONAL-EXCEPTION-{phase_id}-SYNTHETIC",
+            phase_id=phase_id,
+            qaqc_items=("Synthetic item",),
+            permitted_modes=(ExecutionMode.AUTOMATED,),
+        )
+    with pytest.raises(ValueError, match="non-overridable"):
+        _authorization(
+            subject=f"phase-gate:{phase_id}:OPERATIONAL-EXCEPTION-{phase_id}-SYNTHETIC",
+            scope_phase_ids=(phase_id,),
+        )
+    with pytest.raises(ValueError, match="non-overridable"):
+        _authorization(scope_phase_ids=("01", phase_id))
+    with pytest.raises(ValueError, match="non-overridable"):
+        _authorization(subject=f"phase-gate:{phase_id}:OPERATIONAL-EXCEPTION-{phase_id}-SYNTHETIC")
+
+
+def test_an_ordinary_gate_may_still_be_waived() -> None:
+    OperationalExceptionControl(
+        control_id="OPERATIONAL-EXCEPTION-01-SYNTHETIC",
+        phase_id="01",
+        qaqc_items=("Synthetic item",),
+        permitted_modes=(ExecutionMode.AUTOMATED,),
+    )
+    assert _authorization().scope_phase_ids == ("01",)

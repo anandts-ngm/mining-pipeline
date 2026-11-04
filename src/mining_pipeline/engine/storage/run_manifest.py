@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_json
 from mining_pipeline.core.datasets.paths import logical_path
 from mining_pipeline.core.datasets.run_artifacts import (
     ArtifactSealError,
     RunOutputArtifact,
+    has_symlink_component,
     reconcile_declared_output_artifacts,
     require_regular_file_under,
     sha256_file,
@@ -41,7 +43,7 @@ from mining_pipeline.engine.storage.run_storage import (
     validate_v3_phase_outcome_record,
     verify_sealed_artifacts,
 )
-from mining_pipeline.strict_json import StrictJSONError, parse_json
+from mining_pipeline.strict_json import StrictJSONError, dump_json, parse_json
 
 
 class EvidenceManifestBinding(StrictRecord):
@@ -339,14 +341,17 @@ def _parse_run_manifest(layout: RunLayout) -> RunManifest:
             if format_version in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS
             else None
         )
+        input_snapshots = [InputSnapshot.model_validate(item) for item in raw_input_snapshots]
+    except ValueError as exc:
+        raise RunStorageError("run manifest source or evidence binding is malformed") from exc
+    try:
         authorizations = (
             [ExecutionAuthorization.model_validate(item) for item in raw_authorizations]
             if format_version in POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS
             else []
         )
-        input_snapshots = [InputSnapshot.model_validate(item) for item in raw_input_snapshots]
     except ValueError as exc:
-        raise RunStorageError("run manifest source or evidence binding is malformed") from exc
+        raise RunStorageError("run manifest records an invalid execution authorization") from exc
     source_ids = [item.phase_id for item in source_phases]
     if source_ids != sorted(set(source_ids)):
         raise RunStorageError("run manifest predecessor phase bindings are duplicated or unordered")
@@ -572,26 +577,97 @@ def load_run_manifest(
     return manifest
 
 
+def _run_folder_records(inputs: object) -> Iterator[dict[str, Any]]:
+    """Each run record of an operation's ``sealed_run_inputs``; an external delivery has none."""
+
+    for value in inputs.values() if isinstance(inputs, dict) else ():
+        for record in value if isinstance(value, list) else (value,):
+            if isinstance(record, dict):
+                yield cast(dict[str, Any], record)
+
+
 def _bound_run_folders(phases: object) -> Iterator[tuple[object, object]]:
     """(run id, runs root) of each sealed run folder an operation's phase facts record."""
 
     for phase in phases if isinstance(phases, list) else ():
         facts = phase.get("facts") if isinstance(phase, dict) else None
         inputs = facts.get("sealed_run_inputs") if isinstance(facts, dict) else None
-        for value in inputs.values() if isinstance(inputs, dict) else ():
-            for record in value if isinstance(value, list) else (value,):
-                if isinstance(record, dict):
-                    yield record.get("run_id"), record.get("runs_root")
+        for record in _run_folder_records(inputs):
+            yield record.get("run_id"), record.get("runs_root")
+
+
+def record_consumer(consumer: RunLayout, sealed_run_inputs: Mapping[str, object]) -> None:
+    """Leave a note in each run that ``consumer`` binds, naming ``consumer``.
+
+    ``run_consumers`` reads the manifests of one runs root only, so without the note a run bound
+    from another work root could not know it is bound. The consumer writes its notes before it
+    executes and then checks that each bound manifest still has the bytes it bound: a bound run in
+    another work root is resumed under that root's lock, not the consumer's, and could have been
+    rewritten between the binding and the note.
+    """
+
+    identity = {"run_id": consumer.run_id, "runs_root": consumer.runs_root.resolve().as_posix()}
+    note, name = dump_json(identity).encode("utf-8"), f"{sha256_json(identity)}.json"
+    for record in _run_folder_records(dict(sealed_run_inputs)):
+        bound = RunLayout(Path(str(record["runs_root"])), str(record["run_id"]))
+        folder = bound.consumers_dir
+        if has_symlink_component(folder):
+            raise RunStorageError(f"run consumer notes must not use a symlink: {folder}")
+        try:
+            atomic_bytes(folder / name, note)
+        except OSError as exc:
+            raise RunStorageError(
+                f"cannot note in bound run {bound.run_dir} that run {consumer.run_id} binds it"
+            ) from exc
+        if sha256_file(bound.manifest_path) != record["manifest_sha256"]:
+            raise RunStorageError(f"bound run {bound.run_dir} changed after it was bound")
+
+
+def _noted_consumer(note: Path, run_id: str, resolved_root: str) -> str | None:
+    """The consumer a note names, while it may still bind this run; None once it cannot.
+
+    A consumer that has not finished may yet record the binding, so it counts until it finishes
+    or its run folder is removed. A note that cannot be read counts as itself.
+    """
+
+    try:
+        data = parse_json(note.read_bytes(), label="run consumer note")
+        if not isinstance(data, dict):
+            raise ValueError("run consumer note must be an object")
+        named = cast(dict[str, object], data)
+        consumer = RunLayout(Path(str(named["runs_root"])), str(named["run_id"]))
+    except KeyError, OSError, RunStorageError, ValueError:
+        return note.as_posix()
+    if not consumer.run_dir.is_dir():
+        return None
+    name = (
+        consumer.run_id
+        if consumer.runs_root.resolve().as_posix() == resolved_root
+        else consumer.run_dir.resolve().as_posix()
+    )
+    try:
+        manifest = parse_json(consumer.manifest_path.read_bytes(), label="run manifest")
+    except OSError, StrictJSONError:
+        return name
+    if not isinstance(manifest, dict) or not manifest.get("finished_at"):
+        return name
+    bound = (run_id, resolved_root) in set(_bound_run_folders(manifest.get("phases")))
+    return name if bound else None
 
 
 def run_consumers(runs_root: Path, run_id: str) -> tuple[str, ...]:
     """Runs that bind ``run_id``: as a recorded predecessor or as an operation's run folder.
 
     Either binding pins the source manifest's exact bytes, so rewriting a bound run invalidates
-    every consumer. The scan reads the bindings directly rather than through the verifying
-    reader: a consumer whose own seal has drifted still names this run, and must still protect
-    it. Runs recorded predecessor phases (``source_phases``) until the numbered phases were
-    retired; an operation records each run folder it reads in its facts.
+    every consumer. Runs recorded predecessor phases (``source_phases``) until the numbered phases
+    were retired; an operation records each run folder it reads in its facts, and leaves a note
+    in that run (``record_consumer``). A consumer in this runs root is named by its run id, one in
+    another work root by its run folder.
+
+    The manifests of this runs root are read directly rather than through the verifying reader: a
+    consumer whose own seal has drifted still names this run, and must still protect it. A
+    consumer in another work root is found only by its note, so a binding made from another work
+    root before operations left notes is not found.
     """
 
     root = Path(runs_root)
@@ -615,4 +691,8 @@ def run_consumers(runs_root: Path, run_id: str) -> tuple[str, ...]:
         folder = (run_id, resolved_root) in set(_bound_run_folders(data.get("phases")))
         if predecessor or folder:
             consumers.append(manifest_path.parent.name)
-    return tuple(consumers)
+    for note in sorted(RunLayout(root, run_id).consumers_dir.glob("*.json")):
+        consumer = _noted_consumer(note, run_id, resolved_root)
+        if consumer is not None:
+            consumers.append(consumer)
+    return tuple(dict.fromkeys(consumers))
