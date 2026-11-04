@@ -17,7 +17,6 @@ from mining_pipeline.core.magnetics.ground_readers import _locate_measurement
 from mining_pipeline.core.magnetics.processing import (
     LineDetectionSettings,
     _coverage_layers,
-    _detect_production_lines,
     _fourth_difference_noise,
     _survey_axis,
 )
@@ -264,35 +263,22 @@ def process_ground_campaign(
     }
     try:
         axis = _survey_axis(frames, settings.target_epsg, ground_settings)
-        seed_lines = _detect_production_lines(frames, axis, settings.target_epsg, ground_settings)
     except Exception as exc:
         raise MagneticCampaignError(f"ground-line reconstruction failed: {exc}") from exc
-    if seed_lines.empty:
-        raise MagneticCampaignError("ground survey contains no reconstructable production lines")
-    centers = _cluster_centers(seed_lines["cross_coordinate_m"].to_numpy(float), tolerance=15.0)
-
-    along = raw["easting_m"].to_numpy(float) * math.sin(math.radians(axis)) + raw[
-        "northing_m"
-    ].to_numpy(float) * math.cos(math.radians(axis))
-    cross = raw["easting_m"].to_numpy(float) * math.cos(math.radians(axis)) - raw[
-        "northing_m"
-    ].to_numpy(float) * math.sin(math.radians(axis))
-    nearest = np.abs(cross[:, None] - centers[None, :]).argmin(axis=1)
-    distance = np.abs(cross - centers[nearest])
-    axial_delta = np.abs(((raw["track_deg"].to_numpy(float) - axis + 90.0) % 180.0) - 90.0)
-    assigned = (
+    sin_axis, cos_axis = math.sin(math.radians(axis)), math.cos(math.radians(axis))
+    easting = raw["easting_m"].to_numpy(float)
+    northing = raw["northing_m"].to_numpy(float)
+    raw["_along_m"] = easting * sin_axis + northing * cos_axis
+    raw["_cross_m"] = easting * cos_axis - northing * sin_axis
+    raw["_pass"] = _label_passes(raw)
+    on_pass = (
         raw["qa_usable"].to_numpy(bool)
         & raw["speed_knots"].between(0.1, 8.0).to_numpy()
-        & (axial_delta <= 45.0)
-        & (distance <= 22.0)
+        & raw["_pass"].ge(0).to_numpy()
     )
-    raw["_line_index"] = np.where(assigned, nearest, -1)
-    raw["_along_m"] = along
     points = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        raw.loc[assigned].copy(),
-        geometry=gpd.points_from_xy(
-            raw.loc[assigned, "easting_m"], raw.loc[assigned, "northing_m"]
-        ),
+        raw.loc[on_pass].copy(),
+        geometry=gpd.points_from_xy(raw.loc[on_pass, "easting_m"], raw.loc[on_pass, "northing_m"]),
         crs=f"EPSG:{settings.target_epsg}",
     )
     boundary_union = boundary.to_crs(epsg=settings.target_epsg).geometry.union_all()
@@ -301,30 +287,34 @@ def process_ground_campaign(
     if points.empty:
         raise MagneticCampaignError("all usable ground magnetic readings are outside the licence")
 
-    # A new grid block starts where the gap between neighbouring lines is clearly wider than the
-    # survey's own line spacing. The spacing is read from the reconstructed line centres because
-    # the GSM-19W export does not declare it: Darkhan Suujiin Khudag was walked at 100 m, other
-    # ground surveys at 50 m or less. 80 m remains the floor so tight surveys keep their behaviour.
-    center_spacings = np.diff(centers)
-    nominal_spacing = float(np.median(center_spacings)) if center_spacings.size else float("nan")
+    passes = []
+    for _pass, part in points.groupby("_pass", sort=False):
+        part = part.sort_values("timestamp_utc")
+        extent = float(part["_along_m"].max() - part["_along_m"].min())
+        if len(part) < 30 or extent < ground_settings.line_min_length_m:
+            continue
+        passes.append((float(part["_cross_m"].median()), part["timestamp_utc"].iloc[0], part))
+    if not passes:
+        raise MagneticCampaignError("ground survey contains no reconstructable production lines")
+    passes.sort(key=lambda item: (item[0], item[1]))
+    nominal_spacing = _line_spacing(
+        np.asarray([item[0] for item in passes]),
+        np.asarray([len(item[2]) for item in passes], dtype=float),
+        np.asarray([[item[2]["_along_m"].min(), item[2]["_along_m"].max()] for item in passes]),
+    )
+    # A new grid block starts where neighbouring lines are clearly further apart than the
+    # survey's own line spacing: Darkhan Suujiin Khudag was walked at 100 m, Nudengiin Khar at
+    # 100 m with its walkers straying tens of metres either side, other ground surveys at 50 m
+    # or less. 80 m remains the floor so tight surveys keep their behaviour.
     block_gap_m = max(80.0, 2.5 * nominal_spacing) if np.isfinite(nominal_spacing) else 80.0
 
     line_rows: list[dict[str, Any]] = []
     retained_indices: list[int] = []
     prior_cross: float | None = None
     block = 1
-    for sequence, line_index in enumerate(sorted(points["_line_index"].unique()), start=1):
-        part = points.loc[points["_line_index"].eq(line_index)].sort_values("_along_m")
-        if len(part) < 30:
-            continue
+    for sequence, (center, _start, part) in enumerate(passes, start=1):
         geometry = LineString((point.x, point.y) for point in part.geometry)
-        direct = math.hypot(
-            part.geometry.iloc[-1].x - part.geometry.iloc[0].x,
-            part.geometry.iloc[-1].y - part.geometry.iloc[0].y,
-        )
-        if direct < 400.0:
-            continue
-        center = float(centers[int(line_index)])
+        extent = float(part["_along_m"].max() - part["_along_m"].min())
         spacing = float("nan") if prior_cross is None else center - prior_cross
         if prior_cross is not None and spacing > block_gap_m:
             block += 1
@@ -333,6 +323,7 @@ def process_ground_campaign(
         points.loc[part.index, "line_id"] = line_id
         points.loc[part.index, "block_id"] = block_id
         retained_indices.extend(part.index)
+        heading = axis if part["_along_m"].iloc[-1] >= part["_along_m"].iloc[0] else axis + 180.0
         line_rows.append(
             {
                 "line_id": line_id,
@@ -344,9 +335,9 @@ def process_ground_campaign(
                     (part["timestamp_utc"].max() - part["timestamp_utc"].min()).total_seconds()
                 ),
                 "length_m": float(geometry.length),
-                "straightness": float(direct / max(geometry.length, 1.0)),
-                "azimuth_deg": float(axis),
-                "direction": "E-W",
+                "straightness": float(extent / max(geometry.length, 1.0)),
+                "azimuth_deg": float(heading % 360.0),
+                "direction": "NESW"[int(((heading % 360.0) + 45.0) % 360.0 // 90.0)],
                 "median_speed_knots": float(part["speed_knots"].median()),
                 "cross_coordinate_m": center,
                 "spacing_from_previous_m": spacing,
@@ -363,7 +354,8 @@ def process_ground_campaign(
 
     points["platform_corrected_nt"] = points["mag_nt"]
     gaps = [
-        "Ground line identifiers were absent in the source and reconstructed from traverse geometry.",
+        "Ground line identifiers were absent in the source; each walker's pass along the survey "
+        "axis was taken as one line.",
         "No ground tie or repeat lines were identified; the ground grid is not line-levelled.",
     ]
     if len(declared_zones) < len(paths) or not declared_zones:
@@ -463,6 +455,7 @@ def process_ground_campaign(
         "igrf_height_basis": json.dumps(points["igrf_height_basis"].value_counts().to_dict()),
         "reconstructed_lines": int(len(lines)),
         "survey_axis_deg": float(axis),
+        "walking_passes": int(raw.loc[raw["_pass"].ge(0), "_pass"].nunique()),
         "declared_utm_zones": ",".join(declared_zones) or "none",
         "line_spacing_nominal_m": nominal_spacing,
         "block_gap_threshold_m": block_gap_m,
@@ -477,7 +470,7 @@ def process_ground_campaign(
         **{f"grid_{key}": value for key, value in grid_metrics.items()},
         "grid_blanking_by_block": json.dumps(blanking, sort_keys=True),
     }
-    points = points.drop(columns=["_line_index", "_along_m"], errors="ignore")
+    points = points.drop(columns=["_pass", "_along_m", "_cross_m"], errors="ignore")
     return GroundCampaign(
         observations=points,
         lines=lines,
@@ -517,6 +510,140 @@ def _add_motion(frame):
         part["track_deg"] = np.degrees(np.arctan2(dx, dy)) % 360.0
         parts.append(part)
     return pd.concat(parts).sort_index()
+
+
+#: A walker's pass along a line ends where the net movement along the survey axis reverses.
+#: The movement is the change of the along-axis coordinate across this window, so a stagger of
+#: a few metres back and forth does not end the pass.
+_PASS_WINDOW_S = 60.0
+#: Less net along-axis movement than this across the window is a pause, a detour round an
+#: obstacle, a crossing to the next line or a turn, not progress along the line. It is a slow
+#: walk (about 0.17 m/s): at Nudengiin Khar 20 m left out 19 % of the moving readings, walkers
+#: picking their way over rough ground, against 6 % at 10 m.
+_PASS_MIN_NET_M = 10.0
+#: A pause or detour of up to this long, after which the walker carries on the same way, stays
+#: in the pass; a longer one, or a turn back, ends it.
+_PASS_MAX_PAUSE_S = 300.0
+#: A gap in the record longer than this ends the pass.
+_PASS_MAX_GAP_S = 60.0
+
+
+def _label_passes(raw) -> np.ndarray:
+    """Number each walker's passes along the survey axis; -1 for readings in no pass.
+
+    A GSM-19W file carries no line numbers, and walkers stray tens of metres either side of the
+    line they walk, so a line is neither a straight run of readings nor a band of positions. It
+    is one pass: the walker sets off along the line and keeps going the same way until turning
+    back for the next one. Readings taken while turning, crossing to the next line or standing
+    longer than a pause belong to no pass.
+    """
+
+    labels = np.full(len(raw), -1, dtype=np.int64)
+    position = {index: row for row, index in enumerate(raw.index)}
+    next_label = 0
+    for _source, part in raw.groupby("source_file", sort=False):
+        part = part.sort_values("timestamp_utc")
+        seconds = (part["timestamp_utc"] - part["timestamp_utc"].iloc[0]).dt.total_seconds()
+        times = seconds.to_numpy(float)
+        along = part["_along_m"].to_numpy(float)
+        net = np.interp(times + _PASS_WINDOW_S / 2.0, times, along) - np.interp(
+            times - _PASS_WINDOW_S / 2.0, times, along
+        )
+        direction = np.where(net >= _PASS_MIN_NET_M, 1, np.where(net <= -_PASS_MIN_NET_M, -1, 0))
+        gap = np.r_[False, np.diff(times) > _PASS_MAX_GAP_S]
+        local = np.full(len(part), -1, dtype=np.int64)
+        current_direction = 0
+        last_moving = -1
+        for row in range(len(part)):
+            if gap[row]:
+                current_direction = 0
+            if direction[row] == 0:
+                continue
+            if (
+                direction[row] == current_direction
+                and times[row] - times[last_moving] <= _PASS_MAX_PAUSE_S
+            ):
+                local[last_moving : row + 1] = next_label - 1
+            else:
+                current_direction = int(direction[row])
+                local[row] = next_label
+                next_label += 1
+            last_moving = row
+        labels[[position[index] for index in part.index]] = local
+    return labels
+
+
+#: Passes within this distance across the axis whose stretches along it overlap are one walked
+#: area; each area keeps its own line positions.
+_AREA_REACH_M = 300.0
+
+
+def _line_spacing(centres: np.ndarray, weights: np.ndarray, along: np.ndarray) -> float:
+    """The survey's line spacing, read from where its passes lie across the survey axis.
+
+    ``centres`` are the passes' median cross-axis positions, ``weights`` their reading counts
+    and ``along`` their (start, end) along the axis. Passes walked along one line scatter about
+    it as the walker strays, so the gaps between neighbouring pass centres are not the spacing.
+    The spacing is the period at which the centres line up. Their weighted phase coherence is
+    computed within each walked area, because separate areas lay their lines out from different
+    origins (Nergui Undur's 50 m areas sit 25 m out of step), and the areas' coherences are
+    added. An area counts only for periods up to half its width, since any narrow set of lines
+    lines up at a period wider than itself, and only periods that areas holding half the
+    readings count for are considered. The longest period from 10 to 500 m that is a local peak
+    within 90 % of the strongest is taken, because a regular survey also lines up at half or a
+    third of its spacing. Where no period lines the centres up (an irregular survey), the median
+    gap between clusters of centres within 15 m is used instead.
+    """
+
+    finite = np.isfinite(centres)
+    centres, weights, along = centres[finite], weights[finite], along[finite]
+    if centres.size < 2:
+        return float("nan")
+    clusters = _cluster_centers(centres, tolerance=15.0)
+    fallback = float(np.median(np.diff(clusters))) if clusters.size > 1 else float("nan")
+    periods = np.arange(10.0, 500.25, 0.25)
+    total = np.zeros(periods.size)
+    counted = np.zeros(periods.size)
+    contributing: list[np.ndarray] = []
+    areas = _walked_areas(centres, along)
+    for area in np.unique(areas):
+        members = areas == area
+        if members.sum() < 3:
+            continue
+        usable = periods <= np.ptp(centres[members]) / 2.0
+        if not usable.any():
+            continue
+        phases = np.exp(2j * np.pi * centres[members, None] / periods[None, usable])
+        total[usable] += np.abs(weights[members] @ phases)
+        counted[usable] += weights[members].sum()
+        contributing.append(weights[members])
+    covered = counted >= 0.5 * weights.sum()
+    if not covered.any():
+        return fallback
+    coherence = np.where(covered, total / np.maximum(counted, 1e-12), -np.inf)
+    padded = np.r_[-np.inf, coherence, -np.inf]
+    peaks = covered & (coherence >= padded[:-2]) & (coherence >= padded[2:])
+    strongest = float(coherence[peaks].max()) if peaks.any() else 0.0
+    counts = np.concatenate(contributing)
+    effective = counts.sum() ** 2 / float(np.sum(counts**2))
+    if strongest < 3.0 / math.sqrt(effective):
+        return fallback
+    return float(periods[peaks & (coherence >= 0.9 * strongest)].max())
+
+
+def _walked_areas(centres: np.ndarray, along: np.ndarray) -> np.ndarray:
+    """Group passes into walked areas: passes within ``_AREA_REACH_M`` across the axis whose
+    stretches along it overlap are joined, and the groups are the connected sets."""
+
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    near = np.abs(centres[:, None] - centres[None, :]) <= _AREA_REACH_M
+    overlap = np.maximum(along[:, None, 0], along[None, :, 0]) < np.minimum(
+        along[:, None, 1], along[None, :, 1]
+    )
+    _count, labels = connected_components(csr_matrix(near & overlap), directed=False)
+    return labels
 
 
 def _cluster_centers(values: np.ndarray, *, tolerance: float) -> np.ndarray:
