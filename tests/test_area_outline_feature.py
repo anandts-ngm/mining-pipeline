@@ -59,3 +59,18 @@ def test_every_package_area_declaration_takes_a_feature(three_areas):
     whole = read_layer_in(three_areas, None, EPSG)
     assert areas["West"].equals_exact(whole.geometry.iloc[0], 1e-6)
     assert areas["East"].equals_exact(whole.geometry.iloc[2], 1e-6)
+
+
+def test_an_outline_with_heights_is_drawn_flat_in_the_scene():
+    """The Detailed Areas KMZ gives every vertex a height; the scene drapes the outline itself."""
+
+    from shapely.geometry import Polygon
+
+    from mining_pipeline.products.licence_scene import outline_overlay
+
+    raised = Polygon([(0, 0, 1500), (100, 0, 1510), (100, 100, 1520), (0, 0, 1500)])
+    overlay = outline_overlay("Areas", [("Area 3", raised)], "#000000")
+
+    assert overlay is not None
+    (ring,) = overlay["rings"]
+    assert ring["pts"] == [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 0.0]]

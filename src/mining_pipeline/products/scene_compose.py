@@ -377,17 +377,30 @@ def _scene_terrain(terrain_of, surfaces, bounds, name: str, cells: int = 192) ->
 
 
 def outline_rings(geometry):
+    """A geometry's outlines as plan rings of (x, y) points, to be draped on the terrain.
+
+    Outlines digitised in Google Earth (Nudengiin Khar's detailed areas) carry a height on
+    every point; the scene drapes outlines on its own terrain, so that height is dropped.
+    """
+
     if geometry is None or geometry.is_empty:
         return []
     if geometry.geom_type == "Polygon":
-        return [list(geometry.exterior.coords), *(list(ring.coords) for ring in geometry.interiors)]
+        return [
+            _plan(geometry.exterior.coords),
+            *(_plan(ring.coords) for ring in geometry.interiors),
+        ]
     if geometry.geom_type == "MultiPolygon":
         return [ring for part in geometry.geoms for ring in outline_rings(part)]
     if geometry.geom_type in {"LineString", "LinearRing"}:
-        return [list(geometry.coords)]
+        return [_plan(geometry.coords)]
     if geometry.geom_type in {"MultiLineString", "GeometryCollection"}:
         return [ring for part in geometry.geoms for ring in outline_rings(part)]
     return []
+
+
+def _plan(coords) -> list[tuple[float, float]]:
+    return [(x, y) for x, y, *_ in coords]
 
 
 def png_data_uri(rgb: np.ndarray) -> str:
