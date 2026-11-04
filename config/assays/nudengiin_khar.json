@@ -83,6 +83,20 @@
           "OREAS 21F": "21f",
           "OREAS 21f": "21f"
         }
+      },
+      "accepted_failures": {
+        "Ga": {
+          "21f": "OREAS 21f reads Ga 0.8-0.9 ppm in all eight 2025 soil blanks (SL0070-SL0770, jobs UB115919-UB116495) against its certified 0.22 ppm (contamination ceiling 0.3525 ppm), while the OREAS 600b, 601b, 606 and 607 standards in the same batches read Ga, Y, In and Rb within a few per cent of their certificates (median bias 0.6-3.0 % Ga, -4.7-1.0 % Y, 0.0-6.7 % In, -1.2-4.0 % Rb), every one within 2SD. The offset is the laboratory's low-level reading of a near-blank material, the same in every batch, not a contamination of the batch; the owner accepts it (4 November 2026), as for the 2026 Mo and Nb offsets, so these blanks do not set the batch's results aside. Low-level results may read up to about this offset high."
+        },
+        "Y": {
+          "21f": "OREAS 21f reads Y 0.9-1.0 ppm in all eight 2025 soil blanks (SL0070-SL0770, jobs UB115919-UB116495) against its certified 0.57 ppm (contamination ceiling 0.7525 ppm), while the OREAS 600b, 601b, 606 and 607 standards in the same batches read Ga, Y, In and Rb within a few per cent of their certificates (median bias 0.6-3.0 % Ga, -4.7-1.0 % Y, 0.0-6.7 % In, -1.2-4.0 % Rb), every one within 2SD. The offset is the laboratory's low-level reading of a near-blank material, the same in every batch, not a contamination of the batch; the owner accepts it (4 November 2026), as for the 2026 Mo and Nb offsets, so these blanks do not set the batch's results aside. Low-level results may read up to about this offset high."
+        },
+        "In": {
+          "21f": "OREAS 21f reads In 0.52-0.55 ppm in all eight 2025 soil blanks (SL0070-SL0770, jobs UB115919-UB116495) against its certified 0.02 ppm (contamination ceiling 0.06 ppm), while the OREAS 600b, 601b, 606 and 607 standards in the same batches read Ga, Y, In and Rb within a few per cent of their certificates (median bias 0.6-3.0 % Ga, -4.7-1.0 % Y, 0.0-6.7 % In, -1.2-4.0 % Rb), every one within 2SD. The offset is the laboratory's low-level reading of a near-blank material, the same in every batch, not a contamination of the batch; the owner accepts it (4 November 2026), as for the 2026 Mo and Nb offsets, so these blanks do not set the batch's results aside. Low-level results may read up to about this offset high."
+        },
+        "Rb": {
+          "21f": "OREAS 21f reads Rb 0.6-0.7 ppm in all eight 2025 soil blanks against its certified 0.28 ppm (contamination ceiling 0.6 ppm), over the ceiling at 0.7 ppm in SL0070 (UB115925) and SL0470 (UB115929), while the OREAS 600b, 601b, 606 and 607 standards in the same batches read Ga, Y, In and Rb within a few per cent of their certificates (median bias 0.6-3.0 % Ga, -4.7-1.0 % Y, 0.0-6.7 % In, -1.2-4.0 % Rb), every one within 2SD. The offset is the laboratory's low-level reading of a near-blank material, the same in every batch, not a contamination of the batch; the owner accepts it (4 November 2026), as for the 2026 Mo and Nb offsets, so these blanks do not set the batch's results aside. Low-level results may read up to about this offset high."
+        }
       }
     },
     {
