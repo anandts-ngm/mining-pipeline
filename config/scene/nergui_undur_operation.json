@@ -25,7 +25,7 @@
       "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l8-20261026/nergui_undur/zuun/work/runs/zuun-ip-l8-20261026/phases/11/scientific",
       "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-zn-l9-20261026/nergui_undur/zuun/work/runs/zuun-ip-l9-20261026/phases/11/scientific"
     ],
-    "ip_volume_run": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-3d-zuun-20261102/nergui_undur/zuun/work/runs/zuun-ip-3d-20261102/phases/11/scientific",
+    "ip_volume_runs": ["C:/MINING_PIPELINE_WORK/nergui_undur/parallel/ip-3d-zuun-20261102/nergui_undur/zuun/work/runs/zuun-ip-3d-20261102/phases/11/scientific"],
     "model_check_run": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/model-check-20261102/nergui_undur/work/runs/nu-model-check-20261103-r5/phases/11/scientific",
     "assay_run": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/geochemistry-20261102/nergui_undur/work/runs/nu-assays-20261102-r4/phases/09/scientific",
     "pxrf_run": "C:/MINING_PIPELINE_WORK/nergui_undur/parallel/geochemistry-20261102/nergui_undur/work/runs/nu-pxrf-20261102-r1/phases/06/scientific",

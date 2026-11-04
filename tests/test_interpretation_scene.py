@@ -740,3 +740,32 @@ def test_the_view_opens_on_its_focus_area_and_lists_its_layers_by_kind(tmp_path)
     assert [surface["category"] for surface in scene["surfaces"]] == ["base"]
     assert {record["category"] for record in scene["textured"]} == {"geochemistry"}
     assert [overlay["category"] for overlay in scene["overlays"]] == ["context"]
+
+
+def test_the_view_takes_every_joint_3d_ip_model_it_is_given(tmp_path, monkeypatch):
+    """A licence with several areas of parallel lines has a joint 3-D IP model per area
+    (Nudengiin Khar: Nogoon Tolgoi, Tsagaan Del, Ulaan Del); the view draws them all."""
+
+    from mining_pipeline.engine.workflows import interpretation_scene
+    from mining_pipeline.engine.workflows.adapters import interpretation_scene as adapter
+
+    assert "ip_volume_runs" in adapter.OPERATION.input_keys
+    assert "ip_volume_runs" in adapter.OPERATION.run_folder_inputs
+    volumes = [tmp_path / name for name in ("nogoon-tolgoi", "tsagaan-del", "ulaan-del")]
+    seen = {}
+
+    def execute(spec, output, **inputs):
+        seen.update(inputs)
+        return {}
+
+    monkeypatch.setattr(interpretation_scene, "execute", execute)
+    operation = SimpleNamespace(
+        source_spec=tmp_path / "scene.json",
+        invocation=SimpleNamespace(parameters={}),
+        operation=SimpleNamespace(id="interpretation.scene"),
+        path=lambda key, optional=False: None,
+        paths=lambda key: volumes if key == "ip_volume_runs" else [],
+    )
+    adapter._run(operation, None, tmp_path / "out")  # ty: ignore[invalid-argument-type]
+
+    assert seen["ip_volume_runs"] == volumes

@@ -77,7 +77,7 @@ def execute(
     database_run: Path | None = None,
     magnetics_runs: Sequence[Path] = (),
     ip_runs: Sequence[Path] = (),
-    ip_volume_run: Path | None = None,
+    ip_volume_runs: Sequence[Path] = (),
     assay_run: Path | None = None,
     pxrf_run: Path | None = None,
     model_check_run: Path | None = None,
@@ -186,10 +186,10 @@ def execute(
                     scope_dir, output / "Model_Shells" / run_id, terrain, spec.epsg
                 )
         shells += _shells(written, run_id)
-    if ip_volume_run is not None:
-        run_id = _run_id(ip_volume_run)
+    for volume_run in ip_volume_runs:
+        run_id = _run_id(volume_run)
         runs["ip_volume"].append(run_id)
-        shells += _shells(bodies.load_bodies(Path(ip_volume_run) / "inversion"), run_id)
+        shells += _shells(bodies.load_bodies(Path(volume_run) / "inversion"), run_id)
     licence_scene.doi_solids(
         shells, terrain, magnetic=spec.magnetic_doi_threshold, ip=spec.ip_doi_threshold
     )
