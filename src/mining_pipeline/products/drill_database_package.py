@@ -32,6 +32,7 @@ from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.products import (
     color_ramps,
     drill_database_layers,
+    geology_map,
     map_sheets,
     package_outputs,
     sheet_package,
@@ -152,6 +153,7 @@ class _Context:
     composites: pd.DataFrame
     element_ranges: dict[str, tuple[float, float]]
     class_colours: dict[str, str]
+    geology: tuple = ()
 
     @property
     def classes(self) -> list[str]:
@@ -178,14 +180,16 @@ def write_package(
     areas: Sequence[tuple[str, Any]] = (),
     terrain: Path | None = None,
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
+    geology: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Draw the run in ``run_folder`` into ``output/package`` with the package's standard
     outputs.
 
     ``boundary`` is the licence as a GeoDataFrame and ``areas`` the named outlines (name,
     geometry), both in ``spec.epsg``. ``provenance`` is the package's lineage, its run records
-    and source files (``package_layers.package_lineage``). Returns the package's facts, also
-    written beside it.
+    and source files (``package_layers.package_lineage``). ``geology``, the declared geological
+    maps, are filled under the plan and written as layers of the group ``Geology``. Returns the
+    package's facts, also written beside it.
     """
 
     run = read_run(Path(run_folder))
@@ -210,6 +214,7 @@ def write_package(
         class_colours={
             name: CLASS_COLOURS[index % len(CLASS_COLOURS)] for index, name in enumerate(classes)
         },
+        geology=tuple(geology),
     )
     strips = [hole for hole in context.collars if _has_strip(context, hole)]
     makers: list[tuple[str, Callable[[], Any]]] = [
@@ -247,7 +252,8 @@ def write_package(
     lineage_runs, lineage_files = provenance
     sheets = [sheet_package.Sheet(name, make) for name, make in makers]
     sheets += package_outputs.provenance_sheets(
-        spec.project, statements=METHODS, runs=lineage_runs, files=lineage_files,
+        spec.project, statements=(*METHODS, *geology_map.statement(context.geology)),
+        runs=lineage_runs, files=lineage_files,
         epsg=spec.epsg, terrain=terrain, sources_name=f"{package_stem}_Sources.csv",
     )  # fmt: skip
     pdf_path = folder / f"{package_stem}.pdf"
@@ -281,6 +287,7 @@ def write_package(
         (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
     layers, views = drill_database_layers.layers(context, _holes_table(context))
+    layers += package_outputs.geology_layers(context.geology)
     package_outputs.write_outputs(
         folder, package_stem, title=f"{spec.project}: drill holes", epsg=spec.epsg,
         layers=layers, views=views, tables=_tables(context), files=lineage_files,
@@ -550,8 +557,9 @@ def _plan_sheet(c: _Context):
         map_sheets.frame_hillshade(c.terrain, frame, c.spec.epsg) if c.terrain is not None else None
     )
     axes = map_sheets.base_map(
-        figure, rect, frame, epsg=c.spec.epsg, relief=relief, boundary=c.boundary, areas=c.areas
-    )
+        figure, rect, frame, epsg=c.spec.epsg, relief=relief, boundary=c.boundary, areas=c.areas,
+        geology=geology_map.for_sheet(c.geology),
+    )  # fmt: skip
     classified = c.run.table("pXRF_Rock_Classes")
     span = max(frame[1] - frame[0], frame[3] - frame[2])
     for hole, collar in c.collars.items():
