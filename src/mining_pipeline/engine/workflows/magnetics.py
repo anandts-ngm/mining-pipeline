@@ -536,7 +536,7 @@ def _airborne_survey(
     base_complete = False
     base = None
     if inputs.base:
-        base = corrections.parse_base_files(inputs.base)
+        base = corrections.parse_base_files(inputs.base, settings)
         state.gaps.extend(_set_aside_base_gaps(base))
     observations, base_metrics = corrections.apply_optional_base_correction(
         observations, base, settings
@@ -724,7 +724,7 @@ def _ground_only_survey(
         state=state,
         exclude=drill_sources,
     )
-    base = corrections.parse_base_files(inputs.base) if inputs.base else None
+    base = corrections.parse_base_files(inputs.base, settings) if inputs.base else None
     state.gaps.extend(_set_aside_base_gaps(base))
     ground_campaign = ground.process_ground_campaign(
         inputs.ground_survey,

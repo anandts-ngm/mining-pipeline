@@ -76,18 +76,28 @@ def normalize_ground(source: Path, *, cache_root: Path | None = None) -> Normali
     )
 
 
-def base_date_parameters(source: Path) -> dict:
+def base_date_parameters(source: Path, record_date: tuple[str, str] | None = None) -> dict:
     from .base_readers import gsm_date_from_path
 
     inferred = gsm_date_from_path(source)
-    return {"path_date_hint": [inferred[0].isoformat(), inferred[1]] if inferred else None}
+    parameters: dict = {
+        "path_date_hint": [inferred[0].isoformat(), inferred[1]] if inferred else None
+    }
+    if record_date is not None:
+        parameters["declared_record_date"] = list(record_date)
+    return parameters
 
 
-def normalize_base(source: Path, *, cache_root: Path | None = None) -> NormalizedData:
+def normalize_base(
+    source: Path,
+    *,
+    cache_root: Path | None = None,
+    record_date: tuple[str, str] | None = None,
+) -> NormalizedData:
     from . import base_readers as corrections
 
     def read():
-        frame = corrections._read_base_file_raw(source, pd)
+        frame = corrections._read_base_file_raw(source, pd, record_date=record_date)
         rejects = frame.attrs.pop("rejected_records", [])
         require_columns(frame, {"timestamp_utc", "mag_nt"}, "magnetic base observations")
         frame["timestamp_recorded"] = frame.timestamp_utc.astype(str)
@@ -128,6 +138,6 @@ def normalize_base(source: Path, *, cache_root: Path | None = None) -> Normalize
         reader=read,
         validator=validate,
         code_paths=[Path(__file__), Path(corrections.__file__)],
-        parameters=None if source.is_dir() else base_date_parameters(source),
+        parameters=None if source.is_dir() else base_date_parameters(source, record_date),
         cache_root=cache_root,
     )

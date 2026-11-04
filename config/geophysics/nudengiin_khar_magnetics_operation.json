@@ -3,7 +3,12 @@
     "settings": {
       "inversion_mode": "off",
       "scene_geology": false,
-      "output_profile": "essentials"
+      "output_profile": "essentials",
+      "base_record_dates": {
+        "base_0824.txt": "2025-08-24",
+        "base_0826.txt": "2025-08-26"
+      },
+      "base_record_dates_basis": "The GSM-19 base wrote 23VIII25 in the header of file 43 (base_0824.txt) and 25VIII25 in file 47 (base_0826.txt), the days of files 42 and 46 before them. The file names, the walking records of 24 and 26 August 2025 (headers 24VIII25 and 26VIII25) and the contractor's compiled TMI agree on the 24th and 26th: matched by position and raw field, the contractor's diurnal correction of the 70,448 walking readings of 24 August equals datum 58,750 nT minus base_0824.txt at the same time to 0.00 nT (median and 90th percentile) and differs from base_0823.txt by a median 9.0 nT; the 40,147 readings of 26 August match base_0826.txt to 0.00 nT and differ from base_0825.txt by 2.7 nT (check of 4 November 2026)."
     }
   }
 }

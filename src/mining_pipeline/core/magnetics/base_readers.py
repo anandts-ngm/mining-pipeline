@@ -24,11 +24,19 @@ _ROMAN_MONTHS = {
 }
 
 
-def _read_base_file_raw(path: Path, pd):
+def _read_base_file_raw(path: Path, pd, *, record_date: tuple[str, str] | None = None):
+    """A base file's readings; ``record_date`` is a declared (ISO date, basis) for a GSM-19W
+    record whose header carries the wrong day (see ``CampaignSettings.base_record_dates``)."""
+
+    if path.suffix.casefold() != ".parquet" and _is_gsm19w(path):
+        return _parse_gsm19w(path, pd, record_date=record_date)
+    if record_date is not None:
+        raise MagneticCampaignError(
+            f"base_record_dates names {path.name}, which is not a GSM-19W record; only a "
+            "GSM-19W record keeps its day apart from its times"
+        )
     if path.suffix.casefold() == ".parquet":
         frame = pd.read_parquet(path)
-    elif _is_gsm19w(path):
-        return _parse_gsm19w(path, pd)
     else:
         separator = "\t" if path.suffix.casefold() == ".txt" else ","
         try:
@@ -167,7 +175,7 @@ def gsm_date_from_path(path: Path) -> tuple[datetime, str] | None:
     return None
 
 
-def _parse_gsm19w(path: Path, pd):
+def _parse_gsm19w(path: Path, pd, *, record_date: tuple[str, str] | None = None):
     """A GSM-19 base record's rows: time of day, field and signal quality under ``/time nT sq``.
 
     A row without those three columns, or whose time is not a time of day or whose field is not
@@ -175,9 +183,17 @@ def _parse_gsm19w(path: Path, pd):
     ``080107.080237.0`` and cuts rows to ``08`` or ``0 99`` eight times among 6,740 rows. Such a
     row is skipped and listed with its reason in ``frame.attrs["rejected_records"]``, as the
     walking reader does, so the rest of the day's record still corrects the survey.
+
+    A declared ``record_date`` (ISO day, basis) replaces the header's day for the whole record.
+    It is refused for a record whose headers name more than one day, because one declared day
+    cannot place a record that spans several.
     """
 
-    date = None
+    declared = None
+    if record_date is not None:
+        declared = datetime.fromisoformat(record_date[0]).replace(tzinfo=UTC)
+    date = declared
+    header_days: set[datetime] = set()
     date_basis = "GSM-19W instrument date/time interpreted as UTC (unverified clock assumption)"
     reading = False
     rows = []
@@ -187,7 +203,9 @@ def _parse_gsm19w(path: Path, pd):
             line = raw_line.strip()
             header_date = gsm_header_date(line)
             if header_date is not None:
-                date = header_date
+                header_days.add(header_date)
+                if declared is None:
+                    date = header_date
                 reading = False
                 continue
             if re.match(r"(?i)^/?Gem\s+Systems\s+GSM-", line):
@@ -207,9 +225,9 @@ def _parse_gsm19w(path: Path, pd):
                         f"base file {path.name} has GSM-19W rows but no dated /ID header "
                         "and no date in its folder or file name"
                     )
-                date, source = inferred
+                date, where = inferred
                 date_basis = (
-                    f"no dated /ID header; day taken from the {source}, instrument time "
+                    f"no dated /ID header; day taken from the {where}, instrument time "
                     "interpreted as UTC (unverified clock assumption)"
                 )
             try:
@@ -242,6 +260,17 @@ def _parse_gsm19w(path: Path, pd):
         )
         raise MagneticCampaignError(
             f"base file {path.name} contains no GSM-19W field rows{unreadable}"
+        )
+    if record_date is not None:
+        if len(header_days) > 1:
+            raise MagneticCampaignError(
+                f"base_record_dates declares one day for {path.name}, whose headers name "
+                + ", ".join(sorted(day.date().isoformat() for day in header_days))
+            )
+        header = ", ".join(day.date().isoformat() for day in header_days) or "none"
+        date_basis = (
+            f"declared day {record_date[0]} in place of the header day ({header}): "
+            f"{record_date[1]}; instrument time interpreted as UTC (unverified clock assumption)"
         )
     frame = pd.DataFrame(rows, columns=["timestamp_utc", "mag_nt", "base_quality_code"])
     frame["base_time_basis"] = date_basis

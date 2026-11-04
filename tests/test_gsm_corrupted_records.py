@@ -1,15 +1,17 @@
-"""GEM GSM-19 records as the field delivers them: clocks that step back, transfers that garble
-rows, and files under the campaign folders that hold no readings the run can take."""
+"""GEM GSM-19 records as the field delivers them: clocks that step back, headers that keep the
+day before, transfers that garble rows, and files under the campaign folders that hold no
+readings the run can take."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from mining_pipeline.core.magnetics import acquisition, corrections, ground_readers
-from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.products import magnetics_package
 from tests.helpers.magnetics import GSM19W_V7_HEADER
 
@@ -66,6 +68,78 @@ def test_a_base_file_of_garbled_rows_alone_names_why_it_holds_none(tmp_path):
 
     with pytest.raises(MagneticCampaignError, match="no GSM-19W field rows; 1 unreadable row"):
         corrections.parse_base_files((path,))
+
+
+def _stale_day_bases(folder):
+    """Nudengiin Khar's files 42 and 43: the base wrote 23VIII25 on both, but file 43 was
+    recorded the next day, so the two give different fields at the same times."""
+
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, number, field in (("base_0823.txt", 42, "58657"), ("base_0824.txt", 43, "58664")):
+        header = f"/Gem Systems GSM-19 1104719 v7.0\n/ID 1 file {number}      .b   23VIII25\n"
+        rows = [f"0003{second:02d}.0  {field}.{second:02d} 99" for second in range(0, 60, 5)]
+        (folder / name).write_text(header + "/time nT sq \n" + "\n".join(rows) + "\n", "utf-8")
+    return tuple(sorted(folder.iterdir()))
+
+
+BASIS = "file names and the walking records name the 24th"
+
+
+def _declaring(dates: dict[str, str], basis: str = BASIS) -> CampaignSettings:
+    return CampaignSettings(
+        target_epsg=32647, base_record_dates=dates, base_record_dates_basis=basis
+    )
+
+
+def test_a_declared_day_places_a_base_record_whose_header_kept_the_day_before(tmp_path):
+    paths = _stale_day_bases(tmp_path / "Base Station")
+    with pytest.raises(MagneticCampaignError, match="base magnetometer copies conflict"):
+        corrections.parse_base_files(paths)
+
+    frame = corrections.parse_base_files(paths, _declaring({"base_0824.txt": "2025-08-24"}))
+
+    days = frame.groupby(frame["timestamp_utc"].dt.date.astype(str))["base_source"].unique()
+    assert {day: list(names) for day, names in days.items()} == {
+        "2025-08-23": ["base_0823.txt"],
+        "2025-08-24": ["base_0824.txt"],
+    }
+    moved = frame.loc[frame["base_source"].eq("base_0824.txt"), "base_time_basis"].unique()
+    assert len(moved) == 1
+    assert "declared day 2025-08-24 in place of the header day (2025-08-23)" in moved[0]
+    assert BASIS in moved[0]
+    by_name = {Path(s["paths"][0]).name: s for s in frame.attrs["base_sources"].values()}
+    assert by_name["base_0824.txt"]["date_interpretation"]["declared_record_date"] == [
+        "2025-08-24",
+        BASIS,
+    ]
+    assert "declared_record_date" not in by_name["base_0823.txt"]["date_interpretation"]
+
+
+def test_a_declared_day_must_name_a_base_record_of_one_day(tmp_path):
+    paths = _stale_day_bases(tmp_path / "Base Station")
+    with pytest.raises(MagneticCampaignError, match="not among the base records: base_0825.txt"):
+        corrections.parse_base_files(
+            paths,
+            _declaring({"base_0825.txt": "2025-08-25"}),
+        )
+
+    two_days = tmp_path / "two_days.txt"
+    two_days.write_text(
+        BASE_HEADER
+        + "080000.0  58653.00 99\n/ID 1 file 03survey.b   21VIII25\n/time nT sq \n"
+        + "080000.0  58650.00 99\n",
+        "utf-8",
+    )
+    with pytest.raises(MagneticCampaignError, match="headers name 2025-08-20, 2025-08-21"):
+        corrections.parse_base_files(
+            (two_days,),
+            _declaring({"two_days.txt": "2025-08-21"}),
+        )
+
+    with pytest.raises(MagneticCampaignError, match="not YYYY-MM-DD"):
+        _declaring({"base_0824.txt": "24/08/2025"})
+    with pytest.raises(MagneticCampaignError, match="needs its base_record_dates_basis"):
+        _declaring({"base_0824.txt": "2025-08-24"}, basis="")
 
 
 def test_files_the_run_cannot_read_are_kept_with_their_reason_and_named_by_the_package(

@@ -166,12 +166,24 @@ def recorded_measurement_uncertainty(observations) -> np.ndarray:
     return np.where(np.isfinite(recorded) & (recorded > 0), recorded, np.nan)
 
 
-def parse_base_files(paths: tuple[Path, ...]):
+def parse_base_files(paths: tuple[Path, ...], settings: CampaignSettings | None = None):
     import pandas as pd
 
     from mining_pipeline.core.datasets.fingerprints import sha256_value
 
     from .ground_normalization import base_date_parameters
+
+    declared_days = dict(settings.base_record_dates) if settings is not None else {}
+    unmatched = sorted(set(declared_days) - {path.name for path in paths})
+    if unmatched:
+        raise MagneticCampaignError(
+            "base_record_dates names files that are not among the base records: "
+            + ", ".join(unmatched)
+        )
+
+    def record_date(path: Path) -> tuple[str, str] | None:
+        day = declared_days.get(path.name)
+        return None if day is None or settings is None else (day, settings.base_record_dates_basis)
 
     frames = []
     sources = {}
@@ -185,13 +197,13 @@ def parse_base_files(paths: tuple[Path, ...]):
     for path in sorted(paths):
         with path.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
-        identity = sha256_value({"source": digest, **base_date_parameters(path)})
+        identity = sha256_value({"source": digest, **base_date_parameters(path, record_date(path))})
         content_groups.setdefault(identity, []).append(path)
         source_hashes[identity] = digest
     for identity, copies in content_groups.items():
         path = copies[0]
         try:
-            frame = _read_base_file(path, pd)
+            frame = _read_base_file(path, pd, record_date(path))
             if not {"timestamp_utc", "mag_nt"}.issubset(frame.columns):
                 raise MagneticCampaignError(
                     f"base file {path.name} must contain timestamp_utc and mag_nt"
@@ -199,7 +211,11 @@ def parse_base_files(paths: tuple[Path, ...]):
         except MagneticCampaignError as exc:
             # A base file that cannot be read or placed in time is set aside with its reason, so
             # the bases that can be read still correct the survey; only when none can does the
-            # campaign stop.
+            # campaign stop. A file with a declared day is the exception: the declaration is the
+            # run's own setting, so a day that cannot be applied stops the run rather than
+            # quietly dropping the record it was written for.
+            if record_date(path) is not None:
+                raise
             set_aside.append(
                 {
                     "paths": [str(item.resolve()) for item in copies],
@@ -224,7 +240,7 @@ def parse_base_files(paths: tuple[Path, ...]):
         sources[identity] = {
             "paths": [str(item.resolve()) for item in copies],
             "source_sha256": source_hashes[identity],
-            "date_interpretation": base_date_parameters(path),
+            "date_interpretation": base_date_parameters(path, record_date(path)),
             "normalized_dataset": frame.attrs.get("normalized_dataset"),
             "invalid_records": invalid[identity],
             "malformed_rows_skipped": malformed[identity],
@@ -306,10 +322,10 @@ def _despike_base_series(frame):
     return result.loc[~spikes].reset_index(drop=True), rejected, threshold
 
 
-def _read_base_file(path: Path, pd):
+def _read_base_file(path: Path, pd, record_date: tuple[str, str] | None = None):
     from .ground_normalization import normalize_base
 
-    data = normalize_base(path)
+    data = normalize_base(path, record_date=record_date)
     frame = data.frame("observations")
     frame.attrs["normalized_dataset"] = str(data.directory)
     rejected = data.tables.get("rejected_records")
