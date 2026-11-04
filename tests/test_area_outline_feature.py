@@ -32,6 +32,7 @@ def test_a_feature_is_taken_by_its_position_counting_from_one(three_areas):
     second = read_layer_in(three_areas, "Area Features", EPSG, feature=2)
 
     assert len(whole) == 3 and len(second) == 1
+    assert sorted(item.name for item in three_areas.parent.iterdir()) == ["areas.gpkg"]
     assert second.crs.to_epsg() == EPSG
     assert second.geometry.iloc[0].equals_exact(whole.geometry.iloc[1], 1e-6)
     with pytest.raises(ValueError, match="holds 3 features, not feature 4"):

@@ -203,13 +203,14 @@ def draw_sheet_maps(axes, layers, frame, *, area: str | None = None, fill: bool 
 
 
 def legend(axes, handles: Sequence[Any], layers: Sequence[GeologyLayer]) -> None:
-    """The units' legend in the map's lower left, kept beside any legend drawn later."""
+    """The units' legend in the map's lower right, clear of the scale bar in its lower left, kept
+    beside any legend drawn later."""
 
     if not handles:
         return
     title = "; ".join(layer.title for layer in layers)
     columns = 1 if len(handles) <= 12 else 2 if len(handles) <= 30 else 3
-    box = axes.legend(handles=list(handles), loc="lower left", fontsize=4.5, ncol=columns,
+    box = axes.legend(handles=list(handles), loc="lower right", fontsize=4.5, ncol=columns,
                       title=title, title_fontsize=5.5, framealpha=0.85, handlelength=1.2)  # fmt: skip
     box.set_zorder(6)
     axes.add_artist(box)

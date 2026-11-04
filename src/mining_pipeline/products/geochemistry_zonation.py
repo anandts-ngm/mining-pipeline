@@ -1018,14 +1018,30 @@ def methods(run: ZonationRun) -> tuple[str, ...]:
         "Proximity index: the mean of the kriged normal scores of the ratios with a declared "
         "proximal side, each signed so that positive reads proximal; arrows point up the index "
         "and numbered stars mark the peaks of its highest tenth.",
-        f"Drill holes: every analysed interval down the holes at its elevation, and each hole's "
-        f"median at its collar, from {_source_words(run)}.",
-        "Intrusion affinity: logged intrusive core pXRF classed Cu-Mo or Sn-W by K/Rb, Rb/Sr and "
-        "Sr/Y against their declared levels, as read and after the one-point reference-material "
-        "correction.",
-        "The zonation's grids lie in rasters/ and its samples, arrows, highs, hole medians, hole "
-        "traces and affinity points in the GeoPackage, all in the QGIS group Zonation on the "
-        "colours of the sheets.",
+        *(
+            (
+                f"Drill holes: every analysed interval down the holes at its elevation, and each "
+                f"hole's median at its collar, from {_source_words(run)}.",
+            )
+            if len(run.drilled)
+            else ()
+        ),
+        *(
+            (
+                "Intrusion affinity: logged intrusive core pXRF classed Cu-Mo or Sn-W by K/Rb, "
+                "Rb/Sr and Sr/Y against their declared levels, as read and after the one-point "
+                "reference-material correction.",
+            )
+            if len(run.affinity)
+            else ()
+        ),
+        "The zonation's grids lie in rasters/ and its "
+        + (
+            "samples, arrows, highs, hole medians, hole traces and affinity points"
+            if len(run.drilled)
+            else "samples, arrows and highs"
+        )
+        + " in the GeoPackage, all in the QGIS group Zonation on the colours of the sheets.",
     )
 
 

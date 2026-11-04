@@ -113,13 +113,15 @@ def read_spec(document: dict[str, Any]):
 def read_layer_in(path: Path, layer: str | None, epsg: int, *, feature: int | None = None):
     """A vector layer in ``epsg``, or only its ``feature``-th feature, counting from 1. A layer
     without a declared CRS is refused: stamping the project's on it would draw it, and measure
-    it against the silica, wherever its numbers happen to fall."""
+    it against the silica, wherever its numbers happen to fall. A GeoPackage is opened immutable,
+    so reading an archived one neither locks it nor writes a journal beside it."""
 
     import geopandas as gpd
 
     from mining_pipeline.core.spatial.vector_io import to_target_crs
 
-    frame = gpd.read_file(path, layer=layer)
+    options = {"IMMUTABLE": "YES"} if Path(path).suffix.casefold() == ".gpkg" else {}
+    frame = gpd.read_file(path, layer=layer, **options)
     if frame.crs is None:
         raise ValueError(f"{path} ({layer or 'first layer'}) declares no CRS")
     if feature is not None:
