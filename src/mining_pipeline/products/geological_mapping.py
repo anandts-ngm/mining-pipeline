@@ -62,7 +62,7 @@ def write_delivery(
                 epsg=epsg,
                 group=item["group"],
                 visible=False,
-                raster_style=_raster_style(item),
+                raster_style=raster_style(item),
             )
         )
     qgis_project.write_layered_qgz(
@@ -74,7 +74,7 @@ def write_delivery(
     )
 
 
-def _raster_style(item) -> qgis_project.RasterStyle:
+def raster_style(item) -> qgis_project.RasterStyle:
     """Composites keep their colours, bit flags their codes; a quantity is stretched over its
     recorded range, or over what the raster holds when no range was recorded."""
 

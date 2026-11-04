@@ -89,6 +89,8 @@ def write_package(
     structures: Sequence[tuple[str, Sequence]] = (),
     details: Sequence[tuple[str, Any]] = (),
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
+    satellite_run: Path | None = None,
+    geology_run: Path | None = None,
 ) -> dict[str, Any]:
     """Draw the sheets of the mapping in ``output`` into ``output/package`` with the package's
     standard outputs.
@@ -96,8 +98,9 @@ def write_package(
     ``area`` is the mapped area in the run's CRS; ``structures`` are the mapped line layers
     (description, geometries) and ``details`` the named areas to draw closer (name, geometry),
     both in the run's CRS. ``provenance`` is the package's lineage, its run records and source
-    files (``package_layers.package_lineage``). Returns the package's facts, also written beside
-    it.
+    files (``package_layers.package_lineage``). ``satellite_run`` and ``geology_run`` are the
+    scientific folders the mapping read; their layers join the project as its evidence.
+    Returns the package's facts, also written beside it.
     """
 
     output = Path(output)
@@ -128,6 +131,9 @@ def write_package(
     rasters = mineral_systems.write_rasters(
         output, summary["rasters"], folder / "rasters", context.inside
     )
+    evidence, evidence_groups = mineral_systems.evidence_rasters(
+        folder, satellite_run=satellite_run, geology_run=geology_run
+    )
     vectors = mineral_systems.layers(
         summary, context.layers, area=area, structures=structures, details=details
     )
@@ -135,8 +141,9 @@ def write_package(
     written = package_outputs.write_outputs(
         folder, package_stem, title=title, epsg=context.epsg, layers=vectors,
         tables=mineral_systems.tables(summary, context.layers, details=details),
-        files=lineage_files, rasters=mineral_systems.project_rasters(summary, rasters),
-        groups=mineral_systems.project_groups(summary, vectors),
+        files=lineage_files,
+        rasters=[*mineral_systems.project_rasters(summary, rasters), *evidence],
+        groups=[*mineral_systems.project_groups(summary, vectors), *evidence_groups],
         extent=(west, south, east, north),
     )  # fmt: skip
     project = written["project"]
@@ -152,6 +159,7 @@ def write_package(
             for name, item in summary["systems"].items()
         },
         "rasters": [record["file"] for record in rasters],
+        "evidence_layers": len(evidence),
         "colour_standard": color_ramps.STYLE_VERSION,
         "created": context.created,
     }

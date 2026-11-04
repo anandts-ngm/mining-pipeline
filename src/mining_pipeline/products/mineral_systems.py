@@ -6,11 +6,14 @@ The class colours and outline colours are shared by the package's sheets, its QG
 outputs (``products.package_outputs``) are the GeoPackage of every vector the sheets draw, each
 table carrying the style it is drawn in; the class rasters the sheets draw; the tables of the
 numbers behind the sheets; and a QGIS project of them all, grouped and coloured as the sheets are.
+The project also carries the satellite and ASTER layers the mapping was read from
+(``evidence_rasters``), so a mapped assemblage can be checked against its scenes.
 Nothing here computes a scientific quantity.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -463,3 +466,105 @@ def _span(codes: list[int], record) -> str:
     low, high = min(codes), max(codes)
     counted = f"{low}" if low == high else f"{low} to {high}"
     return f"{counted} of {record['groups']} groups anomalous"
+
+
+# ---- evidence ------------------------------------------------------------------------------
+#: The project group of the satellite and ASTER layers the mapping read; each scene is a group
+#: inside it, below the mineral groups.
+EVIDENCE_TITLE = "Satellite evidence"
+#: A ``remote-sensing.process`` run's layers the package carries, by the purpose the run gave
+#: them: the geological evidence, the surface measurements and the optical context. Its masks and
+#: uncertainty grids judge the run's own quality and stay with it.
+_SATELLITE_PURPOSES = ("geological_support", "surface_measurement", "optical_context")
+#: An ASTER ``interpretation.geological-mapping`` run's product groups the package carries: the
+#: spectral indicators and the colour composites. The calibrated bands they are computed from
+#: and the quality layers stay with the run.
+_ASTER_GROUPS = ("ASTER spectral indicators", "ASTER composites")
+
+
+def evidence_rasters(
+    folder: Path, *, satellite_run: Path | None = None, geology_run: Path | None = None
+) -> tuple[list[package_outputs.Raster], list[str]]:
+    """The satellite and ASTER layers the mapping was read from, placed under
+    ``folder/rasters/evidence/<scene>/`` (hard links where the volume allows, so they cost no
+    space) and listed for the package's project, styled as their own runs style them, with the
+    groups they sit in. They open hidden: the package opens on its maps, and the evidence is
+    there to switch to.
+    """
+
+    from mining_pipeline.core.datasets.files import adopt_file
+    from mining_pipeline.products import color_ramps, geological_mapping
+
+    found: list[package_outputs.Raster] = []
+    groups: list[str] = []
+
+    def place(source: Path, scene: str) -> str:
+        relative = f"rasters/evidence/{scene}/{source.name}"
+        adopt_file(source, folder / relative)
+        group = f"{EVIDENCE_TITLE}: {scene}"
+        if group not in groups:
+            groups.append(group)
+        return relative
+
+    if satellite_run is not None:
+        from mining_pipeline.products.scene_imagery import SATELLITE_STYLES
+
+        run = Path(satellite_run)
+        record = json.loads((run / SATELLITE_STYLES).read_text(encoding="utf-8"))
+        for layer in record.get("layers", []):
+            if layer.get("purpose") not in _SATELLITE_PURPOSES:
+                continue
+            bands = [int(band) for band in layer.get("bands") or [1]]
+            if layer.get("categories"):
+                style = qgis_project.RasterStyle(
+                    kind="paletted",
+                    categories=tuple(tuple(item) for item in layer["categories"]),
+                    band=bands[0],
+                )
+            elif len(bands) == 3 and layer.get("band_limits"):
+                style = qgis_project.RasterStyle(
+                    kind="rgb",
+                    red_band=bands[0],
+                    green_band=bands[1],
+                    blue_band=bands[2],
+                    band_limits=tuple(
+                        (float(low), float(high)) for low, high in layer["band_limits"]
+                    ),
+                )
+            elif layer.get("scale"):
+                low, high = float(layer["scale"]["minimum"]), float(layer["scale"]["maximum"])
+                scale = color_ramps.resolve_scale(
+                    color_ramps.quantity_style(layer["quantity"], unit=layer["unit"]),
+                    np.array([low, high]),
+                    limits=(low, high),
+                )
+                style = replace(
+                    qgis_project.style_from_scale(scale), band=bands[0], resampling="nearest"
+                )
+            else:
+                continue
+            scene = str(layer["scene_id"])
+            title = f"{scene}: {str(layer['name']).replace('_', ' ')}"
+            found.append(
+                package_outputs.Raster(
+                    place(run / layer["path"], scene), title, f"{EVIDENCE_TITLE}: {scene}", style
+                )
+            )
+    if geology_run is not None:
+        for record_path in sorted(Path(geology_run).glob("*/spectral/ASTER_Processing.json")):
+            scene = record_path.parent.parent.name
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            for item in record["products"]:
+                if item.get("group") not in _ASTER_GROUPS:
+                    continue
+                source = record_path.parent / item["path"]
+                style = geological_mapping.raster_style({**item, "path": str(source)})
+                found.append(
+                    package_outputs.Raster(
+                        place(source, scene),
+                        f"{scene}: {item['name']}",
+                        f"{EVIDENCE_TITLE}: {scene}",
+                        style,
+                    )
+                )
+    return found, groups

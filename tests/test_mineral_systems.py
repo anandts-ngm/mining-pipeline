@@ -386,3 +386,92 @@ def test_a_structure_layer_without_a_crs_is_refused_not_stamped(tmp_path):
         tmp_path / "veins.gpkg", layer="veins"
     )
     assert read_layer_in(tmp_path / "veins.gpkg", "veins", EPSG).crs.to_epsg() == EPSG
+
+
+def _evidence_runs(tmp_path):
+    """A satellite run with an index, a colour composite, a mask and an uncertainty grid, and an
+    ASTER run with an indicator, a composite and a calibrated band."""
+
+    single = (1.0 + np.arange(16, dtype="float32").reshape(4, 4) / 16).astype("float32")
+    transform = from_origin(X0, Y1, CELL, CELL)
+    satellite = tmp_path / "satellite"
+    scene = satellite / "S2_TEST"
+    scene.mkdir(parents=True)
+    for name in ("FerricIndex", "Cloud_Mask", "FerricIndex_Uncertainty"):
+        write_raster(scene / f"{name}.tif", single, crs=EPSG, transform=transform, nodata=np.nan)
+    write_raster(
+        scene / "NaturalRGB.tif", np.stack([single] * 3), crs=EPSG, transform=transform,
+        count=3, nodata=np.nan,
+    )  # fmt: skip
+    scale = {"minimum": 0.9, "maximum": 2.1}
+    layers = [
+        {"scene_id": "S2_TEST", "name": "FerricIndex", "path": "S2_TEST/FerricIndex.tif",
+         "quantity": "spectral_index", "unit": "ratio", "scale": scale, "bands": [1],
+         "band_limits": [], "categories": [], "purpose": "geological_support"},
+        {"scene_id": "S2_TEST", "name": "NaturalRGB", "path": "S2_TEST/NaturalRGB.tif",
+         "quantity": "reflectance", "unit": "1", "scale": None, "bands": [1, 2, 3],
+         "band_limits": [[0.0, 0.3], [0.0, 0.3], [0.0, 0.3]], "categories": [],
+         "purpose": "optical_context"},
+        {"scene_id": "S2_TEST", "name": "Cloud_Mask", "path": "S2_TEST/Cloud_Mask.tif",
+         "quantity": "mask", "unit": "1", "scale": None, "bands": [1], "band_limits": [],
+         "categories": [], "purpose": "quality"},
+        {"scene_id": "S2_TEST", "name": "FerricIndex_Uncertainty",
+         "path": "S2_TEST/FerricIndex_Uncertainty.tif", "quantity": "spectral_index",
+         "unit": "ratio", "scale": scale, "bands": [1], "band_limits": [], "categories": [],
+         "purpose": "uncertainty"},
+    ]  # fmt: skip
+    (satellite / "Satellite_Layer_Styles.json").write_text(
+        json.dumps({"profile": "essentials", "layers": layers}), encoding="utf-8"
+    )
+    geology = tmp_path / "geology"
+    spectral = geology / "ASTER_TEST" / "spectral"
+    spectral.mkdir(parents=True)
+    for name in ("SWIR_AlOH_Proxy", "ASTER_B1_Radiance"):
+        write_raster(spectral / f"{name}.tif", single, crs=EPSG, transform=transform, nodata=np.nan)
+    write_raster(
+        spectral / "ASTER_VNIR_RGB.tif", np.stack([single] * 3), crs=EPSG, transform=transform,
+        count=3, nodata=np.nan,
+    )  # fmt: skip
+    products = [
+        {"path": "SWIR_AlOH_Proxy.tif", "name": "SWIR AlOH Proxy",
+         "group": "ASTER spectral indicators", "units": "ratio", "minimum": 0.9, "maximum": 2.1},
+        {"path": "ASTER_VNIR_RGB.tif", "name": "ASTER VNIR RGB", "group": "ASTER composites",
+         "kind": "rgb", "units": "display RGB"},
+        {"path": "ASTER_B1_Radiance.tif", "name": "ASTER B1 Radiance",
+         "group": "ASTER calibrated bands", "units": "W/m2/sr/um", "minimum": 1.0, "maximum": 2.0},
+    ]  # fmt: skip
+    (spectral / "ASTER_Processing.json").write_text(
+        json.dumps({"products": products}), encoding="utf-8"
+    )
+    return satellite, geology
+
+
+def test_the_package_carries_the_satellite_and_aster_layers_it_read(tmp_path):
+    """A mapped assemblage can be checked against the scenes it was read from: the package's
+    project carries the runs' evidence, styled as the runs style it, and leaves their masks,
+    uncertainty grids and calibrated bands with them."""
+
+    from mining_pipeline.products.mineral_systems import EVIDENCE_TITLE, evidence_rasters
+
+    satellite, geology = _evidence_runs(tmp_path)
+    folder = tmp_path / "package"
+
+    rasters, groups = evidence_rasters(folder, satellite_run=satellite, geology_run=geology)
+
+    by_title = {raster.title: raster for raster in rasters}
+    assert set(by_title) == {
+        "S2_TEST: FerricIndex",
+        "S2_TEST: NaturalRGB",
+        "ASTER_TEST: SWIR AlOH Proxy",
+        "ASTER_TEST: ASTER VNIR RGB",
+    }
+    assert groups == [f"{EVIDENCE_TITLE}: S2_TEST", f"{EVIDENCE_TITLE}: ASTER_TEST"]
+    ferric = by_title["S2_TEST: FerricIndex"]
+    assert ferric.style.kind == "pseudocolor"
+    assert (ferric.style.minimum, ferric.style.maximum) == pytest.approx((0.9, 2.1))
+    natural = by_title["S2_TEST: NaturalRGB"].style
+    assert natural.kind == "rgb" and natural.band_limits == ((0.0, 0.3),) * 3
+    assert by_title["ASTER_TEST: ASTER VNIR RGB"].style.kind == "rgb"
+    for raster in rasters:
+        assert (folder / raster.file).is_file() and not raster.visible
+    assert not (folder / "rasters" / "evidence" / "S2_TEST" / "Cloud_Mask.tif").exists()

@@ -73,6 +73,8 @@ def execute(
             for item in package.detail_areas
         ],
         provenance=package_lineage(package, base, runs, own),
+        satellite_run=satellite_run,
+        geology_run=geology_run,
     )
     return {
         "systems": {

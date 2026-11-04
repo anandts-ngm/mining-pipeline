@@ -272,7 +272,7 @@ def test_technical_geological_mapping_styles_rasters_without_a_recorded_range(tm
     assert any(
         "SWIR_AlOH_Proxy.tif" in s for s in project_sources(tmp_path / "Geological_Mapping.qgz")
     )
-    assert geological_mapping._raster_style(evidence["rasters"][1]) == qgis_project.gray_style(
+    assert geological_mapping.raster_style(evidence["rasters"][1]) == qgis_project.gray_style(
         0.0, 255.0
     )
 
