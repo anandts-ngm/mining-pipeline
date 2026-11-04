@@ -15,7 +15,7 @@ from mining_pipeline.core.datasets.run_artifacts import (
     sha256_file,
 )
 from mining_pipeline.core.datasets.run_records import RunStorageError
-from mining_pipeline.engine.storage.run_manifest import resolve_source_phase
+from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import (
     RunLayout,
     seal_and_finalize_phase,
@@ -64,10 +64,10 @@ def _image_run(tmp_path, suffix):
 
 
 @pytest.mark.parametrize("suffix", [".jpg", ".JPEG", ".png"])
-def test_public_image_seal_manifest_and_resolver_preserve_original_bytes(tmp_path, suffix):
+def test_public_image_seal_manifest_and_reader_preserve_original_bytes(tmp_path, suffix):
     layout, image, payload, manifest = _image_run(tmp_path, suffix)
     before_manifest = layout.manifest_path.read_bytes()
-    resolved = resolve_source_phase(layout.runs_root, "11", layout.run_id, require_advance=True)
+    resolved = load_run_manifest(layout).phases[0]
     expected = {
         "path": "phases/11/contractor-section" + suffix,
         "sha256": hashlib.sha256(payload).hexdigest(),
@@ -85,14 +85,14 @@ def test_historical_declared_image_omission_resolves_without_rewriting_manifest(
     manifest["phases"][0]["output_artifacts"] = []
     layout.manifest_path.write_text(json.dumps(manifest), encoding="utf8")
     before_manifest = layout.manifest_path.read_bytes()
-    resolved = resolve_source_phase(layout.runs_root, "11", layout.run_id, require_advance=True)
+    resolved = load_run_manifest(layout).phases[0]
     assert len(resolved.output_artifacts) == 1
     assert resolved.output_artifacts[0].sha256 == hashlib.sha256(payload).hexdigest()
     assert layout.manifest_path.read_bytes() == before_manifest
     assert image.read_bytes() == payload
     image.write_bytes(b"changed image")
     with pytest.raises(RunStorageError, match="changed"):
-        resolve_source_phase(layout.runs_root, "11", layout.run_id, require_advance=True)
+        load_run_manifest(layout)
 
 
 def test_image_recovery_requires_matching_sealed_identity_and_narrow_known_types():
@@ -110,9 +110,8 @@ def test_image_recovery_requires_matching_sealed_identity_and_narrow_known_types
             reconcile_declared_output_artifacts(declared, outputs, sealed)
 
 
-def test_working_copy_images_remain_inputs_and_undeclared_images_cannot_be_published(tmp_path):
-    assert not is_publishable_relative(Path("00_Input_Working_Copy/source.jpg"))
-    assert not is_publishable_relative(Path("08_Supplementary_Source_Documents/source.png"))
+def test_undeclared_images_cannot_be_published(tmp_path):
+    assert is_publishable_relative(Path("scientific/section.jpg"))
     assert not is_publishable_relative(Path("unrecognized.webp"))
     layout = RunLayout(tmp_path / "runs", "unrecorded-image-run")
     layout.initialize(resume=False)

@@ -1,15 +1,12 @@
-"""Sidecar detection and bundle copying.
+"""Sidecar detection.
 
-Invariant #3: sidecar metadata travels with its parent raster/image and is never
-orphaned. A "bundle" is a parent file plus every sidecar that shares its stem
+Sidecar metadata travels with its parent raster or vector file and is never orphaned: an
+operation binds a parent file's sidecars as inputs with it. A sidecar shares its parent's stem
 (``.tfw``, ``.aux.xml``, ``.ovr`` ...) in the same directory.
 """
 
 from __future__ import annotations
 
-import shutil
-from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 
 # Sidecar suffixes recognised by the methodology.
@@ -67,70 +64,3 @@ def find_sidecars(parent: Path) -> list[Path]:
         if sib_name.startswith(full + ".") or Path(sib_name).stem == stem:
             found.append(sib)
     return found
-
-
-@dataclass(frozen=True)
-class BundleCopy:
-    """Result of copying a parent + sidecars to a destination directory."""
-
-    parent: Path
-    sidecars: list[Path]
-
-    @property
-    def all_files(self) -> list[Path]:
-        return [self.parent, *self.sidecars]
-
-
-def bundle_members(src_parent: Path, *, companions: Sequence[Path] = ()) -> tuple[Path, ...]:
-    """Expand explicitly declared sibling assets together with their own sidecars."""
-    src_parent = Path(src_parent)
-    roots = [src_parent, *companions]
-    members = dict.fromkeys(member for root in roots for member in (root, *find_sidecars(root)))
-    if any(
-        not member.is_file() or member.resolve().parent != src_parent.resolve().parent
-        for member in members
-    ):
-        raise ValueError("bundle companions must be regular files in the source directory")
-    return tuple(members)
-
-
-def copy_bundle(
-    src_parent: Path,
-    dst_dir: Path,
-    *,
-    overwrite: bool = False,
-    companions: Sequence[Path] = (),
-) -> BundleCopy:
-    """Copy ``src_parent`` and all its sidecars into ``dst_dir`` as a bundle.
-
-    Returns the destination paths. Never modifies the source. Raises if a target
-    exists and ``overwrite`` is False.
-    """
-    src_parent = Path(src_parent)
-    dst_dir = Path(dst_dir)
-    dst_dir.mkdir(parents=True, exist_ok=True)
-
-    if src_parent.is_dir():
-        if companions:
-            raise ValueError("directory datasets cannot declare sibling file companions")
-        target = dst_dir / src_parent.name
-        if target.exists() and not overwrite:
-            raise FileExistsError(f"Refusing to overwrite existing working copy: {target}")
-        shutil.copytree(src_parent, target, dirs_exist_ok=overwrite, copy_function=shutil.copy2)
-        return BundleCopy(parent=target, sidecars=[])
-
-    members = bundle_members(src_parent, companions=companions)
-    if not overwrite:
-        for member in members:
-            if (dst_dir / member.name).exists():
-                raise FileExistsError(
-                    f"Refusing to overwrite existing working copy: {dst_dir / member.name}"
-                )
-    copied: list[Path] = []
-    for member in members:
-        target = dst_dir / member.name
-        if target.exists() and not overwrite:
-            raise FileExistsError(f"Refusing to overwrite existing working copy: {target}")
-        shutil.copy2(member, target)
-        copied.append(target)
-    return BundleCopy(parent=copied[0], sidecars=copied[1:])

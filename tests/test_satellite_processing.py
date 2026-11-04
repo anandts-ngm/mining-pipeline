@@ -12,8 +12,8 @@ import rasterio
 
 from mining_pipeline.core.remote_sensing import processing
 from mining_pipeline.core.remote_sensing.satellite_common import verify_product
+from mining_pipeline.engine.run_context import RunContext
 from mining_pipeline.engine.workflows.operations import resolve_operation
-from mining_pipeline.phases.base import RunContext
 from tests.helpers.emit import REFLECTANCE, emit_scene
 from tests.helpers.rasters import write_raster
 from tests.helpers.sentinel import _safe_zip
@@ -53,7 +53,7 @@ def test_satellite_operation_binds_native_assets_and_produces_layers(project):
     operation = resolve_operation("remote-sensing.process", invocation)
     operation.bind_context(cfg, register)
     assert (folder / "emit.nc").resolve() in operation._native_paths()
-    context = RunContext(cfg, register, "satellite-op", run_isolated=True, active_phase_id="02")
+    context = RunContext(cfg, register, "satellite-op")
     result = operation.run(context)
     assert operation.qaqc(context).passed
     manifest = next(path for path in result.outputs if path.name == processing.MANIFEST)

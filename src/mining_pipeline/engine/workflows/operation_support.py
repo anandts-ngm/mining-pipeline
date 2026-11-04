@@ -4,7 +4,7 @@ Each registered operation is declared once, in its own adapter module
 (``engine/workflows/adapters/<operation id>.py``), as a :class:`ScientificOperation`: its
 inputs, how its native specification and parameters are checked, what it binds beyond its
 declared inputs and how it calls its domain method. ``operations.OperationPhase`` runs any of
-them through the sealed phase lifecycle without knowing which one it runs.
+them through the sealed run lifecycle without knowing which one it runs.
 """
 
 from __future__ import annotations
@@ -17,13 +17,13 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
+    from mining_pipeline.engine.run_context import RunContext
     from mining_pipeline.engine.workflows.operations import OperationPhase
-    from mining_pipeline.phases.base import RunContext
 
 
 @dataclass(frozen=True)
 class ScientificOperation:
-    """A scientific execution that uses the same sealed lifecycle as its owning phase."""
+    """A scientific execution, sealed in a run under its owning phase id."""
 
     id: str
     phase_id: str

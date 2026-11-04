@@ -14,8 +14,8 @@ from mining_pipeline.config import InputRecord
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.paths import logical_path
 from mining_pipeline.engine.input_snapshot import InputHashCache, build_input_snapshot
+from mining_pipeline.engine.run_context import RunContext
 from mining_pipeline.engine.workflows.operations import resolve_operation
-from mining_pipeline.phases.base import RunContext
 from mining_pipeline.products import magnetic_maps
 
 
@@ -166,7 +166,7 @@ def test_registered_magnetic_context_is_consumed_and_content_bound(project, monk
         if logical_path(Path(item.resolved_path or ".")) == geology
     )
     assert entry.sha256 == sha256_file(geology)
-    ctx = RunContext(cfg, [record], "context-test", run_isolated=True, active_phase_id=operation.id)
+    ctx = RunContext(cfg, [record], "context-test")
     operation.run(ctx)
     assert len(seen) >= 2
     assert seen[-1] is not seen[-2]

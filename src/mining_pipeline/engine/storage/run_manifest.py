@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -21,8 +21,6 @@ from mining_pipeline.core.datasets.run_records import (
     RECORDED_PHASE_IDS,
     RunStorageError,
     SourcePhaseBinding,
-    _validate_phase_id,
-    validate_run_id,
 )
 from mining_pipeline.core.datasets.sealed_records import Sha256, StrictRecord
 from mining_pipeline.core.execution_policy import (
@@ -39,7 +37,6 @@ from mining_pipeline.engine.storage.run_storage import (
     RUN_LAYOUT_VERSION,
     RUN_MANIFEST_FORMAT_VERSION,
     SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS,
-    ResolvedSourcePhase,
     RunLayout,
     validate_v3_phase_outcome_record,
     verify_sealed_artifacts,
@@ -575,17 +572,32 @@ def load_run_manifest(
     return manifest
 
 
-def run_consumers(runs_root: Path, run_id: str) -> tuple[str, ...]:
-    """Runs whose recorded predecessor bindings name ``run_id``.
+def _bound_run_folders(phases: object) -> Iterator[tuple[object, object]]:
+    """(run id, runs root) of each sealed run folder an operation's phase facts record."""
 
-    A binding pins the source manifest's exact bytes, so rewriting a bound run invalidates every
-    consumer. The scan reads the bindings directly rather than through the verifying reader: a
-    consumer whose own seal has drifted still names this run, and must still protect it.
+    for phase in phases if isinstance(phases, list) else ():
+        facts = phase.get("facts") if isinstance(phase, dict) else None
+        inputs = facts.get("sealed_run_inputs") if isinstance(facts, dict) else None
+        for value in inputs.values() if isinstance(inputs, dict) else ():
+            for record in value if isinstance(value, list) else (value,):
+                if isinstance(record, dict):
+                    yield record.get("run_id"), record.get("runs_root")
+
+
+def run_consumers(runs_root: Path, run_id: str) -> tuple[str, ...]:
+    """Runs that bind ``run_id``: as a recorded predecessor or as an operation's run folder.
+
+    Either binding pins the source manifest's exact bytes, so rewriting a bound run invalidates
+    every consumer. The scan reads the bindings directly rather than through the verifying
+    reader: a consumer whose own seal has drifted still names this run, and must still protect
+    it. Runs recorded predecessor phases (``source_phases``) until the numbered phases were
+    retired; an operation records each run folder it reads in its facts.
     """
 
     root = Path(runs_root)
     if not root.is_dir():
         return ()
+    resolved_root = root.resolve().as_posix()
     consumers: list[str] = []
     for manifest_path in sorted(root.glob("*/run_manifest.json")):
         if manifest_path.parent.name == run_id:
@@ -594,74 +606,13 @@ def run_consumers(runs_root: Path, run_id: str) -> tuple[str, ...]:
             data = parse_json(manifest_path.read_bytes(), label="run manifest")
         except OSError, StrictJSONError:
             continue
-        bindings = data.get("source_phases") if isinstance(data, dict) else None
-        if isinstance(bindings, list) and any(
+        if not isinstance(data, dict):
+            continue
+        bindings = data.get("source_phases")
+        predecessor = isinstance(bindings, list) and any(
             isinstance(item, dict) and item.get("source_run_id") == run_id for item in bindings
-        ):
+        )
+        folder = (run_id, resolved_root) in set(_bound_run_folders(data.get("phases")))
+        if predecessor or folder:
             consumers.append(manifest_path.parent.name)
     return tuple(consumers)
-
-
-def resolve_source_phase(
-    runs_root: Path,
-    phase_id: str,
-    source_run_id: str,
-    *,
-    require_advance: bool,
-    require_qaqc_passed: bool = True,
-    accepted_workflows: Collection[str] = (),
-    cache: InputHashCache | None = None,
-) -> ResolvedSourcePhase:
-    """Resolve a predecessor through the same reader used by resume, inspect and export.
-
-    Only the selected phase's seal is hashed. Its sibling phases are not inputs to the consumer,
-    so drift there must neither cost a full re-hash nor hide this phase's evidence.
-
-    A scientific operation seals its own results under its owning phase's number. Those files
-    are not that numbered phase's products, so an operation run resolves only for a consumer
-    that names the operation in ``accepted_workflows``.
-    """
-    _validate_phase_id(phase_id)
-    layout = RunLayout(Path(runs_root).absolute(), validate_run_id(source_run_id))
-    try:
-        manifest_sha256 = sha256_file(layout.manifest_path)
-    except OSError as exc:
-        raise RunStorageError(f"run manifest is unreadable: {layout.manifest_path}") from exc
-    manifest = load_run_manifest(layout, verify=False)
-    workflow_id = manifest.workflow.get("id") if isinstance(manifest.workflow, dict) else None
-    if manifest.workflow is not None and workflow_id not in set(accepted_workflows):
-        raise RunStorageError(
-            f"run {layout.run_id} executed operation {workflow_id}; its Phase {phase_id} "
-            "results are that operation's products and cannot stand in for the numbered phase"
-        )
-    if manifest.dry_run or not manifest.finished_at:
-        raise RunStorageError("unfinished or dry runs cannot supply predecessor evidence")
-    if manifest.manifest_format_version not in {"3.0.0", "4.0.0"} and manifest.error:
-        raise RunStorageError("failed historical runs cannot supply predecessor evidence")
-    phase = next((item for item in manifest.phases if item.phase_id == phase_id), None)
-    if phase is None or phase.status != "ok" or phase.error:
-        raise RunStorageError(f"source Phase {phase_id} did not complete successfully")
-    if require_qaqc_passed and not phase.qaqc_passed:
-        raise RunStorageError(f"source Phase {phase_id} did not pass deterministic QA/QC")
-    if require_advance and phase.gate_status != "go":
-        raise RunStorageError(f"source Phase {phase_id} gate did not permit advancement")
-    verify_sealed_artifacts(layout, phase.sealed_files, cache=cache)
-    if sha256_file(layout.manifest_path) != manifest_sha256:
-        raise RunStorageError("source run manifest changed while it was being resolved")
-    binding = SourcePhaseBinding(
-        phase_id=phase_id,
-        source_run_id=layout.run_id,
-        source_manifest_sha256=manifest_sha256,
-        source_phase_sha256=phase.source_record_sha256,
-    )
-    return ResolvedSourcePhase(
-        binding,
-        layout.sealed_phase(phase_id).resolve(),
-        tuple(phase.output_artifacts),
-        tuple(phase.sealed_files),
-        phase.gate_status,
-        phase.gate_provisional,
-        phase.execution_mode,
-        phase.qaqc_pending,
-        phase_record=phase.as_dict(),
-    )

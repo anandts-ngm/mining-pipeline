@@ -1,43 +1,16 @@
-"""Discovery and subprocess setup for the installed geospatial toolchain."""
+"""Discovery and subprocess setup for the installed GDAL command-line tools."""
 
 from __future__ import annotations
 
 import os
 import re
 import shutil
-import subprocess
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
-from importlib import metadata
+from collections.abc import Sequence
 from pathlib import Path
-
-
-@dataclass(frozen=True, slots=True)
-class Tool:
-    name: str
-    executable: Path
-    version: str
-
-
-@dataclass(frozen=True, slots=True)
-class Capability:
-    name: str
-    role: str
-    importance: str
-    status: str
-    version: str = ""
-    location: str = ""
-
 
 _EXECUTABLES = {
     "gdalwarp": ("gdalwarp.exe", "gdalwarp"),
     "gdalinfo": ("gdalinfo.exe", "gdalinfo"),
-    "qgis_process": (
-        "qgis_process.exe",
-        "qgis_process-qgis.bat",
-        "qgis_process.bat",
-        "qgis_process",
-    ),
 }
 
 
@@ -57,10 +30,6 @@ def find_gdalinfo() -> Path | None:
             value = value / ("gdalinfo.exe" if os.name == "nt" else "gdalinfo")
         return value.resolve() if value.is_file() else None
     return find_executable("gdalinfo")
-
-
-def find_qgis_process() -> Path | None:
-    return find_executable("qgis_process", env_var="MINING_PIPELINE_QGIS_BIN")
 
 
 def find_executable(name: str, *, env_var: str | None = None) -> Path | None:
@@ -101,101 +70,6 @@ def subprocess_environment(executable: Path) -> dict[str, str]:
     return env
 
 
-def command(executable: Path, arguments: Iterable[str]) -> list[str]:
-    return [str(executable), *arguments]
-
-
-def inspect_tool(name: str, executable: Path | None = None) -> Tool | None:
-    executable = executable or find_executable(name)
-    if executable is None:
-        return None
-    arguments = ("--version",)
-    completed = subprocess.run(
-        command(executable, arguments),
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        env=subprocess_environment(executable),
-    )
-    output = (completed.stdout or completed.stderr).strip()
-    first_line = next(
-        (
-            line.strip()
-            for line in output.splitlines()
-            if line.strip() and set(line.strip()) != {"-"}
-        ),
-        "unknown",
-    )
-    return Tool(name=name, executable=executable, version=first_line)
-
-
-def inventory() -> tuple[Tool, ...]:
-    tools = []
-    for name, finder in (
-        ("qgis_process", find_qgis_process),
-        ("gdalinfo", find_gdalinfo),
-    ):
-        executable = finder()
-        if executable is not None:
-            tools.append(inspect_tool(name, executable))
-    return tuple(tool for tool in tools if tool is not None)
-
-
-def capabilities() -> tuple[Capability, ...]:
-    """Report the methodology tool matrix without installing optional or future software."""
-
-    executable_tools = {tool.name: tool for tool in inventory()}
-    qgis = executable_tools.get("qgis_process")
-    gdal = executable_tools.get("gdalinfo")
-    raster_packages = _distribution_versions(("rasterio", "rioxarray", "xarray"))
-    vector_packages = _distribution_versions(("geopandas", "shapely"))
-    gpkg = _geopackage_status()
-    rows = [
-        _executable_capability("QGIS", "GIS environment throughout 01-11", "Core", qgis),
-        _executable_capability("GDAL", "raster/vector transformation", "Core", gdal),
-        Capability("GeoPackage", "portable geological data", "Core", *gpkg),
-        Capability(
-            "PostGIS",
-            "centralized project database when required",
-            "High",
-            "configured" if _postgis_configured() else "not configured",
-        ),
-        Capability(
-            "Rasterio/Rioxarray/Xarray",
-            "raster automation",
-            "Core",
-            "available" if len(raster_packages) == 3 else "partial",
-            "; ".join(raster_packages),
-        ),
-        Capability(
-            "GeoPandas/Shapely",
-            "vector automation",
-            "Core",
-            "available" if len(vector_packages) == 2 else "partial",
-            "; ".join(vector_packages),
-        ),
-        Capability(
-            "QField",
-            "field acquisition",
-            "Core",
-            "integrated",
-            location="QField/QGIS capture readers and QField package outputs",
-        ),
-        _module_capability(
-            "PyVista/VTK", "3D geological visualization", "High", ("pyvista", "vtk")
-        ),
-        _module_capability("GemPy", "geological model ensembles", "Core", ("gempy",)),
-        _module_capability(
-            "Harmonica", "magnetics/gravity", "High where applicable", ("harmonica",)
-        ),
-        _module_capability(
-            "SimPEG", "IP/resistivity/magnetic inversion", "High where applicable", ("simpeg",)
-        ),
-    ]
-    return tuple(rows)
-
-
 def _from_configured_path(value: Path, names: Sequence[str]) -> Path | None:
     if value.is_file():
         if value.name.casefold() in {name.casefold() for name in names}:
@@ -210,61 +84,6 @@ def _from_configured_path(value: Path, names: Sequence[str]) -> Path | None:
         if candidate.is_file():
             return candidate.resolve()
     return None
-
-
-def _executable_capability(name: str, role: str, importance: str, tool: Tool | None) -> Capability:
-    return Capability(
-        name,
-        role,
-        importance,
-        "available" if tool else "not installed",
-        tool.version if tool else "",
-        str(tool.executable) if tool else "",
-    )
-
-
-def _module_capability(
-    name: str, role: str, importance: str, distributions: tuple[str, ...]
-) -> Capability:
-    packages = _distribution_versions(distributions)
-    return Capability(
-        name,
-        role,
-        importance,
-        "available" if len(packages) == len(distributions) else "not installed",
-        "; ".join(packages),
-    )
-
-
-def _distribution_versions(distributions: tuple[str, ...]) -> tuple[str, ...]:
-    found: list[str] = []
-    for distribution in distributions:
-        try:
-            found.append(f"{distribution} {metadata.version(distribution)}")
-        except metadata.PackageNotFoundError:
-            continue
-    return tuple(found)
-
-
-def _geopackage_status() -> tuple[str, str, str]:
-    try:
-        import pyogrio
-
-        available = "w" in pyogrio.list_drivers().get("GPKG", "")
-        return (
-            "available" if available else "driver unavailable",
-            f"pyogrio {metadata.version('pyogrio')} (GDAL {pyogrio.__gdal_version_string__})",
-            "GDAL GPKG driver",
-        )
-    except ImportError, metadata.PackageNotFoundError:
-        return "not installed", "", ""
-
-
-def _postgis_configured() -> bool:
-    return any(
-        os.environ.get(name)
-        for name in ("MINING_PIPELINE_POSTGIS_DSN", "POSTGIS_DSN", "DATABASE_URL")
-    )
 
 
 def _installed_bin_directories() -> tuple[Path, ...]:

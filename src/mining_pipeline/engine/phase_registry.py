@@ -1,169 +1,33 @@
-"""Single metadata registry for phases, dependencies, inputs, and results."""
+"""The phase ids that name run folders, and the registered scientific operations."""
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from dataclasses import dataclass
-from enum import StrEnum
 from functools import cache
 from importlib import import_module
-from typing import TYPE_CHECKING
 
 from mining_pipeline.engine.workflows.operation_support import ScientificOperation
-
-if TYPE_CHECKING:
-    from mining_pipeline.phases.base import Phase
-
-
-class PhaseImplementation(StrEnum):
-    """Whether a phase runs its own implementation or only owns registered operations."""
-
-    AUTOMATED = "automated"
-    #: The phase id keeps its run storage and execution policy for the scientific operations
-    #: registered under it, but there is no phase to run on its own.
-    OPERATIONS = "operations"
 
 
 @dataclass(frozen=True, slots=True)
 class PhaseSpec:
-    """Stable metadata and lazy factory for one workflow phase."""
+    """A phase id under which registered operations seal their runs.
+
+    No phase runs on its own: the id only names the run folder (``phases/<id>``) and selects
+    the execution-policy entry of the operations registered under it.
+    """
 
     id: str
     name: str
-    mode: str
-    module: str | None
-    class_name: str | None
-    implementation: PhaseImplementation
-    required_predecessors: frozenset[str] = frozenset()
-    optional_predecessors: frozenset[str] = frozenset()
-    external_sources: tuple[str, ...] = ()
-    consumes_raw_archive: bool = False
-    results_dir: str | None = None
-
-    def __post_init__(self) -> None:
-        implemented = self.module is not None and self.class_name is not None
-        if implemented != (self.implementation is PhaseImplementation.AUTOMATED):
-            raise ValueError(f"Phase {self.id} implementation metadata is inconsistent")
-
-    @property
-    def executable(self) -> bool:
-        return self.implementation is PhaseImplementation.AUTOMATED
-
-    def load_class(self) -> type[Phase]:
-        """Import and validate the phase class only when execution needs it."""
-
-        from mining_pipeline.phases.base import Phase
-
-        if self.module is None or self.class_name is None:
-            raise ValueError(
-                f"Phase {self.id} runs only its registered operations; select one with --workflow"
-            )
-        candidate = getattr(import_module(self.module), self.class_name)
-        if not isinstance(candidate, type) or not issubclass(candidate, Phase):
-            raise TypeError(f"{self.module}.{self.class_name} is not a Phase")
-        if candidate.id != self.id or candidate.name != self.name or candidate.mode != self.mode:
-            raise RuntimeError(f"Phase {self.id} metadata disagrees with its implementation")
-        if bool(candidate.consumes_raw_archive) is not self.consumes_raw_archive:
-            raise RuntimeError(f"Phase {self.id} raw-input metadata disagrees with implementation")
-        return candidate
-
-    def instantiate(self) -> Phase:
-        return self.load_class()()
 
 
 PHASE_SPECS: tuple[PhaseSpec, ...] = (
-    PhaseSpec(
-        "00",
-        "Raw Files Archive",
-        "build",
-        "mining_pipeline.phases.phase00_archive",
-        "Phase00Archive",
-        PhaseImplementation.AUTOMATED,
-        consumes_raw_archive=True,
-        results_dir="00_inventory",
-    ),
-    PhaseSpec(
-        "02",
-        "Remote Sensing Preprocessing",
-        "build",
-        None,
-        None,
-        PhaseImplementation.OPERATIONS,
-        results_dir="02_remote_sensing",
-    ),
-    PhaseSpec(
-        "05",
-        "DJI Matrice 400 Drone / LiDAR / Photogrammetry Survey",
-        "orchestrate",
-        "mining_pipeline.phases.phase05_drone_lidar",
-        "Phase05DroneLidar",
-        PhaseImplementation.AUTOMATED,
-        external_sources=("phase05_dpp_terrain", "phase05_dpp_imagery"),
-        results_dir="05_drone_lidar",
-    ),
-    PhaseSpec(
-        "06",
-        "Recon Mapping and Portable XRF Field Screening",
-        "orchestrate",
-        None,
-        None,
-        PhaseImplementation.OPERATIONS,
-        results_dir="06_recon_pxrf",
-    ),
-    PhaseSpec(
-        "07",
-        "Rock Chip, Channel and Verification Sampling",
-        "orchestrate",
-        None,
-        None,
-        PhaseImplementation.OPERATIONS,
-        results_dir="07_rock_chip_sampling",
-    ),
-    PhaseSpec(
-        "09",
-        "Systematic Soil Grid and Laboratory QA/QC",
-        "build",
-        None,
-        None,
-        PhaseImplementation.OPERATIONS,
-        results_dir="09_soil_geochemistry",
-    ),
-    PhaseSpec(
-        "11",
-        "Geophysics and Drilling Operations",
-        "orchestrate",
-        None,
-        None,
-        PhaseImplementation.OPERATIONS,
-        results_dir="11_followup_planning",
-    ),
+    PhaseSpec("02", "Remote Sensing Preprocessing"),
+    PhaseSpec("06", "Recon Mapping and Portable XRF Field Screening"),
+    PhaseSpec("07", "Rock Chip, Channel and Verification Sampling"),
+    PhaseSpec("09", "Systematic Soil Grid and Laboratory QA/QC"),
+    PhaseSpec("11", "Geophysics and Drilling Operations"),
 )
-
-#: Every registered phase id, including those that only own operations: run storage and
-#: input-run selectors accept them all. A sealed run may also record a phase id that is no
-#: longer registered (``run_records.RECORDED_PHASE_IDS``).
-PHASE_ORDER: tuple[str, ...] = tuple(spec.id for spec in PHASE_SPECS)
-#: The phase ids a phase selection can run.
-EXECUTABLE_PHASES: tuple[str, ...] = tuple(spec.id for spec in PHASE_SPECS if spec.executable)
-_SPECS_BY_ID = {spec.id: spec for spec in PHASE_SPECS}
-
-
-def phase_spec(phase_id: str) -> PhaseSpec:
-    try:
-        return _SPECS_BY_ID[phase_id]
-    except KeyError as exc:
-        raise ValueError(f"unknown phase id: {phase_id}") from exc
-
-
-def build_registry(phase_ids: Collection[str] | None = None) -> list[Phase]:
-    """Instantiate only requested implementations, preserving workflow order."""
-
-    wanted = set(EXECUTABLE_PHASES if phase_ids is None else phase_ids)
-    unknown = wanted - set(PHASE_ORDER)
-    if unknown:
-        raise ValueError(f"unknown phase id(s): {sorted(unknown)}")
-    return [spec.instantiate() for spec in PHASE_SPECS if spec.id in wanted]
-
 
 #: The registered scientific operations, in the order they are listed. Each is declared in its
 #: own adapter module, ``engine/workflows/adapters/<id>.py`` with the id's dots and hyphens as
@@ -204,8 +68,8 @@ def adapter_module(operation_id: str) -> str:
 def operation_spec(operation_id: str) -> ScientificOperation:
     """The declaration of one operation, importing only its own adapter.
 
-    Run storage and every phase import this registry, so a broken adapter must break only its
-    own operation, not every command.
+    The runner and the command line import this registry, so a broken adapter must break only
+    its own operation, not every command.
     """
 
     if operation_id not in OPERATION_IDS:

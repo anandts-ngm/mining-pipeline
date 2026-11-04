@@ -1,4 +1,9 @@
-"""Runtime execution modes and narrowly scoped authorization records."""
+"""Runtime execution modes and the scoped authorization records older runs carry.
+
+No run takes an authorization now: they covered the raw-archive checks of the retired
+register-driven phases. A run manifest still records its (empty) authorizations, and the records
+of older runs stay readable.
+"""
 
 from __future__ import annotations
 
@@ -18,10 +23,9 @@ from pydantic import (
 )
 
 from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_value
-from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
 from mining_pipeline.core.datasets.run_records import RECORDED_PHASE_IDS
 from mining_pipeline.core.datasets.sealed_records import Sha256
-from mining_pipeline.strict_json import StrictJSONError, load_json, parse_json
+from mining_pipeline.strict_json import StrictJSONError, parse_json
 
 #: The policy covers every phase id a run may record, including those of removed phases.
 _PHASE_IDS = RECORDED_PHASE_IDS
@@ -116,13 +120,15 @@ class OperationalExceptionControl(BaseModel):
             for mode in self.permitted_modes
         ):
             raise ValueError("operational exceptions cannot grant authoritative execution")
-        if self.phase_id in {"00", "03", "04", "05"}:
-            raise ValueError("raw, scientific, comparator and flight controls are non-overridable")
         return self
 
 
 class PendingSourceGateRule(BaseModel):
-    """One provisional source-to-consumer path that preserves a blocked scientific gate."""
+    """One provisional source-to-consumer path that preserves a blocked scientific gate.
+
+    The sealed policy contract keeps this (empty) list, but no run binds predecessor phases any
+    more, so nothing applies a rule.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -278,8 +284,6 @@ class ExecutionAuthorizationIdentity(BaseModel):
                 is None
             ):
                 raise ValueError("operational exception requires an exact phase-gate subject")
-            if set(self.scope_phase_ids) & {"03", "04", "05"}:
-                raise ValueError("scientific, comparator and flight gates are non-overridable")
             if self.resulting_permitted_mode is ExecutionMode.AUTHORITATIVE:
                 raise ValueError("an operational exception cannot grant authoritative execution")
             if self.validity != "until-expiry":
@@ -418,70 +422,6 @@ def validate_execution_policy_binding(
         raise ExecutionPolicyError(
             "execution-policy binding does not match the repository-controlled contract"
         )
-
-
-def load_execution_authorizations(paths: list[Path] | None) -> tuple[ExecutionAuthorization, ...]:
-    records: list[ExecutionAuthorization] = []
-    for source in paths or []:
-        path = Path(source).absolute()
-        if has_symlink_component(path) or not path.is_file() or path.is_symlink():
-            raise ExecutionPolicyError(
-                f"execution authorization must be a regular link-free file: {source}"
-            )
-        try:
-            value = load_json(path, label="execution authorization")
-            records.append(ExecutionAuthorization.model_validate(value))
-        except (OSError, UnicodeError, ValueError) as exc:
-            raise ExecutionPolicyError(f"execution authorization is invalid: {source}") from exc
-    identities = tuple(item.authorization_id for item in records)
-    if len(set(identities)) != len(identities):
-        raise ExecutionPolicyError("execution authorization selection contains duplicates")
-    return tuple(records)
-
-
-def validate_authorizations_for_run(
-    authorizations: tuple[ExecutionAuthorization, ...],
-    binding: ExecutionPolicyBinding,
-    *,
-    now: datetime | None = None,
-) -> None:
-    selected_modes = {item.phase_id: item.execution_mode for item in binding.phase_modes}
-    instant = (now or datetime.now(UTC)).astimezone(UTC)
-    selected_ids = {item.authorization_id for item in authorizations}
-    claims: dict[tuple[AuthorizationAction, str, str], str] = {}
-    for record in authorizations:
-        if record.supersedes_authorization_id in selected_ids:
-            raise ExecutionPolicyError(
-                "an execution authorization and its superseded record cannot both be selected"
-            )
-        if record.recorded_at > instant:
-            raise ExecutionPolicyError(
-                f"execution authorization is not yet valid: {record.authorization_id}"
-            )
-        if record.expires_at is not None and record.expires_at <= instant:
-            raise ExecutionPolicyError(
-                f"execution authorization is expired: {record.authorization_id}"
-            )
-        if not set(record.scope_phase_ids) <= set(selected_modes):
-            raise ExecutionPolicyError(
-                f"execution authorization scope includes unselected phases: {record.authorization_id}"
-            )
-        if any(
-            selected_modes[phase] is not record.resulting_permitted_mode
-            for phase in record.scope_phase_ids
-        ):
-            raise ExecutionPolicyError(
-                f"execution authorization mode does not match its scoped phases: {record.authorization_id}"
-            )
-        for phase_id in record.scope_phase_ids:
-            key = (record.action, record.subject, phase_id)
-            previous = claims.get(key)
-            if previous is not None:
-                raise ExecutionPolicyError(
-                    "execution authorizations contain overlapping claims: "
-                    f"{previous}; {record.authorization_id}"
-                )
-            claims[key] = record.authorization_id
 
 
 def legacy_execution_mode(phase_id: str, *, dry_run: bool = False) -> ExecutionMode:

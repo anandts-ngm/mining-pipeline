@@ -5,12 +5,13 @@ from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
-from mining_pipeline.core.qaqc import Decision, new_report
+from mining_pipeline.core.qaqc import Decision, QAQCReport
+from mining_pipeline.engine.run_context import PhaseResult
 from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
-from mining_pipeline.phases.base import Phase, PhaseResult
 from mining_pipeline.pipeline import run_pipeline
 from mining_pipeline.products.scene_viewer import _local_reference, open_scene
+from tests.helpers.runs import LITERAL_WORKFLOW, literal_operation
 
 
 def _sealed_scene(project, monkeypatch, *, epsg=32649):
@@ -34,25 +35,21 @@ def _sealed_scene(project, monkeypatch, *, epsg=32649):
         ],
     }
 
-    class ScenePhase(Phase):
-        id = "05"
-        name = "Projected scene fixture"
-        mode = "build"
-        consumes_raw_archive = False
-        custom_subfolders = []
+    def run(operation, ctx):
+        scene = ctx.phase_dir(operation.id) / "planned scene.json"
+        scene.parent.mkdir(parents=True, exist_ok=True)
+        scene.write_text(json.dumps(payload), encoding="utf8")
+        return PhaseResult(operation.id, outputs=[scene])
 
-        def run(self, ctx):
-            scene = ctx.phase_dir(self.id) / "planned scene.json"
-            scene.write_text(json.dumps(payload), encoding="utf8")
-            return PhaseResult(self.id, outputs=[scene])
+    def qaqc(operation, _ctx):
+        report = QAQCReport(operation.id, operation.name)
+        report.add("Scene fixture", "Recorded design retained", decision=Decision.PASS)
+        return report
 
-        def qaqc(self, ctx):
-            report = new_report(self.id, self.name)
-            report.add("Scene fixture", "Recorded design retained", decision=Decision.PASS)
-            return report
-
-    monkeypatch.setattr("mining_pipeline.pipeline.build_registry", lambda *_: [ScenePhase()])
-    manifest = run_pipeline(config, register, only=["05"], run_id="scene", dry_run=False)
+    spec = literal_operation(monkeypatch, work, run, qaqc=qaqc)
+    manifest = run_pipeline(
+        config, register, workflow=LITERAL_WORKFLOW, spec=spec, run_id="scene", dry_run=False
+    )
     assert not manifest.error, manifest.error
     layout = RunLayout(config.runs_root, manifest.run_id)
     return config, work / "config/areas/buduunkhad.json", layout
@@ -70,7 +67,7 @@ def test_cli_renders_a_supported_sealed_projected_drill_scene(project, monkeypat
             "--config",
             str(config_path),
             "--artifact",
-            "phases/05/planned scene.json",
+            "phases/02/planned scene.json",
             "--viewer",
             "native",
             "--snapshot",
@@ -118,7 +115,7 @@ def test_cli_rejects_unknown_crs_as_a_clear_failure(project, monkeypatch, tmp_pa
             "--config",
             str(config_path),
             "--artifact",
-            "phases/05/planned scene.json",
+            "phases/02/planned scene.json",
             "--viewer",
             "native",
             "--snapshot",
@@ -147,7 +144,7 @@ def test_inspection_snapshot_cannot_edit_source_or_run_storage(project, monkeypa
             "--config",
             str(config_path),
             "--artifact",
-            "phases/05/planned scene.json",
+            "phases/02/planned scene.json",
             "--viewer",
             "native",
             "--snapshot",
@@ -162,7 +159,7 @@ def test_inspection_snapshot_cannot_edit_source_or_run_storage(project, monkeypa
 
 @pytest.mark.parametrize(
     "selectors",
-    [[], ["--artifact", "phases/05/planned scene.json"], ["--viewer", "native"]],
+    [[], ["--artifact", "phases/02/planned scene.json"], ["--viewer", "native"]],
 )
 def test_inspection_snapshot_requires_native_artifact_selectors(tmp_path, selectors):
     result = CliRunner().invoke(

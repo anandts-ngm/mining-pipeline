@@ -15,8 +15,8 @@ from mining_pipeline.engine.workflows.operation_support import (
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from mining_pipeline.engine.run_context import RunContext
     from mining_pipeline.engine.workflows.operations import OperationPhase
-    from mining_pipeline.phases.base import RunContext
 
 
 def _campaign(operation: OperationPhase):

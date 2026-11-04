@@ -1,86 +1,57 @@
-"""Execution failures preserve coherent authority for completed predecessor phases."""
+"""A failed operation leaves a coherent, inspectable record and no seal."""
 
 import json
 
 import pytest
 
-from mining_pipeline.core.datasets.run_records import RunStorageError
-from mining_pipeline.core.gates import GateDecision, GateStatus
-from mining_pipeline.core.qaqc import Decision, new_report
-from mining_pipeline.engine.storage.run_manifest import resolve_source_phase
-from mining_pipeline.engine.storage.run_storage import (
-    validate_v3_phase_outcome_record,
-)
-from mining_pipeline.phases.base import Phase, PhaseResult
-from tests.helpers.runs import LiteralSuccessor, register_literal_phases
+from mining_pipeline.core.qaqc import Decision, QAQCReport
+from mining_pipeline.engine.storage.run_storage import validate_v3_phase_outcome_record
+from tests.helpers.runs import LITERAL_WORKFLOW, literal_operation, write_literal_output
 
 
-def _run_with_failure(raw_archive, monkeypatch, failure):
+def _run_with_failure(project, monkeypatch, failure):
     import mining_pipeline.pipeline as pipeline
 
-    config, register, _raw = raw_archive
+    config, register, work = project
 
-    class LaterPhase(Phase):
-        id = "03"
-        name = "Literal later-phase execution"
-        mode = "build"
-        consumes_raw_archive = False
+    def run(operation, ctx):
+        if failure == "run_error":
+            raise RuntimeError("literal operation execution failure")
+        return write_literal_output(operation, ctx)
 
-        def run(self, ctx):
-            if failure == "run_error":
-                raise RuntimeError("literal phase execution failure")
-            if failure == "run_not_implemented":
-                raise NotImplementedError("literal phase implementation unavailable")
-            output = ctx.phase_dir(self.id) / "literal.csv"
-            output.write_text("measurement,unit\n42,m\n", encoding="utf-8")
-            return PhaseResult(self.id, outputs=[output])
+    def qaqc(operation, _ctx):
+        report = QAQCReport(operation.id, operation.name)
+        report.add(
+            "Literal output acceptance",
+            "The declared output must be accepted before sealing.",
+            decision=Decision.FAIL if failure == "qaqc_rejected" else Decision.PASS,
+        )
+        return report
 
-        def qaqc(self, ctx):
-            del ctx
-            report = new_report(self.id, self.name)
-            report.add(
-                "Literal output acceptance",
-                "The declared output must be accepted before sealing.",
-                decision=Decision.FAIL if failure == "qaqc_rejected" else Decision.PASS,
-            )
-            return report
-
-        def gate(self, qaqc, ctx):
-            del qaqc, ctx
-            # A plugin's optimistic gate cannot override the runner's own failed QA/QC.
-            return GateDecision(self.id, GateStatus.GO, "Literal pre-seal GO", provisional=True)
-
-    register_literal_phases(monkeypatch, LiteralSuccessor(), LaterPhase())
+    spec = literal_operation(monkeypatch, work, run, qaqc=qaqc)
     original_seal = pipeline.seal_and_finalize_phase
 
     def seal(layout, phase_id, *args, **kwargs):
-        if phase_id == "03" and failure == "seal_error":
+        if failure == "seal_error":
             raise RuntimeError("literal artifact sealing failure")
-        if phase_id == "03" and failure == "seal_not_implemented":
-            raise NotImplementedError("literal sealing implementation unavailable")
         return original_seal(layout, phase_id, *args, **kwargs)
 
     monkeypatch.setattr(pipeline, "seal_and_finalize_phase", seal)
-    result = pipeline.run_pipeline(config, register, only=["00", "01", "03"], dry_run=False)
+    result = pipeline.run_pipeline(config, register, workflow=LITERAL_WORKFLOW, spec=spec)
     stored = json.loads((config.runs_root / result.run_id / "run_manifest.json").read_text())
     assert stored == result.as_dict()
     return config, result, stored
 
 
-@pytest.mark.parametrize(
-    "failure",
-    ["run_error", "run_not_implemented", "seal_error", "seal_not_implemented", "qaqc_rejected"],
-)
-def test_failed_phase_keeps_completed_predecessors_resolvable(raw_archive, monkeypatch, failure):
-    config, result, stored = _run_with_failure(raw_archive, monkeypatch, failure)
-    resolved = resolve_source_phase(config.runs_root, "01", result.run_id, require_advance=True)
-    assert resolved.binding.phase_id == "01"
-    assert resolved.binding.source_run_id == result.run_id
-    assert resolved.output_artifacts and resolved.sealed_files
-    assert result.stopped_at == "03" and result.error
+@pytest.mark.parametrize("failure", ["run_error", "seal_error", "qaqc_rejected"])
+def test_a_failed_operation_records_a_coherent_failure(project, monkeypatch, failure):
+    config, result, stored = _run_with_failure(project, monkeypatch, failure)
+    phase_id = result.selected_phases[0]
+    assert result.stopped_at == phase_id and result.error
     for phase in stored["phases"]:
         validate_v3_phase_outcome_record(phase)
     failed = stored["phases"][-1]
+    assert failed["status"] == "error"
     assert failed["execution_status"] == "failed"
     assert failed["evidence_status"] == "invalid"
     assert failed["advance_allowed"] is False
@@ -88,9 +59,7 @@ def test_failed_phase_keeps_completed_predecessors_resolvable(raw_archive, monke
     assert failed["gate"]["overridden"] is False
     assert failed["gate"]["provisional"] is False
     assert not failed["outputs"] and not failed["output_artifacts"] and not failed["sealed_files"]
-    assert not (config.runs_root / result.run_id / "phases" / "03").exists()
-    if failure.startswith("seal"):
+    assert not (config.runs_root / result.run_id / "phases" / phase_id).exists()
+    if failure == "seal_error":
         assert failed["qaqc_passed"] is True
-        assert (config.runs_root / result.run_id / "staging" / "03" / "literal.csv").is_file()
-    with pytest.raises(RunStorageError, match="Phase 03 did not complete successfully"):
-        resolve_source_phase(config.runs_root, "03", result.run_id, require_advance=False)
+        assert (config.runs_root / result.run_id / "staging" / phase_id / "literal.csv").is_file()

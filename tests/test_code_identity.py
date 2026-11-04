@@ -214,24 +214,20 @@ def test_scoped_digest_is_order_and_absolute_location_independent(tmp_path: Path
 
 
 def test_pipeline_code_identity_declares_scoped_algorithm() -> None:
-    identity = _code_identity(["00"])
+    identity = _code_identity()
 
     assert f":{CODE_IDENTITY_ALGORITHM}:" in identity
     assert len(identity.rsplit(":", maxsplit=1)[-1]) == 64
 
 
-def test_pipeline_dependency_closure_does_not_expand_phase_registry_strings() -> None:
-    records = static_dependency_records(
-        {
-            "mining_pipeline.pipeline",
-            "mining_pipeline.phases.base",
-            "mining_pipeline.phases.phase00_archive",
-        }
-    )
-    modules = {record.module for record in records}
+def test_pipeline_dependency_closure_does_not_expand_operation_registry_strings() -> None:
+    """The registry imports an operation's adapter by name, so no adapter enters the runner's
+    own code identity; each operation's identity is its own adapter's closure."""
 
-    assert "mining_pipeline.phases.phase00_archive" in modules
-    assert "mining_pipeline.phases.phase05_drone_lidar" not in modules
+    modules = {record.module for record in static_dependency_records({"mining_pipeline.pipeline"})}
+
+    assert "mining_pipeline.engine.phase_registry" in modules
+    assert not any(".workflows.adapters." in module for module in modules)
 
 
 def test_numerical_dependencies_exclude_presentation_but_include_solvers():

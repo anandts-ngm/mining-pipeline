@@ -99,16 +99,6 @@ def test_legacy_ingest_uses_same_content_identity_rule_as_validation(tmp_path):
         RawSource(tmp_path).resolve(record)
 
 
-def test_provenance_keys():
-    manifest = {"f.tif": ManifestEntry("f.tif", "drive99", 2048, "10_DEM", "matched")}
-    source = RawSource("does/not/exist", manifest)
-    prov = source.provenance(_rec("f.tif"))
-    assert prov["drive_file_id"] == "drive99"
-    assert prov["manifest_status"] == "matched"
-    # a record absent from the manifest is clearly marked
-    assert source.provenance(_rec("ghost.tif"))["manifest_status"] == "not-in-manifest"
-
-
 def test_resolve_drive_mode_requires_fetcher(tmp_path):
     entry = ManifestEntry("f.bin", "drive123", 8, "09_Remote_Sensing", "matched")
     rec = _rec("f.bin")

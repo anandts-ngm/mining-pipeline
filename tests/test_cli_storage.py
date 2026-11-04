@@ -1,4 +1,4 @@
-"""Public metadata remains lazy; retired administrative commands are absent."""
+"""Public metadata remains lazy; retired commands and options are absent."""
 
 from __future__ import annotations
 
@@ -15,18 +15,16 @@ from mining_pipeline.cli import app
 runner = CliRunner()
 
 
-def test_help_and_list_do_not_import_phase_implementations() -> None:
+def test_help_imports_no_operation_adapter() -> None:
+    """An adapter loads only when its operation is asked for, so a broken one breaks only it."""
+
     probe = (
         "import json, sys\n"
         "from typer.testing import CliRunner\n"
         "from mining_pipeline.cli import app\n"
-        "runner = CliRunner()\n"
-        "help_result = runner.invoke(app, ['--help'])\n"
-        "list_result = runner.invoke(app, ['list'])\n"
-        "loaded = sorted(name for name in sys.modules "
-        "if name.startswith('mining_pipeline.phases.phase'))\n"
-        "print(json.dumps({'help': help_result.exit_code, "
-        "'list': list_result.exit_code, 'loaded': loaded}))\n"
+        "result = CliRunner().invoke(app, ['--help'])\n"
+        "loaded = sorted(name for name in sys.modules if '.workflows.adapters.' in name)\n"
+        "print(json.dumps({'help': result.exit_code, 'loaded': loaded}))\n"
     )
     completed = subprocess.run(  # noqa: S603 - fixed interpreter and inline probe
         [sys.executable, "-c", probe],
@@ -38,32 +36,7 @@ def test_help_and_list_do_not_import_phase_implementations() -> None:
 
     assert completed.returncode == 0, completed.stderr
     result = json.loads(completed.stdout.strip().splitlines()[-1])
-    assert result == {"help": 0, "list": 0, "loaded": []}
-
-
-def test_scoped_registry_imports_only_selected_phase_implementation() -> None:
-    probe = (
-        "import json, sys\n"
-        "from mining_pipeline.engine.phase_registry import build_registry\n"
-        "registry = build_registry(['05'])\n"
-        "loaded = sorted(name for name in sys.modules "
-        "if name.startswith('mining_pipeline.phases.phase'))\n"
-        "print(json.dumps({'ids': [phase.id for phase in registry], 'loaded': loaded}))\n"
-    )
-    completed = subprocess.run(  # noqa: S603 - fixed interpreter and inline probe
-        [sys.executable, "-c", probe],
-        capture_output=True,
-        text=True,
-        cwd=Path(__file__).resolve().parents[1],
-        timeout=60,
-    )
-
-    assert completed.returncode == 0, completed.stderr
-    result = json.loads(completed.stdout.strip())
-    assert result == {
-        "ids": ["05"],
-        "loaded": ["mining_pipeline.phases.phase05_drone_lidar"],
-    }
+    assert result == {"help": 0, "loaded": []}
 
 
 @pytest.mark.parametrize(
@@ -74,3 +47,10 @@ def test_retired_administrative_commands_are_absent(retired):
     result = runner.invoke(app, [retired, "--help"])
     assert result.exit_code == 2
     assert "No such command" in result.output
+
+
+@pytest.mark.parametrize("retired", ["--only", "--from", "--to", "--input-run", "--authorization"])
+def test_run_takes_no_phase_selection_or_predecessor_options(retired):
+    result = runner.invoke(app, ["run", retired, "x"])
+    assert result.exit_code == 2
+    assert "No such option" in result.output

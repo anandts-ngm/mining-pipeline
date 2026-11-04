@@ -13,8 +13,8 @@ from mining_pipeline.core.datasets.run_artifacts import sha256_file
 from mining_pipeline.core.ip import campaign, inversion
 from mining_pipeline.core.ip.inversion_2d import invert_line
 from mining_pipeline.core.magnetics import processing
+from mining_pipeline.engine.run_context import RunContext
 from mining_pipeline.engine.workflows.operations import resolve_operation
-from mining_pipeline.phases.base import RunContext
 from mining_pipeline.products import ip
 from tests.helpers.ip import mixed_readings
 
@@ -100,9 +100,7 @@ def test_ip_operation_reuses_unchanged_lines_and_invalidates_affected_fits(
             assert {path.name for path in previous.rglob("*.npz")} <= {
                 path.name for path in candidates if path is not None
             }
-        ctx = RunContext(
-            declared, register, run_id, run_isolated=True, active_phase_id=operation.id
-        )
+        ctx = RunContext(declared, register, run_id)
         result = operation.run(ctx)
         assert operation.qaqc(ctx).passed
         output = ctx.phase_dir(operation.id) / "scientific"

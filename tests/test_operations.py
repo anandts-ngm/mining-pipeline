@@ -11,12 +11,12 @@ from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.engine.phase_registry import (
     OPERATION_IDS,
+    PHASE_SPECS,
     adapter_module,
-    phase_spec,
     scientific_operations,
 )
+from mining_pipeline.engine.run_context import RunContext
 from mining_pipeline.engine.workflows.operations import resolve_operation
-from mining_pipeline.phases.base import RunContext
 
 
 def _invocation(work, identifier, document, cfg, register):
@@ -28,19 +28,12 @@ def _invocation(work, identifier, document, cfg, register):
 
 
 def _context(cfg, register, operation, *, dry_run=False):
-    return RunContext(
-        cfg,
-        register,
-        run_id="operation-test",
-        dry_run=dry_run,
-        run_isolated=True,
-        active_phase_id=operation.id,
-    )
+    return RunContext(cfg, register, run_id="operation-test", dry_run=dry_run)
 
 
 @pytest.mark.parametrize("specification", scientific_operations(), ids=lambda item: item.id)
 def test_each_operation_is_declared_in_the_adapter_named_for_it(specification):
-    assert phase_spec(specification.phase_id).id == specification.phase_id
+    assert specification.phase_id in {phase.id for phase in PHASE_SPECS}
     assert len(specification.input_keys) == len(set(specification.input_keys))
     # The adapter module seeds the operation's code identity, so it must be the one named for it.
     assert specification.module == adapter_module(specification.id)

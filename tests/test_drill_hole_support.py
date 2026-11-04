@@ -257,8 +257,8 @@ def test_the_geological_model_checks_itself_on_the_specification_logs(tmp_path, 
 
 
 def test_the_magnetic_operation_binds_the_specification_and_its_hole_files(project, monkeypatch):
+    from mining_pipeline.engine.run_context import RunContext
     from mining_pipeline.engine.workflows.operations import resolve_operation
-    from mining_pipeline.phases.base import RunContext
 
     cfg, register, work = project
     spec = write_drill_specification(work / "drilling", epsg=cfg.target_epsg, origin=ORIGIN)
@@ -311,7 +311,7 @@ def test_the_magnetic_operation_binds_the_specification_and_its_hole_files(proje
         return {"campaign": 1}
 
     monkeypatch.setattr("mining_pipeline.engine.workflows.magnetics.process_campaign", consume)
-    ctx = RunContext(cfg, register, "drill-test", run_isolated=True, active_phase_id=operation.id)
+    ctx = RunContext(cfg, register, "drill-test")
     operation.run(ctx)
     assert seen["drill_spec"] == spec
     recorded = json.loads(

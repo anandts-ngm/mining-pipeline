@@ -1,4 +1,4 @@
-"""Run-isolated staging, sealing, locking, and exact predecessor bindings."""
+"""Run-isolated staging, sealing and locking, and the run layout on disk."""
 
 from __future__ import annotations
 
@@ -6,9 +6,9 @@ import json
 import os
 import re
 import uuid
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from contextlib import AbstractContextManager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, cast
@@ -25,11 +25,9 @@ from mining_pipeline.core.datasets.run_artifacts import (
 )
 from mining_pipeline.core.datasets.run_records import (
     RunStorageError,
-    SourcePhaseBinding,
     _validate_phase_id,
     validate_run_id,
 )
-from mining_pipeline.core.execution_policy import ExecutionMode
 from mining_pipeline.engine.input_snapshot import InputHashCache, InputSnapshotError
 
 RUN_MANIFEST_FORMAT_VERSION: Final[str] = "4.0.0"
@@ -116,22 +114,6 @@ def validate_v3_phase_outcome_record(value: Mapping[str, object]) -> None:
         raise ValueError("complete evidence cannot contain ingest failures")
     if evidence_status == "data_gap" and (not qaqc_passed or not (qaqc_pending or failures)):
         raise ValueError("data-gap evidence contradicts QA/QC or ingestion state")
-
-
-@dataclass(frozen=True)
-class ResolvedSourcePhase:
-    """One strictly validated source phase and its immutable run-local directory."""
-
-    binding: SourcePhaseBinding
-    phase_dir: Path
-    output_artifacts: tuple[RunOutputArtifact, ...]
-    sealed_files: tuple[RunOutputArtifact, ...]
-    gate_status: str
-    gate_provisional: bool
-    execution_mode: ExecutionMode
-    qaqc_pending: bool = False
-    #: The source phase's complete recorded outcome, so consumers need not re-read its run.
-    phase_record: Mapping[str, object] = field(default_factory=dict)
 
 
 def generate_run_id(*, now: datetime | None = None, entropy: str | None = None) -> str:
@@ -303,8 +285,6 @@ def seal_and_finalize_phase(
     layout: RunLayout,
     phase_id: str,
     outputs: Iterable[Path],
-    *,
-    working_copy_dirs: Collection[str] = (),
 ) -> tuple[
     tuple[Path, ...],
     tuple[RunOutputArtifact, ...],
@@ -326,7 +306,7 @@ def seal_and_finalize_phase(
         except ArtifactSealError as exc:
             raise RunStorageError(str(exc)) from exc
         relative = candidate.relative_to(stage.resolve())
-        if is_publishable_relative(relative, extra=working_copy_dirs):
+        if is_publishable_relative(relative):
             declared_publishable.add(relative.as_posix())
     discovered_publishable: set[str] = set()
     for candidate in paths.iter_tree_paths(stage):
@@ -335,7 +315,7 @@ def seal_and_finalize_phase(
             raise RunStorageError(f"phase staging contains a symlink: {candidate}")
         if access_candidate.is_file():
             relative = candidate.relative_to(stage)
-            if is_publishable_relative(relative, extra=working_copy_dirs):
+            if is_publishable_relative(relative):
                 discovered_publishable.add(relative.as_posix())
     if declared_publishable != discovered_publishable:
         missing = sorted(discovered_publishable - declared_publishable)

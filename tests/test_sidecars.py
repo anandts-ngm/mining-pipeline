@@ -1,8 +1,6 @@
-"""Tests for sidecar detection and bundle copying."""
+"""Tests for sidecar detection."""
 
 from __future__ import annotations
-
-import pytest
 
 from mining_pipeline.core.spatial import sidecars
 
@@ -27,35 +25,3 @@ def test_find_sidecars(tmp_path):
 
     found = {p.name for p in sidecars.find_sidecars(parent)}
     assert found == {"scene.tfw", "scene.tif.aux.xml", "scene.tif.ovr"}
-
-
-def test_copy_bundle_copies_parent_and_sidecars(tmp_path):
-    src = tmp_path / "src"
-    src.mkdir()
-    parent = src / "scene.tif"
-    parent.write_bytes(b"raster-bytes")
-    (src / "scene.tfw").write_bytes(b"world")
-    (src / "scene.tif.aux.xml").write_bytes(b"aux")
-
-    dst = tmp_path / "dst"
-    bundle = sidecars.copy_bundle(parent, dst)
-
-    assert bundle.parent.name == "scene.tif"
-    assert {p.name for p in bundle.sidecars} == {"scene.tfw", "scene.tif.aux.xml"}
-    assert (dst / "scene.tif").read_bytes() == b"raster-bytes"
-    # source untouched
-    assert parent.read_bytes() == b"raster-bytes"
-    assert (src / "scene.tfw").exists()
-
-
-def test_copy_bundle_refuses_overwrite(tmp_path):
-    src = tmp_path / "src"
-    src.mkdir()
-    parent = src / "scene.tif"
-    parent.write_bytes(b"x")
-    dst = tmp_path / "dst"
-    sidecars.copy_bundle(parent, dst)
-    with pytest.raises(FileExistsError):
-        sidecars.copy_bundle(parent, dst, overwrite=False)
-    # overwrite=True is fine
-    sidecars.copy_bundle(parent, dst, overwrite=True)

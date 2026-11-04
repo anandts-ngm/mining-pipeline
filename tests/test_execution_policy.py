@@ -1,9 +1,8 @@
-"""Runtime execution-policy and scoped-authorization contract tests."""
+"""Runtime execution-policy contract tests and the authorization records older runs carry."""
 
 from __future__ import annotations
 
-import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 
@@ -12,10 +11,8 @@ from mining_pipeline.core.execution_policy import (
     ExecutionAuthorization,
     ExecutionMode,
     ExecutionPolicyError,
-    load_execution_authorizations,
     load_execution_policy,
     resolve_execution_policy,
-    validate_authorizations_for_run,
     validate_execution_policy_binding,
 )
 
@@ -91,55 +88,14 @@ def test_dry_run_is_scaffold_only() -> None:
         )
 
 
-def test_authorization_identity_is_hash_bound_and_duplicate_keys_fail(tmp_path) -> None:
+def test_a_recorded_authorization_is_bound_to_its_identity() -> None:
     record = _authorization()
     tampered = record.model_dump(mode="json") | {"reason": "changed"}
-    path = tmp_path / "authorization.json"
-    path.write_text(json.dumps(tampered), encoding="utf-8")
-    with pytest.raises(ExecutionPolicyError, match="invalid"):
-        load_execution_authorizations([path])
-
-    path.write_text('{"format_version":"1.0.0","format_version":"1.0.0"}')
-    with pytest.raises(ExecutionPolicyError, match="invalid"):
-        load_execution_authorizations([path])
+    with pytest.raises(ValueError, match="does not match its identity fields"):
+        ExecutionAuthorization.model_validate(tampered)
+    assert ExecutionAuthorization.model_validate(record.model_dump(mode="json")) == record
 
 
-def test_operational_exception_cannot_claim_scientific_or_flight_scope() -> None:
-    for phase_id in ("03", "04", "05"):
-        with pytest.raises(ValueError, match="non-overridable"):
-            _authorization(
-                subject=f"phase-gate:{phase_id}:OPERATIONAL-EXCEPTION-{phase_id}-SYNTHETIC",
-                scope_phase_ids=(phase_id,),
-            )
+def test_operational_exception_must_expire() -> None:
     with pytest.raises(ValueError, match="must expire"):
         _authorization(validity="until-superseded", expires_at=None)
-
-
-def test_authorization_must_match_selected_mode_scope_and_expiry() -> None:
-    binding = resolve_execution_policy(["01"], dry_run=False)
-    record = _authorization()
-    validate_authorizations_for_run((record,), binding, now=datetime(2026, 7, 24, 1, tzinfo=UTC))
-    overlapping = _authorization(authorization_reference="TEST-OPS-002")
-    with pytest.raises(ExecutionPolicyError, match="overlapping claims"):
-        validate_authorizations_for_run(
-            (record, overlapping),
-            binding,
-            now=datetime(2026, 7, 24, 1, tzinfo=UTC),
-        )
-
-    expired = _authorization(
-        expires_at=datetime(2026, 7, 24, 2, tzinfo=UTC),
-    )
-    with pytest.raises(ExecutionPolicyError, match="expired"):
-        validate_authorizations_for_run(
-            (expired,), binding, now=datetime(2026, 7, 24, 3, tzinfo=UTC)
-        )
-
-    future = _authorization(
-        expires_at=datetime(2026, 7, 24, tzinfo=UTC) + timedelta(days=1),
-        scope_phase_ids=("01", "02"),
-    )
-    with pytest.raises(ExecutionPolicyError, match="unselected"):
-        validate_authorizations_for_run(
-            (future,), binding, now=datetime(2026, 7, 24, 1, tzinfo=UTC)
-        )

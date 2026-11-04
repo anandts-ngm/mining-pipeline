@@ -21,8 +21,6 @@ from mining_pipeline.config import (
     SurveyArea,
     load_config,
 )
-from mining_pipeline.core.datasets.paths import PHASE_DIRS
-from mining_pipeline.engine.phase_registry import PHASE_ORDER
 
 
 def test_config_loads(project):
@@ -409,12 +407,6 @@ def test_buduunkhad_specific_settings_win_over_generic_bases(project, monkeypatc
     monkeypatch.setenv(PROJECT_ROOT_ENV, str(legacy_project))
 
     assert config.project_root == legacy_project
-
-
-def test_phase_dirs_cover_workflow():
-    assert PHASE_DIRS["00"] == "00_Raw_Files_Archive"
-    assert PHASE_DIRS["06"] == "06_Phase_6_Recon_Mapping_and_Portable_XRF_Field_Screening"
-    assert tuple(PHASE_DIRS) == PHASE_ORDER
 
 
 def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path):

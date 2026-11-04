@@ -7,8 +7,8 @@ import json
 import pytest
 
 from mining_pipeline.engine.phase_registry import operation_spec
+from mining_pipeline.engine.run_context import RunContext
 from mining_pipeline.engine.workflows.operations import resolve_operation
-from mining_pipeline.phases.base import RunContext
 
 
 def _operation(work, identifier, document, cfg, register):
@@ -99,7 +99,7 @@ def test_declared_ip_settings_reach_sections_and_volume(project, monkeypatch):
         register,
     )
     with pytest.raises(Captured):
-        operation.run(RunContext(cfg, register, "ip", run_isolated=True, active_phase_id="11"))
+        operation.run(RunContext(cfg, register, "ip"))
     assert seen["section"].max_iterations == 7 and seen["section"].dc_relative_error == 0.04
     assert seen["volume"].max_iterations == 9 and seen["volume"].dc_relative_error == 0.04
     assert seen["volume"].cell_fraction == 0.4
@@ -132,7 +132,7 @@ def test_an_ip_run_refines_the_declared_section_settings(project, monkeypatch, k
         register,
     )
     with pytest.raises(Captured):
-        operation.run(RunContext(cfg, register, "ip", run_isolated=True, active_phase_id="11"))
+        operation.run(RunContext(cfg, register, "ip"))
     assert seen["section"].data_loss == "huber"
     assert seen["section"].max_iterations == 7 and seen["section"].dc_relative_error == 0.04
 
@@ -153,7 +153,7 @@ def test_ip_section_settings_given_twice_are_refused(project, monkeypatch):
         register,
     )
     with pytest.raises(ValueError, match="once"):
-        operation.run(RunContext(cfg, register, "ip", run_isolated=True, active_phase_id="11"))
+        operation.run(RunContext(cfg, register, "ip"))
 
 
 @pytest.mark.parametrize(

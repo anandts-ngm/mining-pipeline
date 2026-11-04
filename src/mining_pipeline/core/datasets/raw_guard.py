@@ -1,8 +1,9 @@
-"""Raw-data read-only enforcement and integrity verification.
+"""Registered inputs resolved in the raw archive.
 
-Invariant #1: raw is read-only. Nothing in the pipeline may open a path inside the
-raw archive in a write mode, and at the start of every real run we re-verify that
-the raw files' SHA-256 checksums are unchanged from the archived register.
+A register row names a file, or a directory-backed dataset, under ``config.raw_root``. Rows are
+resolved by their archive-relative path when the register gives one, else by name; candidates
+with different bytes are refused rather than chosen between. Operations bind the licence boundary
+and the ground terrain the register declares through these functions.
 """
 
 from __future__ import annotations
@@ -10,8 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Collection, Iterable, Iterator, Mapping
-from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mining_pipeline.core.datasets import paths
@@ -23,31 +23,10 @@ if TYPE_CHECKING:
 _CHUNK = 1024 * 1024  # 1 MiB
 _DUPLICATE_FOLDER = re.compile(r" \(\d+\)$")
 _DIRECTORY_DATASET_SUFFIXES = frozenset({".gdb"})
-_DOCUMENT_SUFFIXES = frozenset({".pdf", ".doc", ".docx", ".rtf", ".odt", ".md", ".rst"})
-_TEXT_DOCUMENT_NAMES = (
-    "readme",
-    "read_me",
-    "read-me",
-    "field-note",
-    "field_note",
-    "field note",
-    "source-note",
-    "source_note",
-    "explanation",
-    "license",
-    "licence",
-    "terms",
-    "metadata",
-    "instructions",
-)
-
-
-class RawReadOnlyError(RuntimeError):
-    """Raised on any attempt to open/modify a raw archive path for writing."""
 
 
 class RawIntegrityError(RuntimeError):
-    """Raised when a raw file's checksum no longer matches the recorded value."""
+    """Raised when a registered input cannot be resolved to one unambiguous dataset."""
 
 
 class RegisteredBoundaryError(ValueError):
@@ -60,15 +39,6 @@ def _is_within(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
-
-
-def assert_not_raw_write(path: Path, raw_root: Path) -> None:
-    """Refuse to designate a write target inside the raw archive."""
-    if _is_within(path, raw_root):
-        raise RawReadOnlyError(
-            f"Refusing to write inside the raw archive: {path}\n"
-            f"Raw data is read-only; write working copies under the output root instead."
-        )
 
 
 def is_registered_dataset(path: Path) -> bool:
@@ -116,16 +86,6 @@ def compute_dataset_sha256(path: Path) -> str:
             for chunk in iter(lambda: stream.read(_CHUNK), b""):
                 digest.update(chunk)
     return digest.hexdigest()
-
-
-@dataclass(frozen=True)
-class ChecksumRecord:
-    """One row of the SHA-256 checksum register."""
-
-    filename: str
-    relative_path: str
-    sha256: str
-    size_bytes: int
 
 
 def iter_files(root: Path) -> Iterator[Path]:
@@ -317,134 +277,3 @@ def resolve_registered_input(
         return duplicate_markers, len(relative.parts), relative.as_posix().casefold()
 
     return min(matches, key=canonical_key)
-
-
-def source_bundle_files(source: Path) -> tuple[Path, ...]:
-    """Expand a registered dataset through its existing native transport rules."""
-    from mining_pipeline.core.spatial.sidecars import bundle_members
-
-    source = Path(source)
-    if source.is_dir():
-        return tuple(iter_dataset_files(source))
-    companions = ()
-    if Path(str(source) + ".terrain-source.json").is_file():
-        from mining_pipeline.core.terrain.global_dem import source_files
-
-        companions = source_files(source)[1:]
-    return bundle_members(source, companions=companions)
-
-
-def archive_input_files(
-    raw_root: Path,
-    records: Collection[InputRecord],
-    *,
-    index: Mapping[str, Path] | None = None,
-) -> tuple[Path, ...]:
-    """Select registered native bundles and supplementary source documents for Phase 00.
-
-    An archive can also contain large processed exports. Their presence does not make them
-    registered observations; configured consuming methods bind those sources independently.
-    The archive copy, integrity register and execution snapshot must select the same files.
-    """
-    raw_root = Path(raw_root)
-    resolved = registered_input_index(raw_root, records) if index is None else index
-    selected: set[Path] = set()
-    for record in records:
-        source = resolved.get(record.filename)
-        if source is not None:
-            selected.update(source_bundle_files(source))
-    for path in iter_files(raw_root):
-        suffix = path.suffix.casefold()
-        if suffix in _DOCUMENT_SUFFIXES or (
-            suffix == ".txt"
-            and any(token in path.stem.casefold() for token in _TEXT_DOCUMENT_NAMES)
-        ):
-            selected.add(path)
-    return tuple(sorted(selected, key=lambda path: path.relative_to(raw_root).as_posix()))
-
-
-def build_checksum_records(
-    raw_root: Path, *, files: Iterable[Path] | None = None
-) -> list[ChecksumRecord]:
-    """Compute checksums for the selected sources, or the complete tree when unspecified."""
-    raw_root = Path(raw_root)
-    records: list[ChecksumRecord] = []
-    selected = iter_files(raw_root) if files is None else sorted(set(files))
-    for p in selected:
-        if not paths.accessible_path(p).is_file():
-            continue
-        records.append(
-            ChecksumRecord(
-                filename=p.name,
-                relative_path=p.relative_to(raw_root).as_posix(),
-                sha256=sha256_file(p),
-                size_bytes=paths.accessible_path(p).stat().st_size,
-            )
-        )
-    return records
-
-
-@dataclass(frozen=True)
-class IntegrityResult:
-    """Outcome of verifying raw files against a previously-recorded checksum set."""
-
-    ok: bool
-    mismatched: list[str]
-    missing: list[str]
-    new: list[str]
-
-    def summary(self) -> str:
-        if self.ok:
-            return "raw integrity OK"
-        bits = []
-        if self.mismatched:
-            bits.append(f"{len(self.mismatched)} changed")
-        if self.missing:
-            bits.append(f"{len(self.missing)} missing")
-        if self.new:
-            bits.append(f"{len(self.new)} new/unregistered")
-        return "raw integrity FAILED: " + ", ".join(bits)
-
-
-def verify_against(
-    raw_root: Path, expected: dict[str, str], *, files: Iterable[Path] | None = None
-) -> IntegrityResult:
-    """Compare current raw checksums against ``expected`` (relative_path -> sha256).
-
-    ``new`` files (present now but not in ``expected``) are reported but do not by
-    themselves fail integrity - only changed or missing recorded files do.
-    """
-    current = {r.relative_path: r.sha256 for r in build_checksum_records(raw_root, files=files)}
-    mismatched = sorted(k for k, v in expected.items() if k in current and current[k] != v)
-    missing = sorted(k for k in expected if k not in current)
-    new = sorted(k for k in current if k not in expected)
-    ok = not mismatched and not missing
-    return IntegrityResult(ok=ok, mismatched=mismatched, missing=missing, new=new)
-
-
-def verify_registered_checksums(raw_root: Path, expected: Mapping[str, str]) -> IntegrityResult:
-    """Re-hash exactly the files a checksum register names and compare them with it.
-
-    Phase 00 registers only the source bundles and documents it archives, so the comparison
-    covers that closure; unrelated exports elsewhere in the archive are neither hashed nor able
-    to fail the check.
-    """
-
-    root = Path(raw_root)
-    files: list[Path] = []
-    for relative in expected:
-        candidate = root.joinpath(*PurePosixPath(relative).parts)
-        if PurePosixPath(relative).is_absolute() or not _is_within(candidate, root):
-            raise RawIntegrityError(f"checksum register path escapes the raw archive: {relative}")
-        files.append(candidate)
-    return verify_against(root, dict(expected), files=files)
-
-
-def archived_source_checksums(raw_root: Path, records: Collection[InputRecord]) -> dict[str, str]:
-    """``{relative_path: sha256}`` for the closure Phase 00 would archive from ``raw_root`` now."""
-
-    root = Path(raw_root)
-    return {
-        record.relative_path: record.sha256
-        for record in build_checksum_records(root, files=archive_input_files(root, records))
-    }

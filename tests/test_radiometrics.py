@@ -14,8 +14,8 @@ from shapely.geometry import box
 from mining_pipeline.config import PathsConfig
 from mining_pipeline.core.qaqc import Decision
 from mining_pipeline.core.radiometrics import fsa_operator, medusa_readers, normalization
+from mining_pipeline.engine.run_context import RunContext
 from mining_pipeline.engine.workflows.operations import resolve_operation
-from mining_pipeline.phases.base import RunContext
 from tests.helpers.radiometrics import (
     CHANNELS,
     ENCRYPTED_CALIBRATION,
@@ -215,9 +215,7 @@ def test_radiometrics_operation_ingests_a_campaign(project):
     )
     operation = resolve_operation("radiometrics.process", spec)
     operation.bind_context(cfg, register)
-    ctx = RunContext(
-        cfg, register, run_id="radiometrics-test", run_isolated=True, active_phase_id="11"
-    )
+    ctx = RunContext(cfg, register, run_id="radiometrics-test")
 
     result = operation.run(ctx)
 

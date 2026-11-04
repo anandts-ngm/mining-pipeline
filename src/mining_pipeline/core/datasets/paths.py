@@ -1,35 +1,10 @@
-"""Phase folder names and Windows-safe path helpers.
-
-The phase folder names are *load-bearing* - later handoffs in the methodology
-reference them verbatim, so they are reproduced exactly. Subfolders are created by the
-writer of each product, never pre-created empty.
-"""
+"""Windows-safe path helpers and the resolution of paths a specification names."""
 
 from __future__ import annotations
 
 import os
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-
-# Ordered phase id -> top-level folder name (exactly per the methodology).
-PHASE_DIRS: dict[str, str] = {
-    "00": "00_Raw_Files_Archive",
-    "02": "02_Phase_2_Remote_Sensing_Preprocessing",
-    "05": "05_Phase_5_DJI_Matrice_400_Drone_LiDAR_Photogrammetry_Survey",
-    "06": "06_Phase_6_Recon_Mapping_and_Portable_XRF_Field_Screening",
-    "07": "07_Phase_7_Rock_Chip_Channel_and_Verification_Sampling",
-    "09": "09_Phase_9_Systematic_Soil_Grid_and_Laboratory_QAQC",
-    "11": "11_Phase_11_Follow_Up_Trench_Geophysics_and_Scout_Drill_Planning",
-}
-
-
-def phase_dir(output_root: Path, phase_id: str) -> Path:
-    """Top-level folder for a phase under ``output_root``."""
-    try:
-        return Path(output_root) / PHASE_DIRS[phase_id]
-    except KeyError as exc:  # pragma: no cover - guarded by config
-        raise KeyError(f"Unknown phase id: {phase_id!r}") from exc
-
 
 #: Win32's extended-length opt-out, spelled out as its four characters so no quoting layer between
 #: here and the filesystem can quietly eat one of them - which is exactly how it first shipped
@@ -46,9 +21,9 @@ def windows_long_path(path: Path, *, resolve: bool = True) -> str:
     segments and no forward slashes. By default the path is resolved first; ``resolve=False``
     normalizes its absolute spelling without following links, for link inspection.
 
-    This is not hypothetical depth: mirroring one exploration area's raw sub-paths under the
-    Phase 00 archive produced a 265-character target, and the copy failed with a bare
-    "the system cannot find the path specified" that names no length at all.
+    This is not hypothetical depth: mirroring one exploration area's raw sub-paths under a run
+    folder once produced a 265-character target, and the copy failed with a bare "the system
+    cannot find the path specified" that names no length at all.
     """
 
     resolved = Path(path).resolve() if resolve else Path(os.path.abspath(path))
@@ -103,27 +78,6 @@ def iter_file_paths(root: Path) -> Iterator[Path]:
     for item in iter_tree_paths(root):
         if accessible_path(item).is_file():
             yield item
-
-
-def make_long_dirs(path: Path) -> None:
-    r"""``mkdir -p`` that survives a directory path past Windows' 260-character limit.
-
-    ``os.makedirs`` cannot be handed an extended-length path: it recurses on ``os.path.split``
-    and eventually tries to create the ``\?`` prefix itself, which is not a directory. Creating
-    one level at a time from the anchor keeps every individual call under the prefix instead.
-    """
-
-    resolved = Path(path).resolve()
-    if os.name != "nt":
-        resolved.mkdir(parents=True, exist_ok=True)
-        return
-    current = Path(resolved.anchor)
-    for part in resolved.relative_to(resolved.anchor).parts:
-        current = current / part
-        try:
-            os.mkdir(windows_long_path(current))
-        except FileExistsError:
-            continue
 
 
 def as_roots(source) -> tuple[Path, ...]:

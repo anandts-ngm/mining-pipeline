@@ -15,7 +15,7 @@ from mining_pipeline.core.datasets.run_artifacts import (
     has_symlink_component,
     require_regular_file_under,
 )
-from mining_pipeline.engine.phase_registry import PHASE_ORDER, PHASE_SPECS
+from mining_pipeline.engine.phase_registry import PHASE_SPECS
 from mining_pipeline.engine.publication.deliverables import verify_delivery
 from mining_pipeline.engine.storage.run_manifest import load_run_manifest
 from mining_pipeline.engine.storage.run_storage import RunLayout
@@ -42,21 +42,12 @@ def _abort(exc: Exception) -> Never:
 
 @app.command("list")
 def list_workflows() -> None:
-    """List numbered phases and the scientific operations registered under them."""
+    """List the phase ids that name run folders and the scientific operations under them."""
     from mining_pipeline.engine.phase_registry import scientific_operations
 
     _echo(
         {
-            "phases": [
-                {
-                    "id": item.id,
-                    "name": item.name,
-                    "implementation": item.implementation.value,
-                    "required_predecessors": sorted(item.required_predecessors),
-                    "external_sources": item.external_sources,
-                }
-                for item in PHASE_SPECS
-            ],
+            "phases": [{"id": item.id, "name": item.name} for item in PHASE_SPECS],
             "workflows": [
                 {
                     "id": item.id,
@@ -73,16 +64,13 @@ def list_workflows() -> None:
 
 @app.command("validate")
 def validate(config: Path = _CONFIG) -> None:
-    """Resolve configured inputs and report missing data without fabricating products.
+    """Resolve the registered raw inputs and report missing data without fabricating products.
 
     An input the raw manifest records as absent from the canonical archive is an acknowledged
     gap: it is reported but does not fail validation. Any other missing registered input does.
     """
     from mining_pipeline.core.datasets.ingest import acknowledged_absent, coverage, load_manifest
     from mining_pipeline.core.datasets.raw_guard import registered_input_index
-    from mining_pipeline.engine.input_discovery import phase_input_candidates
-    from mining_pipeline.engine.input_snapshot import InputStatus
-    from mining_pipeline.engine.phase_registry import build_registry
 
     try:
         cfg, register = load_project(config)
@@ -108,24 +96,6 @@ def validate(config: Path = _CONFIG) -> None:
                 ],
             }
         unexpected = [name for name in missing if name not in documented]
-        gaps = []
-        for phase in build_registry():
-            try:
-                candidates = phase_input_candidates(
-                    cfg, register, phase, raw_index=index, dry_run=False
-                )
-                gaps.extend(
-                    {
-                        "phase_id": phase.id,
-                        "path": item.configured_path,
-                        "status": item.status.value,
-                        "reason": item.reason,
-                    }
-                    for item in candidates
-                    if item.status in {InputStatus.MISSING, InputStatus.FAILED}
-                )
-            except Exception as exc:
-                gaps.append({"phase_id": phase.id, "status": "failed", "reason": str(exc)})
         _echo(
             {
                 "project": cfg.project.name,
@@ -135,66 +105,36 @@ def validate(config: Path = _CONFIG) -> None:
                 "missing_registered_inputs": unexpected,
                 "acknowledged_absent_inputs": [name for name in missing if name in documented],
                 "manifest_coverage": manifest_coverage,
-                "configured_gaps": gaps,
             }
         )
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
-    if unexpected or any(item["status"] == "failed" for item in gaps):
+    if unexpected:
         raise typer.Exit(1)
-
-
-def _input_runs(values: list[str] | None) -> dict[str, str]:
-    selectors: dict[str, str] = {}
-    for value in values or ():
-        phase, separator, run_id = value.partition("=")
-        phase = phase.zfill(2)
-        if not separator or phase not in PHASE_ORDER or not run_id or phase in selectors:
-            raise ValueError("--input-run must be a unique PHASE=RUN_ID binding")
-        selectors[phase] = run_id
-    return selectors
 
 
 @app.command("run")
 def run(
     config: Path = _CONFIG,
-    from_: str | None = typer.Option(None, "--from"),
-    to: str | None = typer.Option(None, "--to"),
-    only: str | None = typer.Option(None, "--only", help="Comma-separated numbered phases."),
-    workflow: str | None = typer.Option(None, "--workflow", help="Registered domain.operation."),
-    spec: Path | None = typer.Option(None, "--spec", exists=True, dir_okay=False),
+    workflow: str = typer.Option(..., "--workflow", help="Registered domain.operation."),
+    spec: Path = typer.Option(..., "--spec", exists=True, dir_okay=False),
     run_id: str | None = typer.Option(None, "--run-id"),
     resume: bool = typer.Option(False, "--resume"),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Plan and inventory inputs; create no scientific products."
     ),
-    input_run: list[str] | None = typer.Option(
-        None, "--input-run", help="Exact predecessor PHASE=RUN_ID; repeat as needed."
-    ),
-    authorization: list[Path] | None = typer.Option(
-        None,
-        "--authorization",
-        exists=True,
-        dir_okay=False,
-        help="Immutable scoped execution-authorization JSON record; repeat as needed.",
-    ),
 ) -> None:
-    """Execute a phase selection or one scientific operation using the same sealed lifecycle."""
+    """Execute one registered scientific operation through the sealed run lifecycle."""
     try:
         cfg, register = load_project(config)
         manifest = run_pipeline(
             cfg,
             register,
-            from_=from_,
-            to=to,
-            only=only.split(",") if only is not None else None,
             workflow=workflow,
             spec=spec,
             run_id=run_id,
             resume=resume,
             dry_run=dry_run,
-            input_phase_runs=_input_runs(input_run),
-            authorization_paths=authorization,
         )
         _echo(
             {

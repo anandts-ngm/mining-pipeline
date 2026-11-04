@@ -10,7 +10,7 @@ from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.scientific_contract import ScientificPrerequisiteError
 from mining_pipeline.core.methodology import load_terrain_profiles
 from mining_pipeline.core.spatial.raster_writers import read_elevation
-from mining_pipeline.core.spatial.sidecars import copy_bundle, find_sidecars
+from mining_pipeline.core.spatial.sidecars import find_sidecars
 from mining_pipeline.core.terrain import global_dem, stack
 from tests.helpers.rasters import write_raster
 
@@ -129,8 +129,6 @@ def test_terrain_declarations_travel_with_source_and_canonical_rasters(tmp_path)
     global_dem.bind_terrain_product(source, output, profile=profile)
     assert global_dem.source_metadata_path(source) in find_sidecars(source)
     assert global_dem.contract_path(output) in find_sidecars(output)
-    bundle = copy_bundle(source, tmp_path / "snapshot")
-    assert any(path.name.endswith("terrain-source.json") for path in bundle.sidecars)
 
 
 def test_known_geoid_alias_and_stored_tenths_of_metres_are_decoded_once(tmp_path):
@@ -166,51 +164,6 @@ def test_terrain_reader_rechecks_scientific_declaration_against_payload(tmp_path
     sidecar.write_text(json.dumps(document), encoding="utf8")
     with pytest.raises(ScientificPrerequisiteError):
         global_dem.read_terrain_contract(output)
-
-
-def test_phase00_transports_declared_terrain_dependencies_even_when_processing_is_blocked(project):
-    from mining_pipeline.config import InputRecord
-    from mining_pipeline.phases.base import RunContext
-    from mining_pipeline.phases.phase00_archive import Phase00Archive
-
-    config, _, _ = project
-    directory = config.raw_root / "terrain"
-    directory.mkdir(parents=True)
-    source, output, profile, metadata = _source(directory)
-    output.unlink()
-    ancillary = directory / "provider_mask.bin"
-    ancillary.write_bytes(b"immutable provider validity flag bytes")
-    metadata.update(
-        calibration_status="conflict",
-        related_assets=[
-            {"path": ancillary.name, "role": "quality", "sha256": sha256_file(ancillary)}
-        ],
-    )
-    global_dem.source_metadata_path(source).write_text(json.dumps(metadata), encoding="utf8")
-    record = InputRecord(
-        no=92,
-        evidence_group="terrain",
-        filename=source.name,
-        relative_path=source.relative_to(config.raw_root).as_posix(),
-        file_type="raster",
-        primary_phase="02",
-        processing_role="dem-elevation",
-        processing_profile_id=profile.profile_id,
-    )
-    context = RunContext(config=config, register=[record], run_id="terrain-archive-fixture")
-    Phase00Archive().run(context)
-    archived = context.phase00_input_path(record)
-    assert sha256_file(archived) == sha256_file(source)
-    assert (archived.parent / ancillary.name).read_bytes() == ancillary.read_bytes()
-    assert (
-        global_dem.source_metadata_path(archived).read_bytes()
-        == global_dem.source_metadata_path(source).read_bytes()
-    )
-    with (
-        rasterio.open(archived) as raster,
-        pytest.raises(ScientificPrerequisiteError, match="calibration conflict"),
-    ):
-        global_dem.validate_terrain_source(raster)
 
 
 def test_terrain_bundle_cannot_escape_or_accept_modified_related_assets(tmp_path):

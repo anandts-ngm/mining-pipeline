@@ -1,11 +1,11 @@
 """Structural rules that hold only while a test holds them.
 
 The repo's working pattern is three layers: ``core/`` transforms data and knows nothing about
-runs, ``products/`` renders deliverables and knows nothing about runs either, and ``phases/``
-orchestrate. Each rule here exists because its violation already happened once and cost a day:
-phases grew their own copies of document rendering, god-modules accumulated until a 2,000-line
-phase hid a never-emitted notes list, and the same raster anti-pattern was written three times
-because no shared home existed for it.
+runs, ``products/`` renders deliverables and knows nothing about runs either, and ``engine/``
+runs operations through the sealed lifecycle. Each rule here exists because its violation already
+happened once and cost a day: the retired phases grew their own copies of document rendering,
+god-modules accumulated until a 2,000-line phase hid a never-emitted notes list, and the same
+raster anti-pattern was written three times because no shared home existed for it.
 
 Two of these are ratchets. A ratchet pins today's offenders and permits only shrinkage, because
 demanding an immediate fix of five modules blocks the rule from ever landing, while permitting
@@ -47,9 +47,9 @@ def _imports(path: Path) -> set[str]:
 def test_products_render_data_and_know_nothing_about_runs() -> None:
     """A product writer takes plain data and a path.
 
-    The moment one reads a RunContext or reaches into a phase, content and rendering re-entangle
-    and the writer stops being reusable by the next phase - which is the whole reason the layer
-    exists.
+    The moment one reads a RunContext or reaches into the runner, content and rendering
+    re-entangle and the writer stops being reusable by the next operation - which is the whole
+    reason the layer exists.
     """
 
     for path in sorted((SRC / "products").rglob("*.py")):
@@ -57,9 +57,7 @@ def test_products_render_data_and_know_nothing_about_runs() -> None:
         offenders = {
             name
             for name in imported
-            if name.startswith(
-                ("mining_pipeline.phases", "mining_pipeline.pipeline", "mining_pipeline.engine")
-            )
+            if name.startswith(("mining_pipeline.pipeline", "mining_pipeline.engine"))
         }
         assert not offenders, f"{path.name} imports the orchestration layer: {sorted(offenders)}"
         # Names in code, not words in prose: the docstring explaining the rule may say
@@ -92,52 +90,21 @@ def test_raw_acquisition_readers_do_not_import_normalization_or_workflows():
 
 
 def test_domain_processing_does_not_depend_on_runs_or_rendering():
-    """``RunContext`` lives in ``phases``, so this also keeps core free of run orchestration."""
+    """``RunContext`` lives in ``engine``, so this also keeps core free of run orchestration."""
 
     for path in (SRC / "core").rglob("*.py"):
         forbidden = {
             name
             for name in _imports(path)
             if name.startswith(
-                ("mining_pipeline.engine", "mining_pipeline.products", "mining_pipeline.phases")
+                ("mining_pipeline.engine", "mining_pipeline.products", "mining_pipeline.pipeline")
             )
         }
         assert not forbidden, f"{path}: scientific processing imports delivery: {forbidden}"
 
 
-def test_no_phase_imports_another_phase() -> None:
-    """Phases are siblings, not a chain: anything two phases need belongs in core."""
-
-    offenders = {
-        path.name: reached
-        for path in sorted((SRC / "phases").glob("phase*.py"))
-        if (
-            reached := sorted(
-                name
-                for name in _imports(path)
-                if name.startswith("mining_pipeline.phases.phase")
-                and not name.startswith(f"mining_pipeline.phases.{path.stem}")
-            )
-        )
-    }
-    assert offenders == {}, f"a phase must not import another phase: {offenders}"
-
-
-def test_phase_modules_stop_growing() -> None:
-    """A phase module is orchestration - resolve inputs, call core, call products, declare outputs.
-
-    The budget is what a phase should cost once core/ and products/ carry the weight.
-    """
-
-    sizes = {
-        path.name: len(path.read_text(encoding="utf-8").splitlines())
-        for path in sorted((SRC / "phases").glob("phase*.py"))
-    }
-    _hold_budgets(sizes, {}, default=800, margin=100, kind="phase module")
-
-
-#: Modules outside ``phases/`` over the 1,500-line default, pinned near their size when the
-#: ratchet landed on 30 October 2026. They may only shrink: split one, then lower or remove its
+#: Modules over the 1,500-line default, pinned near their size when the ratchet landed on
+#: 30 October 2026. They may only shrink: split one, then lower or remove its
 #: entry here.
 LARGE_MODULES = {
     "core/drilling/package_scene.py": 1750,
@@ -161,7 +128,6 @@ LONG_FUNCTIONS = {
     "core/remote_sensing/aster_spectral.py::process_scene": 700,
     "core/remote_sensing/thermal.py::process_scene": 400,
     "engine/workflows/radiometrics.py::process_campaign": 325,
-    "pipeline.py::run_pipeline": 525,
     "products/ip.py::_write_delivery": 325,
     "products/qgis_project.py::write_layered_qgz": 400,
     "products/satellite.py::write_project": 325,
@@ -216,15 +182,15 @@ def _hold_budgets(
 
 
 def test_modules_stop_growing() -> None:
-    """The phase budget's rule for every other module: past 1,500 lines a module stops growing.
+    """Past 1,500 lines a module stops growing.
 
-    The giants moved out of the phases into workflows and products, where no budget held them.
+    The giants moved out of the retired phases into workflows and products, where at first no
+    budget held them.
     """
 
     sizes = {
         name: len(path.read_text(encoding="utf-8").splitlines())
         for name, path in _modules().items()
-        if not name.startswith("phases/")
     }
     _hold_budgets(sizes, LARGE_MODULES, default=1500, margin=100, kind="module")
 

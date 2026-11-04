@@ -7,7 +7,7 @@ Per ADR 0001 the canonical raw set is pinned by Drive file ID in the area's raw 
 - loads the manifest (``register filename -> ManifestEntry``),
 - resolves a register record by its exact archive-relative path when supplied, with strict
   basename fallback for legacy registers, and
-- exposes provenance (Drive file ID / theme / size / status) for the inventory.
+- compares the local archive with the manifest (presence and size), for ``validate``.
 
 Remote fetch for ``drive``/``gcs`` modes is an *injected* callable so no
 credentials live in the pipeline; ``local`` mode (the default) needs none.
@@ -76,9 +76,9 @@ def load_manifest(path: Path | str) -> dict[str, ManifestEntry]:
 def acknowledged_absent(manifest: dict[str, ManifestEntry]) -> set[str]:
     """Filenames the manifest records as absent from the canonical archive.
 
-    These are *documented* gaps (e.g. the KOMPSAT EULA): a real run records them
-    in the data-gap register rather than hard-failing, whereas an input that is
-    unexpectedly missing (or not in the manifest at all) still stops the run.
+    These are *documented* gaps (e.g. the KOMPSAT EULA): ``validate`` reports them without
+    failing, whereas an input that is unexpectedly missing (or not in the manifest at all) fails
+    validation.
     """
     return {fn for fn, e in manifest.items() if e.status and not e.present_in_archive}
 
@@ -132,16 +132,6 @@ class RawSource:
 
     def entry(self, record: InputRecord) -> ManifestEntry | None:
         return self.manifest.get(record.filename)
-
-    def provenance(self, record: InputRecord) -> dict[str, object]:
-        """Inventory provenance columns for ``record``."""
-        entry = self.entry(record)
-        return {
-            "drive_file_id": entry.drive_file_id if entry else "",
-            "drive_theme_folder": entry.theme_folder if entry else "",
-            "manifest_size_bytes": entry.size_bytes if entry else "",
-            "manifest_status": entry.status if entry else "not-in-manifest",
-        }
 
     # ---- resolution ------------------------------------------------------- #
 

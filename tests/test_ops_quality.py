@@ -9,8 +9,8 @@ import pytest
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.qaqc import Decision
+from mining_pipeline.engine.run_context import RunContext
 from mining_pipeline.engine.workflows.operations import resolve_operation
-from mining_pipeline.phases.base import RunContext
 from tests.helpers.terrain_operation import terrain_operation
 
 
@@ -49,7 +49,7 @@ def _calculation(cfg, register, work, previous, monkeypatch, execute):
 
 
 def _context(cfg, register, operation, run_id="quality"):
-    return RunContext(cfg, register, run_id, run_isolated=True, active_phase_id=operation.id)
+    return RunContext(cfg, register, run_id)
 
 
 def _decisions(report):

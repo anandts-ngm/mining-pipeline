@@ -1,18 +1,13 @@
-"""The public CLI reports raw coverage truthfully and passes scoped authorizations through."""
+"""The public CLI reports raw coverage truthfully and runs one registered operation."""
 
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
 
 from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
-from mining_pipeline.core.execution_policy import (
-    AuthorizationAction,
-    ExecutionAuthorization,
-    ExecutionMode,
-)
+from tests.helpers.runs import LITERAL_WORKFLOW, literal_operation
 
 runner = CliRunner()
 
@@ -64,29 +59,34 @@ def test_validate_reports_manifest_size_mismatches(raw_archive):
     assert first["manifest_size_bytes"] != first["local_size_bytes"]
 
 
-def test_run_loads_scoped_authorization_records(raw_archive):
-    config, _register, _raw = raw_archive
-    record = ExecutionAuthorization.create(
-        action=AuthorizationAction.RAW_IDENTITY_TRANSITION,
-        actor="data-custodian-test",
-        authorization_reference="TEST-CLI-001",
-        reason="Synthetic record that no archive change requires.",
-        subject="raw-archive",
-        old_identity_sha256="1" * 64,
-        new_identity_sha256="2" * 64,
-        recorded_at=datetime.now(UTC) - timedelta(seconds=5),
-        scope_phase_ids=("00",),
-        validity="until-superseded",
-        resulting_permitted_mode=ExecutionMode.AUTOMATED,
-    )
-    path = config.base_dir / "authorization.json"
-    path.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8")
+def test_run_executes_one_registered_operation(project, monkeypatch):
+    config, _register, work = project
+    spec = literal_operation(monkeypatch, work)
 
     result = runner.invoke(
         app,
-        ["run", "--config", _config_path(config), "--only", "00", "--authorization", str(path)],
+        [
+            "run",
+            "--config",
+            _config_path(config),
+            "--workflow",
+            LITERAL_WORKFLOW,
+            "--spec",
+            str(spec),
+        ],
     )
 
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["selected_phases"] == ["02"]
+    assert report["workflow"]["id"] == LITERAL_WORKFLOW
+    assert [phase["execution"] for phase in report["phases"]] == ["complete"]
+
+
+def test_run_requires_an_operation_and_its_invocation(project):
+    config, _register, _work = project
+
+    result = runner.invoke(app, ["run", "--config", _config_path(config)])
+
     assert result.exit_code == 2
-    assert "not applicable" in result.output
-    assert record.authorization_id in result.output
+    assert "Missing option" in result.output

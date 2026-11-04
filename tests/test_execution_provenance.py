@@ -4,6 +4,7 @@ import pytest
 
 from mining_pipeline.core.datasets import environment_identity
 from mining_pipeline.pipeline import ResumeError, run_pipeline
+from tests.helpers.runs import LITERAL_WORKFLOW, literal_operation
 
 
 @pytest.mark.parametrize("package", ["scipy", "pandas", "simpeg", "harmonica", "gempy"])
@@ -21,8 +22,9 @@ def test_numerical_dependency_change_changes_execution_identity(monkeypatch, pac
 
 
 def test_resume_rejects_numerical_library_version_drift(project, monkeypatch):
-    config, register, _tmp = project
-    run = run_pipeline(config, register, only=["00"], dry_run=True)
+    config, register, work = project
+    spec = literal_operation(monkeypatch, work)
+    run = run_pipeline(config, register, workflow=LITERAL_WORKFLOW, spec=spec, dry_run=True)
     original = environment_identity.version
     monkeypatch.setattr(
         environment_identity,
@@ -30,4 +32,12 @@ def test_resume_rejects_numerical_library_version_drift(project, monkeypatch):
         lambda name: "changed-scipy" if name == "scipy" else original(name),
     )
     with pytest.raises(ResumeError, match="resume identity differs"):
-        run_pipeline(config, register, only=["00"], dry_run=True, run_id=run.run_id, resume=True)
+        run_pipeline(
+            config,
+            register,
+            workflow=LITERAL_WORKFLOW,
+            spec=spec,
+            dry_run=True,
+            run_id=run.run_id,
+            resume=True,
+        )

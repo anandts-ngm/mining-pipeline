@@ -1,4 +1,4 @@
-"""Adapt scientific operations to the existing sealed phase execution lifecycle."""
+"""Run one registered scientific operation through the sealed run lifecycle."""
 
 from __future__ import annotations
 
@@ -13,12 +13,12 @@ from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
 from mining_pipeline.engine.phase_registry import ScientificOperation, operation_spec
+from mining_pipeline.engine.run_context import PhaseResult, RunContext
 from mining_pipeline.engine.workflows.operation_support import (
     declared_paths,
     input_paths,
     resolve_path,
 )
-from mining_pipeline.phases.base import Phase, PhaseResult, RunContext
 from mining_pipeline.strict_json import JSON_UNSUPPORTED, dump_json, json_facts, load_json
 
 
@@ -217,13 +217,10 @@ def _domain_qualifications(value, key: str = "") -> list[str]:
     return []
 
 
-class OperationPhase(Phase):
-    # Native dependencies come from input_candidates rather than numbered register ownership.
-    # The runner checks their snapshots for archive inputs before choosing an integrity baseline.
-    consumes_raw_archive = False
+class OperationPhase:
+    """One invocation of a registered operation, sealed under its owning phase id."""
+
     mode = "build"
-    required_predecessors = frozenset()
-    optional_predecessors = frozenset()
 
     def __init__(self, operation: ScientificOperation, spec_path: Path, invocation: Invocation):
         self.operation = operation

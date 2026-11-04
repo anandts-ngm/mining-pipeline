@@ -7,7 +7,6 @@ date / decision, and ends at a decision gate. The log is written as .xlsx and it
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
 from enum import StrEnum
 from pathlib import Path
 
@@ -118,15 +117,3 @@ class QAQCReport:
             ws.column_dimensions[chr(64 + idx)].width = w
         wb.save(path)
         return path
-
-
-# Standard acceptance wording from the methodology.
-RECORDED_ACCEPTANCE = "Recorded in phase QA/QC log; reviewer/date/decision required."
-
-
-def new_report(phase_id: str, phase_name: str, *, created_on: str | None = None) -> QAQCReport:
-    return QAQCReport(
-        phase_id=phase_id,
-        phase_name=phase_name,
-        created_on=created_on or date.today().isoformat(),
-    )

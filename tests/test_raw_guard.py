@@ -1,4 +1,4 @@
-"""Tests for raw read-only enforcement and integrity verification."""
+"""Registered raw inputs resolve to one unambiguous dataset; run artifacts stay link-free."""
 
 from __future__ import annotations
 
@@ -8,18 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from mining_pipeline.core.datasets import paths, raw_guard, run_artifacts
-from mining_pipeline.core.datasets.raw_guard import RawReadOnlyError
-
-
-def test_assert_not_raw_write(tmp_path):
-    raw_root = tmp_path / "raw"
-    raw_root.mkdir()
-    # inside raw -> refused
-    with pytest.raises(RawReadOnlyError):
-        raw_guard.assert_not_raw_write(raw_root / "a" / "b.tif", raw_root)
-    # outside raw -> allowed (no exception)
-    raw_guard.assert_not_raw_write(tmp_path / "outputs" / "b.tif", raw_root)
+from mining_pipeline.core.datasets import raw_guard, run_artifacts
 
 
 def test_sha256_file_stable(tmp_path):
@@ -53,100 +42,6 @@ def test_artifact_checks_preserve_links_until_they_are_inspected(tmp_path, kind)
         run_artifacts.require_regular_file_under(root, candidate, description="test artifact")
     assert (target / "data.txt").read_bytes() == b"source bytes"
     assert not run_artifacts.has_symlink_component(target / "data.txt")
-
-
-def test_build_and_verify_checksums(tmp_path):
-    raw_root = tmp_path / "raw"
-    (raw_root / "g").mkdir(parents=True)
-    a = raw_root / "g" / "a.txt"
-    b = raw_root / "g" / "b.txt"
-    a.write_text("alpha")
-    b.write_text("beta")
-
-    records = raw_guard.build_checksum_records(raw_root)
-    assert {r.filename for r in records} == {"a.txt", "b.txt"}
-    expected = {r.relative_path: r.sha256 for r in records}
-
-    # unchanged -> ok
-    assert raw_guard.verify_against(raw_root, expected).ok
-
-    # modify a file -> mismatch detected, integrity fails
-    a.write_text("ALPHA-CHANGED")
-    result = raw_guard.verify_against(raw_root, expected)
-    assert not result.ok
-    assert "g/a.txt" in result.mismatched
-
-    # remove a file -> missing detected
-    b.unlink()
-    result2 = raw_guard.verify_against(raw_root, expected)
-    assert "g/b.txt" in result2.missing
-
-
-def test_checksum_inventory_includes_extended_length_paths(tmp_path):
-    raw_root = tmp_path / "raw"
-    deep = raw_root
-    while len(str(deep / "source.bin")) <= 280:
-        deep /= "received_package_with_a_long_descriptive_folder_name"
-    paths.make_long_dirs(deep)
-    source = deep / "source.bin"
-    with paths.accessible_path(source).open("wb") as stream:
-        stream.write(b"complete archive member")
-    assert paths.accessible_path(source, resolve=False).read_bytes() == b"complete archive member"
-
-    records = raw_guard.build_checksum_records(raw_root)
-
-    assert [record.relative_path for record in records] == [source.relative_to(raw_root).as_posix()]
-    assert records[0].size_bytes == len(b"complete archive member")
-
-
-def test_selected_source_integrity_does_not_hash_unprocessed_exports(tmp_path):
-    source = tmp_path / "registered.tif"
-    export = tmp_path / "unregistered_export.tif"
-    source.write_bytes(b"registered source")
-    export.write_bytes(b"derived export")
-    checksums = raw_guard.build_checksum_records(tmp_path, files=(source,))
-    expected = {record.relative_path: record.sha256 for record in checksums}
-    assert set(expected) == {source.name}
-    export.write_bytes(b"changed unregistered export")
-    assert raw_guard.verify_against(tmp_path, expected, files=(source,)).ok
-    source.unlink()
-    missing = raw_guard.verify_against(tmp_path, expected, files=(source,))
-    assert not missing.ok
-    assert missing.missing == [source.name]
-
-
-def test_archive_source_closure_keeps_registered_directory_and_raster_sidecars(tmp_path):
-    from mining_pipeline.config import InputRecord
-
-    raster = tmp_path / "surface.tif"
-    world_file = tmp_path / "surface.tfw"
-    geodatabase = tmp_path / "source.gdb"
-    geodatabase.mkdir()
-    table = geodatabase / "a00000001.gdbtable"
-    readme = tmp_path / "README.txt"
-    export = tmp_path / "unregistered_surface.tif"
-    for path in (raster, world_file, table, readme, export):
-        path.write_bytes(path.name.encode())
-    records = [
-        InputRecord(
-            no=number,
-            evidence_group="sources",
-            filename=source.name,
-            relative_path=source.name,
-            file_type=kind,
-            primary_phase="02",
-        )
-        for number, source, kind in (
-            (1, raster, "raster"),
-            (2, geodatabase, "file_geodatabase"),
-        )
-    ]
-    assert set(raw_guard.archive_input_files(tmp_path, records)) == {
-        raster,
-        world_file,
-        table,
-        readme,
-    }
 
 
 def test_registered_exact_path_resolves_amid_duplicate_basenames(tmp_path):
@@ -261,10 +156,9 @@ def test_fixtures_refuse_to_write_outside_their_temp_workdir(tmp_path):
     """The synthetic fixtures must never resolve a write root onto a real archive.
 
     On 2026-08-12 a pinned ``paths.raw_archive`` survived into the fixture's config copy, so the
-    ``raw_archive`` fixture wrote 79 placeholder files over the real Buduunkhad archive. Read-only
-    enforcement did not catch it: ``assert_not_raw_write`` guards the pipeline, and this write came
-    from the test suite. The containment assertion is what closes that path, so it is worth a test
-    of its own.
+    ``raw_archive`` fixture wrote 79 placeholder files over the real Buduunkhad archive, and
+    nothing in the pipeline guards a write that comes from the test suite. The containment
+    assertion is what closes that path, so it is worth a test of its own.
     """
 
     from tests import conftest
