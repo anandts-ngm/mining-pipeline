@@ -83,7 +83,7 @@ def test_declared_ip_settings_reach_sections_and_volume(project, monkeypatch):
     class Captured(Exception):
         pass
 
-    def process(roots, output, *, cfg, register, section_settings, volume_settings):
+    def process(roots, output, *, cfg, register, section_settings, volume_settings, deliveries=()):
         seen.update(section=section_settings, volume=volume_settings)
         raise Captured
 
@@ -116,7 +116,7 @@ def test_an_ip_run_refines_the_declared_section_settings(project, monkeypatch, k
     class Captured(Exception):
         pass
 
-    def process(roots, output, *, cfg, register, section_settings, volume_settings):
+    def process(roots, output, *, cfg, register, section_settings, volume_settings, deliveries=()):
         seen.update(section=section_settings)
         raise Captured
 

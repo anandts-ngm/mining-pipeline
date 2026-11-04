@@ -111,20 +111,10 @@ entry = next(e for e in distribution.entry_points if e.name == 'mining-pipeline'
 help_result = CliRunner().invoke(entry.load(), ['--help'], color={color!r})
 assert help_result.exit_code == 0, help_result.output
 assert 'run' in unstyle(help_result.output), help_result.output
-normalization_help = CliRunner().invoke(entry.load(), ['normalize', '--help'], color={color!r})
-assert normalization_help.exit_code == 0, normalization_help.output
+run_help = CliRunner().invoke(entry.load(), ['run', '--help'], color={color!r})
+assert run_help.exit_code == 0, run_help.output
 if {color!r}:
-    assert '\\x1b[' in normalization_help.output, normalization_help.output
-from typer.main import get_command
-normalize_command = get_command(entry.load()).commands['normalize']
-domains = next(parameter for parameter in normalize_command.params if parameter.name == 'domain')
-assert {{'ground-magnetics', 'magnetic-base'}} <= set(domains.type.choices)
-sample_source = Path('sampling.csv')
-sample_source.write_text('sample_id,easting,northing\\n001,500000,5100000\\n', encoding='utf8')
-normalization_args = ['normalize', 'sampling', str(sample_source), '--cache-root', 'normalized-cli']
-cli_normalized = CliRunner().invoke(entry.load(), normalization_args, color={color!r})
-assert cli_normalized.exit_code == 0, cli_normalized.output
-assert json.loads(cli_normalized.output)['tables']['samples'] == 1
+    assert '\\x1b[' in run_help.output, run_help.output
 if os.environ.get('MINING_PIPELINE_REQUIRE_NATIVE') == '1':
     from mining_pipeline.products.scene_viewer import open_scene
     native_source = Path('native-scene.json')

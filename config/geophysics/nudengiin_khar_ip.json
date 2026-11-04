@@ -6,8 +6,8 @@
       450.0,
       1100.0
     ],
-    "unit": "mV/V",
-    "basis": "The dumps state neither the window times nor the unit of Mx. Taking the 13 window values of each channel as 150 ms windows from 50 ms after turn-off (the 2 s off-time of the 0.125 Hz cycle every record uses), Mx is 0.121 times their time-weighted mean over 450-1100 ms in all 5,068 channel readings of the 17 dumps (RMS 0.10), and no other interval fits as well; 450-1100 ms is the Newmont M331 interval. The unit mV/V is Zonge's convention for GDP-32 Mx, not stated in the files."
+    "unit": "ms",
+    "basis": "Mx is Zonge's Newmont M331 chargeability in msec: 1.87 times the integral of V/Vp over 450-1100 ms after turn-off. The dumps state neither unit nor window times. Taking the 13 window values of each channel as 150 ms windows from 50 ms (the 2 s off-time of the 0.125 Hz cycle every record uses) in Zonge's window unit of 10 x mV/V, 1.87 times their integral over 450-1100 ms gives Mx in all 5,068 channel readings of the 17 dumps (median ratio 1.003, median difference 0.05 against Mx stored to 0.1; least-squares factor 1.864). Neither their mean in mV/V nor their unscaled integral in ms equals Mx: Mx is 1.22 times the one and 1.87 times the other. 450-1100 ms is the Newmont M331 interval, 1.87 is Zonge's factor from a 0.125 Hz 0.45-1.1 s measurement to M331 msec, and the 2025 contractor's weekly reports quote these data in msec (4-8 msec, 10 msec). m_mv_v is Mx over the 0.65 s interval, so it carries the 1.87 normalisation to the M331 waveform."
   },
   "lines": [
     {
