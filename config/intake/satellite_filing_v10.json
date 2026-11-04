@@ -1,0 +1,14 @@
+{
+  "format_version": "1.0.0",
+  "description": "Raw-archive folders of downloaded satellite products in the V10 '1. Geological Data Acquisition' layout, as Nergui Undur and Nudengiin Khar file them: NASA granules one folder each under 'Provider Products <filing date>/<collection>/', Sentinel-2 SAFE archives by acquisition year under 'Whole Area/Source Imagery'.",
+  "folders": {
+    "S2_L2A": "2. Remote Sensing/2.1 Satellite Imagery/2.1.2 Sentinel-2/01. Raw Data Collection/{year}/Whole Area/Source Imagery",
+    "AST_L1B": "2. Remote Sensing/2.1 Satellite Imagery/2.1.1 ASTER/01. Raw Data Collection/Provider Products {filed}/AST_L1B/{granule}",
+    "AST_05": "2. Remote Sensing/2.1 Satellite Imagery/2.1.1 ASTER/01. Raw Data Collection/Provider Products {filed}/AST_05/{granule}",
+    "AG100": "2. Remote Sensing/2.1 Satellite Imagery/2.1.1 ASTER/01. Raw Data Collection/Provider Products {filed}/AG100/{granule}",
+    "EMIT_L2A": "2. Remote Sensing/2.1 Satellite Imagery/2.1.9 Other Imagery/01. Raw Data Collection/Provider Products {filed}/{collection}/{granule}",
+    "EMIT_L2B": "2. Remote Sensing/2.1 Satellite Imagery/2.1.9 Other Imagery/01. Raw Data Collection/Provider Products {filed}/{collection}/{granule}",
+    "ECO_L2G_LSTE": "2. Remote Sensing/2.1 Satellite Imagery/2.1.9 Other Imagery/01. Raw Data Collection/Provider Products {filed}/{collection}/{granule}",
+    "ECO_L2T_LSTE": "2. Remote Sensing/2.1 Satellite Imagery/2.1.9 Other Imagery/01. Raw Data Collection/Provider Products {filed}/{collection}/{granule}"
+  }
+}

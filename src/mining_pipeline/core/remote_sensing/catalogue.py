@@ -1,10 +1,11 @@
-"""Find public satellite scenes over an area; the owner downloads them with their own accounts.
+"""Find public satellite scenes over an area, for the owner or the acquisition to choose from.
 
 Two public catalogues are searched without a login: NASA's Common Metadata Repository (CMR) for
 the LP DAAC ASTER, EMIT and ECOSTRESS collections, and the Copernicus Data Space Ecosystem
-(CDSE) STAC API for Sentinel-2 L2A. Nothing is downloaded. Each candidate keeps the catalogue's
-identifier, acquisition time, cloud cover and download links, and the share of the area its
-footprint covers, so the owner can choose which scenes to fetch.
+(CDSE) STAC API for Sentinel-2 L2A. The search downloads nothing. Each candidate keeps the
+catalogue's identifier, acquisition time, cloud cover and download links, and the share of the
+area its footprint covers; ``acquisition`` screens and selects from them, and downloads only
+when asked.
 """
 
 from __future__ import annotations
@@ -299,6 +300,13 @@ def _request(url: str, body: dict | None = None) -> urllib.request.Request:
     )
 
 
+def get_json(url: str, transport: Transport | None = None) -> dict[str, Any]:
+    """One public GET answered with a JSON object; any other answer is a CatalogueError."""
+
+    document, _ = _exchange(transport or urllib_transport, _request(url))
+    return document
+
+
 def _instant(day: date | None, *, end: bool) -> str:
     if day is None:
         return ""
@@ -427,7 +435,7 @@ def _cmr_footprint(entry: dict):
     return None if merged is None or merged.is_empty else merged
 
 
-def _acquired(value: str | None) -> datetime | None:
+def acquired_time(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
@@ -528,7 +536,7 @@ def _candidate(
     coverage = None if footprint is None else area.coverage(footprint)
     if coverage == 0.0:
         return None
-    acquired = _acquired(acquired_text)
+    acquired = acquired_time(acquired_text)
     notes, swir_usable = _notes(
         product, acquired, day_night, urls, has_footprint=footprint is not None
     )
@@ -622,7 +630,7 @@ def _mark_superseded(scenes: list[SceneCandidate]) -> list[SceneCandidate]:
 
 def _rank(order: dict[tuple[str, str | None], int]):
     def key(scene: SceneCandidate):
-        acquired = _acquired(scene.acquired)
+        acquired = acquired_time(scene.acquired)
         return (
             order[(scene.product, scene.version)],
             scene.superseded_by is not None,
@@ -768,7 +776,8 @@ def _download_list(search: SceneSearch) -> str:
     lines = [
         f"# Satellite scenes over {search.area.path.name}, listed by `mining-pipeline satellite "
         "search`.",
-        "# The pipeline downloads nothing. Fetch the files below with your own accounts:",
+        "# This search downloads nothing. `mining-pipeline intake satellite --download` fetches,",
+        "# verifies and files chosen scenes; or fetch the files below with your own accounts:",
         f"#   {EARTHDATA_LOGIN}",
         "#     for every data.lpdaac.earthdatacloud.nasa.gov link (ASTER L1B, AST_05, ASTER GED,",
         "#     EMIT, ECOSTRESS). Sign in when the browser or download tool asks.",

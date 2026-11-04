@@ -12,6 +12,7 @@ from typing import Any, Literal, Never, cast
 
 import typer
 
+from mining_pipeline.cli_intake import intake_app
 from mining_pipeline.core.datasets.run_artifacts import (
     has_symlink_component,
     require_regular_file_under,
@@ -504,6 +505,9 @@ def satellite_specs(
     if not (summary["satellite_spec"] or summary["aster_geology_spec"]):
         typer.echo("No supported product was recognised; see the README.", err=True)
         raise typer.Exit(1)
+
+
+app.add_typer(intake_app, name="intake")
 
 
 def main() -> None:
