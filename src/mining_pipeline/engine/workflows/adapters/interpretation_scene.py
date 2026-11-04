@@ -102,6 +102,7 @@ OPERATION = ScientificOperation(
             "terrain",
             "boundary",
             "areas",
+            "geology",
             "elements",
             "margin_m",
             "terrain_cells",

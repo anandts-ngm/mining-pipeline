@@ -115,5 +115,7 @@ def test_files_the_run_cannot_read_are_kept_with_their_reason_and_named_by_the_p
         acquisition.not_read_statement([row for row in rows if row["role"] != "not read"]) is None
     )
 
-    context = SimpleNamespace(run=SimpleNamespace(manifest={"sources": rows}), terrain=None)
+    context = SimpleNamespace(
+        run=SimpleNamespace(manifest={"sources": rows}), terrain=None, geology=()
+    )
     assert statement in magnetics_package._methods(context)  # ty: ignore[invalid-argument-type]

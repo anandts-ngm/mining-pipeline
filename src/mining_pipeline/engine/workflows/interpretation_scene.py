@@ -17,6 +17,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.products.geology_map import GeologyMap
 from mining_pipeline.products.sheet_package import AreaOutline
 
 __all__ = ["SceneSpec", "execute", "source_paths"]
@@ -46,6 +47,7 @@ class SceneSpec(BaseModel):
     terrain: str = Field(min_length=1)
     boundary: str = Field(min_length=1)
     areas: tuple[AreaOutline, ...] = ()
+    geology: tuple[GeologyMap, ...] = ()
     elements: tuple[str, ...] = ("Cu", "Zn", "Pb", "Mo")
     margin_m: float = Field(default=500.0, ge=0)
     terrain_cells: int = Field(default=256, ge=16, le=1024)
@@ -135,6 +137,7 @@ def execute(
     hillshade = licence_scene.hillshade_drape(terrain_path, extent, spec.epsg)
     if hillshade is not None:
         drapes += _tagged([hillshade], "base")
+    drapes += _tagged(scene_imagery.geology_drapes(spec.geology, base, spec.epsg, extent), "base")
     remote: dict[str, str | None] = {"satellite": None, "mineral_systems": None}
     mineral_overlays: list[dict] = []
     if satellite_run is not None:

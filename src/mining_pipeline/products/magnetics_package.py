@@ -35,14 +35,15 @@ from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics.interpretation import grid_product
 from mining_pipeline.products import (
     color_ramps,
+    geology_map,
     magnetic_grids,
-    magnetic_maps,
     map_sheets,
     package_outputs,
     sheet_package,
 )
 from mining_pipeline.products import magnetics_package_layers as layers
 from mining_pipeline.products.magnetics_package_layers import AREA_COLOUR, LINE_COLOUR
+from mining_pipeline.products.magnetics_run import MagneticRun, read_layer, read_run
 
 __all__ = [
     "DEFAULT_DETAIL_QUANTITIES",
@@ -55,7 +56,6 @@ __all__ = [
 ]
 
 FOLDER = "package"
-MANIFEST_SUFFIX = "_Phase11_Magnetic_Campaign_Manifest_v01.json"
 #: The grids a detail area is drawn with when its specification names none.
 DEFAULT_DETAIL_QUANTITIES = (
     "residual_tmi",
@@ -93,144 +93,12 @@ class PackageSpec(BaseModel):
     boundary: str = Field(min_length=1)
     terrain: str | None = None
     detail_areas: tuple[DetailArea, ...] = ()
+    geology: tuple[geology_map.GeologyMap, ...] = ()
     quantities: tuple[str, ...] | None = None
     detail_quantities: tuple[str, ...] | None = None
     detail_margin_m: float = Field(default=300.0, ge=0.0)
     archive_root: str | None = None
     provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
-
-
-@dataclass(frozen=True)
-class MagneticRun:
-    """The files and layers of one ``magnetics.process`` run's scientific folder.
-
-    ``grids`` maps a scope (``merged``, ``airborne``, ``ground``) to its grids by product name.
-    ``coverage`` maps ``airborne`` and ``ground`` to the run's block coverage layers.
-    """
-
-    folder: Path
-    prefix: str
-    manifest_path: Path
-    manifest: dict[str, Any]
-    grids: dict[str, dict[str, Path]]
-    coverage: dict[str, Any]
-    lines: dict[str, Any]
-    picks: Any
-    euler: Path | None
-    inferred_mask: Path | None
-    reading_counts: dict[str, Path]
-
-    @property
-    def run_id(self) -> str:
-        return str(self.manifest.get("run_id") or self.folder.name)
-
-    @property
-    def metrics(self) -> dict[str, Any]:
-        return self.manifest.get("metrics") or {}
-
-    @property
-    def ground_metrics(self) -> dict[str, Any]:
-        return (self.manifest.get("ground_campaign") or {}).get("metrics") or {}
-
-
-def read_run(folder: Path, epsg: int) -> MagneticRun:
-    """The run in ``folder``, its vector layers in ``epsg``.
-
-    The folder must hold exactly one campaign manifest, and an ``Operation_Facts.json`` beside it
-    must name ``magnetics.process``. The run's GeoPackages are opened immutable, so reading them
-    leaves the sealed folder byte for byte as it was.
-    """
-
-    folder = Path(folder)
-    manifests = sorted(folder.glob(f"*{MANIFEST_SUFFIX}"))
-    if len(manifests) != 1:
-        raise ValueError(
-            f"{folder} is not a magnetics.process run: it holds {len(manifests)} campaign "
-            "manifests, not one"
-        )
-    facts = folder / "Operation_Facts.json"
-    if facts.is_file():
-        operation = json.loads(facts.read_text(encoding="utf-8")).get("operation")
-        if operation != "magnetics.process":
-            raise ValueError(f"{folder} was written by {operation}, not magnetics.process")
-    prefix = manifests[0].name.removesuffix(MANIFEST_SUFFIX)
-    stem = f"{prefix}_Phase11_"
-    names = {
-        "merged": f"{stem}Magnetic_{magnetic_maps.MERGED_TAG}_",
-        "ground": f"{stem}Ground_Magnetic_",
-        "airborne": f"{stem}Magnetic_",
-    }
-    grids: dict[str, dict[str, Path]] = {scope: {} for scope in names}
-    for path in sorted(folder.glob(f"{stem}*_v01.tif")):
-        product = magnetic_grids.product_of(path)
-        scope = next(
-            (scope for scope, start in names.items() if path.name == f"{start}{product}_v01.tif"),
-            None,
-        )
-        if product is not None and scope is not None:
-            grids[scope][product] = path
-    package = folder / f"{prefix}_Phase11_Magnetic_Campaign_Data_v01.gpkg"
-    layers = _layer_names(package)
-
-    def layer(name, columns=None):
-        return _read_layer(package, name, epsg, columns=columns) if name in layers else None
-
-    euler = folder / f"{prefix}{euler_module.EULER_SUFFIX}.gpkg"
-    mask, _distance = magnetic_maps.merged_support_paths(folder, prefix)
-    counts = {
-        scope: magnetic_maps.map_directory(folder, prefix) / f"{scope}_reading_count.tif"
-        for scope in ("airborne", "ground")
-    }
-    return MagneticRun(
-        folder=folder,
-        prefix=prefix,
-        manifest_path=manifests[0],
-        manifest=json.loads(manifests[0].read_text(encoding="utf-8")),
-        grids={scope: found for scope, found in grids.items() if found},
-        coverage={
-            scope: frame
-            for scope, frame in (
-                ("airborne", layer("survey_coverage")),
-                ("ground", layer("ground_magnetic_coverage")),
-            )
-            if frame is not None and len(frame)
-        },
-        lines={
-            scope: frame
-            for scope, frame in (
-                ("airborne", layer("flight_lines", ["line_id", "block_id", "line_role"])),
-                ("ground", layer("ground_magnetic_lines", ["line_id", "block_id"])),
-            )
-            if frame is not None and len(frame)
-        },
-        picks=layer("magnetic_anomaly_picks"),
-        euler=euler if euler.is_file() else None,
-        inferred_mask=mask if mask.is_file() else None,
-        reading_counts={scope: path for scope, path in counts.items() if path.is_file()},
-    )
-
-
-def _layer_names(path: Path) -> set[str]:
-    import pyogrio
-
-    return {str(name) for name, _ in pyogrio.list_layers(path)} if path.is_file() else set()
-
-
-def _read_layer(path: Path, layer: str, epsg: int, *, columns=None, bbox=None):
-    """A layer of a run's GeoPackage in ``epsg``; one that declares no CRS is refused.
-
-    ``IMMUTABLE`` tells SQLite the file cannot change, so it takes no lock and writes no journal
-    or shared-memory file beside a sealed run's GeoPackage.
-    """
-
-    import pyogrio
-
-    from mining_pipeline.core.spatial.vector_io import to_target_crs
-
-    frame = pyogrio.read_dataframe(path, layer=layer, columns=columns, bbox=bbox, IMMUTABLE="YES")
-    if frame.crs is None:
-        raise ValueError(f"{path} ({layer}) declares no CRS")
-    return to_target_crs(frame, epsg)
 
 
 # ---- the package ---------------------------------------------------------------------------------
@@ -272,6 +140,7 @@ class _Context:
     grids: list[layers.Grid] = field(default_factory=list)
     #: Each Euler sheet's area, the solutions it draws and their depth colour scale.
     euler: list[tuple[_Detail, Any, color_ramps.ColorScale]] = field(default_factory=list)
+    geology: tuple = ()
 
     def __post_init__(self) -> None:
         self.shade = sheet_package.FrameShade(self.terrain, self.epsg)
@@ -294,13 +163,14 @@ def write_package(
     details: Sequence[tuple[str, Any]] = (),
     terrain: Path | None = None,
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
+    geology: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Draw the run in ``run_folder`` into ``output/package`` with the package's standard outputs.
 
     ``boundary`` is the licence as a GeoDataFrame and ``details`` the named areas to draw closer
     (name, geometry), both in ``spec.epsg``. ``provenance`` is the package's lineage, its run
-    records and source files (``package_layers.package_lineage``). Returns the package's facts,
-    also written beside it.
+    records and source files (``package_layers.package_lineage``). ``geology`` (geological maps)
+    are drawn as contacts over the grids. Returns the package's facts, also written beside it.
     """
 
     run = read_run(Path(run_folder), spec.epsg)
@@ -323,6 +193,7 @@ def write_package(
         terrain=terrain,
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
         folder=folder,
+        geology=tuple(geology),
     )
     makers: list[tuple[str, Callable[[], Any]]] = [
         ("Summary", lambda: _summary_sheet(context)),
@@ -423,6 +294,7 @@ def _methods(c: _Context) -> tuple[str, ...]:
         "anomaly picks inside them and the Euler depths near each pick. The QGIS project draws "
         "each grid on the colour scale of its sheet.",
         *filter(None, [acquisition.not_read_statement(c.run.manifest.get("sources") or ())]),
+        *geology_map.statement(c.geology, drawn="as their units' contacts over the grids"),
     )
 
 
@@ -456,7 +328,7 @@ def _write_outputs(c: _Context, stem: str, files) -> None:
         lines=c.run.lines,
         picks=picks,
         euler=[(detail.name, solutions, scale) for detail, solutions, scale in c.euler],
-    )
+    ) + package_outputs.geology_layers(c.geology)
     tables = [
         package_outputs.Table("survey_blocks", _blocks(c)),
         package_outputs.Table("detail_areas", areas),
@@ -472,7 +344,8 @@ def _write_outputs(c: _Context, stem: str, files) -> None:
         c.folder, stem, title=title, epsg=c.epsg, layers=vectors, tables=tables, files=files,
         rasters=layers.rasters(c.grids),
         groups=[layers.OUTLINES, layers.PICKS, layers.COVERAGE,
-                *(detail.name for detail in c.details), layers.LICENCE],
+                *(detail.name for detail in c.details), layers.LICENCE,
+                *([geology_map.GROUP] if c.geology else [])],
         extent=(west, south, east, north),
     )  # fmt: skip
 
@@ -564,6 +437,7 @@ def _field_sheet(c: _Context, name: str, sheet: str):
         legend=_area_handles(c),
     )
     _draw_areas(axes, c.details, labels=True)
+    geology_map.draw_sheet_maps(axes, c.geology, c.frame, fill=False)
     raster = _keep_grid(
         c, sheet, name, path, values, (transform, crs, tags), colour_scale, layers.LICENCE,
         visible=name == c.quantities[0],
@@ -605,6 +479,7 @@ def _detail_sheet(c: _Context, detail: _Detail, name: str, sheet: str):
     )
     _draw_areas(axes, [detail], labels=False)
     _draw_picks(axes, picks)
+    geology_map.draw_sheet_maps(axes, c.geology, detail.frame, area=detail.name, fill=False)
     raster = _keep_grid(
         c, sheet, name, path, values, (transform, crs, tags), colour_scale, detail.name
     )
@@ -1052,7 +927,7 @@ def _euler_in(c: _Context, frame):
         return _empty()
     key = tuple(frame)
     if key not in c.solutions:
-        c.solutions[key] = _read_layer(
+        c.solutions[key] = read_layer(
             c.run.euler,
             euler_module.SOLUTIONS_LAYER,
             c.epsg,

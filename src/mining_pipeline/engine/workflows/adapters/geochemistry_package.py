@@ -50,6 +50,7 @@ OPERATION = ScientificOperation(
             "terrain",
             "boundary",
             "areas",
+            "geology",
             "elements",
             "plan_margin_m",
             "archive_root",

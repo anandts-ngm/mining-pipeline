@@ -9,25 +9,76 @@
       "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.6 Common Reference Layers/NGM_XV-022904_Detailed_Areas.kmz",
       "layer": "Area Features",
       "feature": 1,
-      "lines": ["Line-1", "Line-2", "Line-3", "Line-4", "Line-5"]
+      "lines": [
+        "Line-1",
+        "Line-2",
+        "Line-3",
+        "Line-4",
+        "Line-5"
+      ]
     },
     {
       "name": "Tsagaan Del",
       "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.6 Common Reference Layers/NGM_XV-022904_Detailed_Areas.kmz",
       "layer": "Area Features",
       "feature": 2,
-      "lines": ["Line-6", "Line-7", "Line-8", "Line-9", "Line-10"]
+      "lines": [
+        "Line-6",
+        "Line-7",
+        "Line-8",
+        "Line-9",
+        "Line-10"
+      ]
     },
     {
       "name": "Ulaan Del",
       "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.6 Common Reference Layers/NGM_XV-022904_Detailed_Areas.kmz",
       "layer": "Area Features",
       "feature": 5,
-      "lines": ["Line-11", "Line-12", "Line-13", "Line-14", "Line-15", "Line-16"]
+      "lines": [
+        "Line-11",
+        "Line-12",
+        "Line-13",
+        "Line-14",
+        "Line-15",
+        "Line-16"
+      ]
+    }
+  ],
+  "geology": [
+    {
+      "title": "Nudengiin Khar 1:30,000 map (2026 digitisation)",
+      "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/2026/01 Mapping and Sampling/4 Combined QField QGIS Master/Geological Mapping/PROJECT_WIDE/NudengiinKhar_geo_v2.gpkg",
+      "layer": "geology_lithology",
+      "unit": "unit_code"
+    },
+    {
+      "title": "Altan Jim 2026 map",
+      "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/2026/01 Mapping and Sampling/4 Combined QField QGIS Master/Geological Mapping/Altan_Jim/Altan_Jim_Clean_Map(3).gpkg",
+      "layer": "Geo_Pol_lithology",
+      "unit": "legend_index",
+      "area": "Altan Jim"
+    },
+    {
+      "title": "Nogoon Tolgoi 2026 map",
+      "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/2026/01 Mapping and Sampling/4 Combined QField QGIS Master/Geological Mapping/Nogoon_Tolgoi/Nogoon_Tolgoi_2.gpkg",
+      "layer": "Nogoon_Tolgoi2_mn — NT_All_Layers_v3 — Geo_Pol",
+      "unit": "legend_code",
+      "area": "Nogoon Tolgoi"
+    },
+    {
+      "title": "Tsagaan Del 2026 map",
+      "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/2026/01 Mapping and Sampling/4 Combined QField QGIS Master/Geological Mapping/Tsagaan_Del/Tsagaan_Del__geology1_mn.gpkg",
+      "layer": "TsagaanDel_polygon",
+      "unit": "negj_kod",
+      "area": "Tsagaan Del"
     }
   ],
   "archive_root": "C:/MINING_PIPELINE_INPUTS",
   "provenance": [
-    {"folder": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/0. Data Governance & Control", "root": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar"}
+    {
+      "folder": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/0. Data Governance & Control",
+      "root": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar"
+    }
   ]
 }

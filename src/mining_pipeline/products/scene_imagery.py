@@ -211,6 +211,52 @@ def mineral_system_drapes(run: Path, label: str) -> list[dict]:
     return drapes
 
 
+#: The most cells along the longer side of a geological map's drape.
+GEOLOGY_DRAPE_CELLS = 2048
+
+
+def geology_drapes(items, base: Path, epsg: int, extent) -> list[dict]:
+    """Each geological map ``items`` declare (``geology_map.GeologyMap``, paths beside ``base``)
+    inside the view's ``extent`` (west, south, east, north) as a class image, every unit in the
+    colour the packages fill it with and the ground beyond its polygons clear, with the units'
+    legend."""
+
+    from rasterio.features import rasterize
+    from rasterio.transform import from_bounds
+
+    from mining_pipeline.products.geology_map import GROUP, UNIT, read_all
+
+    drapes = []
+    for layer in read_all(items, base, epsg):
+        west, south, east, north = layer.units.total_bounds
+        west, south = max(west, extent[0]), max(south, extent[1])
+        east, north = min(east, extent[2]), min(north, extent[3])
+        if east <= west or north <= south:
+            continue
+        cell = max(east - west, north - south) / GEOLOGY_DRAPE_CELLS
+        width = max(1, round((east - west) / cell))
+        height = max(1, round((north - south) / cell))
+        codes = {unit: index for index, unit in enumerate(sorted(layer.colours), start=1)}
+        values = rasterize(
+            ((shape, codes[unit]) for shape, unit in zip(layer.units.geometry, layer.units[UNIT], strict=True)),
+            out_shape=(height, width), transform=from_bounds(west, south, east, north, width, height),
+            fill=0, dtype="int32",
+        )  # fmt: skip
+        classes = {code: (layer.colours[unit], 1.0, unit) for unit, code in codes.items()}
+        drapes.append(
+            {
+                "name": f"Geology: {layer.title}",
+                "group": GROUP,
+                "extent": [float(west), float(south), float(east), float(north)],
+                "image": png_data_uri(mineral_systems.class_rgba(values, classes, values > 0)),
+                "role": "interpretation",
+                "legend": class_legend(classes, note="Units as the map delivers them."),
+                "visible_default": False,
+            }
+        )
+    return drapes
+
+
 def zonation_drapes(run: Path, label: str) -> list[dict]:
     """An ``interpretation.geochemical-zonation`` run's proximity index of each population and
     each mapped quantity's P50 (or exceedance probability), as draped images coloured as the

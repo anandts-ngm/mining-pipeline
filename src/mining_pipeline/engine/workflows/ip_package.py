@@ -24,6 +24,7 @@ def execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=()) -> dic
 
     from mining_pipeline.core.ip.package import read_runs, read_volume
     from mining_pipeline.engine.workflows.package_layers import package_lineage
+    from mining_pipeline.products import geology_map
     from mining_pipeline.products.ip_package import PackageSpec, write_package
 
     if not ip_runs:
@@ -55,6 +56,7 @@ def execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs=()) -> dic
         details=details,
         volumes=[read_volume(Path(run)) for run in ip_volume_runs],
         provenance=package_lineage(spec, base, runs, own),
+        geology=geology_map.read_all(spec.geology, base, spec.epsg),
     )
     return {
         "runs": [run["run_id"] for run in facts["runs"]],

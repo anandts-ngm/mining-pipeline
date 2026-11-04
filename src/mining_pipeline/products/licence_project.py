@@ -28,7 +28,8 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.products import color_ramps, map_sheets, package_outputs
+from mining_pipeline.products import color_ramps, geology_map, map_sheets, package_outputs
+from mining_pipeline.products.geology_map import GeologyMap
 from mining_pipeline.products.sheet_package import AreaOutline, ProvenanceRegister, safe_name
 
 __all__ = [
@@ -78,6 +79,7 @@ class LicenceProjectSpec(BaseModel):
     terrain: str | None = None
     boundary: str = Field(min_length=1)
     areas: tuple[AreaOutline, ...] = ()
+    geology: tuple[GeologyMap, ...] = ()
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
 
@@ -205,12 +207,15 @@ def write_licence_project(
     areas: Sequence[tuple[str, Any]],
     terrain: Path | None,
     provenance: tuple[Sequence[Any], Sequence[Any]],
+    geology: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Write the licence project into ``output/project``: ``<stem>.qgz`` with ``data/``, its
     Sources, Facts and Index (``<stem>`` is ``<project>_Licence``). ``run_ids`` name the
     packages' runs, ``boundary`` (a GeoDataFrame) and ``areas`` ((name, geometry) pairs) are in
     the specification's EPSG, and ``provenance`` is the lineage of the packages' runs (run
-    records and files, ``package_layers.package_lineage``). Returns the facts."""
+    records and files, ``package_layers.package_lineage``). ``geology``, the declared geological
+    maps (``geology_map.GeologyLayer``), are drawn once in Base; a package's own geology layers
+    go to Context, hidden, as its outlines do. Returns the facts."""
 
     folder = Path(output) / FOLDER
     if folder.exists() and any(folder.iterdir()):
@@ -230,8 +235,9 @@ def write_licence_project(
     labels = _labels(packages, run_ids)
     placed = [_copy_data(package, folder / "data" / package.stem) for package in packages]
     base = _base_layers(
-        folder, stem, spec, packages, boundary=boundary, areas=areas, terrain=terrain
-    )
+        folder, stem, spec, packages, boundary=boundary, areas=areas, terrain=terrain,
+        geology=geology,
+    )  # fmt: skip
     layers = []
     for category in CATEGORIES:
         if category == BASE:
@@ -239,7 +245,9 @@ def write_licence_project(
             continue
         for package, label in zip(packages, labels, strict=True):
             for record in package.project["layers"]:
-                outline = record["group"] == package_outputs.OUTLINES
+                outline = record["group"] == package_outputs.OUTLINES or (
+                    bool(geology) and record["group"] == geology_map.GROUP
+                )
                 if (CONTEXT if outline else package.category) != category:
                     continue
                 layers.append(
@@ -266,9 +274,12 @@ def write_licence_project(
     return facts
 
 
-def _base_layers(folder: Path, stem: str, spec, packages, *, boundary, areas, terrain) -> list:
-    """The licence, its areas and the terrain hillshade, written into ``data/base``: the outlines
-    as the packages draw them, the hillshade as the packages shade it (``map_sheets``) over the
+def _base_layers(
+    folder: Path, stem: str, spec, packages, *, boundary, areas, terrain, geology=()
+) -> list:
+    """The licence, its areas, the declared geological maps and the terrain hillshade, written
+    into ``data/base``: the outlines as the packages draw them, the maps in the colours the
+    packages fill them with, the hillshade as the packages shade it (``map_sheets``) over the
     licence and every package's extent."""
 
     import geopandas as gpd
@@ -303,6 +314,16 @@ def _base_layers(folder: Path, stem: str, spec, packages, *, boundary, areas, te
         drawn.append(("areas", "Areas", frame, outline(map_sheets.AREA_COLOUR, False), "name"))
     licence = gpd.GeoDataFrame(geometry=list(boundary.geometry), crs=crs)  # ty: ignore[no-matching-overload]
     drawn.append(("licence", "Licence", licence, outline(map_sheets.BOUNDARY_COLOUR, True), None))
+    for number, layer in enumerate(geology, start=1):
+        drawn.append(
+            (
+                f"geology_{number}",
+                f"Geology: {layer.title}",
+                layer.units,
+                geology_map.style(layer),
+                None,
+            )
+        )
     for name, _, frame, _, _ in drawn:
         write_layer(frame, gpkg, name, mode="a" if gpkg.exists() else "w")
     write_geopackage_styles(gpkg, {name: style for name, _, _, style, _ in drawn})

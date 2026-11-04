@@ -21,7 +21,13 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.products import color_ramps, map_sheets, package_outputs, sheet_package
+from mining_pipeline.products import (
+    color_ramps,
+    geology_map,
+    map_sheets,
+    package_outputs,
+    sheet_package,
+)
 from mining_pipeline.products.ip_section_display import DOI_MEDIAN_STATIONS
 
 if TYPE_CHECKING:
@@ -112,7 +118,7 @@ def methods(c: _Context) -> list[str]:
         + "Tables: the lines, the readings set aside, the fits, the colour stretches, the "
         "chargeable stretches" + (" and the depth slices." if c.volumes else ".")
     )
-    return statements
+    return [*statements, *geology_map.statement(c.geology)]
 
 
 # ---- chargeable stretches ------------------------------------------------------------------------
@@ -310,7 +316,7 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
                 "licence", licence, "Licence", package_outputs.OUTLINES, style=style
             )
         )
-    return layers
+    return layers + package_outputs.geology_layers(c.geology)
 
 
 def _shell_style(shells, scale: color_ramps.ColorScale) -> str:

@@ -177,6 +177,26 @@ def scale_qml(
     )  # fmt: skip
 
 
+def geology_layers(layers) -> list[Layer]:
+    """Each declared geological map (``geology_map.GeologyLayer``) as a GeoPackage layer of the
+    package (``geology_<n>``) in the group ``geology_map.GROUP``, styled as its sheets fill it,
+    with its unit as the map tip. None without a declared map, so the package is unchanged."""
+
+    from mining_pipeline.products import geology_map
+
+    return [
+        Layer(
+            name=f"geology_{number}",
+            frame=layer.units,
+            title=f"Geology: {layer.title}",
+            group=geology_map.GROUP,
+            style=geology_map.style(layer),
+            tip=f'<b>[% "{geology_map.UNIT}" %]</b> ({layer.title})',
+        )
+        for number, layer in enumerate(layers, start=1)
+    ]
+
+
 # ---- sheets ----------------------------------------------------------------------------------
 def provenance_sheets(
     project: str,

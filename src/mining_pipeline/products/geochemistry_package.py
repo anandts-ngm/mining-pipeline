@@ -32,6 +32,7 @@ from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.products import (
     color_ramps,
     geochemistry_zonation,
+    geology_map,
     map_sheets,
     package_outputs,
     sheet_package,
@@ -282,6 +283,7 @@ class _Context:
     shade: sheet_package.FrameShade
     colours: dict[str, str]
     created: str
+    geology: tuple = ()
 
     def elements(self, population: Population) -> list[str]:
         held = set(population.values.element)
@@ -298,6 +300,7 @@ def write_package(
     terrain: Path | None = None,
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
     zonation: geochemistry_zonation.ZonationRun | None = None,
+    geology: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Draw ``populations`` into ``output/package`` with the package's standard outputs.
 
@@ -305,8 +308,10 @@ def write_package(
     geometry), both in ``spec.epsg``. ``provenance`` is the package's lineage, its run records
     and source files (``package_layers.package_lineage``). ``zonation``, a sealed zonation run
     (``geochemistry_zonation.read_zonation_run``), adds its section after the populations'
-    sheets, with its grids, layers and tables in the QGIS group ``Zonation``. Returns the
-    package's facts, also written beside it.
+    sheets, with its grids, layers and tables in the QGIS group ``Zonation``. ``geology``, the
+    declared geological maps (``geology_map.GeologyLayer``), are filled under every map and
+    written as layers of the group ``Geology``. Returns the package's facts, also written beside
+    it.
     """
 
     if not populations:
@@ -332,6 +337,7 @@ def write_package(
         shade=sheet_package.FrameShade(terrain, spec.epsg),
         colours=dict(zip(keys, colours, strict=True)),
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
+        geology=tuple(geology),
     )
     makers: list[tuple[str, Callable[[], Any]]] = [
         ("Summary", lambda: _summary_sheet(context)),
@@ -369,14 +375,15 @@ def write_package(
     package_stem = f"{stem}_Geochemistry_Package"
     lineage_runs, lineage_files = provenance
     sheets = [sheet_package.Sheet(name, make) for name, make in makers]
-    statements = METHODS
+    statements = METHODS + geology_map.statement(context.geology)
     if zonation is not None:
         furniture = geochemistry_zonation.zonation_layout(
             spec.project, epsg=spec.epsg, run=zonation, boundary=context.boundary,
             areas=context.areas, shade=context.shade,
+            geology=geology_map.for_sheet(context.geology),
         )  # fmt: skip
         sheets += geochemistry_zonation.zonation_sheets(zonation, furniture, project=spec.project)
-        statements = METHODS + geochemistry_zonation.methods(zonation)
+        statements = statements + geochemistry_zonation.methods(zonation)
     sheets += package_outputs.provenance_sheets(
         spec.project, statements=statements, runs=lineage_runs, files=lineage_files,
         epsg=spec.epsg, terrain=terrain, sources_name=f"{package_stem}_Sources.csv",
@@ -424,6 +431,7 @@ def write_package(
         (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
     layers, views = _layers(context, boundary)
+    layers += package_outputs.geology_layers(context.geology)
     if zonation is None:
         package_outputs.write_outputs(
             folder, package_stem, title=f"{spec.project}: surface geochemistry", epsg=spec.epsg,
@@ -819,6 +827,7 @@ def _base(c: _Context, figure, rect, frame, *, labels: bool, furniture: bool):
     return map_sheets.base_map(
         figure, rect, frame, epsg=c.spec.epsg, relief=c.shade(frame), boundary=c.boundary,
         areas=c.areas, labels=labels, furniture=furniture,
+        geology=geology_map.for_sheet(c.geology),
     )  # fmt: skip
 
 

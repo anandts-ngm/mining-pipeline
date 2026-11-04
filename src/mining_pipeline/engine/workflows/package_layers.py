@@ -16,11 +16,14 @@ __all__ = ["package_lineage", "presentation_layers", "source_paths"]
 
 def presentation_layers(spec, base: Path) -> dict[str, Any]:
     """``boundary`` (a GeoDataFrame or ``None``), ``areas`` ((name, geometry) pairs) and
-    ``terrain`` (a path or ``None``) of a ``sheet_package.PresentationSpec``, in its EPSG."""
+    ``terrain`` (a path or ``None``) of a ``sheet_package.PresentationSpec``, in its EPSG, and
+    ``geology`` (``geology_map.GeologyLayer``s) where the specification declares a map."""
 
     from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
+    from mining_pipeline.products import geology_map
 
-    return {
+    geology = geology_map.read_all(getattr(spec, "geology", ()), base, spec.epsg)
+    return ({"geology": geology} if geology else {}) | {
         "boundary": None
         if spec.boundary is None
         else read_layer_in(beside(spec.boundary, base), None, spec.epsg),
@@ -38,13 +41,14 @@ def presentation_layers(spec, base: Path) -> dict[str, Any]:
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """The files the specification names: the terrain, the boundary, the area outlines and the
-    governance records its Sources read."""
+    """The files the specification names: the terrain, the boundary, the area outlines, the
+    geological maps and the governance records its Sources read."""
 
     from mining_pipeline.core.datasets.package_lineage import origin_tables
 
     found = [beside(spec[key], base) for key in ("terrain", "boundary") if spec.get(key)]
     found += [beside(item["path"], base) for item in spec.get("areas", [])]
+    found += [beside(item["path"], base) for item in spec.get("geology", [])]
     for register in spec.get("provenance", []):
         found += origin_tables(beside(register["folder"], base))
     return [path for path in dict.fromkeys(found) if path.exists()]

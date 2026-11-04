@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import map_sheets
+from mining_pipeline.products.geology_map import GeologyMap
 
 __all__ = [
     "AreaOutline",
@@ -88,6 +89,7 @@ class PresentationSpec(BaseModel):
     terrain: str | None = None
     boundary: str | None = None
     areas: tuple[AreaOutline, ...] = ()
+    geology: tuple[GeologyMap, ...] = ()
     elements: tuple[str, ...] = Field(min_length=1)
     plan_margin_m: float = Field(default=250.0, ge=0.0)
     archive_root: str | None = None

@@ -31,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import (
     color_ramps,
+    geology_map,
     ip_package_outputs,
     map_sheets,
     package_outputs,
@@ -104,6 +105,7 @@ class PackageSpec(BaseModel):
     boundary: str = Field(min_length=1, description="the licence boundary drawn on the plans")
     terrain: str | None = Field(default=None, description="elevation raster for the hillshade")
     detail_areas: tuple[DetailArea, ...] = ()
+    geology: tuple[geology_map.GeologyMap, ...] = ()
     archive_root: str | None = None
     provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
 
@@ -149,6 +151,8 @@ class _Context:
     volumes: list = field(default_factory=list)
     volume_sections: dict[tuple[str, str], _Section] = field(default_factory=dict)
     volume_scales: dict[tuple[str, str], color_ramps.ColorScale] = field(default_factory=dict)
+    #: The declared geological maps (``geology_map.GeologyLayer``).
+    geology: tuple = ()
     shade: sheet_package.FrameShade = field(init=False)
 
     def __post_init__(self) -> None:
@@ -172,6 +176,7 @@ def write_package(
     details: Sequence[tuple[str, Any, Sequence[str]]] = (),
     volumes: Sequence[Any] = (),
     provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
+    geology: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Draw ``lines`` (``core.ip.package.PackageLine``) into ``output/package`` with the
     package's facts and standard outputs beside them.
@@ -180,7 +185,9 @@ def write_package(
     geometry, declared line ids), all in ``epsg``. An area that declares no lines holds the lines
     crossing it. ``volumes`` are joint 3-D models of some of the lines
     (``core.ip.package.PackageVolume``). ``provenance`` is the package's lineage, its run records
-    and source files (``package_layers.package_lineage``). Returns the facts.
+    and source files (``package_layers.package_lineage``). ``geology``, the declared geological
+    maps (``geology_map.GeologyLayer``), are filled under the plans, an area's own map on its
+    plan, and written as layers of the group ``Geology``. Returns the facts.
     """
 
     if not lines:
@@ -209,6 +216,7 @@ def write_package(
         frame=sheet_package.padded((west, east, south, north), 0.03),
         created=datetime.now(UTC).strftime("%Y-%m-%d"),
         volumes=list(volumes),
+        geology=tuple(geology),
     )
     for volume in context.volumes:
         for name in ("chargeability", "resistivity"):
@@ -967,6 +975,7 @@ def _licence_sheet(c: _Context):
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, c.project, "DC/IP lines")
     axes = _map(figure, c, _MAP, c.frame)
+    geology_map.draw_sheet_maps(axes, c.geology, c.frame)
     for name, geometry, _, colour in c.areas:
         map_sheets.draw_outline(axes, map_sheets.exterior(geometry), colour=colour, width=1.1)
         _area_label(axes, geometry, name, colour)
@@ -1002,6 +1011,7 @@ def _area_plan(c: _Context, name: str, geometry, ids: Sequence[str], colour: str
     west, south, east, north = _bounds([geometry, *(line.trace for line in held)])
     frame = sheet_package.padded((west, east, south, north), 0.08)
     axes = _map(figure, c, _MAP, frame)
+    geology_map.draw_sheet_maps(axes, c.geology, frame, area=name)
     for other_name, other, _, other_colour in c.areas:
         if other_name != name:
             map_sheets.draw_outline(

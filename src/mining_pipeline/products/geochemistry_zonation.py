@@ -302,9 +302,11 @@ def zonation_layout(
     boundary: Sequence[Any],
     areas: Sequence[tuple[str, Any]],
     shade: Callable[[Any], Any],
+    geology: Sequence[Any] = (),
 ) -> drawing.Layout:
     """The package's furniture around a zonation figure: its titles, and map panels on the
-    hillshade with the licence and areas, labelled with the graticule and scale bar."""
+    hillshade with the declared geology, the licence and areas, labelled with the graticule and
+    scale bar."""
 
     return drawing.Layout(
         heading=lambda figure, part, title: map_sheets.titles(
@@ -320,6 +322,7 @@ def zonation_layout(
             areas=areas,
             labels=labels,
             furniture=labels,
+            geology=geology,
         ),  # fmt: skip
         overlays={"boundary": [], "traces": run.traces, "trench_lines": run.trench_lines},
         hole_sources=run.hole_sources,

@@ -51,6 +51,7 @@ def execute(spec_path: Path, output: Path, *, package_runs: Sequence[Path]) -> d
         areas=layers["areas"],
         terrain=layers["terrain"],
         provenance=package_lineage(spec, base, folders, own),
+        geology=layers.get("geology", ()),
     )
     return {
         "project": f"{FOLDER}/{facts['qgis_project']}",

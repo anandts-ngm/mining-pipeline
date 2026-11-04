@@ -21,6 +21,7 @@ def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any
 
     from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
     from mining_pipeline.engine.workflows.package_layers import package_lineage
+    from mining_pipeline.products import geology_map
     from mining_pipeline.products.magnetics_package import PackageSpec, write_package
 
     spec_path = Path(spec_path).resolve()
@@ -44,6 +45,7 @@ def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any
         ],
         terrain=beside(spec.terrain, base) if spec.terrain else None,
         provenance=package_lineage(spec, base, [run], own),
+        geology=geology_map.read_all(spec.geology, base, spec.epsg),
     )
     return {
         "run": facts["run_id"],

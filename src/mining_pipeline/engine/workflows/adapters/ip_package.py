@@ -49,6 +49,7 @@ OPERATION = ScientificOperation(
             "boundary",
             "terrain",
             "detail_areas",
+            "geology",
             "archive_root",
             "provenance",
         }

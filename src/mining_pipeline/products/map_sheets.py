@@ -418,11 +418,13 @@ def base_map(
     areas=(),
     labels: bool = True,
     furniture: bool = True,
+    geology=(),
 ):
     """A map panel at ``rect`` over ``frame`` (west, east, south, north): the hillshade
-    ``relief`` where given, the licence ``boundary`` dashed and the named ``areas`` (name,
-    geometry) outlined, labelled where ``labels``, with the graticule and scale bar where
-    ``furniture``. Returns the axes."""
+    ``relief`` where given, the ``geology`` maps (``geology_map.GeologyLayer``) filled pale under
+    everything else with their units' legend, the licence ``boundary`` dashed and the named
+    ``areas`` (name, geometry) outlined, labelled where ``labels``, with the graticule and scale
+    bar where ``furniture``. Returns the axes."""
 
     axes = figure.add_axes(rect)
     axes.set_facecolor(BACKGROUND)
@@ -436,6 +438,10 @@ def base_map(
             relief, cmap=color_ramps.colormap("hillshade"), vmin=0.0, vmax=1.0, extent=frame,
             origin="upper", interpolation="bilinear", alpha=0.6, zorder=0,
         )  # fmt: skip
+    if geology:
+        from mining_pipeline.products import geology_map
+
+        geology_map.legend(axes, geology_map.draw(axes, geology, frame), geology)
     if furniture:
         graticule(axes, frame, epsg, labelsize=6)
         scale_bar(axes, frame)
