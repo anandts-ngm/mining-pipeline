@@ -623,3 +623,20 @@ def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(t
     scale = _facts(out)["volumes"][0]["colour_scales"]["chargeability"]
     assert f'classificationMax="{scale["maximum"]:.6f}"' in project
     assert str(tmp_path.resolve()) not in project and str(tmp_path) not in project
+
+
+def test_readings_sharing_a_position_show_their_median_or_their_largest_misfit():
+    """A GDP-32 line records two to six readings at one position; the data-fit cell shows all of
+    them, not the last one painted."""
+
+    from mining_pipeline.products.ip_package import _pseudo_grid
+
+    x = np.array([100.0, 100.0, 100.0, 200.0])
+    depth = np.array([25.0, 25.0, 25.0, 25.0])
+    observed = np.array([10.0, 12.0, 30.0, 5.0])
+    misfit = np.array([0.5, -2.8, 1.0, 0.2])
+
+    grid, _ = _pseudo_grid(x, depth, observed, 100.0, 25.0, combine="median")
+    assert grid[0, 0] == 12.0 and grid[0, 1] == 5.0
+    worst, _ = _pseudo_grid(x, depth, misfit, 100.0, 25.0, combine="largest")
+    assert worst[0, 0] == -2.8 and worst[0, 1] == 0.2

@@ -931,7 +931,8 @@ def _fit_sheet(c: _Context, line):
         for k, (title, values, scale) in enumerate(row):
             left, bottom = 0.06 + k * 0.31, 0.60 - r * 0.365
             axes = figure.add_axes((left, bottom, 0.25, 0.24))
-            image, extent = _pseudo_grid(x, depth, values, spacing, dz)
+            combine = "largest" if "misfit" in title else "median"
+            image, extent = _pseudo_grid(x, depth, values, spacing, dz, combine=combine)
             axes.imshow(
                 color_ramps.colourize(image, scale), extent=extent, origin="upper",
                 interpolation="nearest", aspect="auto",
@@ -955,15 +956,23 @@ def _fit_sheet(c: _Context, line):
         "Pseudo-depth is schematic, a fixed fraction of each reading's separation. Observed and "
         "predicted share one stretch per quantity (2nd-98th percentiles of both); apparent "
         f"chargeability is drawn about zero on {_palette('residual')} where that stretch reaches "
-        "below zero. The misfit is drawn on the same palette from -3 to 3 uncertainties.",
+        "below zero. The misfit is drawn on the same palette from -3 to 3 uncertainties. Where "
+        "several readings share a position (repeats and stacks), the observed and predicted "
+        "panels show their median and the misfit panel the reading furthest from its fit.",
     ]
     map_sheets.wrapped(figure, notes, x=0.06, y=0.12, width=190, bottom=0.045, size=7.0)
     return figure
 
 
-def _pseudo_grid(x, depth, values, dx: float, dz: float):
+def _pseudo_grid(x, depth, values, dx: float, dz: float, *, combine: str = "median"):
     """Readings painted into one cell per station column and separation level; returns the grid
-    (shallowest level first) and its (left, right, bottom, top) extent in metres."""
+    (shallowest level first) and its (left, right, bottom, top) extent in metres.
+
+    An instrument can record several readings at one position (repeats, stacks or channels: a
+    Zonge GDP-32 line holds two to six), and they fall in one cell. ``combine`` says what the cell
+    shows: "median" of the readings, or "largest", the one furthest from zero, so a misfit panel
+    shows a cell's worst reading rather than whichever was painted last.
+    """
 
     x0 = float(np.nanmin(x)) - dx / 2
     d0 = float(np.nanmin(depth)) - dz / 2
@@ -972,7 +981,15 @@ def _pseudo_grid(x, depth, values, dx: float, dz: float):
     grid = np.full((rows, columns), np.nan)
     ix = np.clip(np.floor((x - x0) / dx).astype(int), 0, columns - 1)
     iz = np.clip(np.floor((depth - d0) / dz).astype(int), 0, rows - 1)
-    grid[iz, ix] = values
+    finite = np.isfinite(values)
+    cells: dict[tuple[int, int], list[float]] = {}
+    for row, column, value in zip(iz[finite], ix[finite], np.asarray(values)[finite], strict=True):
+        cells.setdefault((int(row), int(column)), []).append(float(value))
+    for (row, column), held in cells.items():
+        if combine == "largest":
+            grid[row, column] = max(held, key=abs)
+        else:
+            grid[row, column] = float(np.median(held))
     return grid, (x0, x0 + columns * dx, d0 + rows * dz, d0)
 
 
