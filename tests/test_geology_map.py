@@ -139,6 +139,11 @@ def test_the_underlay_is_drawn_only_where_declared(tmp_path):
     assert len([patch for patch in axes.patches if isinstance(patch, PathPatch)]) == 2
     (legend,) = [artist for artist in axes.artists if isinstance(artist, Legend)]
     assert [text.get_text() for text in legend.get_texts()] == ["U01", "U02"]
+    small = map_sheets.base_map(
+        figure, (0.1, 0.1, 0.2, 0.2), frame, epsg=EPSG, geology=(layer,), furniture=False
+    )
+    assert len([patch for patch in small.patches if isinstance(patch, PathPatch)]) == 2
+    assert not [artist for artist in small.artists if isinstance(artist, Legend)]
     assert axes.get_xlim() == frame[:2]
 
 
