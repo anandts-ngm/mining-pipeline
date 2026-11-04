@@ -41,6 +41,23 @@ class CampaignStatus(StrEnum):
     DATA_GAP = "DATA_GAP"
 
 
+def checked_base_record_dates(dates: Any, basis: str) -> tuple[tuple[str, str], ...]:
+    """Declared base-record days as sorted (file name, ISO day) pairs, each day a real date and
+    the declaration carrying the basis it rests on."""
+
+    mapping = dict(dates)
+    for name, value in mapping.items():
+        try:
+            date.fromisoformat(str(value))
+        except ValueError as exc:
+            raise MagneticCampaignError(
+                f"base_record_dates gives {name} a date that is not YYYY-MM-DD: {value!r}"
+            ) from exc
+    if mapping and not basis.strip():
+        raise MagneticCampaignError("base_record_dates needs its base_record_dates_basis")
+    return tuple(sorted((str(name), str(value)) for name, value in mapping.items()))
+
+
 TARGET_COVERAGE_FIELDS = (
     "target_area_m2",
     "overlap_area_m2",
@@ -80,8 +97,9 @@ class CampaignSettings:
     base_gap_floor_s: float = 10.0
     base_gap_ceiling_s: float = 60.0
     #: Base records whose instrument wrote a stale date in their header, each base file's name
-    #: with the date it was recorded on (ISO, ``YYYY-MM-DD``), declared with
-    #: ``base_record_dates_basis``. Given as a mapping; held as sorted (name, date) pairs.
+    #: with the date it was recorded on (ISO, ``YYYY-MM-DD``), with ``base_record_dates_basis``.
+    #: ``magnetics.process`` fills both from the area config's ``magnetic_survey``. Given as a
+    #: mapping; held as sorted (name, date) pairs.
     base_record_dates: Any = ()
     base_record_dates_basis: str = ""
     navigation_tolerance_s: float = 1.0
@@ -224,18 +242,10 @@ class CampaignSettings:
 
     def __post_init__(self):
         OutputProfile(self.output_profile)
-        dates = dict(self.base_record_dates)
-        for name, value in dates.items():
-            try:
-                date.fromisoformat(str(value))
-            except ValueError as exc:
-                raise MagneticCampaignError(
-                    f"base_record_dates gives {name} a date that is not YYYY-MM-DD: {value!r}"
-                ) from exc
-        if dates and not self.base_record_dates_basis.strip():
-            raise MagneticCampaignError("base_record_dates needs its base_record_dates_basis")
         object.__setattr__(
-            self, "base_record_dates", tuple(sorted((str(k), str(v)) for k, v in dates.items()))
+            self,
+            "base_record_dates",
+            checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis),
         )
         if self.scene_geology_map is not None:
             from mining_pipeline.core.geology.drill_ensemble import map_sources

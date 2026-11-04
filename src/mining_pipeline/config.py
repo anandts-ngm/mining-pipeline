@@ -353,6 +353,42 @@ class IpSurveyConfig(BaseModel):
         return value
 
 
+class MagneticSurveyConfig(BaseModel):
+    """Facts about a licence's magnetic source records that every magnetic campaign must apply.
+
+    ``base_record_dates`` maps a base record's file name to the ISO day it was recorded on, for a
+    GSM-19 record whose header kept the day before; ``base_record_dates_basis`` says how that
+    was established. They describe the delivered files, not a processing choice, so they are
+    declared once here (and reach a survey area through ``extends``) instead of in each
+    invocation, and ``magnetics.process`` refuses an invocation that sets them itself.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    base_record_dates: dict[str, str] = Field(default_factory=dict)
+    base_record_dates_basis: str = ""
+
+    @model_validator(mode="after")
+    def _valid_base_record_dates(self):
+        from mining_pipeline.core.magnetics.contracts import (
+            MagneticCampaignError,
+            checked_base_record_dates,
+        )
+
+        try:
+            checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis)
+        except MagneticCampaignError as exc:
+            raise ValueError(str(exc)) from exc
+        return self
+
+    def campaign_settings(self) -> dict[str, object]:
+        if not self.base_record_dates:
+            return {}
+        return {
+            "base_record_dates": dict(self.base_record_dates),
+            "base_record_dates_basis": self.base_record_dates_basis,
+        }
+
+
 class ProjectConfig(BaseModel):
     """Fully-validated project configuration.
 
@@ -375,6 +411,7 @@ class ProjectConfig(BaseModel):
     phase05_survey: Phase05SurveyConfig = Field(default_factory=Phase05SurveyConfig)
     survey_area: SurveyArea | None = None
     ip_survey: IpSurveyConfig = Field(default_factory=IpSurveyConfig)
+    magnetic_survey: MagneticSurveyConfig = Field(default_factory=MagneticSurveyConfig)
 
     # Filled in by the loader; not part of the JSON document.
     base_dir: Path

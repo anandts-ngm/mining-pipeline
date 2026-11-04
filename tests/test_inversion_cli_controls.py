@@ -266,3 +266,64 @@ def test_invalid_inversion_controls_do_not_start_processing(
     result = _run(config, output, workflow, parameters)
     assert result.exit_code == 1, result.output
     assert reason in result.output
+
+
+def test_base_record_dates_declared_by_the_licence_reach_each_area_s_magnetic_campaign(
+    configured_commands, monkeypatch
+):
+    from mining_pipeline.engine.workflows import magnetics
+
+    config, output = configured_commands
+    document = json.loads(config.read_text(encoding="utf8"))
+    document["magnetic_survey"] = {
+        "base_record_dates": {"base_0824.txt": "2025-08-24"},
+        "base_record_dates_basis": "the walking records of that day name the 24th",
+    }
+    config.write_text(json.dumps(document), encoding="utf8")
+    area = config.with_name("buduunkhad-north.json")
+    area.write_text(
+        json.dumps(
+            {
+                "schema_version": "3.0.0",
+                "extends": "buduunkhad",
+                "survey_area": {"name": "North", "slug": "north"},
+            }
+        ),
+        encoding="utf8",
+    )
+    received = {}
+
+    def process(**kwargs):
+        received.update(kwargs)
+        return _magnetic_result(kwargs, output)
+
+    monkeypatch.setattr(magnetics, "process_campaign", process)
+    result = _run(area, output, "magnetics.process", {})
+    assert result.exit_code == 0, result.output
+    settings = received["settings"]
+    assert settings.base_record_dates == (("base_0824.txt", "2025-08-24"),)
+    assert settings.base_record_dates_basis == "the walking records of that day name the 24th"
+
+    monkeypatch.setattr(magnetics, "process_campaign", lambda **kw: pytest.fail("refuse first"))
+    restated = _run(
+        area,
+        output,
+        "magnetics.process",
+        {"settings": {"base_record_dates": {"base_0824.txt": "2025-08-23"}}},
+        run_id="restated",
+    )
+    assert restated.exit_code == 1, restated.output
+    assert "declared in the area config's magnetic_survey" in restated.output
+
+
+def test_a_base_record_date_without_its_basis_fails_when_the_configuration_loads(
+    configured_commands,
+):
+    from pydantic import ValidationError
+
+    config, _output = configured_commands
+    document = json.loads(config.read_text(encoding="utf8"))
+    document["magnetic_survey"] = {"base_record_dates": {"base_0824.txt": "2025-08-24"}}
+    config.write_text(json.dumps(document), encoding="utf8")
+    with pytest.raises(ValidationError, match="needs its base_record_dates_basis"):
+        load_config(config)

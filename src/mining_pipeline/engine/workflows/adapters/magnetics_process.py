@@ -76,6 +76,14 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
             settings["inversion_sensitivity_directory"], operation.spec_path.parent
         )
     settings.setdefault("target_epsg", cfg.target_epsg)
+    declared = cfg.magnetic_survey.campaign_settings()
+    restated = sorted({"base_record_dates", "base_record_dates_basis"} & set(settings))
+    if restated:
+        raise ValueError(
+            f"{', '.join(restated)} describe the licence's base records and are declared in the "
+            "area config's magnetic_survey, not in an invocation"
+        )
+    settings.update(declared)
     common: dict[str, Any] = {
         "source_root": tuple(operation.paths("source_roots")),
         "output_dir": output,
