@@ -28,7 +28,16 @@ _SCENE_FILES = ("viewer.html", "overlay.js", "uncertainty.npz")
 def test_public_commands_and_registered_scientific_capabilities():
     command = get_command(app)
     assert isinstance(command, TyperGroup)
-    assert set(command.commands) == {"list", "validate", "run", "inspect", "satellite"}
+    assert set(command.commands) == {
+        "list",
+        "validate",
+        "run",
+        "inspect",
+        "satellite",
+        "chain",
+        "runs",
+        "intake",
+    }
     satellite = command.commands["satellite"]
     assert isinstance(satellite, TyperGroup)
     assert set(satellite.commands) == {"search", "specs"}

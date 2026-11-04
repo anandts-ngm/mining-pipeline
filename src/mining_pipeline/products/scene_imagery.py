@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.products import color_ramps, mineral_systems
+from mining_pipeline.products import color_ramps, mineral_systems, satellite
 from mining_pipeline.products.scene_compose import outline_rings, png_data_uri
 
 __all__ = [
@@ -33,7 +33,7 @@ __all__ = [
     "zonation_drapes",
 ]
 
-SATELLITE_STYLES = "Satellite_Layer_Styles.json"
+SATELLITE_STYLES = satellite.LAYER_STYLES
 MINERAL_SYSTEMS = "Mineral_Systems.json"
 CANDIDATE_COLOUR = "#1f2a5a"
 TREND_COLOUR = "#5e1a3a"

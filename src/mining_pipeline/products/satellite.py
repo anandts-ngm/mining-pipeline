@@ -31,6 +31,11 @@ class ProductSelection(BaseModel):
     visible: bool = True
 
 
+#: The record of how a run's QGIS project styles each layer, beside the run's products; the
+#: 3-D view and the mineral-systems package style the same layers from it.
+LAYER_STYLES = "Satellite_Layer_Styles.json"
+
+
 def _purpose(record, spectral):
     quantity = spectral.output_quantity
     if "uncertainty" in quantity:
@@ -372,7 +377,7 @@ def write_project(
             "profile_layers": 0,
             "basis": "No layers selected for this view; available products remain in Satellite_All.qgz and source or scene gaps remain in Satellite_Evidence.json.",
         }
-    style_path = output_dir / "Satellite_Layer_Styles.json"
+    style_path = output_dir / LAYER_STYLES
     style_path.write_text(
         json.dumps(
             {

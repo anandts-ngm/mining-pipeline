@@ -507,10 +507,10 @@ def evidence_rasters(
         return relative
 
     if satellite_run is not None:
-        from mining_pipeline.products.scene_imagery import SATELLITE_STYLES
+        from mining_pipeline.products.satellite import LAYER_STYLES
 
         run = Path(satellite_run)
-        record = json.loads((run / SATELLITE_STYLES).read_text(encoding="utf-8"))
+        record = json.loads((run / LAYER_STYLES).read_text(encoding="utf-8"))
         for layer in record.get("layers", []):
             if layer.get("purpose") not in _SATELLITE_PURPOSES:
                 continue
