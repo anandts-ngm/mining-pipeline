@@ -320,29 +320,36 @@ class MagneticSurveyConfig(BaseModel):
 
     ``base_record_dates`` maps a base record's file name to the ISO day it was recorded on, for a
     GSM-19 record whose header kept the day before; ``base_record_dates_basis`` says how that
-    was established. They describe the delivered files, not a processing choice, so they are
-    declared once here (and reach a survey area through ``extends``) instead of in each
-    invocation, and ``magnetics.process`` refuses an invocation that sets them itself.
+    was established. ``delivered_table_columns`` says which columns of the contractor's processed
+    tables hold what (``core.magnetics.delivered_columns.ROLES``: the raw and diurnal-corrected
+    fields, the position, time and line), for names the diurnal-correction comparison does not
+    recognise. They describe the delivered files, not a processing choice, so they are declared
+    once here (and reach a survey area through ``extends``) instead of in each invocation, and
+    ``magnetics.process`` refuses an invocation that sets them itself.
     """
 
     model_config = ConfigDict(extra="forbid")
     base_record_dates: dict[str, str] = Field(default_factory=dict)
     base_record_dates_basis: str = ""
+    delivered_table_columns: dict[str, str | list[str]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def _valid_base_record_dates(self):
+    def _valid_declarations(self):
+        from mining_pipeline.core.magnetics.delivered_columns import checked_table_columns
         from mining_pipeline.core.magnetics.record_dates import checked_base_record_dates
 
         checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis)
+        checked_table_columns(self.delivered_table_columns)
         return self
 
     def campaign_settings(self) -> dict[str, object]:
-        if not self.base_record_dates:
-            return {}
-        return {
-            "base_record_dates": dict(self.base_record_dates),
-            "base_record_dates_basis": self.base_record_dates_basis,
-        }
+        settings: dict[str, object] = {}
+        if self.base_record_dates:
+            settings["base_record_dates"] = dict(self.base_record_dates)
+            settings["base_record_dates_basis"] = self.base_record_dates_basis
+        if self.delivered_table_columns:
+            settings["delivered_table_columns"] = dict(self.delivered_table_columns)
+        return settings
 
 
 class ProjectConfig(BaseModel):

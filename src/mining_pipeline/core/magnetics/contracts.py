@@ -9,6 +9,7 @@ from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.magnetics.delivered_columns import checked_table_columns
 from mining_pipeline.core.magnetics.record_dates import checked_base_record_dates
 from mining_pipeline.core.output_profile import OutputProfile
 from mining_pipeline.core.sensitivity_doi import (
@@ -85,6 +86,11 @@ class CampaignSettings:
     #: mapping; held as sorted (name, date) pairs.
     base_record_dates: Any = ()
     base_record_dates_basis: str = ""
+    #: What the columns of the contractor's processed tables hold, each role of
+    #: ``delivered_columns.ROLES`` naming a column or a list of alternatives; roles not declared
+    #: are recognised by their common names. ``magnetics.process`` fills it from the area
+    #: config's ``magnetic_survey``. Held as sorted (role, names) pairs.
+    delivered_table_columns: Any = ()
     navigation_tolerance_s: float = 1.0
     #: A block's levelling is accepted when the misfit left at its crossovers is within this
     #: many times their RMS uncertainty, which counts sensor noise and the field's change over
@@ -227,9 +233,11 @@ class CampaignSettings:
         OutputProfile(self.output_profile)
         try:
             dates = checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis)
+            columns = checked_table_columns(self.delivered_table_columns)
         except ValueError as exc:
             raise MagneticCampaignError(str(exc)) from exc
         object.__setattr__(self, "base_record_dates", dates)
+        object.__setattr__(self, "delivered_table_columns", columns)
         if self.scene_geology_map is not None:
             from mining_pipeline.core.geology.drill_ensemble import map_sources
 
@@ -457,6 +465,10 @@ class ProcessingState:
     checks: dict[str, bool] = field(default_factory=dict)
     metrics: dict[str, float | int | str | bool | None] = field(default_factory=dict)
     gaps: list[str] = field(default_factory=list)
+    #: QA comparisons recorded beside the processing, by the campaign manifest key each is written
+    #: under; each gives its manifest section (``manifest()``) and its QA/QC workbook sheets
+    #: (``sheets()``), as ``delivered_diurnal.DiurnalComparison`` does. They change no product.
+    comparisons: dict[str, Any] = field(default_factory=dict)
 
     def advance(self, stage: CampaignStage, *, check: str | None = None) -> None:
         if list(CampaignStage).index(stage) < list(CampaignStage).index(self.stage):

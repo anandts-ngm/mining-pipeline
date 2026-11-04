@@ -278,6 +278,7 @@ def test_base_record_dates_declared_by_the_licence_reach_each_area_s_magnetic_ca
     document["magnetic_survey"] = {
         "base_record_dates": {"base_0824.txt": "2025-08-24"},
         "base_record_dates_basis": "the walking records of that day name the 24th",
+        "delivered_table_columns": {"corrected": ["TMI_diurnal_coreected", "TMI_dc"]},
     }
     config.write_text(json.dumps(document), encoding="utf8")
     area = config.with_name("buduunkhad-north.json")
@@ -303,19 +304,23 @@ def test_base_record_dates_declared_by_the_licence_reach_each_area_s_magnetic_ca
     settings = received["settings"]
     assert settings.base_record_dates == (("base_0824.txt", "2025-08-24"),)
     assert settings.base_record_dates_basis == "the walking records of that day name the 24th"
+    assert settings.delivered_table_columns == (("corrected", ("TMI_diurnal_coreected", "TMI_dc")),)
 
     monkeypatch.setattr(magnetics, "process_campaign", lambda **kw: pytest.fail("refuse first"))
-    restated = _run(
-        area,
-        output,
-        "magnetics.process",
-        {"settings": {"base_record_dates": {"base_0824.txt": "2025-08-23"}}},
-        run_id="restated",
-    )
-    # Refused while the operation is bound, before a run exists: the CLI's exit code 2.
-    assert restated.exit_code == 2, restated.output
-    assert "declared in the area config's magnetic_survey" in restated.output
-    assert not [path for path in output.rglob("restated") if path.is_dir()]
+    for index, (key, value) in enumerate(
+        (
+            ("base_record_dates", {"base_0824.txt": "2025-08-23"}),
+            ("delivered_table_columns", {"raw": "TMI_raw"}),
+        )
+    ):
+        restated = _run(
+            area, output, "magnetics.process", {"settings": {key: value}}, run_id=f"restated{index}"
+        )
+        # Refused while the operation is bound, before a run exists: the CLI's exit code 2.
+        assert restated.exit_code == 2, restated.output
+        assert "declared in the area config's magnetic_survey" in restated.output
+        assert key in restated.output
+        assert not [path for path in output.rglob(f"restated{index}") if path.is_dir()]
 
 
 def test_a_base_record_date_without_its_basis_fails_when_the_configuration_loads(

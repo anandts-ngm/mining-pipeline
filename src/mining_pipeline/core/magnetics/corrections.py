@@ -390,23 +390,24 @@ def apply_optional_base_correction(observations, base, settings: CampaignSetting
     return result, metrics
 
 
+def epoch_seconds(timestamps) -> np.ndarray:
+    """UTC timestamps as seconds since 1970, the scale base and survey times are compared on."""
+    import pandas as pd
+
+    return (
+        pd.to_datetime(timestamps, utc=True, format="mixed")
+        .dt.as_unit("ns")
+        .astype("int64")
+        .to_numpy()
+        / 1e9
+    )
+
+
 def apply_base_correction(observations, base, settings: CampaignSettings):
     import pandas as pd
 
-    survey_time = (
-        pd.to_datetime(observations["timestamp_utc"], utc=True, format="mixed")
-        .dt.as_unit("ns")
-        .astype("int64")
-        .to_numpy()
-        / 1e9
-    )
-    base_time = (
-        pd.to_datetime(base["timestamp_utc"], utc=True, format="mixed")
-        .dt.as_unit("ns")
-        .astype("int64")
-        .to_numpy()
-        / 1e9
-    )
+    survey_time = epoch_seconds(observations["timestamp_utc"])
+    base_time = epoch_seconds(base["timestamp_utc"])
     if len(base_time) < 2:
         raise MagneticCampaignError("diurnal correction requires at least two base readings")
     cadence = float(np.median(np.diff(base_time)))

@@ -32,10 +32,12 @@ def _bind(operation: OperationPhase, config, register) -> None:
 
     # Refused here, while the operation is bound, so a misplaced declaration starts no run.
     settings = invocation_parameters(operation).get("settings") or {}
-    restated = sorted({"base_record_dates", "base_record_dates_basis"} & set(settings))
+    restated = sorted(
+        {"base_record_dates", "base_record_dates_basis", "delivered_table_columns"} & set(settings)
+    )
     if restated:
         raise ValueError(
-            f"{', '.join(restated)} describe the licence's base records and are declared in the "
+            f"{', '.join(restated)} describe the licence's delivered files and are declared in the "
             "area config's magnetic_survey, not in an invocation"
         )
     operation.inputs.setdefault("source_roots", list(config.phase11_magnetic_roots))

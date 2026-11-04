@@ -358,6 +358,8 @@ def _case_insensitive_unique(frame):
 
 
 def write_workbook(output_dir, prefix, state, lines, crossovers, cv_rows, provenance, ground=None):
+    """The QA/QC workbook, with the sheets of each QA comparison in ``state.comparisons``."""
+
     import pandas as pd
 
     path = output_dir / f"{prefix}_Phase11_Magnetic_QAQC_v01.xlsx"
@@ -391,6 +393,8 @@ def write_workbook(output_dir, prefix, state, lines, crossovers, cv_rows, proven
                 "ground_data_gaps": pd.DataFrame({"data_gap": ground.gaps}),
             }
         )
+    for comparison in state.comparisons.values():
+        tables.update(comparison.sheets())
     return workbooks.write_workbook(
         path,
         tables,
@@ -417,6 +421,16 @@ _WORKBOOK_WIDTHS = {
     "end_utc": 24,
     "line_id": 14,
     "block_id": 14,
+    "read_for_qa": 40,
+    "campaign_record": 24,
+    "best_record": 24,
+    "finding": 90,
+    "columns": 60,
+    "coordinates": 40,
+    "time": 40,
+    "line": 40,
+    "status": 40,
+    "path": 58,
 }
 _WORKBOOK_WRAPPED = frozenset(
     {
@@ -428,6 +442,11 @@ _WORKBOOK_WRAPPED = frozenset(
         "processing_disposition",
         "not_read_reason",
         "line_acceptance",
+        "read_for_qa",
+        "finding",
+        "columns",
+        "status",
+        "path",
     }
 )
 

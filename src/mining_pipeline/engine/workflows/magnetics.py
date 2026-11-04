@@ -18,6 +18,7 @@ from mining_pipeline.core.magnetics import (
     anomalies,
     bodies,
     corrections,
+    delivered_diurnal,
     ground,
     interpretation,
     levelling,
@@ -157,6 +158,9 @@ def process_campaign(
             vertical_alignment_metrics=vertical_alignment_metrics,
             drill_sources=drill_sources,
         )
+    delivered_diurnal.check_campaign(
+        inputs, survey.state, survey.base, settings, survey.observations, survey.ground_campaign
+    )
     support = _campaign_support(
         survey,
         roots,
@@ -242,6 +246,7 @@ class _Survey:
     grid_terrain: Any = None
     level_notes: dict = field(default_factory=dict)
     production: bool = False
+    base: Any = None  # the merged base series the readings were corrected with, if any
 
 
 @dataclass
@@ -688,6 +693,7 @@ def _airborne_survey(
         grid_terrain=grid_terrain,
         level_notes=level_notes,
         production=production,
+        base=base,
     )
 
 
@@ -806,6 +812,7 @@ def _ground_only_survey(
         fallback_elevation=float(observations["gps_altitude_m"].median()),
         # The walked readings stand on the ground, so the inversion needs no flight clearance.
         terrain_samples_complete=True,
+        base=base,
     )
 
 
@@ -1145,6 +1152,7 @@ def _write_campaign(
             )
         ),
     )
+    delivered_diurnal.mark_read(provenance, state)
     rasters = (
         products.write_rasters(
             output_dir, data_prefix, target_epsg, survey.grids, survey.transform, state, settings
@@ -1376,6 +1384,7 @@ def _finish_campaign(
                 if ground_campaign is not None
                 else None
             ),
+            **{key: comparison.manifest() for key, comparison in state.comparisons.items()},
             "cache": [
                 {
                     "source_sha256": item.source_sha256,
