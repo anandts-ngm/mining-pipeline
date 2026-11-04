@@ -88,6 +88,7 @@ def normalize_base(source: Path, *, cache_root: Path | None = None) -> Normalize
 
     def read():
         frame = corrections._read_base_file_raw(source, pd)
+        rejects = frame.attrs.pop("rejected_records", [])
         require_columns(frame, {"timestamp_utc", "mag_nt"}, "magnetic base observations")
         frame["timestamp_recorded"] = frame.timestamp_utc.astype(str)
         frame["field_recorded"] = frame.mag_nt.astype(str)
@@ -96,7 +97,12 @@ def normalize_base(source: Path, *, cache_root: Path | None = None) -> Normalize
         )
         frame["mag_nt"] = pd.to_numeric(frame.mag_nt, errors="coerce")
         frame["normalization_valid"] = frame.timestamp_utc.notna() & np.isfinite(frame.mag_nt)
-        return {"observations": frame}, {
+        return {
+            "observations": frame,
+            "rejected_records": pd.DataFrame(
+                rejects, columns=["source_line", "raw_text", "reason"]
+            ),
+        }, {
             "magnetic_unit": "nT",
             "time_reference": "UTC",
             "coordinate_reference": "not_supplied",

@@ -84,14 +84,9 @@ DOI_WORDS = {"reference_pair": "reference pair", "sensitivity": "sensitivity"}
 DOI_SHORT = {"reference_pair": "pair", "sensitivity": "sens."}
 
 
-class DetailArea(BaseModel):
+class DetailArea(sheet_package.AreaOutline):
     """An area drawn closer, with the lines it holds: those named, or else those crossing it."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    name: str = Field(min_length=1)
-    path: str = Field(min_length=1)
-    layer: str | None = None
     lines: tuple[str, ...] = ()
 
 

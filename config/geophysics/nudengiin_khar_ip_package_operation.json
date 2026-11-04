@@ -1,0 +1,9 @@
+{
+  "source_spec": "nudengiin_khar_ip_package.json",
+  "inputs": {
+    "ip_runs": [
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-l1-20261103/nudengiin_khar/nogoon_tolgoi/work/runs/nkh-ip-l1-20261103-r2/phases/11/scientific",
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261104-r1/phases/11/scientific"
+    ]
+  }
+}

@@ -27,7 +27,9 @@ def presentation_layers(spec, base: Path) -> dict[str, Any]:
         "areas": [
             (
                 item.name,
-                read_layer_in(beside(item.path, base), item.layer, spec.epsg).geometry.union_all(),
+                read_layer_in(
+                    beside(item.path, base), item.layer, spec.epsg, feature=item.feature
+                ).geometry.union_all(),
             )
             for item in spec.areas
         ],

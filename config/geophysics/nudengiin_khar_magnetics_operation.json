@@ -1,0 +1,9 @@
+{
+  "parameters": {
+    "settings": {
+      "inversion_mode": "off",
+      "scene_geology": false,
+      "output_profile": "essentials"
+    }
+  }
+}

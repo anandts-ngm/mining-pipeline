@@ -178,6 +178,7 @@ def parse_base_files(paths: tuple[Path, ...]):
     set_aside: list[dict] = []
     read_by_digest: dict[str, Path] = {}
     invalid: dict[str, int] = {}
+    malformed: dict[str, int] = {}
     retained: dict[str, int] = {}
     content_groups: dict[str, list[Path]] = {}
     source_hashes: dict[str, str] = {}
@@ -208,6 +209,7 @@ def parse_base_files(paths: tuple[Path, ...]):
             )
             continue
         read_by_digest.setdefault(source_hashes[identity], path)
+        malformed[identity] = int(frame.attrs.get("malformed_rows", 0))
         frame = frame.copy()
         frame["timestamp_utc"] = pd.to_datetime(
             frame["timestamp_utc"], utc=True, errors="coerce", format="mixed"
@@ -225,6 +227,7 @@ def parse_base_files(paths: tuple[Path, ...]):
             "date_interpretation": base_date_parameters(path),
             "normalized_dataset": frame.attrs.get("normalized_dataset"),
             "invalid_records": invalid[identity],
+            "malformed_rows_skipped": malformed[identity],
         }
         frames.append(frame.loc[usable])
     for item in set_aside:
@@ -274,6 +277,7 @@ def parse_base_files(paths: tuple[Path, ...]):
     result.attrs["base_rejected_sources"] = set_aside
     result.attrs["base_qc"] = {
         "base_invalid_rejected": sum(invalid.values()),
+        "base_malformed_rows_skipped": sum(malformed.values()),
         "base_sources_rejected": len(set_aside),
         "base_sources_without_valid_records": json.dumps(unusable_sources),
         "base_quality_rejected": quality_rejected,
@@ -308,6 +312,8 @@ def _read_base_file(path: Path, pd):
     data = normalize_base(path)
     frame = data.frame("observations")
     frame.attrs["normalized_dataset"] = str(data.directory)
+    rejected = data.tables.get("rejected_records")
+    frame.attrs["malformed_rows"] = 0 if rejected is None else len(rejected)
     return frame
 
 

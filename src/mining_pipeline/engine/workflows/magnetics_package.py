@@ -36,7 +36,9 @@ def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any
         details=[
             (
                 item.name,
-                read_layer_in(beside(item.path, base), item.layer, spec.epsg).geometry.union_all(),
+                read_layer_in(
+                    beside(item.path, base), item.layer, spec.epsg, feature=item.feature
+                ).geometry.union_all(),
             )
             for item in spec.detail_areas
         ],

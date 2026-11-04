@@ -47,13 +47,19 @@ class Sheet:
 
 class AreaOutline(BaseModel):
     """A named outline drawn on a package's maps: a vector file and, where it holds several, its
-    layer."""
+    layer.
+
+    ``feature`` takes one feature of the layer by its position, counting from 1, for areas
+    delivered as unnamed outlines of one layer: Nudengiin Khar's six detailed areas are the six
+    polygons of one KMZ folder, named only by their order in it.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str = Field(min_length=1)
     path: str = Field(min_length=1)
     layer: str | None = None
+    feature: int | None = Field(default=None, ge=1)
 
 
 class ProvenanceRegister(BaseModel):

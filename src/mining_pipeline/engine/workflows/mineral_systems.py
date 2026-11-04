@@ -56,8 +56,8 @@ def execute(
         *(core.geology_products(geology_run) if geology_run is not None else []),
     ]
 
-    def read_vector(path, layer):
-        return read_layer_in(beside(path, base), layer, spec.epsg)
+    def read_vector(path, layer, feature=None):
+        return read_layer_in(beside(path, base), layer, spec.epsg, feature=feature)
 
     output = Path(output)
     summary = core.map_mineral_systems(
@@ -75,7 +75,7 @@ def execute(
             for item in spec.structures
         ],
         details=[
-            (item.name, read_vector(item.path, item.layer).geometry.union_all())
+            (item.name, read_vector(item.path, item.layer, item.feature).geometry.union_all())
             for item in package.detail_areas
         ],
         provenance=((), ()) if lineage is None else lineage(package, base, runs, own),
@@ -110,10 +110,10 @@ def read_spec(document: dict[str, Any]):
     return MineralSystemsSpec.model_validate(mapping), PackageSpec.model_validate(package)
 
 
-def read_layer_in(path: Path, layer: str | None, epsg: int):
-    """A vector layer in ``epsg``. A layer without a declared CRS is refused: stamping the
-    project's on it would draw it, and measure it against the silica, wherever its numbers
-    happen to fall."""
+def read_layer_in(path: Path, layer: str | None, epsg: int, *, feature: int | None = None):
+    """A vector layer in ``epsg``, or only its ``feature``-th feature, counting from 1. A layer
+    without a declared CRS is refused: stamping the project's on it would draw it, and measure
+    it against the silica, wherever its numbers happen to fall."""
 
     import geopandas as gpd
 
@@ -122,6 +122,13 @@ def read_layer_in(path: Path, layer: str | None, epsg: int):
     frame = gpd.read_file(path, layer=layer)
     if frame.crs is None:
         raise ValueError(f"{path} ({layer or 'first layer'}) declares no CRS")
+    if feature is not None:
+        if not 1 <= feature <= len(frame):
+            raise ValueError(
+                f"{path} ({layer or 'first layer'}) holds {len(frame)} features, not feature "
+                f"{feature}"
+            )
+        frame = frame.iloc[[feature - 1]]
     return to_target_crs(frame, epsg)
 
 

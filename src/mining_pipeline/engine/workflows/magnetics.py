@@ -1764,7 +1764,7 @@ def _provenance(inputs, exports, lines, observations, ground_campaign, *, point_
                 row["processing_disposition"] = "CONSUMED_AS_QA_CONTEXT"
             else:
                 row["processing_disposition"] = "CONSUMED_AS_CORRECTION_OR_QA_INPUT"
-    return rows
+    return [*rows, *acquisition.not_read_records(inputs)]
 
 
 def _drape_terrain_fallback(

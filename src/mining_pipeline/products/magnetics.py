@@ -411,6 +411,7 @@ _WORKBOOK_WIDTHS = {
     "sha256": 66,
     "cache_metadata": 58,
     "processing_disposition": 38,
+    "not_read_reason": 58,
     "line_acceptance": 30,
     "start_utc": 24,
     "end_utc": 24,
@@ -425,6 +426,7 @@ _WORKBOOK_WRAPPED = frozenset(
         "source_path",
         "cache_metadata",
         "processing_disposition",
+        "not_read_reason",
         "line_acceptance",
     }
 )

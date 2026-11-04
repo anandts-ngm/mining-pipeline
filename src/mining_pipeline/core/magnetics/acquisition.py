@@ -38,6 +38,17 @@ _REGENERABLE_NAMES = ("_10hz", "_100hz", "_1000hz", "susceptib", "petrophys", "c
 #: gridded exports beside the raw files): not acquisition, so never a second reading.
 _DERIVED_FOLDER_TOKENS = ("correcd", "corrected", "map data", "skarn map", "processed")
 _REPORT_CONTEXT_TOKENS = ("geophys", "magnet", "soronzon", "/mag")
+#: Why discovery reads a file under the campaign folders as nothing (``CampaignInputs.not_read``).
+NOT_READ_DERIVED = "in a folder of re-worked copies of the acquisition"
+NOT_READ_VECTOR = "a vector file without a magnetic survey layer"
+NOT_READ_REPORT = "a report outside the geophysics folders"
+NOT_READ_SUFFIX = "not a magnetic data file type"
+NOT_READ_PROCESSED = "a delivered processing table, not acquisition"
+NOT_READ_REGENERABLE = "an export the run regenerates from the acquisition"
+NOT_READ_UNRECOGNISED = (
+    "no row reads as a located walking reading or a base reading, and no column names a "
+    "magnetic field"
+)
 
 
 def is_delivered_processing_table(path: str | Path) -> bool:
@@ -84,7 +95,7 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
     navigation: list[Path] = []
     ground_survey: list[Path] = []
     reports: list[Path] = []
-    ignored: list[Path] = [*derived]
+    ignored: dict[Path, str] = dict.fromkeys(derived, NOT_READ_DERIVED)
     for path, path_root in files:
         suffix = path.suffix.casefold()
         relative = path.relative_to(path_root).as_posix().casefold()
@@ -92,7 +103,7 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
             if points.survey_layers(path):
                 point_survey.append(path)
             else:
-                ignored.append(path)
+                ignored[path] = NOT_READ_VECTOR
             continue
         if suffix in _REPORT_SUFFIXES and any(
             token in relative for token in ("qaqc", "qa_qc", "report", "tailan")
@@ -104,10 +115,10 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
             ):
                 reports.append(path)
             else:
-                ignored.append(path)
+                ignored[path] = NOT_READ_REPORT
             continue
         if suffix not in _DATA_SUFFIXES:
-            ignored.append(path)
+            ignored[path] = NOT_READ_SUFFIX
             continue
         stem = path.stem.casefold()
         if suffix == ".magdata":
@@ -133,21 +144,25 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
                 base.append(path)
                 continue
             if is_delivered_processing_table(path):
-                ignored.append(path)
+                ignored[path] = NOT_READ_PROCESSED
                 continue
             if any(token in stem for token in _REGENERABLE_NAMES):
-                ignored.append(path)
+                ignored[path] = NOT_READ_REGENERABLE
             else:
                 survey.append(path)
         elif any(token in stem for token in _REGENERABLE_NAMES):
-            ignored.append(path)
+            ignored[path] = NOT_READ_REGENERABLE
         elif suffix == ".parquet":
             survey.append(path)
         else:
-            ignored.append(path)
+            ignored[path] = NOT_READ_SUFFIX
     native = [path for path in survey if path.suffix.casefold() == ".magdata"]
     additional = [path for path in survey if path not in native and _is_magnetic_table(path)]
-    ignored.extend(path for path in survey if path not in native and path not in additional)
+    ignored.update(
+        (path, NOT_READ_UNRECOGNISED)
+        for path in survey
+        if path not in native and path not in additional
+    )
     survey = [*native, *additional]
     for role in (survey, ground_survey, point_survey, compensation, navigation, reports):
         role[:], discarded = _unique_datasets(role)
@@ -165,11 +180,43 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
         navigation=tuple(navigation),
         ground_survey=tuple(ground_survey),
         reports=tuple(reports),
-        ignored=tuple(sorted(ignored)),
+        not_read=tuple(sorted(ignored.items())),
         roots=roots,
         duplicates=tuple(duplicates),
         point_survey=tuple(point_survey),
     )
+
+
+def not_read_records(inputs: CampaignInputs) -> list[dict]:
+    """The campaign's source-provenance rows of the files it reads as nothing, with the reason."""
+
+    return [
+        {
+            "source_file": path.name,
+            "source_path": str(path.resolve()),
+            "role": "not read",
+            "sha256": sha256_file(path),
+            "bytes": path.stat().st_size,
+            "cache_metadata": "",
+            "processing_disposition": "NOT_READ",
+            "not_read_reason": reason,
+        }
+        for path, reason in inputs.not_read
+    ]
+
+
+def not_read_statement(sources: Sequence[Mapping]) -> str | None:
+    """One sentence naming the files of a campaign's source provenance that it read as nothing,
+    grouped by reason; None when it read every file."""
+
+    by_reason: dict[str, list[str]] = {}
+    for row in sources:
+        if row.get("role") == "not read":
+            by_reason.setdefault(str(row.get("not_read_reason")), []).append(row["source_file"])
+    if not by_reason:
+        return None
+    groups = "; ".join(f"{', '.join(sorted(files))} ({why})" for why, files in by_reason.items())
+    return f"Files in the run's source folders that it set aside, with its reason: {groups}."
 
 
 def _is_magnetic_table(path: Path) -> bool:

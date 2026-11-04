@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import as_float
+from mining_pipeline.core.magnetics import acquisition
 from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics.interpretation import grid_product
 from mining_pipeline.products import (
@@ -71,12 +72,7 @@ DENSITY_CELL_M = 100.0
 _SCOPE_LABELS = {"airborne": "Airborne block", "ground": "Walking block"}
 
 
-class DetailArea(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    name: str = Field(min_length=1)
-    path: str = Field(min_length=1)
-    layer: str | None = None
+DetailArea = sheet_package.AreaOutline
 
 
 class PackageSpec(BaseModel):
@@ -426,6 +422,7 @@ def _methods(c: _Context) -> tuple[str, ...]:
         "every grid as its sheet draws it. Tables: the survey blocks, the detail areas, the "
         "anomaly picks inside them and the Euler depths near each pick. The QGIS project draws "
         "each grid on the colour scale of its sheet.",
+        *filter(None, [acquisition.not_read_statement(c.run.manifest.get("sources") or ())]),
     )
 
 

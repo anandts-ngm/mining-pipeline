@@ -168,12 +168,22 @@ def gsm_date_from_path(path: Path) -> tuple[datetime, str] | None:
 
 
 def _parse_gsm19w(path: Path, pd):
+    """A GSM-19 base record's rows: time of day, field and signal quality under ``/time nT sq``.
+
+    A row without those three columns, or whose time is not a time of day or whose field is not
+    a number, is a corrupted serial transfer: Nudengiin Khar's Base_0820.txt fuses two times into
+    ``080107.080237.0`` and cuts rows to ``08`` or ``0 99`` eight times among 6,740 rows. Such a
+    row is skipped and listed with its reason in ``frame.attrs["rejected_records"]``, as the
+    walking reader does, so the rest of the day's record still corrects the survey.
+    """
+
     date = None
     date_basis = "GSM-19W instrument date/time interpreted as UTC (unverified clock assumption)"
     reading = False
     rows = []
+    rejected: list[dict] = []
     with path.open("r", encoding="utf-8-sig", errors="replace") as source:
-        for raw_line in source:
+        for line_number, raw_line in enumerate(source, start=1):
             line = raw_line.strip()
             header_date = gsm_header_date(line)
             if header_date is not None:
@@ -190,8 +200,6 @@ def _parse_gsm19w(path: Path, pd):
             if not reading or not line or line.startswith("/"):
                 continue
             values = re.split(r"\s+", line)
-            if len(values) < 2:
-                continue
             if date is None:
                 inferred = gsm_date_from_path(path)
                 if inferred is None:
@@ -204,21 +212,42 @@ def _parse_gsm19w(path: Path, pd):
                     f"no dated /ID header; day taken from the {source}, instrument time "
                     "interpreted as UTC (unverified clock assumption)"
                 )
-            timestamp = _gsm_timestamp(date, values[0], path)
             try:
-                magnetic = float(values[1])
-                quality = values[2] if len(values) > 2 else ""
-            except ValueError as exc:
-                raise MagneticCampaignError(
-                    f"base file {path.name} has a malformed GSM-19W field row: {line}"
-                ) from exc
-            rows.append((timestamp, magnetic, quality))
+                if len(values) < 3:
+                    raise MagneticCampaignError(
+                        f"base file {path.name} has a GSM-19W row without its time, nT and sq"
+                    )
+                timestamp = _gsm_timestamp(date, values[0], path)
+                try:
+                    magnetic = float(values[1])
+                except ValueError as exc:
+                    raise MagneticCampaignError(
+                        f"base file {path.name} has a malformed GSM-19W field row: {line}"
+                    ) from exc
+            except MagneticCampaignError as exc:
+                rejected.append(
+                    {
+                        "source_line": line_number,
+                        "raw_text": raw_line.rstrip("\r\n"),
+                        "reason": str(exc),
+                    }
+                )
+                continue
+            rows.append((timestamp, magnetic, values[2]))
     if not rows:
-        raise MagneticCampaignError(f"base file {path.name} contains no GSM-19W field rows")
+        unreadable = (
+            f"; {len(rejected)} unreadable row(s), the first: {rejected[0]['reason']}"
+            if rejected
+            else ""
+        )
+        raise MagneticCampaignError(
+            f"base file {path.name} contains no GSM-19W field rows{unreadable}"
+        )
     frame = pd.DataFrame(rows, columns=["timestamp_utc", "mag_nt", "base_quality_code"])
     frame["base_time_basis"] = date_basis
     frame["base_reconciliation"] = "single GSM-19W time series"
     frame["_base_format"] = "gsm19w"
+    frame.attrs["rejected_records"] = rejected
     return frame
 
 

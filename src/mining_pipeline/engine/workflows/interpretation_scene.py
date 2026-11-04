@@ -117,7 +117,9 @@ def execute(
     areas = [
         (
             area.name,
-            read_layer_in(beside(area.path, base), area.layer, spec.epsg).geometry.union_all(),
+            read_layer_in(
+                beside(area.path, base), area.layer, spec.epsg, feature=area.feature
+            ).geometry.union_all(),
         )
         for area in spec.areas
     ]

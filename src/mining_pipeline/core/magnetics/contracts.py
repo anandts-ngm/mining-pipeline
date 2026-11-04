@@ -401,12 +401,17 @@ class CampaignInputs:
     navigation: tuple[Path, ...] = ()
     ground_survey: tuple[Path, ...] = ()
     reports: tuple[Path, ...] = ()
-    ignored: tuple[Path, ...] = ()
+    #: Every file under the campaign folders that is read as nothing, with the reason.
+    not_read: tuple[tuple[Path, str], ...] = ()
     #: Every folder searched; ``root`` is the first of them. Files whose bytes repeat
     #: across roots are kept once and listed here.
     roots: tuple[Path, ...] = ()
     duplicates: tuple[Path, ...] = ()
     point_survey: tuple[Path, ...] = ()
+
+    @property
+    def ignored(self) -> tuple[Path, ...]:
+        return tuple(path for path, _ in self.not_read)
 
     @property
     def consumed(self) -> tuple[Path, ...]:

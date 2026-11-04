@@ -16,7 +16,10 @@
     "raw_root": "data/00_Raw_Files_Archive",
     "output_root": "outputs",
     "runs_root": "runs",
-    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition"
+    "raw_archive": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition",
+    "phase11_magnetic_source": [
+      "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/5. Geophysics/5.1 Magnetics/5.1.0 Historical Legacy/Project Wide/Raw Data"
+    ]
   },
   "input_register": {
     "path": "config/nudengiin_khar_register.csv"

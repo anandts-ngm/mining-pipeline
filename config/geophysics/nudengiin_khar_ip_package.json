@@ -1,0 +1,33 @@
+{
+  "project": "Nudengiin Khar licence",
+  "epsg": 32647,
+  "boundary": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.3 License & Project Boundary/NK_XV022904_LicenseBoundary.gpkg",
+  "terrain": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Global Terrain Sources/2026-11-03/GEDTM30_v1.1/gedtm_rf_m_Nudengiin_Khar_licence_plus_5km_v1.1.tif",
+  "detail_areas": [
+    {
+      "name": "Nogoon Tolgoi",
+      "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.6 Common Reference Layers/NGM_XV-022904_Detailed_Areas.kmz",
+      "layer": "Area Features",
+      "feature": 1,
+      "lines": ["Line-1", "Line-2", "Line-3", "Line-4", "Line-5"]
+    },
+    {
+      "name": "Tsagaan Del",
+      "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.6 Common Reference Layers/NGM_XV-022904_Detailed_Areas.kmz",
+      "layer": "Area Features",
+      "feature": 2,
+      "lines": ["Line-6", "Line-7", "Line-8", "Line-9", "Line-10"]
+    },
+    {
+      "name": "Ulaan Del",
+      "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.6 Common Reference Layers/NGM_XV-022904_Detailed_Areas.kmz",
+      "layer": "Area Features",
+      "feature": 5,
+      "lines": ["Line-11", "Line-12", "Line-13", "Line-14", "Line-15", "Line-16"]
+    }
+  ],
+  "archive_root": "C:/MINING_PIPELINE_INPUTS",
+  "provenance": [
+    {"folder": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/0. Data Governance & Control", "root": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar"}
+  ]
+}
