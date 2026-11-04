@@ -43,6 +43,7 @@ from mining_pipeline.engine.storage.run_manifest import (
     run_consumers,
 )
 from mining_pipeline.engine.storage.run_storage import (
+    INPUT_HASH_CACHE_NAME,
     ProjectExecutionLock,
     RunLayout,
     generate_run_id,
@@ -56,9 +57,6 @@ from mining_pipeline.strict_json import json_facts
 
 class ResumeError(RunStorageError):
     """Raised when an existing run cannot be resumed without changing its identity."""
-
-
-_HASH_CACHE_NAME = ".input-hash-cache.sqlite3"
 
 
 def _warn(manifest: RunManifest, warning: str) -> None:
@@ -364,7 +362,7 @@ def run_pipeline(
         except RunStorageError as exc:
             raise ResumeError(str(exc)) from exc
     with (
-        InputHashCache(config.runs_root / _HASH_CACHE_NAME) as hash_cache,
+        InputHashCache(config.runs_root / INPUT_HASH_CACHE_NAME) as hash_cache,
         ProjectExecutionLock(config.runs_root, run_id),
     ):
         if resume:

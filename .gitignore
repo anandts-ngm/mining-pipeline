@@ -105,6 +105,8 @@ artifacts/
 *.pptm
 *.pptx
 SHA-256_Checksum_Register.csv
+# The invocation a run chain writes beside a step's specification for one run.
+*.chain.json
 
 # ---- AI runtime, confidential evaluation, and local secrets ----
 .env

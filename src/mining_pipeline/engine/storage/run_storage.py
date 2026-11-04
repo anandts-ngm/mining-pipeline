@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import uuid
 from collections.abc import Iterable, Mapping
 from contextlib import AbstractContextManager, suppress
@@ -29,6 +30,7 @@ from mining_pipeline.core.datasets.run_records import (
     validate_run_id,
 )
 from mining_pipeline.engine.input_snapshot import InputHashCache, InputSnapshotError
+from mining_pipeline.engine.processes import process_running
 
 RUN_MANIFEST_FORMAT_VERSION: Final[str] = "4.0.0"
 SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS: Final[frozenset[str]] = frozenset(
@@ -222,13 +224,100 @@ class RunLayout:
         self.phases_root.mkdir(parents=True, exist_ok=resume)
 
 
+EXECUTION_LOCK_NAME: Final[str] = ".pipeline.lock"
+#: The content-hash cache every run keeps in its runs root. Its presence marks a folder as a runs
+#: root, which a delivery's ``provenance`` folder of copied run manifests never is.
+INPUT_HASH_CACHE_NAME: Final[str] = ".input-hash-cache.sqlite3"
+
+#: A lock file that names no process is being written by the process that has just created it,
+#: unless it is older than this: then that process ended between creating and writing it.
+_UNWRITTEN_LOCK_GRACE_SECONDS: Final[float] = 60.0
+
+
+@dataclass(frozen=True)
+class ExecutionLockRecord:
+    """The execution lock of one runs root as found on disk."""
+
+    path: Path
+    content: bytes
+    run_id: str | None
+    pid: int | None
+    acquired_at: datetime | None
+    #: Whether the process that took the lock may still hold it. A lock whose process has ended
+    #: is stale: nothing removes it, and every later run in the runs root is refused until it is
+    #: removed.
+    running: bool
+
+    def describe(self) -> str:
+        owner = (
+            f"run {self.run_id}" if self.run_id else "a run that named itself in no readable way"
+        )
+        process = f"process {self.pid}" if self.pid is not None else "no recorded process"
+        taken = f", taken at {self.acquired_at.isoformat()}" if self.acquired_at else ""
+        state = "is still running" if self.running else "is no longer running, so the lock is stale"
+        return f"{owner} ({process}{taken}) {state}"
+
+
+def read_execution_lock(runs_root: Path) -> ExecutionLockRecord | None:
+    """The runs root's execution lock and whether its process still runs; None without one."""
+
+    path = Path(runs_root) / EXECUTION_LOCK_NAME
+    try:
+        content = path.read_bytes()
+        modified = path.stat().st_mtime
+    except FileNotFoundError:
+        return None
+    run_id: str | None = None
+    pid: int | None = None
+    acquired: datetime | None = None
+    try:
+        data = json.loads(content.decode("utf-8"))
+    except UnicodeError, ValueError:
+        data = None
+    if isinstance(data, dict):
+        record = cast(dict[str, object], data)
+        named, number, taken = record.get("run_id"), record.get("pid"), record.get("acquired_at")
+        run_id = named if isinstance(named, str) else None
+        pid = number if isinstance(number, int) and not isinstance(number, bool) else None
+        if isinstance(taken, str):
+            with suppress(ValueError):
+                acquired = datetime.fromisoformat(taken)
+    if pid is None:
+        running = time.time() - modified < _UNWRITTEN_LOCK_GRACE_SECONDS
+    else:
+        running = process_running(pid, owner_since=acquired)
+    return ExecutionLockRecord(path, content, run_id, pid, acquired, running)
+
+
+def remove_stale_execution_lock(runs_root: Path) -> ExecutionLockRecord | None:
+    """Remove the runs root's lock if its process no longer runs; return what was removed.
+
+    A lock whose process still runs is refused. The file is removed only while it holds the bytes
+    that were judged stale, so a lock taken again in the meantime is left alone.
+    """
+
+    record = read_execution_lock(runs_root)
+    if record is None:
+        return None
+    if record.running:
+        raise ExecutionLockError(f"the execution lock {record.path} is held: {record.describe()}")
+    try:
+        current = record.path.read_bytes()
+    except FileNotFoundError:
+        return None
+    if current != record.content:
+        raise ExecutionLockError(f"the execution lock {record.path} changed while it was checked")
+    record.path.unlink(missing_ok=True)
+    return record
+
+
 class ProjectExecutionLock(AbstractContextManager["ProjectExecutionLock"]):
     """Exclusive, fail-closed project execution lock based on atomic file creation."""
 
     def __init__(self, runs_root: Path, run_id: str) -> None:
         self.runs_root = Path(runs_root).absolute()
         self.run_id = validate_run_id(run_id)
-        self.path = self.runs_root / ".pipeline.lock"
+        self.path = self.runs_root / EXECUTION_LOCK_NAME
         self._owned = False
 
     def __enter__(self) -> ProjectExecutionLock:
@@ -249,13 +338,18 @@ class ProjectExecutionLock(AbstractContextManager["ProjectExecutionLock"]):
                 os.O_CREAT | os.O_EXCL | os.O_WRONLY,
             )
         except FileExistsError as exc:
-            owner = "unknown"
+            record = None
             with suppress(OSError):
-                owner = self.path.read_text(encoding="utf-8")
+                record = read_execution_lock(self.runs_root)
+            if record is not None and not record.running:
+                raise ExecutionLockError(
+                    f"the project execution lock {self.path} was left behind: "
+                    f"{record.describe()}. Remove it with: mining-pipeline runs locks "
+                    f'"{self.runs_root}" --remove-stale'
+                ) from exc
+            owner = record.describe() if record is not None else "its owner could not be read"
             raise ExecutionLockError(
-                "another pipeline run owns the project execution lock: "
-                f"{owner}. If that process was terminated, verify its recorded PID is no longer "
-                f"running, then remove only this stale lock file before retrying: {self.path}"
+                f"another pipeline run owns the project execution lock {self.path}: {owner}"
             ) from exc
         try:
             os.write(descriptor, payload)

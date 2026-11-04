@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import webbrowser
 from datetime import datetime
@@ -220,6 +221,201 @@ def inspect_run(
             _echo(inventory[artifact].model_dump(mode="json"))
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
+
+
+chain_app = typer.Typer(
+    no_args_is_help=True,
+    help="Run a declared chain of operation runs one at a time, unattended.",
+)
+app.add_typer(chain_app, name="chain")
+_CHAIN = typer.Argument(..., exists=True, dir_okay=False, help="The chain file (JSON).")
+_ONLY = typer.Option(
+    None,
+    "--only",
+    help="Run only these steps: names or wildcards, comma-separated or repeated. A step that "
+    "is not run stands for its latest successful run.",
+)
+_FROM = typer.Option(None, "--from", help="Run the steps from this one on.")
+
+
+@chain_app.command("run")
+def chain_run(
+    chain: Path = _CHAIN,
+    only: list[str] | None = _ONLY,
+    start: str | None = _FROM,
+    clear_stale_locks: bool = typer.Option(
+        False,
+        "--clear-stale-locks",
+        help="Remove a runs root's lock whose process no longer runs, and note it, instead of "
+        "failing the step.",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Freeze the code and show what would run; run nothing."
+    ),
+    detach: bool = typer.Option(
+        False,
+        "--detach",
+        help="Start the chain in a hidden process that outlives this terminal and return.",
+    ),
+) -> None:
+    """Run the chain's steps one at a time, each a `run` of its own; see the status log."""
+
+    from mining_pipeline.engine.chain.chain_file import load_chain
+    from mining_pipeline.engine.chain.runner import plan_chain, run_chain
+
+    try:
+        loaded = load_chain(chain)
+        loaded.select(only or (), start)
+        if dry_run:
+            _echo(plan_chain(loaded, only=only or (), start=start))
+            return
+        if detach:
+            from mining_pipeline.engine.processes import start_detached
+
+            argv = [sys.executable, "-m", "mining_pipeline.cli", "chain", "run", str(loaded.path)]
+            argv += [part for value in only or () for part in ("--only", value)]
+            argv += ["--from", start] if start else []
+            argv += ["--clear-stale-locks"] if clear_stale_locks else []
+            output = loaded.logs / f"{loaded.name}.chain.out.txt"
+            pid = start_detached(argv, cwd=Path.cwd(), env=dict(os.environ), output=output)
+            _echo(
+                {
+                    "chain": loaded.name,
+                    "pid": pid,
+                    "status_log": str(loaded.status_log),
+                    "state": str(loaded.state_path),
+                    "output": str(output),
+                }
+            )
+            return
+        summary = run_chain(
+            loaded,
+            only=only or (),
+            start=start,
+            clear_stale_locks=clear_stale_locks,
+            echo=lambda line: typer.echo(line, err=True),
+        )
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+    _echo(summary)
+    if summary["failed"] or summary["skipped"]:
+        raise typer.Exit(1)
+
+
+@chain_app.command("status")
+def chain_status_command(chain: Path = _CHAIN) -> None:
+    """Show each step's latest run id, state, timing and peak memory, and whether the chain runs."""
+
+    from mining_pipeline.engine.chain.chain_file import load_chain
+    from mining_pipeline.engine.chain.runner import chain_status
+
+    try:
+        _echo(chain_status(load_chain(chain)))
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+
+
+runs_app = typer.Typer(
+    no_args_is_help=True, help="Find the runs under work roots, their locks, and prune them."
+)
+app.add_typer(runs_app, name="runs")
+_ROOTS = typer.Argument(
+    ..., exists=True, file_okay=False, help="Work roots, or runs roots, to look under."
+)
+
+
+@runs_app.command("prune")
+def runs_prune(
+    roots: list[Path] = _ROOTS,
+    keep: list[str] | None = typer.Option(
+        None, "--keep", help="A run id or run folder to keep; repeated."
+    ),
+    chains: list[Path] | None = typer.Option(
+        None,
+        "--chain",
+        exists=True,
+        dir_okay=False,
+        help="Keep the latest successful run of each step of this chain, and the runs its "
+        "steps' configurations and invocations name; repeated.",
+    ),
+    specs: list[Path] | None = typer.Option(
+        None,
+        "--specs",
+        exists=True,
+        help="A configuration or invocation, or a folder of them, whose named runs are kept; "
+        "repeated. The current folder's config/ is always read.",
+    ),
+    delete: bool = typer.Option(
+        False, "--delete", help="Delete the runs the plan lists; without it nothing is changed."
+    ),
+    log: Path | None = typer.Option(
+        None, "--log", dir_okay=False, help="The deletion log; beside the first root by default."
+    ),
+) -> None:
+    """List each run under the roots with its size and why it is kept or deleted; delete with
+    --delete. Kept are the runs named, the latest of each chain step, those the configurations
+    name, those running, and every run any of them read."""
+
+    from mining_pipeline.engine.chain.chain_file import load_chain
+    from mining_pipeline.engine.storage.run_pruning import execute_prune, plan_prune
+
+    try:
+        configuration = Path("config")
+        sources = [*(specs or ()), *([configuration] if configuration.is_dir() else [])]
+        plan = plan_prune(
+            roots,
+            keep=keep or (),
+            chains=[load_chain(path) for path in chains or ()],
+            specifications=sources,
+        )
+        report: dict[str, object] = {"dry_run": not delete, **plan.as_dict()}
+        if delete:
+            stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+            log_path = log or plan.roots[0].parent / f"runs_prune_{stamp}.log"
+            report["log"] = str(log_path)
+            report["deletions"] = execute_prune(plan, log_path)
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+    _echo(report)
+
+
+@runs_app.command("locks")
+def runs_locks(
+    roots: list[Path] = _ROOTS,
+    remove_stale: bool = typer.Option(
+        False, "--remove-stale", help="Remove each lock whose process no longer runs."
+    ),
+) -> None:
+    """Show the execution lock of each runs root under the roots and whether its process runs."""
+
+    from mining_pipeline.engine.storage.run_inventory import find_runs_roots
+    from mining_pipeline.engine.storage.run_storage import (
+        read_execution_lock,
+        remove_stale_execution_lock,
+    )
+
+    locks = []
+    try:
+        for runs_root in sorted({found for root in roots for found in find_runs_roots(root)}):
+            record = read_execution_lock(runs_root)
+            if record is None:
+                continue
+            stale = remove_stale and not record.running
+            removed = remove_stale_execution_lock(runs_root) if stale else None
+            locks.append(
+                {
+                    "lock": str(record.path),
+                    "run_id": record.run_id,
+                    "pid": record.pid,
+                    "acquired_at": record.acquired_at.isoformat() if record.acquired_at else None,
+                    "state": "running" if record.running else "stale",
+                    "description": record.describe(),
+                    "removed": removed is not None,
+                }
+            )
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+    _echo({"locks": locks})
 
 
 satellite_app = typer.Typer(

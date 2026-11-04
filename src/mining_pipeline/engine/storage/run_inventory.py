@@ -1,0 +1,160 @@
+"""The runs on disk: where their runs roots are, how a series of runs is numbered, which succeeded.
+
+A run folder is ``<runs root>/<run id>/`` holding ``run_manifest.json`` beside ``phases/``. A
+delivery's ``provenance`` folder holds copies laid out the same way, so a folder counts as a runs
+root only by what a run leaves in its runs root and nowhere else: the execution lock or the input
+hash cache. A runs root of the standard layouts is also recognised by its name, ``runs``, when it
+holds a run folder.
+
+A series of runs is a stem and its numbered reruns ``<stem>-r1``, ``<stem>-r2``, ...
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
+from mining_pipeline.engine.storage.run_manifest import RunManifest, load_run_manifest
+from mining_pipeline.engine.storage.run_storage import (
+    EXECUTION_LOCK_NAME,
+    INPUT_HASH_CACHE_NAME,
+    RunLayout,
+)
+
+MANIFEST_NAME = "run_manifest.json"
+
+
+@dataclass(frozen=True, order=True)
+class RunFolder:
+    """One run: its runs root and run id."""
+
+    runs_root: Path
+    run_id: str
+
+    @property
+    def path(self) -> Path:
+        return self.runs_root / self.run_id
+
+    @property
+    def layout(self) -> RunLayout:
+        return RunLayout(self.runs_root, self.run_id)
+
+
+def is_run_folder(path: Path) -> bool:
+    try:
+        validate_run_id(path.name)
+    except RunStorageError:
+        return False
+    access = paths.accessible_path(path, resolve=False)
+    return (access / MANIFEST_NAME).is_file() and (access / "phases").is_dir()
+
+
+def _child_folders(folder: Path) -> list[Path]:
+    """The folders directly in ``folder``, without following links or junctions."""
+
+    try:
+        with os.scandir(paths.windows_long_path(folder, resolve=False)) as entries:
+            names = sorted(
+                entry.name
+                for entry in entries
+                if entry.is_dir(follow_symlinks=False) and not entry.is_junction()
+            )
+    except FileNotFoundError, NotADirectoryError, PermissionError:
+        return []
+    return [folder / name for name in names]
+
+
+def is_runs_root(folder: Path) -> bool:
+    access = paths.accessible_path(folder, resolve=False)
+    if (access / EXECUTION_LOCK_NAME).is_file() or (access / INPUT_HASH_CACHE_NAME).is_file():
+        return True
+    return folder.name == "runs" and any(is_run_folder(child) for child in _child_folders(folder))
+
+
+def find_runs_roots(root: Path) -> list[Path]:
+    """Every runs root at or below ``root``. Run folders are not entered and links not followed."""
+
+    found: list[Path] = []
+    pending = [Path(os.path.abspath(root))]
+    while pending:
+        folder = pending.pop()
+        if is_runs_root(folder):
+            found.append(folder)
+            continue
+        pending.extend(_child_folders(folder))
+    return sorted(found)
+
+
+def runs_in(runs_root: Path) -> list[RunFolder]:
+    """The run folders of a runs root, by run id."""
+
+    root = Path(os.path.abspath(runs_root))
+    return [RunFolder(root, child.name) for child in _child_folders(root) if is_run_folder(child)]
+
+
+def other_folders(runs_root: Path) -> list[Path]:
+    """Folders of a runs root that are no run folder, such as a run that failed to start."""
+
+    return [child for child in _child_folders(Path(runs_root)) if not is_run_folder(child)]
+
+
+def series_number(run_id: str, stem: str) -> int | None:
+    """The rerun number of ``run_id`` in the series of ``stem``; None outside the series."""
+
+    match = re.fullmatch(re.escape(stem) + r"-r([0-9]+)", run_id)
+    return int(match.group(1)) if match else None
+
+
+def next_run_id(runs_root: Path, stem: str) -> str:
+    """The first run id of the series not yet taken in the runs root: one past the highest."""
+
+    try:
+        names = os.listdir(paths.windows_long_path(Path(runs_root), resolve=False))
+    except FileNotFoundError:
+        names = []
+    taken = [number for name in names if (number := series_number(name, stem)) is not None]
+    return validate_run_id(f"{stem}-r{max(taken, default=0) + 1}")
+
+
+def succeeded(manifest: RunManifest) -> bool:
+    """Whether a run finished, sealed every phase it ran and recorded no error."""
+
+    return (
+        bool(manifest.finished_at)
+        and not manifest.error
+        and not manifest.dry_run
+        and bool(manifest.phases)
+        and all(phase.status == "ok" for phase in manifest.phases)
+    )
+
+
+def read_manifest(run: RunFolder) -> RunManifest | None:
+    """The run's manifest, read without hashing its seals; None if it cannot be read."""
+
+    try:
+        return load_run_manifest(run.layout, verify=False)
+    except RunStorageError, OSError, ValueError:
+        return None
+
+
+def run_succeeded(runs_root: Path, run_id: str) -> bool:
+    manifest = read_manifest(RunFolder(Path(runs_root), run_id))
+    return manifest is not None and succeeded(manifest)
+
+
+def latest_successful_run(runs_root: Path, stem: str) -> str | None:
+    """The highest-numbered run of the series that succeeded; None if none did."""
+
+    numbered = [
+        (number, run.run_id)
+        for run in runs_in(runs_root)
+        if (number := series_number(run.run_id, stem)) is not None
+    ]
+    for _number, run_id in sorted(numbered, reverse=True):
+        if run_succeeded(runs_root, run_id):
+            return run_id
+    return None

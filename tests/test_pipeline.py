@@ -464,7 +464,7 @@ def test_project_execution_lock_rejects_a_second_writer(literal):
 
     config, register, spec = literal
     with ProjectExecutionLock(config.runs_root, "first-run"):
-        with pytest.raises(ExecutionLockError, match="verify its recorded PID") as caught:
+        with pytest.raises(ExecutionLockError, match="first-run .* is still running") as caught:
             _run(config, register, spec, dry_run=True, run_id="second-run")
         assert str(config.runs_root / ".pipeline.lock") in str(caught.value)
     assert not (config.runs_root / "second-run").exists()

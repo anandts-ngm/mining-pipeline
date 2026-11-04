@@ -66,3 +66,25 @@ def literal_operation(
     spec = work / f"{name}.json"
     spec.write_text(json.dumps({"inputs": inputs or {}}), encoding="utf-8")
     return spec
+
+
+def write_literal_output_with_bindings(operation: OperationPhase, ctx: RunContext) -> PhaseResult:
+    """The literal run that also records the run folders it bound, as an operation's facts do."""
+
+    result = write_literal_output(operation, ctx)
+    return replace(result, facts={"sealed_run_inputs": operation.sealed_run_inputs})
+
+
+def run_under(monkeypatch, config_path: Path, work_root: Path, spec: Path, run_id: str):
+    """Run the literal workflow with its runs under the work root ``work_root``, as a chain step
+    runs; return its manifest and runs root."""
+
+    from mining_pipeline.pipeline import load_project, run_pipeline
+
+    with monkeypatch.context() as patch:
+        patch.setenv("MINING_PIPELINE_WORK_ROOT", str(work_root))
+        config, register = load_project(config_path)
+        manifest = run_pipeline(
+            config, register, workflow=LITERAL_WORKFLOW, spec=spec, run_id=run_id
+        )
+        return manifest, config.runs_root

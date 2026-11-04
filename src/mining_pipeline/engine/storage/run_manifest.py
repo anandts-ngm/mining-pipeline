@@ -586,7 +586,7 @@ def _run_folder_records(inputs: object) -> Iterator[dict[str, Any]]:
                 yield cast(dict[str, Any], record)
 
 
-def _bound_run_folders(phases: object) -> Iterator[tuple[object, object]]:
+def bound_run_folders(phases: object) -> Iterator[tuple[object, object]]:
     """(run id, runs root) of each sealed run folder an operation's phase facts record."""
 
     for phase in phases if isinstance(phases, list) else ():
@@ -651,7 +651,7 @@ def _noted_consumer(note: Path, run_id: str, resolved_root: str) -> str | None:
         return name
     if not isinstance(manifest, dict) or not manifest.get("finished_at"):
         return name
-    bound = (run_id, resolved_root) in set(_bound_run_folders(manifest.get("phases")))
+    bound = (run_id, resolved_root) in set(bound_run_folders(manifest.get("phases")))
     return name if bound else None
 
 
@@ -688,11 +688,25 @@ def run_consumers(runs_root: Path, run_id: str) -> tuple[str, ...]:
         predecessor = isinstance(bindings, list) and any(
             isinstance(item, dict) and item.get("source_run_id") == run_id for item in bindings
         )
-        folder = (run_id, resolved_root) in set(_bound_run_folders(data.get("phases")))
+        folder = (run_id, resolved_root) in set(bound_run_folders(data.get("phases")))
         if predecessor or folder:
             consumers.append(manifest_path.parent.name)
-    for note in sorted(RunLayout(root, run_id).consumers_dir.glob("*.json")):
-        consumer = _noted_consumer(note, run_id, resolved_root)
-        if consumer is not None:
-            consumers.append(consumer)
+    consumers.extend(noted_consumers(root, run_id))
     return tuple(dict.fromkeys(consumers))
+
+
+def noted_consumers(runs_root: Path, run_id: str) -> tuple[str, ...]:
+    """The consumers that left a note in run ``run_id`` and may still bind it.
+
+    Named as ``run_consumers`` names them; a note that cannot be read is named by its own path.
+    """
+
+    root = Path(runs_root)
+    if not root.is_dir():
+        return ()
+    resolved_root = root.resolve().as_posix()
+    consumers = (
+        _noted_consumer(note, run_id, resolved_root)
+        for note in sorted(RunLayout(root, run_id).consumers_dir.glob("*.json"))
+    )
+    return tuple(dict.fromkeys(item for item in consumers if item is not None))
