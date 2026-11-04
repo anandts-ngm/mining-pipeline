@@ -3,12 +3,12 @@
   "inputs": {
     "magnetics_runs": [
       "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag-20261104/nudengiin_khar/work/runs/nkh-mag-20261104-r2/phases/11/scientific",
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-nogoon-tolgoi-20261104/nudengiin_khar/nogoon_tolgoi/work/runs/nkh-mag-3d-nogoon-tolgoi-20261104-r1/phases/11/scientific",
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-tsagaan-del-20261104/nudengiin_khar/tsagaan_del/work/runs/nkh-mag-3d-tsagaan-del-20261104-r1/phases/11/scientific",
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-area-3-20261104/nudengiin_khar/area_3/work/runs/nkh-mag-3d-area-3-20261104-r1/phases/11/scientific",
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-area-4-20261104/nudengiin_khar/area_4/work/runs/nkh-mag-3d-area-4-20261104-r1/phases/11/scientific",
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-ulaan-del-20261104/nudengiin_khar/ulaan_del/work/runs/nkh-mag-3d-ulaan-del-20261104-r1/phases/11/scientific",
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-altan-jim-20261104/nudengiin_khar/altan_jim/work/runs/nkh-mag-3d-altan-jim-20261104-r1/phases/11/scientific"
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-nogoon-tolgoi-20261104/nudengiin_khar/nogoon_tolgoi/work/runs/nkh-mag-3d-nogoon-tolgoi-20261104-r2/phases/11/scientific",
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-tsagaan-del-20261104/nudengiin_khar/tsagaan_del/work/runs/nkh-mag-3d-tsagaan-del-20261104-r2/phases/11/scientific",
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-area-3-20261104/nudengiin_khar/area_3/work/runs/nkh-mag-3d-area-3-20261104-r2/phases/11/scientific",
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-area-4-20261104/nudengiin_khar/area_4/work/runs/nkh-mag-3d-area-4-20261104-r2/phases/11/scientific",
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-ulaan-del-20261104/nudengiin_khar/ulaan_del/work/runs/nkh-mag-3d-ulaan-del-20261104-r2/phases/11/scientific",
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-altan-jim-20261104/nudengiin_khar/altan_jim/work/runs/nkh-mag-3d-altan-jim-20261104-r2/phases/11/scientific"
     ],
     "ip_runs": [
       "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-l1-20261103/nudengiin_khar/nogoon_tolgoi/work/runs/nkh-ip-l1-20261104-r3/phases/11/scientific",
