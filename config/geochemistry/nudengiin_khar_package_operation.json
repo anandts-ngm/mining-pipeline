@@ -2,7 +2,7 @@
   "source_spec": "nudengiin_khar_package.json",
   "inputs": {
     "pxrf_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-pxrf-20261103-r5/phases/06/scientific",
-    "assay_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-assays-20261103-r4/phases/09/scientific",
+    "assay_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-assays-20261104-r1/phases/09/scientific",
     "zonation_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-zonation-20261104-r1/phases/07/scientific"
   }
 }

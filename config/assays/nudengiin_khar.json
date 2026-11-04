@@ -60,6 +60,55 @@
       }
     },
     {
+      "id": "rock_chip_2025",
+      "name": "2025 contractor rock chips (SGS IC40A, IC40M, FAE303, AAS43B and FAA303)",
+      "certificates": [
+        "4. Geochemistry/4.0 Historical Legacy/2025 Contractor/LABORATORY_ANALYSIS/LABORATORY_RESULT/NGM_XV-022904_SGS_Assay_UB115358.csv",
+        "4. Geochemistry/4.0 Historical Legacy/2025 Contractor/LABORATORY_ANALYSIS/LABORATORY_RESULT/NGM_XV-022904_SGS_Assay_UB115512.csv",
+        "4. Geochemistry/4.0 Historical Legacy/2025 Contractor/LABORATORY_ANALYSIS/LABORATORY_RESULT/NGM_XV-022904_SGS_Assay_UB115779.csv",
+        "4. Geochemistry/4.0 Historical Legacy/2025 Contractor/LABORATORY_ANALYSIS/LABORATORY_RESULT/NGM_XV-022904_SGS_Assay_UB115923.csv",
+        "4. Geochemistry/4.0 Historical Legacy/2025 Contractor/LABORATORY_ANALYSIS/LABORATORY_RESULT/NGM_XV-022904_SGS_Assay_UB116153.csv",
+        "4. Geochemistry/4.0 Historical Legacy/2025 Contractor/LABORATORY_ANALYSIS/LABORATORY_RESULT/NGM_XV-022904_SGS_Assay_UB116408.csv"
+      ],
+      "sample_register": {
+        "path": "4. Geochemistry/4.0 Historical Legacy/2025 Contractor/PROCESSED_GEOCHEMISTRY/PROJECT_WIDE/NGM_XV-022904_Rockchip_Catalog.xlsx",
+        "sheet": "GA_RockChip_Assay_20250724",
+        "columns": {
+          "laboratory_id": "SAMPLE_ID",
+          "sample_id": "SAMPLE_ID",
+          "kind": "SAMPLE_TYPE",
+          "easting": "EASTING",
+          "northing": "NORTHING"
+        },
+        "kind_values": {
+          "RockChip": "field"
+        },
+        "basis": "The four rock-chip jobs of the 2025 contractor (UB115358, UB115779, UB115923 and UB116408; orders NUK-2025-01, NUK-2025-02, NUM-2025-4 and 250908, received 21 July-10 September 2025) report RC0651-RC0815 by their field ids and give no position or role; UB115512 re-assays the Cu of RC0655, RC0656, RC0679 and RC0687 by AAS43B and UB116153 the Au of RC0732 by FAA303. The contractor's rock-chip register (NGM_XV-022904_Rockchip_Catalog.xlsx, pulled 4 November 2026) lists 157 of the 165 ids as SAMPLE_TYPE RockChip with a UTM 47N position (COORDSYS UTM_47N). 138 of those positions are waypoints of the same name in the 2025 daily GPS files (3. Field Geology & Surface Sampling/2025/01 Mapping and Sampling/1 Daily Points and Route), all within 1.13 m (median 0.41 m); the other 19 have no waypoint. The eight ids it does not list, every twentieth (RC0660, RC0680, RC0700, RC0720, RC0740, RC0760, RC0780 and RC0800), read as three reference materials (Au about 775 ppb, Ag 50 and Cu 1,015 ppm; Au about 205 ppb, Ag 25, Cu 497 and Ba 3,400 ppm; Au about 690 ppb, Ag 6 and Cu 555 ppm). No register names their material and their certificates are held only as PDFs, so they are set aside as ids the register does not name and judge nothing. UB116778 (RC0816-RC0822), filed with the licence's 2025 results, is not read: the register lists none of its samples, and Drive also files the same job as Khetsuu Khutul's (XV-022905)."
+      }
+    },
+    {
+      "id": "continuous_rock_chip_2025",
+      "name": "2025 contractor continuous rock-chip sampling (SGS IC40A, IC40M and FAE303)",
+      "certificates": [
+        "4. Geochemistry/4.0 Historical Legacy/2025 Contractor/LABORATORY_ANALYSIS/LABORATORY_RESULT/NGM_XV-022904_SGS_Assay_UB115924.csv"
+      ],
+      "sample_register": {
+        "path": "4. Geochemistry/4.0 Historical Legacy/2025 Contractor/PROCESSED_GEOCHEMISTRY/PROJECT_WIDE/NGM_XV-022904_Continuous_Rockchip_Sampling.xlsx",
+        "sheet": "Assay_RockChip_20251120",
+        "columns": {
+          "laboratory_id": "SAMPLE_ID",
+          "sample_id": "SAMPLE_ID",
+          "kind": "SAMPLE_TYPE",
+          "easting": "EASTING",
+          "northing": "NORTHING"
+        },
+        "kind_values": {
+          "RockChip": "field"
+        },
+        "basis": "UB115924 (order NUM-2025-4-1, received 21 August 2025) reports the 72 numbered samples 12951-13022 of the 2025 continuous rock-chip sampling and gives no position or role. The contractor's continuous rock-chip register (NGM_XV-022904_Continuous_Rockchip_Sampling.xlsx, pulled 4 November 2026) lists 69 of them as SAMPLE_TYPE RockChip with a UTM 47N position; every position is a waypoint of the same number in the held GPS files 'Continues sampling.gpx', '12992-13022.gpx' and 'Waypoints_18-AUG-25.gpx', within 0.67 m. The three numbers it does not list (12970, 12990 and 13010) read as the reference materials inserted among the 2025 rock chips (12970: Au 671 ppb, Ag 6 and Cu 547 ppm; 12990: Au 207 ppb, Ag 25 and Cu 495 ppm; 13010: Au 773 ppb, Ag 49 and Cu 1,020 ppm). No register names their material and their certificates are held only as PDFs, so they are set aside as ids the register does not name and judge nothing."
+      }
+    },
+    {
       "id": "soil_2026",
       "name": "2026 soil, July order (SGS IC40A, IC40M and FAE303)",
       "pxrf_populations": [

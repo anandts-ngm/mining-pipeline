@@ -12,6 +12,7 @@ import pytest
 
 from mining_pipeline.core.geochemistry.assay_populations import AssaySpec
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import CampaignSpec
+from mining_pipeline.core.geochemistry.pxrf_readers import ControlKind
 from mining_pipeline.core.geochemistry.surface_indicators import SurfaceSpec
 from mining_pipeline.strict_json import load_json
 
@@ -97,7 +98,26 @@ def test_the_nudengiin_khar_soil_assays_leave_the_pit_contract_jobs_out():
     assert jobs["soil_2026"] == {"UB124199", "UB124200"}
     assert jobs["channel_2026"] == {"UB124408"}
     assert jobs["rock_chip_2026"] == {"UB124408", "UB125185"}
+    # The 2025 rock-chip jobs and their ore-grade re-assays; the continuous sampling is its own job.
+    assert jobs["rock_chip_2025"] == {
+        "UB115358",
+        "UB115512",
+        "UB115779",
+        "UB115923",
+        "UB116153",
+        "UB116408",
+    }
+    assert jobs["continuous_rock_chip_2025"] == {"UB115924"}
+    # No register names KH001, L-1 to L-7 or RC0816-RC0822 (UB116778, also filed as Khetsuu
+    # Khutul's), so no population reads their jobs.
+    assert not {"UB115780", "UB117369", "UB116778"} & set().union(*jobs.values())
     populations = {population.id: population for population in spec.populations}
+    # The 2025 rock-chip registers list routine samples only; the reference materials inserted
+    # among them are named by no register, so they take no material and judge nothing.
+    for name in ("rock_chip_2025", "continuous_rock_chip_2025"):
+        register = populations[name].sample_register
+        assert set(register.kind_values.values()) == {ControlKind.FIELD}
+        assert not register.materials and register.blank_kind is None
     # UB116495 spells SL0740-SL0822 'SL-0740'; the respelling is declared, not guessed.
     rewrite = populations["soil_2025"].sample_register.laboratory_id_rewrite
     assert rewrite is not None and re.fullmatch(rewrite.pattern, "SL-0740")
