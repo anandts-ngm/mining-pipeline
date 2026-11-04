@@ -265,6 +265,115 @@ def test_a_control_judges_only_the_routine_results_of_its_own_method(tmp_path):
     assert data.facts["batches"]["failures"] == []
 
 
+def test_certified_values_may_come_from_several_tables_but_never_twice(tmp_path):
+    # A certificate transcribed later is a table of its own beside the first, never an edit.
+    path = laboratory(tmp_path)
+    certified = pd.read_excel(tmp_path / "certified.xlsx")
+    certified[certified.CRM.eq("OREAS 999x")].to_excel(tmp_path / "first.xlsx", index=False)
+    certified[certified.CRM.eq("OREAS 9z")].to_excel(tmp_path / "later.xlsx", index=False)
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    single = spec["certified_values"]
+    spec["certified_values"] = [single | {"path": "first.xlsx"}, single | {"path": "later.xlsx"}]
+    path.write_text(json.dumps(spec), encoding="utf-8")
+
+    data = _read(path)
+
+    assert set(data.facts["certified_values"]["materials"]) == {"999x", "9z"}
+    assert [Path(t["path"]).name for t in data.facts["certified_values"]["tables"]] == [
+        "first.xlsx",
+        "later.xlsx",
+    ]
+    single_table = _read(laboratory(tmp_path / "one")).tables["QC_Controls"]
+    assert data.tables["QC_Controls"].verdict.tolist() == single_table.verdict.tolist()
+
+    spec["certified_values"].append(single)
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    with pytest.raises(ValueError, match="more than once"):
+        _read(path)
+
+
+def _declare(path: Path, **group) -> None:
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    register = spec["populations"][0]["sample_register"]
+    register["declared_controls"] = [
+        {"kind": "blank", "material": "9z", "basis": "Reads as the blank 9z."} | group
+    ]
+    path.write_text(json.dumps(spec), encoding="utf-8")
+
+
+def test_a_control_the_register_does_not_list_can_be_declared_with_its_basis(tmp_path):
+    path = laboratory(tmp_path)
+    _declare(path, laboratory_ids=["Z9-SS"])
+
+    data = _read(path)
+
+    aside = data.tables["Set_Aside"].laboratory_id.tolist()
+    assert "Z9-SS" not in aside
+    z9 = data.tables["QC_Controls"].query("sample_id == 'Z9-SS'")
+    assert set(z9.code) == {"9z"} and set(z9.kind) == {"blank"}
+    assert data.facts["register"]["declared_controls"][0]["laboratory_ids"] == ["Z9-SS"]
+    assert "Z9-SS" not in set(data.observations.laboratory_id)
+
+
+@pytest.mark.parametrize(
+    ("group", "message"),
+    [
+        ({"laboratory_ids": ["C1-SS"]}, "listed by the register"),
+        ({"laboratory_ids": ["Q7-SS"]}, "have no result"),
+        ({"laboratory_ids": ["Z9-SS"], "material": "123q"}, "no certified values"),
+    ],
+)
+def test_a_declared_control_must_be_unlisted_reported_and_certified(tmp_path, group, message):
+    path = laboratory(tmp_path)
+    _declare(path, **group)
+
+    with pytest.raises(ValueError, match=message):
+        _read(path)
+
+
+def test_an_ore_grade_reassay_stands_for_a_routine_result_over_range(tmp_path):
+    path = laboratory(tmp_path, ore_grade={"S3-SS": "46100", "S4-SS": "52"})
+    certificate = tmp_path / "UB000001.CSV"
+    lines = certificate.read_text(encoding="cp1252").splitlines()
+    for number, line in enumerate(lines):
+        if line.startswith('"S3-SS",'):
+            fields = line.split(",")
+            fields[1] = '">10000"'
+            lines[number] = ",".join(fields)
+    certificate.write_text("\n".join(lines) + "\n", encoding="cp1252")
+
+    data = _read(path)
+
+    copper = data.observations[data.observations.element == "Cu"].set_index("sample_id")
+    assert (copper.method["S3"], copper.value_ppm["S3"]) == ("ICP90A", pytest.approx(46100.0))
+    assert "IC40A >10,000 ppm" in copper.selection_basis["S3"]
+    assert copper.selection_basis["S5"] == "the only result of its element"
+    # S4's in-range IC40A result and its ore-grade result disagree with no bound to settle them.
+    assert "S4" not in copper.index
+    aside = data.tables["Set_Aside"]
+    assert (
+        aside[(aside.sample_id == "S4") & (aside.element == "Cu")]
+        .reason.str.contains("ambiguous_method")
+        .all()
+    )
+    assert not ((aside.sample_id == "S3") & (aside.element == "Cu")).any()
+    (reassay,) = data.facts["ore_grade_reassays"]
+    assert reassay["sample_id"] == "S3" and reassay["method"] == "ICP90A"
+    assert reassay["replaces"] == [{"method": "IC40A", "job": "UB000001", "raw_value": ">10000"}]
+    # Its fence and screen are the routine method's: S3 enters IC40A's fence over range at the
+    # 10,000 ppm ceiling, and that reading places it above the fence.
+    from mining_pipeline.core.geochemistry.assay_populations import element_fences, screen_results
+
+    fences = element_fences(data.observations)
+    cu = fences[fences.element == "Cu"]
+    assert cu.method.tolist() == ["IC40A"] and cu.over_range.tolist() == [1]
+    assert cu.results.tolist() == [STATIONS - 1]
+    screened = screen_results(data.observations, fences)
+    s3 = (data.observations.sample_id == "S3") & (data.observations.element == "Cu")
+    assert screened[s3].tolist() == [True]
+    assert data.observations[s3].value_ppm.tolist() == pytest.approx([46100.0])
+
+
 def test_a_field_duplicate_is_paired_with_its_parent_by_the_same_method(tmp_path):
     # D31 is also read for copper by the ore-grade method, which never read its parent S31.
     data = _read(laboratory(tmp_path, ore_grade={"D31-SS": "500"}))

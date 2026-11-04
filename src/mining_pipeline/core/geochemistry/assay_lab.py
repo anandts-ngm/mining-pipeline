@@ -225,7 +225,9 @@ def assay_selection(results: pd.DataFrame, *, method_by_element=None) -> pd.Data
     An explicit method preference is applied before checking uniqueness. Without a preference,
     multiple methods are unresolved, including an exact value beside a censored result: their
     different digestion/measurement contracts do not establish interchangeable concentrations.
-    Replicate analytes remain available for QA/QC but never become primary measurements.
+    The one exception is an ore-grade re-assay of a result over its range
+    (:func:`_ore_grade_reassay`). Replicate analytes remain available for QA/QC but never become
+    primary measurements. ``selection_basis`` says why each row has its status.
     """
     import logging
 
@@ -234,20 +236,48 @@ def assay_selection(results: pd.DataFrame, *, method_by_element=None) -> pd.Data
     frame = results.copy().reset_index(drop=True)
     frame["sample_id"] = frame["sample_id"].map(lambda value: sample_ids.normalise(str(value)))
     frame["selection_status"] = "not_primary"
+    frame["selection_basis"] = "a replicate or an analyte of no element"
     eligible = frame.element.notna() & frame.analyte.eq(frame.element) & ~frame.not_analysed
+    frame.loc[frame.not_analysed, "selection_basis"] = "not analysed"
     preferred = frame.element.map(method_by_element or {})
     candidates = eligible & (preferred.isna() | frame.method.eq(preferred))
     frame.loc[eligible & ~candidates, "selection_status"] = "method_not_selected"
+    frame.loc[eligible & ~candidates, "selection_basis"] = "another method is declared"
     keys = ["sample_id", "element"]
     for _, group in frame[eligible].groupby(keys, sort=False):
         selected = group[candidates.loc[group.index]]
         if len(selected) == 1:
             frame.loc[selected.index, "selection_status"] = "selected"
+            frame.loc[selected.index, "selection_basis"] = (
+                "the declared method"
+                if preferred.loc[selected.index].notna().all()
+                else "the only result of its element"
+            )
         elif len(selected) == 0:
             frame.loc[group.index, "selection_status"] = "requested_method_missing"
+            frame.loc[group.index, "selection_basis"] = "no result by the declared method"
+        elif (reassay := _ore_grade_reassay(selected)) is not None:
+            routine = selected.drop(index=reassay)
+            bounds = ", ".join(
+                f"{row.method} >{_ppm(row.value_ppm)} ppm" for row in routine.itertuples()
+            )
+            frame.loc[reassay, "selection_status"] = "selected"
+            frame.loc[reassay, "selection_basis"] = (
+                f"ore-grade re-assay of a result over range ({bounds})"
+            )
+            frame.loc[routine.index, "selection_status"] = "over_range_reassayed"
+            frame.loc[routine.index, "selection_basis"] = (
+                f"over its range; the {selected.method[reassay]} re-assay is taken"
+            )
         else:
             status = "ambiguous_method" if selected.method.nunique() > 1 else "ambiguous_result"
             frame.loc[selected.index, "selection_status"] = status
+            frame.loc[selected.index, "selection_basis"] = (
+                "two methods report the element and neither is an ore-grade re-assay of a "
+                "result over range"
+                if status == "ambiguous_method"
+                else "one method reports the element twice"
+            )
     unresolved = frame.selection_status.isin(
         ("ambiguous_method", "ambiguous_result", "requested_method_missing")
     )
@@ -259,6 +289,45 @@ def assay_selection(results: pd.DataFrame, *, method_by_element=None) -> pd.Data
             count,
         )
     return frame
+
+
+def _ore_grade_reassay(results: pd.DataFrame):
+    """The index of the one result that re-assays the others of its element above their range.
+
+    A laboratory re-assays a sample by an ore-grade method when its routine result is over
+    range: the routine cell states only a lower bound (``>10000``), the re-assay a value. That
+    is the only case in which two methods of one element have a settled answer, so it is the
+    only one taken. Every other result must be over its range, the re-assay must be the only
+    result whose range reaches beyond all their ceilings, and it must not read below the
+    highest of them, because a re-assay under the bound the routine method set contradicts it.
+    Anything else, including two in-range results that disagree, stays unresolved.
+    """
+
+    import pandas as pd
+
+    # Without each result's range there is no telling a re-assay from a disagreement.
+    if not {"over_limit", "upper_detection_ppm", "censored"} <= set(results.columns):
+        return None
+    value = pd.to_numeric(results.value_ppm, errors="coerce")
+    upper = pd.to_numeric(results.upper_detection_ppm, errors="coerce")
+    over = results.over_limit.astype(bool)
+    # An over-range cell states the ceiling it hit, which is the bound it sets.
+    ceiling = value.where(over, upper)
+    reaching = []
+    for index in results.index:
+        top = ceiling.drop(index=index).max()
+        if over.drop(index=index).all() and upper[index] > top:
+            reaching.append((index, top))
+    if len(reaching) != 1:
+        return None
+    index, top = reaching[0]
+    if bool(results.censored[index]) or not value[index] >= top:
+        return None
+    return index
+
+
+def _ppm(value) -> str:
+    return f"{float(value):,.6g}"
 
 
 def selected_assays(results: pd.DataFrame, *, method_by_element=None) -> pd.DataFrame:

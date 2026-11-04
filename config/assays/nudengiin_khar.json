@@ -2,22 +2,37 @@
   "schema_version": 1,
   "name": "Nudengiin Khar SGS surface assays",
   "epsg": 32647,
-  "certified_values": {
-    "path": "4. Geochemistry/4.2 Laboratory Analysis/4.2.4 Laboratory QAQC/PROJECT_WIDE/CRM_Certificates/OREAS_502d_21f_24d_600c_Certified_Values_transcribed_2026-11-03.csv",
-    "columns": {
-      "code": "CRM",
-      "element": "Element",
-      "unit": "Unit",
-      "value": "Certified_Value",
-      "bounded": "Certified_Less_Than",
-      "low": "Acceptance_Low",
-      "high": "Acceptance_High",
-      "certificate": "Certificate_ID"
+  "certified_values": [
+    {
+      "path": "4. Geochemistry/4.2 Laboratory Analysis/4.2.4 Laboratory QAQC/PROJECT_WIDE/CRM_Certificates/OREAS_502d_21f_24d_600c_Certified_Values_transcribed_2026-11-03.csv",
+      "columns": {
+        "code": "CRM",
+        "element": "Element",
+        "unit": "Unit",
+        "value": "Certified_Value",
+        "bounded": "Certified_Less_Than",
+        "low": "Acceptance_Low",
+        "high": "Acceptance_High",
+        "certificate": "Certificate_ID"
+      }
+    },
+    {
+      "path": "4. Geochemistry/4.2 Laboratory Analysis/4.2.4 Laboratory QAQC/PROJECT_WIDE/CRM_Certificates/OREAS_600b_601b_606_607_Certified_Values_transcribed_2026-11-04.csv",
+      "columns": {
+        "code": "CRM",
+        "element": "Element",
+        "unit": "Unit",
+        "value": "Certified_Value",
+        "bounded": "Certified_Less_Than",
+        "low": "Acceptance_Low",
+        "high": "Acceptance_High",
+        "certificate": "Certificate_ID"
+      }
     }
-  },
+  ],
   "certified_code_prefix": "OREAS",
   "judging_detection_multiple": 5.0,
-  "judging_basis": "The certified values are OREAS's published certificates of the four materials this licence's crews inserted, transcribed with their 1SD, 2SD and 3SD gates for Pb fire assay and 4-acid digestion (the methods of SGS FAE303 and IC40A/IC40M): OREAS 502d (COA-1599-OREAS502d-R1), 21f (COA-1607-OREAS21f-R0), 24d (COA-1418-OREAS24d-R0) and 600c (COA-1656-OREA600c-R0). The 103 rows of 502d and 21f equal Nergui Undur's transcription of the same certificates in every value, window and bound. The Nergui Undur SGS QA/QC workbook (Element_Assessment) does not apply the accuracy gate where a certified value is at most five times the laboratory's lower detection limit, because within that range the laboratory's reporting step is as wide as the certificate's window.",
+  "judging_basis": "The certified values are OREAS's certificates of the eight materials this licence's crews and its 2025 contractor inserted, transcribed with their 1SD, 2SD and 3SD gates for Pb fire assay and 4-acid digestion (the methods of SGS FAE303 and IC40A/IC40M), in two tables. The first copies OREAS's published certificates of OREAS 502d (COA-1599-OREAS502d-R1), 21f (COA-1607-OREAS21f-R0), 24d (COA-1418-OREAS24d-R0) and 600c (COA-1656-OREA600c-R0); its 103 rows of 502d and 21f equal Nergui Undur's transcription of the same certificates in every value, window and bound. The second, transcribed on 4 November 2026 at the owner's request from the PDF certificates in the 2025 contractor's QA/QC folder and checked against every page, copies OREAS 600b (COA-1399-OREAS600b-R0), 601b (COA-1399-OREAS601b-R2), 606 (COA-1400-OREAS606-R2) and 607 (COA-1400-OREAS607-R2). The Nergui Undur SGS QA/QC workbook (Element_Assessment) does not apply the accuracy gate where a certified value is at most five times the laboratory's lower detection limit, because within that range the laboratory's reporting step is as wide as the certificate's window.",
   "blank_detection_multiple": 3.0,
   "blank_basis": "A blank tests contamination, not accuracy, so it fails only where it reads above both what its material may itself hold (its certified upper bound, or the top of its certificate's 3SD window) and three times the laboratory's lower detection limit, the level above which the project's SGS QA/QC workbooks count a blank as detected.",
   "populations": [
@@ -56,7 +71,18 @@
           "replacement": "SL\\1",
           "basis": "UB116495 reports the soil samples SL0740-SL0822 as 'SL-0740' to 'SL-0822'; every other certificate and the field sheet write 'SL' and four digits with no hyphen (the eight other certificates as 'SL 0001', a space the identifiers drop). No certificate reports both spellings of one number."
         },
-        "basis": "The nine SL certificates of the 2025 contractor's soil grid (UB115919-UB115929 and UB116495, 822 rows) name samples by their field ids and give no position or role. The contractor's soil field sheet lists all 822 (SL0001-SL0822) with QC_Type (Original 798, Standard 16, Blank 8) and a UTM 47N position for every original sample (UTM zone '47N'; its standards and blanks have none). It names neither the material of a standard or blank, so those judge nothing, nor any field duplicate. Its positions are the crews' GPS records: 782 of its 798 original samples are waypoints of the 2025 soil GPX files (GA_NUDENGIIN KHAR PROJECT_2025/Soil sampling/First Data), all within 0.7 m (median 0 m); SL0001-SL0013 are in that folder's CSV and SL0157, SL0278 and SL0381 have no waypoint. The 2025 results folder also holds UB117922 and UB117988, the pit contract's jobs (pit intervals Sh-1-1 to Sh-2-4 and their controls), which are neither soil nor rock chips and are not read."
+        "basis": "The nine SL certificates of the 2025 contractor's soil grid (UB115919-UB115929 and UB116495, 822 rows) name samples by their field ids and give no position or role. The contractor's soil field sheet lists all 822 (SL0001-SL0822) with QC_Type (Original 798, Standard 16, Blank 8) and a UTM 47N position for every original sample (UTM zone '47N'; its standards and blanks have none). Its Description column names the material of every standard and blank: OREAS 606 (SL0035, SL0300, SL0600), 600B (SL0100, SL0335, SL0535, SL0735), 607 (SL0135, SL0400, SL0635, SL0700, SL0800), 601B (SL0200, SL0435, SL0500), 501D (SL0235) and 21F (the eight blanks). Each named standard reads its material: over the 48-50 elements its certificate gives by Pb fire assay and 4-acid digestion, 98-100 % of each standard's results lie within its certificate's 3SD window (median |z| 0.13-0.73), against at most 77 % for any other material held. Each blank reads closest to OREAS 21f (70-74 % within 3SD, the rest the trace levels a blank is judged on by contamination), and no other material comes near (7 % or less). SL0235's OREAS 501D is not certified here, as no certificate of it is held, and it reads no material held (at most 47 % within 3SD, of OREAS 502d), so it judges nothing. The sheet names no field duplicate. Its positions are the crews' GPS records: 782 of its 798 original samples are waypoints of the 2025 soil GPX files (GA_NUDENGIIN KHAR PROJECT_2025/Soil sampling/First Data), all within 0.7 m (median 0 m); SL0001-SL0013 are in that folder's CSV and SL0157, SL0278 and SL0381 have no waypoint. The 2025 results folder also holds UB117922 and UB117988, the pit contract's jobs (pit intervals Sh-1-1 to Sh-2-4 and their controls), which are neither soil nor rock chips and are not read.",
+        "material_columns": [
+          "Description"
+        ],
+        "materials": {
+          "OREAS 600B": "600b",
+          "OREAS 601B": "601b",
+          "OREAS 606": "606",
+          "OREAS 607": "607",
+          "OREAS 21F": "21f",
+          "OREAS 21f": "21f"
+        }
       }
     },
     {
@@ -83,7 +109,38 @@
         "kind_values": {
           "RockChip": "field"
         },
-        "basis": "The four rock-chip jobs of the 2025 contractor (UB115358, UB115779, UB115923 and UB116408; orders NUK-2025-01, NUK-2025-02, NUM-2025-4 and 250908, received 21 July-10 September 2025) report RC0651-RC0815 by their field ids and give no position or role; UB115512 re-assays the Cu of RC0655, RC0656, RC0679 and RC0687 by AAS43B and UB116153 the Au of RC0732 by FAA303. The contractor's rock-chip register (NGM_XV-022904_Rockchip_Catalog.xlsx, pulled 4 November 2026) lists 157 of the 165 ids as SAMPLE_TYPE RockChip with a UTM 47N position (COORDSYS UTM_47N). 138 of those positions are waypoints of the same name in the 2025 daily GPS files (3. Field Geology & Surface Sampling/2025/01 Mapping and Sampling/1 Daily Points and Route), all within 1.13 m (median 0.41 m); the other 19 have no waypoint. The eight ids it does not list, every twentieth (RC0660, RC0680, RC0700, RC0720, RC0740, RC0760, RC0780 and RC0800), read as three reference materials (Au about 775 ppb, Ag 50 and Cu 1,015 ppm; Au about 205 ppb, Ag 25, Cu 497 and Ba 3,400 ppm; Au about 690 ppb, Ag 6 and Cu 555 ppm). No register names their material and their certificates are held only as PDFs, so they are set aside as ids the register does not name and judge nothing. UB116778 (RC0816-RC0822), filed with the licence's 2025 results, is not read: the register lists none of its samples, and Drive also files the same job as Khetsuu Khutul's (XV-022905)."
+        "basis": "The four rock-chip jobs of the 2025 contractor (UB115358, UB115779, UB115923 and UB116408; orders NUK-2025-01, NUK-2025-02, NUM-2025-4 and 250908, received 21 July-10 September 2025) report RC0651-RC0815 by their field ids and give no position or role; UB115512 re-assays the Cu of RC0655, RC0656, RC0679 and RC0687 by AAS43B and UB116153 the Au of RC0732 by FAA303. The contractor's rock-chip register (NGM_XV-022904_Rockchip_Catalog.xlsx, pulled 4 November 2026) lists 157 of the 165 ids as SAMPLE_TYPE RockChip with a UTM 47N position (COORDSYS UTM_47N). 138 of those positions are waypoints of the same name in the 2025 daily GPS files (3. Field Geology & Surface Sampling/2025/01 Mapping and Sampling/1 Daily Points and Route), all within 1.13 m (median 0.41 m); the other 19 have no waypoint. The eight ids it does not list, every twentieth (RC0660, RC0680, RC0700, RC0720, RC0740, RC0760, RC0780 and RC0800), read as three reference materials (Au about 775 ppb, Ag 50 and Cu 1,015 ppm; Au about 205 ppb, Ag 25, Cu 497 and Ba 3,400 ppm; Au about 690 ppb, Ag 6 and Cu 555 ppm). No register names them; each is declared below (declared_controls) as the material its results read. UB116778 (RC0816-RC0822), filed with the licence's 2025 results, is not read: the register lists none of its samples, and Drive also files the same job as Khetsuu Khutul's (XV-022905).",
+        "declared_controls": [
+          {
+            "laboratory_ids": [
+              "RC0660",
+              "RC0680",
+              "RC0740"
+            ],
+            "kind": "crm",
+            "material": "601b",
+            "basis": "Not listed by the contractor's register; identified on 4 November 2026 at the owner's request by what it reads, against all eight certificates held. Over the 49 elements OREAS 601b's certificate gives by Pb fire assay and 4-acid digestion, every result of RC0660, RC0680, RC0740 lies within the 3SD window (median |z| 0.19-0.39), against at most 40 % within 3SD for any other material (OREAS 607 or 600b the nearest). The 2025 soil sheet names the same three materials among its standards, and its standards read them."
+          },
+          {
+            "laboratory_ids": [
+              "RC0700",
+              "RC0760",
+              "RC0800"
+            ],
+            "kind": "crm",
+            "material": "600b",
+            "basis": "Not listed by the contractor's register; identified on 4 November 2026 at the owner's request by what it reads, against all eight certificates held. Over the 50 elements OREAS 600b's certificate gives by Pb fire assay and 4-acid digestion, every result of RC0700, RC0760, RC0800 lies within the 3SD window (median |z| 0.15-0.22), against at most 60 % within 3SD for any other material (OREAS 600c the nearest). The 2025 soil sheet names the same three materials among its standards, and its standards read them."
+          },
+          {
+            "laboratory_ids": [
+              "RC0720",
+              "RC0780"
+            ],
+            "kind": "crm",
+            "material": "607",
+            "basis": "Not listed by the contractor's register; identified on 4 November 2026 at the owner's request by what it reads, against all eight certificates held. Over the 48 elements OREAS 607's certificate gives by Pb fire assay and 4-acid digestion, every result of RC0720, RC0780 lies within the 3SD window (median |z| 0.49-0.50), against at most 69 % within 3SD for any other material (OREAS 606 the nearest). The 2025 soil sheet names the same three materials among its standards, and its standards read them."
+          }
+        ]
       }
     },
     {
@@ -105,7 +162,33 @@
         "kind_values": {
           "RockChip": "field"
         },
-        "basis": "UB115924 (order NUM-2025-4-1, received 21 August 2025) reports the 72 numbered samples 12951-13022 of the 2025 continuous rock-chip sampling and gives no position or role. The contractor's continuous rock-chip register (NGM_XV-022904_Continuous_Rockchip_Sampling.xlsx, pulled 4 November 2026) lists 69 of them as SAMPLE_TYPE RockChip with a UTM 47N position; every position is a waypoint of the same number in the held GPS files 'Continues sampling.gpx', '12992-13022.gpx' and 'Waypoints_18-AUG-25.gpx', within 0.67 m. The three numbers it does not list (12970, 12990 and 13010) read as the reference materials inserted among the 2025 rock chips (12970: Au 671 ppb, Ag 6 and Cu 547 ppm; 12990: Au 207 ppb, Ag 25 and Cu 495 ppm; 13010: Au 773 ppb, Ag 49 and Cu 1,020 ppm). No register names their material and their certificates are held only as PDFs, so they are set aside as ids the register does not name and judge nothing."
+        "basis": "UB115924 (order NUM-2025-4-1, received 21 August 2025) reports the 72 numbered samples 12951-13022 of the 2025 continuous rock-chip sampling and gives no position or role. The contractor's continuous rock-chip register (NGM_XV-022904_Continuous_Rockchip_Sampling.xlsx, pulled 4 November 2026) lists 69 of them as SAMPLE_TYPE RockChip with a UTM 47N position; every position is a waypoint of the same number in the held GPS files 'Continues sampling.gpx', '12992-13022.gpx' and 'Waypoints_18-AUG-25.gpx', within 0.67 m. The three numbers it does not list (12970, 12990 and 13010) read as the reference materials inserted among the 2025 rock chips (12970: Au 671 ppb, Ag 6 and Cu 547 ppm; 12990: Au 207 ppb, Ag 25 and Cu 495 ppm; 13010: Au 773 ppb, Ag 49 and Cu 1,020 ppm). No register names them; each is declared below (declared_controls) as the material its results read.",
+        "declared_controls": [
+          {
+            "laboratory_ids": [
+              "13010"
+            ],
+            "kind": "crm",
+            "material": "601b",
+            "basis": "Not listed by the contractor's register; identified on 4 November 2026 at the owner's request by what it reads, against all eight certificates held. Over the 49 elements OREAS 601b's certificate gives by Pb fire assay and 4-acid digestion, every result of 13010 lies within the 3SD window (median |z| 0.28), against at most 38 % within 3SD for any other material (OREAS 607 the nearest). The 2025 soil sheet names the same three materials among its standards, and its standards read them."
+          },
+          {
+            "laboratory_ids": [
+              "12990"
+            ],
+            "kind": "crm",
+            "material": "600b",
+            "basis": "Not listed by the contractor's register; identified on 4 November 2026 at the owner's request by what it reads, against all eight certificates held. Over the 50 elements OREAS 600b's certificate gives by Pb fire assay and 4-acid digestion, every result of 12990 lies within the 3SD window (median |z| 0.28), against at most 58 % within 3SD for any other material (OREAS 600c the nearest). The 2025 soil sheet names the same three materials among its standards, and its standards read them."
+          },
+          {
+            "laboratory_ids": [
+              "12970"
+            ],
+            "kind": "crm",
+            "material": "607",
+            "basis": "Not listed by the contractor's register; identified on 4 November 2026 at the owner's request by what it reads, against all eight certificates held. Over the 48 elements OREAS 607's certificate gives by Pb fire assay and 4-acid digestion, every result of 12970 lies within the 3SD window (median |z| 0.65), against at most 65 % within 3SD for any other material (OREAS 606 the nearest). The 2025 soil sheet names the same three materials among its standards, and its standards read them."
+          }
+        ]
       }
     },
     {

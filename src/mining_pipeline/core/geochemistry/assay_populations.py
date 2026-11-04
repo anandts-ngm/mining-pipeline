@@ -22,6 +22,7 @@ material the population declares accepted, with its basis, is reported and sets 
 
 from __future__ import annotations
 
+import collections
 import math
 import re
 from dataclasses import dataclass
@@ -83,6 +84,28 @@ class IdentifierRewrite(Contract):
         return value
 
 
+class DeclaredControls(Contract):
+    """Control insertions a register does not list, typed by the evidence in their ``basis``.
+
+    A contractor's register may list its routine samples alone while the laboratory reports the
+    reference materials inserted among them under ids of the same series. Their material can
+    then be settled only by what they read, against every certificate held, and that evidence
+    is the declaration's basis.
+    """
+
+    laboratory_ids: tuple[str, ...] = Field(min_length=1)
+    kind: ControlKind
+    material: str = Field(min_length=1)
+    basis: str = Field(min_length=1)
+
+    @field_validator("kind")
+    @classmethod
+    def a_control(cls, kind: ControlKind) -> ControlKind:
+        if kind not in (ControlKind.CRM, ControlKind.BLANK):
+            raise ValueError("a declared control is a reference material or a blank")
+        return kind
+
+
 class Register(TableSource):
     """The sample register that places and types every laboratory result.
 
@@ -96,7 +119,8 @@ class Register(TableSource):
     ``laboratory_id_rewrite`` respells the certificate's ids where they spell the register's
     ids another way. ``duplicate_parent_rule`` names the parent of a field duplicate whose
     register gives none, from the duplicate's own sample id; the data that justify the rule
-    belong in its basis.
+    belong in its basis. ``declared_controls`` adds the controls the table does not list
+    (:class:`DeclaredControls`); an id the table lists cannot be declared again.
     """
 
     kind_values: dict[str, ControlKind]
@@ -105,6 +129,7 @@ class Register(TableSource):
     materials: dict[str, str] = Field(default_factory=dict)
     laboratory_id_rewrite: IdentifierRewrite | None = None
     duplicate_parent_rule: IdentifierRewrite | None = None
+    declared_controls: tuple[DeclaredControls, ...] = ()
     basis: str = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -122,6 +147,14 @@ class Register(TableSource):
             raise ValueError(f"a sample register cannot declare {sorted(roles - _ROLES)} samples")
         if ControlKind.FIELD not in roles:
             raise ValueError("a sample register must declare which kind is a routine sample")
+        declared = [
+            sample_ids.normalise(i)
+            for group in self.declared_controls
+            for i in group.laboratory_ids
+        ]
+        twice = sorted({i for i in declared if declared.count(i) > 1})
+        if twice:
+            raise ValueError(f"controls {twice[:5]} are declared more than once")
         return self
 
 
@@ -161,15 +194,44 @@ class AssayPopulation(NamedPopulation):
 
 
 class AssaySpec(PopulationSpec[AssayPopulation]):
-    certified_values: TableSource | None = None
+    #: The tables of certified values, one or several. Each certificate transcribed later is
+    #: its own table, so a table once read is never edited; a material certified for one element
+    #: in two tables is refused.
+    certified_values: tuple[TableSource, ...] = ()
     certified_code_prefix: str = ""
     judging_detection_multiple: float = Field(default=5.0, gt=0)
     judging_basis: str = Field(min_length=1)
     blank_detection_multiple: float = Field(default=3.0, gt=0)
     blank_basis: str = Field(min_length=1)
 
+    @field_validator("certified_values", mode="before")
+    @classmethod
+    def one_or_more_tables(cls, declared):
+        if declared is None:
+            return ()
+        return (declared,) if isinstance(declared, dict | TableSource) else declared
+
 
 load_assay_spec = AssaySpec.load
+
+
+def certified_values(spec: AssaySpec) -> tuple[qc_controls.CertifiedValue, ...]:
+    """Every certified value the specification's tables give, refusing one given twice."""
+
+    from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import read_table
+
+    certified: list[qc_controls.CertifiedValue] = []
+    for table in spec.certified_values:
+        certified.extend(
+            qc_controls.certified_value_table(
+                read_table(spec.resolve(table.path), table), code_prefix=spec.certified_code_prefix
+            )
+        )
+    counts = collections.Counter((value.code, value.element) for value in certified)
+    twice = sorted(key for key, count in counts.items() if count > 1)
+    if twice:
+        raise ValueError(f"certified values are given more than once for {twice[:5]}")
+    return tuple(certified)
 
 
 def assay_source_paths(spec: AssaySpec, population_ids) -> list[Path]:
@@ -180,8 +242,7 @@ def assay_source_paths(spec: AssaySpec, population_ids) -> list[Path]:
         population = spec.population(population_id)
         found.extend(spec.resolve(path) for path in population.certificates)
         found.append(spec.resolve(population.sample_register.path))
-    if spec.certified_values is not None:
-        found.append(spec.resolve(spec.certified_values.path))
+    found.extend(spec.resolve(table.path) for table in spec.certified_values)
     return found
 
 
@@ -223,12 +284,7 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
         results, respelled = _respell(results, declared.laboratory_id_rewrite)
     register_path = spec.resolve(declared.path)
     register = _register(read_table(register_path, declared), declared, epsg=spec.epsg)
-    certified: tuple[qc_controls.CertifiedValue, ...] = ()
-    if spec.certified_values is not None:
-        certified = qc_controls.certified_value_table(
-            read_table(spec.resolve(spec.certified_values.path), spec.certified_values),
-            code_prefix=spec.certified_code_prefix,
-        )
+    certified = certified_values(spec)
     accepted = population.accepted_failures
     carried = set(register.material[register.kind.isin(_CONTROLS)].dropna())
     uncarried = sorted({code for materials in accepted.values() for code in materials} - carried)
@@ -239,9 +295,20 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
         )
     named = {code.strip().casefold() for code in population.sample_register.materials.values()}
     named |= {code for materials in accepted.values() for code in materials}
+    named |= {group.material.strip().casefold() for group in declared.declared_controls}
     unknown = sorted(named - {value.code for value in certified})
     if unknown:
         raise ValueError(f"{population.id}: materials {unknown} have no certified values")
+    unreported = sorted(
+        {
+            sample_ids.normalise(i)
+            for group in declared.declared_controls
+            for i in group.laboratory_ids
+        }
+        - set(results.laboratory_id)
+    )
+    if unreported:
+        raise ValueError(f"{population.id}: declared control(s) {unreported[:5]} have no result")
 
     aside: list[dict[str, Any]] = []
     known = results.laboratory_id.isin(register.laboratory_id)
@@ -310,6 +377,13 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
             )
         )
     kept = routine[routine.selection_status.eq("selected") & ~in_failed]
+    # An ore-grade result is fenced and screened as the routine result it replaced (see
+    # ``element_fences``), so each keeps that result's method and ceiling beside it.
+    replaced = routine[routine.selection_status.eq("over_range_reassayed")]
+    replaced = replaced.drop_duplicates(["laboratory_id", "element"], keep=False).set_index(
+        ["laboratory_id", "element"]
+    )
+    keys = list(zip(kept.laboratory_id, kept.element, strict=True))
     observations = pd.DataFrame(
         {
             "sample_id": kept.sample_id,
@@ -330,7 +404,16 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
             ).astype(float),
             "over_limit": kept.over_limit.astype(bool),
             "upper_detection_ppm": kept.upper_detection_ppm.astype(float),
-        }
+            "selection_basis": kept.selection_basis,
+            "routine_method": [
+                replaced.method.get(key) if key in replaced.index else None for key in keys
+            ],
+            "routine_ceiling_ppm": [
+                float(replaced.value_ppm[key]) if key in replaced.index else math.nan
+                for key in keys
+            ],
+        },
+        index=kept.index,
     ).reset_index(drop=True)
 
     pairs = qc_controls.duplicate_rpd(
@@ -386,6 +469,9 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
             duplicate_parent_rule=None
             if declared.duplicate_parent_rule is None
             else declared.duplicate_parent_rule.model_dump(),
+            declared_controls=[
+                group.model_dump(mode="json") for group in declared.declared_controls
+            ],
         ),
         "certified_values": _certified_facts(spec, certified),
         "judging": {
@@ -409,6 +495,7 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
         "controls": _control_facts(assessment),
         "duplicates": _pair_facts(pairs),
         "elements": _element_facts(primary[primary.kind.eq(_ROUTINE)], observations, set_aside),
+        "ore_grade_reassays": _reassay_facts(routine),
     }
     return AssayPopulationData(population, observations, pairs, tables, facts)
 
@@ -420,12 +507,16 @@ def element_fences(observations: pd.DataFrame) -> pd.DataFrame:
     results of one element by one method, so two digestions of one element are never pooled
     into one fence. Results below detection enter as their limits where every limit is known
     (otherwise the fence is drawn from the detections, and says so); an over-range result enters
-    at its ceiling, a value below its true one. ``anomalies`` counts the results
-    :func:`screen_results` finds certainly above the fence.
+    at its ceiling, a value below its true one. An ore-grade result enters as the routine
+    result it replaced, over range at that method's ceiling: the fence describes the routine
+    method's results, and that method's own reading of the sample is what places the sample
+    against it. ``anomalies`` counts the results :func:`screen_results` finds certainly above
+    the fence.
     """
 
     from mining_pipeline.core.geochemistry.geochem import element_thresholds
 
+    observations = _as_fenced(observations)
     rows = []
     for (element, method), group in observations.groupby(["element", "method"], sort=True):
         found = element_thresholds(group, elements=(str(element),)).iloc[0]
@@ -458,9 +549,11 @@ def screen_results(observations: pd.DataFrame, fences: pd.DataFrame) -> pd.Serie
 
     A result is unknown where no fence was drawn, where it is below a detection limit that lies
     above the fence, and where it is over range with a ceiling at or below the fence: its bound
-    cannot settle which side of the fence its true value lies.
+    cannot settle which side of the fence its true value lies. An ore-grade result is screened
+    as the routine result it replaced (see :func:`element_fences`).
     """
 
+    observations = _as_fenced(observations)
     keyed = fences.set_index(["element", "method"]).threshold_ppm
     fence = pd.Series(
         [
@@ -471,6 +564,23 @@ def screen_results(observations: pd.DataFrame, fences: pd.DataFrame) -> pd.Serie
         dtype=float,
     )
     return _screen(observations, fence)
+
+
+def _as_fenced(observations: pd.DataFrame) -> pd.DataFrame:
+    """The results as their fences see them: an ore-grade result as the routine result it
+    replaced, over range at that method's ceiling."""
+
+    if "routine_method" not in observations:
+        return observations
+    reassayed = observations.routine_method.notna()
+    if not reassayed.any():
+        return observations
+    fenced = observations.copy()
+    fenced.loc[reassayed, "method"] = fenced.routine_method[reassayed]
+    fenced.loc[reassayed, "value_ppm"] = fenced.routine_ceiling_ppm[reassayed]
+    fenced.loc[reassayed, "over_limit"] = True
+    fenced.loc[reassayed, "censored"] = False
+    return fenced
 
 
 def _screen(results: pd.DataFrame, fence) -> pd.Series:
@@ -616,7 +726,26 @@ def _register(frame: pd.DataFrame, register: Register, *, epsg: int) -> pd.DataF
     twice = sorted(set(routine.sample_id[routine.sample_id.duplicated()]))
     if twice:
         raise ValueError(f"{name}: sample(s) {twice[:5]} are reported under two laboratory ids")
-    return out
+    declared = pd.DataFrame(
+        [
+            {
+                "laboratory_id": sample_ids.normalise(laboratory_id),
+                "sample_id": sample_ids.normalise(laboratory_id),
+                "kind": group.kind.value,
+                "parent_id": None,
+                "material": group.material.strip().casefold(),
+                "easting": np.nan,
+                "northing": np.nan,
+            }
+            for group in register.declared_controls
+            for laboratory_id in group.laboratory_ids
+        ],
+        columns=out.columns,
+    )
+    listed = sorted(set(declared.laboratory_id) & set(out.laboratory_id))
+    if listed:
+        raise ValueError(f"{name}: declared control(s) {listed[:5]} are listed by the register")
+    return pd.concat([out, declared], ignore_index=True) if len(declared) else out
 
 
 def _assessment(primary: pd.DataFrame, certified, spec: AssaySpec) -> pd.DataFrame:
@@ -871,15 +1000,17 @@ def _number(value) -> float | None:
 
 
 def _certified_facts(spec: AssaySpec, certified) -> dict[str, Any]:
-    if spec.certified_values is None:
+    if not spec.certified_values:
         return {"declared": False, "note": "no certified values are declared"}
     certificates: dict[str, set[str]] = {}
     for value in certified:
         certificates.setdefault(value.code, set()).add(value.certificate or "")
     return {
         "declared": True,
-        "path": str(spec.resolve(spec.certified_values.path)),
-        "sheet": spec.certified_values.sheet,
+        "tables": [
+            {"path": str(spec.resolve(table.path)), "sheet": table.sheet}
+            for table in spec.certified_values
+        ],
         "materials": {code: sorted(names) for code, names in sorted(certificates.items())},
     }
 
@@ -919,6 +1050,34 @@ def _control_facts(assessment: pd.DataFrame) -> dict[str, Any]:
             ),
         }
     return out
+
+
+def _reassay_facts(routine: pd.DataFrame) -> list[dict[str, Any]]:
+    """Each routine result taken from an ore-grade re-assay, beside the bound it replaced."""
+
+    superseded = routine[routine.selection_status.eq("over_range_reassayed")]
+    taken: dict[Any, Any] = {
+        (row.sample_id, row.element): row
+        for row in routine[routine.selection_status.eq("selected")].itertuples()
+    }
+    facts = []
+    for (sample, element), group in superseded.groupby(["sample_id", "element"], sort=True):
+        row = taken[(sample, element)]
+        facts.append(
+            {
+                "sample_id": sample,
+                "element": element,
+                "method": row.method,
+                "job": row.job,
+                "value_ppm": _number(row.value_ppm),
+                "over_limit": bool(row.over_limit),
+                "replaces": [
+                    {"method": r.method, "job": r.job, "raw_value": str(r.raw_value)}
+                    for r in group.itertuples()
+                ],
+            }
+        )
+    return facts
 
 
 def _pair_facts(pairs: pd.DataFrame) -> dict[str, Any]:

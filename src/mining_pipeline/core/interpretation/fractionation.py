@@ -108,7 +108,8 @@ def _pivot(results: pd.DataFrame) -> pd.DataFrame:
 
     The value is the one :func:`core.geochemistry.assay_lab.assay_selection` selects: a
     replicate is there to be compared, not to stand in for the thing it checks, and two methods
-    without a declared preference leave the element unresolved (missing) for that sample.
+    without a declared preference leave the element unresolved (missing) for that sample, unless
+    one is an ore-grade re-assay of a result over range.
     """
 
     import numpy as np
