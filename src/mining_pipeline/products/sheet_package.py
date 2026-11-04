@@ -14,14 +14,14 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import map_sheets
-from mining_pipeline.products.geology_map import GeologyMap
+from mining_pipeline.products.geology_map import GeologyMap, check_areas
 
 __all__ = [
     "AreaOutline",
@@ -94,6 +94,11 @@ class PresentationSpec(BaseModel):
     plan_margin_m: float = Field(default=250.0, ge=0.0)
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
+
+    @model_validator(mode="after")
+    def _maps_name_declared_areas(self) -> Self:
+        check_areas(self.geology, [area.name for area in self.areas])
+        return self
 
 
 def run_folder(folder: Path, operation: str, marker: str) -> tuple[Path, str]:

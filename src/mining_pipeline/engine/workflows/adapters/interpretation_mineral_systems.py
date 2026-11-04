@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 def _run(operation: OperationPhase, ctx: RunContext, output: Path):
-    from mining_pipeline.engine.workflows import mineral_systems, package_layers
+    from mining_pipeline.engine.workflows import mineral_systems
 
     refuse_parameters(operation, "mineral-system settings belong in the native source_spec")
     return mineral_systems.execute(
@@ -26,7 +26,6 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         output,
         satellite_run=operation.path("satellite_run", optional=True),
         geology_run=operation.path("geology_run", optional=True),
-        lineage=package_layers.package_lineage,
     )
 
 

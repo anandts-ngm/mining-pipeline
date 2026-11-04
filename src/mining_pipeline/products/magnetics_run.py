@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from mining_pipeline.core.magnetics import euler as euler_module
+from mining_pipeline.core.spatial.vector_io import read_layer_in
 from mining_pipeline.products import magnetic_grids, magnetic_maps
 
-__all__ = ["MANIFEST_SUFFIX", "MagneticRun", "read_layer", "read_run"]
+__all__ = ["MANIFEST_SUFFIX", "MagneticRun", "read_run"]
 
 MANIFEST_SUFFIX = "_Phase11_Magnetic_Campaign_Manifest_v01.json"
 
@@ -91,7 +92,7 @@ def read_run(folder: Path, epsg: int) -> MagneticRun:
     layers = _layer_names(package)
 
     def layer(name, columns=None):
-        return read_layer(package, name, epsg, columns=columns) if name in layers else None
+        return read_layer_in(package, name, epsg, columns=columns) if name in layers else None
 
     euler = folder / f"{prefix}{euler_module.EULER_SUFFIX}.gpkg"
     mask, _distance = magnetic_maps.merged_support_paths(folder, prefix)
@@ -132,20 +133,3 @@ def _layer_names(path: Path) -> set[str]:
     import pyogrio
 
     return {str(name) for name, _ in pyogrio.list_layers(path)} if path.is_file() else set()
-
-
-def read_layer(path: Path, layer: str, epsg: int, *, columns=None, bbox=None):
-    """A layer of a run's GeoPackage in ``epsg``; one that declares no CRS is refused.
-
-    ``IMMUTABLE`` tells SQLite the file cannot change, so it takes no lock and writes no journal
-    or shared-memory file beside a sealed run's GeoPackage.
-    """
-
-    import pyogrio
-
-    from mining_pipeline.core.spatial.vector_io import to_target_crs
-
-    frame = pyogrio.read_dataframe(path, layer=layer, columns=columns, bbox=bbox, IMMUTABLE="YES")
-    if frame.crs is None:
-        raise ValueError(f"{path} ({layer}) declares no CRS")
-    return to_target_crs(frame, epsg)

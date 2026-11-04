@@ -11,13 +11,13 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.products.geology_map import GeologyMap
+from mining_pipeline.products.geology_map import GeologyMap, check_areas
 from mining_pipeline.products.sheet_package import AreaOutline
 
 __all__ = ["SceneSpec", "execute", "source_paths"]
@@ -57,6 +57,11 @@ class SceneSpec(BaseModel):
     ip_doi_threshold: float = Field(default=0.4, gt=0)
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
 
+    @model_validator(mode="after")
+    def _maps_name_declared_areas(self) -> Self:
+        check_areas(self.geology, [area.name for area in self.areas])
+        return self
+
 
 def _run_id(folder: Path) -> str:
     parents = Path(folder).parents
@@ -94,9 +99,9 @@ def execute(
     from mining_pipeline.core.drilling.hole_support import read_specification_holes
     from mining_pipeline.core.ip.package import read_runs
     from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
     from mining_pipeline.engine.workflows import drill_logs
-    from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
     from mining_pipeline.products import (
         color_ramps,
         licence_scene,

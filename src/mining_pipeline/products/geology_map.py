@@ -3,11 +3,14 @@
 A map is the polygons of one vector layer, each holding the code of its rock unit. It is
 declared by :class:`GeologyMap` in a package's, the licence project's or the 3-D view's
 specification and read by :func:`read`. A map without an ``area`` is drawn on every sheet that is
-not an area's own; an area's map is drawn on that area's sheets instead (:func:`for_sheet`). The
-units take the colour standard's geology colours (``color_ramps.geology_unit_colours``) over the
+not an area's own; an area's map is drawn on that area's sheets instead (:func:`for_sheet`), and
+a specification whose map names none of its areas is refused (:func:`check_areas`). The units
+take the colour standard's geology colours (``color_ramps.geology_unit_colours``) over the
 sorted union of the unit codes of every map a specification declares (:func:`read_all`), so a
-code has one colour on every map, sheet, project and view of the licence. Nothing here computes
-from the map; it is drawn as delivered.
+code has one colour on every map, sheet, project and view of the licence. A package's QGIS
+project fills them beneath its points and lines, or draws their contacts above its grids
+(``package_outputs.geology_layers``). Nothing here computes from the map; it is drawn as
+delivered.
 """
 
 from __future__ import annotations
@@ -22,9 +25,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from mining_pipeline.products import color_ramps
 
 __all__ = [
+    "CONTACTS",
+    "FILLED",
     "GROUP",
     "GeologyLayer",
     "GeologyMap",
+    "check_areas",
     "draw",
     "draw_sheet_maps",
     "for_sheet",
@@ -39,6 +45,16 @@ __all__ = [
 GROUP = "Geology"
 #: The unit column of the layers a package writes.
 UNIT = "unit"
+#: How contacts are drawn over a grid, on the sheets and in the QGIS projects: colour, opacity
+#: and line width in points.
+CONTACT_COLOUR, CONTACT_ALPHA, CONTACT_WIDTH_PT = "#2b2b2b", 0.6, 0.3
+#: How the Methods sheet says a package draws the maps: filled under its data, or as contacts
+#: over its grids.
+FILLED = (
+    "each unit filled pale in the colour standard's geology colour for its code under the data, "
+    "on the plans and in the QGIS project"
+)
+CONTACTS = "as their units' contacts over the grids, on the sheets and in the QGIS project"
 
 
 class GeologyMap(BaseModel):
@@ -67,17 +83,31 @@ class GeologyLayer:
     colours: dict[str, str]
 
 
+def check_areas(items: Sequence[GeologyMap], areas: Sequence[str]) -> None:
+    """Refuse a map whose ``area`` is not one of ``areas``, the names of the areas the
+    specification declares. An area's map is drawn only on that area's sheets, so a map naming
+    an area that is misspelt, renamed or not declared would be drawn on no sheet at all."""
+
+    names = list(areas)
+    for item in items:
+        if item.area is not None and item.area not in names:
+            raise ValueError(
+                f"the geological map {item.title!r} is declared for the area {item.area!r}, "
+                f"which is not one of the areas the specification declares: {names}"
+            )
+
+
 def read(item: GeologyMap, path: Path, epsg: int) -> GeologyLayer:
     """The map ``item`` declares, from ``path`` (its file, resolved by the caller), in ``epsg``.
 
-    A GeoPackage is opened immutable, so reading it neither locks it nor writes a journal beside
-    an archived file. A layer without a declared CRS, a named layer or field the file does not
-    hold, and a map without one unit are refused.
+    The layer is read by ``vector_io.read_layer_in``, which opens a GeoPackage immutable and
+    refuses a layer without a declared CRS. A named layer or field the file does not hold, and a
+    map without one unit, are refused.
     """
 
     import pyogrio
 
-    from mining_pipeline.core.spatial.vector_io import to_target_crs
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
 
     layer = None
     if item.layer is not None:
@@ -86,10 +116,7 @@ def read(item: GeologyMap, path: Path, epsg: int) -> GeologyLayer:
         if len(matches) != 1:
             raise ValueError(f"{path} holds no single layer named {item.layer!r}: {names}")
         layer = matches[0]
-    options = {"IMMUTABLE": "YES"} if Path(path).suffix.casefold() == ".gpkg" else {}
-    frame = pyogrio.read_dataframe(path, layer=layer, **options)
-    if frame.crs is None:
-        raise ValueError(f"{path} ({item.layer or 'first layer'}) declares no CRS")
+    frame = read_layer_in(path, layer, epsg)
     fields = [name for name in frame.columns if str(name).strip() == item.unit.strip()]
     if len(fields) != 1:
         raise ValueError(f"{path} ({item.layer or 'first layer'}) has no field {item.unit!r}")
@@ -97,9 +124,11 @@ def read(item: GeologyMap, path: Path, epsg: int) -> GeologyLayer:
     keep = units.notna() & units.ne("") & frame.geometry.notna() & ~frame.geometry.is_empty
     if not keep.any():
         raise ValueError(f"{path} ({item.layer or 'first layer'}) holds no polygon with a unit")
-    polygons = to_target_crs(
-        frame.loc[keep, ["geometry"]].assign(**{UNIT: units[keep].astype(str)}), epsg
-    )[[UNIT, "geometry"]].reset_index(drop=True)
+    polygons = (
+        frame.loc[keep, ["geometry"]]
+        .assign(**{UNIT: units[keep].astype(str)})[[UNIT, "geometry"]]
+        .reset_index(drop=True)
+    )
     return GeologyLayer(
         item.title, item.area, polygons, color_ramps.geology_unit_colours(polygons[UNIT])
     )
@@ -156,10 +185,11 @@ def draw(axes, layers: Sequence[GeologyLayer], frame, *, fill: bool = True) -> l
                 handles.append(Patch(facecolor=colour, alpha=alpha, edgecolor="#6e6e6e",
                                      linewidth=0.3, label=unit))  # fmt: skip
             else:
-                axes.add_patch(PathPatch(path, facecolor="none", edgecolor="#2b2b2b",
-                                         linewidth=0.3, alpha=0.6, zorder=2.5))  # fmt: skip
+                axes.add_patch(PathPatch(path, facecolor="none", edgecolor=CONTACT_COLOUR,
+                                         linewidth=CONTACT_WIDTH_PT, alpha=CONTACT_ALPHA,
+                                         zorder=2.5))  # fmt: skip
         if not fill and len(present):
-            handles.append(Line2D([], [], color="#2b2b2b", linewidth=0.6,
+            handles.append(Line2D([], [], color=CONTACT_COLOUR, linewidth=0.6,
                                   label=f"Geological contacts: {layer.title}"))  # fmt: skip
     return handles
 
@@ -216,26 +246,35 @@ def legend(axes, handles: Sequence[Any], layers: Sequence[GeologyLayer]) -> None
     axes.add_artist(box)
 
 
-def style(layer: GeologyLayer) -> str:
+def style(layer: GeologyLayer, *, fill: bool = True) -> str:
     """The QGIS style of a map's layer: its units categorised in the colours the sheets fill
-    them with, at the same opacity."""
+    them with, at the same opacity, or, without ``fill``, its units' contacts as the sheets draw
+    them over a grid."""
 
-    from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill
+    from mining_pipeline.products.qgis_project import (
+        categorized_qml,
+        polygon_fill,
+        polygon_outline,
+        single_symbol_qml,
+    )
 
+    if not fill:
+        red, green, blue = (round(255 * value) for value in color_ramps.hex_to_rgb(CONTACT_COLOUR))
+        width_mm = round(CONTACT_WIDTH_PT * 25.4 / 72.0, 3)
+        colour = f"{red},{green},{blue},{round(255 * CONTACT_ALPHA)}"
+        return single_symbol_qml(polygon_outline(colour, width_mm), geometry_type=2)
     alpha = round(255 * color_ramps.GEOLOGY_UNDERLAY_ALPHA)
     categories = []
     for unit in sorted(layer.colours):
         red, green, blue = color_ramps.hex_to_rgb(layer.colours[unit])
-        fill = f"{round(red * 255)},{round(green * 255)},{round(blue * 255)},{alpha}"
-        categories.append((unit, unit, polygon_fill(fill, "110,110,110,255", 0.1)))
+        rgba = f"{round(red * 255)},{round(green * 255)},{round(blue * 255)},{alpha}"
+        categories.append((unit, unit, polygon_fill(rgba, "110,110,110,255", 0.1)))
     return categorized_qml(UNIT, categories, geometry_type=2)
 
 
-def statement(
-    layers: Sequence[GeologyLayer], *, drawn: str = "filled pale under the data on the plans"
-) -> tuple[str, ...]:
-    """The Methods sentence of the maps, ``drawn`` saying how the sheets show them; nothing
-    without a map."""
+def statement(layers: Sequence[GeologyLayer], *, drawn: str = FILLED) -> tuple[str, ...]:
+    """The Methods sentence of the maps, ``drawn`` saying how the sheets and the QGIS project
+    show them (:data:`FILLED`, :data:`CONTACTS`); nothing without a map."""
 
     if not layers:
         return ()
@@ -243,7 +282,4 @@ def statement(
         f"{layer.title} ({len(layer.colours)} units{'' if layer.area is None else ', on the sheets of ' + layer.area})"
         for layer in layers
     )
-    return (
-        "Geology: the declared geological maps are drawn as delivered, each unit in the colour "
-        f"standard's geology colour for its code in the QGIS project, and {drawn}: {maps}.",
-    )
+    return (f"Geology: the declared geological maps are drawn as delivered, {drawn}: {maps}.",)

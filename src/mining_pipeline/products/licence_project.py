@@ -12,7 +12,9 @@ geochemistry, remote sensing, geophysics and base, listed from the top so that t
 (the licence, its areas and the terrain hillshade) is drawn beneath everything else. Within each,
 a group per package holds the package's own groups. A package's outlines (the licence and areas
 every package draws its maps in) go to the context group, hidden, since the base draws the
-licence and areas once.
+licence and areas once. The declared geological maps are filled in the base, beneath every
+package; where a package draws grids, their contacts are drawn again at the top of the context
+group, above every grid, since the grids would hide the fill.
 """
 
 from __future__ import annotations
@@ -23,9 +25,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps, geology_map, map_sheets, package_outputs
@@ -82,6 +84,11 @@ class LicenceProjectSpec(BaseModel):
     geology: tuple[GeologyMap, ...] = ()
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
+
+    @model_validator(mode="after")
+    def _maps_name_declared_areas(self) -> Self:
+        geology_map.check_areas(self.geology, [area.name for area in self.areas])
+        return self
 
 
 @dataclass(frozen=True)
@@ -214,8 +221,9 @@ def write_licence_project(
     packages' runs, ``boundary`` (a GeoDataFrame) and ``areas`` ((name, geometry) pairs) are in
     the specification's EPSG, and ``provenance`` is the lineage of the packages' runs (run
     records and files, ``package_layers.package_lineage``). ``geology``, the declared geological
-    maps (``geology_map.GeologyLayer``), are drawn once in Base; a package's own geology layers
-    go to Context, hidden, as its outlines do. Returns the facts."""
+    maps (``geology_map.GeologyLayer``), are filled in Base and, where a package draws a grid,
+    drawn as contacts at the top of Context; a package's own geology layers go to Context,
+    hidden, as its outlines do. Returns the facts."""
 
     folder = Path(output) / FOLDER
     if folder.exists() and any(folder.iterdir()):
@@ -234,15 +242,22 @@ def write_licence_project(
             )
     labels = _labels(packages, run_ids)
     placed = [_copy_data(package, folder / "data" / package.stem) for package in packages]
-    base = _base_layers(
+    base, contacts = _base_layers(
         folder, stem, spec, packages, boundary=boundary, areas=areas, terrain=terrain,
         geology=geology,
     )  # fmt: skip
+    gridded = any(
+        record["geometry"] == "Raster"
+        for package in packages
+        for record in package.project["layers"]
+    )
     layers = []
     for category in CATEGORIES:
         if category == BASE:
             layers += base
             continue
+        if category == CONTEXT and gridded:
+            layers += contacts
         for package, label in zip(packages, labels, strict=True):
             for record in package.project["layers"]:
                 outline = record["group"] == package_outputs.OUTLINES or (
@@ -276,11 +291,12 @@ def write_licence_project(
 
 def _base_layers(
     folder: Path, stem: str, spec, packages, *, boundary, areas, terrain, geology=()
-) -> list:
+) -> tuple[list, list]:
     """The licence, its areas, the declared geological maps and the terrain hillshade, written
     into ``data/base``: the outlines as the packages draw them, the maps in the colours the
     packages fill them with, the hillshade as the packages shade it (``map_sheets``) over the
-    licence and every package's extent."""
+    licence and every package's extent. Returns the Base layers and the maps' contacts, drawn
+    from the same tables, for the group (Context, Geology)."""
 
     import geopandas as gpd
 
@@ -339,6 +355,17 @@ def _base_layers(
         )  # fmt: skip
         for name, title, _, style, label in drawn
     ]
+    contacts = [
+        QgzLayer(
+            name=f"Geological contacts: {layer.title}",
+            source=f"data/base/{gpkg.name}|layername=geology_{number}",
+            geometry="MultiPolygon",
+            group=(CONTEXT, geology_map.GROUP),
+            read_only=True,
+            renderer_qml=geology_map.style(layer, fill=False),
+        )  # fmt: skip
+        for number, layer in enumerate(geology, start=1)
+    ]
     if terrain is not None:
         relief = _hillshade(terrain, spec.epsg, boundary, packages, data / f"{stem}_Hillshade.tif")
         if relief is not None:
@@ -353,7 +380,7 @@ def _base_layers(
                     raster_style=gray_style(0.0, 1.0),
                 )  # fmt: skip
             )
-    return layers
+    return layers, contacts
 
 
 def _hillshade(terrain: Path, epsg: int, boundary, packages, path: Path) -> Path | None:

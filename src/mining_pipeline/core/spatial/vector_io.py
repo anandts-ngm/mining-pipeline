@@ -362,6 +362,41 @@ def to_target_crs(frame, target_epsg: int, *, source_crs=None):
     return frame if frame.crs == CRS.from_epsg(target_epsg) else frame.to_crs(epsg=target_epsg)
 
 
+def read_layer_in(
+    path: Path | str,
+    layer: str | None,
+    epsg: int,
+    *,
+    feature: int | None = None,
+    columns: Sequence[str] | None = None,
+    bbox: tuple[float, float, float, float] | None = None,
+):
+    """A vector layer (the first where ``layer`` is None) in ``epsg``: only its ``columns`` and
+    the features crossing ``bbox`` where given, and only the ``feature``-th of the features read,
+    counting from 1, where given.
+
+    A layer without a declared CRS is refused: stamping the project's on it would draw it, and
+    measure against it, wherever its numbers happen to fall. A GeoPackage is opened immutable:
+    SQLite then takes no lock and writes no journal or shared-memory file beside it, so reading
+    an archived file or a sealed run's file leaves its folder as it was.
+    """
+
+    import pyogrio
+
+    named = layer or "first layer"
+    options = {"IMMUTABLE": "YES"} if Path(path).suffix.casefold() == ".gpkg" else {}
+    frame = pyogrio.read_dataframe(
+        path, layer=layer, columns=None if columns is None else list(columns), bbox=bbox, **options
+    )
+    if frame.crs is None:
+        raise ValueError(f"{path} ({named}) declares no CRS")
+    if feature is not None:
+        if not 1 <= feature <= len(frame):
+            raise ValueError(f"{path} ({named}) holds {len(frame)} features, not feature {feature}")
+        frame = frame.iloc[[feature - 1]]
+    return to_target_crs(frame, epsg)
+
+
 def read_layer(path: Path, layer: str):
     """Read one layer of a GeoPackage into a GeoDataFrame (used to load Phase 1 AOIs)."""
     import geopandas as gpd

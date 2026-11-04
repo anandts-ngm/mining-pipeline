@@ -19,7 +19,7 @@ def presentation_layers(spec, base: Path) -> dict[str, Any]:
     ``terrain`` (a path or ``None``) of a ``sheet_package.PresentationSpec``, in its EPSG, and
     ``geology`` (``geology_map.GeologyLayer``s) where the specification declares a map."""
 
-    from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
     from mining_pipeline.products import geology_map
 
     geology = geology_map.read_all(getattr(spec, "geology", ()), base, spec.epsg)

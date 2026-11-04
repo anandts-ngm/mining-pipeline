@@ -19,7 +19,7 @@ __all__ = ["execute", "source_paths"]
 def execute(spec_path: Path, magnetics_run: Path, output: Path) -> dict[str, Any]:
     """Draw the run in ``magnetics_run`` (its scientific folder) into ``output/package``."""
 
-    from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
     from mining_pipeline.engine.workflows.package_layers import package_lineage
     from mining_pipeline.products import geology_map
     from mining_pipeline.products.magnetics_package import PackageSpec, write_package

@@ -425,7 +425,7 @@ def test_ip_process_binds_and_reads_the_lines_its_specification_declares(project
 
 
 def test_mineral_systems_bind_their_runs_and_refuse_unread_settings(project, monkeypatch):
-    from mining_pipeline.engine.workflows import mineral_systems, package_layers
+    from mining_pipeline.engine.workflows import mineral_systems
 
     cfg, register, work = project
     satellite = work / "satellite-run"
@@ -448,8 +448,8 @@ def test_mineral_systems_bind_their_runs_and_refuse_unread_settings(project, mon
     )
     calls = {}
 
-    def execute(spec, output, *, satellite_run, geology_run, lineage):
-        calls.update(satellite_run=satellite_run, geology_run=geology_run, lineage=lineage)
+    def execute(spec, output, *, satellite_run, geology_run):
+        calls.update(satellite_run=satellite_run, geology_run=geology_run)
         output.mkdir(parents=True, exist_ok=True)
         (output / "Mineral_Systems.json").write_text("{}")
         return {"systems": {}}
@@ -462,12 +462,7 @@ def test_mineral_systems_bind_their_runs_and_refuse_unread_settings(project, mon
         item.path.resolve() for item in operation.input_candidates()
     }
     operation.run(_context(cfg, register, operation))
-    # The package's Sources follow the runs the mapping read.
-    assert calls == {
-        "satellite_run": satellite,
-        "geology_run": None,
-        "lineage": package_layers.package_lineage,
-    }
+    assert calls == {"satellite_run": satellite, "geology_run": None}
     native.write_text(json.dumps({"project": "P", "epsg": 32649, "score": 1}))
     with pytest.raises(ValueError, match="no consumer reads"):
         _invocation(work, "interpretation.mineral-systems", document, cfg, register)

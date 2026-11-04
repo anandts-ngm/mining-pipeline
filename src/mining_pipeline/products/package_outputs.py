@@ -177,10 +177,15 @@ def scale_qml(
     )  # fmt: skip
 
 
-def geology_layers(layers) -> list[Layer]:
+def geology_layers(layers, *, fill: bool = True) -> list[Layer]:
     """Each declared geological map (``geology_map.GeologyLayer``) as a GeoPackage layer of the
-    package (``geology_<n>``) in the group ``geology_map.GROUP``, styled as its sheets fill it,
-    with its unit as the map tip. None without a declared map, so the package is unchanged."""
+    package (``geology_<n>``) in the group ``geology_map.GROUP``, with its unit as the map tip.
+    None without a declared map, so the package is unchanged.
+
+    With ``fill`` each map is styled as the sheets fill it under the data; the group must then lie
+    beneath the layers drawn over it. Without it each map is styled as its units' contacts, for a
+    group drawn above grids: a fill beneath a grid would be hidden by it, and one above a grid
+    would tint the grid's colours away from its colour bar."""
 
     from mining_pipeline.products import geology_map
 
@@ -188,9 +193,9 @@ def geology_layers(layers) -> list[Layer]:
         Layer(
             name=f"geology_{number}",
             frame=layer.units,
-            title=f"Geology: {layer.title}",
+            title=f"{'Geology' if fill else 'Geological contacts'}: {layer.title}",
             group=geology_map.GROUP,
-            style=geology_map.style(layer),
+            style=geology_map.style(layer, fill=fill),
             tip=f'<b>[% "{geology_map.UNIT}" %]</b> ({layer.title})',
         )
         for number, layer in enumerate(layers, start=1)

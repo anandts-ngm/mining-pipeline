@@ -67,6 +67,14 @@ STRETCH_COLUMNS = (
 )  # fmt: skip
 
 
+#: How the Methods sheet says the geological maps are drawn where the package draws depth
+#: slices: filled on the plans, and as contacts above the slices in the QGIS project.
+SLICE_CONTACTS = (
+    "each unit filled pale in the colour standard's geology colour for its code under the data "
+    "on the plans, and as their units' contacts over the depth slices in the QGIS project"
+)
+
+
 def fit_record(fit: dict) -> dict:
     """A fit's status, misfit and iterations as its run recorded them."""
 
@@ -118,7 +126,8 @@ def methods(c: _Context) -> list[str]:
         + "Tables: the lines, the readings set aside, the fits, the colour stretches, the "
         "chargeable stretches" + (" and the depth slices." if c.volumes else ".")
     )
-    return [*statements, *geology_map.statement(c.geology)]
+    drawn = SLICE_CONTACTS if c.volumes else geology_map.FILLED
+    return [*statements, *geology_map.statement(c.geology, drawn=drawn)]
 
 
 # ---- chargeable stretches ------------------------------------------------------------------------
@@ -316,7 +325,9 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
                 "licence", licence, "Licence", package_outputs.OUTLINES, style=style
             )
         )
-    return layers + package_outputs.geology_layers(c.geology)
+    # The project opens on a depth slice where it draws any, so the maps are drawn as contacts
+    # above the slices; otherwise they are filled beneath the lines, as on the plans.
+    return layers + package_outputs.geology_layers(c.geology, fill=not c.volumes)
 
 
 def _shell_style(shells, scale: color_ramps.ColorScale) -> str:

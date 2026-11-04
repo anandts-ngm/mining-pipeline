@@ -302,22 +302,15 @@ def read_volume(run: Path) -> PackageVolume:
 
 def read_footprints(volume: PackageVolume, epsg: int):
     """The outlines in plan of the shells the 3-D run drew, in ``epsg``, as the run wrote them;
-    ``None`` where it wrote none. A layer that declares no CRS is refused.
-
-    ``IMMUTABLE`` tells SQLite the file cannot change, so it takes no lock and writes no journal
-    or shared-memory file beside the sealed run's GeoPackage.
+    ``None`` where it wrote none. A layer that declares no CRS is refused, and the sealed run's
+    GeoPackage is opened immutable (``vector_io.read_layer_in``).
     """
 
-    import pyogrio
-
-    from mining_pipeline.core.spatial.vector_io import to_target_crs
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
 
     if volume.footprints is None:
         return None
-    frame = pyogrio.read_dataframe(volume.footprints, IMMUTABLE="YES")
-    if frame.crs is None:
-        raise ValueError(f"{volume.footprints} declares no CRS")
-    return to_target_crs(frame, epsg)
+    return read_layer_in(volume.footprints, None, epsg)
 
 
 def sample_volume(volume: PackageVolume, points: np.ndarray) -> dict[str, np.ndarray]:

@@ -23,10 +23,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import (
@@ -109,6 +109,11 @@ class PackageSpec(BaseModel):
     archive_root: str | None = None
     provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
 
+    @model_validator(mode="after")
+    def _maps_name_declared_areas(self) -> Self:
+        geology_map.check_areas(self.geology, [area.name for area in self.detail_areas])
+        return self
+
 
 @dataclass
 class _Section:
@@ -187,7 +192,8 @@ def write_package(
     (``core.ip.package.PackageVolume``). ``provenance`` is the package's lineage, its run records
     and source files (``package_layers.package_lineage``). ``geology``, the declared geological
     maps (``geology_map.GeologyLayer``), are filled under the plans, an area's own map on its
-    plan, and written as layers of the group ``Geology``. Returns the facts.
+    plan, and written as layers of the group ``Geology``: filled beneath the lines, or, where
+    the package draws depth slices, as contacts above them. Returns the facts.
     """
 
     if not lines:

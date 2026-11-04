@@ -331,10 +331,52 @@ def test_the_native_specification_splits_into_the_mapping_and_its_package(tmp_pa
         read_spec({**document, "score": 1})
 
 
+def test_the_package_sources_follow_the_runs_the_mapping_read(tmp_path, monkeypatch):
+    """The workflow traces the files behind its runs and its specification itself."""
+
+    from mining_pipeline.engine.workflows import mineral_systems as workflow
+    from mining_pipeline.engine.workflows import package_layers
+    from mining_pipeline.products import mineral_systems_sheets
+
+    area = box(X0, Y1 - SIZE * CELL, X0 + SIZE * CELL, Y1)
+    gpd.GeoDataFrame(geometry=[area], crs=EPSG).to_file(tmp_path / "area.gpkg")  # ty: ignore[no-matching-overload]
+    spec = tmp_path / "systems.json"
+    spec.write_text(
+        json.dumps({"project": "Test", "epsg": EPSG, "boundary": "area.gpkg",
+                    "library": str(LIBRARY)}),
+        encoding="utf-8",
+    )  # fmt: skip
+    satellite = tmp_path / "satellite-run"
+    traced, drawn = [], []
+    summary = {"systems": {}, "indicators": [], "indicators_not_found": [], "silica_trends": [],
+               "qualification": ""}  # fmt: skip
+    monkeypatch.setattr(ms, "satellite_products", lambda run: [])
+    monkeypatch.setattr(ms, "map_mineral_systems", lambda *args, **kwargs: summary)
+    monkeypatch.setattr(
+        package_layers,
+        "package_lineage",
+        lambda package, base, runs, own: traced.append((runs, own)) or (["record"], ["file"]),
+    )
+    monkeypatch.setattr(
+        mineral_systems_sheets,
+        "write_package",
+        lambda summary, output, **drawing: (
+            drawn.append(drawing["provenance"])
+            or {"folder": "package", "project": "Test.qgz", "pdf": "Test.pdf", "pdf_pages": 1}
+        ),
+    )
+
+    workflow.execute(spec, tmp_path / "out", satellite_run=satellite)
+
+    ((runs, own),) = traced
+    assert runs == [satellite] and own[0] == spec.resolve()
+    assert drawn == [(["record"], ["file"])]
+
+
 def test_a_structure_layer_without_a_crs_is_refused_not_stamped(tmp_path):
     from shapely.geometry import LineString
 
-    from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
 
     lines = gpd.GeoDataFrame(geometry=[LineString([(0, 0), (1, 1)])], crs=None)  # ty: ignore[no-matching-overload]
     lines.to_file(tmp_path / "veins.gpkg", layer="veins")

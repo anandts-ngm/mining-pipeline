@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 from shapely.geometry import box
 
-from mining_pipeline.engine.workflows.mineral_systems import read_layer_in
+from mining_pipeline.core.spatial.vector_io import read_layer_in
 from mining_pipeline.engine.workflows.package_layers import presentation_layers
 from mining_pipeline.products import ip_package, magnetics_package, sheet_package
 
@@ -37,6 +37,19 @@ def test_a_feature_is_taken_by_its_position_counting_from_one(three_areas):
     assert second.geometry.iloc[0].equals_exact(whole.geometry.iloc[1], 1e-6)
     with pytest.raises(ValueError, match="holds 3 features, not feature 4"):
         read_layer_in(three_areas, "Area Features", EPSG, feature=4)
+
+
+def test_only_the_columns_and_features_asked_for_are_read(three_areas):
+    """The one reader serves the magnetics package too, which reads a run's survey lines by
+    their columns and its Euler solutions inside a frame (in the file's own CRS)."""
+
+    west = read_layer_in(
+        three_areas, "Area Features", EPSG, columns=[], bbox=(96.09, 45.21, 96.096, 45.216)
+    )
+
+    assert len(west) == 1 and list(west.columns) == ["geometry"]
+    assert west.crs.to_epsg() == EPSG
+    assert sorted(item.name for item in three_areas.parent.iterdir()) == ["areas.gpkg"]
 
 
 def test_every_package_area_declaration_takes_a_feature(three_areas):

@@ -53,13 +53,6 @@
       "unit": "unit_code"
     },
     {
-      "title": "Altan Jim 2026 map",
-      "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/2026/01 Mapping and Sampling/4 Combined QField QGIS Master/Geological Mapping/Altan_Jim/Altan_Jim_Clean_Map(3).gpkg",
-      "layer": "Geo_Pol_lithology",
-      "unit": "legend_index",
-      "area": "Altan Jim"
-    },
-    {
       "title": "Nogoon Tolgoi 2026 map",
       "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/2026/01 Mapping and Sampling/4 Combined QField QGIS Master/Geological Mapping/Nogoon_Tolgoi/Nogoon_Tolgoi_2.gpkg",
       "layer": "Nogoon_Tolgoi2_mn — NT_All_Layers_v3 — Geo_Pol",

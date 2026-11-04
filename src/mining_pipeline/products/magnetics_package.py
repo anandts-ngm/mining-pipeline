@@ -22,17 +22,18 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.magnetics import acquisition
 from mining_pipeline.core.magnetics import euler as euler_module
 from mining_pipeline.core.magnetics.interpretation import grid_product
+from mining_pipeline.core.spatial.vector_io import read_layer_in
 from mining_pipeline.products import (
     color_ramps,
     geology_map,
@@ -43,7 +44,7 @@ from mining_pipeline.products import (
 )
 from mining_pipeline.products import magnetics_package_layers as layers
 from mining_pipeline.products.magnetics_package_layers import AREA_COLOUR, LINE_COLOUR
-from mining_pipeline.products.magnetics_run import MagneticRun, read_layer, read_run
+from mining_pipeline.products.magnetics_run import MagneticRun, read_run
 
 __all__ = [
     "DEFAULT_DETAIL_QUANTITIES",
@@ -99,6 +100,11 @@ class PackageSpec(BaseModel):
     detail_margin_m: float = Field(default=300.0, ge=0.0)
     archive_root: str | None = None
     provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
+
+    @model_validator(mode="after")
+    def _maps_name_declared_areas(self) -> Self:
+        geology_map.check_areas(self.geology, [area.name for area in self.detail_areas])
+        return self
 
 
 # ---- the package ---------------------------------------------------------------------------------
@@ -170,7 +176,9 @@ def write_package(
     ``boundary`` is the licence as a GeoDataFrame and ``details`` the named areas to draw closer
     (name, geometry), both in ``spec.epsg``. ``provenance`` is the package's lineage, its run
     records and source files (``package_layers.package_lineage``). ``geology`` (geological maps)
-    are drawn as contacts over the grids. Returns the package's facts, also written beside it.
+    are drawn as contacts over the grids, on the sheets and in the QGIS project, whose
+    ``Geology`` group lies above every group holding a grid. Returns the package's facts, also
+    written beside it.
     """
 
     run = read_run(Path(run_folder), spec.epsg)
@@ -294,7 +302,7 @@ def _methods(c: _Context) -> tuple[str, ...]:
         "anomaly picks inside them and the Euler depths near each pick. The QGIS project draws "
         "each grid on the colour scale of its sheet.",
         *filter(None, [acquisition.not_read_statement(c.run.manifest.get("sources") or ())]),
-        *geology_map.statement(c.geology, drawn="as their units' contacts over the grids"),
+        *geology_map.statement(c.geology, drawn=geology_map.CONTACTS),
     )
 
 
@@ -328,7 +336,7 @@ def _write_outputs(c: _Context, stem: str, files) -> None:
         lines=c.run.lines,
         picks=picks,
         euler=[(detail.name, solutions, scale) for detail, solutions, scale in c.euler],
-    ) + package_outputs.geology_layers(c.geology)
+    ) + package_outputs.geology_layers(c.geology, fill=False)
     tables = [
         package_outputs.Table("survey_blocks", _blocks(c)),
         package_outputs.Table("detail_areas", areas),
@@ -343,9 +351,8 @@ def _write_outputs(c: _Context, stem: str, files) -> None:
     package_outputs.write_outputs(
         c.folder, stem, title=title, epsg=c.epsg, layers=vectors, tables=tables, files=files,
         rasters=layers.rasters(c.grids),
-        groups=[layers.OUTLINES, layers.PICKS, layers.COVERAGE,
-                *(detail.name for detail in c.details), layers.LICENCE,
-                *([geology_map.GROUP] if c.geology else [])],
+        groups=[layers.OUTLINES, layers.PICKS, *([geology_map.GROUP] if c.geology else []),
+                layers.COVERAGE, *(detail.name for detail in c.details), layers.LICENCE],
         extent=(west, south, east, north),
     )  # fmt: skip
 
@@ -927,7 +934,7 @@ def _euler_in(c: _Context, frame):
         return _empty()
     key = tuple(frame)
     if key not in c.solutions:
-        c.solutions[key] = read_layer(
+        c.solutions[key] = read_layer_in(
             c.run.euler,
             euler_module.SOLUTIONS_LAYER,
             c.epsg,

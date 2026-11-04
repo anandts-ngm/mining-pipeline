@@ -13,13 +13,12 @@ mapping's settings (``core.remote_sensing.mineral_systems.MineralSystemsSpec``) 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 from mining_pipeline.core.datasets.paths import beside
 
-__all__ = ["execute", "read_layer_in", "read_spec", "source_paths"]
+__all__ = ["execute", "read_spec", "source_paths"]
 
 
 def execute(
@@ -28,19 +27,14 @@ def execute(
     *,
     satellite_run: Path | None = None,
     geology_run: Path | None = None,
-    lineage: Callable[..., tuple[Sequence[Any], Sequence[Any]]] | None = None,
 ) -> dict[str, Any]:
     """Map the indicators of ``satellite_run`` and ``geology_run`` (scientific folders; at least
-    one is needed) into ``output`` and draw the package.
-
-    ``lineage`` is ``package_layers.package_lineage``, handed in by the operation's adapter:
-    ``package_layers`` reads vector layers through this module (``read_layer_in``), so this
-    module importing it back would tie the two into an import cycle. Without it the package's
-    Sources list no file.
-    """
+    one is needed) into ``output`` and draw the package, whose Sources list every file behind
+    the runs and the specification (``package_layers.package_lineage``)."""
 
     from mining_pipeline.core.remote_sensing import mineral_systems as core
-    from mining_pipeline.core.spatial.vector_io import read_boundary, to_target_crs
+    from mining_pipeline.core.spatial.vector_io import read_boundary, read_layer_in, to_target_crs
+    from mining_pipeline.engine.workflows.package_layers import package_lineage
     from mining_pipeline.products.mineral_systems_sheets import write_package
 
     if satellite_run is None and geology_run is None:
@@ -78,7 +72,7 @@ def execute(
             (item.name, read_vector(item.path, item.layer, item.feature).geometry.union_all())
             for item in package.detail_areas
         ],
-        provenance=((), ()) if lineage is None else lineage(package, base, runs, own),
+        provenance=package_lineage(package, base, runs, own),
     )
     return {
         "systems": {
@@ -108,30 +102,6 @@ def read_spec(document: dict[str, Any]):
     package = {key: value for key, value in document.items() if key in PackageSpec.model_fields}
     mapping = {key: value for key, value in document.items() if key not in package}
     return MineralSystemsSpec.model_validate(mapping), PackageSpec.model_validate(package)
-
-
-def read_layer_in(path: Path, layer: str | None, epsg: int, *, feature: int | None = None):
-    """A vector layer in ``epsg``, or only its ``feature``-th feature, counting from 1. A layer
-    without a declared CRS is refused: stamping the project's on it would draw it, and measure
-    it against the silica, wherever its numbers happen to fall. A GeoPackage is opened immutable,
-    so reading an archived one neither locks it nor writes a journal beside it."""
-
-    import geopandas as gpd
-
-    from mining_pipeline.core.spatial.vector_io import to_target_crs
-
-    options = {"IMMUTABLE": "YES"} if Path(path).suffix.casefold() == ".gpkg" else {}
-    frame = gpd.read_file(path, layer=layer, **options)
-    if frame.crs is None:
-        raise ValueError(f"{path} ({layer or 'first layer'}) declares no CRS")
-    if feature is not None:
-        if not 1 <= feature <= len(frame):
-            raise ValueError(
-                f"{path} ({layer or 'first layer'}) holds {len(frame)} features, not feature "
-                f"{feature}"
-            )
-        frame = frame.iloc[[feature - 1]]
-    return to_target_crs(frame, epsg)
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
