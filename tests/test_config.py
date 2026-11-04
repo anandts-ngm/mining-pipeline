@@ -16,7 +16,6 @@ from mining_pipeline.config import (
     PROJECT_ROOT_ENV,
     RAW_ROOT_ENV,
     WORK_ROOT_ENV,
-    Phase05SurveyConfig,
     ProjectMeta,
     SurveyArea,
     load_config,
@@ -141,6 +140,8 @@ def test_nudengiin_khar_areas_share_the_licence_frame_boundary_and_terrain(area)
         ("paths", "phase99_drone_results_source", "retired"),
         ("paths", "interpretation_root", "retired"),
         ("paths", "phase07_journal_source", "retired"),
+        ("paths", "phase05_source", "retired"),
+        (None, "phase05_survey", {"expected_block_count": 9}),
         (None, "master_gpkg_layers", []),
         (None, "known_gaps", ["retired"]),
         ("boundary", "buffers_m", [500]),
@@ -433,9 +434,6 @@ def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path
     assert sant.survey_area is not None
     assert sant.survey_area.slug == "sant"
     assert licence.survey_area is None
-    assert sant.phase05_survey.expected_block_count == 9
-    assert licence.phase05_survey.expected_block_count == 23
-    assert licence.phase05_survey.block_range == (1, 23)
 
     assert sant.storage_path.as_posix() == "nergui_undur/sant"
     assert licence.storage_path.as_posix() == "nergui_undur"
@@ -470,25 +468,7 @@ def test_synthetic_fixtures_never_read_a_real_archive(project):
 
     config, _register, work = project
     assert config.paths.raw_archive is None
-    assert config.paths.phase05_source is None
     assert config.paths.phase11_magnetic_source is None
     # Every resolved root stays inside the fixture's temporary directory.
     assert work in config.raw_root.parents or config.raw_root == work
     assert work in config.output_root.parents or config.output_root == work
-
-
-def test_block_range_must_be_ascending():
-    """A reversed range would silently reject every block in the zone it describes."""
-
-    from pydantic import ValidationError
-
-    assert Phase05SurveyConfig(block_range=(10, 24)).block_range == (10, 24)
-    assert Phase05SurveyConfig().block_range is None
-    with pytest.raises(ValidationError, match="ascending"):
-        Phase05SurveyConfig(block_range=(24, 10))
-
-
-def test_drone_imagery_path_resolves_from_project_base(project):
-    config, _register, _work = project
-    config.paths.phase05_imagery = Path("imagery/visual_mosaic.tif")
-    assert config.phase05_imagery == config.base_dir / "imagery/visual_mosaic.tif"

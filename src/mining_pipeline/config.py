@@ -28,7 +28,6 @@ PIPELINE_WORK_ROOT_ENV = "MINING_PIPELINE_WORK_ROOT"
 RAW_ROOT_ENV = "MINING_PIPELINE_RAW_ROOT"
 OUTPUT_ROOT_ENV = "MINING_PIPELINE_OUTPUT_ROOT"
 WORK_ROOT_ENV = "MINING_PIPELINE_EXACT_WORK_ROOT"
-PHASE05_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE05_SOURCE_ROOT"
 PHASE11_MAGNETIC_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE11_MAGNETIC_SOURCE_ROOT"
 
 #: A slug becomes a directory name, so it is restricted to what is safe on every filesystem the
@@ -227,12 +226,6 @@ class PathsConfig(BaseModel):
     #: project at whichever area was configured last. A project that states its own absolute source
     #: here owns it; a project that says nothing keeps the environment behaviour unchanged.
     raw_archive: Path | None = None
-    #: A terrain delivery of the drone photogrammetry pipeline: the folder holding its
-    #: ``terrain_manifest.json``. Phase 05 adopts those products; it processes no drone data.
-    phase05_source: Path | None = None
-    #: The drone photogrammetry pipeline's full-resolution visual mosaic (a GeoTIFF), shown with
-    #: the adopted terrain. Optional.
-    phase05_imagery: Path | None = None
     #: Acquired MagArrow inputs and/or delivered processed geophysics consumed by the magnetics and
     #: IP operations; one folder, or a list when the campaign is delivered in several.
     phase11_magnetic_source: Path | list[Path] | None = None
@@ -244,7 +237,8 @@ class PathsConfig(BaseModel):
 class RegisterConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    #: Every phase takes the registered inputs whose ``primary_phase`` column names it.
+    #: The input register: the registered inputs an operation binds by name (boundary,
+    #: terrain) and the inputs `validate` checks.
     path: Path
 
 
@@ -276,38 +270,6 @@ class EvidenceGroup(BaseModel):
     @classmethod
     def _archive_component(cls, value: str) -> str:
         return _portable_component(value)
-
-
-class Phase05SurveyConfig(BaseModel):
-    """Which drone blocks belong to this project, checked against a delivered terrain manifest.
-
-    The drone photogrammetry pipeline names each block after its export, and a licence's zones
-    share one block numbering, so a delivery can carry blocks of another zone.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    #: Regex matching a block identifier; group 1 must capture the block number.
-    block_pattern: str = r"^B(\d+)(?:_|$)"
-    #: Blocks the delivery is expected to contain. ``None`` means "however many are present".
-    expected_block_count: int | None = None
-    #: Inclusive block numbers this zone owns, as ``[first, last]``. ``None`` accepts any.
-    #:
-    #: Nergui Undur numbers its blocks once across the whole licence and then divides them between
-    #: nine zones - 1-9 sant, 10-24 urtiin_gol, 25-31 kheseg_uul, and so on. Stating the range makes
-    #: a block of another zone a failure rather than a silently adopted one.
-    block_range: tuple[int, int] | None = None
-
-    @field_validator("block_range")
-    @classmethod
-    def _ordered_range(cls, value: tuple[int, int] | None) -> tuple[int, int] | None:
-        if value is not None and value[0] > value[1]:
-            raise ValueError(f"block_range must be ascending, got {value}")
-        return value
-
-    @property
-    def block_regex(self) -> re.Pattern[str]:
-        return re.compile(self.block_pattern, re.IGNORECASE)
 
 
 class IpSurveyConfig(BaseModel):
@@ -402,7 +364,6 @@ class ProjectConfig(BaseModel):
     raw_manifest: RawManifestConfig | None = None
     boundary: BoundaryConfig
     evidence_groups: list[EvidenceGroup]
-    phase05_survey: Phase05SurveyConfig = Field(default_factory=Phase05SurveyConfig)
     survey_area: SurveyArea | None = None
     ip_survey: IpSurveyConfig = Field(default_factory=IpSurveyConfig)
     magnetic_survey: MagneticSurveyConfig = Field(default_factory=MagneticSurveyConfig)
@@ -515,20 +476,6 @@ class ProjectConfig(BaseModel):
             if base:
                 return Path(base).expanduser() / self.project.storage_slug / "work" / "cache"
         return self.runs_root.parent / "cache"
-
-    @property
-    def phase05_source_root(self) -> Path | None:
-        """The drone photogrammetry pipeline's terrain delivery adopted by Phase 05."""
-
-        if self.paths.phase05_source is not None:
-            return Path(self.paths.phase05_source).expanduser()
-        value = os.environ.get(PHASE05_SOURCE_ROOT_ENV)
-        return Path(value).expanduser() if value else None
-
-    @property
-    def phase05_imagery(self) -> Path | None:
-        path = self.paths.phase05_imagery
-        return self._resolve(path.expanduser()) if path is not None else None
 
     @property
     def phase11_magnetic_roots(self) -> tuple[Path, ...]:

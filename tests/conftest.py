@@ -240,7 +240,6 @@ def _isolate_external_storage_roots(monkeypatch: pytest.MonkeyPatch) -> None:
         "MINING_PIPELINE_RAW_ROOT",
         "MINING_PIPELINE_OUTPUT_ROOT",
         "MINING_PIPELINE_EXACT_WORK_ROOT",
-        "MINING_PIPELINE_PHASE05_SOURCE_ROOT",
         "MINING_PIPELINE_SNAPSHOT_ROOT",
         "MINING_PIPELINE_EVAL_ROOT",
         "MINING_PIPELINE_PUBLISH_ROOT",
@@ -320,13 +319,11 @@ def make_boundary_kmz(path: Path) -> Path:
 
 
 #: Config keys naming an absolute location on the machine the area is operated from — the real
-#: raw archive, the acquired drone campaign. They are removed from the copied config for the same
+#: raw archive, the acquired geophysics. They are removed from the copied config for the same
 #: reason ``_isolate_external_storage_roots`` clears the environment roots: a synthetic test that
 #: silently reads a real archive is not testing the pipeline, it is testing this laptop.
 _MACHINE_SPECIFIC_PATH_KEYS = (
     "raw_archive",
-    "phase05_source",
-    "phase05_imagery",
     "phase11_magnetic_source",
     "phase11_ip_source",
 )

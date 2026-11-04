@@ -18,14 +18,6 @@
       "C:/MINING_PIPELINE_INPUTS/nergui_undur/1. Geological Data Acquisition/5. Geophysics/5.2 IP & Resistivity/01. Raw Data Collection/Sant-IP/ST-L2"
     ]
   },
-  "phase05_survey": {
-    "block_pattern": "^N(\\d+)$",
-    "expected_block_count": 9,
-    "block_range": [
-      1,
-      9
-    ]
-  },
   "boundary": {
     "input_no": 6
   }

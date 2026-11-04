@@ -63,14 +63,6 @@
       "count": 11
     }
   ],
-  "phase05_survey": {
-    "block_pattern": "^N(\\d+)$",
-    "expected_block_count": 23,
-    "block_range": [
-      1,
-      23
-    ]
-  },
   "ip_survey": {
     "source_crs": 32649,
     "inversion_settings": {

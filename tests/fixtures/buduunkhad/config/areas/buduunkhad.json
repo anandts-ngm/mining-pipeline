@@ -23,9 +23,6 @@
   "raw_manifest": {
     "path": "config/raw_manifest.csv"
   },
-  "phase05_survey": {
-    "expected_block_count": 79
-  },
   "boundary": {
     "input_no": 8
   },
