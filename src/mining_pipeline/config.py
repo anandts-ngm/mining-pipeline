@@ -369,15 +369,9 @@ class MagneticSurveyConfig(BaseModel):
 
     @model_validator(mode="after")
     def _valid_base_record_dates(self):
-        from mining_pipeline.core.magnetics.contracts import (
-            MagneticCampaignError,
-            checked_base_record_dates,
-        )
+        from mining_pipeline.core.magnetics.record_dates import checked_base_record_dates
 
-        try:
-            checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis)
-        except MagneticCampaignError as exc:
-            raise ValueError(str(exc)) from exc
+        checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis)
         return self
 
     def campaign_settings(self) -> dict[str, object]:

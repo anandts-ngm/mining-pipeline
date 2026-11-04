@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, field
-from datetime import date
 from enum import StrEnum
 from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.magnetics.record_dates import checked_base_record_dates
 from mining_pipeline.core.output_profile import OutputProfile
 from mining_pipeline.core.sensitivity_doi import (
     DEFAULT_MODE,
@@ -39,23 +39,6 @@ class CampaignStatus(StrEnum):
     PRODUCTION = "PRODUCTION"
     PROVISIONAL_NON_SCORING = "PROVISIONAL_NON_SCORING"
     DATA_GAP = "DATA_GAP"
-
-
-def checked_base_record_dates(dates: Any, basis: str) -> tuple[tuple[str, str], ...]:
-    """Declared base-record days as sorted (file name, ISO day) pairs, each day a real date and
-    the declaration carrying the basis it rests on."""
-
-    mapping = dict(dates)
-    for name, value in mapping.items():
-        try:
-            date.fromisoformat(str(value))
-        except ValueError as exc:
-            raise MagneticCampaignError(
-                f"base_record_dates gives {name} a date that is not YYYY-MM-DD: {value!r}"
-            ) from exc
-    if mapping and not basis.strip():
-        raise MagneticCampaignError("base_record_dates needs its base_record_dates_basis")
-    return tuple(sorted((str(name), str(value)) for name, value in mapping.items()))
 
 
 TARGET_COVERAGE_FIELDS = (
@@ -242,11 +225,11 @@ class CampaignSettings:
 
     def __post_init__(self):
         OutputProfile(self.output_profile)
-        object.__setattr__(
-            self,
-            "base_record_dates",
-            checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis),
-        )
+        try:
+            dates = checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis)
+        except ValueError as exc:
+            raise MagneticCampaignError(str(exc)) from exc
+        object.__setattr__(self, "base_record_dates", dates)
         if self.scene_geology_map is not None:
             from mining_pipeline.core.geology.drill_ensemble import map_sources
 
