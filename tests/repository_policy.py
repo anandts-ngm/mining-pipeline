@@ -13,10 +13,17 @@ from types import MappingProxyType
 
 FORBIDDEN_DIRECTORIES = frozenset(
     {
+        ".agents",
+        ".aws",
+        ".azure",
+        ".claude",
+        ".codex",
         ".codex-local",
+        ".gnupg",
         ".mypy_cache",
         ".pytest_cache",
         ".ruff_cache",
+        ".ssh",
         ".venv",
         "__pycache__",
         "artifacts",
@@ -24,6 +31,7 @@ FORBIDDEN_DIRECTORIES = frozenset(
         "cache",
         "caches",
         "control",
+        "credentials",
         "data",
         "dist",
         "evidence-authority",
@@ -32,6 +40,7 @@ FORBIDDEN_DIRECTORIES = frozenset(
         "logs",
         "outputs",
         "results",
+        "private",
         "private_evaluations",
         "qgis_profiles",
         "qgis_runtime",
@@ -40,6 +49,7 @@ FORBIDDEN_DIRECTORIES = frozenset(
         "raw",
         "runs",
         "runtime",
+        "secrets",
     }
 )
 
@@ -108,6 +118,7 @@ FORBIDDEN_SUFFIXES = frozenset(
         ".p8",
         ".parquet",
         ".pcd",
+        ".pdf",
         ".pem",
         ".pfx",
         ".pgp",
@@ -234,9 +245,11 @@ def artifact_violations(
             continue
         if (
             any(name.endswith(suffix) for suffix in FORBIDDEN_SUFFIXES)
+            or name.endswith(".local.json")
             or name.endswith(".copc.laz")
             or name.startswith("credentials")
             or name.startswith("service-account")
+            or (name.startswith(("oauth", "client_secret")) and name.endswith(".json"))
             or name.startswith("private-evaluation")
             or name.startswith("secrets.")
             or name.startswith("response-store")
@@ -247,6 +260,10 @@ def artifact_violations(
                 ".netrc",
                 ".npmrc",
                 ".pypirc",
+                "agents.md",
+                "agents.override.md",
+                "claude.md",
+                "claude.local.md",
                 "id_dsa",
                 "id_ecdsa",
                 "id_ed25519",
