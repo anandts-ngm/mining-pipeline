@@ -319,9 +319,8 @@ class QgzLayer:
     #: Complete QML for a value-graduated vector renderer, also usable outside this project.
     renderer_qml: str | None = None
     label_field: str | None = None
-    #: Scale denominator above which the labels stop drawing (QGIS's label ``minimumScale``):
-    #: the names of dense features (samples, electrodes, survey lines) appear only once the
-    #: view is close enough to read them, in a smaller, lighter type than outline names.
+    #: Scale denominator above which labels stop drawing: dense features (samples, electrodes)
+    #: are named only once the view can read them, smaller and lighter than outline names.
     label_hide_when_further_than: int | None = None
     crs_wkt: str | None = None
     crs_unknown: bool = False
@@ -1560,17 +1559,10 @@ def write_layered_qgz(
             # A line is named along itself; points and areas around their point or centroid.
             placement = "2" if geometry_attr == "Line" else "0"
             ET.SubElement(label_settings, "placement", {"placement": placement, "dist": "2"})
-            if detail:
-                # QGIS stores the most zoomed-out scale that still draws labels as scaleMax.
-                ET.SubElement(
-                    label_settings,
-                    "rendering",
-                    {
-                        "scaleVisibility": "1",
-                        "scaleMin": "0",
-                        "scaleMax": str(int(lyr.label_hide_when_further_than)),
-                    },
-                )
+            if detail:  # QGIS stores the furthest-out scale that still draws labels as scaleMax.
+                rendering = {"scaleVisibility": "1", "scaleMin": "0"}
+                rendering["scaleMax"] = str(int(lyr.label_hide_when_further_than))
+                ET.SubElement(label_settings, "rendering", rendering)
         if lyr.map_tip is not None:
             if lyr.provider in RASTER_PROVIDERS:
                 raise ValueError("a map tip belongs to a vector layer")
