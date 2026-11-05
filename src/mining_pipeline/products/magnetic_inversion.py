@@ -104,8 +104,12 @@ def _write_qgis_products(
         qualification_metadata = {**context, **(model_metadata or {})}
         if "campaign_status" in context:
             # The campaign's current acceptance state wins over any status recorded with the
-            # numerical model.
-            qualification_metadata["campaign_status"] = context["campaign_status"]
+            # numerical model, and the licence's acceptance of a provisional campaign goes with
+            # it: an acceptance recorded with the model but no longer declared is dropped.
+            for key in ("campaign_status", "provisional_decision_use"):
+                qualification_metadata.pop(key, None)
+                if key in context:
+                    qualification_metadata[key] = context[key]
         widths = mesh.h_gridded[active]
         quantities = {"susceptibility": scalar_model}
         if mvi_amplitude is not None:

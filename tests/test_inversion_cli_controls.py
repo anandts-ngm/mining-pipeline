@@ -268,7 +268,10 @@ def test_invalid_inversion_controls_do_not_start_processing(
     assert reason in result.output
 
 
-def test_base_record_dates_declared_by_the_licence_reach_each_area_s_magnetic_campaign(
+ACCEPTANCE = {"accepted_on": "2026-11-05", "basis": "Owner decision: walking surveys only."}
+
+
+def test_the_licence_s_magnetic_survey_declarations_reach_each_area_s_magnetic_campaign(
     configured_commands, monkeypatch
 ):
     from mining_pipeline.engine.workflows import magnetics
@@ -279,6 +282,7 @@ def test_base_record_dates_declared_by_the_licence_reach_each_area_s_magnetic_ca
         "base_record_dates": {"base_0824.txt": "2025-08-24"},
         "base_record_dates_basis": "the walking records of that day name the 24th",
         "delivered_table_columns": {"corrected": ["TMI_diurnal_coreected", "TMI_dc"]},
+        "provisional_decision_use": ACCEPTANCE,
     }
     config.write_text(json.dumps(document), encoding="utf8")
     area = config.with_name("buduunkhad-north.json")
@@ -305,12 +309,14 @@ def test_base_record_dates_declared_by_the_licence_reach_each_area_s_magnetic_ca
     assert settings.base_record_dates == (("base_0824.txt", "2025-08-24"),)
     assert settings.base_record_dates_basis == "the walking records of that day name the 24th"
     assert settings.delivered_table_columns == (("corrected", ("TMI_diurnal_coreected", "TMI_dc")),)
+    assert settings.provisional_decision_use == ACCEPTANCE
 
     monkeypatch.setattr(magnetics, "process_campaign", lambda **kw: pytest.fail("refuse first"))
     for index, (key, value) in enumerate(
         (
             ("base_record_dates", {"base_0824.txt": "2025-08-23"}),
             ("delivered_table_columns", {"raw": "TMI_raw"}),
+            ("provisional_decision_use", ACCEPTANCE),
         )
     ):
         restated = _run(
@@ -333,4 +339,27 @@ def test_a_base_record_date_without_its_basis_fails_when_the_configuration_loads
     document["magnetic_survey"] = {"base_record_dates": {"base_0824.txt": "2025-08-24"}}
     config.write_text(json.dumps(document), encoding="utf8")
     with pytest.raises(ValidationError, match="needs its base_record_dates_basis"):
+        load_config(config)
+
+
+@pytest.mark.parametrize(
+    "acceptance,reason",
+    [
+        ({"accepted_on": "2026-11-05"}, r"provisional_decision_use\.basis\s+Field required"),
+        ({"basis": "owner decision"}, r"provisional_decision_use\.accepted_on\s+Field required"),
+        ({"accepted_on": "5 November 2026", "basis": "owner decision"}, "YYYY-MM-DD"),
+        ({"accepted_on": "2026-11-05", "basis": "  "}, "needs the basis"),
+    ],
+    ids=["no-basis", "no-day", "day-not-iso", "blank-basis"],
+)
+def test_an_acceptance_of_provisional_campaigns_needs_its_day_and_basis(
+    configured_commands, acceptance, reason
+):
+    from pydantic import ValidationError
+
+    config, _output = configured_commands
+    document = json.loads(config.read_text(encoding="utf8"))
+    document["magnetic_survey"] = {"provisional_decision_use": acceptance}
+    config.write_text(json.dumps(document), encoding="utf8")
+    with pytest.raises(ValidationError, match=reason):
         load_config(config)

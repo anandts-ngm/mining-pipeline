@@ -1,4 +1,5 @@
-"""A fitted magnetic model cannot override its source campaign's decision exclusion."""
+"""A fitted magnetic model cannot override its source campaign's decision exclusion, unless the
+licence accepted its provisional campaigns for decision use."""
 
 import json
 from types import SimpleNamespace
@@ -6,8 +7,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from mining_pipeline.core.magnetics.contracts import CampaignSettings
+from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
+
+ACCEPTANCE = {
+    "accepted_on": "2026-11-05",
+    "basis": "Owner decision of 5 November 2026: the licence's magnetic data are walking surveys.",
+}
 
 
 def _metadata(campaign_status="PROVISIONAL_NON_SCORING"):
@@ -22,6 +28,47 @@ def _metadata(campaign_status="PROVISIONAL_NON_SCORING"):
     if campaign_status is not None:
         result["campaign_status"] = campaign_status
     return result
+
+
+def _accepted(campaign_status="PROVISIONAL_NON_SCORING"):
+    return {**_metadata(campaign_status), "provisional_decision_use": dict(ACCEPTANCE)}
+
+
+def _rendered_support(tmp_path, monkeypatch, context, model_metadata):
+    """The decision support the body writer is given for each quantity of one rendered scope."""
+
+    from shapely.geometry import box
+
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.products.magnetic_inversion import _write_qgis_products
+
+    captured = {}
+
+    def capture(**kwargs):
+        captured.update(kwargs["model_support"])
+        return ()
+
+    monkeypatch.setattr(bodies, "write_scope_bodies", capture)
+    mesh = SimpleNamespace(h_gridded=np.full((8, 3), 10.0), cell_centers=np.zeros((8, 3)))
+    _write_qgis_products(
+        mesh,
+        np.ones(8, dtype=bool),
+        np.ones(8),
+        np.ones(8),
+        np.ones((8, 3)),
+        np.ones(8),
+        None,
+        box(-100, -100, 100, 100),
+        tmp_path,
+        "block_LITERAL",
+        100.0,
+        CampaignSettings(target_epsg=32649, output_profile="essentials"),
+        None,
+        context,
+        model_metadata=model_metadata,
+    )
+    assert set(captured) == {"susceptibility", "mvi_amplitude"}
+    return captured
 
 
 @pytest.mark.parametrize("campaign_status", ["PROVISIONAL_NON_SCORING", "DATA_GAP"])
@@ -50,45 +97,107 @@ def test_legacy_numerical_support_does_not_claim_campaign_production_readiness(k
     assert "unrecorded" in result.decision_basis.lower()
 
 
+@pytest.mark.parametrize("kind,doi_state", [("scalar", "computed"), ("mvi", "not_estimated")])
+def test_an_accepted_provisional_campaign_lets_a_fitted_model_support_decisions(kind, doi_state):
+    result = magnetic_model_support(_accepted(), kind)
+    assert result.eligible
+    assert result.fit_status.endswith("FIT_TARGET_REACHED")
+    assert result.doi_state == doi_state
+    assert "excludes decision use" not in result.decision_basis
+    assert (
+        "The source campaign is PROVISIONAL_NON_SCORING and was accepted for decision use on "
+        "2026-11-05." in result.decision_basis
+    )
+    assert result.decision_basis.endswith(ACCEPTANCE["basis"])
+
+
+@pytest.mark.parametrize("kind", ["scalar", "mvi"])
+def test_a_data_gap_campaign_is_never_accepted(kind):
+    result = magnetic_model_support(_accepted("DATA_GAP"), kind)
+    assert not result.eligible
+    assert "source campaign DATA_GAP excludes decision use" in result.decision_basis
+    assert "accepted" not in result.decision_basis
+
+
+def test_an_accepted_campaign_s_models_still_answer_for_their_fit_and_doi():
+    unfitted = _accepted()
+    unfitted["model_quality"]["scalar"]["status"] = "MISFIT_ABOVE_TARGET"
+    result = magnetic_model_support(unfitted, "scalar")
+    assert not result.eligible
+    assert result.decision_basis.startswith("scalar susceptibility fit MISFIT_ABOVE_TARGET.")
+
+    failed_doi = _accepted()
+    failed_doi["depth_of_investigation"] = {"status": "FAILED", "reason": "the pair diverged"}
+    result = magnetic_model_support(failed_doi, "scalar")
+    assert not result.eligible
+    assert result.doi_state == "failed"
+    assert "excludes decision use" not in result.decision_basis
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        {"accepted_on": "2026-11-05"},
+        {"accepted_on": "5 November 2026", "basis": "owner decision"},
+        {"accepted_on": "2026-11-05", "basis": "  "},
+        "accepted",
+    ],
+)
+def test_an_incomplete_recorded_acceptance_accepts_nothing(recorded):
+    record = {**_metadata(), "provisional_decision_use": recorded}
+    result = magnetic_model_support(record, "scalar")
+    assert not result.eligible
+    assert "source campaign PROVISIONAL_NON_SCORING excludes decision use" in result.decision_basis
+
+
+def test_an_acceptance_adds_nothing_to_a_production_campaign():
+    result = magnetic_model_support(_accepted("PRODUCTION"), "scalar")
+    assert result.eligible
+    assert (
+        result.decision_basis
+        == magnetic_model_support(_metadata("PRODUCTION"), "scalar").decision_basis
+    )
+
+
+@pytest.mark.parametrize(
+    "acceptance",
+    [
+        {"accepted_on": "2026-11-05"},
+        {"basis": "owner decision"},
+        {"accepted_on": "2026-13-05", "basis": "owner decision"},
+        {"accepted_on": "2026-11-05", "basis": "owner decision", "scope": "walking"},
+    ],
+)
+def test_campaign_settings_refuse_an_incomplete_acceptance(acceptance):
+    with pytest.raises(MagneticCampaignError, match="provisional_decision_use"):
+        CampaignSettings(target_epsg=32649, provisional_decision_use=acceptance)
+
+
 @pytest.mark.parametrize("campaign_status", ["PROVISIONAL_NON_SCORING", "DATA_GAP"])
 @pytest.mark.parametrize("previous_status", [None, "PRODUCTION"])
 def test_body_rendering_preserves_current_campaign_context(
     tmp_path, monkeypatch, campaign_status, previous_status
 ):
-    from shapely.geometry import box
-
-    from mining_pipeline.core.magnetics import bodies
-    from mining_pipeline.products.magnetic_inversion import _write_qgis_products
-
-    captured = {}
-
-    def capture(**kwargs):
-        captured.update(kwargs["model_support"])
-        return ()
-
-    monkeypatch.setattr(bodies, "write_scope_bodies", capture)
-    mesh = SimpleNamespace(h_gridded=np.full((8, 3), 10.0), cell_centers=np.zeros((8, 3)))
-    numerical_metadata = _metadata(previous_status)
-    _write_qgis_products(
-        mesh,
-        np.ones(8, dtype=bool),
-        np.ones(8),
-        np.ones(8),
-        np.ones((8, 3)),
-        np.ones(8),
-        None,
-        box(-100, -100, 100, 100),
-        tmp_path,
-        "block_LITERAL",
-        100.0,
-        CampaignSettings(target_epsg=32649, output_profile="essentials"),
-        None,
-        {"campaign_status": campaign_status},
-        model_metadata=numerical_metadata,
+    captured = _rendered_support(
+        tmp_path, monkeypatch, {"campaign_status": campaign_status}, _metadata(previous_status)
     )
-    assert set(captured) == {"susceptibility", "mvi_amplitude"}
     assert all(not support.eligible for support in captured.values())
     assert all(campaign_status in support.decision_basis for support in captured.values())
+
+
+def test_body_rendering_takes_the_acceptance_from_the_current_campaign(tmp_path, monkeypatch):
+    """The acceptance the run declares qualifies its bodies; one recorded with the numerical
+    model but no longer declared does not."""
+
+    current = {"campaign_status": "PROVISIONAL_NON_SCORING", "provisional_decision_use": ACCEPTANCE}
+    declared = _rendered_support(tmp_path, monkeypatch, current, _metadata(None))
+    assert all(support.eligible for support in declared.values())
+    assert all(ACCEPTANCE["basis"] in support.decision_basis for support in declared.values())
+
+    withdrawn = _rendered_support(
+        tmp_path, monkeypatch, {"campaign_status": "PROVISIONAL_NON_SCORING"}, _accepted()
+    )
+    assert all(not support.eligible for support in withdrawn.values())
 
 
 def test_real_body_exports_and_loaded_parts_keep_campaign_exclusion(tmp_path, monkeypatch):

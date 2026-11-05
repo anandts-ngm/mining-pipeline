@@ -9,6 +9,7 @@ from numbers import Integral, Real
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.magnetics.decision_acceptance import checked_provisional_decision_use
 from mining_pipeline.core.magnetics.delivered_columns import checked_table_columns
 from mining_pipeline.core.magnetics.record_dates import checked_base_record_dates
 from mining_pipeline.core.output_profile import OutputProfile
@@ -91,6 +92,11 @@ class CampaignSettings:
     #: are recognised by their common names. ``magnetics.process`` fills it from the area
     #: config's ``magnetic_survey``. Held as sorted (role, names) pairs.
     delivered_table_columns: Any = ()
+    #: The licence owner's acceptance of the licence's provisional campaigns for decision use,
+    #: ``{"accepted_on": YYYY-MM-DD, "basis": text}`` (``decision_acceptance``), or ``None``.
+    #: ``magnetics.process`` fills it from the area config's ``magnetic_survey``; every inversion
+    #: record carries it beside ``campaign_status``. It changes no status and no computation.
+    provisional_decision_use: dict[str, str] | None = None
     navigation_tolerance_s: float = 1.0
     #: A block's levelling is accepted when the misfit left at its crossovers is within this
     #: many times their RMS uncertainty, which counts sensor noise and the field's change over
@@ -234,10 +240,12 @@ class CampaignSettings:
         try:
             dates = checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis)
             columns = checked_table_columns(self.delivered_table_columns)
+            acceptance = checked_provisional_decision_use(self.provisional_decision_use)
         except ValueError as exc:
             raise MagneticCampaignError(str(exc)) from exc
         object.__setattr__(self, "base_record_dates", dates)
         object.__setattr__(self, "delivered_table_columns", columns)
+        object.__setattr__(self, "provisional_decision_use", acceptance)
         if self.scene_geology_map is not None:
             from mining_pipeline.core.geology.drill_ensemble import map_sources
 
