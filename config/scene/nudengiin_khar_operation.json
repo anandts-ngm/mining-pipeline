@@ -11,18 +11,17 @@
       "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-altan-jim-20261104/nudengiin_khar/altan_jim/work/runs/nkh-mag-3d-altan-jim-20261104-r3/phases/11/scientific"
     ],
     "ip_runs": [
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-l1-20261103/nudengiin_khar/nogoon_tolgoi/work/runs/nkh-ip-l1-20261104-r3/phases/11/scientific",
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261104-r1/phases/11/scientific"
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r1/phases/11/scientific"
     ],
     "assay_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-assays-20261104-r3/phases/09/scientific",
     "pxrf_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-pxrf-20261103-r5/phases/06/scientific",
     "zonation_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-zonation-20261104-r1/phases/07/scientific",
     "satellite_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/satellite-20261104/nudengiin_khar/work/runs/nkh-satellite-20261104-r1/phases/02/scientific",
-    "mineral_systems_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/satellite-20261104/nudengiin_khar/work/runs/nkh-mineral-systems-20261104-r2/phases/02/scientific",
+    "mineral_systems_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/satellite-20261104/nudengiin_khar/work/runs/nkh-mineral-systems-20261105-r1/phases/02/scientific",
     "ip_volume_runs": [
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-3d-nogoon-tolgoi-20261104/nudengiin_khar/nogoon_tolgoi/work/runs/nkh-ip-3d-nogoon-tolgoi-20261104-r3/phases/11/scientific",
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-3d-tsagaan-del-20261104/nudengiin_khar/tsagaan_del/work/runs/nkh-ip-3d-tsagaan-del-20261104-r2/phases/11/scientific",
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-3d-ulaan-del-20261104/nudengiin_khar/ulaan_del/work/runs/nkh-ip-3d-ulaan-del-20261104-r2/phases/11/scientific"
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-3d-nogoon-tolgoi-20261104/nudengiin_khar/nogoon_tolgoi/work/runs/nkh-ip-3d-nogoon-tolgoi-20261105-r1/phases/11/scientific",
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-3d-tsagaan-del-20261104/nudengiin_khar/tsagaan_del/work/runs/nkh-ip-3d-tsagaan-del-20261105-r1/phases/11/scientific",
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-3d-ulaan-del-20261104/nudengiin_khar/ulaan_del/work/runs/nkh-ip-3d-ulaan-del-20261105-r1/phases/11/scientific"
     ]
   }
 }
