@@ -12,13 +12,17 @@ import pytest
 
 from mining_pipeline.core.drilling.contracts import TrajectorySearch
 from mining_pipeline.core.drilling.hole_evidence import method_precedence
+from mining_pipeline.core.geochemistry.surface_indicators import SurfaceSpec
 from mining_pipeline.core.geostatistics import Anisotropy
 from mining_pipeline.core.interpretation.evidence_sources import magnetic_hypothesis_prior
 from mining_pipeline.core.interpretation.geophysical_members import MEMBER_DOI_CHOICES
+from mining_pipeline.core.remote_sensing.assemblage_support import SatelliteSource
 from mining_pipeline.engine.phase_registry import operation_spec
 from mining_pipeline.engine.workflows.drill_targeting import _with_overrides, variant_rebuilds
 
-SPECS = sorted((Path(__file__).resolve().parents[1] / "config" / "drilling").glob("*.json"))
+SPECS = sorted(
+    (Path(__file__).resolve().parents[1] / "config" / "drilling").glob("*_targeting.json")
+)
 
 
 @pytest.mark.parametrize("path", SPECS, ids=[path.stem for path in SPECS])
@@ -30,15 +34,23 @@ def test_a_drill_specification_is_consistent(path):
     if window:
         xmin, ymin, xmax, ymax = window["bounds"]
         assert xmin < xmax and ymin < ymax
-    downhole = spec["targets"]["sources"]["downhole"]
-    assert downhole["elements"], "outcome intervals and blind tests are scored on these levels"
-    # Which of a sample's analyses counts is declared, not left to column order.
-    method_precedence(spec["holes"]["historical"]["analyses"])
-    for recent in spec["holes"].get("recent", []):
-        if recent.get("core_pxrf"):
-            # Each reading stands for the core halfway to its neighbours, up to this spacing.
-            assert "pxrf_support_m" not in recent
-            assert recent["pxrf_maximum_spacing_m"] > 0
+    sources = spec["targets"]["sources"]
+    if "holes" in spec:
+        downhole = sources["downhole"]
+        assert downhole["elements"], "outcome intervals and blind tests are scored on these levels"
+        # Which of a sample's analyses counts is declared, not left to column order.
+        method_precedence(spec["holes"]["historical"]["analyses"])
+        for recent in spec["holes"].get("recent", []):
+            if recent.get("core_pxrf"):
+                # Each reading stands for the core halfway to its neighbours, up to this spacing.
+                assert "pxrf_support_m" not in recent
+                assert recent["pxrf_maximum_spacing_m"] > 0
+    else:
+        # An area never drilled has no drilled analyses to score, krige or withhold.
+        assert "downhole" not in sources and "grade_model" not in spec
+        assert not spec["holdout"].get("blind_holes")
+    # An area no IP line crosses declares neither the sections nor the source.
+    assert ("ip" in spec["geophysics"]) == ("ip" in sources)
     panels = spec.get("structure", {}).get("trench_panels")
     if panels:
         assert {"path", "layer", "text_columns", "zones", "depth_m", "position_sd_m"} <= set(panels)
@@ -46,6 +58,7 @@ def test_a_drill_specification_is_consistent(path):
         assert set(panels["zones"]) & set(spec["structure"]["trench_zones"])
     if "grade_model" in spec:
         grade = spec["grade_model"]
+        downhole = sources["downhole"]
         assert "grade_model" in spec["targets"]["sources"]
         read_twice = {
             name
@@ -66,15 +79,22 @@ def test_a_drill_specification_is_consistent(path):
         )
         assert 0.0 <= grade["variogram"]["nugget"] < 1.0
         assert 0.0 < grade.get("informed_relative_variance", 0.75) < 1.0
-    assert spec["geophysics"]["ip"].get("member_doi", "member_sensitivity") in MEMBER_DOI_CHOICES
+    assert spec["geophysics"].get("ip", {}).get("member_doi", "member_sensitivity") in (
+        MEMBER_DOI_CHOICES
+    )
     magnetic_hypothesis_prior(spec["targets"]["sources"]["magnetics"]["hypothesis_prior"])
     for variant in spec.get("sensitivity", {}).get("variants", []):
         changed = _with_overrides(spec, variant["overrides"])
         variant_rebuilds(variant["overrides"])
-        assert changed["geophysics"]["ip"].get("member_doi", "member_sensitivity") in (
+        assert changed["geophysics"].get("ip", {}).get("member_doi", "member_sensitivity") in (
             MEMBER_DOI_CHOICES
         )
         magnetic_hypothesis_prior(changed["targets"]["sources"]["magnetics"]["hypothesis_prior"])
+        satellite = changed["targets"]["sources"].get("satellite")
+        if satellite is not None:
+            SatelliteSource.model_validate(satellite)
+    if spec.get("surface"):
+        SurfaceSpec.model_validate(spec["surface"])
 
 
 @pytest.mark.parametrize(
@@ -302,3 +322,62 @@ def test_the_zuun_recent_holes_read_both_pxrf_instruments_on_the_database_scale(
     scale = ScaleSpec.model_validate(spec["holes"]["core_pxrf_scale"])
     assert scale == ScaleSpec.model_validate(database["core_pxrf_scale"])
     assert scale.reference == "Vanta 801119"
+
+
+#: Each Nudengiin Khar sub-area's specification, with the slug of its runs and the IP lines that
+#: cross it. Nogoon Tolgoi's Line-4 and Line-5 are diagnostic only (DC fit at the iteration
+#: limit) and Altan Jim has no IP line.
+UNDRILLED = {
+    "nudengiin_khar_altan_jim_targeting": ("altan-jim", ()),
+    "nudengiin_khar_nogoon_tolgoi_targeting": ("nogoon-tolgoi", (1, 2, 3)),
+    "nudengiin_khar_tsagaan_del_targeting": ("tsagaan-del", (6, 7, 8, 9, 10)),
+    "nudengiin_khar_ulaan_del_targeting": ("ulaan-del", (11, 12, 13, 14, 15, 16)),
+}
+
+
+@pytest.mark.parametrize("stem", sorted(UNDRILLED))
+def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
+    import re
+
+    spec = _spec(stem)
+    area, lines = UNDRILLED[stem]
+    # No hole has been drilled there: nothing is fitted, every trust is declared.
+    assert "holes" not in spec
+    cutoff = spec["targets"]["belief_threshold"]
+    choices = [spec] + [
+        _with_overrides(spec, variant["overrides"]) for variant in spec["sensitivity"]["variants"]
+    ]
+    for choice in choices:
+        # A source commits at most its reliability to the target, and Dempster's rule never
+        # lifts one source's support above it, so while every reliability stays below the
+        # cutoff no source makes a target alone (the owner's method of 5 November 2026). The
+        # variants judge targets by trust raised and lowered, never by a lower cutoff.
+        assert choice["targets"]["belief_threshold"] == cutoff
+        for name, source in choice["targets"]["sources"].items():
+            if source is None:
+                continue
+            assert source["reliability"] < cutoff, (name, source["reliability"])
+            # Only the satellite source requires a prior count, which no fit uses here.
+            assert "fit_prior_count" not in source or name == "satellite", name
+        search = choice["designs"]["search"]
+        assert min(search["inclinations_deg"]) >= SHALLOWEST_INCLINATION_DEG
+        assert 1 <= search["initial_holes"] + search["reserve_holes"] <= 3
+    # The sealed runs of 5 November 2026: the r2 magnetic models, which record the owner's
+    # acceptance of the walking surveys, and the r2 sections, inverted with the ensemble a drill
+    # calculation reads.
+    for model in spec["geophysics"]["magnetics"]["models"]:
+        assert f"/nkh-mag-3d-{area}-20261105-r2/" in model["pattern"]
+    sections = spec["geophysics"].get("ip", {}).get("section_models", [])
+    numbers = [re.search(r"_Line_(\d+)_Model_v01", path) for path in sections]
+    assert [int(found.group(1)) for found in numbers if found] == list(lines)
+    assert all("/nkh-ip-lines-20261105-r2/" in path for path in sections)
+    satellite = spec["targets"]["sources"]["satellite"]
+    assert "/nkh-mineral-systems-20261105-r2/" in satellite["folder"]
+    # Its invocation passes the operation's own checks of the specification, and asks for the
+    # variants, which run within the hold-out stage.
+    from mining_pipeline.engine.workflows.operations import resolve_operation
+
+    invocation = SPECS[0].parent / f"{stem}_operation.json"
+    operation = resolve_operation("drilling.calculate", invocation)
+    assert operation.source_spec == SPECS[0].parent / f"{stem}.json"
+    assert {"holdout", "sensitivity"} <= set(operation.invocation.parameters["stages"])

@@ -144,13 +144,23 @@ def _bounds(ctx: Context) -> tuple[float, float, float, float]:
 
 
 def prepare_holes(ctx: Context) -> HoleEvidence:
-    """Collar alignment, classified logs and composited analyses for every relevant hole."""
+    """Collar alignment, classified logs and composited analyses for every relevant hole.
 
-    from mining_pipeline.core.drilling.hole_evidence import class_rules, read_hole_evidence
+    An area never drilled declares no ``holes`` block: its tables are written empty, and the
+    run's notes say that every source's reliability stands as declared.
+    """
+
+    from mining_pipeline.core.drilling.hole_evidence import (
+        NO_DRILLING,
+        class_rules,
+        read_hole_evidence,
+    )
 
     out = ctx.stage("01_holes")
+    if "holes" not in ctx.spec:
+        ctx.notes.append(NO_DRILLING)
     holes = read_hole_evidence(
-        ctx.spec["holes"],
+        ctx.spec.get("holes"),
         rules=class_rules(ctx.spec["geology"]["classes"]),
         epsg=int(ctx.spec["epsg"]),
         bounds=_bounds(ctx),
@@ -225,6 +235,9 @@ def load_geology(ctx: Context) -> dict[str, Any]:
 
 
 def geophysical_members(ctx: Context) -> dict[str, Any]:
+    """Every accepted geophysical member on the grid. An area no IP line crosses declares no
+    ``geophysics.ip`` block, and has no IP member."""
+
     from mining_pipeline.core.interpretation.geophysical_members import (
         ip_section_members,
         magnetic_members,
@@ -235,7 +248,9 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
     members = {
         "ip": ip_section_members(
             spec["ip"], ctx.grid, ctx.ground, resolve=ctx.path, notes=ctx.notes, active=ctx.active
-        ),
+        )
+        if "ip" in spec
+        else {"members": [], "lines": [], "footprints": []},
         "magnetics": magnetic_members(
             spec["magnetics"], ctx.grid, ctx.ground, resolve=ctx.path, active=ctx.active
         ),
@@ -1103,18 +1118,23 @@ def hole_source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     def resolve(value) -> Path:
         return beside(value, base)
 
-    historical = spec["holes"]["historical"]
-    found = [resolve(historical["register_workbook"])]
-    found.extend(resolve(item["path"]) for item in historical["map_positions"])
-    controls = historical["field_controls"]
-    found.extend(
-        resolve(item["path"]) for item in ([controls] if isinstance(controls, dict) else controls)
-    )
-    for recent in spec["holes"].get("recent", []):
-        found.append(resolve(recent["collar_workbook"]))
-        if recent.get("geology_log"):
-            found.append(resolve(recent["geology_log"]["path"]))
-        found.extend(resolve(source.path) for source in core_pxrf_sources(recent))
+    found: list[Path] = []
+    # An area never drilled declares no holes block and reads no hole file.
+    holes = spec.get("holes")
+    if holes is not None:
+        historical = holes["historical"]
+        found.append(resolve(historical["register_workbook"]))
+        found.extend(resolve(item["path"]) for item in historical["map_positions"])
+        controls = historical["field_controls"]
+        found.extend(
+            resolve(item["path"])
+            for item in ([controls] if isinstance(controls, dict) else controls)
+        )
+        for recent in holes.get("recent", []):
+            found.append(resolve(recent["collar_workbook"]))
+            if recent.get("geology_log"):
+                found.append(resolve(recent["geology_log"]["path"]))
+            found.extend(resolve(source.path) for source in core_pxrf_sources(recent))
     structure = spec.get("structure")
     if structure:
         found.append(resolve(structure["trench_centrelines"]["path"]))

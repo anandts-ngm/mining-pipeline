@@ -484,8 +484,11 @@ def geology_ensemble(
         sample_holes += [hole_id] * len(depths)
         sample_classes += classes
         sampled.append((record["position"], depths))
-    points = np.concatenate(
-        position_draws(sampled, terrain=terrain, draws=draws, rng=rng), axis=1
+    # Where no hole is logged (an area never drilled) nothing weighs the models: the
+    # likelihood has no column and every model counts the same.
+    paths = position_draws(sampled, terrain=terrain, draws=draws, rng=rng)
+    points = (
+        np.concatenate(paths, axis=1) if paths else np.zeros((draws, 0, 3))
     )  # (draws, samples, 3)
     logged = LoggedClasses(
         hole=np.asarray(sample_holes),

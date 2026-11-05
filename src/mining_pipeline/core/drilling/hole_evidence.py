@@ -61,11 +61,19 @@ __all__ = [
     "core_pxrf_sources",
     "map_error",
     "method_precedence",
+    "no_hole_evidence",
     "preferred_analyses",
     "read_hole_evidence",
     "recent_log",
     "recent_position",
 ]
+
+#: What the holes stage records for a specification without a ``holes`` block.
+NO_DRILLING = (
+    "The specification declares no holes block, because no hole has been drilled in the area. "
+    "No drilled interval calibrates or tests a source, so every source's reliability stands "
+    "as declared, and nothing is held out."
+)
 
 #: ``position_source`` of a historical hole no collar source located.
 CORRECTED_MAP_POSITION = "corrected map position"
@@ -606,8 +614,79 @@ def _historical_placement(
     }
 
 
+#: Columns of the tables of an area never drilled (:func:`no_hole_evidence`): those every
+#: reader of a drilled area's tables looks for.
+HOLE_COLUMNS = [
+    "hole_id",
+    "role",
+    "easting",
+    "northing",
+    "sd_easting_m",
+    "sd_northing_m",
+    "position_source",
+    "length_m",
+    "position_basis",
+]
+CLASS_COLUMNS = ["hole_id", "from_m", "to_m", "class_index", "class_name", "source", "text"]
+ANALYSIS_COLUMNS = [
+    "hole_id",
+    "sample_id",
+    "from_m",
+    "to_m",
+    "element",
+    "value",
+    "unit",
+    "method",
+    "checked",
+    "flagged",
+    "reliability",
+    "source",
+    "censored",
+    "detection_limit",
+    "composited",
+]
+COMPOSITE_COLUMNS = [
+    "hole_id",
+    "element",
+    "source",
+    "from_m",
+    "to_m",
+    "value",
+    "reliability",
+    "censored",
+    "censored_bound",
+]
+
+
+def no_hole_evidence(rules: Sequence[ClassRule]) -> HoleEvidence:
+    """The evidence of an area never drilled: no hole, log or analysis.
+
+    Its tables carry the columns of a drilled area's, so every stage that reads them finds
+    nothing rather than failing on a missing column.
+    """
+
+    return HoleEvidence(
+        records=[],
+        holes=pd.DataFrame(columns=HOLE_COLUMNS),
+        classes=pd.DataFrame(columns=CLASS_COLUMNS),
+        analyses=pd.DataFrame(columns=ANALYSIS_COLUMNS),
+        composites=pd.DataFrame(columns=COMPOSITE_COLUMNS),
+        rules=tuple(rules),
+        summary={
+            "holes": 0,
+            "historical_holes": 0,
+            "logged_intervals": 0,
+            "unclassified_intervals": 0,
+            "analyses": 0,
+            "composites": 0,
+            "basis": NO_DRILLING,
+        },
+        set_aside=pd.DataFrame(columns=SET_ASIDE_COLUMNS),
+    )
+
+
 def read_hole_evidence(
-    spec: dict[str, Any],
+    spec: dict[str, Any] | None,
     *,
     rules: Sequence[ClassRule],
     epsg: int,
@@ -617,7 +696,8 @@ def read_hole_evidence(
 ) -> HoleEvidence:
     """Collar alignment, classified logs and composited analyses for every hole within ``bounds``.
 
-    ``spec`` is the specification's ``holes`` block; ``resolve`` turns a declared path into a
+    ``spec`` is the specification's ``holes`` block, ``None`` for an area never drilled, which
+    declares none (:func:`no_hole_evidence`); ``resolve`` turns a declared path into a
     file. A field-located historical hole stands at its fix. Every other one takes its map
     position corrected by the field-located control holes, with the scatter of that correction
     as its position uncertainty: measured by leave-one-out where the controls allow it, the
@@ -632,6 +712,8 @@ def read_hole_evidence(
     from mining_pipeline.core.drilling.normalization import read_register
     from mining_pipeline.core.drilling.register_readers import hole_number, sample_depth
 
+    if spec is None:
+        return no_hole_evidence(rules)
     historical = spec["historical"]
     holes_table, lithology, samples = read_register(
         resolve(historical["register_workbook"]), columns=historical.get("register_columns")

@@ -471,6 +471,118 @@ def test_a_section_cell_beyond_the_electrodes_or_at_a_chosen_limit_is_unknown(tm
     assert any("zero chargeability stays evidence" in note for note in notes)
 
 
+def test_a_section_run_without_an_ensemble_is_refused(tmp_path):
+    # The licence standard leaves the ensemble off; a drill calculation reads only accepted
+    # members, so such a section is refused by name rather than read as if it had none.
+    from mining_pipeline.core.interpretation.geophysical_members import ip_section_members
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+    _section_with_padding(tmp_path)
+    metadata = tmp_path / "L1_Metadata_v01.json"
+    record = json.loads(metadata.read_text(encoding="utf-8"))
+    metadata.write_text(json.dumps({**record, "sensitivity_ensemble": None}), encoding="utf-8")
+    with pytest.raises(ValueError, match="L1 .*made no sensitivity ensemble"):
+        ip_section_members(
+            {
+                "section_models": ["*_Model_v01.parquet"],
+                "lateral_support_m": 20.0,
+                "doi_threshold": 0.4,
+            },
+            VoxelGrid(origin=(0.0, 0.0, -20.0), cell=10.0, shape=(10, 1, 2)),
+            np.zeros((10, 1)),
+            resolve=lambda pattern: tmp_path / pattern,
+            notes=[],
+        )
+
+
+def test_an_area_no_ip_line_crosses_declares_no_ip_and_has_no_ip_source():
+    from mining_pipeline.core.interpretation.evidence_sources import fixed_sources
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+    from mining_pipeline.engine.workflows.drill_targeting import Context, geophysical_members
+
+    grid = VoxelGrid(origin=(0.0, 0.0, 0.0), cell=25.0, shape=(4, 4, 4))
+    magnetics = {"models": [], "maximum_depth_m": 400.0, "doi_threshold": 0.2}
+    ctx = Context(
+        spec={"geophysics": {"magnetics": {**magnetics, "sensitivity_percentile": 25.0}}},
+        spec_dir=Path("."),
+        output=Path("."),
+        rng=np.random.default_rng(0),
+        grid=grid,
+        ground=np.full((4, 4), 100.0),
+    )
+    members = geophysical_members(ctx)
+    assert members["ip"] == {"members": [], "lines": [], "footprints": []}
+    # The targets block then declares no IP source either.
+    sources = fixed_sources(
+        {"magnetics": {}},
+        grid,
+        depth=np.zeros(grid.count),
+        geophysics=members,
+        surface={"results": {}},
+    )
+    assert sources == []
+
+
+def test_an_undrilled_area_reads_no_hole_and_writes_its_tables_empty(tmp_path):
+    from mining_pipeline.core.drilling.hole_evidence import NO_DRILLING
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+    from mining_pipeline.engine.workflows.drill_targeting import (
+        Context,
+        hole_source_paths,
+        prepare_holes,
+    )
+
+    spec = {"epsg": 32647, "geology": {"classes": [{"name": "granite", "map_codes": ["γ"]}]}}
+    ctx = Context(
+        spec=spec,
+        spec_dir=tmp_path,
+        output=tmp_path / "run",
+        rng=np.random.default_rng(0),
+        terrain=lambda e, n: np.full(np.broadcast(np.asarray(e), np.asarray(n)).shape, 100.0),
+        grid=VoxelGrid(origin=(0.0, 0.0, 0.0), cell=25.0, shape=(4, 4, 4)),
+    )
+    holes = prepare_holes(ctx)
+    assert holes.records == [] and holes.summary["basis"] == NO_DRILLING
+    assert ctx.notes == [NO_DRILLING]
+    # The tables keep their columns, so a package drawing the run reads them as empty.
+    for name in ("Holes", "Logged_Classes", "Analyses", "Analyses_QC", "Composites"):
+        table = pd.read_csv(tmp_path / "run" / "01_holes" / f"{name}.csv")
+        assert table.empty and "hole_id" in table.columns, name
+    written = json.loads((tmp_path / "run" / "01_holes" / "Holes_Summary.json").read_text())
+    assert written["holes"] == 0
+    assert hole_source_paths(spec, tmp_path) == []
+
+
+def test_with_no_hole_every_reliability_stands_as_declared_and_nothing_is_held_out(tmp_path):
+    from mining_pipeline.core.drilling.hole_evidence import no_hole_evidence
+    from mining_pipeline.engine.workflows import drill_holdout, drill_targeting
+    from tests.test_satellite_source import SATELLITE, _anomalous_above, _context, _shared
+
+    evidence = no_hole_evidence(())
+    # No downhole source: an area never drilled has no drilled analyses to score.
+    sources = {"ip": {}, "magnetics": {}, "satellite": SATELLITE}
+    shared = _shared(evidence, sources, satellite=_anomalous_above(410.0))
+    assert shared.intervals.empty and "mineralised" in shared.intervals
+    assert shared.cells.shape == (0, 2) and shared.support == {}
+    ctx = _context(tmp_path, sources)
+    model = drill_targeting.target_model(ctx, evidence, shared, rng=np.random.default_rng(5))
+    assert model["fits"] == []
+    assert model["summary"]["reliability_fits"] == []
+    assert model["attainable"] == [
+        {"source": "geology", "largest_target_mass": 0.0, "reaches_cutoff_alone": False},
+        {
+            "source": "satellite",
+            "largest_target_mass": pytest.approx(0.2),
+            "reaches_cutoff_alone": False,
+        },
+    ]
+    holdout = drill_holdout.historical_holdout(ctx, evidence, shared, out=ctx.stage("07_holdout"))
+    assert holdout["table"].empty
+    assert holdout["summary"]["composites"] == 0 and holdout["summary"]["roc_auc"] is None
+    blind = drill_holdout.blind_tests(ctx, evidence, shared)
+    assert blind["holes"] == [] and blind["summary"]["measured_bins"] == 0
+
+
 def test_a_section_reads_only_the_electrode_columns_of_its_readings(tmp_path, monkeypatch):
     # A real section's readings hold 64 columns; the span needs seven of them.
     reads: list[tuple[str, list[str] | None]] = []
