@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from mining_pipeline.core.magnetics.decision_acceptance import accepted_provisional_use
 from mining_pipeline.core.model_support import (
     DECISION_ELIGIBLE,
     DIAGNOSTIC_ONLY,
@@ -90,6 +91,11 @@ def magnetic_model_support(metadata: Mapping, kind: str) -> ModelSupport:
     own sensitivity DOI. Records written before the sensitivity DOI existed assessed no MVI
     depth support, and like a DOI switched off in the settings that is a stated limit, not a
     failure.
+
+    A ``PROVISIONAL_NON_SCORING`` or ``DATA_GAP`` source campaign keeps its models from
+    decisions, except a provisional campaign its licence accepted for decision use
+    (``provisional_decision_use`` in the record, see ``decision_acceptance``). Such a model is
+    judged on its fit and DOI like any other, and its decision basis quotes the acceptance.
     """
 
     label = _MODEL_LABEL[kind]
@@ -103,7 +109,8 @@ def magnetic_model_support(metadata: Mapping, kind: str) -> ModelSupport:
     elif doi_state == "unrecorded":
         problems.append("the inversion record has no depth-of-investigation entry")
     campaign_status = metadata.get("campaign_status")
-    if campaign_status in ("PROVISIONAL_NON_SCORING", "DATA_GAP"):
+    acceptance = accepted_provisional_use(metadata)
+    if campaign_status in ("PROVISIONAL_NON_SCORING", "DATA_GAP") and acceptance is None:
         problems.append(f"source campaign {campaign_status} excludes decision use")
     fit_status = f"{label} {status}" + (
         " (derived from the recorded misfit and iteration count)" if derived else ""
@@ -134,6 +141,12 @@ def magnetic_model_support(metadata: Mapping, kind: str) -> ModelSupport:
         + (
             " Campaign production readiness is unrecorded; this qualification describes numerical support only."
             if campaign_status is None
+            else ""
+        )
+        + (
+            f" The source campaign is {campaign_status} and was accepted for decision use on "
+            f"{acceptance['accepted_on']}. {acceptance['basis']}"
+            if acceptance is not None
             else ""
         ),
     )

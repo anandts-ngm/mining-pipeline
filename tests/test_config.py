@@ -129,6 +129,16 @@ def test_nudengiin_khar_areas_share_the_licence_frame_boundary_and_terrain(area)
     assert boundary.filename == "NK_XV022904_LicenseBoundary.gpkg"
     terrain = registered_ground_terrain(register)
     assert terrain is not None and terrain.processing_profile_id == "gedtm30-support-v1"
+    # The owner accepted the licence's walking-survey magnetic models for decision use; each
+    # area inherits the acceptance with the rest of the licence's magnetic survey.
+    assert scoped.magnetic_survey == licence.magnetic_survey
+    acceptance = licence.magnetic_survey.provisional_decision_use
+    assert acceptance is not None and acceptance.accepted_on == "2026-11-05"
+
+
+def test_nergui_undur_accepts_no_provisional_magnetic_campaign():
+    for path in sorted(Path("config/areas").glob("nergui_undur*.json")):
+        assert load_config(path).magnetic_survey.provisional_decision_use is None, path.name
 
 
 @pytest.mark.parametrize(

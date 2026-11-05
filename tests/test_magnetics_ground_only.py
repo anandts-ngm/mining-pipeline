@@ -375,16 +375,27 @@ def test_contractor_processed_tables_are_not_read_as_acquisitions(ground_only_ro
     assert not processed & {path.name for path in inputs.survey}
 
 
-@pytest.mark.parametrize("mode", ["scalar", "auto"])
+@pytest.mark.parametrize(
+    "mode,acceptance",
+    [
+        ("scalar", None),
+        ("auto", {"accepted_on": "2026-11-05", "basis": "walking surveys are all there is"}),
+    ],
+    ids=["scalar-undeclared", "auto-accepted"],
+)
 def test_a_ground_only_campaign_inverts_its_walked_block_when_asked(
-    ground_only_root, boundary, tmp_path, mode
+    ground_only_root, boundary, tmp_path, mode, acceptance
 ):
     """A walk is inverted like a flight when the mode asks for it.
 
     The ground processor has already base-corrected and IGRF-reduced every reading; the inverter
     stands the sensor at its carried height over the terrain and writes the same scope products
-    a flown block gets, so the scene, the project and the target table read them unchanged.
+    a flown block gets, so the scene, the project and the target table read them unchanged. A
+    licence's acceptance of its provisional campaigns is recorded beside the campaign's status,
+    which it does not change, and lifts the campaign's bar on the models' decision use.
     """
+
+    from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
 
     pytest.importorskip("simpeg")
     result = process_campaign(
@@ -405,10 +416,12 @@ def test_a_ground_only_campaign_inverts_its_walked_block_when_asked(
             inversion_noise_floor_nt=2.0,
             inversion_max_iterations=2,
             inversion_irls_iterations=0,
+            provisional_decision_use=acceptance,
         ),
     )
 
     assert result.stage is CampaignStage.INVERSION_READY
+    assert result.status is CampaignStatus.PROVISIONAL_NON_SCORING
     assert result.metrics["block_GROUND_B01_observations"] > 0
     assert result.metrics["block_GROUND_B01_production_lines"] == 3
     assert result.metrics["block_GROUND_B01_representative_agl_m"] == 2.0
@@ -420,6 +433,11 @@ def test_a_ground_only_campaign_inverts_its_walked_block_when_asked(
     assert metadata["platform"].startswith("ground walking magnetometer")
     assert "no DEM" in metadata["observation_elevation_basis"]
     assert metadata["mesh"]["representative_agl_m"] == 2.0
+    assert metadata["campaign_status"] == "PROVISIONAL_NON_SCORING"
+    assert metadata.get("provisional_decision_use") == acceptance
+    campaign_bar = "source campaign PROVISIONAL_NON_SCORING excludes decision use"
+    support = magnetic_model_support(metadata, "scalar")
+    assert (campaign_bar in support.decision_basis) is (acceptance is None)
     assert (scope / "block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu").is_file()
     if mode == "auto":
         assert (scope / "block_GROUND_B01_MVI_Sparse_Spherical_Model_v01.vtu").is_file()
@@ -427,6 +445,7 @@ def test_a_ground_only_campaign_inverts_its_walked_block_when_asked(
     assert set(result.inversion_outputs) <= set(result.outputs)
     manifest = json.loads(result.manifest.read_text(encoding="utf-8"))
     assert manifest["checks"]["inversion_completed"] is True
+    assert manifest["settings"]["provisional_decision_use"] == acceptance
     assert any(item.startswith("inversion/block_GROUND_B01/") for item in manifest["outputs"])
 
 

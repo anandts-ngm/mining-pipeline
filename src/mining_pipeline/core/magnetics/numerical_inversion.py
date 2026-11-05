@@ -159,6 +159,9 @@ def run_inversions(
         )
     outputs: list[Path] = []
     context = dict(context or {})
+    if settings.provisional_decision_use is not None:
+        # Recorded beside the campaign's status, from which the models' decision use is read.
+        context["provisional_decision_use"] = dict(settings.provisional_decision_use)
     metrics: dict[str, float | int | str] = {
         "inversion_mode": mode,
         "inversion_scopes": len(scopes),

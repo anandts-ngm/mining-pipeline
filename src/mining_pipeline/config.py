@@ -315,6 +315,27 @@ class IpSurveyConfig(BaseModel):
         return value
 
 
+class ProvisionalDecisionUse(BaseModel):
+    """The owner's acceptance of a licence's provisional magnetic campaigns for decision use.
+
+    ``accepted_on`` is the day of the decision (``YYYY-MM-DD``) and ``basis`` what it rests on;
+    both are required. See ``core.magnetics.decision_acceptance``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    accepted_on: str
+    basis: str
+
+    @model_validator(mode="after")
+    def _valid_acceptance(self):
+        from mining_pipeline.core.magnetics.decision_acceptance import (
+            checked_provisional_decision_use,
+        )
+
+        checked_provisional_decision_use(self.model_dump())
+        return self
+
+
 class MagneticSurveyConfig(BaseModel):
     """Facts about a licence's magnetic source records that every magnetic campaign must apply.
 
@@ -323,15 +344,23 @@ class MagneticSurveyConfig(BaseModel):
     was established. ``delivered_table_columns`` says which columns of the contractor's processed
     tables hold what (``core.magnetics.delivered_columns.ROLES``: the raw and diurnal-corrected
     fields, the position, time and line), for names the diurnal-correction comparison does not
-    recognise. They describe the delivered files, not a processing choice, so they are declared
-    once here (and reach a survey area through ``extends``) instead of in each invocation, and
-    ``magnetics.process`` refuses an invocation that sets them itself.
+    recognise. They describe the delivered files, not a processing choice.
+
+    ``provisional_decision_use`` is the owner's acceptance of the licence's provisional
+    (``PROVISIONAL_NON_SCORING``) campaigns for decision use. The campaigns keep their status;
+    their inversion records carry the acceptance, and their models are then judged on their fit
+    and depth of investigation alone.
+
+    Each field is a campaign setting of the same name. They belong to the licence, so they are
+    declared once here (and reach a survey area through ``extends``) instead of in each
+    invocation, and ``magnetics.process`` refuses an invocation that sets any of them itself.
     """
 
     model_config = ConfigDict(extra="forbid")
     base_record_dates: dict[str, str] = Field(default_factory=dict)
     base_record_dates_basis: str = ""
     delivered_table_columns: dict[str, str | list[str]] = Field(default_factory=dict)
+    provisional_decision_use: ProvisionalDecisionUse | None = None
 
     @model_validator(mode="after")
     def _valid_declarations(self):
@@ -349,6 +378,8 @@ class MagneticSurveyConfig(BaseModel):
             settings["base_record_dates_basis"] = self.base_record_dates_basis
         if self.delivered_table_columns:
             settings["delivered_table_columns"] = dict(self.delivered_table_columns)
+        if self.provisional_decision_use is not None:
+            settings["provisional_decision_use"] = self.provisional_decision_use.model_dump()
         return settings
 
 
