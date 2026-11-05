@@ -247,7 +247,8 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
     assert result["package"] == "package/Test_licence_IP_Package.pdf"
     facts = _facts(out)
     pages = facts["pages"]
-    assert [page.split("_", 3)[-1] for page in pages] == [
+    sheets = [page.split("_", 3)[-1] for page in pages]
+    assert [sheet for sheet in sheets if not sheet.startswith("Table1")] == [
         "Summary.png",
         "Licence_Plan.png",
         "Line_L1_Sections.png",
@@ -259,10 +260,12 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
         "Methods.png",
         "Sources.png",
     ]
+    # Table 1 stands between the drawn sheets and the Methods and Sources.
+    assert sheets[8] == "Table1.png" and all(s.startswith("Table1") for s in sheets[8:-2])
     assert all((out / "package" / page).is_file() for page in pages)
     assert len(PdfReader(out / "package" / facts["pdf"]).pages) == len(pages)
     # The area's own document opens with its plan and sections, then gives its line's sheets,
-    # and closes with the package's Methods and Sources.
+    # and closes with the package's Table 1, Methods and Sources.
     area = [
         page.extract_text().replace(" ", "")
         for page in PdfReader(out / "package" / facts["area_pdfs"]["Area A"]).pages
@@ -272,8 +275,7 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
         pages[7],
         pages[2],
         pages[3],
-        pages[8],
-        pages[9],
+        *pages[8:],
     ]
     line = facts["lines"][0]
     assert line["run_id"] == "ip-l1" and line["area"] == "Area A"
@@ -347,6 +349,42 @@ def test_a_package_writes_the_standard_outputs_beside_its_sheets(tmp_path):
     # Every page closes the same way: Methods, then Sources.
     pages = _facts(out)["pages"]
     assert [page.split("_", 3)[-1] for page in pages[-2:]] == ["Methods.png", "Sources.png"]
+
+
+def test_table_1_gathers_each_lines_array_readings_fits_and_the_3d_model(tmp_path):
+    from mining_pipeline.products import table1
+
+    runs = [_ip_run(tmp_path, "L1"), _ip_run(tmp_path, "L2", northing=N0 + 300.0)]
+    out = tmp_path / "out"
+    execute(_spec(tmp_path), out, ip_runs=runs, ip_volume_runs=[_volume_run(tmp_path)])
+    package = out / "package"
+    index = json.loads((package / "Test_licence_IP_Package_Index.json").read_text("utf-8"))
+    assert {item["file"]: item["role"] for item in index["outputs"]}["tables/Table1.csv"] == "table"
+    table = pd.read_csv(package / "tables" / "Table1.csv").fillna("")
+    assert list(dict.fromkeys(table.criterion)) == [name for _, name in table1.CRITERIA]
+
+    def held(criterion: str) -> str:
+        return " ".join(table[table.criterion == criterion].statement)
+
+    sampling = held(table1.SAMPLING)
+    assert (
+        "L1: pole-pole array, 11 electrodes 50 m apart over 500 m; receiver Elrec Pro" in sampling
+    )
+    assert "L2: pole-pole array" in sampling
+    quality = held(table1.QUALITY)
+    assert "38 in the DC fit" in quality and "2 primary voltage at or below the minimum" in quality
+    assert "readings to 200 m" in held(table1.SPACING)
+    # Both lines run east-west.
+    assert "L1 bears 090-270 degrees (grid)" in held(table1.ORIENTATION)
+    assert "L1: chargeable threshold 10.0 mV/V" in held(table1.AGGREGATION)
+    assert "Joint 3-D model ip-3d: chargeable threshold 17.5 mV/V" in held(table1.AGGREGATION)
+    other = held(table1.OTHER_DATA)
+    assert "DC fit: nRMS 1.01, target reached" in other and "reference pair index" in other
+    assert "Joint 3-D model ip-3d of L1" in other and "depth slices at 25, 150 m" in other
+    sources = table[table.criterion == table1.SAMPLING].source
+    assert sources.str.startswith("ip.process run ip-l").all()
+    for criterion in (table1.LOGGING, table1.SECURITY, table1.WIDTHS, table1.FURTHER):
+        assert held(criterion) == table1.NOT_HELD
 
 
 def test_a_chargeable_stretch_is_where_the_section_reaches_its_threshold_inside_its_doi():

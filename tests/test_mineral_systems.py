@@ -195,7 +195,7 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path):
 
     _, out, facts = _package(tmp_path)
     names = [page.split("_", 2)[2].removesuffix(".png") for page in facts["pages"]]
-    assert names == [
+    assert [name for name in names if not name.startswith("Table1")] == [
         "Summary",
         "Ranking",
         "System_porphyry",
@@ -208,6 +208,8 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path):
         "Methods",
         "Sources",
     ]
+    # Table 1 stands between the drawn sheets and the Methods and Sources.
+    assert names[9] == "Table1" and all(name.startswith("Table1") for name in names[9:-2])
     folder = out / facts["folder"]
     assert facts["pdf"] == "Test_Mineral_Systems.pdf"
     assert len(PdfReader(folder / facts["pdf"]).pages) == len(facts["pages"])
@@ -308,6 +310,37 @@ def test_the_package_writes_the_standard_outputs_in_its_sheets_colours(tmp_path)
     sources = [str(layer.findtext("datasource")) for layer in project.iter("maplayer")]
     assert "Test_Mineral_Systems.gpkg|layername=porphyry_candidates" in sources
     assert not any(Path(source.split("|")[0]).is_absolute() for source in sources)
+
+
+def test_table_1_gathers_the_scenes_indicators_grid_and_systems_the_mapping_read(tmp_path):
+    import pandas as pd
+
+    from mining_pipeline.products import table1
+
+    summary, out, _ = _package(tmp_path)
+    package = out / "package"
+    index = json.loads((package / "Test_Mineral_Systems_Index.json").read_text(encoding="utf-8"))
+    assert {item["file"]: item["role"] for item in index["outputs"]}["tables/Table1.csv"] == "table"
+    table = pd.read_csv(package / "tables" / "Table1.csv").fillna("")
+    assert list(dict.fromkeys(table.criterion)) == [name for _, name in table1.CRITERIA]
+
+    def held(criterion: str) -> str:
+        return " ".join(table[table.criterion == criterion].statement)
+
+    indicators = len({item["indicator"] for item in summary["indicators"]})
+    assert f"ASTER L1B, scene ASTER_TEST: {indicators} indicators" in held(table1.SAMPLING)
+    assert "TIR_Quartz_Index (silica)" in held(table1.QUALITY)
+    assert "one 30 m grid" in held(table1.SPACING)
+    assert "top 3 % of its own values" in held(table1.AGGREGATION)
+    other = held(table1.OTHER_DATA)
+    candidates = summary["systems"]["porphyry"]["candidates"]
+    assert f"Porphyry Cu-Mo-Au: {candidates} candidate area" in other
+    assert "each detail area (Porphyry block)" in held(table1.DIAGRAMS)
+    assert (table[table.criterion == table1.SAMPLING].source == (
+        "interpretation.mineral-systems mapping, Mineral_Systems.json"
+    )).all()  # fmt: skip
+    for criterion in (table1.DRILLING, table1.SUBSAMPLING, table1.GEOLOGY, table1.FURTHER):
+        assert held(criterion) == table1.NOT_HELD
 
 
 def test_the_native_specification_splits_into_the_mapping_and_its_package(tmp_path):

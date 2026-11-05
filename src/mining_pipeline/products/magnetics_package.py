@@ -5,9 +5,9 @@ The sheets draw what a sealed ``magnetics.process`` run wrote, with the shared c
 it is now rather than as it was when the run drew its own sheets: a summary of the survey from
 the run's records; the survey coverage and the reading density; every grid of the licence-wide
 field; and, for each declared detail area, the grids of the survey block covering most of it,
-with the run's anomaly picks and Euler solutions there, closing with the Methods and Sources
-sheets every package ends with. Grids are coloured and laid out by ``products.magnetic_grids``,
-the renderer of the run's own sheets. Beside the sheets lie the package's standard outputs
+with the run's anomaly picks and Euler solutions there, closing with its Table 1
+(``products.table1``) and the Methods and Sources sheets every package ends with. Grids are
+coloured and laid out by ``products.magnetic_grids``, the renderer of the run's own sheets. Beside the sheets lie the package's standard outputs
 (``products.magnetics_package_layers``): every vector the sheets draw in a GeoPackage, every grid
 as its sheet draws it, the tables behind the sheets, a QGIS project of them, the sources list and
 the index. Nothing here computes a scientific quantity: the stretches, counts and medians
@@ -41,6 +41,7 @@ from mining_pipeline.products import (
     map_sheets,
     package_outputs,
     sheet_package,
+    table1,
 )
 from mining_pipeline.products import magnetics_package_layers as layers
 from mining_pipeline.products.magnetics_package_layers import AREA_COLOUR, LINE_COLOUR
@@ -232,16 +233,19 @@ def write_package(
     package_stem = f"{stem}_Magnetics_Package"
     pdf_path = folder / f"{package_stem}.pdf"
     lineage_runs, lineage_files = provenance
+    sources_name = f"{package_stem}_Sources.csv"
+    rows = table1.magnetics(context, files=lineage_files, sources_name=sources_name)
     makers += [
         (sheet.name, sheet.draw)
-        for sheet in package_outputs.provenance_sheets(
+        for sheet in table1.sheets(spec.project, rows)
+        + package_outputs.provenance_sheets(
             spec.project,
             statements=_methods(context),
             runs=lineage_runs,
             files=lineage_files,
             epsg=spec.epsg,
             terrain=terrain,
-            sources_name=f"{package_stem}_Sources.csv",
+            sources_name=sources_name,
         )
     ]
 
@@ -271,7 +275,7 @@ def write_package(
         facts_path,
         (json.dumps(facts, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
-    _write_outputs(context, package_stem, lineage_files)
+    _write_outputs(context, package_stem, lineage_files, table1.table(rows))
     package_outputs.write_index(folder, package_stem, project=spec.project, package="magnetics")
     return facts
 
@@ -306,9 +310,9 @@ def _methods(c: _Context) -> tuple[str, ...]:
     )
 
 
-def _write_outputs(c: _Context, stem: str, files) -> None:
-    """The GeoPackage, tables, sources list and QGIS project beside the sheets
-    (``magnetics_package_layers``); the grids were written as their sheets were drawn."""
+def _write_outputs(c: _Context, stem: str, files, table_1: package_outputs.Table) -> None:
+    """The GeoPackage, tables (``table_1`` among them), sources list and QGIS project beside the
+    sheets (``magnetics_package_layers``); the grids were written as their sheets were drawn."""
 
     import geopandas as gpd
 
@@ -345,6 +349,7 @@ def _write_outputs(c: _Context, stem: str, files) -> None:
             "euler_depths_near_picks",
             pd.concat(near, ignore_index=True) if near else pd.DataFrame(),
         ),
+        table_1,
     ]
     title = f"{c.project}: magnetics"
     west, east, south, north = c.frame

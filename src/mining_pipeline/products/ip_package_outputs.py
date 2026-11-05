@@ -6,7 +6,12 @@ footprints of each joint 3-D model, the detail areas and the licence. ``rasters/
 depth slices the sheets draw, each with a layer marking the cells beyond the model's depth of
 investigation, which the sheets fade. The tables are the numbers behind the sheets: the lines,
 the readings set aside, the fits, the colour stretches, the chargeable stretches and the depth
-slices. Everything is read from what the package drew; nothing is recalculated.
+slices, beside the package's Table 1 (``products.table1``). Everything is read from what the
+package drew; nothing is recalculated.
+
+The words the sheets and Table 1 share for what a run recorded (why readings were set aside, how
+a fit ended, which index judged the depth of investigation, the declared exclusions and repeat
+acquisitions) are kept here too, where both can reach them.
 """
 
 from __future__ import annotations
@@ -35,10 +40,21 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BEYOND_ALPHA",
+    "DOI_SHORT",
+    "DOI_WORDS",
+    "DOWNWEIGHTED",
+    "REASONS",
     "RESOLVED_ALPHA",
     "chargeable_stretches",
+    "declared_notes",
     "fit_record",
+    "fit_short",
+    "fit_words",
     "methods",
+    "reading_words",
+    "reason_count",
+    "repeat_notes",
+    "set_aside_words",
     "write_outputs",
 ]
 
@@ -130,6 +146,116 @@ def methods(c: _Context) -> list[str]:
     return [*statements, *geology_map.statement(c.geology, drawn=drawn)]
 
 
+# ---- words -------------------------------------------------------------------------------------
+#: Words for the reasons a reading is set aside or down-weighted (``quality.assess_readings``).
+REASONS = {
+    "chargeability_full_scale": "chargeability at the receiver's full scale",
+    "primary_voltage_below_minimum": "primary voltage at or below the minimum",
+    "declared_exclusion": "declared injections",
+    "receiver_overload": "receiver overload",
+    "invalid_geometry": "electrode geometry",
+    "invalid_numeric": "unreadable values",
+    "decay_shape_warning_downweighted": "decay shape",
+}
+#: The same reasons in a table cell.
+REASONS_SHORT = {
+    "chargeability_full_scale": "full scale",
+    "primary_voltage_below_minimum": "low voltage",
+    "declared_exclusion": "declared",
+    "receiver_overload": "overload",
+}
+FIT_WORDS = {
+    "FIT_TARGET_REACHED": "target reached",
+    "ITERATION_LIMIT": "iteration limit",
+    "INPUT_ABSENT": "no readings",
+}
+FIT_SHORT = {"FIT_TARGET_REACHED": "target", "ITERATION_LIMIT": "iter. limit"}
+DOI_WORDS = {"reference_pair": "reference pair", "sensitivity": "sensitivity"}
+DOI_SHORT = {"reference_pair": "pair", "sensitivity": "sens."}
+
+
+def fit_words(fit: dict) -> str:
+    """How a fit ended, with its normalised misfit: ``nRMS 1.01, target reached``."""
+
+    status = str(fit.get("status", "not recorded"))
+    words = FIT_WORDS.get(status, status.replace("_", " ").lower())
+    if status == "ITERATION_LIMIT" and fit.get("iterations"):
+        words = f"{fit['iterations']}-iteration limit"
+    nrms = fit.get("normalised_rms")
+    return f"nRMS {_shown(nrms)}, {words}" if nrms is not None else words
+
+
+def fit_short(fit: dict) -> str:
+    status = str(fit.get("status", ""))
+    return f"{_shown(fit.get('normalised_rms'))} {FIT_SHORT.get(status, status.lower())}"
+
+
+def reason_count(qc: dict, reason: str) -> int:
+    return int((qc.get("readings_by_reason") or {}).get(reason, 0))
+
+
+def set_aside_words(qc: dict, *, short: bool = False) -> str:
+    reasons = qc.get("readings_by_reason") or {}
+    words = REASONS_SHORT if short else REASONS
+    return ", ".join(
+        f"{count} {words.get(reason, REASONS.get(reason, reason.replace('_', ' ')))}"
+        for reason, count in sorted(reasons.items())
+        if reason != DOWNWEIGHTED and count
+    )
+
+
+def reading_words(qc: dict) -> str:
+    """A line's readings: recorded, in each fit, set aside by reason and down-weighted."""
+
+    text = (
+        f"Readings: {qc.get('input_readings')} recorded, {qc.get('dc_used')} in the DC fit and "
+        f"{qc.get('ip_used')} in the IP fit"
+    )
+    aside = set_aside_words(qc)
+    if aside:
+        text += f"; set aside: {aside}"
+    weighted = reason_count(qc, DOWNWEIGHTED)
+    if weighted:
+        text += f"; {weighted} down-weighted for their decay shape"
+    return text + "."
+
+
+def _shown(value) -> str:
+    return map_sheets.format_value(value) if value is not None else map_sheets.MISSING
+
+
+def declared_notes(c: _Context) -> list[str]:
+    notes = []
+    for line in c.lines:
+        for item in line.metadata.get("qc", {}).get("declared_exclusions", []):
+            electrodes = item.get("current_electrodes_m") or []
+            reason = str(item.get("reason", "")).split(". ")[0].rstrip(".")
+            notes.append(
+                f"{line.line_id}: injections at A = "
+                f"{', '.join(f'{v:g}' for v in electrodes)} m set aside by declaration "
+                f"({item.get('readings', '')} readings): {reason}."
+            )
+    return notes
+
+
+def repeat_notes(c: _Context) -> list[str]:
+    notes = []
+    for line in c.lines:
+        for record in line.repeats:
+            if not record.get("pairs"):
+                continue
+            resistance = record["resistance_relative_difference"]
+            charge = record["chargeability_difference_mv_v"]
+            notes.append(
+                f"{line.line_id}: repeat acquisition {record.get('repeat_file', '')} re-measured "
+                f"{record.get('quadripoles')} quadripoles ({record['pairs']} readings); "
+                f"resistance differs by {resistance['median']:.1%} at the median (P90 "
+                f"{resistance['p90']:.1%}), chargeability by {charge['median']:.2f} mV/V (P90 "
+                f"{charge['p90']:.2f} mV/V)."
+            )
+    return notes
+
+
 # ---- chargeable stretches ------------------------------------------------------------------------
 def chargeable_stretches(s: _Section) -> list[dict[str, Any]]:
     """The stretches along a line where its section, as drawn, reaches the run's chargeable
@@ -208,10 +334,18 @@ class _Slice:
     cells_inside_doi: int | None
 
 
-def write_outputs(c: _Context, folder: Path, stem: str, *, files: Sequence[Any]) -> None:
+def write_outputs(
+    c: _Context,
+    folder: Path,
+    stem: str,
+    *,
+    files: Sequence[Any],
+    tables: Sequence[package_outputs.Table] = (),
+) -> None:
     """Write the package's GeoPackage, rasters, tables, sources, QGIS project and index into
     ``folder`` (``package/``), named from ``stem`` (``<project>_IP_Package``), after its sheets
-    and facts."""
+    and facts. ``tables`` join the package's own: its Table 1, which the package assembled for
+    its sheets."""
 
     stretches = [
         item for line in c.lines for item in chargeable_stretches(c.sections[line.line_id])
@@ -221,7 +355,7 @@ def write_outputs(c: _Context, folder: Path, stem: str, *, files: Sequence[Any])
     title = f"{c.project}: DC/IP sections"
     package_outputs.write_outputs(
         folder, stem, title=title, epsg=c.epsg, layers=layers,
-        tables=_tables(c, stretches, slices), files=files, rasters=_rasters(slices),
+        tables=[*_tables(c, stretches, slices), *tables], files=files, rasters=_rasters(slices),
     )  # fmt: skip
     package_outputs.write_index(folder, stem, project=c.project, package="ip")
 

@@ -10,9 +10,9 @@ the line beside its 2.5-D sections on the line's own colour stretch, and each de
 redrawn from the run's own model cells with the shared colour standard
 (``products.ip_section_display``): values are interpolated between cell centres for the picture,
 each line keeps its own colour stretch, and the depth of investigation follows the run's own
-rule. Every document closes with the Methods and Sources sheets every package ends with, and
-beside the sheets lie the package's standard outputs (``products.ip_package_outputs``). Nothing
-here computes a scientific quantity.
+rule. Every document closes with the package's Table 1 (``products.table1``) and the Methods and
+Sources sheets every package ends with, and beside the sheets lie the package's standard outputs
+(``products.ip_package_outputs``). Nothing here computes a scientific quantity.
 """
 
 from __future__ import annotations
@@ -36,6 +36,19 @@ from mining_pipeline.products import (
     map_sheets,
     package_outputs,
     sheet_package,
+    table1,
+)
+from mining_pipeline.products.ip_package_outputs import (
+    DOI_SHORT,
+    DOI_WORDS,
+    DOWNWEIGHTED,
+    declared_notes,
+    fit_short,
+    fit_words,
+    reading_words,
+    reason_count,
+    repeat_notes,
+    set_aside_words,
 )
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
@@ -58,31 +71,6 @@ EXAGGERATIONS = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
 OTHER_LINES = "#2b2b2b"
 FAINT_LINE = "#8c8c8c"
 _MAP = (0.05, 0.10, 0.60, 0.78)
-#: Words for the reasons a reading is set aside or down-weighted (``quality.assess_readings``).
-REASONS = {
-    "chargeability_full_scale": "chargeability at the receiver's full scale",
-    "primary_voltage_below_minimum": "primary voltage at or below the minimum",
-    "declared_exclusion": "declared injections",
-    "receiver_overload": "receiver overload",
-    "invalid_geometry": "electrode geometry",
-    "invalid_numeric": "unreadable values",
-    "decay_shape_warning_downweighted": "decay shape",
-}
-#: The same reasons in a table cell.
-REASONS_SHORT = {
-    "chargeability_full_scale": "full scale",
-    "primary_voltage_below_minimum": "low voltage",
-    "declared_exclusion": "declared",
-    "receiver_overload": "overload",
-}
-FIT_WORDS = {
-    "FIT_TARGET_REACHED": "target reached",
-    "ITERATION_LIMIT": "iteration limit",
-    "INPUT_ABSENT": "no readings",
-}
-FIT_SHORT = {"FIT_TARGET_REACHED": "target", "ITERATION_LIMIT": "iter. limit"}
-DOI_WORDS = {"reference_pair": "reference pair", "sensitivity": "sensitivity"}
-DOI_SHORT = {"reference_pair": "pair", "sensitivity": "sens."}
 
 
 class DetailArea(sheet_package.AreaOutline):
@@ -294,11 +282,13 @@ def write_package(
     package_stem = f"{stem}_IP_Package"
     pdf_path = folder / f"{package_stem}.pdf"
     lineage_runs, lineage_files = provenance
-    # Every document, the package's and each area's, closes with the same Methods and Sources.
-    closing = package_outputs.provenance_sheets(
+    # Every document, the package's and each area's, closes with the same Table 1, Methods and
+    # Sources.
+    sources_name = f"{package_stem}_Sources.csv"
+    rows = table1.ip(context, files=lineage_files, sources_name=sources_name)
+    closing = table1.sheets(project, rows) + package_outputs.provenance_sheets(
         project, statements=ip_package_outputs.methods(context), runs=lineage_runs,
-        files=lineage_files, epsg=context.epsg, terrain=terrain,
-        sources_name=f"{package_stem}_Sources.csv",
+        files=lineage_files, epsg=context.epsg, terrain=terrain, sources_name=sources_name,
     )  # fmt: skip
 
     def footer(file: str) -> str:
@@ -338,7 +328,9 @@ def write_package(
     atomic_bytes(
         folder / f"{package_stem}_Facts.json", (json.dumps(facts, indent=2) + "\n").encode("utf-8")
     )
-    ip_package_outputs.write_outputs(context, folder, package_stem, files=lineage_files)
+    ip_package_outputs.write_outputs(
+        context, folder, package_stem, files=lineage_files, tables=[table1.table(rows)]
+    )
     return facts
 
 
@@ -547,8 +539,8 @@ def _line_notes(c: _Context, line, s: _Section, exaggeration: float) -> list[str
         + (f"; {instrument}" if instrument else "")
         + (f"; recorded {acquired}" if acquired else "")
         + ".",
-        _reading_words(qc),
-        f"DC fit: {_fit_words(meta.get('dc', {}))}. IP fit: {_fit_words(meta.get('ip', {}))}.",
+        reading_words(qc),
+        f"DC fit: {fit_words(meta.get('dc', {}))}. IP fit: {fit_words(meta.get('ip', {}))}.",
         f"Depth of investigation (black line): chargeability by its "
         f"{DOI_WORDS.get(str(bases.get('ip')), 'judged')} index, resistivity by its "
         f"{DOI_WORDS.get(str(bases.get('dc')), 'judged')} index, each at or below "
@@ -625,8 +617,8 @@ def _area_sections(c: _Context, name: str, lines: Sequence[Any]):
     for s in sections:
         line = s.line
         notes.append(
-            f"{line.line_id}: {line.length_m:,.0f} m, DC {_fit_words(line.metadata.get('dc', {}))}, "
-            f"IP {_fit_words(line.metadata.get('ip', {}))}; chargeable threshold "
+            f"{line.line_id}: {line.length_m:,.0f} m, DC {fit_words(line.metadata.get('dc', {}))}, "
+            f"IP {fit_words(line.metadata.get('ip', {}))}; chargeable threshold "
             f"{line.chargeable_mv_v:.1f} mV/V; run {line.run_id}."
         )
     # A short, deep line leaves the panels narrower than their slots; the notes follow the
@@ -735,7 +727,7 @@ def _volume_line_sheet(c: _Context, line, volume):
         f"is at most {volume.doi_threshold:g} at each electrode, running median over "
         f"{DOI_MEDIAN_STATIONS} stations. Dashed contour: each run's chargeable threshold, "
         f"{line.chargeable_mv_v:.1f} mV/V (2.5-D) and {volume.chargeable_mv_v:.1f} mV/V (3-D).",
-        f"Joint 3-D fit: DC {_fit_words(meta.get('dc', {}))}, IP {_fit_words(meta.get('ip', {}))}. "
+        f"Joint 3-D fit: DC {fit_words(meta.get('dc', {}))}, IP {fit_words(meta.get('ip', {}))}. "
         f"One horizontal scale for every panel; vertical exaggeration {exaggeration:g}x.",
     ]
     map_sheets.wrapped(figure, notes, x=0.05, y=0.15, width=200, bottom=0.05, size=6.4)
@@ -948,9 +940,9 @@ def _fit_sheet(c: _Context, line):
             _decades(bar, scale, horizontal=True)
     dc, ip = meta.get("dc", {}), meta.get("ip", {})
     notes = [
-        f"{len(readings)} readings in the fits. DC: {_fit_words(dc)}, objective nRMS "
+        f"{len(readings)} readings in the fits. DC: {fit_words(dc)}, objective nRMS "
         f"{_value(dc.get('objective_normalised_rms'))} ({dc.get('data_loss', 'l2')} misfit). "
-        f"IP: {_fit_words(ip)}, objective nRMS {_value(ip.get('objective_normalised_rms'))}. "
+        f"IP: {fit_words(ip)}, objective nRMS {_value(ip.get('objective_normalised_rms'))}. "
         f"Readings beyond 2 uncertainties: DC {_beyond(readings.dc_normalised_residual)}, IP "
         f"{_beyond(readings.ip_normalised_residual)}.",
         "Pseudo-depth is schematic, a fixed fraction of each reading's separation. Observed and "
@@ -1058,8 +1050,8 @@ def _area_plan(c: _Context, name: str, geometry, ids: Sequence[str], colour: str
         notes.append(
             f"{line.line_id}: {line.length_m:,.0f} m, stations {line.stations.station_m.min():.0f} "
             f"to {line.stations.station_m.max():.0f} m, {meta.get('electrodes')} electrodes at "
-            f"{meta.get('electrode_spacing_m', 0):g} m; DC {_fit_words(meta.get('dc', {}))}, IP "
-            f"{_fit_words(meta.get('ip', {}))}; run {line.run_id}."
+            f"{meta.get('electrode_spacing_m', 0):g} m; DC {fit_words(meta.get('dc', {}))}, IP "
+            f"{fit_words(meta.get('ip', {}))}; run {line.run_id}."
         )
     notes.append("Station marks every 250 m along each line, labelled every 500 m.")
     map_sheets.wrapped(figure, notes, x=0.69, y=0.62, width=48, bottom=0.20, size=6.8)
@@ -1224,10 +1216,10 @@ def _summary_sheet(c: _Context):
                 f"{meta.get('electrodes')} @ {meta.get('electrode_spacing_m', 0):g} m",
                 str(qc.get("input_readings", "")),
                 f"{qc.get('dc_used', '')} / {qc.get('ip_used', '')}",
-                _set_aside(qc, short=True) or "none",
-                str(_count(qc, "decay_shape_warning_downweighted")),
-                _fit_short(meta.get("dc", {})),
-                _fit_short(meta.get("ip", {})),
+                set_aside_words(qc, short=True) or "none",
+                str(reason_count(qc, DOWNWEIGHTED)),
+                fit_short(meta.get("dc", {})),
+                fit_short(meta.get("ip", {})),
                 f"{DOI_SHORT.get(str(bases.get('ip')), '-')} / "
                 f"{DOI_SHORT.get(str(bases.get('dc')), '-')}",
                 f"{line.chargeable_mv_v:.1f}",
@@ -1245,44 +1237,12 @@ def _summary_sheet(c: _Context):
         "a larger IP uncertainty for their decay shape. DOI: the index each quantity is judged "
         "by, reference pair or sensitivity. Chargeable: the run's chargeable threshold in mV/V. "
         "Reciprocals: readings with a measured reciprocal, of those the run assessed.",
-        *_declared_notes(c),
-        *_repeat_notes(c),
+        *declared_notes(c),
+        *repeat_notes(c),
         "Runs: " + ", ".join(dict.fromkeys(line.run_id for line in c.lines)) + ".",
     ]
     map_sheets.wrapped(figure, notes, x=0.04, y=y - 0.02, width=210, bottom=0.05, size=6.6)
     return figure
-
-
-def _declared_notes(c: _Context) -> list[str]:
-    notes = []
-    for line in c.lines:
-        for item in line.metadata.get("qc", {}).get("declared_exclusions", []):
-            electrodes = item.get("current_electrodes_m") or []
-            reason = str(item.get("reason", "")).split(". ")[0].rstrip(".")
-            notes.append(
-                f"{line.line_id}: injections at A = "
-                f"{', '.join(f'{v:g}' for v in electrodes)} m set aside by declaration "
-                f"({item.get('readings', '')} readings): {reason}."
-            )
-    return notes
-
-
-def _repeat_notes(c: _Context) -> list[str]:
-    notes = []
-    for line in c.lines:
-        for record in line.repeats:
-            if not record.get("pairs"):
-                continue
-            resistance = record["resistance_relative_difference"]
-            charge = record["chargeability_difference_mv_v"]
-            notes.append(
-                f"{line.line_id}: repeat acquisition {record.get('repeat_file', '')} re-measured "
-                f"{record.get('quadripoles')} quadripoles ({record['pairs']} readings); "
-                f"resistance differs by {resistance['median']:.1%} at the median (P90 "
-                f"{resistance['p90']:.1%}), chargeability by {charge['median']:.2f} mV/V (P90 "
-                f"{charge['p90']:.2f} mV/V)."
-            )
-    return notes
 
 
 # ---- facts ---------------------------------------------------------------------------------------
@@ -1376,48 +1336,6 @@ def _runs(c: _Context) -> dict[str, tuple[Path, list[str]]]:
 
 
 # ---- words and values ----------------------------------------------------------------------------
-def _fit_words(fit: dict) -> str:
-    status = str(fit.get("status", "not recorded"))
-    words = FIT_WORDS.get(status, status.replace("_", " ").lower())
-    if status == "ITERATION_LIMIT" and fit.get("iterations"):
-        words = f"{fit['iterations']}-iteration limit"
-    nrms = fit.get("normalised_rms")
-    return f"nRMS {_value(nrms)}, {words}" if nrms is not None else words
-
-
-def _fit_short(fit: dict) -> str:
-    status = str(fit.get("status", ""))
-    return f"{_value(fit.get('normalised_rms'))} {FIT_SHORT.get(status, status.lower())}"
-
-
-def _count(qc: dict, reason: str) -> int:
-    return int((qc.get("readings_by_reason") or {}).get(reason, 0))
-
-
-def _set_aside(qc: dict, *, short: bool = False) -> str:
-    reasons = qc.get("readings_by_reason") or {}
-    words = REASONS_SHORT if short else REASONS
-    return ", ".join(
-        f"{count} {words.get(reason, REASONS.get(reason, reason.replace('_', ' ')))}"
-        for reason, count in sorted(reasons.items())
-        if reason != "decay_shape_warning_downweighted" and count
-    )
-
-
-def _reading_words(qc: dict) -> str:
-    text = (
-        f"Readings: {qc.get('input_readings')} recorded, {qc.get('dc_used')} in the DC fit and "
-        f"{qc.get('ip_used')} in the IP fit"
-    )
-    aside = _set_aside(qc)
-    if aside:
-        text += f"; set aside: {aside}"
-    weighted = _count(qc, "decay_shape_warning_downweighted")
-    if weighted:
-        text += f"; {weighted} down-weighted for their decay shape"
-    return text + "."
-
-
 def _beyond(residuals) -> str:
     values = np.asarray(residuals, float)
     values = values[np.isfinite(values)]

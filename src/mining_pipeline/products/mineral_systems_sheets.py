@@ -4,9 +4,9 @@ one PDF of them all, with the package's standard outputs beside them.
 The sheets draw what ``core.remote_sensing.mineral_systems`` wrote: the deposit-type ranking of
 the area's zones, one map per system with its groups anomalous and its candidate areas, the
 silica anomalies and their trends beside the mapped structures, the mineral-group maps, a closer
-view of every declared detail area and the table of every ranked zone, closing with the Methods
-and Sources sheets every package ends with. Maps lie on the hillshade of the terrain when one is
-given. Beside the sheets lie the GeoPackage, class rasters, tables and QGIS project of
+view of every declared detail area and the table of every ranked zone, closing with its Table 1
+(``products.table1``) and the Methods and Sources sheets every package ends with. Maps lie on
+the hillshade of the terrain when one is given. Beside the sheets lie the GeoPackage, class rasters, tables and QGIS project of
 ``products.mineral_systems``, the sources list and the index. Nothing here computes a scientific
 quantity.
 """
@@ -30,6 +30,7 @@ from mining_pipeline.products import (
     mineral_systems,
     package_outputs,
     sheet_package,
+    table1,
 )
 from mining_pipeline.products.mineral_systems import (
     CANDIDATE_COLOUR,
@@ -110,10 +111,13 @@ def write_package(
     stem = sheet_package.safe_name(summary["project"], "Area")
     package_stem = f"{stem}_Mineral_Systems"
     lineage_runs, lineage_files = provenance
+    sources_name = f"{package_stem}_Sources.csv"
+    rows = table1.mineral_systems(context, files=lineage_files, sources_name=sources_name)
     sheets = [sheet_package.Sheet(name, make) for name, make in _makers(context)]
+    sheets += table1.sheets(context.project, rows)
     sheets += package_outputs.provenance_sheets(
         context.project, statements=_methods(summary), runs=lineage_runs, files=lineage_files,
-        epsg=context.epsg, terrain=terrain, sources_name=f"{package_stem}_Sources.csv",
+        epsg=context.epsg, terrain=terrain, sources_name=sources_name,
     )  # fmt: skip
     pdf_path = folder / f"{package_stem}.pdf"
     title = f"{context.project}: mineral systems"
@@ -140,7 +144,8 @@ def write_package(
     west, south, east, north = (float(value) for value in area.total_bounds)
     written = package_outputs.write_outputs(
         folder, package_stem, title=title, epsg=context.epsg, layers=vectors,
-        tables=mineral_systems.tables(summary, context.layers, details=details),
+        tables=[*mineral_systems.tables(summary, context.layers, details=details),
+                table1.table(rows)],
         files=lineage_files,
         rasters=[*mineral_systems.project_rasters(summary, rasters), *evidence],
         groups=[*mineral_systems.project_groups(summary, vectors), *evidence_groups],

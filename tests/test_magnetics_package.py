@@ -224,7 +224,8 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
         terrain=_terrain(tmp_path),
     )
 
-    assert [page["sheet"] for page in facts["pages"]] == [
+    sheets = [page["sheet"] for page in facts["pages"]]
+    assert [sheet for sheet in sheets if not sheet.startswith("Table1")] == [
         "Summary",
         "Coverage",
         "Licence_residual_tmi",
@@ -236,6 +237,9 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
         "Methods",
         "Sources",
     ]
+    # Table 1 stands between the drawn sheets and the Methods and Sources.
+    assert sheets[sheets.index("Flown_Euler") + 1] == "Table1"
+    assert all(sheet.startswith("Table1") for sheet in sheets[7:-2])
     areas = {item["name"]: item for item in facts["detail_areas"]}
     assert (areas["Walked"]["block_id"], areas["Flown"]["block_id"]) == ("GROUND-B01", "MAG-B01")
     assert areas["Walked"]["area_covered"] == pytest.approx(1.0)
@@ -251,7 +255,7 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
     assert pages["Licence_tilt_derivative"]["color_scale"]["minimum"] == -90.0
 
     folder = tmp_path / "out" / "package"
-    assert len(PdfReader(folder / facts["pdf"]).pages) == len(facts["pages"]) == 9
+    assert len(PdfReader(folder / facts["pdf"]).pages) == len(facts["pages"]) == len(sheets)
     width, height = map_sheets.SHEET_SIZE_IN
     for page in facts["pages"]:
         with Image.open(folder / page["file"]) as image:
@@ -262,7 +266,7 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
     written = json.loads(
         (folder / "Synthetic_Magnetics_Package_Facts.json").read_text(encoding="utf-8")
     )
-    assert written["run_id"] == "syn-mag-r1" and written["pdf_pages"] == 9
+    assert written["run_id"] == "syn-mag-r1" and written["pdf_pages"] == len(sheets)
     # The closing sheets record no grid of their own.
     assert {"Methods", "Sources"} <= {
         page["sheet"] for page in facts["pages"] if "grid" not in page
@@ -318,6 +322,7 @@ def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
             "detail_areas",
             "anomaly_picks_in_areas",
             "euler_depths_near_picks",
+            "Table1",
         )
     }
 
@@ -398,6 +403,47 @@ def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
     sources = pd.read_csv(folder / f"{stem}_Sources.csv")
     assert sources.read_by_run.tolist() == ["syn-mag-r1"]
     assert [page["sheet"] for page in facts["pages"]][-2:] == ["Methods", "Sources"]
+
+
+def test_table_1_gathers_the_runs_survey_corrections_and_gridding_under_their_criteria(
+    tmp_path,
+):
+    import pandas as pd
+
+    from mining_pipeline.core.datasets.package_lineage import SourceFile
+    from mining_pipeline.products import table1
+
+    run = _run(tmp_path / "run")
+    write_package(
+        run, tmp_path / "out", _spec(detail_quantities=("residual_tmi",)), boundary=_licence(),
+        details=[("Flown", box(X0 + 500, Y1 - 450, X0 + 760, Y1 - 150))],
+        provenance=([], [SourceFile("C:/raw/flight.csv", "ab" * 32, 10, "native_source", "r1")]),
+    )  # fmt: skip
+    table = pd.read_csv(tmp_path / "out" / "package" / "tables" / "Table1.csv").fillna("")
+    assert list(dict.fromkeys(table.criterion)) == [name for _, name in table1.CRITERIA]
+
+    def held(criterion: str) -> str:
+        return " ".join(table[table.criterion == criterion].statement)
+
+    sampling = held(table1.SAMPLING)
+    assert "UAV magnetic survey: 2 flight lines (1 production and 1 tie) in 1 block" in sampling
+    assert "1,000 readings at 10 Hz" in sampling and "sensor 2.0 m above ground" in sampling
+    quality = held(table1.QUALITY)
+    assert "900 of 1,000 UAV readings" in quality and "IGRF-14" in quality
+    assert "12.0 nT before and 3.0 nT after levelling" in quality
+    # The blocks' line spacing and the production lines' bearing, read off the run's layers.
+    assert "MAG-B01 (UAV): 8 lines 50 m apart" in held(table1.SPACING)
+    assert "MAG-B01 (UAV): the production lines bear 090-270 degrees" in held(table1.ORIENTATION)
+    assert "Leave-one-line-out check: 4 UAV lines" in held(table1.VERIFICATION)
+    assert "1 file in Synthetic_Magnetics_Package_Sources.csv" in held(table1.VERIFICATION)
+    assert "10 m cells" in held(table1.AGGREGATION) and "69.0 degrees" in held(table1.AGGREGATION)
+    assert "Euler deconvolution: 3 solutions" in held(table1.OTHER_DATA)
+    assert all(
+        source.startswith("magnetics.process run syn-mag-r1")
+        for source in table[table.criterion == table1.QUALITY].source
+    )
+    for criterion in (table1.SUBSAMPLING, table1.DRILL_HOLES, table1.GEOLOGY, table1.FURTHER):
+        assert held(criterion) == table1.NOT_HELD
 
 
 def test_a_quantity_the_run_did_not_make_is_refused(tmp_path):

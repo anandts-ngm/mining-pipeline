@@ -5,8 +5,8 @@ The sheets draw what a sealed ``pxrf.process`` run and a sealed ``assays.process
 the shared colour standard as it is now: a summary of every population with its fences, a plan
 of every sample, each population's elements as maps, and each population's controls and
 duplicates, given a zonation run its zonation section (``products.geochemistry_zonation``), and
-closing with the Methods and Sources sheets every package ends with. Beside the
-sheets lie the package's standard outputs (``products.package_outputs``): every sample of each
+closing with its Table 1 (``products.table1``) and the Methods and Sources sheets every package
+ends with. Beside the sheets lie the package's standard outputs (``products.package_outputs``): every sample of each
 population with its values in a GeoPackage, the tables behind the sheets, a QGIS project drawing
 each element on its sheet's colours, the sources list and the index. A population is one instrument calibration or one laboratory programme on one
 medium, so each keeps its own colour stretch and fence and none is pooled with another. Nothing
@@ -36,6 +36,7 @@ from mining_pipeline.products import (
     map_sheets,
     package_outputs,
     sheet_package,
+    table1,
 )
 
 __all__ = [
@@ -94,6 +95,14 @@ class Population:
     accuracy: pd.DataFrame = field(default_factory=pd.DataFrame)
     #: The id of the ``pxrf.process`` run ``accuracy`` was measured against.
     compared_with: str | None = None
+    #: What the run recorded of the population beside its tables, for the package's Table 1:
+    #: the assay run's population facts (``Assay_Summary.json``), or the pXRF run's provenance
+    #: of it (``pXRF_Provenance.json``) with its source files, control insertions and how its
+    #: readings were located. Empty where the run wrote none.
+    record: dict[str, Any] = field(default_factory=dict)
+    #: Each batch's status for every element and method (``Assay_QC_Batches.csv``); empty for
+    #: a pXRF population.
+    batches: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     @property
     def samples(self) -> pd.DataFrame:
@@ -137,6 +146,7 @@ def read_pxrf_run(folder: Path) -> list[Population]:
     thresholds = _csv(folder / "pXRF_thresholds.csv")
     crm, blanks = _csv(folder / "pXRF_crm.csv"), _csv(folder / "pXRF_blanks.csv")
     duplicates = _csv(folder / "pXRF_duplicates.csv")
+    records = _pxrf_records(folder)
     populations = []
     for population, group in samples.groupby("population", sort=False):
         instruments = sorted(
@@ -171,9 +181,45 @@ def read_pxrf_run(folder: Path) -> list[Population]:
                 duplicates=_pairs(duplicates[duplicates.population == population])
                 if len(duplicates)
                 else _pairs(pd.DataFrame()),
+                record=records.get(str(population), {}),
             )
         )
     return populations
+
+
+def _pxrf_records(folder: Path) -> dict[str, dict[str, Any]]:
+    """Each population's provenance as the pXRF run wrote it, with its source files, its control
+    insertions and its located readings counted by the coordinates they carried."""
+
+    path = folder / "pXRF_Provenance.json"
+    if not path.is_file():
+        return {}
+    provenance = json.loads(path.read_text(encoding="utf-8"))
+    readings = pd.DataFrame(columns=["population", "coordinate_source"])
+    if (folder / "pXRF_readings.csv").is_file():
+        readings = pd.read_csv(
+            folder / "pXRF_readings.csv", usecols=list(readings.columns), dtype=str
+        )
+    insertion = _csv(folder / "pXRF_insertion.csv")
+    records = {}
+    for population, record in (provenance.get("populations") or {}).items():
+        own = readings.coordinate_source[readings.population == population]
+        located = own[own.notna() & (own != "none")]
+        records[population] = {
+            **record,
+            "sources": [
+                {"file": Path(str(item["path"])).name, "readings": item.get("readings")}
+                for item in provenance.get("sources") or []
+                if item.get("population") == population
+            ],
+            "coordinates": {str(k): int(v) for k, v in located.value_counts().items()},
+            "insertion": insertion[insertion.population.astype(str) == population].to_dict(
+                "records"
+            )
+            if len(insertion)
+            else [],
+        }
+    return records
 
 
 def read_assay_run(folder: Path) -> list[Population]:
@@ -187,6 +233,7 @@ def read_assay_run(folder: Path) -> list[Population]:
     controls = _csv(folder / "Assay_QC_Controls.csv")
     duplicates = _csv(folder / "Assay_QC_Duplicates.csv")
     accuracy = _csv(folder / "Assay_pXRF_Accuracy.csv")
+    batches = _csv(folder / "Assay_QC_Batches.csv")
     populations = []
     for population, facts in summary.get("populations", {}).items():
         rows = observations[observations.population == population]
@@ -226,6 +273,10 @@ def read_assay_run(folder: Path) -> list[Population]:
                 if len(accuracy)
                 else pd.DataFrame(),
                 compared_with=None if compared_with is None else str(compared_with),
+                record=facts,
+                batches=batches[batches.population == population].reset_index(drop=True)
+                if len(batches)
+                else pd.DataFrame(),
             )
         )
     return populations
@@ -384,6 +435,11 @@ def write_package(
         )  # fmt: skip
         sheets += geochemistry_zonation.zonation_sheets(zonation, furniture, project=spec.project)
         statements = statements + geochemistry_zonation.methods(zonation)
+    rows = table1.geochemistry(
+        context.populations, epsg=spec.epsg, elements=spec.elements, stem=package_stem,
+        files=lineage_files, geology=context.geology, zonation=zonation,
+    )  # fmt: skip
+    sheets += table1.sheets(spec.project, rows)
     sheets += package_outputs.provenance_sheets(
         spec.project, statements=statements, runs=lineage_runs, files=lineage_files,
         epsg=spec.epsg, terrain=terrain, sources_name=f"{package_stem}_Sources.csv",
@@ -432,17 +488,18 @@ def write_package(
     )
     layers, views = _layers(context, boundary)
     layers += package_outputs.geology_layers(context.geology)
+    tables = [*_tables(context), table1.table(rows)]
     if zonation is None:
         package_outputs.write_outputs(
             folder, package_stem, title=f"{spec.project}: surface geochemistry", epsg=spec.epsg,
-            layers=layers, views=views, tables=_tables(context), files=lineage_files,
+            layers=layers, views=views, tables=tables, files=lineage_files,
         )  # fmt: skip
     else:
         zonation_layers, zonation_views = geochemistry_zonation.zonation_layers(zonation, spec.epsg)
         package_outputs.write_outputs(
             folder, package_stem, title=f"{spec.project}: surface geochemistry", epsg=spec.epsg,
             layers=[*layers, *zonation_layers], views=[*views, *zonation_views],
-            tables=[*_tables(context), *geochemistry_zonation.zonation_tables(zonation)],
+            tables=[*tables, *geochemistry_zonation.zonation_tables(zonation)],
             files=lineage_files,
             rasters=geochemistry_zonation.zonation_rasters(zonation, folder),
             groups=[*dict.fromkeys(p.name for p in context.populations),

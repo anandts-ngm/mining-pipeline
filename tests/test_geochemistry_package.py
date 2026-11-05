@@ -126,6 +126,60 @@ def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
     assert set(area.values.element) == {"Cu"} and area.method.startswith("pXRF")
 
 
+def _table1(package: Path) -> pd.DataFrame:
+    return pd.read_csv(package / "tables" / "Table1.csv", dtype=str).fillna("")
+
+
+def _held(table: pd.DataFrame, criterion: str) -> str:
+    return " ".join(table[table.criterion == criterion].statement)
+
+
+def test_the_package_gathers_what_its_runs_record_under_each_criterion_of_table_1(tmp_path):
+    from mining_pipeline.engine.workflows.geochemistry_package import execute
+    from mining_pipeline.products import table1
+
+    spec = _runs(tmp_path)
+    execute(
+        spec, tmp_path / "out", pxrf_run=tmp_path / "pxrf_run", assay_run=tmp_path / "assay_run"
+    )
+    package = tmp_path / "out" / "package"
+    table = _table1(package)
+    assert list(dict.fromkeys(table.criterion)) == [name for _, name in table1.CRITERIA]
+    assert _roles(package)["tables/Table1.csv"] == "table"
+    # The sheets stand before the Methods and Sources sheets.
+    facts = json.loads((package / "Test_Geochemistry_Package_Facts.json").read_text("utf-8"))
+    sheets = [page["sheet"] for page in facts["pages"]]
+    first = sheets.index("Table1")
+    assert set(sheets[first:-2]) <= {"Table1", "Table1_2", "Table1_3"}
+    assert sheets[-2:] == ["Methods", "Sources"]
+    # Each population's own records: its samples and register, its controls by material with
+    # their verdicts, each batch's status, the laboratory's methods and the pXRF's insertions.
+    sampling = _held(table, table1.SAMPLING)
+    assert "60 routine samples located" in sampling and "register.xlsx" in sampling
+    assert "2 samples" in sampling and "vanta.xlsx" in sampling
+    quality = _held(table, table1.QUALITY)
+    assert "reference material 999x (2 insertions): 8 results, 6 pass" in quality
+    assert "blank 9z" in quality and "reference material 502d" in quality and "21f" in quality
+    assert "UB000001: 3 passed, 1 not judged" in quality and "Mo by IC40M" in quality
+    assert "laboratory replicates" in _held(table, table1.SUBSAMPLING)
+    # The samples lie on a 50 m grid; the register places them in the package's coordinates.
+    assert "nearest other one is 50 m" in _held(table, table1.SPACING)
+    location = _held(table, table1.LOCATION)
+    assert "EPSG:32649" in location and "5 as easting and northing" in location
+    assert "Mo 3.69 (IC40M)" in _held(table, table1.AGGREGATION)
+    assert "X1-SS, Z9-SS" in _held(table, table1.VERIFICATION)
+    assert "Soil 60" in _held(table, table1.BALANCED)
+    sources = table[table.criterion == table1.QUALITY].source
+    assert any(source.endswith("Assay_QC_Batches.csv") for source in sources)
+    for criterion in (table1.DRILLING, table1.SECURITY, table1.TENURE, table1.FURTHER):
+        assert _held(table, criterion) == table1.NOT_HELD
+
+
+def _roles(package: Path) -> dict[str, str]:
+    index = json.loads((package / "Test_Geochemistry_Package_Index.json").read_text("utf-8"))
+    return {item["file"]: item["role"] for item in index["outputs"]}
+
+
 def test_a_run_of_another_operation_is_refused(tmp_path):
     from mining_pipeline.products.geochemistry_package import read_assay_run
 
@@ -523,8 +577,11 @@ def test_without_a_zonation_run_the_package_draws_no_zonation(tmp_path):
     assert not any(page["sheet"].startswith("Zonation") for page in facts["pages"])
     assert not (package / "rasters").exists()
     assert sorted(path.stem for path in (package / "tables").glob("*.csv")) == [
-        "controls", "duplicates", "fences", "populations", "pxrf_vs_laboratory"
+        "Table1", "controls", "duplicates", "fences", "populations", "pxrf_vs_laboratory"
     ]  # fmt: skip
+    assert (
+        _held(_table1(package), "Other substantive exploration data") == "Not held in this package."
+    )
     assert {layer["group"] for layer in _index(package)["qgis_project"]["layers"]} <= {
         "Area", "Outlines"
     }  # fmt: skip
@@ -647,6 +704,12 @@ def test_the_section_draws_the_holes_in_plan_and_down_the_holes(tmp_path):
     )
     by_hole = pd.read_csv(package / "tables" / "zonation_affinity_by_hole.csv")
     assert by_hole["as_read_Cu-Mo"].tolist() == [1, 1, 0]
+    # Table 1 gives the zonation's surfaces, the holes it draws with their collars and the logged
+    # classes its affinity screen read.
+    table = _table1(package)
+    assert "Cu/Zn" in _held(table, "Other substantive exploration data")
+    assert "H1 (600,300 E, 5,400,300 N)" in _held(table, "Drill hole information")
+    assert "3 granodiorite" in _held(table, "Logging")
 
 
 def test_the_zonation_layers_travel_to_the_licence_project(tmp_path):
