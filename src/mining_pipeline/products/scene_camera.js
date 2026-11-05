@@ -28,10 +28,25 @@ const SceneCamera = (() => {
             // the inspected location centred instead of swinging about the licence origin.
             target=target.map((value,i)=>value-m[i*4]*x-m[i*4+1]*y);
         }
-        function zoom(delta, mode=0, height=1) {
+        // ``anchor`` is the point under the cursor. Scaling the camera and its pivot about it
+        // keeps that point on the same pixel, so the wheel closes in on what it points at and
+        // the pivot follows, instead of every zoom converging on wherever the pivot happens to be.
+        function zoom(delta, mode=0, height=1, anchor=null) {
             const pixels = delta*(mode===1?16:mode===2?height:1);
             if (!Number.isFinite(pixels)) return;
-            distance = Math.max(span*1e-4,Math.min(span*1e4,distance*Math.exp(Math.max(-20,Math.min(20,pixels*0.001)))));
+            const next = Math.max(span*1e-5,Math.min(span*1e4,distance*Math.exp(Math.max(-20,Math.min(20,pixels*0.001)))));
+            if (Array.isArray(anchor) && anchor.length === 3 && anchor.every(Number.isFinite)) {
+                const scale = next/distance;
+                target = target.map((value,i)=>anchor[i]+(value-anchor[i])*scale);
+            }
+            distance = next;
+        }
+        // The point on the plane through the pivot, square to the view, under normalised device
+        // coordinates (-1..1, y up) of a viewport ``aspect`` wide per unit of height.
+        function pointAt(ndcX, ndcY, aspect) {
+            if (![ndcX, ndcY, aspect].every(Number.isFinite) || aspect <= 0) return null;
+            const m=view(), half=Math.tan(FOV/2)*distance, x=ndcX*aspect*half, y=ndcY*half;
+            return target.map((value,i)=>value+m[i*4]*x+m[i*4+1]*y);
         }
         // A preset turns the camera about the point it looks at: yaw 0 looks north, pi/2 east;
         // pitch 0 looks straight down, pi/2 level.
@@ -45,11 +60,29 @@ const SceneCamera = (() => {
             target=point.slice();distance=extent*1.6;
         }
         reset();
-        return {view, rotate, pan, zoom, reset, orient, frame, get distance() { return distance; },
+        return {view, rotate, pan, zoom, pointAt, reset, orient, frame, get distance() { return distance; },
             get yaw() { return yaw; }, get pitch() { return pitch; }, get target() { return target.slice(); }, fov: FOV};
     }
-    function install(camera, canvas, labels, draw) {
-        let drag = null;
+    // ``anchorAt(clientX, clientY)`` gives the drawn point under a pixel in displayed metres, or
+    // null over empty space, where the wheel zooms about the pivot plane under the cursor.
+    function install(camera, canvas, labels, draw, anchorAt=null) {
+        let drag = null, wheel = null;
+        function anchorUnder(x, y) {
+            const drawn = anchorAt ? anchorAt(x, y) : null;
+            if (Array.isArray(drawn) && drawn.every(Number.isFinite)) return drawn;
+            const rect = typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : null;
+            if (!rect || !(rect.width > 0) || !(rect.height > 0)) return null;
+            return camera.pointAt((x-rect.left)/rect.width*2-1, 1-(y-rect.top)/rect.height*2, rect.width/rect.height);
+        }
+        // One turn of the wheel is many events. Zooming about a point keeps it under the
+        // cursor, so the point found by the gesture's first event serves the rest of it.
+        function zoomAt(event) {
+            const fresh = !wheel || event.timeStamp-wheel.time > 300
+                || Math.hypot(event.clientX-wheel.x, event.clientY-wheel.y) > 4;
+            if (fresh) wheel = {x:event.clientX, y:event.clientY, anchor:anchorUnder(event.clientX, event.clientY)};
+            wheel.time = event.timeStamp;
+            camera.zoom(event.deltaY,event.deltaMode,canvas.clientHeight,wheel.anchor);
+        }
         function stop(event) {
             if (event?.pointerId !== undefined && drag && event.pointerId !== drag.id) return;
             const id = drag?.id;
@@ -67,7 +100,7 @@ const SceneCamera = (() => {
             element.addEventListener('pointerdown',start);
             element.addEventListener('contextmenu',event=>event.preventDefault());
             element.addEventListener('wheel',event=>{
-                event.preventDefault();camera.zoom(event.deltaY,event.deltaMode,canvas.clientHeight);draw();
+                event.preventDefault();zoomAt(event);draw();
             },{passive:false});
         }
         window.addEventListener('pointermove',event=>{

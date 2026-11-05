@@ -539,7 +539,9 @@ function drawLabels(){const host=document.getElementById('labels');const out=[];
  // An outline that carries a label (an IP line) is named on the ground at its midpoint.
  (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;(overlayRings[oi]||[]).forEach((r,ri)=>{if(!r.label)return;const m=r.pts[Math.floor(r.pts.length/2)];put('line',say(r.label),at(m[0],m[1],GZ(m[0],m[1])+LIFT),r.title,`overlay:${oi}:${ri}`);});});
  host.innerHTML=out.join('');}
-SceneCamera.install(camera,canvas,document.getElementById('labels'),draw);
+// The wheel zooms about the drawn point under the cursor; the picker gives true metres, the
+// camera works in displayed ones, so its height takes the vertical exaggeration.
+SceneCamera.install(camera,canvas,document.getElementById('labels'),draw,(x,y)=>{if(!currentMvp||contextLost)return null;const p=depthPicker.pick(pickView(),x,y);return p&&[p[0],p[1],p[2]*vexag];});
 // Which proposed hole tests which part, so a surface and a row can say so.
 const targets=holes.filter(o=>o.kind==='proposed'&&o.h.body);
 const targetsByBody={};const targetsByPart={};

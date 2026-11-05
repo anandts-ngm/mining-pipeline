@@ -86,13 +86,71 @@ camera.reset();camera.zoom(3,1,800);const lineDistance=camera.distance;
 camera.reset();camera.zoom(48,0,800);close([camera.distance],[lineDistance]);
 camera.reset();camera.zoom(1,2,800);const pageDistance=camera.distance;
 camera.reset();camera.zoom(800,0,800);close([camera.distance],[pageDistance]);
-camera.reset();camera.zoom(-18000);close([camera.distance],[100*1e-4]);
+camera.reset();camera.zoom(-18000);close([camera.distance],[100*1e-5]);
 camera.reset();camera.zoom(18000);close([camera.distance],[100*1e4]);
 assert.ok(camera.view().every(Number.isFinite));
 camera.reset();close(camera.view(),initial);
 """
     run_node(
         node, tmp_path, source.read_text(encoding="utf8") + checks, name="camera.cjs", timeout=20
+    )
+
+
+def test_zoom_closes_in_on_the_point_under_the_cursor_and_brings_the_pivot_with_it(tmp_path):
+    node = require_node("zoom closes in on the point under the cursor")
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_camera.js"
+    checks = r"""
+const assert=require('node:assert/strict');
+const close=(a,b,tolerance=1e-6)=>a.forEach((value,i)=>assert.ok(Math.abs(value-b[i])<tolerance,`${value} != ${b[i]}`));
+const camera=SceneCamera.create(100);camera.rotate(40,25);
+const transform=(m,p)=>[0,1,2].map(i=>m[i]*p[0]+m[4+i]*p[1]+m[8+i]*p[2]+m[12+i]);
+const ndc=(p,aspect=1)=>{const [x,y,z]=transform(camera.view(),p),f=1/Math.tan(camera.fov/2);return [x*f/aspect/-z,y*f/-z];};
+const anchor=[30,-20,5],before=ndc(anchor),startDistance=camera.distance;
+for(let i=0;i<100;i++){camera.zoom(-100,0,800,anchor);close(ndc(anchor),before);}
+// The camera has closed in to within centimetres of the anchor, and the pivot with it.
+assert.ok(camera.distance<startDistance*1e-4);
+assert.ok(Math.hypot(...camera.target.map((v,i)=>v-anchor[i]))<0.01);
+for(let i=0;i<100;i++)camera.zoom(100,0,800,anchor);
+close([camera.distance],[startDistance],1e-6*startDistance);close(ndc(anchor),before);
+// The pivot plane under the screen centre is the pivot; elsewhere it projects back to its pixel.
+camera.reset();camera.rotate(-70,40);
+close(camera.pointAt(0,0,1.5),camera.target,1e-9);
+close(ndc(camera.pointAt(0.5,-0.25,1.5),1.5),[0.5,-0.25],1e-9);
+assert.equal(camera.pointAt(NaN,0,1),null);
+// Without an anchor the zoom keeps the pivot, as before.
+const pivot=camera.target;camera.zoom(-300);assert.deepEqual(camera.target,pivot);
+"""
+    run_node(
+        node, tmp_path, source.read_text(encoding="utf8") + checks, name="zoom.cjs", timeout=20
+    )
+
+
+def test_a_wheel_gesture_finds_the_point_under_the_cursor_once(tmp_path):
+    node = require_node("a wheel gesture finds the point under the cursor once")
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_camera.js"
+    checks = r"""
+const assert=require('node:assert/strict');
+global.window=new EventTarget();
+const canvas=new EventTarget(),labels=new EventTarget();
+canvas.style={};labels.style={};canvas.clientHeight=800;canvas.hasPointerCapture=()=>false;
+canvas.getBoundingClientRect=()=>({left:0,top:0,width:1200,height:800});
+const camera=SceneCamera.create(100);let asked=0,drawn=[30,-20,5];
+SceneCamera.install(camera,canvas,labels,()=>{},(x,y)=>{asked++;return drawn;});
+const wheel=(x,y,time,deltaY=-100)=>{const e=new Event('wheel',{cancelable:true});
+ Object.assign(e,{deltaY,deltaMode:0,clientX:x,clientY:y});Object.defineProperty(e,'timeStamp',{value:time});
+ canvas.dispatchEvent(e);assert.ok(e.defaultPrevented);};
+wheel(300,200,1000);wheel(301,201,1050);wheel(300,200,1100);
+assert.equal(asked,1,'one gesture, one pick');
+wheel(300,200,1700);assert.equal(asked,2,'a pause starts a new gesture');
+wheel(500,200,1750);assert.equal(asked,3,'moving the cursor starts a new gesture');
+// Over empty space the wheel zooms about the pivot plane under the cursor.
+drawn=null;camera.reset();const pivot=camera.target;
+wheel(600,400,3000);assert.deepEqual(camera.target,pivot,'the centre pixel keeps the pivot');
+wheel(100,100,4000);assert.notDeepEqual(camera.target,pivot,'an off-centre pixel moves it');
+assert.ok(camera.view().every(Number.isFinite));
+"""
+    run_node(
+        node, tmp_path, source.read_text(encoding="utf8") + checks, name="wheel.cjs", timeout=20
     )
 
 
