@@ -18,11 +18,78 @@ from tests.repository_policy import (
 )
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+LOCAL_ONLY_PATHS = (
+    "AGENTS.md",
+    "agents.md",
+    "AgEnTs.Md",
+    "AGENTS.override.md",
+    "agents.override.md",
+    "CLAUDE.md",
+    "claude.md",
+    "CLAUDE.local.md",
+    "claude.local.md",
+    ".agents/instructions.md",
+    ".claude/settings.json",
+    ".codex/config.toml",
+    ".aws/config",
+    ".azure/profile.json",
+    ".ssh/config",
+    ".gnupg/trustdb.gpg",
+    "private/notes.md",
+    "secrets/settings.json",
+    "credentials/account.json",
+    "settings.local.json",
+    "oauth.json",
+    "oauth-client.json",
+    "client_secret.json",
+    "client_secret_client.json",
+    "report.pdf",
+)
 
 
 def test_reusable_policy_accepts_current_tracked_repository() -> None:
     violations = repository_policy_violations(REPOSITORY_ROOT)
     assert not violations, "repository policy violations:\n" + "\n".join(violations)
+
+
+def test_gitignore_keeps_private_files_local_and_project_files_trackable(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / ".gitignore").write_bytes((REPOSITORY_ROOT / ".gitignore").read_bytes())
+    ignored = {prefix + path for prefix in ("", "nested/") for path in LOCAL_ONLY_PATHS}
+    allowed = {
+        ".env.example",
+        "nested/.env.example",
+        "architecture.md",
+        "config/areas/nergui_undur.json",
+        "config/methodology/execution_policy.json",
+        "config/nergui_undur_register.csv",
+        "src/mining_pipeline/core/logins.py",
+    }
+    result = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.ignoreCase=false",
+            "-c",
+            "core.excludesFile=",
+            "check-ignore",
+            "--no-index",
+            "--stdin",
+            "-z",
+        ],
+        cwd=tmp_path,
+        input=("\0".join(sorted(ignored | allowed)) + "\0").encode("utf-8"),
+        capture_output=True,
+        check=True,
+    )
+    assert set(result.stdout.decode("utf-8").rstrip("\0").split("\0")) == ignored
+
+
+@pytest.mark.parametrize("prefix", ["", "nested/"])
+@pytest.mark.parametrize("path", LOCAL_ONLY_PATHS)
+def test_private_file_policy_covers_root_and_nested_paths(prefix: str, path: str) -> None:
+    candidate = PurePosixPath(prefix + path)
+    assert artifact_violations(REPOSITORY_ROOT, (candidate,)) == (str(candidate),)
 
 
 def test_yaml_is_reserved_for_github_actions_workflow_syntax() -> None:
@@ -416,6 +483,16 @@ def test_utf16_secret_crossing_raw_stream_boundary_is_detected(
         "qgis/forced.qgs",
         "response-store.jsonl",
         "job-store.duckdb",
+        "AGENTS.md",
+        "nested/agents.override.md",
+        "nested/CLAUDE.local.md",
+        ".claude/settings.json",
+        "nested/.aws/config",
+        "private/notes.md",
+        "nested/settings.local.json",
+        "oauth-client.json",
+        "nested/client_secret_client.json",
+        "reports/project.pdf",
     ],
 )
 def test_force_added_artifacts_are_found_end_to_end_in_temporary_git_repository(

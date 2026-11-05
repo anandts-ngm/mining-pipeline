@@ -97,6 +97,7 @@ artifacts/
 *.xlsm
 *.ods
 # Source documents and generated office artifacts stay outside Git.
+*.pdf
 *.docx
 *.doc
 *.docm
@@ -109,6 +110,21 @@ SHA-256_Checksum_Register.csv
 *.chain.json
 
 # ---- AI runtime, confidential evaluation, and local secrets ----
+# Local instructions stay private at every directory depth and in any casing.
+[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]
+[Aa][Gg][Ee][Nn][Tt][Ss].[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee].[Mm][Dd]
+[Cc][Ll][Aa][Uu][Dd][Ee].[Mm][Dd]
+[Cc][Ll][Aa][Uu][Dd][Ee].[Ll][Oo][Cc][Aa][Ll].[Mm][Dd]
+.agents/
+.claude/
+.codex/
+.aws/
+.azure/
+.ssh/
+.gnupg/
+private/
+secrets/
+credentials/
 .env
 .env.*
 !.env.example
@@ -136,6 +152,8 @@ id_ecdsa
 id_ed25519
 credentials*.json
 service-account*.json
+oauth*.json
+client_secret*.json
 secrets.*
 *.sqlite
 *.sqlite3
