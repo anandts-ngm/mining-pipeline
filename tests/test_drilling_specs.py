@@ -362,11 +362,11 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
         search = choice["designs"]["search"]
         assert min(search["inclinations_deg"]) >= SHALLOWEST_INCLINATION_DEG
         assert 1 <= search["initial_holes"] + search["reserve_holes"] <= 3
-    # The sealed runs of 5 November 2026: the r2 magnetic models, which record the owner's
-    # acceptance of the walking surveys, and the r2 sections, inverted with the ensemble a drill
-    # calculation reads.
+    # The sealed runs of 5 November 2026: the r3 magnetic models, whose walked blocks record the
+    # owner's acceptance of the walking surveys, and the r2 sections, inverted with the ensemble
+    # a drill calculation reads.
     for model in spec["geophysics"]["magnetics"]["models"]:
-        assert f"/nkh-mag-3d-{area}-20261105-r2/" in model["pattern"]
+        assert f"/nkh-mag-3d-{area}-20261105-r3/" in model["pattern"]
     sections = spec["geophysics"].get("ip", {}).get("section_models", [])
     numbers = [re.search(r"_Line_(\d+)_Model_v01", path) for path in sections]
     assert [int(found.group(1)) for found in numbers if found] == list(lines)

@@ -11,9 +11,9 @@
     "extent": {
       "footprints": [
         {
-          "vector": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-altan-jim-20261104/nudengiin_khar/altan_jim/work/runs/nkh-mag-3d-altan-jim-20261105-r2/phases/11/scientific/XV022904_Nudengiin_Khar_Phase11_Magnetic_Campaign_Data_v01.gpkg",
+          "vector": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-altan-jim-20261104/nudengiin_khar/altan_jim/work/runs/nkh-mag-3d-altan-jim-20261105-r3/phases/11/scientific/XV022904_Nudengiin_Khar_Phase11_Magnetic_Campaign_Data_v01.gpkg",
           "layer": "survey_coverage",
-          "basis": "The coverage of the walking survey of run nkh-mag-3d-altan-jim-20261105-r2 (161 ha), whose models the magnetics source reads. It covers the whole of Altan Jim (polygon 6) and the 2026 soil grid, channels and rock chips."
+          "basis": "The coverage of the walking survey of run nkh-mag-3d-altan-jim-20261105-r3 (161 ha), whose models the magnetics source reads. It covers the whole of Altan Jim (polygon 6) and the 2026 soil grid, channels and rock chips."
         }
       ],
       "buffer_m": 250.0,
@@ -187,13 +187,13 @@
     "magnetics": {
       "models": [
         {
-          "pattern": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-altan-jim-20261104/nudengiin_khar/altan_jim/work/runs/nkh-mag-3d-altan-jim-20261105-r2/phases/11/scientific/inversion/*/*_Scalar_Susceptibility_Model_v01.vtu",
+          "pattern": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-altan-jim-20261104/nudengiin_khar/altan_jim/work/runs/nkh-mag-3d-altan-jim-20261105-r3/phases/11/scientific/inversion/*/*_Scalar_Susceptibility_Model_v01.vtu",
           "quantity": "susceptibility_si",
           "kind": "scalar",
           "sensitivity_field": "sensitivity"
         },
         {
-          "pattern": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-altan-jim-20261104/nudengiin_khar/altan_jim/work/runs/nkh-mag-3d-altan-jim-20261105-r2/phases/11/scientific/inversion/*/*_MVI_Sparse_Spherical_Model_v01.vtu",
+          "pattern": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-altan-jim-20261104/nudengiin_khar/altan_jim/work/runs/nkh-mag-3d-altan-jim-20261105-r3/phases/11/scientific/inversion/*/*_MVI_Sparse_Spherical_Model_v01.vtu",
           "quantity": "magnetization_amplitude_si",
           "kind": "mvi",
           "sensitivity_field": "sensitivity"
@@ -206,7 +206,7 @@
         "body_size_m": 50.0,
         "basis": "Where the model cannot see the ground (below its DOI or sensitivity floor, within the 400 m limit), the block's readings can still say what it is not. A cube 50 m on a side, the size of target the designs seek, at the option's threshold, magnetised along the inducing field for scalar members and in any direction for MVI members (remanence), counts against the target where its total-field signature would stand clear of the background fitted to the readings and is not there (core/interpretation/body_detection.py). Ground the readings could not see stays uncommitted, and the test never commits target mass."
       },
-      "basis": "The models-only run nkh-mag-3d-altan-jim-20261105-r2: one walking block (GROUND_B01, GEM GSM-19W) over the area widened by 300 m inside the licence, on a mesh with 25 m core cells to 400 m. The walking campaign stays provisional (PROVISIONAL_NON_SCORING); the run records the owner's acceptance of 5 November 2026 for decision use (magnetic_survey.provisional_decision_use of config/areas/nudengiin_khar.json), so its models are judged on their fit and DOI alone. In the run the scalar model fits at NRMSE 0.87 and the MVI model at 1.00 over 934 selected readings, with 8 accepted scalar and 9 MVI members. Under the coverage the data constrain 72 % of the cells at 0-50 m, 38 % at 50-100 m, 1 % at 100-150 m and none deeper. Within them susceptibility has a median of 0.0042 SI and a P90 of 0.031 SI: the gabbro-diorite is magnetic. Members are judged by the sensitivity DOI (threshold 0.2) and cells below the 25th percentile of the sensitivity are left unsupported; scalar and MVI members are one magnetics source."
+      "basis": "The models-only run nkh-mag-3d-altan-jim-20261105-r3: one walking block (GROUND_B01, GEM GSM-19W) over the area widened by 300 m inside the licence, on a mesh with 25 m core cells to 400 m. The walking campaign stays provisional (PROVISIONAL_NON_SCORING); the run records the owner's acceptance of 5 November 2026 for decision use (magnetic_survey.provisional_decision_use of config/areas/nudengiin_khar.json), so its models are judged on their fit and DOI alone. In the run the scalar model fits at NRMSE 0.87 and the MVI model at 1.00 over 934 selected readings, with 8 accepted scalar and 9 MVI members. Under the coverage the data constrain 72 % of the cells at 0-50 m, 38 % at 50-100 m, 1 % at 100-150 m and none deeper. Within them susceptibility has a median of 0.0042 SI and a P90 of 0.031 SI: the gabbro-diorite is magnetic. Members are judged by the sensitivity DOI (threshold 0.2) and cells below the 25th percentile of the sensitivity are left unsupported; scalar and MVI members are one magnetics source."
     }
   },
   "surface": {

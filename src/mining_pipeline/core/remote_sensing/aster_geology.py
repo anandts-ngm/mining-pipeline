@@ -85,6 +85,32 @@ def domain_polygons(classes, profile, aoi, legend, prefix):
     return gpd.GeoDataFrame(pd.DataFrame(records), geometry="geometry", crs=profile["crs"])  # ty: ignore[no-matching-overload]
 
 
+#: The column of a supplied geological trace that says what it is (``FAULT``, ``ORE_VEIN`` for a
+#: quartz vein or stockwork), which the drill package's structure sheet reads.
+TRACE_CLASS_COLUMN = "STD_CLASS"
+
+
+def _classified_traces(frame, item: dict[str, Any], path: Path):
+    """A supplied trace layer with its ``STD_CLASS``: the layer's own column, or the class the
+    specification declares for the whole layer (``std_class``) where the map's legend names its
+    traces in its own words. A layer with neither, or with both, is refused."""
+
+    declared = item.get("std_class")
+    named = f"{path.name} layer {item.get('layer')!r}"
+    if TRACE_CLASS_COLUMN in frame.columns:
+        if declared is not None:
+            raise ValueError(
+                f"{named} carries its own {TRACE_CLASS_COLUMN}, so it declares no std_class"
+            )
+        return frame
+    if not isinstance(declared, str) or not declared.strip():
+        raise ValueError(
+            f"{named} carries no {TRACE_CLASS_COLUMN}; declare the std_class of its traces "
+            "(FAULT, or ORE_VEIN for a quartz vein or stockwork)"
+        )
+    return frame.assign(**{TRACE_CLASS_COLUMN: declared.strip()})
+
+
 def spectral_structures(arrays, profile, valid, *, minimum_length_m=300.0):
     """Trace multi-band tonal edges; band agreement does not establish a geological fault."""
     from skimage.feature import canny
@@ -364,6 +390,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         frame = to_target_crs(gpd.read_file(path, layer=item.get("layer")), epsg)
         if frame.empty:
             raise ValueError(f"configured geological trace layer is empty: {path}")
+        frame = _classified_traces(frame, item, path)
         frame.geometry = frame.geometry.map(force_2d)
         frame = frame[frame.intersects(aoi)].copy()
         frame.geometry = frame.geometry.intersection(aoi)

@@ -345,12 +345,16 @@ def test_a_base_record_date_without_its_basis_fails_when_the_configuration_loads
 @pytest.mark.parametrize(
     "acceptance,reason",
     [
-        ({"accepted_on": "2026-11-05"}, r"provisional_decision_use\.basis\s+Field required"),
-        ({"basis": "owner decision"}, r"provisional_decision_use\.accepted_on\s+Field required"),
+        ({"accepted_on": "2026-11-05"}, "needs the basis"),
+        ({"basis": "owner decision"}, "needs accepted_on as YYYY-MM-DD, not None"),
         ({"accepted_on": "5 November 2026", "basis": "owner decision"}, "YYYY-MM-DD"),
         ({"accepted_on": "2026-11-05", "basis": "  "}, "needs the basis"),
+        (
+            {"accepted_on": "2026-11-05", "basis": "owner decision", "scope": "walking"},
+            "unknown fields: scope",
+        ),
     ],
-    ids=["no-basis", "no-day", "day-not-iso", "blank-basis"],
+    ids=["no-basis", "no-day", "day-not-iso", "blank-basis", "unknown-field"],
 )
 def test_an_acceptance_of_provisional_campaigns_needs_its_day_and_basis(
     configured_commands, acceptance, reason
@@ -363,3 +367,17 @@ def test_an_acceptance_of_provisional_campaigns_needs_its_day_and_basis(
     config.write_text(json.dumps(document), encoding="utf8")
     with pytest.raises(ValidationError, match=reason):
         load_config(config)
+
+
+def test_an_acceptance_is_declared_as_its_checker_returns_it(configured_commands):
+    """The configuration keeps the values the campaign settings and records apply."""
+
+    config, _output = configured_commands
+    document = json.loads(config.read_text(encoding="utf8"))
+    document["magnetic_survey"] = {
+        "provisional_decision_use": {"accepted_on": "2026-11-05", "basis": "  owner decision \n"}
+    }
+    config.write_text(json.dumps(document), encoding="utf8")
+    acceptance = load_config(config).magnetic_survey.provisional_decision_use
+    assert acceptance is not None
+    assert acceptance.model_dump() == {"accepted_on": "2026-11-05", "basis": "owner decision"}

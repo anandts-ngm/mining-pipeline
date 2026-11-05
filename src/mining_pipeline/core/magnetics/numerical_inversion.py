@@ -158,10 +158,7 @@ def run_inversions(
             f"(minimum {settings.inversion_min_lines_per_scope})"
         )
     outputs: list[Path] = []
-    context = dict(context or {})
-    if settings.provisional_decision_use is not None:
-        # Recorded beside the campaign's status, from which the models' decision use is read.
-        context["provisional_decision_use"] = dict(settings.provisional_decision_use)
+    campaign_context = dict(context or {})
     metrics: dict[str, float | int | str] = {
         "inversion_mode": mode,
         "inversion_scopes": len(scopes),
@@ -175,6 +172,16 @@ def run_inversions(
     for scope, frame, depth, regional, scope_geometry in scopes:
         scope_dir = output_dir / scope
         scope_dir.mkdir(parents=True, exist_ok=True)
+        walked_scope = scope.startswith(GROUND_SCOPE_PREFIX)
+        scope_context = campaign_context
+        if walked_scope and settings.provisional_decision_use is not None:
+            # The licence accepts its walking surveys, so only a walked block's record carries
+            # the acceptance beside the campaign's status; a flown block of the same campaign is
+            # judged on the campaign's status alone.
+            scope_context = {
+                **campaign_context,
+                "provisional_decision_use": dict(settings.provisional_decision_use),
+            }
         prepared = _prepare(frame, settings)
         metrics[f"{scope}_observations"] = len(prepared["observed"])
         metrics[f"{scope}_production_lines"] = int(frame["line_id"].nunique())
@@ -416,7 +423,7 @@ def run_inversions(
             depth,
             settings,
             dem_path,
-            context,
+            scope_context,
             mvi_products=mvi_products,
             inducing_field=inducing_field,
             doi_index={
@@ -434,7 +441,6 @@ def run_inversions(
             },
         )
         outputs.extend(qgis_outputs)
-        walked_scope = scope.startswith(GROUND_SCOPE_PREFIX)
         metadata = scope_dir / f"{scope}_Inversion_Metadata_v01.json"
         metadata.write_text(
             json.dumps(
@@ -538,7 +544,7 @@ def run_inversions(
                         "sensitivity": "Jacobian column norm with each reading divided by its uncertainty; not a resolution estimate",
                         "vector_sensitivity": "the same, combined over the three Cartesian components",
                     },
-                    "uncertainty": context.get(
+                    "uncertainty": scope_context.get(
                         "inversion_uncertainty_basis",
                         "propagated sensor, base, leveling and position uncertainty",
                     ),
@@ -585,7 +591,7 @@ def run_inversions(
                     "interpretation_status": (
                         (
                             "PROVISIONAL"
-                            if context.get("campaign_status") != "PRODUCTION"
+                            if scope_context.get("campaign_status") != "PRODUCTION"
                             else "PRODUCTION_CORRECTED"
                         )
                         + (
@@ -594,7 +600,7 @@ def run_inversions(
                             else "_WITHOUT_PETROPHYSICAL_CONSTRAINTS"
                         )
                     ),
-                    **context,
+                    **scope_context,
                 },
                 indent=2,
             )

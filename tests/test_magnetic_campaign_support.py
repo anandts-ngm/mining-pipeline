@@ -200,6 +200,61 @@ def test_body_rendering_takes_the_acceptance_from_the_current_campaign(tmp_path,
     assert all(not support.eligible for support in withdrawn.values())
 
 
+def test_only_a_walked_block_s_record_carries_the_acceptance(tmp_path, monkeypatch):
+    """The licence accepts its walking surveys. A flown block inverted in the same campaign,
+    provisional for reasons of its own, is judged on the campaign's status alone."""
+
+    from discretize import TensorMesh
+
+    from mining_pipeline.core.magnetics import numerical_inversion as driver
+    from tests.test_magnetic_field_basis import _frame
+
+    frame = _frame()
+    walked = f"{driver.GROUND_SCOPE_PREFIX}B01"
+    monkeypatch.setattr(
+        driver,
+        "_regional_inversion_scopes",
+        lambda *_a: ([("regional", frame, 100, True, None), (walked, frame, 100, False, None)], ()),
+    )
+    mesh = TensorMesh([[40.0], [40.0], [40.0]], x0=(685_504, 5_452_360.7, -60))
+    monkeypatch.setattr(driver, "_mesh", lambda *_a: (mesh, np.ones(1, dtype=bool)))
+    monkeypatch.setattr(driver.constraint_models, "build_for_scope", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        driver, "estimate_scalar_doi", lambda *_a, **_kw: ({}, {"status": "DISABLED"})
+    )
+    monkeypatch.setattr(
+        driver,
+        "_scalar_inversion",
+        lambda _m, _a, prepared, **_kw: (np.array([0.03]), prepared["observed"].copy(), np.ones(1)),
+    )
+    rendered = {}
+
+    def render(*args, **_kw):
+        rendered[args[9]] = args[13]
+        return ()
+
+    outputs, _metrics = driver.run_inversions(
+        frame,
+        None,
+        tmp_path,
+        CampaignSettings(target_epsg=32649, provisional_decision_use=ACCEPTANCE),
+        mode="scalar",
+        render_products=render,
+        context={"campaign_status": "PROVISIONAL_NON_SCORING"},
+    )
+    records = {
+        path.name.removesuffix("_Inversion_Metadata_v01.json"): json.loads(path.read_text())
+        for path in outputs
+        if path.name.endswith("_Inversion_Metadata_v01.json")
+    }
+    assert set(records) == {"regional", walked}
+    assert records[walked]["provisional_decision_use"] == ACCEPTANCE
+    assert "provisional_decision_use" not in records["regional"]
+    assert records["regional"]["campaign_status"] == "PROVISIONAL_NON_SCORING"
+    assert rendered[walked].get("provisional_decision_use") == ACCEPTANCE
+    assert "provisional_decision_use" not in rendered["regional"]
+
+
 def test_real_body_exports_and_loaded_parts_keep_campaign_exclusion(tmp_path, monkeypatch):
     from shapely.geometry import box
 

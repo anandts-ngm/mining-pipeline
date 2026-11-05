@@ -303,6 +303,7 @@ def test_missing_inputs_stop_the_calculation_before_it_starts(tmp_path):
             }
         },
         "geology": {"map": {"path": str(tmp_path / "map.gpkg")}},
+        "targets": {"sources": {"downhole": {}}},
     }
     (tmp_path / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
     with pytest.raises(FileNotFoundError, match="absent.tif"):
@@ -323,6 +324,7 @@ def test_a_section_binds_the_readings_that_place_its_electrodes(tmp_path):
             }
         },
         "geology": {"map": {"path": str(tmp_path / "map.gpkg")}},
+        "targets": {"sources": {"downhole": {}}},
         "geophysics": {"ip": {"section_models": [str(tmp_path / "*_Model_v01.parquet")]}},
     }
     with pytest.raises(FileNotFoundError, match="L1_Data_v01.parquet"):
@@ -551,6 +553,71 @@ def test_an_undrilled_area_reads_no_hole_and_writes_its_tables_empty(tmp_path):
     written = json.loads((tmp_path / "run" / "01_holes" / "Holes_Summary.json").read_text())
     assert written["holes"] == 0
     assert hole_source_paths(spec, tmp_path) == []
+
+
+def test_an_undrilled_area_s_tables_have_the_columns_of_a_drilled_one():
+    from mining_pipeline.core.drilling.hole_evidence import (
+        HOLE_COLUMNS,
+        READING_COLUMNS,
+        censored_composites,
+        no_hole_evidence,
+    )
+
+    evidence = no_hole_evidence(())
+    assert list(evidence.holes.columns) == HOLE_COLUMNS
+    assert list(evidence.analyses.columns) == [*READING_COLUMNS, "composited"]
+    analyses = pd.DataFrame(
+        {
+            "hole_id": "A",
+            "element": "Cu",
+            "source": "historical analysis",
+            "from_m": [0.0, 2.0],
+            "to_m": [2.0, 4.0],
+            "value": [0.1, 0.3],
+            "reliability": 0.5,
+            "censored": False,
+            "detection_limit": np.nan,
+        }
+    )
+    drilled = censored_composites(analyses, length_m=2.0, minimum_coverage=0.5)
+    assert len(drilled) == 2
+    assert list(evidence.composites.columns) == list(drilled.columns)
+    nothing = censored_composites(analyses.iloc[:0], length_m=2.0, minimum_coverage=0.5)
+    assert nothing.empty and list(nothing.columns) == list(drilled.columns)
+
+
+@pytest.mark.parametrize(
+    "spec,refusal",
+    [
+        (
+            {"holes": {}, "targets": {"sources": {}}},
+            "declares holes but no targets.sources.downhole",
+        ),
+        (
+            {"targets": {"sources": {"downhole": {}}}, "grade_model": {}},
+            "declares no holes but targets.sources.downhole, grade_model",
+        ),
+        (
+            {"targets": {"sources": {}}, "holdout": {"blind_holes": ["DH-1"]}},
+            "declares no holes but holdout.blind_holes",
+        ),
+    ],
+    ids=["holes-without-downhole", "downhole-without-holes", "blind-holes-without-holes"],
+)
+def test_holes_and_the_evidence_read_from_them_are_declared_together(spec, refusal):
+    from mining_pipeline.engine.workflows.drill_targeting import check_drilled_evidence
+
+    with pytest.raises(ValueError, match=refusal):
+        check_drilled_evidence(spec)
+    check_drilled_evidence({"targets": {"sources": {}}, "holdout": {"blind_holes": []}})
+    check_drilled_evidence({"holes": {}, "targets": {"sources": {"downhole": {}}}})
+
+
+def test_a_footprint_cannot_take_ip_sections_an_area_does_not_declare():
+    from mining_pipeline.core.interpretation.analysis_extent import declared_footprint
+
+    with pytest.raises(ValueError, match="declares no geophysics.ip block"):
+        declared_footprint({"ip_sections": "declared"}, {"geophysics": {"magnetics": {}}})
 
 
 def test_with_no_hole_every_reliability_stands_as_declared_and_nothing_is_held_out(tmp_path):

@@ -833,6 +833,38 @@ def test_the_structure_sheet_compares_sources_and_keeps_the_euler_dykes_and_cont
     assert (M.pieces.corroborated_by != "").all()
 
 
+def test_a_run_that_designed_no_hole_is_refused_by_name(tmp_path):
+    from mining_pipeline.core.drilling.package_scene import load_scene
+
+    spec, run = _synthetic_run(tmp_path)
+    programmes = list(run.rglob("Drill_Programme.csv"))
+    assert programmes
+    for path in programmes:
+        path.unlink()
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    with pytest.raises(ValueError, match="designed no hole, so the package has nothing to draw"):
+        load_scene(spec, run, settings, tmp_path / "cache")
+
+
+def test_map_traces_without_their_class_are_refused_by_name(tmp_path):
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    from mining_pipeline.core.drilling.package_scene import load_scene
+
+    spec, run = _synthetic_run(tmp_path)
+    geology = tmp_path / "geology_run" / "ASTER_20040101"
+    geology.mkdir(parents=True)
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"legend_name_en": ["Fault"]},
+        geometry=[LineString([(600250, 5400000), (600250, 5400500)])],
+        crs=f"EPSG:{EPSG}",
+    ).to_file(geology / "Geological_Mapping.gpkg", layer="mapped_geological_trace")
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    with pytest.raises(ValueError, match="carries no STD_CLASS.*std_class declared"):
+        load_scene(spec, run, settings, tmp_path / "cache", geology_run=tmp_path / "geology_run")
+
+
 def test_a_trench_attitude_is_drawn_as_its_pole_on_a_lower_hemisphere_equal_area_net():
     from mining_pipeline.products.drill_package_structure import pole_positions
 

@@ -316,24 +316,25 @@ class IpSurveyConfig(BaseModel):
 
 
 class ProvisionalDecisionUse(BaseModel):
-    """The owner's acceptance of a licence's provisional magnetic campaigns for decision use.
+    """The owner's acceptance of a licence's provisional walking surveys for decision use.
 
     ``accepted_on`` is the day of the decision (``YYYY-MM-DD``) and ``basis`` what it rests on;
-    both are required. See ``core.magnetics.decision_acceptance``.
+    both are required. ``core.magnetics.decision_acceptance`` holds the rules, which the campaign
+    settings and the inversion records apply too, so the declared values are the ones it returns.
     """
 
     model_config = ConfigDict(extra="forbid")
     accepted_on: str
     basis: str
 
-    @model_validator(mode="after")
-    def _valid_acceptance(self):
+    @model_validator(mode="before")
+    @classmethod
+    def _checked(cls, value):
         from mining_pipeline.core.magnetics.decision_acceptance import (
             checked_provisional_decision_use,
         )
 
-        checked_provisional_decision_use(self.model_dump())
-        return self
+        return checked_provisional_decision_use(value)
 
 
 class MagneticSurveyConfig(BaseModel):
@@ -346,10 +347,11 @@ class MagneticSurveyConfig(BaseModel):
     fields, the position, time and line), for names the diurnal-correction comparison does not
     recognise. They describe the delivered files, not a processing choice.
 
-    ``provisional_decision_use`` is the owner's acceptance of the licence's provisional
-    (``PROVISIONAL_NON_SCORING``) campaigns for decision use. The campaigns keep their status;
-    their inversion records carry the acceptance, and their models are then judged on their fit
-    and depth of investigation alone.
+    ``provisional_decision_use`` is the owner's acceptance of the licence's walking surveys for
+    decision use while their campaigns are provisional (``PROVISIONAL_NON_SCORING``). The
+    campaigns keep their status; the records of their walked blocks carry the acceptance, and
+    those models are then judged on their fit and depth of investigation alone. A flown block's
+    record never carries it.
 
     Each field is a campaign setting of the same name. They belong to the licence, so they are
     declared once here (and reach a survey area through ``extends``) instead of in each

@@ -57,6 +57,7 @@ __all__ = [
     "censored_composites",
     "class_rules",
     "collar_sources",
+    "composite_columns",
     "core_pxrf_analyses",
     "core_pxrf_sources",
     "map_error",
@@ -614,8 +615,8 @@ def _historical_placement(
     }
 
 
-#: Columns of the tables of an area never drilled (:func:`no_hole_evidence`): those every
-#: reader of a drilled area's tables looks for.
+#: Columns of :attr:`HoleEvidence.holes`, one row per hole. A recent hole leaves the map
+#: position and its correction empty.
 HOLE_COLUMNS = [
     "hole_id",
     "role",
@@ -623,12 +624,20 @@ HOLE_COLUMNS = [
     "northing",
     "sd_easting_m",
     "sd_northing_m",
+    "map_easting",
+    "map_northing",
+    "field_controlled",
     "position_source",
+    "correction_control",
     "length_m",
     "position_basis",
 ]
+#: Columns of :attr:`HoleEvidence.classes`, one row per logged interval.
 CLASS_COLUMNS = ["hole_id", "from_m", "to_m", "class_index", "class_name", "source", "text"]
-ANALYSIS_COLUMNS = [
+#: Columns every analysis carries: a historical one (:func:`_historical_analyses`) from the
+#: start, a core pXRF reading (:func:`core_pxrf_analyses`, which adds its depth and conversion)
+#: once :func:`point_supported` has given it its core.
+READING_COLUMNS = [
     "hole_id",
     "sample_id",
     "from_m",
@@ -643,19 +652,17 @@ ANALYSIS_COLUMNS = [
     "source",
     "censored",
     "detection_limit",
-    "composited",
 ]
-COMPOSITE_COLUMNS = [
-    "hole_id",
-    "element",
-    "source",
-    "from_m",
-    "to_m",
-    "value",
-    "reliability",
-    "censored",
-    "censored_bound",
-]
+
+
+def _table(rows: list[dict[str, Any]], columns: Sequence[str]) -> pd.DataFrame:
+    """``rows`` as a table of exactly ``columns``, which it keeps when there is no row, so a
+    reader of an empty table finds the columns of a full one."""
+
+    undeclared = sorted({key for row in rows for key in row} - set(columns))
+    if undeclared:
+        raise ValueError(f"table rows carry undeclared columns {undeclared}")
+    return pd.DataFrame(rows, columns=list(columns))
 
 
 def no_hole_evidence(rules: Sequence[ClassRule]) -> HoleEvidence:
@@ -667,10 +674,10 @@ def no_hole_evidence(rules: Sequence[ClassRule]) -> HoleEvidence:
 
     return HoleEvidence(
         records=[],
-        holes=pd.DataFrame(columns=HOLE_COLUMNS),
-        classes=pd.DataFrame(columns=CLASS_COLUMNS),
-        analyses=pd.DataFrame(columns=ANALYSIS_COLUMNS),
-        composites=pd.DataFrame(columns=COMPOSITE_COLUMNS),
+        holes=_table([], HOLE_COLUMNS),
+        classes=_table([], CLASS_COLUMNS),
+        analyses=_table([], [*READING_COLUMNS, "composited"]),
+        composites=pd.DataFrame(columns=composite_columns()),
         rules=tuple(rules),
         summary={
             "holes": 0,
@@ -713,6 +720,7 @@ def read_hole_evidence(
     from mining_pipeline.core.drilling.register_readers import hole_number, sample_depth
 
     if spec is None:
+        notes.append(NO_DRILLING)
         return no_hole_evidence(rules)
     historical = spec["historical"]
     holes_table, lithology, samples = read_register(
@@ -867,7 +875,7 @@ def read_hole_evidence(
                 "position_basis": position.basis,
             }
         )
-    holes = pd.DataFrame(hole_rows)
+    holes = _table(hole_rows, HOLE_COLUMNS)
     included = {r["position"].hole_id for r in records}
 
     class_rows = []
@@ -903,7 +911,7 @@ def read_hole_evidence(
                     "text": words,
                 }
             )
-    classes = pd.DataFrame(class_rows)
+    classes = _table(class_rows, CLASS_COLUMNS)
 
     analysis = historical["analyses"]
     precedence = method_precedence(analysis)
@@ -916,10 +924,10 @@ def read_hole_evidence(
         sample_depth=sample_depth,
         scale=None if scale is None else ScaleSpec.model_validate(scale),
     )
-    readings = pd.DataFrame(
-        _historical_analyses(samples[samples.hole_id.isin(included)], analysis)
-        + core_pxrf_analyses(core, recents)
-    )
+    reading_rows = _historical_analyses(
+        samples[samples.hole_id.isin(included)], analysis
+    ) + core_pxrf_analyses(core, recents)
+    readings = pd.DataFrame(reading_rows) if reading_rows else _table([], READING_COLUMNS)
     lengths = {record["position"].hole_id: record["position"].length_m for record in records}
     reasons = beyond_recorded_depth(
         readings, lengths, point_column="depth_m" if "depth_m" in readings else None
@@ -1177,7 +1185,23 @@ def censored_composites(
             ]
         )
         rows.append(table.assign(**dict(zip(group[1:], keys[1:], strict=True))))
-    return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
+    if not rows:
+        return pd.DataFrame(columns=composite_columns(group, columns, converted=converted))
+    return pd.concat(rows, ignore_index=True)
+
+
+def composite_columns(
+    group: Sequence[str] = ("hole_id", "element", "source"),
+    columns: Sequence[str] = ("value", "reliability"),
+    *,
+    converted: bool = False,
+) -> list[str]:
+    """The columns of :func:`censored_composites`' table for the same ``group`` and
+    ``columns``, which an empty table keeps."""
+
+    extra = ["conversion_below", "conversion_above"] if converted else []
+    averaged = [name for column in columns for name in (column, f"{column}_coverage")]
+    return [group[0], "from_m", "to_m", *averaged, "censored", "censored_bound", *extra, *group[1:]]
 
 
 #: A converted reading is taken to lie within this many standard deviations of its

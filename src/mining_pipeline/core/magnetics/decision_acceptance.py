@@ -1,9 +1,12 @@
-"""A licence owner's acceptance of the licence's provisional magnetic campaigns for decision use.
+"""A licence owner's acceptance of the licence's provisional walking surveys for decision use.
 
 A campaign that has not passed every production check stays ``PROVISIONAL_NON_SCORING``, and its
-models are drawn for diagnosis only. An owner may accept such campaigns for decision use, once
-per licence, with the day of the decision and its basis. The campaign keeps its status; the
-acceptance is recorded beside it, and the models' decision basis quotes it.
+models are drawn for diagnosis only. A walking survey always stays so, because no walking
+campaign is ever production-corrected. An owner may accept the licence's walking surveys for
+decision use, once per licence, with the day of the decision and its basis. The campaign keeps
+its status; the acceptance is recorded beside it in the record of each walked block only, so a
+flown block, whose provisional status has other causes, is never covered, and the models'
+decision basis quotes it.
 
 The area configuration (``magnetic_survey.provisional_decision_use``), the campaign settings and
 the model support all check an acceptance here; it imports nothing from the project so the

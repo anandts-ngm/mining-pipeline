@@ -143,22 +143,49 @@ def _bounds(ctx: Context) -> tuple[float, float, float, float]:
 # --------------------------------------------------------------------------- stage 1: holes
 
 
+def check_drilled_evidence(spec: dict[str, Any]) -> None:
+    """Refuse a specification whose ``holes`` block and drilled evidence disagree.
+
+    A drilled area declares ``targets.sources.downhole``: without it the drilled intervals
+    would calibrate and test nothing, and the run would not say so. An area never drilled
+    declares no ``holes`` block, and then nothing that reads drilled intervals either: no
+    downhole source, no ``grade_model`` and no ``holdout.blind_holes``.
+    """
+
+    drilled = spec.get("holes") is not None
+    reads_holes = [
+        name
+        for name, declared in (
+            ("targets.sources.downhole", "downhole" in spec.get("targets", {}).get("sources", {})),
+            ("grade_model", "grade_model" in spec),
+            ("holdout.blind_holes", bool(spec.get("holdout", {}).get("blind_holes"))),
+        )
+        if declared
+    ]
+    if drilled and "targets.sources.downhole" not in reads_holes:
+        raise ValueError(
+            "the specification declares holes but no targets.sources.downhole, so its drilled "
+            "intervals would calibrate and test nothing"
+        )
+    if not drilled and reads_holes:
+        raise ValueError(
+            f"the specification declares no holes but {', '.join(reads_holes)}, which read "
+            "drilled intervals"
+        )
+
+
 def prepare_holes(ctx: Context) -> HoleEvidence:
     """Collar alignment, classified logs and composited analyses for every relevant hole.
 
-    An area never drilled declares no ``holes`` block: its tables are written empty, and the
-    run's notes say that every source's reliability stands as declared.
+    An area never drilled declares no ``holes`` block (:func:`check_drilled_evidence`): its
+    tables are written empty, and the run's notes say that every source's reliability stands
+    as declared.
     """
 
-    from mining_pipeline.core.drilling.hole_evidence import (
-        NO_DRILLING,
-        class_rules,
-        read_hole_evidence,
-    )
+    from mining_pipeline.core.drilling.hole_evidence import class_rules, read_hole_evidence
 
+    check_drilled_evidence(ctx.spec)
     out = ctx.stage("01_holes")
-    if "holes" not in ctx.spec:
-        ctx.notes.append(NO_DRILLING)
     holes = read_hole_evidence(
         ctx.spec.get("holes"),
         rules=class_rules(ctx.spec["geology"]["classes"]),
@@ -235,8 +262,7 @@ def load_geology(ctx: Context) -> dict[str, Any]:
 
 
 def geophysical_members(ctx: Context) -> dict[str, Any]:
-    """Every accepted geophysical member on the grid. An area no IP line crosses declares no
-    ``geophysics.ip`` block, and has no IP member."""
+    """Every accepted geophysical member on the grid."""
 
     from mining_pipeline.core.interpretation.geophysical_members import (
         ip_section_members,
@@ -247,10 +273,13 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
     spec = ctx.spec["geophysics"]
     members = {
         "ip": ip_section_members(
-            spec["ip"], ctx.grid, ctx.ground, resolve=ctx.path, notes=ctx.notes, active=ctx.active
-        )
-        if "ip" in spec
-        else {"members": [], "lines": [], "footprints": []},
+            spec.get("ip"),
+            ctx.grid,
+            ctx.ground,
+            resolve=ctx.path,
+            notes=ctx.notes,
+            active=ctx.active,
+        ),
         "magnetics": magnetic_members(
             spec["magnetics"], ctx.grid, ctx.ground, resolve=ctx.path, active=ctx.active
         ),
@@ -1190,13 +1219,18 @@ def extent_source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
-    """Every file the specification reads, so a sealed run binds and hashes its real inputs."""
+    """Every file the specification reads, so a sealed run binds and hashes its real inputs.
+
+    The invocation is bound through this, so a specification whose holes and drilled evidence
+    disagree (:func:`check_drilled_evidence`) is refused before a run exists.
+    """
 
     import glob
 
     def resolve(value) -> Path:
         return beside(value, base)
 
+    check_drilled_evidence(spec)
     found: list[Path] = [
         resolve(spec[key]) for key in ("terrain", "boundary", "equipment") if key in spec
     ]

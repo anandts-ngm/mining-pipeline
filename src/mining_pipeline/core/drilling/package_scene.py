@@ -697,6 +697,11 @@ def _read_structure(S: PackageScene, *, magnetics_run, terrain_run, geology_run,
     def take(path: Path, layer: str, source: str, kind: str | None = None) -> None:
         table = gpd.read_file(path, layer=layer).to_crs(S.epsg)
         if kind is not None:
+            if "STD_CLASS" not in table.columns:
+                raise ValueError(
+                    f"{path}: its {layer} carries no STD_CLASS; rerun the geological mapping "
+                    "with each supplied trace layer's std_class declared"
+                )
             table = table[table["STD_CLASS"].astype(str).eq(kind)]
         table = table[table.intersects(window)]
         if len(table):
@@ -1061,6 +1066,11 @@ def _build_designs(S: PackageScene) -> None:
         options = pareto = pd.DataFrame()
     else:
         programme = read("Drill_Programme.csv")
+        if programme.empty:
+            raise ValueError(
+                f"{S.run_id} designed no hole, so the package has nothing to draw; its "
+                f"{folder.name} stage says why (Designs_Summary.json, Search_Coverage.csv)"
+            )
         options = read("Design_Options.csv")
         logs = read("Predicted_Logs.csv")
         grade_intervals = pd.concat(

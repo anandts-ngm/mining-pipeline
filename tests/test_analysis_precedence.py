@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.drilling.hole_evidence import (
+    READING_COLUMNS,
     _historical_analyses,
     method_precedence,
     preferred_analyses,
@@ -101,3 +102,5 @@ def test_a_per_cent_spectral_silver_cannot_enter_as_a_fire_assay_in_grams_per_to
     rows = pd.DataFrame(_historical_analyses(samples, analysis))
     assert rows.hole_id.tolist() == ["DH-3694-26"]
     assert rows.value.tolist() == [65.6]
+    # An undrilled area's empty analyses table is given these same columns.
+    assert list(rows.columns) == READING_COLUMNS

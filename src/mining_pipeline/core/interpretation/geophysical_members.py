@@ -263,7 +263,7 @@ def _magnetic_block_test(
 
 
 def ip_section_members(
-    spec: dict[str, Any],
+    spec: dict[str, Any] | None,
     grid: VoxelGrid,
     ground: np.ndarray,
     *,
@@ -284,8 +284,9 @@ def ip_section_members(
     replaced by its rank within the line and member among the cells left: lines whose
     instruments state no chargeability unit, or whose levels differ, are then compared on where
     a cell stands in its own line, not on absolute numbers. ``spec`` is the specification's
-    ``geophysics.ip`` block; its ``member_doi`` (:data:`MEMBER_DOI_CHOICES`) says which depth of
-    investigation judges the members.
+    ``geophysics.ip`` block, ``None`` for an area no IP line crosses, which declares none and has
+    no member; its ``member_doi`` (:data:`MEMBER_DOI_CHOICES`) says which depth of investigation
+    judges the members.
 
     With a ``body_test`` block every member also bounds the cells beside its line it cannot see
     (within ``active``, where given): a cube ``body_test.body_size_m`` on a side under each
@@ -299,6 +300,8 @@ def ip_section_members(
     from shapely import points as shapely_points
     from shapely.geometry import LineString
 
+    if spec is None:
+        return {"members": [], "lines": [], "footprints": []}
     centres = cell_centres(grid)
     below = (centres[:, 2] < ground_of_cells(grid, ground)).ravel()
     lateral_limit = float(spec["lateral_support_m"])

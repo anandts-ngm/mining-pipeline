@@ -281,6 +281,45 @@ def test_general_mapping_runs_without_ip_or_stratigraphic_sources(tmp_path, mapp
         assert ds.read(1, masked=True).mask[10:13, 10:13].all()
 
 
+def test_every_supplied_trace_carries_its_class(tmp_path, mapping_rasters):
+    """A map whose legend names its traces in its own words declares each layer's class; a map
+    that already classes its traces keeps its own."""
+
+    from shapely.geometry import LineString
+
+    traces = tmp_path / "traces.gpkg"
+    line = LineString([(500500, 5097000), (503000, 5099000)])
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"legend_name_en": ["Quartz vein"]}, geometry=[line], crs="EPSG:32646"
+    ).to_file(traces, layer="veins")
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"STD_CLASS": ["FAULT"]}, geometry=[line], crs="EPSG:32646"
+    ).to_file(traces, layer="classed")
+
+    def mapping(structures):
+        return build_mapping(
+            mapping_rasters,
+            tmp_path / "output",
+            aoi=box(500000, 5096400, 503600, 5100000),
+            epsg=32646,
+            spec={"structures": structures},
+            resolve=Path,
+            fingerprint=lambda *a: None,
+        )
+
+    _products, frames, _metadata = mapping(
+        [
+            {"path": str(traces), "layer": "veins", "std_class": "ORE_VEIN"},
+            {"path": str(traces), "layer": "classed"},
+        ]
+    )
+    assert list(frames["mapped_geological_trace"].STD_CLASS) == ["ORE_VEIN", "FAULT"]
+    with pytest.raises(ValueError, match="'veins' carries no STD_CLASS; declare the std_class"):
+        mapping([{"path": str(traces), "layer": "veins"}])
+    with pytest.raises(ValueError, match="'classed' carries its own STD_CLASS"):
+        mapping([{"path": str(traces), "layer": "classed", "std_class": "FAULT"}])
+
+
 @pytest.mark.parametrize("mutation", ["legacy", "payload", "quantity", "screening"])
 def test_geological_mapping_requires_verified_shared_spectral_inputs(
     tmp_path, mapping_rasters, mutation

@@ -127,7 +127,13 @@ def declared_footprint(item: dict[str, Any], spec: dict[str, Any]) -> dict[str, 
     """A footprint that says ``declared`` takes the models the specification already reads."""
 
     if item.get("ip_sections") == "declared":
-        return dict(item, ip_sections=list(spec["geophysics"]["ip"]["section_models"]))
+        ip = spec.get("geophysics", {}).get("ip")
+        if ip is None:
+            raise ValueError(
+                "a footprint takes the declared IP sections, but the specification declares no "
+                "geophysics.ip block"
+            )
+        return dict(item, ip_sections=list(ip["section_models"]))
     if item.get("magnetic_models") == "declared":
         return dict(
             item,

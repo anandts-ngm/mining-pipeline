@@ -66,6 +66,8 @@ def test_a_dense_re_read_and_sparse_readings_tile_the_core_and_keep_their_limits
     monkeypatch.setattr(pxrf_readers, "read_vanta_export", lambda path, **_: exports[path.name])
     rows = _analyses([_recent()])
     table = hole_evidence.point_supported(pd.DataFrame(rows), {"ZHDH2601": 1.0})
+    # Given its core, a reading carries every column a historical analysis does, and its own.
+    assert set(hole_evidence.READING_COLUMNS) <= set(table.columns)
     table = table.sort_values(["from_m", "to_m"])
     # Each stretch begins where the one above ends: nothing overlaps, so nothing is withheld.
     assert table.from_m.iloc[1:].tolist() == pytest.approx(table.to_m.iloc[:-1].tolist())
