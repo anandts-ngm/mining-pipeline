@@ -528,6 +528,8 @@ def _layers(c: _Context, boundary) -> tuple[list, list]:
                     group=population.name,
                     style=style,
                     visible=order == 0 and len(styled) == 1,
+                    label="sample_id",
+                    label_scale=package_outputs.DETAIL_LABEL_SCALE,
                 )  # fmt: skip
             )
         layers.append(

@@ -625,6 +625,43 @@ def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(t
     assert str(tmp_path.resolve()) not in project and str(tmp_path) not in project
 
 
+def test_every_joint_3d_model_opens_on_its_shallowest_chargeability_slice():
+    """A licence's models cover separate areas, so each opens shown, not only the first."""
+
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.ip_package_outputs import _rasters, _Slice
+
+    scale = color_ramps.resolve_scale(
+        color_ramps.quantity_style("concentration_ppm", unit="ppm"), np.array([1.0, 20.0])
+    )
+    slices = [
+        _Slice(
+            run_id=run,
+            depth=depth,
+            quantity=quantity,
+            label=quantity.title(),
+            index="ip_doi",
+            scale=scale,
+            raster=f"rasters/{run}_{quantity}_{depth:g}.tif",
+            mask=f"rasters/{run}_{quantity}_{depth:g}_beyond.tif",
+            cells=4,
+            cells_inside_doi=4,
+        )  # fmt: skip
+        for run, depths in (("north", (25.0, 50.0)), ("south", (50.0, 25.0, 100.0)))
+        for depth in depths
+        for quantity in ("chargeability", "resistivity")
+    ]
+    shown = {(raster.group, raster.file) for raster in _rasters(slices) if raster.visible}
+    assert shown == {
+        (
+            f"Joint 3-D model, 25 m below ground ({run})",
+            f"rasters/{run}_chargeability_25{suffix}.tif",
+        )
+        for run in ("north", "south")
+        for suffix in ("", "_beyond")
+    }
+
+
 def test_readings_sharing_a_position_show_their_median_or_their_largest_misfit():
     """A GDP-32 line records two to six readings at one position; the data-fit cell shows all of
     them, not the last one painted."""

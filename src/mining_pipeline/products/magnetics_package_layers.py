@@ -188,6 +188,7 @@ def layers(
                 COVERAGE,
                 style,
                 visible=False,
+                label="block_id",
             )
         )
     if lines:
@@ -203,6 +204,8 @@ def layers(
                 COVERAGE,
                 single_symbol_qml(line_symbol(_rgba(LINE_COLOUR), _mm(0.15)), geometry_type=1),
                 visible=False,
+                label="line_id",
+                label_scale=package_outputs.DETAIL_LABEL_SCALE,
             )
         )
     if len(picks):

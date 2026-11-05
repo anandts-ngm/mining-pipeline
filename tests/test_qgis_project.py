@@ -223,6 +223,49 @@ def test_write_layered_qgz_roundtrip(tmp_path):
     assert all("|layername=" in e["datasource"] for e in entries)
 
 
+def test_labels_follow_their_geometry_and_dense_ones_wait_for_a_close_view(tmp_path):
+    qgz = write_layered_qgz(
+        tmp_path / "project.qgz",
+        epsg=32647,
+        title="Labels",
+        layers=[
+            QgzLayer("Lines", "d.gpkg|layername=lines", "MultiLineString", label_field="line_id"),
+            QgzLayer("Areas", "d.gpkg|layername=areas", "MultiPolygon", label_field="name"),
+            QgzLayer(
+                "Samples",
+                "d.gpkg|layername=samples",
+                "Point",
+                label_field="sample_id",
+                label_hide_when_further_than=5000,
+            ),  # fmt: skip
+            QgzLayer("Plain", "d.gpkg|layername=plain", "Point"),
+        ],
+    )
+    with zipfile.ZipFile(qgz) as archive:
+        root = ET.fromstring(archive.read("project.qgs"))
+    layers = {str(layer.findtext("layername")): layer for layer in root.iter("maplayer")}
+
+    def setting(name: str, path: str, attribute: str) -> str | None:
+        element = layers[name].find(f"labeling/settings/{path}")
+        assert element is not None, (name, path)
+        return element.get(attribute)
+
+    placement = {
+        name: setting(name, "placement", "placement")
+        for name, layer in layers.items()
+        if layer.get("labelsEnabled") == "1"
+    }
+    # A line is named along itself, an area and a point around their point.
+    assert placement == {"Lines": "2", "Areas": "0", "Samples": "0"}
+    assert layers["Plain"].find("labeling") is None
+    # Outline names show at every scale; sample names only closer than 1:5,000, smaller.
+    assert layers["Lines"].find("labeling/settings/rendering") is None
+    assert setting("Samples", "rendering", "scaleVisibility") == "1"
+    assert setting("Samples", "rendering", "scaleMax") == "5000"
+    sizes = {name: setting(name, "text-style", "fontSize") for name in ("Lines", "Samples")}
+    assert sizes == {"Lines": "10", "Samples": "8"}
+
+
 def test_geopackage_layer_without_geometry_does_not_block_project_extent(tmp_path):
     from pyproj import CRS
 

@@ -321,15 +321,21 @@ def _base_layers(
         symbol = polygon_outline(f"{red},{green},{blue},255", 0.5, dash=dash)
         return single_symbol_qml(symbol, geometry_type=2)
 
-    # (table, title, features, style, label field), from the top of the group.
+    # (table, title, features, style, label field, label scale), from the top of the group.
     drawn = []
     if areas:
         frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             {"name": [name for name, _ in areas]}, geometry=[shape for _, shape in areas], crs=crs
         )
-        drawn.append(("areas", "Areas", frame, outline(map_sheets.AREA_COLOUR, False), "name"))
-    licence = gpd.GeoDataFrame(geometry=list(boundary.geometry), crs=crs)  # ty: ignore[no-matching-overload]
-    drawn.append(("licence", "Licence", licence, outline(map_sheets.BOUNDARY_COLOUR, True), None))
+        drawn.append(
+            ("areas", "Areas", frame, outline(map_sheets.AREA_COLOUR, False), "name", None)
+        )
+    licence = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": [spec.project] * len(boundary)}, geometry=list(boundary.geometry), crs=crs
+    )
+    drawn.append(
+        ("licence", "Licence", licence, outline(map_sheets.BOUNDARY_COLOUR, True), "name", None)
+    )
     for number, layer in enumerate(geology, start=1):
         drawn.append(
             (
@@ -337,12 +343,13 @@ def _base_layers(
                 f"Geology: {layer.title}",
                 layer.units,
                 geology_map.style(layer),
-                None,
+                geology_map.UNIT,
+                package_outputs.AREA_LABEL_SCALE,
             )
         )
-    for name, _, frame, _, _ in drawn:
+    for name, _, frame, _, _, _ in drawn:
         write_layer(frame, gpkg, name, mode="a" if gpkg.exists() else "w")
-    write_geopackage_styles(gpkg, {name: style for name, _, _, style, _ in drawn})
+    write_geopackage_styles(gpkg, {name: style for name, _, _, style, _, _ in drawn})
     layers = [
         QgzLayer(
             name=title,
@@ -352,8 +359,9 @@ def _base_layers(
             read_only=True,
             renderer_qml=style,
             label_field=label,
+            label_hide_when_further_than=scale,
         )  # fmt: skip
-        for name, title, _, style, label in drawn
+        for name, title, _, style, label, scale in drawn
     ]
     contacts = [
         QgzLayer(

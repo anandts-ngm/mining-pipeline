@@ -42,6 +42,8 @@ from mining_pipeline.core.datasets.package_lineage import RunRecord, SourceFile
 from mining_pipeline.products import color_ramps, map_sheets, sheet_package
 
 __all__ = [
+    "AREA_LABEL_SCALE",
+    "DETAIL_LABEL_SCALE",
     "FOLDER",
     "OUTLINES",
     "Layer",
@@ -64,6 +66,12 @@ FOLDER = "package"
 #: The project group of the outlines a package draws its maps in: the licence, its areas, a
 #: survey's coverage. A licence project draws the licence and areas once, for every package.
 OUTLINES = "Outlines"
+#: The scales (1:n) closer than which a project names its features: points and lines packed
+#: tens of metres apart (samples, electrodes, walked survey lines), and areas a few hundred
+#: metres across (geological units, candidate zones). Outlines, IP lines and other sparse
+#: features are named at every scale.
+DETAIL_LABEL_SCALE = 5_000
+AREA_LABEL_SCALE = 50_000
 #: The Sources sheet's three tables in the order they are set: font size and the gap below.
 SOURCE_TABLES = (("runs", 6.8, 0.025), ("folders", 6.0, 0.025), ("others", 6.2, 0.02))
 #: Where the tables start on a Sources sheet, and how low they may reach above its notes.
@@ -95,6 +103,9 @@ class Layer:
     visible: bool = True
     #: The field each feature is labelled with on the map, if any.
     label: str | None = None
+    #: The scale denominator beyond which those labels are not drawn: dense features are named
+    #: only once the map is close enough to read them.
+    label_scale: int | None = None
     #: The QGIS map tip (an HTML template with ``[% field %]`` expressions), if any.
     tip: str | None = None
 
@@ -123,6 +134,8 @@ class View:
     group: str
     style: str
     visible: bool = False
+    label: str | None = None
+    label_scale: int | None = None
 
 
 @dataclass(frozen=True)
@@ -463,6 +476,8 @@ def write_outputs(
             visible=view.visible,
             renderer_qml=view.style,
             read_only=True,
+            label_field=view.label,
+            label_hide_when_further_than=view.label_scale,
         )  # fmt: skip
         for view in views
         if view.table in geometry
@@ -478,6 +493,7 @@ def write_outputs(
             renderer_qml=layer.style,
             read_only=True,
             label_field=layer.label,
+            label_hide_when_further_than=layer.label_scale,
             map_tip=layer.tip,
         )  # fmt: skip
         for layer in kept
@@ -546,7 +562,8 @@ def _start_index(folder: Path, stem: str, project: dict[str, Any] | None) -> Non
 def _layer_record(entry) -> dict[str, Any]:
     """One project layer as the index records it: its title, group, source relative to
     ``package/``, kind, provider and geometry, whether it is shown when the project opens, its
-    label field and map tip, and its style (the QML of a vector, the raster style of a grid)."""
+    label field and the scale its labels stop at, its map tip, and its style (the QML of a
+    vector, the raster style of a grid)."""
 
     return {
         "title": entry.name,
@@ -557,6 +574,7 @@ def _layer_record(entry) -> dict[str, Any]:
         "geometry": entry.geometry,
         "visible": entry.visible,
         "label": entry.label_field,
+        "label_scale": entry.label_hide_when_further_than,
         "tip": entry.map_tip,
         "qml": entry.renderer_qml,
         "raster_style": None if entry.raster_style is None else style_record(entry.raster_style),
@@ -608,6 +626,8 @@ def project_layer(record: dict[str, Any], *, folder: str, group, visible: bool):
         read_only=True,
         renderer_qml=record["qml"],
         label_field=record["label"],
+        # Indexes written before label scales were recorded label at every scale.
+        label_hide_when_further_than=record.get("label_scale"),
         map_tip=record["tip"],
         raster_style=None if style is None else raster_style(style),
     )

@@ -297,7 +297,8 @@ def test_the_index_records_each_project_layer_as_the_project_draws_it(tmp_path):
             package_outputs.Layer("tips", points, "Tipped", "Soil", qml, label="sample_id",
                                   tip=tip),
         ],
-        views=[package_outputs.View("samples", "Cu (ppm)", "Soil", qml, visible=True)],
+        views=[package_outputs.View("samples", "Cu (ppm)", "Soil", qml, visible=True,
+                                    label="sample_id", label_scale=5000)],
         rasters=[package_outputs.Raster("rasters/rho.tif", "Resistivity", "Grids", resistivity),
                  package_outputs.Raster("rasters/rho.tif", "Classes", "Grids", classes)],
     )  # fmt: skip
@@ -327,6 +328,22 @@ def test_the_index_records_each_project_layer_as_the_project_draws_it(tmp_path):
     assert layer.source == "data/Rec/Rec.gpkg|layername=tips"
     assert (layer.renderer_qml, layer.label_field, layer.map_tip) == (qml, "sample_id", tip)
     assert (layer.group, layer.visible, layer.read_only) == (("Geochemistry", "Rec"), False, True)
+    # A view's labels, drawn only closer than their scale, travel the same way; a layer whose
+    # labels show at every scale, or an index written before label scales, records none.
+    assert (view["label"], view["label_scale"], records["Tipped"]["label_scale"]) == (
+        "sample_id",
+        5000,
+        None,
+    )
+    drawn = package_outputs.project_layer(view, folder="data/Rec", group=("G",), visible=True)
+    assert (drawn.label_field, drawn.label_hide_when_further_than) == ("sample_id", 5000)
+    legacy = {key: value for key, value in view.items() if key != "label_scale"}
+    assert (
+        package_outputs.project_layer(
+            legacy, folder="data/Rec", group=("G",), visible=True
+        ).label_hide_when_further_than
+        is None
+    )
 
 
 def test_a_package_without_a_project_records_none_and_drops_earlier_layers(tmp_path):

@@ -319,6 +319,10 @@ class QgzLayer:
     #: Complete QML for a value-graduated vector renderer, also usable outside this project.
     renderer_qml: str | None = None
     label_field: str | None = None
+    #: Scale denominator above which the labels stop drawing (QGIS's label ``minimumScale``):
+    #: the names of dense features (samples, electrodes, survey lines) appear only once the
+    #: view is close enough to read them, in a smaller, lighter type than outline names.
+    label_hide_when_further_than: int | None = None
     crs_wkt: str | None = None
     crs_unknown: bool = False
     visible_in_3d: bool | None = None
@@ -1532,6 +1536,7 @@ def write_layered_qgz(
         ET.SubElement(maplayer, "datasource").text = layer_source
         ET.SubElement(maplayer, "layername").text = lyr.name
         if lyr.label_field is not None:
+            detail = lyr.label_hide_when_further_than is not None
             maplayer.set("labelsEnabled", "1")
             labeling = ET.SubElement(maplayer, "labeling", {"type": "simple"})
             label_settings = ET.SubElement(labeling, "settings")
@@ -1542,8 +1547,8 @@ def write_layered_qgz(
                     "fieldName": lyr.label_field,
                     "isExpression": "0",
                     "fontFamily": "Arial",
-                    "fontSize": "10",
-                    "fontWeight": "75",
+                    "fontSize": "8" if detail else "10",
+                    "fontWeight": "50" if detail else "75",
                     "textColor": "25,25,25,255",
                 },
             )
@@ -1552,7 +1557,20 @@ def write_layered_qgz(
                 "text-buffer",
                 {"bufferDraw": "1", "bufferSize": "1", "bufferColor": "255,255,255,255"},
             )
-            ET.SubElement(label_settings, "placement", {"placement": "0", "dist": "2"})
+            # A line is named along itself; points and areas around their point or centroid.
+            placement = "2" if geometry_attr == "Line" else "0"
+            ET.SubElement(label_settings, "placement", {"placement": placement, "dist": "2"})
+            if detail:
+                # QGIS stores the most zoomed-out scale that still draws labels as scaleMax.
+                ET.SubElement(
+                    label_settings,
+                    "rendering",
+                    {
+                        "scaleVisibility": "1",
+                        "scaleMin": "0",
+                        "scaleMax": str(int(lyr.label_hide_when_further_than)),
+                    },
+                )
         if lyr.map_tip is not None:
             if lyr.provider in RASTER_PROVIDERS:
                 raise ValueError("a map tip belongs to a vector layer")

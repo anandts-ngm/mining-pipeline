@@ -271,7 +271,9 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
         crs=crs,
     )
     layers = [
-        package_outputs.Layer("lines", lines, "DC/IP lines", "Lines", style=line_style),
+        package_outputs.Layer(
+            "lines", lines, "DC/IP lines", "Lines", style=line_style, label="line_id"
+        ),
         package_outputs.Layer(
             "chargeable_stretches", stretch_frame, "Chargeable stretches inside the IP DOI",
             "Lines", style=single_symbol_qml(line_symbol(_rgba(top), 1.4), geometry_type=1),
@@ -279,6 +281,7 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
         package_outputs.Layer(
             "electrodes", electrodes, "Electrodes (station chainage)", "Lines",
             style=single_symbol_qml(point_symbol("0,0,0,255", 0.9), geometry_type=0),
+            label="station_m", label_scale=package_outputs.DETAIL_LABEL_SCALE,
         ),
     ]  # fmt: skip
     for volume in c.volumes:
@@ -432,8 +435,9 @@ def _write_mask(path: Path, like: Path, beyond: np.ndarray) -> None:
 
 def _rasters(slices: Sequence[_Slice]) -> list[package_outputs.Raster]:
     """The depth slices as the project lists them: a group per depth holding each quantity's
-    slice on its sheet's colour scale under its beyond-DOI mask, the first depth's
-    chargeability shown."""
+    slice on its sheet's colour scale under its beyond-DOI mask, each model's shallowest
+    chargeability shown. The models of a licence cover separate areas, so showing one of each
+    hides none of the others."""
 
     from mining_pipeline.products.qgis_project import RasterStyle, style_from_scale
 
@@ -444,14 +448,16 @@ def _rasters(slices: Sequence[_Slice]) -> list[package_outputs.Raster]:
         categories=((1, "beyond the depth of investigation", "#ffffff"),),
         opacity=round(1.0 - BEYOND_ALPHA / RESOLVED_ALPHA, 2),
     )
-    first = (slices[0].run_id, slices[0].depth)
-    several = len({item.run_id for item in slices}) > 1
+    shallowest: dict[str, float] = {}
+    for item in slices:
+        shallowest[item.run_id] = min(item.depth, shallowest.get(item.run_id, item.depth))
+    several = len(shallowest) > 1
     found = []
     for item in slices:
         group = f"Joint 3-D model, {item.depth:g} m below ground" + (
             f" ({item.run_id})" if several else ""
         )
-        shown = (item.run_id, item.depth) == first and item.quantity == "chargeability"
+        shown = item.depth == shallowest[item.run_id] and item.quantity == "chargeability"
         name = f"{item.label}, {item.depth:g} m"
         if item.mask is not None:
             found.append(

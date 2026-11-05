@@ -250,7 +250,8 @@ def layers(
             found.append(
                 package_outputs.Layer(
                     name=name, frame=frames[name], title=title,
-                    group="Quartz veins and silicification", style=style,
+                    group="Quartz veins and silicification", style=style, label="trend_id",
+                    label_scale=package_outputs.AREA_LABEL_SCALE,
                 )
             )  # fmt: skip
     if "assemblage_ranking" in frames:
@@ -269,6 +270,7 @@ def layers(
                 name="assemblage_ranking", frame=frames["assemblage_ranking"],
                 title="Surface assemblage most like", group="Deposit-type ranking",
                 style=qgis_project.categorized_qml("most_like", categories, geometry_type=2),
+                label="zone_id", label_scale=package_outputs.AREA_LABEL_SCALE,
             )
         )  # fmt: skip
     for name, item in summary["systems"].items():
@@ -279,6 +281,7 @@ def layers(
                     name=table, frame=frames[table],
                     title=f"Candidate areas (at least {_groups(item['minimum_groups'])})",
                     group=item["label"], style=_outline(CANDIDATE_COLOUR, 0.4), visible=False,
+                    label="candidate_id", label_scale=package_outputs.AREA_LABEL_SCALE,
                 )
             )  # fmt: skip
     return [
