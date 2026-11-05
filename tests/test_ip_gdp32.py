@@ -347,9 +347,39 @@ def test_the_chargeability_keeps_its_declared_definition(tmp_path):
     assert as_mv_v.chargeability_label == (
         "Zonge GDP-32 Mx chargeability over 450-1100 ms after turn-off"
     )
-    assert (as_mv_v.readings["q_unit"] == "unknown").all()
+    # The row's SEM is in Mx's own unit, so it converts with the same definition.
+    assert as_mv_v.readings["q_receiver"].tolist() == pytest.approx([0.07] * 3)
+    assert as_mv_v.readings["q"].tolist() == pytest.approx([0.07] * 3)
+    assert as_ms.readings["q"].tolist() == pytest.approx([0.07 / 0.65] * 3)
+    assert (as_ms.readings["q_unit"] == "mV/V").all()
     with pytest.raises(ValueError):
         ChargeabilityDefinition(receiver="x", window_ms=(1100.0, 450.0), unit="mV/V")
+
+
+def test_the_row_columns_carry_zonge_s_names_and_the_sem_sets_the_chargeability_error(tmp_path):
+    """Zonge's TDAVGW documentation: gain and attenuator, SEM of Mx in ms, self-potential in mV."""
+
+    from mining_pipeline.core.ip.contracts import InversionSettings
+    from mining_pipeline.core.ip.quality import _ip_standard_deviation
+
+    integral = ChargeabilityDefinition(
+        receiver="Zonge GDP-32 Mx", window_ms=(450.0, 1100.0), unit="ms", basis="test"
+    )
+    readings = read_receivers([_line_one(tmp_path / "Line-1.raw")], chargeability=integral).readings
+    row = readings.iloc[0]
+    assert (row.gain_setting, row.q_receiver, row.sp_mv) == ("000O", 0.07, 8.51)
+    assert "receiver_flags" not in readings and "receiver_column_9" not in readings
+
+    noisy = readings.assign(q_receiver=2.6, q=2.6 / 0.65)
+    settings = InversionSettings()
+    eta = noisy.m_mv_v.to_numpy(float) / 1000.0
+    relative = settings.ip_relative_error * np.abs(eta)
+    # A SEM above the noise floor replaces it; one below it leaves the floor in force.
+    np.testing.assert_allclose(_ip_standard_deviation(noisy, eta, settings), relative + 0.004)
+    floor = settings.ip_noise_floor_mv_v / 1000.0
+    np.testing.assert_allclose(
+        _ip_standard_deviation(readings, eta, settings), relative + max(0.07 / 0.65 / 1000, floor)
+    )
 
 
 def test_lines_under_different_chargeability_definitions_are_not_inverted_together(

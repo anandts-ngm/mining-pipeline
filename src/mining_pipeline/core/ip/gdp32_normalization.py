@@ -5,6 +5,12 @@ not hold: the chargeability definition the line declares (the dump states neithe
 times nor the unit of Mx), and the apparent resistivity recomputed from the placed electrodes.
 The receiver's own apparent resistivity assumes its ``A-SP`` setting, so it is kept beside the
 recomputed one and never used.
+
+The receiver's standard error of the mean of Mx over the stacked cycles is in Mx's own unit
+(Zonge TDAVGW v1.15 documentation, "GDP-32 TDIP data block structure"), so the same definition
+converts it to mV/V and ``q`` carries it in the verified unit that chargeability uncertainties
+read. It measures the scatter between stacked cycles only: inductive coupling, electrode
+polarisation and placement errors repeat in every cycle and are not in it.
 """
 
 from __future__ import annotations
@@ -43,6 +49,7 @@ _REQUIRED = {
     "sign_agrees",
     "m_receiver",
     "m_mv_v",
+    "q_receiver",
     "q",
     "q_unit",
     "rho_a_instrument_ohm_m",
@@ -63,6 +70,8 @@ _UNITS = {
     "rho_a_instrument_ohm_m": "ohm m",
     "rho_a_ohm_m": "ohm m",
     "m_mv_v": "mV/V",
+    "q": "mV/V",
+    "sp_mv": "mV",
     "tx_station_m": "m",
     "rx_station_m": "m",
     "dipole_length_m": "m",
@@ -91,9 +100,12 @@ def _validate(data: NormalizedData) -> None:
     if readings.reading.duplicated().any() or readings[["record", "channel"]].duplicated().any():
         raise ValueError("a GDP-32 reading is one channel of one record, held once")
     definition = ChargeabilityDefinition(**data.metadata["chargeability"])
-    expected = definition.in_mv_v(readings.m_receiver.to_numpy(float))
-    if not np.allclose(readings.m_mv_v.to_numpy(float), expected, equal_nan=True):
-        raise ValueError("GDP-32 chargeability disagrees with its declared definition")
+    for converted, stored in (("m_mv_v", "m_receiver"), ("q", "q_receiver")):
+        expected = definition.in_mv_v(readings[stored].to_numpy(float))
+        if not np.allclose(readings[converted].to_numpy(float), expected, equal_nan=True):
+            raise ValueError(f"GDP-32 {converted} disagrees with its declared definition")
+    if not (readings.q_unit == "mV/V").all():
+        raise ValueError("GDP-32 q is the standard error of Mx converted to mV/V")
     if not np.array_equal(readings.normalization_valid.to_numpy(bool), _valid(readings)):
         raise ValueError("GDP-32 normalization validity disagrees with recorded values")
 
@@ -118,7 +130,8 @@ def normalize_gdp32(
     def read():
         metadata, frame = zonge_gdp32.read_gdp32_tdip(source)
         frame["m_mv_v"] = chargeability.in_mv_v(frame["m_receiver"].to_numpy(float))
-        frame["q_unit"] = "unknown"
+        frame["q"] = chargeability.in_mv_v(frame["q_receiver"].to_numpy(float))
+        frame["q_unit"] = "mV/V"
         factor = geometry.geometric_factor(frame)
         frame["geometric_factor_m"] = factor
         frame["rho_a_ohm_m"] = factor * frame["r_ohm"].to_numpy(float)
@@ -138,6 +151,7 @@ def normalize_gdp32(
                 "r_ohm": "Vp / I with the record's majority Vp sign taken as positive; mV / mA = ohm",
                 "rho_a_ohm_m": "geometric factor of the placed electrodes (half-space, flat line) times r_ohm",
                 "m_mv_v": "the receiver's Mx under the line's declared chargeability definition, in mV/V",
+                "q": "the receiver's standard error of the mean of Mx (q_receiver, in Mx's unit) under the same definition, in mV/V",
             },
         }
 
@@ -183,14 +197,16 @@ def gdp32_scientific_declaration(data: NormalizedData) -> ScientificDeclaration:
         if name in readings
     ]
     quantities += [
-        QuantityDeclaration(
-            name="m_receiver",
-            field="m_receiver",
-            table="readings",
-            unit=declared["unit"],
-            source_unit=declared["unit"],
+        *(
+            QuantityDeclaration(
+                name=name,
+                field=name,
+                table="readings",
+                unit=declared["unit"],
+                source_unit=declared["unit"],
+            )
+            for name in ("m_receiver", "q_receiver")
         ),
-        QuantityDeclaration(name="q", field="q", table="readings", unit=None, source_unit=None),
         QuantityDeclaration(
             name="window_values", field="window_values", table="readings", unit=None
         ),
@@ -215,7 +231,8 @@ def gdp32_scientific_declaration(data: NormalizedData) -> ScientificDeclaration:
                 "m_mv_v is the receiver's Mx under the line's declared chargeability definition; the dump states neither its window times nor its unit.",
                 "rho_a_instrument_ohm_m assumes the receiver's A-SP setting; rho_a_ohm_m is recomputed from the placed electrodes.",
                 "The Vp sign follows the transmitter connection of each record, so r_ohm takes the record's majority sign as positive; sign_agrees marks channels that disagree.",
-                "q (the channel row's error figure) and window_values keep the receiver's values; the dump states their units, and the window times, nowhere.",
+                "q is the receiver's standard error of the mean of Mx over the stacked cycles, a standard deviation of the mean in Mx's unit (Zonge TDAVGW v1.15, GDP-32 TDIP data block structure), converted to mV/V like Mx; it holds the scatter between cycles, not errors that repeat in every cycle.",
+                "window_values keep the receiver's values; the dump states their unit, and the window times, nowhere.",
                 "The current is stored to 0.1 A.",
             ),
         ),

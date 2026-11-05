@@ -17,15 +17,17 @@ the first header.
 A reading record holds ``Tx <station> Rx <station> N ...``, ``<f> Hz <cycles> Cyc Tx Curr <A>``
 and one row per receiver channel::
 
-    <ch> ON <n> <Vp> <Mx> <rho> <flags> <error> <column 9> <contact resistance>
+    <ch> ON <n> <Vp> <Mx> <rho> <gain> <SEM> <SP> <contact resistance>
 
-with the primary voltage in volts (``m``, ``u`` and ``K`` scale it), the receiver's integral
-chargeability, the apparent resistivity the receiver computed from its ``A-SP`` setting, status
-flags, an error figure whose unit the file does not state, a ninth column the file does not
-name, and the contact resistance in ohms. A ``Windows`` block follows: a row of channel labels
-and then one row per decay window, one value per channel. The file states neither the window
-times nor the unit of the window values or of Mx; :mod:`gdp32_normalization` takes them from the
-line's declaration.
+Zonge's own description of the row (TDAVGW v1.15 documentation, "GDP-32 TDIP data block
+structure") names the columns: the primary voltage in volts (``m``, ``u`` and ``K`` scale it),
+the receiver's Newmont chargeability in ms, the apparent resistivity the receiver computed from
+its ``A-SP`` setting, the channel's gain and attenuator setting (``000O``), the standard error of
+the mean of the chargeability over the stacked cycles in ms, the self-potential in mV and the
+contact resistance in ohms. A ``Windows`` block follows: a row of channel labels and then one row
+per decay window, one value per channel. The file itself states no units, window times or
+chargeability definition; :mod:`gdp32_normalization` takes the definition from the line's
+declaration and converts Mx and its standard error with it.
 
 The ``Windows`` block is aligned in columns under its channel labels, and a value belongs to the
 channel whose label it sits under. A column can hold values with no channel row above it (some
@@ -385,9 +387,9 @@ def _place(record, length):
             "r_ohm": polarity * channel["vp"] * 1000.0 / current_ma,
             "m_receiver": float(fields[4]),
             "rho_a_instrument_ohm_m": scaled(fields[5]),
-            "receiver_flags": fields[6],
-            "q": float(fields[7]),
-            "receiver_column_9": float(fields[8]),
+            "gain_setting": fields[6],
+            "q_receiver": float(fields[7]),
+            "sp_mv": float(fields[8]),
             "contact_resistance_ohm": scaled(fields[9]),
             "window_values": channel["windows"],
             "battery_v": float(header["battery_v"]),
