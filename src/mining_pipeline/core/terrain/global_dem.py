@@ -49,6 +49,19 @@ def _vertical_datum(value):
     return aliases.get(str(value).strip(), value)
 
 
+def declared_vertical_datum(path: Path) -> str | None:
+    """The vertical datum a terrain raster's source declaration states (``EGM2008`` for GEDTM30
+    and Copernicus GLO-30), or ``None`` where it carries no declaration, so a product drawn on it
+    can name what its heights are measured from."""
+
+    sidecar = source_metadata_path(Path(path))
+    if not sidecar.is_file():
+        return None
+    metadata = load_json(sidecar, label="terrain source declaration")
+    datum = metadata.get("vertical_datum") if isinstance(metadata, dict) else None
+    return str(_vertical_datum(datum)) if datum else None
+
+
 def contract_path(path: Path) -> Path:
     return Path(str(path) + ".terrain.json")
 

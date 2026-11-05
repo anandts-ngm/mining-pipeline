@@ -15,6 +15,18 @@ from mining_pipeline.core.terrain import global_dem, stack
 from tests.helpers.rasters import write_raster
 
 
+def test_a_terrain_names_the_vertical_datum_its_source_declares(tmp_path):
+    source, _output, _profile, metadata = _source(tmp_path, "GEDTM30")
+    assert global_dem.declared_vertical_datum(source) == "EGM2008"
+    # A declaration written as the EPSG code reads as the datum's name.
+    sidecar = global_dem.source_metadata_path(source)
+    sidecar.write_text(json.dumps({**metadata, "vertical_datum": "EGM2008/EPSG:3855"}), "utf8")
+    assert global_dem.declared_vertical_datum(source) == "EGM2008"
+    # A raster without a declaration names none.
+    sidecar.unlink()
+    assert global_dem.declared_vertical_datum(source) is None
+
+
 def _source(tmp_path, product="COPERNICUS_GLO30"):
     profile = next(p for p in load_terrain_profiles().dem_profiles if p.product_id == product)
     source = tmp_path / f"{product}.tif"

@@ -1,6 +1,7 @@
 """The licence's sealed runs drawn in one 3-D view, as the 2-D packages draw them."""
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -78,9 +79,23 @@ def test_the_view_draws_the_package_terrain_and_samples_and_opens(tmp_path):
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from mining_pipeline.products import color_ramps
 
-    facts = execute(_spec(tmp_path), tmp_path / "out", pxrf_run=_pxrf_run(tmp_path / "pxrf"))
+    spec = _spec(tmp_path)
+    # The terrain's source declares its vertical datum; the view records it in its frame.
+    terrain = Path(json.loads(spec.read_text(encoding="utf-8"))["terrain"])
+    Path(f"{terrain}.terrain-source.json").write_text(
+        json.dumps({"vertical_datum": "EGM2008/EPSG:3855"}), encoding="utf-8"
+    )
+    facts = execute(spec, tmp_path / "out", pxrf_run=_pxrf_run(tmp_path / "pxrf"))
     page = tmp_path / "out" / facts["html"]
     assert page.name == "Test_licence_3D_View.html" and page.stat().st_size > 0
+    assert facts["vertical_datum"] == "EGM2008"
+    embedded = re.search(
+        r'<script id="scene" type="application/json">(.*?)</script>',
+        page.read_text(encoding="utf-8"),
+        re.S,
+    )
+    assert embedded is not None
+    assert json.loads(embedded.group(1))["frame"]["vertical_datum"] == "EGM2008"
     assert facts["colour_standard"] == color_ramps.STYLE_VERSION
     assert facts["layers"]["drapes"] == ["Terrain hillshade (sun 315/45)"]
     assert facts["layers"]["sample_layers"] == 1 and facts["layers"]["overlays"] == ["Areas"]

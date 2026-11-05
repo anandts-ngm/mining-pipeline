@@ -733,7 +733,9 @@ function grouped(v){return Math.round(v).toLocaleString('en-US');}
 function updateStatus(){const el=document.getElementById('coords');
  if(localHole){el.textContent=`LOCAL metres | X ${B.emin.toFixed(0)}..${B.emax.toFixed(0)} Y ${B.nmin.toFixed(0)}..${B.nmax.toFixed(0)} Z ${B.zmin.toFixed(0)}..${B.zmax.toFixed(0)} | Relative origin, not surveyed RL | vertical x${vexag.toFixed(1)}`;return;}
  const here=cursor?`E ${grouped(cursor[0]+O[0])}  N ${grouped(cursor[1]+O[1])}  ${say('RL')} ${(cursor[2]+O[2]).toFixed(0)} m`:'—';
- el.textContent=`${SceneTools.crsName(S)}  |  ${say('Cursor')}: ${here}  |  ${say('VE')} ×${vexag.toFixed(1)}`;}
+ el.textContent=`${SceneTools.crsName(S)}${heights()}  |  ${say('Cursor')}: ${here}  |  ${say('VE')} ×${vexag.toFixed(1)}`;}
+// What the heights are measured from, where the terrain declares it.
+function heights(){const d=S.frame&&S.frame.vertical_datum;return d?`  |  ${say('RL')} ${d}`:'';}
 canvas.addEventListener('pointermove',e=>{if(e.buttons)return;const x=e.clientX,y=e.clientY;clearTimeout(cursorTimer);cursorTimer=setTimeout(()=>{if(!currentMvp||contextLost)return;cursor=depthPicker.pick(pickView(),x,y);updateStatus();},90);});
 canvas.addEventListener('pointerleave',()=>{clearTimeout(cursorTimer);cursor=null;updateStatus();});
 // North arrow and scale bar, both read at the point the camera looks at.
@@ -790,7 +792,7 @@ document.getElementById('tool-snapshot').addEventListener('click',()=>{draw();co
   const host=canvas.getBoundingClientRect();
   document.querySelectorAll('#labels div').forEach(el=>{const r=el.getBoundingClientRect(),style=getComputedStyle(el);ctx.font=`${style.fontSize} Consolas, monospace`;ctx.fillStyle=style.color;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(el.textContent,(r.left+r.width/2-host.left)*W/host.width,band+(r.top+r.height/2-host.top)*H/host.height);});
   ctx.textAlign='left';ctx.textBaseline='alphabetic';ctx.fillStyle='#e6e6e6';ctx.font='bold 16px system-ui, Segoe UI, Arial';ctx.fillText(say(S.title||S.project||''),12,22);
-  ctx.font='12px system-ui, Segoe UI, Arial';ctx.fillText(`${SceneTools.crsName(S)} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,12,42);
+  ctx.font='12px system-ui, Segoe UI, Arial';ctx.fillText(`${SceneTools.crsName(S)}${heights().replace('  |  ',' · ')} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,12,42);
   const cx=W-40,cy=band+40;ctx.save();ctx.translate(cx,cy);ctx.rotate(compassAngle);ctx.beginPath();ctx.moveTo(0,-17);ctx.lineTo(6,4);ctx.lineTo(0,0);ctx.lineTo(-6,4);ctx.closePath();ctx.fill();ctx.restore();ctx.textAlign='center';ctx.fillText('N',cx,cy+30);
   if(scaleState){const x0=W-20-scaleState.px,y0=out.height-24;ctx.fillRect(x0,y0,scaleState.px,4);ctx.textAlign='right';ctx.fillText(scaleState.label,W-20,y0-6);}
   let y=band+20;ctx.textAlign='left';meshes.forEach((m,i)=>{if(!visible[i])return;const c=m.colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);ctx.fillStyle='#e6e6e6';ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area?' · '+say(S.bodies[i].scope_area):''}`,28,y);y+=16;});

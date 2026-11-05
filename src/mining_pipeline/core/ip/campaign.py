@@ -97,6 +97,14 @@ def process(
             z = np.asarray(interpolator(e, n), dtype=float)
             return np.where(np.isfinite(z), z, nearest(e, n))
 
+    # The heights come from the DEM, as its source declares them, or from the station table.
+    if dem_path is not None:
+        from mining_pipeline.core.terrain.global_dem import declared_vertical_datum
+
+        vertical_datum = declared_vertical_datum(dem_path)
+    else:
+        declared = cfg.ip_survey.vertical_datum
+        vertical_datum = declared if declared and declared != "unknown" else None
     sections = (
         invert_delivered_lines(
             support,
@@ -108,6 +116,7 @@ def process(
             terrain_source=str(dem_path)
             if dem_path
             else "surveyed station elevations, interpolated",
+            vertical_datum=vertical_datum,
         )
         if section_settings is not None
         else None
@@ -123,6 +132,7 @@ def process(
             terrain_source=str(dem_path)
             if dem_path
             else "surveyed station elevations, interpolated; extrapolation uses nearest station",
+            vertical_datum=vertical_datum,
         )
         if volume_settings is not None
         else None

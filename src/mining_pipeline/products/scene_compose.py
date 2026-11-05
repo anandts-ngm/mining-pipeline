@@ -53,6 +53,7 @@ def write_scene_html(
     title: str | None = None,
     focus_areas: Sequence[dict] = (),
     translations: dict[str, dict[str, str]] | None = None,
+    vertical_datum: str | None = None,
 ) -> Path:
     """An offline WebGL view: bodies at true coordinates beneath the residual-field image.
 
@@ -248,6 +249,8 @@ def write_scene_html(
         # The ground the page draws everything on. Sampled over the union of the draped images
         # so every drape, outline and grid line sits on the same surface.
         "terrain": _scene_terrain(terrain_of, surfaces, bounds, terrain_name, cells=terrain_cells),
+        # What the heights are measured from: the terrain's declared datum, or none recorded.
+        "vertical_datum": vertical_datum,
         "boundary": boundary_lines,
         "overlays": list(overlays),
         # Historical holes: collar, toe and caption, drawn as vertical lines with a
