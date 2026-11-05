@@ -114,6 +114,6 @@ OPERATION = ScientificOperation(
         }
     ),  # fmt: skip
     native_sources=_sources,
-    required_outputs=("*_3D_View.html", "Scene_Facts.json"),
+    required_outputs=("*_3D_View.html", "*.omf", "Scene_Facts.json"),
     extra_inputs=_extra_inputs,
 )

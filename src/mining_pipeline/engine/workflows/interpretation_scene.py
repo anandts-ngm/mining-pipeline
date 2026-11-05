@@ -3,7 +3,8 @@
 The workflow only orchestrates. It reads the presentation settings and the sealed runs, has
 ``products.licence_scene`` turn each run into layers the way the 2-D packages draw it, and writes
 them through the shared scene writer (``products.scene_compose``) with the drill logs drawn by
-``engine.workflows.drill_logs``. Nothing of any run is recalculated.
+``engine.workflows.drill_logs``, then writes what the view draws as an Open Mining Format file
+(``products.scene_omf``) for Leapfrog and other OMF readers. Nothing of any run is recalculated.
 """
 
 from __future__ import annotations
@@ -109,6 +110,7 @@ def execute(
         map_sheets,
         scene_compose,
         scene_imagery,
+        scene_omf,
     )
     from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
     from mining_pipeline.products.ip_package import line_section
@@ -253,37 +255,13 @@ def execute(
     ground = terrain(np.linspace(extent[0], extent[2], 64), np.linspace(extent[1], extent[3], 64))
     ground = ground[np.isfinite(ground)]
     title = spec.title or f"{spec.project}: 3-D view"
-    notes = [
-        f"Ground and hillshade: {terrain_path.name}, the raster the 2-D packages draw on.",
-        "Colours follow the shared colour standard "
-        f"{color_ramps.STYLE_VERSION}: susceptibility and magnetisation amplitude inferno, "
-        "chargeability plasma, resistivity viridis, concentration on the geochemistry palette.",
-        "A section hangs below its line from the view's terrain, faded below its run's depth of "
-        "investigation. Shells are the bodies each run wrote.",
-    ]
-    if historical:
-        notes.append(
-            "Historical holes stand where their area's drilling specification places them, on "
-            "the nominal straight path its calculation spreads their plausible positions around, "
-            "collared on the view's terrain; their register analyses are shown in ppm."
-        )
-    if drawn_trenches:
-        notes.append(
-            "Historical trenches lie on the ground as their centre-lines or end points place "
-            "them, their logged zones along them by chainage from the first point."
-        )
-    if satellite_run is not None or mineral_systems_run is not None:
-        notes.append(
-            "Satellite layers are drawn as their run styles them, a quantity on the palette the "
-            "colour standard now gives it; mineral-system and mineral-group maps in their "
-            "package's class colours."
-        )
-    if zonation_run is not None:
-        notes.append(
-            "Geochemical zonation: each soil population's proximity index and mapped P50 "
-            "surfaces lie on the ground in the colours of the geochemistry package's zonation "
-            "section."
-        )
+    notes = _notes(
+        terrain_path,
+        historical=bool(historical),
+        trenches=bool(drawn_trenches),
+        remote=satellite_run is not None or mineral_systems_run is not None,
+        zonation=zonation_run is not None,
+    )
     layers: dict[str, Any] = {
         "project_name": spec.project,
         "run_id": _run_id(output),
@@ -323,6 +301,15 @@ def execute(
         holes, channels = report["holes"], report["channels"]
     else:
         scene_compose.write_scene_html(output, stem, filename=html.name, **layers)
+    omf_file = output / f"{stem}.omf"
+    omf_elements = scene_omf.write_scene_omf(
+        html,
+        omf_file,
+        terrain=terrain,
+        lines=lines,
+        populations=populations,
+        elements=spec.elements,
+    )
     facts = {
         "project": spec.project,
         "title": title,
@@ -332,6 +319,9 @@ def execute(
         "vertical_datum": layers["vertical_datum"],
         "html": html.name,
         "html_bytes": html.stat().st_size,
+        "omf": omf_file.name,
+        "omf_bytes": omf_file.stat().st_size,
+        "omf_elements": omf_elements,
         "runs": {
             **runs,
             "database": _run_id(database_run) if database_run is not None else None,
@@ -372,6 +362,47 @@ def execute(
     }
     licence_scene.write_facts(output / FACTS, facts)
     return facts
+
+
+def _notes(
+    terrain: Path, *, historical: bool, trenches: bool, remote: bool, zonation: bool
+) -> list[str]:
+    """The notes the page shows behind About, for what the view draws."""
+
+    from mining_pipeline.products import color_ramps
+
+    notes = [
+        f"Ground and hillshade: {terrain.name}, the raster the 2-D packages draw on.",
+        "Colours follow the shared colour standard "
+        f"{color_ramps.STYLE_VERSION}: susceptibility and magnetisation amplitude inferno, "
+        "chargeability plasma, resistivity viridis, concentration on the geochemistry palette.",
+        "A section hangs below its line from the view's terrain, faded below its run's depth of "
+        "investigation. Shells are the bodies each run wrote.",
+    ]
+    if historical:
+        notes.append(
+            "Historical holes stand where their area's drilling specification places them, on "
+            "the nominal straight path its calculation spreads their plausible positions around, "
+            "collared on the view's terrain; their register analyses are shown in ppm."
+        )
+    if trenches:
+        notes.append(
+            "Historical trenches lie on the ground as their centre-lines or end points place "
+            "them, their logged zones along them by chainage from the first point."
+        )
+    if remote:
+        notes.append(
+            "Satellite layers are drawn as their run styles them, a quantity on the palette the "
+            "colour standard now gives it; mineral-system and mineral-group maps in their "
+            "package's class colours."
+        )
+    if zonation:
+        notes.append(
+            "Geochemical zonation: each soil population's proximity index and mapped P50 "
+            "surfaces lie on the ground in the colours of the geochemistry package's zonation "
+            "section."
+        )
+    return notes
 
 
 def _trenches(supports, table: Path | None, extent) -> list[dict]:
@@ -440,10 +471,12 @@ def _focus(name: str | None, areas: Sequence[dict]) -> np.ndarray | None:
 
 
 def _shells(records: list[dict], run_id: str) -> list[dict]:
-    """A run's bodies, their scope named with the run so two runs' blocks stay apart."""
+    """A run's bodies, their scope named with the run so two runs' blocks stay apart, each
+    carrying its run."""
 
     for record in records:
         record["scope"] = f"{run_id}: {record.get('scope') or ''}"
+        record["run_id"] = run_id
     return records
 
 

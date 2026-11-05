@@ -46,6 +46,9 @@ dependencies = [
     # GemPy's PyTorch backend evaluates the geological kernels across every core: an identical
     # Zuun model in 10.5 s against 47.0 s on its numpy backend. PyPI's Windows wheel is CPU.
     "torch==2.14.0",
+    # interpretation.scene writes what its 3-D view draws as an Open Mining Format v1 file, which
+    # Leapfrog and other OMF readers open. Pure Python; it brings properties, pypng and vectormath.
+    "omf==1.0.1",
 ]
 
 [project.optional-dependencies]

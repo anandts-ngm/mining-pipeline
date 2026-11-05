@@ -106,7 +106,7 @@ def write_scene_html(
                 **_doi_solid(body, elevation_shift),
                 **{
                     key: body[key]
-                    for key in ("shown_despite_exclusion", "scope_area", "scope_method")
+                    for key in ("shown_despite_exclusion", "scope_area", "scope_method", "run_id")
                     if key in body
                 },
                 **scene_body_context(body, epsg=epsg),
