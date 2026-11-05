@@ -2,10 +2,10 @@
   "source_spec": "nudengiin_khar_licence_project.json",
   "inputs": {
     "package_runs": [
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-geochemistry-package-20261105-r1/phases/09/scientific",
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag-20261104/nudengiin_khar/work/runs/nkh-mag-package-20261105-r1/phases/11/scientific",
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-package-20261104/nudengiin_khar/work/runs/nkh-ip-package-20261105-r3/phases/11/scientific",
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/satellite-20261104/nudengiin_khar/work/runs/nkh-mineral-systems-20261105-r1/phases/02/scientific"
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-geochemistry-package-20261105-r2/phases/09/scientific",
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag-20261104/nudengiin_khar/work/runs/nkh-mag-package-20261105-r2/phases/11/scientific",
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-package-20261104/nudengiin_khar/work/runs/nkh-ip-package-20261105-r5/phases/11/scientific",
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/satellite-20261104/nudengiin_khar/work/runs/nkh-mineral-systems-20261105-r2/phases/02/scientific"
     ]
   }
 }
