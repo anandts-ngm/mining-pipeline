@@ -184,6 +184,7 @@ def _ip_run(root, line_id: str, *, northing: float = N0, station_crs: str = f"EP
             for s, e, n in zip(stations, easting, north, strict=True)
         ],
         "terrain_source": "",
+        "vertical_datum": "EGM2008",
     }
     (scope / f"{stem}_Metadata_v01.json").write_text(json.dumps(metadata), encoding="utf-8")
     _cells(line_id, northing).to_parquet(scope / f"{stem}_Model_v01.parquet")
@@ -374,6 +375,8 @@ def test_table_1_gathers_each_lines_array_readings_fits_and_the_3d_model(tmp_pat
     quality = held(table1.QUALITY)
     assert "38 in the DC fit" in quality and "2 primary voltage at or below the minimum" in quality
     assert "readings to 200 m" in held(table1.SPACING)
+    # A line names the datum its section's heights are measured from.
+    assert "L1:" in held(table1.LOCATION) and "heights above EGM2008" in held(table1.LOCATION)
     # Both lines run east-west.
     assert "L1 bears 090-270 degrees (grid)" in held(table1.ORIENTATION)
     assert "L1: chargeable threshold 10.0 mV/V" in held(table1.AGGREGATION)

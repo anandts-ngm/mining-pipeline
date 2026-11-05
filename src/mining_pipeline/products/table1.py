@@ -1050,6 +1050,8 @@ def ip(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> list[Row]:
             located.append(f"stations located in {CRS.from_user_input(meta['station_crs']).name}")
         if meta.get("terrain_source"):
             located.append(f"ground from {Path(str(meta['terrain_source'])).name}")
+        if meta.get("vertical_datum"):
+            located.append(f"heights above {meta['vertical_datum']}")
         if located:
             rows.append(fact(LOCATION, f"{line.line_id}: {'; '.join(located)}.", source))
         if meta.get("max_separation_m") is not None:
