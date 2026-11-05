@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -437,17 +437,21 @@ def _rasters(slices: Sequence[_Slice]) -> list[package_outputs.Raster]:
     """The depth slices as the project lists them: a group per depth holding each quantity's
     slice on its sheet's colour scale under its beyond-DOI mask, each model's shallowest
     chargeability shown. The models of a licence cover separate areas, so showing one of each
-    hides none of the others."""
+    hides none of the others.
+
+    The sheets draw each cell as inverted; the project smooths between cells (bilinear), which
+    changes how a slice reads, not its values. The mask is smoothed with it so its edge follows
+    the slice: a white ramp over its one value, the cells within the DOI being its no-data,
+    because QGIS draws categories only cell by cell."""
 
     from mining_pipeline.products.qgis_project import RasterStyle, style_from_scale
 
     if not slices:
         return []
     mask = RasterStyle(
-        kind="paletted",
-        categories=((1, "beyond the depth of investigation", "#ffffff"),),
-        opacity=round(1.0 - BEYOND_ALPHA / RESOLVED_ALPHA, 2),
-    )
+        kind="pseudocolor", minimum=0.0, maximum=1.0, ramp=((0.0, "#ffffff"), (1.0, "#ffffff")),
+        opacity=round(1.0 - BEYOND_ALPHA / RESOLVED_ALPHA, 2), resampling="bilinear",
+    )  # fmt: skip
     shallowest: dict[str, float] = {}
     for item in slices:
         shallowest[item.run_id] = min(item.depth, shallowest.get(item.run_id, item.depth))
@@ -474,8 +478,7 @@ def _rasters(slices: Sequence[_Slice]) -> list[package_outputs.Raster]:
                 item.raster,
                 f"{name} ({item.scale.unit})",
                 group,
-                # The sheets draw each cell as inverted, not smoothed between cells.
-                replace(style_from_scale(item.scale), resampling="nearest"),
+                style_from_scale(item.scale),
                 visible=shown,
             )  # fmt: skip
         )

@@ -651,7 +651,12 @@ def test_every_joint_3d_model_opens_on_its_shallowest_chargeability_slice():
         for depth in depths
         for quantity in ("chargeability", "resistivity")
     ]
-    shown = {(raster.group, raster.file) for raster in _rasters(slices) if raster.visible}
+    rasters = _rasters(slices)
+    # The project smooths between cells, the masks with their slices.
+    assert {raster.style.resampling for raster in rasters} == {"bilinear"}
+    masks = [raster for raster in rasters if raster.file.endswith("_beyond.tif")]
+    assert masks and all(raster.style.kind == "pseudocolor" for raster in masks)
+    shown = {(raster.group, raster.file) for raster in rasters if raster.visible}
     assert shown == {
         (
             f"Joint 3-D model, 25 m below ground ({run})",

@@ -234,7 +234,9 @@ const geoMeshes=[];const geoVisible=[];
 (S.geology||[]).forEach((gd,i)=>{const v=surfaceVertices(gd);const f=b64u(gd.faces);const idx=new Uint16Array(f.length);let ok=v.length/3<65536;for(let k=0;k<f.length;k++)idx[k]=f[k];
  if(!ok){gl.getExtension('OES_element_index_uint');}
  geoMeshes.push({name:gd.name,colour:gd.colour,vb:positionBuffer(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT});geoVisible[i]=gd.visible_default!==false;});
-let showBeyond=false;
+// A judged shell opens as its solid inside the depth of investigation with the rest of it faint,
+// so the eye sees where the model's body goes on beyond what the data resolve.
+let showBeyond=true;
 S.bodies.forEach((bd,i)=>{const v=surfaceVertices(bd);const f=b64u(bd.faces);const idx=new Uint16Array(f.length);let ok=v.length/3<65536;for(let k=0;k<f.length;k++)idx[k]=f[k];
  if(!ok){gl.getExtension('OES_element_index_uint');}
  const m={name:bd.name,colour:bd.colour,bounds:SceneInspection.vertexBounds(v),vb:positionBuffer(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT,visible:true,uint:!ok};
@@ -245,6 +247,7 @@ S.bodies.forEach((bd,i)=>{const v=surfaceVertices(bd);const f=b64u(bd.faces);con
  meshes.push(m);visible[i]=bd.visible_default!==false&&(!bd.planning_excluded||!!bd.shown_despite_exclusion);});
 // Picking follows what is drawn: the solid, or the whole shell while it shows faint.
 function applyBeyond(){meshes.forEach(m=>{if(m.judged)Object.assign(m,showBeyond?m.full:m.solid);});}
+applyBeyond();
 const SZ=S.surface_elevation_m;
 // The ground. With a terrain grid every drape, outline and grid line follows the real
 // topography, so a body's depth below ground is what the eye measures; without one they fall

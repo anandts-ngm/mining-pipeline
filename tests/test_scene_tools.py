@@ -44,10 +44,13 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
   check(row.textContent.includes('Chargeability ≥ 12.5 mV/V (chargeable threshold)'),'shell named from its quantity and level: '+row.textContent);
   check(row.textContent.includes('50% within the depth of investigation'),'shell names its share inside the DOI');
   check(document.getElementById('hud').textContent.includes('Zuun — 3-D IP'),'shells headed by area and survey');
-  check(meshes[0].judged&&meshes[0].count===3,'the solid inside the DOI is drawn in the shell\'s place');
-  const beyond=document.getElementById('beyond');beyond.checked=true;beyond.dispatchEvent(new Event('change'));
-  check(meshes[0].count===6,'the shell beyond the DOI shows on request');
-  beyond.checked=false;beyond.dispatchEvent(new Event('change'));check(meshes[0].count===3,'and hides again');
+  const beyond=document.getElementById('beyond');
+  check(meshes[0].judged&&meshes[0].count===6&&beyond.checked,'the whole shell opens faint around its solid');
+  beyond.checked=false;beyond.dispatchEvent(new Event('change'));
+  check(meshes[0].count===3,'the solid inside the DOI alone on request');
+  beyond.checked=true;beyond.dispatchEvent(new Event('change'));check(meshes[0].count===6,'and the faint shell again');
+  // The checks below read the solid alone.
+  beyond.checked=false;beyond.dispatchEvent(new Event('change'));
   document.querySelector('[data-view="plan"]').click();
   check(camera.yaw===0&&camera.pitch===0,'plan view looks straight down, north up');
   check(near(compassAngle,0,0.01),'the north arrow points up in plan');

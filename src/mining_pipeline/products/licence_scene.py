@@ -300,6 +300,11 @@ def model_shells(scope_dir: Path, output_dir: Path, terrain, epsg: int) -> list[
 IP_DOI_FIELDS = ("sensitivity_doi_ip_index", "doi_ip_index")
 
 
+#: How many times finer than its display cell a solid is contoured. On a model's own cells (50 m
+#: for a joint 3-D IP model) the surface cuts every cell corner and reads as faceted; on a grid
+#: interpolated between them it follows the field. The voxel shares are counted on the cells.
+SOLID_REFINE = 2
+
 #: The display field each shell's quantity is contoured from in its model.
 QUANTITY_FIELDS = {
     "susceptibility": "susceptibility_si",
@@ -316,7 +321,8 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
     once every cell beyond the depth of investigation is blanked (a DOI index above ``ip`` for
     chargeability, ``magnetic`` otherwise, read from the fields the model check reads), by the
     run's own steps: painted onto a regular grid of the shell's display cell, blanked above the
-    ground and below its core depth, smoothed by one cell and contoured. A blanked cell counts as
+    ground and below its core depth, smoothed by one cell and contoured on a grid
+    ``SOLID_REFINE`` times finer, interpolated between the cells. A blanked cell counts as
     below the level, so the solid closes where the resolved ground ends, as the shell closes at
     the ground. The shell stays the run's and gains its solid (``doi_solid``, points and
     triangles, empty where nothing above the level is resolved), the share of its voxels above
@@ -391,7 +397,9 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
                     spacing,
                 )
             whole, kept, resolved, origin, spacing = grids[key]
-            surface = bodies.extract_isosurface(kept, origin, spacing, threshold)
+            surface = bodies.extract_isosurface(
+                kept, origin, spacing, threshold, refine=SOLID_REFINE
+            )
             above = np.isfinite(whole) & (whole >= threshold)
             shell["doi_solid"] = (
                 (np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:])

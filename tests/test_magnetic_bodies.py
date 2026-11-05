@@ -128,6 +128,19 @@ def test_body_and_footprint_preserve_analytical_sphere_centre():
     bounds = footprint.total_bounds
     np.testing.assert_allclose((bounds[:2] + bounds[2:]) / 2, centre[:2], atol=1e-8)
 
+    # Contoured on a grid twice as fine, interpolated between the same cells, the sphere keeps
+    # its centre and size and comes closer to round: more triangles, less spread of the radius.
+    refined = bodies.extract_isosurface(grid, origin, cell, 0.5, refine=2)
+    assert refined is not None and refined.n_open_edges == 0
+    fine = np.asarray(refined.points)
+    np.testing.assert_allclose((fine.min(0) + fine.max(0)) / 2, centre, atol=0.25)
+    true_radius = 80.0 * np.sqrt(np.log(2.0))
+    radius = np.linalg.norm(points - centre, axis=1)
+    fine_radius = np.linalg.norm(fine - centre, axis=1)
+    assert refined.n_cells > 2 * surface.n_cells
+    assert abs(np.median(fine_radius) - true_radius) < 0.25 * CELL
+    assert fine_radius.std() < radius.std()
+
 
 def test_resampling_uses_cell_containment_not_input_order():
     # An octree origin need not be an integer multiple of the requested display spacing.

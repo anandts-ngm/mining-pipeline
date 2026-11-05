@@ -315,8 +315,12 @@ def smooth_grid(grid: np.ndarray, sigma_cells: float = 1.0) -> np.ndarray:
     return smoothed
 
 
-def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float):
-    """Closed triangulated surface (E, N, Z vertices) where the grid exceeds ``level``."""
+def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float, *, refine: int = 1):
+    """Closed triangulated surface (E, N, Z vertices) where the grid exceeds ``level``.
+
+    ``refine`` contours a grid that many times finer, interpolated linearly between the cells'
+    centres, for a display: the surface then follows the field between cells instead of
+    cutting each cell corner, and nothing measured changes."""
 
     from skimage import measure
 
@@ -325,6 +329,12 @@ def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float):
         return None
     floor = min(float(np.nanmin(grid)), level) - abs(level) - 1.0
     volume = np.where(finite, grid, floor)
+    if refine > 1:
+        from scipy import ndimage
+
+        # grid_mode keeps each sample at the centre of its finer cell over the same extent.
+        volume = ndimage.zoom(volume, refine, order=1, mode="nearest", grid_mode=True)
+        cell = cell / refine
     volume = np.pad(volume, 1, mode="constant", constant_values=floor)
     try:
         vertices, faces, _normals, _values = measure.marching_cubes(
