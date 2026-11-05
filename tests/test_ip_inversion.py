@@ -188,8 +188,9 @@ def inverted(tmp_path_factory):
     out.mkdir()
     settings = InversionSettings(padding_m=400.0, max_iterations=10, min_depth_m=120.0)
     result = workflow.invert_delivered_lines(
-        support, out, data_prefix="XV_Test", target_epsg=EPSG, settings=settings
-    )
+        support, out, data_prefix="XV_Test", target_epsg=EPSG, settings=settings,
+        vertical_datum="EGM2008",
+    )  # fmt: skip
     return result, out, stations
 
 
@@ -203,6 +204,8 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
     assert result is not None and len(result.lines) == 1
     line = result.lines[0]
     assert line.array == "pole-pole" and line.metadata["readings"] == len(line.readings)
+    # The section names what its heights are measured from.
+    assert line.metadata["vertical_datum"] == "EGM2008"
     assert (
         line.metadata["dc"]["normalised_rms"] < 1.6 and line.metadata["ip"]["normalised_rms"] < 2.5
     )

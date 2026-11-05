@@ -35,6 +35,7 @@ def invert_delivered_lines(
     settings: InversionSettings = InversionSettings(),
     terrain_of=None,
     terrain_source: str | None = None,
+    vertical_datum: str | None = None,
 ) -> IpInversionSupport | None:
     """Publish a complete section collection, preserving the previous results on failure."""
     output_dir = Path(output_dir)
@@ -49,6 +50,7 @@ def invert_delivered_lines(
             settings=settings,
             terrain_of=terrain_of,
             terrain_source=terrain_source,
+            vertical_datum=vertical_datum,
             checkpoint_root=output_dir / ".ip_cache",
         )
         if result is None:
@@ -76,6 +78,7 @@ def _invert_delivered_lines(
     terrain_of,
     terrain_source: str | None,
     checkpoint_root: Path,
+    vertical_datum: str | None = None,
 ) -> IpInversionSupport | None:
     """Invert every delivered line whose receiver file is readable; write the products."""
 
@@ -159,6 +162,8 @@ def _invert_delivered_lines(
             result.metadata.setdefault("notes", []).append(state.decision_basis)
         if terrain_source is not None:
             result.metadata["terrain_source"] = terrain_source
+        # The heights of the section's ground, as the terrain declares them.
+        result.metadata["vertical_datum"] = vertical_datum
         results.append(result)
         inverted.append((line, result, mapper, chain, topo))
     # The class section's resistivity split belongs to the lines inverted together, so every

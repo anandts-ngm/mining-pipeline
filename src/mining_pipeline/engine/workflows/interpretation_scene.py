@@ -100,6 +100,7 @@ def execute(
     from mining_pipeline.core.ip.package import read_runs
     from mining_pipeline.core.magnetics import bodies
     from mining_pipeline.core.spatial.vector_io import read_layer_in
+    from mining_pipeline.core.terrain.global_dem import declared_vertical_datum
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
     from mining_pipeline.engine.workflows import drill_logs
     from mining_pipeline.products import (
@@ -297,6 +298,7 @@ def execute(
         "terrain_of": terrain,
         "terrain_name": terrain_path.name,
         "terrain_cells": spec.terrain_cells,
+        "vertical_datum": declared_vertical_datum(terrain_path),
         "method": "licence",
         "scene_notes": notes,
         "drapes": drapes,
@@ -327,6 +329,7 @@ def execute(
         "epsg": spec.epsg,
         "colour_standard": color_ramps.STYLE_VERSION,
         "terrain": str(terrain_path),
+        "vertical_datum": layers["vertical_datum"],
         "html": html.name,
         "html_bytes": html.stat().st_size,
         "runs": {

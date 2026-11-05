@@ -254,6 +254,7 @@ def invert_lines_3d(
     settings: Settings3D = Settings3D(),
     line_ids: tuple[str, ...] | None = None,
     terrain_source: str | None = None,
+    vertical_datum: str | None = None,
 ) -> Ip3DResult | None:
     """Publish a complete 3-D collection, including only this run's slices and comparisons."""
     deliverables = Path(deliverables)
@@ -270,6 +271,7 @@ def invert_lines_3d(
             line_ids=line_ids,
             checkpoint_root=deliverables / ".ip_cache",
             terrain_source=terrain_source,
+            vertical_datum=vertical_datum,
         )
         if result is None:
             return None
@@ -311,6 +313,7 @@ def _invert_lines_3d(
     line_ids: tuple[str, ...] | None,
     checkpoint_root: Path,
     terrain_source: str | None,
+    vertical_datum: str | None = None,
 ) -> Ip3DResult | None:
     """Invert acquired pole, dipole or mixed arrays jointly in 3-D.
 
@@ -583,6 +586,8 @@ def _invert_lines_3d(
     # ------------------------------------------------------------------ metadata
     metadata = {
         "terrain_source": terrain_source,
+        # What the model's heights are measured from, as the terrain declares it.
+        "vertical_datum": vertical_datum,
         "scope": IP3D_SCOPE,
         "method": (
             "joint 3-D DC/IP on one topography-following TreeMesh; log-conductivity from V/I with "
