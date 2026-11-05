@@ -296,23 +296,28 @@ def _doi_solid(body: dict, elevation_shift: float) -> dict:
 
     from mining_pipeline.core.datasets.scientific_scene import encode_display_surface
 
+    def encoded(surface) -> dict:
+        points, faces = (np.asarray(item) for item in surface)
+        if not len(faces):
+            return {
+                "vertices": "",
+                "faces": "",
+                "encoding": "local_float32",
+                "render_origin_m": [0.0, 0.0, 0.0],
+            }
+        points = points.astype(float).copy()
+        points[:, 2] += elevation_shift
+        return encode_display_surface(points, faces)
+
     solid = body.get("doi_solid")
     if solid is None:
         return {}
-    points, faces = (np.asarray(item) for item in solid)
-    if len(faces):
-        points = points.astype(float).copy()
-        points[:, 2] += elevation_shift
-        encoded = encode_display_surface(points, faces)
-    else:
-        encoded = {
-            "vertices": "",
-            "faces": "",
-            "encoding": "local_float32",
-            "render_origin_m": [0.0, 0.0, 0.0],
-        }
+    # The faint whole is contoured with the solid, from the same field, so the two coincide where
+    # both reach; the page draws it in the run's shell's place.
+    whole = body.get("display_shell")
     return {
-        "doi_solid": encoded,
+        "doi_solid": encoded(solid),
+        **({"display_shell": encoded(whole)} if whole is not None and len(whole[1]) else {}),
         "inside_doi_fraction": body.get("inside_doi_fraction"),
         "inside_doi_basis": body.get("inside_doi_basis"),
     }

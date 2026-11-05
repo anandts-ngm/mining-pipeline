@@ -27,7 +27,7 @@ const SceneI18n = (() => {
         'Areas and lines': 'Талбай ба шугам', 'Areas': 'Талбайнууд', 'IP lines': 'ӨТ шугамууд',
         'Licence boundary': 'Тусгай зөвшөөрлийн хил', 'Display': 'Харагдац',
         'Vertical exaggeration': 'Босоо томруулалт', 'Shell opacity': 'Биетийн тод байдал',
-        'Ground grid and coordinates': 'Газрын тор ба координат', 'Model floor': 'Загварын ёроол',
+        'Ground grid and coordinates': 'Газрын тор ба координат', 'Floor': 'Ёроол',
         'Depth-to-top droppers': 'Оройн гүний шугам', 'Geometric axes': 'Геометрийн тэнхлэг',
         'MVI directions': 'MVI чиглэл', 'More thresholds': 'Бусад босго', 'below ground': 'газраас доош', 'Geology layers': 'Геологийн давхарга', 'Label all parts': 'Бүх хэсгийн нэрийг харуулах', 'Other': 'Бусад',
         // Models

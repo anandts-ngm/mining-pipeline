@@ -241,9 +241,12 @@ S.bodies.forEach((bd,i)=>{const v=surfaceVertices(bd);const f=b64u(bd.faces);con
  if(!ok){gl.getExtension('OES_element_index_uint');}
  const m={name:bd.name,colour:bd.colour,bounds:SceneInspection.vertexBounds(v),vb:positionBuffer(v),nb:buf(normals(v,f)),ib:buf(ok?idx:f,gl.ELEMENT_ARRAY_BUFFER),count:f.length,type:ok?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT,visible:true,uint:!ok};
  m.full={vb:m.vb,nb:m.nb,ib:m.ib,count:m.count,type:m.type};
- // The solid the model makes inside its depth of investigation, drawn in the shell's place.
- if(bd.doi_solid){const sv=surfaceVertices(bd.doi_solid),sf=b64u(bd.doi_solid.faces),wide=sv.length/3>65535;if(wide)gl.getExtension('OES_element_index_uint');
-  m.solid={vb:positionBuffer(sv),nb:buf(normals(sv,sf)),ib:buf(wide?sf:new Uint16Array(sf),gl.ELEMENT_ARRAY_BUFFER),count:sf.length,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT};m.judged=true;Object.assign(m,m.solid);}
+ const surfaceMesh=r=>{const sv=surfaceVertices(r),sf=b64u(r.faces),wide=sv.length/3>65535;if(wide)gl.getExtension('OES_element_index_uint');
+  return {vb:positionBuffer(sv),nb:buf(normals(sv,sf)),ib:buf(wide?sf:new Uint16Array(sf),gl.ELEMENT_ARRAY_BUFFER),count:sf.length,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT};};
+ // The solid the model makes inside its depth of investigation, drawn in the shell's place, and
+ // the faint whole contoured with it where the view drew one, so the two coincide.
+ if(bd.doi_solid){m.solid=surfaceMesh(bd.doi_solid);m.judged=true;Object.assign(m,m.solid);
+  if(bd.display_shell)m.full=surfaceMesh(bd.display_shell);}
  meshes.push(m);visible[i]=bd.visible_default!==false&&(!bd.planning_excluded||!!bd.shown_despite_exclusion);});
 // Picking follows what is drawn: the solid, or the whole shell while it shows faint.
 function applyBeyond(){meshes.forEach(m=>{if(m.judged)Object.assign(m,showBeyond?m.full:m.solid);});}
@@ -408,14 +411,24 @@ function gridOn(drop){const arr=[];
  return {vb:positionBuffer(arr),count:arr.length/3};}
 const groundGrid=gridOn(0);
 const RL_TOP=TER?Math.max(TER.max,B.zmax):B.zmax,RL_STEP=niceStep(Math.max(1,RL_TOP-B.zmin)),rlTicks=[];
-for(let z=Math.ceil(B.zmin/RL_STEP)*RL_STEP;z<=RL_TOP;z+=RL_STEP)rlTicks.push(z);
+// The floor is level at one elevation under everything drawn, on the ground grid's own lines:
+// with the ground grid and the RL post it closes a true-scale box to read positions and depths
+// against, wherever the camera stands. The RL post runs from it to the top of the ground.
+const FLOOR_RL=Math.floor(B.zmin/RL_STEP)*RL_STEP;
+for(let z=FLOOR_RL;z<=RL_TOP;z+=RL_STEP)rlTicks.push(z);
 const rlPost=(()=>{if(localHole||rlTicks.length<2)return null;const x=GEXT[0],y=GEXT[1],d=STEP*0.12,arr=[x,y,rlTicks[0],x,y,rlTicks[rlTicks.length-1]];rlTicks.forEach(z=>arr.push(x,y,z,x+d,y,z));return {vb:positionBuffer(arr),count:arr.length/3};})();
-// Body contouring stops about this far below the ground: a flat base is that cut, not a
-// geological contact, so the cut itself is drawn.
+// Body contouring stops about this far below the ground, so a part whose base lies there was cut
+// by it, not by geology (``onFloor``).
 const FLOOR_M=(S.core_depth_m!=null&&isFinite(S.core_depth_m))?S.core_depth_m:0;
-// The contouring floor hangs below the ground, so it follows the terrain like the ground does.
-const floorGrid=FLOOR_M>0?gridOn(FLOOR_M):null;
-let showFloor=false;
+// The floor is a reference, not where bodies stop, so the view says where they do.
+const FLOOR_NOTE=`A level floor at RL ${FLOOR_RL.toFixed(0)} under everything drawn. Each body is contoured down to its own model's core depth${FLOOR_M>0?` (${FLOOR_M.toFixed(0)} m below ground for this view's magnetic models)`:''}; a part whose base is flat there was cut by that limit, not by geology.`;
+function gridAt(z){const arr=[];const seg=(x0,y0,x1,y1)=>arr.push(x0,y0,z,x1,y1,z);
+ gridE.forEach(x=>seg(x,GEXT[1],x,GEXT[3]));gridN.forEach(y=>seg(GEXT[0],y,GEXT[2],y));
+ seg(GEXT[0],GEXT[1],GEXT[2],GEXT[1]);seg(GEXT[2],GEXT[1],GEXT[2],GEXT[3]);
+ seg(GEXT[2],GEXT[3],GEXT[0],GEXT[3]);seg(GEXT[0],GEXT[3],GEXT[0],GEXT[1]);
+ return {vb:positionBuffer(arr),count:arr.length/3};}
+const floorGrid=localHole?null:gridAt(FLOOR_RL);
+let showFloor=true;
 // One dropper per measured part: a vertical line from its shallowest point up to the ground.
 const parts=[];
 S.bodies.forEach((bd,bi)=>{if(bd.level_kind==='absolute')return;(bd.parts||[]).forEach(pt=>{
@@ -526,9 +539,10 @@ function drawLabels(){const host=document.getElementById('labels');const out=[];
   const mx=(GEXT[0]+GEXT[2])/2;
   put('ground',localHole?'Relative origin plane — not observed ground':TER?`ground surface (${TER.min.toFixed(0)}-${TER.max.toFixed(0)} m)`:`ground ${SZ.toFixed(0)} m`,
    project(mx,GEXT[3],GZ(mx,GEXT[3])));}
- if(floorGrid&&showFloor){const mx=(GEXT[0]+GEXT[2])/2;
-  put('floor',`contouring stops ${FLOOR_M.toFixed(0)} m below ground`,
-   project(mx,GEXT[3],GZ(mx,GEXT[3])-FLOOR_M),'Bodies are contoured inside the configured display footprint and depth. A part whose base is flat here was cut by this floor, not by geology.');}
+ if(floorGrid&&showFloor){
+  gridE.forEach(x=>put('tick','E '+x.toFixed(0),project(x,GEXT[1],FLOOR_RL)));
+  gridN.forEach(y=>put('tick','N '+y.toFixed(0),project(GEXT[0],y,FLOOR_RL)));
+  put('floor',`${say('Floor')} RL ${FLOOR_RL.toFixed(0)}`,project((GEXT[0]+GEXT[2])/2,GEXT[3],FLOOR_RL),FLOOR_NOTE);}
  if(showDepths)parts.forEach((p,i)=>{if(!shown(p,i))return;
   const mid=(p.p.top_elevation_m+p.p.ground_elevation_m)/2;
   put('depth',`${fmt(p.p.depth_to_top_m)} m`,at(p.p.top_easting_m,p.p.top_northing_m,mid),null,`part:${i}`);});
@@ -589,7 +603,7 @@ Object.keys(byScope).forEach(scope=>{const info=blockInfo[scope];if(info)qualifi
 (S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{qualifications+=`<div class="grpnote"><b>${escapeHTML(b.title)}</b><br>${escapeHTML(b.facts)} ${escapeHTML(b.note||'Too few lines to invert on their own, so this block has no bodies.')}</div>`;});
 if(S.bodies.length)qualifications+='<div class="grpnote">Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.</div>';
 const judgedBases=[...new Set(S.bodies.filter(b=>b.inside_doi_basis).map(b=>b.inside_doi_basis))];
-if(judgedBases.length)qualifications+=`<div class="grpnote">Each shell is drawn as the solid its model makes at the shell's level inside the depth of investigation (${escapeHTML(judgedBases.join('; '))}, the levels the holes are judged at), closed where the resolved ground ends; the run's whole shell shows faint on request, and the share inside is the share of its volume. Each shell's details keep its run's qualification.</div>`;
+if(judgedBases.length)qualifications+=`<div class="grpnote">Each shell is drawn as the solid its model makes at the shell's level inside the depth of investigation (${escapeHTML(judgedBases.join('; '))}, the levels the holes are judged at), closed where the resolved ground ends, ground outside the run's footprint counted as unresolved; the whole shell shows faint around it when the page opens, and the display switch hides it. The share inside is the share of its volume. Each shell's details keep its run's qualification. ${escapeHTML(FLOOR_NOTE)}</div>`;
 if(targets.length){qualifications+=`<div class="grp">Where this survey says to test (${targets.length})</div>`;
  targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);
   const q=idx>=0?parts[idx].p:null;
@@ -640,7 +654,7 @@ function buildHud(){
  let display=`<div class="row"><label>${escapeHTML(say('Vertical exaggeration'))} <input id="vex" type="range" min="1" max="4" step="0.1" value="${vexag}"></label></div>`;
  display+=`<div class="row"><label>${escapeHTML(say('Shell opacity'))} <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
  display+=`<div class="row"><label><input id="grd" type="checkbox" ${showGround?'checked':''}> ${escapeHTML(localHole?'Relative origin grid (not ground)':say('Ground grid and coordinates'))}</label></div>`;
- if(floorGrid)display+=`<div class="row"><label><input id="flr" type="checkbox" ${showFloor?'checked':''}> ${escapeHTML(say('Model floor'))}: ${FLOOR_M.toFixed(0)} m below ground</label></div>`;
+ if(floorGrid)display+=`<div class="row"><label title="${escapeHTML(FLOOR_NOTE)}"><input id="flr" type="checkbox" ${showFloor?'checked':''}> ${escapeHTML(say('Floor'))}: RL ${FLOOR_RL.toFixed(0)}</label></div>`;
  display+=`<div class="row"><label><input id="dep" type="checkbox" ${showDepths?'checked':''}> ${escapeHTML(say('Depth-to-top droppers'))}</label></div>`;
  display+=`<div class="row"><label><input id="stk" type="checkbox" ${showStrikes?'checked':''}> ${escapeHTML(say('Geometric axes'))}</label></div>`;
  if(arrows)display+=`<div class="row"><label><input id="arw" type="checkbox" ${showArrows?'checked':''}><span class="sw" style="background:rgb(26,242,255)"></span> ${escapeHTML(say('MVI directions'))}</label></div>`;

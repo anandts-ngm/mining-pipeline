@@ -130,7 +130,9 @@ def test_body_and_footprint_preserve_analytical_sphere_centre():
 
     # Contoured on a grid twice as fine, interpolated between the same cells, the sphere keeps
     # its centre and size and comes closer to round: more triangles, less spread of the radius.
-    refined = bodies.extract_isosurface(grid, origin, cell, 0.5, refine=2)
+    fine_grid, fine_cell = bodies.refine_grid(grid, cell, 2)
+    assert fine_grid.shape == tuple(2 * n for n in grid.shape) and fine_cell == cell / 2
+    refined = bodies.extract_isosurface(fine_grid, origin, fine_cell, 0.5)
     assert refined is not None and refined.n_open_edges == 0
     fine = np.asarray(refined.points)
     np.testing.assert_allclose((fine.min(0) + fine.max(0)) / 2, centre, atol=0.25)
@@ -140,6 +142,17 @@ def test_body_and_footprint_preserve_analytical_sphere_centre():
     assert refined.n_cells > 2 * surface.n_cells
     assert abs(np.median(fine_radius) - true_radius) < 0.25 * CELL
     assert fine_radius.std() < radius.std()
+    # A blank cell stays blank at the finer spacing, and its neighbours are not dragged towards a
+    # fill value: blanking the sphere's eastern half leaves the western half as it was, except the
+    # finer cells beside the blank, which take the edge's value rather than the blanked one's.
+    blanked = grid.copy()
+    blanked[:, :, blanked.shape[2] // 2 :] = np.nan
+    half_grid, _ = bodies.refine_grid(blanked, cell, 2)
+    edge = 2 * (blanked.shape[2] // 2)
+    assert np.isnan(half_grid[:, :, edge:]).all() and np.isfinite(half_grid[:, :, :edge]).all()
+    np.testing.assert_allclose(half_grid[:, :, : edge - 2], fine_grid[:, :, : edge - 2])
+    low = float(np.nanmin(blanked))
+    assert (half_grid[:, :, edge - 2 : edge] >= low).all()
 
 
 def test_resampling_uses_cell_containment_not_input_order():
@@ -676,8 +689,8 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     assert "'Volume m3'" in html and "Mm3" not in html
     assert "Top m below ground" in html and "Base m below ground" in html
     assert "Test hole" in html and "Where this survey says to test" in html
-    # The contouring floor is drawn and named, so a flat base is not a mystery.
-    assert "floorGrid" in html and "say('Model floor')" in html and "m below ground" in html
+    # A level floor at one RL closes the box the ground grid opens, named with its RL.
+    assert "floorGrid" in html and "say('Floor')" in html and "gridAt(FLOOR_RL)" in html
     # Magnetisation arrows are no longer the drill-hole colour.
     assert "cyan arrow" in html and "purple arrow" not in html
     assert "Left-drag: rotate" in html and "R: reset view" in html

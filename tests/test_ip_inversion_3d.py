@@ -212,6 +212,39 @@ def test_the_joint_model_puts_the_anomaly_between_the_lines(inverted):
     assert peak[2] < z0, "peak is above ground"
 
 
+def test_the_footprint_reaches_half_a_line_spacing_beside_the_outer_lines():
+    from shapely.geometry import Point
+
+    electrodes = np.array([[x, y, 0.0] for y in (0.0, 100.0, 200.0) for x in range(0, 501, 50)])
+    separations = [
+        {"lines": ["A", "B"], "nearest_m": 100.0},
+        {"lines": ["B", "C"], "nearest_m": 100.0},
+        {"lines": ["A", "C"], "nearest_m": 200.0},
+    ]
+    hull, basis = ip_inversion_3d._survey_footprint(electrodes, separations, 50.0)
+    assert hull.contains(Point(250, 245)) and not hull.contains(Point(250, 255))
+    assert "buffered 50 m: half the 100 m spacing between lines" in basis
+    # A tie line crossing all three is at no distance from them, which says nothing of their
+    # spacing: the parallel lines keep theirs.
+    crossed = [*separations, *({"lines": [line, "TIE"], "nearest_m": 0.0} for line in "ABC")]
+    tied, _ = ip_inversion_3d._survey_footprint(electrodes, crossed, 50.0)
+    assert tied.equals(hull)
+    # Half the spacing stays between half and two electrode spacings: lines in one row 10 m
+    # apart still enclose cells, lines 1 km apart are trusted no further than two spacings out.
+    row, basis = ip_inversion_3d._survey_footprint(
+        electrodes, [{"lines": ["A", "B"], "nearest_m": 10.0}], 50.0
+    )
+    assert row.contains(Point(250, 220)) and "buffered 25 m" in basis
+    wide, basis = ip_inversion_3d._survey_footprint(
+        electrodes, [{"lines": ["A", "B"], "nearest_m": 1000.0}], 50.0
+    )
+    assert not wide.contains(Point(250, 305)) and "buffered 100 m" in basis
+    # A line with no separated neighbour: one electrode spacing beside it.
+    single, basis = ip_inversion_3d._survey_footprint(electrodes[:11], [], 50.0)
+    assert single.contains(Point(250, 45)) and not single.contains(Point(250, 55))
+    assert "one electrode spacing" in basis
+
+
 def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
     """One manifest format and one colour convention: the scene loads these like magnetic bodies."""
 
@@ -227,6 +260,10 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
 
     loaded = bodies.load_bodies(out / "inversion")
     assert loaded, "no chargeability body surface was written"
+    # The bodies were contoured within the lines' ground, half their 60 m spacing beside them,
+    # and carry that outline, so a view contouring the model again keeps to it.
+    assert "half the 60 m spacing between lines" in metadata["footprint_basis"]
+    assert {b["footprint_wkt"] for b in loaded} == {metadata["footprint_wkt"]}
     assert {b["quantity"] for b in loaded} == {"chargeability"}
     assert all(b["unit"] == "mV/V" for b in loaded)
     labels = {bodies.body_label(b) for b in loaded}

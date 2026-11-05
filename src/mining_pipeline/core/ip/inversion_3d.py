@@ -133,6 +133,39 @@ def _electrodes(frame) -> np.ndarray:
     return np.unique(np.round(np.vstack(positions), 3), axis=0)
 
 
+def _survey_footprint(electrodes: np.ndarray, separations: list[dict[str, Any]], spacing: float):
+    """The ground the lines constrain, and how it was drawn: the electrodes' convex hull widened
+    by half the spacing between neighbouring lines, so the model is trusted as far beside an
+    outer line as the ground midway between two lines is from either of them.
+
+    A line's spacing is its distance to the nearest line apart from it (``separations``); a
+    line that crosses or touches another (a tie line) is at no distance from it, which says
+    nothing of the spacing, so those pairs are left out. The widening stays between half an
+    electrode spacing, so lines in one row (a traverse split between files) still enclose
+    cells, and two electrode spacings, beyond which no reading of an outer line reaches. Lines
+    with no separated neighbour are widened by one electrode spacing."""
+
+    from shapely.geometry import MultiPoint
+
+    nearest: dict[str, float] = {}
+    for pair in separations:
+        if float(pair["nearest_m"]) > 0:
+            for line in pair["lines"]:
+                nearest[line] = min(nearest.get(line, np.inf), float(pair["nearest_m"]))
+    hull = MultiPoint([tuple(p) for p in electrodes[:, :2]]).convex_hull
+    if nearest:
+        between = float(np.median(list(nearest.values())))
+        width = float(np.clip(between / 2.0, spacing / 2.0, 2.0 * spacing))
+        return hull.buffer(width), (
+            f"convex hull of the inverted electrodes, buffered {width:.0f} m: half the "
+            f"{between:.0f} m spacing between lines, kept within half to two electrode spacings"
+        )
+    return hull.buffer(spacing), (
+        "convex hull of the inverted electrodes, buffered one electrode spacing (no line has a "
+        "separated neighbour)"
+    )
+
+
 def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, spacing: float):
     """A topography-following octree: fine around electrodes, one level coarser between lines."""
 
@@ -288,7 +321,7 @@ def _invert_lines_3d(
 
     import geopandas as gpd
     import pandas as pd
-    from shapely.geometry import LineString, MultiPoint
+    from shapely.geometry import LineString
 
     from mining_pipeline.core.magnetics import bodies as iso_bodies
     from mining_pipeline.core.spatial import vector_io
@@ -366,7 +399,8 @@ def _invert_lines_3d(
     centres = mesh.cell_centers
     ground = np.asarray(terrain_of(centres[:, 0], centres[:, 1]), dtype=float)
     depth_below = ground - centres[:, 2]
-    hull = MultiPoint([tuple(p) for p in electrodes[:, :2]]).convex_hull.buffer(2 * spacing)
+    pairwise = _line_separations(ip_support.stations, tuple(f["line_id"] for f in line_facts))
+    hull, footprint_basis = _survey_footprint(electrodes, pairwise, spacing)
     from shapely import contains_xy
 
     under_electrodes = contains_xy(hull, centres[active, 0], centres[active, 1])
@@ -461,7 +495,7 @@ def _invert_lines_3d(
         levels=settings.body_levels,
         max_depth_m=depth,
         footprint_geometry=hull,
-        footprint_basis="convex hull of the inverted electrodes, buffered two electrode spacings",
+        footprint_basis=footprint_basis,
         sensitivity={"chargeability": sensitivity_ip},
         min_sensitivity_percentile=settings.body_min_sensitivity_percentile,
         absolute_levels_si=(threshold,),
@@ -547,7 +581,6 @@ def _invert_lines_3d(
     )
 
     # ------------------------------------------------------------------ metadata
-    pairwise = _line_separations(ip_support.stations, tuple(f["line_id"] for f in line_facts))
     metadata = {
         "terrain_source": terrain_source,
         "scope": IP3D_SCOPE,
@@ -582,7 +615,7 @@ def _invert_lines_3d(
         # table masks the model core with this footprint.
         "display_cutoff": {"min_sensitivity_percentile": settings.body_min_sensitivity_percentile},
         "footprint_wkt": hull.wkt,
-        "footprint_basis": "convex hull of the inverted electrodes, buffered two electrode spacings",
+        "footprint_basis": footprint_basis,
         "caveat": CAVEAT,
         "notes": notes,
     }

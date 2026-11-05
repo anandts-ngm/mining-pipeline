@@ -315,12 +315,31 @@ def smooth_grid(grid: np.ndarray, sigma_cells: float = 1.0) -> np.ndarray:
     return smoothed
 
 
-def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float, *, refine: int = 1):
-    """Closed triangulated surface (E, N, Z vertices) where the grid exceeds ``level``.
+def refine_grid(grid: np.ndarray, cell: float, refine: int) -> tuple[np.ndarray, float]:
+    """``grid`` sampled ``refine`` times finer over the same extent, for contouring a display,
+    with the finer cell. Values are interpolated linearly between the cell centres, so a surface
+    follows the field between cells instead of cutting each cell corner; a finer cell is blank
+    where its cell was. Each blank cell first takes its nearest value, so the interpolation
+    beside a blank stretch is not dragged towards a fill value."""
 
-    ``refine`` contours a grid that many times finer, interpolated linearly between the cells'
-    centres, for a display: the surface then follows the field between cells instead of
-    cutting each cell corner, and nothing measured changes."""
+    from scipy import ndimage
+
+    finite = np.isfinite(grid)
+    if refine <= 1 or not finite.any():
+        return grid, cell
+    if not finite.all():
+        nearest = ndimage.distance_transform_edt(
+            ~finite, return_distances=False, return_indices=True
+        )
+        grid = grid[tuple(nearest)]
+    # grid_mode keeps each sample at the centre of its finer cell over the same extent.
+    fine = ndimage.zoom(grid, refine, order=1, mode="nearest", grid_mode=True)
+    kept = ndimage.zoom(finite.astype(np.uint8), refine, order=0, mode="nearest", grid_mode=True)
+    return np.where(kept.astype(bool), fine, np.nan), cell / refine
+
+
+def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float):
+    """Closed triangulated surface (E, N, Z vertices) where the grid exceeds ``level``."""
 
     from skimage import measure
 
@@ -329,12 +348,6 @@ def extract_isosurface(grid: np.ndarray, origin, cell: float, level: float, *, r
         return None
     floor = min(float(np.nanmin(grid)), level) - abs(level) - 1.0
     volume = np.where(finite, grid, floor)
-    if refine > 1:
-        from scipy import ndimage
-
-        # grid_mode keeps each sample at the centre of its finer cell over the same extent.
-        volume = ndimage.zoom(volume, refine, order=1, mode="nearest", grid_mode=True)
-        cell = cell / refine
     volume = np.pad(volume, 1, mode="constant", constant_values=floor)
     try:
         vertices, faces, _normals, _values = measure.marching_cubes(
@@ -986,6 +999,13 @@ def write_scope_bodies(
                     "smoothing_cells": smoothing_cells,
                     "core_depth_m": max_depth_m,
                     "footprint_basis": footprint_basis,
+                    # The ground the bodies were contoured within, in the scope's CRS, so a
+                    # view that contours the model again keeps to the same ground.
+                    "footprint_wkt": (
+                        None
+                        if footprint_geometry is None or footprint_geometry.is_empty
+                        else footprint_geometry.wkt
+                    ),
                     "terrain_median_m": terrain_median,
                     "grids": grids_meta,
                     "model_support": {
@@ -1069,6 +1089,7 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
                 body["quantity_field"] = asset["field"]
             body["terrain_median_m"] = manifest.get("terrain_median_m")
             body["core_depth_m"] = manifest.get("core_depth_m")
+            body["footprint_wkt"] = manifest.get("footprint_wkt")
             body["path"] = manifest_path.parent / body["ply"]
             body["field_nt"] = (manifest.get("inducing_field") or {}).get("amplitude_nt")
             body["render_method"] = manifest.get("surface_method")

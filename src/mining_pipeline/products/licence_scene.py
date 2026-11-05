@@ -300,10 +300,13 @@ def model_shells(scope_dir: Path, output_dir: Path, terrain, epsg: int) -> list[
 IP_DOI_FIELDS = ("sensitivity_doi_ip_index", "doi_ip_index")
 
 
-#: How many times finer than its display cell a solid is contoured. On a model's own cells (50 m
-#: for a joint 3-D IP model) the surface cuts every cell corner and reads as faceted; on a grid
-#: interpolated between them it follows the field. The voxel shares are counted on the cells.
+#: How many times finer than its display cell a solid and its faint shell are contoured. On a
+#: model's own cells (50 m for a joint 3-D IP model) a surface cuts every cell corner and reads as
+#: faceted; on a grid interpolated between them it follows the field. The voxel shares are
+#: counted on the cells. A grid that would exceed ``REFINED_SAMPLES`` samples is contoured on its
+#: own cells, so a whole-area magnetic model does not cost the view gigabytes.
 SOLID_REFINE = 2
+REFINED_SAMPLES = 20_000_000
 
 #: The display field each shell's quantity is contoured from in its model.
 QUANTITY_FIELDS = {
@@ -321,16 +324,20 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
     once every cell beyond the depth of investigation is blanked (a DOI index above ``ip`` for
     chargeability, ``magnetic`` otherwise, read from the fields the model check reads), by the
     run's own steps: painted onto a regular grid of the shell's display cell, blanked above the
-    ground and below its core depth, smoothed by one cell and contoured on a grid
-    ``SOLID_REFINE`` times finer, interpolated between the cells. A blanked cell counts as
-    below the level, so the solid closes where the resolved ground ends, as the shell closes at
-    the ground. The shell stays the run's and gains its solid (``doi_solid``, points and
-    triangles, empty where nothing above the level is resolved), the share of its voxels above
-    the level that are resolved and the index and level it was judged by. A shell whose model is
-    not at hand gains nothing.
+    ground, below its core depth and outside the footprint the run contoured its bodies within
+    (``footprint_wkt``: an IP model's lines widened by half their spacing, a magnetic model's
+    survey coverage), smoothed by one cell and contoured on a grid ``SOLID_REFINE`` times finer,
+    interpolated between the cells. A blanked cell counts as below the level, so the solid
+    closes where the resolved ground ends, as the shell closes at the ground. The shell stays
+    the run's and gains its solid (``doi_solid``, points and triangles, empty where nothing above
+    the level is resolved), its whole drawn the same way from the same field without the DOI
+    (``display_shell``), so the faint shell and the solid coincide where both reach, the share
+    of its voxels above the level that are resolved and the index and level it was judged by. A
+    shell whose model is not at hand gains nothing.
     """
 
     import pyvista as pv
+    from shapely import wkt
 
     from mining_pipeline.core.drilling.package_models import MAGNETIC_DOI_FIELDS
     from mining_pipeline.core.magnetics import bodies
@@ -373,7 +380,8 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
             ):
                 continue
             cell = finite_float(shell.get("display_cell_m"))
-            key = (values_field, field, cell, finite_float(shell.get("core_depth_m")))
+            outline = shell.get("footprint_wkt") or None
+            key = (values_field, field, cell, finite_float(shell.get("core_depth_m")), outline)
             if key not in grids:
                 values = np.asarray(mesh.cell_data[values_field], float)
                 active = np.isfinite(values)
@@ -386,26 +394,25 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
                 doi = bodies.build_regular_grid(
                     centres[active], widths, index, cell=spacing, lattice=(origin, grid.shape)
                 )[0]
+                footprint = None if outline is None else wkt.loads(outline)
                 grid = bodies.mask_above_terrain(grid, origin, spacing, terrain)
-                grid = bodies.mask_outside_core(grid, origin, spacing, terrain, key[3], None)
+                grid = bodies.mask_outside_core(grid, origin, spacing, terrain, key[3], footprint)
                 resolved = np.isfinite(doi) & (doi <= level)
-                grids[key] = (
-                    bodies.smooth_grid(grid, 1.0),
-                    bodies.smooth_grid(np.where(resolved, grid, np.nan), 1.0),
-                    resolved,
-                    origin,
-                    spacing,
-                )
-            whole, kept, resolved, origin, spacing = grids[key]
-            surface = bodies.extract_isosurface(
-                kept, origin, spacing, threshold, refine=SOLID_REFINE
-            )
+                whole = bodies.smooth_grid(grid, 1.0)
+                kept = bodies.smooth_grid(np.where(resolved, grid, np.nan), 1.0)
+                refine = SOLID_REFINE if grid.size * SOLID_REFINE**3 <= REFINED_SAMPLES else 1
+                fine_whole, fine = bodies.refine_grid(whole, spacing, refine)
+                fine_kept, _ = bodies.refine_grid(kept, spacing, refine)
+                grids[key] = (whole, fine_whole, fine_kept, resolved, origin, fine)
+            whole, fine_whole, fine_kept, resolved, origin, fine = grids[key]
             above = np.isfinite(whole) & (whole >= threshold)
-            shell["doi_solid"] = (
-                (np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:])
-                if surface is not None
-                else (np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64))
-            )
+            for name, source in (("doi_solid", fine_kept), ("display_shell", fine_whole)):
+                surface = bodies.extract_isosurface(source, origin, fine, threshold)
+                shell[name] = (
+                    (np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:])
+                    if surface is not None
+                    else (np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64))
+                )
             shell["inside_doi_fraction"] = (
                 float((above & resolved).sum()) / float(above.sum()) if above.any() else 0.0
             )

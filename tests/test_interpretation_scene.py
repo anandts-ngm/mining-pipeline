@@ -695,6 +695,25 @@ def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
         assert points[:, 2].min() > 705.0
         assert 0.0 < shell["inside_doi_fraction"] < 1.0
         assert shell["inside_doi_basis"] == "sensitivity_doi_index at most 0.2"
+        # The faint whole is contoured from the same field without the DOI: it reaches below the
+        # resolved ground the solid ends at.
+        whole_points, whole_faces = shell["display_shell"]
+        assert len(whole_faces) and whole_points[:, 2].min() < points[:, 2].min()
+    # Ground outside the footprint the run contoured within is left out of the solid, the faint
+    # whole and the share alike: both stop at its edge (here through the blob's centre), and the
+    # share of the symmetric blob inside the DOI stays what it was.
+    edge = WEST + 200.0
+    halves = [
+        {key: value for key, value in shell.items() if key not in {"doi_solid", "display_shell"}}
+        | {"footprint_wkt": box(WEST, SOUTH, edge, SOUTH + 400).wkt}
+        for shell in shells
+    ]
+    doi_solids(halves, ground, magnetic=0.2, ip=0.4)
+    for whole, half in zip(shells, halves, strict=True):
+        for name in ("doi_solid", "display_shell"):
+            points, faces = half[name]
+            assert len(faces) and points[:, 0].max() < edge + 20.0
+        assert half["inside_doi_fraction"] == pytest.approx(whole["inside_doi_fraction"], abs=0.1)
     # Each inversion opens with its 90th-percentile susceptibility shell, shown although its
     # campaign keeps it from planning; its other shells open hidden.
     open_shells(shells)
