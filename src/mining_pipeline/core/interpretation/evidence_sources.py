@@ -48,19 +48,22 @@ def outcome_intervals(holes: HoleEvidence, spec: dict[str, Any]) -> pd.DataFrame
     ``spec`` is the ``targets`` block: its ``calibration.outcome_sources`` name the composited
     analyses that count (historical analyses by default), and an interval is mineralised where
     its strongest target metal's favour reaches ``calibration.outcome_favour`` (one half by
-    default, the declared follow-up level).
+    default, the declared follow-up level). An area never drilled declares no downhole source,
+    and no interval has an outcome.
     """
 
+    downhole = spec["sources"].get("downhole")
+    if downhole is None:
+        return pd.DataFrame(columns=[*FAVOUR_COLUMNS, "mineralised"])
     calibration = spec.get("calibration", {})
     sources = calibration.get("outcome_sources", ["historical analysis"])
     composites_table = holes.composites
     chosen = composites_table[composites_table.source.isin(sources)]
-    intervals = downhole_favour(chosen, spec["sources"]["downhole"]["elements"])
-    if len(intervals):
-        # An interval whose readings below detection leave the outcome level open is neither
-        # mineralised nor barren, so it can neither calibrate a source nor test one.
-        known = outcome_known(intervals, float(calibration.get("outcome_favour", 0.5)))
-        intervals = intervals[np.isfinite(known)].assign(mineralised=known[np.isfinite(known)] > 0)
+    intervals = downhole_favour(chosen, downhole["elements"])
+    known = outcome_known(intervals, float(calibration.get("outcome_favour", 0.5)))
+    # An interval whose readings below detection leave the outcome level open is neither
+    # mineralised nor barren, so it can neither calibrate a source nor test one.
+    intervals = intervals[np.isfinite(known)].assign(mineralised=known[np.isfinite(known)] > 0)
     return intervals.reset_index(drop=True)
 
 
@@ -172,6 +175,10 @@ def merged_source(name, parts) -> SourceModel:
     return SourceModel(name, options, np.asarray(weights), labels, option_groups=groups)
 
 
+#: Columns of :func:`downhole_favour`'s table, one row per composited interval.
+FAVOUR_COLUMNS = ["hole_id", "from_m", "to_m", "favour", "favour_upper", "reliability"]
+
+
 def downhole_favour(table, elements: dict[str, Any]) -> pd.DataFrame:
     """Per composited interval: how strongly its target metals favour the target, and reliability.
 
@@ -188,9 +195,10 @@ def downhole_favour(table, elements: dict[str, Any]) -> pd.DataFrame:
     from mining_pipeline.core.drilling.hole_evidence import composite_range
 
     rows = []
-    if len(table):
-        lower, upper_value = composite_range(table)
-        table = table.assign(range_lower=lower, range_upper=upper_value)
+    if not len(table):
+        return pd.DataFrame(columns=FAVOUR_COLUMNS)
+    lower, upper_value = composite_range(table)
+    table = table.assign(range_lower=lower, range_upper=upper_value)
     for (hole, start, end), block in table.groupby(["hole_id", "from_m", "to_m"]):
         best, upper, reliability = -1.0, -1.0, 0.0
         for row in block.itertuples():
@@ -219,7 +227,7 @@ def downhole_favour(table, elements: dict[str, Any]) -> pd.DataFrame:
                     "reliability": reliability,
                 }
             )
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=FAVOUR_COLUMNS)
 
 
 def outcome_known(intervals: pd.DataFrame, threshold: float) -> np.ndarray:
@@ -312,8 +320,9 @@ def fixed_sources(
     )
 
     sources = []
-    ip_spec = sources_spec["ip"]
     if geophysics["ip"]["members"]:
+        # An area no IP line crosses has no member, and declares no IP source to read here.
+        ip_spec = sources_spec["ip"]
         sources.append(
             geophysical_source(
                 "ip",
@@ -440,7 +449,8 @@ def drilled_sources(
     sources_spec = spec["targets"]["sources"]
     sources: list[SourceModel] = []
     tables: dict[str, pd.DataFrame] = {}
-    downhole_spec = sources_spec["downhole"]
+    # An area never drilled declares no downhole source.
+    downhole_spec = sources_spec.get("downhole", {"groups": {}})
     if "grade_model" in spec:
         kriged = set(spec["grade_model"]["sources"])
         twice = sorted(

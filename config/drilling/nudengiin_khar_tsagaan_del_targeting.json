@@ -1,0 +1,513 @@
+{
+  "project": "Nudengiin Khar - Tsagaan Del",
+  "epsg": 32647,
+  "seed": 20261105,
+  "hypothesis": "Tsagaan Del (detailed area 2, 82 ha) is tested for two deposit models, declared as expert judgement from the data held, for the owner's review. (1) Porphyry or intrusion-related Mo(-W-Cu) stockwork at a Bayanbulag intrusion (Sinclair 2007; Sillitoe 2010). Basis: the 2025 contractor's soil grid puts 175 stations inside Tsagaan Del, 34 of them above the Mo fence of 3.15 ppm (up to 13.6 ppm), with Bi (10 stations), Cu (11), As (21), Pb (17) and Zn (10) above theirs; the rock chips reach 23.9 ppm Mo (median 3.3 ppm) with a median 2.1-2.3 % K, and one 2026 chip 593 ppm W; the 2.5-D IP sections of Line-6 to Line-10 are the most chargeable of the licence (Mx P90 62-84 mV/V, up to 138, against 7-16 on the other lines) under resistive ground (median 500-800 ohm m); the Tsagaan Del map draws strong silicification and quartzite (A02, A04) and strong and medium limonite-hematite zones (A01, A03) over the Ölgii basalt (D₁ul) and Carboniferous tuffaceous rocks, beside medium-grained granite (U04, γ₂C₂b) and gabbro-diorite (U05). (2) A pyritic silicified replacement in the Ölgii volcanics with an As-Pb-Zn halo, distal to an intrusion or epithermal (Hedenquist et al. 2000): the As and Pb soil anomalies, the silicified zones and the epithermal assemblage (5 % of the area's cells). What each predicts. IP: a chargeable pyrite shell, for both. Magnetics: magnetite destroyed in the phyllic and silicified shell (halo) above a core that may be magnetite-bearing (direct) for (1); little or nothing (non-magnetic) for (2). Soil: Mo, W, Bi and Cu for (1); As, Pb and Zn for (2). Satellite: the porphyry assemblage (phyllic and argillic core, propylitic halo, leached cap) for (1). Geology: (1) puts the stockwork at an intrusion, but granite or diorite lies in or beside almost all of Tsagaan Del, so the map cannot discriminate. The soil source reads only the predicted elements whose indicator has skill (surface.basis). The scout holes test where these predictions coincide.",
+  "terrain": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.1 Project Spatial Reference/Global Terrain Sources/2026-11-03/GEDTM30_v1.1/gedtm_rf_m_Nudengiin_Khar_licence_plus_5km_v1.1.tif",
+  "vertical_datum": "EGM2008 (GEDTM30 v1.1)",
+  "boundary": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/1. Geospatial Framework & Historical Data/1.3 License & Project Boundary/NK_XV022904_LicenseBoundary.gpkg",
+  "equipment": "../equipment/bright_core.json",
+  "grid": {
+    "extent": {
+      "footprints": [
+        {
+          "ip_sections": "declared",
+          "basis": "Line-6 to Line-10 (geophysics.ip.basis), which cross Tsagaan Del."
+        },
+        {
+          "vector": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-tsagaan-del-20261104/nudengiin_khar/tsagaan_del/work/runs/nkh-mag-3d-tsagaan-del-20261105-r2/phases/11/scientific/XV022904_Nudengiin_Khar_Phase11_Magnetic_Campaign_Data_v01.gpkg",
+          "layer": "survey_coverage",
+          "basis": "The coverage of the walking survey of run nkh-mag-3d-tsagaan-del-20261105-r2 (198 ha, all of Tsagaan Del), whose models the magnetics source reads."
+        }
+      ],
+      "buffer_m": 250.0,
+      "clip_to_boundary": true,
+      "basis": "The union of the five IP lines and the magnetic coverage, buffered 250 m (the magnetic tile buffer) and clipped to the licence. Ground inside the extent that a source does not reach stays uncommitted for that source."
+    },
+    "cell_m": 25.0,
+    "depth_m": 400.0,
+    "basis": "25 m cells match the 25 m core cells of the 3-D magnetic mesh and are a quarter of the 100 m electrode spacing of Line-1 to Line-10 (half of the 50 m of Line-11 to Line-16). The grid reaches 400 m below the lowest ground, the depth of the magnetic mesh's core, so a 300 m scout hole at -60 degrees (260 m vertical) stays on it."
+  },
+  "geology": {
+    "model_prefix": "TsagaanDel",
+    "map": [
+      {
+        "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/2026/01 Mapping and Sampling/4 Combined QField QGIS Master/Geological Mapping/Tsagaan_Del/Tsagaan_Del__geology1_mn.gpkg",
+        "layer": "TsagaanDel_polygon",
+        "code_column": "geol_index",
+        "name_column": "nk_legend_desc_mn",
+        "age_tokens": [
+          [
+            "Q₁₋₂",
+            "Quaternary"
+          ],
+          [
+            "Q₂",
+            "Quaternary"
+          ],
+          [
+            "C₂b",
+            "Middle Carboniferous"
+          ],
+          [
+            "D₁ul",
+            "Early Devonian"
+          ],
+          [
+            "C",
+            "Carboniferous"
+          ]
+        ],
+        "minimum_unit_area_ha": 5.0,
+        "support_buffer_m": 250.0,
+        "support_basis": "Farther than 250 m (ten grid cells) from every polygon the model only extrapolates and the rock class is unknown; inside the licence the licence map leaves no such ground.",
+        "minimum_unit_basis": "At 50 m model cells a unit needs about 20 cell columns (5 ha) to shape the model; smaller bodies (the 0.1-0.3 ha diorites at Nogoon Tolgoi among them) are left out and named in the run notes.",
+        "source_basis": "The Tsagaan Del 1:5,000 map (2026 digitisation), read first by its geol_index, the licence legend's code of each polygon (its own negj_kod U01-U07 and A01-A04 carry no age), with the licence legend's descriptions. Its alteration zones (A01 and A03 limonite-hematite, A02 silicification and quartzite, A04 weak silicification) carry the code of their host; U06 tuffaceous sandstone, siltstone and conglomerate is the unassigned Carboniferous C, which the licence map does not draw."
+      },
+      {
+        "path": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition/3. Field Geology & Surface Sampling/2026/01 Mapping and Sampling/4 Combined QField QGIS Master/Geological Mapping/PROJECT_WIDE/NudengiinKhar_geo_v2.gpkg",
+        "layer": "geology_lithology",
+        "code_column": "unit_code",
+        "name_column": "legend_desc_mn",
+        "age_tokens": [
+          [
+            "Q₁₋₂",
+            "Quaternary"
+          ],
+          [
+            "Q₂",
+            "Quaternary"
+          ],
+          [
+            "C₂b",
+            "Middle Carboniferous"
+          ],
+          [
+            "D₁ul",
+            "Early Devonian"
+          ],
+          [
+            "C",
+            "Carboniferous"
+          ]
+        ],
+        "minimum_unit_area_ha": 5.0,
+        "support_buffer_m": 250.0,
+        "support_basis": "Farther than 250 m (ten grid cells) from every polygon the model only extrapolates and the rock class is unknown; inside the licence the licence map leaves no such ground.",
+        "minimum_unit_basis": "At 50 m model cells a unit needs about 20 cell columns (5 ha) to shape the model; smaller bodies (the 0.1-0.3 ha diorites at Nogoon Tolgoi among them) are left out and named in the run notes.",
+        "source_basis": "The licence 1:30,000 map (2026 digitisation of the 2025 contractor's GeoMap, reviewed 2026-10-26), read by its unit codes and the Mongolian descriptions of its legend. It covers the whole licence and fills every part of the extent no area map draws."
+      }
+    ],
+    "map_basis": "The codes of the licence legend, which the three area maps share: Q₁₋₂ (Middle-Upper Pleistocene deluvial-proluvial) and Q₂ (Upper Pleistocene alluvial-proluvial) are read as Quaternary, the term the geological model takes as cover; γ₂C₂b, δ₁C₂b and νδ₁C₂b are the Bayanbulag complex's phase II granite and phase I diorite and gabbro, Middle Carboniferous (C₂); D₁ul is the Early Devonian Ölgii formation; and C, on the Tsagaan Del map only, the unassigned Carboniferous tuffaceous rocks. The phases share one age, so their order is sampled by the model's scenarios rather than declared.",
+    "classes": [
+      {
+        "name": "cover",
+        "tokens": [
+          "хурдас",
+          "хайрга",
+          "элсэнцэр",
+          "шавранцар",
+          "дайрга"
+        ],
+        "map_codes": [
+          "Q"
+        ]
+      },
+      {
+        "name": "granite",
+        "tokens": [
+          "боржин",
+          "гранит"
+        ],
+        "exclude": [
+          "гранодиорит"
+        ],
+        "map_codes": [
+          "γ"
+        ]
+      },
+      {
+        "name": "gabbro_diorite",
+        "tokens": [
+          "габбро",
+          "диорит"
+        ],
+        "map_codes": [
+          "δ"
+        ]
+      },
+      {
+        "name": "volcanic",
+        "tokens": [
+          "базальт",
+          "андезит",
+          "туф",
+          "лаав",
+          "яшма",
+          "цахиурлаг алевролит"
+        ],
+        "map_codes": [
+          "D₁ul"
+        ]
+      },
+      {
+        "name": "carboniferous_tuffaceous",
+        "tokens": [
+          "туф элсэн чулуу",
+          "туфэлсжин"
+        ],
+        "map_codes": [
+          "C"
+        ]
+      }
+    ],
+    "classes_basis": "One class per mapped rock family. No hole has been logged, so the classes serve the map and the predicted logs of the designed holes; the tokens are the Mongolian words a geologist's log of them would use. Order matters: a map code takes the first class whose code it contains, so the granite (γ) and gabbro-diorite (δ, which νδ also contains) classes come before the Carboniferous tuffaceous class, whose bare C every Carboniferous intrusive code also contains. Only a capital Q marks the Quaternary.",
+    "model_settings": {
+      "cell_m": 50.0,
+      "margin_m": 500.0,
+      "depth_m": 600.0,
+      "scenario_sampling": "joint",
+      "scenario_samples": 64,
+      "scenario_seed": 20261105,
+      "contact_position_sd_m": 15.0,
+      "basis": "Mapped contacts are taken to 15 m, 0.5 mm on the 1:30,000 licence map (the area maps are finer). Dip, unconformity, reach, cover and order priors are the model's declared ranges, sampled jointly (Latin hypercube). The model reaches 600 m, below the grid."
+    },
+    "host_classes": [
+      "granite",
+      "gabbro_diorite"
+    ],
+    "host_contact_distance_m": 0.0,
+    "host_basis": "Model (1)'s host is an intrusion contact, but the area maps put granite (16 ha on the Tsagaan Del map) or diorite (15 ha on the licence map) in or beside almost all of the area; the geology source is neutral (targets.sources.geology), so these classes only predict the logs.",
+    "likelihood": {
+      "sample_step_m": 5.0,
+      "correlation_length_m": 10.0,
+      "historical_error_rate": 0.2,
+      "recent_error_rate": 0.1,
+      "position_draws": 64,
+      "minimum_ess_fraction": 0.25,
+      "basis": "As in the Nergui Undur specifications. No hole is logged, so nothing weighs the geological models and each counts the same; the settings take effect when holes are added."
+    }
+  },
+  "geophysics": {
+    "ip": {
+      "section_models": [
+        "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r2/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_Line_6_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r2/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_Line_7_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r2/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_Line_8_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r2/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_Line_9_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r2/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_Line_10_Model_v01.parquet"
+      ],
+      "lateral_support_m": 50.0,
+      "body_test": {
+        "body_size_m": 50.0,
+        "basis": "Where no member can say what the ground is (below its DOI, beyond the electrodes or held at an inversion bound), the line's readings can still say what it is not. A cube 50 m on a side, the size of target the designs seek, is put under each section cell at the cell's distance across the line with the option's chargeability threshold; where its signature would stand clear of the background fitted to the readings and is not there, the ground counts against the target (core/interpretation/body_detection.py). Ground the readings could not see stays uncommitted, and the test never commits target mass."
+      },
+      "doi_threshold": 0.4,
+      "member_doi": "base_judged_ip",
+      "member_doi_basis": "Every member is judged by the chargeability reference-pair index of the base model's judged DOI (base_judged_ip), as in both Zuun specifications: a member contributes only its chargeability. The variants judge them by both indices and by their own sensitivity DOI.",
+      "basis": "A 2.5-D section speaks for the ground beneath its own line: cells within 50 m of it, half the 100 m between lines, so no cell takes two lines. Line-6 to Line-10 have 100 m dipoles with n = 1-8. Run nkh-ip-lines-20261105-r2 inverts the lines in 2.5-D under the licence standard with the sensitivity ensemble on, because a drill calculation reads only a section's accepted ensemble members; nkh-ip-lines-20261105-r1, the same inversion without the ensemble, gives the facts quoted here. The chargeability is Zonge GDP-32 Mx over 450-1100 ms after turn-off (Newmont M331), and every line is ranked within itself, so lines are compared on where a cell stands in its own line. There they fit DC at plain nRMS 0.78-1.32 and IP at 0.73-0.95; inside the chargeability-pair DOI, which reaches about 130-150 m, Mx has a median of 13-18 mV/V, a P90 of 63-84 and a maximum of 97-138, and resistivity a median of 506-783 ohm m."
+    },
+    "magnetics": {
+      "models": [
+        {
+          "pattern": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-tsagaan-del-20261104/nudengiin_khar/tsagaan_del/work/runs/nkh-mag-3d-tsagaan-del-20261105-r2/phases/11/scientific/inversion/*/*_Scalar_Susceptibility_Model_v01.vtu",
+          "quantity": "susceptibility_si",
+          "kind": "scalar",
+          "sensitivity_field": "sensitivity"
+        },
+        {
+          "pattern": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-tsagaan-del-20261104/nudengiin_khar/tsagaan_del/work/runs/nkh-mag-3d-tsagaan-del-20261105-r2/phases/11/scientific/inversion/*/*_MVI_Sparse_Spherical_Model_v01.vtu",
+          "quantity": "magnetization_amplitude_si",
+          "kind": "mvi",
+          "sensitivity_field": "sensitivity"
+        }
+      ],
+      "maximum_depth_m": 400.0,
+      "doi_threshold": 0.2,
+      "sensitivity_percentile": 25.0,
+      "body_test": {
+        "body_size_m": 50.0,
+        "basis": "Where the model cannot see the ground (below its DOI or sensitivity floor, within the 400 m limit), the block's readings can still say what it is not. A cube 50 m on a side, the size of target the designs seek, at the option's threshold, magnetised along the inducing field for scalar members and in any direction for MVI members (remanence), counts against the target where its total-field signature would stand clear of the background fitted to the readings and is not there (core/interpretation/body_detection.py). Ground the readings could not see stays uncommitted, and the test never commits target mass."
+      },
+      "basis": "The models-only run nkh-mag-3d-tsagaan-del-20261105-r2: one walking block (GROUND_B01, GEM GSM-19W) over the area widened by 300 m inside the licence, on a mesh with 25 m core cells to 400 m. The walking campaign stays provisional (PROVISIONAL_NON_SCORING); the run records the owner's acceptance of 5 November 2026 for decision use (magnetic_survey.provisional_decision_use of config/areas/nudengiin_khar.json), so its models are judged on their fit and DOI alone. In the run the scalar model fits at NRMSE 1.02 and the MVI model at 1.02 over 1,152 selected readings, with 9 accepted members each. Under the coverage the data constrain 80 % of the cells at 0-50 m, 53 % at 50-100 m, 12 % at 100-150 m and none deeper. Within them susceptibility has a median of 0.0008 SI and a P90 of 0.012 SI. Members are judged by the sensitivity DOI (threshold 0.2) and cells below the 25th percentile of the sensitivity are left unsupported; scalar and MVI members are one magnetics source."
+    }
+  },
+  "surface": {
+    "populations": {
+      "soil_2025": {
+        "assay_spec": "../assays/nudengiin_khar.json",
+        "input_root": "C:/MINING_PIPELINE_INPUTS/nudengiin_khar/1. Geological Data Acquisition",
+        "population": "soil_2025"
+      }
+    },
+    "elements": {
+      "Mo": {
+        "population": "soil_2025",
+        "basis": "SGS IC40M Mo of the 2025 contractor's soils (nkh-assays-20261104-r3): 798 stations over the licence, every one detected, on a regional 300 m grid with detailed 50 m grids, 175 stations inside Tsagaan Del, 34 of them above the fence of 3.15 ppm (49 over the licence, up to 13.6 ppm); range 69 m, leave-one-out Brier 0.0549 against 0.0576; it reaches 11 % of the grid's columns. Model (1)'s molybdenum."
+      },
+      "W": {
+        "population": "soil_2025",
+        "basis": "SGS IC40M W, every station detected; fence 2.39 ppm, 12 above over the licence and none in Tsagaan Del; range 1.6 km, Brier 0.0146 against 0.0148; every column. Model (1)'s tungsten, declared so that the soil says where it is known below its fence."
+      }
+    },
+    "minimum_detections": 30,
+    "pairs_per_bin": 11,
+    "lag_m": 50.0,
+    "max_distance_m": 1500.0,
+    "variogram": "spherical",
+    "support_relative_variance": 0.9,
+    "basis": "One soil survey, one surface source: a column's target mass follows the strongest of its elements' exceedance probabilities, and it counts against the target only where every declared element reaches it and is known below its fence. The 2025 contractor's laboratory soils are the soil grid over Tsagaan Del (no 2026 soil was taken there). The surface stage does not yet withhold an indicator without skill (see the open items), so only the deposit models' elements whose indicator ranks the population's stations better than the constant share in leave-one-out are declared; the facts are the surface stage's own, on this specification's grid (check of 5 November 2026). Left out: Bi, Cu, As, Pb and Zn, whose indicators are pure nuggets at 50 m (ranges 47-48 m with no sill) and no better than the constant share (Brier within 0.0001 of it), although 10, 11, 21, 17 and 10 Tsagaan Del stations lie above their fences; so model (2)'s As-Pb-Zn halo has no soil source. Au is not read: its background quartiles lie below detection, so no fence can be drawn."
+  },
+  "targets": {
+    "realisations": 512,
+    "belief_threshold": 0.5,
+    "persistence_threshold": 0.5,
+    "persistence_sensitivity": [
+      0.3,
+      0.7
+    ],
+    "minimum_cells": 8,
+    "dependent_sources": [],
+    "dependent_sources_basis": "IP and magnetics are separate surveys of separate rock properties and combine as independent evidence; the ip_magnetics_dependent variant takes them as one.",
+    "sources": {
+      "satellite": {
+        "folder": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/satellite-20261104/nudengiin_khar/work/runs/nkh-mineral-systems-20261105-r2/phases/02/scientific",
+        "system": "porphyry",
+        "minimum_groups": 2,
+        "decay_lengths_m": [
+          0.0,
+          100.0,
+          250.0
+        ],
+        "reliability": 0.2,
+        "fit_prior_count": 20,
+        "basis": "Model (1)'s surface assemblage, the porphyry system of run nkh-mineral-systems-20261105-r2 (sericite, kaolinite, chlorite-epidote, silica, ferric oxide and jarosite). At the system's own minimum of three groups almost no cell of Tsagaan Del qualifies, so two of the six are asked for: a phyllic or argillic core with its leached cap. The anomaly is relative to the licence, so the source only ever supports a target. The declared 0.2 is a judgement: an assemblage seen in 30-90 m pixels is weak evidence of what lies 100 m below. fit_prior_count is required by the source and applies only once drilled intervals exist."
+      },
+      "geology": {
+        "reliability": 0.0,
+        "absence_reliability": 0.0,
+        "basis": "Neutral: the map cannot tell model (1)'s intrusion contact from the rest of the ground here (geology.host_basis). The geology ensemble still predicts the cover and the rock along each designed hole."
+      },
+      "ip": {
+        "reliability": 0.4,
+        "threshold_percentiles": [
+          85.0,
+          90.0,
+          95.0
+        ],
+        "width_fraction": 0.25,
+        "basis": "Chargeability is the most direct proxy for both models' pyrite shell, and Line-6 to Line-10 carry the licence's strongest response, but barren pyrite, graphite and clay give the same response; a declared 0.4, the highest trust given, below the belief cutoff."
+      },
+      "magnetics": {
+        "reliability": 0.3,
+        "threshold_percentiles": [
+          85.0,
+          90.0,
+          95.0
+        ],
+        "width_fraction": 0.25,
+        "hypothesis_prior": {
+          "direct": 0.2,
+          "halo": 0.5,
+          "non_magnetic": 0.3
+        },
+        "halo": {
+          "high_percentile": 95.0,
+          "low_percentile": 50.0,
+          "distance_m": 150.0
+        },
+        "basis": "Model (1)'s phyllic and silicified shell destroys magnetite (halo, 0.5) above a core that may carry it (direct, 0.2); model (2)'s pyritic replacement leaves the field silent (non-magnetic, 0.3). A declared judgement of trust (0.3)."
+      },
+      "surface": {
+        "reliability": 0.35,
+        "decay_lengths_m": [
+          0.0,
+          100.0,
+          250.0
+        ],
+        "basis": "Laboratory soil Mo and W; a declared 0.35. Whether a surface anomaly reflects mineralisation at depth is uncertain, so it is carried down its column with no, short and long decay as competing assumptions."
+      }
+    },
+    "sources_basis": "No hole has been drilled at Nudengiin Khar, so no reliability can be fitted: every reliability is a declared judgement of relative trust, raised and lowered in the sensitivity variants. Each lies below the 0.5 belief cutoff, in the base run and in every variant, so no source can make a target on its own (Target_Summary.json's attainable_belief records it): a target needs independent evidence to coincide."
+  },
+  "designs": {
+    "search": {
+      "core_size": "HQ",
+      "collar_spacing_m": 25.0,
+      "azimuth_step_deg": 10.0,
+      "inclinations_deg": [
+        60,
+        65,
+        70,
+        75,
+        80,
+        85,
+        90
+      ],
+      "step_m": 2.5,
+      "bin_m": 10.0,
+      "tail_m": 30.0,
+      "minimum_length_m": 60.0,
+      "maximum_length_m": 300.0,
+      "maximum_terrain_slope_deg": 15.0,
+      "minimum_separation_m": 50.0,
+      "screen_paths": 400,
+      "minimum_target_m": 10.0,
+      "logging_error": 0.1,
+      "information_samples": 256,
+      "information_weights": [
+        0.0,
+        0.5,
+        1.0,
+        2.0
+      ],
+      "length_weights": [
+        0.5,
+        1.0,
+        2.0
+      ],
+      "reference_target_m": 50.0,
+      "reference_length_m": 300.0,
+      "top_k": 3,
+      "initial_holes": 3,
+      "reserve_holes": 0,
+      "region_dilation_cells": 1,
+      "deviation_draws": 64,
+      "sd_azimuth_deg_per_100m": 2.0,
+      "sd_dip_deg_per_100m": 1.0,
+      "setout_sd_m": 2.0,
+      "hole_id_prefix": "TDDH",
+      "basis": "Rig: Bright Core C1300/C1800G, HQ. The shallowest inclination the drill supervisor and drillers accept is -60 degrees (confirmed 2026-10-21), so designs range -60 to -90 degrees. Collars on slopes of at most 15 degrees over 25 m and inside the licence. Scout holes are at most 300 m long: the magnetic models constrain little below 100-150 m and the IP sections below 60-150 m, so a longer hole would be aimed at ground no survey sees. Core is logged in 10 m bins with a 10 % misread rate. The trade-offs between target metres, information about the competing interpretations (the deposit models' magnetic readings and the geological models) and metres drilled are swept. No crossing weights: no structural plane of the mineralisation is measured; the crossing angle is still reported. Up to three scout holes, one per leading coincidence; every searched design is ranked as an option beside them."
+    },
+    "minimum_target_depth_m": 30.0,
+    "designs_per_region": 60,
+    "context_holes": []
+  },
+  "holdout": {
+    "blind_holes": [],
+    "basis": "No hole has been drilled at Nudengiin Khar, so no drilled interval can be withheld and no hole tested blind: the hold-out stages find nothing to score and record that. Every source's trust is the declared judgement its basis states."
+  },
+  "sensitivity": {
+    "variants": [
+      {
+        "name": "ip_trust_raised",
+        "overrides": {
+          "targets.sources.ip.reliability": 0.45
+        },
+        "basis": "The IP trusted more (0.4 raised to 0.45), still below the belief cutoff, so it still cannot make a target alone."
+      },
+      {
+        "name": "ip_trust_lowered",
+        "overrides": {
+          "targets.sources.ip.reliability": 0.2
+        },
+        "basis": "The IP trusted less (0.4 lowered to 0.2)."
+      },
+      {
+        "name": "magnetics_trust_raised",
+        "overrides": {
+          "targets.sources.magnetics.reliability": 0.4
+        },
+        "basis": "The magnetics trusted more (0.3 raised to 0.4), still below the belief cutoff, so it still cannot make a target alone."
+      },
+      {
+        "name": "magnetics_trust_lowered",
+        "overrides": {
+          "targets.sources.magnetics.reliability": 0.15
+        },
+        "basis": "The magnetics trusted less (0.3 lowered to 0.15)."
+      },
+      {
+        "name": "surface_trust_raised",
+        "overrides": {
+          "targets.sources.surface.reliability": 0.45
+        },
+        "basis": "The soil geochemistry trusted more (0.35 raised to 0.45), still below the belief cutoff, so it still cannot make a target alone."
+      },
+      {
+        "name": "surface_trust_lowered",
+        "overrides": {
+          "targets.sources.surface.reliability": 0.2
+        },
+        "basis": "The soil geochemistry trusted less (0.35 lowered to 0.2)."
+      },
+      {
+        "name": "satellite_trust_raised",
+        "overrides": {
+          "targets.sources.satellite.reliability": 0.3
+        },
+        "basis": "The satellite mineral systems trusted more (0.2 raised to 0.3), still below the belief cutoff, so it still cannot make a target alone."
+      },
+      {
+        "name": "satellite_trust_lowered",
+        "overrides": {
+          "targets.sources.satellite.reliability": 0.1
+        },
+        "basis": "The satellite mineral systems trusted less (0.2 lowered to 0.1)."
+      },
+      {
+        "name": "porphyry_model",
+        "overrides": {
+          "targets.sources.magnetics.hypothesis_prior": {
+            "direct": 0.3,
+            "halo": 0.6,
+            "non_magnetic": 0.1
+          }
+        },
+        "basis": "Model (1) taken as the leading one: a magnetite-destroyed shell around a possibly magnetic core."
+      },
+      {
+        "name": "pyritic_replacement_model",
+        "overrides": {
+          "targets.sources.magnetics.hypothesis_prior": {
+            "direct": 0.1,
+            "halo": 0.3,
+            "non_magnetic": 0.6
+          },
+          "targets.sources.satellite.system": "epithermal"
+        },
+        "basis": "Model (2) taken as the leading one: a replacement the magnetics mostly does not see, with the epithermal assemblage (alunite, kaolinite, silica, sericite, ferric oxide) at two groups as its surface expression."
+      },
+      {
+        "name": "ip_magnetics_dependent",
+        "overrides": {
+          "targets.dependent_sources": [
+            [
+              "ip",
+              "magnetics"
+            ]
+          ]
+        },
+        "basis": "IP and magnetics taken as one piece of evidence (combined by the cautious rule, so together they are as strong as the stronger, not stronger), as they would be if one sulphide-magnetite body made both responses: a target must then also have soil, satellite or host-rock support."
+      },
+      {
+        "name": "ip_both_indices_doi",
+        "overrides": {
+          "geophysics.ip.member_doi": "base_judged"
+        },
+        "basis": "Every IP member judged by both the chargeability and the conductivity indices of the base model's judged DOI, which admit fewer cells (geophysics.ip.member_doi_basis)."
+      },
+      {
+        "name": "ip_member_sensitivity_doi",
+        "overrides": {
+          "geophysics.ip.member_doi": "member_sensitivity"
+        },
+        "basis": "Every IP member judged by its own sensitivity DOI, the pipeline default."
+      },
+      {
+        "name": "no_body_test",
+        "overrides": {
+          "geophysics.ip.body_test": null,
+          "geophysics.magnetics.body_test": null
+        },
+        "basis": "Ground no member can see left uncommitted, as before the readings were asked what it is not."
+      }
+    ],
+    "basis": "Each variant changes one declared choice: one source's trust raised or lowered, or the magnetic reading of one deposit model taken as the leading one, and rebuilds the targets and the programme. With no hole, nothing is held out, so a target is judged by how it persists across the variants (Sensitivity_Summary.csv lists each variant's target volumes and the volumes its programme drills). The belief cutoff is never lowered: at a lower cutoff a single source could make a target alone."
+  },
+  "limits": [
+    "No hole has been drilled: every source's reliability is declared, none fitted or tested on drilled intervals.",
+    "The magnetic models constrain little below 100-150 m and the IP sections below 60-150 m; deeper ground is uncommitted for them.",
+    "No structural source: the mapped faults and quartz veins carry no measured dips, and no trench or hole attitude population is held."
+  ]
+}

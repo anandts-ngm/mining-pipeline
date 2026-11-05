@@ -322,9 +322,16 @@ def ip_section_members(
                 Path(path.replace("_Model_v01.parquet", "_Metadata_v01.json")).read_text("utf-8")
             )
             fit = {quantity: meta[quantity]["status"] for quantity in ("dc", "ip")}
+            ensemble = meta.get("sensitivity_ensemble")
+            if not ensemble:
+                raise ValueError(
+                    f"IP {line_id} ({Path(path).name}): its run made no sensitivity ensemble, and "
+                    "a drill calculation reads only a section's accepted ensemble members; "
+                    "invert the line again with sensitivity_ensemble on"
+                )
             accepted_members = [
                 item
-                for item in meta.get("sensitivity_ensemble", {}).get("members", [])
+                for item in ensemble.get("members", [])
                 if item.get("accepted") and item.get("member_field_suffix")
             ]
             # A line whose base model misses its target under the assumed error can still be

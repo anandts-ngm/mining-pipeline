@@ -145,3 +145,80 @@ def test_a_saved_ensemble_is_reused_only_for_the_ground_it_was_built_over():
     wider = (1000.0, -4000.0, 3000.0, 2000.0)
     assert built_elsewhere(manifest, wider, margin_m=500.0, cell_m=50.0)
     assert built_elsewhere({}, same, margin_m=500.0, cell_m=50.0)
+
+
+def test_where_no_hole_is_logged_every_geological_model_counts_the_same(tmp_path, monkeypatch):
+    # An area never drilled: the models are built from the map alone and nothing weighs them.
+    from types import SimpleNamespace
+
+    import pyvista as pv
+
+    from mining_pipeline.core.drilling.hole_evidence import class_rules, no_hole_evidence
+    from mining_pipeline.core.geology import geological_model
+    from mining_pipeline.core.geology.drill_ensemble import geology_ensemble
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+    _write_map(
+        tmp_path / "map.gpkg",
+        ["γ₂C₂b", "D₁ul"],
+        ["granite", "basalt"],
+        [box(0, 0, 100, 200), box(100, 0, 200, 200)],
+    )
+    # Two scenarios of a 4 x 4 x 3 block of 50 m cells: all granite in one, all basalt in the
+    # other.
+    block = pv.ImageData(dimensions=(5, 5, 4), spacing=(50.0, 50.0, 50.0), origin=(0, 0, 800))
+    block.cell_data["scenario_000"] = np.zeros(block.n_cells, int)
+    block.cell_data["scenario_001"] = np.ones(block.n_cells, int)
+    block.cell_data["above_ground"] = np.zeros(block.n_cells, bool)
+    voxels = tmp_path / "model.vtu"
+    block.cast_to_unstructured_grid().save(voxels)
+    model = SimpleNamespace(
+        voxels=voxels,
+        units=[SimpleNamespace(code="γ₂C₂b"), SimpleNamespace(code="D₁ul")],
+        manifest={
+            "scenarios": [{"field": "scenario_000", "id": 0}, {"field": "scenario_001", "id": 1}],
+            "resolution": {"cell_m": 50.0},
+        },
+    )
+    built = {}
+
+    def build(*args, historical, logged_contacts, **kwargs):
+        built.update(historical=historical, logged_contacts=logged_contacts)
+        return model
+
+    monkeypatch.setattr(geological_model, "build_geological_model", build)
+    rules = class_rules(
+        [{"name": "granite", "map_codes": ["γ"]}, {"name": "volcanic", "map_codes": ["D₁ul"]}]
+    )
+    likelihood = {
+        "sample_step_m": 5.0,
+        "correlation_length_m": 10.0,
+        "historical_error_rate": 0.2,
+        "recent_error_rate": 0.1,
+        "position_draws": 4,
+        "minimum_ess_fraction": 0.25,
+    }
+    out = tmp_path / "geology"
+    out.mkdir()
+    geology = geology_ensemble(
+        {
+            "map": _source(tmp_path / "map.gpkg", tokens=(("C₂b", "Middle Carboniferous"),)),
+            "model_settings": {"cell_m": 50.0},
+            "likelihood": likelihood,
+        },
+        no_hole_evidence(rules),
+        VoxelGrid(origin=(0.0, 0.0, 800.0), cell=50.0, shape=(4, 4, 3)),
+        terrain=lambda e, n: np.full(np.broadcast(np.asarray(e), np.asarray(n)).shape, 1000.0),
+        epsg=32649,
+        out=out,
+        resolve=lambda value: value,
+        notes=[],
+        rng=np.random.default_rng(0),
+    )
+    assert built == {"historical": None, "logged_contacts": None}
+    assert geology["weights"].tolist() == [0.5, 0.5]
+    assert geology["log_likelihood"].shape == (2, 0)
+    assert not geology["weighting_applied"] and geology["holes"] == []
+    assert geology["summary"]["logged_samples"] == 0
+    assert geology["classes"][0].tolist() == [0] * 48
+    assert geology["classes"][1].tolist() == [1] * 48

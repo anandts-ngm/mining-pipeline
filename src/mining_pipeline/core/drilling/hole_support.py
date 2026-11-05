@@ -169,7 +169,7 @@ def read_drill_holes(
 
     notes = [] if notes is None else notes
     evidence = read_hole_evidence(
-        spec["holes"],
+        spec.get("holes"),
         rules=class_rules(spec["geology"]["classes"]),
         epsg=int(epsg),
         bounds=bounds,
