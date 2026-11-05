@@ -109,7 +109,7 @@ def test_the_view_writes_what_it_draws_as_an_omf_file_beside_it(tmp_path):
     )
 
     # The file stands beside the page and the run's facts list it as they list the page.
-    assert facts["omf"] == "OMF_licence.omf" and facts["html"] == "OMF_licence_3D_View.html"
+    assert facts["omf"] == "OMF_licence_3D_View.omf" and facts["html"] == "OMF_licence_3D_View.html"
     assert (out / facts["omf"]).stat().st_size == facts["omf_bytes"] > 0
     assert not list(out.glob("*.partial.omf"))
     project = _read(out / facts["omf"])

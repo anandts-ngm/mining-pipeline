@@ -301,7 +301,7 @@ def execute(
         holes, channels = report["holes"], report["channels"]
     else:
         scene_compose.write_scene_html(output, stem, filename=html.name, **layers)
-    omf_file = output / f"{stem}.omf"
+    omf_file = html.with_suffix(".omf")
     omf_elements = scene_omf.write_scene_omf(
         html,
         omf_file,
