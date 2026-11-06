@@ -521,6 +521,29 @@ def test_a_declared_line_names_its_files_and_is_read_from_its_support(tmp_path):
     assert [p.name for p in line.sources] == ["Line-4.raw", "Line-4-2.raw"]
 
 
+def test_a_declared_iris_line_takes_its_chargeability_from_its_file(tmp_path):
+    from mining_pipeline.core.ip.iris_binary import FORMAT_VERSION
+
+    spec = _declared(tmp_path)
+    folder = tmp_path / "TD-IP-01"
+    folder.mkdir()
+    # The receiver format is read from the file's opening bytes.
+    (folder / "TD-IP-01.bin").write_bytes(FORMAT_VERSION.to_bytes(4, "little") + bytes(252))
+    (folder / "TD-IP-01_point.csv").write_text("Station,X,Y,Z\n0,1,1,1\n", encoding="utf-8")
+    iris = {
+        "line_id": "TD-IP-01",
+        "receiver_files": ["TD-IP-01/TD-IP-01.bin"],
+        "stations": "TD-IP-01/TD-IP-01_point.csv",
+        "area": "Tsagaan Del",
+    }
+    gdp32, iris_line = declared_deliveries({**spec, "lines": [*spec["lines"], iris]}, tmp_path)
+    assert gdp32.chargeability is not None and gdp32.chargeability.receiver == "Zonge GDP-32 Mx"
+    assert iris_line.chargeability is None
+    own = {**iris, "chargeability": spec["chargeability"]}
+    with pytest.raises(ValueError, match="states its own chargeability windows and unit"):
+        declared_deliveries({**spec, "lines": [own]}, tmp_path)
+
+
 def test_a_declaration_is_refused_when_it_reuses_files_or_names_missing_ones(tmp_path):
     spec = _declared(tmp_path)
     doubled = {**spec, "lines": [*spec["lines"], {**spec["lines"][0], "line_id": "Line-4b"}]}

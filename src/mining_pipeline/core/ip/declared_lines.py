@@ -17,8 +17,11 @@ instead, in the native specification of ``ip.process``::
 Several receiver files of one line are parts of one acquisition and are merged
 (``readers.merge_gdp32``). ``chargeability`` declares what a receiver's chargeability measures
 when its files do not say (a Zonge GDP-32 dump states neither its window times nor its unit);
-a line may declare its own. ``receiver_line`` is the ``LINE`` every reading must have been
-recorded under. The station table's CRS is the project's ``ip_survey.source_crs``.
+a line may declare its own. An IRIS receiver file states its own windows and unit, so a line
+read from one takes no declaration: the specification's applies to its GDP-32 lines only, and
+one the line declares itself is refused. ``receiver_line`` is the ``LINE`` every GDP-32
+reading must have been recorded under. The station table's CRS is the project's
+``ip_survey.source_crs``.
 """
 
 from __future__ import annotations
@@ -88,6 +91,8 @@ def _base(spec: LineSpec, base: Path) -> Path:
 def declared_deliveries(spec: dict, base: Path) -> tuple[IpLineDelivery, ...]:
     """The declared lines, their paths resolved against ``root`` (itself against ``base``)."""
 
+    from .readers import IRIS, receiver_format
+
     parsed = LineSpec.model_validate(spec)
     root = _base(parsed, base)
     deliveries = []
@@ -98,6 +103,13 @@ def declared_deliveries(spec: dict, base: Path) -> tuple[IpLineDelivery, ...]:
             if not path.is_file():
                 raise FileNotFoundError(f"{line.line_id}: declared file {path} does not exist")
         declared = line.chargeability or parsed.chargeability
+        if receiver_format(receivers[0]) == IRIS:
+            if line.chargeability is not None:
+                raise ValueError(
+                    f"{line.line_id}: an IRIS receiver file states its own chargeability "
+                    "windows and unit, so the line declares none"
+                )
+            declared = None
         deliveries.append(
             IpLineDelivery(
                 line_id=line.line_id,
