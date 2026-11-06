@@ -114,7 +114,7 @@ def test_nergui_sampling_areas_use_the_full_licence_boundary(area):
 
 @pytest.mark.licence_config
 @pytest.mark.parametrize(
-    "area", ["nogoon_tolgoi", "tsagaan_del", "ulaan_del", "altan_jim", "area_3", "area_4"]
+    "area", ["nogoon_tolgoi", "tsagaan_del", "ulaan_del", "altan_jim", "shar_aarag", "khar_aarag"]
 )
 def test_nudengiin_khar_areas_share_the_licence_frame_boundary_and_terrain(area):
     from mining_pipeline.config import load_register
