@@ -365,6 +365,8 @@ def write_drill_specification(root, *, epsg: int, origin: tuple[float, float]):
                 {"name": "volcanic", "tokens": ["риодацит"]},
             ]
         },
+        # A drilled area declares the downhole source its drilled intervals are judged by.
+        "targets": {"sources": {"downhole": {}}},
         "structure": {
             "trench_tables": "../inputs/tables",
             "trench_centrelines": {

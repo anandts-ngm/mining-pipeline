@@ -360,6 +360,7 @@ def _zone_at(manifest, offset_low: float, offset_high: float) -> dict:
     raise AssertionError(f"no zone between {offset_low} and {offset_high} m")
 
 
+@pytest.mark.licence_config
 def test_each_body_says_how_it_stands_to_the_other_method(built):
     _result, manifest, _table, _output = built
     sheet = next(body for body in manifest["bodies"] if body["body_id"] == "B01-SCALAR-01")
@@ -372,6 +373,7 @@ def test_each_body_says_how_it_stands_to_the_other_method(built):
     assert "four electrode spacings" in manifest["relation_rule"]
 
 
+@pytest.mark.licence_config
 def test_rock_classes_join_the_magnetic_model_to_the_section(built):
     _result, manifest, _table, output = built
     import geopandas as gpd
@@ -390,6 +392,7 @@ def test_rock_classes_join_the_magnetic_model_to_the_section(built):
     assert "sulphide" in meanings["silicified_disseminated"]
 
 
+@pytest.mark.licence_config
 def test_the_sheet_is_scored_as_a_skarn_by_the_declared_hypotheses(built):
     _result, manifest, table, _output = built
     sheet = next(body for body in manifest["bodies"] if body["body_id"] == "B01-SCALAR-01")
@@ -407,6 +410,7 @@ def test_the_sheet_is_scored_as_a_skarn_by_the_declared_hypotheses(built):
     assert "magnetic" not in untested["hypotheses"]["contributions"]
 
 
+@pytest.mark.licence_config
 def test_the_product_has_one_sheet_per_body_and_no_resource_figure(built):
     result, manifest, table, output = built
     assert result["bodies"] == len(manifest["bodies"]) == len(table)
@@ -427,6 +431,7 @@ def test_the_product_has_one_sheet_per_body_and_no_resource_figure(built):
     assert len(patterns) == 1 and len(patterns[0]["matched"]) == 1
 
 
+@pytest.mark.licence_config
 def test_a_section_zone_carries_its_doi_and_member_spread(built):
     _result, manifest, _table, _output = built
     zone = _zone_at(manifest, *ZONES["overlapping"][:2])
@@ -446,6 +451,7 @@ def _hypothesis_document() -> dict:
     return json.loads(HYPOTHESES.read_text(encoding="utf-8"))
 
 
+@pytest.mark.licence_config
 def test_the_declared_hypotheses_are_proper_and_every_number_has_its_basis():
     from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
 
@@ -469,6 +475,7 @@ def test_the_declared_hypotheses_are_proper_and_every_number_has_its_basis():
         assert item["prior_basis"] and set(item["expected"]) >= {"geometry", "magnetic", "ip"}, key
 
 
+@pytest.mark.licence_config
 @pytest.mark.parametrize(
     ("change", "message"),
     [
@@ -491,6 +498,7 @@ def test_an_improper_or_unexplained_hypothesis_table_is_refused(change, message)
         hypotheses.hypotheses_from(document)
 
 
+@pytest.mark.licence_config
 def test_unobserved_evidence_is_left_out_and_partial_evidence_sums_its_levels():
     from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
 
@@ -516,6 +524,7 @@ def test_unobserved_evidence_is_left_out_and_partial_evidence_sums_its_levels():
     assert molybdenum["contributions"]["element Mo"]["relative"]["porphyry_stockwork"] > 1.0
 
 
+@pytest.mark.licence_config
 def test_gold_tells_the_epithermal_and_intrusion_related_readings_from_the_silver_halo():
     from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
 
@@ -638,6 +647,7 @@ def test_a_drill_region_lists_the_inventory_bodies_it_meets():
     assert bodies_in_regions(cells, {"R1": region}, grid, reach_m=0.0)["body_id"].tolist() == ["A"]
 
 
+@pytest.mark.licence_config
 def test_drilling_reads_the_inventory_product_with_its_body_summaries(built):
     from mining_pipeline.products.body_inventory import read_inventory_cells
 
@@ -648,6 +658,7 @@ def test_drilling_reads_the_inventory_product_with_its_body_summaries(built):
     assert cells.attrs["bodies"]["B01-SCALAR-01"]["top_hypothesis"] == "skarn_lens"
 
 
+@pytest.mark.licence_config
 def test_the_checked_in_inventory_specifications_name_only_read_keys():
     from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
     from mining_pipeline.engine.phase_registry import operation_spec
@@ -667,6 +678,7 @@ def test_the_checked_in_inventory_specifications_name_only_read_keys():
             assert pair is None or pair["basis"]
 
 
+@pytest.mark.licence_config
 def test_the_operation_binds_every_file_its_specification_reads(project, tmp_path):
     from mining_pipeline.engine.workflows.operations import resolve_operation
 
@@ -770,6 +782,7 @@ def test_a_body_cut_off_by_its_depth_of_investigation_gets_no_plane(tmp_path):
     assert hypotheses.shape_level(attitude["shape"], attitude["shape_class"], None, {}) is None
 
 
+@pytest.mark.licence_config
 def test_only_persistent_or_decision_eligible_bodies_get_a_sheet(tmp_path):
     from mining_pipeline.engine.workflows.body_inventory import execute
 

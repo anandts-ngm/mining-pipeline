@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from mining_pipeline.core.datasets.raw_guard import registered_ground_terrain
 
 
@@ -19,6 +21,7 @@ def test_ground_terrain_prefers_the_modelled_ground_and_never_a_retired_source_b
     assert registered_ground_terrain([palsar, review]) is None
 
 
+@pytest.mark.licence_config
 def test_artsat_binds_only_gedtm30_or_glo30_and_chooses_gedtm30():
     from pathlib import Path
 
@@ -40,6 +43,7 @@ def test_artsat_binds_only_gedtm30_or_glo30_and_chooses_gedtm30():
     assert chosen is not None and products[chosen.processing_profile_id] == "GEDTM30"
 
 
+@pytest.mark.licence_config
 def test_nudengiin_khar_binds_its_gedtm30_window_as_ground_terrain():
     from pathlib import Path
 

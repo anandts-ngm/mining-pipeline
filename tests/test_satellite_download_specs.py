@@ -199,6 +199,7 @@ def test_written_specifications_pass_the_operation_and_adapter_readers(built):
     assert summary["satellite_spec"] == str(out / "satellite.json")
 
 
+@pytest.mark.licence_config
 def test_emit_declarations_match_the_reference_including_masks_and_features(built):
     _summary, out, _folder, bounds = built
     scenes = {scene["id"]: scene for scene in _spec(out, "satellite.json")["scenes"]}
@@ -296,6 +297,7 @@ def test_ecostress_grid_comes_from_the_files_own_structural_metadata(tmp_path):
         download_specs.ecostress_hdf_grid(path)
 
 
+@pytest.mark.licence_config
 def test_aster_l1b_goes_to_the_geological_mapping_specification(built):
     summary, out, _folder, _bounds = built
     geology = _spec(out, download_specs.GEOLOGY_SPEC)

@@ -98,6 +98,7 @@ def test_deep_project_copy_does_not_share_nested_configuration(project):
     assert 99 not in {group.group_no for group in config.evidence_groups}
 
 
+@pytest.mark.licence_config
 @pytest.mark.parametrize("area", ["kheseg_uul", "urtiin_gol"])
 def test_nergui_sampling_areas_use_the_full_licence_boundary(area):
     from mining_pipeline.config import load_register
@@ -111,6 +112,7 @@ def test_nergui_sampling_areas_use_the_full_licence_boundary(area):
     assert record.no == 1
 
 
+@pytest.mark.licence_config
 @pytest.mark.parametrize(
     "area", ["nogoon_tolgoi", "tsagaan_del", "ulaan_del", "altan_jim", "area_3", "area_4"]
 )
@@ -420,6 +422,7 @@ def test_buduunkhad_specific_settings_win_over_generic_bases(project, monkeypatc
     assert config.project_root == legacy_project
 
 
+@pytest.mark.licence_config
 def test_a_survey_area_nests_inside_the_licence_it_extends(monkeypatch, tmp_path):
     """Sant is a campaign inside Nergui Undur, not a licence of its own.
 

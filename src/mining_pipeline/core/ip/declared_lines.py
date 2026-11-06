@@ -103,7 +103,13 @@ def declared_deliveries(spec: dict, base: Path) -> tuple[IpLineDelivery, ...]:
             if not path.is_file():
                 raise FileNotFoundError(f"{line.line_id}: declared file {path} does not exist")
         declared = line.chargeability or parsed.chargeability
-        if receiver_format(receivers[0]) == IRIS:
+        try:
+            iris = receiver_format(receivers[0]) == IRIS
+        except ValueError:
+            # A file of neither format is refused, with the reader's reason, where the line is
+            # read; the declaration only decides which definition the line carries.
+            iris = False
+        if iris:
             if line.chargeability is not None:
                 raise ValueError(
                     f"{line.line_id}: an IRIS receiver file states its own chargeability "

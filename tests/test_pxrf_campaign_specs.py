@@ -67,6 +67,7 @@ def test_every_population_a_specification_names_exists(path):
         assert population in {p.id for p in spec.populations}, (path.name, population)
 
 
+@pytest.mark.licence_config
 def test_the_nergui_undur_soil_assays_read_each_area_from_its_own_certificates():
     spec = AssaySpec.model_validate(load_json(CONFIG / "assays" / "nergui_undur.json"))
     populations = {population.id: population for population in spec.populations}
@@ -80,6 +81,7 @@ def test_the_nergui_undur_soil_assays_read_each_area_from_its_own_certificates()
     assert set(urtiin.accepted_failures) == set(sant.accepted_failures) == {"Mo"}
 
 
+@pytest.mark.licence_config
 def test_the_nudengiin_khar_soil_assays_leave_the_pit_contract_jobs_out():
     spec = AssaySpec.model_validate(load_json(CONFIG / "assays" / "nudengiin_khar.json"))
     jobs = {
@@ -135,6 +137,7 @@ def test_the_nudengiin_khar_soil_assays_leave_the_pit_contract_jobs_out():
     assert populations["rock_chip_2026"].sample_register.duplicate_parent_rule is None
 
 
+@pytest.mark.licence_config
 def test_a_control_basis_explains_only_a_declared_control():
     spec = json.loads((CONFIG / "pxrf" / "nudengiin_khar.json").read_text(encoding="utf-8"))
     validated = CampaignSpec.model_validate(spec)
@@ -147,6 +150,7 @@ def test_a_control_basis_explains_only_a_declared_control():
         CampaignSpec.model_validate(spec)
 
 
+@pytest.mark.licence_config
 def test_the_nudengiin_khar_soil_logs_keep_rock_chips_and_rejected_readings_out():
     spec = CampaignSpec.model_validate(load_json(CONFIG / "pxrf" / "nudengiin_khar.json"))
     soil = {population.id: population for population in spec.populations}["soil"]

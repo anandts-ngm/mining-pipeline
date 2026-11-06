@@ -159,3 +159,6 @@ error-on-warning = true
 testpaths = ["tests"]
 addopts = "-q --strict-config --strict-markers"
 xfail_strict = true
+markers = [
+    "licence_config: reads the licence configurations kept on the workstation in config/, and skips where the checkout has none",
+]

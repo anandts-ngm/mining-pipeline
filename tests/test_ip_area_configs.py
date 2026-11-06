@@ -28,6 +28,7 @@ AREA_LINES = {
 }
 
 
+@pytest.mark.licence_config
 @pytest.mark.parametrize("area", [*AREA_LINES, "kheseg_uul"])
 def test_every_area_inherits_the_licence_ip_standard(area):
     licence = load_config(AREAS / "nergui_undur.json")
@@ -87,6 +88,7 @@ def _local(path: Path, raw: Path) -> Path:
     return raw.joinpath(*relative.parts)
 
 
+@pytest.mark.licence_config
 def test_each_area_config_reads_only_its_own_ip_lines(tmp_path):
     raw = tmp_path / "01. Raw Data Collection"
     for lines in AREA_LINES.values():
@@ -124,6 +126,7 @@ def test_each_area_config_reads_only_its_own_ip_lines(tmp_path):
             )
 
 
+@pytest.mark.licence_config
 def test_the_khargant_area_flies_both_magarrow_blocks():
     config = load_config(AREAS / "nergui_undur-khargant.json")
     assert config.survey_area is not None and config.storage_path.as_posix() == (

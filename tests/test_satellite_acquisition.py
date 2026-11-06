@@ -222,6 +222,7 @@ class FakeCatalogue:
         return search_answer(request)
 
 
+@pytest.mark.licence_config
 def test_files_come_from_the_catalogues_with_size_checksum_and_archive_folder(area):
     layout = acquisition.load_layout(LAYOUT_FILE)
     fake = FakeCatalogue()
@@ -260,6 +261,7 @@ def test_files_come_from_the_catalogues_with_size_checksum_and_archive_folder(ar
     assert missing == [] and failures[0]["scene"] == EMIT_A_OTHER
 
 
+@pytest.mark.licence_config
 def test_the_filing_layout_refuses_unknown_placeholders_and_products(tmp_path):
     path = tmp_path / "layout.json"
     path.write_text(
@@ -602,6 +604,7 @@ def _no_login(*args, **kwargs):
     raise AssertionError("a plan must not ask for a login")
 
 
+@pytest.mark.licence_config
 def test_the_command_plans_without_logins_and_files_downloads_only_when_asked(
     tmp_path, area_file, monkeypatch
 ):

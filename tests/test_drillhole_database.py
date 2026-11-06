@@ -795,7 +795,12 @@ def test_the_holes_stage_of_a_drill_calculation_writes_the_instrument_relation(
     )
     monkeypatch.setattr(hole_evidence, "read_hole_evidence", lambda *_, **__: evidence)
     ctx = drill_targeting.Context(
-        spec={"holes": {}, "geology": {"classes": []}, "epsg": 32649},
+        spec={
+            "holes": {},
+            "geology": {"classes": []},
+            "epsg": 32649,
+            "targets": {"sources": {"downhole": {}}},
+        },
         spec_dir=root,
         output=root / "run",
         rng=np.random.default_rng(0),

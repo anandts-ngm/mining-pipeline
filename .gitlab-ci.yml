@@ -1,0 +1,141 @@
+# Every job runs on the project's own Windows workstation: a GitLab Runner with the shell
+# executor and PowerShell 7, tagged windows and mining-engine, where the suite renders the native
+# 3-D views on the GPU and drives a real browser.
+#
+# Licence configurations are kept on the workstation and never enter the repository. A runner
+# whose environment names their folder in MINING_PIPELINE_LICENCE_CONFIG copies them into the
+# checkout before the suite runs, so the tests that read them run there; anywhere else those
+# tests skip and say why. The runner removes the copies with the rest of the untracked files
+# when the next job starts.
+
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+
+stages:
+  - validate
+
+variables:
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  MPLBACKEND: Agg
+  PYTHONUTF8: "1"
+  UV_VERSION: "0.11.21"
+  UV_PYTHON: "3.14"
+
+.workstation:
+  tags: [windows, mining-engine]
+  interruptible: true
+  before_script:
+    # The pinned uv, installed once per runner beside its builds rather than taken from
+    # whatever the service account's PATH holds.
+    - |
+      $uvHome = Join-Path $env:CI_BUILDS_DIR ".tools\uv-$env:UV_VERSION"
+      if (-not (Test-Path (Join-Path $uvHome "uv.exe"))) {
+        $env:UV_INSTALL_DIR = $uvHome
+        $env:UV_NO_MODIFY_PATH = "1"
+        Invoke-RestMethod "https://astral.sh/uv/$env:UV_VERSION/install.ps1" | Invoke-Expression
+      }
+      $env:Path = "$uvHome;$env:Path"
+    - uv --version
+    - uv python install $env:UV_PYTHON
+    - node --version
+    - New-Item -ItemType Directory -Force artifacts | Out-Null
+
+test:
+  extends: .workstation
+  stage: validate
+  timeout: 60m
+  variables:
+    MINING_PIPELINE_REQUIRE_BROWSER: "1"
+  script:
+    - uv lock --check
+    # The weekly scheduled pipeline exercises the newest dependencies the declarations allow.
+    - if ($env:CI_PIPELINE_SOURCE -eq "schedule") { uv lock --upgrade }
+    - uv sync --locked --all-extras
+    - uv run --no-sync python -m mining_pipeline.products.scene_viewer --help
+    # Record the optional CUDA runtime, and require the GPU paths where this host has one.
+    - |
+      $identity = uv run --no-sync python -c "import json; from mining_pipeline.core.remote_sensing.gpu import execution_identity; print(json.dumps(execution_identity('auto')))"
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      $identity | Set-Content -Encoding utf8 artifacts/cuda-runtime.json
+      if (($identity | ConvertFrom-Json).selected_backend -eq "cuda_optical_cpu_thermal") {
+        $env:MINING_PIPELINE_REQUIRE_GPU = "1"
+      }
+      $identity
+    - |
+      $requirements = uv pip freeze
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      $requirements | Where-Object { $_ -notmatch '^(#|-e |mining-pipeline)' } | Set-Content -Encoding utf8 artifacts/audit-requirements.txt
+      uvx --from pip-audit==2.10.1 pip-audit --no-deps --disable-pip -r artifacts/audit-requirements.txt --format json --output artifacts/dependency-audit.json
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - uv run --no-sync ruff check .
+    - uv run --no-sync ruff format --check .
+    - uv run --no-sync ty check
+    - |
+      if ($env:MINING_PIPELINE_LICENCE_CONFIG) {
+        Get-ChildItem -LiteralPath $env:MINING_PIPELINE_LICENCE_CONFIG -Force |
+          Where-Object Name -ne "methodology" |
+          Copy-Item -Destination config -Recurse -Force
+        "Licence configurations copied from $env:MINING_PIPELINE_LICENCE_CONFIG"
+      } else {
+        "No licence configurations on this runner: the tests that read them skip"
+      }
+    # A short base directory keeps git's object paths in the temporary-repository tests under the
+    # Windows path limit, and each job's files apart from local runs on the same host.
+    - uv run --no-sync python -m pytest -q -n 8 -ra --durations=20 "--basetemp=$env:CI_BUILDS_DIR\.pytest\$env:CI_JOB_ID" --junitxml=artifacts/tests.xml --cov=mining_pipeline --cov-branch --cov-report=xml:artifacts/coverage.xml --cov-report=term:skip-covered
+    - |
+      uv run --no-sync python -m build --wheel --no-isolation --outdir artifacts/wheel
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      $wheels = @(Get-ChildItem artifacts/wheel -Filter *.whl)
+      if ($wheels.Count -ne 1) { throw "expected one wheel, found $($wheels.Count)" }
+      $env:MINING_PIPELINE_TEST_WHEEL = $wheels[0].FullName
+      $env:MINING_PIPELINE_TEST_WHEEL_SHA256 = (Get-FileHash -Algorithm SHA256 $wheels[0].FullName).Hash.ToLower()
+      "$($env:MINING_PIPELINE_TEST_WHEEL_SHA256)  $($wheels[0].Name)" | Set-Content -Encoding ascii "$($wheels[0].FullName).sha256"
+    # The exact installed wheel, tested outside the checkout.
+    - |
+      $env:MINING_PIPELINE_REQUIRE_NATIVE = "1"
+      uv run --no-sync python -m pytest -q tests/test_wheel_prompts.py --junitxml=artifacts/wheel-tests.xml
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - git diff --check
+  coverage: '/^TOTAL\s.*\s(\d+(?:\.\d+)?)%\s*$/'
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - artifacts/
+      - uv.lock
+    reports:
+      junit:
+        - artifacts/tests.xml
+        - artifacts/wheel-tests.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: artifacts/coverage.xml
+
+pydantic-floor:
+  extends: .workstation
+  stage: validate
+  timeout: 20m
+  script:
+    - uv venv
+    - uv pip install -e . "pydantic==2.12.0" "pytest>=8" "pytest-xdist>=3.6" "pip>=24" "build>=1.2,<2" "hatchling>=1.21"
+    - uv run --no-sync python -c "import pydantic; assert pydantic.__version__ == '2.12.0'"
+    - |
+      uv run --no-sync python -m build --wheel --no-isolation --outdir artifacts/wheel
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      $wheels = @(Get-ChildItem artifacts/wheel -Filter *.whl)
+      if ($wheels.Count -ne 1) { throw "expected one wheel, found $($wheels.Count)" }
+      $env:MINING_PIPELINE_TEST_WHEEL = $wheels[0].FullName
+      $env:MINING_PIPELINE_TEST_WHEEL_SHA256 = (Get-FileHash -Algorithm SHA256 $wheels[0].FullName).Hash.ToLower()
+    - uv run --no-sync python -m pytest -q -ra tests/test_config.py tests/test_methodology.py tests/test_local_delivery.py tests/test_repository_policy.py tests/test_network_policy.py tests/test_domain_normalization.py tests/test_architecture.py tests/test_scientific_contract.py tests/test_dem_profile_contract.py tests/test_geochemistry_scientific_contract.py tests/test_ip_scientific_contract.py tests/test_drill_interval_logs.py tests/test_drill_point_logs.py tests/test_drill_log_workflow_points.py tests/test_wheel_prompts.py --junitxml=artifacts/floor-tests.xml
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - artifacts/
+    reports:
+      junit: artifacts/floor-tests.xml

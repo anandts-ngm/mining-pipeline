@@ -26,6 +26,7 @@ def test_geographic_source_accepts_declared_geographic_crs(epsg: int) -> None:
     assert config.source_geographic_epsg == epsg
 
 
+@pytest.mark.licence_config
 def test_public_config_load_rejects_projected_geographic_source(tmp_path: Path) -> None:
     document = json.loads(Path("config/areas/nergui_undur.json").read_text("utf-8"))
     document["crs"]["source_geographic_epsg"] = 32649
@@ -36,6 +37,7 @@ def test_public_config_load_rejects_projected_geographic_source(tmp_path: Path) 
         load_config(path)
 
 
+@pytest.mark.licence_config
 @pytest.mark.parametrize("area", ["nergui_undur", "nergui_undur-kheseg_uul"])
 def test_nergui_declares_separate_geographic_and_boundary_sources(area: str) -> None:
     config = load_config(Path(f"config/areas/{area}.json"))
@@ -43,6 +45,7 @@ def test_nergui_declares_separate_geographic_and_boundary_sources(area: str) -> 
     assert config.boundary.source_epsg == 32649
 
 
+@pytest.mark.licence_config
 def test_nergui_declared_boundary_crs_is_preserved(tmp_path: Path) -> None:
     config = load_config(Path("config/areas/nergui_undur.json"))
     boundary = box(670245.5, 5441310.1, 688604.8, 5459139.5)

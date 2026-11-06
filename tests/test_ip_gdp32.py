@@ -556,6 +556,7 @@ def test_a_declaration_is_refused_when_it_reuses_files_or_names_missing_ones(tmp
         declared_deliveries({**spec, "phase": "11"}, tmp_path)
 
 
+@pytest.mark.licence_config
 def test_nudengiin_khar_reads_mx_as_newmont_msec_over_its_interval():
     """Mx is 1.87 times the integral of V/Vp over 450-1100 ms, so it is msec, not mV/V."""
 

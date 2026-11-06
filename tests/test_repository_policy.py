@@ -113,7 +113,19 @@ def test_only_the_methodology_of_the_root_configuration_is_shared() -> None:
     assert artifact_violations(REPOSITORY_ROOT, shared) == ()
 
 
-def test_yaml_is_reserved_for_github_actions_workflow_syntax() -> None:
+#: The GitHub Actions workflow, kept in the GitHub repository only, and the GitLab pipeline.
+GITHUB_WORKFLOW = REPOSITORY_ROOT / ".github/workflows/ci.yml"
+GITLAB_PIPELINE = REPOSITORY_ROOT / ".gitlab-ci.yml"
+
+
+@pytest.fixture
+def github_workflow() -> str:
+    if not GITHUB_WORKFLOW.is_file():
+        pytest.skip("the GitHub workflow is kept in the GitHub repository only")
+    return GITHUB_WORKFLOW.read_text(encoding="utf8")
+
+
+def test_yaml_is_reserved_for_ci_pipeline_syntax() -> None:
     output = subprocess.check_output(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         cwd=REPOSITORY_ROOT,
@@ -126,15 +138,19 @@ def test_yaml_is_reserved_for_github_actions_workflow_syntax() -> None:
         and (REPOSITORY_ROOT / value).is_file()
     }
 
-    assert paths
-    assert all(path.parent == PurePosixPath(".github/workflows") for path in paths)
+    assert PurePosixPath(".gitlab-ci.yml") in paths
+    assert all(
+        path == PurePosixPath(".gitlab-ci.yml") or path.parent == PurePosixPath(".github/workflows")
+        for path in paths
+    )
 
 
 def test_ci_test_targets_still_exist() -> None:
+    workflows = [GITLAB_PIPELINE]
+    if GITHUB_WORKFLOW.parent.is_dir():
+        workflows += [p for p in GITHUB_WORKFLOW.parent.iterdir() if p.suffix in {".yml", ".yaml"}]
     missing = []
-    for workflow in (REPOSITORY_ROOT / ".github/workflows").iterdir():
-        if workflow.suffix not in {".yml", ".yaml"}:
-            continue
+    for workflow in workflows:
         for target in re.findall(r"(?<![\w/])tests/[\w./:-]+", workflow.read_text(encoding="utf8")):
             path = target.split("::", 1)[0]
             if not (REPOSITORY_ROOT / path).exists():
@@ -142,10 +158,72 @@ def test_ci_test_targets_still_exist() -> None:
     assert not missing, "CI references deleted test targets: " + ", ".join(missing)
 
 
-def test_ci_targets_windows_on_the_one_declared_python() -> None:
+def _gitlab_pipeline() -> dict:
+    import yaml
+
+    return yaml.load(GITLAB_PIPELINE.read_text(encoding="utf8"), Loader=yaml.BaseLoader)
+
+
+def test_gitlab_jobs_run_on_the_workstation_on_the_one_declared_python() -> None:
     import tomllib
 
-    workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
+    pipeline = _gitlab_pipeline()
+    jobs = {
+        name: job for name, job in pipeline.items() if isinstance(job, dict) and "script" in job
+    }
+    assert set(jobs) == {"test", "pydantic-floor"}
+    assert pipeline[".workstation"]["tags"] == ["windows", "mining-engine"]
+    assert all(job["extends"] == ".workstation" for job in jobs.values())
+    project = tomllib.loads((REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf8"))
+    supported = re.fullmatch(r">=3\.(\d+),<3\.\d+", project["project"]["requires-python"])
+    assert supported is not None
+    assert pipeline["variables"]["UV_PYTHON"] == f"3.{supported.group(1)}"
+    # Pipelines run for the default branch, by hand and on schedule, never for merge requests
+    # from forks, which would run their code on the workstation.
+    sources = [rule["if"] for rule in pipeline["workflow"]["rules"]]
+    assert sources == [
+        "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH",
+        '$CI_PIPELINE_SOURCE == "web"',
+        '$CI_PIPELINE_SOURCE == "schedule"',
+    ]
+
+
+def test_gitlab_pipeline_preserves_capabilities_and_exact_wheel_validation() -> None:
+    pipeline = GITLAB_PIPELINE.read_text(encoding="utf8")
+    for required in (
+        "uv lock --check",
+        "uv sync --locked --all-extras",
+        "pip-audit --no-deps --disable-pip",
+        'MINING_PIPELINE_REQUIRE_BROWSER: "1"',
+        "python -m pytest -q -n 8",
+        "--cov=mining_pipeline --cov-branch",
+        "uv run --no-sync ruff check .",
+        "uv run --no-sync ruff format --check .",
+        "uv run --no-sync ty check",
+        "python -m build --wheel --no-isolation",
+        "tests/test_wheel_prompts.py",
+        "tests/test_network_policy.py",
+        "MINING_PIPELINE_TEST_WHEEL_SHA256",
+        "git diff --check",
+    ):
+        assert required in pipeline, required
+    jobs = _gitlab_pipeline()
+    for name in ("test", "pydantic-floor"):
+        script = "\n".join(jobs[name]["script"])
+        assert "MINING_PIPELINE_TEST_WHEEL" in script and "tests/test_wheel_prompts.py" in script
+
+
+def test_gitlab_pipeline_copies_licence_configurations_but_not_the_methodology() -> None:
+    script = "\n".join(_gitlab_pipeline()["test"]["script"])
+    assert "MINING_PIPELINE_LICENCE_CONFIG" in script
+    assert 'Where-Object Name -ne "methodology"' in script
+    assert script.index("MINING_PIPELINE_LICENCE_CONFIG") < script.index("python -m pytest -q -n 8")
+
+
+def test_ci_targets_windows_on_the_one_declared_python(github_workflow: str) -> None:
+    import tomllib
+
+    workflow = github_workflow
     runners = re.findall(r"^\s+runs-on: (.+)$", workflow, re.MULTILINE)
     # Every job runs on the workstation unless the repository variable names hosted runners.
     assert runners and set(runners) == {
@@ -167,13 +245,12 @@ def test_ci_targets_windows_on_the_one_declared_python() -> None:
     assert "MINING_PIPELINE_PROCESS_NETWORK_ISOLATED" not in workflow
 
 
-def test_production_desktop_runner_accepts_only_main_branch_validation() -> None:
+def test_production_desktop_runner_accepts_only_main_branch_validation(
+    github_workflow: str,
+) -> None:
     import yaml
 
-    workflow = yaml.load(
-        (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8"),
-        Loader=yaml.BaseLoader,
-    )
+    workflow = yaml.load(github_workflow, Loader=yaml.BaseLoader)
     triggers = workflow["on"]
     assert not {"pull_request", "pull_request_target", "workflow_run"} & triggers.keys()
     assert triggers["push"]["branches"] == ["main"]
@@ -182,14 +259,16 @@ def test_production_desktop_runner_accepts_only_main_branch_validation() -> None
         assert "github.ref == 'refs/heads/main'" in job["if"]
 
 
-def test_ci_actions_use_immutable_commit_references() -> None:
-    workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
+def test_ci_actions_use_immutable_commit_references(github_workflow: str) -> None:
+    workflow = github_workflow
     actions = re.findall(r"^\s+(?:- )?uses: (\S+)", workflow, re.MULTILINE)
     assert actions and all(re.fullmatch(r"[^@]+@[0-9a-f]{40}", action) for action in actions)
 
 
-def test_windows_ci_preserves_capabilities_and_exact_wheel_validation() -> None:
-    workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf8")
+def test_windows_ci_preserves_capabilities_and_exact_wheel_validation(
+    github_workflow: str,
+) -> None:
+    workflow = github_workflow
     for required in (
         "uv lock --check",
         "uv sync --locked --all-extras",

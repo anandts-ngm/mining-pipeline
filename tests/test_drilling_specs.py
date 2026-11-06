@@ -97,6 +97,7 @@ def test_a_drill_specification_is_consistent(path):
         SurfaceSpec.model_validate(spec["surface"])
 
 
+@pytest.mark.licence_config
 @pytest.mark.parametrize(
     ("stem", "non_magnetic"),
     [
@@ -150,6 +151,7 @@ MASTER_MAP_UNITS = {
 }
 
 
+@pytest.mark.licence_config
 def test_the_licence_map_fills_the_whole_zuun_study_beyond_the_master():
     from mining_pipeline.core.drilling.hole_evidence import class_rules
     from mining_pipeline.core.drilling.logged_holes import classify_map_code
@@ -180,6 +182,7 @@ def test_the_licence_map_fills_the_whole_zuun_study_beyond_the_master():
         assert names[classify_map_code(code, rules)] == expected, code
 
 
+@pytest.mark.licence_config
 def test_the_zn_l5_study_reads_the_master_map_alone():
     # Its corridor lies inside the master, so the licence map would fill no ground there; listed
     # after the master it would only make its oldest unit the basement under the master's granite.
@@ -209,6 +212,7 @@ def _spec(stem):
 SHALLOWEST_INCLINATION_DEG = 60.0
 
 
+@pytest.mark.licence_config
 @pytest.mark.parametrize(
     "stem",
     [
@@ -230,6 +234,7 @@ def _without_basis(block):
     return {key: value for key, value in block.items() if not key.endswith("basis")}
 
 
+@pytest.mark.licence_config
 @pytest.mark.parametrize("stem", ["nergui_undur_zn_l5_targeting", "nergui_undur_zuun_targeting"])
 def test_a_zuun_target_plane_is_the_grade_continuity_plane(stem):
     # Grade intervals report their crossing angle to the grade model's plane and designs to
@@ -250,6 +255,7 @@ def test_a_zuun_target_plane_is_the_grade_continuity_plane(stem):
     assert switched == ["base_judged", "member_sensitivity"]
 
 
+@pytest.mark.licence_config
 def test_the_whole_zuun_study_reads_the_inputs_and_method_of_the_zn_l5_study():
     import re
 
@@ -292,6 +298,7 @@ def test_the_whole_zuun_study_reads_the_inputs_and_method_of_the_zn_l5_study():
     assert {"grade_across_plane_60m", "realisation_planes"} <= variants
 
 
+@pytest.mark.licence_config
 @pytest.mark.parametrize("stem", ["nergui_undur_zn_l5_targeting", "nergui_undur_zuun_targeting"])
 def test_the_zuun_recent_holes_read_both_pxrf_instruments_on_the_database_scale(stem):
     from mining_pipeline.core.drilling.core_pxrf import ScaleSpec, core_pxrf_sources
@@ -340,6 +347,7 @@ UNDRILLED = {
 }
 
 
+@pytest.mark.licence_config
 @pytest.mark.parametrize("stem", sorted(UNDRILLED))
 def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
     import re

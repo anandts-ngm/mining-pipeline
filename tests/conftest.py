@@ -213,6 +213,26 @@ def pytest_configure(config) -> None:
         config.option.basetemp = str(base)
 
 
+#: Licence configurations (areas, registers, drill, geophysics, satellite and scene
+#: specifications) are kept on the workstation and never enter the repository, so a clone has
+#: none until they are copied in; config/areas stands for all of them.
+LICENCE_CONFIGURATIONS = Path(__file__).resolve().parents[1] / "config" / "areas"
+
+
+def pytest_collection_modifyitems(config, items) -> None:
+    """Skip the tests that read licence configurations where the checkout has none."""
+
+    if LICENCE_CONFIGURATIONS.is_dir():
+        return
+    skip = pytest.mark.skip(
+        reason="licence configurations are kept on the workstation; this checkout has no "
+        "config/areas"
+    )
+    for item in items:
+        if item.get_closest_marker("licence_config"):
+            item.add_marker(skip)
+
+
 def pytest_unconfigure() -> None:
     """Restore process globals after the outermost pytest session."""
     global _CONFIGURE_DEPTH
