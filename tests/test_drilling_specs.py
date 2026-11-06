@@ -327,6 +327,11 @@ def test_the_zuun_recent_holes_read_both_pxrf_instruments_on_the_database_scale(
 #: Each Nudengiin Khar sub-area's specification, with the slug of its runs and the IP lines that
 #: cross it. Nogoon Tolgoi's Line-4 and Line-5 are diagnostic only (DC fit at the iteration
 #: limit) and Altan Jim has no IP line.
+IRIS_RUN = (
+    "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/"
+    "nkh-ip-lines-20261106-r1/phases/11/scientific"
+)
+IRIS_SECTION = "XV022904_Nudengiin_Khar_Phase11_IP_Inversion_TD_IP_01_Model_v01.parquet"
 UNDRILLED = {
     "nudengiin_khar_altan_jim_targeting": ("altan-jim", ()),
     "nudengiin_khar_nogoon_tolgoi_targeting": ("nogoon-tolgoi", (1, 2, 3)),
@@ -370,7 +375,13 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
     sections = spec["geophysics"].get("ip", {}).get("section_models", [])
     numbers = [re.search(r"_Line_(\d+)_Model_v01", path) for path in sections]
     assert [int(found.group(1)) for found in numbers if found] == list(lines)
-    assert all("/nkh-ip-lines-20261105-r2/" in path for path in sections)
+    assert all("/nkh-ip-lines-20261105-r2/" in path for path in sections if "_Line_" in path)
+    # Tsagaan Del also reads TD-IP-01, the IRIS line delivered on 6 November 2026, inverted
+    # alone with the ensemble.
+    others = [path for path in sections if "_Line_" not in path]
+    assert others == (
+        ["/".join((IRIS_RUN, "inversion/IP_2D", IRIS_SECTION))] if area == "tsagaan-del" else []
+    )
     satellite = spec["targets"]["sources"]["satellite"]
     assert "/nkh-mineral-systems-20261105-r2/" in satellite["folder"]
     # Its invocation passes the operation's own checks of the specification, and asks for the

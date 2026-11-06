@@ -12,7 +12,7 @@
       "footprints": [
         {
           "ip_sections": "declared",
-          "basis": "Line-6 to Line-10 (geophysics.ip.basis), which cross Tsagaan Del."
+          "basis": "Line-6 to Line-10 and TD-IP-01 (geophysics.ip.basis), which cross Tsagaan Del."
         },
         {
           "vector": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-tsagaan-del-20261104/nudengiin_khar/tsagaan_del/work/runs/nkh-mag-3d-tsagaan-del-20261105-r3/phases/11/scientific/XV022904_Nudengiin_Khar_Phase11_Magnetic_Campaign_Data_v01.gpkg",
@@ -195,7 +195,8 @@
         "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r2/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_Line_7_Model_v01.parquet",
         "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r2/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_Line_8_Model_v01.parquet",
         "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r2/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_Line_9_Model_v01.parquet",
-        "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r2/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_Line_10_Model_v01.parquet"
+        "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r2/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_Line_10_Model_v01.parquet",
+        "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261106-r1/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_TD_IP_01_Model_v01.parquet"
       ],
       "lateral_support_m": 50.0,
       "body_test": {
@@ -205,7 +206,7 @@
       "doi_threshold": 0.4,
       "member_doi": "base_judged_ip",
       "member_doi_basis": "Every member is judged by the chargeability reference-pair index of the base model's judged DOI (base_judged_ip), as in both Zuun specifications: a member contributes only its chargeability. The variants judge them by both indices and by their own sensitivity DOI.",
-      "basis": "A 2.5-D section speaks for the ground beneath its own line: cells within 50 m of it, half the 100 m between lines, so no cell takes two lines. Line-6 to Line-10 have 100 m dipoles with n = 1-8. Run nkh-ip-lines-20261105-r2 inverts the lines in 2.5-D under the licence standard with the sensitivity ensemble on, because a drill calculation reads only a section's accepted ensemble members; nkh-ip-lines-20261105-r1, the same inversion without the ensemble, gives the facts quoted here. The chargeability is Zonge GDP-32 Mx over 450-1100 ms after turn-off (Newmont M331), and every line is ranked within itself, so lines are compared on where a cell stands in its own line. There they fit DC at plain nRMS 0.78-1.32 and IP at 0.73-0.95; inside the chargeability-pair DOI, which reaches about 130-150 m, Mx has a median of 13-18 mV/V, a P90 of 63-84 and a maximum of 97-138, and resistivity a median of 506-783 ohm m."
+      "basis": "A 2.5-D section speaks for the ground beneath its own line: cells within 50 m of it, half the 100 m between lines, so no cell takes two lines. Line-6 to Line-10 have 100 m dipoles with n = 1-8. TD-IP-01, delivered on 6 November 2026, runs parallel to them 126-130 m west of Line-6: an IRIS Elrec Pro pole-dipole line with 50 m dipoles, inverted alone under the same standard with the ensemble in nkh-ip-lines-20261106-r1. Its chargeability is IRIS M over 240-1840 ms, a different window from the GDP-32's, which the rank within each line makes comparable. Run nkh-ip-lines-20261105-r2 inverts the lines in 2.5-D under the licence standard with the sensitivity ensemble on, because a drill calculation reads only a section's accepted ensemble members; nkh-ip-lines-20261105-r1, the same inversion without the ensemble, gives the facts quoted here. The chargeability is Zonge GDP-32 Mx over 450-1100 ms after turn-off (Newmont M331), and every line is ranked within itself, so lines are compared on where a cell stands in its own line. There they fit DC at plain nRMS 0.78-1.32 and IP at 0.73-0.95; inside the chargeability-pair DOI, which reaches about 130-150 m, Mx has a median of 13-18 mV/V, a P90 of 63-84 and a maximum of 97-138, and resistivity a median of 506-783 ohm m."
     },
     "magnetics": {
       "models": [

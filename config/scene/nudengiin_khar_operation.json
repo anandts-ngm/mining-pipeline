@@ -11,7 +11,8 @@
       "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/mag3d-altan-jim-20261104/nudengiin_khar/altan_jim/work/runs/nkh-mag-3d-altan-jim-20261105-r3/phases/11/scientific"
     ],
     "ip_runs": [
-      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r1/phases/11/scientific"
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261105-r1/phases/11/scientific",
+      "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/nkh-ip-lines-20261106-r1/phases/11/scientific"
     ],
     "assay_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-assays-20261104-r3/phases/09/scientific",
     "pxrf_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/geochemistry-20261103/nudengiin_khar/work/runs/nkh-pxrf-20261103-r5/phases/06/scientific",
