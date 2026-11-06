@@ -1,4 +1,0 @@
-no,evidence_group,filename,file_type,is_sidecar,parent_file,drive_file_id,drive_size_bytes,drive_theme_folder,match_status
-1,01_Boundary,XV21395_license.gpkg,vector,false,,1dkvNFej8YqggPC38xh4TYrzY8XKCqdca,106496,1. Mapping & Sampling/2. Geology map/b. Processing,matched
-2,02_Topography,gedtm_rf_m_Artsat_licence_plus_5km_v1.1.tif,raster,false,,,,Public default terrain source intake 2026-10-22,local_public_provider_source; see terrain-source.json
-3,02_Topography,Copernicus_DSM_COG_10_N46_00_E092_00_DEM.tif,raster,false,,,,Public default terrain source intake 2026-10-22,local_public_provider_source; see terrain-source.json

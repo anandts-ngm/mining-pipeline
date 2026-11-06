@@ -1,8 +1,0 @@
-{
-  "schema_version": "3.0.0",
-  "extends": "nudengiin_khar",
-  "survey_area": {
-    "name": "Altan Jim",
-    "slug": "altan_jim"
-  }
-}

@@ -224,6 +224,22 @@ def tracked_files(repository_root: Path) -> tuple[PurePosixPath, ...]:
         raise ValueError("tracked path is not valid UTF-8") from exc
 
 
+#: The one folder of the root's ``config/`` that is shared: the engine's methodology contracts,
+#: which every run reads. The rest of ``config/`` describes licences and stays on the workstation.
+SHARED_CONFIGURATION = PurePosixPath("config/methodology")
+
+
+def is_licence_configuration(path: PurePosixPath) -> bool:
+    """Whether ``path`` lies in the root's ``config/`` outside its shared methodology."""
+
+    parts = tuple(part.casefold() for part in path.parts)
+    return (
+        len(parts) > 1
+        and parts[0] == "config"
+        and parts[: len(SHARED_CONFIGURATION.parts)] != SHARED_CONFIGURATION.parts
+    )
+
+
 def artifact_violations(
     repository_root: Path,
     paths: Iterable[PurePosixPath],
@@ -237,7 +253,7 @@ def artifact_violations(
             continue
         parts = {part.casefold() for part in path.parts}
         name = path.name.casefold()
-        if parts & FORBIDDEN_DIRECTORIES:
+        if parts & FORBIDDEN_DIRECTORIES or is_licence_configuration(path):
             violations.append(str(path))
             continue
         if name == ".env" or (name.startswith(".env.") and name != ".env.example"):

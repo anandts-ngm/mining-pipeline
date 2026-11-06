@@ -1,6 +1,0 @@
-{
-  "source_spec": "nergui_undur_magnetics_package.json",
-  "inputs": {
-    "magnetics_run": "nu-mag-2d-full-20261021-r12"
-  }
-}

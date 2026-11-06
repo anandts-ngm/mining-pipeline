@@ -117,6 +117,10 @@ SHA-256_Checksum_Register.csv
 [Cc][Ll][Aa][Uu][Dd][Ee].[Ll][Oo][Cc][Aa][Ll].[Mm][Dd]
 # The architecture notes are kept locally with the instructions that maintain them.
 [Aa][Rr][Cc][Hh][Ii][Tt][Ee][Cc][Tt][Uu][Rr][Ee].[Mm][Dd]
+# Licence configurations stay on the workstation; the engine's methodology contracts, which
+# every run reads, are shared.
+/config/*
+!/config/methodology/
 .agents/
 .claude/
 .codex/

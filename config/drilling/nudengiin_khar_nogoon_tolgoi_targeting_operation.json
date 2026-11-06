@@ -1,6 +1,0 @@
-{
-  "source_spec": "nudengiin_khar_nogoon_tolgoi_targeting.json",
-  "parameters": {
-    "stages": ["holes", "geology", "surface", "targets", "designs", "holdout", "sensitivity"]
-  }
-}

@@ -47,6 +47,13 @@ LOCAL_ONLY_PATHS = (
     "client_secret_client.json",
     "report.pdf",
 )
+#: Licence configurations, private only in the root's ``config/``; its ``methodology/`` is shared.
+LOCAL_CONFIGURATION_PATHS = (
+    "config/areas/nergui_undur.json",
+    "config/nergui_undur_register.csv",
+    "config/drilling/nudengiin_khar_tsagaan_del_targeting.json",
+    "config/geophysics/nudengiin_khar_ip.json",
+)
 
 
 def test_reusable_policy_accepts_current_tracked_repository() -> None:
@@ -57,13 +64,16 @@ def test_reusable_policy_accepts_current_tracked_repository() -> None:
 def test_gitignore_keeps_private_files_local_and_project_files_trackable(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     (tmp_path / ".gitignore").write_bytes((REPOSITORY_ROOT / ".gitignore").read_bytes())
-    ignored = {prefix + path for prefix in ("", "nested/") for path in LOCAL_ONLY_PATHS}
+    ignored = {
+        *(prefix + path for prefix in ("", "nested/") for path in LOCAL_ONLY_PATHS),
+        *LOCAL_CONFIGURATION_PATHS,
+    }
     allowed = {
         ".env.example",
         "nested/.env.example",
-        "config/areas/nergui_undur.json",
         "config/methodology/execution_policy.json",
-        "config/nergui_undur_register.csv",
+        "config/methodology/mineral_systems.json",
+        "nested/config/areas/fixture.json",
         "src/mining_pipeline/core/logins.py",
     }
     result = subprocess.run(
@@ -91,6 +101,16 @@ def test_gitignore_keeps_private_files_local_and_project_files_trackable(tmp_pat
 def test_private_file_policy_covers_root_and_nested_paths(prefix: str, path: str) -> None:
     candidate = PurePosixPath(prefix + path)
     assert artifact_violations(REPOSITORY_ROOT, (candidate,)) == (str(candidate),)
+
+
+def test_only_the_methodology_of_the_root_configuration_is_shared() -> None:
+    private = tuple(PurePosixPath(path) for path in LOCAL_CONFIGURATION_PATHS)
+    assert artifact_violations(REPOSITORY_ROOT, private) == tuple(map(str, private))
+    shared = (
+        PurePosixPath("config/methodology/execution_policy.json"),
+        PurePosixPath("nested/config/areas/fixture.json"),
+    )
+    assert artifact_violations(REPOSITORY_ROOT, shared) == ()
 
 
 def test_yaml_is_reserved_for_github_actions_workflow_syntax() -> None:

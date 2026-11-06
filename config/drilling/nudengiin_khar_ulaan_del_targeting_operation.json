@@ -1,6 +1,0 @@
-{
-  "source_spec": "nudengiin_khar_ulaan_del_targeting.json",
-  "parameters": {
-    "stages": ["holes", "geology", "surface", "targets", "designs", "holdout", "sensitivity"]
-  }
-}

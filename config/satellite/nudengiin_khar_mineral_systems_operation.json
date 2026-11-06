@@ -1,7 +1,0 @@
-{
-  "source_spec": "nudengiin_khar_mineral_systems.json",
-  "inputs": {
-    "satellite_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/satellite-20261104/nudengiin_khar/work/runs/nkh-satellite-20261104-r1/phases/02/scientific",
-    "geology_run": "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/satellite-20261104/nudengiin_khar/work/runs/nkh-aster-geology-20261104-r1/phases/02/scientific"
-  }
-}
