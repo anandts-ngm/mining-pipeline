@@ -240,7 +240,8 @@ class PackageVolume:
     ``model`` is its cell model, ``slices`` its depth slices (depth below ground in metres to the
     raster of each quantity), ``chargeable_mv_v`` the threshold the run recorded and
     ``doi_threshold`` the DOI index level it judges by. ``footprints`` is the GeoPackage of its
-    shells' outlines in plan, where the run wrote one.
+    shells' outlines in plan, where the run wrote one. ``resistivity_only`` are the lines the run
+    inverted for resistivity alone: the model holds no chargeability of theirs.
     """
 
     run_id: str
@@ -253,6 +254,25 @@ class PackageVolume:
     slices: dict[float, dict[str, Path]]
     files: list[Path] = field(default_factory=list)
     footprints: Path | None = None
+    resistivity_only: tuple[str, ...] = ()
+
+    @property
+    def chargeability_lines(self) -> tuple[str, ...]:
+        """The lines whose chargeability the model was fitted to."""
+
+        return tuple(line for line in self.lines if line not in self.resistivity_only)
+
+    def chargeability_of(self, line_id: str) -> str:
+        """How the line's receiver defines its chargeability, as the run recorded it."""
+
+        return next(
+            (
+                str(record.get("chargeability") or "")
+                for record in self.metadata.get("lines") or ()
+                if str(record.get("line_id")) == line_id
+            ),
+            "",
+        )
 
 
 def read_volume(run: Path) -> PackageVolume:
@@ -297,6 +317,7 @@ def read_volume(run: Path) -> PackageVolume:
             *([footprints] if footprints is not None else []),
         ],
         footprints=footprints,
+        resistivity_only=tuple(str(line) for line in metadata.get("resistivity_only_lines") or ()),
     )
 
 

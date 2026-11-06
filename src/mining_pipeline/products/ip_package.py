@@ -635,7 +635,8 @@ def _volume_section(line, s: _Section, volume) -> _Section:
     """The joint 3-D model in the line's own section frame: the model cell under each display
     point of the vertical plane through the line's stations, on the line's colour stretch, with
     each panel's depth of investigation from the 3-D model's own index and level and the 3-D
-    run's chargeable threshold."""
+    run's chargeable threshold. A line the run inverted for resistivity only has no 3-D
+    chargeability: what the model holds under it came from other lines' readings."""
 
     from mining_pipeline.core.ip.package import sample_volume
 
@@ -647,6 +648,9 @@ def _volume_section(line, s: _Section, volume) -> _Section:
     values = {
         key: value.reshape(rows.shape) for key, value in sample_volume(volume, points).items()
     }
+    if line.line_id in volume.resistivity_only:
+        values["chargeability"] = np.full(rows.shape, np.nan)
+        values["doi_ip"] = np.full(rows.shape, np.nan)
     below = s.z[:, None] <= s.ground[None, :]
     return replace(
         s,
@@ -697,6 +701,7 @@ def _volume_line_sheet(c: _Context, line, volume):
         figure, c.project,
         f"Line {line.line_id}{f' ({area})' if area else ''}: 2.5-D model and joint 3-D model",
     )  # fmt: skip
+    alone = line.line_id in volume.resistivity_only
     panels = (
         (s, "chargeability", "Chargeability", "2.5-D model"),
         (s, "resistivity", "Resistivity", "2.5-D model"),
@@ -707,6 +712,9 @@ def _volume_line_sheet(c: _Context, line, volume):
     slots += ((0.53, 0.86, 0.37, 0.30), (0.53, 0.50, 0.37, 0.30))
     exaggeration, rects = _layout(slots, [panel[0] for panel in panels], s.x_span)
     for rect, (section, name, label, kind) in zip(rects, panels, strict=True):
+        if alone and section is v and name == "chargeability":
+            _resistivity_only_panel(figure, rect, line, volume)
+            continue
         _draw_section(
             figure, rect, section, name, exaggeration=exaggeration, x_span=s.x_span,
             title=f"{label}, {line.line_id}, {kind}", size=6.4,
@@ -717,7 +725,13 @@ def _volume_line_sheet(c: _Context, line, volume):
         f"Left: the line's 2.5-D model (run {line.run_id}), interpolated between cell centres. "
         f"Right: the joint 3-D model of {', '.join(volume.lines)} (run {volume.run_id}), the "
         "model cell under each point of the vertical plane through the line's stations, as "
-        "inverted.",
+        "inverted"
+        + (
+            f"; it holds the resistivity of {line.line_id} and the chargeability of "
+            f"{', '.join(volume.chargeability_lines)} alone."
+            if alone
+            else "."
+        ),
         f"Both on the line's own colour stretch, so one colour is one value in both models: "
         f"chargeability {_palette('chargeability')}, linear {_value(charge.minimum)}-"
         f"{_value(charge.maximum)} mV/V; resistivity {_palette('resistivity')}, logarithmic "
@@ -725,13 +739,40 @@ def _volume_line_sheet(c: _Context, line, volume):
         "Black line: the depth of investigation by each run's rule; in the 3-D model the base of "
         "the cells from the ground down whose DOI index (IP for chargeability, DC for resistivity) "
         f"is at most {volume.doi_threshold:g} at each electrode, running median over "
-        f"{DOI_MEDIAN_STATIONS} stations. Dashed contour: each run's chargeable threshold, "
-        f"{line.chargeable_mv_v:.1f} mV/V (2.5-D) and {volume.chargeable_mv_v:.1f} mV/V (3-D).",
+        f"{DOI_MEDIAN_STATIONS} stations. "
+        + (
+            f"Dashed contour: the 2.5-D run's chargeable threshold, {line.chargeable_mv_v:.1f} mV/V."
+            if alone
+            else f"Dashed contour: each run's chargeable threshold, {line.chargeable_mv_v:.1f} "
+            f"mV/V (2.5-D) and {volume.chargeable_mv_v:.1f} mV/V (3-D)."
+        ),
         f"Joint 3-D fit: DC {fit_words(meta.get('dc', {}))}, IP {fit_words(meta.get('ip', {}))}. "
         f"One horizontal scale for every panel; vertical exaggeration {exaggeration:g}x.",
     ]
     map_sheets.wrapped(figure, notes, x=0.05, y=0.15, width=200, bottom=0.05, size=6.4)
     return figure
+
+
+def _resistivity_only_panel(figure, rect, line, volume) -> None:
+    """In place of the 3-D chargeability of a line the run inverted for resistivity only, why
+    there is none: its chargeability is not the quantity the model's chargeability is."""
+
+    own = volume.chargeability_of(line.line_id) or "a chargeability of its own definition"
+    others = sorted({volume.chargeability_of(other) for other in volume.chargeability_lines} - {""})
+    figure.text(
+        rect[0], rect[1] + rect[3], f"Chargeability, {line.line_id}, joint 3-D model",
+        fontsize=7.4, va="bottom", ha="left",
+    )  # fmt: skip
+    text = (
+        f"Not inverted in 3-D. {line.line_id}'s receiver measures {own}"
+        + (f"; the model's chargeability is {'; '.join(others)}" if others else "")
+        + f", of {', '.join(volume.chargeability_lines)}. Two decay windows are two quantities, "
+        f"so the run fitted {line.line_id}'s readings for resistivity only."
+    )
+    map_sheets.wrapped(
+        figure, [text], x=rect[0], y=rect[1] + rect[3] - 0.02, width=60,
+        bottom=rect[1], size=6.6,
+    )  # fmt: skip
 
 
 def _read_slice(path: Path, epsg: int):
@@ -838,6 +879,16 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
         f"The joint 3-D model of {', '.join(volume.lines)} (run {volume.run_id}) {depth:g} m below "
         "ground, the slice its run wrote. Faded: cells whose DOI index (IP for chargeability, DC "
         f"for resistivity) is above {volume.doi_threshold:g}, beyond its depth of investigation.",
+        *(
+            [
+                f"{', '.join(volume.resistivity_only)} entered the resistivity alone, as the "
+                "receiver measured chargeability over another decay window. The chargeability is "
+                f"that of {', '.join(volume.chargeability_lines)}, drawn over the ground those "
+                "lines constrain."
+            ]
+            if volume.resistivity_only
+            else []
+        ),
         f"One colour stretch at every depth, over the resolved slice cells: chargeability "
         f"{_palette('chargeability')}, linear {_value(charge.minimum)}-{_value(charge.maximum)} "
         f"mV/V; resistivity {_palette('resistivity')}, logarithmic {_value(rho.minimum)}-"
@@ -1301,6 +1352,7 @@ def _facts(c: _Context, pdf_path: Path, area_paths: dict[str, Path], pages: list
                 "run_id": volume.run_id,
                 "path": str(volume.run),
                 "lines": list(volume.lines),
+                "resistivity_only_lines": list(volume.resistivity_only),
                 "chargeable_threshold_mv_v": volume.chargeable_mv_v,
                 "doi_threshold": volume.doi_threshold,
                 "depths_m": list(volume.slices),

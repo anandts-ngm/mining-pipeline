@@ -404,6 +404,76 @@ def test_lines_under_different_chargeability_definitions_are_not_inverted_togeth
         )
 
 
+def test_a_line_of_another_chargeability_definition_joins_as_resistivity_only(
+    tmp_path, monkeypatch
+):
+    """Resistivity is one quantity whatever the receiver: the IRIS line joins the GDP-32 lines'
+    resistivity fit once it is declared resistivity only, and the run refuses a declaration it
+    cannot honour."""
+
+    import pandas as pd
+
+    frame = pd.DataFrame({"line_id": ["A", "B"]})
+    iris = "IRIS M chargeability over 240-1840 ms after turn-off"
+    facts = ({"line_id": "A", "chargeability": MX.label}, {"line_id": "B", "chargeability": iris})
+    monkeypatch.setattr(inversion_3d, "_line_readings", lambda support, terrain: (frame, facts))
+
+    class Assessed(Exception):
+        pass
+
+    def assessed(readings, settings):
+        raise Assessed
+
+    monkeypatch.setattr(inversion_3d, "assess_readings", assessed)
+
+    def invert(*lines):
+        return inversion_3d.invert_lines_3d(
+            SimpleNamespace(lines=[1, 2]),
+            tmp_path,
+            data_prefix="T",
+            target_epsg=32647,
+            terrain_of=None,
+            settings=Settings3D(resistivity_only_lines=lines),
+        )
+
+    with pytest.raises(Assessed):
+        invert("B")
+    assert [item["chargeability_inverted"] for item in facts] == [True, False]
+    with pytest.raises(ValueError, match=r"does not invert: \['C'\]"):
+        invert("B", "C")
+    with pytest.raises(ValueError, match="every line is resistivity only"):
+        invert("A", "B")
+
+
+def test_a_resistivity_only_lines_readings_leave_the_chargeability_fit_only():
+    import pandas as pd
+
+    qc = pd.DataFrame(
+        {
+            "line_id": ["A", "B", "B", "B"],
+            "use_dc": [True, True, True, False],
+            "use_ip": [True, True, True, False],
+            "qc_reason": ["", "", "decay_shape_warning_downweighted", "receiver_overload"],
+        }
+    )
+    facts = (
+        {"line_id": "A", "chargeability": MX.label},
+        {"line_id": "B", "chargeability": "IRIS M chargeability over 240-1840 ms after turn-off"},
+    )
+    (note,) = inversion_3d._withhold_chargeability(qc, facts, frozenset({"B"}))
+    assert qc.use_dc.tolist() == [True, True, True, False]
+    assert qc.use_ip.tolist() == [True, False, False, False]
+    assert qc.qc_reason.tolist() == [
+        "",
+        inversion_3d.RESISTIVITY_ONLY,
+        inversion_3d.RESISTIVITY_ONLY,
+        "receiver_overload",
+    ]
+    assert note.startswith("B: inverted for resistivity only; its 2 readings")
+    assert note.endswith(f"which keeps to {MX.label}.")
+    assert inversion_3d._withhold_chargeability(qc, facts, frozenset()) == []
+
+
 def _stations(path, rows):
     path.write_bytes("".join(f"{','.join(str(v) for v in row)}\r\n" for row in rows).encode())
     return path

@@ -24,6 +24,9 @@ E0, N0 = 600000.0, 5400000.0
 GROUND = 1000.0
 #: The display grid's step, the tolerance of a depth read off a section.
 DISPLAY = 2.5
+#: Two receivers' chargeabilities, measured over different decay windows.
+IRIS_M = "IRIS M chargeability over 240-1840 ms after turn-off"
+GDP32_MX = "Zonge GDP-32 Mx over 450-1100 ms"
 
 
 def _terrain(path):
@@ -496,11 +499,11 @@ def test_every_panel_of_a_sheet_shares_one_horizontal_scale():
     assert top_a + height_a == pytest.approx(0.86) and top_b + height_b == pytest.approx(0.66)
 
 
-def _volume_run(root, line_ids=("L1",)):
+def _volume_run(root, line_ids=("L1",), resistivity_only=()):
     """A finished joint 3-D run over the lines: a cell model whose chargeability is 30 mV/V above
     900 m and 5 below, resolved (both DOI indices 0.1) above 850 m and not below (0.9), with two
     depth slices of each quantity and the footprints of two shells, all listed in its verified
-    3-D collection."""
+    3-D collection. ``resistivity_only`` lines entered its resistivity fit alone."""
 
     import geopandas as gpd
     import pyvista as pv
@@ -535,12 +538,27 @@ def _volume_run(root, line_ids=("L1",)):
                 scope / f"IP_3D_{name}_Depth_{depth:03d}m_v01.tif", "w", **profile
             ) as out:
                 out.write(np.full((8, 32), value, dtype="float32"), 1)
-    metadata = {
+    metadata: dict[str, object] = {
         "chargeable_threshold_mv_v": 17.5,
         "depth_of_investigation": {"threshold": 0.4},
         "dc": {"status": "FIT_TARGET_REACHED", "normalised_rms": 1.1},
         "ip": {"status": "FIT_TARGET_REACHED", "normalised_rms": 1.2},
     }
+    if resistivity_only:
+        metadata |= {
+            "lines": [
+                {
+                    "line_id": line,
+                    "chargeability": IRIS_M if line in resistivity_only else GDP32_MX,
+                    "chargeability_inverted": line not in resistivity_only,
+                }
+                for line in line_ids
+            ],
+            "resistivity_only_lines": list(resistivity_only),
+            "footprint_basis": "convex hull of the electrodes of the lines whose chargeability "
+            "is inverted (L1), buffered 50 m",
+            "resistivity_footprint_basis": "convex hull of the inverted electrodes, buffered 50 m",
+        }
     (scope / "IP_3D_Inversion_Metadata_v01.json").write_text(json.dumps(metadata), encoding="utf-8")
     gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
@@ -611,6 +629,52 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
     assert v.fields["chargeability"][upper, column] == 30.0
     assert v.fields["chargeability"][lower, column] == 5.0
     assert v.doi["chargeability"][column] == pytest.approx(850.0, abs=DISPLAY)
+
+
+def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
+    """A joint model fitted to L2's resistivity and L1's chargeability holds no chargeability of
+    L2's: its 3-D panel along L2 says why instead, and every record of the model's chargeability
+    names L1 alone."""
+
+    from mining_pipeline.core.ip.package import read_volume
+    from mining_pipeline.products import table1
+    from mining_pipeline.products.ip_package import _volume_section, line_section
+
+    runs = [_ip_run(tmp_path, "L1"), _ip_run(tmp_path, "L2", northing=N0 + 75.0)]
+    volume_run = _volume_run(tmp_path, ("L1", "L2"), resistivity_only=("L2",))
+    out = tmp_path / "out"
+    execute(_spec(tmp_path), out, ip_runs=runs, ip_volume_runs=[volume_run])
+    facts = _facts(out)
+    assert facts["volumes"][0]["resistivity_only_lines"] == ["L2"]
+    pages = [page.split("_", 3)[-1] for page in facts["pages"]]
+    assert {"Line_L1_3D_Model.png", "Line_L2_3D_Model.png"} <= set(pages)
+
+    volume = read_volume(volume_run)
+    assert volume.resistivity_only == ("L2",) and volume.chargeability_lines == ("L1",)
+    assert volume.chargeability_of("L2") == IRIS_M
+    lines = {line.line_id: line for line in read_runs(runs, EPSG)}
+    along = _volume_section(lines["L2"], line_section(lines["L2"]), volume)
+    assert np.isnan(along.fields["chargeability"]).all()
+    assert np.isfinite(along.fields["resistivity"]).any()
+    assert np.isfinite(
+        _volume_section(lines["L1"], line_section(lines["L1"]), volume).fields["chargeability"]
+    ).any()
+
+    package = out / "package"
+    fits = pd.read_csv(package / "tables" / "fits.csv")
+    joint = fits[fits.model == "joint 3-D"].set_index("quantity").lines
+    assert (joint["IP"], joint["DC"]) == ("L1", "L1, L2")
+    table = pd.read_csv(package / "tables" / "Table1.csv").fillna("")
+    other = " ".join(table[table.criterion == table1.OTHER_DATA].statement)
+    assert "ip-3d: L2 inverted for resistivity only" in other
+    assert "model's chargeability is that of L1" in other
+    spacing = " ".join(table[table.criterion == table1.SPACING].statement)
+    assert "the ground its chargeability lines constrain is the convex hull of the electrodes" in (
+        spacing
+    )
+    assert "for the resistivity, the ground all its lines constrain is the convex hull of" in (
+        spacing
+    )
 
 
 def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(tmp_path):

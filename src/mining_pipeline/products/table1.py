@@ -1168,12 +1168,31 @@ def _volume(volume: Any, words: Any) -> list[Row]:
     if volume.slices:
         text += f"; depth slices at {_listed(f'{depth:g}' for depth in volume.slices)} m"
     rows = [fact(OTHER_DATA, text + ".", source)]
+    alone = list(volume.resistivity_only)
+    if alone:
+        rows.append(
+            fact(
+                OTHER_DATA,
+                f"Joint 3-D model {volume.run_id}: {_listed(alone)} inverted for resistivity "
+                "only, as the receiver measured chargeability over another decay window; the "
+                f"model's chargeability is that of {_listed(volume.chargeability_lines)}.",
+                source,
+            )
+        )
     if meta.get("footprint_basis"):
         rows.append(
             fact(
                 SPACING,
-                f"Joint 3-D model {volume.run_id}: the ground its lines constrain is the "
-                f"{meta['footprint_basis']}.",
+                f"Joint 3-D model {volume.run_id}: the ground its "
+                f"{'chargeability ' if alone else ''}lines constrain is the "
+                f"{meta['footprint_basis']}"
+                + (
+                    f"; for the resistivity, the ground all its lines constrain is the "
+                    f"{meta['resistivity_footprint_basis']}"
+                    if alone and meta.get("resistivity_footprint_basis")
+                    else ""
+                )
+                + ".",
                 source,
             )
         )

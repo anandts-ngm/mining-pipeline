@@ -24,8 +24,9 @@ EPSG = 32647
 REMOTE = REMOTE_M * 1.1
 
 
-def _two_lines(tmp_path):
-    """Forward-model pole-pole readings on two parallel lines over a chargeable, conductive block."""
+def _two_lines(tmp_path, line_y=None):
+    """Forward-model pole-pole readings on two parallel lines over a chargeable, conductive block
+    (or on the lines ``line_y`` places, by their northing offset)."""
 
     from discretize import TreeMesh
     from discretize.utils import active_from_xyz
@@ -35,7 +36,7 @@ def _two_lines(tmp_path):
 
     spacing = 25.0
     xe = np.arange(0.0, 175.1, spacing)
-    line_y = {"T1": 0.0, "T2": 60.0}
+    line_y = line_y or {"T1": 0.0, "T2": 60.0}
     z0 = 800.0
     origin_e, origin_n = 600_000.0, 5_000_000.0
     electrodes = np.array([(origin_e + x, origin_n + y, z0) for y in line_y.values() for x in xe])
@@ -125,11 +126,23 @@ def _two_lines(tmp_path):
 
 @pytest.fixture(scope="module")
 def inverted(tmp_path_factory):
+    return _invert(
+        tmp_path_factory.mktemp("ip3d"),
+        None,
+        padding_m=250.0,
+        min_depth_m=80.0,
+        max_iterations=12,
+        doi=False,
+        sparse_ip=True,
+        slice_depths_m=(30.0,),
+    )
+
+
+def _invert(tmp_path, line_y, **settings):
     import geopandas as gpd
     from shapely.geometry import LineString, Point
 
-    tmp_path = tmp_path_factory.mktemp("ip3d")
-    folder, xe, line_y, (oe, on, z0), block, cc = _two_lines(tmp_path)
+    folder, xe, line_y, (oe, on, z0), block, cc = _two_lines(tmp_path, line_y)
     station_frames = []
     line_rows = []
     for line_id, y in line_y.items():
@@ -168,21 +181,13 @@ def inverted(tmp_path_factory):
     )()
     out = tmp_path / "deliverables"
     out.mkdir()
-    settings = ip_inversion_3d.Settings3D(
-        padding_m=250.0,
-        min_depth_m=80.0,
-        max_iterations=12,
-        doi=False,
-        sparse_ip=True,
-        slice_depths_m=(30.0,),
-    )
     result = ip_inversion_3d.invert_lines_3d(
         support,
         out,
         data_prefix="XV_Test",
         target_epsg=EPSG,
         terrain_of=lambda e, n: np.full(len(np.atleast_1d(e)), z0),
-        settings=settings,
+        settings=ip_inversion_3d.Settings3D(**settings),
     )
     return result, out, (oe, on, z0), block, cc
 
@@ -245,6 +250,29 @@ def test_the_footprint_reaches_half_a_line_spacing_beside_the_outer_lines():
     assert "one electrode spacing" in basis
 
 
+def test_resistivity_only_lines_are_declared_as_a_list_of_line_ids():
+    # A recorded run or an invocation gives a JSON list; a frozen dataclass compares a list and a
+    # tuple as different, so the settings hold a tuple.
+    settings = ip_inversion_3d.Settings3D(resistivity_only_lines=["TD-IP-01"])  # ty: ignore[invalid-argument-type]
+    assert settings.resistivity_only_lines == ("TD-IP-01",)
+    assert settings == ip_inversion_3d.Settings3D(resistivity_only_lines=("TD-IP-01",))
+    with pytest.raises(ValueError, match="lists line ids"):
+        ip_inversion_3d.Settings3D(resistivity_only_lines="TD-IP-01")  # ty: ignore[invalid-argument-type]
+
+
+def test_the_chargeability_doi_is_read_where_its_own_lines_are():
+    from mining_pipeline.core.ip.depth_of_investigation import DoiGeometry
+
+    core = np.array([True, True, False])
+    shared = DoiGeometry(core, np.zeros(3), core)
+    assert shared.of("ip") is shared and shared.of("dc") is shared
+    first = np.array([True, False, False])
+    split = DoiGeometry(core, np.zeros(3), core, ip_core=first, ip_survey_columns=first)
+    assert split.of("dc") is split
+    assert split.of("ip").core.tolist() == [True, False, False]
+    assert split.of("ip").survey_columns.tolist() == [True, False, False]
+
+
 def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
     """One manifest format and one colour convention: the scene loads these like magnetic bodies."""
 
@@ -264,6 +292,9 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
     # and carry that outline, so a view contouring the model again keeps to it.
     assert "half the 60 m spacing between lines" in metadata["footprint_basis"]
     assert {b["footprint_wkt"] for b in loaded} == {metadata["footprint_wkt"]}
+    # Without resistivity-only lines both quantities share that one footprint.
+    assert "resistivity_footprint_wkt" not in metadata
+    assert all(line["chargeability_inverted"] for line in metadata["lines"])
     assert {b["quantity"] for b in loaded} == {"chargeability"}
     assert all(b["unit"] == "mV/V" for b in loaded)
     labels = {bodies.body_label(b) for b in loaded}
@@ -365,3 +396,110 @@ def test_the_target_table_reads_the_3d_chargeability_scope_with_the_electrical_c
         assert {t.decision_use for t in targets} == {recorded["decision_use"]}
     assert facts["IP_3D:IP3D"]["doi_applied"] is True
     assert facts["IP_3D:IP3D"]["doi_basis"] == "sensitivity"
+
+
+@pytest.fixture(scope="module")
+def resistivity_only(tmp_path_factory):
+    """Three lines 60 m apart; the southern one, T3, joins the resistivity fit only."""
+
+    return _invert(
+        tmp_path_factory.mktemp("ip3d_resistivity_only"),
+        {"T1": 0.0, "T2": 60.0, "T3": -60.0},
+        padding_m=250.0,
+        min_depth_m=80.0,
+        max_iterations=6,
+        doi=False,
+        slice_depths_m=(30.0,),
+        resistivity_only_lines=["T3"],
+    )
+
+
+def test_a_resistivity_only_lines_readings_join_the_dc_fit_alone(resistivity_only):
+    import pandas as pd
+
+    result, out, _origin, _block, _cc = resistivity_only
+    assert set(result.lines) == {"T1", "T2", "T3"}
+    qc = pd.read_parquet(result.qc)
+    southern = qc[qc.line_id == "T3"]
+    assert southern.use_dc.any() and not southern.use_ip.any()
+    assert (southern.loc[southern.use_dc, "qc_reason"] == ip_inversion_3d.RESISTIVITY_ONLY).all()
+    assert qc[qc.line_id != "T3"].use_ip.any()
+    fitted = pd.read_parquet(result.data)
+    assert fitted[fitted.line_id == "T3"].m_predicted_mv_v.isna().all()
+    assert fitted[fitted.line_id == "T3"].r_predicted_ohm.notna().all()
+    assert fitted[fitted.use_ip].m_predicted_mv_v.notna().all()
+
+    scope = out / "inversion" / ip_inversion_3d.IP3D_SCOPE
+    metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
+    assert metadata["resistivity_only_lines"] == ["T3"]
+    assert metadata["settings"]["resistivity_only_lines"] == ["T3"]
+    inverted = {line["line_id"]: line["chargeability_inverted"] for line in metadata["lines"]}
+    assert inverted == {"T1": True, "T2": True, "T3": False}
+    assert metadata["qc"]["ip_used"] == int(qc.use_ip.sum()) < metadata["qc"]["dc_used"]
+    assert any(note.startswith("T3: inverted for resistivity only") for note in metadata["notes"])
+
+
+def test_each_quantity_keeps_to_the_ground_of_its_own_lines(resistivity_only):
+    """The resistivity speaks for the ground of all three lines, the chargeability for that of T1
+    and T2: its footprint, slices, bodies and core cells stop half a line spacing south of T1."""
+
+    import geopandas as gpd
+    import pyvista as pv
+    import rasterio
+    from shapely import wkt
+
+    from mining_pipeline.core.ip.depth_of_investigation import volume_fraction
+    from mining_pipeline.core.magnetics import bodies
+
+    result, out, (oe, on, z0), _block, _cc = resistivity_only
+    scope = out / "inversion" / ip_inversion_3d.IP3D_SCOPE
+    metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
+    charge_ground = wkt.loads(metadata["footprint_wkt"])
+    rho_ground = wkt.loads(metadata["resistivity_footprint_wkt"])
+    # 60 m between lines: each footprint reaches 30 m beyond its outer lines.
+    assert charge_ground.bounds[1] == pytest.approx(on - 30.0, abs=1.0)
+    assert rho_ground.bounds[1] == pytest.approx(on - 90.0, abs=1.0)
+    assert charge_ground.bounds[3] == pytest.approx(rho_ground.bounds[3])
+    assert "chargeability is inverted (T1, T2)" in metadata["footprint_basis"]
+    assert "the inverted electrodes" in metadata["resistivity_footprint_basis"]
+    assert {b["footprint_wkt"] for b in bodies.load_bodies(out / "inversion")} == {
+        metadata["footprint_wkt"]
+    }
+
+    # On T3, 30 m down: resistivity, and no chargeability.
+    on_t3 = [(oe + 87.5, on - 60.0)]
+    on_t1 = [(oe + 87.5, on)]
+    slices = {path.name: path for path in result.slices}
+    for name, finite_on_t3 in (("Resistivity", True), ("DOI_DC", True), ("Chargeability", False)):
+        with rasterio.open(slices[f"IP_3D_{name}_Depth_030m_v01.tif"]) as raster:
+            assert bool(next(raster.sample(on_t3))[0] != raster.nodata) == finite_on_t3, name
+            assert next(raster.sample(on_t1))[0] != raster.nodata, name
+
+    # Core cells under T3 alone keep their resistivity and lose their chargeability.
+    grid = pv.read(result.model)
+    centres = np.asarray(grid.cell_centers().points)
+    core = np.asarray(grid.cell_data["in_core"]) > 0.5
+    charge = np.asarray(grid.cell_data["chargeability_mv_v"])
+    beyond = core & (centres[:, 1] < on - 45.0)
+    within = core & (centres[:, 1] > on - 15.0) & (np.abs(centres[:, 0] - oe - 87.5) < 87.5)
+    assert beyond.any() and within.any()
+    assert np.isnan(charge[beyond]).all() and np.isfinite(charge[within]).all()
+    assert np.isfinite(np.asarray(grid.cell_data["resistivity_ohm_m"])[beyond]).all()
+    assert np.isnan(np.asarray(grid.cell_data["sensitivity_doi_ip_index"])[beyond]).all()
+    cells = gpd.read_file(result.geopackage, layer=ip_inversion_3d.CELL_LAYER)
+    south = cells.northing < on - 45.0
+    assert south.any() and cells[south].chargeability_mv_v.isna().all()
+    assert cells[south].resistivity_ohm_m.notna().all()
+
+    # The chargeability's share of its core inside its DOI is taken over its own core.
+    ip_core = core & np.isfinite(np.asarray(grid.cell_data["sensitivity_doi_ip_index"]))
+    sizes = grid.compute_cell_sizes(length=False, area=False, volume=True)
+    fraction = volume_fraction(
+        np.asarray(grid.cell_data["sensitivity_doi_ip_index"]),
+        ip_core,
+        np.abs(np.asarray(sizes.cell_data["Volume"])),
+        metadata["depth_of_investigation"]["threshold"],
+    )
+    assert metadata["depth_of_investigation"]["constrained_fraction_of_core"] == pytest.approx(
+        fraction
+    )

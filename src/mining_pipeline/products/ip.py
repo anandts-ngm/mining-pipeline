@@ -50,6 +50,20 @@ def _doi_facts(metadata):
     return paragraphs
 
 
+def _resistivity_only_facts(metadata) -> list[str]:
+    """What a joint model of lines inverted for resistivity only holds of them."""
+
+    lines = metadata.get("resistivity_only_lines") or []
+    if not lines:
+        return []
+    return [
+        f"Resistivity only: {', '.join(lines)}. Their readings join the DC fit and not the IP "
+        "fit, so the chargeability, its bodies and its depth slices keep to the "
+        f"{metadata.get('footprint_basis')}, and the chargeability of model-core cells beyond "
+        f"it is blank; the resistivity keeps to the {metadata.get('resistivity_footprint_basis')}."
+    ]
+
+
 def _class_fact(line_id, record):
     """The class-section rule of one line and how many of its cells fell in each class."""
 
@@ -345,6 +359,7 @@ def _write_delivery(
             metadata["cross_line_statement"],
             "Bodies and depth slices represent the recovered model. Bodies include cells beyond the DOI threshold: each body's fraction within conditional smooth-model IP DOI is reported when usable, otherwise marked unknown. DOI does not trim the surfaces. The volume and data tables retain full values for independent inspection.",
         ]
+        facts3d.extend(_resistivity_only_facts(metadata))
         facts3d.extend(_doi_facts(metadata))
         scenario_facts, scenario_rows = _ensemble_summary(metadata, "3D")
         facts3d.extend(scenario_facts)

@@ -243,32 +243,32 @@ def _solve_models(
 
     volumes = mesh.cell_volumes[active]
 
-    def sensitivity_doi(result):
+    def sensitivity_doi(result, kind):
         return sensitivity_doi_index(
             result.sensitivity,
             volumes,
             mode=settings.doi_sensitivity_mode,
             cutoff=settings.doi_sensitivity_cutoff,
             threshold=settings.doi_threshold,
-            population=doi_geometry.core,
+            population=doi_geometry.of(kind).core,
         )
 
-    def doi_pair(low, high, low_ref, high_ref, quantity, trade_off):
+    def doi_pair(low, high, low_ref, high_ref, kind, trade_off):
         return reference_pair(
             low,
             high,
             low_ref,
             high_ref,
-            quantity=quantity,
+            quantity="log_conductivity" if kind == "dc" else "chargeability",
             trade_off=trade_off,
-            geometry=doi_geometry,
+            geometry=doi_geometry.of(kind),
             centres=mesh.cell_centers[active],
             widths=mesh.h_gridded[active],
             threshold=settings.doi_threshold,
         )
 
     dc_result = run_dc(background_rho, "dc")
-    dc_sensitivity_doi, dc_sensitivity_record = sensitivity_doi(dc_result)
+    dc_sensitivity_doi, dc_sensitivity_record = sensitivity_doi(dc_result, "dc")
     sensitivity_records = {"dc": dc_sensitivity_record}
     dc_doi, ip_doi = np.full(count, np.nan), np.full(count, np.nan)
     doi_meta: dict[str, Any] = {
@@ -283,9 +283,7 @@ def _solve_models(
             ("dc_reference_low", background_rho * factor),
             ("dc_reference_high", background_rho / factor),
         )
-        dc_doi, doi_meta["dc"] = doi_pair(
-            low, high, low_ref, high_ref, "log_conductivity", trade_off
-        )
+        dc_doi, doi_meta["dc"] = doi_pair(low, high, low_ref, high_ref, "dc", trade_off)
         del low, high
     if bounded:
         sim.close_sensitivities()
@@ -364,7 +362,7 @@ def _solve_models(
         )
 
     ip_result = run_ip(background, "ip")
-    ip_sensitivity_doi, sensitivity_records["ip"] = sensitivity_doi(ip_result)
+    ip_sensitivity_doi, sensitivity_records["ip"] = sensitivity_doi(ip_result, "ip")
     sparse_result = (
         run_ip(background, "ip_sparse", sparse=True, initial=ip_result.model)
         if settings.sparse_ip
@@ -378,7 +376,7 @@ def _solve_models(
             ("ip_reference_low", low_ref),
             ("ip_reference_high", high_ref),
         )
-        ip_doi, doi_meta["ip"] = doi_pair(low, high, low_ref, high_ref, "chargeability", trade_off)
+        ip_doi, doi_meta["ip"] = doi_pair(low, high, low_ref, high_ref, "ip", trade_off)
         doi_meta["ip"]["conductivity_fit_status"] = dc_result.metadata["status"]
         if dc_result.metadata["status"] != "FIT_TARGET_REACHED":
             ip_doi[:] = np.nan
