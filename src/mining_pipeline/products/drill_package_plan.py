@@ -553,6 +553,22 @@ def cluster_bounds(D: PackageDrawing, volumes: list[dict]):
     return (cx - half, cx + half, cy - half, cy + half)
 
 
+NOTE_FONTSIZE = 7.2
+#: The widest a character of the page font is on average, in ems. DejaVu Sans averages about
+#: 0.55 em over running text; the margin keeps a line of capitals and digits on the page.
+AVERAGE_CHARACTER_EM = 0.6
+#: The page's right margin, as a fraction of its width.
+RIGHT_MARGIN = 0.015
+
+
+def characters_across(fig, left: float, fontsize: float) -> int:
+    """How many characters of text at ``fontsize`` fit between ``left`` (a fraction of the
+    figure's width) and the page's right margin."""
+
+    points = (1.0 - RIGHT_MARGIN - left) * fig.get_figwidth() * 72.0
+    return max(20, int(points / (fontsize * AVERAGE_CHARACTER_EM)))
+
+
 def plan_figure(D: PackageDrawing):
     S = D.scene
     bx = S.extent.total_bounds
@@ -636,8 +652,10 @@ def plan_figure(D: PackageDrawing):
     fig.text(
         legend_at[0],
         0.05,
-        "\n".join(textwrap.fill(n, 50 if not clusters else 60 if wide else 140) for n in notes),
-        fontsize=7.2,
+        "\n".join(
+            textwrap.fill(n, characters_across(fig, legend_at[0], NOTE_FONTSIZE)) for n in notes
+        ),
+        fontsize=NOTE_FONTSIZE,
         va="bottom",
     )
     handles: list[Any] = [

@@ -833,6 +833,30 @@ def test_the_structure_sheet_compares_sources_and_keeps_the_euler_dykes_and_cont
     assert (M.pieces.corroborated_by != "").all()
 
 
+def test_every_note_on_the_plan_stays_on_the_page(tmp_path):
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.core.drilling.package_scene import load_scene
+    from mining_pipeline.products.drill_package_plan import plan_figure
+    from mining_pipeline.products.drill_package_sections import prepare_drawing
+
+    spec, run = _synthetic_run(tmp_path)
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    scene = load_scene(spec, run, settings, tmp_path / "cache")
+    # A run id as long as a real one lengthens the note that names it.
+    scene.run_id = "nkh-drill-tsagaan-del-20261106-r1"
+    fig = plan_figure(prepare_drawing(scene))
+    try:
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        page = fig.bbox
+        for text in fig.texts:
+            box = text.get_window_extent(renderer)
+            assert page.x0 <= box.x0 and box.x1 <= page.x1, text.get_text()[:60]
+    finally:
+        plt.close(fig)
+
+
 def test_the_key_names_drilled_holes_only_where_the_run_has_them():
     from types import SimpleNamespace
 
