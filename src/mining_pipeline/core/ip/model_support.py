@@ -53,6 +53,8 @@ __all__ = [
     "ip_doi_basis",
     "member_bounds",
     "recorded_doi_threshold",
+    "resistivity_doi_basis",
+    "resistivity_model_support",
 ]
 
 #: How far from an inversion bound a value may lie and still be held by it, as a fraction of the
@@ -138,6 +140,83 @@ def electrical_model_support(metadata: Mapping) -> ModelSupport:
         decision_basis=f"DC and IP fits reached their target; {depth}"
         + (" " + " ".join(spatial_notes) if spatial_notes else ""),
     )
+
+
+_DC_DOI_BASIS = {
+    "reference_pair": "resistivity judged against its reference-model DOI.",
+    "sensitivity": "resistivity judged against its sensitivity DOI.",
+}
+
+
+def resistivity_model_support(metadata: Mapping) -> ModelSupport:
+    """The decision state of a joint 3-D model's resistivity alone, from the scope's metadata.
+
+    A conductor is the resistivity's own anomaly, so it stands on the conductivity fit and the DC
+    depth of investigation. The chargeability is fitted afterwards with the conductivity held
+    fixed and does not change the resistivity, so its fit and its DOI do not bear on a conductor.
+    """
+
+    status, derived = _status(metadata.get("dc"))
+    doi_state, doi_reason = _dc_doi_state(metadata)
+    problems = [] if status == FIT_TARGET_REACHED else [f"DC fit {status}"]
+    spatial_problems, spatial_notes = _spatial_geometry(metadata)
+    problems.extend(spatial_problems)
+    if doi_state == "failed":
+        problems.append(
+            "DC DOI was requested but is unusable" + (f" ({doi_reason})" if doi_reason else "")
+        )
+    elif doi_state == "unrecorded":
+        problems.append("the inversion record has no DC depth-of-investigation entry")
+    elif doi_state == "computed" and recorded_doi_threshold(metadata) is None:
+        problems.append("computed DC DOI has no valid recorded threshold between zero and one")
+    fit_status = f"DC {status}" + (
+        " (derived from the recorded misfit and target)" if derived else ""
+    )
+    if problems:
+        return ModelSupport(
+            fit_status=fit_status,
+            doi_state=doi_state,
+            decision_use=DIAGNOSTIC_ONLY,
+            decision_basis="; ".join(problems) + ". Drawn for diagnosis, not for decisions.",
+        )
+    basis = resistivity_doi_basis(metadata)
+    depth = _DC_DOI_BASIS[basis] if doi_state == "computed" and basis else _DOI_BASIS[doi_state]
+    return ModelSupport(
+        fit_status=fit_status,
+        doi_state=doi_state,
+        decision_use=DECISION_ELIGIBLE,
+        decision_basis=f"DC fit reached its target; {depth}"
+        + (" " + " ".join(spatial_notes) if spatial_notes else ""),
+    )
+
+
+def resistivity_doi_basis(metadata: Mapping) -> str | None:
+    """Which DOI the resistivity was judged against, or ``None`` when it has none."""
+
+    record = metadata.get("depth_of_investigation")
+    if not isinstance(record, Mapping):
+        return None
+    bases = record.get("basis")
+    if isinstance(bases, Mapping) and bases.get("dc") in ("reference_pair", "sensitivity"):
+        return str(bases["dc"])
+    dc = record.get("dc")
+    return "reference_pair" if isinstance(dc, Mapping) and dc.get("usable") is True else None
+
+
+def _dc_doi_state(metadata: Mapping) -> tuple[str, str]:
+    record = metadata.get("depth_of_investigation")
+    if not isinstance(record, Mapping):
+        return "unrecorded", ""
+    if resistivity_doi_basis(metadata) is not None:
+        return "computed", ""
+    settings = metadata.get("settings")
+    requested = settings.get("doi") if isinstance(settings, Mapping) else None
+    dc = record.get("dc")
+    if requested is False or (isinstance(dc, Mapping) and dc.get("method") == "not computed"):
+        return "disabled", ""
+    if not isinstance(dc, Mapping):
+        return "unrecorded", ""
+    return "failed", str(dc.get("reason") or _reference_failure(dc.get("runs")))
 
 
 def ip_doi_basis(metadata: Mapping) -> str | None:

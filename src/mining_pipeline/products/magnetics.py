@@ -1426,12 +1426,15 @@ def _body_qgis_layers(layer, package: Path, *, output_profile="technical"):
 
     if OutputProfile(output_profile) == OutputProfile.ESSENTIALS:
         quantities = {str(row.get("quantity")) for row in rows}
-        preferred = (
-            "mvi_amplitude"
-            if "mvi_amplitude" in quantities
-            else "chargeability"
-            if "chargeability" in quantities
-            else "susceptibility"
+        # A joint IP model's conductors come in a body package of their own, whose 90th
+        # percentile shell is the one shown.
+        preferred = next(
+            (
+                quantity
+                for quantity in ("mvi_amplitude", "chargeability", "conductivity")
+                if quantity in quantities
+            ),
+            "susceptibility",
         )
         rows = [
             row

@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 BODY_LEVELS: tuple[float, ...] = (90.0, 97.0)
 MAX_TRIANGLES = 40_000
 #: The unit a quantity's cutoff is stated in; anything unlisted is a magnetic property in SI.
-QUANTITY_UNITS: dict[str, str] = {"chargeability": "mV/V"}
+QUANTITY_UNITS: dict[str, str] = {"chargeability": "mV/V", "conductivity": "mS/m"}
 
 
 def _body_unit(body: dict) -> str:
@@ -1070,6 +1070,8 @@ def load_bodies(inversion_dir: Path) -> list[dict]:
             ("susceptibility", "Scalar_Susceptibility_Model", "susceptibility_si"),
             ("mvi_amplitude", "MVI_Sparse_Spherical_Model", "magnetization_amplitude_si"),
             ("chargeability", "Chargeability_Model", "chargeability_mv_v"),
+            # A joint 3-D IP model's conductor shells are contoured from the same model file.
+            ("conductivity", "Chargeability_Model", "conductivity_ms_m"),
         ):
             path = manifest_path.parent / f"{manifest_path.parent.name}_{stem}_v01.vtu"
             if path.is_file():

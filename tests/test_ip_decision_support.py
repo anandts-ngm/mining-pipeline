@@ -63,6 +63,53 @@ def test_the_basis_names_every_reason_a_model_is_diagnostic_only():
     assert "not assessed" in disabled.decision_basis
 
 
+@pytest.mark.parametrize(
+    ("metadata", "use", "doi_state"),
+    [
+        (_metadata(), "eligible", "computed"),
+        # The chargeability fit and its DOI do not bear on the resistivity's own bodies.
+        (_metadata(ip="MISFIT_ABOVE_TARGET"), "eligible", "computed"),
+        (_metadata(doi="failed"), "eligible", "computed"),
+        (_metadata(doi="disabled"), "eligible", "disabled"),
+        (_metadata(dc="ITERATION_LIMIT"), "diagnostic_only", "computed"),
+        ({"dc": {}, "ip": {}}, "diagnostic_only", "unrecorded"),
+    ],
+)
+def test_a_conductor_is_judged_on_the_conductivity_fit_and_dc_doi_alone(metadata, use, doi_state):
+    from mining_pipeline.core.body_model_support import body_model_support
+    from mining_pipeline.core.ip.model_support import resistivity_model_support
+
+    support = resistivity_model_support(metadata)
+    assert (support.decision_use, support.doi_state) == (use, doi_state)
+    assert support.fit_status.startswith("DC ") and "IP" not in support.fit_status
+    for quantity in ("conductivity", "resistivity"):
+        assert body_model_support(metadata, quantity) == support
+    if use == "eligible" and doi_state == "computed":
+        assert "resistivity judged against its reference-model DOI" in support.decision_basis
+    # The chargeability's own bodies still answer to both fits.
+    assert body_model_support(metadata, "chargeability") == electrical_model_support(metadata)
+
+
+def test_a_conductor_names_the_dc_doi_it_lost():
+    from mining_pipeline.core.ip.model_support import resistivity_model_support
+
+    metadata = _metadata()
+    metadata["depth_of_investigation"]["dc"] = {
+        "usable": False,
+        "method": "reference pair",
+        "reason": DOI_REASON,
+    }
+    support = resistivity_model_support(metadata)
+    assert (support.decision_use, support.doi_state) == ("diagnostic_only", "failed")
+    assert "DC DOI was requested but is unusable" in support.decision_basis
+    assert DOI_REASON in support.decision_basis
+    sensitivity = _metadata()
+    sensitivity["depth_of_investigation"]["basis"] = {"dc": "sensitivity", "ip": "sensitivity"}
+    assert "resistivity judged against its sensitivity DOI" in (
+        resistivity_model_support(sensitivity).decision_basis
+    )
+
+
 def _legacy(dc_phi: float, dc_target: float, ip_phi: float, ip_target: float) -> dict:
     """A record from before fit statuses: misfits and targets only, one resistivity DOI."""
 

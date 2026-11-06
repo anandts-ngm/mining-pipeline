@@ -11,8 +11,12 @@ def body_model_support(metadata: Mapping, quantity: str) -> ModelSupport:
         from mining_pipeline.core.magnetics.model_quality import magnetic_model_support
 
         return magnetic_model_support(metadata, "mvi" if quantity == "mvi_amplitude" else "scalar")
-    if quantity in {"chargeability", "resistivity"}:
+    if quantity == "chargeability":
         from mining_pipeline.core.ip.model_support import electrical_model_support
 
         return electrical_model_support(metadata)
+    if quantity in {"conductivity", "resistivity"}:
+        from mining_pipeline.core.ip.model_support import resistivity_model_support
+
+        return resistivity_model_support(metadata)
     return ModelSupport.from_fields({})

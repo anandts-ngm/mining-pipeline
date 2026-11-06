@@ -747,6 +747,65 @@ def test_a_shell_is_drawn_as_the_closed_solid_its_model_resolves(tmp_path):
     }
 
 
+def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp_path):
+    """A conductor shell is contoured from the model's conductivity in mS/m and judged against the
+    resistivity's DOI index, not the chargeability's; its inversion is headed as conductors, opens
+    on its 90th-percentile shell and is drawn on the resistivity palette, darker at its core."""
+
+    import pyvista as pv
+    from shapely.geometry import box
+
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.licence_scene import doi_solids, name_scopes, open_shells
+    from mining_pipeline.products.scene_compose import shell_colour
+
+    grid = pv.ImageData(
+        dimensions=(21, 21, 11), spacing=(20.0, 20.0, 20.0), origin=(WEST, SOUTH, 600.0)
+    )
+    mesh = grid.cast_to_unstructured_grid()
+    centres = np.asarray(mesh.cell_centers().points)
+    blob = np.exp(-(((centres - [WEST + 200, SOUTH + 200, 720.0]) / 80.0) ** 2).sum(axis=1))
+    mesh.cell_data["conductivity_ms_m"] = 1.0 + 40.0 * blob
+    # The resistivity is resolved above 720 m; the chargeability nowhere, so a conductor judged
+    # against the chargeability's DOI would have no solid at all.
+    mesh.cell_data["doi_dc_index"] = np.where(centres[:, 2] > 720.0, 0.1, 0.6)
+    mesh.cell_data["doi_ip_index"] = np.full(len(centres), 0.9)
+    model = tmp_path / "IP_3D_Chargeability_Model_v01.vtu"
+    mesh.save(model)
+    shells: list[dict] = [
+        {
+            "scope": "run-1: IP_3D_Conductors",
+            "quantity": "conductivity",
+            "quantity_field": "conductivity_ms_m",
+            "authoritative_vtu": {"path": str(model)},
+            "level": level,
+            "percentile": percentile,
+            "level_kind": "percentile",
+            "display_cell_m": 20.0,
+            "core_depth_m": 300.0,
+            "centroid_easting_m": WEST + 200.0,
+            "centroid_northing_m": SOUTH + 200.0,
+        }
+        for percentile, level in ((90.0, 12.0), (97.0, 25.0))
+    ]
+    ground = lambda e, n: np.full(np.shape(e), 800.0)  # noqa: E731
+    doi_solids(shells, ground, magnetic=0.2, ip=0.4)
+    for shell in shells:
+        points, faces = shell["doi_solid"]
+        assert len(faces) and points[:, 2].min() > 705.0
+        assert shell["inside_doi_basis"] == "doi_dc_index at most 0.4"
+    open_shells(shells)
+    assert [shell["percentile"] for shell in shells if shell["visible_default"]] == [90.0]
+    name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
+    assert {shell["scope_method"] for shell in shells} == {"3-D IP conductors"}
+    halo, core = (shell_colour("conductivity", percentile) for percentile in (90.0, 97.0))
+    viridis = color_ramps.palette_of("conductivity_ms_m")
+    assert viridis == color_ramps.palette_of("resistivity")
+    assert halo == color_ramps.sample(viridis, 0.3) and core == color_ramps.sample(viridis, 0.12)
+    assert sum(core) < sum(halo)
+    assert halo != shell_colour("chargeability", 90.0)
+
+
 def test_the_view_opens_on_its_focus_area_and_lists_its_layers_by_kind(tmp_path):
     from mining_pipeline.core.datasets.scene_transport import SceneDocument
     from mining_pipeline.engine.workflows.interpretation_scene import execute
