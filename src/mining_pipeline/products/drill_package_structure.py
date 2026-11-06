@@ -265,8 +265,9 @@ def _handles(D: PackageDrawing) -> list[Any]:
                                   label="soil station at or over its element's fence"))  # fmt: skip
     if S.ip_lines:
         handles.append(plt.Line2D([], [], color="purple", lw=1.4, label="IP line"))
-    handles.append(plt.Line2D([], [], marker="s", ls="", mfc="white", mec="black",
-                              label="drilled hole, 1980s"))  # fmt: skip
+    if S.holes:
+        handles.append(plt.Line2D([], [], marker="s", ls="", mfc="white", mec="black",
+                                  label="drilled hole"))  # fmt: skip
     kind = "compared" if S.settings.declared else "programme"
     handles += [
         plt.Line2D(

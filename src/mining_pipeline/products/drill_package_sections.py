@@ -31,6 +31,7 @@ from mining_pipeline.core.drilling.package_models import (
 )
 from mining_pipeline.core.drilling.package_scene import (
     PackageScene,
+    composite_words,
     fmt_q,
     grid_fields,
     ip_admitted,
@@ -84,6 +85,18 @@ class PackageDrawing:
     chi_top: float = CHI_DISPLAY_FLOOR_SI
     chi_p98: float = 0.0
     chi_display_share: float = 0.0
+
+
+def _drilled_key(S: PackageScene, detail: str) -> list[Any]:
+    """The key's entry for the drilled holes, or none for a run that has none to draw.
+
+    ``detail`` may name ``{composites}``: the composite length the specification declares.
+    """
+
+    if not S.holes:
+        return []
+    label = f"drilled hole, {detail.format(composites=composite_words(S))}"
+    return [plt.Line2D([], [], color="black", lw=1.0, label=label)]
 
 
 def design_colour(d: dict) -> str:
@@ -1300,10 +1313,8 @@ def section_key(ax, D: PackageDrawing, d: dict) -> None:
         for o in S.designs
         if o["programme"] and o is not d
     ]
+    handles += _drilled_key(S, "with its {composites}")
     handles += [
-        plt.Line2D(
-            [], [], color="black", lw=1.0, label="drilled hole (1980s) with its 4 m composites"
-        ),
         plt.Line2D([], [], color=REGION_COLOUR, lw=1.6, label=f"target volume{S.at}"),
         plt.Line2D([], [], label="depth of investigation", **DOI_LINE),
         plt.Line2D(
@@ -1461,9 +1472,13 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
         left / W,
         1 - 0.68 / H,
         f"Scale about 1:{scale:,.0f} at {W:.0f} x {H:.1f} in. EPSG:{S.epsg}; elevations {S.vertical_datum}. "
-        f"Holes within {S.settings.long_window_m:.0f} m projected with their distance off the section; drilled holes "
-        f"carry their 4 m composites ({', '.join(S.elements)}, {palette_name('concentration')}, log) as strips "
-        "beside them. "
+        f"Holes within {S.settings.long_window_m:.0f} m projected with their distance off the section"
+        + (
+            f"; drilled holes carry their {composite_words(S)} ({', '.join(S.elements)}, "
+            f"{palette_name('concentration')}, log) as strips beside them. "
+            if S.holes
+            else ". "
+        )
         + (
             "Programme holes thick with their deviation envelope and p50 target entry to exit; "
             if programme
@@ -1479,9 +1494,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection):
         wrap=True,
     )
     stroke = [pe.withStroke(linewidth=3.4, foreground="black")]
-    handles: list[Any] = [
-        plt.Line2D([], [], color="black", lw=1.0, label="drilled hole (1980s), vertical")
-    ]
+    handles: list[Any] = _drilled_key(S, "vertical")
     if S.volumes:
         handles.append(plt.Line2D([], [], color=REGION_COLOUR, lw=1.6, label="target volume"))
     handles += [

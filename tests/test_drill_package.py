@@ -833,6 +833,21 @@ def test_the_structure_sheet_compares_sources_and_keeps_the_euler_dykes_and_cont
     assert (M.pieces.corroborated_by != "").all()
 
 
+def test_the_key_names_drilled_holes_only_where_the_run_has_them():
+    from types import SimpleNamespace
+
+    from mining_pipeline.products.drill_package_sections import _drilled_key
+
+    drilled = SimpleNamespace(
+        holes=[{"hole_id": "DH-1"}],
+        spec={"holes": {"historical": {"analyses": {"composite_length_m": 4.0}}}},
+    )
+    (entry,) = _drilled_key(drilled, "with its {composites}")  # ty: ignore[invalid-argument-type]
+    assert entry.get_label() == "drilled hole, with its 4 m composites"
+    undrilled = SimpleNamespace(holes=[], spec={})
+    assert _drilled_key(undrilled, "vertical") == []  # ty: ignore[invalid-argument-type]
+
+
 def test_a_run_that_designed_no_hole_is_refused_by_name(tmp_path):
     from mining_pipeline.core.drilling.package_scene import load_scene
 

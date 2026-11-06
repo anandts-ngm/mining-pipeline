@@ -673,11 +673,12 @@ def plan_figure(D: PackageDrawing):
             ),
             plt.Line2D([], [], color=REGION_COLOUR, lw=0.8, ls="--", label=S.spread_label),
         ]
-    handles.append(
-        plt.Line2D(
-            [], [], marker="s", ls="", mfc="white", mec="black", label="drilled hole, 1980s (depth)"
+    if S.holes:
+        handles.append(
+            plt.Line2D(
+                [], [], marker="s", ls="", mfc="white", mec="black", label="drilled hole (depth)"
+            )
         )
-    )
     handles += soil_handles(D)
     if any(not d["programme"] for d in S.designs):
         handles.append(

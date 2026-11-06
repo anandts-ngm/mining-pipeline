@@ -31,6 +31,7 @@ from mining_pipeline.core.drilling.package_models import num, vertical
 from mining_pipeline.core.drilling.package_scene import (
     LOG_WORDS,
     PackageScene,
+    composite_words,
     fmt_q,
     log_text,
     logged_near,
@@ -732,12 +733,13 @@ def summary_lines(S: PackageScene) -> list[str]:
             f"({fmt_q(vertical(d['exit'], dip), '.1f')} m vertical); hit fraction {num(d['row'].get('hit_fraction')):.2f}."
         )
         out += _wrap(d["expect"][0], "    ") if d["expect"] else []
+    logs = "; logs of the drilled holes near the targets with their composites" if S.holes else ""
     if declared:
         out += ["", "PAGES"]
         out += _wrap(
             "Design page for each compared hole; design table; plan; long section; a vertical section along every compared "
             "hole (a. chargeability, b. resistivity, c. magnetic susceptibility, with the target volumes and the predicted "
-            "intervals); logs of the drilled holes near the targets with their composites."
+            f"intervals){logs}."
         )
         return out
     options = [d for d in S.designs if not d["programme"]]
@@ -757,7 +759,7 @@ def summary_lines(S: PackageScene) -> list[str]:
     out += _wrap(
         "Design page for each programme hole; design table; plan; long section; a vertical section along every programme "
         "hole and every Pareto-optimal option (a. chargeability, b. resistivity, c. magnetic susceptibility, with the "
-        "target volumes and the predicted intervals); logs of the drilled holes near the targets with their composites."
+        f"target volumes and the predicted intervals){logs}."
     )
     return out
 
@@ -928,7 +930,7 @@ def log_pages(D: PackageDrawing, holes: list[tuple[dict, str]]) -> list:
         where = "near the target" if S.volumes else "in the analysis extent"
         fig.suptitle(
             f"{S.title}: drilled holes {where}\nrock and logged minerals from the register log; {', '.join(elements)} "
-            f"in 4 m composites (bars, {palette_name('concentration')}, log) with the single analyses (ticks)",
+            f"in {composite_words(S)} (bars, {palette_name('concentration')}, log) with the single analyses (ticks)",
             fontsize=9,
         )
         fig.subplots_adjust(left=0.05, right=0.99, top=0.83, bottom=0.19)

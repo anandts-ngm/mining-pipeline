@@ -22,7 +22,11 @@ from shapely.ops import substring
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling.package_models import num, vertical
-from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
+from mining_pipeline.core.drilling.package_scene import (
+    PackageScene,
+    composite_words,
+    region_footprint,
+)
 from mining_pipeline.products import package_outputs, sheet_package
 from mining_pipeline.products.drill_package_plan import SOIL_CLASSES, SOIL_SIZES, soil_ratios
 from mining_pipeline.products.drill_package_sections import (
@@ -742,7 +746,8 @@ def methods(D: PackageDrawing) -> list[str]:
         f"({settings.section_window_m:.0f} m window); long sections along each IP line and along "
         "the long axis of each target volume no line passes over "
         f"({settings.long_window_m:.0f} m window). Holes within the window are projected with "
-        "their distance; drilled holes carry their 4 m composites.",
+        "their distance"
+        + (f"; drilled holes carry their {composite_words(S)}." if S.holes else "."),
         geophysics,
         doi,
         f"Colours: chargeability {palette_name('chargeability')}, linear per IP line from the "

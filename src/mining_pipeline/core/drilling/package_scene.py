@@ -900,6 +900,15 @@ def _build_volumes(S: PackageScene) -> None:
     S.volume_by_id = {v["region_id"]: v for v in S.volumes}
 
 
+def composite_words(S: PackageScene) -> str:
+    """The drilled holes' composites as the package names them, with the length the
+    specification declares."""
+
+    analyses = (S.spec.get("holes") or {}).get("historical", {}).get("analyses", {})
+    length = analyses.get("composite_length_m")
+    return f"{float(length):g} m composites" if length is not None else "composites"
+
+
 def _build_holes(S: PackageScene) -> None:
     holes = pd.read_csv(S.run / "01_holes/Holes.csv")
     S.holes_table = holes
