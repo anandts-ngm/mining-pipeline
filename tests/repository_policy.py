@@ -262,6 +262,7 @@ def artifact_violations(
                 ".pypirc",
                 "agents.md",
                 "agents.override.md",
+                "architecture.md",
                 "claude.md",
                 "claude.local.md",
                 "id_dsa",

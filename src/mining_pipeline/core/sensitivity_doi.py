@@ -46,7 +46,7 @@ SENSITIVITY_DOI_MODES = ("percentile", "percent", "log_percent")
 #: enables it, the pair whatever the switch says, or the sensitivity DOI alone.
 DOI_METHODS = ("reference_pair", "both", "sensitivity")
 #: The default cuts, each calibrated against the reference-model DOI of its own method on
-#: the Zuun surveys; see the "Depth of investigation" section of architecture.md.
+#: the Zuun surveys.
 DEFAULT_MODE = "log_percent"
 MAGNETIC_CUTOFF = 37.5
 ELECTRICAL_CUTOFF = 62.5

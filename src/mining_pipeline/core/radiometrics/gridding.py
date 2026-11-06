@@ -90,7 +90,7 @@ RATIOS = {
 #: Targets kriged at once; bounds the memory of the record-by-target covariance.
 _BATCH = 2000
 #: Peak bytes per squared record in a block: kriging peaked at 51.4 and leave-one-line-out at 41.0
-#: on 3,000 synthetic records, one after the other (architecture.md). States what a refused block needs.
+#: on 3,000 synthetic records, one after the other. States what a refused block needs.
 PEAK_BYTES_PER_SQUARED_RECORD = 52.0
 
 

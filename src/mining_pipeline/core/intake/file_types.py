@@ -2,7 +2,7 @@
 
 The repository takes text and numeric files only: spreadsheets, CSV and text exports,
 instrument files, GIS vector layers and numeric rasters. PDFs, photographs, scans, drawings and
-other images are not filed, because they are made from the numbers (AGENTS.md). That rule holds
+other images are not filed, because they are made from the numbers. That rule holds
 for every licence, so it lives here; a pull's mapping can exclude more but cannot take these.
 """
 

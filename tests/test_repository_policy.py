@@ -28,6 +28,8 @@ LOCAL_ONLY_PATHS = (
     "claude.md",
     "CLAUDE.local.md",
     "claude.local.md",
+    "architecture.md",
+    "Architecture.MD",
     ".agents/instructions.md",
     ".claude/settings.json",
     ".codex/config.toml",
@@ -59,7 +61,6 @@ def test_gitignore_keeps_private_files_local_and_project_files_trackable(tmp_pat
     allowed = {
         ".env.example",
         "nested/.env.example",
-        "architecture.md",
         "config/areas/nergui_undur.json",
         "config/methodology/execution_policy.json",
         "config/nergui_undur_register.csv",
