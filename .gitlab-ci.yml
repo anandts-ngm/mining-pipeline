@@ -85,7 +85,9 @@ test:
         "No licence configurations on this runner: the tests that read them skip"
       }
     # A short base directory keeps git's object paths in the temporary-repository tests under the
-    # Windows path limit, and each job's files apart from local runs on the same host.
+    # Windows path limit, and each job's files apart from local runs on the same host. Its parent
+    # must exist: with workers, pytest creates the base directory without its parents.
+    - New-Item -ItemType Directory -Force "$env:CI_BUILDS_DIR\.pytest" | Out-Null
     - uv run --no-sync python -m pytest -q -n 8 -ra --durations=20 "--basetemp=$env:CI_BUILDS_DIR\.pytest\$env:CI_JOB_ID" --junitxml=artifacts/tests.xml --cov=mining_pipeline --cov-branch --cov-report=xml:artifacts/coverage.xml --cov-report=term:skip-covered
     - |
       uv run --no-sync python -m build --wheel --no-isolation --outdir artifacts/wheel

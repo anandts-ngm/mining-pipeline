@@ -213,6 +213,16 @@ def test_gitlab_pipeline_preserves_capabilities_and_exact_wheel_validation() -> 
         assert "MINING_PIPELINE_TEST_WHEEL" in script and "tests/test_wheel_prompts.py" in script
 
 
+def test_gitlab_pipeline_creates_the_parent_of_the_pytest_base_directory() -> None:
+    # With workers, pytest creates --basetemp without its parents and stops with an internal
+    # error when the parent is missing.
+    script = _gitlab_pipeline()["test"]["script"]
+    base = next(
+        i for i, line in enumerate(script) if "--basetemp=$env:CI_BUILDS_DIR\\.pytest\\" in line
+    )
+    assert 'New-Item -ItemType Directory -Force "$env:CI_BUILDS_DIR\\.pytest"' in script[base - 1]
+
+
 def test_gitlab_pipeline_copies_licence_configurations_but_not_the_methodology() -> None:
     script = "\n".join(_gitlab_pipeline()["test"]["script"])
     assert "MINING_PIPELINE_LICENCE_CONFIG" in script
