@@ -38,6 +38,9 @@ IP3D_SCOPE = "IP_3D"
 IP3D_SUFFIX = "_Phase11_IP_Inversion_3D"
 LINE_LAYER = "ip3d_line"
 CELL_LAYER = "ip3d_model_cell"
+#: The QC reason of a reading left out of the chargeability fit because its line is inverted
+#: for resistivity only (``Settings3D.resistivity_only_lines``).
+RESISTIVITY_ONLY = "resistivity_only_line"
 CAVEAT = (
     "3-D DC conductivity followed by linearized IP chargeability with fixed conductivity. "
     "Separate DC/IP reference-model comparisons measure regularization sensitivity, not resolution. "
@@ -133,7 +136,13 @@ def _electrodes(frame) -> np.ndarray:
     return np.unique(np.round(np.vstack(positions), 3), axis=0)
 
 
-def _survey_footprint(electrodes: np.ndarray, separations: list[dict[str, Any]], spacing: float):
+def _survey_footprint(
+    electrodes: np.ndarray,
+    separations: list[dict[str, Any]],
+    spacing: float,
+    *,
+    named: str = "the inverted electrodes",
+):
     """The ground the lines constrain, and how it was drawn: the electrodes' convex hull widened
     by half the spacing between neighbouring lines, so the model is trusted as far beside an
     outer line as the ground midway between two lines is from either of them.
@@ -143,7 +152,8 @@ def _survey_footprint(electrodes: np.ndarray, separations: list[dict[str, Any]],
     nothing of the spacing, so those pairs are left out. The widening stays between half an
     electrode spacing, so lines in one row (a traverse split between files) still enclose
     cells, and two electrode spacings, beyond which no reading of an outer line reaches. Lines
-    with no separated neighbour are widened by one electrode spacing."""
+    with no separated neighbour are widened by one electrode spacing. ``named`` says in the
+    basis which electrodes these are."""
 
     from shapely.geometry import MultiPoint
 
@@ -157,13 +167,120 @@ def _survey_footprint(electrodes: np.ndarray, separations: list[dict[str, Any]],
         between = float(np.median(list(nearest.values())))
         width = float(np.clip(between / 2.0, spacing / 2.0, 2.0 * spacing))
         return hull.buffer(width), (
-            f"convex hull of the inverted electrodes, buffered {width:.0f} m: half the "
+            f"convex hull of {named}, buffered {width:.0f} m: half the "
             f"{between:.0f} m spacing between lines, kept within half to two electrode spacings"
         )
     return hull.buffer(spacing), (
-        "convex hull of the inverted electrodes, buffered one electrode spacing (no line has a "
+        f"convex hull of {named}, buffered one electrode spacing (no line has a "
         "separated neighbour)"
     )
+
+
+def _electrode_spacing(line_facts) -> float:
+    spacings = [f["electrode_spacing_m"] for f in line_facts if f["electrode_spacing_m"]]
+    return float(np.median(spacings)) if spacings else 50.0
+
+
+def _footprints(frame, line_facts, separations, resistivity_only):
+    """The ground each quantity's lines constrain, as ``(outline, basis)`` for the resistivity
+    and for the chargeability: every line's electrodes for the first, those of the lines whose
+    chargeability is inverted for the second. Without resistivity-only lines they are one."""
+
+    resistivity = _survey_footprint(_electrodes(frame), separations, _electrode_spacing(line_facts))
+    if not resistivity_only:
+        return resistivity, resistivity
+    charged = [facts for facts in line_facts if facts["line_id"] not in resistivity_only]
+    ids = {facts["line_id"] for facts in charged}
+    return resistivity, _survey_footprint(
+        _electrodes(frame[frame["line_id"].isin(ids)]),
+        [pair for pair in separations if set(pair["lines"]) <= ids],
+        _electrode_spacing(charged),
+        named=(
+            "the electrodes of the lines whose chargeability is inverted "
+            f"({', '.join(sorted(ids))})"
+        ),
+    )
+
+
+def _resistivity_only(line_facts, settings: Settings3D) -> frozenset[str]:
+    """The lines inverted for resistivity only, once the run is known to honour them.
+
+    The lines whose chargeability is inverted must all measure it over one decay window: a model
+    fitted to chargeabilities of two windows would mix two quantities. Each line's record says
+    whether its chargeability was inverted."""
+
+    lines = frozenset(settings.resistivity_only_lines)
+    if lines:
+        inverted = {str(facts["line_id"]) for facts in line_facts}
+        absent = sorted(lines - inverted)
+        if absent:
+            raise ValueError(f"resistivity-only lines that this run does not invert: {absent}")
+        if inverted <= lines:
+            raise ValueError(
+                "every line is resistivity only, so no chargeability would be inverted"
+            )
+    definitions = {
+        facts.get("chargeability", "") for facts in line_facts if facts.get("line_id") not in lines
+    }
+    if len(definitions) > 1:
+        raise ValueError(
+            "lines whose chargeabilities cover different decay windows are not inverted "
+            f"together: {sorted(definitions)}"
+        )
+    for facts in line_facts:
+        facts["chargeability_inverted"] = facts.get("line_id") not in lines
+    return lines
+
+
+def _withhold_chargeability(qc, line_facts, lines) -> list[str]:
+    """Take the readings of the resistivity-only ``lines`` out of the chargeability fit; they
+    stay in the resistivity fit. Returns the run's notes on it."""
+
+    if not lines:
+        return []
+    kept = "; ".join(
+        sorted(
+            {
+                facts.get("chargeability") or ""
+                for facts in line_facts
+                if facts["line_id"] not in lines
+            }
+            - {""}
+        )
+    )
+    notes = []
+    for facts in line_facts:
+        if facts["line_id"] not in lines:
+            continue
+        held = (qc["line_id"] == facts["line_id"]).to_numpy(bool) & qc["use_ip"].to_numpy(bool)
+        qc.loc[held, "use_ip"] = False
+        qc.loc[held, "qc_reason"] = RESISTIVITY_ONLY
+        notes.append(
+            f"{facts['line_id']}: inverted for resistivity only; its {int(held.sum())} readings "
+            f"with a chargeability ({facts.get('chargeability') or 'definition not recorded'}) "
+            f"join the DC fit and not the IP fit" + (f", which keeps to {kept}." if kept else ".")
+        )
+    return notes
+
+
+def _from_chargeability(name: str) -> bool:
+    """Whether a model field comes from the chargeability fit (``sensitivity`` and
+    ``doi_index`` are the chargeability's, kept under their first names)."""
+
+    return name.startswith(("chargeability", "sensitivity_doi_ip_index")) or name in (
+        "sensitivity",
+        "doi_index",
+        "doi_ip_index",
+    )
+
+
+def _blank_chargeability(models: dict[str, np.ndarray], cells: np.ndarray):
+    """``models`` with every field of the chargeability fit blank in ``cells``."""
+
+    return {
+        name: np.where(cells, np.nan, values) if _from_chargeability(name) else values
+        for name, values in models.items()
+    }
 
 
 def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, spacing: float):
@@ -322,12 +439,7 @@ def _invert_lines_3d(
     both models share one ground. Returns ``None`` when no line can be read.
     """
 
-    import geopandas as gpd
-    import pandas as pd
-    from shapely.geometry import LineString
-
     from mining_pipeline.core.magnetics import bodies as iso_bodies
-    from mining_pipeline.core.spatial import vector_io
 
     if ip_support is None or not len(ip_support.lines):
         return None
@@ -339,12 +451,7 @@ def _invert_lines_3d(
         line_facts = tuple(f for f in line_facts if f["line_id"] in line_ids)
     if frame.empty:
         return None
-    definitions = {facts.get("chargeability", "") for facts in line_facts}
-    if len(definitions) > 1:
-        raise ValueError(
-            "lines whose chargeabilities cover different decay windows are not inverted "
-            f"together: {sorted(definitions)}"
-        )
+    resistivity_only = _resistivity_only(line_facts, settings)
     notes: list[str] = []
     deliverables = Path(deliverables)
     scope_dir = deliverables / "inversion" / IP3D_SCOPE
@@ -375,14 +482,14 @@ def _invert_lines_3d(
                     f"{facts['line_id']}: {int(affected.sum())} readings with ambiguous station positions "
                     "withheld from the mapped 3-D objective and retained in QC; local observations were not changed."
                 )
+    notes += _withhold_chargeability(qc, line_facts, resistivity_only)
     frame = qc[qc["use_dc"]].copy().reset_index(drop=True)
     if frame.empty:
         raise ValueError("No valid DC readings after QC")
     qc_path = deliverables / f"{data_prefix}{IP3D_SUFFIX}_QC_v01.parquet"
     qc.to_parquet(qc_path, index=False)
     electrodes = _electrodes(frame)
-    spacings = [f["electrode_spacing_m"] for f in line_facts if f["electrode_spacing_m"]]
-    spacing = float(np.median(spacings)) if spacings else 50.0
+    spacing = _electrode_spacing(line_facts)
     mesh, active, topo, cell, depth = _build_mesh(frame, electrodes, terrain_of, settings, spacing)
     n_active = int(active.sum())
     log.info(
@@ -403,11 +510,23 @@ def _invert_lines_3d(
     ground = np.asarray(terrain_of(centres[:, 0], centres[:, 1]), dtype=float)
     depth_below = ground - centres[:, 2]
     pairwise = _line_separations(ip_support.stations, tuple(f["line_id"] for f in line_facts))
-    hull, footprint_basis = _survey_footprint(electrodes, pairwise, spacing)
+    (hull, footprint_basis), (ip_hull, ip_footprint_basis) = _footprints(
+        frame, line_facts, pairwise, resistivity_only
+    )
     from shapely import contains_xy
 
+    # The resistivity speaks for the ground under every line, the chargeability only for the
+    # ground under the lines whose chargeability is inverted; without resistivity-only lines
+    # the two cores are one.
+    in_depth = (depth_below[active] >= 0) & (depth_below[active] <= depth)
     under_electrodes = contains_xy(hull, centres[active, 0], centres[active, 1])
-    in_core_active = (depth_below[active] >= 0) & (depth_below[active] <= depth) & under_electrodes
+    in_core_active = in_depth & under_electrodes
+    under_ip = (
+        contains_xy(ip_hull, centres[active, 0], centres[active, 1])
+        if resistivity_only
+        else under_electrodes
+    )
+    in_ip_core_active = in_depth & under_ip
 
     fitted = solve_models(
         mesh,
@@ -423,6 +542,8 @@ def _invert_lines_3d(
             core=in_core_active,
             depths=depth_below[active],
             survey_columns=under_electrodes,
+            ip_core=in_ip_core_active if resistivity_only else None,
+            ip_survey_columns=under_ip if resistivity_only else None,
         ),
     )
     sigma, eta = np.exp(fitted.dc.model), fitted.ip.model
@@ -466,8 +587,15 @@ def _invert_lines_3d(
         models["chargeability_sparse_mv_v"] = full(eta_sparse * 1000.0)
     for quantity, values in (fitted.ensemble_fields or {}).items():
         models[quantity] = full(values)
+    # A core cell beyond the chargeability's core lies under resistivity-only lines alone: no
+    # chargeability reading was inverted there, so the model file and the cells layer leave its
+    # chargeability blank, and every reader of the core reads the chargeability only where its
+    # readings speak. Padding cells outside both cores keep their values, as they always have.
+    core_only = np.zeros(mesh.nC, dtype=bool)
+    core_only[active] = in_core_active & ~in_ip_core_active
+    stored = _blank_chargeability(models, core_only)
     model_path = scope_dir / f"{IP3D_SCOPE}_Chargeability_Model_v01.vtu"
-    mesh.to_vtk(models=models).cast_to_unstructured_grid().save(str(model_path))
+    mesh.to_vtk(models=stored).cast_to_unstructured_grid().save(str(model_path))
 
     # ------------------------------------------------------------------ bodies (scene + QGIS)
     chargeability_mv_v = eta * 1000.0
@@ -476,7 +604,7 @@ def _invert_lines_3d(
         if np.isfinite(doi).any()
         else np.ones(n_active, bool)
     )
-    good = chargeability_mv_v[constrained & in_core_active]
+    good = chargeability_mv_v[constrained & in_ip_core_active]
     threshold = (
         float(max(settings.chargeable_min_mv_v, np.percentile(good, 90)))
         if good.size
@@ -484,7 +612,12 @@ def _invert_lines_3d(
     )
     widths = mesh.h_gridded[active]
     support_metadata = inversion_metadata(
-        fitted, settings, background_rho, in_core_active, mesh.cell_volumes[active]
+        fitted,
+        settings,
+        background_rho,
+        in_core_active,
+        mesh.cell_volumes[active],
+        ip_core=in_ip_core_active,
     )
     body_outputs = iso_bodies.write_scope_bodies(
         centres=centres[active],
@@ -497,8 +630,8 @@ def _invert_lines_3d(
         terrain_of=terrain_of,
         levels=settings.body_levels,
         max_depth_m=depth,
-        footprint_geometry=hull,
-        footprint_basis=footprint_basis,
+        footprint_geometry=ip_hull,
+        footprint_basis=ip_footprint_basis,
         sensitivity={"chargeability": sensitivity_ip},
         min_sensitivity_percentile=settings.body_min_sensitivity_percentile,
         absolute_levels_si=(threshold,),
@@ -514,10 +647,11 @@ def _invert_lines_3d(
     )
 
     # ------------------------------------------------------------------ depth slices
+    # The slices are read off the model as inverted and kept to each quantity's footprint.
     slices = _write_depth_slices(
         mesh,
         models,
-        hull,
+        {"dc": hull, "ip": ip_hull},
         ground_of=terrain_of,
         output_dir=scope_dir,
         cell=cell,
@@ -525,62 +659,18 @@ def _invert_lines_3d(
         epsg=target_epsg,
     )
 
-    # ------------------------------------------------------------------ GeoPackage
-    line_rows = []
-    for facts in line_facts:
-        subset = frame[frame["line_id"] == facts["line_id"]]
-        stations = ip_support.stations[
-            ip_support.stations["line_id"] == facts["line_id"]
-        ].sort_values("station_m")
-        line_rows.append(
-            {
-                **{k: v for k, v in facts.items() if k != "instrument"},
-                "dc_normalised_rms": float(np.sqrt(np.mean(subset["dc_normalised_residual"] ** 2))),
-                "ip_normalised_rms": float(np.sqrt(np.mean(subset["ip_normalised_residual"] ** 2))),
-                "geometry": LineString(
-                    list(zip(stations["easting"], stations["northing"], strict=True))
-                ),
-            }
-        )
-    package = deliverables / f"{data_prefix}{IP3D_SUFFIX}_v01.gpkg"
-    package.unlink(missing_ok=True)
-    vector_io.write_layer(
-        gpd.GeoDataFrame(pd.DataFrame(line_rows), geometry="geometry", crs=f"EPSG:{target_epsg}"),  # ty: ignore[no-matching-overload]
-        package,
-        LINE_LAYER,
-    )
     core = active.copy()
     core[active] = in_core_active
-    cells = pd.DataFrame(
-        {
-            "easting": centres[core, 0],
-            "northing": centres[core, 1],
-            "elevation_m": centres[core, 2],
-            "depth_m": depth_below[core],
-            "cell_m": mesh.h_gridded[core, 0],
-            "resistivity_ohm_m": models["resistivity_ohm_m"][core],
-            "chargeability_mv_v": models["chargeability_mv_v"][core],
-            "sensitivity_ip": models["sensitivity"][core],
-            "doi_index": models["doi_index"][core],
-            "doi_dc_index": models["doi_dc_index"][core],
-            "doi_ip_index": models["doi_ip_index"][core],
-            **{
-                name: models[name][core]
-                for name in ("sensitivity_doi_ip_index", "sensitivity_doi_dc_index")
-                if name in models
-            },
-        }
-    )
-    if eta_sparse is not None:
-        cells["chargeability_sparse_mv_v"] = models["chargeability_sparse_mv_v"][core]
-    vector_io.write_layer(
-        gpd.GeoDataFrame(
-            cells,
-            geometry=gpd.points_from_xy(cells["easting"], cells["northing"]),
-            crs=f"EPSG:{target_epsg}",
-        ),  # ty: ignore[no-matching-overload]
+    package = deliverables / f"{data_prefix}{IP3D_SUFFIX}_v01.gpkg"
+    _write_geopackage(
         package,
-        CELL_LAYER,
+        line_facts,
+        frame,
+        ip_support.stations,
+        mesh,
+        cells={**stored, "depth_m": depth_below},
+        core=core,
+        epsg=target_epsg,
     )
 
     # ------------------------------------------------------------------ metadata
@@ -616,11 +706,21 @@ def _invert_lines_3d(
         "body_doi_support": "reported_per_body" if np.isfinite(doi).any() else "unknown",
         "chargeable_threshold_mv_v": threshold,
         "body_levels_percentile": list(settings.body_levels),
-        # The sensitivity cutoff and footprint the bodies were contoured within; the target
-        # table masks the model core with this footprint.
+        # The sensitivity cutoff and footprint the bodies were contoured within: the
+        # chargeability's, which the target table masks the model core with. Resistivity-only
+        # lines widen the ground the resistivity speaks for, recorded beside it.
         "display_cutoff": {"min_sensitivity_percentile": settings.body_min_sensitivity_percentile},
-        "footprint_wkt": hull.wkt,
-        "footprint_basis": footprint_basis,
+        "footprint_wkt": ip_hull.wkt,
+        "footprint_basis": ip_footprint_basis,
+        **(
+            {
+                "resistivity_only_lines": sorted(resistivity_only),
+                "resistivity_footprint_wkt": hull.wkt,
+                "resistivity_footprint_basis": footprint_basis,
+            }
+            if resistivity_only
+            else {}
+        ),
         "caveat": CAVEAT,
         "notes": notes,
     }
@@ -650,6 +750,77 @@ def _invert_lines_3d(
     )
 
 
+def _write_geopackage(package: Path, line_facts, frame, stations, mesh, *, cells, core, epsg):
+    """The lines with their fit and the core cells with their values, in one GeoPackage.
+
+    ``cells`` holds each model field on every mesh cell, chargeability already blank where the
+    run leaves it so; ``core`` selects the cells written. A line inverted for resistivity only
+    has no chargeability misfit."""
+
+    import geopandas as gpd
+    import pandas as pd
+    from shapely.geometry import LineString
+
+    from mining_pipeline.core.spatial import vector_io
+
+    line_rows = []
+    for facts in line_facts:
+        subset = frame[frame["line_id"] == facts["line_id"]]
+        located = stations[stations["line_id"] == facts["line_id"]].sort_values("station_m")
+        line_rows.append(
+            {
+                **{k: v for k, v in facts.items() if k != "instrument"},
+                "dc_normalised_rms": float(np.sqrt(np.mean(subset["dc_normalised_residual"] ** 2))),
+                "ip_normalised_rms": (
+                    float(np.sqrt(np.mean(subset["ip_normalised_residual"] ** 2)))
+                    if facts.get("chargeability_inverted", True)
+                    else None
+                ),
+                "geometry": LineString(
+                    list(zip(located["easting"], located["northing"], strict=True))
+                ),
+            }
+        )
+    package.unlink(missing_ok=True)
+    vector_io.write_layer(
+        gpd.GeoDataFrame(pd.DataFrame(line_rows), geometry="geometry", crs=f"EPSG:{epsg}"),  # ty: ignore[no-matching-overload]
+        package,
+        LINE_LAYER,
+    )
+    centres = mesh.cell_centers[core]
+    table = pd.DataFrame(
+        {
+            "easting": centres[:, 0],
+            "northing": centres[:, 1],
+            "elevation_m": centres[:, 2],
+            "depth_m": cells["depth_m"][core],
+            "cell_m": mesh.h_gridded[core, 0],
+            "resistivity_ohm_m": cells["resistivity_ohm_m"][core],
+            "chargeability_mv_v": cells["chargeability_mv_v"][core],
+            "sensitivity_ip": cells["sensitivity"][core],
+            "doi_index": cells["doi_index"][core],
+            "doi_dc_index": cells["doi_dc_index"][core],
+            "doi_ip_index": cells["doi_ip_index"][core],
+            **{
+                name: cells[name][core]
+                for name in ("sensitivity_doi_ip_index", "sensitivity_doi_dc_index")
+                if name in cells
+            },
+        }
+    )
+    if "chargeability_sparse_mv_v" in cells:
+        table["chargeability_sparse_mv_v"] = cells["chargeability_sparse_mv_v"][core]
+    vector_io.write_layer(
+        gpd.GeoDataFrame(
+            table,
+            geometry=gpd.points_from_xy(table["easting"], table["northing"]),
+            crs=f"EPSG:{epsg}",
+        ),  # ty: ignore[no-matching-overload]
+        package,
+        CELL_LAYER,
+    )
+
+
 def _line_separations(stations, line_ids: tuple[str, ...]) -> list[dict[str, Any]]:
     """Nearest distance between each pair of lines, so a reader knows which pairs share ground."""
 
@@ -668,17 +839,31 @@ def _line_separations(stations, line_ids: tuple[str, ...]) -> list[dict[str, Any
     return out
 
 
+#: The depth slices a run writes: their label, the model field and the quantity (``dc`` or
+#: ``ip``) whose footprint each keeps to.
+SLICES = (
+    ("Chargeability", "chargeability_mv_v", "ip"),
+    ("Resistivity", "resistivity_ohm_m", "dc"),
+    ("DOI_IP", "doi_ip_index", "ip"),
+    ("DOI_DC", "doi_dc_index", "dc"),
+    ("Chargeability_Sparse", "chargeability_sparse_mv_v", "ip"),
+)
+
+
 def _write_depth_slices(
-    mesh, models, footprint, *, ground_of, output_dir: Path, cell: float, depths, epsg: int
+    mesh, models, footprints, *, ground_of, output_dir: Path, cell: float, depths, epsg: int
 ):
-    """Chargeability and resistivity at fixed depths below ground, as GeoTIFFs over the footprint."""
+    """Chargeability and resistivity at fixed depths below ground, as GeoTIFFs on one grid over
+    both footprints, each quantity kept to its own (``footprints``, by ``dc`` and ``ip``)."""
 
     import rasterio
     import rasterio.features
     from affine import Affine
     from shapely.geometry import mapping
 
-    xmin, ymin, xmax, ymax = footprint.bounds
+    bounds = np.array([footprint.bounds for footprint in footprints.values()])
+    xmin, ymin = bounds[:, 0].min(), bounds[:, 1].min()
+    xmax, ymax = bounds[:, 2].max(), bounds[:, 3].max()
     xmin, ymin = np.floor(xmin / cell) * cell, np.floor(ymin / cell) * cell
     xmax, ymax = np.ceil(xmax / cell) * cell, np.ceil(ymax / cell) * cell
     width, height = (
@@ -691,13 +876,16 @@ def _write_depth_slices(
     )
     flat_x, flat_y = xx.ravel(), yy.ravel()
     terrain = np.asarray(ground_of(flat_x, flat_y), dtype=float)
-    mask = rasterio.features.rasterize(
-        [(mapping(footprint), 1)],
-        out_shape=(height, width),
-        transform=transform,
-        fill=0,
-        dtype="uint8",
-    ).astype(bool)
+    masks = {
+        quantity: rasterio.features.rasterize(
+            [(mapping(footprint), 1)],
+            out_shape=(height, width),
+            transform=transform,
+            fill=0,
+            dtype="uint8",
+        ).astype(bool)
+        for quantity, footprint in footprints.items()
+    }
     node_min, node_max = mesh.nodes.min(axis=0), mesh.nodes.max(axis=0)
     outputs: list[Path] = []
     for depth in depths:
@@ -708,19 +896,13 @@ def _write_depth_slices(
         indices = np.zeros(len(points), dtype=int)
         if inside.any():
             indices[inside] = np.asarray(mesh.get_containing_cells(points[inside])).reshape(-1)
-        for label, key in (
-            ("Chargeability", "chargeability_mv_v"),
-            ("Resistivity", "resistivity_ohm_m"),
-            ("DOI_IP", "doi_ip_index"),
-            ("DOI_DC", "doi_dc_index"),
-            ("Chargeability_Sparse", "chargeability_sparse_mv_v"),
-        ):
+        for label, key, quantity in SLICES:
             if key not in models:
                 continue
             values = np.full(len(points), np.nan)
             values[inside] = models[key][indices[inside]]
             array = values.reshape((height, width)).astype("float32")
-            array[~mask | ~np.isfinite(array)] = -9999.0
+            array[~masks[quantity] | ~np.isfinite(array)] = -9999.0
             if not np.any(array != -9999.0):
                 continue
             path = output_dir / f"{IP3D_SCOPE}_{label}_Depth_{int(depth):03d}m_v01.tif"

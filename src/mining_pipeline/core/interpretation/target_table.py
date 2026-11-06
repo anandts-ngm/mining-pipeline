@@ -457,7 +457,12 @@ def ip3d_targets(deliverables: Path) -> tuple[list, dict, dict, dict]:
     if facts is None:
         return [], {}, {}, {}
     facts["chargeable_threshold_mv_v"] = meta.get("chargeable_threshold_mv_v")
-    facts["lines"] = [line.get("line_id") for line in meta.get("lines", [])]
+    # The chargeability bodies come from the lines whose chargeability was inverted.
+    facts["lines"] = [
+        line.get("line_id")
+        for line in meta.get("lines", [])
+        if line.get("chargeability_inverted") is not False
+    ]
     facts["model_support"] = support.fields()
     facts["doi_basis"] = ip_doi_basis(meta) if facts["doi_applied"] else None
     facts["horizontal_core_applied"] = core_mask is not None
@@ -481,7 +486,9 @@ def ip3d_line_geometry(deliverables: Path, data_prefix: str) -> tuple[dict, floa
     """The measured lines of the joint 3-D IP inversion and how far each one senses sideways.
 
     Lines come from the stations the inversion itself recorded; a model written without them
-    falls back to the campaign's IP line support. Returns ``(lines, reach_m, reach_basis)``.
+    falls back to the campaign's IP line support. A line inverted for resistivity only gave the
+    model no chargeability, so no chargeability body rests on it. Returns
+    ``(lines, reach_m, reach_basis)``.
     """
 
     from shapely.geometry import LineString
@@ -492,6 +499,8 @@ def ip3d_line_geometry(deliverables: Path, data_prefix: str) -> tuple[dict, floa
     meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
     lines: dict[str, object] = {}
     for record in meta.get("lines", ()):
+        if record.get("chargeability_inverted") is False:
+            continue
         stations = sorted(
             (
                 (float(item["station_m"]), float(item["easting"]), float(item["northing"]))

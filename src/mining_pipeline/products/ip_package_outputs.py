@@ -129,6 +129,13 @@ def methods(c: _Context) -> list[str]:
             "footprints: the outline in plan of each body the run drew at its chargeability "
             "levels, as the run wrote them."
         )
+    if any(volume.resistivity_only for volume in c.volumes):
+        statements.append(
+            "A line a 3-D run inverted for resistivity only, its receiver measuring chargeability "
+            "over another decay window, has no 3-D chargeability panel; the run's chargeability "
+            "slices and shells keep to the ground of the lines whose chargeability it inverted, "
+            "its resistivity slices to the ground of all its lines."
+        )
     statements.append(
         "GeoPackage: the lines, their electrodes with station chainage, the chargeable stretches"
         + (", the shell footprints" if c.volumes else "")
@@ -426,7 +433,7 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
         layers.append(
             package_outputs.Layer(
                 f"shell_footprints_{_table_name(volume.run_id)}",
-                shells.assign(run_id=volume.run_id, lines=", ".join(volume.lines)),
+                shells.assign(run_id=volume.run_id, lines=", ".join(volume.chargeability_lines)),
                 f"Joint 3-D model shell footprints ({volume.run_id})",
                 "Joint 3-D model shells",
                 style=style,
@@ -693,16 +700,18 @@ def _tables(c: _Context, stretches: list[dict], slices: list[_Slice]) -> list:
             )
     for volume in c.volumes:
         for name, _, _, quantity in QUANTITIES:
+            # Lines inverted for resistivity only are in the DC fit and not the IP fit.
+            fitted = volume.chargeability_lines if name == "chargeability" else volume.lines
             fits.append(
                 {
-                    "model": "joint 3-D", "lines": ", ".join(volume.lines),
+                    "model": "joint 3-D", "lines": ", ".join(fitted),
                     "run_id": volume.run_id, "quantity": quantity,
                     **fit_record(volume.metadata.get(quantity.lower()) or {}),
                 }
             )  # fmt: skip
             scales.append(
                 _scale_row(
-                    "joint 3-D", ", ".join(volume.lines), volume.run_id,
+                    "joint 3-D", ", ".join(fitted), volume.run_id,
                     c.volume_scales[(volume.run_id, name)],
                 )
                 | {"stretched_inside_doi": True}

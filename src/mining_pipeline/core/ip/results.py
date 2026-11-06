@@ -38,9 +38,14 @@ def attach_fit(frame, models, ip_indices, geometric_factors):
         ) / frame["m_uncertainty_mv_v"]
 
 
-def inversion_metadata(models, settings, background_rho, core, volumes):
+def inversion_metadata(models, settings, background_rho, core, volumes, *, ip_core=None):
+    """The fit's record. ``core`` is the ground the resistivity speaks for and ``ip_core`` the
+    ground the chargeability does, the same unless some lines are inverted for resistivity
+    only."""
+
     from importlib.metadata import PackageNotFoundError, version
 
+    ip_core = core if ip_core is None else ip_core
     versions = {}
     for package in ("simpeg", "discretize", "numpy", "pymatsolver", "pypardiso", "mkl"):
         try:
@@ -64,7 +69,7 @@ def inversion_metadata(models, settings, background_rho, core, volumes):
         "basis": bases,
         "sensitivity": models.sensitivity_doi_metadata,
         "constrained_fraction_of_core": volume_fraction(
-            judged["ip"][0], core, volumes, settings.doi_threshold
+            judged["ip"][0], ip_core, volumes, settings.doi_threshold
         ),
         "dc_constrained_fraction_of_core": volume_fraction(
             judged["dc"][0], core, volumes, settings.doi_threshold
@@ -76,7 +81,7 @@ def inversion_metadata(models, settings, background_rho, core, volumes):
             sensitivity,
             threshold=settings.doi_threshold,
             weights=volumes,
-            mask=core,
+            mask=ip_core if quantity == "ip" else core,
         )
         for quantity, (values, basis), sensitivity in (
             ("dc", judged["dc"], models.dc_sensitivity_doi),

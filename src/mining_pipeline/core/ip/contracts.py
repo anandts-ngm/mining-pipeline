@@ -331,8 +331,19 @@ class Settings3D(InversionSettings):
     #: contoured - the same cutoff the magnetic bodies use.
     body_min_sensitivity_percentile: float = 25.0
     slice_depths_m: tuple[float, ...] = (25.0, 50.0, 100.0, 150.0, 200.0, 250.0)
+    #: Lines whose readings join the resistivity (DC) fit but not the chargeability (IP) fit,
+    #: such as a line whose receiver measures chargeability over another decay window than the
+    #: others': resistivity is one physical quantity whatever the receiver, chargeability over
+    #: two windows is two.
+    resistivity_only_lines: tuple[str, ...] = ()
 
     def __post_init__(self):
+        # A bare line id would otherwise be read as a sequence of one-letter lines.
+        if isinstance(self.resistivity_only_lines, str):
+            raise ValueError("resistivity_only_lines lists line ids")
+        object.__setattr__(
+            self, "resistivity_only_lines", tuple(str(line) for line in self.resistivity_only_lines)
+        )
         super().__post_init__()
         if self.sensitivity_mode not in ("auto", "dense", "bounded"):
             raise ValueError("sensitivity_mode must be auto, dense or bounded")

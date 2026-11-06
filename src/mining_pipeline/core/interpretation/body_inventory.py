@@ -441,7 +441,12 @@ def ip_volume_model(path: Path, metadata: Mapping) -> VolumeModel | None:
         dois["sensitivity"] = judged_field
     judged = "reference_pair" if "reference_pair" in dois else next(iter(dois), None)
     threshold = recorded_doi_threshold(metadata)
-    lines = [str(line.get("line_id")) for line in metadata.get("lines", []) if line.get("line_id")]
+    # The chargeability comes from the lines whose chargeability was inverted.
+    lines = [
+        str(line.get("line_id"))
+        for line in metadata.get("lines", [])
+        if line.get("line_id") and line.get("chargeability_inverted") is not False
+    ]
     return VolumeModel(
         scope="IP_3D",
         tag="IP3D",
