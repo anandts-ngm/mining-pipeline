@@ -377,7 +377,11 @@ def _notes(
         f"{color_ramps.STYLE_VERSION}: susceptibility and magnetisation amplitude inferno, "
         "chargeability plasma, resistivity viridis, concentration on the geochemistry palette.",
         "A section hangs below its line from the view's terrain, faded below its run's depth of "
-        "investigation. Shells are the bodies each run wrote.",
+        "investigation. Shells are the bodies each run wrote. A joint 3-D IP model draws its "
+        "chargeability shells and, apart from them, its conductors: conductivity (1000 divided by "
+        "the resistivity, in mS/m) at or above its 90th and 97th percentiles over the ground "
+        "every line speaks for, a line inverted for resistivity only included, solid where the "
+        "resistivity's depth of investigation reaches.",
     ]
     if historical:
         notes.append(

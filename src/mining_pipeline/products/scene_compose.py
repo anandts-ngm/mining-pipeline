@@ -331,11 +331,15 @@ def _doi_solid(body: dict, elevation_shift: float) -> dict:
 #: Magnetisation amplitude shares the magnetic palette with susceptibility, so it takes the
 #: brighter end and the two stay apart at the same level. Chargeability keeps to the yellow end
 #: of its palette: its middle is the magenta the susceptibility shells take, and an IP shell
-#: beside a magnetic one must not read as the same model.
+#: beside a magnetic one must not read as the same model. A joint IP model's conductors are drawn
+#: on the resistivity palette (viridis), where low resistivity is dark: the more conductive core
+#: is the darker violet, its halo the blue above it, both well away from the yellow chargeability
+#: shells beside them.
 SHELL_POSITIONS: dict[str, tuple[tuple[float, float], tuple[float, ...]]] = {
     "susceptibility": ((0.42, 0.62), (0.34, 0.5, 0.66)),
     "mvi_amplitude": ((0.76, 0.92), (0.72, 0.84, 0.96)),
     "chargeability": ((0.8, 0.94), (0.88, 0.76, 0.98)),
+    "conductivity": ((0.3, 0.12), (0.24, 0.16, 0.08)),
 }
 
 
@@ -349,7 +353,7 @@ def shell_colour(
 ) -> tuple[float, float, float]:
     """A shell's colour on its quantity's palette (``color_ramps``), so a body is drawn in the
     colour its model takes on the package sheets: susceptibility and magnetisation amplitude
-    inferno, chargeability plasma. The core of a percentile pair sits higher on the palette than
+    inferno, chargeability plasma, conductivity the resistivity's viridis. The core of a percentile pair sits higher on the palette than
     its halo; absolute cutoffs climb it by ``rank``. A quantity without a palette position takes
     the categorical palette by ``index``."""
 

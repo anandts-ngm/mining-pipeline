@@ -572,7 +572,7 @@ const hud=document.getElementById('hud');const panel=document.getElementById('pa
 // Shells grouped by the inversion they came from; the heading names its area and survey.
 const blockInfo={};(S.blocks||[]).forEach(b=>{blockInfo[b.scope]=b;});
 const byScope={};S.bodies.forEach((bd,i)=>{const k=bd.scope||'';(byScope[k]=byScope[k]||[]).push(i);});
-const QUANTITY_NAMES={susceptibility:'Magnetic susceptibility',mvi_amplitude:'Magnetisation amplitude (MVI)',chargeability:'Chargeability',resistivity:'Resistivity'};
+const QUANTITY_NAMES={susceptibility:'Magnetic susceptibility',mvi_amplitude:'Magnetisation amplitude (MVI)',chargeability:'Chargeability',resistivity:'Resistivity',conductivity:'Conductivity'};
 function levelText(bd){const v=Number(bd.level);if(!isFinite(v))return '';const unit=bd.unit||'';return (unit==='SI'?String(Number(v.toPrecision(2))):v.toLocaleString('en',{maximumFractionDigits:1}))+(unit?' '+unit:'');}
 function shellName(bd){const key=String(bd.quantity||'').toLowerCase(),q=QUANTITY_NAMES[key];if(!q||bd.level==null)return bd.name;
  const tag=bd.level_kind==='absolute'?say(key==='chargeability'?'chargeable threshold':'fixed cutoff'):(bd.percentile!=null?`P${Math.round(bd.percentile)}`:'');

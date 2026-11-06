@@ -276,6 +276,8 @@ def test_the_chargeability_doi_is_read_where_its_own_lines_are():
 def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
     """One manifest format and one colour convention: the scene loads these like magnetic bodies."""
 
+    import pyvista as pv
+
     from mining_pipeline.core.magnetics import bodies
 
     result, out, _origin, _block, _cc = inverted
@@ -286,7 +288,8 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
     assert metadata["line_separations_m"][0]["lines"] == ["T1", "T2"]
     assert metadata["line_separations_m"][0]["nearest_m"] == pytest.approx(60.0, abs=0.5)
 
-    loaded = bodies.load_bodies(out / "inversion")
+    every = bodies.load_bodies(out / "inversion")
+    loaded = [b for b in every if b["scope"] == ip_inversion_3d.IP3D_SCOPE]
     assert loaded, "no chargeability body surface was written"
     # The bodies were contoured within the lines' ground, half their 60 m spacing beside them,
     # and carry that outline, so a view contouring the model again keeps to it.
@@ -304,6 +307,42 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
     # the first real run shipped "20.4 SI shell" because the writer built it without the unit.
     stamped = [b["level_tag"] for b in loaded if b.get("level_kind") == "absolute"]
     assert stamped and all(tag.endswith("mV/V shell") for tag in stamped), stamped
+
+    # The conductors are a body set of their own: conductivity in mS/m at its 90th and 97th
+    # percentiles (resistivity at its 10th and 3rd), with no absolute cutoff, contoured from the
+    # model's conductivity_ms_m field and judged against the DC DOI and the DC fit alone.
+    conductors = [b for b in every if b["scope"] == ip_inversion_3d.IP3D_CONDUCTOR_SCOPE]
+    assert {b["scope"] for b in every} == {
+        ip_inversion_3d.IP3D_SCOPE,
+        ip_inversion_3d.IP3D_CONDUCTOR_SCOPE,
+    }
+    assert conductors, "no conductor shell was written"
+    assert {b["quantity"] for b in conductors} == {"conductivity"}
+    assert all(b["unit"] == "mS/m" for b in conductors)
+    assert {b["percentile"] for b in conductors} <= {90.0, 97.0}
+    assert all(b.get("level_kind", "percentile") == "percentile" for b in conductors)
+    assert all("mS/m" in bodies.body_label(b) for b in conductors)
+    assert {b["footprint_wkt"] for b in conductors} == {metadata["footprint_wkt"]}
+    assert {b["quantity_field"] for b in conductors} == {"conductivity_ms_m"}
+    assert {b["authoritative_vtu"]["path"] for b in conductors} == {str(result.model.resolve())}
+    recorded = metadata["conductor_bodies"]
+    assert recorded["scope"] == ip_inversion_3d.IP3D_CONDUCTOR_SCOPE
+    assert (recorded["quantity"], recorded["field"], recorded["unit"]) == (
+        "conductivity",
+        "conductivity_ms_m",
+        "mS/m",
+    )
+    assert {b["doi_basis"] for b in conductors} == {recorded["doi_basis"]}
+    assert recorded["doi_basis"] == metadata["depth_of_investigation"]["basis"]["dc"]
+    assert all(
+        b["fit_status"].startswith("DC ") and "IP" not in b["fit_status"] for b in conductors
+    )
+    model = pv.read(result.model)
+    assert np.allclose(
+        np.asarray(model.cell_data["conductivity_ms_m"]),
+        1000.0 * np.asarray(model.cell_data["conductivity_s_m"]),
+        equal_nan=True,
+    )
 
     assert result.geopackage.is_file()
     assert result.data.is_file()
@@ -356,6 +395,29 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
         assert source is not None
         path = (out / source.split("|")[0]).resolve()
         assert path.is_file()
+
+
+def test_the_conductor_shells_keep_a_qgis_layer_in_the_essentials_profile(inverted):
+    """The conductors come in a body package of their own, so the essentials profile, which
+    keeps one 90th-percentile shell per package, keeps theirs rather than none."""
+
+    from mining_pipeline.products import magnetics as magnetic_products
+    from mining_pipeline.products import qgis_project
+
+    _result, out, _origin, _block, _cc = inverted
+    package = (
+        out
+        / "inversion"
+        / ip_inversion_3d.IP3D_SCOPE
+        / f"{ip_inversion_3d.IP3D_CONDUCTOR_SCOPE}_Inversion_Bodies_v01.gpkg"
+    )
+    layer = qgis_project.QgzLayer(
+        "IP bodies", f"{package}|layername=inversion_bodies", "MultiPolygon"
+    )
+    essentials = magnetic_products._body_qgis_layers(layer, package, output_profile="essentials")
+    assert [item.name for item in essentials] == ["IP_3D_Conductors: conductivity p90 body (3D)"]
+    technical = magnetic_products._body_qgis_layers(layer, package, output_profile="technical")
+    assert {item.name.split(" ")[1] for item in technical} == {"conductivity"}
 
 
 def test_the_target_table_reads_the_3d_chargeability_scope_with_the_electrical_caveat(inverted):
@@ -462,9 +524,16 @@ def test_each_quantity_keeps_to_the_ground_of_its_own_lines(resistivity_only):
     assert charge_ground.bounds[3] == pytest.approx(rho_ground.bounds[3])
     assert "chargeability is inverted (T1, T2)" in metadata["footprint_basis"]
     assert "the inverted electrodes" in metadata["resistivity_footprint_basis"]
-    assert {b["footprint_wkt"] for b in bodies.load_bodies(out / "inversion")} == {
+    loaded = bodies.load_bodies(out / "inversion")
+    assert {b["footprint_wkt"] for b in loaded if b["scope"] == ip_inversion_3d.IP3D_SCOPE} == {
         metadata["footprint_wkt"]
     }
+    # The conductors are the resistivity's own bodies, so they keep to the resistivity's ground,
+    # T3's included.
+    conductors = [b for b in loaded if b["scope"] == ip_inversion_3d.IP3D_CONDUCTOR_SCOPE]
+    assert conductors
+    assert {b["footprint_wkt"] for b in conductors} == {metadata["resistivity_footprint_wkt"]}
+    assert metadata["conductor_bodies"]["footprint_wkt"] == metadata["resistivity_footprint_wkt"]
 
     # On T3, 30 m down: resistivity, and no chargeability.
     on_t3 = [(oe + 87.5, on - 60.0)]

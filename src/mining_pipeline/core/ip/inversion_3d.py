@@ -23,18 +23,24 @@ from .geometry import (
     next_power_of_two,
 )
 from .inversion import solve_models
-from .model_support import electrical_model_support
+from .model_support import electrical_model_support, resistivity_model_support
 from .quality import assess_readings, qc_summary
 from .readers import read_line
 from .results import attach_fit, inversion_metadata
 from .storage import MANIFEST, publish_collection
 from .survey import ambiguous_station_positions, station_geometry
 
-__all__ = ["IP3D_SCOPE", "Ip3DResult", "Settings3D", "invert_lines_3d"]
+__all__ = ["IP3D_CONDUCTOR_SCOPE", "IP3D_SCOPE", "Ip3DResult", "Settings3D", "invert_lines_3d"]
 
 log = logging.getLogger(__name__)
 
 IP3D_SCOPE = "IP_3D"
+#: The body set of the joint model's conductors, written beside its chargeability bodies in the
+#: same folder: shells of conductivity (``conductivity_ms_m``, mS/m) at its upper percentiles,
+#: which are resistivity at its lower ones. They have their own scope because they keep to the
+#: resistivity's footprint and are judged against the DC depth of investigation and the DC fit,
+#: where the chargeability bodies keep to the chargeability's.
+IP3D_CONDUCTOR_SCOPE = "IP_3D_Conductors"
 IP3D_SUFFIX = "_Phase11_IP_Inversion_3D"
 LINE_LAYER = "ip3d_line"
 CELL_LAYER = "ip3d_model_cell"
@@ -549,7 +555,7 @@ def _invert_lines_3d(
     sigma, eta = np.exp(fitted.dc.model), fitted.ip.model
     eta_sparse = fitted.sparse_ip.model if fitted.sparse_ip is not None else None
     sensitivity_dc, sensitivity_ip = fitted.dc.sensitivity, fitted.ip.sensitivity
-    dc_doi, _dc_basis = fitted.judged_doi("dc")
+    dc_doi, dc_basis = fitted.judged_doi("dc")
     doi, ip_basis = fitted.judged_doi("ip")
     attach_fit(frame, fitted, draped.ip_indices, draped.geometric_factors)
     dc_rms = fitted.dc.metadata["normalised_rms"]
@@ -567,6 +573,8 @@ def _invert_lines_3d(
         "chargeability_mv_v": full(eta * 1000.0),
         "resistivity_ohm_m": full(1.0 / sigma),
         "conductivity_s_m": full(sigma),
+        # The conductor shells are contoured from this field, so their levels read in mS/m.
+        "conductivity_ms_m": full(sigma * 1000.0),
         "sensitivity": full(sensitivity_ip),
         "sensitivity_dc": full(sensitivity_dc),
         "doi_index": full(doi),
@@ -645,6 +653,24 @@ def _invert_lines_3d(
             )
         },
     )
+    conductor_outputs, conductor_record = _write_conductor_bodies(
+        scope_dir,
+        settings,
+        centres=centres[active],
+        widths=widths,
+        conductivity_ms_m=sigma * 1000.0,
+        cell=cell,
+        depth=depth,
+        epsg=target_epsg,
+        terrain_of=terrain_of,
+        footprint=(hull, footprint_basis),
+        sensitivity=sensitivity_dc,
+        doi=(dc_doi, dc_basis),
+        support=resistivity_model_support(
+            {**support_metadata, "scope": IP3D_SCOPE, "lines": line_facts}
+        ),
+    )
+    body_outputs += conductor_outputs
 
     # ------------------------------------------------------------------ depth slices
     # The slices are read off the model as inverted and kept to each quantity's footprint.
@@ -706,6 +732,7 @@ def _invert_lines_3d(
         "body_doi_support": "reported_per_body" if np.isfinite(doi).any() else "unknown",
         "chargeable_threshold_mv_v": threshold,
         "body_levels_percentile": list(settings.body_levels),
+        "conductor_bodies": conductor_record,
         # The sensitivity cutoff and footprint the bodies were contoured within: the
         # chargeability's, which the target table masks the model core with. Resistivity-only
         # lines widen the ground the resistivity speaks for, recorded beside it.
@@ -748,6 +775,70 @@ def _invert_lines_3d(
         notes=tuple(notes),
         qc=qc_path,
     )
+
+
+def _write_conductor_bodies(
+    scope_dir: Path,
+    settings: Settings3D,
+    *,
+    centres: np.ndarray,
+    widths: np.ndarray,
+    conductivity_ms_m: np.ndarray,
+    cell: float,
+    depth: float,
+    epsg: int,
+    terrain_of,
+    footprint,
+    sensitivity: np.ndarray,
+    doi: tuple[np.ndarray, str | None],
+    support,
+) -> tuple[tuple[Path, ...], dict]:
+    """The joint model's conductors as a body set of their own, and the record the run keeps.
+
+    A conductor is the resistivity's own anomaly: conductivity at or above its 90th and 97th
+    percentiles (``settings.body_levels``), which is the resistivity at or below its 10th and 3rd.
+    It keeps to the ground every line speaks for, a line inverted for resistivity only included
+    (``footprint``, the resistivity's outline and its basis), is cut by the DC sensitivity and
+    judged against the DC depth of investigation (``doi``, the index and the basis it is judged
+    by), and ``support`` is the decision state of the resistivity alone.
+    """
+
+    from mining_pipeline.core.magnetics import bodies as iso_bodies
+
+    outline, basis = footprint
+    doi_index, doi_basis = doi
+    outputs = iso_bodies.write_scope_bodies(
+        centres=centres,
+        widths=widths,
+        quantities={"conductivity": conductivity_ms_m},
+        output_dir=scope_dir,
+        scope=IP3D_CONDUCTOR_SCOPE,
+        cell=cell,
+        epsg=epsg,
+        terrain_of=terrain_of,
+        levels=settings.body_levels,
+        max_depth_m=depth,
+        footprint_geometry=outline,
+        footprint_basis=basis,
+        sensitivity={"conductivity": sensitivity},
+        min_sensitivity_percentile=settings.body_min_sensitivity_percentile,
+        doi_index=doi_index if np.isfinite(doi_index).any() else None,
+        doi_threshold=settings.doi_threshold,
+        doi_basis={"conductivity": doi_basis},
+        level_unit="mS/m",
+        model_support={"conductivity": support},
+    )
+    record = {
+        "scope": IP3D_CONDUCTOR_SCOPE,
+        "quantity": "conductivity",
+        "field": "conductivity_ms_m",
+        "unit": "mS/m",
+        "levels_percentile": list(settings.body_levels),
+        "footprint_wkt": outline.wkt,
+        "footprint_basis": basis,
+        "doi_basis": doi_basis,
+    }
+    return outputs, record
 
 
 def _write_geopackage(package: Path, line_facts, frame, stations, mesh, *, cells, core, epsg):

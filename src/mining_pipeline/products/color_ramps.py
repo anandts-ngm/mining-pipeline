@@ -213,6 +213,7 @@ _QUANTITIES_BY_PALETTE: dict[str, tuple[str, ...]] = {
         "rho_a_ohm_m",
         "rho_a_predicted_ohm_m",
         "conductivity_s_m",
+        "conductivity_ms_m",
         "normalized_chargeability",
         "normalized_chargeability_ms_m",
         "metal_factor",
