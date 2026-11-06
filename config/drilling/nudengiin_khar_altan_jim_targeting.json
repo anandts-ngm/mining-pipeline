@@ -273,10 +273,10 @@
   "targets": {
     "realisations": 512,
     "belief_threshold": 0.5,
-    "persistence_threshold": 0.5,
+    "persistence_threshold": 0.3,
     "persistence_sensitivity": [
-      0.3,
-      0.7
+      0.2,
+      0.5
     ],
     "minimum_cells": 8,
     "sources": {
@@ -333,7 +333,7 @@
         "basis": "Soil Bi, Te, W, Cu and Zn on the licence's densest soil grid, the most direct evidence held at Altan Jim; a declared 0.4. Whether a surface anomaly reflects mineralisation at depth is uncertain, so it is carried down its column with no, short and long decay as competing assumptions."
       }
     },
-    "sources_basis": "No hole has been drilled at Nudengiin Khar, so no reliability can be fitted: every reliability is a declared judgement of relative trust, raised and lowered in the sensitivity variants. Each lies below the 0.5 belief cutoff, in the base run and in every variant, so no source can make a target on its own (Target_Summary.json's attainable_belief records it): a target needs independent evidence to coincide."
+    "sources_basis": "No hole has been drilled at Nudengiin Khar, so no reliability can be fitted: every reliability is a declared judgement of relative trust, raised and lowered in the sensitivity variants. Each lies below the 0.5 belief cutoff, in the base run and in every variant, so no source can make a target on its own (Target_Summary.json's attainable_belief records it): a target needs independent evidence to coincide. A region needs that coincidence in at least 30 % of the plausible realisations (persistence_threshold 0.3), the owner's choice of 6 November 2026 for the scout stage: at 50 % no sub-area held a region, and the belief cutoff, which keeps any one source from making a target, is unchanged."
   },
   "designs": {
     "search": {
