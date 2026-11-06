@@ -171,9 +171,12 @@ def test_gitlab_jobs_run_on_the_workstation_on_the_one_declared_python() -> None
     jobs = {
         name: job for name, job in pipeline.items() if isinstance(job, dict) and "script" in job
     }
-    assert set(jobs) == {"test", "pydantic-floor"}
+    assert set(jobs) == {"check", "test", "pydantic-floor"}
     assert pipeline[".workstation"]["tags"] == ["windows", "mining-engine"]
-    assert all(job["extends"] == ".workstation" for job in jobs.values())
+    assert all(
+        ".workstation" in ([job["extends"]] if isinstance(job["extends"], str) else job["extends"])
+        for job in jobs.values()
+    )
     project = tomllib.loads((REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf8"))
     supported = re.fullmatch(r">=3\.(\d+),<3\.\d+", project["project"]["requires-python"])
     assert supported is not None
@@ -211,6 +214,33 @@ def test_gitlab_pipeline_preserves_capabilities_and_exact_wheel_validation() -> 
     for name in ("test", "pydantic-floor"):
         script = "\n".join(jobs[name]["script"])
         assert "MINING_PIPELINE_TEST_WHEEL" in script and "tests/test_wheel_prompts.py" in script
+
+
+def test_gitlab_quick_checks_run_on_every_pipeline_and_the_full_suite_on_schedule_or_by_hand() -> (
+    None
+):
+    # A push to main occupies the workstation only for the quick checks; the suite, the wheel
+    # and the dependency floor run nightly and when a pipeline is started by hand.
+    pipeline = _gitlab_pipeline()
+    check = pipeline["check"]
+    assert "rules" not in check and check["extends"] == ".workstation"
+    script = "\n".join(check["script"])
+    for required in (
+        "uv lock --check",
+        "pip-audit --no-deps --disable-pip",
+        "uv run --no-sync ruff check .",
+        "uv run --no-sync ruff format --check .",
+        "uv run --no-sync ty check",
+        "git diff --check",
+    ):
+        assert required in script, required
+    assert "pytest" not in script
+    assert [rule["if"] for rule in pipeline[".full"]["rules"]] == [
+        '$CI_PIPELINE_SOURCE == "schedule"',
+        '$CI_PIPELINE_SOURCE == "web"',
+    ]
+    for name in ("test", "pydantic-floor"):
+        assert pipeline[name]["extends"] == [".workstation", ".full"]
 
 
 def test_gitlab_pipeline_creates_the_parent_of_the_pytest_base_directory() -> None:
