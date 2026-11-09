@@ -1,0 +1,408 @@
+"""``interpretation.deposit-hypotheses``: every deposit model a licence finds plausible, weighed
+against all the evidence its finished runs hold, per detail area and per 3-D body.
+
+The workflow only orchestrates. The licence's hypotheses are compiled against the general
+catalogue by ``core.interpretation.deposit_models``; the runs are put in a common form by
+``deposit_sources`` (the magnetic and joint 3-D IP models through the body inventory's lattice,
+the 2.5-D lines, the judged surface samples, the mineral-systems rasters, the classed maps); the
+evidence and the posterior come from ``deposit_evidence`` and ``deposit_hypotheses``; and the
+outputs are written by ``products.deposit_hypotheses``. Nothing is re-inverted.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.interpretation.deposit_sources import RockUnits
+from mining_pipeline.products import geology_map, sheet_package
+
+__all__ = ["DepositHypothesesSpec", "execute", "source_paths"]
+
+
+class MagneticChoice(BaseModel):
+    """Which of each magnetic scope's models the evidence and the bodies come from."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    models: tuple[Literal["SCALAR", "MVI"], ...] = Field(default=("SCALAR",), min_length=1)
+    basis: str = Field(min_length=1)
+
+
+class PopulationChoice(BaseModel):
+    """The surface populations read (``assay/<id>`` or ``pxrf/<id>``) and their roles.
+
+    ``soils`` are the primary evidence, each result against its population's fence; every
+    population not named a rock chip is a soil where they are omitted. ``rock_chips`` are read
+    only at their own population's higher percentiles, as a family of lower weight. A population
+    in neither list is not read.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    soils: tuple[str, ...] | None = None
+    rock_chips: tuple[str, ...] = ()
+    basis: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _one_role(self):
+        shared = sorted(set(self.soils or ()) & set(self.rock_chips))
+        if shared:
+            raise ValueError(f"a population is a soil or a rock chip, not both: {shared}")
+        return self
+
+
+class DepositHypothesesSpec(BaseModel):
+    """The native specification: the licence's hypotheses, its detail areas, its maps and the
+    table classing their units, and which magnetic models and surface populations are read.
+    ``archive_root`` and ``provenance`` say where the files behind the outputs lie, as for a
+    package (``sheet_package.PresentationSpec``)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    project: str = Field(min_length=1)
+    epsg: int
+    hypotheses: str = Field(min_length=1)
+    detail_areas: tuple[sheet_package.AreaOutline, ...] = Field(min_length=1)
+    geology: tuple[geology_map.GeologyMap, ...] = ()
+    rock_units: RockUnits | None = None
+    magnetics: MagneticChoice | None = None
+    geochemistry: PopulationChoice | None = None
+    archive_root: str | None = None
+    provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
+
+    @model_validator(mode="after")
+    def _maps_are_classed(self):
+        if self.geology and self.rock_units is None:
+            raise ValueError("declared geological maps need the rock_units table to class them")
+        geology_map.check_areas(self.geology, [area.name for area in self.detail_areas])
+        return self
+
+
+def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
+    """Every file the specification names: the licence's hypotheses and the catalogue and
+    mineral-systems library behind them, the detail areas, the maps and the governance records."""
+
+    from mining_pipeline.engine.workflows import package_layers
+
+    found = package_layers.source_paths(spec, base)
+    found += [beside(item["path"], base) for item in spec.get("detail_areas", [])]
+    hypotheses = beside(spec["hypotheses"], base)
+    found.append(hypotheses)
+    if hypotheses.is_file():
+        catalogue = beside(
+            json.loads(hypotheses.read_text("utf-8"))["catalogue"], hypotheses.parent
+        )
+        found.append(catalogue)
+        if catalogue.is_file():
+            library = json.loads(catalogue.read_text("utf-8"))["mineral_systems"]
+            found.append(beside(library, catalogue.parent))
+    return [path for path in dict.fromkeys(found) if path.exists()]
+
+
+def _run_id(folder: Path) -> str:
+    from mining_pipeline.core.datasets.package_lineage import run_root
+
+    root = run_root(Path(folder))
+    if root is not None:
+        return root.name
+    parts = Path(folder).parts
+    return parts[parts.index("runs") + 1] if "runs" in parts[:-1] else Path(folder).name
+
+
+def _magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
+    from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation.deposit_sources import lattice_cells
+    from mining_pipeline.core.interpretation.target_table import discover_blocks
+
+    cells, bodies, facts = [], [], []
+    names = {"scalar": "Scalar_Susceptibility_Model", "mvi": "MVI_Sparse_Spherical_Model"}
+    for run in runs:
+        run = Path(run)
+        run_id = _run_id(run)
+        blocks = discover_blocks(run)
+        if not blocks:
+            notes.append(f"{run_id} holds no inverted magnetic scope; it gave no evidence")
+        for block in blocks:
+            scope = f"block_{block}"
+            folder = run / "inversion" / scope
+            metadata = json.loads(
+                (folder / f"{scope}_Inversion_Metadata_v01.json").read_text("utf-8")
+            )
+            paths = {
+                kind: folder / f"{scope}_{stem}_v01.vtu"
+                for kind, stem in names.items()
+                if (folder / f"{scope}_{stem}_v01.vtu").is_file()
+            }
+            for model in inventory.magnetic_models(scope, paths, metadata):
+                if model.tag not in tags:
+                    continue
+                result = inventory.volume_inventory(model)
+                label = f"{run_id}:{model.key}"
+                cells.append(lattice_cells(model, result, label)[1])
+                bodies += [(label, run_id, body) for body in result.bodies]
+                facts.append(
+                    {
+                        "run": run_id,
+                        "model": model.key,
+                        "path": str(model.path),
+                        "bodies": len(result.bodies),
+                        **model.support.fields(),
+                    }
+                )
+    return cells, bodies, facts
+
+
+def _ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes: list[str]):
+    from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation.deposit_sources import (
+        ip_volume_cells,
+        section_cells,
+        shell_levels,
+    )
+    from mining_pipeline.core.ip.package import read_runs
+
+    cells, bodies, facts = [], [], []
+    for run in volume_runs:
+        run = Path(run)
+        run_id = _run_id(run)
+        scope = run / "inversion" / "IP_3D"
+        metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
+        model = inventory.ip_volume_model(scope / "IP_3D_Chargeability_Model_v01.vtu", metadata)
+        if model is None:
+            notes.append(f"{run_id}'s joint 3-D model holds no chargeability; it gave no evidence")
+            continue
+        result = inventory.volume_inventory(model)
+        label = f"{run_id}:{model.key}"
+        shells = shell_levels(scope)
+        cells.append(ip_volume_cells(model, result, metadata, shells, label))
+        bodies += [(label, run_id, body) for body in result.bodies]
+        facts.append(
+            {
+                "run": run_id,
+                "model": "IP_3D",
+                "shells": shells,
+                "bodies": len(result.bodies),
+                **model.support.fields(),
+            }
+        )
+        if "resistor_ohm_m" not in shells:
+            notes.append(f"{run_id} drew no resistor shell: ground outside its conductors is "
+                         "scored as resistive or neutral")  # fmt: skip
+    lines = read_runs([Path(run) for run in line_runs], epsg) if line_runs else []
+    for line in lines:
+        cells.append(section_cells(line, f"{line.run_id}:{line.line_id}"))
+        facts.append({"run": line.run_id, "line": line.line_id, "threshold": line.chargeable_mv_v})
+    return cells, bodies, facts
+
+
+def _samples(assay_runs, pxrf_runs, choice: PopulationChoice | None, cuts, notes: list[str]):
+    """The soils judged against their fences and the rock chips against their own percentiles,
+    with what was read of each population."""
+
+    from mining_pipeline.core.interpretation.deposit_sources import judged_rocks, judged_samples
+    from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
+
+    populations = [p for run in assay_runs for p in read_assay_run(Path(run))]
+    populations += [p for run in pxrf_runs for p in read_pxrf_run(Path(run))]
+    rock_keys = set(choice.rock_chips) if choice is not None else set()
+    soil_keys = (
+        set(choice.soils)
+        if choice is not None and choice.soils is not None
+        else {p.key for p in populations} - rock_keys
+    )
+    unknown = sorted((soil_keys | rock_keys) - {p.key for p in populations})
+    if unknown:
+        raise ValueError(f"the geochemistry runs hold no populations {unknown}")
+    soils = [p for p in populations if p.key in soil_keys]
+    rocks = [p for p in populations if p.key in rock_keys]
+    left = sorted(p.key for p in populations if p.key not in soil_keys | rock_keys)
+    if left:
+        notes.append(f"populations not read, neither soil nor rock chip: {', '.join(left)}")
+    samples = judged_samples([(p.key, p.values, p.fences) for p in soils], cuts) if soils else None
+    if samples is not None:
+        rules = (
+            samples.groupby(["population", "element"])[["fence_ppm", "fence_rule"]]
+            .first()
+            .reset_index()
+        )
+        unjudged = rules[rules["fence_rule"] == "none"]
+        if len(unjudged):
+            notes.append(
+                "soil results not judged, no fence and no usable percentile: "
+                + ", ".join(f"{row.population} {row.element}" for row in unjudged.itertuples())
+            )
+    judged = judged_rocks([(p.key, p.values, p.fences) for p in rocks], cuts) if rocks else None
+    if judged is not None:
+        levels = judged.groupby(["population", "element"])["strong_ppm"].first().reset_index()
+        unjudged = levels[levels["strong_ppm"].isna()]
+        if len(unjudged):
+            notes.append(
+                f"rock-chip results not judged, fewer than {cuts['rock_minimum_results']:g} "
+                "results: "
+                + ", ".join(f"{row.population} {row.element}" for row in unjudged.itertuples())
+            )
+    read = [
+        {
+            "population": p.key,
+            "role": "soil" if p.key in soil_keys else "rock chip",
+            "run": p.run_id,
+            "name": p.name,
+            "method": p.method,
+        }
+        for p in (*soils, *rocks)
+    ]
+    return samples, judged, read
+
+
+def _area_of(footprint, areas: Sequence[tuple[str, Any]]) -> str | None:
+    shared = [(footprint.intersection(geometry).area, name) for name, geometry in areas]
+    best = max(shared, default=(0.0, None))
+    return best[1] if best[0] > 0 else None
+
+
+def execute(
+    spec_path: Path,
+    output: Path,
+    *,
+    assay_runs: Sequence[Path] = (),
+    pxrf_runs: Sequence[Path] = (),
+    mineral_systems_run: Path | None = None,
+    magnetic_runs: Sequence[Path] = (),
+    ip_volume_runs: Sequence[Path] = (),
+    ip_runs: Sequence[Path] = (),
+) -> dict[str, Any]:
+    """Score every detail area and every 3-D body the runs hold and write the outputs."""
+
+    from shapely import force_2d
+
+    from mining_pipeline.core.interpretation import deposit_evidence as evidence
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.core.interpretation.deposit_sources import (
+        body_target,
+        rock_units,
+        system_rasters,
+    )
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
+    from mining_pipeline.engine.workflows.package_layers import package_lineage
+    from mining_pipeline.products import deposit_hypotheses as product
+    from mining_pipeline.strict_json import load_json
+
+    if not any(
+        (assay_runs, pxrf_runs, mineral_systems_run, magnetic_runs, ip_volume_runs, ip_runs)
+    ):
+        raise ValueError("interpretation.deposit-hypotheses needs at least one finished run")
+    spec_path = Path(spec_path).resolve()
+    base = spec_path.parent
+    spec = DepositHypothesesSpec.model_validate(load_json(spec_path))
+    compiled = load_licence(beside(spec.hypotheses, base))
+    notes: list[str] = []
+    # Outlines drawn in Google Earth carry heights; the evidence is measured in plan.
+    areas = [
+        (
+            item.name,
+            force_2d(
+                read_layer_in(
+                    beside(item.path, base), item.layer, spec.epsg, feature=item.feature
+                ).geometry.union_all()
+            ),
+        )
+        for item in spec.detail_areas
+    ]
+    tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
+    magnetic, magnetic_bodies, magnetic_facts = _magnetics(magnetic_runs, tags, notes)
+    ip, ip_bodies, ip_facts = _ip(ip_volume_runs, ip_runs, spec.epsg, notes)
+    samples, rocks, populations = _samples(
+        assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
+    )
+    systems = (
+        system_rasters(Path(mineral_systems_run), spec.epsg, list(compiled.systems))
+        if mineral_systems_run is not None
+        else {}
+    )
+    layers = geology_map.read_all(spec.geology, base, spec.epsg)
+    geology = (
+        rock_units([(item.title, item.area, item.units) for item in layers], spec.rock_units)
+        if layers and spec.rock_units is not None
+        else None
+    )
+    inputs = evidence.EvidenceInputs(
+        magnetic=magnetic,
+        ip=ip,
+        samples=samples,
+        rocks=rocks,
+        systems=systems,
+        geology=geology,
+        missing={
+            "magnetic": "no magnetic run was supplied",
+            "ip": "no IP run was supplied",
+            "resistivity": "no joint 3-D IP run was supplied",
+            "geochemistry": "no soil population was read",
+            "rock_geochemistry": "no rock-chip population was read",
+            "mineral_system": "no mineral-systems run was supplied",
+            "geology": "no geological map was declared",
+        },
+    )
+    targets = [
+        evidence.Target(f"area:{name}", evidence.AREA, name, name, geometry, 0.0, math.inf)
+        for name, geometry in areas
+    ]
+    for label, run_id, body in (*magnetic_bodies, *ip_bodies):
+        target = body_target(body, f"body:{label}/{body.body_id}", None)
+        targets.append(
+            replace(
+                target,
+                name=f"{run_id} {body.body_id}",
+                area=_area_of(target.footprint, areas),
+            )
+        )
+    results = []
+    for target in targets:
+        observations = evidence.assemble(target, inputs, compiled)
+        results.append((target, observations, evidence.score(compiled, observations)))
+    runs = [
+        Path(run)
+        for run in (
+            *assay_runs,
+            *pxrf_runs,
+            *([mineral_systems_run] if mineral_systems_run else []),
+            *magnetic_runs,
+            *ip_volume_runs,
+            *ip_runs,
+        )
+    ]
+    own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
+    facts = product.write_results(
+        Path(output),
+        project=spec.project,
+        epsg=spec.epsg,
+        compiled=compiled,
+        results=results,
+        provenance=package_lineage(spec, base, runs, own),
+        record={
+            "specification": str(spec_path),
+            "magnetic_models": magnetic_facts,
+            "ip_models": ip_facts,
+            "populations": populations,
+            "mineral_systems_run": str(mineral_systems_run) if mineral_systems_run else None,
+            "geology": [item.title for item in layers],
+            "rock_units": spec.rock_units.model_dump() if spec.rock_units else None,
+            "magnetics": spec.magnetics.model_dump() if spec.magnetics else None,
+            "geochemistry": spec.geochemistry.model_dump() if spec.geochemistry else None,
+            "notes": notes,
+        },
+    )
+    return {
+        "areas": facts["areas"],
+        "bodies": len([t for t in targets if t.kind == evidence.BODY]),
+        "outputs": facts["outputs"],
+        "notes": notes,
+        "qualification": product.QUALIFICATION,
+    }

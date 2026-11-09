@@ -1,0 +1,490 @@
+"""The inputs of the deposit-hypotheses evidence, put in the common form ``deposit_evidence`` reads.
+
+Each finished run is read as it lies, and nothing is recalculated beyond what puts it in that
+form:
+
+* a 3-D magnetic or chargeability model is painted on the body inventory's 25 m lattice
+  (:func:`~mining_pipeline.core.interpretation.body_inventory.volume_inventory`), so every cell
+  counts the same ground whatever the octree cell it came from, and keeps the inventory's mask of
+  interpretable ground; its bodies become targets of their own;
+* a joint 3-D IP model adds its resistivity, the cells its resistivity DOI admits and the levels
+  of the conductor (and, where its run drew them, resistor) shells written beside it;
+* a 2.5-D line keeps its own cells inside its own DOI, judged by its own chargeable threshold;
+* surface samples are judged against their population's fence (:func:`judged_samples`);
+* a mineral-systems run's system rasters are read with the run's own minimum groups
+  (:func:`system_rasters`);
+* the declared maps' unit codes are classed by the licence's rock-unit table (:class:`RockUnits`).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+from pydantic import Field, field_validator
+
+from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
+from mining_pipeline.core.interpretation.deposit_evidence import (
+    BODY,
+    NOT_OBSERVED,
+    Cells,
+    Geology,
+    SystemRaster,
+    Target,
+)
+from mining_pipeline.core.interpretation.deposit_models import LEVELS
+
+__all__ = [
+    "RockUnit",
+    "RockUnits",
+    "body_target",
+    "ip_volume_cells",
+    "judged_rocks",
+    "judged_samples",
+    "lattice_cells",
+    "rock_units",
+    "section_cells",
+    "shell_levels",
+    "system_rasters",
+]
+
+#: The text ``geochem.background_fence`` gives where its fence lies at or above every result: the
+#: run's statement that no result of the population can exceed its fence.
+ABOVE_MAXIMUM = "at or above the observed maximum"
+
+
+def lattice_cells(model, result, source: str) -> tuple[np.ndarray, Cells]:
+    """The painted lattice cells of one inventory model as :class:`Cells` of its own quantity,
+    with the model cell each lattice cell was painted from."""
+
+    if result.lattice is None or result.owner is None or result.keep is None:
+        raise ValueError(f"{source}: the inventory painted no lattice")
+    painted = result.owner >= 0
+    own = result.owner[painted]
+    points = result.lattice.centres(painted)
+    ground = model.centres[:, 2] + np.asarray(model.depth, dtype=float)
+    cells = Cells(
+        source=source,
+        method=model.method,
+        x=points[:, 0],
+        y=points[:, 1],
+        depth=ground[own] - points[:, 2],
+        value=np.asarray(model.arrays[model.field], dtype=float)[own],
+        supported=np.asarray(result.keep, dtype=bool)[own],
+        z=points[:, 2],
+    )
+    return own, cells
+
+
+def shell_levels(scope: Path) -> dict[str, float]:
+    """The 90th-percentile levels of the conductor and resistor shells a joint 3-D run wrote
+    beside its model, read from each body set's record by the quantity it was contoured on:
+    ``conductor_ms_m`` (conductivity in mS/m) and ``resistor_ohm_m`` (resistivity in ohm m).
+    A run drew no resistor shells to date, so that level is usually absent."""
+
+    found: dict[str, float] = {}
+    for path in sorted(Path(scope).glob("*_Inversion_Bodies_v01.json")):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        for body in record.get("bodies") or ():
+            if body.get("level_kind", "percentile") != "percentile":
+                continue
+            if body.get("percentile") is None or float(body["percentile"]) != 90.0:
+                continue
+            quantity = body.get("quantity")
+            if quantity == "conductivity":
+                found["conductor_ms_m"] = float(body["level"])
+            elif quantity == "resistivity":
+                found["resistor_ohm_m"] = float(body["level"])
+    return found
+
+
+def _dc_keep(model, metadata: Mapping[str, Any]) -> np.ndarray:
+    """The model cells a joint 3-D run's resistivity is interpreted in: a finite resistivity not
+    held at a bound, inside the run's judged resistivity DOI, its core and its depth core."""
+
+    from mining_pipeline.core.ip.model_support import recorded_doi_threshold
+
+    arrays = model.arrays
+    rho = np.asarray(arrays.get("resistivity_ohm_m", np.full(len(model.centres), np.nan)), float)
+    keep = np.isfinite(rho) & (rho > 0)
+    bases = (metadata.get("depth_of_investigation") or {}).get("basis") or {}
+    judged = "doi_dc_index" if bases.get("dc") != "sensitivity" else "sensitivity_doi_dc_index"
+    field = judged if judged in arrays else "sensitivity_doi_dc_index"
+    threshold = recorded_doi_threshold(metadata)
+    if field not in arrays or threshold is None:
+        return np.zeros(len(rho), dtype=bool)
+    index = np.asarray(arrays[field], dtype=float)
+    keep &= np.isfinite(index) & (index >= 0) & (index <= threshold)
+    depth = np.asarray(model.depth, dtype=float)
+    keep &= np.isfinite(depth) & (depth >= 0) & (depth <= model.core_depth_m)
+    if model.in_core is not None:
+        keep &= np.isfinite(model.in_core) & (model.in_core == 1)
+    if "resistivity_at_bound" in arrays:
+        keep &= np.asarray(arrays["resistivity_at_bound"], dtype=float) != 1
+    return keep
+
+
+def ip_volume_cells(
+    model, result, metadata: Mapping[str, Any], shells: Mapping[str, float], source: str
+) -> Cells:
+    """A joint 3-D model's lattice cells with chargeability and resistivity, the run's chargeable
+    threshold, its shells, and the median resistivity of the cells its resistivity DOI admits,
+    which divides conductive from resistive chargeable ground."""
+
+    own, cells = lattice_cells(model, result, source)
+    rho = np.asarray(
+        model.arrays.get("resistivity_ohm_m", np.full(len(model.centres), np.nan)), float
+    )[own]
+    dc = _dc_keep(model, metadata)[own]
+    usable = dc & np.isfinite(rho) & (rho > 0)
+    threshold = metadata.get("chargeable_threshold_mv_v")
+    return Cells(
+        source=source,
+        method="ip_3d",
+        x=cells.x,
+        y=cells.y,
+        depth=cells.depth,
+        value=cells.value,
+        supported=cells.supported,
+        resistivity=rho,
+        dc_supported=dc,
+        chargeable_mv_v=float(threshold) if threshold is not None else None,
+        resistivity_split_ohm_m=float(np.median(rho[usable])) if usable.any() else None,
+        conductor_ms_m=shells.get("conductor_ms_m"),
+        resistor_ohm_m=shells.get("resistor_ohm_m"),
+        z=cells.z,
+    )
+
+
+def section_cells(line, source: str) -> Cells:
+    """A 2.5-D line's cells inside its own chargeability DOI, judged by its own chargeable
+    threshold, with the area-weighted median resistivity of its cells inside its resistivity DOI
+    as its conductive-resistive split (``section_products.resistivity_split``). A line draws no
+    shells, so it says nothing of the resistivity evidence."""
+
+    from mining_pipeline.core.ip.section_products import resistivity_split
+
+    frame = line.cells
+    split = resistivity_split(
+        [(line.line_id, frame)],
+        SimpleNamespace(doi_threshold=line.doi_threshold, resistivity_split_ohm_m=None),
+    )["resistivity_split_ohm_m"]
+    if "depth_m" in frame:
+        depth = frame["depth_m"].to_numpy(float)
+    else:
+        raise ValueError(f"{source}: the section records no depth below ground")
+    return Cells(
+        source=source,
+        method="ip_2d",
+        x=frame["easting"].to_numpy(float),
+        y=frame["northing"].to_numpy(float),
+        depth=depth,
+        value=frame["chargeability_mv_v"].to_numpy(float),
+        supported=np.asarray(line.admitted("ip"), dtype=bool),
+        resistivity=frame["resistivity_ohm_m"].to_numpy(float),
+        dc_supported=np.asarray(line.admitted("dc"), dtype=bool),
+        chargeable_mv_v=float(line.chargeable_mv_v)
+        if math.isfinite(float(line.chargeable_mv_v))
+        else None,
+        resistivity_split_ohm_m=float(split) if split is not None else None,
+        z=frame["elevation_m"].to_numpy(float) if "elevation_m" in frame else None,
+    )
+
+
+def body_target(body, key: str, area: str | None) -> Target:
+    """An inventory body as a target: the plan outline of its columns, the depths between its top
+    and base, its own cell centres, and the shape, dip, plan length and depth to top of its base
+    variant."""
+
+    from mining_pipeline.core.interpretation.body_inventory import plan_footprint
+
+    ranges = body.ranges
+    attitude = body.attitude
+    top = float(ranges["depth_to_top_m"]["base"])
+    bottom = float(ranges["depth_to_bottom_m"]["base"])
+    return Target(
+        key=key,
+        kind=BODY,
+        name=body.body_id,
+        area=area,
+        footprint=plan_footprint(body.points, body.cell),
+        depth_from_m=max(0.0, top),
+        depth_to_m=max(top, bottom),
+        geometry={
+            "method": body.method,
+            "model": body.model_key,
+            "shape": attitude.get("shape"),
+            "shape_class": attitude.get("shape_class"),
+            "dip_deg": attitude.get("dip_deg"),
+            "length_m": float(ranges["length_m"]["base"]) if "length_m" in ranges else None,
+            "depth_to_top_m": top,
+            "strong": bool(body.record.get("strong")),
+        },
+        points=np.asarray(body.points, dtype=float),
+        cell_m=float(body.cell),
+    )
+
+
+# --------------------------------------------------------------------------- surface samples
+
+
+def _fence_rule(fences, element: str, values, cuts: Mapping[str, float]) -> tuple[str, float]:
+    """How a population's results of one element are judged: ``run`` against the run's fence,
+    ``run_per_method`` by the run's own flags, ``above_maximum`` (nothing anomalous),
+    ``percentile`` against the fallback percentile, or ``none`` (nothing can be judged)."""
+
+    rows = fences[fences["element"] == element]
+    thresholds = rows["threshold_ppm"].astype(float)
+    finite = thresholds[np.isfinite(thresholds)]
+    if len(finite) == 1:
+        return "run", float(finite.iloc[0])
+    if len(finite) > 1:
+        return "run_per_method", float(finite.min())
+    reasons = " ".join(str(reason) for reason in rows["reason"].fillna(""))
+    if ABOVE_MAXIMUM in reasons:
+        return "above_maximum", math.inf
+    measured = np.where(
+        values["censored"].to_numpy(bool),
+        values["limit_ppm"].to_numpy(float),
+        values["value_ppm"].to_numpy(float),
+    )
+    measured = measured[np.isfinite(measured)]
+    if measured.size < cuts["fallback_minimum_results"]:
+        return "none", math.nan
+    fence = float(np.percentile(measured, cuts["fallback_percentile"]))
+    limits = values["limit_ppm"][values["censored"].to_numpy(bool)].to_numpy(float)
+    limits = limits[np.isfinite(limits)]
+    # A censored result is below the percentile only where its limit is; if any limit reaches it,
+    # the percentile is not a fence the population's results can all be judged against.
+    if limits.size and limits.max() >= fence:
+        return "none", math.nan
+    return "percentile", fence
+
+
+def judged_samples(populations: Sequence[tuple[str, Any, Any]], cuts: Mapping[str, float]):
+    """Every result of every population judged against its fence.
+
+    ``populations`` holds ``(key, values, fences)``: ``values`` one row per sample and element
+    (``sample_id``, ``easting``, ``northing``, ``element``, ``value_ppm``, ``censored``,
+    ``limit_ppm``, ``anomalous``: the run's flag) and ``fences`` the run's ``element``,
+    ``threshold_ppm`` and ``reason``. Returns the results with ``population``, ``fence_ppm``,
+    ``fence_rule`` and ``anomalous``: true above the fence, false at or below it, and missing
+    where the result cannot be judged (no fence, or below a detection limit above the fence).
+    """
+
+    import pandas as pd
+
+    frames = []
+    for key, values, fences in populations:
+        for element, group in values.groupby("element", sort=True):
+            rule, fence = _fence_rule(fences, str(element), group, cuts)
+            censored = group["censored"].to_numpy(bool)
+            value = group["value_ppm"].to_numpy(float)
+            limit = group["limit_ppm"].to_numpy(float)
+            judged = pd.array([pd.NA] * len(group), dtype="boolean")
+            if rule == "above_maximum":
+                judged[:] = False
+            elif rule in ("run", "percentile", "run_per_method"):
+                detected = ~censored & np.isfinite(value)
+                if rule == "run_per_method":
+                    flags = group["anomalous"].astype("boolean").fillna(False).to_numpy(bool)
+                    judged[detected] = flags[detected]
+                else:
+                    judged[detected] = value[detected] > fence
+                below = censored & np.isfinite(limit) & (limit <= fence)
+                judged[below] = False
+            frames.append(
+                pd.DataFrame(
+                    {
+                        "population": key,
+                        "sample_id": group["sample_id"].astype(str).to_numpy(),
+                        "easting": group["easting"].to_numpy(float),
+                        "northing": group["northing"].to_numpy(float),
+                        "element": str(element),
+                        "value_ppm": value,
+                        "censored": censored,
+                        "limit_ppm": limit,
+                        "fence_ppm": fence,
+                        "fence_rule": rule,
+                        "anomalous": judged,
+                    }
+                )
+            )
+    if not frames:
+        return pd.DataFrame(
+            columns=[
+                "population", "sample_id", "easting", "northing", "element", "value_ppm",
+                "censored", "limit_ppm", "fence_ppm", "fence_rule", "anomalous",
+            ]
+        )  # fmt: skip
+    return pd.concat(frames, ignore_index=True)
+
+
+def judged_rocks(populations: Sequence[tuple[str, Any, Any]], cuts: Mapping[str, float]):
+    """Every rock-chip result judged against its own population's moderate and strong
+    percentiles (``rock_moderate_percentile``, ``rock_strong_percentile``).
+
+    ``populations`` holds ``(key, values, fences)`` as for :func:`judged_samples`; the fences are
+    not read, because chips taken from mineralised outcrop stand above any background fence. A
+    population with fewer than ``rock_minimum_results`` results of an element judges none of
+    them; a result below detection is below a percentile its limit lies under, and unknown
+    otherwise. Returns the results with ``population``, ``moderate_ppm``, ``strong_ppm`` and the
+    flags ``moderate`` and ``strong`` (missing where unknown).
+    """
+
+    import pandas as pd
+
+    frames = []
+    for key, values, _fences in populations:
+        for element, group in values.groupby("element", sort=True):
+            censored = group["censored"].to_numpy(bool)
+            value = group["value_ppm"].to_numpy(float)
+            limit = group["limit_ppm"].to_numpy(float)
+            measured = np.where(censored, limit, value)
+            measured = measured[np.isfinite(measured)]
+            frame = pd.DataFrame(
+                {
+                    "population": key,
+                    "sample_id": group["sample_id"].astype(str).to_numpy(),
+                    "easting": group["easting"].to_numpy(float),
+                    "northing": group["northing"].to_numpy(float),
+                    "element": str(element),
+                    "value_ppm": value,
+                    "censored": censored,
+                    "limit_ppm": limit,
+                }
+            )
+            for level in ("moderate", "strong"):
+                flags = pd.array([pd.NA] * len(group), dtype="boolean")
+                level_ppm = math.nan
+                if measured.size >= cuts["rock_minimum_results"]:
+                    level_ppm = float(np.percentile(measured, cuts[f"rock_{level}_percentile"]))
+                    detected = ~censored & np.isfinite(value)
+                    flags[detected] = value[detected] >= level_ppm
+                    flags[censored & np.isfinite(limit) & (limit < level_ppm)] = False
+                frame[f"{level}_ppm"] = level_ppm
+                frame[level] = flags
+            frames.append(frame)
+    if not frames:
+        return pd.DataFrame(
+            columns=[
+                "population", "sample_id", "easting", "northing", "element", "value_ppm",
+                "censored", "limit_ppm", "moderate_ppm", "moderate", "strong_ppm", "strong",
+            ]
+        )  # fmt: skip
+    return pd.concat(frames, ignore_index=True)
+
+
+# --------------------------------------------------------------------------- mineral systems
+
+
+def system_rasters(folder: Path, epsg: int, systems: Sequence[str]) -> dict[str, SystemRaster]:
+    """The rasters of ``systems`` in an ``interpretation.mineral-systems`` run's folder, with the
+    run's own minimum groups for each; a system the run did not map is left out. A raster in
+    another CRS than the licence's is refused rather than read in the wrong place."""
+
+    import rasterio
+    from pyproj import CRS
+
+    folder = Path(folder)
+    summary = json.loads((folder / "Mineral_Systems.json").read_text(encoding="utf-8"))
+    mapped = summary.get("systems") or {}
+    found: dict[str, SystemRaster] = {}
+    for system in systems:
+        path = folder / "systems" / f"{system}.tif"
+        if system not in mapped or not path.is_file():
+            continue
+        with rasterio.open(path) as source:
+            counts = source.read(1)
+            if CRS.from_user_input(source.crs) != CRS.from_epsg(epsg):
+                raise ValueError(f"{path} is not in EPSG:{epsg}")
+            transform = source.transform
+        minimum = int(mapped[system]["minimum_groups"])
+        observed = counts != NOT_OBSERVED
+        run_share = float(np.mean(counts[observed] >= minimum)) if observed.any() else 0.0
+        found[system] = SystemRaster(
+            system=system,
+            counts=counts,
+            transform=transform,
+            minimum_groups=minimum,
+            run_share=run_share,
+            source=str(path),
+        )
+    return found
+
+
+# --------------------------------------------------------------------------- rock units
+
+
+class RockUnit(Contract):
+    """One family of map unit codes: every code containing one of ``tokens`` takes this unit's
+    catalogue ``host`` class (``None`` for cover, which hosts nothing), and is an intrusion for
+    the proximity evidence where ``intrusive``."""
+
+    name: str = Field(min_length=1)
+    tokens: tuple[str, ...] = Field(min_length=1)
+    host: str | None
+    intrusive: bool = False
+
+    @field_validator("host")
+    @classmethod
+    def _known(cls, value: str | None) -> str | None:
+        if value is not None and value not in LEVELS["host_rock"]:
+            raise ValueError(f"host {value!r} is not one of {LEVELS['host_rock']}")
+        return value
+
+
+class RockUnits(Contract):
+    """The licence's rock-unit table, matched in order: a code takes the first unit any of whose
+    tokens it contains, so a unit whose token another code also holds (a bare age letter, say)
+    must come after the units that should take that code first."""
+
+    units: tuple[RockUnit, ...] = Field(min_length=1)
+    basis: str = Field(min_length=1)
+
+    def classify(self, code: str) -> RockUnit | None:
+        return next(
+            (unit for unit in self.units if any(token in code for token in unit.tokens)), None
+        )
+
+
+def rock_units(layers: Sequence[tuple[str, str | None, Any]], table: RockUnits):
+    """The polygons of every map classed by ``table``: ``layers`` holds each map's title, its
+    detail area (``None`` for a licence map) and its polygons with their ``unit`` code. A code
+    no unit matches is refused, so no ground drops out of the evidence unnoticed."""
+
+    import geopandas as gpd
+    import pandas as pd
+    import shapely
+
+    frames, unmatched = [], set()
+    for title, area, units in layers:
+        codes = units["unit"].astype(str)
+        # Digitised maps hold self-touching rings and slivers; areas are measured on their
+        # repaired outlines, in plan, so an intersection never fails on a map's own drawing.
+        geometry = shapely.force_2d(shapely.make_valid(units.geometry.to_numpy()))
+        classes = [table.classify(code) for code in codes]
+        unmatched |= {code for code, unit in zip(codes, classes, strict=True) if unit is None}
+        frames.append(
+            gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                {
+                    "map": [title] * len(codes),
+                    "area": pd.Series([area] * len(codes), dtype=object),
+                    "unit": codes.to_numpy(),
+                    "rock_unit": [unit.name if unit else None for unit in classes],
+                    "host": [unit.host if unit else None for unit in classes],
+                    "intrusive": [bool(unit and unit.intrusive) for unit in classes],
+                },
+                geometry=geometry,
+                crs=units.crs,
+            )
+        )
+    if unmatched:
+        raise ValueError(f"no rock unit of the table matches the map codes {sorted(unmatched)}")
+    frame = pd.concat(frames, ignore_index=True)
+    return Geology.of(gpd.GeoDataFrame(frame, geometry="geometry", crs=frames[0].crs))  # ty: ignore[no-matching-overload]

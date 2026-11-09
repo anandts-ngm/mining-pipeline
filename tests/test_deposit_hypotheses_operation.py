@@ -1,0 +1,276 @@
+"""interpretation.deposit-hypotheses: every area and body of a licence scored end to end from
+finished runs, through the registered operation."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import geopandas as gpd
+import pandas as pd
+import pytest
+from shapely.geometry import box
+
+from mining_pipeline.core.qaqc import Decision
+
+ROOT = Path(__file__).resolve().parents[1]
+CATALOGUE = ROOT / "config" / "methodology" / "deposit_models.json"
+EPSG = 32649
+STEM = "Test_licence_Deposit_Hypotheses"
+
+
+def _polygon(path: Path, geometry) -> Path:
+    gpd.GeoDataFrame({"name": [path.stem]}, geometry=[geometry], crs=EPSG).to_file(path)  # ty: ignore[no-matching-overload]
+    return path
+
+
+def _runs(tmp_path: Path) -> dict[str, Any]:
+    """Synthetic finished runs from the existing test builders: a magnetic block over a dipping
+    sheet and a joint 3-D IP block near 5,000,000 N; a soil assay run, a pXRF run and a 2.5-D IP
+    line near 5,400,000 N; and a mineral-systems run with a porphyry block near 5,402,000 N."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.core.geochemistry.pxrf_campaign import process_campaign
+    from mining_pipeline.core.remote_sensing import mineral_systems as ms
+    from mining_pipeline.engine.workflows.assay_process import execute as assays
+    from mining_pipeline.products import pxrf
+    from tests.helpers.assays import laboratory
+    from tests.helpers.pxrf_campaign import spec_for
+    from tests.test_body_inventory import _write_scope
+    from tests.test_deposit_evidence import _ip3d_run
+    from tests.test_ip_package import _ip_run
+    from tests.test_mineral_systems import CELL, LIBRARY, SIZE, X0, Y1, _scene, _spec
+
+    _write_scope(tmp_path / "magnetics")
+    ip3d, _metadata = _ip3d_run(tmp_path)
+    line = _ip_run(tmp_path, "L1")
+    assays(laboratory(tmp_path / "lab"), tmp_path / "assay_run")
+    pxrf_inputs = tmp_path / "pxrf_inputs"
+    pxrf_inputs.mkdir()
+    pxrf.write_delivery(process_campaign(spec_for(pxrf_inputs)), tmp_path / "pxrf_run")
+    scene = tmp_path / "scene"
+    scene.mkdir()
+    area = gpd.GeoDataFrame(geometry=[box(X0, Y1 - SIZE * CELL, X0 + SIZE * CELL, Y1)], crs=EPSG)  # ty: ignore[no-matching-overload]
+    ms.map_mineral_systems(
+        _spec(), ms.load_library(LIBRARY), area, _scene(scene), tmp_path / "ms", read_vector=None
+    )
+    return {
+        "magnetic_runs": [str(tmp_path / "magnetics")],
+        "ip_volume_runs": [str(ip3d)],
+        "ip_runs": [str(line)],
+        "assay_runs": [str(tmp_path / "assay_run")],
+        "pxrf_runs": [str(tmp_path / "pxrf_run")],
+        "mineral_systems_run": str(tmp_path / "ms"),
+    }
+
+
+def _specification(tmp_path: Path) -> Path:
+    licence = tmp_path / "test_deposit_hypotheses.json"
+    licence.write_text(
+        json.dumps(
+            {
+                "schema": "mining-pipeline.licence-deposit-hypotheses.v1",
+                "project": "Test licence",
+                "status": "test",
+                "basis": "test",
+                "catalogue": str(CATALOGUE),
+                "models": {
+                    "porphyry_cu_mo": {"prior": 0.25, "basis": "test"},
+                    "cu_au_skarn": {"prior": 0.25, "basis": "test"},
+                    "polymetallic_vein": {"prior": 0.2, "basis": "test"},
+                    "barren_lithology": {"prior": 0.3, "basis": "test"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    areas = {
+        "Slab": box(599_950, 4_999_950, 600_800, 5_000_650),
+        "Soils": box(599_900, 5_399_950, 600_600, 5_400_300),
+        "Porphyry": box(600_600, 5_401_950, 601_050, 5_402_400),
+    }
+    for name, geometry in areas.items():
+        _polygon(tmp_path / f"{name}.gpkg", geometry)
+    geology = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"code": ["γ₂C₂b", "D₁ul", "dpQ₁₋₂"]},
+        geometry=[
+            box(599_000, 5_399_000, 600_100, 5_401_000),
+            box(600_100, 4_999_000, 602_000, 5_403_500),
+            box(599_000, 4_999_000, 600_100, 5_001_000),
+        ],
+        crs=EPSG,
+    )
+    geology.to_file(tmp_path / "geology.gpkg")
+    native = {
+        "project": "Test licence",
+        "epsg": EPSG,
+        "hypotheses": licence.name,
+        "detail_areas": [{"name": name, "path": f"{name}.gpkg"} for name in areas],
+        "geology": [{"title": "Licence map", "path": "geology.gpkg", "unit": "code"}],
+        "rock_units": {
+            "units": [
+                {"name": "cover", "tokens": ["Q"], "host": None},
+                {"name": "granite", "tokens": ["γ"], "host": "felsic_intrusive", "intrusive": True},
+                {"name": "volcanic", "tokens": ["D₁ul"], "host": "volcanic"},
+            ],
+            "basis": "test legend",
+        },
+        "magnetics": {"models": ["SCALAR"], "basis": "the scalar model, as the inventory reads"},
+        "geochemistry": {
+            "soils": ["assay/soil"],
+            "rock_chips": ["pxrf/area"],
+            "basis": "the laboratory soils, and the pXRF readings as rock chips",
+        },
+    }
+    path = tmp_path / "deposit_hypotheses.json"
+    path.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def scored(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_hypotheses import execute
+
+    runs = _runs(tmp_path)
+    spec = _specification(tmp_path)
+    out = tmp_path / "out"
+    result = execute(
+        spec,
+        out,
+        assay_runs=[Path(p) for p in runs["assay_runs"]],
+        pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
+        mineral_systems_run=Path(runs["mineral_systems_run"]),
+        magnetic_runs=[Path(p) for p in runs["magnetic_runs"]],
+        ip_volume_runs=[Path(p) for p in runs["ip_volume_runs"]],
+        ip_runs=[Path(p) for p in runs["ip_runs"]],
+    )
+    return result, out / "package"
+
+
+def _table(folder: Path, name: str) -> pd.DataFrame:
+    return pd.read_csv(folder / "tables" / f"{name}.csv")
+
+
+def test_every_area_and_body_is_ranked_from_all_the_evidence_its_runs_hold(scored):
+    result, folder = scored
+    assert {item["name"] for item in result["areas"]} == {"Slab", "Soils", "Porphyry"}
+    assert result["bodies"] >= 2
+    rankings = _table(folder, "area_rankings")
+    assert set(rankings.target) == {"Slab", "Soils", "Porphyry"}
+    for _target, group in rankings.groupby("target"):
+        assert group.posterior.sum() == pytest.approx(1.0)
+        assert list(group.sort_values("rank").posterior) == sorted(group.posterior, reverse=True)
+        assert len(group) == 4
+    bodies = _table(folder, "body_rankings")
+    assert set(bodies.area.dropna()) == {"Slab"}
+    observed = _table(folder, "evidence_observed").set_index(["target", "evidence"])
+    # Each kind of evidence is read where its runs reach, and only there.
+    assert observed.loc[("Slab", "magnetic"), "status"] == "observed"
+    # The conductive block is an eighth of the 3-D model under the area, too little to call the
+    # area conductive; with no resistor shell drawn the rest is resistive or neutral.
+    assert observed.loc[("Slab", "resistivity"), "levels"] == "resistive or neutral"
+    assert observed.loc[("Soils", "magnetic"), "status"] == "not observed"
+    assert observed.loc[("Soils", "ip"), "status"] == "observed"
+    assert observed.loc[("Soils", "resistivity"), "status"] == "not observed"
+    assert observed.loc[("Soils", "geochemistry:porphyry_cu_mo"), "status"] == "observed"
+    # The rock chips are read apart from the soils, and two chips are too few for percentiles.
+    assert observed.loc[("Soils", "rock_geochemistry:porphyry_cu_mo"), "status"] == "not observed"
+    assert observed.loc[("Soils", "host_rock"), "levels"] == "felsic_intrusive or volcanic"
+    assert observed.loc[("Porphyry", "mineral_system:porphyry"), "levels"] == "expressed"
+    assert observed.loc[("Slab", "shape"), "status"] == "not observed"
+    # The chargeable block itself is a body, and lies in its run's conductor shell.
+    body = observed.reset_index()
+    body = body[(body.kind == "body") & (body.evidence == "resistivity")]
+    assert "conductive" in set(body.levels)
+    # What each model expects stands beside what was observed.
+    expected = str(observed.loc[("Soils", "ip"), "expected_by_model"])
+    assert "barren_lithology: not_chargeable" in expected
+
+
+def test_the_contributions_say_what_moved_each_ranking_and_unobserved_evidence_moves_none(scored):
+    _result, folder = scored
+    contributions = _table(folder, "contributions")
+    observed = _table(folder, "evidence_observed")
+    unseen = observed[observed.status == "not observed"][["target", "evidence"]]
+    joined = contributions.merge(unseen, on=["target", "evidence"])
+    assert joined.empty
+    porphyry = contributions[
+        (contributions.target == "Porphyry") & (contributions.evidence == "mineral_system:porphyry")
+    ].set_index("model")
+    assert float(porphyry.loc["porphyry_cu_mo", "relative"]) > 1.0  # ty: ignore[invalid-argument-type]
+    assert float(porphyry.loc["barren_lithology", "relative"]) < 1.0  # ty: ignore[invalid-argument-type]
+    assert porphyry.loc["porphyry_cu_mo", "basis"]
+    # The three systems the satellite reads from the same groups count together as one.
+    systems = contributions[
+        (contributions.target == "Porphyry") & contributions.evidence.str.startswith("mineral_")
+    ]
+    assert set(systems.weight) == {1 / 3}
+
+
+def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
+    _result, folder = scored
+    for name in (".gpkg", ".xlsx", ".qgz", "_Facts.json", "_Summary.md", "_Index.json"):
+        assert (folder / f"{STEM}{name}").is_file(), name
+    areas = gpd.read_file(folder / f"{STEM}.gpkg", layer="areas")
+    assert set(areas.target) == {"Slab", "Soils", "Porphyry"}
+    assert {"top_model", "top_posterior", "second_model"} <= set(areas.columns)
+    assert len(gpd.read_file(folder / f"{STEM}.gpkg", layer="bodies")) >= 2
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    assert "owner's review" in facts["catalogue"]["status"]
+    assert all(cut["basis"] for cuts in facts["cuts"].values() for cut in cuts.values())
+    assert facts["licence"]["priors"]["barren_lithology"]["basis"]
+    roles = {item["population"]: item["role"] for item in facts["inputs"]["populations"]}
+    assert roles == {"assay/soil": "soil", "pxrf/area": "rock chip"}
+    assert facts["cuts"]["geochemistry"]["rock_family_weight"]["value"] == 0.5
+    assert any("rock-chip results not judged" in note for note in facts["inputs"]["notes"])
+    summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
+    assert "## Porphyry" in summary and "Not observed" in summary
+    sheets = pd.ExcelFile(folder / f"{STEM}.xlsx").sheet_names
+    assert {"area_rankings", "body_rankings", "evidence_observed", "contributions"} <= set(sheets)
+
+
+def test_the_operation_binds_its_runs_and_specification_and_writes_its_outputs(project, tmp_path):
+    from mining_pipeline.engine.phase_registry import operation_spec
+    from mining_pipeline.engine.run_context import RunContext
+    from mining_pipeline.engine.workflows.deposit_hypotheses import DepositHypothesesSpec
+    from mining_pipeline.engine.workflows.operations import resolve_operation
+
+    assert operation_spec("interpretation.deposit-hypotheses").native_keys == set(
+        DepositHypothesesSpec.model_fields
+    )
+    cfg, register, work = project
+    runs = _runs(tmp_path)
+    spec = _specification(tmp_path)
+    invocation = work / "operation.json"
+    invocation.write_text(json.dumps({"source_spec": str(spec), "inputs": runs}), encoding="utf-8")
+    operation = resolve_operation("interpretation.deposit-hypotheses", invocation)
+    operation.bind_context(cfg, register)
+    bound = {Path(item.path).resolve() for item in operation.input_candidates() if item.path}
+    assert (tmp_path / "test_deposit_hypotheses.json").resolve() in bound
+    assert CATALOGUE.resolve() in bound
+    assert (tmp_path / "Slab.gpkg").resolve() in bound and (
+        tmp_path / "geology.gpkg"
+    ).resolve() in bound
+    assert (tmp_path / "ms" / "systems" / "porphyry.tif").resolve() in bound
+    ctx = RunContext(cfg, register, run_id="operation-test")
+    operation.run(ctx)
+    assert all(item.decision is Decision.PASS for item in operation.qaqc(ctx).items)
+    native = json.loads(spec.read_text(encoding="utf-8"))
+    spec.write_text(json.dumps({**native, "score_bodies": True}), encoding="utf-8")
+    with pytest.raises(ValueError, match="no consumer reads"):
+        resolve_operation("interpretation.deposit-hypotheses", invocation)
+
+
+def test_a_specification_with_maps_needs_the_table_classing_their_units(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_hypotheses import (
+        DepositHypothesesSpec,
+        execute,
+    )
+
+    native = json.loads(_specification(tmp_path).read_text(encoding="utf-8"))
+    with pytest.raises(ValueError, match="rock_units"):
+        DepositHypothesesSpec.model_validate({**native, "rock_units": None})
+    with pytest.raises(ValueError, match="at least one finished run"):
+        execute(tmp_path / "deposit_hypotheses.json", tmp_path / "out")

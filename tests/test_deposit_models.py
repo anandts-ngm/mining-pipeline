@@ -1,0 +1,369 @@
+"""The general deposit-model catalogue, a licence's choice among it, and the posterior they give."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
+from mining_pipeline.core.interpretation import deposit_models as catalogue_module
+from mining_pipeline.core.interpretation.deposit_models import (
+    CUTS,
+    LEVELS,
+    Catalogue,
+    LicenceHypotheses,
+    compile_hypotheses,
+    load_catalogue,
+    load_licence,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+CATALOGUE = ROOT / "config" / "methodology" / "deposit_models.json"
+LIBRARY = ROOT / "config" / "methodology" / "mineral_systems.json"
+NUDENGIIN_KHAR = ROOT / "config" / "interpretation" / "nudengiin_khar_deposit_hypotheses.json"
+
+
+def _document() -> dict:
+    return json.loads(CATALOGUE.read_text(encoding="utf-8"))
+
+
+def _groups() -> dict[str, tuple[str, ...]]:
+    library = json.loads(LIBRARY.read_text(encoding="utf-8"))
+    return {key: tuple(item["groups"]) for key, item in library["systems"].items()}
+
+
+def _licence(models: dict[str, float], **extra) -> LicenceHypotheses:
+    return LicenceHypotheses.model_validate(
+        {
+            "schema": catalogue_module.LICENCE_SCHEMA,
+            "project": "Test",
+            "status": "test",
+            "basis": "test",
+            "catalogue": str(CATALOGUE),
+            "models": {key: {"prior": prior, "basis": "test"} for key, prior in models.items()},
+            **extra,
+        }
+    )
+
+
+def _compiled(models: dict[str, float], **extra):
+    return compile_hypotheses(
+        Catalogue.model_validate(_document()), _licence(models, **extra), _groups()
+    )
+
+
+# --------------------------------------------------------------------------- the scorer
+
+
+def test_a_model_scores_the_evidence_and_levels_it_declares():
+    model = hypotheses.HypothesisModel(
+        hypotheses={"a": {"label": "A"}, "b": {"label": "B"}},
+        priors={"a": 0.5, "b": 0.5},
+        likelihoods={"colour": {"a": {"red": 0.8, "blue": 0.2}, "b": {"red": 0.2, "blue": 0.8}}},
+        elements={},
+        cuts={},
+        document={},
+        levels={"colour": ("red", "blue")},
+    )
+    scored = hypotheses.posterior(model, {"colour": "red"})
+    assert scored["probabilities"] == pytest.approx({"a": 0.8, "b": 0.2})
+    assert scored["contributions"]["colour"]["relative"]["a"] == pytest.approx(1.6)
+    with pytest.raises(ValueError, match="no level"):
+        hypotheses.posterior(model, {"colour": "green"})
+
+
+def test_observations_sharing_a_weight_count_as_one():
+    model = hypotheses.HypothesisModel(
+        hypotheses={"a": {"label": "A"}, "b": {"label": "B"}},
+        priors={"a": 0.5, "b": 0.5},
+        likelihoods={
+            name: {"a": {"red": 0.8, "blue": 0.2}, "b": {"red": 0.2, "blue": 0.8}}
+            for name in ("one", "two")
+        },
+        elements={},
+        cuts={},
+        document={},
+        levels={"one": ("red", "blue"), "two": ("red", "blue")},
+    )
+    twice = hypotheses.posterior(model, {"one": "red", "two": "red"})
+    assert twice["probabilities"]["a"] == pytest.approx(0.64 / 0.68)
+    # The same fact read twice, each at half weight, scores as the fact read once.
+    once = hypotheses.posterior(
+        model, {"one": "red", "two": "red"}, weights={"one": 0.5, "two": 0.5}
+    )
+    assert once["probabilities"]["a"] == pytest.approx(0.8)
+    assert once["contributions"]["one"]["weight"] == 0.5
+    assert once["contributions"]["one"]["likelihood"]["a"] == pytest.approx(0.8**0.5)
+    with pytest.raises(ValueError, match="weight"):
+        hypotheses.posterior(model, {"one": "red"}, weights={"one": 2.0})
+
+
+# --------------------------------------------------------------------------- the catalogue
+
+
+def test_the_shipped_catalogue_holds_every_model_the_licences_name():
+    catalogue, library = load_catalogue(CATALOGUE)
+    # Nergui Undur's eight readings (its Ag-base-metal vein is the polymetallic vein and its Fe-Zn
+    # skarn lens the Fe-Zn skarn) and the models Nudengiin Khar's sub-area specifications name.
+    assert {
+        "porphyry_cu_mo",
+        "fe_zn_skarn",
+        "buried_intrusion",
+        "polymetallic_vein",
+        "epithermal_ag_au",
+        "greisen",
+        "intrusion_related_gold",
+        "barren_lithology",
+        "porphyry_mo",
+        "cu_au_skarn",
+        "cu_zn_vms",
+        "pyritic_silicified_replacement",
+    } <= set(catalogue.models)
+    assert "owner's review" in catalogue.status
+    for key, model in catalogue.models.items():
+        assert set(model.mineral_systems) <= set(library.systems), key
+        assert set(model.alteration_groups) <= set(library.groups), key
+        assert model.grade_tonnage.basis and model.references, key
+
+
+def test_every_row_of_the_catalogue_is_a_proper_distribution_beside_its_basis():
+    catalogue, _ = load_catalogue(CATALOGUE)
+    rows = [("unlinked.geochemistry", "geochemistry", catalogue.unlinked.geochemistry)]
+    rows.append(("unlinked.mineral_system", "mineral_system", catalogue.unlinked.mineral_system))
+    for key, model in catalogue.models.items():
+        for name, row in model.likelihoods.rows().items():
+            kind = name.split(":", 1)[0].removesuffix("_other")
+            rows.append((f"{key}.{name}", kind, row))
+    assert len(rows) > 12 * len(catalogue_module.SINGLE)
+    for where, kind, row in rows:
+        assert set(row.likelihood) == set(LEVELS[kind]), where
+        assert sum(row.likelihood.values()) == pytest.approx(1.0), where
+        assert row.basis.strip(), where
+    for kind, item in catalogue.evidence.items():
+        assert item.levels == LEVELS[kind] and item.definition
+        assert set(item.cuts) == set(CUTS[kind])
+        assert all(cut.basis.strip() for cut in item.cuts.values()), kind
+
+
+def _break(document: dict, change) -> dict:
+    document = copy.deepcopy(document)
+    change(document)
+    return document
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (
+            lambda d: d["models"]["greisen"]["likelihoods"]["ip"]["likelihood"].update(
+                not_chargeable=0.9
+            ),
+            "sums to",
+        ),
+        (lambda d: d["models"]["greisen"]["likelihoods"]["ip"].pop("basis"), "basis"),
+        (
+            lambda d: d["models"]["greisen"]["likelihoods"]["magnetic"]["likelihood"].update(
+                strong=0.0
+            ),
+            "levels",
+        ),
+        (lambda d: d["evidence"]["magnetic"]["cuts"].pop("direct_from_percentile"), "cuts"),
+        (
+            lambda d: d["evidence"]["size"]["cuts"].update(
+                giant_from_m={"value": 5000, "basis": "x"}
+            ),
+            "cuts",
+        ),
+        (lambda d: d["evidence"]["size"]["cuts"]["small_below_m"].pop("basis"), "basis"),
+        (lambda d: d["models"]["greisen"]["mineral_systems"].append("skarn"), "mineral_system row"),
+        (lambda d: d["models"]["greisen"]["grade_tonnage"].pop("basis"), "basis"),
+    ],
+)
+def test_an_improper_or_unexplained_catalogue_is_refused(change, message):
+    with pytest.raises(ValueError, match=message):
+        Catalogue.model_validate(_break(_document(), change))
+
+
+def test_a_model_linking_a_system_the_library_lacks_is_refused(tmp_path):
+    document = _document()
+    model = document["models"]["greisen"]
+    model["mineral_systems"] = ["tin_cap"]
+    model["likelihoods"]["mineral_system"] = {
+        "tin_cap": model["likelihoods"]["mineral_system"]["greisen"]
+    }
+    path = tmp_path / "deposit_models.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    (tmp_path / "mineral_systems.json").write_text(LIBRARY.read_text(encoding="utf-8"), "utf-8")
+    with pytest.raises(ValueError, match="tin_cap"):
+        load_catalogue(path)
+
+
+# --------------------------------------------------------------------------- a licence
+
+
+def test_a_licence_needs_proper_priors_known_models_and_explained_changes():
+    with pytest.raises(ValueError, match="priors sum"):
+        _licence({"greisen": 0.5, "barren_lithology": 0.3})
+    with pytest.raises(ValueError, match="lacks"):
+        _compiled({"tin_cap": 0.5, "barren_lithology": 0.5})
+    with pytest.raises(ValueError, match="no cut"):
+        _licence(
+            {"greisen": 0.5, "barren_lithology": 0.5},
+            evidence={"size": {"giant_from_m": {"value": 1.0, "basis": "x"}}},
+        )
+    with pytest.raises(ValueError, match="levels"):
+        _licence(
+            {"greisen": 0.5, "barren_lithology": 0.5},
+            overrides={
+                "greisen": {"ip": {"likelihood": {"strong": 1.0}, "basis": "a local reason"}}
+            },
+        )
+
+
+def test_a_licence_replaces_a_row_and_a_cut_and_says_it_did():
+    row = {"direct": 0.1, "halo": 0.1, "adjacent": 0.1, "absent": 0.7}
+    compiled = _compiled(
+        {"greisen": 0.5, "barren_lithology": 0.5},
+        overrides={"greisen": {"magnetic": {"likelihood": row, "basis": "a local reason"}}},
+        evidence={
+            "magnetic": {"direct_from_percentile": {"value": 95.0, "basis": "a local survey"}}
+        },
+    )
+    assert compiled.model.likelihoods["magnetic"]["greisen"] == row
+    assert compiled.bases["magnetic"]["greisen"] == "a local reason"
+    assert compiled.cut("magnetic", "direct_from_percentile") == 95.0
+    assert compiled.cuts["magnetic"]["direct_from_percentile"]["set_by"] == "licence"
+    assert compiled.cuts["magnetic"]["halo_below_percentile"]["set_by"] == "catalogue"
+    # The rock-chip suites are scored by their soil suites' rows.
+    assert (
+        compiled.model.likelihoods["rock_geochemistry:greisen"]
+        == (compiled.model.likelihoods["geochemistry:greisen"])
+    )
+    with pytest.raises(ValueError, match="weight"):
+        _compiled(
+            {"greisen": 0.5, "barren_lithology": 0.5},
+            evidence={"geochemistry": {"rock_family_weight": {"value": 1.5, "basis": "x"}}},
+        )
+
+
+def test_another_models_suite_is_scored_by_the_elements_the_two_share():
+    compiled = _compiled(
+        {"porphyry_mo": 0.3, "porphyry_cu_mo": 0.2, "cu_zn_vms": 0.2, "barren_lithology": 0.3}
+    )
+    catalogue, _ = load_catalogue(CATALOGUE)
+    likelihood = compiled.model.likelihoods["geochemistry:porphyry_mo"]
+    own = catalogue.models["porphyry_cu_mo"].likelihoods.geochemistry.likelihood
+    other = catalogue.unlinked.geochemistry.likelihood
+    # Mo, W, Bi and Cu: the Cu-Mo porphyry's own suite holds all four.
+    assert likelihood["porphyry_cu_mo"] == pytest.approx(own)
+    # The massive sulphide's suite shares Cu alone, a quarter of the Mo suite.
+    vms = catalogue.models["cu_zn_vms"].likelihoods.geochemistry.likelihood
+    assert likelihood["cu_zn_vms"] == pytest.approx(
+        {level: 0.25 * vms[level] + 0.75 * other[level] for level in vms}
+    )
+    # Barren ground has no suite: its one row scores every suite.
+    barren = catalogue.models["barren_lithology"].likelihoods.geochemistry.likelihood
+    assert likelihood["barren_lithology"] == pytest.approx(barren)
+    assert "geochemistry:barren_lithology" not in compiled.model.likelihoods
+    for name, rows in compiled.model.likelihoods.items():
+        for key, row in rows.items():
+            assert sum(row.values()) == pytest.approx(1.0), (name, key)
+
+
+def test_a_system_a_model_does_not_link_is_scored_by_the_groups_they_share():
+    compiled = _compiled({"porphyry_cu_mo": 0.4, "epithermal_ag_au": 0.3, "barren_lithology": 0.3})
+    catalogue, _ = load_catalogue(CATALOGUE)
+    groups = _groups()
+    shared = len(set(groups["epithermal"]) & set(groups["porphyry"])) / len(groups["epithermal"])
+    porphyry = catalogue.models["porphyry_cu_mo"].likelihoods.mineral_system["porphyry"].likelihood
+    other = catalogue.unlinked.mineral_system.likelihood
+    assert 0 < shared < 1
+    assert compiled.model.likelihoods["mineral_system:epithermal"][
+        "porphyry_cu_mo"
+    ] == pytest.approx(
+        {level: shared * porphyry[level] + (1 - shared) * other[level] for level in other}
+    )
+    assert compiled.systems == {
+        key: groups[key] for key in ("epithermal", "porphyry", "quartz_veins")
+    }
+
+
+# --------------------------------------------------------------------------- the posterior
+
+
+def test_unobserved_evidence_is_left_out_and_partial_evidence_sums_its_levels():
+    compiled = _compiled({"porphyry_mo": 0.4, "cu_zn_vms": 0.3, "barren_lithology": 0.3})
+    model = compiled.model
+    prior = hypotheses.posterior(model, {"magnetic": None, "geochemistry:porphyry_mo": None})
+    assert prior["probabilities"] == pytest.approx(model.priors)
+    assert prior["contributions"] == {}
+    both = hypotheses.posterior(model, {"resistivity": ("resistive", "neutral")})
+    expected = {
+        key: model.priors[key]
+        * (
+            model.likelihoods["resistivity"][key]["resistive"]
+            + model.likelihoods["resistivity"][key]["neutral"]
+        )
+        for key in model.keys
+    }
+    total = sum(expected.values())
+    assert both["probabilities"] == pytest.approx({k: v / total for k, v in expected.items()})
+
+
+def test_the_ranking_follows_the_evidence_and_says_what_moved_it():
+    compiled = _compiled({"porphyry_mo": 0.3, "cu_zn_vms": 0.3, "barren_lithology": 0.4})
+    model = compiled.model
+    stockwork = hypotheses.posterior(
+        model,
+        {
+            "geochemistry:porphyry_mo": "strong",
+            "ip": "chargeable_resistive",
+            "resistivity": "resistive",
+            "magnetic": "halo",
+        },
+    )
+    assert stockwork["ranked"][0] == "porphyry_mo"
+    assert stockwork["contributions"]["resistivity"]["relative"]["porphyry_mo"] > 1.0
+    assert stockwork["contributions"]["resistivity"]["relative"]["cu_zn_vms"] < 1.0
+    sulphide = hypotheses.posterior(
+        model,
+        {
+            "geochemistry:cu_zn_vms": "strong",
+            "ip": "chargeable_conductive",
+            "resistivity": "conductive",
+            "host_rock": "volcanic",
+        },
+    )
+    assert sulphide["ranked"][0] == "cu_zn_vms"
+    nothing = hypotheses.posterior(
+        model,
+        {
+            "geochemistry:porphyry_mo": "absent",
+            "geochemistry:cu_zn_vms": "absent",
+            "ip": "not_chargeable",
+        },
+    )
+    assert nothing["ranked"][0] == "barren_lithology"
+
+
+@pytest.mark.licence_config
+def test_the_nudengiin_khar_hypotheses_compile_against_the_catalogue():
+    compiled = load_licence(NUDENGIIN_KHAR)
+    assert "barren_lithology" in compiled.model.keys
+    assert sum(compiled.model.priors.values()) == pytest.approx(1.0)
+    assert all(item["prior_basis"] for item in compiled.model.hypotheses.values())
+
+
+@pytest.mark.licence_config
+def test_every_grade_tonnage_model_the_catalogue_links_is_transcribed():
+    catalogue, _ = load_catalogue(CATALOGUE)
+    assert catalogue.grade_tonnage_models is not None
+    path = (CATALOGUE.parent / catalogue.grade_tonnage_models).resolve()
+    transcribed = json.loads(path.read_text(encoding="utf-8"))
+    for key, model in catalogue.models.items():
+        assert set(model.grade_tonnage.models) <= set(transcribed["models"]), key
+        if model.grade_tonnage.no_model is not None:
+            assert model.grade_tonnage.no_model in transcribed["no_model"], key
