@@ -11,6 +11,7 @@ import pytest
 from shapely.geometry import Point
 
 from mining_pipeline.core.geology import geological_model as gm
+from mining_pipeline.core.geology import measured_orientations as mo
 from mining_pipeline.core.geology.structures import MEASUREMENT_COLUMNS
 from tests.test_geological_model import BLOCK, EPSG, _geology, _terrain, _three_units
 
@@ -82,7 +83,7 @@ def test_bedding_near_a_contact_replaces_its_assumed_dip():
     assert set(others["orientation_kind"]) == {"assumed"}
     assert (
         "measured"
-        in gm.orientation_record(orientations, measured, gm.ModelSettings())["orientation_basis"]
+        in mo.orientation_record(orientations, measured, gm.ModelSettings())["orientation_basis"]
     )
 
 
@@ -154,14 +155,14 @@ def test_a_saved_model_is_current_only_for_the_attitudes_and_settings_it_was_bui
     settings = gm.ModelSettings()
     measured = _measured([("bedding", 90.0, 60.0, 600_100.0, 5_000_100.0)])
     orientations = pd.DataFrame({"orientation_kind": ["measured"]})
-    manifest = gm.orientation_record(orientations, measured, settings)
+    manifest = mo.orientation_record(orientations, measured, settings)
 
-    assert gm.measured_unchanged(manifest, measured, settings)
+    assert mo.measured_unchanged(manifest, measured, settings)
     corrected = _measured([("bedding", 90.0, 55.0, 600_100.0, 5_000_100.0)])
-    assert not gm.measured_unchanged(manifest, corrected, settings)
+    assert not mo.measured_unchanged(manifest, corrected, settings)
     wider = gm.ModelSettings(measured_orientation_radius_m=500.0)
-    assert not gm.measured_unchanged(manifest, measured, wider)
-    assert not gm.measured_unchanged(manifest, None, settings)
+    assert not mo.measured_unchanged(manifest, measured, wider)
+    assert not mo.measured_unchanged(manifest, None, settings)
     # A model saved before measured orientations existed is current while none is supplied.
-    assert gm.measured_unchanged({}, None, settings)
-    assert not gm.measured_unchanged({}, measured, settings)
+    assert mo.measured_unchanged({}, None, settings)
+    assert not mo.measured_unchanged({}, measured, settings)

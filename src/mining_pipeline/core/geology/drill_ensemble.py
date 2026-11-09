@@ -371,6 +371,7 @@ def geology_ensemble(
     import pyvista as pv
 
     from mining_pipeline.core.geology import geological_model as gm
+    from mining_pipeline.core.geology import measured_orientations
     from mining_pipeline.core.geology.scenario_weighting import (
         OUTSIDE,
         LoggedClasses,
@@ -429,7 +430,7 @@ def geology_ensemble(
             or model.manifest.get("scenario_design", {}).get("samples_requested")
             != settings.scenario_samples
             or model.manifest.get("logged_bedrock_contacts", {}).get("points", 0) != assignable
-            or not gm.measured_unchanged(model.manifest, measured, settings)
+            or not measured_orientations.measured_unchanged(model.manifest, measured, settings)
         ):
             model = None
     if model is None:
