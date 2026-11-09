@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import json
 import re
 import subprocess
 import zipfile
@@ -13,6 +14,7 @@ import pytest
 from tests.repository_policy import (
     APPROVED_SYNTHETIC_FIXTURES,
     artifact_violations,
+    node_toolchain_violations,
     repository_policy_violations,
     secret_findings,
 )
@@ -47,6 +49,8 @@ LOCAL_ONLY_PATHS = (
     "client_secret_client.json",
     "report.pdf",
 )
+#: The npm project that compiles the 3-D viewer's TypeScript: tracked and permitted.
+VIEWER_TOOLCHAIN_FILES = ("package.json", "package-lock.json", "tsconfig.json")
 #: Licence configurations, private only in the root's ``config/``; its ``methodology/`` is shared.
 LOCAL_CONFIGURATION_PATHS = (
     "config/areas/nergui_undur.json",
@@ -67,6 +71,7 @@ def test_gitignore_keeps_private_files_local_and_project_files_trackable(tmp_pat
     ignored = {
         *(prefix + path for prefix in ("", "nested/") for path in LOCAL_ONLY_PATHS),
         *LOCAL_CONFIGURATION_PATHS,
+        "node_modules/typescript/package.json",
     }
     allowed = {
         ".env.example",
@@ -75,6 +80,9 @@ def test_gitignore_keeps_private_files_local_and_project_files_trackable(tmp_pat
         "config/methodology/mineral_systems.json",
         "nested/config/areas/fixture.json",
         "src/mining_pipeline/core/logins.py",
+        *VIEWER_TOOLCHAIN_FILES,
+        "src/mining_pipeline/products/viewer/scene_page.ts",
+        "src/mining_pipeline/products/viewer/scene_page.js",
     }
     result = subprocess.run(
         [
@@ -260,6 +268,114 @@ def test_gitlab_pipeline_copies_licence_configurations_but_not_the_methodology()
     assert script.index("MINING_PIPELINE_LICENCE_CONFIG") < script.index("python -m pytest -q -n 8")
 
 
+#: The viewer's TypeScript checks, in the order CI runs them: the pinned compiler, its types, a
+#: rebuild, then any change to the committed JavaScript or a compiled file left uncommitted.
+VIEWER_TYPESCRIPT_CHECKS = (
+    "npm ci --ignore-scripts",
+    "npm run typecheck",
+    "npm run build",
+    "git diff --exit-code -- src/mining_pipeline/products/viewer",
+    "git ls-files --others --exclude-standard -- src/mining_pipeline/products/viewer",
+)
+
+
+def _in_order(script: str, steps: tuple[str, ...]) -> bool:
+    positions = [script.find(step) for step in steps]
+    return -1 not in positions and positions == sorted(positions)
+
+
+def test_gitlab_quick_checks_compare_the_viewer_javascript_with_its_typescript() -> None:
+    pipeline = _gitlab_pipeline()
+    assert _in_order("\n".join(pipeline["check"]["script"]), VIEWER_TYPESCRIPT_CHECKS)
+    # The suite's own up-to-date test compiles with the same pinned compiler.
+    test = "\n".join(pipeline["test"]["script"])
+    assert _in_order(test, ("npm ci --ignore-scripts", "python -m pytest -q -n 8"))
+
+
+def test_github_ci_compares_the_viewer_javascript_with_its_typescript_before_the_suite(
+    github_workflow: str,
+) -> None:
+    job = re.search(
+        r"^  test:\n(.*?)(?=^  [\w-]+:\n|\Z)", github_workflow, re.MULTILINE | re.DOTALL
+    )
+    assert job is not None
+    assert _in_order(job.group(1), (*VIEWER_TYPESCRIPT_CHECKS, "python -m pytest -q -n"))
+
+
+def test_node_toolchain_is_the_pinned_typescript_compiler_alone() -> None:
+    assert node_toolchain_violations(REPOSITORY_ROOT) == ()
+    assert all(
+        artifact_violations(REPOSITORY_ROOT, (PurePosixPath(name),)) == ()
+        for name in VIEWER_TOOLCHAIN_FILES
+    )
+
+
+def _node_toolchain(tmp_path: Path, manifest: dict, lock: dict, *, track: bool = True) -> Path:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "package-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    if track:
+        subprocess.run(["git", "add", "package-lock.json"], cwd=tmp_path, check=True)
+    return tmp_path
+
+
+def _toolchain_change(change: str, manifest: dict, lock: dict) -> None:
+    packages = lock["packages"]
+    compiler = packages["node_modules/typescript"]
+    if change == "range":
+        manifest["devDependencies"]["typescript"] = "^" + compiler["version"]
+    elif change == "second dependency":
+        manifest["dependencies"] = {"left-pad": "1.3.0"}
+    elif change == "second development tool":
+        manifest["devDependencies"]["prettier"] = "3.6.2"
+    elif change == "install script":
+        manifest["scripts"]["postinstall"] = "node fetch.js"
+    elif change == "published":
+        manifest.pop("private")
+    elif change == "other package locked":
+        packages["node_modules/left-pad"] = dict(compiler)
+    elif change == "other registry":
+        compiler["resolved"] = compiler["resolved"].replace("registry.npmjs.org", "example.org")
+    elif change == "no integrity":
+        compiler.pop("integrity")
+    elif change == "stale lock":
+        packages[""]["devDependencies"] = {"typescript": "6.0.3"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "range",
+        "second dependency",
+        "second development tool",
+        "install script",
+        "published",
+        "other package locked",
+        "other registry",
+        "no integrity",
+        "stale lock",
+    ],
+)
+def test_node_toolchain_policy_refuses_any_other_dependency_or_source(
+    tmp_path: Path, change: str
+) -> None:
+    manifest = json.loads((REPOSITORY_ROOT / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((REPOSITORY_ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    assert node_toolchain_violations(_node_toolchain(tmp_path / "valid", manifest, lock)) == ()
+    _toolchain_change(change, manifest, lock)
+    assert node_toolchain_violations(_node_toolchain(tmp_path / "changed", manifest, lock))
+
+
+def test_node_toolchain_policy_requires_a_tracked_lockfile(tmp_path: Path) -> None:
+    manifest = json.loads((REPOSITORY_ROOT / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((REPOSITORY_ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    untracked = _node_toolchain(tmp_path, manifest, lock, track=False)
+    assert node_toolchain_violations(untracked) == ("package-lock.json is not tracked",)
+    (untracked / "package-lock.json").unlink()
+    assert node_toolchain_violations(untracked) == ("package-lock.json is missing",)
+
+
 def test_ci_targets_windows_on_the_one_declared_python(github_workflow: str) -> None:
     import tomllib
 
@@ -379,6 +495,7 @@ def test_windows_ci_preserves_capabilities_and_exact_wheel_validation(
         "certificate.crt",
         "private.key",
         "private.ppk",
+        "node_modules/typescript/package.json",
     ],
 )
 def test_complete_forbidden_artifact_set_is_centralized(path: str) -> None:
@@ -633,6 +750,7 @@ def test_utf16_secret_crossing_raw_stream_boundary_is_detected(
         "oauth-client.json",
         "nested/client_secret_client.json",
         "reports/project.pdf",
+        "node_modules/typescript/package.json",
     ],
 )
 def test_force_added_artifacts_are_found_end_to_end_in_temporary_git_repository(

@@ -17,7 +17,10 @@ from typing import Any
 
 import pytest
 
-SRC_PRODUCTS = Path(__file__).resolve().parents[2] / "src" / "mining_pipeline" / "products"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+SRC_PRODUCTS = REPOSITORY_ROOT / "src" / "mining_pipeline" / "products"
+#: The compiler ``npm ci --ignore-scripts`` installs at the version package.json pins.
+TYPESCRIPT = REPOSITORY_ROOT / "node_modules" / "typescript"
 
 #: The statements every rendered scene page ends its start-up with, as tsc prints them in the
 #: compiled viewer/scene_page.js. Checks are spliced in front of them so they register before the
@@ -37,6 +40,23 @@ def require_node(purpose: str) -> str:
         _unavailable("Node", purpose)
     assert node is not None
     return node
+
+
+def require_typescript(purpose: str) -> Path:
+    """The pinned tsc launcher, run with ``node``. A missing install skips locally and fails in
+    CI; an install of another version fails anywhere, since it compiles different JavaScript."""
+
+    launcher = TYPESCRIPT / "bin" / "tsc"
+    if not launcher.is_file():
+        _unavailable("the TypeScript compiler (npm ci --ignore-scripts)", purpose)
+    pinned = json.loads((REPOSITORY_ROOT / "package.json").read_text(encoding="utf8"))
+    installed = json.loads((TYPESCRIPT / "package.json").read_text(encoding="utf8"))
+    wanted = pinned["devDependencies"]["typescript"]
+    assert installed["version"] == wanted, (
+        f"node_modules holds TypeScript {installed['version']}, package.json pins {wanted}: "
+        "run npm ci --ignore-scripts"
+    )
+    return launcher
 
 
 def browser_executable() -> str | None:

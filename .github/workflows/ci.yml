@@ -87,6 +87,19 @@ jobs:
           uv run --no-sync ruff format --check .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --no-sync ty check
+      # The pinned compiler also serves the suite's own check of the committed JavaScript.
+      - name: Viewer TypeScript types and its committed JavaScript
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- src/mining_pipeline/products/viewer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $untracked = git ls-files --others --exclude-standard -- src/mining_pipeline/products/viewer
+          if ($untracked) { throw "compiled but not committed: $untracked" }
       # The workstation renders the native 3-D views on its own GPU. A hosted Windows runner has
       # no OpenGL, and VTK crashes the pytest worker that opens a render window, so there the
       # suite renders through Mesa's software OpenGL instead.

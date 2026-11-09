@@ -8,7 +8,8 @@
 # tests skip and say why. The runner removes the copies with the rest of the untracked files
 # when the next job starts.
 #
-# Every pipeline makes the quick checks (the lock, the dependency audit, lint, format, types).
+# Every pipeline makes the quick checks (the lock, the dependency audit, lint, format, types, and
+# the viewer's TypeScript against its committed JavaScript).
 # The full suite, the wheel and the dependency floor run on the nightly schedule and when a
 # pipeline is started by hand, so a push to main does not occupy the workstation for long.
 
@@ -70,6 +71,15 @@ check:
     - uv run --no-sync ruff check .
     - uv run --no-sync ruff format --check .
     - uv run --no-sync ty check
+    # The 3-D viewer's TypeScript: the pinned compiler, its types, and the committed JavaScript,
+    # which must be exactly what tsc makes of the TypeScript.
+    - npm ci --ignore-scripts
+    - npm run typecheck
+    - npm run build
+    - git diff --exit-code -- src/mining_pipeline/products/viewer
+    - |
+      $untracked = git ls-files --others --exclude-standard -- src/mining_pipeline/products/viewer
+      if ($untracked) { throw "compiled but not committed: $untracked" }
     - git diff --check
   artifacts:
     when: always
@@ -88,6 +98,9 @@ test:
     # The scheduled pipeline exercises the newest dependencies the declarations allow.
     - if ($env:CI_PIPELINE_SOURCE -eq "schedule") { uv lock --upgrade }
     - uv sync --locked --all-extras
+    # The suite compiles the viewer's TypeScript with the pinned compiler to check the committed
+    # JavaScript.
+    - npm ci --ignore-scripts
     - uv run --no-sync python -m mining_pipeline.products.scene_viewer --help
     # Record the optional CUDA runtime, and require the GPU paths where this host has one.
     - |
