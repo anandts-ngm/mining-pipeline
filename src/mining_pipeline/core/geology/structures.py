@@ -73,7 +73,7 @@ MEASUREMENT_COLUMNS = (
 )  # fmt: skip
 SET_ASIDE_COLUMNS = (
     "source_title", "source_file", "source_layer", "source_row", "identifier", "source_type",
-    "recorded_dip_direction", "recorded_strike", "recorded_dip", "reason",
+    "recorded_dip_direction", "recorded_strike", "recorded_dip", "check", "reason",
 )  # fmt: skip
 
 
@@ -292,39 +292,52 @@ def _axial_difference(a: float, b: float) -> float:
     return min(difference, 180.0 - difference)
 
 
-def _attitude(item: MeasurementLayer, dip_direction, strike, dip) -> tuple[float, str]:
-    """The recorded dip direction under the layer's convention, or NaN with the reason."""
+def _attitude(item: MeasurementLayer, dip_direction, strike, dip) -> tuple[float, str, str]:
+    """The recorded dip direction under the layer's convention, or NaN with the check it failed
+    (the same words for every row that fails it) and the reason, which gives the row's values."""
 
     if not math.isfinite(dip):
-        return math.nan, "no dip"
+        return math.nan, "no dip", "no dip"
     if not 0.0 <= dip <= 90.0:
-        return math.nan, f"dip {dip:g} outside 0-90 degrees"
+        return math.nan, "dip outside 0-90 degrees", f"dip {dip:g} outside 0-90 degrees"
     for name, value in (("dip direction", dip_direction), ("strike", strike)):
         if math.isfinite(value) and not 0.0 <= value <= 360.0:
-            return math.nan, f"{name} {value:g} outside 0-360 degrees"
+            return (
+                math.nan,
+                f"{name} outside 0-360 degrees",
+                f"{name} {value:g} outside 0-360 degrees",
+            )
     tolerance = item.strike_tolerance_deg
     if item.convention == "dip_direction":
         if not math.isfinite(dip_direction):
-            return math.nan, "no dip direction"
+            return math.nan, "no dip direction", "no dip direction"
         if math.isfinite(strike):
             off = abs(90.0 - _axial_difference(dip_direction, strike))
             if off > tolerance:
-                return math.nan, (
-                    f"strike {strike:g} is {off:.0f} degrees from perpendicular to the dip "
-                    f"direction {dip_direction:g}"
+                return (
+                    math.nan,
+                    "strike not perpendicular to the dip direction",
+                    (
+                        f"strike {strike:g} is {off:.0f} degrees from perpendicular to the dip "
+                        f"direction {dip_direction:g}"
+                    ),
                 )
-        return dip_direction % 360.0, ""
+        return dip_direction % 360.0, "", ""
     if not math.isfinite(strike):
-        return math.nan, "no strike"
+        return math.nan, "no strike", "no strike"
     expected = (strike + 90.0) % 360.0
     if math.isfinite(dip_direction):
         off = abs((dip_direction - expected + 180.0) % 360.0 - 180.0)
         if off > tolerance:
-            return math.nan, (
-                f"dip direction {dip_direction:g} is {off:.0f} degrees from the right-hand rule's "
-                f"{expected:g} for strike {strike:g}"
+            return (
+                math.nan,
+                "dip direction off the right-hand rule",
+                (
+                    f"dip direction {dip_direction:g} is {off:.0f} degrees from the right-hand rule's "
+                    f"{expected:g} for strike {strike:g}"
+                ),
             )
-    return expected, ""
+    return expected, "", ""
 
 
 def grid_convergence(eastings, northings, epsg: int) -> np.ndarray:
@@ -411,12 +424,12 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
                 "recorded_strike": _text(fields["strike"][position]),
                 "recorded_dip": _text(fields["dip"][position]),
             }
-            direction, reason = _attitude(
+            direction, check, reason = _attitude(
                 item, recorded["dip_direction"], recorded["strike"], recorded["dip"]
             )
             if reason:
                 reasons += 1
-                set_aside.append({**provenance, "reason": reason})
+                set_aside.append({**provenance, "check": check, "reason": reason})
                 continue
             grid = (direction + float(correction[position])) % 360.0
             point = row.geometry

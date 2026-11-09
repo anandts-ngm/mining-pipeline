@@ -398,7 +398,32 @@ def _nets(d: Drawing, area: str, kinds: Sequence[str]):
     map_sheets.ramp_bar(figure, scale, (0.52, 0.90, 0.2, 0.018), horizontal=True,
                         title=f"Kamb density, standard deviations: lines every 2, filled above "
                               f"{sigma + 2:g} (uniform poles read {sigma:g})", size=6)  # fmt: skip
+    _net_key(figure)
     return figure
+
+
+def _net_key(figure) -> None:
+    """What the nets' symbols are: lower-hemisphere equal-area projections of poles and planes."""
+
+    from matplotlib.lines import Line2D
+
+    handles = [
+        Line2D([], [], marker="o", ls="", ms=3, mfc="#999999", mec="black", mew=0.25),
+        Line2D([], [], color="#999999", lw=0.6),
+        Line2D([], [], marker="s", ls="", ms=5, mfc="white", mec="black", mew=0.8),
+        Line2D([], [], marker="*", ls="", ms=9, mfc="gold", mec="black", mew=0.6),
+        Line2D([], [], color="black", lw=0.9, ls="--"),
+    ]
+    labels = [
+        "pole to a plane",
+        "the plane (great circle)",
+        "mean pole",
+        "fold axis: the pole of the best-fit girdle",
+        "best-fit girdle of the poles",
+    ]
+    figure.legend(handles, labels, loc="lower right", bbox_to_anchor=(0.96, 0.035), ncol=3,
+                  fontsize=5.8, frameon=False,
+                  title="Lower-hemisphere equal-area nets", title_fontsize=6)  # fmt: skip
 
 
 def _contours(axes, density, scale, sigma: float) -> None:
@@ -535,14 +560,14 @@ def _summary(d: Drawing):
                          size=6.8)  # fmt: skip
     notes = list(a.notes)
     if len(d.set_aside):
-        reasons = d.set_aside["reason"].str.replace(r"\d+(\.\d+)?", "#", regex=True)
-        counts = reasons.value_counts()
+        counts = d.set_aside["check"].value_counts()
         notes.append(
             f"{len(d.set_aside)} rows set aside: "
             + "; ".join(f"{reason} ({count})" for reason, count in counts.items())
             + " (tables/set_aside.csv lists each with its values)."
         )
-    map_sheets.wrapped(figure, notes, x=0.04, y=max(y - 0.02, 0.12), width=220, bottom=0.05,
+    # The notes go below the last table however long it runs; the footer sits under 0.05.
+    map_sheets.wrapped(figure, notes, x=0.04, y=max(y - 0.02, 0.08), width=220, bottom=0.05,
                        size=6.6)  # fmt: skip
     return figure
 

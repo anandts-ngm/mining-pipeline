@@ -82,6 +82,12 @@ def test_attitudes_become_grid_dip_direction_and_dip_and_bad_rows_are_set_aside(
     assert "from perpendicular" in reasons["B1"]
     assert reasons["B2"] == "dip 325 outside 0-90 degrees"
     assert reasons["B3"] == "no dip direction"
+    checks = read.set_aside.set_index("identifier")["check"]
+    assert checks.to_dict() == {
+        "B1": "strike not perpendicular to the dip direction",
+        "B2": "dip outside 0-90 degrees",
+        "B3": "no dip direction",
+    }
     (source,) = read.sources
     assert source["undeclared_type_values"] == {"(blank)": 1, "--- PLANAR (S) ---": 1}
     assert (source["kept"], source["set_aside"], source["rows"]) == (3, 3, 8)
