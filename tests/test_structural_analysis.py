@@ -102,7 +102,9 @@ def test_each_area_gets_its_own_means_fold_axis_and_roses():
     assert faults["count"] == 3 and faults["mean_dip_deg"] > 75.0
     assert faults["mean_strike_deg"] % 180.0 == pytest.approx(31.0, abs=3.0)
     assert ("West", "fault") not in orientations
-    assert ("Licence", "fault") in result.densities and ("West", "bedding") in result.densities
+    # Three faults are too few to contour; twelve bedding planes are enough.
+    assert ("Licence", "fault") not in result.densities
+    assert ("West", "bedding") in result.densities
     roses = _rows(result.rose_summary, "set")
     assert roses[("West", "mapped fault")]["axial_mean_strike_deg"] == pytest.approx(0.0, abs=1e-6)
     assert roses[("West", "terrain lineament")]["length_km"] == pytest.approx(1.3)

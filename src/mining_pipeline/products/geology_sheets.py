@@ -36,7 +36,7 @@ LINE_STYLES: dict[str, tuple[str, float, tuple[float, float] | None]] = {
     "mapped foliation": ("#8c6d31", 0.35, (3.0, 2.0)),
     "mapped joint": ("#4d4d4d", 0.35, (1.0, 2.0)),
     "mapped undifferentiated": ("#4d4d4d", 0.5, (4.0, 2.0)),
-    "terrain lineament": ("#2f6f9f", 0.7, (5.0, 3.0)),
+    "terrain lineament": ("#7fa7c9", 0.45, (5.0, 3.0)),
     "magnetic edge": ("#3b528b", 0.45, (1.5, 1.5)),
 }
 #: Where the sheets say what each line set is.
@@ -355,29 +355,30 @@ def _nets(d: Drawing, area: str, kinds: Sequence[str]):
     inside = d.measurements
     if area != LICENCE:
         inside = inside[inside.within(dict(d.areas)[area])]
+    sigma = a.settings.kamb_sigma
+    peaks = [float(np.nanmax(a.densities[(area, k)][2])) for k in kinds if (area, k) in a.densities]
     scale = color_ramps.resolve_scale(
         color_ramps.quantity_style("kamb_density", unit="standard deviations"), [],
-        limits=(0.0, max([float(np.nanmax(a.densities[(area, k)][2])) for k in kinds] + [6.0])),
+        limits=(0.0, max([*peaks, sigma + 4.0])),
     )  # fmt: skip
     for index, kind in enumerate(kinds):
         column, row = index % 3, index // 3
-        axes = figure.add_axes((0.04 + 0.31 * column, 0.47 - 0.40 * row, 0.27, 0.36))
+        axes = figure.add_axes((0.04 + 0.31 * column, 0.50 - 0.40 * row, 0.27, 0.34))
         part = inside[inside["type"] == kind]
         stat = rows[kind]
         alpha = stat["alpha95_deg"]
         label = (
-            f"{kind}: {stat['count']} planes, mean {stat['mean_dip_direction_deg']:03.0f}/"
+            f"{kind}: {stat['count']} plane{'' if stat['count'] == 1 else 's'}, mean "
+            f"{stat['mean_dip_direction_deg']:03.0f}/"
             f"{stat['mean_dip_deg']:.0f}"
             + (f", a95 {alpha:.0f}, k {stat['k']:.0f}" if _finite(alpha) else "")
         )
         _net(axes, label)
-        x, y, density, _cone = a.densities[(area, kind)]
-        if np.isfinite(density).any() and len(part) >= 3:
-            levels = np.arange(2.0, max(float(np.nanmax(density)), 2.0) + 2.0, 2.0)
-            if len(levels) > 1:
-                fills = color_ramps.colourize((levels[:-1] + levels[1:]) / 2, scale) / 255.0
-                axes.contourf(x, y, np.ma.masked_invalid(density), levels=levels,
-                              colors=[tuple(colour) for colour in fills], alpha=0.85, zorder=1)  # fmt: skip
+        if (area, kind) in a.densities:
+            _contours(axes, a.densities[(area, kind)], scale, sigma)
+        else:
+            axes.text(0.0, -1.06, f"not contoured: fewer than {a.settings.kamb_minimum} poles",
+                      ha="center", va="top", fontsize=5.4, color="#555555")  # fmt: skip
         colour = TYPE_COLOURS[kind]
         if len(part) <= 80:
             for direction, dip in zip(part["dip_direction_deg"], part["dip_deg"], strict=True):
@@ -393,11 +394,29 @@ def _nets(d: Drawing, area: str, kinds: Sequence[str]):
             _fold(axes, folds[kind])
     both = folds.get(" and ".join(FABRIC_TYPES), {})
     if _finite(both.get("trend_deg")) and all(kind in kinds for kind in FABRIC_TYPES):
-        figure.text(0.04, 0.035, _fold_words(both), fontsize=6.6)
-    map_sheets.ramp_bar(figure, scale, (0.70, 0.90, 0.2, 0.018), horizontal=True,
-                        title="Kamb density, standard deviations (uniform = "
-                              f"{a.settings.kamb_sigma:g})", size=6)  # fmt: skip
+        figure.text(0.04, 0.055, _fold_words(both), fontsize=6.6)
+    map_sheets.ramp_bar(figure, scale, (0.52, 0.90, 0.2, 0.018), horizontal=True,
+                        title=f"Kamb density, standard deviations: lines every 2, filled above "
+                              f"{sigma + 2:g} (uniform poles read {sigma:g})", size=6)  # fmt: skip
     return figure
+
+
+def _contours(axes, density, scale, sigma: float) -> None:
+    """Kamb contour lines every two standard deviations, and fill where the density lies two
+    standard deviations above what uniform poles would give, so only a real concentration is
+    shaded."""
+
+    x, y, values, _cone = density
+    grid = np.ma.masked_invalid(values)
+    peak = float(np.nanmax(values)) if np.isfinite(values).any() else 0.0
+    lines = np.arange(2.0, peak + 1e-9, 2.0)
+    if len(lines):
+        axes.contour(x, y, grid, levels=lines, colors="#333333", linewidths=0.35, zorder=1.5)
+    filled = np.arange(sigma + 2.0, peak + 2.0, 2.0)
+    if len(filled) > 1:
+        fills = color_ramps.colourize((filled[:-1] + filled[1:]) / 2, scale) / 255.0
+        axes.contourf(x, y, grid, levels=filled, colors=[tuple(c) for c in fills], alpha=0.8,
+                      zorder=1)  # fmt: skip
 
 
 def _finite(value) -> bool:
@@ -447,7 +466,11 @@ def _roses(d: Drawing, area: str, sets: Sequence[str]):
         axes.set_yticklabels([])
         axes.tick_params(labelsize=5.5)
         s = summary[name]
-        amount = f"{s['length_km']:.1f} km" if s["kind"] == "lines" else f"{s['count']} planes"
+        amount = (
+            f"{s['length_km']:.1f} km"
+            if s["kind"] == "lines"
+            else f"{s['count']} plane{'' if s['count'] == 1 else 's'}"
+        )
         axes.set_title(f"{name} ({amount})\nmean strike {s['axial_mean_strike_deg']:03.0f}, "
                        f"R {s['mean_resultant_length']:.2f}", fontsize=6.4, pad=8)  # fmt: skip
     notes = [

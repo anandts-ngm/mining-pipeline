@@ -325,7 +325,8 @@ def methods(analysis, sources: Sequence[dict[str, Any]], geology) -> list[str]:
         "the principal eigenvector of the orientation tensor; Woodcock's K tells clusters "
         "(K > 1) from girdles (K < 1). Kamb contours count the poles within a cone sized so "
         f"that uniform poles read {s.kamb_sigma:g} standard deviations, on the "
-        "lower-hemisphere equal-area net.",
+        f"lower-hemisphere equal-area net, for types with at least {s.kamb_minimum} poles: "
+        f"lines every 2 standard deviations, filled above {s.kamb_sigma + 2:g}.",
         "The fold axis is the pole of the best-fit great circle (pi-girdle) through the poles of "
         "bedding, of foliation and of both: the eigenvector of the smallest eigenvalue. Its "
         f"cone holds {s.confidence:.0%} of the axes of {s.bootstrap_samples} resamplings of the "

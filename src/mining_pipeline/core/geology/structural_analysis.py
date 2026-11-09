@@ -54,6 +54,9 @@ class AnalysisSettings(BaseModel):
 
     #: Kamb's counting cone: a uniform distribution reads this many standard deviations.
     kamb_sigma: float = Field(default=3.0, gt=0.0)
+    #: Poles needed before their density is contoured: Kamb's cone widens as the count falls
+    #: (75 degrees for three poles), until one pole colours half the net.
+    kamb_minimum: int = Field(default=10, ge=3)
     stereonet_nodes: int = Field(default=61, ge=21, le=201)
     #: Poles needed before a fold axis is fitted to a girdle.
     fold_axis_minimum: int = Field(default=5, ge=3)
@@ -179,9 +182,10 @@ def _orientation_rows(area: str, measurements, settings: AnalysisSettings, densi
                 "woodcock_k": mean.shape_k, "woodcock_c": mean.strength_c,
             }
         )  # fmt: skip
-        densities[(area, kind)] = stats.kamb_density(
-            poles, sigma=settings.kamb_sigma, nodes=settings.stereonet_nodes
-        )
+        if mean.count >= settings.kamb_minimum:
+            densities[(area, kind)] = stats.kamb_density(
+                poles, sigma=settings.kamb_sigma, nodes=settings.stereonet_nodes
+            )
     return rows
 
 
