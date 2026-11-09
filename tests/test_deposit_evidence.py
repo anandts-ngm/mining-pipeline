@@ -545,6 +545,26 @@ def test_a_joint_3d_runs_cells_carry_its_threshold_split_and_conductor_shell(tmp
     assert resistivity.levels == ("conductive",)
 
 
+def test_a_resistor_shell_is_read_by_the_quantity_it_was_contoured_on(tmp_path):
+    run, _ = _ip3d_run(tmp_path)
+    scope = run / "inversion" / "IP_3D"
+    # A resistor body set as runs since 9 November 2026 write it beside the conductors: shells
+    # of resistivity at its upper percentiles; only the 90th-percentile level is read.
+    (scope / "IP_3D_Resistors_Inversion_Bodies_v01.json").write_text(
+        json.dumps(
+            {
+                "bodies": [
+                    {"quantity": "resistivity", "percentile": 90.0, "level": 750.0},
+                    {"quantity": "resistivity", "percentile": 97.0, "level": 790.0},
+                    {"quantity": "resistivity", "level_kind": "absolute", "level": 1000.0},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert sources.shell_levels(scope) == {"conductor_ms_m": 10.0, "resistor_ohm_m": 750.0}
+
+
 def test_a_section_judges_its_own_cells_by_its_own_threshold(tmp_path):
     from mining_pipeline.core.ip.package import read_runs
     from tests.test_ip_package import E0, EPSG, N0, _ip_run
