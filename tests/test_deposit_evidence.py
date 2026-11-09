@@ -398,6 +398,24 @@ def test_a_map_code_no_rock_unit_matches_is_refused():
         sources.rock_units([("licence", None, _map([("C₁", box(0, 0, 10, 10))]))], TABLE)
 
 
+def test_a_digitised_polygon_that_crosses_itself_is_measured_on_its_repaired_outline():
+    from shapely.geometry import Polygon
+
+    # A bow tie drawn as one ring: two 100 m triangles meeting at a point.
+    bow_tie = Polygon([(0, 0, 5), (100, 100, 5), (100, 0, 5), (0, 100, 5), (0, 0, 5)])
+    geology = sources.rock_units([("licence", None, _map([("D₁ul", bow_tie)]))], TABLE)
+    assert not geology.units.geometry.has_z.any()
+    found = evidence.geology_levels(
+        box(0, 0, 100, 100),
+        None,
+        geology,
+        CUTS.kind_cuts("intrusion_proximity"),
+        CUTS.kind_cuts("host_rock"),
+    )
+    assert found["host_rock"].levels == ("volcanic",)
+    assert found["intrusion_proximity"].levels == ("remote",)
+
+
 # --------------------------------------------------------------------------- bodies
 
 

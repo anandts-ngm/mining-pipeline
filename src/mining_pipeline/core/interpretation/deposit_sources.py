@@ -398,10 +398,14 @@ def rock_units(layers: Sequence[tuple[str, str | None, Any]], table: RockUnits):
 
     import geopandas as gpd
     import pandas as pd
+    import shapely
 
     frames, unmatched = [], set()
     for title, area, units in layers:
         codes = units["unit"].astype(str)
+        # Digitised maps hold self-touching rings and slivers; areas are measured on their
+        # repaired outlines, in plan, so an intersection never fails on a map's own drawing.
+        geometry = shapely.force_2d(shapely.make_valid(units.geometry.to_numpy()))
         classes = [table.classify(code) for code in codes]
         unmatched |= {code for code, unit in zip(codes, classes, strict=True) if unit is None}
         frames.append(
@@ -414,7 +418,7 @@ def rock_units(layers: Sequence[tuple[str, str | None, Any]], table: RockUnits):
                     "host": [unit.host if unit else None for unit in classes],
                     "intrusive": [bool(unit and unit.intrusive) for unit in classes],
                 },
-                geometry=units.geometry.to_numpy(),
+                geometry=geometry,
                 crs=units.crs,
             )
         )

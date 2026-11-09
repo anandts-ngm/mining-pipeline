@@ -134,7 +134,15 @@ def _magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
                 label = f"{run_id}:{model.key}"
                 cells.append(lattice_cells(model, result, label)[1])
                 bodies += [(label, run_id, body) for body in result.bodies]
-                facts.append({"run": run_id, "model": model.key, "path": str(model.path)})
+                facts.append(
+                    {
+                        "run": run_id,
+                        "model": model.key,
+                        "path": str(model.path),
+                        "bodies": len(result.bodies),
+                        **model.support.fields(),
+                    }
+                )
     return cells, bodies, facts
 
 
@@ -162,7 +170,15 @@ def _ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes
         shells = shell_levels(scope)
         cells.append(ip_volume_cells(model, result, metadata, shells, label))
         bodies += [(label, run_id, body) for body in result.bodies]
-        facts.append({"run": run_id, "model": "IP_3D", "shells": shells})
+        facts.append(
+            {
+                "run": run_id,
+                "model": "IP_3D",
+                "shells": shells,
+                "bodies": len(result.bodies),
+                **model.support.fields(),
+            }
+        )
         if "resistor_ohm_m" not in shells:
             notes.append(f"{run_id} drew no resistor shell: ground outside its conductors is "
                          "scored as resistive or neutral")  # fmt: skip
@@ -223,6 +239,8 @@ def execute(
 ) -> dict[str, Any]:
     """Score every detail area and every 3-D body the runs hold and write the outputs."""
 
+    from shapely import force_2d
+
     from mining_pipeline.core.interpretation import deposit_evidence as evidence
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.core.interpretation.deposit_sources import (
@@ -244,12 +262,15 @@ def execute(
     spec = DepositHypothesesSpec.model_validate(load_json(spec_path))
     compiled = load_licence(beside(spec.hypotheses, base))
     notes: list[str] = []
+    # Outlines drawn in Google Earth carry heights; the evidence is measured in plan.
     areas = [
         (
             item.name,
-            read_layer_in(
-                beside(item.path, base), item.layer, spec.epsg, feature=item.feature
-            ).geometry.union_all(),
+            force_2d(
+                read_layer_in(
+                    beside(item.path, base), item.layer, spec.epsg, feature=item.feature
+                ).geometry.union_all()
+            ),
         )
         for item in spec.detail_areas
     ]
