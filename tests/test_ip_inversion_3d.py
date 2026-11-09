@@ -250,6 +250,57 @@ def test_the_footprint_reaches_half_a_line_spacing_beside_the_outer_lines():
     assert "one electrode spacing" in basis
 
 
+def _pole_pole_frame(line_y: dict[str, float], spacing: float = 25.0):
+    """Placed pole-pole readings on parallel lines, as ``_line_readings`` leaves them."""
+
+    import pandas as pd
+
+    xe = np.arange(0.0, 175.1, spacing)
+    rows = [
+        {
+            "line_id": line_id,
+            **{f"e_{end}": float(x) for end, x in (("a", xa), ("m", xm), ("b", xa), ("n", xm))},
+            **{f"n_{end}": float(y) for end in "ambn"},
+            **{f"z_{end}_terrain": 800.0 for end in "ambn"},
+            "remote_b": True,
+            "remote_n": True,
+        }
+        for line_id, y in line_y.items()
+        for xa, xm in zip(xe[:-1], xe[1:], strict=True)
+    ]
+    return pd.DataFrame(rows)
+
+
+def test_the_chargeability_footprint_stays_within_the_resistivitys():
+    """Lines with chargeability at 0 m and 120 m and a resistivity-only line at 40 m: the
+    chargeability's own lines are 120 m apart, so their outline is widened by 50 m (two electrode
+    spacings), the whole set's by 20 m (half its 40 m median spacing). Ground the chargeability
+    outline would add beyond the resistivity's is in no reader of the model core, so the
+    chargeability keeps within the resistivity's outline."""
+
+    frame = _pole_pole_frame({"T1": 0.0, "T2": 120.0, "T3": 40.0})
+    facts = [{"line_id": line, "electrode_spacing_m": 25.0} for line in ("T1", "T2", "T3")]
+    separations = [
+        {"lines": ["T1", "T2"], "nearest_m": 120.0},
+        {"lines": ["T1", "T3"], "nearest_m": 40.0},
+        {"lines": ["T2", "T3"], "nearest_m": 80.0},
+    ]
+    (rho, rho_basis), (charge, charge_basis) = ip_inversion_3d._footprints(
+        frame, facts, separations, frozenset({"T3"})
+    )
+    assert rho.bounds[1] == pytest.approx(-20.0) and rho.bounds[3] == pytest.approx(140.0)
+    assert "buffered 20 m" in rho_basis
+    # Alone, T1 and T2 would reach 50 m beyond themselves, 30 m past the resistivity.
+    alone, _ = ip_inversion_3d._survey_footprint(
+        ip_inversion_3d._electrodes(frame[frame.line_id != "T3"]), separations[:1], 25.0
+    )
+    assert alone.bounds[1] == pytest.approx(-50.0)
+    assert charge.difference(rho).area == pytest.approx(0.0, abs=1e-6)
+    assert charge.bounds == pytest.approx(rho.bounds)
+    assert "chargeability is inverted (T1, T2)" in charge_basis
+    assert charge_basis.endswith("kept within the resistivity's footprint")
+
+
 def test_resistivity_only_lines_are_declared_as_a_list_of_line_ids():
     # A recorded run or an invocation gives a JSON list; a frozen dataclass compares a list and a
     # tuple as different, so the settings hold a tuple.

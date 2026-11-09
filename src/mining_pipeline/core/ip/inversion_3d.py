@@ -190,14 +190,22 @@ def _electrode_spacing(line_facts) -> float:
 def _footprints(frame, line_facts, separations, resistivity_only):
     """The ground each quantity's lines constrain, as ``(outline, basis)`` for the resistivity
     and for the chargeability: every line's electrodes for the first, those of the lines whose
-    chargeability is inverted for the second. Without resistivity-only lines they are one."""
+    chargeability is inverted for the second, kept within the first. Without resistivity-only
+    lines they are one.
+
+    The chargeability's outline is widened by its own lines' spacing, which is wider than the
+    whole set's when a resistivity-only line lies between them, so on its own it could reach
+    past the resistivity's. Every reader of the model core (``in_core``: the cells layer, the
+    target table) keeps to the resistivity's outline, so ground outside it would be in the
+    chargeability's bodies and threshold but in no core reader; the chargeability is therefore
+    kept within it."""
 
     resistivity = _survey_footprint(_electrodes(frame), separations, _electrode_spacing(line_facts))
     if not resistivity_only:
         return resistivity, resistivity
     charged = [facts for facts in line_facts if facts["line_id"] not in resistivity_only]
     ids = {facts["line_id"] for facts in charged}
-    return resistivity, _survey_footprint(
+    outline, basis = _survey_footprint(
         _electrodes(frame[frame["line_id"].isin(ids)]),
         [pair for pair in separations if set(pair["lines"]) <= ids],
         _electrode_spacing(charged),
@@ -205,6 +213,10 @@ def _footprints(frame, line_facts, separations, resistivity_only):
             "the electrodes of the lines whose chargeability is inverted "
             f"({', '.join(sorted(ids))})"
         ),
+    )
+    return resistivity, (
+        outline.intersection(resistivity[0]),
+        f"{basis}; kept within the resistivity's footprint",
     )
 
 
