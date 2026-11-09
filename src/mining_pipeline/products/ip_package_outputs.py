@@ -127,7 +127,9 @@ def methods(c: _Context) -> list[str]:
             "run wrote, on one stretch per quantity over the cells inside the model's depth of "
             "investigation (DOI index at or below its level), the cells beyond it faded. Shell "
             "footprints: the outline in plan of each body the run drew at its chargeability "
-            "levels, as the run wrote them."
+            "levels, as the run wrote them. Conductor footprints: the same of each conductor "
+            "shell the run drew (conductivity at its percentile levels, in mS/m), in the colour "
+            "its resistivity takes on the resistivity slices."
         )
     if any(volume.resistivity_only for volume in c.volumes):
         statements.append(
@@ -138,7 +140,7 @@ def methods(c: _Context) -> list[str]:
         )
     statements.append(
         "GeoPackage: the lines, their electrodes with station chainage, the chargeable stretches"
-        + (", the shell footprints" if c.volumes else "")
+        + (", the shell and conductor footprints" if c.volumes else "")
         + ", the detail areas and the licence, each with the style it is drawn in. "
         + (
             "Rasters: the depth slices as their run wrote them, with a layer marking the cells "
@@ -427,19 +429,35 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
     ]  # fmt: skip
     for volume in c.volumes:
         shells = read_footprints(volume, c.epsg)
-        if shells is None:
-            continue
-        style = _shell_style(shells, c.volume_scales[(volume.run_id, "chargeability")])
-        layers.append(
-            package_outputs.Layer(
-                f"shell_footprints_{_table_name(volume.run_id)}",
-                shells.assign(run_id=volume.run_id, lines=", ".join(volume.chargeability_lines)),
-                f"Joint 3-D model shell footprints ({volume.run_id})",
-                "Joint 3-D model shells",
-                style=style,
-                visible=False,
-            )  # fmt: skip
-        )
+        if shells is not None:
+            style = _shell_style(shells, c.volume_scales[(volume.run_id, "chargeability")])
+            layers.append(
+                package_outputs.Layer(
+                    f"shell_footprints_{_table_name(volume.run_id)}",
+                    shells.assign(
+                        run_id=volume.run_id, lines=", ".join(volume.chargeability_lines)
+                    ),
+                    f"Joint 3-D model shell footprints ({volume.run_id})",
+                    "Joint 3-D model shells",
+                    style=style,
+                    visible=False,
+                )  # fmt: skip
+            )
+        conductors = read_footprints(volume, c.epsg, conductors=True)
+        if conductors is not None:
+            style = _shell_style(
+                conductors, c.volume_scales[(volume.run_id, "resistivity")], conductors=True
+            )
+            layers.append(
+                package_outputs.Layer(
+                    f"conductor_footprints_{_table_name(volume.run_id)}",
+                    conductors.assign(run_id=volume.run_id, lines=", ".join(volume.lines)),
+                    f"Joint 3-D model conductor footprints ({volume.run_id})",
+                    "Joint 3-D model shells",
+                    style=style,
+                    visible=False,
+                )  # fmt: skip
+            )
     if c.areas:
         areas = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
             {
@@ -474,8 +492,11 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
     return layers + package_outputs.geology_layers(c.geology, fill=not c.volumes)
 
 
-def _shell_style(shells, scale: color_ramps.ColorScale) -> str:
-    """Each shell's outline in the colour its chargeability level takes on the depth sheets."""
+def _shell_style(shells, scale: color_ramps.ColorScale, *, conductors: bool = False) -> str:
+    """Each shell's outline in the colour its level takes on the depth sheets: a chargeability
+    shell's level on the chargeability ``scale``; with ``conductors``, a conductor shell's level
+    (conductivity in mS/m) as the resistivity it is, a thousand divided by it, on the resistivity
+    ``scale``, so the more conductive shell is the darker, as the 3-D view draws it."""
 
     from mining_pipeline.products.qgis_project import (
         categorized_qml,
@@ -486,15 +507,25 @@ def _shell_style(shells, scale: color_ramps.ColorScale) -> str:
     if not {"body", "level"} <= set(shells.columns):
         return single_symbol_qml(polygon_outline("0,0,0,255", 0.6), geometry_type=2)
     bodies = shells.drop_duplicates("body")
-    colours = color_ramps.colourize(bodies.level.to_numpy(float), scale)
+    levels = bodies.level.to_numpy(float)
+    colours = color_ramps.colourize(1000.0 / levels if conductors else levels, scale)
+    words = _conductor_words if conductors else _shell_words
     return categorized_qml(
         "body",
         [
-            (str(body.body), _shell_words(body), polygon_outline(f"{r},{g},{b},255", 0.6))
+            (str(body.body), words(body), polygon_outline(f"{r},{g},{b},255", 0.6))
             for body, (r, g, b, _) in zip(bodies.itertuples(), colours, strict=True)
         ],
         geometry_type=2,
     )
+
+
+def _conductor_words(body) -> str:
+    level = float(body.level)
+    words = f"{level:.3g} mS/m ({1000.0 / level:.3g} ohm m)"
+    if pd.notna(getattr(body, "percentile", None)):
+        return f"conductivity P{float(body.percentile):g} of the model, {words}"
+    return f"conductivity {words}"
 
 
 def _shell_words(body) -> str:

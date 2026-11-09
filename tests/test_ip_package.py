@@ -571,6 +571,20 @@ def _volume_run(root, line_ids=("L1",), resistivity_only=()):
         geometry=[box(E0, N0 - 50, E0 + 400, N0 + 50), box(E0 + 100, N0 - 25, E0 + 300, N0 + 25)],
         crs=f"EPSG:{EPSG}",
     ).to_file(scope / "IP_3D_Inversion_Body_Footprints_v01.gpkg")
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "body": [
+                "IP_3D_Conductors_conductivity_p90_Body_v01",
+                "IP_3D_Conductors_conductivity_p97_Body_v01",
+            ],
+            "level": [2.7, 5.5],
+            "level_kind": ["percentile", "percentile"],
+            "percentile": [90.0, 97.0],
+            "depth_to_top_m": [0.0, 0.0],
+        },
+        geometry=[box(E0, N0 - 60, E0 + 300, N0 + 60), box(E0 + 50, N0 - 30, E0 + 200, N0 + 30)],
+        crs=f"EPSG:{EPSG}",
+    ).to_file(scope / "IP_3D_Conductors_Inversion_Body_Footprints_v01.gpkg")
     files = {
         path.name: {"bytes": path.stat().st_size, "sha256": sha256_file(path)}
         for path in sorted(scope.iterdir())
@@ -716,9 +730,27 @@ def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(t
         "IP_3D_chargeability_p90_Body_v01",
         "IP_3D_chargeability_mvv17p5_Body_v01",
     }
+    # The conductor shells' outlines are a layer of their own, coloured as the resistivity they
+    # are on the resistivity slices' stretch: the more conductive (P97) shell the darker.
+    conductors = gpd.read_file(
+        package / "Test_licence_IP_Package.gpkg", layer="conductor_footprints_ip_3d"
+    )
+    assert len(conductors) == 2 and set(conductors.run_id) == {"ip-3d"}
+    assert list(conductors.level) == [2.7, 5.5]
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.ip_package_outputs import _shell_style
+
+    scale = color_ramps.resolve_scale(
+        color_ramps.quantity_style("resistivity", unit="ohm m"), np.geomspace(10.0, 1000.0, 50)
+    )
+    style = _shell_style(conductors, scale, conductors=True)
+    assert "conductivity P97 of the model, 5.5 mS/m (182 ohm m)" in style
+    light, dark = color_ramps.colourize(1000.0 / np.array([2.7, 5.5]), scale)[:, :3]
+    assert sum(dark) < sum(light)
 
     with zipfile.ZipFile(package / "Test_licence_IP_Package.qgz") as archive:
         project = archive.read(archive.namelist()[0]).decode("utf-8")
+    assert "Test_licence_IP_Package.gpkg|layername=conductor_footprints_ip_3d" in project
     # The project holds the GeoPackage's layers and each slice on its sheet's colour scale, with
     # paths relative to it.
     assert "Test_licence_IP_Package.gpkg|layername=lines" in project
