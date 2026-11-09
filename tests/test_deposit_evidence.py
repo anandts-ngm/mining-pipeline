@@ -1,0 +1,602 @@
+"""Deposit-hypothesis evidence: each kind of evidence turned into the catalogue's levels by its
+declared cuts, read from the runs as they lie, and left out where it was not observed."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from shapely.geometry import box
+
+from mining_pipeline.core.interpretation import deposit_evidence as evidence
+from mining_pipeline.core.interpretation import deposit_sources as sources
+from mining_pipeline.core.interpretation.deposit_evidence import Cells, Target
+from mining_pipeline.core.interpretation.deposit_models import (
+    LICENCE_SCHEMA,
+    Catalogue,
+    LicenceHypotheses,
+    compile_hypotheses,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+CATALOGUE = ROOT / "config" / "methodology" / "deposit_models.json"
+LIBRARY = ROOT / "config" / "methodology" / "mineral_systems.json"
+CELL = 25.0
+
+
+def _compiled(models=None):
+    library = json.loads(LIBRARY.read_text(encoding="utf-8"))
+    licence = LicenceHypotheses.model_validate(
+        {
+            "schema": LICENCE_SCHEMA,
+            "project": "Test",
+            "status": "test",
+            "basis": "test",
+            "catalogue": str(CATALOGUE),
+            "models": {
+                key: {"prior": prior, "basis": "test"}
+                for key, prior in (
+                    models or {"porphyry_mo": 0.3, "cu_au_skarn": 0.3, "barren_lithology": 0.4}
+                ).items()
+            },
+        }
+    )
+    return compile_hypotheses(
+        Catalogue.model_validate_json(CATALOGUE.read_text(encoding="utf-8")),
+        licence,
+        {key: tuple(item["groups"]) for key, item in library["systems"].items()},
+    )
+
+
+CUTS = _compiled()
+
+
+def _cells(value, *, supported=None, method="magnetic", **extra) -> Cells:
+    """A 1 km square of 25 m columns from 12.5 to 187.5 m deep, its values a function of
+    easting, northing and depth."""
+
+    axis = np.arange(CELL / 2, 1000.0, CELL)
+    depth = np.arange(CELL / 2, 200.0, CELL)
+    x, y, d = (a.ravel() for a in np.meshgrid(axis, axis, depth, indexing="ij"))
+    values = np.asarray(value(x, y, d), dtype=float) * np.ones(x.size)
+    keep = np.ones(x.size, bool) if supported is None else supported(x, y, d)
+    return Cells("model", method, x, y, d, values, keep, **extra)
+
+
+AREA = Target("area:A", evidence.AREA, "A", "A", box(400, 400, 600, 600), 0.0, 200.0)
+
+
+def _band(x, low, high):
+    return (x > low) & (x < high)
+
+
+# --------------------------------------------------------------------------- magnetics
+
+
+@pytest.mark.parametrize(
+    ("value", "level"),
+    [
+        # A magnetite-bearing body under a quarter of the area's columns.
+        (lambda x, y, d: np.where(_band(x, 450, 550) & _band(y, 450, 550), 0.05, 0.005), "direct"),
+        # Demagnetised ground beside a magnetite-bearing body east of the area.
+        (lambda x, y, d: np.where(_band(x, 650, 700), 0.05, 0.001), "halo"),
+        # Weakly magnetic ground, a magnetite-bearing body 200 m beyond the area.
+        (lambda x, y, d: np.where(_band(x, 800, 850), 0.05, 0.005), "adjacent"),
+        (lambda x, y, d: np.full(x.shape, 0.005), "absent"),
+    ],
+)
+def test_the_magnetic_level_follows_the_declared_cuts(value, level):
+    found = evidence.magnetic_level(AREA, [_cells(value)], CUTS.kind_cuts("magnetic"))
+    assert found.levels == (level,)
+    assert found.measure["cells"] == 8 * 8 * 8
+
+
+def test_ground_no_magnetic_model_interprets_is_not_observed():
+    cells = _cells(lambda x, y, d: np.full(x.shape, 0.05), supported=lambda x, y, d: x > 700)
+    found = evidence.magnetic_level(AREA, [cells], CUTS.kind_cuts("magnetic"))
+    assert found.levels is None and "interprets" in found.reason
+
+
+# --------------------------------------------------------------------------- IP and resistivity
+
+
+def _ip(charge, rho, **extra) -> Cells:
+    """IP cells judged at 10 mV/V, split conductive from resistive at 200 ohm m, every cell
+    inside both depths of investigation."""
+
+    resistivity = _cells(rho).value
+    return _cells(
+        charge,
+        method="ip_3d",
+        resistivity=resistivity,
+        dc_supported=np.ones(resistivity.size, bool),
+        chargeable_mv_v=10.0,
+        resistivity_split_ohm_m=200.0,
+        **extra,
+    )
+
+
+def _hot(x, y, d):
+    return np.where(_band(x, 450, 550) & _band(y, 450, 550), 30.0, 2.0)
+
+
+@pytest.mark.parametrize(
+    ("rho", "level"),
+    [
+        (lambda x, y, d: np.where(_band(x, 450, 550), 50.0, 500.0), "chargeable_conductive"),
+        (lambda x, y, d: np.where(_band(x, 450, 550), 2000.0, 100.0), "chargeable_resistive"),
+    ],
+)
+def test_chargeable_ground_is_conductive_or_resistive_by_its_models_split(rho, level):
+    found = evidence.ip_level(AREA, [_ip(_hot, rho)], CUTS.kind_cuts("ip"))
+    assert found.levels == (level,)
+    assert found.measure["chargeable_share"] == pytest.approx(16 / 64)
+
+
+def test_chargeable_ground_without_resistivity_allows_both_and_nearby_ground_is_adjacent():
+    cells = _ip(_hot, lambda x, y, d: np.full(x.shape, np.nan))
+    found = evidence.ip_level(AREA, [cells], CUTS.kind_cuts("ip"))
+    assert found.levels == ("chargeable_conductive", "chargeable_resistive")
+    beside = _ip(lambda x, y, d: np.where(_band(x, 650, 680), 30.0, 2.0), lambda *a: 100.0)
+    assert evidence.ip_level(AREA, [beside], CUTS.kind_cuts("ip")).levels == (
+        "adjacent_chargeable",
+    )
+    quiet = _ip(lambda x, y, d: np.full(x.shape, 2.0), lambda *a: 100.0)
+    assert evidence.ip_level(AREA, [quiet], CUTS.kind_cuts("ip")).levels == ("not_chargeable",)
+
+
+def test_each_cell_is_judged_by_its_own_runs_threshold():
+    from dataclasses import replace
+
+    cells = _ip(_hot, lambda *a: 100.0)
+    unjudged = replace(cells, chargeable_mv_v=None, source="line L9")
+    found = evidence.ip_level(AREA, [unjudged], CUTS.kind_cuts("ip"))
+    assert found.levels is None and "line L9" in found.reason
+    high = replace(cells, chargeable_mv_v=50.0)
+    assert evidence.ip_level(AREA, [high], CUTS.kind_cuts("ip")).levels == ("not_chargeable",)
+
+
+def test_resistivity_is_read_against_the_shells_the_run_drew():
+    from dataclasses import replace
+
+    conductive = _ip(_hot, lambda x, y, d: np.where(_band(x, 400, 550), 50.0, 500.0))
+    cuts = CUTS.kind_cuts("resistivity")
+    no_shell = evidence.resistivity_level(AREA, [conductive], cuts)
+    assert no_shell.levels is None and "conductor shell" in no_shell.reason
+    shelled = replace(conductive, conductor_ms_m=10.0)
+    assert evidence.resistivity_level(AREA, [shelled], cuts).levels == ("conductive",)
+    resistive = replace(shelled, resistivity=np.full(shelled.value.size, 500.0))
+    # Without a resistor shell, ground outside the conductors is resistive or neutral.
+    assert evidence.resistivity_level(AREA, [resistive], cuts).levels == ("resistive", "neutral")
+    assert evidence.resistivity_level(
+        AREA, [replace(resistive, resistor_ohm_m=400.0)], cuts
+    ).levels == ("resistive",)
+    assert evidence.resistivity_level(
+        AREA, [replace(resistive, resistor_ohm_m=1000.0)], cuts
+    ).levels == ("neutral",)
+
+
+# --------------------------------------------------------------------------- geochemistry
+
+
+def _population(element, values, *, censored=(), limit=1.0, x0=450.0, flags=None):
+    count = len(values)
+    hidden = np.zeros(count, bool)
+    hidden[list(censored)] = True
+    return pd.DataFrame(
+        {
+            "sample_id": [f"{element}{index}" for index in range(count)],
+            "easting": x0 + np.arange(count) * 1.0,
+            "northing": np.full(count, 500.0),
+            "element": element,
+            "value_ppm": np.where(hidden, np.nan, np.asarray(values, float)),
+            "censored": hidden,
+            "limit_ppm": np.where(hidden, limit, 0.5),
+            "anomalous": flags if flags is not None else np.zeros(count, bool),
+        }
+    )
+
+
+def _fences(*rows):
+    return pd.DataFrame(rows, columns=["element", "method", "threshold_ppm", "reason"])
+
+
+def test_each_result_is_judged_against_the_fence_its_run_drew_or_the_fallback():
+    cuts = CUTS.kind_cuts("geochemistry")
+    values = pd.concat(
+        [
+            _population("Cu", [5.0, 15.0, 0.0], censored=(2,), limit=2.0),
+            _population("Ag", [1.0, 1.0], censored=(1,), limit=20.0),
+            _population("Mo", [5.0, 500.0]),
+            _population("Au", np.arange(1.0, 31.0)),
+            _population("Sb", np.arange(1.0, 31.0), censored=range(20), limit=40.0),
+            _population("Zn", [10.0, 900.0], flags=np.array([False, True])),
+        ],
+        ignore_index=True,
+    )
+    fences = _fences(
+        ("Cu", "IC40A", 10.0, ""),
+        ("Ag", "IC40A", 10.0, ""),
+        ("Mo", "IC40M", np.nan, "fence 9,999 ppm is at or above the observed maximum 500 ppm"),
+        ("Au", "FAE303", np.nan, "background quartiles are below detection limits"),
+        ("Sb", "IC40M", np.nan, "only 10 detection(s); too few"),
+        ("Zn", "IC40A", 100.0, ""),
+        ("Zn", "ICP90A", 1000.0, ""),
+    )
+    judged = sources.judged_samples([("assay/rock", values, fences)], cuts)
+
+    def flags(element):
+        rows = judged[judged.element == element]
+        return [None if pd.isna(value) else bool(value) for value in rows.anomalous]
+
+    assert flags("Cu") == [False, True, False]
+    # A result below a detection limit above its fence cannot be judged.
+    assert flags("Ag") == [False, None]
+    # The run's fence lies above every result: nothing is anomalous.
+    assert flags("Mo") == [False, False]
+    # No fence: the population's 95th percentile stands in.
+    au = judged[judged.element == "Au"]
+    assert au.fence_rule.iloc[0] == "percentile"
+    assert au.fence_ppm.iloc[0] == pytest.approx(np.percentile(np.arange(1.0, 31.0), 95))
+    assert flags("Au").count(True) == 2
+    # A percentile below the detection limits judges nothing.
+    assert set(flags("Sb")) == {None}
+    # A fence per method: the run's own flag on each result.
+    assert flags("Zn") == [False, True]
+
+
+def test_a_suite_is_as_strong_as_the_share_of_its_elements_anomalous_in_the_target():
+    cuts = CUTS.kind_cuts("geochemistry")
+    values = pd.concat(
+        [
+            _population("Mo", [1.0, 1.0, 9.0, 9.0]),
+            _population("W", [1.0, 1.0, 1.0, 1.0]),
+            _population("Cu", [1.0, 1.0, 1.0, 1.0]),
+            _population("Bi", [1.0, 1.0, 1.0, 1.0]),
+            _population("Au", [9.0, 9.0], x0=700.0),
+        ],
+        ignore_index=True,
+    )
+    fences = _fences(*((element, "x", 5.0, "") for element in ("Mo", "W", "Cu", "Bi", "Au")))
+    judged = sources.judged_samples([("assay/soil", values, fences)], cuts)
+    found = evidence.geochemistry_levels(
+        AREA.footprint,
+        judged,
+        {"mo": ["Mo", "W"], "wide": ["Mo", "W", "Cu", "Bi"], "quiet": ["W", "Cu"], "au": ["Au"]},
+        cuts,
+    )
+    assert found["mo"].levels == ("strong",)
+    assert found["wide"].levels == ("moderate",)
+    assert found["quiet"].levels == ("absent",)
+    # The gold samples lie outside the area: the suite is not observed there, not absent.
+    assert found["au"].levels is None and "needed" in found["au"].reason
+    assert found["mo"].measure["elements"]["Mo"] == {"judged": 4, "anomalous": 2}
+
+
+# --------------------------------------------------------------------------- mineral systems
+
+
+def _system(counts, *, minimum=2):
+    from rasterio.transform import from_origin
+
+    counts = np.asarray(counts, dtype=np.uint8)
+    observed = counts != evidence.NOT_OBSERVED
+    return evidence.SystemRaster(
+        "porphyry",
+        counts,
+        from_origin(0.0, 1000.0, 10.0, 10.0),
+        minimum,
+        float(np.mean(counts[observed] >= minimum)),
+        "test",
+    )
+
+
+def test_a_system_is_expressed_where_it_stands_above_its_runs_own_share():
+    counts = np.ones((100, 100), dtype=np.uint8)
+    counts[40:60, 40:60] = 3  # rows 40-60 run from 600 m down to 400 m north
+    counts[:, 90:] = evidence.NOT_OBSERVED
+    system = _system(counts)
+    cuts = CUTS.kind_cuts("mineral_system")
+    inside = evidence.mineral_system_levels(AREA.footprint, {"porphyry": system}, cuts)
+    assert inside["porphyry"].levels == ("expressed",)
+    assert inside["porphyry"].measure["ratio"] > 2
+    elsewhere = evidence.mineral_system_levels(box(0, 0, 200, 200), {"porphyry": system}, cuts)
+    assert elsewhere["porphyry"].levels == ("not_expressed",)
+    unseen = evidence.mineral_system_levels(box(920, 0, 1000, 200), {"porphyry": system}, cuts)
+    assert unseen["porphyry"].levels is None
+
+
+# --------------------------------------------------------------------------- geology
+
+
+TABLE = sources.RockUnits.model_validate(
+    {
+        "units": [
+            {"name": "cover", "tokens": ["Q"], "host": None},
+            {"name": "granite", "tokens": ["γ"], "host": "felsic_intrusive", "intrusive": True},
+            {
+                "name": "diorite",
+                "tokens": ["δ"],
+                "host": "intermediate_mafic_intrusive",
+                "intrusive": True,
+            },
+            {"name": "volcanic", "tokens": ["D₁ul"], "host": "volcanic"},
+        ],
+        "basis": "test legend",
+    }
+)
+
+
+def _map(rows):
+    import geopandas as gpd
+
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"unit": [code for code, _ in rows]}, geometry=[shape for _, shape in rows], crs=32649
+    )
+
+
+def _geology(with_area_map: bool = True):
+    licence = _map(
+        [
+            ("γ₂C₂b", box(0, 0, 300, 1000)),
+            ("D₁ul", box(300, 0, 1000, 900)),
+            ("apQ₂", box(300, 900, 1000, 1000)),
+        ]
+    )
+    layers = [("licence", None, licence)]
+    if with_area_map:
+        layers.append(
+            (
+                "area A",
+                "A",
+                _map([("δ₁C₂b", box(400, 400, 450, 600)), ("D₁ul", box(450, 400, 600, 600))]),
+            )
+        )
+    return sources.rock_units(layers, TABLE)
+
+
+def test_the_host_rock_comes_from_the_areas_own_map_and_proximity_from_every_map():
+    found = evidence.geology_levels(
+        AREA.footprint,
+        "A",
+        _geology(),
+        CUTS.kind_cuts("intrusion_proximity"),
+        CUTS.kind_cuts("host_rock"),
+    )
+    assert found["host_rock"].levels == ("intermediate_mafic_intrusive", "volcanic")
+    assert found["host_rock"].measure["shares"]["volcanic"] == pytest.approx(0.75)
+    # The area map's diorite puts a quarter of the area inside an intrusion; the rest is within
+    # 300 m of it.
+    assert found["intrusion_proximity"].levels == ("inside", "proximal")
+    # Outside every area the licence map gives the host; the area map's diorite still counts as
+    # an intrusion, 350 m and more from this ground.
+    licence_only = evidence.geology_levels(
+        box(800, 400, 1000, 600),
+        None,
+        _geology(),
+        CUTS.kind_cuts("intrusion_proximity"),
+        CUTS.kind_cuts("host_rock"),
+    )
+    assert licence_only["host_rock"].levels == ("volcanic",)
+    assert licence_only["intrusion_proximity"].levels == ("distal",)
+    cover = evidence.geology_levels(
+        box(400, 920, 600, 1000),
+        None,
+        _geology(),
+        CUTS.kind_cuts("intrusion_proximity"),
+        CUTS.kind_cuts("host_rock"),
+    )
+    assert cover["host_rock"].levels is None
+
+
+def test_a_map_code_no_rock_unit_matches_is_refused():
+    with pytest.raises(ValueError, match="C₁"):
+        sources.rock_units([("licence", None, _map([("C₁", box(0, 0, 10, 10))]))], TABLE)
+
+
+# --------------------------------------------------------------------------- bodies
+
+
+def test_a_bodys_shape_size_and_depth_follow_the_cuts_and_an_area_shows_none():
+    body = Target(
+        "body:b",
+        evidence.BODY,
+        "b",
+        "A",
+        box(0, 0, 10, 10),
+        10.0,
+        200.0,
+        {"shape": "tabular", "shape_class": "tabular", "dip_deg": 70.0, "length_m": 900.0,
+         "depth_to_top_m": 10.0},
+    )  # fmt: skip
+    found = evidence.body_levels(body, CUTS)
+    assert (found["shape"].levels, found["size"].levels, found["depth"].levels) == (
+        ("tabular_steep",),
+        ("large",),
+        ("near_surface",),
+    )
+    from dataclasses import replace
+
+    open_body = evidence.body_levels(
+        replace(body, geometry={**body.geometry, "shape": "open"}), CUTS
+    )
+    assert open_body["shape"].levels is None
+    assert all(item.levels is None for item in evidence.body_levels(AREA, CUTS).values())
+
+
+# --------------------------------------------------------------------------- assembly and score
+
+
+def test_evidence_not_observed_is_left_out_of_the_posterior_with_its_reason():
+    compiled = _compiled()
+    inputs = evidence.EvidenceInputs(
+        magnetic=[_cells(lambda x, y, d: np.full(x.shape, 0.005))],
+        missing={"geochemistry": "no assay or pXRF run was supplied"},
+    )
+    observations = evidence.assemble(AREA, inputs, compiled)
+    assert set(observations) == set(compiled.model.likelihoods)
+    observed = {name for name, item in observations.items() if item.observed}
+    assert observed == {"magnetic"}
+    assert observations["geochemistry:porphyry_mo"].reason == "no assay or pXRF run was supplied"
+    scored = evidence.score(compiled, observations)
+    assert set(scored["contributions"]) == {"magnetic"}
+    only = {
+        key: compiled.model.priors[key] * compiled.model.likelihoods["magnetic"][key]["absent"]
+        for key in compiled.model.keys
+    }
+    total = sum(only.values())
+    assert scored["probabilities"] == pytest.approx({k: v / total for k, v in only.items()})
+    assert scored["expected_levels"]["magnetic"]["cu_au_skarn"] == "direct"
+
+
+# --------------------------------------------------------------------------- from runs
+
+
+def test_a_magnetic_runs_lattice_cells_and_bodies_give_their_levels(tmp_path):
+    from mining_pipeline.core.interpretation import body_inventory as inventory
+    from tests.test_body_inventory import CENTRE, _models, _write_scope
+
+    (model,) = _models(_write_scope(tmp_path))
+    result = inventory.volume_inventory(model)
+    _owner, cells = sources.lattice_cells(model, result, "MAG:SCALAR")
+    assert cells.supported.any() and np.nanmax(cells.value) == pytest.approx(0.05)
+    over = Target(
+        "area:slab",
+        evidence.AREA,
+        "slab",
+        "slab",
+        box(CENTRE[0] - 60, CENTRE[1] - 60, CENTRE[0] + 60, CENTRE[1] + 60),
+        0.0,
+        400.0,
+    )
+    assert evidence.magnetic_level(over, [cells], CUTS.kind_cuts("magnetic")).levels == ("direct",)
+    (body,) = result.bodies
+    target = sources.body_target(body, "body:slab", "slab")
+    assert target.footprint.contains(over.footprint.centroid)
+    levels = evidence.body_levels(target, CUTS)
+    assert levels["shape"].levels == ("tabular_moderate",)
+
+
+def _ip3d_run(tmp_path):
+    import pyvista as pv
+
+    from tests.helpers.ip import _write_ip3d_scope
+
+    metadata = {
+        "scope": "IP_3D",
+        "dc": {"status": "FIT_TARGET_REACHED"},
+        "ip": {"status": "FIT_TARGET_REACHED"},
+        "settings": {"doi": True},
+        "depth_of_investigation": {
+            "threshold": 0.4,
+            "basis": {"dc": "reference_pair", "ip": "reference_pair"},
+            "ip": {"usable": True},
+            "dc": {"usable": True},
+        },
+    }
+    run = _write_ip3d_scope(tmp_path / "ip3d", metadata, doi_value=0.1)
+    scope = run / "inversion" / "IP_3D"
+    path = scope / "IP_3D_Chargeability_Model_v01.vtu"
+    grid = pv.read(path)
+    charge = np.asarray(grid.cell_data["chargeability_mv_v"])
+    # The chargeable block is conductive, the rest resistive; the resistivity DOI admits all.
+    grid.cell_data["resistivity_ohm_m"] = np.where(charge >= 10.0, 20.0, 800.0)
+    grid.cell_data["doi_dc_index"] = np.full(grid.n_cells, 0.1)
+    grid.save(path)
+    (scope / "IP_3D_Conductors_Inversion_Bodies_v01.json").write_text(
+        json.dumps(
+            {
+                "bodies": [
+                    {"quantity": "conductivity", "percentile": 90.0, "level": 10.0},
+                    {"quantity": "conductivity", "percentile": 97.0, "level": 40.0},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    return run, metadata
+
+
+def test_a_joint_3d_runs_cells_carry_its_threshold_split_and_conductor_shell(tmp_path):
+    from mining_pipeline.core.interpretation import body_inventory as inventory
+
+    run, _ = _ip3d_run(tmp_path)
+    scope = run / "inversion" / "IP_3D"
+    metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
+    model = inventory.ip_volume_model(scope / "IP_3D_Chargeability_Model_v01.vtu", metadata)
+    assert model is not None
+    result = inventory.volume_inventory(model)
+    shells = sources.shell_levels(scope)
+    assert shells == {"conductor_ms_m": 10.0}
+    cells = sources.ip_volume_cells(model, result, metadata, shells, "IP3D")
+    assert cells.chargeable_mv_v == 5.0 and cells.resistivity_split_ohm_m == 800.0
+    # The chargeable block: columns 2-5 of the 25 m grid from 600,000 E and 5,000,000 N.
+    block = Target(
+        "area:block", evidence.AREA, "block", "block",
+        box(600_050, 5_000_050, 600_150, 5_000_150), 0.0, 200.0,
+    )  # fmt: skip
+    ip = evidence.ip_level(block, [cells], CUTS.kind_cuts("ip"))
+    assert ip.levels == ("chargeable_conductive",)
+    resistivity = evidence.resistivity_level(block, [cells], CUTS.kind_cuts("resistivity"))
+    assert resistivity.levels == ("conductive",)
+
+
+def test_a_section_judges_its_own_cells_by_its_own_threshold(tmp_path):
+    from mining_pipeline.core.ip.package import read_runs
+    from tests.test_ip_package import E0, EPSG, N0, _ip_run
+
+    (line,) = read_runs([_ip_run(tmp_path, "L1")], EPSG)
+    cells = sources.section_cells(line, "L1")
+    assert cells.chargeable_mv_v == 10.0
+    assert cells.supported.sum() == np.count_nonzero(line.admitted("ip"))
+    assert cells.resistivity_split_ohm_m is not None
+    over = Target("area:l", evidence.AREA, "l", "l", box(E0, N0 - 50, E0 + 500, N0 + 50), 0, 200)
+    found = evidence.ip_level(over, [cells], CUTS.kind_cuts("ip"))
+    assert found.levels is not None and found.measure["cells"] > 0
+    # A line draws no shells, so it says nothing of the resistivity evidence.
+    assert evidence.resistivity_level(over, [cells], CUTS.kind_cuts("resistivity")).levels is None
+
+
+def test_an_assay_runs_soils_give_the_molybdenum_suite_its_strength(tmp_path):
+    from mining_pipeline.engine.workflows.assay_process import execute
+    from mining_pipeline.products.geochemistry_package import read_assay_run
+    from tests.helpers.assays import laboratory
+
+    execute(laboratory(tmp_path / "lab"), tmp_path / "assay_run")
+    (population,) = read_assay_run(tmp_path / "assay_run")
+    cuts = CUTS.kind_cuts("geochemistry")
+    judged = sources.judged_samples([(population.key, population.values, population.fences)], cuts)
+    # Stations S1-S4 lie 50 m apart along 5,400,000 N; S1 and S2 carry 8 and 9 ppm Mo.
+    found = evidence.geochemistry_levels(
+        box(599_990, 5_399_990, 600_160, 5_400_010), judged, {"mo": ["Mo", "Cu"]}, cuts
+    )
+    assert found["mo"].levels == ("strong",)
+    assert found["mo"].measure["anomalous_elements"] == ["Mo"]
+
+
+def test_a_mineral_systems_runs_rasters_are_read_with_the_runs_own_minimum(tmp_path):
+    import geopandas as gpd
+
+    from mining_pipeline.core.remote_sensing import mineral_systems as ms
+    from tests.test_mineral_systems import CELL as MS_CELL
+    from tests.test_mineral_systems import EPSG, LIBRARY, SIZE, X0, Y1, _scene, _spec
+
+    area = gpd.GeoDataFrame(
+        geometry=[box(X0, Y1 - SIZE * MS_CELL, X0 + SIZE * MS_CELL, Y1)], crs=EPSG
+    )  # ty: ignore[no-matching-overload]
+    out = tmp_path / "mineral_systems"
+    ms.map_mineral_systems(
+        _spec(), ms.load_library(LIBRARY), area, _scene(tmp_path), out, read_vector=None
+    )
+    rasters = sources.system_rasters(out, EPSG, ["porphyry", "skarn"])
+    assert rasters["porphyry"].minimum_groups == 3
+    with pytest.raises(ValueError, match="EPSG"):
+        sources.system_rasters(out, 32647, ["porphyry"])
+    block = box(X0 + 20 * MS_CELL, Y1 - 35 * MS_CELL, X0 + 35 * MS_CELL, Y1 - 20 * MS_CELL)
+    found = evidence.mineral_system_levels(block, rasters, CUTS.kind_cuts("mineral_system"))
+    assert found["porphyry"].levels == ("expressed",)
+    assert math.isfinite(found["porphyry"].measure["ratio"])

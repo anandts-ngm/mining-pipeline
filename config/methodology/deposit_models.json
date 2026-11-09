@@ -165,15 +165,15 @@
         "weak",
         "absent"
       ],
-      "definition": "The samples of every declared population inside the target (an area's outline; a body's plan footprint widened by body_reach_m). A sample is anomalous above its population's fence for the element: the run's own fence where it drew one, else the fallback_percentile-th percentile of the population's results where at least fallback_minimum_results were reported and the percentile lies above every detection limit. A result below detection is below the fence where its limit is, and unknown otherwise. An element is observed in the target where at least minimum_samples of its results can be judged, and anomalous there where at least sample_share of them are. A suite is observed where at least minimum_elements of its elements are (all of a smaller suite), and its level is the share of its observed elements anomalous: strong from strong_from, moderate from moderate_from, weak above none, absent at none.",
+      "definition": "The samples of every declared population inside the target (an area's outline; a body's plan footprint widened by body_reach_m). A sample is anomalous above its population's fence for the element: the run's own fence (a Tukey upper fence on log values) where it drew one; where the run found its fence at or above the population's maximum, no result is anomalous; where it drew none for another reason (too few detections, background quartiles below detection), the fallback_percentile-th percentile of the population's results, where at least fallback_minimum_results were reported and the percentile lies above every detection limit. A result below detection is below the fence where its limit is, and unknown otherwise. An element is observed in the target where at least minimum_samples of its results can be judged, and anomalous there where at least sample_share of them are. A suite is observed where at least minimum_elements of its elements are (all of a smaller suite), and its level is the share of its observed elements anomalous: strong from strong_from, moderate from moderate_from, weak above none, absent at none.",
       "cuts": {
         "sample_share": {
           "value": 0.1,
-          "basis": "A fence lies near the top of background, so about one background sample in twenty lies above it by chance; an element is anomalous in a target where twice that share does."
+          "basis": "A Tukey fence leaves only a few tenths of a percent of a clean background above it (geochem.background_fence), and a fallback 95th percentile one result in twenty; a tenth of a target's results above the fence is an anomalous population under either, twice what the percentile admits by construction."
         },
         "minimum_samples": {
           "value": 3.0,
-          "basis": "Fewer than three results cannot tell a share of a tenth from chance."
+          "basis": "Fewer than three results cannot show a share of a tenth."
         },
         "minimum_elements": {
           "value": 2.0,
@@ -189,7 +189,7 @@
         },
         "fallback_percentile": {
           "value": 95.0,
-          "basis": "Where a run drew no fence (its background quartiles below detection, say), the 95th percentile of the population is the conventional upper limit of background."
+          "basis": "Where a run could draw no fence, the population's 95th percentile stands in. A percentile promotes a fixed share of any population (geochem.background_fence), so it only says where a target holds more than its share, which sample_share asks for."
         },
         "fallback_minimum_results": {
           "value": 20.0,
@@ -1925,7 +1925,7 @@
             "weak": 0.35,
             "absent": 0.5
           },
-          "basis": "Barren ground carries an element above its fence only by chance, about one sample in twenty, so a suite is mostly absent or weak there."
+          "basis": "Barren ground carries an element above its fence only by chance (a few tenths of a percent of results above a Tukey fence) or through an unrelated enrichment of its rock, so a suite is mostly absent or weak there."
         },
         "mineral_system_other": {
           "likelihood": {

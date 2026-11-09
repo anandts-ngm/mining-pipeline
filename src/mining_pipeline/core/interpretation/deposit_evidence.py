@@ -1,0 +1,705 @@
+"""What each target shows of every kind of evidence, as the catalogue's levels, and its ranking.
+
+A target is a declared detail area or a 3-D body: a plan footprint and the depths it spans. Its
+evidence is read from inputs already put in a common form (``deposit_sources``): the cells of the
+magnetic and IP models with the ground each interprets, the judged surface samples, the system
+rasters of a mineral-systems run and the rock units of the declared maps. Every measurement is
+turned into a level by the cut values the catalogue or the licence declares
+(``deposit_models.CompiledHypotheses.cuts``); nothing here holds a number of its own.
+
+A kind of evidence the target does not show is left out with the reason, never scored as absent:
+an IP line that does not cross an area says nothing about its chargeability. Where a measurement
+narrows the level only partly, the observation names every level it allows, and the scorer sums
+their likelihoods. The posterior is the existing scorer's
+(:func:`~mining_pipeline.core.interpretation.deposit_hypotheses.posterior`).
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import numpy as np
+
+from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
+from mining_pipeline.core.interpretation.deposit_models import LEVELS, SINGLE, CompiledHypotheses
+
+__all__ = [
+    "AREA",
+    "BODY",
+    "Cells",
+    "EvidenceInputs",
+    "Geology",
+    "Observation",
+    "SystemRaster",
+    "Target",
+    "assemble",
+    "body_levels",
+    "geochemistry_levels",
+    "geology_levels",
+    "ip_level",
+    "magnetic_level",
+    "mineral_system_levels",
+    "resistivity_level",
+    "score",
+]
+
+AREA, BODY = "area", "body"
+
+
+@dataclass(frozen=True)
+class Target:
+    """An area or a body: its plan ``footprint`` in the licence's CRS and the depths below ground
+    it spans. ``area`` is the detail area it lies in (an area's own name). ``geometry`` holds a
+    body's shape class, dip, plan length and depth to top, and is empty for an area."""
+
+    key: str
+    kind: str
+    name: str
+    area: str | None
+    footprint: Any
+    depth_from_m: float
+    depth_to_m: float
+    geometry: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Observation:
+    """The levels a target shows of one kind of evidence, or ``None`` with why it shows none."""
+
+    levels: tuple[str, ...] | None
+    reason: str
+    measure: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def observed(self) -> bool:
+        return self.levels is not None
+
+
+def _unobserved(reason: str, **measure) -> Observation:
+    return Observation(None, reason, measure)
+
+
+@dataclass(frozen=True)
+class Cells:
+    """One model's cells in a common form.
+
+    ``value`` is the model's own quantity: susceptibility in SI for a magnetic model,
+    chargeability in mV/V for an IP one; ``supported`` marks the cells its depth of investigation
+    and support admit for it. An IP model also carries its ``resistivity`` (ohm m) with the cells
+    its resistivity DOI admits (``dc_supported``), its run's chargeable threshold, the resistivity
+    dividing conductive from resistive chargeable cells, and the levels of the conductor and
+    resistor shells its run drew (``None`` where it drew none).
+    """
+
+    source: str
+    method: str
+    x: np.ndarray
+    y: np.ndarray
+    depth: np.ndarray
+    value: np.ndarray
+    supported: np.ndarray
+    resistivity: np.ndarray | None = None
+    dc_supported: np.ndarray | None = None
+    chargeable_mv_v: float | None = None
+    resistivity_split_ohm_m: float | None = None
+    conductor_ms_m: float | None = None
+    resistor_ohm_m: float | None = None
+
+
+@dataclass(frozen=True)
+class SystemRaster:
+    """A mineral-systems run's raster of one system: the groups anomalous in each cell (255 where
+    none is observed), its grid, the run's minimum number of groups for the system and the share
+    of the run's observed cells that reach it."""
+
+    system: str
+    counts: np.ndarray
+    transform: Any
+    minimum_groups: int
+    run_share: float
+    source: str
+
+
+#: A system raster's value where no group is observed.
+NOT_OBSERVED = 255
+
+
+@dataclass(frozen=True)
+class Geology:
+    """The rock units of the declared maps: ``units`` holds each polygon's ``map``, ``area`` (the
+    detail area its map belongs to, ``None`` for a licence map), ``host`` (a catalogue host class,
+    ``None`` for cover) and ``intrusive``."""
+
+    units: Any
+    intrusive: Any
+    coverage: Any
+
+    @classmethod
+    def of(cls, units) -> Geology:
+        from shapely import union_all
+
+        intrusive = units[units["intrusive"].astype(bool)]
+        return cls(
+            units=units,
+            intrusive=union_all(intrusive.geometry.to_numpy()) if len(intrusive) else None,
+            coverage=union_all(units.geometry.to_numpy()),
+        )
+
+
+@dataclass
+class EvidenceInputs:
+    """Every input the evidence is read from; ``missing`` says why an absent one is absent."""
+
+    magnetic: Sequence[Cells] = ()
+    ip: Sequence[Cells] = ()
+    samples: Any = None
+    systems: Mapping[str, SystemRaster] = field(default_factory=dict)
+    geology: Geology | None = None
+    missing: Mapping[str, str] = field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------- shared geometry
+
+
+def _inside(footprint, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    import shapely
+
+    found = np.zeros(len(x), dtype=bool)
+    if not len(x) or footprint is None or footprint.is_empty:
+        return found
+    west, south, east, north = footprint.bounds
+    box = (x >= west) & (x <= east) & (y >= south) & (y <= north)
+    found[box] = shapely.contains_xy(footprint, x[box], y[box])
+    return found
+
+
+def _within(footprint, x: np.ndarray, y: np.ndarray, distance: float) -> np.ndarray:
+    import shapely
+
+    found = np.zeros(len(x), dtype=bool)
+    if not len(x):
+        return found
+    west, south, east, north = footprint.bounds
+    box = (x >= west - distance) & (x <= east + distance)
+    box &= (y >= south - distance) & (y <= north + distance)
+    found[box] = shapely.dwithin(shapely.points(x[box], y[box]), footprint, distance)
+    return found
+
+
+def _under(cells: Cells, target: Target, mask: np.ndarray) -> np.ndarray:
+    in_depth = (cells.depth >= target.depth_from_m) & (cells.depth <= target.depth_to_m)
+    selected = mask & in_depth
+    selected[selected] = _inside(target.footprint, cells.x[selected], cells.y[selected])
+    return selected
+
+
+def _near(cells: Cells, target: Target, mask: np.ndarray, distance: float) -> np.ndarray:
+    in_depth = (cells.depth >= target.depth_from_m - distance) & (
+        cells.depth <= target.depth_to_m + distance
+    )
+    selected = mask & in_depth
+    selected[selected] = _within(target.footprint, cells.x[selected], cells.y[selected], distance)
+    return selected
+
+
+def _xyz(cells: Cells, mask: np.ndarray) -> np.ndarray:
+    return np.column_stack((cells.x[mask], cells.y[mask], -cells.depth[mask]))
+
+
+# --------------------------------------------------------------------------- geophysics
+
+
+def magnetic_level(target: Target, models: Sequence[Cells], cuts: Mapping[str, float]):
+    """``direct``, ``halo``, ``adjacent`` or ``absent`` from the magnetic models' interpreted
+    cells under the target (``deposit_models`` evidence ``magnetic`` states the rule)."""
+
+    from scipy.spatial import KDTree
+
+    direct = cuts["direct_from_si"]
+    values, points, highs, near_high, sources = [], [], [], 0, []
+    for cells in models:
+        keep = cells.supported & np.isfinite(cells.value)
+        under = _under(cells, target, keep)
+        high = keep & (cells.value >= direct)
+        if under.any():
+            values.append(cells.value[under])
+            points.append(_xyz(cells, under))
+            sources.append(cells.source)
+        highs.append(_xyz(cells, high))
+        near_high += int(_near(cells, target, high, cuts["adjacent_within_m"]).sum())
+    if not values:
+        return _unobserved("no magnetic model interprets the ground under it")
+    value, point = np.concatenate(values), np.concatenate(points)
+    high_points = np.concatenate(highs) if highs else np.empty((0, 3))
+    direct_share = float(np.mean(value >= direct))
+    measure: dict[str, Any] = {
+        "cells": int(value.size),
+        "models": sources,
+        "median_si": float(np.median(value)),
+        "direct_share": direct_share,
+    }
+    if direct_share >= cuts["direct_minimum_share"]:
+        return Observation(
+            ("direct",),
+            f"{100 * direct_share:.0f} % of {value.size} interpreted cells reach {direct:g} SI",
+            measure,
+        )
+    low = value < cuts["halo_below_si"]
+    halo = 0
+    if len(high_points) and low.any():
+        distance, _ = KDTree(high_points).query(
+            point[low], k=1, distance_upper_bound=cuts["halo_within_m"]
+        )
+        halo = int(np.isfinite(distance).sum())
+    measure["halo_share"] = halo / value.size
+    if measure["halo_share"] >= cuts["halo_minimum_share"]:
+        return Observation(
+            ("halo",),
+            f"{100 * measure['halo_share']:.0f} % of its cells lie below "
+            f"{cuts['halo_below_si']:g} SI within {cuts['halo_within_m']:g} m of a cell reaching "
+            f"{direct:g} SI",
+            measure,
+        )
+    measure["cells_reaching_direct_nearby"] = near_high
+    if near_high:
+        return Observation(
+            ("adjacent",),
+            f"{near_high} cells reaching {direct:g} SI lie within "
+            f"{cuts['adjacent_within_m']:g} m, too few under it",
+            measure,
+        )
+    return Observation(
+        ("absent",),
+        f"the models interpret {value.size} cells under it and none nearby reaches {direct:g} SI",
+        measure,
+    )
+
+
+def ip_level(target: Target, models: Sequence[Cells], cuts: Mapping[str, float]):
+    """The chargeability level from the IP models' cells under the target, each cell judged by
+    its own run's chargeable threshold (``deposit_models`` evidence ``ip`` states the rule)."""
+
+    charged, ratios, near, cells_seen, sources, unjudged = [], [], 0, 0, [], []
+    for cells in models:
+        if cells.chargeable_mv_v is None or not math.isfinite(cells.chargeable_mv_v):
+            unjudged.append(cells.source)
+            continue
+        keep = cells.supported & np.isfinite(cells.value)
+        flag = keep & (cells.value >= cells.chargeable_mv_v)
+        under = _under(cells, target, keep)
+        near += int(_near(cells, target, flag, cuts["adjacent_within_m"]).sum())
+        if not under.any():
+            continue
+        cells_seen += int(under.sum())
+        sources.append(cells.source)
+        charged.append(flag[under])
+        split = cells.resistivity_split_ohm_m
+        if cells.resistivity is not None and split is not None and split > 0:
+            rho = cells.resistivity[under & flag]
+            rho = rho[np.isfinite(rho) & (rho > 0)]
+            ratios.append(rho / split)
+    if not charged:
+        why = "no IP cell inside its depth of investigation lies under it"
+        if unjudged:
+            why += f" ({', '.join(unjudged)} record no chargeable threshold)"
+        return _unobserved(why)
+    flags = np.concatenate(charged)
+    share = float(flags.mean())
+    measure: dict[str, Any] = {"cells": cells_seen, "models": sources, "chargeable_share": share}
+    if share >= cuts["chargeable_minimum_share"]:
+        ratio = np.concatenate(ratios) if ratios else np.empty(0)
+        if not ratio.size:
+            return Observation(
+                ("chargeable_conductive", "chargeable_resistive"),
+                f"{100 * share:.0f} % of {cells_seen} cells chargeable; no resistivity held, so "
+                "conductive or resistive",
+                measure,
+            )
+        median = float(np.median(ratio))
+        measure["resistivity_over_split"] = median
+        level = "chargeable_conductive" if median < 1.0 else "chargeable_resistive"
+        return Observation(
+            (level,),
+            f"{100 * share:.0f} % of {cells_seen} cells at or above their run's chargeable "
+            f"threshold; their median resistivity is {median:.2f} times their model's split",
+            measure,
+        )
+    measure["chargeable_cells_nearby"] = near
+    if near:
+        return Observation(
+            ("adjacent_chargeable",),
+            f"{near} chargeable cells within {cuts['adjacent_within_m']:g} m, too few under it",
+            measure,
+        )
+    return Observation(
+        ("not_chargeable",),
+        f"none of {cells_seen} cells under it, and none nearby, is chargeable",
+        measure,
+    )
+
+
+def resistivity_level(target: Target, models: Sequence[Cells], cuts: Mapping[str, float]):
+    """Conductive, resistive or neutral from the joint 3-D models' shells (``deposit_models``
+    evidence ``resistivity`` states the rule)."""
+
+    shelled = [
+        cells
+        for cells in models
+        if cells.conductor_ms_m is not None
+        and cells.resistivity is not None
+        and cells.dc_supported is not None
+    ]
+    if not shelled:
+        return _unobserved("no joint 3-D IP model with a conductor shell was read")
+    rho, resistors, sources = [], [], []
+    for cells in shelled:
+        assert cells.resistivity is not None and cells.dc_supported is not None
+        keep = cells.dc_supported & np.isfinite(cells.resistivity) & (cells.resistivity > 0)
+        under = _under(cells, target, keep)
+        if not under.any():
+            continue
+        sources.append(cells.source)
+        values = cells.resistivity[under]
+        rho.append((values, 1000.0 / values >= float(cells.conductor_ms_m or math.inf)))
+        if cells.resistor_ohm_m is not None:
+            resistors.append(values >= cells.resistor_ohm_m)
+        else:
+            resistors.append(None)
+    if not rho:
+        return _unobserved("no joint 3-D model's resistivity DOI reaches the ground under it")
+    conductive = np.concatenate([flag for _, flag in rho])
+    share = float(conductive.mean())
+    measure: dict[str, Any] = {
+        "cells": int(conductive.size),
+        "models": sources,
+        "conductor_shell_share": share,
+        "median_ohm_m": float(np.median(np.concatenate([values for values, _ in rho]))),
+    }
+    minimum = cuts["shell_minimum_share"]
+    if share >= minimum:
+        return Observation(
+            ("conductive",),
+            f"{100 * share:.0f} % of {conductive.size} cells lie in their run's conductor shell",
+            measure,
+        )
+    if any(flag is None for flag in resistors):
+        return Observation(
+            ("resistive", "neutral"),
+            f"{100 * share:.0f} % in the conductor shell; the run drew no resistor shell, so "
+            "resistive or neutral",
+            measure,
+        )
+    resistive = float(np.concatenate([flag for flag in resistors if flag is not None]).mean())
+    measure["resistor_shell_share"] = resistive
+    level = "resistive" if resistive >= minimum else "neutral"
+    return Observation(
+        (level,),
+        f"{100 * share:.0f} % in the conductor shell and {100 * resistive:.0f} % in the "
+        "resistor shell",
+        measure,
+    )
+
+
+# --------------------------------------------------------------------------- surface
+
+
+def geochemistry_levels(
+    footprint,
+    samples,
+    suites: Mapping[str, Sequence[str]],
+    cuts: Mapping[str, float],
+) -> dict[str, Observation]:
+    """Each suite's strength from the judged samples inside ``footprint``.
+
+    ``samples`` holds one row per sample and element with ``easting``, ``northing``,
+    ``element`` and ``anomalous`` (true, false, or missing where the result cannot be judged
+    against its fence, ``deposit_sources.judged_samples``).
+    """
+
+    inside = _inside(
+        footprint, samples["easting"].to_numpy(float), samples["northing"].to_numpy(float)
+    )
+    here = samples[inside & samples["anomalous"].notna().to_numpy()]
+    counts = here.groupby("element")["anomalous"].agg(["size", "sum"])
+    found: dict[str, Observation] = {}
+    for key, elements in suites.items():
+        table = {
+            element: {
+                "judged": int(counts.loc[element, "size"]) if element in counts.index else 0,
+                "anomalous": int(counts.loc[element, "sum"]) if element in counts.index else 0,
+            }
+            for element in elements
+        }
+        observed = [e for e in elements if table[e]["judged"] >= cuts["minimum_samples"]]
+        needed = min(int(cuts["minimum_elements"]), len(elements))
+        measure: dict[str, Any] = {"elements": table}
+        if len(observed) < needed:
+            found[key] = _unobserved(
+                f"{len(observed)} of its elements have {cuts['minimum_samples']:g} judged results "
+                f"inside; {needed} needed",
+                **measure,
+            )
+            continue
+        anomalous = [
+            e
+            for e in observed
+            if table[e]["anomalous"] / table[e]["judged"] >= cuts["sample_share"]
+        ]
+        share = len(anomalous) / len(observed)
+        measure.update(anomalous_elements=anomalous, observed_elements=observed, share=share)
+        if share >= cuts["strong_from"]:
+            level = "strong"
+        elif share >= cuts["moderate_from"]:
+            level = "moderate"
+        else:
+            level = "weak" if anomalous else "absent"
+        found[key] = Observation(
+            (level,),
+            f"{len(anomalous)} of {len(observed)} observed elements anomalous"
+            + (f" ({', '.join(anomalous)})" if anomalous else ""),
+            measure,
+        )
+    return found
+
+
+def mineral_system_levels(
+    footprint, systems: Mapping[str, SystemRaster], cuts: Mapping[str, float]
+) -> dict[str, Observation]:
+    """Each system's expression inside ``footprint`` against its run's own share."""
+
+    from rasterio.features import geometry_mask
+
+    found: dict[str, Observation] = {}
+    masks: dict[tuple, np.ndarray] = {}
+    for system, raster in systems.items():
+        key = (tuple(raster.transform), raster.counts.shape)
+        if key not in masks:
+            masks[key] = geometry_mask(
+                [footprint], out_shape=raster.counts.shape, transform=raster.transform, invert=True
+            )
+        observed = masks[key] & (raster.counts != NOT_OBSERVED)
+        cells = int(observed.sum())
+        if cells < cuts["minimum_cells"]:
+            found[system] = _unobserved(
+                f"{cells} observed cells of the mineral-systems run inside; "
+                f"{cuts['minimum_cells']:g} needed"
+            )
+            continue
+        share = float(np.mean(raster.counts[observed] >= raster.minimum_groups))
+        # A run whose every cell falls short of the minimum has no share to compare against; any
+        # cell reaching it in the target then stands out without bound.
+        ratio = (
+            share / raster.run_share if raster.run_share > 0 else (math.inf if share > 0 else 0.0)
+        )
+        measure = {"cells": cells, "share": share, "run_share": raster.run_share, "ratio": ratio}
+        if ratio >= cuts["expressed_from_ratio"]:
+            level = "expressed"
+        elif ratio >= cuts["weak_from_ratio"]:
+            level = "weak"
+        else:
+            level = "not_expressed"
+        found[system] = Observation(
+            (level,),
+            f"{100 * share:.0f} % of {cells} cells reach {raster.minimum_groups} of its groups, "
+            f"{ratio:.1f} times the run's {100 * raster.run_share:.0f} %",
+            measure,
+        )
+    return found
+
+
+def geology_levels(
+    footprint,
+    area: str | None,
+    geology: Geology,
+    proximity: Mapping[str, float],
+    host: Mapping[str, float],
+) -> dict[str, Observation]:
+    """``intrusion_proximity`` and ``host_rock`` of ``footprint`` from the declared maps.
+
+    The host classes are read from the target's own area maps where it has any, else from the
+    maps that belong to no area; the intrusions from every map, since a small intrusion an area
+    map draws is as much an intrusion as one the licence map draws.
+    """
+
+    units = geology.units
+    own = units[units["area"] == area] if area is not None else units.iloc[:0]
+    chosen = own if len(own) else units[units["area"].isna()]
+    found: dict[str, Observation] = {}
+    rock = chosen[chosen["host"].notna()]
+    clipped = rock.geometry.intersection(footprint).area.to_numpy(float)
+    total = float(clipped.sum())
+    if total <= 0:
+        found["host_rock"] = _unobserved("no mapped rock other than cover lies under it")
+    else:
+        shares: dict[str, float] = {}
+        for name, value in zip(rock["host"], clipped, strict=True):
+            shares[str(name)] = shares.get(str(name), 0.0) + float(value) / total
+        allowed = tuple(
+            level
+            for level in LEVELS["host_rock"]
+            if shares.get(level, 0.0) >= host["minimum_share"]
+        ) or (max(shares, key=shares.__getitem__),)
+        found["host_rock"] = Observation(
+            allowed,
+            ", ".join(f"{name} {100 * share:.0f} %" for name, share in sorted(shares.items())),
+            {"shares": shares, "maps": sorted({str(name) for name in rock["map"]})},
+        )
+    covered = footprint.intersection(geology.coverage)
+    if covered.area <= 0:
+        found["intrusion_proximity"] = _unobserved("no declared map covers it")
+        return found
+    bands = _bands(covered, geology.intrusive, proximity)
+    allowed = tuple(
+        level for level, share in bands.items() if share >= proximity["minimum_share"]
+    ) or (max(bands, key=bands.__getitem__),)
+    found["intrusion_proximity"] = Observation(
+        allowed,
+        ", ".join(f"{level} {100 * share:.0f} %" for level, share in bands.items() if share > 0),
+        {"shares": bands},
+    )
+    return found
+
+
+def _bands(covered, intrusive, cuts: Mapping[str, float]) -> dict[str, float]:
+    area = covered.area
+    if intrusive is None or intrusive.is_empty:
+        return {"inside": 0.0, "proximal": 0.0, "distal": 0.0, "remote": 1.0}
+    near = intrusive.buffer(cuts["proximal_within_m"])
+    far = intrusive.buffer(cuts["distal_within_m"])
+    inside = covered.intersection(intrusive).area
+    proximal = covered.intersection(near).area - inside
+    distal = covered.intersection(far).area - inside - proximal
+    remote = area - inside - proximal - distal
+    return {
+        level: max(0.0, float(value) / area)
+        for level, value in zip(
+            LEVELS["intrusion_proximity"], (inside, proximal, distal, remote), strict=True
+        )
+    }
+
+
+def body_levels(target: Target, compiled: CompiledHypotheses) -> dict[str, Observation]:
+    """Shape, plan size and depth to top of a body; an area shows none of them."""
+
+    if target.kind != BODY:
+        why = "an area is a declared outline, not a body"
+        return {kind: _unobserved(why) for kind in ("shape", "size", "depth")}
+    geometry = target.geometry
+    shape = hypotheses.shape_level(
+        str(geometry.get("shape")),
+        str(geometry.get("shape_class", "")),
+        geometry.get("dip_deg"),
+        compiled.kind_cuts("shape"),
+    )
+    size = hypotheses.level_of("size", geometry.get("length_m"), compiled.kind_cuts("size"))
+    depth = hypotheses.level_of("top", geometry.get("depth_to_top_m"), compiled.kind_cuts("depth"))
+
+    def observed(level, reason, measured):
+        return (
+            Observation((level,), reason, measured)
+            if level is not None
+            else _unobserved(reason, **measured)
+        )
+
+    return {
+        "shape": observed(
+            shape,
+            f"{geometry.get('shape')} ({geometry.get('shape_class')}), dip {geometry.get('dip_deg')}",
+            {"shape": geometry.get("shape"), "dip_deg": geometry.get("dip_deg")},
+        ),
+        "size": observed(
+            size,
+            f"plan length {geometry.get('length_m')} m",
+            {"length_m": geometry.get("length_m")},
+        ),
+        "depth": observed(
+            depth,
+            f"top {geometry.get('depth_to_top_m')} m below ground",
+            {"depth_to_top_m": geometry.get("depth_to_top_m")},
+        ),
+    }
+
+
+# --------------------------------------------------------------------------- assembly
+
+
+def assemble(
+    target: Target, inputs: EvidenceInputs, compiled: CompiledHypotheses
+) -> dict[str, Observation]:
+    """Every kind of evidence the compiled hypotheses score, as ``target`` shows it."""
+
+    found: dict[str, Observation] = dict(body_levels(target, compiled))
+
+    def absent(kind: str, default: str) -> Observation:
+        return _unobserved(inputs.missing.get(kind, default))
+
+    body = target.kind == BODY
+
+    def windowed(kind: str, models: Sequence[Cells], read) -> Observation:
+        if not models:
+            return absent(kind, f"no model was read for the {kind} evidence")
+        cuts = compiled.kind_cuts(kind)
+        # An area is read from the ground down to the depth its kind of evidence declares; a
+        # body between its own top and base.
+        window = target if body else replace(target, depth_to_m=cuts["area_depth_m"])
+        return read(window, models, cuts)
+
+    found["magnetic"] = windowed("magnetic", inputs.magnetic, magnetic_level)
+    found["ip"] = windowed("ip", inputs.ip, ip_level)
+    found["resistivity"] = windowed("resistivity", inputs.ip, resistivity_level)
+    suites = {key: compiled.suites[key] for key in compiled.suites}
+    if inputs.samples is not None and len(inputs.samples):
+        cuts = compiled.kind_cuts("geochemistry")
+        reach = cuts["body_reach_m"] if body else 0.0
+        footprint = target.footprint.buffer(reach) if reach else target.footprint
+        for key, item in geochemistry_levels(footprint, inputs.samples, suites, cuts).items():
+            found[f"geochemistry:{key}"] = item
+    else:
+        for key in suites:
+            found[f"geochemistry:{key}"] = absent("geochemistry", "no geochemistry run was read")
+    systems = {key: inputs.systems[key] for key in compiled.systems if key in inputs.systems}
+    cuts = compiled.kind_cuts("mineral_system")
+    reach = cuts["body_reach_m"] if body else 0.0
+    footprint = target.footprint.buffer(reach) if reach else target.footprint
+    read = mineral_system_levels(footprint, systems, cuts) if systems else {}
+    for key in compiled.systems:
+        found[f"mineral_system:{key}"] = read.get(key) or absent(
+            "mineral_system", f"the mineral-systems run read maps no {key} system"
+        )
+    if inputs.geology is not None:
+        found.update(
+            geology_levels(
+                target.footprint,
+                target.area,
+                inputs.geology,
+                compiled.kind_cuts("intrusion_proximity"),
+                compiled.kind_cuts("host_rock"),
+            )
+        )
+    else:
+        for kind in ("intrusion_proximity", "host_rock"):
+            found[kind] = absent("geology", "no geological map was declared")
+    expected = set(SINGLE) | set(compiled.model.likelihoods)
+    return {name: found[name] for name in sorted(expected, key=_order) if name in found}
+
+
+def _order(name: str) -> tuple[int, str]:
+    kinds = (*SINGLE[:6], "geochemistry", "mineral_system", *SINGLE[6:])
+    return kinds.index(name.split(":", 1)[0]), name
+
+
+def score(compiled: CompiledHypotheses, observations: Mapping[str, Observation]) -> dict[str, Any]:
+    """The posterior over the licence's models given what was observed, with every
+    observation's contribution, and for each kind of evidence the level each model expects."""
+
+    model = compiled.model
+    scored = hypotheses.posterior(model, {name: item.levels for name, item in observations.items()})
+    scored["expected_levels"] = {
+        name: {key: max(row, key=row.__getitem__) for key, row in model.likelihoods[name].items()}
+        for name in observations
+        if name in model.likelihoods
+    }
+    return scored
