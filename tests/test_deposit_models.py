@@ -209,6 +209,12 @@ def test_a_licence_needs_proper_priors_known_models_and_explained_changes():
         _licence({"greisen": 0.5, "barren_lithology": 0.3})
     with pytest.raises(ValueError, match="lacks"):
         _compiled({"tin_cap": 0.5, "barren_lithology": 0.5})
+    with pytest.raises(ValueError, match="no alteration groups are known for the systems"):
+        compile_hypotheses(
+            Catalogue.model_validate(_document()),
+            _licence({"greisen": 0.5, "barren_lithology": 0.5}),
+            {**_groups(), "greisen": ()},
+        )
     with pytest.raises(ValueError, match="no cut"):
         _licence(
             {"greisen": 0.5, "barren_lithology": 0.5},

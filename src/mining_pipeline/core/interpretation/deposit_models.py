@@ -451,7 +451,7 @@ def compile_hypotheses(
         if catalogue.models[key].suite.elements
     }
     linked = sorted({system for key in keys for system in catalogue.models[key].mineral_systems})
-    missing = [system for system in linked if system not in system_groups]
+    missing = [system for system in linked if not system_groups.get(system)]
     if missing:
         raise ValueError(f"no alteration groups are known for the systems {missing}")
     systems = {system: tuple(system_groups[system]) for system in linked}
