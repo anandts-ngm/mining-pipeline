@@ -36,7 +36,14 @@ from .results import attach_fit, inversion_metadata
 from .storage import MANIFEST, publish_collection
 from .survey import ambiguous_station_positions, station_geometry
 
-__all__ = ["IP3D_CONDUCTOR_SCOPE", "IP3D_SCOPE", "Ip3DResult", "Settings3D", "invert_lines_3d"]
+__all__ = [
+    "IP3D_CONDUCTOR_SCOPE",
+    "IP3D_RESISTOR_SCOPE",
+    "IP3D_SCOPE",
+    "Ip3DResult",
+    "Settings3D",
+    "invert_lines_3d",
+]
 
 log = logging.getLogger(__name__)
 
@@ -47,15 +54,20 @@ IP3D_SCOPE = "IP_3D"
 #: resistivity's footprint and are judged against the DC depth of investigation and the DC fit,
 #: where the chargeability bodies keep to the chargeability's.
 IP3D_CONDUCTOR_SCOPE = "IP_3D_Conductors"
+#: The body set of its resistors, beside the conductors and kept to the same ground, sensitivity,
+#: depth of investigation and fit: shells of resistivity (``resistivity_ohm_m``, ohm m) at its
+#: upper percentiles. Silicification and quartz veining often read resistive in epithermal and
+#: intrusion-related gold systems, so the resistivity's highs are drawn as well as its lows.
+IP3D_RESISTOR_SCOPE = "IP_3D_Resistors"
 #: The model fields marking the cells each fit held at a bound it was given
 #: (``model_support.at_bound`` on the fit's recorded bounds): 1 where held, 0 elsewhere. Such a
 #: cell is set by the limit, not by the readings, so the bodies leave it out, and a view
 #: contouring the model again reads which cells to leave out here.
 RESISTIVITY_AT_BOUND = "resistivity_at_bound"
 CHARGEABILITY_AT_BOUND = "chargeability_at_bound"
-#: The scale the conductor shells are contoured on (``bodies.CONTOUR_SCALES``). The chargeability
-#: bodies keep to the linear scale.
-CONDUCTOR_CONTOUR_SCALE = "log10"
+#: The scale the conductor and resistor shells are contoured on (``bodies.CONTOUR_SCALES``). The
+#: chargeability bodies keep to the linear scale.
+RESISTIVITY_CONTOUR_SCALE = "log10"
 IP3D_SUFFIX = "_Phase11_IP_Inversion_3D"
 LINE_LAYER = "ip3d_line"
 CELL_LAYER = "ip3d_model_cell"
@@ -676,13 +688,14 @@ def _invert_lines_3d(
         },
         held_at_bound={"chargeability": (eta_held.field, eta_held.cells)},
     )
-    conductor_outputs, conductor_record = _write_conductor_bodies(
+    resistivity_outputs, resistivity_records = _write_resistivity_bodies(
         scope_dir,
         settings,
         centres=centres[active],
         widths=widths,
-        conductivity_ms_m=sigma * 1000.0,
-        held=rho_held.cells,
+        values={shells.field: models[shells.field][active] for shells in RESISTIVITY_SHELLS},
+        held=rho_held,
+        core=in_core_active,
         cell=cell,
         depth=depth,
         epsg=target_epsg,
@@ -694,8 +707,7 @@ def _invert_lines_3d(
             {**support_metadata, "scope": IP3D_SCOPE, "lines": line_facts}
         ),
     )
-    body_outputs += conductor_outputs
-    conductor_record["held_at_bound"] = rho_held.record(in_core_active)
+    body_outputs += resistivity_outputs
 
     # ------------------------------------------------------------------ depth slices
     # The slices are read off the model as inverted and kept to each quantity's footprint.
@@ -758,7 +770,7 @@ def _invert_lines_3d(
         "chargeable_threshold_mv_v": threshold,
         "body_levels_percentile": list(settings.body_levels),
         "chargeability_held_at_bound": eta_held.record(in_ip_core_active),
-        "conductor_bodies": conductor_record,
+        **resistivity_records,
         # The sensitivity cutoff and footprint the bodies were contoured within: the
         # chargeability's, which the target table masks the model core with. Resistivity-only
         # lines widen the ground the resistivity speaks for, recorded beside it.
@@ -803,14 +815,40 @@ def _invert_lines_3d(
     )
 
 
-def _write_conductor_bodies(
+class ResistivityShells(NamedTuple):
+    """A body set the joint model's resistivity is drawn as, beside its chargeability bodies."""
+
+    scope: str
+    #: The quantity its shells are contoured from, and the model field holding it.
+    quantity: str
+    field: str
+    #: The unit its levels are stated in.
+    unit: str
+    #: The key the run's metadata records the set under.
+    record_key: str
+
+
+#: The joint model's resistivity drawn twice, each set at the upper percentiles of its own
+#: quantity: the conductors in conductivity and the resistors in resistivity.
+RESISTIVITY_SHELLS = (
+    ResistivityShells(
+        IP3D_CONDUCTOR_SCOPE, "conductivity", "conductivity_ms_m", "mS/m", "conductor_bodies"
+    ),
+    ResistivityShells(
+        IP3D_RESISTOR_SCOPE, "resistivity", "resistivity_ohm_m", "ohm m", "resistor_bodies"
+    ),
+)
+
+
+def _write_resistivity_bodies(
     scope_dir: Path,
     settings: Settings3D,
     *,
     centres: np.ndarray,
     widths: np.ndarray,
-    conductivity_ms_m: np.ndarray,
-    held: np.ndarray,
+    values: dict[str, np.ndarray],
+    held: HeldCells,
+    core: np.ndarray,
     cell: float,
     depth: float,
     epsg: int,
@@ -819,62 +857,72 @@ def _write_conductor_bodies(
     sensitivity: np.ndarray,
     doi: tuple[np.ndarray, str | None],
     support,
-) -> tuple[tuple[Path, ...], dict]:
-    """The joint model's conductors as a body set of their own, and the record the run keeps.
+) -> tuple[tuple[Path, ...], dict[str, dict]]:
+    """The joint model's resistivity as body sets of their own (``RESISTIVITY_SHELLS``), and the
+    record the run keeps of each under the set's key.
 
-    A conductor is the resistivity's own anomaly: conductivity at or above its 90th and 97th
-    percentiles (``settings.body_levels``), which is the resistivity at or below its 10th and 3rd.
-    It keeps to the ground every line speaks for, a line inverted for resistivity only included
-    (``footprint``, the resistivity's outline and its basis), is cut by the DC sensitivity and
-    judged against the DC depth of investigation (``doi``, the index and the basis it is judged
-    by), and ``support`` is the decision state of the resistivity alone.
+    Each set is drawn at or above the 90th and 97th percentiles (``settings.body_levels``) of its
+    own quantity, read from the model field ``values`` holds it under: a conductor in
+    conductivity, which is the resistivity at or below its 10th and 3rd percentiles, a resistor
+    in resistivity. Both are the resistivity's own anomalies, so both keep to the ground every
+    line speaks for, a line inverted for resistivity only included (``footprint``, the
+    resistivity's outline and its basis), are cut by the DC sensitivity and judged against the
+    DC depth of investigation (``doi``, the index and the basis it is judged by), and ``support``
+    is the decision state of the resistivity alone.
 
     The cells the DC fit held at a bound it was given (``held``, marked in the model file by
     ``RESISTIVITY_AT_BOUND``) are unknown, so they are neither in the percentile population nor
-    inside a shell. The conductivity is contoured on a logarithmic scale, since it spans as many
+    inside a shell: a cell held at the floor is no conductor, nor one held at the ceiling a
+    resistor. Both sets are contoured on a logarithmic scale, since the resistivity spans as many
     decades as the bounds allow and smoothing it on its own scale lets one extreme cell lift its
-    neighbours past the level; the levels are still stated in mS/m.
+    neighbours past the level; the levels are still stated in each set's unit. Each record counts
+    the held cells among the active cells and those of the resistivity's ``core``.
     """
 
     from mining_pipeline.core.magnetics import bodies as iso_bodies
 
     outline, basis = footprint
     doi_index, doi_basis = doi
-    outputs = iso_bodies.write_scope_bodies(
-        centres=centres,
-        widths=widths,
-        quantities={"conductivity": conductivity_ms_m},
-        output_dir=scope_dir,
-        scope=IP3D_CONDUCTOR_SCOPE,
-        cell=cell,
-        epsg=epsg,
-        terrain_of=terrain_of,
-        levels=settings.body_levels,
-        max_depth_m=depth,
-        footprint_geometry=outline,
-        footprint_basis=basis,
-        sensitivity={"conductivity": sensitivity},
-        min_sensitivity_percentile=settings.body_min_sensitivity_percentile,
-        doi_index=doi_index if np.isfinite(doi_index).any() else None,
-        doi_threshold=settings.doi_threshold,
-        doi_basis={"conductivity": doi_basis},
-        level_unit="mS/m",
-        model_support={"conductivity": support},
-        contour_scale={"conductivity": CONDUCTOR_CONTOUR_SCALE},
-        held_at_bound={"conductivity": (RESISTIVITY_AT_BOUND, held)},
-    )
-    record = {
-        "scope": IP3D_CONDUCTOR_SCOPE,
-        "quantity": "conductivity",
-        "field": "conductivity_ms_m",
-        "unit": "mS/m",
-        "contour_scale": CONDUCTOR_CONTOUR_SCALE,
-        "levels_percentile": list(settings.body_levels),
-        "footprint_wkt": outline.wkt,
-        "footprint_basis": basis,
-        "doi_basis": doi_basis,
-    }
-    return outputs, record
+    outputs: tuple[Path, ...] = ()
+    records: dict[str, dict] = {}
+    for shells in RESISTIVITY_SHELLS:
+        quantity = shells.quantity
+        outputs += iso_bodies.write_scope_bodies(
+            centres=centres,
+            widths=widths,
+            quantities={quantity: values[shells.field]},
+            output_dir=scope_dir,
+            scope=shells.scope,
+            cell=cell,
+            epsg=epsg,
+            terrain_of=terrain_of,
+            levels=settings.body_levels,
+            max_depth_m=depth,
+            footprint_geometry=outline,
+            footprint_basis=basis,
+            sensitivity={quantity: sensitivity},
+            min_sensitivity_percentile=settings.body_min_sensitivity_percentile,
+            doi_index=doi_index if np.isfinite(doi_index).any() else None,
+            doi_threshold=settings.doi_threshold,
+            doi_basis={quantity: doi_basis},
+            level_unit=shells.unit,
+            model_support={quantity: support},
+            contour_scale={quantity: RESISTIVITY_CONTOUR_SCALE},
+            held_at_bound={quantity: (held.field, held.cells)},
+        )
+        records[shells.record_key] = {
+            "scope": shells.scope,
+            "quantity": quantity,
+            "field": shells.field,
+            "unit": shells.unit,
+            "contour_scale": RESISTIVITY_CONTOUR_SCALE,
+            "levels_percentile": list(settings.body_levels),
+            "footprint_wkt": outline.wkt,
+            "footprint_basis": basis,
+            "doi_basis": doi_basis,
+            "held_at_bound": held.record(core),
+        }
+    return outputs, records
 
 
 class HeldCells(NamedTuple):

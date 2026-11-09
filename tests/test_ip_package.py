@@ -499,11 +499,12 @@ def test_every_panel_of_a_sheet_shares_one_horizontal_scale():
     assert top_a + height_a == pytest.approx(0.86) and top_b + height_b == pytest.approx(0.66)
 
 
-def _volume_run(root, line_ids=("L1",), resistivity_only=()):
+def _volume_run(root, line_ids=("L1",), resistivity_only=(), *, resistors=True):
     """A finished joint 3-D run over the lines: a cell model whose chargeability is 30 mV/V above
     900 m and 5 below, resolved (both DOI indices 0.1) above 850 m and not below (0.9), with two
-    depth slices of each quantity and the footprints of two shells, all listed in its verified
-    3-D collection. ``resistivity_only`` lines entered its resistivity fit alone."""
+    depth slices of each quantity and the footprints of two shells of each body set, all listed in
+    its verified 3-D collection. ``resistivity_only`` lines entered its resistivity fit alone.
+    Without ``resistors`` it is a run written before the resistor shells, which has none."""
 
     import geopandas as gpd
     import pyvista as pv
@@ -585,6 +586,24 @@ def _volume_run(root, line_ids=("L1",), resistivity_only=()):
         geometry=[box(E0, N0 - 60, E0 + 300, N0 + 60), box(E0 + 50, N0 - 30, E0 + 200, N0 + 30)],
         crs=f"EPSG:{EPSG}",
     ).to_file(scope / "IP_3D_Conductors_Inversion_Body_Footprints_v01.gpkg")
+    if resistors:
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {
+                "body": [
+                    "IP_3D_Resistors_resistivity_p90_Body_v01",
+                    "IP_3D_Resistors_resistivity_p97_Body_v01",
+                ],
+                "level": [420.0, 1250.0],
+                "level_kind": ["percentile", "percentile"],
+                "percentile": [90.0, 97.0],
+                "depth_to_top_m": [0.0, 0.0],
+            },
+            geometry=[
+                box(E0 + 100, N0 - 60, E0 + 400, N0 + 60),
+                box(E0 + 200, N0 - 30, E0 + 350, N0 + 30),
+            ],
+            crs=f"EPSG:{EPSG}",
+        ).to_file(scope / "IP_3D_Resistors_Inversion_Body_Footprints_v01.gpkg")
     files = {
         path.name: {"bytes": path.stat().st_size, "sha256": sha256_file(path)}
         for path in sorted(scope.iterdir())
@@ -678,6 +697,16 @@ def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
     fits = pd.read_csv(package / "tables" / "fits.csv")
     joint = fits[fits.model == "joint 3-D"].set_index("quantity").lines
     assert (joint["IP"], joint["DC"]) == ("L1", "L1, L2")
+    # The conductors and resistors are the resistivity's shells, which both lines speak for.
+    import geopandas as gpd
+
+    for layer, speaking in (
+        ("shell_footprints_ip_3d", "L1"),
+        ("conductor_footprints_ip_3d", "L1, L2"),
+        ("resistor_footprints_ip_3d", "L1, L2"),
+    ):
+        drawn = gpd.read_file(package / "Test_licence_IP_Package.gpkg", layer=layer)
+        assert set(drawn.lines) == {speaking}, layer
     table = pd.read_csv(package / "tables" / "Table1.csv").fillna("")
     other = " ".join(table[table.criterion == table1.OTHER_DATA].statement)
     assert "ip-3d: L2 inverted for resistivity only" in other
@@ -743,14 +772,49 @@ def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(t
     scale = color_ramps.resolve_scale(
         color_ramps.quantity_style("resistivity", unit="ohm m"), np.geomspace(10.0, 1000.0, 50)
     )
-    style = _shell_style(conductors, scale, conductors=True)
+    style = _shell_style(conductors, scale, "conductivity")
     assert "conductivity P97 of the model, 5.5 mS/m (182 ohm m)" in style
-    light, dark = color_ramps.colourize(1000.0 / np.array([2.7, 5.5]), scale)[:, :3]
+    # The colours are bytes, summed as integers so the sum cannot wrap around.
+    light, dark = color_ramps.colourize(1000.0 / np.array([2.7, 5.5]), scale)[:, :3].astype(int)
     assert sum(dark) < sum(light)
+    # The resistor shells' outlines are a third layer, each coloured by its level as it stands on
+    # the same stretch, with no reciprocal: the more resistive (P97) shell the brighter.
+    resistors = gpd.read_file(
+        package / "Test_licence_IP_Package.gpkg", layer="resistor_footprints_ip_3d"
+    )
+    assert len(resistors) == 2 and set(resistors.run_id) == {"ip-3d"}
+    assert set(resistors.lines) == {"L1"}
+    assert list(resistors.level) == [420.0, 1250.0]
+    style = _shell_style(resistors, scale, "resistivity")
+    assert "resistivity P90 of the model, 420 ohm m" in style
+    assert "resistivity P97 of the model, 1,250 ohm m" in style
+    dim, bright = color_ramps.colourize(np.array([420.0, 1250.0]), scale)[:, :3].astype(int)
+    assert sum(bright) > sum(dim)
+    assert "{},{},{},255".format(*bright) in style
 
     with zipfile.ZipFile(package / "Test_licence_IP_Package.qgz") as archive:
         project = archive.read(archive.namelist()[0]).decode("utf-8")
     assert "Test_licence_IP_Package.gpkg|layername=conductor_footprints_ip_3d" in project
+    assert "Test_licence_IP_Package.gpkg|layername=resistor_footprints_ip_3d" in project
+    # Every set of shell footprints is hidden when the project opens.
+    from xml.etree import ElementTree as ET
+
+    checked = {
+        node.get("name"): node.get("checked")
+        for node in ET.fromstring(project).iter("layer-tree-layer")
+    }
+    assert {
+        checked[f"Joint 3-D model {words} (ip-3d)"]
+        for words in ("shell footprints", "conductor footprints", "resistor footprints")
+    } == {"Qt::Unchecked"}
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.ip.package import read_volume
+    from mining_pipeline.products.ip_package_outputs import methods
+
+    said = " ".join(methods(SimpleNamespace(volumes=[read_volume(volume_run)], geology=())))  # ty: ignore[invalid-argument-type]
+    assert "Resistor footprints: the same of each resistor shell" in said
+    assert "the shell, conductor and resistor footprints" in said
     # The project holds the GeoPackage's layers and each slice on its sheet's colour scale, with
     # paths relative to it.
     assert "Test_licence_IP_Package.gpkg|layername=lines" in project
@@ -760,6 +824,25 @@ def test_a_joint_3d_models_slices_and_shells_are_written_as_rasters_and_layers(t
     scale = _facts(out)["volumes"][0]["colour_scales"]["chargeability"]
     assert f'classificationMax="{scale["maximum"]:.6f}"' in project
     assert str(tmp_path.resolve()) not in project and str(tmp_path) not in project
+
+
+def test_a_joint_3d_run_written_before_the_resistor_shells_is_packaged_as_before(tmp_path):
+    """A run from before the resistor shells holds no resistor footprints: it is read and
+    packaged with its shell and conductor footprints, and no resistor layer."""
+
+    from mining_pipeline.core.ip.package import read_footprints, read_volume
+    from mining_pipeline.core.spatial import vector_io
+
+    volume_run = _volume_run(tmp_path, resistors=False)
+    volume = read_volume(volume_run)
+    assert set(volume.footprints) == {"IP_3D", "IP_3D_Conductors"}
+    assert read_footprints(volume, EPSG, scope="IP_3D_Resistors") is None
+    assert read_footprints(volume, EPSG, scope="IP_3D_Conductors") is not None
+    out = tmp_path / "out"
+    execute(_spec(tmp_path), out, ip_runs=[_ip_run(tmp_path, "L1")], ip_volume_runs=[volume_run])
+    layers = set(vector_io.layer_names(out / "package" / "Test_licence_IP_Package.gpkg"))
+    assert {"shell_footprints_ip_3d", "conductor_footprints_ip_3d"} <= layers
+    assert "resistor_footprints_ip_3d" not in layers
 
 
 def test_every_joint_3d_model_opens_on_its_shallowest_chargeability_slice():

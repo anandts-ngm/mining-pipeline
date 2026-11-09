@@ -384,10 +384,13 @@ def _notes(
         "chargeability shells and, apart from them, its conductors: conductivity (1000 divided by "
         "the resistivity, in mS/m) at or above its 90th and 97th percentiles over the ground "
         "every line speaks for, a line inverted for resistivity only included, solid where the "
-        "resistivity's depth of investigation reaches. Where a run records them, conductivity "
-        "is contoured on a logarithmic scale, and a cell the inversion held at a bound it was "
-        "given (a resistivity floor or ceiling, the chargeability ceiling) is unknown and inside "
-        "no shell.",
+        "resistivity's depth of investigation reaches; and its resistors, the resistivity in "
+        "ohm m at or above its own 90th and 97th percentiles over the same ground, judged the "
+        "same way and hidden until turned on, since silicification and quartz veining can read "
+        "resistive. Where a run records them, conductivity and resistivity are contoured on a "
+        "logarithmic scale, and a cell the inversion held at a bound it was given (a "
+        "resistivity floor or ceiling, the chargeability ceiling) is unknown and inside no "
+        "shell.",
     ]
     if historical:
         notes.append(

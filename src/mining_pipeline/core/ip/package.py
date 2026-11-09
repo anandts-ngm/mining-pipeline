@@ -20,6 +20,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .inversion_3d import IP3D_CONDUCTOR_SCOPE, IP3D_RESISTOR_SCOPE, IP3D_SCOPE
+
 __all__ = [
     "PackageLine",
     "PackageVolume",
@@ -229,11 +231,13 @@ VOLUME_SLICES = {
     "DOI_IP": "doi_ip",
     "DOI_DC": "doi_dc",
 }
-#: The GeoPackage a 3-D run writes of its shells' outlines in plan, one per connected body.
-FOOTPRINTS = "IP_3D_Inversion_Body_Footprints_v01.gpkg"
-#: The same of its conductor shells (``inversion_3d``'s scope ``IP_3D_Conductors``), which runs
-#: since 6 November 2026 write beside the chargeability's.
-CONDUCTOR_FOOTPRINTS = "IP_3D_Conductors_Inversion_Body_Footprints_v01.gpkg"
+#: The GeoPackage a 3-D run writes of each of its body sets' shell outlines in plan, one per
+#: connected body, by the set's scope: its chargeability shells, and beside them its conductor
+#: shells (runs since 6 November 2026) and its resistor shells (since 9 November 2026).
+FOOTPRINTS = {
+    scope: f"{scope}_Inversion_Body_Footprints_v01.gpkg"
+    for scope in (IP3D_SCOPE, IP3D_CONDUCTOR_SCOPE, IP3D_RESISTOR_SCOPE)
+}
 
 
 @dataclass
@@ -242,9 +246,9 @@ class PackageVolume:
 
     ``model`` is its cell model, ``slices`` its depth slices (depth below ground in metres to the
     raster of each quantity), ``chargeable_mv_v`` the threshold the run recorded and
-    ``doi_threshold`` the DOI index level it judges by. ``footprints`` is the GeoPackage of its
-    shells' outlines in plan and ``conductor_footprints`` that of its conductor shells, where the
-    run wrote them. ``resistivity_only`` are the lines the run inverted for resistivity alone: the
+    ``doi_threshold`` the DOI index level it judges by. ``footprints`` holds the GeoPackage of
+    each body set's shell outlines in plan by the set's scope (``FOOTPRINTS``), where the run
+    wrote one. ``resistivity_only`` are the lines the run inverted for resistivity alone: the
     model holds no chargeability of theirs.
     """
 
@@ -257,8 +261,7 @@ class PackageVolume:
     doi_threshold: float
     slices: dict[float, dict[str, Path]]
     files: list[Path] = field(default_factory=list)
-    footprints: Path | None = None
-    conductor_footprints: Path | None = None
+    footprints: dict[str, Path] = field(default_factory=dict)
     resistivity_only: tuple[str, ...] = ()
 
     @property
@@ -304,10 +307,11 @@ def read_volume(run: Path) -> PackageVolume:
     doi = (metadata.get("depth_of_investigation") or {}).get("threshold")
     if doi is None:
         raise ValueError(f"{run} records no DOI threshold for its 3-D model")
-    footprints, conductors = (
-        scope / name if name in collection["files"] else None
-        for name in (FOOTPRINTS, CONDUCTOR_FOOTPRINTS)
-    )
+    footprints = {
+        body_set: scope / name
+        for body_set, name in FOOTPRINTS.items()
+        if name in collection["files"]
+    }
     parts = run.parts
     return PackageVolume(
         run_id=parts[parts.index("runs") + 1] if "runs" in parts[:-1] else run.name,
@@ -322,24 +326,23 @@ def read_volume(run: Path) -> PackageVolume:
             scope / MANIFEST,
             scope / "IP_3D_Inversion_Metadata_v01.json",
             model,
-            *(path for path in (footprints, conductors) if path is not None),
+            *footprints.values(),
         ],
         footprints=footprints,
-        conductor_footprints=conductors,
         resistivity_only=tuple(str(line) for line in metadata.get("resistivity_only_lines") or ()),
     )
 
 
-def read_footprints(volume: PackageVolume, epsg: int, *, conductors: bool = False):
-    """The outlines in plan of the shells the 3-D run drew, its chargeability shells or with
-    ``conductors`` its conductor shells, in ``epsg``, as the run wrote them; ``None`` where it
-    wrote none. A layer that declares no CRS is refused, and the sealed run's GeoPackage is
-    opened immutable (``vector_io.read_layer_in``).
+def read_footprints(volume: PackageVolume, epsg: int, *, scope: str = IP3D_SCOPE):
+    """The outlines in plan of the shells of one body set the 3-D run drew, in ``epsg``, as the
+    run wrote them: by ``scope``, its chargeability shells, its conductor shells or its resistor
+    shells; ``None`` where it wrote none. A layer that declares no CRS is refused, and the sealed
+    run's GeoPackage is opened immutable (``vector_io.read_layer_in``).
     """
 
     from mining_pipeline.core.spatial.vector_io import read_layer_in
 
-    path = volume.conductor_footprints if conductors else volume.footprints
+    path = volume.footprints.get(scope)
     if path is None:
         return None
     return read_layer_in(path, None, epsg)

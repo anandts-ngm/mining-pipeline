@@ -334,12 +334,14 @@ def _doi_solid(body: dict, elevation_shift: float) -> dict:
 #: beside a magnetic one must not read as the same model. A joint IP model's conductors are drawn
 #: on the resistivity palette (viridis), where low resistivity is dark: the more conductive core
 #: is the darker violet, its halo the blue above it, both well away from the yellow chargeability
-#: shells beside them.
+#: shells beside them. Its resistors mirror them at the bright end of the same palette: the more
+#: resistive core the brighter yellow-green, its halo the green below it.
 SHELL_POSITIONS: dict[str, tuple[tuple[float, float], tuple[float, ...]]] = {
     "susceptibility": ((0.42, 0.62), (0.34, 0.5, 0.66)),
     "mvi_amplitude": ((0.76, 0.92), (0.72, 0.84, 0.96)),
     "chargeability": ((0.8, 0.94), (0.88, 0.76, 0.98)),
     "conductivity": ((0.3, 0.12), (0.24, 0.16, 0.08)),
+    "resistivity": ((0.7, 0.88), (0.76, 0.84, 0.92)),
 }
 
 
@@ -353,8 +355,9 @@ def shell_colour(
 ) -> tuple[float, float, float]:
     """A shell's colour on its quantity's palette (``color_ramps``), so a body is drawn in the
     colour its model takes on the package sheets: susceptibility and magnetisation amplitude
-    inferno, chargeability plasma, conductivity the resistivity's viridis. The core of a percentile pair sits higher on the palette than
-    its halo; absolute cutoffs climb it by ``rank``. A quantity without a palette position takes
+    inferno, chargeability plasma, conductivity and resistivity viridis. The core of a percentile
+    pair sits beyond its halo, toward the end of the palette its quantity's anomaly lies at;
+    absolute cutoffs step along it by ``rank``. A quantity without a palette position takes
     the categorical palette by ``index``."""
 
     from mining_pipeline.products import color_ramps

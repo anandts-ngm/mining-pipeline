@@ -1,13 +1,13 @@
 """The IP package's standard outputs (``products.package_outputs``), beside its sheets.
 
 The GeoPackage holds the lines, their electrodes with station chainage, the stretches where each
-section reaches its run's chargeable threshold inside its IP depth of investigation, the shell
-footprints of each joint 3-D model, the detail areas and the licence. ``rasters/`` holds the
-depth slices the sheets draw, each with a layer marking the cells beyond the model's depth of
-investigation, which the sheets fade. The tables are the numbers behind the sheets: the lines,
-the readings set aside, the fits, the colour stretches, the chargeable stretches and the depth
-slices, beside the package's Table 1 (``products.table1``). Everything is read from what the
-package drew; nothing is recalculated.
+section reaches its run's chargeable threshold inside its IP depth of investigation, the shell,
+conductor and resistor footprints of each joint 3-D model, the detail areas and the licence.
+``rasters/`` holds the depth slices the sheets draw, each with a layer marking the cells beyond
+the model's depth of investigation, which the sheets fade. The tables are the numbers behind the
+sheets: the lines, the readings set aside, the fits, the colour stretches, the chargeable
+stretches and the depth slices, beside the package's Table 1 (``products.table1``). Everything is
+read from what the package drew; nothing is recalculated.
 
 The words the sheets and Table 1 share for what a run recorded (why readings were set aside, how
 a fit ended, which index judged the depth of investigation, the declared exclusions and repeat
@@ -26,6 +26,11 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.ip.inversion_3d import (
+    IP3D_CONDUCTOR_SCOPE,
+    IP3D_RESISTOR_SCOPE,
+    IP3D_SCOPE,
+)
 from mining_pipeline.products import (
     color_ramps,
     geology_map,
@@ -77,6 +82,14 @@ QUANTITIES = (
     ("chargeability", "Chargeability", "doi_ip", "IP"),
     ("resistivity", "Resistivity", "doi_dc", "DC"),
 )
+#: The footprint layer drawn of each body set a joint 3-D run writes, by the set's scope
+#: (``core.ip.package.FOOTPRINTS``): the layer's name before the run, the words its title names
+#: it by and the quantity its shells were contoured from.
+SHELL_FOOTPRINTS = {
+    IP3D_SCOPE: ("shell_footprints", "shell footprints", "chargeability"),
+    IP3D_CONDUCTOR_SCOPE: ("conductor_footprints", "conductor footprints", "conductivity"),
+    IP3D_RESISTOR_SCOPE: ("resistor_footprints", "resistor footprints", "resistivity"),
+}
 STRETCH_COLUMNS = (
     "line_id", "run_id", "from_m", "to_m", "length_m", "peak_mv_v", "peak_depth_m",
     "top_depth_m", "threshold_mv_v",
@@ -129,7 +142,9 @@ def methods(c: _Context) -> list[str]:
             "footprints: the outline in plan of each body the run drew at its chargeability "
             "levels, as the run wrote them. Conductor footprints: the same of each conductor "
             "shell the run drew (conductivity at its percentile levels, in mS/m), in the colour "
-            "its resistivity takes on the resistivity slices."
+            "its resistivity takes on the resistivity slices. Resistor footprints: the same of "
+            "each resistor shell the run drew (resistivity at its percentile levels, in ohm m), "
+            "in the colour that resistivity takes on the resistivity slices."
         )
     if any(volume.resistivity_only for volume in c.volumes):
         statements.append(
@@ -140,7 +155,7 @@ def methods(c: _Context) -> list[str]:
         )
     statements.append(
         "GeoPackage: the lines, their electrodes with station chainage, the chargeable stretches"
-        + (", the shell and conductor footprints" if c.volumes else "")
+        + (", the shell, conductor and resistor footprints" if c.volumes else "")
         + ", the detail areas and the licence, each with the style it is drawn in. "
         + (
             "Rasters: the depth slices as their run wrote them, with a layer marking the cells "
@@ -428,33 +443,22 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
         ),
     ]  # fmt: skip
     for volume in c.volumes:
-        shells = read_footprints(volume, c.epsg)
-        if shells is not None:
-            style = _shell_style(shells, c.volume_scales[(volume.run_id, "chargeability")])
+        for scope, (name, words, quantity) in SHELL_FOOTPRINTS.items():
+            shells = read_footprints(volume, c.epsg, scope=scope)
+            if shells is None:
+                continue
+            # The chargeability shells keep to the lines whose chargeability was inverted; the
+            # conductors and resistors are the resistivity's, which every line speaks for.
+            charge = quantity == "chargeability"
+            scale = c.volume_scales[(volume.run_id, "chargeability" if charge else "resistivity")]
+            lines = volume.chargeability_lines if charge else volume.lines
             layers.append(
                 package_outputs.Layer(
-                    f"shell_footprints_{_table_name(volume.run_id)}",
-                    shells.assign(
-                        run_id=volume.run_id, lines=", ".join(volume.chargeability_lines)
-                    ),
-                    f"Joint 3-D model shell footprints ({volume.run_id})",
+                    f"{name}_{_table_name(volume.run_id)}",
+                    shells.assign(run_id=volume.run_id, lines=", ".join(lines)),
+                    f"Joint 3-D model {words} ({volume.run_id})",
                     "Joint 3-D model shells",
-                    style=style,
-                    visible=False,
-                )  # fmt: skip
-            )
-        conductors = read_footprints(volume, c.epsg, conductors=True)
-        if conductors is not None:
-            style = _shell_style(
-                conductors, c.volume_scales[(volume.run_id, "resistivity")], conductors=True
-            )
-            layers.append(
-                package_outputs.Layer(
-                    f"conductor_footprints_{_table_name(volume.run_id)}",
-                    conductors.assign(run_id=volume.run_id, lines=", ".join(volume.lines)),
-                    f"Joint 3-D model conductor footprints ({volume.run_id})",
-                    "Joint 3-D model shells",
-                    style=style,
+                    style=_shell_style(shells, scale, quantity),
                     visible=False,
                 )  # fmt: skip
             )
@@ -492,11 +496,13 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
     return layers + package_outputs.geology_layers(c.geology, fill=not c.volumes)
 
 
-def _shell_style(shells, scale: color_ramps.ColorScale, *, conductors: bool = False) -> str:
-    """Each shell's outline in the colour its level takes on the depth sheets: a chargeability
-    shell's level on the chargeability ``scale``; with ``conductors``, a conductor shell's level
-    (conductivity in mS/m) as the resistivity it is, a thousand divided by it, on the resistivity
-    ``scale``, so the more conductive shell is the darker, as the 3-D view draws it."""
+def _shell_style(shells, scale: color_ramps.ColorScale, quantity: str = "chargeability") -> str:
+    """Each shell's outline in the colour its level takes on the depth sheets, by the
+    ``quantity`` the shells were contoured from: a chargeability shell's level on the
+    chargeability ``scale``; a resistor's (resistivity in ohm m) on the resistivity ``scale``, so
+    the more resistive shell is the brighter; a conductor's (conductivity in mS/m) as the
+    resistivity it is, a thousand divided by it, on the same scale, so the more conductive shell
+    is the darker, as the 3-D view draws both."""
 
     from mining_pipeline.products.qgis_project import (
         categorized_qml,
@@ -508,8 +514,10 @@ def _shell_style(shells, scale: color_ramps.ColorScale, *, conductors: bool = Fa
         return single_symbol_qml(polygon_outline("0,0,0,255", 0.6), geometry_type=2)
     bodies = shells.drop_duplicates("body")
     levels = bodies.level.to_numpy(float)
-    colours = color_ramps.colourize(1000.0 / levels if conductors else levels, scale)
-    words = _conductor_words if conductors else _shell_words
+    colours = color_ramps.colourize(
+        1000.0 / levels if quantity == "conductivity" else levels, scale
+    )
+    words = _SHELL_WORDS[quantity]
     return categorized_qml(
         "body",
         [
@@ -522,10 +530,24 @@ def _shell_style(shells, scale: color_ramps.ColorScale, *, conductors: bool = Fa
 
 def _conductor_words(body) -> str:
     level = float(body.level)
-    words = f"{level:.3g} mS/m ({1000.0 / level:.3g} ohm m)"
+    words = f"{level:.3g} mS/m ({_ohm_m(1000.0 / level)} ohm m)"
     if pd.notna(getattr(body, "percentile", None)):
         return f"conductivity P{float(body.percentile):g} of the model, {words}"
     return f"conductivity {words}"
+
+
+def _resistor_words(body) -> str:
+    words = f"{_ohm_m(float(body.level))} ohm m"
+    if pd.notna(getattr(body, "percentile", None)):
+        return f"resistivity P{float(body.percentile):g} of the model, {words}"
+    return f"resistivity {words}"
+
+
+def _ohm_m(value: float) -> str:
+    """A resistivity to three significant figures, in plain digits however large."""
+
+    rounded = float(f"{value:.3g}")
+    return f"{rounded:,.0f}" if rounded >= 100 else f"{rounded:g}"
 
 
 def _shell_words(body) -> str:
@@ -535,6 +557,14 @@ def _shell_words(body) -> str:
     ):
         return f"P{float(body.percentile):g} of the model, {level}"
     return f"chargeable threshold, {level}"
+
+
+#: How a shell is named in its footprint layer's legend, by the quantity it was contoured from.
+_SHELL_WORDS = {
+    "chargeability": _shell_words,
+    "conductivity": _conductor_words,
+    "resistivity": _resistor_words,
+}
 
 
 def _table_name(text: str) -> str:
