@@ -271,6 +271,31 @@ def _pole_pole_frame(line_y: dict[str, float], spacing: float = 25.0):
     return pd.DataFrame(rows)
 
 
+def test_the_core_cell_is_a_fraction_of_the_shortest_electrode_spacing():
+    """Four 100 m lines and one 50 m line: the median spacing is 100 m, but the core cell must
+    resolve the 50 m line's shortest dipoles, so it is set from 50 m. Lines sharing one spacing
+    take the same cell as before."""
+
+    mixed = [{"line_id": f"L{i}", "electrode_spacing_m": 100.0} for i in range(4)]
+    mixed.append({"line_id": "IRIS", "electrode_spacing_m": 50.0})
+    assert ip_inversion_3d._electrode_spacing(mixed) == pytest.approx(100.0)
+    assert ip_inversion_3d._cell_spacing(mixed) == pytest.approx(50.0)
+    same = [{"line_id": f"L{i}", "electrode_spacing_m": 50.0} for i in range(3)]
+    assert ip_inversion_3d._cell_spacing(same) == ip_inversion_3d._electrode_spacing(same)
+    assert ip_inversion_3d._cell_spacing([{"line_id": "X", "electrode_spacing_m": None}]) == 50.0
+
+
+def test_the_run_records_the_core_cell_basis(inverted):
+    _result, out, _origin, _block, _cc = inverted
+    scope = out / "inversion" / ip_inversion_3d.IP3D_SCOPE
+    metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text(encoding="utf-8"))
+    basis = metadata["core_cell_basis"]
+    assert basis["shortest_electrode_spacing_m"] == pytest.approx(25.0)
+    assert metadata["mesh"]["core_cell_m"] == pytest.approx(
+        max(basis["cell_fraction"] * basis["shortest_electrode_spacing_m"], 1.0)
+    )
+
+
 def test_the_chargeability_footprint_stays_within_the_resistivitys():
     """Lines with chargeability at 0 m and 120 m and a resistivity-only line at 40 m: the
     chargeability's own lines are 120 m apart, so their outline is widened by 50 m (two electrode

@@ -214,6 +214,19 @@ def _electrode_spacing(line_facts) -> float:
     return float(np.median(spacings)) if spacings else 50.0
 
 
+def _cell_spacing(line_facts) -> float:
+    """The electrode spacing the core cell is a fraction of: the shortest of the model's lines.
+
+    A core cell no wider than half the shortest dipole lets that dipole's readings at their
+    shortest separations be fitted. A cell set from the median let a model of 100 m lines and one
+    50 m line take 50 m cells, on which the 50 m line could not be fitted (Tsagaan Del with
+    TD-IP-01: DC nRMS 3.25 on 50 m cells, 1.23 on 25 m), while lines that all share one spacing
+    take the same cell either way."""
+
+    spacings = [f["electrode_spacing_m"] for f in line_facts if f["electrode_spacing_m"]]
+    return float(min(spacings)) if spacings else 50.0
+
+
 def _footprints(frame, line_facts, separations, resistivity_only):
     """The ground each quantity's lines constrain, as ``(outline, basis)`` for the resistivity
     and for the chargeability: every line's electrodes for the first, those of the lines whose
@@ -535,7 +548,10 @@ def _invert_lines_3d(
     qc.to_parquet(qc_path, index=False)
     electrodes = _electrodes(frame)
     spacing = _electrode_spacing(line_facts)
-    mesh, active, topo, cell, depth = _build_mesh(frame, electrodes, terrain_of, settings, spacing)
+    cell_spacing = _cell_spacing(line_facts)
+    mesh, active, topo, cell, depth = _build_mesh(
+        frame, electrodes, terrain_of, settings, cell_spacing
+    )
     n_active = int(active.sum())
     log.info(
         "3-D mesh: %s cells, %s active, %g m core cell, %g m depth core, %d lines, %d readings",
@@ -754,6 +770,11 @@ def _invert_lines_3d(
         "readings": int(len(frame)),
         "electrodes": int(len(electrodes)),
         "electrode_spacing_m": spacing,
+        "core_cell_basis": {
+            "rule": "cell_fraction x the shortest electrode spacing of the model's lines",
+            "shortest_electrode_spacing_m": cell_spacing,
+            "cell_fraction": settings.cell_fraction,
+        },
         "mesh": {
             "type": "TreeMesh 3D",
             "cells": int(mesh.nC),

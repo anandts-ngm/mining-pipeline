@@ -316,7 +316,8 @@ class IpInversionSupport:
 @dataclass(frozen=True)
 class Settings3D(InversionSettings):
     dimension: ClassVar[int] = 3
-    #: Core cell as a fraction of the electrode spacing; 0.5 puts two cells between electrodes.
+    #: Core cell as a fraction of the shortest electrode spacing among the model's lines
+    #: (``inversion_3d._cell_spacing``); 0.5 puts two cells between electrodes of that line.
     cell_fraction: float = 0.5
     min_depth_m: float = 300.0
     max_cg_iterations: int = 20
