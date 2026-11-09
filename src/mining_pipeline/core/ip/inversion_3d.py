@@ -227,6 +227,16 @@ def _cell_spacing(line_facts) -> float:
     return float(min(spacings)) if spacings else 50.0
 
 
+def _core_cell_basis(line_facts, settings: Settings3D) -> dict[str, Any]:
+    """What the core cell was sized from, as the run records it."""
+
+    return {
+        "rule": "cell_fraction x the shortest electrode spacing of the model's lines",
+        "shortest_electrode_spacing_m": _cell_spacing(line_facts),
+        "cell_fraction": settings.cell_fraction,
+    }
+
+
 def _footprints(frame, line_facts, separations, resistivity_only):
     """The ground each quantity's lines constrain, as ``(outline, basis)`` for the resistivity
     and for the chargeability: every line's electrodes for the first, those of the lines whose
@@ -341,13 +351,15 @@ def _blank_chargeability(models: dict[str, np.ndarray], cells: np.ndarray):
     }
 
 
-def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, spacing: float):
-    """A topography-following octree: fine around electrodes, one level coarser between lines."""
+def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, line_facts):
+    """A topography-following octree: fine around electrodes, one level coarser between lines.
+    Its core cell is a fraction of the lines' shortest electrode spacing (``_cell_spacing``)."""
 
     from discretize import TreeMesh
     from discretize.utils import active_from_xyz
 
-    cell = max(spacing * settings.cell_fraction, 1.0)
+    cell = max(_cell_spacing(line_facts) * settings.cell_fraction, 1.0)
+    spacing = _electrode_spacing(line_facts)
     positions = {end: frame[[f"e_{end}", f"n_{end}"]].to_numpy(float) for end in "abmn"}
     b = np.where(frame["remote_b"].to_numpy(bool)[:, None], positions["a"], positions["b"])
     n = np.where(frame["remote_n"].to_numpy(bool)[:, None], positions["m"], positions["n"])
@@ -548,9 +560,8 @@ def _invert_lines_3d(
     qc.to_parquet(qc_path, index=False)
     electrodes = _electrodes(frame)
     spacing = _electrode_spacing(line_facts)
-    cell_spacing = _cell_spacing(line_facts)
     mesh, active, topo, cell, depth = _build_mesh(
-        frame, electrodes, terrain_of, settings, cell_spacing
+        frame, electrodes, terrain_of, settings, line_facts
     )
     n_active = int(active.sum())
     log.info(
@@ -770,11 +781,7 @@ def _invert_lines_3d(
         "readings": int(len(frame)),
         "electrodes": int(len(electrodes)),
         "electrode_spacing_m": spacing,
-        "core_cell_basis": {
-            "rule": "cell_fraction x the shortest electrode spacing of the model's lines",
-            "shortest_electrode_spacing_m": cell_spacing,
-            "cell_fraction": settings.cell_fraction,
-        },
+        "core_cell_basis": _core_cell_basis(line_facts, settings),
         "mesh": {
             "type": "TreeMesh 3D",
             "cells": int(mesh.nC),
