@@ -862,3 +862,17 @@ def test_a_mineral_systems_runs_rasters_are_read_with_the_runs_own_minimum(tmp_p
     found = evidence.mineral_system_levels(block, rasters, CUTS.kind_cuts("mineral_system"))
     assert found["porphyry"].levels == ("expressed",)
     assert math.isfinite(found["porphyry"].measure["ratio"])
+
+
+def test_the_magnetic_level_keeps_what_does_not_depend_on_the_target_between_targets(monkeypatch):
+    cells = _cells(_with_body(575, 650))
+    cuts = CUTS.kind_cuts("magnetic")
+    cache: dict = {}
+    first = evidence.magnetic_level(AREA, [cells], cuts, cache)
+    built = []
+    real = evidence.magnetic_background
+    monkeypatch.setattr(evidence, "magnetic_background", lambda *a: built.append(1) or real(*a))
+    again = evidence.magnetic_level(AREA, [cells], cuts, cache)
+    assert built == []
+    assert (again.levels, again.measure) == (first.levels, first.measure)
+    assert evidence.magnetic_level(AREA, [cells], cuts).levels == first.levels

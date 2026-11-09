@@ -254,7 +254,8 @@ def magnetic_level(
     interpretable core (:func:`magnetic_background`): a percentile leaves a fixed share of every
     run above it, so only a share above the run's own says the target stands out. The levels,
     the runs' shares and the ratios are recorded with the observation. ``cache`` keeps each
-    run's background between targets.
+    run's background, its high cells and the search tree over the runs' high cells between
+    targets, since none of them depends on the target.
     """
 
     from scipy.spatial import KDTree
@@ -263,19 +264,21 @@ def magnetic_level(
     highs_under, lows_under, points, highs, near_high = [], [], [], [], 0
     expected_direct = expected_halo = 0.0
     record: list[dict[str, Any]] = []
+    cache = {} if cache is None else cache
+    run_keys = []
     for cells in models:
         keep = cells.supported & np.isfinite(cells.value)
         if not keep.any():
             continue
         key = (id(cells), cells.source, *(cuts[name] for name in _MAGNETIC_BACKGROUND))
-        background = cache.get(key) if cache is not None else None
-        if background is None:
-            background = magnetic_background(cells, cuts)
-            if cache is not None:
-                cache[key] = background
-        high = keep & background.is_high(cells)
+        run_keys.append(key)
+        if key not in cache:
+            found = magnetic_background(cells, cuts)
+            high_cells = keep & found.is_high(cells)
+            cache[key] = (found, high_cells, _xyz(cells, high_cells))
+        background, high, high_xyz = cache[key]
         under = _under(cells, target, keep)
-        highs.append(_xyz(cells, high))
+        highs.append(high_xyz)
         near_high += int(_near(cells, target, high, cuts["adjacent_within_m"]).sum())
         if under.any():
             count = int(under.sum())
@@ -289,7 +292,6 @@ def magnetic_level(
         return _unobserved("no magnetic model interprets the ground under it")
     high_flag, low_flag = np.concatenate(highs_under), np.concatenate(lows_under)
     point = np.concatenate(points)
-    high_points = np.concatenate(highs) if highs else np.empty((0, 3))
     direct_share = float(high_flag.mean())
     expected_direct /= high_flag.size
     direct_ratio = _ratio(direct_share, expected_direct)
@@ -311,8 +313,11 @@ def magnetic_level(
             measure,
         )
     halo = 0
-    if len(high_points) and low_flag.any():
-        distance, _ = KDTree(high_points).query(
+    if sum(len(found) for found in highs) and low_flag.any():
+        tree_key = ("high cells", *run_keys)
+        if tree_key not in cache:
+            cache[tree_key] = KDTree(np.concatenate(highs))
+        distance, _ = cache[tree_key].query(
             point[low_flag], k=1, distance_upper_bound=cuts["halo_within_m"]
         )
         halo = int(np.isfinite(distance).sum())
