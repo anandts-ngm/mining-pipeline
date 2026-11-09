@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import locale
+import os
 import shutil
 import subprocess
 import zipfile
@@ -118,6 +121,28 @@ def inspect(delivery: Path, spec_path: Path, **options):
     return inspect_delivery(delivery, spec, frame=FRAME, today=TODAY, **options)
 
 
+def command(tmp_path: Path, delivery: Path, spec_path: Path, *options: str) -> list[str]:
+    """``intake ip-lines`` over ``delivery``, with an area configuration placing its stations."""
+
+    config_dir = tmp_path / "config"
+    shutil.copytree(BUDUUNKHAD_CONFIG_DIR, config_dir, dirs_exist_ok=True)
+    area_path = config_dir / "areas" / "buduunkhad.json"
+    area = json.loads(area_path.read_text(encoding="utf-8"))
+    area["ip_survey"] = {"source_crs": EPSG}
+    area_path.write_text(json.dumps(area), encoding="utf-8")
+    return [
+        "intake",
+        "ip-lines",
+        "--delivery",
+        str(delivery),
+        "--spec",
+        str(spec_path),
+        "--config",
+        str(area_path),
+        *options,
+    ]
+
+
 # --------------------------------------------------------------------------- archives
 
 
@@ -213,45 +238,100 @@ def test_a_zip_holding_one_windows_name_twice_is_refused(tmp_path):
 
 
 RAR_LISTING = (
-    "-rw-r--r--  0 0      0           8 Nov 04 21:42 AJ-9/AJ-9-L0/AJ-9-L0.bin\n"
+    "-rw-r--r--  0 0      0           8 Nov 04 21:42 AJ-9/AJ-9-L0/AJ-9-L0 45°.bin\n"
     "-rw-r--r--  0 0      0           3 Nov 06 15:22 AJ-9/AJ-9-L0/AJ-9-L0_Res2D section.png\n"
     "drwxr-xr-x  0 0      0           0 Nov 06 15:22 AJ-9/AJ-9-L0\n"
 )
+RAR_FILES = {
+    "AJ-9/AJ-9-L0/AJ-9-L0 45°.bin": b"12345678",
+    "AJ-9/AJ-9-L0/AJ-9-L0_Res2D section.png": b"png",
+}
 
 
-def test_a_rar_is_listed_and_extracted_by_bsdtar_keeping_every_existing_file(tmp_path):
-    archive = tmp_path / "AJ-9.rar"
+def fake_bsdtar(calls: list, listing: str = RAR_LISTING, files=RAR_FILES, *, refusal: bytes = b""):
+    """A stand-in for Windows' tar, which writes what it lists in the system's code page and
+    takes only names it can convert to it."""
+
+    def run(arguments, *, cwd, **_options):
+        calls.append(list(arguments))
+        assert all(str(argument).isascii() for argument in arguments[1:]), arguments
+        if refusal:
+            return subprocess.CompletedProcess(arguments, 1, b"", refusal)
+        folder = Path(cwd)
+        if "-tvf" in arguments:
+            assert (folder / arguments[-1]).read_bytes() == b"Rar!"
+            return subprocess.CompletedProcess(
+                arguments, 0, listing.encode(locale.getencoding()), b""
+            )
+        staged = folder / arguments[arguments.index("-C") + 1]
+        for name, data in files.items():
+            (staged / name).parent.mkdir(parents=True, exist_ok=True)
+            (staged / name).write_bytes(data)
+        return subprocess.CompletedProcess(arguments, 0, b"", b"")
+
+    return run
+
+
+def test_a_rar_is_listed_in_the_code_page_and_extracted_through_an_ascii_staging_folder(
+    tmp_path,
+):
+    delivery = tmp_path / "Нэргүй Өндөр"
+    delivery.mkdir()
+    archive = delivery / "АЖ-9.rar"
     archive.write_bytes(b"Rar!")
     tar = tmp_path / "bsdtar.exe"
     calls = []
-
-    def run(arguments, **_options):
-        calls.append(arguments)
-        if "-tvf" in arguments:
-            return subprocess.CompletedProcess(arguments, 0, RAR_LISTING, "")
-        folder = tmp_path / "AJ-9" / "AJ-9-L0"
-        folder.mkdir(parents=True)
-        (folder / "AJ-9-L0.bin").write_bytes(b"12345678")
-        (folder / "AJ-9-L0_Res2D section.png").write_bytes(b"png")
-        return subprocess.CompletedProcess(arguments, 0, "", "")
+    run = fake_bsdtar(calls)
 
     plan = archives.plan_archive(archive, tar=tar, run=run)
     assert plan.status == archives.PENDING
     assert {member.name: member.size for member in plan.members} == {
-        "AJ-9/AJ-9-L0/AJ-9-L0.bin": 8,
+        "AJ-9/AJ-9-L0/AJ-9-L0 45°.bin": 8,
         "AJ-9/AJ-9-L0/AJ-9-L0_Res2D section.png": 3,
         "AJ-9/AJ-9-L0": 0,
     }
     archives.extract(plan, tar=tar, run=run)
 
-    assert calls[-1] == [str(tar), "-x", "-k", "-f", str(archive), "-C", str(tmp_path)]
+    assert calls == [
+        [str(tar), "-tvf", "archive.rar"],
+        [str(tar), "-x", "-k", "-f", "archive.rar", "-C", "staged"],
+    ]
+    assert (delivery / "AJ-9" / "AJ-9-L0" / "AJ-9-L0 45°.bin").read_bytes() == b"12345678"
     assert archives.plan_archive(archive, tar=tar, run=run).status == archives.EXTRACTED
 
-    def hostile(arguments, **_options):
-        listing = RAR_LISTING + "-rw-r--r--  0 0      0      1 Nov 06 15:22 ../evil.txt\n"
-        return subprocess.CompletedProcess(arguments, 0, listing, "")
-
+    listing = RAR_LISTING + "-rw-r--r--  0 0      0      1 Nov 06 15:22 ../evil.txt\n"
+    hostile = fake_bsdtar([], listing)
     assert archives.plan_archive(archive, tar=tar, run=hostile).status == archives.REFUSED
+
+
+def test_a_rar_whose_extraction_differs_from_its_listing_leaves_nothing_beside_it(tmp_path):
+    archive = tmp_path / "AJ-9.rar"
+    archive.write_bytes(b"Rar!")
+    tar = tmp_path / "bsdtar.exe"
+    plan = archives.plan_archive(archive, tar=tar, run=fake_bsdtar([]))
+    unlisted = {**RAR_FILES, "AJ-9/AJ-9-L0/unlisted.bin": b"?"}
+    garbled = {"AJ-9/AJ-9-L0/AJ-9-L0 45_.bin": b"12345678"}
+
+    for files, reason in (
+        (unlisted, "which its listing does not hold"),
+        (garbled, "not extracted"),
+    ):
+        with pytest.raises(archives.ArchiveError, match=reason):
+            archives.extract(plan, tar=tar, run=fake_bsdtar([], files=files))
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["AJ-9.rar"]
+
+
+def test_a_rar_with_a_name_the_code_page_cannot_hold_is_refused_before_extraction(tmp_path):
+    archive = tmp_path / "AJ-9.rar"
+    archive.write_bytes(b"Rar!")
+    skipped = b"tar.exe: Archive entry has empty or unreadable filename ... skipping\r\n"
+    run = fake_bsdtar([], refusal=skipped * 2 + b"tar.exe: Error exit delayed\r\n")
+
+    (plan,) = archives.plan_archives(tmp_path, tar=tmp_path / "bsdtar.exe", run=run)
+
+    assert plan.status == archives.REFUSED
+    assert "2 of its member names cannot be written in this system's code page" in plan.reason
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["AJ-9.rar"]
 
 
 def test_a_rar_without_bsdtar_is_refused(tmp_path, monkeypatch):
@@ -263,6 +343,173 @@ def test_a_rar_without_bsdtar_is_refused(tmp_path, monkeypatch):
         archives.list_members(archive)
     (plan,) = archives.plan_archives(tmp_path)
     assert plan.status == archives.REFUSED and "bsdtar" in plan.reason
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("TD-X1/notes.", "last dot or space"),
+        ("TD-X1/notes ", "last dot or space"),
+        ("TD-X1 /notes.txt", "last dot or space"),
+        ("CON/notes.txt", "device name"),
+        ("TD-X1/nul.txt", "device name"),
+        ("TD-X1/Com1.bin", "device name"),
+        ("TD-X1/LPT9", "device name"),
+        ("TD-X1/aux .txt", "device name"),
+        ("TD-X1/line?.bin", "character Windows forbids"),
+        ("TD-X1/line*.bin", "character Windows forbids"),
+    ],
+)
+def test_a_name_windows_would_write_as_another_is_refused(tmp_path, name, reason):
+    archive = tmp_path / "TD-X1.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("TD-X1/TD-X1.bin", b"receiver")
+        bundle.writestr(name, b"x")
+
+    plan = archives.plan_archive(archive)
+
+    assert plan.status == archives.REFUSED
+    assert reason in plan.reason
+    for ordinary in ("TD-X1/CONSOLE.bin", "TD-X1/COM10.bin", "TD-X1/con-1.bin", "TD-X1/.notes"):
+        assert archives.unsafe_member(archives.Member(ordinary, 1)) is None
+
+
+def _zip(path: Path, members: dict[str, bytes], compression=zipfile.ZIP_STORED) -> Path:
+    with zipfile.ZipFile(path, "w", compression) as bundle:
+        for name, data in members.items():
+            bundle.writestr(name, data)
+    return path
+
+
+def test_two_archives_with_one_top_level_folder_are_both_refused(tmp_path):
+    first = _zip(tmp_path / "TD-X1 part 1.zip", {"TD-X1/TD-X1.bin": b"receiver"})
+    second = _zip(tmp_path / "TD-X1 part 2.zip", {"td-x1/TD-X1_point.csv": b"Station\n"})
+    _zip(tmp_path / "TD-X2.zip", {"TD-X2/TD-X2.bin": b"receiver"})
+
+    plans = {plan.archive.name: plan for plan in archives.plan_archives(tmp_path)}
+
+    assert plans[first.name].status == plans[second.name].status == archives.REFUSED
+    assert plans[first.name].reason == (
+        f"TD-X1 would also be extracted from {second.name} beside it, which would mix the two "
+        "archives' files; neither is extracted"
+    )
+    assert plans["TD-X2.zip"].status == archives.PENDING
+    replanned, extracted = archives.extract_pending(tmp_path)
+    assert extracted == ["TD-X2.zip"]
+    assert [plan.status for plan in replanned] == [
+        archives.REFUSED,
+        archives.REFUSED,
+        archives.EXTRACTED,
+    ]
+    assert not (tmp_path / "TD-X1").exists()
+
+
+def test_an_archive_that_fails_to_extract_is_reported_and_leaves_nothing_beside_it(tmp_path):
+    corrupt = _zip(
+        tmp_path / "TD-X1.zip",
+        {"TD-X1/first.bin": b"written first", "TD-X1/second.bin": b"0123456789abcdef"},
+    )
+    corrupt.write_bytes(corrupt.read_bytes().replace(b"0123456789abcdef", b"fedcba9876543210"))
+    _zip(tmp_path / "TD-X2.zip", {"TD-X2/TD-X2.bin": b"receiver"})
+
+    plans, extracted = archives.extract_pending(tmp_path)
+
+    assert extracted == ["TD-X2.zip"]
+    assert plans[0].status == archives.REFUSED
+    assert plans[0].reason.startswith("not extracted: TD-X1.zip: it could not be extracted")
+    assert not (tmp_path / "TD-X1").exists()
+    assert (tmp_path / "TD-X2" / "TD-X2.bin").read_bytes() == b"receiver"
+
+
+def test_an_archive_arrives_whole_across_volumes_or_not_at_all(tmp_path, monkeypatch):
+    archive = _zip(tmp_path / "AJ.zip", {"AJ-1/AJ-1.bin": b"first", "AJ-2/AJ-2.bin": b"second"})
+    rename = os.rename
+
+    def across_volumes(source, target):
+        if "intake-archive-" in str(source):
+            raise OSError(errno.EXDEV, "not the same device")
+        rename(source, target)
+
+    monkeypatch.setattr(archives.os, "rename", across_volumes)
+    archives.extract(archives.plan_archive(archive))
+    assert (tmp_path / "AJ-2" / "AJ-2.bin").read_bytes() == b"second"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["AJ-1", "AJ-2", "AJ.zip"]
+
+    (tmp_path / "next").mkdir()
+    again = _zip(tmp_path / "next" / "AJ.zip", {"AJ-3/a.bin": b"a", "AJ-4/b.bin": b"b"})
+
+    def second_fails(source, target):
+        if Path(target).name == "AJ-4":
+            raise PermissionError(errno.EACCES, "held open by another program")
+        rename(source, target)
+
+    monkeypatch.setattr(archives.os, "rename", second_fails)
+    with pytest.raises(archives.ArchiveError, match="could not be moved beside it"):
+        archives.extract(archives.plan_archive(again))
+    assert sorted(path.name for path in again.parent.iterdir()) == ["AJ.zip"]
+
+
+#: bsdtar recognises an archive by its contents, so a zip named .rar takes the RAR path.
+REAL_TAR = archives.system_tar()
+needs_bsdtar = pytest.mark.skipif(
+    REAL_TAR is None,
+    reason=r"no bsdtar to read RAR with: Windows' C:\Windows\System32\tar.exe, or bsdtar "
+    "elsewhere, is not on this machine",
+)
+
+
+@needs_bsdtar
+def test_bsdtar_extracts_non_ascii_names_from_a_non_ascii_folder_and_keeps_what_exists(tmp_path):
+    delivery = tmp_path / "Нэргүй Өндөр IP"
+    delivery.mkdir()
+    archive = _zip(
+        delivery / "АЖ-5 шугам.rar",
+        {"AJ-5/AJ-5 45°.bin": b"12345678", "AJ-5/AJ-5_point.csv": b"Station,X,Y,Z\n"},
+    )
+
+    plan = archives.plan_archive(archive)
+    assert plan.status == archives.PENDING, plan.reason
+    assert {member.name for member in plan.members} == {"AJ-5/AJ-5 45°.bin", "AJ-5/AJ-5_point.csv"}
+    archives.extract(plan)
+    assert (delivery / "AJ-5" / "AJ-5 45°.bin").read_bytes() == b"12345678"
+    assert archive.is_file()
+    assert archives.plan_archive(archive).status == archives.EXTRACTED
+
+    # A top-level folder of a name beyond ASCII is recognised as already there, whether it was
+    # there when the archive was planned or appeared after; what it holds is never replaced.
+    second = _zip(delivery / "AJ-6.rar", {"AJ-6 45°/AJ-6.bin": b"receiver"})
+    pending = archives.plan_archive(second)
+    assert pending.status == archives.PENDING, pending.reason
+    (delivery / "AJ-6 45°").mkdir()
+    (delivery / "AJ-6 45°" / "AJ-6.bin").write_bytes(b"kept")
+    with pytest.raises(archives.ArchiveError, match="appeared beside it"):
+        archives.extract(pending)
+    refused = archives.plan_archive(second)
+    assert refused.status == archives.REFUSED
+    assert refused.reason.startswith("AJ-6 45° already exist beside the archive")
+    assert [path.name for path in (delivery / "AJ-6 45°").iterdir()] == ["AJ-6.bin"]
+    assert (delivery / "AJ-6 45°" / "AJ-6.bin").read_bytes() == b"kept"
+
+
+@needs_bsdtar
+def test_bsdtar_refuses_a_name_its_code_page_cannot_hold_before_extracting(tmp_path):
+    # Cyrillic, Chinese and Arabic together fit no single ANSI code page.
+    name = "Шугам 测 خط/AJ-5.bin"
+    encoding = locale.getencoding()
+    try:
+        name.encode(encoding)
+    except UnicodeEncodeError:
+        pass
+    else:
+        pytest.skip(f"this system's code page ({encoding}) holds {name!r}, so tar keeps it")
+    _zip(tmp_path / "AJ-5.rar", {"AJ-5/AJ-5.bin": b"receiver", name: b"x"})
+
+    plans, extracted = archives.extract_pending(tmp_path)
+
+    assert extracted == []
+    assert plans[0].status == archives.REFUSED
+    assert "1 of its member names cannot be written in this system's code page" in plans[0].reason
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["AJ-5.rar"]
 
 
 # --------------------------------------------------------------------------- discovery
@@ -477,6 +724,47 @@ def test_a_receiver_file_declared_elsewhere_is_recognised_by_its_bytes(tmp_path)
     )
 
 
+def test_a_new_receiver_file_beside_a_declared_one_is_flagged(tmp_path):
+    spec_path = write_specification(tmp_path)
+    folder = tmp_path / "declared" / "TD-X0"
+    _write_bin(folder / "TD-X0-2.bin", pole_dipole(chargeability=9.0), gps=(0.0, 0.0))
+
+    (report,) = inspect(tmp_path / "declared", spec_path, areas={"TD": "Tsagaan Del"})
+
+    assert (report.line_id, report.status, report.declared_as) == ("TD-X0", FLAGGED, ["TD-X0"])
+    assert report.flags == [
+        "TD-X0-2.bin (pole-dipole, 15 readings, dated 2026-09-06) is not declared, beside the "
+        "specification's TD-X0.bin as TD-X0; that line id is taken, so --receiver and --write "
+        "cannot declare it: give the acquisition a line id of its own (its own folder and "
+        "station table) and run intake again"
+    ]
+    result = CliRunner().invoke(
+        app, command(tmp_path, tmp_path / "declared", spec_path, "--area", "TD=Tsagaan Del")
+    )
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["summary"]["flagged"] == 1
+    assert "Not declared: TD-X0" in result.stderr
+
+
+def test_a_line_is_credited_only_to_an_archive_extracted_beside_it(tmp_path):
+    spec_path = write_specification(tmp_path)
+    delivery = tmp_path / "delivery"
+    write_line(delivery / "TD-X1", "TD-X1", EAST + 100)
+    # The archive holds another file under the line's name, so it was not what made the folder.
+    _zip(delivery / "TD-X1.zip", {"TD-X1/TD-X1.bin": b"another acquisition"})
+    plans = archives.plan_archives(delivery)
+    assert [plan.status for plan in plans] == [archives.REFUSED]
+
+    (report,) = inspect(delivery, spec_path, areas={"TD": "Tsagaan Del"}, archives=plans)
+
+    assert report.status == READY, report.flags
+    assert report.archive is None
+    assert report.declaration is not None
+    assert report.declaration["basis"].startswith(
+        "Taken in on 9 November 2026 from delivery/TD-X1: "
+    )
+
+
 def test_gdp32_dumps_of_one_line_are_merged_only_when_each_is_named(tmp_path):
     from tests.test_ip_gdp32 import _dump, _reading, _setup, _stations
 
@@ -680,3 +968,30 @@ def test_the_command_exits_1_while_a_line_is_flagged(tmp_path):
     assert json.loads(result.stdout)["summary"]["flagged"] == 1
     assert "Not declared: AJ-9-L0" in result.stderr
     assert spec_path.read_bytes() == specified
+
+
+def test_the_command_reports_archives_it_could_not_extract_instead_of_stopping(tmp_path):
+    spec_path = write_specification(tmp_path)
+    delivery = tmp_path / "delivery"
+    staged = write_line(tmp_path / "staging" / "TD-X1", "TD-X1", EAST + 100)
+    delivery.mkdir()
+    for part, paths in enumerate((["TD-X1.bin"], ["TD-X1_point.csv"]), start=1):
+        _zip(
+            delivery / f"TD-X1 part {part}.zip",
+            {f"TD-X1/{name}": (staged / name).read_bytes() for name in paths},
+        )
+
+    result = CliRunner().invoke(
+        app, command(tmp_path, delivery, spec_path, "--area", "TD=Tsagaan Del", "--extract")
+    )
+
+    assert result.exit_code == 1, result.output
+    report = json.loads(result.stdout)
+    assert [plan["status"] for plan in report["archives"]] == ["refused", "refused"]
+    assert "neither is extracted" in report["archives"][0]["reason"]
+    assert (report["extracted"], report["lines"]) == ([], [])
+    assert "refused archives: TD-X1 part 1.zip, TD-X1 part 2.zip" in result.stderr
+    assert sorted(path.name for path in delivery.iterdir()) == [
+        "TD-X1 part 1.zip",
+        "TD-X1 part 2.zip",
+    ]

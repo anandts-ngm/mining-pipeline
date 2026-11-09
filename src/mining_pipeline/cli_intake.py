@@ -466,12 +466,9 @@ def intake_ip_lines(
             cfg.ip_survey.elevation_unit,
             cfg.ip_survey.vertical_datum,
         )
-        plans = archives.plan_archives(delivery)
         if extract:
-            for plan in plans:
-                if plan.status == archives.PENDING:
-                    archives.extract(plan)
-                    extracted.append(plan.archive.name)
+            plans, extracted = archives.extract_pending(delivery)
+        else:
             plans = archives.plan_archives(delivery)
         specification = load_specification(spec, frame)
         reports = inspect_delivery(
