@@ -39,6 +39,27 @@ PROVENANCE_ASSETS = (
 )
 
 
+def _inlined_viewer() -> str:
+    """The viewer scripts, in order, as one text the page inlines in a single script element.
+
+    Inside that element the HTML parser ends the script at the first ``</script`` in any case, and
+    ``<!--`` puts it in a state where a later ``<script`` can keep it from ending at all; either
+    would cut the page where the script holds it, so a script holding one is refused.
+    """
+
+    scripts = []
+    for name in VIEWER_SCRIPTS:
+        text = (VIEWER / name).read_text(encoding="utf-8")
+        folded = text.casefold()
+        for marker in ("</script", "<!--"):
+            if marker in folded:
+                raise ValueError(
+                    f"viewer/{name} holds {marker!r}, which would cut the page it is inlined in"
+                )
+        scripts.append(text)
+    return "\n".join(scripts)
+
+
 def _json_safe(value):
     if isinstance(value, dict):
         return {key: _json_safe(item) for key, item in value.items()}
@@ -79,7 +100,7 @@ def render_scene_html(scene: dict) -> str:
                     "local hole geometry requires its own explicit local spatial path basis"
                 )
     payload = json.dumps(_json_safe(scene), allow_nan=False).replace("</", "<\\/")
-    viewer = "\n".join((VIEWER / name).read_text(encoding="utf-8") for name in VIEWER_SCRIPTS)
+    viewer = _inlined_viewer()
     logs_payload = build_scene_logs(scene)
     paths = {
         str(index): path

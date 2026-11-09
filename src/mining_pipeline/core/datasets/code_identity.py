@@ -18,7 +18,9 @@ CODE_IDENTITY_ALGORITHM = "python-static-import-closure-v3-assets"
 
 #: A module-level tuple of string literals naming the files, other than Python, that a module
 #: loads at run time (scripts it inlines, templates), relative to the module's own folder. The
-#: scan reads it from the source without importing the module, so it must be literal.
+#: scan reads it from the source without importing the module, so it must be one top-level plain
+#: assignment of a literal tuple. Each path separates folders with forward slashes, stays inside
+#: the package, names a file no other entry names, and is spelled as the file is on disk.
 ASSETS_DECLARATION = "PROVENANCE_ASSETS"
 
 
@@ -189,47 +191,121 @@ def _lazy_exports(source: Path, trees: dict[Path, ast.Module]) -> dict[str, str]
 def _declared_assets(
     source: Path, root: Path, trees: dict[Path, ast.Module]
 ) -> tuple[tuple[str, Path], ...]:
-    """Each asset ``source`` declares: its declared path, normalised, and its file."""
+    """Each asset ``source`` declares: its declared path, normalised, and its file.
 
-    declarations = [
-        node
-        for node in _source_tree(source, trees).body
-        if (isinstance(node, ast.Assign) and any(_names_assets(t) for t in node.targets))
-        or (isinstance(node, ast.AnnAssign) and _names_assets(node.target))
-    ]
-    if not declarations:
+    The scan reads the declaration from source, never running the module, so it accepts it only
+    as one top-level plain assignment of a tuple of string literals. Any other binding of the
+    name (an augmented assignment, one inside ``if`` or ``try``, a tuple target, an import) is
+    refused: the scan cannot see what it adds, and ignoring it would leave files the module
+    loads out of the identity without a word.
+    """
+
+    tree = _source_tree(source, trees)
+    bindings = [node for node in ast.walk(tree) if _binds_assets(node)]
+    if not bindings:
         return ()
+    declarations = [found for node in tree.body if (found := _plain_declaration(node))]
     if len(declarations) > 1:
         raise CodeIdentityError(f"{ASSETS_DECLARATION} is assigned more than once in {source}")
-    value = declarations[0].value
-    # A computed value would need the module imported to read; refusing it keeps a declaration
-    # from silently binding nothing.
-    try:
-        assets = ast.literal_eval(value) if value is not None else None
-    except (ValueError, TypeError, SyntaxError) as exc:
+    others = [node for node in bindings if not declarations or node is not declarations[0][0]]
+    if others:
+        line = min(getattr(node, "lineno", 0) for node in others)
         raise CodeIdentityError(
-            f"{ASSETS_DECLARATION} in {source} must be a tuple of string literals"
-        ) from exc
-    names = [item for item in assets if isinstance(item, str)] if isinstance(assets, tuple) else []
-    if not isinstance(assets, tuple) or len(names) != len(assets):
+            f"{ASSETS_DECLARATION} is bound on line {line} of {source} other than by one "
+            "top-level assignment of a tuple of string literals"
+        )
+    value = declarations[0][1]
+    items = value.elts if isinstance(value, ast.Tuple) else []
+    names = [
+        item.value
+        for item in items
+        if isinstance(item, ast.Constant) and isinstance(item.value, str)
+    ]
+    if not isinstance(value, ast.Tuple) or len(names) != len(items):
         raise CodeIdentityError(
             f"{ASSETS_DECLARATION} in {source} must be a tuple of string literals"
         )
-    paths = []
-    for asset in sorted(set(names)):
-        path = asset_path(source, asset)
+    found: dict[Path, str] = {}
+    for asset in names:
+        path = _declared_asset_path(source, root, asset)
+        if path in found:
+            raise CodeIdentityError(
+                f"provenance asset {asset!r} in {source} names the same file as {found[path]!r}"
+            )
+        found[path] = asset
+    return tuple(sorted((posixpath.normpath(asset), path) for path, asset in found.items()))
+
+
+def _declared_asset_path(source: Path, root: Path, asset: str) -> Path:
+    """The file one declared asset names, its spelling checked against the folders it is in.
+
+    The spelling must be exactly the files' on disk: Windows would find ``Viewer/Page.js`` for
+    ``viewer/page.js`` where a case-sensitive system finds nothing, and the identity must not
+    depend on which system computed it.
+    """
+
+    if "\\" in asset:
+        raise CodeIdentityError(
+            f"provenance asset {asset!r} in {source} must separate folders with forward slashes"
+        )
+    path = asset_path(source, asset)
+    try:
+        resolved = path.resolve().relative_to(root)
+    except ValueError as exc:
+        raise CodeIdentityError(f"provenance asset escapes package root: {asset}") from exc
+    folder = source.parent
+    for part in PurePosixPath(posixpath.normpath(asset)).parts:
+        if part == "..":
+            folder = folder.parent
+            continue
         try:
-            path.resolve().relative_to(root)
-        except ValueError as exc:
-            raise CodeIdentityError(f"provenance asset escapes package root: {asset}") from exc
-        if not path.is_file():
-            raise CodeIdentityError(f"declared provenance asset is missing: {asset} ({source})")
-        paths.append((posixpath.normpath(asset), path))
-    return tuple(paths)
+            entries = os.listdir(folder)
+        except OSError:
+            entries = []
+        if part not in entries:
+            spelled = [entry for entry in entries if entry.casefold() == part.casefold()]
+            if spelled:
+                raise CodeIdentityError(
+                    f"provenance asset {asset!r} in {source} spells {spelled[0]!r} as {part!r}"
+                )
+            break
+        folder = folder / part
+    if not path.is_file():
+        raise CodeIdentityError(f"declared provenance asset is missing: {asset} ({source})")
+    return root / resolved
+
+
+def _plain_declaration(node: ast.stmt) -> tuple[ast.expr, ast.expr] | None:
+    """The target and value of a plain assignment to the declaration, annotated or not."""
+
+    if isinstance(node, ast.Assign) and len(node.targets) == 1 and _names_assets(node.targets[0]):
+        return node.targets[0], node.value
+    if isinstance(node, ast.AnnAssign) and node.value is not None and _names_assets(node.target):
+        return node.target, node.value
+    return None
 
 
 def _names_assets(target: ast.expr) -> bool:
     return isinstance(target, ast.Name) and target.id == ASSETS_DECLARATION
+
+
+def _binds_assets(node: ast.AST) -> bool:
+    """Whether ``node`` binds the module's asset declaration, in any form Python has."""
+
+    name = ASSETS_DECLARATION
+    if isinstance(node, ast.Name):
+        return node.id == name and isinstance(node.ctx, ast.Store | ast.Del)
+    if isinstance(node, ast.alias):
+        return (node.asname or node.name.partition(".")[0]) == name
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        return node.name == name
+    if isinstance(node, ast.Global | ast.Nonlocal):
+        return name in node.names
+    if isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar):
+        return node.name == name
+    if isinstance(node, ast.MatchMapping):
+        return node.rest == name
+    return False
 
 
 def _package_ancestors(module: str, package_name: str) -> tuple[str, ...]:
