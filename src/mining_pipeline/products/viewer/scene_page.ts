@@ -23,11 +23,14 @@ const S: SceneDocument=JSON.parse(document.getElementById('scene')!.textContent!
 const drillLogData: DrillLogData=JSON.parse(document.getElementById('drill-log-data')!.textContent!);
 const drillStyle: DrillholeStyle=JSON.parse(document.getElementById('drillhole-style')!.textContent!);
 const localHole=S.coordinate_mode==='local_hole';
-const ipOnly=S.method==='ip';document.title=localHole?'Illustrative local hole log':(S.title||((ipOnly?'DC/IP':'Magnetic')+' inversion 3-D scene'));
+const ipOnly=S.method==='ip';
+SceneI18n.configure(S);const say=SceneI18n.t,format=SceneI18n.format,letter=SceneI18n.letter;
+function nameThePage(){document.documentElement.lang=SceneI18n.language;document.title=say(localHole?'Illustrative local hole log':(S.title||(ipOnly?'DC/IP inversion 3-D scene':'Magnetic inversion 3-D scene')));}
+nameThePage();
 // Without WebGL the page stops below, before anything uses the context.
 const canvas=document.getElementById('c') as HTMLCanvasElement;const gl=canvas.getContext('webgl',{antialias:true,powerPreference:'high-performance'})!;
 let inspector: ReturnType<typeof SceneInspection.install> | null=null,sceneRevision=0;
-if(!gl){document.getElementById('warn')!.hidden=false;document.getElementById('warn')!.textContent='WebGL is not available in this viewer.';return;}
+if(!gl){document.getElementById('warn')!.hidden=false;document.getElementById('warn')!.textContent=say('WebGL is not available in this viewer.');return;}
 let contextLost=false,applyingRestoredState=false,switchingArea=false,textureGeneration=0;
 const restoreKey='mining-pipeline.scene.restore:'+window.location.href;
 let restoredState: RestoredState | null=null;
@@ -53,7 +56,6 @@ function shader(t: number,s: string){const sh=gl.createShader(t)!;gl.shaderSourc
 const prog=gl.createProgram()!;gl.attachShader(prog,shader(gl.VERTEX_SHADER,vsrc));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fsrc));gl.linkProgram(prog);gl.useProgram(prog);
 const transparency=SceneTransparency.create(gl),transparencyPass=gl.getUniformLocation(prog,'transparencyPass');
 const CLIP=SceneTools.clipLocations(gl,prog);let clip: Clip={mode:0};
-SceneI18n.configure(S);const say=SceneI18n.t;
 const A={p:gl.getAttribLocation(prog,'p'),n:gl.getAttribLocation(prog,'nrm'),uv:gl.getAttribLocation(prog,'uv')};
 const U={mvp:gl.getUniformLocation(prog,'mvp'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),unlit:gl.getUniformLocation(prog,'unlit'),alpha:gl.getUniformLocation(prog,'alpha')};
 function localPositions(arr: ArrayLike<number>){const out=new Float32Array(arr.length);for(let i=0;i<arr.length;i++)out[i]=arr[i]-O[i%3];return out;}
@@ -138,7 +140,7 @@ const surfaces=(S.surfaces||[]).map((sd): SurfaceMesh=>{const ex=sd.extent;const
  return o;});
 let surfaceIndex=surfaces.findIndex((_,i)=>S.surfaces![i].visible_default!==false);
 let requestedSurfaceIndex=-1;
-function surfaceTextureStatus(){const panel=document.getElementById('surface-status');if(!panel)return;const status=surfaces[surfaceIndex]?.status;panel.textContent=status==='unsupported'?'No supported local terrain overlaps this raster. Inspect its full native extent in QGIS or the native viewer.':status==='loading'?'Loading draped image…':status==='error'?'The selected draped image could not be displayed. Select it again to retry.':'';}
+function surfaceTextureStatus(){const panel=document.getElementById('surface-status');if(!panel)return;const status=surfaces[surfaceIndex]?.status;panel.textContent=status==='unsupported'?say('No supported local terrain overlaps this raster. Inspect its full native extent in QGIS or the native viewer.'):status==='loading'?say('Loading draped image…'):status==='error'?say('The selected draped image could not be displayed. Select it again to retry.'):'';}
 function releaseSurfaceTexture(index: number){const surface=surfaces[index];if(!surface)return;surface.loadToken=null;if(surface.image){surface.image.onload=surface.image.onerror=null;surface.image.removeAttribute('src');surface.image=null;}if(surface.tex&&!contextLost)gl.deleteTexture(surface.tex);surface.tex=null;surface.status=surface.count?'idle':'unsupported';}
 function ensureSurfaceTexture(index: number){const surface=surfaces[index];if(!surface||!surface.count||surface.tex||surface.image||surface.status==='loading'||surface.status==='error'||contextLost)return;
  const generation=textureGeneration,token={};surface.loadToken=token;surface.status='loading';surfaceTextureStatus();
@@ -214,7 +216,7 @@ function ribbon(pts: number[][],lift: number){const d=densify(pts),v: number[]=[
 // its own toggle, because they answer different questions and a reader wants one of them at a
 // time.
 const overlayBufs: OverlayMesh[]=[],overlayVisible: boolean[]=[],overlayRings: (OverlayRing[] | null)[]=[],overlayLoads: (object | null)[]=[],overlayStatus: string[]=[];
-function overlayLoadStatus(oi: number){const label=document.getElementById('overlay-status-'+oi);if(!label)return;label.textContent=overlayStatus[oi]==='loading'?'Loading selected context…':overlayStatus[oi]==='error'?'The selected context could not be loaded or verified. Toggle it off and on to retry.':'';}
+function overlayLoadStatus(oi: number){const label=document.getElementById('overlay-status-'+oi);if(!label)return;label.textContent=overlayStatus[oi]==='loading'?say('Loading selected context…'):overlayStatus[oi]==='error'?say('The selected context could not be loaded or verified. Toggle it off and on to retry.'):'';}
 function releaseOverlay(oi: number){overlayLoads[oi]=null;for(let i=overlayBufs.length-1;i>=0;i--){const mesh=overlayBufs[i];if(mesh.ov!==oi)continue;if(!contextLost)gl.deleteBuffer(mesh.vb);overlayBufs.splice(i,1);}overlayRings[oi]=null;overlayStatus[oi]='idle';overlayLoadStatus(oi);if(inspector)inspector.setOverlays(overlayBufs);}
 function ensureOverlay(oi: number){if(!overlayVisible[oi]||overlayRings[oi]||overlayLoads[oi]||overlayStatus[oi]==='error'||contextLost)return;
  const ov=S.overlays![oi],token={},generation=textureGeneration;overlayLoads[oi]=token;overlayStatus[oi]='loading';overlayLoadStatus(oi);
@@ -258,7 +260,8 @@ const rlPost=(()=>{if(localHole||rlTicks.length<2)return null;const x=GEXT[0],y=
 // by it, not by geology (``onFloor``).
 const FLOOR_M=(S.core_depth_m!=null&&isFinite(S.core_depth_m))?S.core_depth_m:0;
 // The floor is a reference, not where bodies stop, so the view says where they do.
-const FLOOR_NOTE=`A level floor at RL ${FLOOR_RL.toFixed(0)} under everything drawn. Each body is contoured down to its own model's core depth${FLOOR_M>0?` (${FLOOR_M.toFixed(0)} m below ground for this view's magnetic models)`:''}; a part whose base is flat there was cut by that limit, not by geology.`;
+function floorNote(){return FLOOR_M>0?format("A level floor at RL {0} under everything drawn. Each body is contoured down to its own model's core depth ({1} m below ground for this view's magnetic models); a part whose base is flat there was cut by that limit, not by geology.",FLOOR_RL.toFixed(0),FLOOR_M.toFixed(0))
+ :format("A level floor at RL {0} under everything drawn. Each body is contoured down to its own model's core depth; a part whose base is flat there was cut by that limit, not by geology.",FLOOR_RL.toFixed(0));}
 function gridAt(z: number){const arr: number[]=[];const seg=(x0: number,y0: number,x1: number,y1: number)=>arr.push(x0,y0,z,x1,y1,z);
  gridE.forEach(x=>seg(x,GEXT[1],x,GEXT[3]));gridN.forEach(y=>seg(GEXT[0],y,GEXT[2],y));
  seg(GEXT[0],GEXT[1],GEXT[2],GEXT[1]);seg(GEXT[2],GEXT[1],GEXT[2],GEXT[3]);
@@ -270,8 +273,7 @@ let showFloor=true;
 const parts: ScenePart[]=[];
 S.bodies.forEach((bd,bi)=>{if(bd.level_kind==='absolute')return;(bd.parts||[]).forEach(pt=>{
   if(pt.top_elevation_m==null||pt.ground_elevation_m==null)return;
-  const label=`${bd.quantity||bd.name} ${bd.level_tag||''} #${pt.part}`;
-  parts.push({body:bi,name:bd.name,label:label,colour:bd.colour,p:pt as ScenePart['p'],
+  parts.push({body:bi,name:bd.name,colour:bd.colour,p:pt as ScenePart['p'],
               size:(pt.strike_length_m||0)*(pt.across_strike_width_m||0)*(pt.vertical_extent_m||0)});});});
 // Every part is listed, but labelling all of them buries the model; rank by size and mark the
 // biggest few as the ones worth a dropper until the reader asks for the rest or picks a row.
@@ -370,35 +372,35 @@ function draw(){if(contextLost||applyingRestoredState||switchingArea||gl.isConte
  // The measured line stays visible through whatever lies in front of it.
  if(measureLine){gl.disable(gl.DEPTH_TEST);gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.84,1.0,0.35,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,measureLine.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,measureLine.count);gl.enable(gl.DEPTH_TEST);}
  updateStatus();updateCompass();
- transparency.present();document.getElementById('transparency-status')!.textContent=transparency.supported?'':'Opaque surfaces: this device does not support blended transparency.';drawLabels();}
+ transparency.present();document.getElementById('transparency-status')!.textContent=transparency.supported?'':say('Opaque surfaces: this device does not support blended transparency.');drawLabels();}
 function drawLabels(){const host=document.getElementById('labels')!;const out: string[]=[];
  const at=(e: number,n: number,z: number)=>SceneTools.kept(clip,e-O[0],n-O[1],z-O[2])?project(e,n,z):null;
- function put(cls: string,text: unknown,pos: ScreenPoint | null,_title?: string | null,key?: string){if(!pos||pos.x<-80||pos.y<-40||pos.x>viewW+80||pos.y>viewH+40)return;
+ function put(cls: string,text: unknown,pos: ScreenPoint | null,key?: string){if(!pos||pos.x<-80||pos.y<-40||pos.x>viewW+80||pos.y>viewH+40)return;
   const safe=(s: unknown)=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   out.push(`<div class="${cls}"${key?` data-inspect="${safe(key)}"`:''} style="left:${pos.x.toFixed(1)}px;top:${pos.y.toFixed(1)}px">${safe(SceneInspection.value(text)).replace(/&amp;deg;/g,'&deg;')}</div>`);}
  if(showGround){
-  gridE.forEach(x=>put('tick',(localHole?'X ':'E ')+x.toFixed(0),project(x,GEXT[1],GZ(x,GEXT[1]))));
-  gridN.forEach(y=>put('tick',(localHole?'Y ':'N ')+y.toFixed(0),project(GEXT[0],y,GZ(GEXT[0],y))));
-  if(rlPost)rlTicks.forEach(z=>put('tick',`RL ${z.toFixed(0)}`,project(GEXT[0],GEXT[1],z)));
+  gridE.forEach(x=>put('tick',(localHole?'X':letter('E'))+' '+x.toFixed(0),project(x,GEXT[1],GZ(x,GEXT[1]))));
+  gridN.forEach(y=>put('tick',(localHole?'Y':letter('N'))+' '+y.toFixed(0),project(GEXT[0],y,GZ(GEXT[0],y))));
+  if(rlPost)rlTicks.forEach(z=>put('tick',`${say('RL')} ${z.toFixed(0)}`,project(GEXT[0],GEXT[1],z)));
   const mx=(GEXT[0]+GEXT[2])/2;
-  put('ground',localHole?'Relative origin plane — not observed ground':TER?`ground surface (${TER.min.toFixed(0)}-${TER.max.toFixed(0)} m)`:`ground ${SZ.toFixed(0)} m`,
+  put('ground',localHole?say('Relative origin plane — not observed ground'):TER?format('ground surface ({0}-{1} m)',TER.min.toFixed(0),TER.max.toFixed(0)):format('ground {0} m',SZ.toFixed(0)),
    project(mx,GEXT[3],GZ(mx,GEXT[3])));}
  if(floorGrid&&showFloor){
-  gridE.forEach(x=>put('tick','E '+x.toFixed(0),project(x,GEXT[1],FLOOR_RL)));
-  gridN.forEach(y=>put('tick','N '+y.toFixed(0),project(GEXT[0],y,FLOOR_RL)));
-  put('floor',`${say('Floor')} RL ${FLOOR_RL.toFixed(0)}`,project((GEXT[0]+GEXT[2])/2,GEXT[3],FLOOR_RL),FLOOR_NOTE);}
+  gridE.forEach(x=>put('tick',letter('E')+' '+x.toFixed(0),project(x,GEXT[1],FLOOR_RL)));
+  gridN.forEach(y=>put('tick',letter('N')+' '+y.toFixed(0),project(GEXT[0],y,FLOOR_RL)));
+  put('floor',`${say('Floor')} ${say('RL')} ${FLOOR_RL.toFixed(0)}`,project((GEXT[0]+GEXT[2])/2,GEXT[3],FLOOR_RL));}
  if(showDepths)parts.forEach((p,i)=>{if(!shown(p,i))return;
   const mid=(p.p.top_elevation_m+p.p.ground_elevation_m)/2;
-  put('depth',`${fmt(p.p.depth_to_top_m)} m`,at(p.p.top_easting_m,p.p.top_northing_m,mid),null,`part:${i}`);});
+  put('depth',`${fmt(p.p.depth_to_top_m)} m`,at(p.p.top_easting_m,p.p.top_northing_m,mid),`part:${i}`);});
  if(showStrikes)parts.forEach((p,i)=>{if(!p.strikeOk||!shown(p,i))return;const q=p.p;
   const a=q.strike_azimuth_deg!*Math.PI/180,r=q.strike_length_m!/2;
   put('strike',`${fmt(q.strike_azimuth_deg)}&deg;`,
       project(q.centroid_easting_m+Math.sin(a)*r,q.centroid_northing_m+Math.cos(a)*r,q.centroid_elevation_m!));});
- if(showHoles)holes.forEach((o,i)=>{if(o.path&&holeAreaShown(i)&&(o.kind!=='historical'||labelHistorical))put(o.kind==='proposed'?'hole proposed':'hole',o.h.label||o.h.id,at(o.h.e,o.h.n,o.z+6),o.h.title,`hole:${i}`);});
+ if(showHoles)holes.forEach((o,i)=>{if(o.path&&holeAreaShown(i)&&(o.kind!=='historical'||labelHistorical))put(o.kind==='proposed'?'hole proposed':'hole',o.h.label||o.h.id,at(o.h.e,o.h.n,o.z+6),`hole:${i}`);});
  measurePoints.forEach((q,i)=>put('measure',i?'B':'A',project(q[0]+O[0],q[1]+O[1],q[2]+O[2])));
  if(measurePoints.length===2){const a=measurePoints[0],b=measurePoints[1],r=SceneTools.measure(a,b);put('measure',`${fmt(r.slope,1)} m`,project((a[0]+b[0])/2+O[0],(a[1]+b[1])/2+O[1],(a[2]+b[2])/2+O[2]));}
  // An outline that carries a label (an IP line) is named on the ground at its midpoint.
- (S.overlays||[]).forEach((_ov,oi)=>{if(!overlayVisible[oi])return;(overlayRings[oi]||[]).forEach((r,ri)=>{if(!r.label)return;const m=r.pts[Math.floor(r.pts.length/2)];put('line',say(r.label),at(m[0],m[1],GZ(m[0],m[1])+LIFT),r.title,`overlay:${oi}:${ri}`);});});
+ (S.overlays||[]).forEach((_ov,oi)=>{if(!overlayVisible[oi])return;(overlayRings[oi]||[]).forEach((r,ri)=>{if(!r.label)return;const m=r.pts[Math.floor(r.pts.length/2)];put('line',say(r.label),at(m[0],m[1],GZ(m[0],m[1])+LIFT),`overlay:${oi}:${ri}`);});});
  host.innerHTML=out.join('');}
 // The wheel zooms about the drawn point under the cursor; the picker gives true metres, the
 // camera works in displayed ones, so its height takes the vertical exaggeration.
@@ -416,20 +418,17 @@ const hud=document.getElementById('hud')!;const panel=document.getElementById('p
 // Shells grouped by the inversion they came from; the heading names its area and survey.
 const blockInfo: Record<string, SceneBlock>={};(S.blocks||[]).forEach(b=>{blockInfo[b.scope]=b;});
 const byScope: Record<string, number[]>={};S.bodies.forEach((bd,i)=>{const k=bd.scope||'';(byScope[k]=byScope[k]||[]).push(i);});
-const QUANTITY_NAMES: Record<string, string>={susceptibility:'Magnetic susceptibility',mvi_amplitude:'Magnetisation amplitude (MVI)',chargeability:'Chargeability',resistivity:'Resistivity',conductivity:'Conductivity'};
-function levelText(bd: SceneBody){const v=Number(bd.level);if(!isFinite(v))return '';const unit=bd.unit||'';return (unit==='SI'?String(Number(v.toPrecision(2))):v.toLocaleString('en',{maximumFractionDigits:1}))+(unit?' '+unit:'');}
-function shellName(bd: SceneBody){const key=String(bd.quantity||'').toLowerCase(),q=QUANTITY_NAMES[key];if(!q||bd.level==null)return bd.name;
- const tag=bd.level_kind==='absolute'?say(key==='chargeability'?'chargeable threshold':'fixed cutoff'):(bd.percentile!=null?`P${Math.round(bd.percentile)}`:'');
- return `${say(q)} ≥ ${levelText(bd)}${tag?` (${tag})`:''}`;}
-function scopeTitle(scope: string){const bd=S.bodies[byScope[scope][0]];if(bd.scope_area||bd.scope_method)return [bd.scope_area&&say(bd.scope_area),bd.scope_method&&say(bd.scope_method)].filter(Boolean).join(' — ');const info=blockInfo[scope];return info?info.title:scope.replace(/_/g,' ');}
+const shellName=SceneInspection.shellName;
+function scopeTitle(scope: string){const bd=S.bodies[byScope[scope][0]];if(bd.scope_area||bd.scope_method)return [bd.scope_area&&say(bd.scope_area),bd.scope_method&&say(bd.scope_method)].filter(Boolean).join(' — ');const info=blockInfo[scope];return info?say(info.title):scope.replace(/_/g,' ');}
 function categoryOf(record: {category?: string; group?: string},kind: string){if(record.category)return record.category;if(kind==='textured')return String(record.group||'').startsWith('Surface samples')?'geochemistry':'geophysics';return 'context';}
 // A group's limits are stated only where its members share one stretch; a line or population on
 // its own stretch says so instead of quoting the first member's numbers for all.
 function legendHTML(members: number[]){const legends=members.map((i): TexturedLegend=>S.textured![i].legend||{}),legend=legends[0];if(!legend)return '';const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));let out='';
  if(colours.length>1)out+=`<div style="height:10px;margin:4px 0 2px;background:linear-gradient(to right,${colours.join(',')})"></div>`;
  const shared=legends.every(l=>l.minimum===legend.minimum&&l.maximum===legend.maximum);
- out+=`<div>${shared&&legend.minimum!=null?`${Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:3})} to ${Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:3})} ${escapeHTML(legend.units||'')} · `:`low to high, each on its own stretch · `}${escapeHTML(legend.normalization||'linear')} · ${escapeHTML(legend.palette||'')}</div>`;
- if(legend.note)out+=`<div><small>${escapeHTML(legend.note)}</small></div>`;return out;}
+ const limits=shared&&legend.minimum!=null?format('{0} to {1} {2}',Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:3}),Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:3}),say(legend.units||'')):say('low to high, each on its own stretch');
+ out+=`<div>${escapeHTML(limits)} · ${escapeHTML(say(legend.normalization||'linear'))} · ${escapeHTML(legend.palette||'')}</div>`;
+ if(legend.note)out+=`<div><small>${escapeHTML(say(legend.note))}</small></div>`;return out;}
 const texturedByCategory: Record<string, string[]>={};Object.keys(texturedToggles).forEach(t=>{const c=categoryOf(S.textured![texturedToggles[t][0]],'textured');(texturedByCategory[c]=texturedByCategory[c]||[]).push(t);});
 // The sub-areas the layers are listed under, in the order the view declares its places to go
 // to, then any other area a layer names. A view whose layers name no area lists them flat.
@@ -475,44 +474,45 @@ function areaSwitches(){hud.querySelectorAll<HTMLDetailsElement>('details.area-g
   else{const remembered=ticks.filter(t=>(areaMemory[details.id]||[]).includes(tickSelector(t)));delete areaMemory[details.id];chosen=remembered.length?remembered:ticks;on=true;}
   // Each layer is switched through its own tick, as a click would, and the view drawn once.
   switchingArea=true;for(const t of chosen){t.checked=on;t.dispatchEvent(new Event('change'));}switchingArea=false;sync();updateLegend();draw();});});}
-// The notes and qualifications live behind the About button, word for word.
-let qualifications='';
-for(const note of S.scene_notes||[])qualifications+=`<div class="grpnote" data-scene-note>${escapeHTML(note)}</div>`;
-if(localHole)qualifications+=`<div class="grpnote"><b>LOCAL metres; no licence or model alignment.</b> ${escapeHTML(S.coordinate_basis)}<br>Point pXRF observations are not interval grades; logged lengths are not true widths. Path and display extent are assumptions or recorded log coverage, not an end-of-hole declaration.</div>`;
-if(TER&&TER.display_fallback){const unsupported=TER.display_fallback.filter(Boolean).length,filled=(TER.derived_interpolated||[]).filter(Boolean).length;qualifications+=`<div class="grpnote">Terrain support: ${TER.observed_valid.filter(Boolean).length}/${TER.nx*TER.ny} cells within source coverage; ${filled} nearest-value display fills; ${unsupported} unsupported cells omitted. Display terrain is not planning evidence.</div>`;}
-if(S.surfaces&&S.surfaces.length)qualifications+=`<div class="grpnote">${TER?`Terrain: ${TER.min.toFixed(0)}–${TER.max.toFixed(0)} m elevation`:`Surface elevation: ${SZ.toFixed(0)} m`}</div>`;
-Object.keys(byScope).forEach(scope=>{const info=blockInfo[scope];if(info)qualifications+=`<div class="grpnote"><b>${escapeHTML(info.title)}</b><br>${escapeHTML(info.facts)}</div>`;});
-(S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{qualifications+=`<div class="grpnote"><b>${escapeHTML(b.title)}</b><br>${escapeHTML(b.facts)} ${escapeHTML(b.note||'Too few lines to invert on their own, so this block has no bodies.')}</div>`;});
-if(S.bodies.length)qualifications+='<div class="grpnote">Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.</div>';
-const judgedBases=[...new Set(S.bodies.filter(b=>b.inside_doi_basis).map(b=>b.inside_doi_basis))];
-if(judgedBases.length)qualifications+=`<div class="grpnote">Each shell is drawn as the solid its model makes at the shell's level inside the depth of investigation (${escapeHTML(judgedBases.join('; '))}, the levels the holes are judged at), closed where the resolved ground ends, ground outside the run's footprint counted as unresolved; the whole shell shows faint around it when the page opens, and the display switch hides it. The share inside is the share of its volume. Each shell's details keep its run's qualification. ${escapeHTML(FLOOR_NOTE)}</div>`;
-if(targets.length){qualifications+=`<div class="grp">Where this survey says to test (${targets.length})</div>`;
- targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);
-  const q=idx>=0?parts[idx].p:null;
-  qualifications+=`<div class="grpnote"><b>${escapeHTML(o.h.id)}</b>${o.h.depth_m?` ${fmt(o.h.depth_m)} m planned`:''}${q?`, into ${escapeHTML(parts[idx].label)}: top ${fmt(q.depth_to_top_m)} m below ground, ${vol(q.volume_m3)} m3`:''}.</div>`;});}
-if(geoMeshes.length)qualifications+='<div class="grpnote">Geological model unit surfaces (GemPy, translucent).</div>';
-if(parts.length)qualifications+=`<div class="grpnote">Geometric long-axis bars and bearing describe the extracted surface, not a measured geological strike. By default, labels show the largest ${LABELLED} parts.</div>`;
-if(arrows)qualifications+=`<div class="grpnote">Magnetisation direction (MVI): a ${ARROW_M} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.</div>`;
+// The notes and qualifications live behind the About button, word for word in the page's language.
+function qualifications(){let html='';const note=(text: string)=>`<div class="grpnote">${escapeHTML(text)}</div>`;
+ for(const text of S.scene_notes||[])html+=`<div class="grpnote" data-scene-note>${escapeHTML(say(text))}</div>`;
+ if(localHole)html+=`<div class="grpnote"><b>${escapeHTML(say('LOCAL metres; no licence or model alignment.'))}</b> ${escapeHTML(S.coordinate_basis)}<br>${escapeHTML(say('Point pXRF observations are not interval grades; logged lengths are not true widths. Path and display extent are assumptions or recorded log coverage, not an end-of-hole declaration.'))}</div>`;
+ if(TER&&TER.display_fallback)html+=note(format('Terrain support: {0}/{1} cells within source coverage; {2} nearest-value display fills; {3} unsupported cells omitted. Display terrain is not planning evidence.',TER.observed_valid.filter(Boolean).length,TER.nx*TER.ny,(TER.derived_interpolated||[]).filter(Boolean).length,TER.display_fallback.filter(Boolean).length));
+ if(S.surfaces&&S.surfaces.length)html+=note(TER?format('Terrain: {0}–{1} m elevation',TER.min.toFixed(0),TER.max.toFixed(0)):format('Surface elevation: {0} m',SZ.toFixed(0)));
+ Object.keys(byScope).forEach(scope=>{const info=blockInfo[scope];if(info)html+=`<div class="grpnote"><b>${escapeHTML(say(info.title))}</b><br>${escapeHTML(say(info.facts))}</div>`;});
+ (S.blocks||[]).filter(b=>!byScope[b.scope]).forEach(b=>{html+=`<div class="grpnote"><b>${escapeHTML(say(b.title))}</b><br>${escapeHTML(say(b.facts))} ${escapeHTML(say(b.note||'Too few lines to invert on their own, so this block has no bodies.'))}</div>`;});
+ if(S.bodies.length)html+=note(say('Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.'));
+ const judgedBases=[...new Set(S.bodies.filter(b=>b.inside_doi_basis).map(b=>say(b.inside_doi_basis!)))];
+ if(judgedBases.length)html+=note(format("Each shell is drawn as the solid its model makes at the shell's level inside the depth of investigation ({0}, the levels the holes are judged at), closed where the resolved ground ends, ground outside the run's footprint counted as unresolved; the whole shell shows faint around it when the page opens, and the display switch hides it. The share inside is the share of its volume. Each shell's details keep its run's qualification. {1}",judgedBases.join('; '),floorNote()));
+ if(targets.length){html+=`<div class="grp">${escapeHTML(format('Where this survey says to test ({0})',targets.length))}</div>`;
+  targets.forEach(o=>{const idx=parts.findIndex(p=>(S.bodies[p.body].stem||'')===o.h.body&&p.p.part===o.h.part);
+   const q=idx>=0?parts[idx].p:null,into=q?format('into {0}: top {1} m below ground, {2} m3',`${shellName(S.bodies[parts[idx].body])} #${q.part}`,fmt(q.depth_to_top_m),vol(q.volume_m3)):'';
+   html+=`<div class="grpnote"><b>${escapeHTML(o.h.id)}</b>${o.h.depth_m?` ${escapeHTML(format('{0} m planned',fmt(o.h.depth_m)))}`:''}${into?`, ${escapeHTML(into)}`:''}.</div>`;});}
+ if(geoMeshes.length)html+=note(say('Geological model unit surfaces (GemPy, translucent).'));
+ if(parts.length)html+=note(format('Geometric long-axis bars and bearing describe the extracted surface, not a measured geological strike. By default, labels show the largest {0} parts.',LABELLED));
+ if(arrows)html+=note(format("Magnetisation direction (MVI): a {0} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.",ARROW_M));
+ return html;}
 // The layer tree, rebuilt from the view's state whenever the language changes.
 function buildHud(){
  hud.querySelectorAll<HTMLDetailsElement>('details.layer-group').forEach(d=>{groupOpen[d.id]=d.open;});hud.querySelectorAll<HTMLDetailsElement>('details[data-more]').forEach(d=>{groupOpen[d.dataset.more!]=d.open;});
  let html='';
  const nhist=holes.filter(o=>o.kind==='historical').length;
- let drilling=localHole?'<div class="grpnote"><b>LOCAL metres · no geospatial alignment</b></div>':'';
+ let drilling=localHole?`<div class="grpnote"><b>${escapeHTML(say('LOCAL metres · no geospatial alignment'))}</b></div>`:'';
  drilling+='<div id="drill-log-controls"></div>';
  const holeCount=(own: SceneHole[])=>{const recorded=own.filter(o=>o.kind!=='proposed').length,proposed=own.length-recorded;return `${escapeHTML(say('Drill holes'))}: ${recorded} ${escapeHTML(say('recorded'))}${proposed?` / ${proposed} ${escapeHTML(say('proposed'))}`:''}`;};
  if(holeBuf&&!AREAS.length)drilling+=`<div class="row"><label><input id="hol" type="checkbox" ${showHoles?'checked':''}> ${holeCount(holes)}</label></div>`;
  if(nhist&&holeBuf)drilling+=`<div class="row"><label><input id="hlab" type="checkbox" ${labelHistorical?'checked':''}> ${escapeHTML(say('Label historical holes'))}</label></div>`;
  drilling+=areaGroups('layers-drilling',area=>{const own=area===null||!holeBuf?[]:holes.filter(o=>layerArea(o.h)===area);
   return (area!==null&&own.length?`<div class="row"><label><input type="checkbox" data-holes="${escapeHTML(area)}" ${holeAreaOn[area]?'checked':''}> ${holeCount(own)}</label></div>`:'')+overlayRows('drilling',area);});
- if(drillLogData.unlocated_hole_indices.length)drilling+=`<div class="grpnote">No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records: ${drillLogData.unlocated_hole_indices.map(i=>`<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes![i].id)}</button>`).join(' ')}</div>`;
+ if(drillLogData.unlocated_hole_indices.length)drilling+=`<div class="grpnote">${escapeHTML(say('No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records:'))} ${drillLogData.unlocated_hole_indices.map(i=>`<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes![i].id)}</button>`).join(' ')}</div>`;
  html+=group('layers-drilling','Drilling',drilling,true);
  let geo='';
  // Each inversion lists the shells it opens with; its other thresholds wait one click away.
  const shellRow=(i: number)=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));const tested=targetsByBody[bd.stem||''],inside=bd.inside_doi_fraction;
     const facts: string[]=[];
     if(inside!=null&&isFinite(inside))facts.push(`${(100*inside).toFixed(0)}% ${escapeHTML(say('within the depth of investigation'))}`);
-    else{if(bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m))facts.push(`top ${bd.depth_to_top_m.toFixed(0)} m below ground`);if(bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction))facts.push(`within ${bd.doi_basis==='sensitivity'?'sensitivity ':''}DOI ${(100*bd.doi_constrained_fraction).toFixed(0)}%`);}
+    else{if(bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m))facts.push(escapeHTML(format('top {0} m below ground',bd.depth_to_top_m.toFixed(0))));if(bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction))facts.push(escapeHTML(format(bd.doi_basis==='sensitivity'?'within sensitivity DOI {0}%':'within DOI {0}%',(100*bd.doi_constrained_fraction).toFixed(0))));}
     if(tested)facts.push(escapeHTML(tested.join(', ')));
     return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(shellName(bd))}${facts.length?` <small>${facts.join(' · ')}</small>`:''}</label>`;};
  const models=(area: string | null)=>{let rows='';Object.keys(byScope).filter(scope=>inArea(S.bodies[byScope[scope][0]],area)).forEach(scope=>{rows+=`<div class="grpnote"><b>${escapeHTML(scopeTitle(scope))}</b></div>`;
@@ -539,8 +539,8 @@ function buildHud(){
  html+=group('layers-context','Areas and lines',context,false);
  let display=`<div class="row"><label>${escapeHTML(say('Vertical exaggeration'))} <input id="vex" type="range" min="1" max="4" step="0.1" value="${vexag}"></label></div>`;
  display+=`<div class="row"><label>${escapeHTML(say('Shell opacity'))} <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
- display+=`<div class="row"><label><input id="grd" type="checkbox" ${showGround?'checked':''}> ${escapeHTML(localHole?'Relative origin grid (not ground)':say('Ground grid and coordinates'))}</label></div>`;
- if(floorGrid)display+=`<div class="row"><label title="${escapeHTML(FLOOR_NOTE)}"><input id="flr" type="checkbox" ${showFloor?'checked':''}> ${escapeHTML(say('Floor'))}: RL ${FLOOR_RL.toFixed(0)}</label></div>`;
+ display+=`<div class="row"><label><input id="grd" type="checkbox" ${showGround?'checked':''}> ${escapeHTML(say(localHole?'Relative origin grid (not ground)':'Ground grid and coordinates'))}</label></div>`;
+ if(floorGrid)display+=`<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor?'checked':''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
  display+=`<div class="row"><label><input id="dep" type="checkbox" ${showDepths?'checked':''}> ${escapeHTML(say('Depth-to-top droppers'))}</label></div>`;
  display+=`<div class="row"><label><input id="stk" type="checkbox" ${showStrikes?'checked':''}> ${escapeHTML(say('Geometric axes'))}</label></div>`;
  if(arrows)display+=`<div class="row"><label><input id="arw" type="checkbox" ${showArrows?'checked':''}><span class="sw" style="background:rgb(26,242,255)"></span> ${escapeHTML(say('MVI directions'))}</label></div>`;
@@ -570,14 +570,14 @@ function buildHud(){
 function updateSurfaceLegend(){
  const panel=document.getElementById('surface-legend');if(!panel)return;panel.replaceChildren();
  const legend=S.surfaces?.[surfaceIndex]?.legend;if(!legend)return;
- if(legend.kind==='classes'){(legend.classes||[]).forEach(c=>{if(!/^#[0-9a-f]{6}$/i.test(c.colour||''))return;const row=document.createElement('div'),swatch=document.createElement('span');swatch.className='sw';swatch.style.background=c.colour!;swatch.style.opacity=String(c.opacity??1);row.append(swatch,document.createTextNode(c.label||''));panel.append(row);});
-  if(legend.version){const policy=document.createElement('div');policy.textContent=`Classes (colour standard ${legend.version})`;panel.append(policy);}
-  if(legend.note){const note=document.createElement('div');note.textContent=legend.note;panel.append(note);}return;}
+ if(legend.kind==='classes'){(legend.classes||[]).forEach(c=>{if(!/^#[0-9a-f]{6}$/i.test(c.colour||''))return;const row=document.createElement('div'),swatch=document.createElement('span');swatch.className='sw';swatch.style.background=c.colour!;swatch.style.opacity=String(c.opacity??1);row.append(swatch,document.createTextNode(say(c.label||'')));panel.append(row);});
+  if(legend.version){const policy=document.createElement('div');policy.textContent=format('Classes (colour standard {0})',legend.version);panel.append(policy);}
+  if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);panel.append(note);}return;}
  const colours=(legend.colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));
  if(colours.length>1){const bar=document.createElement('div');bar.style.cssText='height:12px;margin:6px 0 2px;background:linear-gradient(to right,'+colours.join(',')+')';panel.append(bar);}
- const values=document.createElement('div');values.textContent=legend.kind==='rgb'?`RGB source bands ${legend.bands!.join(', ')} | separate display stretches`: `${Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2})} to ${Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2})} ${legend.units||legend.unit||''} | ${legend.normalization||'linear'} scale${legend.center===0?' | centre 0':''}`;panel.append(values);
- if(legend.palette){const policy=document.createElement('div');policy.textContent=`Palette: ${legend.palette}${legend.version?' (colour standard '+legend.version+')':''}`;panel.append(policy);}
- const surface=S.surfaces![surfaceIndex];if(legend.note||surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Source, bands and qualification';details.append(summary);if(legend.note){const note=document.createElement('div');note.textContent=legend.note;details.append(note);}if(surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const record=document.createElement('pre');record.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px';record.textContent=JSON.stringify({role:surface.role||'unrecorded',qualification:surface.qualification,dataset_manifest:surface.dataset_manifest,scientific_metadata:surface.scientific_metadata},null,2);details.append(record);}panel.append(details);}
+ const values=document.createElement('div');values.textContent=legend.kind==='rgb'?format('RGB source bands {0} | separate display stretches',legend.bands!.join(', ')):`${format('{0} to {1} {2}',Number(legend.minimum).toLocaleString('en',{maximumFractionDigits:2}),Number(legend.maximum).toLocaleString('en',{maximumFractionDigits:2}),say(legend.units||legend.unit||''))} | ${format('{0} scale',say(legend.normalization||'linear'))}${legend.center===0?` | ${say('centre 0')}`:''}`;panel.append(values);
+ if(legend.palette){const policy=document.createElement('div');policy.textContent=legend.version?format('Palette: {0} (colour standard {1})',legend.palette,legend.version):format('Palette: {0}',legend.palette);panel.append(policy);}
+ const surface=S.surfaces![surfaceIndex];if(legend.note||surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent=say('Source, bands and qualification');details.append(summary);if(legend.note){const note=document.createElement('div');note.textContent=say(legend.note);details.append(note);}if(surface.scientific_metadata||surface.qualification||surface.dataset_manifest){const record=document.createElement('pre');record.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px';record.textContent=JSON.stringify({role:surface.role||'unrecorded',qualification:surface.qualification,dataset_manifest:surface.dataset_manifest,scientific_metadata:surface.scientific_metadata},null,2);details.append(record);}panel.append(details);}
 }
 // One box for what every shown layer's colours mean.
 // The ground image's entry stays one element, so a reader holding it sees it follow the choice.
@@ -591,14 +591,16 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
  const outlines=new Map<string, SceneOverlay['classes']>();
  (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;const name=ov.name||ov.title||'',classes=outlines.get(name)||[];outlines.set(name,classes);
   ov.classes.forEach(c=>{const held=classes.find(k=>k.key===c.key);if(held)held.count+=c.count;else classes.push({...c});});});
- outlines.forEach((classes,name)=>{html+=`<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0,8).map(c=>{const k=c.colour.map(v=>Math.round(v*255));return `<div><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(c.label)} (${escapeHTML(c.count)})</div>`;}).join('')}</div>`;});
+ outlines.forEach((classes,name)=>{html+=`<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0,8).map(c=>{const k=c.colour.map(v=>Math.round(v*255));return `<div><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`;}).join('')}</div>`;});
  document.getElementById('legend-layers')!.innerHTML=html;updateSurfaceLegend();document.getElementById('legend')!.hidden=!html&&!sd;}
 // The toolbar: where to go, which way to look, the tools and the language.
 const openingArea=(()=>{let best=-1,size=Infinity;(S.focus_areas||[]).forEach((a,i)=>{const [w,s,e,n]=a.bounds;if(O[0]>=w&&O[0]<=e&&O[1]>=s&&O[1]<=n&&(e-w)*(n-s)<size){best=i;size=(e-w)*(n-s);}});return best;})();
 const VIEWS: Record<string, [number, number]>={plan:[0,0],n:[0,1.5707],s:[Math.PI,1.5707],e:[Math.PI/2,1.5707],w:[-Math.PI/2,1.5707],oblique:[0.6,0.9]};
 let panelsOn=true,tableOn=false,inspecting=false;const toggle=document.getElementById('toggle')!;
 function buildToolbar(){document.getElementById('toolbar-title')!.textContent=say(S.project||'');
+ nameThePage();
  document.querySelectorAll<HTMLElement>('[data-say]').forEach(el=>{el.textContent=say(el.dataset.say!);});
+ document.querySelectorAll<HTMLElement>('[data-letter]').forEach(el=>{el.textContent=letter(el.dataset.letter!);});
  document.querySelectorAll<HTMLElement>('#toolbar [data-tip]').forEach(el=>{el.title=say(el.dataset.tip!);});
  document.querySelectorAll<HTMLElement>('#toolbar [data-language]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.language===SceneI18n.language)));
  const go=document.getElementById('goto') as HTMLSelectElement,areas=S.focus_areas||[];go.closest('label')!.hidden=!areas.length||localHole;
@@ -609,9 +611,9 @@ document.querySelectorAll<HTMLElement>('#toolbar [data-view]').forEach(button=>b
 document.getElementById('view-reset')!.addEventListener('click',()=>{camera.reset();const go=document.getElementById('goto') as HTMLSelectElement;if(openingArea>=0)go.value=String(openingArea);draw();});
 document.querySelectorAll<HTMLElement>('#toolbar [data-language]').forEach(button=>button.addEventListener('click',()=>SceneI18n.set(button.dataset.language)));
 function buildAbout(){const about=document.getElementById('about') as HTMLDialogElement;
- about.innerHTML=`<h2>${escapeHTML(say(S.title||S.project||''))}</h2><div class="grpnote">${escapeHTML(S.status||'')} · ${escapeHTML(say('Run'))} ${escapeHTML(S.run_id)}</div>`
+ about.innerHTML=`<h2>${escapeHTML(say(S.title||S.project||''))}</h2><div class="grpnote">${escapeHTML(say(S.status||''))} · ${escapeHTML(say('Run'))} ${escapeHTML(S.run_id)}</div>`
   +`<div class="grpnote"><b>${escapeHTML(say('Controls'))}</b><br>${escapeHTML(say('Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels'))}<br>${escapeHTML(say('Click a feature for its details. Esc returns to the overview.'))}</div>`
-  +`<section id="scene-qualifications"><div class="grp">${escapeHTML(say('Notes'))}</div>${qualifications}</section><button type="button" id="about-close">${escapeHTML(say('Close'))}</button>`;
+  +`<section id="scene-qualifications"><div class="grp">${escapeHTML(say('Notes'))}</div>${qualifications()}</section><button type="button" id="about-close">${escapeHTML(say('Close'))}</button>`;
  document.getElementById('about-close')!.addEventListener('click',()=>about.close());}
 document.getElementById('about-open')!.addEventListener('click',()=>{const about=document.getElementById('about') as HTMLDialogElement;if(typeof about.showModal==='function')about.showModal();else about.setAttribute('open','');});
 // The status bar: coordinate system, the ground under the cursor and the vertical exaggeration.
@@ -625,8 +627,8 @@ function pickView(): PickView{return {mvp:currentMvp!,vexag,revision:sceneRevisi
 let cursor: Vec3 | null=null,cursorTimer=0;
 function grouped(v: number){return Math.round(v).toLocaleString('en-US');}
 function updateStatus(){const el=document.getElementById('coords')!;
- if(localHole){el.textContent=`LOCAL metres | X ${B.emin.toFixed(0)}..${B.emax.toFixed(0)} Y ${B.nmin.toFixed(0)}..${B.nmax.toFixed(0)} Z ${B.zmin.toFixed(0)}..${B.zmax.toFixed(0)} | Relative origin, not surveyed RL | vertical x${vexag.toFixed(1)}`;return;}
- const here=cursor?`E ${grouped(cursor[0]+O[0])}  N ${grouped(cursor[1]+O[1])}  ${say('RL')} ${(cursor[2]+O[2]).toFixed(0)} m`:'—';
+ if(localHole){el.textContent=format('LOCAL metres | X {0}..{1} Y {2}..{3} Z {4}..{5} | Relative origin, not surveyed RL | vertical x{6}',B.emin.toFixed(0),B.emax.toFixed(0),B.nmin.toFixed(0),B.nmax.toFixed(0),B.zmin.toFixed(0),B.zmax.toFixed(0),vexag.toFixed(1));return;}
+ const here=cursor?`${letter('E')} ${grouped(cursor[0]+O[0])}  ${letter('N')} ${grouped(cursor[1]+O[1])}  ${say('RL')} ${(cursor[2]+O[2]).toFixed(0)} m`:'—';
  el.textContent=`${SceneTools.crsName(S)}${heights()}  |  ${say('Cursor')}: ${here}  |  ${say('VE')} ×${vexag.toFixed(1)}`;}
 // What the heights are measured from, where the terrain declares it.
 function heights(){const d=S.frame&&S.frame.vertical_datum;return d?`  |  ${say('RL')} ${d}`:'';}
@@ -653,20 +655,20 @@ function renderSlice(){const box=document.getElementById('slice-panel')!;box.hid
   +`<label>${escapeHTML(say('Position'))} <input id="slice-pos" type="range" min="${-reach}" max="${reach}" step="${Math.max(1,Math.round(reach/400))}" value="${sliceOffset}"><span>${sliceOffset} m</span></label>`
   +`<label>${escapeHTML(say('Thickness'))} <input id="slice-width" type="range" min="5" max="${Math.max(50,Math.round(reach/2))}" step="5" value="${sliceWidth}"><span>${sliceWidth} m</span></label>`
   +`<button type="button" id="slice-centre">${escapeHTML(say('Through the view centre'))}</button> <button type="button" id="slice-face">${escapeHTML(say('Face the section'))}</button></div>`
-  +`<div ${sliceMode==='horizontal'?'':'hidden'}><label>${escapeHTML(say('Elevation'))} <input id="slice-z" type="range" min="${bottom}" max="${top}" step="1" value="${sliceZ}"><span>RL ${sliceZ} m</span></label></div>`;
+  +`<div ${sliceMode==='horizontal'?'':'hidden'}><label>${escapeHTML(say('Elevation'))} <input id="slice-z" type="range" min="${bottom}" max="${top}" step="1" value="${sliceZ}"><span>${escapeHTML(say('RL'))} ${sliceZ} m</span></label></div>`;
  const live=(id: string,set: (value: number)=>void,text: (value: number)=>string)=>{const input=document.getElementById(id) as HTMLInputElement;input.addEventListener('input',()=>{set(+input.value);input.nextElementSibling!.textContent=text(+input.value);updateClip();draw();});};
  document.getElementById('slice-mode')!.addEventListener('change',e=>{sliceMode=(e.target as HTMLSelectElement).value;updateClip();renderSlice();draw();});
  if(sliceMode==='vertical'){live('slice-az',v=>{sliceAz=v;},v=>`${v}°`);live('slice-pos',v=>{sliceOffset=v;},v=>`${v} m`);live('slice-width',v=>{sliceWidth=v;},v=>`${v} m`);
   document.getElementById('slice-centre')!.addEventListener('click',()=>{sliceCentre=camera.target.slice(0,2);sliceOffset=0;updateClip();renderSlice();draw();});
   document.getElementById('slice-face')!.addEventListener('click',()=>{if(clip.mode===1){camera.orient(Math.atan2(clip.n[0],clip.n[1]),1.5707);draw();}});}
- if(sliceMode==='horizontal')live('slice-z',v=>{sliceZ=v;},v=>`RL ${v} m`);}
+ if(sliceMode==='horizontal')live('slice-z',v=>{sliceZ=v;},v=>`${say('RL')} ${v} m`);}
 document.getElementById('tool-slice')!.addEventListener('click',()=>{slicing=!slicing;if(!slicing){sliceMode='off';updateClip();}renderSlice();draw();});
 // Measure: two clicks on anything drawn give the distance between them, its horizontal and
 // vertical parts, and its bearing and plunge.
 let measuring=false,measurePoints: Vec3[]=[],measureLine: DrawableMesh | null=null,measureMessage='',press: number[] | null=null;
 function updateMeasureLine(){if(measureLine){if(!contextLost)gl.deleteBuffer(measureLine.vb);measureLine=null;}if(measurePoints.length===2)measureLine={vb:buf(new Float32Array([...measurePoints[0],...measurePoints[1]])),count:2};}
 function renderMeasure(){const box=document.getElementById('measure-panel')!;box.hidden=!measuring;document.getElementById('tool-measure')!.setAttribute('aria-pressed',String(measuring));if(!measuring)return;
- const row=(key: string,value: string)=>`<dt>${escapeHTML(say(key))}</dt><dd>${escapeHTML(value)}</dd>`,point=(q: Vec3)=>`E ${(q[0]+O[0]).toFixed(1)}  N ${(q[1]+O[1]).toFixed(1)}  ${say('RL')} ${(q[2]+O[2]).toFixed(1)}`;
+ const row=(key: string,value: string)=>`<dt>${escapeHTML(say(key))}</dt><dd>${escapeHTML(value)}</dd>`,point=(q: Vec3)=>`${letter('E')} ${(q[0]+O[0]).toFixed(1)}  ${letter('N')} ${(q[1]+O[1]).toFixed(1)}  ${say('RL')} ${(q[2]+O[2]).toFixed(1)}`;
  let html=`<b>${escapeHTML(say('Measure'))}</b> <button type="button" id="measure-clear">${escapeHTML(say('Clear'))}</button>`;
  html+=`<div id="measure-prompt">${escapeHTML(measureMessage||say(measurePoints.length===1?'Click the second point.':'Click two points on the view.'))}</div>`;
  let rows='';measurePoints.forEach((q,i)=>{rows+=row(i?'B':'A',point(q));});
@@ -687,7 +689,7 @@ document.getElementById('tool-snapshot')!.addEventListener('click',()=>{draw();c
   document.querySelectorAll<HTMLElement>('#labels div').forEach(el=>{const r=el.getBoundingClientRect(),style=getComputedStyle(el);ctx.font=`${style.fontSize} Consolas, monospace`;ctx.fillStyle=style.color;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(el.textContent!,(r.left+r.width/2-host.left)*W/host.width,band+(r.top+r.height/2-host.top)*H/host.height);});
   ctx.textAlign='left';ctx.textBaseline='alphabetic';ctx.fillStyle='#e6e6e6';ctx.font='bold 16px system-ui, Segoe UI, Arial';ctx.fillText(say(S.title||S.project||''),12,22);
   ctx.font='12px system-ui, Segoe UI, Arial';ctx.fillText(`${SceneTools.crsName(S)}${heights().replace('  |  ',' · ')} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0,10)}`,12,42);
-  const cx=W-40,cy=band+40;ctx.save();ctx.translate(cx,cy);ctx.rotate(compassAngle);ctx.beginPath();ctx.moveTo(0,-17);ctx.lineTo(6,4);ctx.lineTo(0,0);ctx.lineTo(-6,4);ctx.closePath();ctx.fill();ctx.restore();ctx.textAlign='center';ctx.fillText('N',cx,cy+30);
+  const cx=W-40,cy=band+40;ctx.save();ctx.translate(cx,cy);ctx.rotate(compassAngle);ctx.beginPath();ctx.moveTo(0,-17);ctx.lineTo(6,4);ctx.lineTo(0,0);ctx.lineTo(-6,4);ctx.closePath();ctx.fill();ctx.restore();ctx.textAlign='center';ctx.fillText(letter('N'),cx,cy+30);
   if(scaleState){const x0=W-20-scaleState.px,y0=out.height-24;ctx.fillRect(x0,y0,scaleState.px,4);ctx.textAlign='right';ctx.fillText(scaleState.label,W-20,y0-6);}
   let y=band+20;ctx.textAlign='left';meshes.forEach((m,i)=>{if(!visible[i])return;const c=m.colour.map(v=>Math.round(v*255));ctx.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;ctx.fillRect(12,y-9,10,10);ctx.fillStyle='#e6e6e6';ctx.fillText(`${shellName(S.bodies[i])}${S.bodies[i].scope_area?' · '+say(S.bodies[i].scope_area):''}`,28,y);y+=16;});
   const link=document.createElement('a');link.download=`${String(S.project||'view').replace(/[^A-Za-z0-9]+/g,'_')}_3D_View_${new Date().toISOString().slice(0,10)}.png`;link.href=out.toDataURL('image/png');link.click();};
@@ -699,7 +701,7 @@ function renderPartsTable(){const overview=document.getElementById('scene-overvi
  const rows=shown.map(([p,i])=>{const c=p.colour.map(v=>Math.round(v*255)),q=p.p,test=targetsByPart[(S.bodies[p.body].stem||'')+'#'+q.part]||'';
   return `<tr data-i="${i}"${test?' class="tgt"':''}${selected===i?' class="sel"':''}><td class="l"><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(shellName(S.bodies[p.body]))} #${q.part}</td><td>${escapeHTML(test||'-')}</td>`
    +`<td>${vol(q.volume_m3)}${q.closed?'':'*'}</td><td>${fmt(q.strike_length_m)}</td><td>${fmt(q.across_strike_width_m)}</td><td>${fmt(q.vertical_extent_m)}</td>`
-   +`<td>${fmt(q.depth_to_top_m)}</td><td>${fmt(q.depth_to_base_m)}${onFloor(q.depth_to_base_m)?' cut':''}</td><td>${q.strike_azimuth_deg==null?'-':fmt(q.strike_azimuth_deg)}</td><td>${fmt(q.elongation,1)}</td>`
+   +`<td>${fmt(q.depth_to_top_m)}</td><td>${fmt(q.depth_to_base_m)}${onFloor(q.depth_to_base_m)?' '+escapeHTML(say('cut')):''}</td><td>${q.strike_azimuth_deg==null?'-':fmt(q.strike_azimuth_deg)}</td><td>${fmt(q.elongation,1)}</td>`
    +`<td>${q.mean_inclination_deg==null?'-':fmt(q.mean_inclination_deg)+'/'+fmt(q.mean_declination_deg)}</td><td>${q.transverse_ratio==null?'-':fmt(q.transverse_ratio,2)}</td>`
    +`<td>${fmt(q.centroid_easting_m)}</td><td>${fmt(q.centroid_northing_m)}</td></tr>`;}).join('');
  const head=['Body / part','Test hole','Volume m3','Length m','Width m','Height m','Top m below ground','Base m below ground','Geometric axis deg','L:W','Mag dir','Transverse ratio','Easting','Northing'];
@@ -725,7 +727,7 @@ if(restoredState){
  panelsOn=restoredState.panelsOn!==false;applyPanels();
  applyingRestoredState=false;
 }
-canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();contextLost=true;textureGeneration++;surfaces.forEach((_,index)=>releaseSurfaceTexture(index));(S.overlays||[]).forEach((_,index)=>releaseOverlay(index));requestedSurfaceIndex=-1;const warning=document.getElementById('warn')!;warning.hidden=false;warning.textContent='The graphics context was lost. The view will recover when the device is available.';});
+canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();contextLost=true;textureGeneration++;surfaces.forEach((_,index)=>releaseSurfaceTexture(index));(S.overlays||[]).forEach((_,index)=>releaseOverlay(index));requestedSurfaceIndex=-1;const warning=document.getElementById('warn')!;warning.hidden=false;warning.textContent=say('The graphics context was lost. The view will recover when the device is available.');});
 canvas.addEventListener('webglcontextrestored',()=>{
  // Shaders, picking targets and mesh buffers are invalid too. A fresh document
  // rebuilds all GPU objects and event handlers from the unchanged shared payload.

@@ -2,6 +2,9 @@
 "use strict";
 
 const SceneDrillLogs = (() => {
+    // Details and the legend are built when shown, so their fixed words are in the page's language then.
+    const say = (text: string) => typeof SceneI18n !== 'undefined' ? SceneI18n.t(text) : text;
+    const format = (template: string, ...values: unknown[]) => typeof SceneI18n !== 'undefined' ? SceneI18n.format(template, ...values) : template.replace(/\{(\d)\}/g, (_, slot: string) => String(values[+slot] ?? ''));
     const css = (c: number[]) => `rgb(${c.map(v=>Math.round(v*255)).join(',')})`;
     const number = (v: unknown) => Number(v).toLocaleString('en-US',{maximumSignificantDigits:5});
     const subtract=(a: number[],b: number[])=>a.map((value,i)=>value-b[i]);
@@ -92,21 +95,25 @@ const SceneDrillLogs = (() => {
     }
     function details(hole: SceneDrillhole, channel: DrillLogChannel, span: DrillLogSpan) {
         const status: Record<string, string>={conflict:'Overlapping results',qualified:'Qualified result',missing:'No recorded value'};
+        // A categorical value may be one the pipeline writes (present, not logged), which the
+        // dictionary holds; a class the log records stays as it is.
+        const shown=channel.type==='categorical'?say(String(span.value)):`${span.value}${channel.unit?' '+channel.unit:''}`;
         const rows: DetailRow[]=[['Depth along hole',`${number(span.from_m)}–${number(span.to_m)} m`],
-            [channel.label,span.status==='value'?`${span.value}${channel.unit?' '+channel.unit:''}`:status[span.status]],
+            [channel.label,span.status==='value'?shown:status[span.status]&&say(status[span.status])],
             ...drillBasis(hole)];
-        if(!pieces(span,hole).length)rows.push(['Spatial support','Unlocated — no display geometry']);
-        const records=span.records.map(r=>({...r,depth:`${number(r.from_m)}–${number(r.to_m)} m`,result:`${r.qualifier||(r.value??'Unknown')}${channel.unit?' '+channel.unit:''}`}));
+        if(!pieces(span,hole).length)rows.push(['Spatial support',say('Unlocated — no display geometry')]);
+        const records=span.records.map(r=>({...r,depth:`${number(r.from_m)}–${number(r.to_m)} m`,result:`${r.qualifier||(r.value??say('Unknown'))}${channel.unit?' '+channel.unit:''}`}));
         return {title:hole.id,subtitle:channel.label,rows,links:span.records.filter(r=>r.photo).map(r=>({label:'Core photograph',url:r.photo!})),sections:[{title:'Source intervals',open:true,table:{columns:[['sample_id','Sample'],['depth','Depth'],['result','Result'],['method','Method'],['source','Source'],['notes','Notes']],records}}]} satisfies Details;
     }
     function pointDetails(hole: Partial<SceneDrillhole>, channel: DrillLogChannel, point: DrillLogPoint) {
-        const rows: DetailRow[]=[['Support','Point observation; no interval grade or true width'],
-            ['Depth along hole',point.depth_m==null?'Unknown':`${number(point.depth_m)} m`],
-            ['Units',channel.unit||'Unknown — no conversion applied'],['Instrument',channel.instrument||'Unrecorded'],
+        const rows: DetailRow[]=[['Support',say('Point observation; no interval grade or true width')],
+            ['Depth along hole',point.depth_m==null?say('Unknown'):`${number(point.depth_m)} m`],
+            ['Units',channel.unit||say('Unknown — no conversion applied')],['Instrument',channel.instrument||say('Unrecorded')],
             ['Observations',String(point.records.length)],...drillBasis(hole)];
         if(channel.unit_basis)rows.push(['Unit authority',channel.unit_basis]);
-        const records=point.records.map(r=>({...r,depth:r.depth_m==null?'Unknown':`${number(r.depth_m)} m`,
-            result:r.raw_value||r.qualifier||(r.value??'Unknown'),error_units:r.error_unit||'Unknown',lod_units:r.lod_unit||'Unknown'}));
+        const unknown=say('Unknown');
+        const records=point.records.map(r=>({...r,depth:r.depth_m==null?unknown:`${number(r.depth_m)} m`,
+            result:r.raw_value||r.qualifier||(r.value??unknown),error_units:r.error_unit||unknown,lod_units:r.lod_unit||unknown}));
         return {title:hole.id,subtitle:channel.label+' · point observations',rows,
             links:point.records.filter(r=>r.photo).map(r=>({label:'Core photograph',url:r.photo!})),
             sections:[{title:'Original point observations — repeats kept separately',open:true,table:{
@@ -153,13 +160,12 @@ const SceneDrillLogs = (() => {
         function controls(parent: HTMLElement, changed: () => void) {
             for(const item of scene.drill_documents||[]){
                 const url=SceneInspection.safeLink(item.url);if(!url)continue;
-                const link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener';link.style.cssText='color:#78c7ed;display:block;margin:8px 0';link.textContent=item.label;parent.append(link);
+                const link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener';link.style.cssText='color:#78c7ed;display:block;margin:8px 0';link.textContent=say(item.label);parent.append(link);
             }
             if(!data.channels.length)return;
-            const say=(text: string)=>typeof SceneI18n!=='undefined'?SceneI18n.t(text):text;
             const label=document.createElement('label');label.textContent=say('Drillhole log channel');
             const selector=document.createElement('select');selector.id='drill-log-channel';selector.style.cssText='width:100%;background:#1c2630;color:inherit;padding:5px';
-            for(const c of [{key:'',label:say('Hole status')} as {key: string; label: string; unit?: string},...data.channels]){const option=document.createElement('option');option.value=c.key;option.textContent=SceneInspection.value(c.label)+(c.unit?' ('+c.unit+')':'');selector.append(option);}
+            for(const c of [{key:'',label:say('Hole status')} as {key: string; label: string; unit?: string},...data.channels]){const option=document.createElement('option');option.value=c.key;option.textContent=say(SceneInspection.value(c.label))+(c.unit?' ('+c.unit+')':'');selector.append(option);}
             selector.value=active;label.append(selector);parent.append(label);
             const legend=document.createElement('div');legend.id='drill-log-legend';legend.style.cssText='font-size:11px;margin:6px 0;line-height:1.4';parent.append(legend);
             const swatch=(c: Colour,text: unknown,container: HTMLElement=legend)=>{const row=document.createElement('div'), sw=document.createElement('span');sw.className='sw';sw.style.background=css(c);row.append(sw,document.createTextNode(SceneInspection.value(text)));container.append(row);};
@@ -168,36 +174,37 @@ const SceneDrillLogs = (() => {
                 if(c?.type==='numeric'&&c.minimum!=null){
                     const [minimum,maximum]=scale(c),palette=c.support==='point'?style.point_palette:style.numeric_palette;
                     const bar=document.createElement('div');bar.style.cssText='height:12px;background:'+(minimum===maximum?css(style.actual_color):'linear-gradient(to right,'+palette.map(css).join(',')+')');legend.append(bar);
-                    const range=document.createElement('div');range.textContent=minimum===maximum?`${number(minimum)} ${c.unit||'(units unknown)'} · constant recorded value`:`${number(minimum)} to ${number(maximum)} ${c.unit||'(units unknown)'} · linear scale`;legend.append(range);
+                    const unit=c.unit||say('(units unknown)');
+                    const range=document.createElement('div');range.textContent=minimum===maximum?`${number(minimum)} ${unit} · ${say('constant recorded value')}`:`${format('{0} to {1} {2}',number(minimum),number(maximum),unit)} · ${say('linear scale')}`;legend.append(range);
                 }
                 if(c?.type==='categorical'){
                     const box=document.createElement('details'), summary=document.createElement('summary');summary.textContent=`${c.categories!.length} ${say('recorded descriptions / categories')}`;box.append(summary);
                     const list=document.createElement('div');list.style.cssText='max-height:220px;overflow:auto';box.append(list);
-                    c.categories!.forEach(v=>swatch(category(c,v,style),v,list));legend.append(box);
+                    c.categories!.forEach(v=>swatch(category(c,v,style),say(String(v)),list));legend.append(box);
                 }
                 swatch(c?style.missing_color:style.actual_color,say(c?'No value recorded / gap':'Actual / historical hole'));swatch(style.planned_color,say('Planned hole'));
-                if(c&&data.tracks.some(t=>t.channel===active&&t.spans.some(s=>s.status==='conflict')))swatch(style.conflict_color,'Overlapping results — click for records');
-                if(c&&data.tracks.some(t=>t.channel===active&&t.spans.some(s=>s.status==='qualified')))swatch(style.qualified_color,'Qualified result — click for qualifier');
+                if(c&&data.tracks.some(t=>t.channel===active&&t.spans.some(s=>s.status==='conflict')))swatch(style.conflict_color,say('Overlapping results — click for records'));
+                if(c&&data.tracks.some(t=>t.channel===active&&t.spans.some(s=>s.status==='qualified')))swatch(style.qualified_color,say('Qualified result — click for qualifier'));
                 const geometryNote=document.createElement('div');geometryNote.textContent=say('Tube width is a display symbol, not the physical borehole diameter.');legend.append(geometryNote);
                 const unlocated=picks.filter(p=>p.unlocated_label);
                 if(unlocated.length){
-                    const box=document.createElement('details'),summary=document.createElement('summary');summary.textContent=`${unlocated.length} unlocated source intervals`;box.append(summary);
+                    const box=document.createElement('details'),summary=document.createElement('summary');summary.textContent=format('{0} unlocated source intervals',unlocated.length);box.append(summary);
                     const list=document.createElement('div');list.style.cssText='max-height:220px;overflow:auto';
-                    for(const pick of unlocated){const button=document.createElement('button');button.type='button';button.dataset.inspect=pick.key;button.textContent=pick.unlocated_label!;button.style.cssText='display:block;margin:5px 0';list.append(button);}
+                    for(const pick of unlocated){const button=document.createElement('button');button.type='button';button.dataset.inspect=pick.key;button.textContent=say(pick.unlocated_label!);button.style.cssText='display:block;margin:5px 0';list.append(button);}
                     box.append(list);legend.append(box);
                 }
                 if(c?.support==='point'){
-                    const note=document.createElement('div');note.textContent=`Point observations only; marker size is a display symbol, not sample length. ${c.unit?'Native '+c.unit+' scale.':'Units unknown; no conversion applied.'}`;legend.append(note);
+                    const note=document.createElement('div');note.textContent=`${say('Point observations only; marker size is a display symbol, not sample length.')} ${c.unit?format('Native {0} scale.',c.unit):say('Units unknown; no conversion applied.')}`;legend.append(note);
                     const points=(data.point_tracks||[]).filter(t=>t.channel===active).flatMap(t=>t.points);
-                    if(points.some(p=>p.status==='repeat'))swatch(style.conflict_color,'Repeated point observations — click for every original record');
-                    if(points.some(p=>p.status==='qualified'))swatch(style.qualified_color,'Censored / qualified point — click for raw value');
+                    if(points.some(p=>p.status==='repeat'))swatch(style.conflict_color,say('Repeated point observations — click for every original record'));
+                    if(points.some(p=>p.status==='qualified'))swatch(style.qualified_color,say('Censored / qualified point — click for raw value'));
                     const missing=points.filter(p=>!p.point);
                     if(missing.length){
-                        const box=document.createElement('details'),summary=document.createElement('summary');summary.textContent=`${missing.reduce((n,p)=>n+p.records.length,0)} unlocated source observations`;box.append(summary);
+                        const box=document.createElement('details'),summary=document.createElement('summary');summary.textContent=format('{0} unlocated source observations',missing.reduce((n,p)=>n+p.records.length,0));box.append(summary);
                         const table=document.createElement('table'),head=document.createElement('tr');table.style.cssText='font-size:11px;white-space:nowrap';
                         const columns=pointDetails({},c,missing[0]).sections[0].table.columns;
-                        for(const [,label] of columns){const cell=document.createElement('th');cell.textContent=label;head.append(cell);}table.append(head);
-                        for(const p of missing)for(const r of pointDetails({},c,p).sections[0].table.records){const row=document.createElement('tr');for(const [field] of columns){const cell=document.createElement('td');cell.textContent=(r[field as keyof typeof r]??'Unknown') as string;row.append(cell);}table.append(row);}
+                        for(const [,label] of columns){const cell=document.createElement('th');cell.textContent=say(label);head.append(cell);}table.append(head);
+                        for(const p of missing)for(const r of pointDetails({},c,p).sections[0].table.records){const row=document.createElement('tr');for(const [field] of columns){const cell=document.createElement('td');cell.textContent=(r[field as keyof typeof r]??say('Unknown')) as string;row.append(cell);}table.append(row);}
                         const scroll=document.createElement('div');scroll.style.cssText='overflow:auto;max-height:250px';scroll.append(table);box.append(scroll);legend.append(box);
                     }
                 }

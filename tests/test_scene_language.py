@@ -1,0 +1,376 @@
+"""The licence's 3-D view in Mongolian: every word the page shows comes from the viewer's
+dictionary or the licence's translations, and only data names stay as recorded."""
+
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+
+from tests.helpers.browser import (
+    SRC_PRODUCTS,
+    before_first_draw,
+    browser_result,
+    require_browser,
+    require_node,
+    run_node,
+)
+
+#: Element symbols, which stay as recorded in every language. The one-letter symbols are left
+#: out, so that a compass letter (N, S, E, W) left in English is still caught; the fixtures
+#: record no such element.
+ELEMENTS = [
+    "He", "Li", "Be", "Ne", "Na", "Mg", "Al", "Si", "Cl", "Ar", "Ca", "Sc", "Ti", "Cr", "Mn", "Fe",
+    "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb", "Sr", "Zr", "Nb", "Mo", "Tc",
+    "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd",
+    "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "Re", "Os", "Ir", "Pt",
+    "Au", "Hg", "Tl", "Pb", "Bi", "Th",
+]  # fmt: skip
+#: Latin words the page keeps on purpose: the units stated with a number, the points of a
+#: measurement, the keys and file format the controls name, the language buttons, acronyms and
+#: software the dictionary keeps, and the palettes' names.
+KEPT = [
+    "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "A", "B", "R", "H", "Shift",
+    "Esc", "PNG", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "WebGL", "QGIS", "GemPy", "inferno",
+    "plasma", "viridis", "cividis", "magma", "twilight", "gray", "terrain", "RdBu_r", "BrBG",
+    "YlOrRd",
+]  # fmt: skip
+
+CHECKS = r"""
+(() => {
+ const result={leftovers:[]};
+ const DATA=__DATA__.sort((a,b)=>b.length-a.length),KEPT=new Set(__KEPT__);
+ const crs=SceneTools.crsName(S);
+ // What the details quote from the records stays as recorded: a value, a field name, a JSON record.
+ const recorded=new Set();
+ (function walk(v){if(typeof v==='string')recorded.add(v);else if(Array.isArray(v))v.forEach(walk);
+  else if(v&&typeof v==='object')for(const [k,item] of Object.entries(v)){recorded.add(k.replaceAll('_',' '));walk(item);}})([S,drillLogData]);
+ const quoted=text=>{if(recorded.has(text))return true;try{const parsed=JSON.parse(text);return typeof parsed==='object'&&parsed!==null;}catch{return false;}};
+ function leftover(text){let rest=String(text).split(crs).join(' ').replace(/\S+\.(tif|gpkg|csv|json|xlsx|vtu)\b/gi,' ');
+  for(const name of DATA)rest=rest.split(name).join(' ');
+  return (rest.match(/[A-Za-z0-9_]*[A-Za-z][A-Za-z0-9_]*/g)||[]).filter(t=>!/[0-9_]/.test(t)&&!KEPT.has(t));}
+ function check(where,text){const words=leftover(text);if(words.length)result.leftovers.push([where,String(text).slice(0,160),[...new Set(words)].slice(0,8)]);}
+ function sweep(where,root){if(!root)return;
+  const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node;
+  while((node=walker.nextNode())){const text=node.textContent.trim(),parent=node.parentElement;
+   if(!text||parent.closest('script,style,pre'))continue;
+   if(parent.closest('#feature-inspector dd,#feature-inspector td,#feature-inspector dt,#drill-log-legend details')&&quoted(text))continue;
+   check(where,text);}
+  for(const element of root.querySelectorAll('[title]'))check(where+' tip',element.title);
+  for(const group of root.querySelectorAll('optgroup'))check(where+' list',group.label);}
+ const shot=[];const fill=CanvasRenderingContext2D.prototype.fillText;
+ CanvasRenderingContext2D.prototype.fillText=function(text,...rest){shot.push(String(text));return fill.call(this,text,...rest);};
+ HTMLAnchorElement.prototype.click=function(){shot.forEach(text=>check('snapshot',text));finish();};
+ try{
+  document.querySelector('[data-language="mn"]').click();
+  // Everything the tree can show: every layer, label and switch on, every group open.
+  for(const tick of document.querySelectorAll('#hud input[type=checkbox]'))if(!tick.checked)tick.click();
+  for(const details of document.querySelectorAll('#hud details'))details.open=true;
+  draw();
+  result.goto=[...document.getElementById('goto').options].map(o=>o.textContent);
+  result.areas=[...document.querySelectorAll('details.area-group>summary')].map(s=>s.textContent.trim());
+  result.headings=[...document.querySelectorAll('#layers-geophysics .grpnote b')].map(b=>b.textContent);
+  for(const id of ['toolbar','hud','legend','labels','coords','compass'])sweep(id,document.getElementById(id));
+  check('title',document.title);
+  // Every ground image with its legend, and every drill-log channel with its own.
+  const drape=document.getElementById('drape');
+  for(const option of drape?[...drape.options]:[]){drape.value=option.value;drape.dispatchEvent(new Event('change'));sweep('legend '+option.value,document.getElementById('legend'));}
+  const channel=document.getElementById('drill-log-channel');
+  for(const option of channel?[...channel.options]:[]){channel.value=option.value;channel.dispatchEvent(new Event('change'));
+   for(const details of document.querySelectorAll('#drill-log-legend details'))details.open=true;sweep('log '+option.value,document.getElementById('drill-log-controls'));}
+  // The details of every shell, part, hole, log reading and outline.
+  const keys=[...S.bodies.map((_,i)=>'body:'+i),...parts.map((_,i)=>'part:'+i),...holes.map((_,i)=>'hole:'+i),
+   ...drillLogs.picks.map(p=>p.key),...overlayBufs.map(m=>`overlay:${m.ov}:${m.ri}`)];
+  for(const key of new Set(keys)){inspector.inspect(key);const panel=document.getElementById('feature-inspector');
+   for(const details of panel.querySelectorAll('details'))details.open=true;sweep('details '+key,panel);}
+  document.querySelector('#feature-inspector button')?.click();
+  document.getElementById('parts-table')?.click();sweep('parts',document.getElementById('panel'));
+  const about=document.getElementById('about');about.showModal();sweep('about',about);about.close();
+  document.getElementById('tool-slice').click();const mode=document.getElementById('slice-mode');
+  for(const value of ['vertical','horizontal']){mode.value=value;mode.dispatchEvent(new Event('change'));sweep('slice '+value,document.getElementById('slice-panel'));}
+  document.getElementById('tool-measure').click();sweep('measure',document.getElementById('measure-panel'));
+  measurePoints=[[0,0,0],[30,40,-10]];renderMeasure();sweep('measured',document.getElementById('measure-panel'));
+  document.getElementById('tool-measure').click();
+  document.getElementById('tool-snapshot').click();
+ }catch(error){result.error=String(error&&error.stack||error);finish();}
+ function finish(){if(document.getElementById('language-result'))return;const output=document.createElement('pre');output.id='language-result';output.textContent=JSON.stringify(result);document.body.append(output);}
+})();
+"""
+
+
+def _mongolian(tmp_path: Path, page: Path, data: set[str]) -> dict:
+    """The page switched to Mongolian with everything it can show opened, and the text left in
+    English beyond ``data``, the data names the fixture records."""
+
+    browser = require_browser("the 3-D view in Mongolian")
+    checks = CHECKS.replace("__DATA__", json.dumps(sorted(data), ensure_ascii=False)).replace(
+        "__KEPT__", json.dumps(KEPT + ELEMENTS)
+    )
+    return browser_result(
+        browser,
+        tmp_path,
+        before_first_draw(page.read_text(encoding="utf-8"), checks),
+        "language-result",
+        window="1400,1000",
+        budget_ms=8000,
+        timeout=120,
+    )
+
+
+def _joint_ip_run(root: Path) -> Path:
+    """A joint 3-D IP run in the south: a model that is chargeable, conductive and resistive in
+    one place, and the chargeability (at a chargeable threshold), conductor and resistor shells
+    its run wrote from it."""
+
+    import pyvista as pv
+
+    from mining_pipeline.core.magnetics import bodies
+    from tests.test_ip_package import E0, EPSG, N0
+
+    run = root / "runs" / "ip-3d" / "phases" / "11" / "scientific"
+    scope = run / "inversion" / "IP_3D"
+    scope.mkdir(parents=True)
+    mesh = pv.ImageData(
+        dimensions=(19, 9, 9), spacing=(25.0, 25.0, 25.0), origin=(E0, N0 - 250.0, 780.0)
+    ).cast_to_unstructured_grid()
+    centres = np.asarray(mesh.cell_centers().points)
+    blob = np.exp(-(((centres - [E0 + 225.0, N0 - 150.0, 900.0]) / 70.0) ** 2).sum(axis=1))
+    fields = {
+        "chargeability": ("chargeability_mv_v", 5.0 + 30.0 * blob, "mV/V"),
+        "conductivity": ("conductivity_ms_m", 1.0 + 40.0 * blob, "mS/m"),
+        "resistivity": ("resistivity_ohm_m", 100.0 + 4000.0 * blob, "ohm m"),
+    }
+    for field, values, _ in fields.values():
+        mesh.cell_data[field] = values
+    for name in ("sensitivity_doi_ip_index", "sensitivity_doi_dc_index"):
+        mesh.cell_data[name] = np.where(centres[:, 2] > 850.0, 0.1, 0.9)
+    mesh.save(scope / "IP_3D_Chargeability_Model_v01.vtu")
+    for quantity, scope_name in (
+        ("chargeability", "IP_3D"),
+        ("conductivity", "IP_3D_Conductors"),
+        ("resistivity", "IP_3D_Resistors"),
+    ):
+        _, values, unit = fields[quantity]
+        bodies.write_scope_bodies(
+            centres=centres,
+            widths=np.full_like(centres, 25.0),
+            quantities={quantity: values},
+            output_dir=scope,
+            scope=scope_name,
+            cell=25.0,
+            epsg=EPSG,
+            terrain_of=lambda e, n: np.full(np.shape(e), 1010.0),
+            absolute_levels_si=(20.0,) if quantity == "chargeability" else (),
+            level_unit=unit,
+            contour_scale=None if quantity == "chargeability" else {quantity: "log10"},
+        )
+    return run
+
+
+#: The licence's own names in Mongolian, as a licence's scene settings give them.
+TRANSLATIONS = {
+    "mn": {
+        "Area licence": "Талбайн тусгай зөвшөөрөл",
+        "North": "Хойд хэсэг",
+        "South": "Өмнөд хэсэг",
+        "South map": "Өмнөд хэсгийн геологийн зураг",
+        "Soil, Vanta": "Хөрс, Vanta",
+    }
+}
+
+
+def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
+    """Switched to Mongolian, a view of every kind of layer - magnetic and joint 3-D IP shells
+    (chargeability, conductors and resistors), IP sections and lines, samples, zonation,
+    historical holes with their logs, trenches, a geological map and sub-areas - shows no
+    English but its data names, in its tree, legends, labels, details, notes, tools, status bar
+    and snapshot; the licence's names reach every heading, list and title they appear in."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from tests.helpers.zonation import zonation_run
+    from tests.test_interpretation_scene import _area_view
+
+    facts, out = _area_view(
+        tmp_path,
+        areas=True,
+        translations=TRANSLATIONS,
+        ip_volume_runs=[_joint_ip_run(tmp_path / "joint")],
+        zonation_run=zonation_run(tmp_path / "zonation"),
+    )
+    scene = read_scene_payload(out / facts["html"])
+    assert {body["quantity"] for body in scene["bodies"]} >= {
+        "susceptibility",
+        "chargeability",
+        "conductivity",
+        "resistivity",
+    }
+    # Data names: the runs' ids, the lines', holes' and trenches' ids, the instruments and the
+    # geological map's unit codes.
+    runs = facts["runs"]
+    data = {
+        scene["run_id"],
+        *(value for value in runs.values() if isinstance(value, str)),
+        *(value for values in runs.values() if isinstance(values, list) for value in values),
+        *(hole["id"] for hole in scene["drillholes"]),
+        *facts["historical"]["trenches"],
+        "L1",
+        "L2",
+        "Bruker",
+        "Vanta",
+        "U01",
+    }
+    result = _mongolian(tmp_path, out / facts["html"], data)
+    assert "error" not in result, result
+    assert result["leftovers"] == [], json.dumps(result["leftovers"], ensure_ascii=False, indent=1)
+    # The licence's names in the toolbar's places, the tree's area groups and the inversions'
+    # headings.
+    assert result["goto"] == ["Талбайн тусгай зөвшөөрөл", "Хойд хэсэг", "Өмнөд хэсэг"]
+    assert set(result["areas"]) == {"Хойд хэсэг", "Өмнөд хэсэг", "Тусгай зөвшөөрлийн хэмжээнд"}
+    assert {
+        "Өмнөд хэсэг — 3D ӨТ",
+        "Өмнөд хэсэг — 3D ӨТ: дамжуулагч биетүүд",
+        "Өмнөд хэсэг — 3D ӨТ: эсэргүүцэл ихтэй биетүүд",
+        "Өмнөд хэсэг — явган соронзон хайгуул",
+    } <= set(result["headings"])
+
+
+def test_remote_sensing_in_mongolian_leaves_only_the_runs_own_labels(tmp_path):
+    """The satellite and mineral-system layers in Mongolian: their groups, legends and notes are
+    the dictionary's; the scenes', layers' and classes' names the runs record stay as they are."""
+
+    from tests.test_interpretation_scene import _mineral_systems_run, _satellite_run, _spec
+
+    spec = _spec(tmp_path)
+    declared = json.loads(spec.read_text(encoding="utf-8"))
+    declared["translations"] = {
+        "mn": {
+            "Test licence": "Туршилтын тусгай зөвшөөрөл",
+            "Block": "Блок",
+            "Porphyry Cu-Mo-Au": "Порфирын Cu-Mo-Au",
+            "Silica": "Цахиурлаг",
+        }
+    }
+    spec.write_text(json.dumps(declared), encoding="utf-8")
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+
+    facts = execute(
+        spec,
+        tmp_path / "out",
+        satellite_run=_satellite_run(tmp_path / "satellite"),
+        mineral_systems_run=_mineral_systems_run(tmp_path / "minerals"),
+    )
+    # The runs' own labels: their ids, the satellite scenes and layers and the provider's
+    # classes, and the candidate area's id.
+    data = {
+        "out",
+        "satellite",
+        "minerals",
+        "S2",
+        "EMIT",
+        "NaturalRGB",
+        "Ferric",
+        "MineralId",
+        "Provider code 0",
+        "Provider code 8",
+        "RGB wavelengths",
+        "um",
+        "Categorical provider codes",
+        "PORPHYRY-001",
+    }
+    result = _mongolian(tmp_path, tmp_path / "out" / facts["html"], data)
+    assert "error" not in result, result
+    assert result["leftovers"] == [], json.dumps(result["leftovers"], ensure_ascii=False, indent=1)
+
+
+#: Where the viewer's scripts write words of their own: what they hand the dictionary (``say``,
+#: ``format``), a details row's label, a table column's heading, a details title and the name a
+#: lookup table gives a key (a quantity's, a log status's, a drape group's).
+VIEWER_WORDS = (
+    re.compile(r"\b(?:say|format)\(\s*(['\"])((?:(?!\1).)+)\1"),
+    re.compile(r"\[\s*(['\"])([A-Z][^'\"]*)\1\s*,"),
+    re.compile(r"\[\s*(['\"])[a-z_0-9]+\1\s*,\s*(['\"])([A-Z][^'\"]*)\2\s*\]"),
+    re.compile(r"\b(?:title|subtitle)\s*:\s*(['\"])([^'\"]+)\1"),
+    re.compile(r"\b[a-z_]+\s*:\s*(['\"])([A-Z][^'\"]*)\1"),
+)
+
+
+def test_every_word_the_viewer_writes_has_its_mongolian(tmp_path):
+    """The words the viewer's scripts write themselves, including those only a local hole log,
+    a lost graphics device or an unlocated record shows, which no licence fixture reaches, are
+    each in the Mongolian dictionary."""
+
+    node = require_node("the viewer's dictionary")
+    words = sorted(
+        {
+            match.group(match.lastindex or 0)
+            for source in sorted((SRC_PRODUCTS / "viewer").glob("scene_*.ts"))
+            if source.name != "scene_i18n.ts"
+            for pattern in VIEWER_WORDS
+            for match in pattern.finditer(source.read_text(encoding="utf-8"))
+        }
+    )
+    assert "Conductivity" in words and "Depth along hole" in words
+    checks = f"""
+const words={json.dumps(words, ensure_ascii=False)};
+const english=words.map(word=>SceneI18n.format(word));SceneI18n.set('mn');
+const missing=words.filter((word,i)=>SceneI18n.format(word)===english[i]&&SceneI18n.t(word)===word);
+if(missing.length){{console.error(JSON.stringify(missing,null,1));process.exit(1);}}
+"""
+    run_node(
+        node,
+        tmp_path,
+        (SRC_PRODUCTS / "viewer" / "scene_i18n.js").read_text(encoding="utf-8") + checks,
+    )
+
+
+def test_a_sentence_keeps_its_data_and_takes_the_licences_names(tmp_path):
+    """A sentence the pipeline writes keeps the name or number it holds as recorded, unless the
+    licence's translations name it; a label joined with ' · ' is read part by part; a one-letter
+    data name is never read as a compass letter; and English is left as it is."""
+
+    node = require_node("the viewer's dictionary")
+    checks = r"""
+const assert=require('node:assert/strict'),{t,format,letter}=SceneI18n;
+SceneI18n.configure({translations:{mn:{'South':'Өмнөд хэсэг','Soil, Vanta':'Хөрс, Vanta'}}});SceneI18n.set('mn');
+assert.equal(t('Surface samples: W'),'Гадаргын дээж: W');
+assert.equal(t('ip-3d: residual field'),'ip-3d: үлдэгдэл соронзон орон');
+assert.equal(t('Soil, Vanta: proximity index'),'Хөрс, Vanta: эх үүсвэрт ойр байдлын индекс');
+assert.equal(t('South · Geology'),'Өмнөд хэсэг · Геологи');
+assert.equal(t('doi_dc_index at most 0.4'),'doi_dc_index ≤ 0.4');
+assert.equal(format('top {0} m below ground',12),'орой газраас доош 12 m');
+for(const code of ['N','S','E','W'])assert.equal(t(code),code);
+assert.equal(letter('N'),'Х');
+SceneI18n.set('en');
+assert.equal(t('Conductivity'),'Conductivity');assert.equal(letter('N'),'N');
+assert.equal(format('top {0} m below ground',12),'top 12 m below ground');
+"""
+    run_node(
+        node,
+        tmp_path,
+        (SRC_PRODUCTS / "viewer" / "scene_i18n.js").read_text(encoding="utf-8") + checks,
+    )
+
+
+def test_a_shells_details_name_it_in_words_and_keep_its_model(tmp_path):
+    """A shell's details are titled by its quantity and level, as the layer tree names it, in the
+    page's language; the run's identifier of its model, which its recorded name carried, is a row
+    of its own."""
+
+    node = require_node("a shell's details")
+    checks = r"""
+const assert=require('node:assert/strict');
+const body={name:'ip-3d: IP_3D_Conductors conductivity p90 (>= 10.9 mS/m)',scope:'ip-3d: IP_3D_Conductors',
+ quantity:'conductivity',level:10.9,unit:'mS/m',percentile:90,parts:[{part:1}]};
+let details=SceneInspection.bodyDetails(body,32649);
+assert.equal(details.title,'Conductivity ≥ 10.9 mS/m (P90)');
+assert.equal(Object.fromEntries(details.rows).Model,'ip-3d: IP_3D_Conductors');
+SceneI18n.set('mn');
+details=SceneInspection.bodyDetails(body,32649,body.parts[0]);
+assert.equal(details.title,'Цахилгаан дамжуулах чанар ≥ 10.9 mS/m (P90) · Хэсэг 1');
+assert.equal(Object.fromEntries(details.rows).Type,'Цахилгаан дамжуулах чанар');
+"""
+    scripts = "".join(
+        (SRC_PRODUCTS / "viewer" / name).read_text(encoding="utf-8")
+        for name in ("scene_i18n.js", "scene_inspection.js")
+    )
+    run_node(node, tmp_path, scripts + checks)

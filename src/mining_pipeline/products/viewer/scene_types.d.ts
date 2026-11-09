@@ -398,7 +398,6 @@ type HoleMeshBuilder = (list: HoleSegment[], colour: Colour, radius?: number) =>
 type ScenePart = {
     body: number;
     name: string;
-    label: string;
     colour: Colour;
     p: SceneBodyPart & {top_elevation_m: number; ground_elevation_m: number};
     size: number;

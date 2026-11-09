@@ -1076,11 +1076,14 @@ def test_each_kind_of_layer_is_placed_in_the_area_that_holds_it():
     assert layer_area(overlapping, start=Point(75, 50)) == "A"
 
 
-def _area_view(tmp_path: Path, *, areas: bool) -> tuple[dict, Path]:
+def _area_view(
+    tmp_path: Path, *, areas: bool, translations: dict | None = None, **runs
+) -> tuple[dict, Path]:
     """A licence view of every kind of layer, split by ``areas`` into a North and a South area:
     a magnetic model and an IP line in the south, a second line declared for the south though
     it runs in the north, the pXRF samples, historical holes and two trenches in the north, a
-    trench in the south and one in neither, and a geological map declared for the south."""
+    trench in the south and one in neither, and a geological map declared for the south.
+    ``translations`` replace the view's, and ``runs`` are further sealed runs drawn with it."""
 
     import geopandas as gpd
     from shapely.geometry import box
@@ -1122,7 +1125,7 @@ def _area_view(tmp_path: Path, *, areas: bool) -> tuple[dict, Path]:
             {"title": "South map", "path": "south_map.gpkg", "layer": "geology",
              "unit": "unit_code", **({"area": "South"} if areas else {})}
         ],
-        "translations": {"mn": {"North": "Хойд"}},
+        "translations": translations or {"mn": {"North": "Хойд"}},
     }  # fmt: skip
     if areas:
         declared["areas"] = [
@@ -1140,6 +1143,7 @@ def _area_view(tmp_path: Path, *, areas: bool) -> tuple[dict, Path]:
         pxrf_run=omf_pxrf_run(root / "pxrf"),
         drill_specs=[_drill_specification(root / "drill")],
         trenches=root / "endpoints.csv",
+        **runs,
     )
     return facts, root / "out"
 
