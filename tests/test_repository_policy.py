@@ -207,6 +207,7 @@ def test_gitlab_pipeline_preserves_capabilities_and_exact_wheel_validation() -> 
         "uv sync --locked --all-extras",
         "pip-audit --no-deps --disable-pip",
         'MINING_PIPELINE_REQUIRE_BROWSER: "1"',
+        'MINING_PIPELINE_REQUIRE_BASH: "1"',
         "python -m pytest -q -n 8",
         "--cov=mining_pipeline --cov-branch",
         "uv run --no-sync ruff check .",
@@ -431,6 +432,7 @@ def test_windows_ci_preserves_capabilities_and_exact_wheel_validation(
         "uv sync --locked --all-extras",
         "pip-audit --no-deps --disable-pip",
         'MINING_PIPELINE_REQUIRE_BROWSER: "1"',
+        'MINING_PIPELINE_REQUIRE_BASH: "1"',
         "python -m pytest -q -n ${{ vars.CI_PYTEST_WORKERS || (vars.CI_RUNS_ON && 2) || 8 }}",
         # Hosted runners get the time two cores need; a stalled workstation run stops sooner.
         "timeout-minutes: ${{ vars.CI_RUNS_ON && 90 || 60 }}",

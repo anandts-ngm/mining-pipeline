@@ -109,6 +109,8 @@ jobs:
       - name: Full suite, including numerical recovery and browser tests
         env:
           MINING_PIPELINE_REQUIRE_BROWSER: "1"
+          # The git publish tests need Git for Windows' bash, which every Windows runner has.
+          MINING_PIPELINE_REQUIRE_BASH: "1"
         # A short base directory keeps git's object paths in the temporary-repository tests under
         # the Windows path limit, and keeps each job's files apart from local runs on the same host.
         run: |

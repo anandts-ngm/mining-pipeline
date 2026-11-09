@@ -2,7 +2,8 @@
 
 Each test runs the script with a POSIX bash against scratch repositories, with local bare
 repositories standing in for GitHub (``origin``) and GitLab (``gitlab``), and git configuration
-isolated from the machine's.
+isolated from the machine's. Without a bash the tests skip, except where
+``MINING_PIPELINE_REQUIRE_BASH=1`` (as in CI), where they fail.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,8 +52,7 @@ def _git_for_windows_shell() -> Shell | None:
     return None
 
 
-@pytest.fixture(scope="module")
-def shell() -> Shell:
+def _require_shell() -> Shell:
     if os.name == "nt":
         found = _git_for_windows_shell()
         reason = "no Git for Windows bash beside the git on PATH"
@@ -60,8 +61,16 @@ def shell() -> Shell:
         found = Shell(Path(which)) if which else None
         reason = "no bash on PATH"
     if found is None:
-        pytest.skip(f"git publish is a bash script and needs a POSIX bash: {reason}")
+        message = f"git publish is a bash script and needs a POSIX bash: {reason}"
+        if os.environ.get("MINING_PIPELINE_REQUIRE_BASH") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
     return found
+
+
+@pytest.fixture(scope="module")
+def shell() -> Shell:
+    return _require_shell()
 
 
 @dataclass(frozen=True)
@@ -96,7 +105,7 @@ class Scratch:
                 path.write_text(text, encoding="utf-8", newline="\n")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
-        return self.git("rev-parse", "main")
+        return self.git("rev-parse", "refs/heads/main")
 
     def publish(self, *args: str) -> subprocess.CompletedProcess[str]:
         result = subprocess.run(
@@ -115,7 +124,15 @@ class Scratch:
 
     def head(self, remote: Path) -> str | None:
         result = subprocess.run(
-            ["git", "--git-dir", remote.as_posix(), "rev-parse", "--verify", "--quiet", "main"],
+            [
+                "git",
+                "--git-dir",
+                remote.as_posix(),
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/heads/main",
+            ],
             env=self.env,
             capture_output=True,
             text=True,
@@ -129,9 +146,9 @@ class Scratch:
     def message(self, remote: Path) -> str:
         return self.bare(remote, "log", "-1", "--format=%B", "main")
 
-    def publish_record(self) -> str | None:
+    def _ref(self, name: str) -> str | None:
         result = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", "refs/publish/gitlab"],
+            ["git", "rev-parse", "--verify", "--quiet", name],
             cwd=self.work,
             env=self.env,
             capture_output=True,
@@ -139,9 +156,41 @@ class Scratch:
         )
         return result.stdout.strip() or None
 
-    def state(self) -> tuple[str | None, str | None, str | None]:
-        """GitHub's main, GitLab's main and the local record of the last GitLab publish."""
-        return self.head(self.origin), self.head(self.gitlab), self.publish_record()
+    def publish_record(self) -> str | None:
+        """The local commit last published to GitLab."""
+        return self._ref("refs/publish/gitlab")
+
+    def snapshot_record(self) -> str | None:
+        """The GitLab commit the last publish made."""
+        return self._ref("refs/publish/gitlab-snapshot")
+
+    def state(self) -> tuple[str | None, ...]:
+        """GitHub's main, GitLab's main and the local records of the last GitLab publish."""
+        return (
+            self.head(self.origin),
+            self.head(self.gitlab),
+            self.publish_record(),
+            self.snapshot_record(),
+        )
+
+    def edit_on_gitlab(self) -> str:
+        """Push a commit onto GitLab's main, as an edit on the website would make, and return it."""
+        self.git("fetch", "-q", "gitlab", "+refs/heads/main:refs/remotes/gitlab/main")
+        edited = self.git(
+            "commit-tree",
+            "refs/heads/main^{tree}",
+            "-p",
+            "refs/remotes/gitlab/main",
+            "-m",
+            "Edited on the website",
+        )
+        self.git("push", "-q", "gitlab", f"{edited}:refs/heads/main")
+        return edited
+
+    def drop_from_gitlab(self, *paths: str) -> None:
+        """Set publish.gitlabDrop to ``paths``, which replace the default .github."""
+        for path in paths:
+            self.git("config", "--add", "publish.gitlabDrop", path)
 
 
 def _scratch_in(root: Path, shell: Shell) -> Scratch:
@@ -246,6 +295,7 @@ def test_first_publish_to_an_empty_gitlab_is_the_initial_commit(scratch: Scratch
     assert scratch.bare(scratch.gitlab, "rev-list", "--count", "main") == "1"
     assert scratch.tree_paths(scratch.gitlab) == set(BASE_FILES) - {".github/workflows/ci.yml"}
     assert scratch.publish_record() == scratch.git("rev-parse", "main")
+    assert scratch.snapshot_record() == scratch.head(scratch.gitlab)
 
 
 def test_default_publishes_gitlab_only_and_pushes_nothing_to_origin(scratch: Scratch) -> None:
@@ -403,11 +453,7 @@ def test_origin_ahead_of_main_refuses_github(scratch: Scratch) -> None:
 
 
 def test_a_change_made_on_gitlab_refuses(published: Scratch) -> None:
-    published.git("fetch", "-q", "gitlab", "main")
-    edited = published.git(
-        "commit-tree", "main^{tree}", "-p", "gitlab/main", "-m", "Edited on the website"
-    )
-    published.git("push", "-q", "gitlab", f"{edited}:refs/heads/main")
+    published.edit_on_gitlab()
     published.commit("Add notes", {"notes.txt": "notes\n"})
     before = published.state()
 
@@ -501,3 +547,162 @@ def test_single_commit_message_loses_its_attribution_trailers(published: Scratch
 
     assert result.returncode == 0, result.stderr
     assert published.message(published.gitlab) == "Add notes\n\nThe notes explain the layout."
+
+
+def test_a_missing_bash_fails_instead_of_skipping_where_ci_requires_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "_git_for_windows_shell", lambda: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.delenv("MINING_PIPELINE_REQUIRE_BASH", raising=False)
+    with pytest.raises(pytest.skip.Exception, match="needs a POSIX bash"):
+        _require_shell()
+
+    monkeypatch.setenv("MINING_PIPELINE_REQUIRE_BASH", "1")
+    with pytest.raises(pytest.fail.Exception, match="needs a POSIX bash"):
+        _require_shell()
+
+
+def test_a_branch_named_origin_main_does_not_hide_unpushed_history(scratch: Scratch) -> None:
+    scratch.commit("Add a private file by mistake", {"AGENTS.md": "local only\n"})
+    removed = scratch.commit("Remove the private file", {"AGENTS.md": None})
+    # git reads origin/main as this local branch, refs/heads/origin/main, before the
+    # remote-tracking refs/remotes/origin/main, so the history up to it would look pushed.
+    scratch.git("branch", "origin/main", removed)
+    scratch.commit("Add notes", {"notes.txt": "notes\n"})
+    before = scratch.state()
+
+    result = scratch.publish("--github")
+
+    assert result.returncode == 1
+    assert "a commit not yet on GitHub holds local-only files" in result.stderr
+    assert "AGENTS.md" in result.stderr
+    assert scratch.state() == before
+
+
+def test_a_tag_named_main_does_not_stand_in_for_the_main_branch(published: Scratch) -> None:
+    # git reads main as refs/tags/main before refs/heads/main.
+    published.git("tag", "main", "refs/heads/main")
+    main = published.commit("Add notes", {"notes.txt": "notes\n"})
+
+    result = published.publish("--github")
+
+    assert result.returncode == 0, result.stderr
+    assert published.head(published.origin) == main
+    assert "notes.txt" in published.tree_paths(published.gitlab)
+    assert published.publish_record() == main
+
+
+@pytest.mark.parametrize(
+    ("refusal", "reason"),
+    [
+        ("changed on GitLab", "GitLab's main differs from the last snapshot published from here"),
+        ("no publish record", "refs/publish/gitlab is not set"),
+        ("unreachable", "could not read GitLab's main"),
+        ("empty snapshot", "the GitLab snapshot is empty"),
+    ],
+)
+def test_a_gitlab_refusal_leaves_github_untouched(
+    published: Scratch, tmp_path: Path, refusal: str, reason: str
+) -> None:
+    if refusal == "changed on GitLab":
+        published.edit_on_gitlab()
+    elif refusal == "no publish record":
+        published.git("update-ref", "-d", "refs/publish/gitlab")
+    elif refusal == "unreachable":
+        published.git("remote", "set-url", "gitlab", (tmp_path / "missing.git").as_posix())
+    else:
+        published.drop_from_gitlab(".github", "src", "README.txt", "notes.txt")
+    published.commit("Add notes", {"notes.txt": "notes\n"})
+    before = published.state()
+
+    result = published.publish("--github")
+
+    assert result.returncode == 1
+    assert reason in result.stderr
+    assert "GitHub: pushing" not in result.stdout
+    assert published.state() == before
+
+
+def test_a_changed_gitlab_drop_does_not_block_the_next_publish(published: Scratch) -> None:
+    published.drop_from_gitlab(".github", "src")
+    main = published.commit("Add notes", {"notes.txt": "notes\n"})
+
+    result = published.publish()
+
+    assert result.returncode == 0, result.stderr
+    assert published.tree_paths(published.gitlab) == {"README.txt", "notes.txt"}
+    assert published.publish_record() == main
+    assert published.snapshot_record() == published.head(published.gitlab)
+
+
+def test_a_publish_recorded_by_an_older_script_is_matched_by_rebuilding_it(
+    published: Scratch,
+) -> None:
+    published.git("update-ref", "-d", "refs/publish/gitlab-snapshot")
+    main = published.commit("Add notes", {"notes.txt": "notes\n"})
+
+    result = published.publish()
+
+    assert result.returncode == 0, result.stderr
+    assert "refs/publish/gitlab-snapshot is not set" in result.stderr
+    assert published.publish_record() == main
+    assert published.snapshot_record() == published.head(published.gitlab)
+
+
+def test_an_older_record_with_a_changed_drop_refuses_and_names_the_way_out(
+    published: Scratch,
+) -> None:
+    published.git("update-ref", "-d", "refs/publish/gitlab-snapshot")
+    published.drop_from_gitlab(".github", "src")
+    published.commit("Add notes", {"notes.txt": "notes\n"})
+    before = published.state()
+    gitlab_main = str(published.head(published.gitlab))
+
+    refused = published.publish()
+
+    assert refused.returncode == 1
+    assert "or publish.gitlabDrop has changed since that publish" in refused.stderr
+    assert f"git update-ref refs/publish/gitlab-snapshot {gitlab_main}" in refused.stderr
+    assert published.state() == before
+    published.git("update-ref", "refs/publish/gitlab-snapshot", gitlab_main)
+    assert published.publish().returncode == 0
+    assert published.tree_paths(published.gitlab) == {"README.txt", "notes.txt"}
+
+
+def test_publishing_again_without_a_change_is_already_up_to_date(published: Scratch) -> None:
+    before = published.state()
+
+    result = published.publish()
+
+    assert result.returncode == 0, result.stderr
+    assert "GitLab: already up to date" in result.stdout
+    assert published.state() == before
+
+
+def test_main_without_new_commits_is_refused_rather_than_published_empty(
+    published: Scratch,
+) -> None:
+    published.drop_from_gitlab(".github", "src")
+    before = published.state()
+
+    result = published.publish()
+
+    assert result.returncode == 1
+    assert "main has no commits since it was last published to GitLab" in result.stderr
+    assert published.state() == before
+
+
+def test_main_behind_the_last_publish_is_refused(published: Scratch) -> None:
+    published.commit("Add notes", {"notes.txt": "notes\n"})
+    assert published.publish().returncode == 0
+    published.git("reset", "-q", "--hard", "HEAD~1")
+    before = published.state()
+
+    result = published.publish()
+
+    assert result.returncode == 1
+    assert "the commit last published to GitLab; publishing it would take GitLab back" in (
+        result.stderr
+    )
+    assert published.state() == before

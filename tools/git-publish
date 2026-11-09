@@ -11,11 +11,13 @@
 #   publish.localOnly         extended regex of paths that must never be published; repeatable.
 #                             AGENTS.md and architecture.md, in any folder and case, always are.
 #   publish.localOnlyExcept   extended regex of paths exempt from publish.localOnly
-# refs/publish/gitlab records the local commit last published to GitLab.
+# refs/publish/gitlab records the local commit last published to GitLab, and
+# refs/publish/gitlab-snapshot the GitLab commit that publish made, which GitLab's main must
+# still be for the next publish to go ahead.
 #
 # Usage: git publish [--dry-run] [--github | --github-only] [-m <GitLab commit message>]
 #   (default)      GitLab only
-#   --github       GitHub first, then GitLab
+#   --github       GitHub first, then GitLab; both are checked before either is pushed
 #   --github-only  GitHub only
 set -euo pipefail
 
@@ -27,7 +29,7 @@ while (($#)); do
         --github-only) github=1 gitlab=0 ;;
         --gitlab-only) github=0 gitlab=1 ;;
         -m) message=${2:?-m needs a message}; shift ;;
-        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;;
         *) echo "git publish: unknown option $1" >&2; exit 2 ;;
     esac
     shift
@@ -38,8 +40,11 @@ run() { if ((dry_run)); then echo "(dry run) $*"; else "$@"; fi; }
 
 cd "$(git rev-parse --show-toplevel)"
 repo=$(basename "$PWD")
-git rev-parse --verify --quiet main^{commit} >/dev/null || fail "$repo has no main branch"
-main=$(git rev-parse main)
+# Every ref is named in full. git resolves a short name such as main or origin/main by trying
+# refs/tags before refs/heads and refs/heads before refs/remotes, so a tag called main, or a local
+# branch called origin/main, would otherwise stand in for the ref meant, and the checks would look
+# at other commits than the ones pushed.
+main=$(git rev-parse --verify --quiet 'refs/heads/main^{commit}') || fail "$repo has no main branch"
 
 # Paths that must never leave this machine. Reads NUL-separated paths on stdin (git's -z output,
 # so a name git would otherwise quote, such as a Mongolian one, is matched as it is) and prints
@@ -95,24 +100,21 @@ leaked=$(tree_paths "$main" | local_only)
 [[ -z $leaked ]] || fail "main holds local-only files; untrack them before publishing:
 $leaked"
 
+# Every check of both remotes runs before anything is pushed, so a refusal leaves both as they
+# were. GitHub keeps every commit for good, so it must not receive main when GitLab then refuses.
 if ((github)); then
     git remote get-url origin >/dev/null 2>&1 || fail "$repo has no origin remote"
-    git fetch -q origin main
-    if ! git merge-base --is-ancestor origin/main "$main"; then
+    git fetch -q origin +refs/heads/main:refs/remotes/origin/main
+    github_main=$(git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}') ||
+        fail "could not read GitHub's main"
+    git merge-base --is-ancestor "$github_main" "$main" ||
         fail "GitHub's main has commits that local main lacks; integrate them first"
-    fi
     # GitHub receives every commit, not only main's last, so a local-only file committed and
     # deleted again before this publish would stay in GitHub's history.
-    leaked=$(git log -m --format= --name-only -z --diff-filter=ACMRT origin/main.."$main" | local_only)
+    leaked=$(git log -m --format= --name-only -z --diff-filter=ACMRT "$github_main..$main" | local_only)
     [[ -z $leaked ]] || fail "a commit not yet on GitHub holds local-only files; rewrite it before publishing:
 $leaked"
-    ahead=$(git rev-list --count origin/main.."$main")
-    if ((ahead)); then
-        echo "GitHub: pushing $ahead commit(s) of main"
-        run git push origin "$main:refs/heads/main"
-    else
-        echo "GitHub: already up to date"
-    fi
+    ahead=$(git rev-list --count "$github_main..$main")
 fi
 
 if ((gitlab)); then
@@ -127,38 +129,77 @@ if ((gitlab)); then
             fail "the GitLab snapshot still holds $drop"
     done < <(gitlab_drops)
 
-    last=$(git rev-parse --verify --quiet refs/publish/gitlab || true)
+    last=$(git rev-parse --verify --quiet 'refs/publish/gitlab^{commit}' || true)
+    published=$(git rev-parse --verify --quiet 'refs/publish/gitlab-snapshot^{commit}' || true)
+    current=0 parent=()
     # Exit status 2 is a project without a main branch. Any other failure means GitLab could not
-    # be read, which must not pass for an empty project and skip the check below.
+    # be read, which must not pass for an empty project and skip the checks below.
     status=0
     git ls-remote --exit-code gitlab refs/heads/main >/dev/null || status=$?
     ((status == 0 || status == 2)) || fail "could not read GitLab's main (git ls-remote exited $status)"
     if ((status == 0)); then
-        git fetch -q gitlab main
-        parent=(-p gitlab/main)
+        git fetch -q gitlab +refs/heads/main:refs/remotes/gitlab/main
+        gitlab_main=$(git rev-parse --verify --quiet 'refs/remotes/gitlab/main^{commit}') ||
+            fail "could not read GitLab's main"
+        gitlab_tree=$(git rev-parse "$gitlab_main^{tree}")
+        parent=(-p "$gitlab_main")
         # GitLab must hold exactly what this command last published, so a change made on
         # GitLab itself is never overwritten by the next snapshot.
         [[ -n $last ]] || fail "refs/publish/gitlab is not set, so GitLab's state cannot be matched to a local commit"
-        published=$(snapshot_tree "$last")
-        [[ $(git rev-parse gitlab/main^{tree}) == "$published" ]] ||
-            fail "GitLab's main differs from the last snapshot published from here; it was changed on GitLab"
-        if [[ $(git rev-parse gitlab/main^{tree}) == "$tree" ]]; then
-            echo "GitLab: already up to date"
-            ((dry_run)) || git update-ref refs/publish/gitlab "$main"
-            exit 0
+        if [[ -n $published ]]; then
+            [[ $gitlab_main == "$published" ]] ||
+                fail "GitLab's main differs from the last snapshot published from here; it was changed on GitLab"
+        else
+            # An older git publish recorded only the local commit. Its snapshot can only be
+            # rebuilt with today's publish.gitlabDrop, which may differ from the one it was made
+            # with, so a mismatch names both causes and the way to record the snapshot by hand.
+            echo "git publish: refs/publish/gitlab-snapshot is not set (an older git publish made the last publish), so GitLab is matched against ${last:0:7} rebuilt with today's publish.gitlabDrop" >&2
+            [[ $gitlab_tree == "$(snapshot_tree "$last")" ]] ||
+                fail "GitLab's main differs from the last published commit ${last:0:7} rebuilt with today's publish.gitlabDrop: either it was changed on GitLab, or publish.gitlabDrop has changed since that publish. If GitLab's main ${gitlab_main:0:7} is the snapshot last published from here, record it and publish again:
+    git update-ref refs/publish/gitlab-snapshot $gitlab_main"
+        fi
+        if [[ $gitlab_tree == "$tree" ]]; then
+            current=1
+        elif git merge-base --is-ancestor "$main" "$last"; then
+            # No commit of main is new to GitLab, so the snapshot can differ only through a
+            # changed publish.gitlabDrop, or by taking GitLab back to an older main. Neither is a
+            # change to publish.
+            if [[ $main == "$last" ]]; then
+                fail "main has no commits since it was last published to GitLab (${last:0:7}), so there is nothing to publish; its snapshot differs from GitLab's only because publish.gitlabDrop changed"
+            fi
+            fail "main ${main:0:7} is behind ${last:0:7}, the commit last published to GitLab; publishing it would take GitLab back"
         fi
     else
-        parent=()
         [[ -n $message ]] || message="Initial commit"
     fi
 
-    if [[ -z $message ]]; then
+    if ((!current)) && [[ -z $message ]]; then
         mapfile -t subjects < <(git log --format=%s "${last:+$last..}$main")
         if ((${#subjects[@]} == 1)); then
             message=$(git log -1 --format=%B "$main" | grep -v -i -E '^(co-authored-by|signed-off-by):')
         else
             message="Update: ${#subjects[@]} changes"$'\n\n'$(printf -- '- %s\n' "${subjects[@]}")
         fi
+    fi
+fi
+
+if ((github)); then
+    if ((ahead)); then
+        echo "GitHub: pushing $ahead commit(s) of main"
+        run git push origin "$main:refs/heads/main"
+    else
+        echo "GitHub: already up to date"
+    fi
+fi
+
+if ((gitlab)); then
+    if ((current)); then
+        echo "GitLab: already up to date"
+        if ((!dry_run)); then
+            git update-ref refs/publish/gitlab-snapshot "$gitlab_main"
+            git update-ref refs/publish/gitlab "$main"
+        fi
+        exit 0
     fi
     if ((dry_run)); then
         echo "(dry run) GitLab: would publish $files files of main ${main:0:7} as:"
@@ -169,5 +210,6 @@ if ((gitlab)); then
     [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "could not create the GitLab commit"
     echo "GitLab: publishing $files files of main ${main:0:7} as ${sha:0:7}"
     git push gitlab "$sha:refs/heads/main"
+    git update-ref refs/publish/gitlab-snapshot "$sha"
     git update-ref refs/publish/gitlab "$main"
 fi
