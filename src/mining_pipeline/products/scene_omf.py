@@ -489,21 +489,19 @@ def _drillholes(holes: Sequence[dict]) -> Iterator[_Element]:
 
 def _outlines(scene: dict, drape: Terrain) -> Iterator[_Element]:
     """The licence boundary and every outline layer (areas, IP lines, trenches, candidate areas)
-    draped on the view's terrain, each piece with its label and class."""
+    draped on the view's terrain, each piece with its label and class. A layer the page lists
+    once per area under one name (the trenches) is one element, as it is one kind of outline."""
 
-    layers = []
+    layers: dict[str, tuple[str, list, dict[str, str]]] = {}
     if scene.get("boundary"):
-        layers.append(("Licence boundary", "The licence boundary", scene["boundary"], {}))
+        layers["Licence boundary"] = ("The licence boundary", list(scene["boundary"]), {})
     for overlay in scene.get("overlays") or []:
-        classes = {
-            str(item.get("key")): str(item.get("label") or item.get("key"))
-            for item in overlay.get("classes") or []
-        }
         name = str(overlay.get("name") or "Outlines")
-        layers.append(
-            (name, str(overlay.get("title") or name), overlay.get("rings") or [], classes)
-        )
-    for name, title, rings, classes in layers:
+        _, rings, classes = layers.setdefault(name, (str(overlay.get("title") or name), [], {}))
+        rings += overlay.get("rings") or []
+        for item in overlay.get("classes") or []:
+            classes.setdefault(str(item.get("key")), str(item.get("label") or item.get("key")))
+    for name, (title, rings, classes) in layers.items():
         vertices, segments, labels, kinds = [], [], [], []
         count = 0
         for ring in rings:

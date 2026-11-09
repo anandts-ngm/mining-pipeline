@@ -210,6 +210,11 @@ def test_each_map_is_a_styled_package_layer_and_a_drape_in_its_colours(tmp_path)
     assert drape["group"] == geology_map.GROUP and drape["image"].startswith("data:image/png")
     assert drape["extent"] == [271_000.0, 5_010_000.0, 272_500.0, 5_012_000.0]
     assert [item["label"] for item in drape["legend"]["classes"]] == ["U01", "U02"]
+    # A licence map names no area; an area's map names its area, which the 3-D view lists it by.
+    assert "area" not in drape
+    north = item.model_copy(update={"area": "North"})
+    (own,) = scene_imagery.geology_drapes((north,), tmp_path, EPSG, extent)
+    assert own["area"] == "North"
     assert scene_imagery.geology_drapes((item,), tmp_path, EPSG, (0.0, 0.0, 10.0, 10.0)) == []
     assert scene_imagery.geology_drapes((), tmp_path, EPSG, extent) == []
 

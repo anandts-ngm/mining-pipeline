@@ -205,6 +205,7 @@ def execute(
         textured += _tagged(
             licence_scene.section_layers(line, line_section(line), terrain, visible=True),
             "geophysics",
+            licence_scene.layer_area(areas, declared=line.support.get("area"), trace=line.trace),
         )
     runs["ip_lines"] = sorted({line.run_id for line in lines})
 
@@ -219,6 +220,7 @@ def execute(
         textured += _tagged(
             licence_scene.geochemistry_layers(population, elements, terrain, visible=True),
             "geochemistry",
+            licence_scene.layer_area(areas, within=_samples(population)),
         )
 
     history_notes: list[str] = []
@@ -238,7 +240,7 @@ def execute(
                 ],
                 "context",
             ),
-            *_tagged([licence_scene.trench_overlay(drawn_trenches, trench_tables)], "drilling"),
+            *_trench_layers(drawn_trenches, trench_tables, areas),
             *mineral_overlays,
         )
         if layer is not None
@@ -279,7 +281,7 @@ def execute(
         "vertical_datum": declared_vertical_datum(terrain_path),
         "method": "licence",
         "scene_notes": notes,
-        "drapes": drapes,
+        "drapes": _placed(drapes, areas),
         "textured": textured,
         "title": title,
         "focus_areas": focus_areas,
@@ -295,6 +297,7 @@ def execute(
             spec.elements,
             epsg=spec.epsg,
             historical=(historical, historical_logs),
+            areas=areas,
         )
         scene_compose.write_scene_html(output, stem, filename=BASE_SCENE, **layers)
         report = drill_logs.execute(output / BASE_SCENE, html, specification=specification)
@@ -349,7 +352,7 @@ def execute(
             "sample_layers": sum(
                 record["group"].startswith("Surface samples") for record in textured
             ),
-            "overlays": [overlay["name"] for overlay in overlays],
+            "overlays": list(dict.fromkeys(overlay["name"] for overlay in overlays)),
             "holes": holes,
             "log_channels": channels,
             "historical_holes": len(historical),
@@ -446,13 +449,61 @@ def _trenches(supports, table: Path | None, extent) -> list[dict]:
     ]
 
 
-def _tagged(records: Sequence[dict | None], category: str) -> list:
-    """The records with the part of the page's layer list each belongs in."""
+def _tagged(records: Sequence[dict | None], category: str, area: str | None = None) -> list:
+    """The records with the part of the page's layer list each belongs in: its category and,
+    where one area holds them (``licence_scene.layer_area``), that area."""
 
     for record in records:
         if record is not None:
             record["category"] = category
+            if area is not None:
+                record["area"] = area
     return list(records)
+
+
+def _placed(drapes: Sequence[dict], areas) -> list[dict]:
+    """The draped images, each with the area holding its whole extent or the area its map is
+    declared for (``licence_scene.layer_area``); the rest are licence-wide."""
+
+    from shapely.geometry import box
+
+    from mining_pipeline.products.licence_scene import layer_area
+
+    for drape in drapes:
+        area = layer_area(areas, declared=drape.pop("area", None), within=box(*drape["extent"]))
+        if area is not None:
+            drape["area"] = area
+    return list(drapes)
+
+
+def _samples(population):
+    """Where a population's samples lie, as one multipoint, or ``None`` for none located."""
+
+    from shapely.geometry import MultiPoint
+
+    points = population.values[["easting", "northing"]].to_numpy(float)
+    points = np.unique(points[np.isfinite(points).all(axis=1)], axis=0)
+    return MultiPoint(points) if len(points) else None
+
+
+def _trench_layers(trenches: Sequence[dict], tables: Sequence[Path], areas) -> list[dict | None]:
+    """The trenches as one outline layer per area holding their first points, so the page lists
+    each under its area (``licence_scene.layer_area``); the trenches no area holds share one."""
+
+    from shapely.geometry import Point
+
+    from mining_pipeline.products import licence_scene
+
+    groups: dict[str | None, list[dict]] = {}
+    for trench in trenches:
+        line = trench["geometry"]
+        start = None if line is None or line.is_empty else Point(line.coords[0][:2])
+        groups.setdefault(licence_scene.layer_area(areas, start=start), []).append(trench)
+    return [
+        layer
+        for area, group in groups.items()
+        for layer in _tagged([licence_scene.trench_overlay(group, tables)], "drilling", area)
+    ]
 
 
 def _ground(terrain, bounds) -> float:
@@ -505,11 +556,15 @@ def _log_specification(
     *,
     epsg: int,
     historical: tuple[list[dict], list[dict]] = ([], []),
+    areas: Sequence[tuple[str, Any]] = (),
 ) -> Path:
     """The database run's drill-log specification with its alteration assemblages and, where a
     model check is given, its intervals added as categorical channels, and the ``historical``
     holes with their logs; written beside the view. Core pXRF channels are kept for the view's
-    declared ``elements``, as the surface samples are."""
+    declared ``elements``, as the surface samples are. Each hole names the area holding its
+    collar (``licence_scene.layer_area``), the one the page lists it under."""
+
+    from shapely.geometry import Point
 
     from mining_pipeline.engine.workflows.drill_logs import LogSpecification
     from mining_pipeline.products import licence_scene
@@ -549,6 +604,8 @@ def _log_specification(
     holes, history = historical
     held = {item["id"] for item in specification.get("holes", [])}
     specification.setdefault("holes", []).extend(item for item in holes if item["id"] not in held)
+    for item in specification["holes"]:
+        item["area"] = licence_scene.layer_area(areas, start=Point(item["e"], item["n"]))
     for item in history:
         if item["hole_id"] not in held:
             logs.setdefault(item["hole_id"], item)

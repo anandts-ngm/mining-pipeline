@@ -219,7 +219,7 @@ def geology_drapes(items, base: Path, epsg: int, extent) -> list[dict]:
     """Each geological map ``items`` declare (``geology_map.GeologyMap``, paths beside ``base``)
     inside the view's ``extent`` (west, south, east, north) as a class image, every unit in the
     colour the packages fill it with and the ground beyond its polygons clear, with the units'
-    legend."""
+    legend and, for a map declared for one of the areas, that ``area``."""
 
     from rasterio.features import rasterize
     from rasterio.transform import from_bounds
@@ -252,6 +252,7 @@ def geology_drapes(items, base: Path, epsg: int, extent) -> list[dict]:
                 "role": "interpretation",
                 "legend": class_legend(classes, note="Units as the map delivers them."),
                 "visible_default": False,
+                **({"area": layer.area} if layer.area else {}),
             }
         )
     return drapes

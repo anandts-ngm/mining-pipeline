@@ -19,7 +19,7 @@
         document.getElementById('warn').textContent = 'WebGL is not available in this viewer.';
         return;
     }
-    let contextLost = false, applyingRestoredState = false, textureGeneration = 0;
+    let contextLost = false, applyingRestoredState = false, switchingArea = false, textureGeneration = 0;
     const restoreKey = 'mining-pipeline.scene.restore:' + window.location.href;
     let restoredState = null;
     try {
@@ -308,22 +308,27 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         requestedSurfaceIndex = index;
     } if (index >= 0)
         ensureSurfaceTexture(index); surfaceTextureStatus(); }
+    // Every layer is listed under the sub-area the view assigned it (a shell under the area heading
+    // its inversion), or under the licence-wide group ('') where no single area holds it.
+    function layerArea(record) { return record?.area || record?.scope_area || ''; }
     // Textured meshes carry their own colours in an image: a section hung below its line, or sample
-    // points indexing a colour strip. Each toggles with its group, and its image is decoded only
-    // while that group is shown.
-    const texturedGroups = {};
+    // points indexing a colour strip. Each toggles with its group within its area (its toggle), and
+    // its image is decoded only while that toggle is on. The legend reads a group across its areas.
+    const texturedGroups = {}, texturedToggles = {};
     const textured = (S.textured || []).map((td, i) => {
         const v = surfaceVertices(td);
         const f = b64u(td.faces);
         const wide = v.length / 3 > 65535;
         if (wide)
             gl.getExtension('OES_element_index_uint');
-        const m = { name: td.name, group: td.group || td.name, vb: positionBuffer(v), nb: buf(normals(v, f)), uvb: buf(b64f(td.uv)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, tex: null, image: null, status: 'idle', index: i, alpha: td.alpha == null ? 1 : td.alpha };
+        const group = td.group || td.name, area = layerArea(td);
+        const m = { name: td.name, group, area, toggle: area ? `${area} / ${group}` : group, vb: positionBuffer(v), nb: buf(normals(v, f)), uvb: buf(b64f(td.uv)), ib: buf(wide ? f : new Uint16Array(f), gl.ELEMENT_ARRAY_BUFFER), count: f.length, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, tex: null, image: null, status: 'idle', index: i, alpha: td.alpha == null ? 1 : td.alpha };
         (texturedGroups[m.group] = texturedGroups[m.group] || []).push(i);
+        (texturedToggles[m.toggle] = texturedToggles[m.toggle] || []).push(i);
         return m;
     });
     const texturedVisible = {};
-    Object.keys(texturedGroups).forEach(g => { texturedVisible[g] = texturedGroups[g].some(i => S.textured[i].visible_default !== false); });
+    Object.keys(texturedToggles).forEach(t => { texturedVisible[t] = texturedToggles[t].some(i => S.textured[i].visible_default !== false); });
     function releaseTexturedTexture(m) { m.loadToken = null; if (m.image) {
         m.image.onload = m.image.onerror = null;
         m.image.removeAttribute('src');
@@ -339,7 +344,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         function loadImage(source) {
             if (m.loadToken !== token || contextLost || generation !== textureGeneration)
                 return;
-            if (!texturedVisible[m.group]) {
+            if (!texturedVisible[m.toggle]) {
                 m.loadToken = null;
                 m.status = 'idle';
                 return;
@@ -384,7 +389,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         else
             loadImage(source);
     }
-    function syncTexturedTextures() { textured.forEach(m => { if (texturedVisible[m.group])
+    function syncTexturedTextures() { textured.forEach(m => { if (texturedVisible[m.toggle])
         ensureTexturedTexture(m);
     else if (m.tex || m.image || m.status === 'loading')
         releaseTexturedTexture(m); }); }
@@ -589,11 +594,27 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     function pointMesh(point, colour) {
         return drillMesh(SceneDrillLogs.pointGeometry(point, drillStyle.point_radius_m, drillStyle.sphere_theta_resolution, drillStyle.sphere_phi_resolution), colour);
     }
-    const histMesh = holeMesh(holes.filter(o => o.kind !== 'proposed'), drillStyle.actual_color);
-    const propMesh = holeMesh(holes.filter(o => o.kind === 'proposed'), drillStyle.planned_color);
+    // The drill holes switch (showHoles) shows every hole, and each area's holes have a switch of
+    // their own (holeAreaOn); the tubes and logs drawn are rebuilt from the holes shown.
+    const holeAreaOn = {};
+    holes.forEach(o => { holeAreaOn[layerArea(o.h)] = true; });
+    function holeAreaShown(i) { return holeAreaOn[layerArea(holes[i]?.h)] !== false; }
+    let histMesh = holeMesh(holes.filter(o => o.kind !== 'proposed'), drillStyle.actual_color), propMesh = holeMesh(holes.filter(o => o.kind === 'proposed'), drillStyle.planned_color);
     const holeBuf = (histMesh || propMesh) ? true : null;
     let showHoles = true;
-    const drillLogs = SceneDrillLogs.create(drillLogData, S, holeMesh, gl, pointMesh, drillStyle);
+    const drillLogs = SceneDrillLogs.create(drillLogData, S, holeMesh, gl, pointMesh, drillStyle, holeAreaShown);
+    function rebuildHoles() {
+        for (const mesh of [histMesh, propMesh])
+            if (mesh && !contextLost)
+                for (const buffer of [mesh.vb, mesh.nb, mesh.ib])
+                    if (buffer)
+                        gl.deleteBuffer(buffer);
+        histMesh = holeMesh(holes.filter((o, i) => o.kind !== 'proposed' && holeAreaShown(i)), drillStyle.actual_color);
+        propMesh = holeMesh(holes.filter((o, i) => o.kind === 'proposed' && holeAreaShown(i)), drillStyle.planned_color);
+        drillLogs.refresh();
+        if (inspector)
+            inspector.setIntervals(drillLogs.picks);
+    }
     // The PCA long axis is an unoriented geometric axis. Its bar runs both ways;
     // it does not supply a measured geological strike or a directed bearing.
     const strikeVerts = [];
@@ -654,7 +675,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             o[i * 4 + j] = s;
         } return o; }
     function draw() {
-        if (contextLost || applyingRestoredState || gl.isContextLost())
+        if (contextLost || applyingRestoredState || switchingArea || gl.isContextLost())
             return;
         syncSurfaceTexture();
         syncTexturedTextures();
@@ -724,7 +745,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             }
             // Sections and sample points keep the colours of their images: no shading.
             gl.uniform1i(U.unlit, 1);
-            textured.forEach(m => { if (!texturedVisible[m.group] || !m.tex)
+            textured.forEach(m => { if (!texturedVisible[m.toggle] || !m.tex)
                 return; gl.uniform1i(U.useTex, 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex); gl.uniform1i(U.tex, 0); gl.uniform1f(U.alpha, m.alpha); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb); gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.drawElements(gl.TRIANGLES, m.count, m.type, 0); });
             gl.uniform1i(U.unlit, 0);
             gl.disableVertexAttribArray(A.uv);
@@ -859,7 +880,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 put('strike', `${fmt(q.strike_azimuth_deg)}&deg;`, project(q.centroid_easting_m + Math.sin(a) * r, q.centroid_northing_m + Math.cos(a) * r, q.centroid_elevation_m));
             });
         if (showHoles)
-            holes.forEach((o, i) => { if (o.path && (o.kind !== 'historical' || labelHistorical))
+            holes.forEach((o, i) => { if (o.path && holeAreaShown(i) && (o.kind !== 'historical' || labelHistorical))
                 put(o.kind === 'proposed' ? 'hole proposed' : 'hole', o.h.label || o.h.id, at(o.h.e, o.h.n, o.z + 6), o.h.title, `hole:${i}`); });
         measurePoints.forEach((q, i) => put('measure', i ? 'B' : 'A', project(q[0] + O[0], q[1] + O[1], q[2] + O[2])));
         if (measurePoints.length === 2) {
@@ -927,21 +948,95 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         return out;
     }
     const texturedByCategory = {};
-    Object.keys(texturedGroups).forEach(g => { const c = categoryOf(S.textured[texturedGroups[g][0]], 'textured'); (texturedByCategory[c] = texturedByCategory[c] || []).push(g); });
+    Object.keys(texturedToggles).forEach(t => { const c = categoryOf(S.textured[texturedToggles[t][0]], 'textured'); (texturedByCategory[c] = texturedByCategory[c] || []).push(t); });
+    // The sub-areas the layers are listed under, in the order the view declares its places to go
+    // to, then any other area a layer names. A view whose layers name no area lists them flat.
+    const AREAS = (() => {
+        const named = new Set([...S.bodies, ...(S.textured || []), ...(S.overlays || []), ...(S.surfaces || []), ...(S.drillholes || [])].map(layerArea).filter(Boolean));
+        return [...(S.focus_areas || []).map(a => a.name).filter(name => named.delete(name)), ...named];
+    })();
     const DRAPE_GROUPS = { base: 'Base map', geophysics: 'Magnetic maps', remote_sensing: 'Remote sensing' };
-    function drapeOptions() { let out = '', current = null; S.surfaces.forEach((sd, i) => { const g = sd.group || DRAPE_GROUPS[sd.category] || ''; if (g !== current) {
-        if (current)
+    // One ground image shows at a time, so the images stay in one list, ordered and headed by area
+    // as the tree is.
+    function drapeOptions() {
+        let out = '', current = null, opened = false;
+        const rank = (i) => { const area = layerArea(S.surfaces[i]); return area ? AREAS.indexOf(area) : AREAS.length; };
+        S.surfaces.map((_, i) => i).sort((a, b) => rank(a) - rank(b) || a - b).forEach(i => {
+            const sd = S.surfaces[i], area = layerArea(sd), g = sd.group || DRAPE_GROUPS[sd.category] || '', key = area + '\n' + g;
+            if (key !== current) {
+                if (opened)
+                    out += '</optgroup>';
+                opened = !!(area || g);
+                if (opened)
+                    out += `<optgroup label="${escapeHTML([area, g].filter(Boolean).map(say).join(' · '))}">`;
+                current = key;
+            }
+            out += `<option value="${i}">${escapeHTML(say(sd.name))}</option>`;
+        });
+        if (opened)
             out += '</optgroup>';
-        if (g)
-            out += `<optgroup label="${escapeHTML(say(g))}">`;
-        current = g;
-    } out += `<option value="${i}">${escapeHTML(say(sd.name))}</option>`; }); if (current)
-        out += '</optgroup>'; return out; }
-    function overlayRows(category) { return (S.overlays || []).map((ov, oi) => [ov, oi]).filter(([ov]) => categoryOf(ov, 'overlay') === category).map(([ov, oi]) => `<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi] ? 'checked' : ''}> ${escapeHTML(say(ov.name || ov.title))}</label></div><div id="overlay-status-${oi}" class="grpnote" role="status"></div>`).join(''); }
-    function texturedRows(category) { return (texturedByCategory[category] || []).map(g => `<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(g)}" ${texturedVisible[g] ? 'checked' : ''}> ${escapeHTML(say(g))} (${texturedGroups[g].length})</label></div>`).join(''); }
+        return out;
+    }
+    // A category's rows, all of them (area null) or those of one area ('' the licence-wide ones).
+    function inArea(record, area) { return area === null || layerArea(record) === area; }
+    function overlayRows(category, area = null) { return (S.overlays || []).map((ov, oi) => [ov, oi]).filter(([ov]) => categoryOf(ov, 'overlay') === category && inArea(ov, area)).map(([ov, oi]) => `<div class="row"><label><input type="checkbox" data-ov="${oi}" ${overlayVisible[oi] ? 'checked' : ''}> ${escapeHTML(say(ov.name || ov.title))}</label></div><div id="overlay-status-${oi}" class="grpnote" role="status"></div>`).join(''); }
+    function texturedRows(category, area = null) { return (texturedByCategory[category] || []).filter(t => area === null || textured[texturedToggles[t][0]].area === area).map(t => `<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t] ? 'checked' : ''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label></div>`).join(''); }
     const groupOpen = {};
     function group(id, title, content, open) { if (!content)
         return ''; const isOpen = groupOpen[id] ?? open; return `<details class="layer-group" id="${id}"${isOpen ? ' open' : ''}><summary>${escapeHTML(say(title))}</summary>${content}</details>`; }
+    // Inside a category, one collapsible group per area that has layers there, then the licence-wide
+    // group. A group opens where the page opens (the area the toolbar's Go to shows; the licence-wide
+    // group when that is the licence) or when it is its category's only group, and its tick switches
+    // its layers (areaSwitches).
+    function areaGroups(category, rows) {
+        if (!AREAS.length)
+            return rows(null);
+        const opening = (S.focus_areas || [])[openingArea]?.name ?? '', home = AREAS.includes(opening) ? opening : '';
+        const filled = [...AREAS, ''].map((area, k) => [area, k, rows(area)]).filter(([, , content]) => content);
+        return filled.map(([area, k, content]) => {
+            const id = `${category}-area-${k}`, title = escapeHTML(say(area || 'Licence-wide')), open = groupOpen[id] ?? (filled.length === 1 || area === home);
+            return `<details class="layer-group area-group" id="${id}"${open ? ' open' : ''}><summary><input type="checkbox" data-area-switch aria-label="${title}"> ${title}</summary>${content}</details>`;
+        }).join('');
+    }
+    // The layer ticks a group switches, and the selector that finds a tick again once the tree is
+    // rebuilt.
+    const LAYER_TICKS = 'input[data-i],input[data-g],input[data-ov],input[data-tx],input[data-holes],input#bnd';
+    function tickSelector(control) { return control.id ? '#' + control.id : ['i', 'g', 'ov', 'tx', 'holes'].filter(key => control.dataset[key] != null).map(key => `input[data-${key}="${control.dataset[key]}"]`)[0]; }
+    // A group's tick is on while any of its layers is shown. Switching it off hides them and
+    // remembers which they were; switching it on shows those again, or all of them when it
+    // remembers none. Ticking a layer of the group yourself forgets what it remembered.
+    const areaMemory = {};
+    function areaSwitches() {
+        hud.querySelectorAll('details.area-group').forEach(details => {
+            const tick = details.querySelector(':scope>summary>input[data-area-switch]'), ticks = Array.from(details.querySelectorAll(LAYER_TICKS));
+            const sync = () => { tick.checked = ticks.some(t => t.checked); };
+            sync();
+            ticks.forEach(t => t.addEventListener('change', () => { if (!switchingArea)
+                delete areaMemory[details.id]; sync(); }));
+            tick.addEventListener('change', () => {
+                const shown = ticks.filter(t => t.checked);
+                let chosen = shown, on = false;
+                if (shown.length)
+                    areaMemory[details.id] = shown.map(tickSelector);
+                else {
+                    const remembered = ticks.filter(t => (areaMemory[details.id] || []).includes(tickSelector(t)));
+                    delete areaMemory[details.id];
+                    chosen = remembered.length ? remembered : ticks;
+                    on = true;
+                }
+                // Each layer is switched through its own tick, as a click would, and the view drawn once.
+                switchingArea = true;
+                for (const t of chosen) {
+                    t.checked = on;
+                    t.dispatchEvent(new Event('change'));
+                }
+                switchingArea = false;
+                sync();
+                updateLegend();
+                draw();
+            });
+        });
+    }
     // The notes and qualifications live behind the About button, word for word.
     let qualifications = '';
     for (const note of S.scene_notes || [])
@@ -981,69 +1076,76 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         hud.querySelectorAll('details.layer-group').forEach(d => { groupOpen[d.id] = d.open; });
         hud.querySelectorAll('details[data-more]').forEach(d => { groupOpen[d.dataset.more] = d.open; });
         let html = '';
-        const nh = holes.filter(o => o.kind !== 'proposed').length, np = holes.filter(o => o.kind === 'proposed').length, nhist = holes.filter(o => o.kind === 'historical').length;
+        const nhist = holes.filter(o => o.kind === 'historical').length;
         let drilling = localHole ? '<div class="grpnote"><b>LOCAL metres · no geospatial alignment</b></div>' : '';
         drilling += '<div id="drill-log-controls"></div>';
-        if (holeBuf)
-            drilling += `<div class="row"><label><input id="hol" type="checkbox" ${showHoles ? 'checked' : ''}> ${escapeHTML(say('Drill holes'))}: ${nh} ${escapeHTML(say('recorded'))}${np ? ` / ${np} ${escapeHTML(say('proposed'))}` : ''}</label></div>`;
+        const holeCount = (own) => { const recorded = own.filter(o => o.kind !== 'proposed').length, proposed = own.length - recorded; return `${escapeHTML(say('Drill holes'))}: ${recorded} ${escapeHTML(say('recorded'))}${proposed ? ` / ${proposed} ${escapeHTML(say('proposed'))}` : ''}`; };
+        if (holeBuf && !AREAS.length)
+            drilling += `<div class="row"><label><input id="hol" type="checkbox" ${showHoles ? 'checked' : ''}> ${holeCount(holes)}</label></div>`;
         if (nhist && holeBuf)
             drilling += `<div class="row"><label><input id="hlab" type="checkbox" ${labelHistorical ? 'checked' : ''}> ${escapeHTML(say('Label historical holes'))}</label></div>`;
-        drilling += overlayRows('drilling');
+        drilling += areaGroups('layers-drilling', area => {
+            const own = area === null || !holeBuf ? [] : holes.filter(o => layerArea(o.h) === area);
+            return (area !== null && own.length ? `<div class="row"><label><input type="checkbox" data-holes="${escapeHTML(area)}" ${holeAreaOn[area] ? 'checked' : ''}> ${holeCount(own)}</label></div>` : '') + overlayRows('drilling', area);
+        });
         if (drillLogData.unlocated_hole_indices.length)
             drilling += `<div class="grpnote">No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records: ${drillLogData.unlocated_hole_indices.map(i => `<button type="button" data-inspect="hole:${i}">${escapeHTML(S.drillholes[i].id)}</button>`).join(' ')}</div>`;
         html += group('layers-drilling', 'Drilling', drilling, true);
         let geo = '';
-        if (S.bodies.length) {
-            geo += `<div id="model-layer-controls"><div class="grp">${escapeHTML(say('3-D models'))}</div>`;
-            // Each inversion lists the shells it opens with; its other thresholds wait one click away.
-            const shellRow = (i) => {
-                const bd = S.bodies[i];
-                const c = bd.colour.map(v => Math.round(v * 255));
-                const tested = targetsByBody[bd.stem || ''], inside = bd.inside_doi_fraction;
-                const facts = [];
-                if (inside != null && isFinite(inside))
-                    facts.push(`${(100 * inside).toFixed(0)}% ${escapeHTML(say('within the depth of investigation'))}`);
-                else {
-                    if (bd.depth_to_top_m != null && isFinite(bd.depth_to_top_m))
-                        facts.push(`top ${bd.depth_to_top_m.toFixed(0)} m below ground`);
-                    if (bd.doi_constrained_fraction != null && isFinite(bd.doi_constrained_fraction))
-                        facts.push(`within ${bd.doi_basis === 'sensitivity' ? 'sensitivity ' : ''}DOI ${(100 * bd.doi_constrained_fraction).toFixed(0)}%`);
-                }
-                if (tested)
-                    facts.push(escapeHTML(tested.join(', ')));
-                return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(shellName(bd))}${facts.length ? ` <small>${facts.join(' · ')}</small>` : ''}</label>`;
-            };
-            Object.keys(byScope).forEach(scope => {
-                geo += `<div class="grpnote"><b>${escapeHTML(scopeTitle(scope))}</b></div>`;
+        // Each inversion lists the shells it opens with; its other thresholds wait one click away.
+        const shellRow = (i) => {
+            const bd = S.bodies[i];
+            const c = bd.colour.map(v => Math.round(v * 255));
+            const tested = targetsByBody[bd.stem || ''], inside = bd.inside_doi_fraction;
+            const facts = [];
+            if (inside != null && isFinite(inside))
+                facts.push(`${(100 * inside).toFixed(0)}% ${escapeHTML(say('within the depth of investigation'))}`);
+            else {
+                if (bd.depth_to_top_m != null && isFinite(bd.depth_to_top_m))
+                    facts.push(`top ${bd.depth_to_top_m.toFixed(0)} m below ground`);
+                if (bd.doi_constrained_fraction != null && isFinite(bd.doi_constrained_fraction))
+                    facts.push(`within ${bd.doi_basis === 'sensitivity' ? 'sensitivity ' : ''}DOI ${(100 * bd.doi_constrained_fraction).toFixed(0)}%`);
+            }
+            if (tested)
+                facts.push(escapeHTML(tested.join(', ')));
+            return `<label class="shell"><input type="checkbox" data-i="${i}" ${visible[i] ? 'checked' : ''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(shellName(bd))}${facts.length ? ` <small>${facts.join(' · ')}</small>` : ''}</label>`;
+        };
+        const models = (area) => {
+            let rows = '';
+            Object.keys(byScope).filter(scope => inArea(S.bodies[byScope[scope][0]], area)).forEach(scope => {
+                rows += `<div class="grpnote"><b>${escapeHTML(scopeTitle(scope))}</b></div>`;
                 const first = byScope[scope].filter(i => S.bodies[i].visible_default !== false), rest = byScope[scope].filter(i => S.bodies[i].visible_default === false);
-                geo += first.map(shellRow).join('');
+                rows += first.map(shellRow).join('');
                 if (rest.length) {
                     const key = 'more-' + scope, open = groupOpen[key] ?? rest.some(i => visible[i]);
-                    geo += `<details class="more" data-more="${escapeHTML(key)}"${open ? ' open' : ''}><summary>${escapeHTML(say('More thresholds'))} (${rest.length})</summary>${rest.map(shellRow).join('')}</details>`;
+                    rows += `<details class="more" data-more="${escapeHTML(key)}"${open ? ' open' : ''}><summary>${escapeHTML(say('More thresholds'))} (${rest.length})</summary>${rest.map(shellRow).join('')}</details>`;
                 }
             });
-            if (meshes.some(m => m.judged))
-                geo += `<div class="row"><label><input id="beyond" type="checkbox" ${showBeyond ? 'checked' : ''}> ${escapeHTML(say('Show shells beyond the depth of investigation (faint)'))}</label></div>`;
-            if (parts.length)
-                geo += `<div class="row"><button type="button" id="parts-table" aria-pressed="${tableOn}">${escapeHTML(say('Table of shell parts'))}</button></div>`;
-            geo += '</div>';
-        }
-        const sections = texturedRows('geophysics');
-        if (sections)
-            geo += `<div class="grp">${escapeHTML(say('Sections'))}</div>${sections}`;
+            return rows && `<div class="grp">${escapeHTML(say('3-D models'))}</div>${rows}`;
+        };
+        let switches = '';
+        if (meshes.some(m => m.judged))
+            switches += `<div class="row"><label><input id="beyond" type="checkbox" ${showBeyond ? 'checked' : ''}> ${escapeHTML(say('Show shells beyond the depth of investigation (faint)'))}</label></div>`;
+        if (parts.length)
+            switches += `<div class="row"><button type="button" id="parts-table" aria-pressed="${tableOn}">${escapeHTML(say('Table of shell parts'))}</button></div>`;
+        const sections = (area) => { const rows = texturedRows('geophysics', area); return rows && `<div class="grp">${escapeHTML(say('Sections'))}</div>${rows}`; };
+        if (AREAS.length)
+            geo += areaGroups('layers-geophysics', area => models(area) + sections(area)) + (S.bodies.length ? `<div id="model-layer-controls">${switches}</div>` : '');
+        else
+            geo += (S.bodies.length ? `<div id="model-layer-controls">${models(null)}${switches}</div>` : '') + sections(null);
         html += group('layers-geophysics', 'Geophysics', geo, true);
         if (geoMeshes.length)
-            html += group('layers-geology', 'Geology layers', geoMeshes.map((m, i) => { const c = m.colour.map(v => Math.round(v * 255)); return `<label class="row"><input type="checkbox" data-g="${i}" ${geoVisible[i] ? 'checked' : ''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(m.name)}</label>`; }).join(''), true);
-        html += group('layers-geochemistry', 'Geochemistry', texturedRows('geochemistry') + texturedRows('other'), true);
+            html += group('layers-geology', 'Geology layers', areaGroups('layers-geology', area => area ? '' : geoMeshes.map((m, i) => { const c = m.colour.map(v => Math.round(v * 255)); return `<label class="row"><input type="checkbox" data-g="${i}" ${geoVisible[i] ? 'checked' : ''}><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(m.name)}</label>`; }).join('')), true);
+        html += group('layers-geochemistry', 'Geochemistry', areaGroups('layers-geochemistry', area => texturedRows('geochemistry', area) + texturedRows('other', area)), true);
         let maps = '';
         if (S.surfaces && S.surfaces.length) {
             maps += `<div class="row"><label>${escapeHTML(say('Ground image'))} <select id="drape">${drapeOptions()}<option value="-1">${escapeHTML(say('None'))}</option></select></label></div><div id="surface-status" class="grpnote" role="status"></div>`;
             maps += `<div class="row"><label>${escapeHTML(say('Image opacity'))} <input id="alp" type="range" min="0" max="1" step="0.05" value="${surfaceAlpha}"></label></div>`;
         }
-        maps += overlayRows('remote_sensing');
+        maps += areaGroups('layers-maps', area => overlayRows('remote_sensing', area));
         html += group('layers-maps', 'Maps and remote sensing', maps, true);
-        let context = lines.length && !localHole ? `<div class="row"><label><input id="bnd" type="checkbox" ${showBoundary ? 'checked' : ''}> ${escapeHTML(say('Licence boundary'))}</label></div>` : '';
-        context += overlayRows('context');
+        const boundary = lines.length && !localHole ? `<div class="row"><label><input id="bnd" type="checkbox" ${showBoundary ? 'checked' : ''}> ${escapeHTML(say('Licence boundary'))}</label></div>` : '';
+        const context = areaGroups('layers-context', area => (area ? '' : boundary) + overlayRows('context', area));
         html += group('layers-context', 'Areas and lines', context, false);
         let display = `<div class="row"><label>${escapeHTML(say('Vertical exaggeration'))} <input id="vex" type="range" min="1" max="4" step="0.1" value="${vexag}"></label></div>`;
         display += `<div class="row"><label>${escapeHTML(say('Shell opacity'))} <input id="body-alpha" type="range" min="0.05" max="1" step="0.05" value="${bodyAlpha}"></label></div>`;
@@ -1081,6 +1183,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             releaseOverlay(oi); updateLegend(); draw(); }));
         hud.querySelectorAll('input[data-g]').forEach(cb => cb.addEventListener('change', e => { geoVisible[parseInt(e.target.dataset.g, 10)] = e.target.checked; draw(); }));
         hud.querySelectorAll('input[data-tx]').forEach(cb => cb.addEventListener('change', e => { texturedVisible[e.target.dataset.tx] = e.target.checked; updateLegend(); draw(); }));
+        hud.querySelectorAll('input[data-holes]').forEach(cb => cb.addEventListener('change', e => { holeAreaOn[e.target.dataset.holes] = e.target.checked; rebuildHoles(); updateLegend(); draw(); }));
         hud.querySelectorAll('input[data-i]').forEach(cb => cb.addEventListener('change', e => { visible[+e.target.dataset.i] = e.target.checked; updateLegend(); if (tableOn)
             renderPartsTable(); draw(); }));
         const drape = document.getElementById('drape');
@@ -1092,6 +1195,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         (S.overlays || []).forEach((_, oi) => overlayLoadStatus(oi));
         drillLogs.controls(document.getElementById('drill-log-controls'), () => { if (inspector)
             inspector.setIntervals(drillLogs.picks); draw(); });
+        areaSwitches();
     }
     function updateSurfaceLegend() {
         const panel = document.getElementById('surface-legend');
@@ -1163,10 +1267,22 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         document.getElementById('surface-name').textContent = sd ? say(sd.name) : '';
         meshes.forEach((m, i) => { if (!visible[i])
             return; const c = m.colour.map(v => Math.round(v * 255)), bd = S.bodies[i]; html += `<div class="entry"><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(shellName(bd))}${bd.scope_area ? ` <small>${escapeHTML(say(bd.scope_area))}</small>` : ''}</div>`; });
-        Object.keys(texturedGroups).forEach(g => { if (texturedVisible[g])
-            html += `<div class="entry"><b>${escapeHTML(say(g))}</b>${legendHTML(texturedGroups[g])}</div>`; });
-        (S.overlays || []).forEach((ov, oi) => { if (!overlayVisible[oi])
-            return; html += `<div class="entry"><b>${escapeHTML(say(ov.name || ov.title))}</b>${ov.classes.slice(0, 8).map(c => { const k = c.colour.map(v => Math.round(v * 255)); return `<div><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(c.label)} (${escapeHTML(c.count)})</div>`; }).join('')}</div>`; });
+        // A group the tree lists under several areas, and an outline layer listed once per area under
+        // one name, keep one legend entry each, over the members shown.
+        Object.keys(texturedGroups).forEach(g => { const shown = texturedGroups[g].filter(i => texturedVisible[textured[i].toggle]); if (shown.length)
+            html += `<div class="entry"><b>${escapeHTML(say(g))}</b>${legendHTML(shown)}</div>`; });
+        const outlines = new Map();
+        (S.overlays || []).forEach((ov, oi) => {
+            if (!overlayVisible[oi])
+                return;
+            const name = ov.name || ov.title || '', classes = outlines.get(name) || [];
+            outlines.set(name, classes);
+            ov.classes.forEach(c => { const held = classes.find(k => k.key === c.key); if (held)
+                held.count += c.count;
+            else
+                classes.push({ ...c }); });
+        });
+        outlines.forEach((classes, name) => { html += `<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0, 8).map(c => { const k = c.colour.map(v => Math.round(v * 255)); return `<div><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(c.label)} (${escapeHTML(c.count)})</div>`; }).join('')}</div>`; });
         document.getElementById('legend-layers').innerHTML = html;
         updateSurfaceLegend();
         document.getElementById('legend').hidden = !html && !sd;
@@ -1219,7 +1335,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         const surf = surfaceIndex >= 0 ? surfaces[surfaceIndex] : null;
         if (surf && surf.count && surfaceAlpha > 0)
             list.push({ vb: surf.vb, ib: surf.ib, count: surf.count, type: gl.UNSIGNED_SHORT });
-        textured.forEach(m => { if (texturedVisible[m.group])
+        textured.forEach(m => { if (texturedVisible[m.toggle])
             list.push(m); });
         if (showHoles)
             [histMesh, propMesh, ...drillLogs.meshes].forEach(m => { if (m)
@@ -1478,7 +1594,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     buildAbout();
     updateLegend();
     SceneI18n.onChange(() => { rebuildAll(); draw(); });
-    inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, overlayVisible, clip }), sidebar: panel, active: () => !measuring, onOpen: () => { inspecting = true; panelsOn = true; applyPanels(); }, onClose: () => { inspecting = false; applyPanels(); } });
+    inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, clip }), sidebar: panel, active: () => !measuring, onOpen: () => { inspecting = true; panelsOn = true; applyPanels(); }, onClose: () => { inspecting = false; applyPanels(); } });
     renderPartsTable();
     applyPanels();
     if (restoredState) {
@@ -1505,7 +1621,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     canvas.addEventListener('webglcontextrestored', () => {
         // Shaders, picking targets and mesh buffers are invalid too. A fresh document
         // rebuilds all GPU objects and event handlers from the unchanged shared payload.
-        const controls = Array.from(hud.querySelectorAll('input,select')).map(control => ({ selector: control.id ? '#' + control.id : ['i', 'g', 'ov', 'tx'].filter(key => control.dataset[key] != null).map(key => `input[data-${key}="${control.dataset[key]}"]`)[0], value: control.value, checked: control.checked })).filter(item => item.selector);
+        const controls = Array.from(hud.querySelectorAll('input,select')).map(control => ({ selector: tickSelector(control), value: control.value, checked: control.checked })).filter(item => item.selector);
         controls.sort((a, b) => +(b.selector === '#drape') - +(a.selector === '#drape'));
         try {
             sessionStorage.setItem(restoreKey, JSON.stringify({ run_id: S.run_id, project: S.project, controls, cameraActions, selected, panelsOn }));

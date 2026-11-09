@@ -34,6 +34,7 @@ __all__ = [
     "hillshade_drape",
     "historical_holes",
     "doi_solids",
+    "layer_area",
     "line_overlay",
     "magnetic_field_drapes",
     "model_check_channels",
@@ -1034,6 +1035,53 @@ def trench_overlay(trenches: Sequence[dict], tables: Sequence[Path] = ()) -> dic
         "rings": rings,
         "visible_default": True,
     }
+
+
+def layer_area(
+    areas: Sequence[tuple[str, Any]],
+    *,
+    declared: str | None = None,
+    trace=None,
+    start=None,
+    within=None,
+) -> str | None:
+    """The sub-area the page's layer tree lists a layer under, or ``None`` for its licence-wide
+    group, which holds the layers no single area does. ``areas`` are the view's named areas
+    (``(name, outline)``) in the order the view declares them, the order the tree keeps.
+
+    This is the one rule for every kind of layer, each placed by what it already records:
+
+    - a shell by the area that heads its inversion (``scope_area``, the area nearest its shells,
+      given by :func:`name_scopes`), which the page reads from the shell itself, so an inversion
+      of any kind is listed under the area it is headed by;
+    - a 2.5-D IP section by its line's ``declared`` area, which the line support records per
+      line, where that is one of the view's areas, else by the area its ``trace`` runs furthest
+      through;
+    - a drill hole by the area holding its collar, a trench by the area holding its first point
+      (``start``);
+    - a sample population by the area holding every one of its samples, a draped image by the
+      area holding its whole extent (``within``), or a geological map by the area it is
+      ``declared`` for;
+    - the outlines (areas, IP lines, candidate areas, trend axes) and the licence boundary span
+      the licence, and are licence-wide without asking.
+
+    Where two areas overlap, the one declared first takes the layer.
+    """
+
+    names: dict[str, str] = {}
+    for name, _ in areas:
+        names.setdefault(str(name).casefold(), name)
+    named = names.get(str(declared or "").strip().casefold())
+    if named is not None:
+        return named
+    if trace is not None and not trace.is_empty:
+        reach = [(outline.intersection(trace).length, name) for name, outline in areas]
+        length, name = max(reach, key=lambda item: item[0], default=(0.0, None))
+        return name if length > 0 else None
+    held = start if start is not None else within
+    if held is None or held.is_empty:
+        return None
+    return next((name for name, outline in areas if outline.covers(held)), None)
 
 
 def _number(value) -> str:

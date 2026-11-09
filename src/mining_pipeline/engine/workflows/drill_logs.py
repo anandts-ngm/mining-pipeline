@@ -52,6 +52,9 @@ class MeasuredHole(BaseModel):
     path_basis: str = ""
     azimuth_reference: Literal["grid"] = "grid"
     surveys: list[SurveyStation] = Field(min_length=1)
+    #: The sub-area of the licence a licence view lists the hole under; none where no single area
+    #: holds its collar or the view has no areas.
+    area: str | None = None
 
     @model_validator(mode="after")
     def survey_depths(self):
@@ -123,7 +126,7 @@ def _apply_spec(scene, spec):
         matches = [h for h in holes if h["id"] == item.id and h.get("kind") != "proposed"]
         if len(matches) > 1:
             raise ValueError("ambiguous existing collar identity")
-        record = item.model_dump() | {
+        record = item.model_dump(exclude_none=True) | {
             "label": item.id,
             "path_basis": item.path_basis
             or "Minimum-curvature display from supplied grid-north stations; "
