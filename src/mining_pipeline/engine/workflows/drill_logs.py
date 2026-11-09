@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pyproj import CRS
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.code_identity import asset_path
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
 from mining_pipeline.core.datasets.scene_transport import (
     read_scene_payload,
@@ -19,6 +20,15 @@ from mining_pipeline.core.drilling.interval_logs import LogChannel, PointChannel
 from mining_pipeline.core.magnetics import bodies
 from mining_pipeline.products.scene_assets import write_scene_document
 from mining_pipeline.products.scene_update import copy_scene_links
+
+#: The viewer scripts that draw and explain the logs on the page, bound into the run's code
+#: identity and listed among the report's implementation hashes.
+PROVENANCE_ASSETS = (
+    "../../products/viewer/scene_asset_loader.js",
+    "../../products/viewer/scene_drill_logs.js",
+    "../../products/viewer/scene_inspection.js",
+    "../../products/viewer/scene_page.js",
+)
 
 
 class SurveyStation(BaseModel):
@@ -220,9 +230,7 @@ def execute(
                 Path(__file__).parents[2] / "products" / "scene_assets.py",
                 Path(__file__).parents[2] / "products" / "scene_update.py",
                 Path(__file__).parents[2] / "core" / "datasets" / "scene_transport.py",
-                Path(__file__).parents[2] / "products" / "scene_asset_loader.js",
-                Path(__file__).parents[2] / "products" / "scene_drill_logs.js",
-                Path(__file__).parents[2] / "products" / "scene_inspection.js",
+                *(asset_path(Path(__file__), asset) for asset in PROVENANCE_ASSETS),
             ]
         },
         "overlap_spans": sum(s["status"] == "conflict" for t in logs["tracks"] for s in t["spans"]),

@@ -1,0 +1,29 @@
+{
+  // The offline 3-D viewer. Each .ts compiles to the .js beside it, which is committed and which
+  // products/scene_browser.py inlines, in a fixed order, into one <script> of the page. The files
+  // are classic scripts sharing one global scope, not modules, so nothing here may import or
+  // export. Run `npm run build` after editing a .ts and commit both files.
+  "compilerOptions": {
+    // Optional chaining, Object.hasOwn and Array.prototype.at: what the viewer already used.
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "types": [],
+    "rootDir": "src/mining_pipeline/products/viewer",
+    "newLine": "lf",
+    "noEmitOnError": true,
+    // TypeScript adds only types, which tsc erases: the emitted JavaScript is the source's own
+    // statements, so it behaves as the code reads.
+    "erasableSyntaxOnly": true,
+    "strict": true,
+    "noImplicitAny": true,
+    "noImplicitReturns": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "exactOptionalPropertyTypes": true,
+    "allowUnreachableCode": false,
+    "allowUnusedLabels": false
+  },
+  "include": ["src/mining_pipeline/products/viewer/*.ts"]
+}

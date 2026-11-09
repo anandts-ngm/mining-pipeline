@@ -120,6 +120,9 @@ torch = { index = "pytorch-cpu" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mining_pipeline"]
+# The viewer ships as the JavaScript compiled from its TypeScript; the .ts sources and their type
+# declarations only rebuild it, so installing or running the pipeline never needs Node.
+exclude = ["src/mining_pipeline/products/viewer/*.ts"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "config/methodology" = "mining_pipeline/methodology_data"

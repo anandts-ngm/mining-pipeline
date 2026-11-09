@@ -10,7 +10,13 @@ import pytest
 
 from mining_pipeline.core.drilling.interval_logs import build_scene_logs
 from mining_pipeline.products.scene_browser import render_scene_html
-from tests.helpers.browser import browser_result, require_browser, require_node, run_node
+from tests.helpers.browser import (
+    FIRST_DRAW,
+    browser_result,
+    require_browser,
+    require_node,
+    run_node,
+)
 
 
 def scene(points, **hole_changes):
@@ -181,7 +187,7 @@ def test_local_browser_payload_preserves_point_data_and_explicit_unlocated_geome
 
 def test_point_details_show_raw_lod_error_unknown_units_and_all_repeats(tmp_path):
     node = require_node("point-log detail contract")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_drill_logs.js"
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_drill_logs.js"
     run_node(
         node,
         tmp_path,
@@ -311,8 +317,8 @@ const out=document.createElement('pre');out.id='point-result';out.textContent=JS
 },60));
 """
     page = page.replace(
-        "window.addEventListener('resize',draw);draw();",
-        checks + "window.addEventListener('resize',draw);draw();",
+        FIRST_DRAW,
+        checks + FIRST_DRAW,
     )
     path = tmp_path / "point-view.html"
     path.write_text(page, encoding="utf8")

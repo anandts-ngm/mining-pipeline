@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 import hashlib
+import json
 import re
 import subprocess
 import zipfile
@@ -38,6 +39,7 @@ FORBIDDEN_DIRECTORIES = frozenset(
         "job_stores",
         "log",
         "logs",
+        "node_modules",
         "outputs",
         "results",
         "private",
@@ -382,6 +384,87 @@ def _docx_text_chunks(path: Path) -> Iterator[str]:
                 yield decoded.replace(">", ">\n")
     except (OSError, zipfile.BadZipFile) as exc:
         raise UnicodeError("DOCX package is unreadable or invalid") from exc
+
+
+#: The one npm package the repository depends on: the compiler for the 3-D viewer's TypeScript. It
+#: never ships; the committed JavaScript it compiles does.
+NODE_TOOLCHAIN_PACKAGE = "typescript"
+#: TypeScript 7 delivers its compiler as one native package per platform, which npm installs only
+#: on the matching machine. They are part of the compiler, not dependencies of their own.
+_TYPESCRIPT_PLATFORM_PACKAGE = re.compile(
+    r"node_modules/@typescript/typescript-[a-z0-9]+-[a-z0-9]+"
+)
+_EXACT_VERSION = re.compile(r"\d+\.\d+\.\d+")
+_DEPENDENCY_FIELDS = (
+    "dependencies",
+    "optionalDependencies",
+    "peerDependencies",
+    "bundleDependencies",
+    "bundledDependencies",
+    "overrides",
+)
+#: npm runs these on install; the pipeline installs with --ignore-scripts and declares none.
+_INSTALL_SCRIPTS = frozenset(
+    {"preinstall", "install", "postinstall", "prepare", "prepublish", "preprepare", "postprepare"}
+)
+
+
+def node_toolchain_violations(repository_root: Path) -> tuple[str, ...]:
+    """package.json pins the TypeScript compiler exactly and nothing else, and its tracked
+    lockfile resolves only that compiler, from the public registry with integrity hashes."""
+
+    manifest_path = repository_root / "package.json"
+    lock_path = repository_root / "package-lock.json"
+    if not manifest_path.is_file():
+        return ("package.json is missing",)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    violations: list[str] = []
+    if manifest.get("private") is not True:
+        violations.append("package.json must be private: it is never published")
+    for field in _DEPENDENCY_FIELDS:
+        if manifest.get(field):
+            violations.append(f"package.json declares {field}")
+    development = manifest.get("devDependencies") or {}
+    version = development.get(NODE_TOOLCHAIN_PACKAGE, "")
+    if set(development) != {NODE_TOOLCHAIN_PACKAGE}:
+        violations.append(
+            f"package.json devDependencies must be {NODE_TOOLCHAIN_PACKAGE} alone: {sorted(development)}"
+        )
+    if not _EXACT_VERSION.fullmatch(version):
+        violations.append(
+            f"{NODE_TOOLCHAIN_PACKAGE} must be pinned to an exact version: {version!r}"
+        )
+    hooks = sorted(_INSTALL_SCRIPTS & set(manifest.get("scripts") or {}))
+    if hooks:
+        violations.append(f"package.json declares install scripts: {hooks}")
+    if not lock_path.is_file():
+        return (*violations, "package-lock.json is missing")
+    if PurePosixPath("package-lock.json") not in tracked_files(repository_root):
+        violations.append("package-lock.json is not tracked")
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    if lock.get("lockfileVersion") != 3:
+        violations.append(f"package-lock.json lockfileVersion is {lock.get('lockfileVersion')}")
+    packages = lock.get("packages") or {}
+    root = packages.get("", {})
+    if root.get("devDependencies") != development or any(root.get(f) for f in _DEPENDENCY_FIELDS):
+        violations.append("package-lock.json does not match package.json")
+    if f"node_modules/{NODE_TOOLCHAIN_PACKAGE}" not in packages:
+        violations.append(f"package-lock.json does not resolve {NODE_TOOLCHAIN_PACKAGE}")
+    for key, entry in packages.items():
+        if not key:
+            continue
+        if key != f"node_modules/{NODE_TOOLCHAIN_PACKAGE}" and not (
+            _TYPESCRIPT_PLATFORM_PACKAGE.fullmatch(key) and entry.get("optional") is True
+        ):
+            violations.append(f"package-lock.json resolves another package: {key}")
+            continue
+        if entry.get("version") != version or entry.get("dev") is not True:
+            violations.append(f"package-lock.json resolves {key} at {entry.get('version')}")
+        if not str(entry.get("resolved", "")).startswith("https://registry.npmjs.org/"):
+            violations.append(f"package-lock.json resolves {key} outside the npm registry")
+        if not str(entry.get("integrity", "")).startswith("sha512-"):
+            violations.append(f"package-lock.json records no sha512 integrity for {key}")
+    return tuple(violations)
 
 
 def repository_policy_violations(repository_root: Path) -> tuple[str, ...]:

@@ -7,7 +7,13 @@ import pytest
 
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import png_data_uri
-from tests.helpers.browser import browser_result, require_browser, require_node, run_node
+from tests.helpers.browser import (
+    FIRST_DRAW,
+    browser_result,
+    require_browser,
+    require_node,
+    run_node,
+)
 from tests.helpers.scenes import _scene
 
 
@@ -23,7 +29,7 @@ def test_remote_tile_mesh_clips_to_local_terrain_without_stretching_image_uv(tmp
         },
     ]
     page = render_scene_html(scene)
-    source = page[page.index("const drapeMeshes=") : page.index("// Ground elevation for")]
+    source = page[page.index("const drapeMeshes = ") : page.index("// Ground elevation for")]
     prefix = r"""
 const assert=require('node:assert/strict');
 const TER={extent:[1000,2000,1010,2010]},DRAPE_N=160;
@@ -78,7 +84,7 @@ def test_surface_selection_bounds_resources_and_rejects_cancelled_image_callback
     node = require_node("surface selection bounds resources and rejects cancelled image callbacks")
     scene = _portfolio()
     page = render_scene_html(scene)
-    source = page[page.index("const drapeMeshes=") : page.index("// Ground elevation for")]
+    source = page[page.index("const drapeMeshes = ") : page.index("// Ground elevation for")]
     prefix = r"""
 const assert=require('node:assert/strict');
 const images=[],live=new Set(),uploads=[];let allocated=0,deleted=0,failUpload=false;
@@ -225,11 +231,11 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 },100));
 """
     page = page.replace(
-        "window.addEventListener('resize',draw);draw();",
+        FIRST_DRAW,
         checks.replace("STORAGE_UNAVAILABLE", str(storage_unavailable).lower()).replace(
             "RESTORE_OPACITY", str(restore_opacity)
         )
-        + "window.addEventListener('resize',draw);draw();",
+        + FIRST_DRAW,
     )
     path = tmp_path / "offline_portfolio.html"
     path.write_text(page, encoding="utf8")

@@ -213,6 +213,72 @@ def test_scoped_digest_is_order_and_absolute_location_independent(tmp_path: Path
     assert first_digest == second_digest
 
 
+def _write_asset_package(parent: Path, owner: str, declaration: str) -> Path:
+    root = _write_package(parent)
+    (root / "assets").mkdir()
+    (root / "assets" / "page.js").write_bytes(b"draw();\n")
+    (root / owner).write_text(declaration, encoding="utf-8")
+    module = owner.removesuffix(".py").replace("/", ".")
+    (root / "runner.py").write_text(f"import example_pkg.{module}\n", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize(
+    ("owner", "declared"),
+    [("viewer.py", "assets/page.js"), ("phases/viewer.py", "../assets/page.js")],
+)
+def test_a_declared_asset_is_bound_and_its_bytes_change_the_digest(
+    tmp_path: Path, owner: str, declared: str
+) -> None:
+    root = _write_asset_package(tmp_path, owner, f"PROVENANCE_ASSETS = ({declared!r},)\n")
+    importing, unrelated = ("example_pkg.runner",), ("example_pkg.base",)
+    owner_module = "example_pkg." + owner.removesuffix(".py").replace("/", ".")
+
+    records = static_dependency_records(importing, package_name="example_pkg", package_root=root)
+    asset = next(record for record in records if record.module == f"{owner_module}:{declared}")
+    assert asset.path == "example_pkg/assets/page.js"
+    assert asset.sha256 == hashlib.sha256(b"draw();\n").hexdigest()
+
+    before = scoped_code_digest(importing, package_name="example_pkg", package_root=root)
+    elsewhere = scoped_code_digest(unrelated, package_name="example_pkg", package_root=root)
+    (root / "assets" / "page.js").write_bytes(b"draw(); draw();\n")
+    assert scoped_code_digest(importing, package_name="example_pkg", package_root=root) != before
+    assert scoped_code_digest(unrelated, package_name="example_pkg", package_root=root) == elsewhere
+
+
+@pytest.mark.parametrize(
+    ("declaration", "message"),
+    [
+        ("PROVENANCE_ASSETS = ('assets/absent.js',)\n", "declared provenance asset is missing"),
+        ("PROVENANCE_ASSETS = ('../../outside.js',)\n", "provenance asset escapes package root"),
+        ("PROVENANCE_ASSETS = ('/assets/page.js',)\n", "must be relative to its module"),
+        (
+            "PROVENANCE_ASSETS = ('assets/page.js',)\nPROVENANCE_ASSETS = ()\n",
+            "assigned more than once",
+        ),
+        # A computed or non-tuple declaration is refused, not ignored: ignoring it would leave the
+        # files it means to bind out of the identity without a word.
+        ("NAMES = ('assets/page.js',)\nPROVENANCE_ASSETS = NAMES\n", "tuple of string literals"),
+        (
+            "PROVENANCE_ASSETS = tuple('assets/' + n for n in ('page.js',))\n",
+            "tuple of string literals",
+        ),
+        ("PROVENANCE_ASSETS = ['assets/page.js']\n", "tuple of string literals"),
+        ("PROVENANCE_ASSETS = ('assets/page.js', 1)\n", "tuple of string literals"),
+    ],
+)
+def test_an_asset_declaration_that_cannot_be_bound_is_refused(
+    tmp_path: Path, declaration: str, message: str
+) -> None:
+    (tmp_path / "outside.js").write_bytes(b"outside();\n")
+    root = _write_asset_package(tmp_path / "package", "viewer.py", declaration)
+
+    with pytest.raises(CodeIdentityError, match=message):
+        static_dependency_records(
+            ("example_pkg.runner",), package_name="example_pkg", package_root=root
+        )
+
+
 def test_pipeline_code_identity_declares_scoped_algorithm() -> None:
     identity = _code_identity()
 

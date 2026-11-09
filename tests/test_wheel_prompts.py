@@ -15,12 +15,19 @@ import pytest
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 
+#: Files that only rebuild the package: the viewer's TypeScript, compiled into the JavaScript the
+#: wheel ships.
+_BUILD_ONLY_SUFFIXES = (".ts",)
+
+
 def _expected_wheel_members() -> set[str]:
     package = REPOSITORY_ROOT / "src"
     members = {
         path.relative_to(package).as_posix()
         for path in (package / "mining_pipeline").rglob("*")
-        if path.is_file() and "__pycache__" not in path.parts
+        if path.is_file()
+        and "__pycache__" not in path.parts
+        and not path.name.endswith(_BUILD_ONLY_SUFFIXES)
     }
     methodology = REPOSITORY_ROOT / "config" / "methodology"
     members.update(
@@ -53,8 +60,17 @@ def test_installed_wheel_loads_packaged_methodology(tmp_path: Path, color: bool)
         }
     )
     with zipfile.ZipFile(wheel) as archive:
-        missing = _expected_wheel_members() - set(archive.namelist())
+        names = set(archive.namelist())
+    missing = _expected_wheel_members() - names
     assert not missing, f"the wheel omits package files: {sorted(missing)}"
+    build_only = sorted(
+        name
+        for name in names
+        if name.endswith(_BUILD_ONLY_SUFFIXES)
+        or "node_modules/" in name
+        or name.rsplit("/", 1)[-1] in {"package.json", "package-lock.json", "tsconfig.json"}
+    )
+    assert not build_only, f"the wheel ships files that only rebuild it: {build_only}"
     subprocess.run(
         [
             sys.executable,
@@ -98,7 +114,7 @@ distribution = metadata.distribution('mining-pipeline')
 assert distribution.version == {expected_version!r}
 assert 'visualization' in distribution.metadata.get_all('Provides-Extra')
 products = resources.files('mining_pipeline.products')
-assert 'const SceneInspection' in products.joinpath('scene_inspection.js').read_text(encoding='utf8')
+assert 'const SceneInspection' in products.joinpath('viewer', 'scene_inspection.js').read_text(encoding='utf8')
 from mining_pipeline.products.scene_browser import render_scene_html
 scene_html = render_scene_html({{}})
 assert 'const SceneCamera' in scene_html and 'const SceneDrillLogs' in scene_html

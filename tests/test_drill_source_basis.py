@@ -81,7 +81,7 @@ def test_log_workflow_preserves_source_trajectory_authority_and_plan(
 
 def test_browser_drill_and_log_picks_expose_source_spatial_authority(tmp_path):
     node = require_node("browser drill and log picks expose source spatial authority")
-    products = Path(__file__).parents[1] / "src/mining_pipeline/products"
+    products = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer"
     _, _, original, hole = _source(tmp_path)
     hole.update(kind="current", path_basis="Conditional display; no deviation survey")
     checks = f"""

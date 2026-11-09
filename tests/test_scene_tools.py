@@ -6,7 +6,7 @@ import base64
 import numpy as np
 
 from mining_pipeline.products.scene_browser import render_scene_html
-from tests.helpers.browser import browser_result, require_browser
+from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
 from tests.helpers.scenes import _scene
 
 
@@ -110,7 +110,7 @@ def test_the_view_tools_measure_slice_and_speak_mongolian(tmp_path):
  function finish(){if(document.getElementById('tools-result'))return;if(!result.error&&result.snapshot)result.passed=true;const output=document.createElement('pre');output.id='tools-result';output.textContent=JSON.stringify(result);document.body.append(output);}
 })();
 """
-    anchor = "window.addEventListener('resize',draw);draw();"
+    anchor = FIRST_DRAW
     assert page.count(anchor) == 1
     path = tmp_path / "tools.html"
     path.write_text(page.replace(anchor, anchor + checks), encoding="utf8")

@@ -8,7 +8,7 @@ import numpy as np
 from mining_pipeline.core.datasets.scene_transport import SceneDocument
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import png_data_uri
-from tests.helpers.browser import browser_result, require_browser
+from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
 from tests.helpers.scenes import _scene
 
 
@@ -106,7 +106,7 @@ def test_sidebar_keeps_exact_notes_behind_about_and_layers_in_compact_groups(tmp
  const output=document.createElement('pre');output.id='sidebar-result';output.textContent=JSON.stringify(result);document.body.append(output);
 })();
 """
-    anchor = "window.addEventListener('resize',draw);draw();"
+    anchor = FIRST_DRAW
     assert page.count(anchor) == 1
     path = tmp_path / "sidebar.html"
     path.write_text(page.replace(anchor, anchor + checks), encoding="utf8")

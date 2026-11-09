@@ -1,7 +1,7 @@
 """Dynamic mapped evidence keeps compact picking IDs and original source records."""
 
 from mining_pipeline.products.scene_browser import render_scene_html
-from tests.helpers.browser import browser_result, require_browser
+from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
 from tests.helpers.scenes import _scene
 
 
@@ -113,8 +113,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
 },100));
 """.replace("__CHECKS__", checks)
     page = page.replace(
-        "window.addEventListener('resize',draw);draw();",
-        script + "window.addEventListener('resize',draw);draw();",
+        FIRST_DRAW,
+        script + FIRST_DRAW,
     )
     path = tmp_path / "lazy_overlay.html"
     path.write_text(page, encoding="utf8")

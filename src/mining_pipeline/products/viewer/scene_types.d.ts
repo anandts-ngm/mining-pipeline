@@ -1,0 +1,477 @@
+/* The data products/scene_browser.py writes into the page as JSON, and the shapes the viewer's
+   scripts hand one another. Values Python may leave out are optional; values it writes as null
+   (a non-finite number becomes null) say so. The shapes are type aliases rather than interfaces
+   so a record stays assignable to Record<string, unknown> where the inspector reads its fields
+   by name. */
+
+type Vec2 = [number, number];
+type Vec3 = [number, number, number];
+/** Red, green and blue from 0 to 1. */
+type Colour = [number, number, number];
+/** West, south, east and north. */
+type Extent = [number, number, number, number];
+
+/** A payload kept in a hashed script beside the page; scene_asset_loader verifies it on load. */
+type SceneAssetFile = {path: string; sha256: string; payload_sha256: string};
+type SceneAssetReference = {
+    scene_asset: {kind: "raster_image" | "vector_rings"; parts?: SceneAssetFile[]} & Partial<SceneAssetFile>;
+};
+
+/** The fields of a record that say where it came from and how far it can be trusted. */
+type EvidenceRecord = {
+    role?: unknown;
+    qualification?: unknown;
+    dataset_manifest?: unknown;
+    scientific_metadata?: unknown;
+};
+
+/** Vertices and faces as base64 little-endian float32 and uint32 arrays. */
+type SceneMeshRecord = {
+    vertices: string;
+    faces: string;
+    encoding?: string;
+    render_origin_m?: Vec3;
+};
+
+type SceneGeologySurface = SceneMeshRecord & {name: string; colour: Colour; visible_default?: boolean};
+
+type SceneBodyPart = {
+    part: number;
+    closed?: boolean;
+    volume_m3?: number | null;
+    strike_length_m?: number | null;
+    across_strike_width_m?: number | null;
+    vertical_extent_m?: number | null;
+    depth_to_top_m?: number | null;
+    depth_to_base_m?: number | null;
+    strike_azimuth_deg?: number | null;
+    dip_deg?: number | null;
+    elongation?: number | null;
+    transverse_ratio?: number | null;
+    mean_inclination_deg?: number | null;
+    mean_declination_deg?: number | null;
+    top_easting_m: number;
+    top_northing_m: number;
+    top_elevation_m?: number | null;
+    ground_elevation_m?: number | null;
+    centroid_easting_m: number;
+    centroid_northing_m: number;
+    centroid_elevation_m?: number | null;
+    centroid_basis?: string;
+    orientation_basis?: string;
+    orientation_basis_description?: string;
+};
+
+type SceneBody = SceneMeshRecord & EvidenceRecord & {
+    name: string;
+    colour: Colour;
+    stem?: string;
+    scope?: string;
+    scope_area?: string;
+    scope_method?: string;
+    quantity?: string;
+    unit?: string;
+    level?: number | string | null;
+    level_kind?: string;
+    level_tag?: string;
+    percentile?: number | null;
+    visible_default?: boolean;
+    planning_excluded?: boolean;
+    shown_despite_exclusion?: boolean;
+    exclusion_reason?: string;
+    planning_use?: string;
+    doi_solid?: SceneMeshRecord;
+    display_shell?: SceneMeshRecord;
+    inside_doi_fraction?: number | null;
+    inside_doi_basis?: string;
+    doi_constrained_fraction?: number | null;
+    doi_basis?: string;
+    depth_to_top_m?: number | null;
+    volume_m3?: number | null;
+    parts?: SceneBodyPart[];
+    calibration_state?: string;
+    quantity_calibration?: {
+        unit?: string | null;
+        source_unit?: string | null;
+        calibration_scale?: number | null;
+        calibration_offset?: number | null;
+    } | null;
+    render_method?: string;
+    display_cell_m?: number | null;
+    boundary_closure?: string;
+    fit_status?: string;
+    doi_state?: string;
+    decision_use?: string;
+    decision_basis?: string;
+};
+
+type SceneTerrain = {
+    nx: number;
+    ny: number;
+    extent: Extent;
+    /** Elevations, row by row from the south, as base64 float32. */
+    z: string;
+    min: number;
+    max: number;
+    display_fallback?: boolean[] | null;
+    observed_valid: boolean[];
+    derived_interpolated?: boolean[] | null;
+};
+
+type SurfaceLegend = {
+    kind?: string;
+    classes?: {colour?: string; opacity?: number | null; label?: string}[];
+    colours?: string[];
+    bands?: (string | number)[];
+    minimum?: number | null;
+    maximum?: number | null;
+    units?: string;
+    unit?: string;
+    normalization?: string;
+    center?: number | null;
+    palette?: string;
+    version?: string;
+    note?: string;
+};
+
+type SceneSurface = EvidenceRecord & {
+    name: string;
+    extent: Extent;
+    image: string | SceneAssetReference;
+    group?: string;
+    category?: string;
+    visible_default?: boolean;
+    legend?: SurfaceLegend;
+};
+
+type TexturedLegend = {
+    colours?: string[];
+    minimum?: number | null;
+    maximum?: number | null;
+    units?: string;
+    normalization?: string;
+    palette?: string;
+    note?: string;
+};
+
+type SceneTextured = SceneMeshRecord & {
+    name: string;
+    group?: string;
+    category?: string;
+    /** Texture coordinates as base64 float32. */
+    uv: string;
+    image: string | SceneAssetReference;
+    interpolation?: string;
+    alpha?: number | null;
+    visible_default?: boolean;
+    legend?: TexturedLegend;
+};
+
+type OverlayRing = {
+    pts: number[][];
+    cls?: string;
+    lift?: number;
+    label?: string;
+    title?: string;
+    attributes?: Record<string, unknown>;
+    historical_hole?: SceneDrillhole;
+};
+
+type SceneOverlay = EvidenceRecord & {
+    name?: string;
+    title?: string;
+    category?: string;
+    visible_default?: boolean;
+    classes: {key: string; colour: Colour; label: string; count: number}[];
+    rings: OverlayRing[] | SceneAssetReference;
+};
+
+type DepthInterval = {from_m?: number | null; to_m?: number | null};
+
+type HistoricalRecord = {
+    samples?: (DepthInterval & Record<string, unknown>)[];
+    lithology?: (DepthInterval & {description?: string})[];
+    assay_channels?: {field: string; label: string; unit?: string; maximum?: number | null; peak?: DepthInterval | null}[];
+    register?: Record<string, unknown>;
+};
+
+type SceneDrillhole = EvidenceRecord & {
+    id: string;
+    label?: string;
+    title?: string;
+    kind?: string;
+    stage?: string;
+    e: number;
+    n: number;
+    z: number;
+    e1?: number;
+    n1?: number;
+    z1?: number;
+    depth_m?: number | null;
+    body?: string;
+    part?: number;
+    coordinate_mode?: string;
+    display_extent_m?: number | null;
+    depth_extent_basis?: string;
+    path_basis?: string;
+    position_basis?: string;
+    elevation_basis?: string;
+    survey_record?: string;
+    azimuth_reference?: string;
+    azimuth_deg?: number | null;
+    dip_deg?: number | null;
+    rig?: string;
+    core_size?: string;
+    reported_depth_m?: number | null;
+    target_intercept_from_m?: number | null;
+    target_intercept_to_m?: number | null;
+    model_intervals?: (DepthInterval & {model?: string})[];
+    historical?: HistoricalRecord | null;
+    logs?: {label: string; unit?: string; intervals?: Record<string, unknown>[]}[];
+};
+
+type SceneBlock = {scope: string; title: string; facts: string; note?: string};
+
+type SceneDocument = {
+    title?: string;
+    project?: string;
+    run_id?: string;
+    status?: string;
+    method?: string;
+    epsg?: number | null;
+    coordinate_mode?: string;
+    coordinate_basis?: string;
+    frame?: {horizontal_crs?: string; vertical_datum?: string} | null;
+    origin: Vec3;
+    bounds: {emin: number; emax: number; nmin: number; nmax: number; zmin: number; zmax: number};
+    view_span_m?: number | null;
+    surface_elevation_m: number;
+    core_depth_m?: number | null;
+    terrain?: SceneTerrain | null;
+    bodies: SceneBody[];
+    blocks?: SceneBlock[];
+    geology?: SceneGeologySurface[];
+    surfaces?: SceneSurface[];
+    textured?: SceneTextured[];
+    overlays?: SceneOverlay[];
+    boundary?: number[][][];
+    drillholes?: SceneDrillhole[];
+    drill_log_channel?: string;
+    drill_documents?: {url: string; label: string}[];
+    focus_areas?: {name: string; bounds: Extent; elevation_m: number}[];
+    scene_notes?: string[];
+    translations?: Record<string, Record<string, string>>;
+};
+
+/** One recorded interval or point reading under a drill log channel. */
+type DrillLogRecord = {
+    from_m?: number;
+    to_m?: number;
+    depth_m?: number | null;
+    value: number | string | null;
+    raw_value?: string;
+    qualifier?: string;
+    error_unit?: string;
+    lod_unit?: string;
+    photo?: string;
+    [field: string]: unknown;
+};
+
+type DrillLogChannel = {
+    key: string;
+    label: string;
+    unit: string;
+    type: "numeric" | "categorical";
+    support?: "point";
+    unit_basis?: string;
+    instrument?: string;
+    minimum?: number | null;
+    maximum?: number | null;
+    categories?: (string | number)[];
+};
+
+type DrillLogSpan = {
+    from_m: number;
+    to_m: number;
+    points: Vec3[];
+    status: string;
+    value: number | string | null;
+    records: DrillLogRecord[];
+};
+
+type DrillLogPoint = {
+    depth_m: number | null;
+    point: Vec3 | null;
+    status: string;
+    value: number | string | null;
+    records: DrillLogRecord[];
+};
+
+/** interval_logs.build_scene_logs, with each hole's display trajectory added by scene_browser. */
+type DrillLogData = {
+    version: number;
+    channels: DrillLogChannel[];
+    tracks: {hole_index: number; channel: string; spans: DrillLogSpan[]}[];
+    point_tracks?: {hole_index: number; channel: string; points: DrillLogPoint[]}[];
+    issues: Record<string, unknown>[];
+    paths: Record<string, Vec3[]>;
+    path_basis: Record<string, string>;
+    unlocated_hole_indices: number[];
+};
+
+/** drill_style.drillhole_style: display symbol sizes and colours, never physical dimensions. */
+type DrillholeStyle = {
+    radius_m: number;
+    interval_radius_m: number;
+    point_radius_m: number;
+    tube_sides: number;
+    sphere_theta_resolution: number;
+    sphere_phi_resolution: number;
+    actual_color: Colour;
+    planned_color: Colour;
+    inactive_color: Colour;
+    missing_color: Colour;
+    qualified_color: Colour;
+    conflict_color: Colour;
+    categorical_palette: Colour[];
+    categorical_palette_wide: Colour[];
+    numeric_palette: Colour[];
+    point_palette: Colour[];
+};
+
+/** Mesh positions, normals and triangle indices before they reach the GPU. */
+type MeshGeometry = {positions: number[]; normals: number[]; indices: number[]};
+
+/** Geometry on the GPU. Without an index buffer it draws as triangles when ``tri`` is set,
+    otherwise as a line strip. */
+type DrawableMesh = {
+    vb: WebGLBuffer | null;
+    count: number;
+    nb?: WebGLBuffer | null;
+    ib?: WebGLBuffer | null;
+    type?: number;
+    mode?: number;
+    tri?: boolean;
+};
+
+/** A drill hole as the page holds it: its record and its display trajectory, if it has one. */
+type SceneHole = {
+    h: SceneDrillhole;
+    z: number;
+    d: number | null | undefined;
+    e1: number | undefined;
+    n1: number | undefined;
+    z1: number | undefined;
+    kind: string;
+    path: Vec3[] | null;
+    path_basis: string | null;
+};
+
+/** A stretch of drill path to draw, with the hole it belongs to. */
+type HoleSegment = {h?: SceneDrillhole; path: Vec3[] | null};
+
+/** A drill tube or point marker; without an index buffer its vertices are listed triangle by
+    triangle. */
+type DrillMesh = {
+    vb: WebGLBuffer | null;
+    nb: WebGLBuffer | null;
+    ib: WebGLBuffer | null;
+    count: number;
+    type: number;
+    mode: number;
+    tri: true;
+    colour: Colour;
+};
+
+type HoleMeshBuilder = (list: HoleSegment[], colour: Colour, radius?: number) => DrillMesh | null;
+
+/** One measured part of a body, ranked by size for labelling. Only parts whose top and ground
+    elevations are recorded are listed. */
+type ScenePart = {
+    body: number;
+    name: string;
+    label: string;
+    colour: Colour;
+    p: SceneBodyPart & {top_elevation_m: number; ground_elevation_m: number};
+    size: number;
+    major?: boolean;
+    strikeOk?: boolean;
+    arrowOk?: boolean;
+};
+
+/** A ribbon drawn along one overlay feature. */
+type OverlayMesh = DrawableMesh & {col: Colour; ov: number; ri: number; feature: OverlayRing};
+
+/** Keep the vertical slab of width ``w`` about the line through ``c`` square to ``n``. */
+type ClipSlab = {mode: 1; n: Vec2; c: Vec2; w: number};
+/** Cut away everything above ``z``. */
+type ClipAbove = {mode: 2; z: number};
+type Clip = {mode: 0} | ClipSlab | ClipAbove;
+
+type PickView = {
+    mvp: Float32Array;
+    vexag: number;
+    revision: number;
+    clip: Clip;
+    meshes: () => (DrawableMesh | null)[];
+};
+
+type DetailRow = [label: string, value: unknown];
+type DetailSection = {
+    title: string;
+    open?: boolean;
+    rows?: DetailRow[];
+    table?: {columns: [field: string, label: string][]; records: Record<string, unknown>[]};
+};
+/** What the inspector shows for a picked feature. */
+type Details = {
+    title: string | undefined;
+    subtitle?: string;
+    rows: DetailRow[];
+    links?: {label: string; url: string}[];
+    sections?: DetailSection[];
+};
+
+/** A drill log interval or point the inspector can pick. */
+type DrillPick = {key: string; mesh: DrawableMesh | null; unlocated_label?: string; details: () => Details};
+
+/** What the page shows now, read by the inspector each time it picks. */
+type InspectionState = {
+    mvp: Float32Array | null;
+    vexag: number;
+    revision: number;
+    gpuLocal: boolean;
+    visible: Record<number, boolean>;
+    geoVisible: boolean[];
+    showHoles: boolean;
+    overlayVisible: boolean[];
+    clip: Clip;
+};
+
+type InspectionOptions = {
+    canvas: HTMLCanvasElement;
+    gl: WebGLRenderingContext;
+    scene: SceneDocument;
+    meshes: (DrawableMesh & {bounds: number[] | null})[];
+    geoMeshes: (DrawableMesh & {name: string})[];
+    holes: SceneHole[];
+    holeMesh: HoleMeshBuilder;
+    overlayBufs: OverlayMesh[];
+    parts: ScenePart[];
+    intervals?: DrillPick[];
+    state: () => InspectionState;
+    sidebar?: HTMLElement;
+    active?: () => boolean;
+    onOpen?: () => void;
+    onClose?: () => void;
+};
+
+/** An embedded image as a data URI, or vector rings. */
+type SceneAssetPayload = string | OverlayRing[];
+
+declare var SceneAssets: {
+    /** ``T`` is the payload the reference's kind declares: a data URI for ``raster_image``,
+        rings for ``vector_rings``. An inline value resolves as it is. */
+    load<T extends SceneAssetPayload = SceneAssetPayload>(value: SceneAssetPayload | SceneAssetReference): Promise<T>;
+    receive(payloadHash: unknown, jsonText: unknown): void;
+};
