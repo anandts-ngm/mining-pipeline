@@ -334,6 +334,18 @@ def model_drill_logs(
     return _Historical(collars, logs.rename(columns={"text": "description"}))
 
 
+def measured_structures(declaration, *, resolve: Callable[[Any], Path], epsg: int):
+    """The attitudes a ``geology.structures`` declaration names, in ``epsg``, for the model's
+    contacts; None without a declaration."""
+
+    if not declaration:
+        return None
+    from mining_pipeline.core.geology import structures
+
+    path = resolve(declaration)
+    return structures.read_measurements(structures.load(path), path.parent, epsg).frame
+
+
 def geology_ensemble(
     spec: dict[str, Any],
     holes: HoleEvidence,
@@ -390,6 +402,7 @@ def geology_ensemble(
     )
     if unit_contacts is not None:
         unit_contacts.to_csv(out / "Geology_Logged_Contacts.csv", index=False)
+    measured = measured_structures(spec.get("structures"), resolve=resolve, epsg=int(epsg))
     model = gm.load_geological_model(out, prefix) if reuse else None
     if model is not None and (_blind_holes_of(out) or []) != sorted(blind):
         # A saved model's cover was pinned by every hole except its own run's blind holes, so it
@@ -416,6 +429,8 @@ def geology_ensemble(
             or model.manifest.get("scenario_design", {}).get("samples_requested")
             != settings.scenario_samples
             or model.manifest.get("logged_bedrock_contacts", {}).get("points", 0) != assignable
+            or model.manifest.get("measured_orientations", {}).get("supplied", 0)
+            != (0 if measured is None else len(measured))
         ):
             model = None
     if model is None:
@@ -430,6 +445,7 @@ def geology_ensemble(
             settings=settings,
             vertical_datum=vertical_datum,
             logged_contacts=unit_contacts,
+            measured_orientations=measured,
         )
     if model is None or model.voxels is None:
         raise ValueError("the geological model could not be built from the map")

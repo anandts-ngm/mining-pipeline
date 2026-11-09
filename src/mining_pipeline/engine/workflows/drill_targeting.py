@@ -1241,6 +1241,12 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     found.extend(
         resolve(source["path"]) for source in map_sources(spec["geology"]["map"], required={"path"})
     )
+    if spec["geology"].get("structures"):
+        from mining_pipeline.core.geology import structures
+
+        declaration = resolve(spec["geology"]["structures"])
+        found.append(declaration)
+        found.extend(structures.source_paths(structures.load(declaration), declaration.parent))
     surface = spec.get("surface")
     if surface:
         from mining_pipeline.core.geochemistry.surface_indicators import surface_source_paths
