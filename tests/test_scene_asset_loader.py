@@ -6,7 +6,10 @@ from pathlib import Path
 
 from tests.helpers.browser import browser_result, require_browser, require_node, run_node
 
-_LOADER = Path(__file__).resolve().parents[1] / "src/mining_pipeline/products/scene_asset_loader.js"
+_LOADER = (
+    Path(__file__).resolve().parents[1]
+    / "src/mining_pipeline/products/viewer/scene_asset_loader.js"
+)
 
 _HARNESS = r"""
 const assert=require('node:assert/strict');

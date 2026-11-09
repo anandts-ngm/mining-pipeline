@@ -5,12 +5,18 @@ import re
 from pathlib import Path
 
 from mining_pipeline.products.scene_browser import render_scene_html
-from tests.helpers.browser import browser_result, require_browser, require_node, run_node
+from tests.helpers.browser import (
+    FIRST_DRAW,
+    browser_result,
+    require_browser,
+    require_node,
+    run_node,
+)
 
 
 def test_smooth_drill_symbols_preserve_centreline_and_have_valid_normals(tmp_path):
     node = require_node("smooth drill symbols preserve centreline and have valid normals")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_drill_logs.js"
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_drill_logs.js"
     checks = r"""
 const assert=require('node:assert/strict');
 const close=(actual,expected,tolerance=1e-8)=>assert.ok(Math.abs(actual-expected)<=tolerance,`${actual} != ${expected}`);
@@ -189,8 +195,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
 },60));
 """
     page = page.replace(
-        "window.addEventListener('resize',draw);draw();",
-        checks + "window.addEventListener('resize',draw);draw();",
+        FIRST_DRAW,
+        checks + FIRST_DRAW,
     )
     path = tmp_path / "drill-style.html"
     path.write_text(page, encoding="utf8")

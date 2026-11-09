@@ -3,7 +3,7 @@
 import json
 
 from mining_pipeline.products.scene_browser import render_scene_html
-from tests.helpers.browser import browser_result, require_browser
+from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
 
 
 def test_point_source_table_keeps_headers_and_first_record_visible_with_horizontal_scroll(tmp_path):
@@ -110,8 +110,8 @@ const output=document.createElement('pre');output.id='layout-result';output.text
 },60));
 """
     page = page.replace(
-        "window.addEventListener('resize',draw);draw();",
-        checks + "window.addEventListener('resize',draw);draw();",
+        FIRST_DRAW,
+        checks + FIRST_DRAW,
     )
     path = tmp_path / "legibility.html"
     path.write_text(page, encoding="utf8")

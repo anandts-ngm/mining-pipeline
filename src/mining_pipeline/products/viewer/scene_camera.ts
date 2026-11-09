@@ -1,13 +1,15 @@
+// scene_camera.js is generated from scene_camera.ts by `npm run build`: edit the TypeScript, never the JavaScript.
+"use strict";
 /* Camera coordinates are relative to the scene origin, in displayed metres. */
 const SceneCamera = (() => {
     const FOV = 0.7;
-    function create(span) {
+    function create(span: number) {
         if (!Number.isFinite(span) || span <= 0) throw Error('Camera span must be positive');
-        let yaw, pitch, target, distance;
+        let yaw: number, pitch: number, target: number[], distance: number;
         function reset() {
             yaw=0.6;pitch=0.9;target=[0,0,0];distance=span*1.6;
         }
-        function rotate(dx, dy) {
+        function rotate(dx: number, dy: number) {
             if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
             yaw+=dx*0.01;
             pitch=Math.max(-1.5707,Math.min(1.5707,pitch+dy*0.01));
@@ -21,7 +23,7 @@ const SceneCamera = (() => {
                 sp*s*target[0]+sp*c*target[1]-cp*target[2]-distance,1
             ];
         }
-        function pan(dx, dy) {
+        function pan(dx: number, dy: number) {
             if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
             const m=view(), x=dx*distance*0.0015, y=-dy*distance*0.0015;
             // Panning moves the world-space orbit pivot, so close-up rotation keeps
@@ -31,7 +33,7 @@ const SceneCamera = (() => {
         // ``anchor`` is the point under the cursor. Scaling the camera and its pivot about it
         // keeps that point on the same pixel, so the wheel closes in on what it points at and
         // the pivot follows, instead of every zoom converging on wherever the pivot happens to be.
-        function zoom(delta, mode=0, height=1, anchor=null) {
+        function zoom(delta: number, mode=0, height=1, anchor: number[] | null = null) {
             const pixels = delta*(mode===1?16:mode===2?height:1);
             if (!Number.isFinite(pixels)) return;
             const next = Math.max(span*1e-5,Math.min(span*1e4,distance*Math.exp(Math.max(-20,Math.min(20,pixels*0.001)))));
@@ -43,19 +45,19 @@ const SceneCamera = (() => {
         }
         // The point on the plane through the pivot, square to the view, under normalised device
         // coordinates (-1..1, y up) of a viewport ``aspect`` wide per unit of height.
-        function pointAt(ndcX, ndcY, aspect) {
+        function pointAt(ndcX: number, ndcY: number, aspect: number) {
             if (![ndcX, ndcY, aspect].every(Number.isFinite) || aspect <= 0) return null;
             const m=view(), half=Math.tan(FOV/2)*distance, x=ndcX*aspect*half, y=ndcY*half;
             return target.map((value,i)=>value+m[i*4]*x+m[i*4+1]*y);
         }
         // A preset turns the camera about the point it looks at: yaw 0 looks north, pi/2 east;
         // pitch 0 looks straight down, pi/2 level.
-        function orient(nextYaw, nextPitch) {
+        function orient(nextYaw: number, nextPitch: number) {
             if (!Number.isFinite(nextYaw) || !Number.isFinite(nextPitch)) return;
             yaw=nextYaw;pitch=Math.max(-1.5707,Math.min(1.5707,nextPitch));
         }
         // Look at a point (scene-relative, displayed metres) from far enough to see ``extent``.
-        function frame(point, extent) {
+        function frame(point: number[], extent: number) {
             if (!point.every(Number.isFinite) || !Number.isFinite(extent) || extent <= 0) return;
             target=point.slice();distance=extent*1.6;
         }
@@ -63,11 +65,14 @@ const SceneCamera = (() => {
         return {view, rotate, pan, zoom, pointAt, reset, orient, frame, get distance() { return distance; },
             get yaw() { return yaw; }, get pitch() { return pitch; }, get target() { return target.slice(); }, fov: FOV};
     }
+    type SceneCameraView = ReturnType<typeof create>;
     // ``anchorAt(clientX, clientY)`` gives the drawn point under a pixel in displayed metres, or
     // null over empty space, where the wheel zooms about the pivot plane under the cursor.
-    function install(camera, canvas, labels, draw, anchorAt=null) {
-        let drag = null, wheel = null;
-        function anchorUnder(x, y) {
+    function install(camera: SceneCameraView, canvas: HTMLCanvasElement, labels: HTMLElement, draw: () => void, anchorAt: ((x: number, y: number) => number[] | null) | null = null) {
+        type Drag = {id: number; x: number; y: number; startX: number; startY: number; button: number; moved: boolean};
+        type Wheel = {x: number; y: number; anchor: number[] | null; time: number};
+        let drag: Drag | null = null, wheel: Wheel | null = null;
+        function anchorUnder(x: number, y: number) {
             const drawn = anchorAt ? anchorAt(x, y) : null;
             if (Array.isArray(drawn) && drawn.every(Number.isFinite)) return drawn;
             const rect = typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : null;
@@ -76,20 +81,20 @@ const SceneCamera = (() => {
         }
         // One turn of the wheel is many events. Zooming about a point keeps it under the
         // cursor, so the point found by the gesture's first event serves the rest of it.
-        function zoomAt(event) {
+        function zoomAt(event: WheelEvent) {
             const fresh = !wheel || event.timeStamp-wheel.time > 300
                 || Math.hypot(event.clientX-wheel.x, event.clientY-wheel.y) > 4;
-            if (fresh) wheel = {x:event.clientX, y:event.clientY, anchor:anchorUnder(event.clientX, event.clientY)};
-            wheel.time = event.timeStamp;
-            camera.zoom(event.deltaY,event.deltaMode,canvas.clientHeight,wheel.anchor);
+            if (fresh) wheel = {x:event.clientX, y:event.clientY, anchor:anchorUnder(event.clientX, event.clientY)} as Wheel;
+            wheel!.time = event.timeStamp;
+            camera.zoom(event.deltaY,event.deltaMode,canvas.clientHeight,wheel!.anchor);
         }
-        function stop(event) {
+        function stop(event?: PointerEvent) {
             if (event?.pointerId !== undefined && drag && event.pointerId !== drag.id) return;
             const id = drag?.id;
             drag = null;
             if (id !== undefined && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
         }
-        function start(event) {
+        function start(event: PointerEvent) {
             if (event.button > 2 || drag) return;
             drag = {id:event.pointerId,x:event.clientX,y:event.clientY,startX:event.clientX,startY:event.clientY,button:event.button,moved:false};
             if (event.isTrusted && event.target === canvas) canvas.setPointerCapture(event.pointerId);

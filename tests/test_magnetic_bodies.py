@@ -801,10 +801,10 @@ def test_the_scene_drapes_its_ground_on_the_terrain_so_depth_below_surface_is_wh
     assert elevation.min() == pytest.approx(1_000.0) and elevation.max() == pytest.approx(1_100.0)
     assert terrain["extent"] == [float(value) for value in extent]
     # The drape is a mesh sampled on that terrain, not one flat quad.
-    assert "function terrainZ" in html and "const DRAPE_N=TER?160:1" in html
+    assert "function terrainZ" in html and "const DRAPE_N = TER ? 160 : 1" in html
     assert "Terrain:" in html and "m elevation" in html
     # Outlines are ribbons: a one-pixel line over a drape, or under a body, cannot be seen.
-    assert "const RIBBON_M=" in html and "tri:true" in html
+    assert "const RIBBON_M = " in html and "tri: true" in html
     assert "ZN-L5 (inverted 2.5-D + 3-D)" in html
     # Each outline set has its own toggle: the IP lines and the walked ground answer different
     # questions, and a reader wants one of them at a time.

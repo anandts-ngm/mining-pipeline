@@ -3,6 +3,10 @@
 # autocrlf from rewriting checkouts to CRLF on Windows.
 * text=auto eol=lf
 
+# The viewer's JavaScript is generated from the TypeScript beside it by `npm run build`, so review
+# the .ts. tsc writes LF, and the up-to-date check compares the files byte for byte.
+src/mining_pipeline/products/viewer/*.js linguist-generated=true eol=lf
+
 # Binary assets: never touch their bytes / line endings.
 *.pdf  binary
 *.png  binary

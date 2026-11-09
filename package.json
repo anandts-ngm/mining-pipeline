@@ -1,0 +1,13 @@
+{
+  "name": "mining-pipeline-viewer",
+  "private": true,
+  "description": "Type checks the offline 3-D viewer's TypeScript and compiles it into the JavaScript the Python package inlines into each page.",
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

@@ -220,9 +220,10 @@ def execute(
                 Path(__file__).parents[2] / "products" / "scene_assets.py",
                 Path(__file__).parents[2] / "products" / "scene_update.py",
                 Path(__file__).parents[2] / "core" / "datasets" / "scene_transport.py",
-                Path(__file__).parents[2] / "products" / "scene_asset_loader.js",
-                Path(__file__).parents[2] / "products" / "scene_drill_logs.js",
-                Path(__file__).parents[2] / "products" / "scene_inspection.js",
+                Path(__file__).parents[2] / "products" / "viewer" / "scene_asset_loader.js",
+                Path(__file__).parents[2] / "products" / "viewer" / "scene_drill_logs.js",
+                Path(__file__).parents[2] / "products" / "viewer" / "scene_inspection.js",
+                Path(__file__).parents[2] / "products" / "viewer" / "scene_page.js",
             ]
         },
         "overlap_spans": sum(s["status"] == "conflict" for t in logs["tracks"] for s in t["spans"]),

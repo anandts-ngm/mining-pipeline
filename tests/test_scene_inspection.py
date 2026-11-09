@@ -13,8 +13,14 @@ import pytest
 
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import png_data_uri
+from tests.helpers.browser import (
+    FIRST_DRAW,
+    browser_result,
+    require_browser,
+    require_node,
+    run_node,
+)
 from tests.helpers.browser import browser_executable as _browser_executable
-from tests.helpers.browser import browser_result, require_browser, require_node, run_node
 from tests.helpers.scenes import _scene
 
 
@@ -52,7 +58,7 @@ def test_missing_configured_browser_does_not_fall_back(tmp_path, monkeypatch):
 
 def test_camera_restores_horizon_stable_orbit_and_legacy_limits(tmp_path):
     node = require_node("camera restores horizon stable orbit and legacy limits")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_camera.js"
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_camera.js"
     checks = r"""
 const assert=require('node:assert/strict');
 const camera=SceneCamera.create(100), initial=camera.view();
@@ -98,7 +104,7 @@ camera.reset();close(camera.view(),initial);
 
 def test_zoom_closes_in_on_the_point_under_the_cursor_and_brings_the_pivot_with_it(tmp_path):
     node = require_node("zoom closes in on the point under the cursor")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_camera.js"
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_camera.js"
     checks = r"""
 const assert=require('node:assert/strict');
 const close=(a,b,tolerance=1e-6)=>a.forEach((value,i)=>assert.ok(Math.abs(value-b[i])<tolerance,`${value} != ${b[i]}`));
@@ -127,7 +133,7 @@ const pivot=camera.target;camera.zoom(-300);assert.deepEqual(camera.target,pivot
 
 def test_a_wheel_gesture_finds_the_point_under_the_cursor_once(tmp_path):
     node = require_node("a wheel gesture finds the point under the cursor once")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_camera.js"
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_camera.js"
     checks = r"""
 const assert=require('node:assert/strict');
 global.window=new EventTarget();
@@ -156,7 +162,7 @@ assert.ok(camera.view().every(Number.isFinite));
 
 def test_camera_primary_drag_rotates_and_secondary_drag_pans(tmp_path):
     node = require_node("camera primary drag rotates and secondary drag pans")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_camera.js"
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_camera.js"
     checks = r"""
 const assert=require('node:assert/strict');
 global.window=new EventTarget();
@@ -203,7 +209,7 @@ assert.equal(draws,beforeClick);
 
 def test_inspection_distinguishes_recorded_values_from_display_assumptions(tmp_path):
     node = require_node("inspection distinguishes recorded values from display assumptions")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_inspection.js"
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_inspection.js"
     checks = r"""
 const assert=require('node:assert/strict');
 const old=SceneInspection.drillDetails({id:'C24',kind:'historical',e:686271.55,n:5453218.58,z:880,depth_m:294.7,z1:585.3},32649);
@@ -254,7 +260,7 @@ assert.equal(SceneInspection.value(null),'Unknown');
 
 def test_feature_details_preserve_nondetects_and_detected_zero(tmp_path):
     node = require_node("feature details preserve nondetects and detected zero")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_inspection.js"
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_inspection.js"
     checks = r"""
 const assert=require('node:assert/strict');
 const details=SceneInspection.featureDetails({name:'pXRF'}, {attributes:{
@@ -282,7 +288,7 @@ assert.ok(!JSON.stringify(details).includes('354'));
 
 def test_inspector_keeps_original_record_locator_hash_and_qualification(tmp_path):
     node = require_node("inspector keeps original record locator hash and qualification")
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_inspection.js"
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_inspection.js"
     checks = r"""
 const assert=require('node:assert/strict');
 const result=SceneInspection.featureDetails({name:'Geochemistry',role:'observation',scientific_metadata:{decision_use:'diagnostic_only',unit:'ppm'}},{attributes:{cu_ppm:0,source_locator:'sheet:17',source_sha256:'a'.repeat(64),qa_note:'screening only'}},32649);
@@ -337,8 +343,8 @@ def test_transparent_shells_are_order_independent_and_preserve_opaque_depth(
     page = render_scene_html(scene)
     if opaque_fallback:
         page = page.replace(
-            "const transparency=SceneTransparency.create(gl)",
-            "gl.getExtension=(name)=>name==='OES_texture_half_float'?null:WebGLRenderingContext.prototype.getExtension.call(gl,name);const transparency=SceneTransparency.create(gl)",
+            "const transparency = SceneTransparency.create(gl)",
+            "gl.getExtension=(name)=>name==='OES_texture_half_float'?null:WebGLRenderingContext.prototype.getExtension.call(gl,name);const transparency = SceneTransparency.create(gl)",
         )
     checks = r"""
 window.addEventListener('load',()=>setTimeout(()=>{
@@ -365,9 +371,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
 },100));
 """
     page = page.replace(
-        "window.addEventListener('resize',draw);draw();",
-        checks.replace("EXPECTED_SUPPORTED", str(not opaque_fallback).lower())
-        + "window.addEventListener('resize',draw);draw();",
+        FIRST_DRAW,
+        checks.replace("EXPECTED_SUPPORTED", str(not opaque_fallback).lower()) + FIRST_DRAW,
     )
     path = tmp_path / "compositing.html"
     path.write_text(page, encoding="utf8")
@@ -564,8 +569,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
 },100));
 """
     page = page.replace(
-        "window.addEventListener('resize',draw);draw();",
-        checks + "window.addEventListener('resize',draw);draw();",
+        FIRST_DRAW,
+        checks + FIRST_DRAW,
     )
     path = tmp_path / "inspection.html"
     path.write_text(page, encoding="utf8")
@@ -617,8 +622,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
 },100));
 """
     page = page.replace(
-        "window.addEventListener('resize',draw);draw();",
-        checks + "window.addEventListener('resize',draw);draw();",
+        FIRST_DRAW,
+        checks + FIRST_DRAW,
     )
     path = tmp_path / "precision.html"
     path.write_text(page, encoding="utf8")
@@ -656,7 +661,7 @@ def test_browser_drape_triangles_do_not_span_unsupported_terrain(tmp_path, drape
     }
     scene["surfaces"] = [{"name": "terrain test", "extent": drape_extent, "image": "test"}]
     page = render_scene_html(scene)
-    start, end = page.index("const TER="), page.index("let surfaceIndex=")
+    start, end = page.index("const TER = "), page.index("let surfaceIndex = ")
     checks = r"""
 const assert=require('node:assert/strict');
 const mesh=surfaces[0];assert.ok(mesh.ib.length>0,'All terrain geometry was removed');
@@ -682,7 +687,7 @@ def test_browser_pending_calibration_reports_raw_threshold_and_intended_physical
     node = require_node(
         "browser pending calibration reports raw threshold and intended physical unit"
     )
-    source = Path(__file__).parents[1] / "src/mining_pipeline/products/scene_inspection.js"
+    source = Path(__file__).parents[1] / "src/mining_pipeline/products/viewer/scene_inspection.js"
     checks = r"""
 const assert=require('node:assert/strict');
 for(const sourceUnit of ['raw_code',null]){

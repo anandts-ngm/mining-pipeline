@@ -12,7 +12,7 @@ from mining_pipeline.core.datasets.scene_transport import (
 )
 from mining_pipeline.products.scene_assets import write_scene_document
 from mining_pipeline.products.scene_compose import png_data_uri
-from tests.helpers.browser import browser_result, require_browser
+from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
 from tests.helpers.scenes import _scene
 
 _INSTRUMENTATION = r"""
@@ -205,7 +205,7 @@ def test_packaged_file_scene_preserves_assets_picks_and_bounded_gpu_lifetimes(tm
     marker = '<script id="scene"'
     assert page.count(marker) == 1
     page = page.replace(marker, _INSTRUMENTATION + marker, 1)
-    marker = "window.addEventListener('resize',draw);draw();"
+    marker = FIRST_DRAW
     assert page.count(marker) == 1
     checks = (
         _CHECKS.replace("EXPECTED_RING", json.dumps(ring, ensure_ascii=True))

@@ -197,6 +197,9 @@ venv/
 env/
 .python-version
 
+# ---- Node: the viewer's TypeScript compiler, installed by `npm ci --ignore-scripts` ----
+node_modules/
+
 # ---- Tooling caches ----
 .pytest_cache/
 .mypy_cache/

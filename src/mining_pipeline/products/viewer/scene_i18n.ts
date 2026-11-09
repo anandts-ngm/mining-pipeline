@@ -1,7 +1,9 @@
+// scene_i18n.js is generated from scene_i18n.ts by `npm run build`: edit the TypeScript, never the JavaScript.
+"use strict";
 /* The page's words in English or Mongolian. Data names (hole ids, run ids, band names) stay as
    recorded; the page's own words and the project's names (from the scene's translations) change. */
 const SceneI18n = (() => {
-    const MN = {
+    const MN: Record<string, string> = {
         // Toolbar and panels
         'Go to': 'Очих', 'Plan': 'План', 'N': 'Х', 'S': 'Ө', 'E': 'З', 'W': 'Б', '3-D': '3D',
         'Plan view, north up': 'Дээрээс харах, хойд зүг дээш', 'Look north': 'Хойд зүг рүү харах',
@@ -56,15 +58,17 @@ const SceneI18n = (() => {
         'Top m below ground': 'Орой, газраас доош м', 'Base m below ground': 'Ёроол, газраас доош м',
         'Body / part': 'Биет / хэсэг', 'Test hole': 'Шалгах цооног',
     };
-    const PREFIXES = [['Surface samples: ', 'Гадаргын дээж: '], ['Satellite (', 'Хиймэл дагуул ('], ['Mineral systems (', 'Ашигт малтмалын систем (']];
-    const SUFFIXES = [[': merged residual field', ': нэгтгэсэн үлдэгдэл соронзон орон'], [': residual field, walking survey', ': үлдэгдэл соронзон орон, явган зураглал']];
+    const PREFIXES: [string, string][] = [['Surface samples: ', 'Гадаргын дээж: '], ['Satellite (', 'Хиймэл дагуул ('], ['Mineral systems (', 'Ашигт малтмалын систем (']];
+    const SUFFIXES: [string, string][] = [[': merged residual field', ': нэгтгэсэн үлдэгдэл соронзон орон'], [': residual field, walking survey', ': үлдэгдэл соронзон орон, явган зураглал']];
     const KEY = 'mining-pipeline.scene.language';
-    let language = 'en', project = {}, listeners = [];
-    function configure(scene) {
+    let language: string = 'en', project: Record<string, Record<string, string> | undefined> = {}, listeners: ((code: string) => void)[] = [];
+    function configure(scene: {translations?: Record<string, Record<string, string>>} | null | undefined) {
         project = (scene && scene.translations) || {};
         try { const saved = localStorage.getItem(KEY); if (saved === 'mn' || saved === 'en') language = saved; } catch {}
     }
-    function t(text) {
+    function t(text: string): string;
+    function t(text: string | null | undefined): string | null | undefined;
+    function t(text: string | null | undefined) {
         if (language === 'en' || text == null) return text;
         const value = String(text), own = (project[language] || {})[value];
         if (own) return own;
@@ -75,11 +79,11 @@ const SceneI18n = (() => {
         }
         return value;
     }
-    function set(code) {
+    function set(code: string | undefined) {
         if (code !== 'en' && code !== 'mn') return;
         language = code;
         try { localStorage.setItem(KEY, code); } catch {}
         for (const listener of listeners) listener(code);
     }
-    return {configure, t, set, onChange: listener => listeners.push(listener), get language() { return language; }};
+    return {configure, t, set, onChange: (listener: (code: string) => void) => listeners.push(listener), get language() { return language; }};
 })();

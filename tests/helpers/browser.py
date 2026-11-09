@@ -19,9 +19,10 @@ import pytest
 
 SRC_PRODUCTS = Path(__file__).resolve().parents[2] / "src" / "mining_pipeline" / "products"
 
-#: The statement every rendered scene page ends its start-up with. Checks are spliced in front of
-#: it so they register before the first frame is drawn.
-FIRST_DRAW = "window.addEventListener('resize',draw);draw();"
+#: The statements every rendered scene page ends its start-up with, as tsc prints them in the
+#: compiled viewer/scene_page.js. Checks are spliced in front of them so they register before the
+#: first frame is drawn.
+FIRST_DRAW = "window.addEventListener('resize', draw);\n    draw();"
 
 
 def _unavailable(runtime: str, purpose: str) -> None:

@@ -1,3 +1,5 @@
+// scene_tools.js is generated from scene_tools.ts by `npm run build`: edit the TypeScript, never the JavaScript.
+"use strict";
 /* The slice plane, the measuring pick and the map furniture's arithmetic. Positions here are
    scene-relative (world minus the scene origin), in true metres; the GPU draws elevations
    multiplied by the vertical exaggeration. */
@@ -7,28 +9,29 @@ const SceneTools = (() => {
     // an elevation.
     const CLIP_GLSL = `uniform int clipMode;uniform vec2 clipC;uniform vec2 clipN;uniform float clipW;uniform float clipZ;
 bool clipped(vec3 q){if(clipMode==1)return abs(dot(q.xy-clipC,clipN))>clipW*0.5;if(clipMode==2)return q.z>clipZ;return false;}`;
-    function clipLocations(gl, program) {
+    function clipLocations(gl: WebGLRenderingContext, program: WebGLProgram) {
         return {mode: gl.getUniformLocation(program, 'clipMode'), c: gl.getUniformLocation(program, 'clipC'), n: gl.getUniformLocation(program, 'clipN'), w: gl.getUniformLocation(program, 'clipW'), z: gl.getUniformLocation(program, 'clipZ')};
     }
-    function applyClip(gl, at, clip) {
-        const c = clip || {mode: 0};
+    type ClipLocations = ReturnType<typeof clipLocations>;
+    function applyClip(gl: WebGLRenderingContext, at: ClipLocations, clip: Clip | null | undefined) {
+        const c: {mode: number; c?: Vec2; n?: Vec2; w?: number; z?: number} = clip || {mode: 0};
         gl.uniform1i(at.mode, c.mode || 0);
         gl.uniform2f(at.c, c.c?.[0] || 0, c.c?.[1] || 0);
         gl.uniform2f(at.n, c.n?.[0] || 1, c.n?.[1] || 0);
         gl.uniform1f(at.w, c.w || 1);
         gl.uniform1f(at.z, c.z || 0);
     }
-    function kept(clip, x, y, z) {
+    function kept(clip: Clip | null | undefined, x: number, y: number, z: number) {
         if (!clip || !clip.mode) return true;
         if (clip.mode === 1) return Math.abs((x - clip.c[0]) * clip.n[0] + (y - clip.c[1]) * clip.n[1]) <= clip.w / 2;
         return z <= clip.z;
     }
     // A section striking ``azimuth`` (degrees from grid north) through ``centre``: its normal.
-    function slab(azimuth, centre, offset, width) {
-        const a = azimuth * Math.PI / 180, n = [Math.cos(a), -Math.sin(a)];
+    function slab(azimuth: number, centre: number[], offset: number, width: number): ClipSlab {
+        const a = azimuth * Math.PI / 180, n: Vec2 = [Math.cos(a), -Math.sin(a)];
         return {mode: 1, n, c: [centre[0] + n[0] * offset, centre[1] + n[1] * offset], w: width};
     }
-    function invert(m) {
+    function invert(m: ArrayLike<number>) {
         const inv = new Float64Array(16);
         inv[0]=m[5]*m[10]*m[15]-m[5]*m[11]*m[14]-m[9]*m[6]*m[15]+m[9]*m[7]*m[14]+m[13]*m[6]*m[11]-m[13]*m[7]*m[10];
         inv[4]=-m[4]*m[10]*m[15]+m[4]*m[11]*m[14]+m[8]*m[6]*m[15]-m[8]*m[7]*m[14]-m[12]*m[6]*m[11]+m[12]*m[7]*m[10];
@@ -60,15 +63,15 @@ precision mediump float;
 #endif
 varying vec3 wp;${CLIP_GLSL}
 void main(){if(clipped(wp))discard;vec4 e=fract(gl_FragCoord.z*vec4(1.,255.,65025.,16581375.));e-=e.yzww*vec4(1./255.,1./255.,1./255.,0.);gl_FragColor=e;}`;
-    function depthPicker(gl) {
-        function shader(type, source) { const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); return s; }
-        const program = gl.createProgram();
+    function depthPicker(gl: WebGLRenderingContext) {
+        function shader(type: number, source: string) { const s = gl.createShader(type)!; gl.shaderSource(s, source); gl.compileShader(s); return s; }
+        const program = gl.createProgram()!;
         gl.attachShader(program, shader(gl.VERTEX_SHADER, DEPTH_VS)); gl.attachShader(program, shader(gl.FRAGMENT_SHADER, DEPTH_FS)); gl.linkProgram(program);
         const at = {p: gl.getAttribLocation(program, 'p'), mvp: gl.getUniformLocation(program, 'mvp'), vex: gl.getUniformLocation(program, 'vex'), clip: clipLocations(gl, program)};
         const framebuffer = gl.createFramebuffer(), texture = gl.createTexture(), depth = gl.createRenderbuffer();
         let size = '', revision = -1;
         // ``meshes()`` lists what is drawn now ({vb, ib, count, type} or {vb, count, tri}).
-        function render(view) {
+        function render(view: PickView) {
             const {width, height} = gl.canvas, requested = `${width}:${height}`;
             gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
             if (size !== requested) {
@@ -97,8 +100,8 @@ void main(){if(clipped(wp))discard;vec4 e=fract(gl_FragCoord.z*vec4(1.,255.,6502
             return true;
         }
         // The scene-relative point drawn under a client pixel, or null where nothing is drawn.
-        function pick(view, clientX, clientY) {
-            const rect = gl.canvas.getBoundingClientRect();
+        function pick(view: PickView, clientX: number, clientY: number): Vec3 | null {
+            const rect = (gl.canvas as HTMLCanvasElement).getBoundingClientRect();
             if (clientX < rect.left || clientY < rect.top || clientX >= rect.right || clientY >= rect.bottom) return null;
             const previous = gl.getParameter(gl.CURRENT_PROGRAM);
             try {
@@ -117,19 +120,19 @@ void main(){if(clipped(wp))discard;vec4 e=fract(gl_FragCoord.z*vec4(1.,255.,6502
         return {pick, changed: () => { revision = -1; }};
     }
     // From A to B: slope and horizontal distance, rise, grid azimuth and plunge (down positive).
-    function measure(a, b) {
+    function measure(a: ArrayLike<number>, b: ArrayLike<number>) {
         const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], horizontal = Math.hypot(dx, dy);
         return {slope: Math.hypot(horizontal, dz), horizontal, vertical: dz,
             azimuth: horizontal ? (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360 : null,
             plunge: Math.atan2(-dz, horizontal) * 180 / Math.PI};
     }
     // A round length (1, 2 or 5 times a power of ten) near ``metres``.
-    function niceLength(metres) {
+    function niceLength(metres: number) {
         if (!(metres > 0)) return 0;
         const power = Math.pow(10, Math.floor(Math.log10(metres))), n = metres / power;
         return (n >= 5 ? 5 : n >= 2 ? 2 : 1) * power;
     }
-    function crsName(scene) {
+    function crsName(scene: {frame?: {horizontal_crs?: string} | null; epsg?: number | null}) {
         const match = /^(?:PROJCRS|PROJCS)\["([^"]+)"/.exec(scene.frame?.horizontal_crs || '');
         return match ? `${match[1]} (EPSG:${scene.epsg})` : `EPSG:${scene.epsg}`;
     }
