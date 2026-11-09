@@ -102,10 +102,17 @@ class ArchivePlan:
 
     @property
     def targets(self) -> tuple[Path, ...]:
-        """The archive's top-level entries, beside the archive."""
+        """The archive's top-level entries, beside the archive.
 
-        tops = sorted({member.parts[0] for member in self.members if member.parts})
-        return tuple(self.archive.parent / top for top in tops)
+        Names that differ only in case are one folder on Windows, so they are one target, spelt as
+        the archive first names it, which is the spelling extraction creates.
+        """
+
+        tops: dict[str, str] = {}
+        for member in self.members:
+            if member.parts:
+                tops.setdefault(member.parts[0].casefold(), member.parts[0])
+        return tuple(self.archive.parent / tops[key] for key in sorted(tops))
 
     def holds(self, path: Path) -> bool:
         """Whether ``path`` is one of the archive's files, extracted beside it with its size.

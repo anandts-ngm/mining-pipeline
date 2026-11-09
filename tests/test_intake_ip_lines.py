@@ -995,3 +995,13 @@ def test_the_command_reports_archives_it_could_not_extract_instead_of_stopping(t
         "TD-X1 part 1.zip",
         "TD-X1 part 2.zip",
     ]
+
+
+def test_top_level_names_differing_only_in_case_are_one_target(tmp_path):
+    plan = archives.ArchivePlan(
+        tmp_path / "delivery.zip",
+        (archives.Member("Data/a.csv", 1), archives.Member("data/b.csv", 1)),
+        archives.PENDING,
+        "",
+    )
+    assert plan.targets == (tmp_path / "Data",)
