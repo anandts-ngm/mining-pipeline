@@ -66,6 +66,17 @@ def layer_names(path: Path | str) -> list[str]:
         raise VectorDatasetError(f"cannot list the layers of {path}: {exc}") from exc
 
 
+def layer_named(path: Path | str, name: str) -> str:
+    """The one layer of ``path`` called ``name``, matched with surrounding spaces ignored:
+    delivered layers carry names ending in spaces (Nudengiin Khar's Nogoon Tolgoi map)."""
+
+    names = layer_names(path)
+    matches = [layer for layer in names if layer.strip() == name.strip()]
+    if len(matches) != 1:
+        raise ValueError(f"{path} holds no single layer named {name!r}: {names}")
+    return matches[0]
+
+
 def layer_info(
     path: Path | str, layer: str | None = None, *, bounds: bool = False
 ) -> VectorLayerInfo:

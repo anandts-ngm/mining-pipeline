@@ -1,0 +1,214 @@
+"""The geology package: a licence's structures analysed and drawn with the standard outputs, and
+filed by the licence project."""
+
+from __future__ import annotations
+
+import json
+import math
+import zipfile
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import pyogrio
+import pytest
+from rasterio.transform import from_origin
+from shapely.geometry import LineString, Point, box
+
+from mining_pipeline.core.geology import orientation_statistics as stats
+from tests.helpers.rasters import write_raster
+
+EPSG = 32647
+X0, Y0 = 274_000.0, 5_013_000.0
+LICENCE = box(X0, Y0, X0 + 3000, Y0 + 3000)
+AREA = box(X0 + 200, Y0 + 200, X0 + 1600, Y0 + 1600)
+
+
+def _frame(geometries, **columns):
+    return gpd.GeoDataFrame(columns, geometry=list(geometries), crs=EPSG)  # ty: ignore[no-matching-overload]
+
+
+def _inputs(folder: Path) -> Path:
+    """A licence with one detail area, a geological map, field attitudes on a folded bed, mapped
+    faults and veins, a terrain run's lineament draft and a magnetic run's tilt grid."""
+
+    folder.mkdir(parents=True)
+    _frame([LICENCE], name=["Lic"]).to_file(folder / "licence.gpkg", layer="licence")
+    _frame([AREA], name=["West"]).to_file(folder / "areas.gpkg", layer="areas")
+    _frame([box(X0, Y0, X0 + 1500, Y0 + 3000), box(X0 + 1500, Y0, X0 + 3000, Y0 + 3000)],
+           unit_code=["D1", "C2"]).to_file(folder / "geology.gpkg", layer="units")  # fmt: skip
+    write_raster(
+        folder / "dem.tif",
+        np.add.outer(np.arange(70.0), np.arange(70.0)).astype("float32") * 2.0 + 1500.0,
+        crs=f"EPSG:{EPSG}", transform=from_origin(X0 - 250, Y0 + 3250, 50, 50),
+    )  # fmt: skip
+    axis = stats.line_vectors(30.0, 15.0)[0]
+    helper = np.cross(axis, [0.0, 0.0, 1.0])
+    helper /= np.linalg.norm(helper)
+    other = np.cross(axis, helper)
+    rows: list[dict] = []
+    for n, angle in enumerate(np.linspace(-1.0, 1.0, 10)):
+        direction, dip = stats.plane_from_pole(math.cos(angle) * other + math.sin(angle) * helper)
+        rows.append({"obs_id": f"B{n}", "str_type": "Bedding", "str_dip_dir": f"{direction:.0f}",
+                     "str_dip_angle": round(dip), "geometry": Point(X0 + 300 + 100 * n, Y0 + 800)})  # fmt: skip
+    rows += [
+        {"obs_id": "F1", "str_type": "Fault", "str_dip_dir": "120", "str_dip_angle": 80,
+         "geometry": Point(X0 + 2200, Y0 + 2200)},
+        {"obs_id": "X1", "str_type": "Bedding", "str_dip_dir": "55", "str_dip_angle": 325,
+         "geometry": Point(X0 + 2300, Y0 + 2200)},
+        {"obs_id": "H1", "str_type": "--- PLANAR (S) ---", "str_dip_dir": None,
+         "str_dip_angle": None, "geometry": Point(X0 + 2400, Y0 + 2200)},
+    ]  # fmt: skip
+    field = gpd.GeoDataFrame(pd.DataFrame(rows), crs=EPSG)  # ty: ignore[no-matching-overload]
+    field.to_file(folder / "field.gpkg", layer="observation")
+    faults = [
+        LineString([(X0 + 500 + 400 * i, Y0 + 100), (X0 + 500 + 400 * i, Y0 + 2900)])
+        for i in range(3)
+    ]
+    faults.append(
+        LineString(
+            [
+                (X0 + 2500, Y0 + 200),
+                (X0 + 2500, Y0 + 1200),
+                (X0 + 2900, Y0 + 1900),
+                (X0 + 2900, Y0 + 2900),
+            ]
+        )
+    )
+    _frame([*faults, LineString([(X0 + 100, Y0 + 2500), (X0 + 900, Y0 + 2700)])],
+           kind=["F", "F", "F", "F", "V"]).to_file(folder / "map.gpkg", layer="lines")  # fmt: skip
+    (folder / "structures.json").write_text(json.dumps({
+        "project": "Lic",
+        "measurements": [{
+            "title": "Field attitudes", "path": "field.gpkg", "layer": "observation",
+            "identifier": "obs_id", "convention": "dip_direction", "azimuth_reference": "grid",
+            "dip": "str_dip_angle", "dip_direction": "str_dip_dir",
+            "type": {"field": "str_type", "values": {"bedding": ["Bedding"], "fault": ["Fault"]}},
+        }],
+        "traces": [{"title": "Map traces", "path": "map.gpkg", "layer": "lines",
+                    "type": {"field": "kind", "values": {"fault": ["F"], "vein": ["V"]}}}],
+    }))  # fmt: skip
+    terrain = folder / "terrain-run"
+    terrain.mkdir()
+    _frame([LineString([(X0 + 100, Y0 + 1500 + 300 * i), (X0 + 2900, Y0 + 1600 + 300 * i)]) for i in range(3)],
+           length_m=[2800.0] * 3).to_file(terrain / "lineaments.gpkg", layer="lineament_draft")  # fmt: skip
+    magnetics = folder / "magnetics-run"
+    tilt = np.tile(np.linspace(-60.0, 60.0, 60, dtype="float32"), (60, 1))
+    write_raster(
+        magnetics / "Lic_Phase11_Ground_Magnetic_tilt_derivative_v01.tif", tilt,
+        crs=f"EPSG:{EPSG}", transform=from_origin(X0, Y0 + 3000, 50, 50),
+    )  # fmt: skip
+    (folder / "package.json").write_text(json.dumps({
+        "project": "Lic", "epsg": EPSG, "structures": "structures.json",
+        "analysis": {"bootstrap_samples": 100, "density_radius_m": 400.0, "density_cell_m": 100.0},
+        "terrain": "dem.tif", "boundary": "licence.gpkg",
+        "areas": [{"name": "West", "path": "areas.gpkg"}],
+        "geology": [{"title": "Licence map", "path": "geology.gpkg", "unit": "unit_code"}],
+    }))  # fmt: skip
+    return folder
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    from mining_pipeline.engine.workflows.geology_package import execute
+
+    folder = _inputs(tmp_path_factory.mktemp("geology") / "inputs")
+    output = folder.parent / "out"
+    result = execute(
+        folder / "package.json", output,
+        terrain_run=folder / "terrain-run", magnetics_run=folder / "magnetics-run",
+    )  # fmt: skip
+    return folder, output / "package", result
+
+
+def test_the_package_writes_every_standard_output(built):
+    folder, package, result = built
+    stem = "Lic_Geology"
+    for name in (".pdf", ".gpkg", ".qgz", "_Facts.json", "_Sources.csv", "_Index.json"):
+        assert (package / f"{stem}{name}").is_file(), name
+    pages = sorted(path.name for path in package.glob(f"{stem}_*.png"))
+    names = [name.split("_", 3)[3].removesuffix(".png") for name in pages]
+    assert names[:3] == ["Summary", "Structure_map", "Crossings_and_bends"]
+    assert {"Licence_stereonets", "Licence_roses", "West_map", "West_stereonets", "West_roses",
+            "Orientations", "Methods", "Sources"} <= set(names)  # fmt: skip
+    assert result["pdf_pages"] == len(pages)
+    assert result["measurements"] == {
+        "kept": 11,
+        "set_aside": 1,
+        "by_type": {"bedding": 10, "fault": 1},
+    }
+    assert set(result["lines_km"]) == {
+        "mapped fault",
+        "mapped vein",
+        "terrain lineament",
+        "magnetic edge",
+    }
+    assert result["crossings"] > 0
+    assert result["fault_bends"]["dextral"] > 0
+
+
+def test_the_geopackage_and_project_carry_the_structures_with_their_styles(built):
+    _, package, _ = built
+    gpkg = package / "Lic_Geology.gpkg"
+    layers = {name for name, _ in pyogrio.list_layers(gpkg)}
+    assert {"measurement_symbols", "measurements", "traces", "lineaments", "crossings",
+            "fault_bends", "geology_1", "areas", "licence", "layer_styles"} <= layers  # fmt: skip
+    symbols = gpd.read_file(gpkg, layer="measurement_symbols")
+    assert len(symbols) == 11 and set(symbols.geom_type) == {"MultiLineString"}
+    index = json.loads((package / "Lic_Geology_Index.json").read_text(encoding="utf-8"))
+    assert index["package"] == "geology"
+    drawn = {(layer["group"], layer["title"]) for layer in index["qgis_project"]["layers"]}
+    assert ("Crossings and bends", "Crossing density (per km²)") in drawn
+    assert ("Structures", "Measured attitudes (strike, tick to dip)") in drawn
+    assert ("Geology", "Geology: Licence map") in drawn
+    roles = {item["file"]: item["role"] for item in index["outputs"]}
+    assert roles["rasters/crossing_density.tif"] == "raster"
+    assert roles["tables/orientations.csv"] == "table"
+    with zipfile.ZipFile(package / "Lic_Geology.qgz") as archive:
+        assert any(name.endswith(".qgs") for name in archive.namelist())
+
+
+def test_the_tables_hold_the_analysis_and_what_was_set_aside(built):
+    _, package, _ = built
+    tables = package / "tables"
+    folds = pd.read_csv(tables / "fold_axes.csv")
+    licence = folds[(folds.area == "Licence") & (folds.fabric == "bedding")].iloc[0]
+    assert (licence.trend_deg, licence.plunge_deg) == pytest.approx((30.0, 15.0), abs=2.0)
+    aside = pd.read_csv(tables / "set_aside.csv")
+    assert list(aside.identifier) == ["X1"] and "outside 0-90" in aside.reason.item()
+    sources = pd.read_csv(tables / "sources.csv")
+    field = sources[sources.title == "Field attitudes"].iloc[0]
+    assert json.loads(field.undeclared_type_values) == {"--- PLANAR (S) ---": 1}
+    facts = json.loads((package / "Lic_Geology_Facts.json").read_text(encoding="utf-8"))
+    assert facts["settings"]["bootstrap_samples"] == 100
+    assert facts["areas"] == ["Licence", "West"]
+
+
+def test_the_licence_project_files_the_geology_package(built, tmp_path):
+    from mining_pipeline.products import licence_project
+
+    _, package, _ = built
+    read = licence_project.read_package(package)
+    assert read.kind == "geology" and read.category == "Geology"
+    facts = licence_project.write_licence_project(
+        tmp_path / "licence", licence_project.LicenceProjectSpec(
+            project="Lic", epsg=EPSG, boundary="licence.gpkg"),
+        [read], run_ids=["geology-r1"], boundary=_frame([LICENCE]), areas=[],
+        terrain=None, provenance=([], []),
+    )  # fmt: skip
+    assert facts["packages"][0]["category"] == "Geology"
+    assert "Geology" in facts["groups"]
+
+
+def test_the_operation_accepts_exactly_the_package_settings(built):
+    from mining_pipeline.engine.phase_registry import operation_spec
+    from mining_pipeline.engine.workflows.geology_package import source_paths
+    from mining_pipeline.products.geology_package import PackageSpec
+
+    folder, _, _ = built
+    assert operation_spec("geology.package").native_keys == set(PackageSpec.model_fields)
+    document = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+    bound = {path.name for path in source_paths(document, folder)}
+    assert {"structures.json", "field.gpkg", "map.gpkg", "dem.tif", "licence.gpkg",
+            "areas.gpkg", "geology.gpkg"} <= bound  # fmt: skip

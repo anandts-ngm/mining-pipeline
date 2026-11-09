@@ -38,6 +38,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.geology import chronostratigraphy
+from mining_pipeline.core.geology.measured_orientations import MEASURED, replace_assumed
 from mining_pipeline.core.geostatistics import wendland
 
 GEOMODEL_SUFFIX = "_Phase11_Geological_Model_v01"
@@ -205,6 +206,11 @@ class ModelSettings:
     sheet_dip_azimuth_deg: float = 0.0
     scenario_sheet_probability: float = 0.5
     scenario_sheet_dip_range_deg: tuple[float, float] = (0.0, 30.0)
+    #: Measured attitudes of these types within this distance of a contact's orientation point
+    #: replace its assumed dip (``measured_orientations``); an intrusion takes only contacts.
+    measured_orientation_radius_m: float = 250.0
+    measured_orientation_types: tuple[str, ...] = ("bedding", "contact")
+    measured_intrusive_types: tuple[str, ...] = ("contact",)
 
     def __post_init__(self):
         if not math.isfinite(self.log_influence_m) or self.log_influence_m <= 0:
@@ -872,8 +878,11 @@ def cover_model(cover_units, polygons, drill_summary, settings: ModelSettings = 
     return result
 
 
-def thin_points(frame, per_unit: int, keep_sources=("historical log", LOGGED_CONTACT_SOURCE)):
-    """At most ``per_unit`` rows per unit, spread evenly along the input order; logs always kept."""
+def thin_points(
+    frame, per_unit: int, keep_sources=("historical log", LOGGED_CONTACT_SOURCE, MEASURED)
+):
+    """At most ``per_unit`` rows per unit, spread evenly along the input order; logs and measured
+    orientations always kept."""
 
     import pandas as pd
 
@@ -904,8 +913,11 @@ def _dip_and_azimuth(pole) -> tuple[float, float]:
     return math.degrees(math.acos(max(-1.0, min(1.0, z)))), math.degrees(math.atan2(x, y)) % 360.0
 
 
-def derive_orientations(units, polygons, contacts, settings: ModelSettings = ModelSettings()):
-    """One orientation per stretch of contact: the trend of the boundary with an assumed dip.
+def derive_orientations(
+    units, polygons, contacts, settings: ModelSettings = ModelSettings(), measured=None
+):
+    """One orientation per stretch of contact: the trend of the boundary with an assumed dip, or
+    the mean of the ``measured`` attitudes near it (``measured_orientations.replace_assumed``).
 
     GemPy's gradient points into the younger side of a surface. An intrusion is the younger
     side of its contact, so its gradient points into the body; for that contact to dip steeply
@@ -1008,7 +1020,7 @@ def derive_orientations(units, polygons, contacts, settings: ModelSettings = Mod
                     "source": "derived",
                 }
             )
-    return pd.DataFrame(rows)
+    return replace_assumed(pd.DataFrame(rows), measured, by_code, settings)
 
 
 def drill_constraints(units, historical, terrain_of, extent_xy=None):
@@ -1353,7 +1365,9 @@ def assign_logged_contacts(logged, kept):
     return pd.DataFrame(rows, columns=columns)
 
 
-def _bedrock_inputs(units, polygons, terrain_of, settings: ModelSettings, logged=None):
+def _bedrock_inputs(
+    units, polygons, terrain_of, settings: ModelSettings, logged=None, measured=None
+):
     """Contacts, orientations and the bedrock units that keep a surface, for one stack order.
 
     Which units keep a surface is decided by the map alone; logged contacts then condition the
@@ -1374,7 +1388,7 @@ def _bedrock_inputs(units, polygons, terrain_of, settings: ModelSettings, logged
     if len(contacts):
         contacts = thin_points(contacts.reset_index(drop=True), settings.max_contacts_per_unit)
         orientations = thin_points(
-            derive_orientations(kept, polygons, contacts, settings),
+            derive_orientations(kept, polygons, contacts, settings, measured),
             settings.max_orientations_per_unit,
         )
         drilled = assign_logged_contacts(logged, kept)
@@ -1447,6 +1461,7 @@ def build_geological_model(
     vertical_datum: str = "unknown",
     source_hashes: dict[str, str] | None = None,
     logged_contacts=None,
+    measured_orientations=None,
 ) -> GeologicalModel | None:
     """Build the model over ``extent_xy`` (xmin, ymin, xmax, ymax) and write every product.
 
@@ -1454,6 +1469,8 @@ def build_geological_model(
     northing, elevation_m, upper and lower unit code, nugget, basis and hole_id. Each one is a
     point on the younger unit's surface in every stack order, so the bedrock honours the logs
     where they were drilled; the drill check is then no longer independent at those holes.
+    ``measured_orientations`` (``structures.read_measurements``) replace assumed contact dips
+    near them in every model, base and alternative alike, since they are data, not assumptions.
     """
 
     import geopandas as gpd
@@ -1500,7 +1517,7 @@ def build_geological_model(
     cover_units = tuple(u for u in units if u.kind == "cover")
     all_bedrock = tuple(u for u in units if u.kind != "cover")
     bedrock_units, contacts, orientations, counts = _bedrock_inputs(
-        units, polygons, terrain_of, settings, logged_contacts
+        units, polygons, terrain_of, settings, logged_contacts, measured_orientations
     )
     dropped = [u.code for u in all_bedrock if u not in bedrock_units]
     if dropped:
@@ -1589,6 +1606,12 @@ def build_geological_model(
         by_code = {unit.code: unit for unit in all_bedrock}
         rng = np.random.default_rng(0)
 
+        def orient(kept, points, scenario_settings):
+            found = derive_orientations(
+                kept, polygons, points, scenario_settings, measured_orientations
+            )
+            return thin_points(found, scenario_settings.max_orientations_per_unit)
+
         def reordered_inputs(order, scenario_settings):
             """Contacts and orientations for a scenario's stack order.
 
@@ -1603,7 +1626,12 @@ def build_geological_model(
             for slot, code in zip(slots, order, strict=True):
                 full[slot] = by_code[code]
             kept_s, contacts_s, orientations_s, _ = _bedrock_inputs(
-                (*cover_units, *full), polygons, terrain_of, scenario_settings, logged_contacts
+                (*cover_units, *full),
+                polygons,
+                terrain_of,
+                scenario_settings,
+                logged_contacts,
+                measured_orientations,
             )
             kept_s = tuple(unit for unit in kept_s if unit.code in base_codes)
             surfaced = [unit.code for unit in kept_s[:-1]]
@@ -1625,10 +1653,7 @@ def build_geological_model(
                     terrain_of,
                 )
                 # Orientations follow the moved contacts, so trend and position stay consistent.
-                orientations_s = thin_points(
-                    derive_orientations(kept_s, polygons, contacts_s, scenario.settings),
-                    scenario.settings.max_orientations_per_unit,
-                )
+                orientations_s = orient(kept_s, contacts_s, scenario.settings)
             grid_s, _, _ = solve(kept_s, contacts_s, orientations_s, scenario.settings)
             return grid_s
 
@@ -1664,10 +1689,7 @@ def build_geological_model(
                 moved = _jittered(contacts, rng, settings.contact_position_sd_m, terrain_of)
                 grid_s, _, _ = solve(bedrock_units, moved, orientations, scenario.settings)
             else:
-                orientations_s = thin_points(
-                    derive_orientations(bedrock_units, polygons, contacts, scenario.settings),
-                    scenario.settings.max_orientations_per_unit,
-                )
+                orientations_s = orient(bedrock_units, contacts, scenario.settings)
                 grid_s, _, _ = solve(bedrock_units, contacts, orientations_s, scenario.settings)
             unit_grid_s, bedrock_s, _, cover_s = covered(grid_s, scenario.settings)
             cover_qualified &= cover_s.qualified_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
@@ -1798,7 +1820,7 @@ def build_geological_model(
             "colour_source": u.colour_source,
             "relation": _relation(u, i, len(units)),
             "relation_basis": _relation_basis(u, i, len(units)),
-            "orientation_basis": _orientation_basis(u, i, len(units), settings),
+            "orientation_basis": _orientation_basis(u, i, len(units), settings, orientations),
             "reach_m": round(_reach_m(polygons, u, settings), 1)
             if u.kind != "cover" and i < len(units) - 1
             else None,
@@ -2015,7 +2037,7 @@ def build_geological_model(
             "max_contacts_per_unit": settings.max_contacts_per_unit,
             "max_orientations_per_unit": settings.max_orientations_per_unit,
         },
-        "orientation_basis": "derived from contact trends with assumed dips; no structural measurement on the block",
+        **orientation_record(orientations, measured_orientations, settings),
         "assumptions": {
             "intrusive_contacts": f"dip {settings.intrusive_dip_deg:g} deg outward from the body",
             "unconformities": f"dip {settings.unconformity_dip_deg:g} deg towards "
@@ -2253,20 +2275,55 @@ def _relation_basis(unit, index: int, count: int) -> str:
     return "erodes every older unit (assumed for every bedrock unit: no onlap or conformable relation is mapped)"
 
 
-def _orientation_basis(unit, index: int, count: int, settings: ModelSettings) -> str:
+def _orientation_basis(unit, index: int, count: int, settings: ModelSettings, orientations) -> str:
     if unit.kind == "cover":
         return "none: the cover is a thickness layer, not a surface"
     if index == count - 1:
         return "none: the basement has no surface of its own"
-    if unit.kind == "intrusive":
-        return (
-            f"contact trend, {settings.intrusive_dip_deg:g} deg dip outward "
-            "(assumed; no structural measurement on the block)"
-        )
-    return (
-        f"unconformity, {settings.unconformity_dip_deg:g} deg dip towards "
-        f"{settings.unconformity_dip_azimuth_deg:g} deg (assumed; no structural measurement on the block)"
+    own = orientations[orientations["unit"] == unit.code] if len(orientations) else orientations
+    measured = int(own["orientation_kind"].eq(MEASURED).sum()) if "orientation_kind" in own else 0
+    lead = (
+        f"{measured} of {len(own)} orientations from measured attitudes, the rest "
+        if measured
+        else ""
     )
+    note = "assumed" if measured else "assumed; no structural measurement near the contact"
+    if unit.kind == "intrusive":
+        return f"{lead}contact trend, {settings.intrusive_dip_deg:g} deg dip outward ({note})"
+    return (
+        f"{lead}unconformity, {settings.unconformity_dip_deg:g} deg dip towards "
+        f"{settings.unconformity_dip_azimuth_deg:g} deg ({note})"
+    )
+
+
+def orientation_record(orientations, measured, settings: ModelSettings) -> dict[str, Any]:
+    """The manifest's account of where the model's orientations came from."""
+
+    used = (
+        int((orientations["orientation_kind"] == MEASURED).sum())
+        if len(orientations) and "orientation_kind" in orientations
+        else 0
+    )
+    basis = "derived from contact trends with assumed dips"
+    if used:
+        basis = (
+            f"{used} of {len(orientations)} from the mean of measured attitudes within "
+            f"{settings.measured_orientation_radius_m:g} m, the rest {basis}"
+        )
+    elif measured is None or not len(measured):
+        basis += "; no structural measurement was supplied"
+    else:
+        basis += "; no supplied measurement lies near a modelled contact"
+    return {
+        "orientation_basis": basis,
+        "measured_orientations": {
+            "supplied": 0 if measured is None else int(len(measured)),
+            "orientations_measured": used,
+            "radius_m": settings.measured_orientation_radius_m,
+            "types": list(settings.measured_orientation_types),
+            "intrusive_types": list(settings.measured_intrusive_types),
+        },
+    }
 
 
 def _scenario_stability(units, unit_grid, bedrock, runs, above, xx, yy, inner_xy, hole_cells):

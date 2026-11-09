@@ -1,0 +1,390 @@
+"""The geology package: a licence's structural measurements, mapped structures and lineaments,
+drawn with their analysis as A4 sheets and the standard package outputs.
+
+The sheets (``products.geology_sheets``) draw the structure maps on the terrain's hillshade with
+the declared geological maps, the stereonets and roses of the licence and each detail area, the
+crossing density of faults and lineaments with the fault bends, and the tables, closing with the
+Methods and Sources sheets. Beside them lie the GeoPackage (every measurement as a point and as
+a strike-and-dip symbol, the traces, lineaments, crossings, bends, geological maps and outlines,
+each with its style), the crossing-density raster, the tables, the QGIS project, the facts, the
+sources and the index (``products.package_outputs``). Nothing here computes a quantity; the
+analysis is ``core.geology.structural_analysis``'s.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Self
+
+import numpy as np
+import pandas as pd
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.geology.structural_analysis import LICENCE, AnalysisSettings
+from mining_pipeline.core.geology.structures import TYPES
+from mining_pipeline.products import (
+    color_ramps,
+    geology_map,
+    geology_sheets,
+    map_sheets,
+    package_outputs,
+    sheet_package,
+)
+from mining_pipeline.products.geology_map import GeologyMap
+from mining_pipeline.products.sheet_package import AreaOutline, ProvenanceRegister
+
+__all__ = ["PackageSpec", "write_package"]
+
+#: Half the length of a measurement's strike line in the GeoPackage, and its dip tick.
+STRIKE_HALF_M = 30.0
+DIP_TICK_M = 15.0
+POINT_MM = 25.4 / 72
+GROUPS = ("Structures", "Lineaments", "Crossings and bends", geology_map.GROUP)
+
+
+class PackageSpec(BaseModel):
+    """The geology package's native specification.
+
+    ``structures`` names the licence's structure declaration (``core.geology.structures``);
+    ``analysis`` declares the analysis parameters. The rest is presentation, as every package
+    has it: the licence ``boundary`` the maps and the crossing density are framed on, the
+    ``areas`` analysed and drawn closer, the ``terrain`` under the maps, the declared ``geology``
+    and the ``archive_root`` and ``provenance`` of the Sources.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    project: str = Field(min_length=1)
+    epsg: int
+    structures: str = Field(min_length=1)
+    analysis: AnalysisSettings = AnalysisSettings()
+    terrain: str | None = None
+    boundary: str = Field(min_length=1)
+    areas: tuple[AreaOutline, ...] = ()
+    geology: tuple[GeologyMap, ...] = ()
+    archive_root: str | None = None
+    provenance: tuple[ProvenanceRegister, ...] = ()
+
+    @model_validator(mode="after")
+    def _maps_name_declared_areas(self) -> Self:
+        geology_map.check_areas(self.geology, [area.name for area in self.areas])
+        return self
+
+
+def write_package(
+    output: Path,
+    spec: PackageSpec,
+    analysis,
+    measurements,
+    traces,
+    lines,
+    *,
+    boundary,
+    areas: Sequence[tuple[str, Any]],
+    terrain: Path | None,
+    geology: Sequence[Any] = (),
+    lineament_sources: Sequence[dict[str, Any]] = (),
+    provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
+) -> dict[str, Any]:
+    """Draw the package into ``output/package``: ``measurements`` and ``traces`` as
+    ``structures.read_measurements`` and ``read_traces`` give them, ``lines`` the line sets
+    analysed (``structural_analysis.line_sets``) and ``analysis`` their analysis.
+    ``lineament_sources`` say where each lineament set came from. Returns the facts."""
+
+    folder = Path(output) / package_outputs.FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{sheet_package.safe_name(spec.project, 'Licence')}_Geology"
+    sources = [*measurements.sources, *traces.sources, *lineament_sources]
+    created = datetime.now(UTC).strftime("%Y-%m-%d")
+    drawing = geology_sheets.Drawing(
+        project=spec.project, epsg=spec.epsg, analysis=analysis, measurements=measurements.frame,
+        lines=lines, boundary=boundary, areas=areas, geology=geology, terrain=terrain,
+        sources=sources, set_aside=measurements.set_aside, created=created,
+    )  # fmt: skip
+    runs, files = provenance
+    sources_name = f"{stem}_Sources.csv"
+    pdf = folder / f"{stem}.pdf"
+    pages = sheet_package.write_sheets(
+        [
+            *geology_sheets.sheets(drawing),
+            *package_outputs.provenance_sheets(
+                spec.project, statements=methods(analysis, sources, geology), runs=runs,
+                files=files, epsg=spec.epsg, terrain=terrain, sources_name=sources_name,
+            ),
+        ],
+        folder,
+        pdf,
+        file_name=sheet_package.numbered(stem),
+        title=f"{spec.project}: geology",
+        footer=lambda file: (
+            f"Geology | EPSG:{spec.epsg} | colour standard {color_ramps.STYLE_VERSION} | "
+            f"generated {created} | {file}"
+        ),
+    )  # fmt: skip
+    rasters = _rasters(folder, analysis, spec.epsg)
+    west, south, east, north = (float(value) for value in boundary.total_bounds)
+    package_outputs.write_outputs(
+        folder, stem, title=f"{spec.project}: geology", epsg=spec.epsg,
+        layers=layers(analysis, measurements.frame, lines, boundary=boundary, areas=areas,
+                      geology=geology),
+        tables=tables(analysis, measurements, sources),
+        files=files, rasters=rasters, groups=[*GROUPS, package_outputs.OUTLINES],
+        extent=(west, south, east, north),
+    )  # fmt: skip
+    facts = _facts(spec, analysis, measurements, lines, pages, runs, sources, created)
+    atomic_bytes(
+        folder / f"{stem}_Facts.json",
+        (json.dumps(facts, indent=2, ensure_ascii=False, default=_plain) + "\n").encode("utf-8"),
+    )
+    package_outputs.write_index(folder, stem, project=spec.project, package="geology")
+    return facts
+
+
+def _plain(value):
+    if isinstance(value, np.generic):
+        return value.item()
+    raise TypeError(f"{type(value).__name__} is not JSON")
+
+
+# ---- layers -----------------------------------------------------------------------------------
+def _rgba(colour: str, alpha: float = 1.0) -> str:
+    red, green, blue = (round(255 * channel) for channel in color_ramps.hex_to_rgb(colour))
+    return f"{red},{green},{blue},{round(255 * alpha)}"
+
+
+def _categories(column: str, values: dict[str, tuple[str, float, bool]], geometry: str) -> str:
+    """A categorised style of ``column``: each value's (colour, width or size in mm, dashed)."""
+
+    from mining_pipeline.products.qgis_project import categorized_qml, line_symbol, point_symbol
+
+    symbols = [
+        (value, value, line_symbol(_rgba(colour), size, dash=dash) if geometry == "line"
+         else point_symbol(_rgba(colour), size))
+        for value, (colour, size, dash) in values.items()
+    ]  # fmt: skip
+    return categorized_qml(column, symbols, geometry_type=1 if geometry == "line" else 0)
+
+
+def _symbols(frame):
+    """Each measurement as a MultiLineString: its strike line and a tick towards its dip."""
+
+    from shapely.geometry import MultiLineString
+
+    geometries = []
+    for x, y, direction in zip(frame.easting, frame.northing, frame.dip_direction_deg, strict=True):
+        strike, toward = math.radians(direction - 90.0), math.radians(direction)
+        dx, dy = math.sin(strike) * STRIKE_HALF_M, math.cos(strike) * STRIKE_HALF_M
+        tick = (x + math.sin(toward) * DIP_TICK_M, y + math.cos(toward) * DIP_TICK_M)
+        geometries.append(MultiLineString([[(x - dx, y - dy), (x + dx, y + dy)], [(x, y), tick]]))
+    return frame.set_geometry(geometries, crs=frame.crs)
+
+
+def _line_style(sources) -> str:
+    present = {
+        source: (colour, round(width * POINT_MM, 3), dashes is not None)
+        for source, (colour, width, dashes) in geology_sheets.LINE_STYLES.items()
+        if source in set(sources)
+    }
+    return _categories("source", present, "line")
+
+
+def layers(analysis, measurements, lines, *, boundary, areas, geology) -> list:
+    """Every vector the sheets draw, each with its style, title and group."""
+
+    import geopandas as gpd
+
+    from mining_pipeline.products.qgis_project import (
+        point_symbol,
+        polygon_outline,
+        single_symbol_qml,
+    )
+
+    Layer = package_outputs.Layer
+    kept = measurements.drop(columns=["source_file"])
+    types = {kind: (geology_sheets.TYPE_COLOURS[kind], 0.35, False) for kind in TYPES}
+    tip = (
+        '<b>[% "type" %]</b> [% "dip_direction_deg" %]/[% "dip_deg" %] '
+        '([% "identifier" %], [% "source_title" %] row [% "source_row" %])'
+    )
+    traces = lines[lines["source"].str.startswith("mapped ")]
+    lineaments = lines[~lines["source"].str.startswith("mapped ")]
+    bends = analysis.bends[analysis.bends["bend"]] if len(analysis.bends) else analysis.bends
+    crs = boundary.crs
+
+    def outline(colour: str, dash: bool) -> str:
+        return single_symbol_qml(polygon_outline(_rgba(colour), 0.5, dash=dash), geometry_type=2)
+
+    senses = {sense: (colour, 1.2, False) for sense, colour in geology_sheets.BEND_COLOURS.items()}
+    crossing = single_symbol_qml(point_symbol("255,255,255,255", 1.2), geometry_type=0)
+    outlines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": [name for name, _ in areas]}, geometry=[shape for _, shape in areas], crs=crs
+    )
+    found = [
+        Layer("measurement_symbols", _symbols(kept), "Measured attitudes (strike, tick to dip)",
+              "Structures", _categories("type", types, "line"), tip=tip),
+        Layer("measurements", kept, "Measured attitudes (points)", "Structures",
+              _categories("type", {k: (c, 1.4, d) for k, (c, _, d) in types.items()}, "point"),
+              visible=False, tip=tip),
+        Layer("traces", traces, "Mapped structures", "Structures", _line_style(traces["source"]),
+              tip='[% "source" %] ([% "title" %])'),
+        Layer("lineaments", lineaments, "Lineaments", "Lineaments",
+              _line_style(lineaments["source"]), tip='[% "source" %]'),
+        Layer("crossings", analysis.intersections, "Crossings of faults and lineaments",
+              "Crossings and bends", crossing, visible=False,
+              tip='[% "source_a" %] across [% "source_b" %]'),
+        Layer("fault_bends", bends, "Fault bends, by the slip that would open them",
+              "Crossings and bends", _categories("opens_under", senses, "line"),
+              tip='[% "title" %]: [% round("turn_from_trend_deg", 0) %] deg from the trend, '
+                  'opens under [% "opens_under" %] slip'),
+        *package_outputs.geology_layers(geology),
+        Layer("areas", outlines, "Detail areas", package_outputs.OUTLINES,
+              outline(map_sheets.AREA_COLOUR, False), label="name"),
+        Layer("licence", boundary[["geometry"]], "Licence", package_outputs.OUTLINES,
+              outline(map_sheets.BOUNDARY_COLOUR, True)),
+    ]  # fmt: skip
+    return found
+
+
+def _rasters(folder: Path, analysis, epsg: int) -> list:
+    """The crossing density as ``rasters/crossing_density.tif``, cells without a crossing within
+    the radius empty, styled on the sheet's scale."""
+
+    from mining_pipeline.core.spatial import raster_writers
+    from mining_pipeline.products.qgis_project import style_from_scale
+
+    density = analysis.density
+    if density is None:
+        return []
+    array = np.where(density["array"] > 0, density["array"], np.nan).astype("float32")
+    raster_writers.write_index_raster(
+        array, {"crs": f"EPSG:{epsg}", "transform": density["transform"]},
+        folder / "rasters" / "crossing_density.tif", unit=density["unit"],
+        description=f"Crossings of {', '.join(analysis.settings.density_sources)} within "
+        f"{density['radius_m']:g} m, per km2",
+    )  # fmt: skip
+    scale = geology_sheets.density_scale(density["array"])
+    return [
+        package_outputs.Raster(
+            "rasters/crossing_density.tif",
+            "Crossing density (per km²)",
+            "Crossings and bends",
+            style_from_scale(scale, opacity=0.75),
+        )
+    ]
+
+
+def tables(analysis, measurements, sources) -> list:
+    Table = package_outputs.Table
+    plain = measurements.frame.drop(columns="geometry")
+    bends = pd.DataFrame(analysis.bends.drop(columns="geometry"))
+    crossings = analysis.intersections
+    crossing_table = pd.DataFrame(crossings.drop(columns="geometry")).assign(
+        easting=crossings.geometry.x, northing=crossings.geometry.y
+    )
+    source_table = pd.DataFrame(
+        [{**s, "undeclared_type_values": json.dumps(s.get("undeclared_type_values", {}),
+                                                    ensure_ascii=False)} for s in sources]
+    )  # fmt: skip
+    return [
+        Table("orientations", analysis.orientations),
+        Table("fold_axes", analysis.fold_axes),
+        Table("rose_summary", analysis.rose_summary),
+        Table("rose_bins", analysis.roses),
+        Table("measurements", pd.DataFrame(plain)),
+        Table("set_aside", measurements.set_aside),
+        Table("sources", source_table),
+        Table("fault_pieces", bends),
+        Table("crossings", crossing_table),
+    ]
+
+
+# ---- methods and facts ------------------------------------------------------------------------
+def methods(analysis, sources: Sequence[dict[str, Any]], geology) -> list[str]:
+    """What the package does, for the Methods sheet."""
+
+    s = analysis.settings
+    read = [
+        f"{item['title']}: {item['kept']} of {item['rows']} rows kept"
+        + (f", {item['set_aside']} set aside" if item.get("set_aside") else "")
+        + (f" ({item['convention']}, {item['azimuth_reference']} north)" if "convention" in item else "")
+        for item in sources
+    ]  # fmt: skip
+    return [
+        "Structures are read from the licence's structure declaration: each measurement layer "
+        "declares whether it records the dip direction or the strike under the right-hand rule "
+        "and the north its azimuths are read from; every attitude becomes the dip direction "
+        "from grid north and dip of its plane. A row out of range, or whose strike and dip "
+        "direction disagree, is set aside with its reason. " + "; ".join(read) + ".",
+        "Each structure type's poles are summarised by their Fisher mean, its concentration k "
+        "and 95% cone of confidence (alpha95), each pole first turned into the hemisphere of "
+        "the principal eigenvector of the orientation tensor; Woodcock's K tells clusters "
+        "(K > 1) from girdles (K < 1). Kamb contours count the poles within a cone sized so "
+        f"that uniform poles read {s.kamb_sigma:g} standard deviations, on the "
+        f"lower-hemisphere equal-area net, for types with at least {s.kamb_minimum} poles: "
+        f"lines every 2 standard deviations, filled above {s.kamb_sigma + 2:g}.",
+        "The fold axis is the pole of the best-fit great circle (pi-girdle) through the poles of "
+        "bedding, of foliation and of both: the eigenvector of the smallest eigenvalue. Its "
+        f"cone holds {s.confidence:.0%} of the axes of {s.bootstrap_samples} resamplings of the "
+        f"poles (seed {s.seed}); at least {s.fold_axis_minimum} poles are needed.",
+        f"Roses count strikes in {s.rose_bin_deg:g}-degree bins: measured planes one each, "
+        f"traces and lineaments by length in {s.piece_m:g} m pieces.",
+        f"Crossings of {', '.join(s.density_sources)} meeting at {s.crossing_minimum_angle_deg:g} "
+        f"degrees or more are counted within {s.density_radius_m:g} m of each "
+        f"{s.density_cell_m:g} m cell, per square kilometre. A piece of a mapped fault "
+        f"turned at least {s.bend_threshold_deg:g} degrees from its fault's trend is a bend that "
+        "would open under dextral slip where turned clockwise and sinistral where turned "
+        "anticlockwise.",
+        *geology_map.statement(geology),
+    ]
+
+
+def _facts(spec, analysis, measurements, lines, pages, runs, sources, created) -> dict[str, Any]:
+    frame = measurements.frame
+    counts = frame["type"].value_counts().to_dict() if len(frame) else {}
+    lengths = (
+        lines.assign(length_m=lines.length).groupby("source")["length_m"].sum() / 1000.0
+        if len(lines)
+        else pd.Series(dtype=float)
+    )
+
+    def records(table, area: str = LICENCE) -> list[dict[str, Any]]:
+        if not len(table):
+            return []
+        part = table[table["area"] == area]
+        return json.loads(part.to_json(orient="records"))
+
+    density = analysis.density
+    return {
+        "project": spec.project,
+        "epsg": spec.epsg,
+        "pdf": f"{sheet_package.safe_name(spec.project, 'Licence')}_Geology.pdf",
+        "pdf_pages": len(pages),
+        "pages": [page["file"] for page in pages],
+        "runs": [run.run_id for run in runs],
+        "sources": list(sources),
+        "measurements": {"kept": len(frame), "set_aside": len(measurements.set_aside),
+                         "by_type": {str(k): int(v) for k, v in counts.items()}},
+        "lines_km": {str(k): round(float(v), 3) for k, v in lengths.items()},
+        "areas": analysis.areas,
+        "licence": {
+            "orientations": records(analysis.orientations),
+            "fold_axes": records(analysis.fold_axes),
+            "roses": records(analysis.rose_summary),
+        },
+        "crossings": len(analysis.intersections),
+        "crossing_density_max_per_km2": None if density is None or not density["array"].size
+        else round(float(density["array"].max()), 3),
+        "fault_bends": {
+            sense: int((analysis.bends["opens_under"] == sense).sum()) if len(analysis.bends) else 0
+            for sense in geology_sheets.BEND_COLOURS
+        },
+        "settings": analysis.settings.model_dump(mode="json"),
+        "notes": analysis.notes,
+        "colour_standard": color_ramps.STYLE_VERSION,
+        "created": created,
+    }  # fmt: skip

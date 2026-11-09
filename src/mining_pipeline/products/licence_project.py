@@ -8,7 +8,8 @@ from those copies with the package's own style. The project and its data then mo
 every path relative to the project.
 
 Layers are filed as the 3-D view (``interpretation.scene``) files its own: drilling, context,
-geochemistry, remote sensing, geophysics and base, listed from the top so that the base
+geology (the structures), geochemistry, remote sensing, geophysics and base, listed from the
+top so that the base
 (the licence, its areas and the terrain hillshade) is drawn beneath everything else. Within each,
 a group per package holds the package's own groups. A package's outlines (the licence and areas
 every package draws its maps in) go to the context group, hidden, since the base draws the
@@ -50,10 +51,11 @@ __all__ = [
 FOLDER = "project"
 BASE, CONTEXT = "Base", "Context"
 #: The project's top groups, from the top of the layer list: what is drawn last comes first.
-CATEGORIES = ("Drilling", CONTEXT, "Geochemistry", "Remote sensing", "Geophysics", BASE)
+CATEGORIES = ("Drilling", CONTEXT, "Geology", "Geochemistry", "Remote sensing", "Geophysics", BASE)
 #: The group each kind of package (the ``package`` its index names) is filed in, as the 3-D view
 #: files the runs behind it.
 PACKAGE_CATEGORIES = {
+    "geology": "Geology",
     "geochemistry": "Geochemistry",
     "magnetics": "Geophysics",
     "ip": "Geophysics",

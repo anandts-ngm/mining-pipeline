@@ -1,0 +1,587 @@
+"""The sheets of the geology package: structure maps on the hillshade, stereonets, roses and the
+crossing density, for the licence and each detail area.
+
+Everything drawn was computed by ``core.geology.structural_analysis``; the sheets project it onto
+the lower-hemisphere equal-area net (``orientation_statistics.net_positions``) and the map, and
+compute nothing. Each structure type keeps one colour on every sheet and in the QGIS project
+(:data:`TYPE_COLOURS`), and each line set one style (:data:`LINE_STYLES`).
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from mining_pipeline.core.geology import orientation_statistics as stats
+from mining_pipeline.core.geology.structural_analysis import LICENCE, StructuralAnalysis
+from mining_pipeline.core.geology.structures import FABRIC_TYPES, TYPES
+from mining_pipeline.products import color_ramps, geology_map, map_sheets, sheet_package
+
+__all__ = ["LINE_STYLES", "TYPE_COLOURS", "Drawing", "sheets"]
+
+#: One colour per structure type, on the sheets and in the QGIS project (Matplotlib's tab10).
+TYPE_COLOURS = dict(zip(TYPES, color_ramps.categorical_colours(len(TYPES)), strict=True))
+#: How each line set is drawn: colour, width in points and dashes.
+LINE_STYLES: dict[str, tuple[str, float, tuple[float, float] | None]] = {
+    "mapped fault": ("#111111", 1.3, None),
+    "mapped vein": ("#d95f02", 1.1, None),
+    "mapped dyke": ("#7b3294", 1.0, None),
+    "mapped contact": ("#6e6e6e", 0.5, None),
+    "mapped bedding": ("#8c6d31", 0.35, None),
+    "mapped foliation": ("#8c6d31", 0.35, (3.0, 2.0)),
+    "mapped joint": ("#4d4d4d", 0.35, (1.0, 2.0)),
+    "mapped undifferentiated": ("#4d4d4d", 0.5, (4.0, 2.0)),
+    "terrain lineament": ("#7fa7c9", 0.45, (5.0, 3.0)),
+    "magnetic edge": ("#3b528b", 0.45, (1.5, 1.5)),
+}
+#: Where the sheets say what each line set is.
+LINE_WORDS = {
+    "terrain lineament": "terrain lineament (machine draft from the hillshades, not reviewed)",
+    "magnetic edge": "magnetic edge (zero line of the tilt derivative)",
+}
+BEND_COLOURS = {"dextral": "#e41a1c", "sinistral": "#377eb8"}
+DENSITY_QUANTITY = "crossing_density"
+_MAP = (0.05, 0.08, 0.56, 0.80)
+
+
+@dataclass
+class Drawing:
+    """What the sheets draw, all in the package's CRS."""
+
+    project: str
+    epsg: int
+    analysis: StructuralAnalysis
+    measurements: Any
+    lines: Any
+    boundary: Any
+    areas: Sequence[tuple[str, Any]]
+    geology: Sequence[Any]
+    terrain: Path | None
+    sources: list[dict[str, Any]]
+    set_aside: Any
+    created: str
+    shade: sheet_package.FrameShade = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.shade = sheet_package.FrameShade(self.terrain, self.epsg)
+
+    def frame(self, area: str | None = None) -> tuple[float, float, float, float]:
+        """The (west, east, south, north) frame of the licence or an area, to the map's shape."""
+
+        if area is None:
+            west, south, east, north = self.boundary.total_bounds
+            share = 0.03
+        else:
+            geometry = dict(self.areas)[area]
+            west, south, east, north = geometry.bounds
+            share = 0.08
+        aspect = (_MAP[2] * map_sheets.SHEET_SIZE_IN[0]) / (_MAP[3] * map_sheets.SHEET_SIZE_IN[1])
+        return sheet_package.to_aspect(
+            sheet_package.padded((west, east, south, north), share), aspect
+        )
+
+
+def sheets(d: Drawing) -> list[sheet_package.Sheet]:
+    """Every sheet of the package before its Methods and Sources, in order."""
+
+    found = [
+        sheet_package.Sheet("Summary", lambda: _summary(d)),
+        sheet_package.Sheet("Structure_map", lambda: _map_sheet(d, None)),
+    ]
+    if d.analysis.density is not None:
+        found.append(sheet_package.Sheet("Crossings_and_bends", lambda: _density_sheet(d)))
+    found += _area_sheets(d, LICENCE)
+    for name, _ in d.areas:
+        if _has_data(d, name):
+            label = sheet_package.safe_name(name, "area")
+            found.append(sheet_package.Sheet(f"{label}_map", lambda n=name: _map_sheet(d, n)))
+            found += _area_sheets(d, name)
+    found += _table_sheets(d)
+    return found
+
+
+def _has_data(d: Drawing, area: str) -> bool:
+    a = d.analysis
+    return bool(
+        (len(a.orientations) and (a.orientations["area"] == area).any())
+        or (len(a.rose_summary) and (a.rose_summary["area"] == area).any())
+    )
+
+
+def _area_sheets(d: Drawing, area: str) -> list[sheet_package.Sheet]:
+    label = "Licence" if area == LICENCE else sheet_package.safe_name(area, "area")
+    found = []
+    kinds = _types_in(d, area)
+    for start in range(0, len(kinds), 6):
+        part = kinds[start : start + 6]
+        suffix = "" if len(kinds) <= 6 else f"_{start // 6 + 1}"
+        found.append(
+            sheet_package.Sheet(f"{label}_stereonets{suffix}", lambda p=part: _nets(d, area, p))
+        )
+    sets = _rose_sets(d, area)
+    for start in range(0, len(sets), 8):
+        part = sets[start : start + 8]
+        suffix = "" if len(sets) <= 8 else f"_{start // 8 + 1}"
+        found.append(
+            sheet_package.Sheet(f"{label}_roses{suffix}", lambda p=part: _roses(d, area, p))
+        )
+    return found
+
+
+def _types_in(d: Drawing, area: str) -> list[str]:
+    table = d.analysis.orientations
+    if not len(table):
+        return []
+    present = set(table.loc[table["area"] == area, "type"])
+    return [kind for kind in TYPES if kind in present]
+
+
+def _rose_sets(d: Drawing, area: str) -> list[str]:
+    table = d.analysis.rose_summary
+    if not len(table):
+        return []
+    return list(table.loc[table["area"] == area, "set"])
+
+
+# ---- maps -----------------------------------------------------------------------------------
+def _in_frame(frame, table):
+    west, east, south, north = frame
+    return table.cx[west:east, south:north] if len(table) else table
+
+
+def _draw_lines(axes, lines, frame) -> list:
+    from matplotlib.lines import Line2D
+
+    handles = []
+    shown = _in_frame(frame, lines)
+    for source, (colour, width, dashes) in LINE_STYLES.items():
+        part = shown[shown["source"] == source] if len(shown) else shown
+        if not len(part):
+            continue
+        for geometry in part.geometry:
+            xs, ys = geometry.xy
+            line = axes.plot(xs, ys, color=colour, lw=width, zorder=4)[0]
+            if dashes:
+                line.set_dashes(dashes)
+        handle = Line2D(
+            [], [], color=colour, lw=max(width, 0.8), label=LINE_WORDS.get(source, source)
+        )
+        if dashes:
+            handle.set_dashes(dashes)
+        handles.append(handle)
+    return handles
+
+
+def _draw_attitudes(axes, measurements, frame) -> list:
+    """Each measurement as a strike line with a tick towards its dip, in its type's colour; the
+    dips are written where few enough are drawn to read them."""
+
+    from matplotlib.collections import LineCollection
+    from matplotlib.lines import Line2D
+
+    shown = _in_frame(frame, measurements)
+    if not len(shown):
+        return []
+    span = max(frame[1] - frame[0], frame[3] - frame[2])
+    half, tick = span * 0.007, span * 0.0035
+    handles = []
+    for kind in TYPES:
+        part = shown[shown["type"] == kind]
+        if not len(part):
+            continue
+        x, y = part["easting"].to_numpy(float), part["northing"].to_numpy(float)
+        strike = np.radians(part["strike_deg"].to_numpy(float))
+        toward = np.radians(part["dip_direction_deg"].to_numpy(float))
+        segments = [
+            [(xi - half * math.sin(s), yi - half * math.cos(s)), (xi + half * math.sin(s), yi + half * math.cos(s))]
+            for xi, yi, s in zip(x, y, strike, strict=True)
+        ] + [
+            [(xi, yi), (xi + tick * math.sin(t), yi + tick * math.cos(t))]
+            for xi, yi, t in zip(x, y, toward, strict=True)
+        ]  # fmt: skip
+        colour = TYPE_COLOURS[kind]
+        axes.add_collection(LineCollection(segments, colors=colour, linewidths=0.9, zorder=6))
+        if len(shown) <= 150:
+            for xi, yi, t, dip in zip(x, y, toward, part["dip_deg"], strict=True):
+                axes.text(xi + 2.2 * tick * math.sin(t), yi + 2.2 * tick * math.cos(t), f"{dip:.0f}",
+                          fontsize=4.2, color=colour, ha="center", va="center", zorder=6)  # fmt: skip
+        handles.append(
+            Line2D(
+                [],
+                [],
+                color=colour,
+                lw=0.9,
+                marker="|",
+                ms=5,
+                label=f"{kind}: strike, tick to the dip ({len(part)})",
+            )  # fmt: skip
+        )
+    return handles
+
+
+def _base(figure, d: Drawing, frame, area: str | None):
+    rect = _MAP
+    return map_sheets.base_map(
+        figure, rect, frame, epsg=d.epsg, relief=d.shade(frame),
+        boundary=list(d.boundary.geometry), areas=d.areas, labels=area is None,
+        geology=geology_map.for_sheet(d.geology, area),
+    )  # fmt: skip
+
+
+def _map_sheet(d: Drawing, area: str | None):
+    figure = map_sheets.new_sheet()
+    title = "Structure map" if area is None else f"{area}: structure map"
+    map_sheets.titles(figure, d.project, title)
+    frame = d.frame(area)
+    axes = _base(figure, d, frame, area)
+    handles = _draw_lines(axes, d.lines, frame)
+    handles += _draw_attitudes(axes, d.measurements, frame)
+    map_sheets.north_arrow(figure, x=0.655, y=0.80)
+    figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.66, 0.78), fontsize=6.4,
+                  frameon=False, title="Structures", title_fontsize=7.2, alignment="left")  # fmt: skip
+    notes = [
+        "Mapped traces and measured attitudes as delivered; the dip direction is measured from "
+        f"grid north of EPSG:{d.epsg} after each layer's declared azimuth reference.",
+        "Terrain lineaments are machine drafts for geological review; magnetic edges are the "
+        "zero lines of the tilt derivative, the edges of magnetised bodies.",
+    ]
+    map_sheets.wrapped(figure, notes, x=0.66, y=0.30, width=62, bottom=0.06, size=6.6)
+    return figure
+
+
+def _density_sheet(d: Drawing):
+    from matplotlib.lines import Line2D
+
+    a = d.analysis
+    density = a.density
+    assert density is not None
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, d.project, "Crossings of faults and lineaments, and fault bends")
+    frame = d.frame(None)
+    axes = map_sheets.base_map(
+        figure, _MAP, frame, epsg=d.epsg, relief=d.shade(frame),
+        boundary=list(d.boundary.geometry), areas=d.areas,
+    )  # fmt: skip
+    array = density["array"]
+    scale = density_scale(array)
+    rows, columns = array.shape
+    transform = density["transform"]
+    extent = (transform.c, transform.c + transform.a * columns,
+              transform.f + transform.e * rows, transform.f)  # fmt: skip
+    shown = np.ma.masked_less_equal(array, 0.0)
+    axes.imshow(color_ramps.colourize(shown, scale), extent=extent, origin="upper", alpha=0.75,
+                interpolation="nearest", zorder=1)  # fmt: skip
+    sources = set(a.settings.density_sources)
+    handles = _draw_lines(axes, d.lines[d.lines["source"].isin(sources)], frame)
+    crossings = _in_frame(frame, a.intersections)
+    if len(crossings):
+        axes.plot(crossings.geometry.x, crossings.geometry.y, "o", ms=1.6, mfc="white", mec="black",
+                  mew=0.3, ls="", zorder=7)  # fmt: skip
+        handles.append(Line2D([], [], marker="o", ls="", ms=3, mfc="white", mec="black",
+                              label=f"crossing ({len(a.intersections)})"))  # fmt: skip
+    bends = _in_frame(frame, a.bends)
+    for sense, colour in BEND_COLOURS.items():
+        part = bends[bends["opens_under"] == sense] if len(bends) else bends
+        for geometry in part.geometry:
+            xs, ys = geometry.xy
+            axes.plot(xs, ys, color=colour, lw=3.2, alpha=0.75, solid_capstyle="round", zorder=5)
+        if len(part):
+            handles.append(Line2D([], [], color=colour, lw=3.2, alpha=0.75,
+                                  label=f"fault bend opening under {sense} slip ({len(part)})"))  # fmt: skip
+    map_sheets.ramp_bar(figure, scale, (0.68, 0.62, 0.22, 0.025), horizontal=True,
+                        title=f"Crossings per km² within {density['radius_m']:g} m")  # fmt: skip
+    figure.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.66, 0.56), fontsize=6.4,
+                  frameon=False, alignment="left")  # fmt: skip
+    s = a.settings
+    notes = [
+        f"Crossings counted between {', '.join(s.density_sources)}, each pair of lines once where "
+        f"they meet at {s.crossing_minimum_angle_deg:g} degrees or more; the "
+        f"count within {s.density_radius_m:g} m of each {s.density_cell_m:g} m cell is divided by "
+        "the circle's area. Near the frame's edge part of each circle lies outside the data.",
+        f"A fault piece ({s.piece_m:g} m) turned at least {s.bend_threshold_deg:g} degrees from "
+        "its fault's length-weighted trend is a bend: turned clockwise it would open under "
+        "dextral slip, anticlockwise under sinistral. No slip sense is mapped, so each bend is a "
+        f"candidate dilational site under one sense only. Faults shorter than "
+        f"{s.bend_minimum_length_m:g} m are not measured.",
+    ]
+    map_sheets.wrapped(figure, notes, x=0.66, y=0.30, width=62, bottom=0.06, size=6.6)
+    return figure
+
+
+def density_scale(array) -> color_ramps.ColorScale:
+    """The colour scale of the crossing density: the magnitude ramp from zero to its 98th
+    percentile of the cells holding any crossing."""
+
+    values = np.asarray(array, float)
+    positive = values[values > 0]
+    high = float(np.percentile(positive, 98.0)) if positive.size else 1.0
+    style = color_ramps.quantity_style(DENSITY_QUANTITY, unit="crossings per km2")
+    return color_ramps.resolve_scale(style, values, limits=(0.0, max(high, 1e-6)))
+
+
+# ---- nets and roses ---------------------------------------------------------------------------
+def _net(axes, title: str) -> None:
+    circle = np.linspace(0.0, 2.0 * np.pi, 361)
+    axes.plot(np.cos(circle), np.sin(circle), color="black", lw=0.8, zorder=5)
+    for angle in range(0, 360, 90):
+        x, y = math.sin(math.radians(angle)), math.cos(math.radians(angle))
+        axes.plot([x, 1.05 * x], [y, 1.05 * y], color="black", lw=0.8)
+    axes.text(0, 1.08, "N", ha="center", va="bottom", fontsize=7, fontweight="bold")
+    axes.plot(0, 0, "+", color="grey", ms=5, mew=0.6)
+    axes.set_xlim(-1.15, 1.15)
+    axes.set_ylim(-1.15, 1.22)
+    axes.set_aspect("equal")
+    axes.axis("off")
+    axes.set_title(title, fontsize=6.8, pad=2)
+
+
+def _project(vectors):
+    trends, plunges = zip(*(stats.line_from_vector(v) for v in vectors), strict=True)
+    return stats.net_positions(trends, plunges)
+
+
+def _nets(d: Drawing, area: str, kinds: Sequence[str]):
+    a = d.analysis
+    figure = map_sheets.new_sheet()
+    subject = "Licence" if area == LICENCE else area
+    map_sheets.titles(figure, d.project, f"{subject}: poles, great circles and Kamb density")
+    rows = {row["type"]: row for row in a.orientations.to_dict("records") if row["area"] == area}
+    folds = {row["fabric"]: row for row in a.fold_axes.to_dict("records") if row["area"] == area}
+    inside = d.measurements
+    if area != LICENCE:
+        inside = inside[inside.within(dict(d.areas)[area])]
+    sigma = a.settings.kamb_sigma
+    peaks = [float(np.nanmax(a.densities[(area, k)][2])) for k in kinds if (area, k) in a.densities]
+    scale = color_ramps.resolve_scale(
+        color_ramps.quantity_style("kamb_density", unit="standard deviations"), [],
+        limits=(0.0, max([*peaks, sigma + 4.0])),
+    )  # fmt: skip
+    for index, kind in enumerate(kinds):
+        column, row = index % 3, index // 3
+        axes = figure.add_axes((0.04 + 0.31 * column, 0.50 - 0.40 * row, 0.27, 0.34))
+        part = inside[inside["type"] == kind]
+        stat = rows[kind]
+        alpha = stat["alpha95_deg"]
+        label = (
+            f"{kind}: {stat['count']} plane{'' if stat['count'] == 1 else 's'}, mean "
+            f"{stat['mean_dip_direction_deg']:03.0f}/"
+            f"{stat['mean_dip_deg']:.0f}"
+            + (f", a95 {alpha:.0f}, k {stat['k']:.0f}" if _finite(alpha) else "")
+        )
+        _net(axes, label)
+        if (area, kind) in a.densities:
+            _contours(axes, a.densities[(area, kind)], scale, sigma)
+        else:
+            axes.text(0.0, -1.06, f"not contoured: fewer than {a.settings.kamb_minimum} poles",
+                      ha="center", va="top", fontsize=5.4, color="#555555")  # fmt: skip
+        colour = TYPE_COLOURS[kind]
+        if len(part) <= 80:
+            for direction, dip in zip(part["dip_direction_deg"], part["dip_deg"], strict=True):
+                gx, gy = _project(stats.great_circle(direction, dip))
+                axes.plot(gx, gy, color=colour, lw=0.35, alpha=0.5, zorder=2)
+        px, py = stats.net_positions(
+            (part["dip_direction_deg"] + 180.0) % 360.0, 90.0 - part["dip_deg"]
+        )
+        axes.plot(px, py, "o", ms=2.4, mfc=colour, mec="black", mew=0.25, ls="", zorder=3)
+        mx, my = stats.net_positions([stat["pole_trend_deg"]], [stat["pole_plunge_deg"]])
+        axes.plot(mx, my, "s", ms=5, mfc="white", mec="black", mew=0.8, zorder=4)
+        if kind in FABRIC_TYPES and _finite(folds.get(kind, {}).get("trend_deg")):
+            _fold(axes, folds[kind])
+    both = folds.get(" and ".join(FABRIC_TYPES), {})
+    if _finite(both.get("trend_deg")) and all(kind in kinds for kind in FABRIC_TYPES):
+        figure.text(0.04, 0.055, _fold_words(both), fontsize=6.6)
+    map_sheets.ramp_bar(figure, scale, (0.52, 0.90, 0.2, 0.018), horizontal=True,
+                        title=f"Kamb density, standard deviations: lines every 2, filled above "
+                              f"{sigma + 2:g} (uniform poles read {sigma:g})", size=6)  # fmt: skip
+    return figure
+
+
+def _contours(axes, density, scale, sigma: float) -> None:
+    """Kamb contour lines every two standard deviations, and fill where the density lies two
+    standard deviations above what uniform poles would give, so only a real concentration is
+    shaded."""
+
+    x, y, values, _cone = density
+    grid = np.ma.masked_invalid(values)
+    peak = float(np.nanmax(values)) if np.isfinite(values).any() else 0.0
+    lines = np.arange(2.0, peak + 1e-9, 2.0)
+    if len(lines):
+        axes.contour(x, y, grid, levels=lines, colors="#333333", linewidths=0.35, zorder=1.5)
+    filled = np.arange(sigma + 2.0, peak + 2.0, 2.0)
+    if len(filled) > 1:
+        fills = color_ramps.colourize((filled[:-1] + filled[1:]) / 2, scale) / 255.0
+        axes.contourf(x, y, grid, levels=filled, colors=[tuple(c) for c in fills], alpha=0.8,
+                      zorder=1)  # fmt: skip
+
+
+def _finite(value) -> bool:
+    return value is not None and isinstance(value, int | float) and math.isfinite(value)
+
+
+def _fold(axes, fold: Mapping[Any, Any]) -> None:
+    gx, gy = _project(stats.great_circle(fold["girdle_dip_direction_deg"], fold["girdle_dip_deg"]))
+    axes.plot(gx, gy, color="black", lw=0.9, ls="--", zorder=4)
+    fx, fy = stats.net_positions([fold["trend_deg"]], [fold["plunge_deg"]])
+    axes.plot(fx, fy, "*", ms=9, mfc="gold", mec="black", mew=0.6, zorder=5)
+    axes.text(0.0, -1.14, _fold_words(fold), ha="center", va="top", fontsize=5.6)
+
+
+def _fold_words(fold: Mapping[Any, Any]) -> str:
+    return (
+        f"Fold axis ({fold['fabric']}, {fold['count']} poles): plunge {fold['plunge_deg']:.0f} "
+        f"towards {fold['trend_deg']:03.0f}, cone {fold['cone_deg']:.0f} deg"
+    )
+
+
+def _roses(d: Drawing, area: str, sets: Sequence[str]):
+    a = d.analysis
+    figure = map_sheets.new_sheet()
+    subject = "Licence" if area == LICENCE else area
+    map_sheets.titles(figure, d.project, f"{subject}: rose diagrams of strike")
+    summary = {row["set"]: row for row in a.rose_summary.to_dict("records") if row["area"] == area}
+    bins = a.roses[a.roses["area"] == area]
+    width = math.radians(a.settings.rose_bin_deg)
+    for index, name in enumerate(sets):
+        column, row = index % 4, index // 4
+        axes = figure.add_axes((0.04 + 0.24 * column, 0.52 - 0.40 * row, 0.19, 0.28),
+                               projection="polar")  # fmt: skip
+        part = bins[bins["set"] == name]
+        part = part[(part["length_m"] if summary[name]["kind"] == "lines" else part["count"]) > 0]
+        weights = part["length_m"] if summary[name]["kind"] == "lines" else part["count"]
+        total = float(weights.sum()) or 1.0
+        # Equal-area petals: the radius grows with the square root of the share.
+        radius = np.sqrt(weights.to_numpy(float) / total)
+        centres = np.radians(part["bin_from_deg"].to_numpy(float) + a.settings.rose_bin_deg / 2)
+        colour = _set_colour(name)
+        for offset in (0.0, math.pi):
+            axes.bar(centres + offset, radius, width=width, bottom=0.0, color=colour,
+                     edgecolor="black", linewidth=0.3, alpha=0.85)  # fmt: skip
+        axes.set_theta_zero_location("N")
+        axes.set_theta_direction(-1)
+        axes.set_yticklabels([])
+        axes.tick_params(labelsize=5.5)
+        s = summary[name]
+        amount = (
+            f"{s['length_km']:.1f} km"
+            if s["kind"] == "lines"
+            else f"{s['count']} plane{'' if s['count'] == 1 else 's'}"
+        )
+        axes.set_title(f"{name} ({amount})\nmean strike {s['axial_mean_strike_deg']:03.0f}, "
+                       f"R {s['mean_resultant_length']:.2f}", fontsize=6.4, pad=8)  # fmt: skip
+    notes = [
+        f"Strikes in {a.settings.rose_bin_deg:g}-degree bins over 0-180, drawn on both ends; the "
+        "petal's radius is the square root of its share, so its area is the share. Measured "
+        "planes count one each; mapped traces and lineaments count by their length in "
+        f"{a.settings.piece_m:g} m straight pieces. The mean strike is the axial mean on doubled "
+        "angles, R its mean resultant length (1 all parallel, 0 no preferred strike).",
+    ]
+    map_sheets.wrapped(figure, notes, x=0.04, y=0.07, width=230, bottom=0.03, size=6.6)
+    return figure
+
+
+def _set_colour(name: str) -> str:
+    if name.startswith("measured "):
+        return TYPE_COLOURS[name.removeprefix("measured ")]
+    return LINE_STYLES.get(name, ("#4d4d4d", 0.0, None))[0]
+
+
+# ---- tables -------------------------------------------------------------------------------------
+def _summary(d: Drawing):
+    a = d.analysis
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, d.project, "Geology: structural measurements and mapped structures")
+    rows = [("Source", "Kind", "Files", "Rows", "Kept", "Set aside", "Not declared")]
+    for s in d.sources:
+        undeclared = sum(s.get("undeclared_type_values", {}).values())
+        rows.append((s["title"], s["kind"], str(s["files"]), str(s["rows"]), str(s["kept"]),
+                     str(s.get("set_aside", "-")), str(undeclared)))  # fmt: skip
+    y = map_sheets.table(figure, rows, x=0.04, y=0.86, widths=(0.36, 0.09, 0.05, 0.05, 0.05,
+                         0.07, 0.08), size=6.8)  # fmt: skip
+    licence = [r for r in a.orientations.to_dict("records") if r["area"] == LICENCE]
+    rows = [("Type (licence)", "Planes", "Mean dip dir/dip", "Pole trend/plunge", "k", "a95",
+             "Woodcock K")]  # fmt: skip
+    rows += [
+        (r["type"], str(r["count"]), f"{r['mean_dip_direction_deg']:03.0f}/{r['mean_dip_deg']:.0f}",
+         f"{r['pole_trend_deg']:03.0f}/{r['pole_plunge_deg']:.0f}", _number(r["k"]),
+         _number(r["alpha95_deg"]), _number(r["woodcock_k"]))
+        for r in licence
+    ]  # fmt: skip
+    y = map_sheets.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.14, 0.07, 0.12, 0.12, 0.07,
+                         0.06, 0.08), size=6.8)  # fmt: skip
+    folds = [r for r in a.fold_axes.to_dict("records") if r["area"] == LICENCE]
+    rows = [("Fold axis (licence)", "Poles", "Plunge/trend", "Cone", "Status")]
+    rows += [
+        (r["fabric"], str(r["count"]),
+         f"{r['plunge_deg']:.0f}/{r['trend_deg']:03.0f}" if _finite(r.get("trend_deg")) else "-",
+         _number(r.get("cone_deg")), r["status"])
+        for r in folds
+    ]  # fmt: skip
+    y = map_sheets.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.06, 0.1, 0.06, 0.5),
+                         size=6.8)  # fmt: skip
+    roses = [r for r in a.rose_summary.to_dict("records") if r["area"] == LICENCE]
+    rows = [("Rose (licence)", "Planes or km", "Mean strike", "R", "Strongest bins")]
+    rows += [
+        (r["set"], str(r["count"]) if r["kind"] == "measurements" else f"{r['length_km']:.1f} km",
+         f"{r['axial_mean_strike_deg']:03.0f}", f"{r['mean_resultant_length']:.2f}",
+         r["strongest_bins"])
+        for r in roses
+    ]  # fmt: skip
+    y = map_sheets.table(figure, rows, x=0.04, y=y - 0.03, widths=(0.2, 0.1, 0.08, 0.05, 0.5),
+                         size=6.8)  # fmt: skip
+    notes = list(a.notes)
+    if len(d.set_aside):
+        reasons = d.set_aside["reason"].str.replace(r"\d+(\.\d+)?", "#", regex=True)
+        counts = reasons.value_counts()
+        notes.append(
+            f"{len(d.set_aside)} rows set aside: "
+            + "; ".join(f"{reason} ({count})" for reason, count in counts.items())
+            + " (tables/set_aside.csv lists each with its values)."
+        )
+    map_sheets.wrapped(figure, notes, x=0.04, y=max(y - 0.02, 0.12), width=220, bottom=0.05,
+                       size=6.6)  # fmt: skip
+    return figure
+
+
+def _number(value) -> str:
+    return f"{value:.0f}" if _finite(value) and abs(value) >= 10 else (
+        f"{value:.2f}" if _finite(value) else map_sheets.MISSING
+    )  # fmt: skip
+
+
+_TABLE_ROWS = 44
+
+
+def _table_sheets(d: Drawing) -> list[sheet_package.Sheet]:
+    table = d.analysis.orientations
+    if not len(table):
+        return []
+    rows = [
+        (r["area"], r["type"], str(r["count"]),
+         f"{r['mean_dip_direction_deg']:03.0f}/{r['mean_dip_deg']:.0f}",
+         f"{r['pole_trend_deg']:03.0f}/{r['pole_plunge_deg']:.0f}", _number(r["k"]),
+         _number(r["alpha95_deg"]), _number(r["s1"]), _number(r["s3"]), _number(r["woodcock_k"]))
+        for r in table.to_dict("records")
+    ]  # fmt: skip
+    pages = [rows[i : i + _TABLE_ROWS] for i in range(0, len(rows), _TABLE_ROWS)]
+    return [
+        sheet_package.Sheet(
+            "Orientations" if len(pages) == 1 else f"Orientations_{n}",
+            lambda part=part: _orientation_table(d, part),
+        )
+        for n, part in enumerate(pages, start=1)
+    ]
+
+
+def _orientation_table(d: Drawing, rows):
+    figure = map_sheets.new_sheet()
+    map_sheets.titles(figure, d.project, "Mean orientation of each structure type, by area")
+    header = ("Area", "Type", "Planes", "Mean plane", "Mean pole", "k", "a95", "S1", "S3",
+              "Woodcock K")  # fmt: skip
+    map_sheets.table(figure, [header, *rows], x=0.04, y=0.86,
+                     widths=(0.16, 0.12, 0.06, 0.09, 0.09, 0.06, 0.06, 0.06, 0.06, 0.08), size=6.8)  # fmt: skip
+    return figure
