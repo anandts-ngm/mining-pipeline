@@ -1,0 +1,300 @@
+"""Statistics of structural orientations: planes as poles, lines and strikes.
+
+Directions are unit vectors in (east, north, up). A line points down and is given by its trend
+(degrees clockwise from grid north) and plunge (degrees below horizontal); a plane by its dip
+direction and dip, and its pole is the line normal to it, trending opposite the dip direction
+and plunging 90 degrees less than the plane dips. Poles and lines are axes: a vector and its
+reverse are the same direction, so every statistic here is written for axial data.
+
+- The orientation tensor of N unit vectors, T = sum(v v^T) / N, gives eigenvalues
+  S1 >= S2 >= S3 and their eigenvectors (Scheidegger 1965; Woodcock 1977). Woodcock's shape
+  K = ln(S1/S2) / ln(S2/S3) tells clusters (K > 1) from girdles (K < 1), and C = ln(S1/S3)
+  their strength.
+- The Fisher (1953) mean of a cluster is the resultant of its vectors, each first turned into
+  the hemisphere of the principal eigenvector so that an axis near the horizontal is not split
+  between opposite rims. Its concentration k = (N - 1) / (N - R) and its cone of confidence
+  alpha95 = arccos(1 - (N - R) / R * ((1 / p) ** (1 / (N - 1)) - 1)), p = 0.05, follow Fisher,
+  Lewis and Embleton (1987).
+- The poles of folded bedding or foliation lie on a great circle, the pi-girdle, whose pole is
+  the fold axis: the eigenvector of the smallest eigenvalue (Ramsay 1967; Woodcock 1977). Its
+  uncertainty is found by resampling the poles with replacement: the cone holding the stated
+  share of the resampled axes and the spread of their plunges and trends.
+- Kamb (1959) contouring counts the poles within a cone around every node of a net, the cone
+  sized so that a uniform distribution of the same N would give three standard deviations,
+  and reports the count in standard deviations of that uniform count.
+- Strikes and trends of lines are axial angles on 0-180 degrees: their mean is taken on doubled
+  angles, and a rose diagram counts them in bins of that half circle.
+
+The net is the lower-hemisphere equal-area (Lambert, Schmidt) projection of unit radius: a line
+plunging p lies sqrt(2) sin((90 - p) / 2) from the centre in its trend's direction.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+__all__ = [
+    "FoldAxis",
+    "Mean",
+    "axial_histogram",
+    "axial_mean",
+    "fisher_mean",
+    "fold_axis",
+    "great_circle",
+    "kamb_density",
+    "line_from_vector",
+    "line_vectors",
+    "net_lines",
+    "net_positions",
+    "orientation_tensor",
+    "pole_vectors",
+    "signed_axial_difference",
+]
+
+
+def line_vectors(trend, plunge) -> np.ndarray:
+    """Unit vectors (east, north, up) of lines plunging ``plunge`` towards ``trend``."""
+
+    trend = np.radians(np.asarray(trend, float))
+    plunge = np.radians(np.asarray(plunge, float))
+    return np.column_stack(
+        (np.sin(trend) * np.cos(plunge), np.cos(trend) * np.cos(plunge), -np.sin(plunge))
+    )
+
+
+def pole_vectors(dip_direction, dip) -> np.ndarray:
+    """Unit vectors of the poles to planes dipping ``dip`` towards ``dip_direction``."""
+
+    return line_vectors(
+        (np.asarray(dip_direction, float) + 180.0) % 360.0, 90.0 - np.asarray(dip, float)
+    )
+
+
+def line_from_vector(vector) -> tuple[float, float]:
+    """The trend and plunge of the axis along ``vector``, turned into the lower hemisphere."""
+
+    x, y, z = (float(value) for value in vector)
+    # A horizontal axis is given the trend of its eastern end (0-180 degrees), as a strike is.
+    if z > 0 or (z == 0 and (x < 0 or (x == 0 and y < 0))):
+        x, y, z = -x, -y, -z
+    norm = math.sqrt(x * x + y * y + z * z) or 1.0
+    plunge = math.degrees(math.asin(max(-1.0, min(1.0, -z / norm))))
+    return math.degrees(math.atan2(x, y)) % 360.0, plunge
+
+
+def plane_from_pole(vector) -> tuple[float, float]:
+    """The dip direction and dip of the plane whose pole is ``vector``."""
+
+    trend, plunge = line_from_vector(vector)
+    return (trend + 180.0) % 360.0, 90.0 - plunge
+
+
+def orientation_tensor(vectors) -> tuple[np.ndarray, np.ndarray]:
+    """Eigenvalues (descending, summing to one) and eigenvectors (columns, in the same order)
+    of the orientation tensor of ``vectors``."""
+
+    v = np.asarray(vectors, float).reshape(-1, 3)
+    values, columns = np.linalg.eigh(v.T @ v / len(v))
+    order = np.argsort(values)[::-1]
+    return np.clip(values[order], 0.0, None), columns[:, order]
+
+
+def _woodcock(values: np.ndarray) -> tuple[float, float]:
+    """Woodcock's shape K and strength C; NaN where an eigenvalue is zero."""
+
+    s1, s2, s3 = (float(value) for value in values)
+    if min(s1, s2, s3) <= 0:
+        return math.nan, math.nan
+    lower = math.log(s2 / s3)
+    return (math.log(s1 / s2) / lower if lower > 0 else math.inf), math.log(s1 / s3)
+
+
+@dataclass(frozen=True)
+class Mean:
+    """A Fisher mean axis: its trend and plunge, the resultant length R of the N vectors, the
+    concentration k and the 95% cone of confidence (degrees), the orientation tensor's
+    eigenvalues and Woodcock's K and C. k and alpha95 are None where N is too small for them."""
+
+    count: int
+    trend: float
+    plunge: float
+    resultant: float
+    k: float | None
+    alpha95: float | None
+    eigenvalues: tuple[float, float, float]
+    shape_k: float
+    strength_c: float
+
+
+def fisher_mean(vectors, *, p: float = 0.05) -> Mean:
+    v = np.asarray(vectors, float).reshape(-1, 3)
+    count = len(v)
+    if not count:
+        raise ValueError("a mean needs at least one direction")
+    values, columns = orientation_tensor(v)
+    principal = columns[:, 0]
+    aligned = np.where((v @ principal < 0)[:, None], -v, v)
+    total = aligned.sum(axis=0)
+    resultant = float(np.linalg.norm(total))
+    trend, plunge = line_from_vector(total / resultant if resultant > 0 else principal)
+    k = alpha95 = None
+    if count >= 2 and resultant < count:
+        k = (count - 1) / (count - resultant)
+        argument = 1.0 - (count - resultant) / resultant * ((1.0 / p) ** (1.0 / (count - 1)) - 1.0)
+        alpha95 = math.degrees(math.acos(argument)) if argument >= -1.0 else None
+    shape, strength = _woodcock(values)
+    return Mean(
+        count, trend, plunge, resultant, k, alpha95,
+        (float(values[0]), float(values[1]), float(values[2])), shape, strength,
+    )  # fmt: skip
+
+
+@dataclass(frozen=True)
+class FoldAxis:
+    """The pole of the best-fit great circle through ``count`` poles: its trend and plunge,
+    the cone (degrees) holding ``confidence`` of the resampled axes, the ranges of their trends
+    and plunges, the girdle plane (dip direction and dip) and Woodcock's K of the poles."""
+
+    count: int
+    trend: float
+    plunge: float
+    cone: float
+    trend_range: tuple[float, float]
+    plunge_range: tuple[float, float]
+    girdle_dip_direction: float
+    girdle_dip: float
+    eigenvalues: tuple[float, float, float]
+    shape_k: float
+    samples: int
+    confidence: float
+
+
+def fold_axis(poles, *, samples: int, confidence: float, seed: int) -> FoldAxis:
+    """The pi-axis of ``poles`` with its resampled uncertainty (``samples`` resamplings drawn
+    by a generator seeded with ``seed``)."""
+
+    v = np.asarray(poles, float).reshape(-1, 3)
+    if len(v) < 3:
+        raise ValueError("a fold axis needs at least three poles")
+    values, columns = orientation_tensor(v)
+    axis = columns[:, 2]
+    trend, plunge = line_from_vector(axis)
+    rng = np.random.default_rng(seed)
+    angles, trends, plunges = [], [], []
+    for _ in range(samples):
+        _, sampled = orientation_tensor(v[rng.integers(0, len(v), len(v))])
+        other = sampled[:, 2]
+        angles.append(math.degrees(math.acos(min(1.0, abs(float(other @ axis))))))
+        t, q = line_from_vector(other)
+        trends.append((t - trend + 180.0) % 360.0 - 180.0)
+        plunges.append(q)
+    tail = (1.0 - confidence) / 2.0 * 100.0
+    low, high = np.percentile(trends, (tail, 100.0 - tail)) if samples else (0.0, 0.0)
+    plunge_low, plunge_high = (
+        np.percentile(plunges, (tail, 100.0 - tail)) if samples else (plunge, plunge)
+    )
+    girdle_direction, girdle_dip = plane_from_pole(axis)
+    return FoldAxis(
+        count=len(v),
+        trend=trend,
+        plunge=plunge,
+        cone=float(np.percentile(angles, confidence * 100.0)) if samples else math.nan,
+        trend_range=((trend + float(low)) % 360.0, (trend + float(high)) % 360.0),
+        plunge_range=(float(plunge_low), float(plunge_high)),
+        girdle_dip_direction=girdle_direction,
+        girdle_dip=girdle_dip,
+        eigenvalues=(float(values[0]), float(values[1]), float(values[2])),
+        shape_k=_woodcock(values)[0],
+        samples=samples,
+        confidence=confidence,
+    )
+
+
+def net_positions(trend, plunge) -> tuple[np.ndarray, np.ndarray]:
+    """(x east, y north) of lines on the unit lower-hemisphere equal-area net."""
+
+    radius = np.sqrt(2.0) * np.sin(np.radians(90.0 - np.asarray(plunge, float)) / 2.0)
+    angle = np.radians(np.asarray(trend, float))
+    return radius * np.sin(angle), radius * np.cos(angle)
+
+
+def net_lines(x, y) -> tuple[np.ndarray, np.ndarray]:
+    """The trend and plunge of the lines at net positions ``x``, ``y`` (radius at most one)."""
+
+    x = np.asarray(x, float)
+    y = np.asarray(y, float)
+    radius = np.clip(np.hypot(x, y), 0.0, 1.0)
+    from_vertical = 2.0 * np.degrees(np.arcsin(radius / np.sqrt(2.0)))
+    return np.degrees(np.arctan2(x, y)) % 360.0, 90.0 - from_vertical
+
+
+def great_circle(dip_direction: float, dip: float, points: int = 91) -> np.ndarray:
+    """Unit vectors along the lower half of a plane, strike end to strike end."""
+
+    direction = math.radians(dip_direction)
+    strike = np.array([math.sin(direction - math.pi / 2), math.cos(direction - math.pi / 2), 0.0])
+    down = line_vectors(dip_direction, dip)[0]
+    angles = np.linspace(0.0, math.pi, points)
+    return np.outer(np.cos(angles), strike) + np.outer(np.sin(angles), down)
+
+
+def kamb_density(vectors, *, sigma: float = 3.0, nodes: int = 61):
+    """Kamb contouring of axial ``vectors`` on a ``nodes`` x ``nodes`` grid over the net.
+
+    Returns the grid's x and y (net coordinates, each -1 to 1), the density in standard
+    deviations of the uniform count (NaN outside the net), and the counting cone's half angle in
+    degrees. A uniform distribution reads ``sigma`` everywhere.
+    """
+
+    v = np.asarray(vectors, float).reshape(-1, 3)
+    count = len(v)
+    axis = np.linspace(-1.0, 1.0, nodes)
+    x, y = np.meshgrid(axis, axis)
+    inside = np.hypot(x, y) <= 1.0
+    density = np.full(x.shape, np.nan)
+    if not count:
+        return x, y, density, math.nan
+    area = sigma**2 / (count + sigma**2)
+    cosine = 1.0 - area
+    deviation = math.sqrt(count * area * (1.0 - area))
+    trend, plunge = net_lines(x[inside], y[inside])
+    centres = line_vectors(trend, plunge)
+    counts = (np.abs(centres @ v.T) >= cosine).sum(axis=1)
+    density[inside] = counts / deviation
+    return x, y, density, math.degrees(math.acos(cosine))
+
+
+def signed_axial_difference(azimuth, reference) -> np.ndarray:
+    """``azimuth`` less ``reference`` as axes, -90 to 90 degrees, positive clockwise."""
+
+    return (np.asarray(azimuth, float) - float(reference) + 90.0) % 180.0 - 90.0
+
+
+def axial_mean(azimuths, weights=None) -> tuple[float, float]:
+    """The mean of axial azimuths (0-180) and its mean resultant length (0-1), on doubled
+    angles; ``weights`` (lengths, say) weight each azimuth."""
+
+    azimuth = np.radians(2.0 * np.asarray(azimuths, float))
+    weight = np.ones_like(azimuth) if weights is None else np.asarray(weights, float)
+    total = float(weight.sum())
+    if not azimuth.size or total <= 0:
+        return math.nan, math.nan
+    east = float((weight * np.sin(azimuth)).sum()) / total
+    north = float((weight * np.cos(azimuth)).sum()) / total
+    return (math.degrees(math.atan2(east, north)) / 2.0) % 180.0, math.hypot(east, north)
+
+
+def axial_histogram(azimuths, weights=None, *, bin_deg: float) -> tuple[np.ndarray, np.ndarray]:
+    """The left edges of ``bin_deg`` bins over 0-180 degrees and the weight of the axial
+    azimuths in each."""
+
+    if bin_deg <= 0 or 180.0 % bin_deg:
+        raise ValueError("rose bins must divide 180 degrees")
+    edges = np.arange(0.0, 180.0, bin_deg)
+    azimuth = np.asarray(azimuths, float) % 180.0
+    weight = np.ones_like(azimuth) if weights is None else np.asarray(weights, float)
+    index = np.minimum((azimuth // bin_deg).astype(int), len(edges) - 1)
+    return edges, np.bincount(index, weights=weight, minlength=len(edges)).astype(float)

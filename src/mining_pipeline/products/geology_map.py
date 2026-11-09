@@ -105,17 +105,9 @@ def read(item: GeologyMap, path: Path, epsg: int) -> GeologyLayer:
     map without one unit, are refused.
     """
 
-    import pyogrio
+    from mining_pipeline.core.spatial.vector_io import layer_named, read_layer_in
 
-    from mining_pipeline.core.spatial.vector_io import read_layer_in
-
-    layer = None
-    if item.layer is not None:
-        names = [str(name) for name, _ in pyogrio.list_layers(path)]
-        matches = [name for name in names if name.strip() == item.layer.strip()]
-        if len(matches) != 1:
-            raise ValueError(f"{path} holds no single layer named {item.layer!r}: {names}")
-        layer = matches[0]
+    layer = None if item.layer is None else layer_named(path, item.layer)
     frame = read_layer_in(path, layer, epsg)
     fields = [name for name in frame.columns if str(name).strip() == item.unit.strip()]
     if len(fields) != 1:
