@@ -300,6 +300,37 @@ def _resistivity_only(line_facts, settings: Settings3D) -> frozenset[str]:
     return lines
 
 
+def _withhold_ambiguous_stations(qc, line_facts) -> list[str]:
+    """Take the readings whose station positions are ambiguous out of both fits; they stay in
+    QC, and each line's station geometry lists them. Returns the run's notes on it."""
+
+    if "station_geometry_ambiguous" not in qc:
+        return []
+    ambiguous = qc["station_geometry_ambiguous"].to_numpy(bool)
+    qc.loc[ambiguous, ["use_dc", "use_ip"]] = False
+    old_reason = qc.loc[ambiguous, "qc_reason"]
+    qc.loc[ambiguous, "qc_reason"] = np.where(
+        old_reason == "",
+        "ambiguous_station_position",
+        old_reason + "; ambiguous_station_position",
+    )
+    notes = []
+    for facts in line_facts:
+        geometry = facts.get("station_geometry")
+        if geometry is None:
+            continue
+        subset = qc[qc["line_id"] == facts["line_id"]]
+        affected = subset["station_geometry_ambiguous"].to_numpy(bool)
+        geometry["mapped_ambiguous_readings_excluded"] = subset.loc[affected, "reading"].tolist()
+        geometry["mapped_ambiguous_readings_used"] = int((affected & subset["use_dc"]).sum())
+        if affected.any():
+            notes.append(
+                f"{facts['line_id']}: {int(affected.sum())} readings with ambiguous station positions "
+                "withheld from the mapped 3-D objective and retained in QC; local observations were not changed."
+            )
+    return notes
+
+
 def _withhold_chargeability(qc, line_facts, lines) -> list[str]:
     """Take the readings of the resistivity-only ``lines`` out of the chargeability fit; they
     stay in the resistivity fit. Returns the run's notes on it."""
@@ -528,30 +559,7 @@ def _invert_lines_3d(
     scope_dir.mkdir(parents=True, exist_ok=True)
 
     qc = assess_readings(frame, settings)
-    if "station_geometry_ambiguous" in qc:
-        ambiguous = qc["station_geometry_ambiguous"].to_numpy(bool)
-        qc.loc[ambiguous, ["use_dc", "use_ip"]] = False
-        old_reason = qc.loc[ambiguous, "qc_reason"]
-        qc.loc[ambiguous, "qc_reason"] = np.where(
-            old_reason == "",
-            "ambiguous_station_position",
-            old_reason + "; ambiguous_station_position",
-        )
-        for facts in line_facts:
-            geometry = facts.get("station_geometry")
-            if geometry is None:
-                continue
-            subset = qc[qc["line_id"] == facts["line_id"]]
-            affected = subset["station_geometry_ambiguous"].to_numpy(bool)
-            geometry["mapped_ambiguous_readings_excluded"] = subset.loc[
-                affected, "reading"
-            ].tolist()
-            geometry["mapped_ambiguous_readings_used"] = int((affected & subset["use_dc"]).sum())
-            if affected.any():
-                notes.append(
-                    f"{facts['line_id']}: {int(affected.sum())} readings with ambiguous station positions "
-                    "withheld from the mapped 3-D objective and retained in QC; local observations were not changed."
-                )
+    notes += _withhold_ambiguous_stations(qc, line_facts)
     notes += _withhold_chargeability(qc, line_facts, resistivity_only)
     frame = qc[qc["use_dc"]].copy().reset_index(drop=True)
     if frame.empty:
