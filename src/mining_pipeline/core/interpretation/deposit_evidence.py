@@ -42,7 +42,8 @@ __all__ = [
     "geology_levels",
     "ip_level",
     "magnetic_level",
-    "magnetic_levels",
+    "MagneticBackground",
+    "magnetic_background",
     "rock_levels",
     "mineral_system_levels",
     "resistivity_level",
@@ -56,7 +57,12 @@ AREA, BODY = "area", "body"
 class Target:
     """An area or a body: its plan ``footprint`` in the licence's CRS and the depths below ground
     it spans. ``area`` is the detail area it lies in (an area's own name). ``geometry`` holds a
-    body's shape class, dip, plan length and depth to top, and is empty for an area."""
+    body's shape class, dip, plan length and depth to top, and is empty for an area.
+
+    A body also carries its own cell centres (``points``: easting, northing, elevation) and
+    their size (``cell_m``), and the models are read in those cells: the prism of a dipping
+    sheet's footprint between its top and base holds far more ground than the sheet.
+    """
 
     key: str
     kind: str
@@ -66,6 +72,8 @@ class Target:
     depth_from_m: float
     depth_to_m: float
     geometry: Mapping[str, Any] = field(default_factory=dict)
+    points: np.ndarray | None = None
+    cell_m: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -94,7 +102,8 @@ class Cells:
     and support admit for it. An IP model also carries its ``resistivity`` (ohm m) with the cells
     its resistivity DOI admits (``dc_supported``), its run's chargeable threshold, the resistivity
     dividing conductive from resistive chargeable cells, and the levels of the conductor and
-    resistor shells its run drew (``None`` where it drew none).
+    resistor shells its run drew (``None`` where it drew none). ``z`` is each cell centre's
+    elevation, by which a body's own cells are found.
     """
 
     source: str
@@ -110,6 +119,7 @@ class Cells:
     resistivity_split_ohm_m: float | None = None
     conductor_ms_m: float | None = None
     resistor_ohm_m: float | None = None
+    z: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -163,6 +173,8 @@ class EvidenceInputs:
     systems: Mapping[str, SystemRaster] = field(default_factory=dict)
     geology: Geology | None = None
     missing: Mapping[str, str] = field(default_factory=dict)
+    #: Each magnetic run's background, computed once and kept between targets.
+    cache: dict = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------- shared geometry
@@ -194,9 +206,21 @@ def _within(footprint, x: np.ndarray, y: np.ndarray, distance: float) -> np.ndar
 
 
 def _under(cells: Cells, target: Target, mask: np.ndarray) -> np.ndarray:
-    in_depth = (cells.depth >= target.depth_from_m) & (cells.depth <= target.depth_to_m)
-    selected = mask & in_depth
+    points, z = target.points, cells.z
+    selected = mask.copy()
+    if points is None or z is None:
+        selected &= (cells.depth >= target.depth_from_m) & (cells.depth <= target.depth_to_m)
     selected[selected] = _inside(target.footprint, cells.x[selected], cells.y[selected])
+    if points is None or z is None or not selected.any():
+        return selected
+    from scipy.spatial import KDTree
+
+    # A body's own ground: the model cells whose centres lie inside one of its cells.
+    centres = np.column_stack((cells.x[selected], cells.y[selected], z[selected]))
+    distance, _ = KDTree(np.asarray(points, float)).query(
+        centres, k=1, p=np.inf, distance_upper_bound=target.cell_m / 2.0 + 1e-6
+    )
+    selected[selected] = np.isfinite(distance)
     return selected
 
 
@@ -216,52 +240,74 @@ def _xyz(cells: Cells, mask: np.ndarray) -> np.ndarray:
 # --------------------------------------------------------------------------- geophysics
 
 
-def magnetic_level(target: Target, models: Sequence[Cells], cuts: Mapping[str, float]):
+def magnetic_level(
+    target: Target,
+    models: Sequence[Cells],
+    cuts: Mapping[str, float],
+    cache: dict | None = None,
+):
     """``direct``, ``halo``, ``adjacent`` or ``absent`` from the magnetic models' interpreted
     cells under the target (``deposit_models`` evidence ``magnetic`` states the rule).
 
-    Each cell is high or low against its own run's percentiles (:func:`magnetic_levels`), so a
-    run of strongly magnetic volcanics and one of weakly magnetic sediments are each read
-    against their own ground; the levels each run gave are recorded with the observation.
+    Each cell is high or low against its own run's percentiles, and the target's shares of high
+    ground and of halo ground are judged against the shares its runs hold over their whole
+    interpretable core (:func:`magnetic_background`): a percentile leaves a fixed share of every
+    run above it, so only a share above the run's own says the target stands out. The levels,
+    the runs' shares and the ratios are recorded with the observation. ``cache`` keeps each
+    run's background between targets.
     """
 
     from scipy.spatial import KDTree
 
     direct_q, low_q = cuts["direct_from_percentile"], cuts["halo_below_percentile"]
     highs_under, lows_under, points, highs, near_high = [], [], [], [], 0
+    expected_direct = expected_halo = 0.0
     record: list[dict[str, Any]] = []
     for cells in models:
         keep = cells.supported & np.isfinite(cells.value)
         if not keep.any():
             continue
-        levels = magnetic_levels(cells, cuts)
-        high = keep & (cells.value >= levels["direct_from"])
+        key = (id(cells), cells.source, *(cuts[name] for name in _MAGNETIC_BACKGROUND))
+        background = cache.get(key) if cache is not None else None
+        if background is None:
+            background = magnetic_background(cells, cuts)
+            if cache is not None:
+                cache[key] = background
+        high = keep & background.is_high(cells)
         under = _under(cells, target, keep)
         highs.append(_xyz(cells, high))
         near_high += int(_near(cells, target, high, cuts["adjacent_within_m"]).sum())
         if under.any():
+            count = int(under.sum())
             highs_under.append(high[under])
-            lows_under.append(cells.value[under] < levels["halo_below"])
+            lows_under.append(cells.value[under] < background.halo_below)
             points.append(_xyz(cells, under))
-            record.append({"model": cells.source, **levels, "cells": int(under.sum())})
+            expected_direct += count * background.direct_share
+            expected_halo += count * background.halo_share
+            record.append({"model": cells.source, **background.record(), "cells": count})
     if not points:
         return _unobserved("no magnetic model interprets the ground under it")
     high_flag, low_flag = np.concatenate(highs_under), np.concatenate(lows_under)
     point = np.concatenate(points)
     high_points = np.concatenate(highs) if highs else np.empty((0, 3))
     direct_share = float(high_flag.mean())
+    expected_direct /= high_flag.size
+    direct_ratio = _ratio(direct_share, expected_direct)
     measure: dict[str, Any] = {
         "cells": int(high_flag.size),
         "direct_from_percentile": direct_q,
         "halo_below_percentile": low_q,
         "models": record,
         "direct_share": direct_share,
+        "run_direct_share": expected_direct,
+        "direct_ratio": direct_ratio,
     }
-    if direct_share >= cuts["direct_minimum_share"]:
+    if direct_ratio >= cuts["direct_from_ratio"]:
         return Observation(
             ("direct",),
-            f"{100 * direct_share:.0f} % of {high_flag.size} interpreted cells at or above "
-            f"their run's P{direct_q:g}",
+            f"{100 * direct_share:.0f} % of {high_flag.size} interpreted cells at or above their "
+            f"run's P{direct_q:g}, {direct_ratio:.1f} times the run's own "
+            f"{100 * expected_direct:.0f} %",
             measure,
         )
     halo = 0
@@ -270,12 +316,16 @@ def magnetic_level(target: Target, models: Sequence[Cells], cuts: Mapping[str, f
             point[low_flag], k=1, distance_upper_bound=cuts["halo_within_m"]
         )
         halo = int(np.isfinite(distance).sum())
-    measure["halo_share"] = halo / high_flag.size
-    if measure["halo_share"] >= cuts["halo_minimum_share"]:
+    halo_share = halo / high_flag.size
+    expected_halo /= high_flag.size
+    halo_ratio = _ratio(halo_share, expected_halo)
+    measure.update(halo_share=halo_share, run_halo_share=expected_halo, halo_ratio=halo_ratio)
+    if halo_ratio >= cuts["halo_from_ratio"]:
         return Observation(
             ("halo",),
-            f"{100 * measure['halo_share']:.0f} % of its cells lie below their run's "
-            f"P{low_q:g} within {cuts['halo_within_m']:g} m of a cell at or above its P{direct_q:g}",
+            f"{100 * halo_share:.0f} % of its cells lie below their run's P{low_q:g} within "
+            f"{cuts['halo_within_m']:g} m of a high cell, {halo_ratio:.1f} times the run's own "
+            f"{100 * expected_halo:.0f} %",
             measure,
         )
     measure["cells_reaching_direct_nearby"] = near_high
@@ -283,26 +333,81 @@ def magnetic_level(target: Target, models: Sequence[Cells], cuts: Mapping[str, f
         return Observation(
             ("adjacent",),
             f"{near_high} cells at or above their run's P{direct_q:g} lie within "
-            f"{cuts['adjacent_within_m']:g} m, too few under it",
+            f"{cuts['adjacent_within_m']:g} m; neither high nor halo ground is concentrated "
+            f"under it (ratios {direct_ratio:.1f} and {halo_ratio:.1f})",
             measure,
         )
     return Observation(
         ("absent",),
-        f"the models interpret {high_flag.size} cells under it and none nearby reaches its "
-        f"run's P{direct_q:g}",
+        f"the models interpret {high_flag.size} cells under it and no high ground lies under "
+        "it or nearby",
         measure,
     )
 
 
-def magnetic_levels(cells: Cells, cuts: Mapping[str, float]) -> dict[str, float]:
-    """The high (``direct_from``) and low (``halo_below``) levels of one magnetic run, in its own
-    quantity's unit: the declared percentiles of its interpretable core cells."""
+#: The cut values a run's magnetic background depends on, which key its cache.
+_MAGNETIC_BACKGROUND = ("direct_from_percentile", "halo_below_percentile", "halo_within_m")
 
-    values = cells.value[cells.supported & np.isfinite(cells.value)]
-    return {
-        "direct_from": float(np.percentile(values, cuts["direct_from_percentile"])),
-        "halo_below": float(np.percentile(values, cuts["halo_below_percentile"])),
-    }
+
+def _ratio(share: float, expected: float) -> float:
+    # A run with no such ground has nothing to compare against; any in the target then stands
+    # out without bound.
+    if expected > 0:
+        return share / expected
+    return math.inf if share > 0 else 0.0
+
+
+@dataclass(frozen=True)
+class MagneticBackground:
+    """One magnetic run's levels in its own quantity's unit and the shares of its whole
+    interpretable core that are high (``direct_share``) and that are halo ground
+    (``halo_share``: low and within the halo distance of a high cell)."""
+
+    direct_from: float
+    halo_below: float
+    direct_share: float
+    halo_share: float
+
+    def is_high(self, cells: Cells) -> np.ndarray:
+        """Cells at or above the high level and above the low one: a run without contrast,
+        whose percentiles coincide, has no high ground."""
+
+        return (cells.value >= self.direct_from) & (cells.value > self.halo_below)
+
+    def record(self) -> dict[str, float]:
+        return {
+            "direct_from": self.direct_from,
+            "halo_below": self.halo_below,
+            "run_direct_share": self.direct_share,
+            "run_halo_share": self.halo_share,
+        }
+
+
+def magnetic_background(cells: Cells, cuts: Mapping[str, float]) -> MagneticBackground:
+    """The high and low levels of one magnetic run, the declared percentiles of its
+    interpretable core cells, and the shares of that core that are high and that are halo
+    ground, against which a target's own shares are judged."""
+
+    from scipy.spatial import KDTree
+
+    keep = cells.supported & np.isfinite(cells.value)
+    values = cells.value[keep]
+    direct_from = float(np.percentile(values, cuts["direct_from_percentile"]))
+    halo_below = float(np.percentile(values, cuts["halo_below_percentile"]))
+    background = MagneticBackground(direct_from, halo_below, 0.0, 0.0)
+    high = keep & background.is_high(cells)
+    low = keep & (cells.value < halo_below)
+    halo = 0
+    if high.any() and low.any():
+        distance, _ = KDTree(_xyz(cells, high)).query(
+            _xyz(cells, low), k=1, distance_upper_bound=cuts["halo_within_m"]
+        )
+        halo = int(np.isfinite(distance).sum())
+    return replace(
+        background,
+        direct_share=float(high.sum()) / values.size,
+        halo_share=halo / values.size,
+    )
 
 
 def ip_level(target: Target, models: Sequence[Cells], cuts: Mapping[str, float]):
@@ -767,7 +872,11 @@ def assemble(
         window = target if body else replace(target, depth_to_m=cuts["area_depth_m"])
         return read(window, models, cuts)
 
-    found["magnetic"] = windowed("magnetic", inputs.magnetic, magnetic_level)
+    found["magnetic"] = windowed(
+        "magnetic",
+        inputs.magnetic,
+        lambda window, models, cuts: magnetic_level(window, models, cuts, inputs.cache),
+    )
     found["ip"] = windowed("ip", inputs.ip, ip_level)
     found["resistivity"] = windowed("resistivity", inputs.ip, resistivity_level)
     suites = {key: compiled.suites[key] for key in compiled.suites}

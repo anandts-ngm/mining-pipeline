@@ -117,6 +117,31 @@ def test_the_magnetic_level_is_read_against_the_runs_own_percentiles(value, leve
     assert record["direct_from"] == pytest.approx(np.percentile(supported, 90))
     assert record["halo_below"] == pytest.approx(np.percentile(supported, 50))
     assert found.measure["direct_from_percentile"] == 90.0
+    # So do the run's own shares and the ratios the target's shares bear to them.
+    high = (supported >= record["direct_from"]) & (supported > record["halo_below"])
+    assert record["run_direct_share"] == pytest.approx(high.mean())
+    assert found.measure["direct_ratio"] == pytest.approx(
+        found.measure["direct_share"] / found.measure["run_direct_share"]
+    )
+
+
+def test_a_uniform_model_shows_no_magnetic_enrichment():
+    # One value everywhere: its percentiles coincide, so it has no high and no low ground.
+    flat = evidence.magnetic_level(
+        AREA, [_cells(lambda x, y, d: np.full(x.shape, 0.01))], CUTS.kind_cuts("magnetic")
+    )
+    assert flat.levels == ("absent",)
+    assert flat.measure["direct_ratio"] == 0.0 and flat.measure["halo_ratio"] == 0.0
+    # Values without spatial structure: the area holds its run's own shares of high and of halo
+    # ground, so neither is enriched; only the high cells scattered nearby remain.
+    noise = evidence.magnetic_level(
+        AREA,
+        [_cells(lambda x, y, d: np.random.default_rng(3).random(x.shape))],
+        CUTS.kind_cuts("magnetic"),
+    )
+    assert noise.levels == ("adjacent",)
+    assert 0.5 < noise.measure["direct_ratio"] < 1.5
+    assert 0.5 < noise.measure["halo_ratio"] < 1.5
 
 
 def test_the_same_ground_reads_differently_in_a_more_magnetic_run():
@@ -676,10 +701,24 @@ def test_a_magnetic_runs_lattice_cells_and_bodies_give_their_levels(tmp_path):
         0.0,
         400.0,
     )
-    assert evidence.magnetic_level(over, [cells], CUTS.kind_cuts("magnetic")).levels == ("direct",)
+    # The column over the sheet holds about twice the run's share of high ground: only the
+    # ground near the sheet is constrained, so the sheet is a sixth of the run's core.
+    column = evidence.magnetic_level(over, [cells], CUTS.kind_cuts("magnetic"))
+    assert column.measure["direct_ratio"] > 1.5
     (body,) = result.bodies
     target = sources.body_target(body, "body:slab", "slab")
     assert target.footprint.contains(over.footprint.centroid)
+    # The run's own body, read in its own cells, is its high ground; read as the prism of its
+    # footprint between its top and base, the dipping sheet would be diluted by the ground
+    # above and below it.
+    own = evidence.magnetic_level(target, [cells], CUTS.kind_cuts("magnetic"))
+    assert own.levels == ("direct",) and own.measure["direct_share"] == 1.0
+    from dataclasses import replace
+
+    prism = evidence.magnetic_level(
+        replace(target, points=None), [cells], CUTS.kind_cuts("magnetic")
+    )
+    assert prism.measure["direct_ratio"] < own.measure["direct_ratio"] / 2
     levels = evidence.body_levels(target, CUTS)
     assert levels["shape"].levels == ("tabular_moderate",)
 

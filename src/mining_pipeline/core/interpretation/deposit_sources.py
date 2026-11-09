@@ -76,6 +76,7 @@ def lattice_cells(model, result, source: str) -> tuple[np.ndarray, Cells]:
         depth=ground[own] - points[:, 2],
         value=np.asarray(model.arrays[model.field], dtype=float)[own],
         supported=np.asarray(result.keep, dtype=bool)[own],
+        z=points[:, 2],
     )
     return own, cells
 
@@ -156,6 +157,7 @@ def ip_volume_cells(
         resistivity_split_ohm_m=float(np.median(rho[usable])) if usable.any() else None,
         conductor_ms_m=shells.get("conductor_ms_m"),
         resistor_ohm_m=shells.get("resistor_ohm_m"),
+        z=cells.z,
     )
 
 
@@ -190,12 +192,14 @@ def section_cells(line, source: str) -> Cells:
         if math.isfinite(float(line.chargeable_mv_v))
         else None,
         resistivity_split_ohm_m=float(split) if split is not None else None,
+        z=frame["elevation_m"].to_numpy(float) if "elevation_m" in frame else None,
     )
 
 
 def body_target(body, key: str, area: str | None) -> Target:
     """An inventory body as a target: the plan outline of its columns, the depths between its top
-    and base, and the shape, dip, plan length and depth to top of its base variant."""
+    and base, its own cell centres, and the shape, dip, plan length and depth to top of its base
+    variant."""
 
     from mining_pipeline.core.interpretation.body_inventory import plan_footprint
 
@@ -221,6 +225,8 @@ def body_target(body, key: str, area: str | None) -> Target:
             "depth_to_top_m": top,
             "strong": bool(body.record.get("strong")),
         },
+        points=np.asarray(body.points, dtype=float),
+        cell_m=float(body.cell),
     )
 
 

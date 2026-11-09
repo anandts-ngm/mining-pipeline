@@ -85,7 +85,7 @@
         "adjacent",
         "absent"
       ],
-      "definition": "The magnetic models' interpretable cells under the target (judged depth of investigation, sensitivity floor and depth core, painted on the body inventory's 25 m lattice): for an area its outline from the ground to area_depth_m, for a body its plan footprint between its top and its base. Each cell is judged against its own magnetic run: a cell is high at or above the direct_from_percentile-th percentile of that run's interpretable core cells, in the quantity the run inverted (susceptibility, or the magnetisation amplitude of an MVI model), and low below its halo_below_percentile-th. direct where at least direct_minimum_share of the target's cells are high; halo where not, but at least halo_minimum_share are low and lie within halo_within_m of a high cell; adjacent where neither, but a high cell lies within adjacent_within_m of the target; absent where the models interpret the ground and none of these holds. Not observed where no magnetic model interprets a cell under the target. Each run's levels in its own unit are recorded with the observation.",
+      "definition": "The magnetic models' interpretable cells under the target (judged depth of investigation, sensitivity floor and depth core, painted on the body inventory's 25 m lattice): for an area its outline from the ground to area_depth_m, for a body its plan footprint between its top and its base. Each cell is judged against its own magnetic run: a cell is high at or above the direct_from_percentile-th percentile of that run's interpretable core cells, in the quantity the run inverted (susceptibility, or the magnetisation amplitude of an MVI model), and low below its halo_below_percentile-th. A cell is high only where it is also above the run's low level, so a run without contrast has no high ground. Each run's own background is the share of its whole interpretable core that is high and the share that is halo ground (low and within halo_within_m of a high cell); the target's shares are judged against the background its cells' runs would give it (the ratio). direct where the target's high share is at least direct_from_ratio times its background; halo where not, but its halo share is at least halo_from_ratio times its background; adjacent where neither, but a high cell lies within adjacent_within_m of the target; absent where the models interpret the ground and none of these holds. The runs' levels, background shares and the target's ratios are recorded with the observation. Not observed where no magnetic model interprets a cell under the target. Each run's levels in its own unit are recorded with the observation.",
       "cuts": {
         "direct_from_percentile": {
           "value": 90.0,
@@ -103,13 +103,13 @@
           "value": 250.0,
           "basis": "Ten 25 m cells: a magnetic body this close shares the system's footprint without lying under the target."
         },
-        "direct_minimum_share": {
-          "value": 0.2,
-          "basis": "Twice the tenth of a run's cells its 90th percentile leaves above it by construction: a target is magnetic only where its run's high ground is concentrated in it, not where it holds its average share."
+        "direct_from_ratio": {
+          "value": 2.0,
+          "basis": "Twice the run's own share of high ground (about the tenth its 90th percentile leaves above it): a target is magnetic only where its run's high ground is concentrated in it, not where it holds its average share; the mineral systems are expressed at the same ratio."
         },
-        "halo_minimum_share": {
-          "value": 0.25,
-          "basis": "A quarter of the target: a halo is a shell around a core, so it fills much of the ground beside it."
+        "halo_from_ratio": {
+          "value": 1.5,
+          "basis": "Half as much again as the run's own share of halo ground. Half of every run lies below its median by construction and much of it near some high cell, so the run's own share is large (about a third to a half on the Nudengiin Khar walking blocks) and a halo cannot double it; a fixed share was met in every area (smoke run nkh-deposit-hypotheses-20261109-smoke3)."
         },
         "area_depth_m": {
           "value": 200.0,
