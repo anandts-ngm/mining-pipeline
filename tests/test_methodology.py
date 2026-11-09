@@ -31,6 +31,7 @@ def test_runtime_contracts_reject_malformed_json(monkeypatch, payload):
 def test_only_active_processing_resources_remain():
     root = Path(__file__).resolve().parents[1] / "config" / "methodology"
     assert {p.name for p in root.iterdir()} == {
+        "deposit_models.json",
         "execution_policy.json",
         "mineral_systems.json",
         "terrain_profiles.json",

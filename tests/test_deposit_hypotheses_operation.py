@@ -67,7 +67,7 @@ def _runs(tmp_path: Path) -> dict[str, Any]:
 
 
 def _specification(tmp_path: Path) -> Path:
-    licence = tmp_path / "test_deposit_hypotheses.json"
+    licence = tmp_path / "test_deposit_priors.json"
     licence.write_text(
         json.dumps(
             {
@@ -257,7 +257,7 @@ def test_the_operation_binds_its_runs_and_specification_and_writes_its_outputs(p
     operation = resolve_operation("interpretation.deposit-hypotheses", invocation)
     operation.bind_context(cfg, register)
     bound = {Path(item.path).resolve() for item in operation.input_candidates() if item.path}
-    assert (tmp_path / "test_deposit_hypotheses.json").resolve() in bound
+    assert (tmp_path / "test_deposit_priors.json").resolve() in bound
     assert CATALOGUE.resolve() in bound
     assert (tmp_path / "Slab.gpkg").resolve() in bound and (
         tmp_path / "geology.gpkg"

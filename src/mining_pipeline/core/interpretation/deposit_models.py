@@ -8,7 +8,7 @@ literature behind it. Every probability sits in a row beside its basis, and ever
 turns a measurement into a level sits beside its basis.
 
 A licence names the models it finds plausible, each with a prior and its basis
-(``config/interpretation/<licence>_deposit_hypotheses.json``), and may replace a model's row or
+(``config/interpretation/<licence>_deposit_priors.json``), and may replace a model's row or
 an evidence cut, again each with its basis. :func:`compile_hypotheses` turns the two into the
 :class:`~mining_pipeline.core.interpretation.deposit_hypotheses.HypothesisModel` the existing
 scorer reads, so a posterior is computed exactly as the body inventory computes it.

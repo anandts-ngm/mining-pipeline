@@ -23,7 +23,7 @@ from mining_pipeline.core.interpretation.deposit_models import (
 ROOT = Path(__file__).resolve().parents[1]
 CATALOGUE = ROOT / "config" / "methodology" / "deposit_models.json"
 LIBRARY = ROOT / "config" / "methodology" / "mineral_systems.json"
-NUDENGIIN_KHAR = ROOT / "config" / "interpretation" / "nudengiin_khar_deposit_hypotheses.json"
+NUDENGIIN_KHAR = ROOT / "config" / "interpretation" / "nudengiin_khar_deposit_priors.json"
 
 
 def _document() -> dict:
