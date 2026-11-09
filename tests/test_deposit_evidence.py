@@ -28,7 +28,7 @@ LIBRARY = ROOT / "config" / "methodology" / "mineral_systems.json"
 CELL = 25.0
 
 
-def _compiled(models=None):
+def _compiled(models=None, evidence_cuts=None):
     library = json.loads(LIBRARY.read_text(encoding="utf-8"))
     licence = LicenceHypotheses.model_validate(
         {
@@ -43,6 +43,7 @@ def _compiled(models=None):
                     models or {"porphyry_mo": 0.3, "cu_au_skarn": 0.3, "barren_lithology": 0.4}
                 ).items()
             },
+            "evidence": evidence_cuts or {},
         }
     )
     return compile_hypotheses(
@@ -77,22 +78,77 @@ def _band(x, low, high):
 # --------------------------------------------------------------------------- magnetics
 
 
+def _ground(x, y, d):
+    """Weakly magnetic ground rising smoothly eastward, so each run's percentiles fall between
+    columns rather than on ties."""
+
+    return 0.004 * x / 1000.0
+
+
+def _with_body(west, east, south=0.0, north=1000.0):
+    def value(x, y, d):
+        return np.where(_band(x, west, east) & _band(y, south, north), 0.05, _ground(x, y, d))
+
+    return value
+
+
 @pytest.mark.parametrize(
     ("value", "level"),
     [
-        # A magnetite-bearing body under a quarter of the area's columns.
-        (lambda x, y, d: np.where(_band(x, 450, 550) & _band(y, 450, 550), 0.05, 0.005), "direct"),
-        # Demagnetised ground beside a magnetite-bearing body east of the area.
-        (lambda x, y, d: np.where(_band(x, 650, 700), 0.05, 0.001), "halo"),
-        # Weakly magnetic ground, a magnetite-bearing body 200 m beyond the area.
-        (lambda x, y, d: np.where(_band(x, 800, 850), 0.05, 0.005), "adjacent"),
-        (lambda x, y, d: np.full(x.shape, 0.005), "absent"),
+        # A magnetic body under a quarter of the area's columns.
+        (_with_body(450, 550, 450, 550), "direct"),
+        # A magnetic body under the area's eastern edge (an eighth of its columns), most of its
+        # ground below the run's median and within 150 m of the body.
+        (_with_body(575, 650), "halo"),
+        # A magnetic body 200 m east of the area, none of its low ground near it.
+        (_with_body(800, 850), "adjacent"),
+        # Only the eastern edge of the model reaches its 90th percentile, 300 m away.
+        (_ground, "absent"),
     ],
 )
-def test_the_magnetic_level_follows_the_declared_cuts(value, level):
-    found = evidence.magnetic_level(AREA, [_cells(value)], CUTS.kind_cuts("magnetic"))
+def test_the_magnetic_level_is_read_against_the_runs_own_percentiles(value, level):
+    cells = _cells(value)
+    found = evidence.magnetic_level(AREA, [cells], CUTS.kind_cuts("magnetic"))
     assert found.levels == (level,)
     assert found.measure["cells"] == 8 * 8 * 8
+    # The levels the run gave, in its own unit, stand with the observation.
+    (record,) = found.measure["models"]
+    supported = cells.value[cells.supported]
+    assert record["direct_from"] == pytest.approx(np.percentile(supported, 90))
+    assert record["halo_below"] == pytest.approx(np.percentile(supported, 50))
+    assert found.measure["direct_from_percentile"] == 90.0
+
+
+def test_the_same_ground_reads_differently_in_a_more_magnetic_run():
+    # The quiet ground of the absent case, in a run whose eastern half is strongly magnetic:
+    # its 90th percentile now lies in that half and the area sits beside it.
+    quiet = evidence.magnetic_level(AREA, [_cells(_ground)], CUTS.kind_cuts("magnetic"))
+    assert quiet.levels == ("absent",)
+    loud = evidence.magnetic_level(
+        AREA, [_cells(_with_body(650, 1000))], CUTS.kind_cuts("magnetic")
+    )
+    assert loud.levels in {("halo",), ("adjacent",)}
+    assert loud.measure["models"][0]["direct_from"] > quiet.measure["models"][0]["direct_from"]
+
+
+def test_a_licence_may_set_the_magnetic_percentiles_with_their_basis():
+    compiled = _compiled(
+        evidence_cuts={
+            "magnetic": {"halo_below_percentile": {"value": 10.0, "basis": "a narrower low band"}}
+        }
+    )
+    cuts = compiled.kind_cuts("magnetic")
+    assert compiled.cuts["magnetic"]["halo_below_percentile"]["set_by"] == "licence"
+    # With only the run's lowest tenth counted low, none of the area's ground is a halo, and the
+    # magnetic body beside it makes it adjacent.
+    found = evidence.magnetic_level(AREA, [_cells(_with_body(575, 650))], cuts)
+    assert found.levels == ("adjacent",)
+    with pytest.raises(ValueError, match="percentile"):
+        _compiled(
+            evidence_cuts={
+                "magnetic": {"direct_from_percentile": {"value": 100.0, "basis": "too high"}}
+            }
+        )
 
 
 def test_ground_no_magnetic_model_interprets_is_not_observed():
@@ -280,16 +336,61 @@ def test_a_suite_is_as_strong_as_the_share_of_its_elements_anomalous_in_the_targ
 def test_a_populations_anomalies_are_never_diluted_by_another_populations_samples():
     cuts = CUTS.kind_cuts("geochemistry")
     fences = _fences(("Au", "FAE303", 1.0, ""), ("Bi", "IC40M", 1.0, ""))
-    # Four gold-bearing rock chips of a vein among a hundred quiet soil stations.
-    chips = pd.concat([_population("Au", [9.0] * 4), _population("Bi", [0.5] * 4)])
-    soils = pd.concat([_population("Au", [0.5] * 100), _population("Bi", [0.5] * 100)])
+    # Four gold-bearing stations of a detailed soil grid among a hundred of a regional one.
+    detail = pd.concat([_population("Au", [9.0] * 4), _population("Bi", [0.5] * 4)])
+    regional = pd.concat([_population("Au", [0.5] * 100), _population("Bi", [0.5] * 100)])
     judged = sources.judged_samples(
-        [("assay/rock_chip", chips, fences), ("assay/soil", soils, fences)], cuts
+        [("assay/soil_detail", detail, fences), ("assay/soil", regional, fences)], cuts
     )
     found = evidence.geochemistry_levels(AREA.footprint, judged, {"gold": ["Au", "Bi"]}, cuts)
     assert found["gold"].levels == ("strong",)
     assert found["gold"].measure["anomalous_elements"] == ["Au"]
     assert found["gold"].measure["elements"]["Au"]["assay/soil"] == {"judged": 100, "anomalous": 0}
+
+
+def _chips():
+    """Forty chips of one population across the licence: thirty outside the area, and inside it
+    the ten richest in gold and the ten poorest in bismuth."""
+
+    gold = np.arange(1.0, 41.0)
+    return pd.concat(
+        [
+            _population("Au", gold[:30], x0=700.0),
+            _population("Au", gold[30:]),
+            _population("Bi", gold[10:], x0=700.0),
+            _population("Bi", gold[:10]),
+        ],
+        ignore_index=True,
+    )
+
+
+def test_rock_chips_count_only_at_their_own_populations_higher_percentiles():
+    cuts = CUTS.kind_cuts("geochemistry")
+    judged = sources.judged_rocks([("assay/rock_chip", _chips(), _fences())], cuts)
+    gold = judged[judged.element == "Au"]
+    assert gold.moderate_ppm.iloc[0] == pytest.approx(np.percentile(np.arange(1.0, 41.0), 75))
+    assert gold.strong_ppm.iloc[0] == pytest.approx(np.percentile(np.arange(1.0, 41.0), 90))
+    found = evidence.rock_levels(AREA.footprint, judged, {"gold": ["Au", "Bi"]}, cuts)
+    # Four of the area's ten chips reach the 90th percentile, twice the tenth it leaves above
+    # it; none of its bismuth reaches even the 75th.
+    assert found["gold"].levels == ("strong",)
+    assert found["gold"].measure["strong_elements"] == ["Au"]
+    assert found["gold"].measure["elements"]["Au"]["assay/rock_chip"]["strong_share"] == 0.4
+    quiet = evidence.rock_levels(AREA.footprint, judged, {"bismuth": ["Bi"]}, cuts)
+    assert quiet["bismuth"].levels == ("absent",)
+
+
+def test_a_rock_chip_population_too_small_for_its_percentiles_judges_nothing():
+    cuts = CUTS.kind_cuts("geochemistry")
+    few = _population("Au", [1.0, 2.0, 30.0, 40.0, 0.0], censored=(4,), limit=0.5)
+    judged = sources.judged_rocks([("assay/rock_chip", few, _fences())], cuts)
+    assert judged.strong.isna().all() and judged.strong_ppm.isna().all()
+    found = evidence.rock_levels(AREA.footprint, judged, {"gold": ["Au"]}, cuts)
+    assert found["gold"].levels is None
+    many = _population("Au", np.arange(1.0, 21.0), censored=(0, 1), limit=0.5)
+    flags = sources.judged_rocks([("assay/rock_chip", many, _fences())], cuts).strong
+    # A result below a detection limit under the percentile is below it.
+    assert not pd.isna(flags.iloc[0]) and not bool(flags.iloc[0])
 
 
 # --------------------------------------------------------------------------- mineral systems
@@ -467,7 +568,7 @@ def test_a_bodys_shape_size_and_depth_follow_the_cuts_and_an_area_shows_none():
 def test_evidence_not_observed_is_left_out_of_the_posterior_with_its_reason():
     compiled = _compiled()
     inputs = evidence.EvidenceInputs(
-        magnetic=[_cells(lambda x, y, d: np.full(x.shape, 0.005))],
+        magnetic=[_cells(_ground)],
         missing={"geochemistry": "no assay or pXRF run was supplied"},
     )
     observations = evidence.assemble(AREA, inputs, compiled)
@@ -517,6 +618,42 @@ def test_the_suites_read_from_the_same_samples_count_together_as_one_observation
     total = sum(expected.values())
     assert scored["probabilities"] == pytest.approx({k: v / total for k, v in expected.items()})
     assert scored["contributions"]["geochemistry:cu_au_skarn"]["weight"] == 0.5
+
+
+def test_the_rock_chip_suites_together_weigh_the_declared_fraction_of_one_observation():
+    compiled = _compiled()
+    model = compiled.model
+    strong = evidence.Observation(("strong",), "rich chips")
+    observations = {
+        "rock_geochemistry:porphyry_mo": strong,
+        "rock_geochemistry:cu_au_skarn": strong,
+    }
+    assert compiled.cut("geochemistry", "rock_family_weight") == 0.5
+    assert (
+        model.likelihoods["rock_geochemistry:porphyry_mo"]
+        == (model.likelihoods["geochemistry:porphyry_mo"])
+    )
+    scored = evidence.score(compiled, observations)
+    assert scored["contributions"]["rock_geochemistry:porphyry_mo"]["weight"] == 0.25
+    expected = {
+        key: model.priors[key]
+        * (
+            model.likelihoods["rock_geochemistry:porphyry_mo"][key]["strong"]
+            * model.likelihoods["rock_geochemistry:cu_au_skarn"][key]["strong"]
+        )
+        ** 0.25
+        for key in model.keys
+    }
+    total = sum(expected.values())
+    assert scored["probabilities"] == pytest.approx({k: v / total for k, v in expected.items()})
+    lighter = _compiled(
+        evidence_cuts={
+            "geochemistry": {"rock_family_weight": {"value": 0.2, "basis": "a licence's choice"}}
+        }
+    )
+    assert evidence.score(lighter, observations)["contributions"]["rock_geochemistry:cu_au_skarn"][
+        "weight"
+    ] == pytest.approx(0.1)
 
 
 # --------------------------------------------------------------------------- from runs

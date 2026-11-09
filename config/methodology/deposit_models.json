@@ -85,15 +85,15 @@
         "adjacent",
         "absent"
       ],
-      "definition": "The magnetic models' interpretable cells under the target (judged depth of investigation, sensitivity floor and depth core, painted on the body inventory's 25 m lattice): for an area its outline from the ground to area_depth_m, for a body its plan footprint between its top and its base. direct where at least direct_minimum_share of the cells reach direct_from_si; halo where not, but at least halo_minimum_share lie below halo_below_si within halo_within_m of a cell reaching direct_from_si; adjacent where neither, but a cell reaching direct_from_si lies within adjacent_within_m of the target; absent where the models interpret the ground and none of these holds. Not observed where no magnetic model interprets a cell under the target.",
+      "definition": "The magnetic models' interpretable cells under the target (judged depth of investigation, sensitivity floor and depth core, painted on the body inventory's 25 m lattice): for an area its outline from the ground to area_depth_m, for a body its plan footprint between its top and its base. Each cell is judged against its own magnetic run: a cell is high at or above the direct_from_percentile-th percentile of that run's interpretable core cells, in the quantity the run inverted (susceptibility, or the magnetisation amplitude of an MVI model), and low below its halo_below_percentile-th. direct where at least direct_minimum_share of the target's cells are high; halo where not, but at least halo_minimum_share are low and lie within halo_within_m of a high cell; adjacent where neither, but a high cell lies within adjacent_within_m of the target; absent where the models interpret the ground and none of these holds. Not observed where no magnetic model interprets a cell under the target. Each run's levels in its own unit are recorded with the observation.",
       "cuts": {
-        "direct_from_si": {
-          "value": 0.01,
-          "basis": "About 0.3-0.5 volume per cent magnetite gives 0.01 SI: rocks above it are magnetite-bearing, rocks well below it paramagnetic (Clark 2014). The cut is absolute so that every model and licence is read alike."
+        "direct_from_percentile": {
+          "value": 90.0,
+          "basis": "The owner's decision of 9 November 2026: magnetic ground is judged against the licence's own models rather than an absolute susceptibility, because a licence of magnetic mafic volcanics and gabbro passes any fixed magnetite cut everywhere. The 90th percentile is the level the body inventory and the magnetic campaign draw their bodies at (body_inventory.LEVEL_PERCENTILE)."
         },
-        "halo_below_si": {
-          "value": 0.003,
-          "basis": "The magnetite-series to ilmenite-series boundary of about 3 x 10^-3 SI (Ishihara 1977): below it a rock holds little magnetite, as where alteration destroyed it."
+        "halo_below_percentile": {
+          "value": 50.0,
+          "basis": "The low band of a magnetite-destructive halo: below the median of the run's interpretable cells, the low percentile the drilling specifications' magnetic halo already declares (targets.sources.magnetics.halo.low_percentile, core/interpretation/target_sources.halo_values)."
         },
         "halo_within_m": {
           "value": 150.0,
@@ -104,8 +104,8 @@
           "basis": "Ten 25 m cells: a magnetic body this close shares the system's footprint without lying under the target."
         },
         "direct_minimum_share": {
-          "value": 0.05,
-          "basis": "One cell in twenty: enough for a magnetite-bearing body of a few cells inside an area of tens of hectares, more than the scatter of single cells in a smooth model."
+          "value": 0.2,
+          "basis": "Twice the tenth of a run's cells its 90th percentile leaves above it by construction: a target is magnetic only where its run's high ground is concentrated in it, not where it holds its average share."
         },
         "halo_minimum_share": {
           "value": 0.25,
@@ -165,7 +165,7 @@
         "weak",
         "absent"
       ],
-      "definition": "The samples of every declared population inside the target (an area's outline; a body's plan footprint widened by body_reach_m). A sample is anomalous above its population's fence for the element: the run's own fence (a Tukey upper fence on log values) where it drew one; where the run found its fence at or above the population's maximum, no result is anomalous; where it drew none for another reason (too few detections, background quartiles below detection), the fallback_percentile-th percentile of the population's results, where at least fallback_minimum_results were reported and the percentile lies above every detection limit. A result below detection is below the fence where its limit is, and unknown otherwise. Each population is one medium and one method and is never pooled with another: an element is observed in the target where at least minimum_samples of one population's results there can be judged, and anomalous where at least sample_share of one such population's results are. A suite is observed where at least minimum_elements of its elements are (all of a smaller suite), and its level is the share of its observed elements anomalous: strong from strong_from, moderate from moderate_from, weak above none, absent at none.",
+      "definition": "The samples of every declared population inside the target (an area's outline; a body's plan footprint widened by body_reach_m). A sample is anomalous above its population's fence for the element: the run's own fence (a Tukey upper fence on log values) where it drew one; where the run found its fence at or above the population's maximum, no result is anomalous; where it drew none for another reason (too few detections, background quartiles below detection), the fallback_percentile-th percentile of the population's results, where at least fallback_minimum_results were reported and the percentile lies above every detection limit. A result below detection is below the fence where its limit is, and unknown otherwise. Each population is one medium and one method and is never pooled with another: an element is observed in the target where at least minimum_samples of one population's results there can be judged, and anomalous where at least sample_share of one such population's results are. A suite is observed where at least minimum_elements of its elements are (all of a smaller suite), and its level is the share of its observed elements anomalous: strong from strong_from, moderate from moderate_from, weak above none, absent at none. These are the soils, the primary evidence: the populations a specification declares as soils. The populations it declares as rock chips are read as a family of their own (rock_geochemistry), scored by the same rows: a chip is moderate at or above its population's rock_moderate_percentile and strong at or above its rock_strong_percentile, where the population reports at least rock_minimum_results results and the percentile clears every detection limit; an element is strong in the target where, in one population with at least minimum_samples judged chips there, the share at or above the strong percentile is at least rock_share_ratio times the share it leaves above it, and moderate likewise at the moderate percentile; the suite is strong where at least strong_from of its observed elements are strong, moderate where at least moderate_from are moderate or strong, weak where any is, absent otherwise. The rock-chip family weighs rock_family_weight in all.",
       "cuts": {
         "sample_share": {
           "value": 0.1,
@@ -198,6 +198,26 @@
         "body_reach_m": {
           "value": 100.0,
           "basis": "Two 50 m sample spacings around a body's footprint: the soil and rock chips that would sample its surface expression."
+        },
+        "rock_moderate_percentile": {
+          "value": 75.0,
+          "basis": "The owner's decision of 9 November 2026: soils are the primary evidence, and rock chips, taken from the most mineralised outcrop and so above any background fence, count only at their own population's higher thresholds: a chip at or above its population's 75th percentile is moderately anomalous among rock chips."
+        },
+        "rock_strong_percentile": {
+          "value": 90.0,
+          "basis": "The owner's decision of 9 November 2026: a chip at or above its population's 90th percentile is strongly anomalous among rock chips."
+        },
+        "rock_share_ratio": {
+          "value": 2.0,
+          "basis": "A percentile leaves a fixed share of its population above it (a quarter above the 75th, a tenth above the 90th), so an element is moderate or strong in a target only where at least twice that share of the target's chips of one population reach it (a half and a fifth): the target's chips stand out among the licence's chips, not merely hold their share."
+        },
+        "rock_minimum_results": {
+          "value": 10.0,
+          "basis": "A population's 90th percentile needs about ten results to lie below its largest; a smaller rock-chip population says nothing at its own percentiles."
+        },
+        "rock_family_weight": {
+          "value": 0.5,
+          "basis": "The owner's decision of 9 November 2026: the rock-chip suites together weigh half of one kind of evidence, so selective sampling of mineralised outcrop supports the soils rather than dominating them."
         }
       }
     },

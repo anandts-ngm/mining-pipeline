@@ -118,6 +118,11 @@ def _specification(tmp_path: Path) -> Path:
             "basis": "test legend",
         },
         "magnetics": {"models": ["SCALAR"], "basis": "the scalar model, as the inventory reads"},
+        "geochemistry": {
+            "soils": ["assay/soil"],
+            "rock_chips": ["pxrf/area"],
+            "basis": "the laboratory soils, and the pXRF readings as rock chips",
+        },
     }
     path = tmp_path / "deposit_hypotheses.json"
     path.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
@@ -170,6 +175,8 @@ def test_every_area_and_body_is_ranked_from_all_the_evidence_its_runs_hold(score
     assert observed.loc[("Soils", "ip"), "status"] == "observed"
     assert observed.loc[("Soils", "resistivity"), "status"] == "not observed"
     assert observed.loc[("Soils", "geochemistry:porphyry_cu_mo"), "status"] == "observed"
+    # The rock chips are read apart from the soils, and two chips are too few for percentiles.
+    assert observed.loc[("Soils", "rock_geochemistry:porphyry_cu_mo"), "status"] == "not observed"
     assert observed.loc[("Soils", "host_rock"), "levels"] == "felsic_intrusive or volcanic"
     assert observed.loc[("Porphyry", "mineral_system:porphyry"), "levels"] == "expressed"
     assert observed.loc[("Slab", "shape"), "status"] == "not observed"
@@ -214,6 +221,10 @@ def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
     assert "owner's review" in facts["catalogue"]["status"]
     assert all(cut["basis"] for cuts in facts["cuts"].values() for cut in cuts.values())
     assert facts["licence"]["priors"]["barren_lithology"]["basis"]
+    roles = {item["population"]: item["role"] for item in facts["inputs"]["populations"]}
+    assert roles == {"assay/soil": "soil", "pxrf/area": "rock chip"}
+    assert facts["cuts"]["geochemistry"]["rock_family_weight"]["value"] == 0.5
+    assert any("rock-chip results not judged" in note for note in facts["inputs"]["notes"])
     summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
     assert "## Porphyry" in summary and "Not observed" in summary
     sheets = pd.ExcelFile(folder / f"{STEM}.xlsx").sheet_names

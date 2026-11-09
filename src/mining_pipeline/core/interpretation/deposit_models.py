@@ -14,7 +14,9 @@ an evidence cut, again each with its basis. :func:`compile_hypotheses` turns the
 scorer reads, so a posterior is computed exactly as the body inventory computes it.
 
 Two kinds of evidence come as families, one member per item: the pathfinder suite of every
-plausible model, and every mineral system a plausible model links. A model's own suite and its
+plausible model (read twice: in the soils, the primary evidence, and in the rock chips at their
+own population's higher percentiles, a family scored by the same rows at a declared lower
+weight), and every mineral system a plausible model links. A model's own suite and its
 own systems take its own rows. Any other member takes a mixture of two rows: the share of that
 suite's elements the model's own suite also holds (for a system, the share of its alteration
 groups one of the model's own systems also holds) weights the model's own row, and the rest its
@@ -95,9 +97,11 @@ SINGLE = (
     "intrusion_proximity",
     "host_rock",
 )
-#: The kinds scored once per member: ``geochemistry:<model>`` per plausible model's suite and
-#: ``mineral_system:<system>`` per system a plausible model links.
-FAMILIES = ("geochemistry", "mineral_system")
+#: The kinds scored once per member: ``geochemistry:<model>`` per plausible model's suite read
+#: in the soils, ``rock_geochemistry:<model>`` the same suite read in the rock chips (scored by
+#: the suite's ``geochemistry`` row), and ``mineral_system:<system>`` per system a plausible
+#: model links.
+FAMILIES = ("geochemistry", "rock_geochemistry", "mineral_system")
 #: The cut values each kind needs to turn a measurement into a level; a catalogue declares
 #: exactly these, so none is silently ignored.
 CUTS: dict[str, tuple[str, ...]] = {
@@ -105,8 +109,8 @@ CUTS: dict[str, tuple[str, ...]] = {
     "size": ("small_below_m", "large_from_m"),
     "depth": ("buried_from_m",),
     "magnetic": (
-        "direct_from_si",
-        "halo_below_si",
+        "direct_from_percentile",
+        "halo_below_percentile",
         "halo_within_m",
         "adjacent_within_m",
         "direct_minimum_share",
@@ -124,6 +128,11 @@ CUTS: dict[str, tuple[str, ...]] = {
         "fallback_percentile",
         "fallback_minimum_results",
         "body_reach_m",
+        "rock_moderate_percentile",
+        "rock_strong_percentile",
+        "rock_share_ratio",
+        "rock_minimum_results",
+        "rock_family_weight",
     ),
     "mineral_system": (
         "expressed_from_ratio",
@@ -134,6 +143,17 @@ CUTS: dict[str, tuple[str, ...]] = {
     "intrusion_proximity": ("proximal_within_m", "distal_within_m", "minimum_share"),
     "host_rock": ("minimum_share",),
 }
+#: Cut values that are percentiles, and those that are weights: each must lie in its range.
+_PERCENTILES = frozenset(
+    {
+        "direct_from_percentile",
+        "halo_below_percentile",
+        "fallback_percentile",
+        "rock_moderate_percentile",
+        "rock_strong_percentile",
+    }
+)
+_WEIGHTS = frozenset({"rock_family_weight"})
 _TOLERANCE = 1e-6
 _ID = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -477,6 +497,17 @@ def compile_hypotheses(
             own = mine[f"mineral_system:{best}"] if best is not None else other
             likelihoods[name][key] = _mix(own.likelihood, other.likelihood, share)
             bases[name][key] = _mixed_basis(share, f"{key}'s {best} system", own, other)
+    # Rock chips read the same suites at their own population's higher percentiles; what a
+    # model predicts of its suite is the same in either medium, so each rock member takes its
+    # soil member's row, and is weighted down as a family when scored (``rock_family_weight``).
+    for suite_key in suites:
+        soil, rock = f"geochemistry:{suite_key}", f"rock_geochemistry:{suite_key}"
+        likelihoods[rock] = {key: dict(row) for key, row in likelihoods[soil].items()}
+        bases[rock] = {
+            key: f"the suite's row, read in rock chips at their own percentiles: {basis}"
+            for key, basis in bases[soil].items()
+        }
+        levels[rock] = LEVELS["geochemistry"]
 
     cuts: dict[str, dict[str, dict[str, Any]]] = {}
     for kind, item in catalogue.evidence.items():
@@ -486,6 +517,12 @@ def compile_hypotheses(
         }
         for name, cut in licence.evidence.get(kind, {}).items():
             cuts[kind][name] = {"value": cut.value, "basis": cut.basis, "set_by": "licence"}
+        for name, cut in cuts[kind].items():
+            value = float(cut["value"])
+            if name in _PERCENTILES and not 0.0 < value < 100.0:
+                raise ValueError(f"{kind}.{name} is a percentile and must lie in (0, 100)")
+            if name in _WEIGHTS and not 0.0 < value <= 1.0:
+                raise ValueError(f"{kind}.{name} is a weight and must lie in (0, 1]")
     hypotheses = {
         key: {
             "label": catalogue.models[key].label,

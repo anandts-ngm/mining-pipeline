@@ -44,6 +44,7 @@ __all__ = [
     "RockUnits",
     "body_target",
     "ip_volume_cells",
+    "judged_rocks",
     "judged_samples",
     "lattice_cells",
     "rock_units",
@@ -313,6 +314,61 @@ def judged_samples(populations: Sequence[tuple[str, Any, Any]], cuts: Mapping[st
             columns=[
                 "population", "sample_id", "easting", "northing", "element", "value_ppm",
                 "censored", "limit_ppm", "fence_ppm", "fence_rule", "anomalous",
+            ]
+        )  # fmt: skip
+    return pd.concat(frames, ignore_index=True)
+
+
+def judged_rocks(populations: Sequence[tuple[str, Any, Any]], cuts: Mapping[str, float]):
+    """Every rock-chip result judged against its own population's moderate and strong
+    percentiles (``rock_moderate_percentile``, ``rock_strong_percentile``).
+
+    ``populations`` holds ``(key, values, fences)`` as for :func:`judged_samples`; the fences are
+    not read, because chips taken from mineralised outcrop stand above any background fence. A
+    population with fewer than ``rock_minimum_results`` results of an element judges none of
+    them; a result below detection is below a percentile its limit lies under, and unknown
+    otherwise. Returns the results with ``population``, ``moderate_ppm``, ``strong_ppm`` and the
+    flags ``moderate`` and ``strong`` (missing where unknown).
+    """
+
+    import pandas as pd
+
+    frames = []
+    for key, values, _fences in populations:
+        for element, group in values.groupby("element", sort=True):
+            censored = group["censored"].to_numpy(bool)
+            value = group["value_ppm"].to_numpy(float)
+            limit = group["limit_ppm"].to_numpy(float)
+            measured = np.where(censored, limit, value)
+            measured = measured[np.isfinite(measured)]
+            frame = pd.DataFrame(
+                {
+                    "population": key,
+                    "sample_id": group["sample_id"].astype(str).to_numpy(),
+                    "easting": group["easting"].to_numpy(float),
+                    "northing": group["northing"].to_numpy(float),
+                    "element": str(element),
+                    "value_ppm": value,
+                    "censored": censored,
+                    "limit_ppm": limit,
+                }
+            )
+            for level in ("moderate", "strong"):
+                flags = pd.array([pd.NA] * len(group), dtype="boolean")
+                level_ppm = math.nan
+                if measured.size >= cuts["rock_minimum_results"]:
+                    level_ppm = float(np.percentile(measured, cuts[f"rock_{level}_percentile"]))
+                    detected = ~censored & np.isfinite(value)
+                    flags[detected] = value[detected] >= level_ppm
+                    flags[censored & np.isfinite(limit) & (limit < level_ppm)] = False
+                frame[f"{level}_ppm"] = level_ppm
+                frame[level] = flags
+            frames.append(frame)
+    if not frames:
+        return pd.DataFrame(
+            columns=[
+                "population", "sample_id", "easting", "northing", "element", "value_ppm",
+                "censored", "limit_ppm", "moderate_ppm", "moderate", "strong_ppm", "strong",
             ]
         )  # fmt: skip
     return pd.concat(frames, ignore_index=True)

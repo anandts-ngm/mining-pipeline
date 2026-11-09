@@ -170,7 +170,7 @@ def _break(document: dict, change) -> dict:
             ),
             "levels",
         ),
-        (lambda d: d["evidence"]["magnetic"]["cuts"].pop("direct_from_si"), "cuts"),
+        (lambda d: d["evidence"]["magnetic"]["cuts"].pop("direct_from_percentile"), "cuts"),
         (
             lambda d: d["evidence"]["size"]["cuts"].update(
                 giant_from_m={"value": 5000, "basis": "x"}
@@ -228,13 +228,25 @@ def test_a_licence_replaces_a_row_and_a_cut_and_says_it_did():
     compiled = _compiled(
         {"greisen": 0.5, "barren_lithology": 0.5},
         overrides={"greisen": {"magnetic": {"likelihood": row, "basis": "a local reason"}}},
-        evidence={"magnetic": {"direct_from_si": {"value": 0.02, "basis": "a local survey"}}},
+        evidence={
+            "magnetic": {"direct_from_percentile": {"value": 95.0, "basis": "a local survey"}}
+        },
     )
     assert compiled.model.likelihoods["magnetic"]["greisen"] == row
     assert compiled.bases["magnetic"]["greisen"] == "a local reason"
-    assert compiled.cut("magnetic", "direct_from_si") == 0.02
-    assert compiled.cuts["magnetic"]["direct_from_si"]["set_by"] == "licence"
-    assert compiled.cuts["magnetic"]["halo_below_si"]["set_by"] == "catalogue"
+    assert compiled.cut("magnetic", "direct_from_percentile") == 95.0
+    assert compiled.cuts["magnetic"]["direct_from_percentile"]["set_by"] == "licence"
+    assert compiled.cuts["magnetic"]["halo_below_percentile"]["set_by"] == "catalogue"
+    # The rock-chip suites are scored by their soil suites' rows.
+    assert (
+        compiled.model.likelihoods["rock_geochemistry:greisen"]
+        == (compiled.model.likelihoods["geochemistry:greisen"])
+    )
+    with pytest.raises(ValueError, match="weight"):
+        _compiled(
+            {"greisen": 0.5, "barren_lithology": 0.5},
+            evidence={"geochemistry": {"rock_family_weight": {"value": 1.5, "basis": "x"}}},
+        )
 
 
 def test_another_models_suite_is_scored_by_the_elements_the_two_share():

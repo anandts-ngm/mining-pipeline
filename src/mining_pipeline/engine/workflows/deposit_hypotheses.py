@@ -37,12 +37,26 @@ class MagneticChoice(BaseModel):
 
 
 class PopulationChoice(BaseModel):
-    """The surface populations read (``assay/<id>`` or ``pxrf/<id>``), every one where omitted."""
+    """The surface populations read (``assay/<id>`` or ``pxrf/<id>``) and their roles.
+
+    ``soils`` are the primary evidence, each result against its population's fence; every
+    population not named a rock chip is a soil where they are omitted. ``rock_chips`` are read
+    only at their own population's higher percentiles, as a family of lower weight. A population
+    in neither list is not read.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    populations: tuple[str, ...] | None = None
+    soils: tuple[str, ...] | None = None
+    rock_chips: tuple[str, ...] = ()
     basis: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _one_role(self):
+        shared = sorted(set(self.soils or ()) & set(self.rock_chips))
+        if shared:
+            raise ValueError(f"a population is a soil or a rock chip, not both: {shared}")
+        return self
 
 
 class DepositHypothesesSpec(BaseModel):
@@ -190,34 +204,62 @@ def _ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes
 
 
 def _samples(assay_runs, pxrf_runs, choice: PopulationChoice | None, cuts, notes: list[str]):
-    from mining_pipeline.core.interpretation.deposit_sources import judged_samples
+    """The soils judged against their fences and the rock chips against their own percentiles,
+    with what was read of each population."""
+
+    from mining_pipeline.core.interpretation.deposit_sources import judged_rocks, judged_samples
     from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
 
     populations = [p for run in assay_runs for p in read_assay_run(Path(run))]
     populations += [p for run in pxrf_runs for p in read_pxrf_run(Path(run))]
-    if choice is not None and choice.populations is not None:
-        unknown = sorted(set(choice.populations) - {p.key for p in populations})
-        if unknown:
-            raise ValueError(f"the geochemistry runs hold no populations {unknown}")
-        populations = [p for p in populations if p.key in choice.populations]
-    if not populations:
-        return None, []
-    samples = judged_samples([(p.key, p.values, p.fences) for p in populations], cuts)
-    rules = (
-        samples.groupby(["population", "element"])[["fence_ppm", "fence_rule"]]
-        .first()
-        .reset_index()
+    rock_keys = set(choice.rock_chips) if choice is not None else set()
+    soil_keys = (
+        set(choice.soils)
+        if choice is not None and choice.soils is not None
+        else {p.key for p in populations} - rock_keys
     )
-    unjudged = rules[rules["fence_rule"] == "none"]
-    if len(unjudged):
-        notes.append(
-            "results not judged, no fence and no usable percentile: "
-            + ", ".join(f"{row.population} {row.element}" for row in unjudged.itertuples())
+    unknown = sorted((soil_keys | rock_keys) - {p.key for p in populations})
+    if unknown:
+        raise ValueError(f"the geochemistry runs hold no populations {unknown}")
+    soils = [p for p in populations if p.key in soil_keys]
+    rocks = [p for p in populations if p.key in rock_keys]
+    left = sorted(p.key for p in populations if p.key not in soil_keys | rock_keys)
+    if left:
+        notes.append(f"populations not read, neither soil nor rock chip: {', '.join(left)}")
+    samples = judged_samples([(p.key, p.values, p.fences) for p in soils], cuts) if soils else None
+    if samples is not None:
+        rules = (
+            samples.groupby(["population", "element"])[["fence_ppm", "fence_rule"]]
+            .first()
+            .reset_index()
         )
-    return samples, [
-        {"population": p.key, "run": p.run_id, "name": p.name, "method": p.method}
-        for p in populations
+        unjudged = rules[rules["fence_rule"] == "none"]
+        if len(unjudged):
+            notes.append(
+                "soil results not judged, no fence and no usable percentile: "
+                + ", ".join(f"{row.population} {row.element}" for row in unjudged.itertuples())
+            )
+    judged = judged_rocks([(p.key, p.values, p.fences) for p in rocks], cuts) if rocks else None
+    if judged is not None:
+        levels = judged.groupby(["population", "element"])["strong_ppm"].first().reset_index()
+        unjudged = levels[levels["strong_ppm"].isna()]
+        if len(unjudged):
+            notes.append(
+                f"rock-chip results not judged, fewer than {cuts['rock_minimum_results']:g} "
+                "results: "
+                + ", ".join(f"{row.population} {row.element}" for row in unjudged.itertuples())
+            )
+    read = [
+        {
+            "population": p.key,
+            "role": "soil" if p.key in soil_keys else "rock chip",
+            "run": p.run_id,
+            "name": p.name,
+            "method": p.method,
+        }
+        for p in (*soils, *rocks)
     ]
+    return samples, judged, read
 
 
 def _area_of(footprint, areas: Sequence[tuple[str, Any]]) -> str | None:
@@ -277,7 +319,7 @@ def execute(
     tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
     magnetic, magnetic_bodies, magnetic_facts = _magnetics(magnetic_runs, tags, notes)
     ip, ip_bodies, ip_facts = _ip(ip_volume_runs, ip_runs, spec.epsg, notes)
-    samples, populations = _samples(
+    samples, rocks, populations = _samples(
         assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
     )
     systems = (
@@ -295,13 +337,15 @@ def execute(
         magnetic=magnetic,
         ip=ip,
         samples=samples,
+        rocks=rocks,
         systems=systems,
         geology=geology,
         missing={
             "magnetic": "no magnetic run was supplied",
             "ip": "no IP run was supplied",
             "resistivity": "no joint 3-D IP run was supplied",
-            "geochemistry": "no assay or pXRF run was supplied",
+            "geochemistry": "no soil population was read",
+            "rock_geochemistry": "no rock-chip population was read",
             "mineral_system": "no mineral-systems run was supplied",
             "geology": "no geological map was declared",
         },
