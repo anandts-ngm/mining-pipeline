@@ -30,6 +30,7 @@ import numpy as np
 
 from mining_pipeline.core.datasets.scientific_contract import SpatialDeclaration
 from mining_pipeline.core.interpretation import target_geometry as tg
+from mining_pipeline.core.ip.contracts import IP3D_SCOPE
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
 from mining_pipeline.core.magnetics.model_quality import (
     magnetic_doi_basis,
@@ -376,10 +377,10 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
     return targets, masks, lattices, facts
 
 
-#: The joint 3-D DC/IP scope, when the campaign folder holds one. Its chargeability bodies are
-#: targets in their own right - electrical, so they carry the electrical depth caveat and never
-#: the magnetic one - and its overlaps with the 2.5-D zones say where the two inversions agree.
-IP3D_SCOPE = "IP_3D"
+#: The tag of the joint 3-D DC/IP scope (``IP3D_SCOPE``), when the campaign folder holds one. Its
+#: chargeability bodies are targets in their own right - electrical, so they carry the electrical
+#: depth caveat and never the magnetic one - and its overlaps with the 2.5-D zones say where the
+#: two inversions agree.
 IP3D_TAG = "IP3D"
 
 

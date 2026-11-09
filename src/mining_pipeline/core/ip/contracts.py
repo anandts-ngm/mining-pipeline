@@ -15,6 +15,23 @@ from mining_pipeline.core.sensitivity_doi import (
     validate_sensitivity_doi,
 )
 
+#: The joint 3-D DC/IP model's body sets, each a folder under ``inversion/`` of its run. They
+#: live here, not beside the inversion, so a reader of the bodies (the IP package, the target
+#: table) does not import the inversion and take its code into its own run's code identity.
+#: The chargeability bodies and the model itself are under ``IP3D_SCOPE``.
+IP3D_SCOPE = "IP_3D"
+#: The body set of the joint model's conductors, written beside its chargeability bodies in the
+#: same folder: shells of conductivity (``conductivity_ms_m``, mS/m) at its upper percentiles,
+#: which are resistivity at its lower ones. They have their own scope because they keep to the
+#: resistivity's footprint and are judged against the DC depth of investigation and the DC fit,
+#: where the chargeability bodies keep to the chargeability's.
+IP3D_CONDUCTOR_SCOPE = "IP_3D_Conductors"
+#: The body set of its resistors, beside the conductors and kept to the same ground, sensitivity,
+#: depth of investigation and fit: shells of resistivity (``resistivity_ohm_m``, ohm m) at its
+#: upper percentiles. Silicification and quartz veining often read resistive in epithermal and
+#: intrusion-related gold systems, so the resistivity's highs are drawn as well as its lows.
+IP3D_RESISTOR_SCOPE = "IP_3D_Resistors"
+
 DOI_DISPLAY_THRESHOLD = 0.4
 
 

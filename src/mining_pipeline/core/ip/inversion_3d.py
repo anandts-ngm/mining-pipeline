@@ -13,7 +13,13 @@ import numpy as np
 
 from mining_pipeline.core.datasets.run_artifacts import sha256_file
 
-from .contracts import Ip3DResult, Settings3D
+from .contracts import (
+    IP3D_CONDUCTOR_SCOPE,
+    IP3D_RESISTOR_SCOPE,
+    IP3D_SCOPE,
+    Ip3DResult,
+    Settings3D,
+)
 from .depth_of_investigation import DoiGeometry
 from .geometry import (
     chainage_mapper,
@@ -47,18 +53,6 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-IP3D_SCOPE = "IP_3D"
-#: The body set of the joint model's conductors, written beside its chargeability bodies in the
-#: same folder: shells of conductivity (``conductivity_ms_m``, mS/m) at its upper percentiles,
-#: which are resistivity at its lower ones. They have their own scope because they keep to the
-#: resistivity's footprint and are judged against the DC depth of investigation and the DC fit,
-#: where the chargeability bodies keep to the chargeability's.
-IP3D_CONDUCTOR_SCOPE = "IP_3D_Conductors"
-#: The body set of its resistors, beside the conductors and kept to the same ground, sensitivity,
-#: depth of investigation and fit: shells of resistivity (``resistivity_ohm_m``, ohm m) at its
-#: upper percentiles. Silicification and quartz veining often read resistive in epithermal and
-#: intrusion-related gold systems, so the resistivity's highs are drawn as well as its lows.
-IP3D_RESISTOR_SCOPE = "IP_3D_Resistors"
 #: The model fields marking the cells each fit held at a bound it was given
 #: (``model_support.at_bound`` on the fit's recorded bounds): 1 where held, 0 elsewhere. Such a
 #: cell is set by the limit, not by the readings, so the bodies leave it out, and a view

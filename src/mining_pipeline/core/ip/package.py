@@ -20,7 +20,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .inversion_3d import IP3D_CONDUCTOR_SCOPE, IP3D_RESISTOR_SCOPE, IP3D_SCOPE
+from .contracts import IP3D_CONDUCTOR_SCOPE, IP3D_RESISTOR_SCOPE, IP3D_SCOPE
 
 __all__ = [
     "PackageLine",

@@ -902,3 +902,20 @@ def test_readings_sharing_a_position_show_their_median_or_their_largest_misfit()
     assert grid[0, 0] == 12.0 and grid[0, 1] == 5.0
     worst, _ = _pseudo_grid(x, depth, misfit, 100.0, 25.0, combine="largest")
     assert worst[0, 0] == -2.8 and worst[0, 1] == 0.2
+
+
+def test_the_package_reads_the_3d_bodies_without_taking_the_inversion_into_its_code_identity():
+    from mining_pipeline.core.datasets.code_identity import static_dependency_records
+
+    modules = {
+        record.module
+        for record in static_dependency_records(
+            ["mining_pipeline.engine.workflows.adapters.ip_package"]
+        )
+    }
+    assert "mining_pipeline.core.ip.contracts" in modules
+    assert not modules & {
+        "mining_pipeline.core.ip.inversion_3d",
+        "mining_pipeline.core.ip.inversion",
+        "mining_pipeline.core.ip.solvers",
+    }
