@@ -148,3 +148,20 @@ def test_the_gempy_model_is_built_on_measured_orientations(tmp_path):
     assert model.geopackage is not None
     layer = gpd.read_file(model.geopackage, layer=gm.ORIENTATION_LAYER)
     assert set(layer["orientation_kind"]) == {"measured", "assumed"}
+
+
+def test_a_saved_model_is_current_only_for_the_attitudes_and_settings_it_was_built_on():
+    settings = gm.ModelSettings()
+    measured = _measured([("bedding", 90.0, 60.0, 600_100.0, 5_000_100.0)])
+    orientations = pd.DataFrame({"orientation_kind": ["measured"]})
+    manifest = gm.orientation_record(orientations, measured, settings)
+
+    assert gm.measured_unchanged(manifest, measured, settings)
+    corrected = _measured([("bedding", 90.0, 55.0, 600_100.0, 5_000_100.0)])
+    assert not gm.measured_unchanged(manifest, corrected, settings)
+    wider = gm.ModelSettings(measured_orientation_radius_m=500.0)
+    assert not gm.measured_unchanged(manifest, measured, wider)
+    assert not gm.measured_unchanged(manifest, None, settings)
+    # A model saved before measured orientations existed is current while none is supplied.
+    assert gm.measured_unchanged({}, None, settings)
+    assert not gm.measured_unchanged({}, measured, settings)

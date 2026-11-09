@@ -429,8 +429,7 @@ def geology_ensemble(
             or model.manifest.get("scenario_design", {}).get("samples_requested")
             != settings.scenario_samples
             or model.manifest.get("logged_bedrock_contacts", {}).get("points", 0) != assignable
-            or model.manifest.get("measured_orientations", {}).get("supplied", 0)
-            != (0 if measured is None else len(measured))
+            or not gm.measured_unchanged(model.manifest, measured, settings)
         ):
             model = None
     if model is None:

@@ -2317,13 +2317,53 @@ def orientation_record(orientations, measured, settings: ModelSettings) -> dict[
     return {
         "orientation_basis": basis,
         "measured_orientations": {
-            "supplied": 0 if measured is None else int(len(measured)),
+            **measured_identity(measured, settings),
             "orientations_measured": used,
-            "radius_m": settings.measured_orientation_radius_m,
-            "types": list(settings.measured_orientation_types),
-            "intrusive_types": list(settings.measured_intrusive_types),
         },
     }
+
+
+#: The columns of a measured attitude that decide the orientations taken from it.
+MEASURED_KEY_COLUMNS = (
+    "measurement_id",
+    "type",
+    "easting",
+    "northing",
+    "dip_direction_deg",
+    "dip_deg",
+)
+
+
+def measured_identity(measured, settings: ModelSettings) -> dict[str, Any]:
+    """What a model's measured orientations depend on: the attitudes, by a SHA-256 of the columns
+    that decide them, and the settings that choose which attitudes count."""
+
+    import hashlib
+
+    supplied = 0 if measured is None else int(len(measured))
+    digest = None
+    if supplied:
+        table = measured.loc[:, list(MEASURED_KEY_COLUMNS)]
+        table = table.sort_values(list(MEASURED_KEY_COLUMNS)).reset_index(drop=True)
+        digest = hashlib.sha256(table.to_csv(index=False).encode("utf-8")).hexdigest()
+    return {
+        "supplied": supplied,
+        "sha256": digest,
+        "radius_m": settings.measured_orientation_radius_m,
+        "types": list(settings.measured_orientation_types),
+        "intrusive_types": list(settings.measured_intrusive_types),
+    }
+
+
+def measured_unchanged(manifest: dict[str, Any], measured, settings: ModelSettings) -> bool:
+    """Whether a saved model was built on these measured attitudes and settings. A model built
+    without any is current while none is supplied, whatever its manifest predates."""
+
+    recorded = manifest.get("measured_orientations", {})
+    if measured is None or not len(measured):
+        return recorded.get("supplied", 0) == 0
+    current = measured_identity(measured, settings)
+    return all(recorded.get(name) == value for name, value in current.items())
 
 
 def _scenario_stability(units, unit_grid, bedrock, runs, above, xx, yy, inner_xy, hole_cells):
