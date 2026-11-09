@@ -299,8 +299,9 @@ def model_shells(scope_dir: Path, output_dir: Path, terrain, epsg: int) -> list[
 #: ``package_models.MAGNETIC_DOI_FIELDS``); the model check reads the same fields.
 IP_DOI_FIELDS = ("sensitivity_doi_ip_index", "doi_ip_index")
 #: Where a joint 3-D IP model records its resistivity's depth-of-investigation index, which its
-#: conductor shells are judged against.
+#: conductor and resistor shells (``DC_QUANTITIES``) are judged against.
 DC_DOI_FIELDS = ("sensitivity_doi_dc_index", "doi_dc_index")
+DC_QUANTITIES = frozenset({"conductivity", "resistivity"})
 
 
 #: How many times finer than its display cell a solid and its faint shell are contoured. On a
@@ -317,6 +318,7 @@ QUANTITY_FIELDS = {
     "mvi_amplitude": "magnetization_amplitude_si",
     "chargeability": "chargeability_mv_v",
     "conductivity": "conductivity_ms_m",
+    "resistivity": "resistivity_ohm_m",
 }
 
 
@@ -326,8 +328,8 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
     A run's shell is its model contoured at one level wherever the inversion put values, most of
     it below the depth the data resolve. The solid is the same model contoured at the same level
     once every cell beyond the depth of investigation is blanked (a DOI index above ``ip`` for
-    chargeability, the same ``ip`` on the resistivity's DOI index for a joint model's conductors,
-    ``magnetic`` otherwise, read from the fields the model check reads), by the
+    chargeability, the same ``ip`` on the resistivity's DOI index for a joint model's conductors
+    and resistors, ``magnetic`` otherwise, read from the fields the model check reads), by the
     run's own steps: painted onto a regular grid of the shell's display cell, blanked above the
     ground, below its core depth and outside the footprint the run contoured its bodies within
     (``footprint_wkt``: an IP model's lines widened by half their spacing, a magnetic model's
@@ -375,7 +377,7 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
                 (IP_DOI_FIELDS, ip)
                 if quantity == "chargeability"
                 else (DC_DOI_FIELDS, ip)
-                if quantity == "conductivity"
+                if quantity in DC_QUANTITIES
                 else (
                     MAGNETIC_DOI_FIELDS,
                     magnetic,
@@ -472,6 +474,8 @@ def name_scopes(shells: Sequence[dict], areas: Sequence[tuple[str, Any]]) -> Non
             if quantity == "chargeability"
             else "3-D IP conductors"
             if quantity == "conductivity"
+            else "3-D IP resistors"
+            if quantity == "resistivity"
             else "ground magnetics"
             if "GROUND" in scope
             else "airborne magnetics"
@@ -498,7 +502,9 @@ def open_shells(shells: Sequence[dict]) -> None:
     """The shells the view opens with, one per inversion: a chargeability model's shell at its
     run's chargeable threshold, else a model's susceptibility, chargeability or conductor shell at
     its 90th percentile. These open even where their campaign keeps them from planning; every
-    other shell opens hidden."""
+    other shell opens hidden. A joint IP model's resistors open with none of their shells shown,
+    so the opening view is not crowded around its chargeability and conductor shells; the reader
+    turns them on."""
 
     groups: dict[str, list[dict]] = {}
     for shell in shells:
@@ -521,6 +527,7 @@ def open_shells(shells: Sequence[dict]) -> None:
             (
                 shell
                 for shell in group
+                # Resistivity is left out on purpose: the resistors open hidden.
                 if kind[id(shell)][0] in {"susceptibility", "chargeability", "conductivity"}
                 and kind[id(shell)][1] == "percentile"
                 and kind[id(shell)][2] == 90.0

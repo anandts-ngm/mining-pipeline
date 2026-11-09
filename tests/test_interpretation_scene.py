@@ -806,12 +806,120 @@ def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp
     assert halo != shell_colour("chargeability", 90.0)
 
 
-def test_the_view_contours_a_conductor_on_the_scale_and_cells_its_run_recorded(tmp_path):
-    """A conductor shell records the scale its run contoured on and the model field marking the
-    cells the inversion held at a bound it was given. The view contours the model again by that
-    record, so its solid and faint whole leave the held cells out, put conductivity on its
-    logarithm and agree with the run's shell. A shell recorded before the record existed is
-    contoured as it was: on the linear scale, nothing left out."""
+def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
+    """A resistor shell is contoured from the model's resistivity in ohm m and judged against the
+    resistivity's DOI index, not the chargeability's. Its inversion is headed as resistors and
+    opens with none of its shells shown, while the conductors and chargeability beside it open on
+    theirs; it is drawn at the bright end of the resistivity palette, brighter at its core, as
+    the conductors are drawn at its dark end, and the view's notes say so."""
+
+    import pyvista as pv
+    from shapely.geometry import box
+
+    from mining_pipeline.engine.workflows.interpretation_scene import _notes
+    from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.licence_scene import doi_solids, name_scopes, open_shells
+    from mining_pipeline.products.scene_compose import shell_colour
+
+    grid = pv.ImageData(
+        dimensions=(21, 21, 11), spacing=(20.0, 20.0, 20.0), origin=(WEST, SOUTH, 600.0)
+    )
+    mesh = grid.cast_to_unstructured_grid()
+    centres = np.asarray(mesh.cell_centers().points)
+    blob = np.exp(-(((centres - [WEST + 200, SOUTH + 200, 720.0]) / 80.0) ** 2).sum(axis=1))
+    mesh.cell_data["resistivity_ohm_m"] = 100.0 + 4000.0 * blob
+    # The resistivity is resolved above 720 m; the chargeability nowhere.
+    mesh.cell_data["doi_dc_index"] = np.where(centres[:, 2] > 720.0, 0.1, 0.6)
+    mesh.cell_data["doi_ip_index"] = np.full(len(centres), 0.9)
+    model = tmp_path / "IP_3D_Chargeability_Model_v01.vtu"
+    mesh.save(model)
+    common = {
+        "authoritative_vtu": {"path": str(model)},
+        "display_cell_m": 20.0,
+        "core_depth_m": 300.0,
+        "centroid_easting_m": WEST + 200.0,
+        "centroid_northing_m": SOUTH + 200.0,
+    }
+    # No quantity_field: the view finds the resistivity under the quantity's own field name.
+    resistors: list[dict] = [
+        {
+            **common,
+            "scope": "run-1: IP_3D_Resistors",
+            "quantity": "resistivity",
+            "level": level,
+            "percentile": percentile,
+            "level_kind": "percentile",
+        }
+        for percentile, level in ((90.0, 1200.0), (97.0, 2500.0))
+    ]
+    beside: list[dict] = [
+        {
+            **common,
+            "scope": "run-1: IP_3D_Conductors",
+            "quantity": "conductivity",
+            "level": 12.0,
+            "percentile": 90.0,
+            "level_kind": "percentile",
+        },
+        {
+            **common,
+            "scope": "run-1: IP_3D",
+            "quantity": "chargeability",
+            "level": 20.0,
+            "percentile": None,
+            "level_kind": "absolute",
+        },
+    ]
+    doi_solids(resistors, lambda e, n: np.full(np.shape(e), 800.0), magnetic=0.2, ip=0.4)
+    for shell in resistors:
+        points, faces = shell["doi_solid"]
+        assert len(faces) and points[:, 2].min() > 705.0
+        assert shell["inside_doi_basis"] == "doi_dc_index at most 0.4"
+    shells = [*resistors, *beside]
+    open_shells(shells)
+    assert not any(shell["visible_default"] for shell in resistors)
+    assert all(shell["visible_default"] for shell in beside)
+    name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
+    assert {shell["scope_method"] for shell in resistors} == {"3-D IP resistors"}
+
+    halo, core = (shell_colour("resistivity", percentile) for percentile in (90.0, 97.0))
+    viridis = color_ramps.palette_of("resistivity_ohm_m")
+    assert viridis == color_ramps.palette_of("resistivity")
+    assert halo == color_ramps.sample(viridis, 0.7) and core == color_ramps.sample(viridis, 0.88)
+    # The bright end of viridis runs from green to yellow: the core is the brighter and the
+    # yellower, and neither takes a conductor's or a chargeability shell's colour.
+    assert sum(core) > sum(halo) and core[0] > halo[0]
+    others = {
+        shell_colour(quantity, percentile)
+        for quantity in ("conductivity", "chargeability")
+        for percentile in (90.0, 97.0)
+    }
+    assert not {halo, core} & others
+
+    notes = " ".join(
+        _notes(Path("ground.tif"), historical=False, trenches=False, remote=False, zonation=False)
+    )
+    assert "its resistors, the resistivity in ohm m" in notes
+    assert "hidden until turned on" in notes
+
+
+@pytest.mark.parametrize(
+    ("quantity", "field", "scope_name", "unit", "factor"),
+    [
+        ("conductivity", "conductivity_ms_m", "IP_3D_Conductors", "mS/m", 1.0),
+        # Ten times the conductor case in ohm m: the held cluster sits at the 100,000 ohm m
+        # ceiling, the lone unheld cell at 30,000 ohm m.
+        ("resistivity", "resistivity_ohm_m", "IP_3D_Resistors", "ohm m", 10.0),
+    ],
+)
+def test_the_view_contours_a_resistivity_shell_on_the_scale_and_cells_its_run_recorded(
+    tmp_path, quantity, field, scope_name, unit, factor
+):
+    """A conductor or resistor shell records the scale its run contoured on and the model field
+    marking the cells the inversion held at a bound it was given. The view contours the model
+    again by that record, so its solid and faint whole leave the held cells out, put the quantity
+    on its logarithm and agree with the run's shell. A shell recorded before the record existed
+    is contoured as it was: on the linear scale, nothing left out."""
 
     import pyvista as pv
 
@@ -826,18 +934,19 @@ def test_the_view_contours_a_conductor_on_the_scale_and_cells_its_run_recorded(t
     )
     mesh = grid.cast_to_unstructured_grid()
     centres = np.asarray(mesh.cell_centers().points)
-    # 1 mS/m around a broad 20 mS/m conductor; in one corner a 3 x 3 x 3 cluster the fit held at
-    # the 0.1 ohm m floor (10,000 mS/m), in another one 3,000 mS/m cell it did not hold.
+    # For a conductor, 1 mS/m around a broad 20 mS/m conductor; in one corner a 3 x 3 x 3
+    # cluster the fit held at the 0.1 ohm m floor (10,000 mS/m), in another one 3,000 mS/m cell
+    # it did not hold.
     radius = np.sqrt(
         (((centres - [WEST + 300, SOUTH + 300, 700.0]) / [150.0, 150.0, 100.0]) ** 2).sum(axis=1)
     )
-    conductivity = 1.0 + 19.0 * np.exp(-(radius**2))
+    values = factor * (1.0 + 19.0 * np.exp(-(radius**2)))
     cluster = np.array([WEST + 510.0, SOUTH + 90.0, 710.0])
     lone = np.array([WEST + 90.0, SOUTH + 510.0, 710.0])
     held = (np.abs(centres - cluster) <= 20.2).all(axis=1)
-    conductivity[held] = 1.0e4
-    conductivity[np.argmin(np.linalg.norm(centres - lone, axis=1))] = 3.0e3
-    mesh.cell_data["conductivity_ms_m"] = conductivity
+    values[held] = factor * 1.0e4
+    values[np.argmin(np.linalg.norm(centres - lone, axis=1))] = factor * 3.0e3
+    mesh.cell_data[field] = values
     mesh.cell_data["resistivity_at_bound"] = held.astype(float)
     mesh.cell_data["doi_dc_index"] = np.full(len(centres), 0.1)
     mesh.save(scope / "IP_3D_Chargeability_Model_v01.vtu")
@@ -845,18 +954,20 @@ def test_the_view_contours_a_conductor_on_the_scale_and_cells_its_run_recorded(t
     bodies.write_scope_bodies(
         centres=centres,
         widths=np.full_like(centres, 20.0),
-        quantities={"conductivity": conductivity},
+        quantities={quantity: values},
         output_dir=scope,
-        scope="IP_3D_Conductors",
+        scope=scope_name,
         cell=20.0,
         epsg=EPSG,
         terrain_of=ground,
-        level_unit="mS/m",
-        contour_scale={"conductivity": "log10"},
-        held_at_bound={"conductivity": ("resistivity_at_bound", held)},
+        level_unit=unit,
+        contour_scale={quantity: "log10"},
+        held_at_bound={quantity: ("resistivity_at_bound", held)},
     )
     shells = bodies.load_bodies(tmp_path)
-    assert shells and {shell["quantity_field"] for shell in shells} == {"conductivity_ms_m"}
+    assert shells and {shell["quantity_field"] for shell in shells} == {field}
+    assert {shell["unit"] for shell in shells} == {unit}
+    assert all(shell["level"] < factor * 1.0e3 for shell in shells)
     legacy = [
         {k: v for k, v in shell.items() if k not in {"contour_scale", "held_at_bound_field"}}
         for shell in shells

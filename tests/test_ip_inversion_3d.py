@@ -366,6 +366,7 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
     assert {b["scope"] for b in every} == {
         ip_inversion_3d.IP3D_SCOPE,
         ip_inversion_3d.IP3D_CONDUCTOR_SCOPE,
+        ip_inversion_3d.IP3D_RESISTOR_SCOPE,
     }
     assert conductors, "no conductor shell was written"
     assert {b["quantity"] for b in conductors} == {"conductivity"}
@@ -388,6 +389,44 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
     assert all(
         b["fit_status"].startswith("DC ") and "IP" not in b["fit_status"] for b in conductors
     )
+
+    # The resistors are a third set from the same resistivity: resistivity in ohm m at its own
+    # 90th and 97th percentiles, contoured from the model's resistivity_ohm_m field and judged
+    # exactly as the conductors are.
+    resistors = [b for b in every if b["scope"] == ip_inversion_3d.IP3D_RESISTOR_SCOPE]
+    assert resistors, "no resistor shell was written"
+    assert {b["quantity"] for b in resistors} == {"resistivity"}
+    assert all(b["unit"] == "ohm m" for b in resistors)
+    assert {b["percentile"] for b in resistors} <= {90.0, 97.0}
+    assert all(b.get("level_kind", "percentile") == "percentile" for b in resistors)
+    assert all("ohm m" in bodies.body_label(b) for b in resistors)
+    assert {b["footprint_wkt"] for b in resistors} == {metadata["footprint_wkt"]}
+    assert {b["quantity_field"] for b in resistors} == {"resistivity_ohm_m"}
+    assert {b["authoritative_vtu"]["path"] for b in resistors} == {str(result.model.resolve())}
+    assert {(b["contour_scale"], b["held_at_bound_field"]) for b in resistors} == {
+        ("log10", ip_inversion_3d.RESISTIVITY_AT_BOUND)
+    }
+    assert {b["doi_basis"] for b in resistors} == {recorded["doi_basis"]}
+    assert all(b["fit_status"].startswith("DC ") and "IP" not in b["fit_status"] for b in resistors)
+    resisted = metadata["resistor_bodies"]
+    assert (resisted["scope"], resisted["quantity"], resisted["field"], resisted["unit"]) == (
+        ip_inversion_3d.IP3D_RESISTOR_SCOPE,
+        "resistivity",
+        "resistivity_ohm_m",
+        "ohm m",
+    )
+    shared = (
+        "contour_scale",
+        "levels_percentile",
+        "footprint_wkt",
+        "footprint_basis",
+        "doi_basis",
+        "held_at_bound",
+    )
+    assert {key: resisted[key] for key in shared} == {key: recorded[key] for key in shared}
+    # A conductor is the resistivity's low and a resistor its high: every resistor level lies
+    # above the resistivity every conductor level stands for.
+    assert min(b["level"] for b in resistors) > max(1000.0 / b["level"] for b in conductors)
     model = pv.read(result.model)
     assert np.allclose(
         np.asarray(model.cell_data["conductivity_ms_m"]),
@@ -448,27 +487,32 @@ def test_the_products_take_the_shape_the_scene_and_project_read(inverted):
         assert path.is_file()
 
 
-def test_the_conductor_shells_keep_a_qgis_layer_in_the_essentials_profile(inverted):
-    """The conductors come in a body package of their own, so the essentials profile, which
-    keeps one 90th-percentile shell per package, keeps theirs rather than none."""
+@pytest.mark.parametrize(
+    ("scope", "quantity"),
+    [
+        (ip_inversion_3d.IP3D_CONDUCTOR_SCOPE, "conductivity"),
+        (ip_inversion_3d.IP3D_RESISTOR_SCOPE, "resistivity"),
+    ],
+)
+def test_the_resistivity_shells_keep_a_qgis_layer_in_the_essentials_profile(
+    inverted, scope, quantity
+):
+    """The conductors and the resistors each come in a body package of their own, so the
+    essentials profile, which keeps one 90th-percentile shell per package, keeps theirs rather
+    than none."""
 
     from mining_pipeline.products import magnetics as magnetic_products
     from mining_pipeline.products import qgis_project
 
     _result, out, _origin, _block, _cc = inverted
-    package = (
-        out
-        / "inversion"
-        / ip_inversion_3d.IP3D_SCOPE
-        / f"{ip_inversion_3d.IP3D_CONDUCTOR_SCOPE}_Inversion_Bodies_v01.gpkg"
-    )
+    package = out / "inversion" / ip_inversion_3d.IP3D_SCOPE / f"{scope}_Inversion_Bodies_v01.gpkg"
     layer = qgis_project.QgzLayer(
         "IP bodies", f"{package}|layername=inversion_bodies", "MultiPolygon"
     )
     essentials = magnetic_products._body_qgis_layers(layer, package, output_profile="essentials")
-    assert [item.name for item in essentials] == ["IP_3D_Conductors: conductivity p90 body (3D)"]
+    assert [item.name for item in essentials] == [f"{scope}: {quantity} p90 body (3D)"]
     technical = magnetic_products._body_qgis_layers(layer, package, output_profile="technical")
-    assert {item.name.split(" ")[1] for item in technical} == {"conductivity"}
+    assert {item.name.split(" ")[1] for item in technical} == {quantity}
 
 
 def test_the_target_table_reads_the_3d_chargeability_scope_with_the_electrical_caveat(inverted):
@@ -597,6 +641,7 @@ def test_cells_held_at_a_chosen_bound_are_in_no_shell(held):
 
     for name, quantity, field, scale, cells in (
         (ip_inversion_3d.IP3D_CONDUCTOR_SCOPE, "conductivity", "resistivity_at_bound", "log10", rho_held),
+        (ip_inversion_3d.IP3D_RESISTOR_SCOPE, "resistivity", "resistivity_at_bound", "log10", rho_held),
         (ip_inversion_3d.IP3D_SCOPE, "chargeability", "chargeability_at_bound", "linear", charge_held),
     ):  # fmt: skip
         manifest = json.loads((scope / f"{name}_Inversion_Bodies_v01.json").read_text("utf-8"))
@@ -641,6 +686,145 @@ def test_the_view_contours_a_conductor_as_its_run_did(held):
         cell = float(shell["display_cell_m"])
         assert np.allclose(drawn.min(axis=0), run_points.min(axis=0), atol=cell)
         assert np.allclose(drawn.max(axis=0), run_points.max(axis=0), atol=cell)
+
+
+#: The resistivity ceiling the ``ceiling`` run is given, just above the 200 ohm m ground around
+#: the block: the fit pushes much of that ground past it and holds it there.
+CEILING_OHM_M = 230.0
+
+
+@pytest.fixture(scope="module")
+def ceiling(tmp_path_factory):
+    """The two lines over the block, inverted with a resistivity ceiling the ground around the
+    block lies close to, so the DC fit holds a large share of the model at the ceiling."""
+
+    return _invert(
+        tmp_path_factory.mktemp("ip3d_ceiling"),
+        None,
+        padding_m=250.0,
+        min_depth_m=80.0,
+        max_iterations=6,
+        doi=False,
+        slice_depths_m=(30.0,),
+        conductivity_min=1.0 / CEILING_OHM_M,
+    )
+
+
+def test_cells_held_at_the_resistivity_ceiling_are_in_no_resistor(ceiling):
+    """A cell the DC fit held at the resistivity ceiling is set by that limit, not by the
+    readings: it is unknown, not resistive. The resistor shells leave it out of their percentile
+    population and their shells, as the conductors leave out a cell held at the floor, and are
+    contoured on a logarithmic scale with their levels in ohm m."""
+
+    import pyvista as pv
+
+    from mining_pipeline.core.magnetics import bodies
+
+    result, out, _origin, _block, _cc = ceiling
+    scope = out / "inversion" / ip_inversion_3d.IP3D_SCOPE
+    metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
+    model = pv.read(result.model)
+    core = np.asarray(model.cell_data["in_core"]) > 0.5
+    rho = np.asarray(model.cell_data["resistivity_ohm_m"])
+    held = np.asarray(model.cell_data[ip_inversion_3d.RESISTIVITY_AT_BOUND]) > 0.5
+    assert np.allclose(rho[held], CEILING_OHM_M, rtol=0.05)
+    # So much of the core is held that, counted in, the ceiling itself would be the 90th
+    # percentile and the resistors would wrap the held ground.
+    assert np.percentile(rho[core], 90) >= 0.95 * CEILING_OHM_M
+
+    resistors = metadata["resistor_bodies"]
+    assert (resistors["scope"], resistors["field"], resistors["unit"]) == (
+        ip_inversion_3d.IP3D_RESISTOR_SCOPE,
+        "resistivity_ohm_m",
+        "ohm m",
+    )
+    assert resistors["contour_scale"] == "log10"
+    assert resistors["held_at_bound"] == {
+        "field": ip_inversion_3d.RESISTIVITY_AT_BOUND,
+        "bounds_ohm_m": [pytest.approx(0.1), pytest.approx(CEILING_OHM_M)],
+        "tolerance": 0.05,
+        "cells": int(held.sum()),
+        "core_cells": int((held & core).sum()),
+    }
+    manifest = json.loads(
+        (scope / f"{ip_inversion_3d.IP3D_RESISTOR_SCOPE}_Inversion_Bodies_v01.json").read_text(
+            "utf-8"
+        )
+    )
+    assert manifest["contour_scale"] == {"resistivity": "log10"}
+    assert manifest["held_at_bound"] == {
+        "resistivity": {"field": ip_inversion_3d.RESISTIVITY_AT_BOUND, "cells": int(held.sum())}
+    }
+    shells = [
+        b
+        for b in bodies.load_bodies(out / "inversion")
+        if b["scope"] == ip_inversion_3d.IP3D_RESISTOR_SCOPE
+    ]
+    assert {b["percentile"] for b in shells} == {90.0, 97.0}
+    assert {(b["contour_scale"], b["held_at_bound_field"]) for b in shells} == {
+        ("log10", ip_inversion_3d.RESISTIVITY_AT_BOUND)
+    }
+    # Every cell left in lies below the ceiling's tolerance, and so does every resistor level.
+    assert all(b["unit"] == "ohm m" for b in shells)
+    assert max(b["level"] for b in shells) < 0.95 * CEILING_OHM_M
+
+
+def test_the_view_contours_a_resistor_as_its_run_did(ceiling):
+    """The view contours each resistor shell again from the model file by what the shell
+    records, leaving out the cells held at the ceiling, so its faint whole is the run's shell
+    and its solid is judged against the resistivity's own depth of investigation."""
+
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.spatial.model_surfaces import read_surface
+    from mining_pipeline.products.licence_scene import doi_solids
+
+    _result, out, (_oe, _on, z0), _block, _cc = ceiling
+    shells = [
+        b
+        for b in bodies.load_bodies(out / "inversion")
+        if b["scope"] == ip_inversion_3d.IP3D_RESISTOR_SCOPE
+    ]
+    assert shells
+    doi_solids(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
+    for shell in shells:
+        run_points, _ = read_surface(shell["path"])
+        drawn, faces = shell["display_shell"]
+        assert len(faces)
+        cell = float(shell["display_cell_m"])
+        assert np.allclose(drawn.min(axis=0), run_points.min(axis=0), atol=cell)
+        assert np.allclose(drawn.max(axis=0), run_points.max(axis=0), atol=cell)
+        assert shell["inside_doi_basis"].startswith(("sensitivity_doi_dc_index", "doi_dc_index"))
+
+
+def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path):
+    """A joint run from before the resistor shells holds chargeability and conductor bodies
+    only. The view loads it, contours it, heads it and opens it as before."""
+
+    import shutil
+
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.products.licence_scene import doi_solids, name_scopes, open_shells
+
+    _result, out, (_oe, _on, z0), _block, _cc = inverted
+    shutil.copytree(
+        out / "inversion" / ip_inversion_3d.IP3D_SCOPE,
+        tmp_path / "inversion" / ip_inversion_3d.IP3D_SCOPE,
+        ignore=shutil.ignore_patterns(f"{ip_inversion_3d.IP3D_RESISTOR_SCOPE}_*"),
+    )
+    shells = bodies.load_bodies(tmp_path / "inversion")
+    assert {b["scope"] for b in shells} == {
+        ip_inversion_3d.IP3D_SCOPE,
+        ip_inversion_3d.IP3D_CONDUCTOR_SCOPE,
+    }
+    doi_solids(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
+    assert all(len(shell["display_shell"][1]) for shell in shells)
+    name_scopes(shells, [])
+    open_shells(shells)
+    assert {b["scope_method"] for b in shells} == {"3-D IP", "3-D IP conductors"}
+    assert {b["scope"] for b in shells if b["visible_default"]} == {
+        ip_inversion_3d.IP3D_SCOPE,
+        ip_inversion_3d.IP3D_CONDUCTOR_SCOPE,
+    }
 
 
 def test_a_resistivity_only_lines_readings_join_the_dc_fit_alone(resistivity_only):
@@ -695,12 +879,16 @@ def test_each_quantity_keeps_to_the_ground_of_its_own_lines(resistivity_only):
     assert {b["footprint_wkt"] for b in loaded if b["scope"] == ip_inversion_3d.IP3D_SCOPE} == {
         metadata["footprint_wkt"]
     }
-    # The conductors are the resistivity's own bodies, so they keep to the resistivity's ground,
-    # T3's included.
-    conductors = [b for b in loaded if b["scope"] == ip_inversion_3d.IP3D_CONDUCTOR_SCOPE]
-    assert conductors
-    assert {b["footprint_wkt"] for b in conductors} == {metadata["resistivity_footprint_wkt"]}
-    assert metadata["conductor_bodies"]["footprint_wkt"] == metadata["resistivity_footprint_wkt"]
+    # The conductors and resistors are the resistivity's own bodies, so they keep to the
+    # resistivity's ground, T3's included.
+    for scope, key in (
+        (ip_inversion_3d.IP3D_CONDUCTOR_SCOPE, "conductor_bodies"),
+        (ip_inversion_3d.IP3D_RESISTOR_SCOPE, "resistor_bodies"),
+    ):
+        shells = [b for b in loaded if b["scope"] == scope]
+        assert shells, scope
+        assert {b["footprint_wkt"] for b in shells} == {metadata["resistivity_footprint_wkt"]}
+        assert metadata[key]["footprint_wkt"] == metadata["resistivity_footprint_wkt"]
 
     # On T3, 30 m down: resistivity, and no chargeability.
     on_t3 = [(oe + 87.5, on - 60.0)]
