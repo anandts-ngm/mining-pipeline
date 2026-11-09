@@ -83,9 +83,12 @@ class LineSpec(BaseModel):
         return self
 
 
-def _base(spec: LineSpec, base: Path) -> Path:
-    root = Path(spec.root).expanduser() if spec.root else Path()
-    return root if root.is_absolute() else (Path(base) / root)
+def root_folder(spec: dict, base: Path) -> Path:
+    """The folder the declared paths are relative to: ``root``, itself against ``base``."""
+
+    root = str(spec.get("root") or "").strip()
+    folder = Path(root).expanduser() if root else Path()
+    return folder if folder.is_absolute() else (Path(base) / folder)
 
 
 def declared_deliveries(spec: dict, base: Path) -> tuple[IpLineDelivery, ...]:
@@ -94,7 +97,7 @@ def declared_deliveries(spec: dict, base: Path) -> tuple[IpLineDelivery, ...]:
     from .readers import IRIS, receiver_format
 
     parsed = LineSpec.model_validate(spec)
-    root = _base(parsed, base)
+    root = root_folder(spec, base)
     deliveries = []
     for line in parsed.lines:
         receivers = [(root / path).resolve() for path in line.receiver_files]
@@ -136,7 +139,7 @@ def source_paths(spec: dict, base: Path) -> list[Path]:
     """Every file the declaration names, for the run to bind as inputs."""
 
     parsed = LineSpec.model_validate(spec)
-    root = _base(parsed, base)
+    root = root_folder(spec, base)
     return [
         (root / path).resolve()
         for line in parsed.lines
