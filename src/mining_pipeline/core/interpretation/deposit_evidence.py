@@ -37,6 +37,7 @@ __all__ = [
     "Target",
     "assemble",
     "body_levels",
+    "family_weights",
     "geochemistry_levels",
     "geology_levels",
     "ip_level",
@@ -414,39 +415,56 @@ def geochemistry_levels(
 ) -> dict[str, Observation]:
     """Each suite's strength from the judged samples inside ``footprint``.
 
-    ``samples`` holds one row per sample and element with ``easting``, ``northing``,
-    ``element`` and ``anomalous`` (true, false, or missing where the result cannot be judged
-    against its fence, ``deposit_sources.judged_samples``).
+    ``samples`` holds one row per sample and element with ``population``, ``easting``,
+    ``northing``, ``element`` and ``anomalous`` (true, false, or missing where the result cannot
+    be judged against its fence, ``deposit_sources.judged_samples``).
+
+    Each population is one medium and one method with a fence of its own, so its share above
+    the fence is read on its own and never pooled with another's: a few rock chips of a vein
+    are not diluted by the hundreds of soil stations around them. An element is observed in the
+    target where some population has ``minimum_samples`` judged results there, and anomalous
+    where some such population has ``sample_share`` of them above its fence.
     """
 
     inside = _inside(
         footprint, samples["easting"].to_numpy(float), samples["northing"].to_numpy(float)
     )
     here = samples[inside & samples["anomalous"].notna().to_numpy()]
-    counts = here.groupby("element")["anomalous"].agg(["size", "sum"])
+    counts = here.groupby(["element", "population"])["anomalous"].agg(["size", "sum"])
     found: dict[str, Observation] = {}
     for key, elements in suites.items():
-        table = {
+        table: dict[str, dict[str, dict[str, int]]] = {element: {} for element in elements}
+        for (element, population), row in counts.iterrows():  # ty: ignore[not-iterable]
+            if element in table:
+                table[str(element)][str(population)] = {
+                    "judged": int(row["size"]),
+                    "anomalous": int(row["sum"]),
+                }
+        enough = {
             element: {
-                "judged": int(counts.loc[element, "size"]) if element in counts.index else 0,
-                "anomalous": int(counts.loc[element, "sum"]) if element in counts.index else 0,
+                name: count
+                for name, count in table[element].items()
+                if count["judged"] >= cuts["minimum_samples"]
             }
             for element in elements
         }
-        observed = [e for e in elements if table[e]["judged"] >= cuts["minimum_samples"]]
+        observed = [element for element in elements if enough[element]]
         needed = min(int(cuts["minimum_elements"]), len(elements))
         measure: dict[str, Any] = {"elements": table}
         if len(observed) < needed:
             found[key] = _unobserved(
                 f"{len(observed)} of its elements have {cuts['minimum_samples']:g} judged results "
-                f"inside; {needed} needed",
+                f"of one population inside; {needed} needed",
                 **measure,
             )
             continue
         anomalous = [
-            e
-            for e in observed
-            if table[e]["anomalous"] / table[e]["judged"] >= cuts["sample_share"]
+            element
+            for element in observed
+            if any(
+                count["anomalous"] / count["judged"] >= cuts["sample_share"]
+                for count in enough[element].values()
+            )
         ]
         share = len(anomalous) / len(observed)
         measure.update(anomalous_elements=anomalous, observed_elements=observed, share=share)
@@ -691,12 +709,37 @@ def _order(name: str) -> tuple[int, str]:
     return kinds.index(name.split(":", 1)[0]), name
 
 
+def family_weights(observations: Mapping[str, Observation]) -> dict[str, float]:
+    """One over the number of observed members of its family, for each observed member.
+
+    The suites of the plausible models overlap in their elements and are read from the same
+    samples, and the systems in their groups from the same pixels: an area with nothing above
+    its fences shows every suite absent at once. Scored one by one, n such members would weigh
+    as n independent observations and multiply one fact n times over.
+    """
+
+    observed: dict[str, list[str]] = {}
+    for name, item in observations.items():
+        if item.observed and ":" in name:
+            observed.setdefault(name.split(":", 1)[0], []).append(name)
+    return {name: 1.0 / len(names) for names in observed.values() for name in names}
+
+
 def score(compiled: CompiledHypotheses, observations: Mapping[str, Observation]) -> dict[str, Any]:
     """The posterior over the licence's models given what was observed, with every
-    observation's contribution, and for each kind of evidence the level each model expects."""
+    observation's contribution, and for each kind of evidence the level each model expects.
+
+    The observed members of a family (every suite, read from the same samples; every system,
+    read from the same groups) count together as one kind of evidence: each takes the weight
+    one over their number, so each model scores their geometric mean (``family_weights``).
+    """
 
     model = compiled.model
-    scored = hypotheses.posterior(model, {name: item.levels for name, item in observations.items()})
+    scored = hypotheses.posterior(
+        model,
+        {name: item.levels for name, item in observations.items()},
+        weights=family_weights(observations),
+    )
     scored["expected_levels"] = {
         name: {key: max(row, key=row.__getitem__) for key, row in model.likelihoods[name].items()}
         for name in observations

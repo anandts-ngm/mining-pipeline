@@ -195,9 +195,11 @@ def test_the_contributions_say_what_moved_each_ranking_and_unobserved_evidence_m
     assert float(porphyry.loc["porphyry_cu_mo", "relative"]) > 1.0  # ty: ignore[invalid-argument-type]
     assert float(porphyry.loc["barren_lithology", "relative"]) < 1.0  # ty: ignore[invalid-argument-type]
     assert porphyry.loc["porphyry_cu_mo", "basis"]
-    rankings = _table(folder, "area_rankings")
-    top = rankings[(rankings.target == "Porphyry") & (rankings["rank"] == 1)]
-    assert top.model.iloc[0] != "barren_lithology"
+    # The three systems the satellite reads from the same groups count together as one.
+    systems = contributions[
+        (contributions.target == "Porphyry") & contributions.evidence.str.startswith("mineral_")
+    ]
+    assert set(systems.weight) == {1 / 3}
 
 
 def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):

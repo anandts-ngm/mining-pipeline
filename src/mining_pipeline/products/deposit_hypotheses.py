@@ -9,8 +9,9 @@ Written to ``package/`` beside the operation's records, the way every package wr
 - ``tables/area_rankings.csv`` and ``tables/body_rankings.csv``: every model of every target with
   its prior, posterior and rank; ``tables/evidence_observed.csv``: every kind of evidence of every
   target, the levels observed or why none was, and the level each model expects;
-  ``tables/contributions.csv``: each observation's likelihood under each model and its ratio to
-  the mean over the models, with the basis of the row it came from;
+  ``tables/contributions.csv``: each observation's likelihood under each model, raised to its
+  weight (one over the observed members of its family, one elsewhere), and its ratio to the mean
+  over the models, with the basis of the row it came from;
 - ``<stem>.xlsx``: the same tables in one workbook;
 - ``<stem>_Summary.md``: a short reading of each area;
 - ``<stem>_Facts.json``, ``<stem>_Sources.csv``, ``<stem>.qgz`` and ``<stem>_Index.json``.
@@ -97,6 +98,7 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                         "evidence": name,
                         "observed": _levels(item.levels),
                         "model": key,
+                        "weight": contribution.get("weight", 1.0),
                         "likelihood": contribution["likelihood"][key],
                         "relative": contribution["relative"][key],
                         "expected_level": expected.get(key),

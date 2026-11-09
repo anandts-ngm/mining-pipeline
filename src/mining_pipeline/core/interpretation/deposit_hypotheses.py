@@ -182,6 +182,8 @@ def posterior(
     model: HypothesisModel,
     observations: Mapping[str, Any],
     elements: Mapping[str, bool | None] | None = None,
+    *,
+    weights: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Posterior over the hypotheses, and what each observation contributed.
 
@@ -190,6 +192,12 @@ def posterior(
     ``False`` (analysed and below its fence) or ``None`` (not analysed nearby). The
     contribution of an observation is its likelihood under each hypothesis divided by the mean
     over the hypotheses, so a value above one favours that hypothesis.
+
+    ``weights`` raises an observation's likelihood to a power (1 where not given). Observations
+    that measure one thing several times over, such as the suites of several deposit models read
+    from the same samples, share a weight that sums to one, so together they count as one
+    observation (each hypothesis scores their geometric mean) instead of once each. Its
+    contribution is that of the weighted likelihood, and records the weight.
     """
 
     keys = model.keys
@@ -207,8 +215,12 @@ def posterior(
         likelihood = {
             key: sum(model.likelihoods[name][key][level] for level in levels) for key in keys
         }
+        weight = float((weights or {}).get(name, 1.0))
+        if not math.isfinite(weight) or not 0.0 < weight <= 1.0:
+            raise ValueError(f"the weight of {name} must lie in (0, 1]")
+        likelihood = {key: value**weight for key, value in likelihood.items()}
         _add(log_score, likelihood)
-        contributions[name] = {"observed": list(levels), **_relative(likelihood)}
+        contributions[name] = {"observed": list(levels), "weight": weight, **_relative(likelihood)}
     for element, anomalous in (elements or {}).items():
         if anomalous is None or element not in model.elements:
             continue

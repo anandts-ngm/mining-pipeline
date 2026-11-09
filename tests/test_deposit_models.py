@@ -75,6 +75,32 @@ def test_a_model_scores_the_evidence_and_levels_it_declares():
         hypotheses.posterior(model, {"colour": "green"})
 
 
+def test_observations_sharing_a_weight_count_as_one():
+    model = hypotheses.HypothesisModel(
+        hypotheses={"a": {"label": "A"}, "b": {"label": "B"}},
+        priors={"a": 0.5, "b": 0.5},
+        likelihoods={
+            name: {"a": {"red": 0.8, "blue": 0.2}, "b": {"red": 0.2, "blue": 0.8}}
+            for name in ("one", "two")
+        },
+        elements={},
+        cuts={},
+        document={},
+        levels={"one": ("red", "blue"), "two": ("red", "blue")},
+    )
+    twice = hypotheses.posterior(model, {"one": "red", "two": "red"})
+    assert twice["probabilities"]["a"] == pytest.approx(0.64 / 0.68)
+    # The same fact read twice, each at half weight, scores as the fact read once.
+    once = hypotheses.posterior(
+        model, {"one": "red", "two": "red"}, weights={"one": 0.5, "two": 0.5}
+    )
+    assert once["probabilities"]["a"] == pytest.approx(0.8)
+    assert once["contributions"]["one"]["weight"] == 0.5
+    assert once["contributions"]["one"]["likelihood"]["a"] == pytest.approx(0.8**0.5)
+    with pytest.raises(ValueError, match="weight"):
+        hypotheses.posterior(model, {"one": "red"}, weights={"one": 2.0})
+
+
 # --------------------------------------------------------------------------- the catalogue
 
 

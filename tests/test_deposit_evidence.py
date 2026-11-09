@@ -274,7 +274,22 @@ def test_a_suite_is_as_strong_as_the_share_of_its_elements_anomalous_in_the_targ
     assert found["quiet"].levels == ("absent",)
     # The gold samples lie outside the area: the suite is not observed there, not absent.
     assert found["au"].levels is None and "needed" in found["au"].reason
-    assert found["mo"].measure["elements"]["Mo"] == {"judged": 4, "anomalous": 2}
+    assert found["mo"].measure["elements"]["Mo"] == {"assay/soil": {"judged": 4, "anomalous": 2}}
+
+
+def test_a_populations_anomalies_are_never_diluted_by_another_populations_samples():
+    cuts = CUTS.kind_cuts("geochemistry")
+    fences = _fences(("Au", "FAE303", 1.0, ""), ("Bi", "IC40M", 1.0, ""))
+    # Four gold-bearing rock chips of a vein among a hundred quiet soil stations.
+    chips = pd.concat([_population("Au", [9.0] * 4), _population("Bi", [0.5] * 4)])
+    soils = pd.concat([_population("Au", [0.5] * 100), _population("Bi", [0.5] * 100)])
+    judged = sources.judged_samples(
+        [("assay/rock_chip", chips, fences), ("assay/soil", soils, fences)], cuts
+    )
+    found = evidence.geochemistry_levels(AREA.footprint, judged, {"gold": ["Au", "Bi"]}, cuts)
+    assert found["gold"].levels == ("strong",)
+    assert found["gold"].measure["anomalous_elements"] == ["Au"]
+    assert found["gold"].measure["elements"]["Au"]["assay/soil"] == {"judged": 100, "anomalous": 0}
 
 
 # --------------------------------------------------------------------------- mineral systems
@@ -469,6 +484,39 @@ def test_evidence_not_observed_is_left_out_of_the_posterior_with_its_reason():
     total = sum(only.values())
     assert scored["probabilities"] == pytest.approx({k: v / total for k, v in only.items()})
     assert scored["expected_levels"]["magnetic"]["cu_au_skarn"] == "direct"
+
+
+def test_the_suites_read_from_the_same_samples_count_together_as_one_observation():
+    compiled = _compiled()
+    model = compiled.model
+    absent = evidence.Observation(("absent",), "nothing above its fences")
+    observations = {
+        "geochemistry:porphyry_mo": absent,
+        "geochemistry:cu_au_skarn": absent,
+        "mineral_system:porphyry": evidence.Observation(("weak",), "test"),
+        "magnetic": evidence.Observation(("direct",), "test"),
+        "ip": evidence.Observation(None, "no line"),
+    }
+    assert evidence.family_weights(observations) == {
+        "geochemistry:porphyry_mo": 0.5,
+        "geochemistry:cu_au_skarn": 0.5,
+        "mineral_system:porphyry": 1.0,
+    }
+    scored = evidence.score(compiled, observations)
+    expected = {
+        key: model.priors[key]
+        * (
+            model.likelihoods["geochemistry:porphyry_mo"][key]["absent"]
+            * model.likelihoods["geochemistry:cu_au_skarn"][key]["absent"]
+        )
+        ** 0.5
+        * model.likelihoods["mineral_system:porphyry"][key]["weak"]
+        * model.likelihoods["magnetic"][key]["direct"]
+        for key in model.keys
+    }
+    total = sum(expected.values())
+    assert scored["probabilities"] == pytest.approx({k: v / total for k, v in expected.items()})
+    assert scored["contributions"]["geochemistry:cu_au_skarn"]["weight"] == 0.5
 
 
 # --------------------------------------------------------------------------- from runs
