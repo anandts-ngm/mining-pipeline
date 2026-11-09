@@ -231,6 +231,15 @@ def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
     assert {"area_rankings", "body_rankings", "evidence_observed", "contributions"} <= set(sheets)
 
 
+def test_the_licence_project_files_the_package_under_targeting(scored):
+    from mining_pipeline.products import licence_project
+
+    _result, folder = scored
+    package = licence_project.read_package(folder)
+    assert (package.kind, package.category) == ("deposit hypotheses", "Targeting")
+    assert package.files() == [f"{STEM}.gpkg"]
+
+
 def test_the_operation_binds_its_runs_and_specification_and_writes_its_outputs(project, tmp_path):
     from mining_pipeline.engine.phase_registry import operation_spec
     from mining_pipeline.engine.run_context import RunContext

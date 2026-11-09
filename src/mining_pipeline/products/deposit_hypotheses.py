@@ -364,7 +364,7 @@ def write_results(
         folder / f"{stem}_Facts.json",
         dump_json(finite_or_none(json.loads(json.dumps(facts, default=_plain)))).encode("utf-8"),
     )
-    package_outputs.write_index(folder, stem, project=project, package="Deposit hypotheses")
+    package_outputs.write_index(folder, stem, project=project, package="deposit hypotheses")
     outputs = sorted(path.relative_to(Path(output)).as_posix() for path in folder.rglob("*"))
     return {
         "areas": [
