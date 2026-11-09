@@ -86,8 +86,11 @@ def mixed_readings():
 REMOTE = 99999.9921875
 
 
-def _write_bin(path, readings):
-    """An IRIS binary with the layout the reader expects (version 2, moretmeasure 3)."""
+def _write_bin(path, readings, *, gps=(49.2, 113.5)):
+    """An IRIS binary with the layout the reader expects (version 2, moretmeasure 3).
+
+    ``gps`` is the latitude and longitude every reading stores; Altan Jim's files store 0, 0.
+    """
 
     header = struct.pack(
         "<I c 1024s", 2147483650, b"\x08", b" Elrec Pro \x00at 9/6/2026 8:49:51 PM\x00"
@@ -126,8 +129,7 @@ def _write_bin(path, readings):
             r.get("flags", 0),
             7,
             b"ZN-L1.bin\x00\x00\x00",
-            49.2,
-            113.5,
+            *gps,
             4.0,
             0.0,
         )

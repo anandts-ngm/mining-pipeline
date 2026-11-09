@@ -1,13 +1,15 @@
-"""The ``intake`` commands: bring received files and satellite scenes into a raw archive.
+"""The ``intake`` commands: bring received files, satellite scenes and IP lines in.
 
-Both commands plan by default and write only to their work folder. ``intake raw --copy`` and
-``intake satellite --download`` are the only ways they add anything to an archive, and then
-only add: nothing the archive holds is overwritten, moved or deleted.
+Every command plans by default. ``intake raw --copy``, ``intake satellite --download`` and
+``intake ip-lines --extract`` are the only ways they add anything to an archive, and then only
+add: nothing the archive holds is overwritten, moved or deleted. ``intake ip-lines --write``
+appends declarations to a licence's IP specification.
 """
 
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
@@ -18,7 +20,8 @@ import typer
 
 intake_app = typer.Typer(
     no_args_is_help=True,
-    help="Bring received files and satellite scenes into a licence's raw archive, add-only.",
+    help="Bring received files, satellite scenes and IP lines into a licence's raw archive "
+    "and specifications, add-only.",
 )
 
 
@@ -373,3 +376,150 @@ def _spectral_looks(plan, archive: Path, staging: Path, search_area) -> list[dic
         report = emit_screening.spectral_look(reflectance, mask, search_area)
         looks.append({"granule": granule, **report})
     return looks
+
+
+def _pairs(values: list[str] | None, option: str) -> list[tuple[str, str]]:
+    pairs = []
+    for value in values or ():
+        key, equals, rest = value.partition("=")
+        if not equals or not key.strip() or not rest.strip():
+            raise typer.BadParameter(f"{option} takes NAME=VALUE, not {value!r}")
+        pairs.append((key.strip(), rest.strip()))
+    return pairs
+
+
+@intake_app.command("ip-lines")
+def intake_ip_lines(
+    delivery: Path = typer.Option(
+        ...,
+        "--delivery",
+        exists=True,
+        file_okay=False,
+        help="Folder the contractor's IP delivery is in: line folders, station tables, archives.",
+    ),
+    spec: Path = typer.Option(
+        ...,
+        "--spec",
+        exists=True,
+        dir_okay=False,
+        help="The licence's IP specification (the native specification of ip.process).",
+    ),
+    config: Path = typer.Option(
+        ...,
+        "--config",
+        exists=True,
+        dir_okay=False,
+        help="Area configuration: its target CRS and ip_survey station CRS place the lines.",
+    ),
+    area: list[str] | None = typer.Option(
+        None,
+        "--area",
+        help="PREFIX=Name: lines whose id begins with PREFIX lie in the area Name (repeat it).",
+    ),
+    receiver: list[str] | None = typer.Option(
+        None,
+        "--receiver",
+        help="LINE=FILE: the receiver file to declare for a line holding several (repeat it).",
+    ),
+    extract: bool = typer.Option(
+        False,
+        "--extract",
+        help="Extract the delivery's .rar and .zip archives beside themselves, add-only, first.",
+    ),
+    write: bool = typer.Option(
+        False, "--write", help="Append the lines that are ready to the specification."
+    ),
+) -> None:
+    """Read a delivered IP survey, report every line, and with --write declare the ready ones.
+
+    Without --extract and --write nothing is written: archives are listed, each line is read
+    and placed in a temporary folder, and the report goes to standard output as JSON and to
+    standard error as a table. A line is declared only with one receiver file, a station table
+    that places every electrode on a station, and an area.
+    """
+
+    from mining_pipeline.config import load_config
+    from mining_pipeline.core.intake import archives
+    from mining_pipeline.core.intake.ip_lines import (
+        DECLARED,
+        READY,
+        inspect_delivery,
+        report_table,
+    )
+    from mining_pipeline.core.intake.ip_specification import (
+        StationFrame,
+        append_declarations,
+        load_specification,
+    )
+
+    areas = dict(_pairs(area, "--area"))
+    choices: dict[str, list[str]] = defaultdict(list)
+    for line_id, name in _pairs(receiver, "--receiver"):
+        choices[line_id].append(name)
+    extracted: list[str] = []
+    written: list[str] = []
+    try:
+        cfg = load_config(config)
+        frame = StationFrame(
+            cfg.target_epsg,
+            cfg.ip_survey.source_crs,
+            cfg.ip_survey.elevation_unit,
+            cfg.ip_survey.vertical_datum,
+        )
+        plans = archives.plan_archives(delivery)
+        if extract:
+            for plan in plans:
+                if plan.status == archives.PENDING:
+                    archives.extract(plan)
+                    extracted.append(plan.archive.name)
+            plans = archives.plan_archives(delivery)
+        specification = load_specification(spec, frame)
+        reports = inspect_delivery(
+            delivery,
+            specification,
+            frame=frame,
+            areas=areas,
+            choices=choices,
+            archives=plans,
+            today=date.today(),
+        )
+        ready = [report for report in reports if report.status == READY]
+        if write and ready:
+            append_declarations(
+                spec, [report.declaration for report in ready if report.declaration]
+            )
+            written = [report.line_id for report in ready]
+    except (ValueError, OSError, archives.ArchiveError) as exc:
+        _abort(exc)
+    typer.echo(report_table(reports), err=True)
+    for plan in plans:
+        if plan.status != archives.EXTRACTED:
+            typer.echo(f"{plan.archive.name}: {plan.status}, {plan.reason}", err=True)
+    flagged = [report.line_id for report in reports if report.status not in (READY, DECLARED)]
+    _echo(
+        {
+            "delivery": str(delivery),
+            "specification": str(spec),
+            "target_epsg": frame.target_epsg,
+            "station_crs": frame.source_crs_name,
+            "archives": [plan.record() for plan in plans],
+            "extracted": extracted,
+            "lines": [report.record() for report in reports],
+            "summary": {
+                "lines": len(reports),
+                "ready": len(ready),
+                "declared": sum(report.status == DECLARED for report in reports),
+                "flagged": len(flagged),
+                "pending_archives": sum(plan.status == archives.PENDING for plan in plans),
+            },
+            "written": written,
+        }
+    )
+    refused = [plan.archive.name for plan in plans if plan.status == archives.REFUSED]
+    if flagged or refused:
+        typer.echo(
+            f"Not declared: {', '.join(flagged) or 'none'}; refused archives: "
+            f"{', '.join(refused) or 'none'}. See their flags and reasons.",
+            err=True,
+        )
+        raise typer.Exit(1)
