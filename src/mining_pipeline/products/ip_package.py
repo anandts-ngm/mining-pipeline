@@ -198,6 +198,13 @@ def write_package(
             raise ValueError(f"detail area {name} names lines no run inverted: {unknown}")
         held = list(declared) or [line.line_id for line in lines if line.trace.intersects(geometry)]
         areas.append((name, geometry, held, colour))
+    # The summary, the sheets and the layers take the areas in their declared order and each
+    # area's lines in its own; a line in no area follows them in the order given.
+    rank: dict[str, tuple[int, int]] = {}
+    for index, (_name, _geometry, ids, _colour) in enumerate(areas):
+        for position, line_id in enumerate(ids):
+            rank.setdefault(line_id, (index, position))
+    lines = sorted(lines, key=lambda line: rank.get(line.line_id, (len(areas), 0)))
     west, south, east, north = _bounds([*boundary, *(line.trace for line in lines)])
     context = _Context(
         project=project,
@@ -789,19 +796,28 @@ def _read_slice(path: Path, epsg: int):
 
 
 def _volume_scale(volume, name: str) -> color_ramps.ColorScale:
-    """One colour stretch for a 3-D model's quantity at every depth: its resolved slice cells."""
+    """One colour stretch for a 3-D model's quantity at every depth: its resolved slice cells,
+    leaving out those held at a bound of the inversion (drawn at their values, as a section's
+    are), so a limit such as 100,000 ohm m saturates the end of the scale instead of setting it."""
+
+    from mining_pipeline.core.ip.model_support import at_bound, member_bounds
 
     index = "doi_ip" if name == "chargeability" else "doi_dc"
     unit = "mV/V" if name == "chargeability" else "ohm m"
+    bounds = member_bounds(
+        {"dc_fit": volume.metadata.get("dc"), "ip_fit": volume.metadata.get("ip")}
+    )
+    held = () if bounds is None else (
+        bounds.chargeability_mv_v if name == "chargeability" else bounds.resistivity_ohm_m
+    )  # fmt: skip
     resolved = []
     for slices in volume.slices.values():
         if name not in slices or index not in slices:
             continue
         values = _read_slice_values(slices[name])
         doi = _read_slice_values(slices[index])
-        resolved.append(
-            values[np.isfinite(values) & np.isfinite(doi) & (doi <= volume.doi_threshold)]
-        )
+        keep = np.isfinite(values) & np.isfinite(doi) & (doi <= volume.doi_threshold)
+        resolved.append(values[keep & ~at_bound(values, held)])
     found = np.concatenate(resolved) if resolved else np.zeros(0)
     return color_ramps.resolve_scale(color_ramps.quantity_style(name, unit=unit), found)
 
@@ -889,7 +905,8 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
             if volume.resistivity_only
             else []
         ),
-        f"One colour stretch at every depth, over the resolved slice cells: chargeability "
+        "One colour stretch at every depth, over the resolved slice cells not held at a bound "
+        f"of the inversion (those are drawn at their values): chargeability "
         f"{_palette('chargeability')}, linear {_value(charge.minimum)}-{_value(charge.maximum)} "
         f"mV/V; resistivity {_palette('resistivity')}, logarithmic {_value(rho.minimum)}-"
         f"{_value(rho.maximum)} ohm m. Dashed contour: the run's chargeable threshold, "
@@ -1042,12 +1059,13 @@ def _licence_sheet(c: _Context):
     map_sheets.titles(figure, c.project, "DC/IP lines")
     axes = _map(figure, c, _MAP, c.frame)
     geology_map.draw_sheet_maps(axes, c.geology, c.frame)
+    names = []
     for name, geometry, _, colour in c.areas:
         map_sheets.draw_outline(axes, map_sheets.exterior(geometry), colour=colour, width=1.1)
-        _area_label(axes, geometry, name, colour)
+        names.append(_area_label(axes, geometry, name, colour))
     for line in c.lines:
         _draw_line(axes, line, c.colour_of(line.line_id), width=1.6)
-        _line_label(axes, line, c.frame, size=6.2)
+    _line_labels(axes, [(line, 6.2, "black") for line in c.lines], c.frame, names)
     map_sheets.north_arrow(figure, x=0.71, y=0.10, height=0.06)
     _legend(figure, c, (0.69, 0.80), include_areas=True)
     table = [("Line", "Area", "Length m", "Electrodes", "Readings")]
@@ -1088,11 +1106,11 @@ def _area_plan(c: _Context, name: str, geometry, ids: Sequence[str], colour: str
     others = [line for line in c.lines if line.line_id not in ids and line.trace.intersects(view)]
     for line in others:
         _draw_line(axes, line, FAINT_LINE, width=0.9)
-        _line_label(axes, line, frame, size=5.5, colour=FAINT_LINE)
     for line in held:
         _draw_line(axes, line, colour, width=1.8)
         _station_marks(axes, line, frame)
-        _line_label(axes, line, frame, size=7.0)
+    labels = [(line, 7.0, "black") for line in held]
+    _line_labels(axes, labels + [(line, 5.5, FAINT_LINE) for line in others], frame)
     map_sheets.north_arrow(figure, x=0.71, y=0.10, height=0.06)
     _legend(figure, c, (0.69, 0.80), area=(name, colour, bool(others)))
     notes = []
@@ -1158,15 +1176,39 @@ def _draw_line(axes, line, colour: str, *, width: float) -> None:
     axes.plot(x, y, color=colour, lw=width, zorder=4, solid_capstyle="round")
 
 
-def _line_label(axes, line, frame, *, size: float, colour: str = "black") -> None:
-    """The line's name beyond its first station, set away from the line along its direction."""
+def _line_labels(axes, labels, frame, reserved=()) -> None:
+    """Each line's name (``labels``: line, font size, colour) beyond whichever end of the line
+    keeps it clear of the names already set, of ``reserved`` texts and of the map's legend.
+    Lines 50 m apart print their names over each other at licence scale; a name with no clear
+    end is left out, since the area plans and the tables name every line."""
+
+    axes.apply_aspect()
+    renderer = axes.figure.canvas.get_renderer()
+    taken = [item.get_window_extent(renderer) for item in reserved]
+    if axes.get_legend() is not None:
+        taken.append(axes.get_legend().get_window_extent(renderer))
+    for line, size, colour in labels:
+        for end in (0, -1):
+            text = _line_label(axes, line, frame, size=size, colour=colour, end=end)
+            extent = text.get_window_extent(renderer)
+            if not any(extent.overlaps(other) for other in taken):
+                taken.append(extent)
+                break
+            text.remove()
+
+
+def _line_label(axes, line, frame, *, size: float, colour: str = "black", end: int = 0):
+    """The line's name beyond its first station (or its last, ``end`` -1), set away from the
+    line along its direction."""
 
     stations = line.stations
     e, n = stations.easting.to_numpy(float), stations.northing.to_numpy(float)
+    if end == -1:
+        e, n = e[::-1], n[::-1]
     length = math.hypot(e[0] - e[-1], n[0] - n[-1]) or 1.0
     ue, un = (e[0] - e[-1]) / length, (n[0] - n[-1]) / length
     offset = max(frame[1] - frame[0], frame[3] - frame[2]) * 0.006
-    axes.text(
+    return axes.text(
         e[0] + ue * offset, n[0] + un * offset, line.line_id, fontsize=size,
         ha="right" if ue < -0.5 else "left" if ue > 0.5 else "center",
         va="top" if un < -0.5 else "bottom" if un > 0.5 else "center",
@@ -1189,9 +1231,9 @@ def _station_marks(axes, line, frame) -> None:
             )  # fmt: skip
 
 
-def _area_label(axes, geometry, name: str, colour: str) -> None:
+def _area_label(axes, geometry, name: str, colour: str):
     west, _south, _east, north = geometry.bounds
-    axes.text(
+    return axes.text(
         west, north, name, fontsize=7, color=colour, fontweight="bold", ha="left", va="bottom",
         zorder=6, path_effects=HALO,
     )  # fmt: skip
@@ -1287,7 +1329,7 @@ def _summary_sheet(c: _Context):
         "Set aside: readings in neither fit, by the run's QC rule. Down-wt.: readings kept with "
         "a larger IP uncertainty for their decay shape. DOI: the index each quantity is judged "
         "by, reference pair or sensitivity. Chargeable: the run's chargeable threshold in mV/V. "
-        "Reciprocals: readings with a measured reciprocal, of those the run assessed.",
+        "Reciprocals: the line's readings with a measured DC reciprocal, of all its readings.",
         *declared_notes(c),
         *repeat_notes(c),
         "Runs: " + ", ".join(dict.fromkeys(line.run_id for line in c.lines)) + ".",

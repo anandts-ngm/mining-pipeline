@@ -263,6 +263,7 @@ def write_licence_project(
         for package in packages
         for record in package.project["layers"]
     )
+    structures = any(package.kind == "geology" for package in packages)
     layers = []
     for category in CATEGORIES:
         if category == BASE:
@@ -272,8 +273,10 @@ def write_licence_project(
             layers += contacts
         for package, label in zip(packages, labels, strict=True):
             for record in package.project["layers"]:
-                outline = record["group"] == package_outputs.OUTLINES or (
-                    bool(geology) and record["group"] == geology_map.GROUP
+                outline = (
+                    record["group"] == package_outputs.OUTLINES
+                    or (bool(geology) and record["group"] == geology_map.GROUP)
+                    or (structures and record["group"] == geology_map.STRUCTURES_GROUP)
                 )
                 if (CONTEXT if outline else package.category) != category:
                     continue

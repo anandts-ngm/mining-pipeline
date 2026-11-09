@@ -117,6 +117,17 @@ def _run_id(folder: Path) -> str:
     return parts[parts.index("runs") + 1] if "runs" in parts[:-1] else Path(folder).name
 
 
+def _withheld(label: str, support, notes: list[str]) -> bool:
+    """Whether a model is left out of the evidence: one its own run judged diagnostic only (a fit
+    short of its target, or no usable depth of investigation) is drawn for diagnosis, not for
+    decisions, and a ranking of deposit models is a decision."""
+
+    if support.eligible:
+        return False
+    notes.append(f"{label} gave no evidence: diagnostic only ({support.decision_basis})")
+    return True
+
+
 def _magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.deposit_sources import lattice_cells
@@ -144,16 +155,19 @@ def _magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
             for model in inventory.magnetic_models(scope, paths, metadata):
                 if model.tag not in tags:
                     continue
-                result = inventory.volume_inventory(model)
                 label = f"{run_id}:{model.key}"
-                cells.append(lattice_cells(model, result, label)[1])
-                bodies += [(label, run_id, body) for body in result.bodies]
+                withheld = _withheld(label, model.support, notes)
+                result = None if withheld else inventory.volume_inventory(model)
+                if result is not None:
+                    cells.append(lattice_cells(model, result, label)[1])
+                    bodies += [(label, run_id, body) for body in result.bodies]
                 facts.append(
                     {
                         "run": run_id,
                         "model": model.key,
                         "path": str(model.path),
-                        "bodies": len(result.bodies),
+                        "bodies": len(result.bodies) if result is not None else 0,
+                        "read": not withheld,
                         **model.support.fields(),
                     }
                 )
@@ -168,6 +182,7 @@ def _ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes
         shell_levels,
     )
     from mining_pipeline.core.ip.package import read_runs
+    from mining_pipeline.core.model_support import ModelSupport
 
     cells, bodies, facts = [], [], []
     for run in volume_runs:
@@ -179,27 +194,42 @@ def _ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, notes
         if model is None:
             notes.append(f"{run_id}'s joint 3-D model holds no chargeability; it gave no evidence")
             continue
-        result = inventory.volume_inventory(model)
         label = f"{run_id}:{model.key}"
         shells = shell_levels(scope)
-        cells.append(ip_volume_cells(model, result, metadata, shells, label))
-        bodies += [(label, run_id, body) for body in result.bodies]
+        withheld = _withheld(label, model.support, notes)
+        result = None if withheld else inventory.volume_inventory(model)
+        if result is not None:
+            cells.append(ip_volume_cells(model, result, metadata, shells, label))
+            bodies += [(label, run_id, body) for body in result.bodies]
         facts.append(
             {
                 "run": run_id,
                 "model": "IP_3D",
                 "shells": shells,
-                "bodies": len(result.bodies),
+                "bodies": len(result.bodies) if result is not None else 0,
+                "read": not withheld,
                 **model.support.fields(),
             }
         )
-        if "resistor_ohm_m" not in shells:
+        if not withheld and "resistor_ohm_m" not in shells:
             notes.append(f"{run_id} drew no resistor shell: ground outside its conductors is "
                          "scored as resistive or neutral")  # fmt: skip
     lines = read_runs([Path(run) for run in line_runs], epsg) if line_runs else []
     for line in lines:
-        cells.append(section_cells(line, f"{line.run_id}:{line.line_id}"))
-        facts.append({"run": line.run_id, "line": line.line_id, "threshold": line.chargeable_mv_v})
+        label = f"{line.run_id}:{line.line_id}"
+        support = ModelSupport.from_fields(line.metadata.get("model_support") or {})
+        withheld = _withheld(label, support, notes)
+        if not withheld:
+            cells.append(section_cells(line, label))
+        facts.append(
+            {
+                "run": line.run_id,
+                "line": line.line_id,
+                "threshold": line.chargeable_mv_v,
+                "read": not withheld,
+                **support.fields(),
+            }
+        )
     return cells, bodies, facts
 
 

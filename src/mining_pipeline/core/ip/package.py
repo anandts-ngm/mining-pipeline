@@ -13,6 +13,7 @@ metadata.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,8 @@ from .contracts import IP3D_CONDUCTOR_SCOPE, IP3D_RESISTOR_SCOPE, IP3D_SCOPE
 __all__ = [
     "PackageLine",
     "PackageVolume",
+    "line_order",
+    "line_reciprocity",
     "read_footprints",
     "read_runs",
     "read_volume",
@@ -40,7 +43,9 @@ class PackageLine:
     package's CRS (``station_m``, ``easting``, ``northing``, ``elevation_m``), sorted along the
     line; ``electrode_from`` and ``electrode_to`` the first and last electrode of the readings
     the chargeability fit used; ``bounds`` the inversion bounds the fits recorded
-    (``model_support.member_bounds``), or ``None``.
+    (``model_support.member_bounds``), or ``None``; ``reciprocity`` the line's own readings with
+    a measured DC reciprocal (:func:`line_reciprocity`), empty where the run kept no per-reading
+    table.
     """
 
     line_id: str
@@ -81,8 +86,9 @@ class PackageLine:
 
 def read_runs(runs, epsg: int) -> list[PackageLine]:
     """Every inverted line of the sealed ``ip.process`` runs in ``runs`` (their scientific
-    folders), in the order given. A line inverted by two of the runs is refused: the package
-    would not know which model to draw."""
+    folders), run by run in the order given and each run's lines in the order of their numbers
+    (Line-2 before Line-10). A line inverted by two of the runs is refused: the package would
+    not know which model to draw."""
 
     lines: list[PackageLine] = []
     for run in runs:
@@ -95,6 +101,16 @@ def read_runs(runs, epsg: int) -> list[PackageLine]:
             )
         seen[line.line_id] = line.run_id
     return lines
+
+
+def line_order(line_id: str) -> tuple[Any, ...]:
+    """A line id's sort key with its numbers read as numbers, so Line-2 comes before Line-10.
+    Splitting on the digits alternates text and number, so two keys compare like with like."""
+
+    return tuple(
+        int(part) if index % 2 else part.casefold()
+        for index, part in enumerate(re.split(r"(\d+)", line_id))
+    )
 
 
 def read_run(run: Path, epsg: int) -> list[PackageLine]:
@@ -116,8 +132,8 @@ def read_run(run: Path, epsg: int) -> list[PackageLine]:
     support_path = run / f"{prefix}_Phase11_IP_Line_Support_v01.json"
     support = _json(support_path) if support_path.is_file() else {}
     records = {str(item["line_id"]): item for item in support.get("lines", [])}
-    reciprocity_path = run / f"{prefix}_IP_Reciprocity.json"
-    reciprocity = _json(reciprocity_path) if reciprocity_path.is_file() else {}
+    readings_path = run / f"{prefix}_IP_Observations_QC.csv"
+    reciprocity = line_reciprocity(readings_path) if readings_path.is_file() else {}
     parts = run.parts
     run_id = parts[parts.index("runs") + 1] if "runs" in parts[:-1] else run.name
     lines = []
@@ -158,7 +174,7 @@ def read_run(run: Path, epsg: int) -> list[PackageLine]:
                 chargeable_mv_v=float(chargeable) if chargeable is not None else float("nan"),
                 support=records.get(line_id, {}),
                 repeats=[r for r in support.get("repeats", []) if str(r.get("line_id")) == line_id],
-                reciprocity=reciprocity,
+                reciprocity=reciprocity.get(line_id, {}),
                 files=[
                     path
                     for path in (
@@ -167,7 +183,7 @@ def read_run(run: Path, epsg: int) -> list[PackageLine]:
                         model_path,
                         data_path,
                         support_path,
-                        reciprocity_path,
+                        readings_path,
                     )
                     if path.is_file()
                 ],
@@ -176,7 +192,7 @@ def read_run(run: Path, epsg: int) -> list[PackageLine]:
     found = {line.line_id for line in lines}
     if found != wanted:
         raise ValueError(f"{run_id}: no section metadata for {sorted(wanted - found)}")
-    return lines
+    return sorted(lines, key=lambda line: line_order(line.line_id))
 
 
 def _stations(metadata: dict[str, Any], epsg: int, run_id: str) -> pd.DataFrame:
@@ -213,6 +229,30 @@ def _stations(metadata: dict[str, Any], epsg: int, run_id: str) -> pd.DataFrame:
 
 def _json(path: Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def line_reciprocity(path: Path) -> dict[str, dict[str, Any]]:
+    """Per line, its readings with a measured DC reciprocal and their relative errors, from a
+    run's per-reading QC table (``products.ip`` writes it with ``reciprocity.reciprocal_diagnostics``
+    columns). The run's ``IP_Reciprocity.json`` counts every line of the run together, so it
+    cannot stand beside one line."""
+
+    columns = ("line_id", "has_dc_reciprocal", "dc_reciprocal_relative_error")
+    frame = pd.read_csv(path, usecols=lambda name: name in columns)
+    if set(columns) - set(frame.columns):
+        return {}
+    found: dict[str, dict[str, Any]] = {}
+    for line_id, group in frame.groupby(frame["line_id"].astype(str), sort=False):
+        paired = group["has_dc_reciprocal"].astype(str).str.casefold().eq("true").to_numpy()
+        errors = group["dc_reciprocal_relative_error"].to_numpy(float)[paired]
+        errors = errors[np.isfinite(errors)]
+        found[str(line_id)] = {
+            "paired_observations": int(paired.sum()),
+            "observations": len(group),
+            "median_relative_error": float(np.median(errors)) if errors.size else None,
+            "p95_relative_error": float(np.percentile(errors, 95)) if errors.size else None,
+        }
+    return found
 
 
 #: The 3-D model's quantities a package draws, each read under the first name its model holds:

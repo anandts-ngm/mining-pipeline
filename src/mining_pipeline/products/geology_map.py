@@ -28,6 +28,7 @@ __all__ = [
     "CONTACTS",
     "FILLED",
     "GROUP",
+    "STRUCTURES_GROUP",
     "GeologyLayer",
     "GeologyMap",
     "check_areas",
@@ -43,6 +44,9 @@ __all__ = [
 
 #: The QGIS group a package's geology layers stand in, and the 3-D view's group of its drapes.
 GROUP = "Geology"
+#: The QGIS group a package's copy of the maps' faults and veins stands in. The geology package
+#: draws them with their attitudes, so a licence project holding it files the copies as context.
+STRUCTURES_GROUP = "Mapped structures"
 #: The unit column of the layers a package writes.
 UNIT = "unit"
 #: How contacts are drawn over a grid, on the sheets and in the QGIS projects: colour, opacity

@@ -242,6 +242,45 @@ def test_the_licence_project_records_its_packages_and_its_own_layers(tmp_path, p
     } <= files
 
 
+def _faults(folder: Path, stem: str, kind: str, group: str) -> Path:
+    """A package of one kind whose layers include the maps' faults, shown on opening."""
+
+    from shapely.geometry import LineString
+
+    faults = _frame([LineString([(500_000, 5_400_000), (500_300, 5_400_300)])], source=["map"])
+    package_outputs.write_outputs(
+        folder, stem, title=f"Lic: {kind}", epsg=32649,
+        layers=[package_outputs.Layer("faults", faults, "Mapped fault", group, visible=True)],
+    )  # fmt: skip
+    package_outputs.write_index(folder, stem, project="Lic", package=kind)
+    return folder
+
+
+def test_beside_the_geology_package_another_packages_mapped_structures_are_context(tmp_path):
+    from mining_pipeline.products import geology_map
+
+    folders = [
+        _faults(tmp_path / "geology-r1" / "package", "Lic_Geology", "geology", "Structures"),
+        _faults(
+            tmp_path / "ms-r1" / "package", "Lic_Mineral_Systems", "mineral systems",
+            geology_map.STRUCTURES_GROUP,
+        ),
+    ]  # fmt: skip
+    spec = licence_project.LicenceProjectSpec(project="Lic", epsg=32649, boundary="licence.shp")
+    licence_project.write_licence_project(
+        tmp_path / "out", spec, [licence_project.read_package(f) for f in folders],
+        run_ids=["geology-r1", "ms-r1"], boundary=_frame([LICENCE]), areas=[], terrain=None,
+        provenance=([], []),
+    )  # fmt: skip
+    layers = _layers(_project(tmp_path / "out" / licence_project.FOLDER))
+    faults = {key[:-1]: entry.get("checked") for key, (entry, _) in layers.items() if key[-1] == "Mapped fault"}  # fmt: skip
+    # The geology package's faults are drawn; the mineral systems' copy waits in Context.
+    assert faults == {
+        ("Geology", "Lic: geology", "Structures"): "Qt::Checked",
+        ("Context", "Lic: mineral systems", geology_map.STRUCTURES_GROUP): "Qt::Unchecked",
+    }
+
+
 def test_a_package_file_changed_since_its_index_is_refused(tmp_path, packages):
     gpkg = packages[1] / "Lic_Magnetics_Package.gpkg"
     gpkg.write_bytes(gpkg.read_bytes() + b"\0")

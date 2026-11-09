@@ -180,7 +180,12 @@ def _ip_run(root, line_id: str, *, northing: float = N0, station_crs: str = f"EP
             "basis": {"dc": "sensitivity", "ip": "reference_pair"},
         },
         "class_section": {"chargeable_threshold_mv_v": 10.0},
-        "model_support": {"decision_use": "eligible"},
+        "model_support": {
+            "fit_status": "DC FIT_TARGET_REACHED; IP FIT_TARGET_REACHED",
+            "doi_state": "computed",
+            "decision_use": "eligible",
+            "decision_basis": "DC and IP fits reached their target.",
+        },
         "station_crs": station_crs,
         "stations": [
             {"station_m": s, "easting": e, "northing": n, "elevation_m": GROUND}
@@ -214,8 +219,15 @@ def _ip_run(root, line_id: str, *, northing: float = N0, station_crs: str = f"EP
         encoding="utf-8",
     )
     (run / f"{PREFIX}_IP_Reciprocity.json").write_text(
-        json.dumps({"paired_observations": 0, "observations": 40}), encoding="utf-8"
+        json.dumps({"paired_observations": 4, "observations": 40}), encoding="utf-8"
     )
+    pd.DataFrame(
+        {
+            "line_id": [line_id] * 40,
+            "has_dc_reciprocal": [True] * 4 + [False] * 36,
+            "dc_reciprocal_relative_error": [0.02, 0.03, 0.05, 0.10] + [np.nan] * 36,
+        }
+    ).to_csv(run / f"{PREFIX}_IP_Observations_QC.csv", index=False)
     return run
 
 
@@ -238,6 +250,69 @@ def _spec(tmp_path, *, detail_lines=(), detail_crs=True):
 
 def _facts(out) -> dict:
     return json.loads((out / "package" / FACTS).read_text(encoding="utf-8"))
+
+
+def test_each_line_carries_its_own_reciprocal_readings_not_its_runs(tmp_path):
+    from mining_pipeline.core.ip.package import line_reciprocity
+
+    table = tmp_path / "readings.csv"
+    pd.DataFrame(
+        {
+            "line_id": ["Line-1", "Line-1", "Line-1", "Line-2", "Line-2"],
+            "has_dc_reciprocal": [True, False, True, False, False],
+            "dc_reciprocal_relative_error": [0.02, np.nan, 0.04, np.nan, np.nan],
+        }
+    ).to_csv(table, index=False)
+    found = line_reciprocity(table)
+    assert found["Line-1"]["paired_observations"] == 2
+    assert found["Line-1"]["observations"] == 3
+    assert found["Line-1"]["median_relative_error"] == pytest.approx(0.03)
+    assert found["Line-2"] == {
+        "paired_observations": 0,
+        "observations": 2,
+        "median_relative_error": None,
+        "p95_relative_error": None,
+    }
+    # The package reads the line's own count from the run's per-reading table.
+    (line,) = read_runs([_ip_run(tmp_path, "L1")], EPSG)
+    assert (line.reciprocity["paired_observations"], line.reciprocity["observations"]) == (4, 40)
+    assert line.reciprocity["median_relative_error"] == pytest.approx(0.04)
+
+
+def test_a_3d_slice_stretch_leaves_out_the_cells_held_at_an_inversion_bound(tmp_path):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.products.ip_package import _volume_scale
+
+    profile = {
+        "driver": "GTiff", "width": 8, "height": 4, "count": 1, "dtype": "float32",
+        "crs": f"EPSG:{EPSG}", "transform": from_origin(E0, N0, 25.0, 25.0),
+    }  # fmt: skip
+    # Half the resolved cells sit at the 100,000 ohm m ceiling of the licence standard.
+    rho = np.where(
+        np.arange(32).reshape(4, 8) % 2, 100_000.0, np.linspace(50, 2000, 32).reshape(4, 8)
+    )
+    paths = {}
+    for name, values in (("resistivity", rho), ("doi_dc", np.full((4, 8), 0.1))):
+        paths[name] = tmp_path / f"{name}.tif"
+        with rasterio.open(paths[name], "w", **profile) as out:
+            out.write(values.astype("float32"), 1)
+    volume = SimpleNamespace(
+        metadata={
+            "dc": {"bounds": [-11.512925464970229, 2.302585092994046]},
+            "ip": {"bounds": [0.0, 0.5]},
+        },
+        slices={25.0: paths},
+        doi_threshold=0.4,
+    )
+    scale = _volume_scale(volume, "resistivity")
+    assert scale.maximum < 2_000.0
+    # A run that records no bounds keeps every resolved cell.
+    assert (
+        _volume_scale(SimpleNamespace(**{**vars(volume), "metadata": {}}), "resistivity").maximum
+        > 10_000.0
+    )
 
 
 def test_a_package_draws_every_line_of_its_runs(tmp_path):

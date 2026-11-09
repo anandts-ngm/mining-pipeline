@@ -85,7 +85,7 @@ def shell_levels(scope: Path) -> dict[str, float]:
     """The 90th-percentile levels of the conductor and resistor shells a joint 3-D run wrote
     beside its model, read from each body set's record by the quantity it was contoured on:
     ``conductor_ms_m`` (conductivity in mS/m) and ``resistor_ohm_m`` (resistivity in ohm m).
-    A run drew no resistor shells to date, so that level is usually absent."""
+    A run written before resistor shells were drawn has no resistor level."""
 
     found: dict[str, float] = {}
     for path in sorted(Path(scope).glob("*_Inversion_Bodies_v01.json")):

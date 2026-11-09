@@ -22,7 +22,13 @@ from typing import Any
 import numpy as np
 from pydantic import BaseModel, ConfigDict
 
-from mining_pipeline.products import map_sheets, package_outputs, qgis_project, sheet_package
+from mining_pipeline.products import (
+    geology_map,
+    map_sheets,
+    package_outputs,
+    qgis_project,
+    sheet_package,
+)
 
 #: Number of a system's groups anomalous, from none to six, on the muted family of the
 #: geological legends (core/geology/geology_legend.py): an ordinal class, not a measured value.
@@ -238,7 +244,8 @@ def layers(
         found.append(
             package_outputs.Layer(
                 name=f"structures_{index}", frame=frame,
-                title=map_sheets.shortened(description, 60), group="Mapped structures",
+                title=map_sheets.shortened(description, 60),
+                group=geology_map.STRUCTURES_GROUP,
                 style=_outline(colour, 0.3, dash=dashes is not None, geometry=_family(frame)),
             )
         )  # fmt: skip

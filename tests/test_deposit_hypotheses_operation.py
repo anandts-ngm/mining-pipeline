@@ -209,6 +209,31 @@ def test_the_contributions_say_what_moved_each_ranking_and_unobserved_evidence_m
     assert set(systems.weight) == {1 / 3}
 
 
+def test_a_model_its_run_judged_diagnostic_only_gives_no_evidence(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_hypotheses import execute
+    from tests.test_deposit_evidence import _ip3d_run
+
+    run, _ = _ip3d_run(tmp_path)
+    path = run / "inversion" / "IP_3D" / "IP_3D_Inversion_Metadata_v01.json"
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**metadata, "dc": {"status": "ITERATION_LIMIT"}}), "utf-8")
+    spec = _specification(tmp_path)
+    native = json.loads(spec.read_text(encoding="utf-8"))
+    del native["geochemistry"]
+    spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
+    result = execute(spec, tmp_path / "out", ip_volume_runs=[run])
+
+    folder = tmp_path / "out" / "package"
+    observed = _table(folder, "evidence_observed").set_index(["target", "evidence"])
+    assert observed.loc[("Slab", "ip"), "status"] == "not observed"
+    assert observed.loc[("Slab", "resistivity"), "status"] == "not observed"
+    assert result["bodies"] == 0
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    (model,) = facts["inputs"]["ip_models"]
+    assert (model["read"], model["decision_use"]) == (False, "diagnostic_only")
+    assert any("diagnostic only (DC fit ITERATION_LIMIT" in n for n in facts["inputs"]["notes"])
+
+
 def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
     _result, folder = scored
     for name in (".gpkg", ".xlsx", ".qgz", "_Facts.json", "_Summary.md", "_Index.json"):

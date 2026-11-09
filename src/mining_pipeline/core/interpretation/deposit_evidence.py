@@ -589,8 +589,8 @@ def geochemistry_levels(
         measure: dict[str, Any] = {"elements": table}
         if len(observed) < needed:
             found[key] = _unobserved(
-                f"{len(observed)} of its elements have {cuts['minimum_samples']:g} judged results "
-                f"of one population inside; {needed} needed",
+                f"elements with {cuts['minimum_samples']:g} judged results of one population "
+                f"inside: {len(observed)} of the {needed} needed",
                 **measure,
             )
             continue
@@ -660,8 +660,8 @@ def rock_levels(
         measure: dict[str, Any] = {"elements": table, "shares_needed": need}
         if len(observed) < needed:
             found[key] = _unobserved(
-                f"{len(observed)} of its elements have {cuts['minimum_samples']:g} judged rock "
-                f"chips of one population inside; {needed} needed",
+                f"elements with {cuts['minimum_samples']:g} judged rock chips of one population "
+                f"inside: {len(observed)} of the {needed} needed",
                 **measure,
             )
             continue
