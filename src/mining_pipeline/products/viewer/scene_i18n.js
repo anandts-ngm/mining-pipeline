@@ -1,11 +1,15 @@
 // scene_i18n.js is generated from scene_i18n.ts by `npm run build`: edit the TypeScript, never the JavaScript.
 "use strict";
-/* The page's words in English or Mongolian. Data names (hole ids, run ids, band names) stay as
-   recorded; the page's own words and the project's names (from the scene's translations) change. */
+/* The page's words in English or Mongolian. Data names (hole, line and run ids, band names, element
+   symbols, file names, numbers and the units stated with them) stay as recorded; the page's own
+   words, the words the pipeline writes into the page and the project's names (from the scene's
+   translations) change. */
 const SceneI18n = (() => {
+    // The page's words, and the sentences it composes around numbers and names: in those a {0},
+    // {1} stands for the value ``format`` puts there, in the order it is given.
     const MN = {
         // Toolbar and panels
-        'Go to': 'Очих', 'Plan': 'План', 'N': 'Х', 'S': 'Ө', 'E': 'З', 'W': 'Б', '3-D': '3D',
+        'Go to': 'Очих', 'Plan': 'План', '3-D': '3D',
         'Plan view, north up': 'Дээрээс харах, хойд зүг дээш', 'Look north': 'Хойд зүг рүү харах',
         'Look south': 'Өмнөд зүг рүү харах', 'Look east': 'Зүүн зүг рүү харах', 'Look west': 'Баруун зүг рүү харах',
         'Oblique view': 'Ташуу харагдац', 'Reset': 'Анхны', 'Back to the opening view (R)': 'Анхны харагдац руу буцах (R)',
@@ -15,7 +19,11 @@ const SceneI18n = (() => {
         'Legend': 'Тэмдэглэгээ', 'About this view': 'Энэ харагдацын тухай', 'Notes': 'Тэмдэглэл', 'Controls': 'Удирдлага',
         'Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels': 'Зүүн товч чирэх: эргүүлэх | Баруун товч / Shift / дунд товч чирэх: шилжүүлэх | Дугуй: томруулах | R: анхны харагдац | H: самбар',
         'Click a feature for its details. Esc returns to the overview.': 'Дэлгэрэнгүйг харахын тулд объект дээр дарна уу. Esc товч тоймд буцаана.',
-        'Run': 'Ажиллагаа',
+        'Run': 'Ажиллагаа', 'Illustrative local hole log': 'Цооногийн бүртгэлийн жишээ (дотоод координат)',
+        'DC/IP inversion 3-D scene': 'ӨТ урвуу бодлогын 3D харагдац', 'Magnetic inversion 3-D scene': 'Соронзон урвуу бодлогын 3D харагдац',
+        'WebGL is not available in this viewer.': 'Энэ хөтөч WebGL дэмждэггүй.',
+        'The graphics context was lost. The view will recover when the device is available.': 'Графикийн холболт тасарлаа. Төхөөрөмж бэлэн болмогц харагдац сэргэнэ.',
+        'Opaque surfaces: this device does not support blended transparency.': 'Тунгалаг бус гадарга: энэ төхөөрөмж хольсон тунгалаг байдлыг дэмждэггүй.',
         // Layer tree
         'Drilling': 'Өрөмдлөг', 'Drill holes': 'Өрмийн цооног', 'recorded': 'бүртгэгдсэн', 'proposed': 'төлөвлөсөн',
         'Label historical holes': 'Түүхэн цооногийн нэрийг харуулах', 'Historical trenches': 'Түүхэн суваг',
@@ -31,16 +39,70 @@ const SceneI18n = (() => {
         'Ground grid and coordinates': 'Газрын тор ба координат', 'Floor': 'Ёроол',
         'Depth-to-top droppers': 'Оройн гүний шугам', 'Geometric axes': 'Геометрийн тэнхлэг',
         'MVI directions': 'MVI чиглэл', 'More thresholds': 'Бусад босго', 'below ground': 'газраас доош', 'Geology layers': 'Геологийн давхарга', 'Label all parts': 'Бүх хэсгийн нэрийг харуулах', 'Other': 'Бусад',
+        'Geology': 'Геологи', 'LOCAL metres': 'ДОТООД метр', 'no geospatial alignment': 'газарзүйн уялдаагүй',
+        'Relative origin grid (not ground)': 'Харьцангуй эхлэлийн тор (газар биш)',
+        'No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records:': 'Харуулах замнал алга: амсар эсвэл замналын координат дутуу. Эх бичлэгийг шалгах:',
+        'top {0} m below ground': 'орой газраас доош {0} m', 'within DOI {0}%': 'судалгааны гүнд {0}%',
+        'within sensitivity DOI {0}%': 'мэдрэмжийн судалгааны гүнд {0}%',
+        'No supported local terrain overlaps this raster. Inspect its full native extent in QGIS or the native viewer.': 'Энэ растертай давхцах дэмжигдсэн газрын гадарга алга. Бүрэн хүрээг нь QGIS эсвэл үндсэн харагчаар шалгана уу.',
+        'Loading draped image…': 'Газрын зургийг ачаалж байна…',
+        'The selected draped image could not be displayed. Select it again to retry.': 'Сонгосон газрын зургийг харуулж чадсангүй. Дахин оролдохын тулд дахин сонгоно уу.',
+        'Loading selected context…': 'Сонгосон давхаргыг ачаалж байна…',
+        'The selected context could not be loaded or verified. Toggle it off and on to retry.': 'Сонгосон давхаргыг ачаалж эсвэл шалгаж чадсангүй. Дахин оролдохын тулд унтрааж асаана уу.',
         // Models
         'Magnetic susceptibility': 'Соронзон мэдрэмж', 'Magnetisation amplitude (MVI)': 'Соронзлолын далайц (MVI)',
         'Chargeability': 'Цэнэглэгдэх чадвар', 'Resistivity': 'Хувийн цахилгаан эсэргүүцэл',
+        'Conductivity': 'Цахилгаан дамжуулах чанар',
         'chargeable threshold': 'цэнэглэгдэлтийн босго', 'fixed cutoff': 'тогтмол босго',
         'airborne magnetics': 'агаарын соронзон хайгуул', 'ground magnetics': 'явган соронзон хайгуул',
         'magnetics': 'соронзон хайгуул', '3-D IP': '3D ӨТ',
+        '3-D IP conductors': '3D ӨТ: дамжуулагч биетүүд', '3-D IP resistors': '3D ӨТ: эсэргүүцэл ихтэй биетүүд',
         'IP sections: chargeability': 'ӨТ огтлол: цэнэглэгдэх чадвар', 'IP sections: resistivity': 'ӨТ огтлол: хувийн эсэргүүцэл',
-        'Terrain hillshade (sun 315/45)': 'Рельефийн сүүдэрлэлт (нар 315/45)',
+        'Terrain hillshade (sun 315/45)': 'Рельефийн сүүдэрлэлт (нар 315/45)', 'Residual magnetic field': 'Үлдэгдэл соронзон орон',
+        // Ground labels and the floor
+        'ground surface ({0}-{1} m)': 'газрын гадарга ({0}-{1} m)', 'ground {0} m': 'газар {0} m',
+        'Relative origin plane — not observed ground': 'Харьцангуй эхлэлийн хавтгай — ажигласан газар биш',
+        "A level floor at RL {0} under everything drawn. Each body is contoured down to its own model's core depth ({1} m below ground for this view's magnetic models); a part whose base is flat there was cut by that limit, not by geology.": 'Бүх зурагласан зүйлийн доор {0} өндөрт хэвтээ ёроол. Биет бүрийг өөрийн загварын цөмийн гүн хүртэл контурласан (энэ харагдацын соронзон загваруудад газраас доош {1} m); тэнд ёроол нь хавтгай болсон хэсгийг геологи биш, энэ хязгаар таслав.',
+        "A level floor at RL {0} under everything drawn. Each body is contoured down to its own model's core depth; a part whose base is flat there was cut by that limit, not by geology.": 'Бүх зурагласан зүйлийн доор {0} өндөрт хэвтээ ёроол. Биет бүрийг өөрийн загварын цөмийн гүн хүртэл контурласан; тэнд ёроол нь хавтгай болсон хэсгийг геологи биш, энэ хязгаар таслав.',
+        // Legends
+        '{0} to {1} {2}': '{0}–{1} {2}', 'low to high, each on its own stretch': 'багаас их рүү, тус бүр өөрийн сунгалттай',
+        'linear': 'шугаман', 'log': 'логарифм', 'symmetric': 'тэгш хэмтэй', 'centred': 'төвлөрсөн', 'cyclic': 'үечилсэн',
+        '{0} scale': '{0} шкал', 'linear scale': 'шугаман шкал', 'centre 0': 'төв 0',
+        'illumination': 'гэрэлтүүлэг', 'score': 'оноо', 'ratio': 'харьцаа', 'probability': 'магадлал', 'fraction of sill': 'хязгаарын хэсэг',
+        'RGB source bands {0} | separate display stretches': 'RGB эх сувгууд {0} | тус тусдаа сунгалттай',
+        'Classes (colour standard {0})': 'Ангиллууд (өнгөний стандарт {0})',
+        'Palette: {0} (colour standard {1})': 'Өнгөний шкал: {0} (өнгөний стандарт {1})', 'Palette: {0}': 'Өнгөний шкал: {0}',
+        'Source, bands and qualification': 'Эх сурвалж, сувгууд ба үнэлгээ',
+        'DC/IP line': 'ӨТ шугам', 'trench': 'суваг', 'silica trend axis': 'цахиуржилтын чиглэлийн тэнхлэг',
+        'no indicator observes any group': 'аль ч бүлгийг ажиглах үзүүлэлт алга', 'observed, not anomalous': 'ажиглагдсан, аномальгүй',
+        'anomalous': 'аномальтай', 'no indicator': 'үзүүлэлт алга',
+        'Units as the map delivers them.': 'Нэгжүүд нь зургийн өгсөн хэвээр.',
+        'Mean signed normal score of the ratios with a declared proximal side; positive reads proximal.': 'Ойрын тал нь тодорхойлогдсон харьцаануудын тэмдэгтэй хэвийн онооны дундаж; эерэг нь эх үүсвэрт ойрыг заана.',
+        'The P50 of a sample at each cell.': 'Нүд бүр дэх дээжийн P50.',
+        'The probability of exceeding the level at each cell.': 'Нүд бүрт түвшнээс давах магадлал.',
+        'A group is anomalous above its own percentile inside the area.': 'Бүлэг нь талбай доторх өөрийн перцентилээс дээш бол аномальтай.',
+        // About
+        'sealed runs drawn; nothing recalculated': 'битүүмжилсэн ажиллагаануудыг зурсан; юуг ч дахин тооцоогүй',
+        'Satellite layers are drawn as their run styles them, a quantity on the palette the colour standard now gives it; mineral-system and mineral-group maps in their package\'s class colours.': 'Хиймэл дагуулын давхаргуудыг ажиллагааных нь загвараар, хэмжигдэхүүнийг өнгөний стандартын одоо оноосон шкалаар; ашигт малтмалын систем ба эрдсийн бүлгийн зургуудыг багцынх нь ангиллын өнгөөр зурсан.',
+        "A section hangs below its line from the view's terrain, faded below its run's depth of investigation. Shells are the bodies each run wrote. A joint 3-D IP model draws its chargeability shells and, apart from them, its conductors: conductivity (1000 divided by the resistivity, in mS/m) at or above its 90th and 97th percentiles over the ground every line speaks for, a line inverted for resistivity only included, solid where the resistivity's depth of investigation reaches; and its resistors, the resistivity in ohm m at or above its own 90th and 97th percentiles over the same ground, judged the same way and hidden until turned on, since silicification and quartz veining can read resistive. Where a run records them, conductivity and resistivity are contoured on a logarithmic scale, and a cell the inversion held at a bound it was given (a resistivity floor or ceiling, the chargeability ceiling) is unknown and inside no shell.": 'Огтлол бүр шугамынхаа доор харагдацын газрын гадаргаас унжиж, ажиллагааныхаа судалгааны гүнээс доош бүдгэрнэ. Биетүүд нь ажиллагаа бүрийн бичсэн биетүүд юм. 3D ӨТ-ийн хамтарсан загвар нь цэнэглэгдэх чадварын биетүүдээ, тэднээс тусад нь дамжуулагч биетүүдээ зурна: шугам бүрийн хамрах газар дээрх цахилгаан дамжуулах чанарын (1000-г хувийн цахилгаан эсэргүүцэлд хуваасан, mS/m) 90 ба 97-р перцентил буюу түүнээс дээш хэсэг, зөвхөн эсэргүүцлээр урвуу бодлого хийсэн шугамыг оруулж, эсэргүүцлийн судалгааны гүн хүрэх хэсэгт цул; мөн эсэргүүцэл ихтэй биетүүдээ — мөн тэр газар дээрх хувийн цахилгаан эсэргүүцлийн (ohm m) өөрийн 90 ба 97-р перцентил буюу түүнээс дээш хэсэг, адил аргаар үнэлж, цахиуржилт ба кварцын судал эсэргүүцэл ихтэй харагдаж болох тул асаах хүртэл нуусан. Ажиллагаа бүртгэсэн бол цахилгаан дамжуулах чанар ба эсэргүүцлийг логарифм шкалаар контурласан бөгөөд урвуу бодлого өгөгдсөн хязгаартаа барьсан нүд (эсэргүүцлийн доод эсвэл дээд хязгаар, цэнэглэгдэх чадварын дээд хязгаар) тодорхойгүй тул аль ч биетэд орохгүй.',
+        "Historical holes stand where their area's drilling specification places them, on the nominal straight path its calculation spreads their plausible positions around, collared on the view's terrain; their register analyses are shown in ppm.": 'Түүхэн цооногуудыг талбайн өрөмдлөгийн тодорхойлолтын байрлуулсан газарт, тооцооны боломжит байрлалуудыг тойруулан тараасан нэрлэсэн шулуун замаар, харагдацын газрын гадарга дээр амсарлан зурсан; бүртгэлийн шинжилгээг нь ppm-ээр харуулна.',
+        'Historical trenches lie on the ground as their centre-lines or end points place them, their logged zones along them by chainage from the first point.': 'Түүхэн сувгуудыг төвийн шугам эсвэл төгсгөлийн цэгүүдийн байрлуулснаар газар дээр, бүртгэсэн бүсүүдийг нь эхний цэгээс хэмжсэн зайгаар дагуу нь зурсан.',
+        "Geochemical zonation: each soil population's proximity index and mapped P50 surfaces lie on the ground in the colours of the geochemistry package's zonation section.": 'Геохимийн бүсчлэл: хөрсний түүвэр бүрийн эх үүсвэрт ойр байдлын индекс ба зурагласан P50 гадаргууд геохимийн багцын бүсчлэлийн бүлгийн өнгөөр газар дээр харагдана.',
+        'LOCAL metres; no licence or model alignment.': 'ДОТООД метр; тусгай зөвшөөрөл, загвартай уялдаагүй.',
+        'Point pXRF observations are not interval grades; logged lengths are not true widths. Path and display extent are assumptions or recorded log coverage, not an end-of-hole declaration.': 'Цэгийн pXRF ажиглалт нь интервалын агуулга биш; бүртгэсэн урт нь жинхэнэ зузаан биш. Зам ба харуулах урт нь таамаглал эсвэл бүртгэлийн хамрах хүрээ бөгөөд цооногийн төгсгөлийн мэдэгдэл биш.',
+        'Terrain support: {0}/{1} cells within source coverage; {2} nearest-value display fills; {3} unsupported cells omitted. Display terrain is not planning evidence.': 'Газрын гадаргын дэмжлэг: {1} нүднээс {0} нь эх өгөгдлийн хүрээнд; {2} нүдийг хамгийн ойрын утгаар нөхсөн; дэмжлэггүй {3} нүдийг орхисон. Харуулсан газрын гадарга нь төлөвлөлтийн нотолгоо биш.',
+        'Terrain: {0}–{1} m elevation': 'Газрын гадарга: {0}–{1} m өндөр', 'Surface elevation: {0} m': 'Гадаргын өндөр: {0} m',
+        'Too few lines to invert on their own, so this block has no bodies.': 'Дангаараа урвуу бодлого хийхэд шугам хангалтгүй тул энэ блокт биет алга.',
+        'Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.': 'Биетүүд загвар бүрийн өөр өөр босгыг харуулна. Хавтгай таг нь газрын гадарга эсвэл загварын хязгаарыг заасан байж болно.',
+        "Each shell is drawn as the solid its model makes at the shell's level inside the depth of investigation ({0}, the levels the holes are judged at), closed where the resolved ground ends, ground outside the run's footprint counted as unresolved; the whole shell shows faint around it when the page opens, and the display switch hides it. The share inside is the share of its volume. Each shell's details keep its run's qualification. {1}": 'Биет бүрийг загварынх нь судалгааны гүн доторх тухайн биетийн түвшинд үүсгэх цул хэлбэрээр зурсан ({0}; цооногуудыг үнэлэх түвшин), өгөгдлөөр тодорхойлогдсон газар дуусах хэсэгт хаагдсан, ажиллагааны хамрах хүрээнээс гадуурх газрыг тодорхойлогдоогүй гэж тооцсон; хуудас нээгдэхэд бүтэн биет түүнийг бүдгээр хүрээлж харагдах ба харагдацын сэлгүүр түүнийг нууна. Доторх хувь нь эзлэхүүний хувь юм. Биет бүрийн дэлгэрэнгүй нь ажиллагааныхаа үнэлгээг хадгална. {1}',
+        'Where this survey says to test ({0})': 'Энэ судалгааны шалгахыг санал болгосон газрууд ({0})',
+        '{0} m planned': 'төлөвлөсөн {0} m', 'into {0}: top {1} m below ground, {2} m3': '{0} руу: орой газраас доош {1} m, {2} m3',
+        'Geological model unit surfaces (GemPy, translucent).': 'Геологийн загварын нэгжийн гадаргууд (GemPy, хагас тунгалаг).',
+        'Geometric long-axis bars and bearing describe the extracted surface, not a measured geological strike. By default, labels show the largest {0} parts.': 'Геометрийн урт тэнхлэгийн шугам ба чиглэл нь гаргаж авсан гадаргыг тодорхойлох бөгөөд хэмжсэн геологийн суналт биш. Анхдагчаар хамгийн том {0} хэсгийн нэр харагдана.',
+        "Magnetisation direction (MVI): a {0} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.": 'Соронзлолын чиглэл (MVI): хэсэг бүрийн төвөөс дундаж соронзлолын дагуу {0} m урт цэнхэр сум; зөвхөн индукцээр соронзлогдсон биет Дэлхийн соронзон орны дагуу чиглэх ба үлдэгдэл соронзлол уг орны дагуу эсвэл хөндлөн чиглэж болно.',
         // Status, compass, tools
         'Cursor': 'Курсор', 'RL': 'Өндөр', 'VE': 'Босоо томруулалт', 'north': 'хойд', 'scale at the view centre': 'харагдацын төв дэх масштаб',
+        'LOCAL metres | X {0}..{1} Y {2}..{3} Z {4}..{5} | Relative origin, not surveyed RL | vertical x{6}': 'ДОТООД метр | X {0}..{1} Y {2}..{3} Z {4}..{5} | Харьцангуй эхлэл, хэмжсэн өндөр биш | босоо x{6}',
         'Off': 'Унтраах', 'Vertical section': 'Босоо огтлол', 'Horizontal cut': 'Хэвтээ огтлол', 'Azimuth': 'Азимут',
         'Position': 'Байрлал', 'Thickness': 'Зузаан', 'Elevation': 'Өндөр', 'Through the view centre': 'Харагдацын төвөөр',
         'Face the section': 'Огтлол руу харах', 'Click two points on the view.': 'Харагдац дээр хоёр цэг дарна уу.',
@@ -56,9 +118,139 @@ const SceneI18n = (() => {
         'Type': 'Төрөл', 'Source': 'Эх сурвалж', 'Volume m3': 'Эзлэхүүн м3', 'Length m': 'Урт м', 'Width m': 'Өргөн м', 'Height m': 'Өндөр м',
         'Top m below ground': 'Орой, газраас доош м', 'Base m below ground': 'Ёроол, газраас доош м',
         'Body / part': 'Биет / хэсэг', 'Test hole': 'Шалгах цооног',
+        'Geometric axis deg': 'Геометрийн тэнхлэг, град', 'L:W': 'У:Ө', 'Mag dir': 'Соронзлолын чиглэл', 'Transverse ratio': 'Хөндлөн харьцаа', 'cut': 'тасалсан',
+        'Unknown': 'Тодорхойгүй', 'Click a hole, body or mapped feature to see its details.': 'Дэлгэрэнгүйг харахын тулд цооног, биет эсвэл зурагласан объект дээр дарна уу.',
+        'Assays': 'Шинжилгээ', 'No records': 'Бүртгэл алга', 'Samples': 'Дээж', 'Recorded peaks': 'Бүртгэгдсэн оргил утгууд',
+        'Element': 'Элемент', 'Peak': 'Оргил утга', 'No results recorded': 'Үр дүн бүртгэгдээгүй', 'Geology log ({0})': 'Геологийн бүртгэл ({0})',
+        'Rock and mineralization': 'Чулуулаг ба эрдэсжилт', 'No description': 'Тодорхойлолт алга', 'Samples ({0})': 'Дээж ({0})', 'Sample': 'Дээж', 'chem.': 'хим.',
+        'Display trajectory': 'Харуулах замнал', 'Position basis': 'Байрлалын үндэслэл', 'Elevation basis': 'Өндрийн үндэслэл',
+        'Survey / trajectory source': 'Хэмжилт / замналын эх сурвалж', 'Display north reference': 'Харуулах хойд зүгийн суурь',
+        'Evidence role': 'Нотолгооны үүрэг', 'Qualification': 'Үнэлгээ', 'Canonical scientific contract': 'Шинжлэх ухааны үндсэн гэрээ',
+        'Source and scientific metadata': 'Эх сурвалж ба шинжлэх ухааны мета өгөгдөл', 'Source and qualification': 'Эх сурвалж ба үнэлгээ',
+        'Logged display extent': 'Бүртгэлийн харуулах урт', 'Local X': 'Дотоод X', 'Local Y': 'Дотоод Y', 'Spatial basis': 'Орон зайн үндэслэл',
+        'Illustrative local metres; no authoritative collar or licence alignment': 'Жишээ дотоод метр; баталгаат амсар эсвэл тусгай зөвшөөрлийн уялдаа алга',
+        'Display extent basis': 'Харуулах уртын үндэслэл', 'Recorded log coverage, not an end-of-hole declaration': 'Бүртгэлийн хамрах хүрээ, цооногийн төгсгөлийн мэдэгдэл биш',
+        'Dip': 'Налуу', 'Rig': 'Өрмийн машин', 'Reported drilled length': 'Мэдээлсэн өрөмдсөн урт', 'Target interval': 'Зорилтот интервал',
+        'CRS': 'Координатын систем', 'LOCAL metres — CRS unknown': 'ДОТООД метр — координатын систем тодорхойгүй', 'Relative Z (not RL)': 'Харьцангуй Z (өндөр биш)',
+        'Relative origin; RL and vertical datum unknown': 'Харьцангуй эхлэл; өндөр ба босоо суурь тодорхойгүй', 'Vertical depth': 'Босоо гүн',
+        'Year': 'Он', 'Area': 'Талбай', 'Occurrence': 'Илрэл', 'Line': 'Шугам', 'Station': 'Цэг',
+        'Updated model intervals': 'Шинэчилсэн загварын интервалууд', 'Model': 'Загвар', 'Downhole depth': 'Цооногийн дагуух гүн',
+        'Above selected threshold': 'Сонгосон босгоос дээш', 'Drill hole': 'Өрмийн цооног', 'Committed design': 'Батлагдсан төсөл',
+        'Retained drill path': 'Хадгалсан өрмийн зам', 'Proposed': 'Төлөвлөсөн', 'Planned drill hole': 'Төлөвлөсөн өрмийн цооног', 'Collar details': 'Амсрын мэдээлэл',
+        'Volume': 'Эзлэхүүн', 'Length': 'Урт', 'Width': 'Өргөн', 'Height': 'Өндөр', 'Top depth': 'Оройн гүн', 'Base depth': 'Ёроолын гүн',
+        'Geometric long-axis bearing': 'Геометрийн урт тэнхлэгийн чиглэл', 'Geometric axis inclination': 'Геометрийн тэнхлэгийн налуу',
+        'Magnetic inclination': 'Соронзон налалт', 'Magnetic declination': 'Соронзон хазайлт',
+        'centroid basis': 'Төвийн үндэслэл', 'orientation basis': 'Чиглэлийн үндэслэл', 'orientation basis description': 'Чиглэлийн үндэслэлийн тайлбар',
+        'Threshold': 'Босго', 'unit unknown': 'нэгж тодорхойгүй', 'Intended physical unit': 'Зорилтот физик нэгж', 'Calibration': 'Тохируулга',
+        'Pending: stored value × {0} + {1}; raw values retained': 'Хүлээгдэж буй: хадгалсан утга × {0} + {1}; анхны утгуудыг хадгалсан',
+        'Surface': 'Гадарга', 'Display cell': 'Харуулах нүд', 'Surface limits': 'Гадаргын хязгаар', 'Fit': 'Тохирол', 'DOI state': 'Судалгааны гүний төлөв',
+        'Decision use': 'Шийдвэрт ашиглах', 'Decision basis': 'Шийдвэрийн үндэслэл', 'Status': 'Төлөв',
+        'Excluded from planning — diagnostic model': 'Төлөвлөлтөөс хассан — оношилгооны загвар', 'Exclusion reason': 'Хассан шалтгаан', 'Planning': 'Төлөвлөлт',
+        'Components': 'Бүрэлдэхүүн хэсэг', 'DOI coverage': 'Судалгааны гүнд хамрагдсан хувь', 'Location and model': 'Байрлал ба загвар',
+        'Part {0}': 'Хэсэг {0}', 'Model body': 'Загварын биет', 'Below detection': 'Илрүүлэх хязгаараас доош', 'Class': 'Ангилал',
+        'More values': 'Бусад утга', 'Location': 'Байрлал', 'Geological surface': 'Геологийн гадарга',
+        'Not displayed — collar or trajectory coordinates incomplete': 'Харуулаагүй — амсар эсвэл замналын координат дутуу',
+        'source intervals, spatial position unavailable': 'эх интервалууд, орон зайн байрлал алга',
+        'From m': 'Эхлэл м', 'To m': 'Төгсгөл м', 'Source value': 'Эх утга', 'Source value ({0})': 'Эх утга ({0})', 'Qualifier': 'Тодотгол',
+        'Method': 'Арга', 'Source SHA256': 'Эх файлын SHA256', 'Source locator': 'Эх байршил', 'Show source notes': 'Эх тэмдэглэлийг харуулах',
+        'Depth along hole': 'Цооногийн дагуух гүн', 'Overlapping results': 'Давхацсан үр дүн', 'Qualified result': 'Тодотголтой үр дүн',
+        'No recorded value': 'Бүртгэгдсэн утга алга', 'Spatial support': 'Орон зайн дэмжлэг', 'Unlocated — no display geometry': 'Байршилгүй — харуулах геометр алга',
+        'Core photograph': 'Кернийн зураг', 'Source intervals': 'Эх интервалууд', 'Result': 'Үр дүн', 'Support': 'Дэмжлэг',
+        'Point observation; no interval grade or true width': 'Цэгийн ажиглалт; интервалын агуулга эсвэл жинхэнэ зузаан биш',
+        'Units': 'Нэгж', 'Unknown — no conversion applied': 'Тодорхойгүй — хөрвүүлээгүй', 'Instrument': 'Багаж', 'Unrecorded': 'Бүртгэгдээгүй',
+        'Observations': 'Ажиглалт', 'Unit authority': 'Нэгжийн эх сурвалж', 'point observations': 'цэгийн ажиглалтууд',
+        'Original point observations — repeats kept separately': 'Анхны цэгийн ажиглалтууд — давталтыг тусад нь хадгалсан',
+        'Sample / reading': 'Дээж / уншилт', 'Source result': 'Эх үр дүн', 'Raw value': 'Анхны утга',
+        'Provider error (not full analytical uncertainty)': 'Нийлүүлэгчийн алдаа (шинжилгээний бүрэн тодорхойгүй байдал биш)',
+        'Error units': 'Алдааны нэгж', 'LOD / screening bound (see source notes)': 'Илрүүлэх хязгаар / шүүлтийн хязгаар (эх тэмдэглэлийг үзнэ үү)',
+        'LOD / bound units': 'Илрүүлэх хязгаар / хязгаарын нэгж', 'Source unit statement': 'Эх нэгжийн тодорхойлолт', 'Depth authority': 'Гүний эх сурвалж',
+        '(units unknown)': '(нэгж тодорхойгүй)', 'constant recorded value': 'тогтмол бүртгэгдсэн утга',
+        'Overlapping results — click for records': 'Давхацсан үр дүн — бичлэгийг харахын тулд дарна уу',
+        'Qualified result — click for qualifier': 'Тодотголтой үр дүн — тодотголыг харахын тулд дарна уу',
+        '{0} unlocated source intervals': 'Байршилгүй {0} эх интервал',
+        'Point observations only; marker size is a display symbol, not sample length.': 'Зөвхөн цэгийн ажиглалт; тэмдгийн хэмжээ нь дээжийн урт биш, зөвхөн тэмдэг.',
+        'Native {0} scale.': 'Анхны {0} шкал.', 'Units unknown; no conversion applied.': 'Нэгж тодорхойгүй; хөрвүүлээгүй.',
+        'Repeated point observations — click for every original record': 'Давтагдсан цэгийн ажиглалт — анхны бичлэг бүрийг харахын тулд дарна уу',
+        'Censored / qualified point — click for raw value': 'Хязгаарлагдсан / тодотголтой цэг — анхны утгыг харахын тулд дарна уу',
+        '{0} unlocated source observations': 'Байршилгүй {0} эх ажиглалт',
+        // Logged values and channels the pipeline writes
+        'present': 'илэрсэн', 'not logged': 'бүртгээгүй', 'not classed': 'ангилаагүй', 'unrecorded': 'бүртгэгдээгүй',
+        'explained by the log': 'бүртгэлээр тайлбарлагдсан', 'not explained by the log': 'бүртгэлээр тайлбарлагдаагүй',
+        'Historical log: class read from the description': 'Түүхэн бүртгэл: тодорхойлолтоос уншсан ангилал',
+        'Logged lithology (2026 log)': 'Бүртгэсэн чулуулаг (2026 оны бүртгэл)',
+        'Rock class read from core pXRF chemistry (not a log)': 'Кернийн pXRF химиэс уншсан чулуулгийн ангилал (бүртгэл биш)',
+        'projected onto plan': 'төлөвлөгөөнд проекцолсон',
     };
-    const PREFIXES = [['Surface samples: ', 'Гадаргын дээж: '], ['Satellite (', 'Хиймэл дагуул ('], ['Mineral systems (', 'Ашигт малтмалын систем (']];
-    const SUFFIXES = [[': merged residual field', ': нэгтгэсэн үлдэгдэл соронзон орон'], [': residual field, walking survey', ': үлдэгдэл соронзон орон, явган зураглал']];
+    // The sentences the pipeline writes into the page around a name or a number. Each {0}, {1}
+    // stands for what the sentence holds there, which stays as recorded unless the licence's
+    // translations name it.
+    const PATTERNS = [
+        ['{0}: 3-D view', '{0}: 3D харагдац'],
+        ['Surface samples: {0}', 'Гадаргын дээж: {0}'],
+        ['Satellite ({0})', 'Хиймэл дагуул ({0})'],
+        ['Mineral systems ({0})', 'Ашигт малтмалын систем ({0})'],
+        ['Geochemical zonation ({0})', 'Геохимийн бүсчлэл ({0})'],
+        ['Geology: {0}', 'Геологи: {0}'],
+        ['{0}: merged residual field', '{0}: нэгтгэсэн үлдэгдэл соронзон орон'],
+        ['{0}: residual field, walking survey', '{0}: үлдэгдэл соронзон орон, явган зураглал'],
+        ['{0}: residual field', '{0}: үлдэгдэл соронзон орон'],
+        ['{0}: proximity index', '{0}: эх үүсвэрт ойр байдлын индекс'],
+        ['{0}: {1} P50', '{0}: {1} P50'],
+        ['{0}: P({1} > {2} ppm)', '{0}: P({1} > {2} ppm)'],
+        ['{0}: groups of its assemblage anomalous', '{0}: хам бүрдлийн аномальтай бүлгүүд'],
+        ['{0}: candidate areas ({1})', '{0}: боломжит талбайнууд ({1})'],
+        ['Silica trend axes ({0})', 'Цахиуржилтын чиглэлийн тэнхлэгүүд ({0})'],
+        ['{0} of {1} groups anomalous', '{1} бүлгээс {0} нь аномальтай'],
+        ['at least {0} groups anomalous', 'дор хаяж {0} бүлэг аномальтай'],
+        ['{0} at most {1}', '{0} ≤ {1}'],
+        ['Relief shading of {0}, as under the package maps.', 'Рельефийн сүүдэрлэлт, эх растер {0}; багцын зургууд дээрхтэй адил.'],
+        ["{0}, on the magnetic atlas' symmetric stretch.", '{0}, соронзон атласын тэгш хэмтэй сунгалтаар.'],
+        ["Each line on its own 2nd-98th percentile stretch ({0}); faded below the run's depth of investigation.",
+            'Шугам бүр өөрийн 2–98-р перцентилийн сунгалттай ({0}); ажиллагааны судалгааны гүнээс доош бүдгэрүүлсэн.'],
+        ["pXRF ({0}); the population's own stretch. Grey: below detection. Larger: above the population's fence ({1} ppm).",
+            'pXRF ({0}); түүврийн өөрийн сунгалт. Саарал: илрүүлэх хязгаараас доош. Томоор: түүврийн аномалийн босгоос дээш ({1} ppm).'],
+        ["pXRF ({0}); the population's own stretch. Grey: below detection. Larger: above the population's fence (none drawn).",
+            'pXRF ({0}); түүврийн өөрийн сунгалт. Саарал: илрүүлэх хязгаараас доош. Томоор: түүврийн аномалийн босгоос дээш (тогтоогоогүй).'],
+        ["laboratory ({0}); the population's own stretch. Grey: below detection. Larger: above the population's fence ({1} ppm).",
+            'лаборатори ({0}); түүврийн өөрийн сунгалт. Саарал: илрүүлэх хязгаараас доош. Томоор: түүврийн аномалийн босгоос дээш ({1} ppm).'],
+        ["laboratory ({0}); the population's own stretch. Grey: below detection. Larger: above the population's fence (none drawn).",
+            'лаборатори ({0}); түүврийн өөрийн сунгалт. Саарал: илрүүлэх хязгаараас доош. Томоор: түүврийн аномалийн босгоос дээш (тогтоогоогүй).'],
+        ["{0}; the population's own stretch. Grey: below detection. Larger: above the population's fence ({1} ppm).",
+            '{0}; түүврийн өөрийн сунгалт. Саарал: илрүүлэх хязгаараас доош. Томоор: түүврийн аномалийн босгоос дээш ({1} ppm).'],
+        ["{0}; the population's own stretch. Grey: below detection. Larger: above the population's fence (none drawn).",
+            '{0}; түүврийн өөрийн сунгалт. Саарал: илрүүлэх хязгаараас доош. Томоор: түүврийн аномалийн босгоос дээш (тогтоогоогүй).'],
+        ["{0}, between the run's common limits for the quantity.", '{0}, ажиллагааны тухайн хэмжигдэхүүнд нийтлэг хязгаарын хооронд.'],
+        ["{0}; each band stretched between the run's limits ({1}).", '{0}; суваг бүрийг ажиллагааны хязгаарын хооронд сунгасан ({1}).'],
+        ["Cells short of the system's minimum of {0} groups are faint; a group is anomalous above its own percentile inside the area.",
+            'Системийн доод хэмжээ болох {0} бүлэгт хүрээгүй нүднүүд бүдэг; бүлэг нь талбай доторх өөрийн перцентилээс дээш бол аномальтай.'],
+        ['Ground and hillshade: {0}, the raster the 2-D packages draw on.', 'Газрын гадарга ба рельефийн сүүдэрлэлт: {0}, 2D багцуудын суурь растер.'],
+        ['Colours follow the shared colour standard {0}: susceptibility and magnetisation amplitude inferno, chargeability plasma, resistivity viridis, concentration on the geochemistry palette.',
+            'Өнгө нь нийтлэг өнгөний стандарт {0}-ийг мөрдөнө: соронзон мэдрэмж ба соронзлолын далайц — inferno, цэнэглэгдэх чадвар — plasma, хувийн цахилгаан эсэргүүцэл — viridis, агуулга — геохимийн өнгөний шкал.'],
+        ['{0}, historical register analyses', '{0}, түүхэн бүртгэлийн шинжилгээ'],
+        ['{0}, core pXRF on the {1} scale (composites)', '{0}, кернийн pXRF, {1} шкалаар (нийлмэл дээж)'],
+        ['{0}, {1} core pXRF (as read)', '{0}, {1} кернийн pXRF (уншсанаар)'],
+        ['Alteration: {0} (logged)', 'Хувирал: {0} (бүртгэсэн)'],
+        ['Model check: {0} ({1})', 'Загварын шалгалт: {0} ({1})'],
+        ['{0} source record(s)', '{0} эх бичлэг'],
+    ];
+    // The compass letters, kept out of the dictionary so that a one-letter data name (a map unit
+    // S, a log class N) is never read as a direction.
+    const LETTERS = { N: 'Х', S: 'Ө', E: 'З', W: 'Б' };
+    const COMPILED = PATTERNS.map(([from, to]) => {
+        const order = [];
+        const source = from.split(/(\{\d\})/).map(piece => {
+            const slot = /^\{(\d)\}$/.exec(piece);
+            if (slot) {
+                order.push(+slot[1]);
+                return '(.+?)';
+            }
+            return piece.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        }).join('');
+        return { pattern: new RegExp(`^${source}$`, 's'), order, to };
+    });
+    // The page joins a label's parts with ' · ' (an area and a group, a channel and how it was
+    // drawn), and so does the pipeline; a whole the dictionary does not hold is read part by part.
+    const JOIN = ' · ';
     const KEY = 'mining-pipeline.scene.language';
     let language = 'en', project = {}, listeners = [];
     function configure(scene) {
@@ -70,24 +262,37 @@ const SceneI18n = (() => {
         }
         catch { }
     }
+    function named(value) { return (project[language] || {})[value] || value; }
+    function lookup(value) {
+        const own = (project[language] || {})[value];
+        if (own)
+            return own;
+        if (language !== 'mn')
+            return undefined;
+        if (MN[value])
+            return MN[value];
+        for (const { pattern, order, to } of COMPILED) {
+            const match = pattern.exec(value);
+            if (match)
+                return to.replace(/\{(\d)\}/g, (_, slot) => named(match[order.indexOf(+slot) + 1]));
+        }
+        return undefined;
+    }
     function t(text) {
         if (language === 'en' || text == null)
             return text;
-        const value = String(text), own = (project[language] || {})[value];
-        if (own)
-            return own;
-        if (language === 'mn') {
-            if (MN[value])
-                return MN[value];
-            for (const [from, to] of PREFIXES)
-                if (value.startsWith(from))
-                    return to + value.slice(from.length);
-            for (const [from, to] of SUFFIXES)
-                if (value.endsWith(from))
-                    return value.slice(0, -from.length) + to;
-        }
-        return value;
+        const value = String(text), whole = lookup(value);
+        if (whole !== undefined)
+            return whole;
+        return value.includes(JOIN) ? value.split(JOIN).map(part => lookup(part) ?? part).join(JOIN) : value;
     }
+    // One of the page's sentences with its {0}, {1} filled in order by ``values``, which the
+    // caller gives as they are to be shown.
+    function format(template, ...values) {
+        const text = (language === 'mn' && MN[template]) || template;
+        return text.replace(/\{(\d)\}/g, (_, slot) => String(values[+slot] ?? ''));
+    }
+    function letter(code) { return (language === 'mn' && LETTERS[code]) || code; }
     function set(code) {
         if (code !== 'en' && code !== 'mn')
             return;
@@ -99,5 +304,5 @@ const SceneI18n = (() => {
         for (const listener of listeners)
             listener(code);
     }
-    return { configure, t, set, onChange: (listener) => listeners.push(listener), get language() { return language; } };
+    return { configure, t, format, letter, set, onChange: (listener) => listeners.push(listener), get language() { return language; } };
 })();
