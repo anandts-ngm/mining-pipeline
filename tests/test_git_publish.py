@@ -340,6 +340,20 @@ def test_local_only_except_exempts_its_paths(scratch: Scratch) -> None:
     assert "config/methodology/policy.json" in scratch.tree_paths(scratch.gitlab)
 
 
+def test_local_only_except_does_not_exempt_local_instructions(scratch: Scratch) -> None:
+    scratch.git("config", "publish.localOnly", "^config/")
+    scratch.git("config", "publish.localOnlyExcept", "^config/methodology/")
+    scratch.commit("Track instructions", {"config/methodology/AGENTS.md": "local only\n"})
+    before = scratch.state()
+
+    result = scratch.publish()
+
+    assert result.returncode == 1
+    assert "main holds local-only files" in result.stderr
+    assert "config/methodology/AGENTS.md" in result.stderr
+    assert scratch.state() == before
+
+
 @pytest.mark.parametrize("key", ["publish.localOnly", "publish.localOnlyExcept"])
 def test_a_pattern_grep_cannot_read_fails_closed(scratch: Scratch, key: str) -> None:
     scratch.git("config", key, "(unclosed")

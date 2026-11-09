@@ -46,8 +46,8 @@ main=$(git rev-parse main)
 # those that must stay local, one per line. A pattern grep cannot read stops the command instead
 # of matching nothing. Call it only as `var=$(... | local_only)`, so that stop reaches the caller.
 local_only() {
-    local patterns except pattern status found
-    patterns=('(^|/)(agents|architecture)\.md$')
+    local always='(^|/)(agents|architecture)\.md$' patterns except pattern status found
+    patterns=("$always")
     mapfile -t -O 1 patterns < <(git config --get-all publish.localOnly || true)
     except=$(git config --get publish.localOnlyExcept || true)
     for pattern in "${patterns[@]}" ${except:+"$except"}; do
@@ -57,7 +57,10 @@ local_only() {
     done
     found=$(grep -z -i -E -e "$(IFS='|'; echo "${patterns[*]}")" | tr '\0' '\n') || true
     if [[ -n $except && -n $found ]]; then
-        found=$(printf '%s\n' "$found" | grep -v -E -e "$except") || true
+        # publish.localOnlyExcept narrows publish.localOnly only: AGENTS.md and architecture.md
+        # stay local even under a path it exempts.
+        found=$(printf '%s\n' "$found" | grep -i -E -e "$always"
+            printf '%s\n' "$found" | grep -v -i -E -e "$always" | grep -v -E -e "$except") || true
     fi
     printf '%s' "$found"
 }
