@@ -388,6 +388,97 @@ def test_bodies_are_confined_to_the_core_depth_and_footprint(tmp_path):
     assert any(path.suffix == ".ply" for path in outputs)
 
 
+def _conductor_model():
+    """Conductivity in mS/m on the voxel model: 1 mS/m around a broad 20 mS/m conductor at the
+    body centre, a 3 x 3 x 3 cluster held at the 0.1 ohm m floor (10,000 mS/m) in one corner and
+    one 3,000 mS/m cell the fit did not hold in another. Returns the cell centres and widths, the
+    conductivity, the held cells and the cluster's and the lone cell's positions."""
+
+    centres, widths, _amplitude = _voxel_model()
+    radius = np.sqrt((((centres - BODY_CENTRE) / np.array([150.0, 150.0, 100.0])) ** 2).sum(axis=1))
+    conductivity = 1.0 + 19.0 * np.exp(-(radius**2))
+    cluster = np.array([683_510.0, 5_452_090.0, GROUND - 130.0])
+    lone = np.array([683_090.0, 5_452_510.0, GROUND - 130.0])
+    held = (np.abs(centres - cluster) <= CELL * 1.01).all(axis=1)
+    conductivity[held] = 1.0e4
+    conductivity[np.argmin(np.linalg.norm(centres - lone, axis=1))] = 3.0e3
+    return centres, widths, conductivity, held, cluster, lone
+
+
+def _nearest_vertex_m(directory, stem_glob: str, point) -> float:
+    from mining_pipeline.core.spatial.model_surfaces import read_surface
+
+    distances = [
+        np.linalg.norm(read_surface(path)[0] - point, axis=1).min()
+        for path in directory.glob(stem_glob)
+    ]
+    assert distances, stem_glob
+    return float(min(distances))
+
+
+def test_held_cells_are_left_out_and_conductivity_is_contoured_on_its_logarithm(tmp_path):
+    """Cells the inversion held at a bound it was given are unknown: out of the percentile
+    population and inside no shell. Conductivity is painted, smoothed and contoured on its
+    logarithm, so one extreme cell does not lift its neighbours past the level as it does on the
+    linear scale; the levels are still stated in mS/m and the manifest records both."""
+
+    centres, widths, conductivity, held, cluster, lone = _conductor_model()
+    log10 = {"conductivity": "log10"}
+    held_cells = {"conductivity": ("resistivity_at_bound", held)}
+
+    def write(name: str, contour_scale=None, held_at_bound=None):
+        output_dir = tmp_path / name
+        bodies.write_scope_bodies(
+            centres=centres,
+            widths=widths,
+            quantities={"conductivity": conductivity},
+            output_dir=output_dir,
+            scope="IP_3D_Conductors",
+            cell=CELL,
+            epsg=EPSG,
+            terrain_of=_terrain,
+            level_unit="mS/m",
+            contour_scale=contour_scale,
+            held_at_bound=held_at_bound,
+        )
+        manifest = output_dir / "IP_3D_Conductors_Inversion_Bodies_v01.json"
+        return output_dir, json.loads(manifest.read_text())
+
+    logged, manifest = write("log10", log10, held_cells)
+    assert manifest["contour_scale"] == {"conductivity": "log10"}
+    assert manifest["held_at_bound"] == {
+        "conductivity": {"field": "resistivity_at_bound", "cells": 27}
+    }
+    assert {body["percentile"] for body in manifest["bodies"]} == {90.0, 97.0}
+    for body in manifest["bodies"]:
+        assert (body["contour_scale"], body["held_at_bound_field"]) == (
+            "log10",
+            "resistivity_at_bound",
+        )
+        # In mS/m, between the background and the broad conductor's peak.
+        assert body["unit"] == "mS/m" and 1.0 < body["level"] < 20.0
+        assert "mS/m" in body["label"]
+    # The broad conductor's shells stay about 140 m from either; a shell around one of them
+    # would come within 100 m of its centre.
+    for point in (cluster, lone):
+        assert _nearest_vertex_m(logged, "*_Body_v01.ply", point) > 5 * CELL
+
+    # Each is needed: on the logarithm alone the held cluster gets a shell of its own, leaving out
+    # the held cells alone the lone cell does, and on the linear scale with nothing left out, as
+    # conductor shells were contoured before, both do.
+    for name, scale, left_out, shelled in (
+        ("log10_only", log10, None, (True, False)),
+        ("held_only", None, held_cells, (False, True)),
+        ("linear", None, None, (True, True)),
+    ):
+        out, manifest = write(name, scale, left_out)
+        for point, near in zip((cluster, lone), shelled, strict=True):
+            assert (_nearest_vertex_m(out, "*_Body_v01.ply", point) < 5 * CELL) is near, name
+    assert manifest["contour_scale"] == {"conductivity": "linear"}
+    assert manifest["held_at_bound"] == {}
+    assert {body["held_at_bound_field"] for body in manifest["bodies"]} == {""}
+
+
 def test_part_metrics_measure_each_blob_against_the_ground_above_it():
     """Two separate blobs must be measured separately, with depth from the DEM above each."""
 

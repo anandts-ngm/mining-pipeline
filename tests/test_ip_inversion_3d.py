@@ -527,6 +527,122 @@ def resistivity_only(tmp_path_factory):
     )
 
 
+#: The bounds the ``held`` run is given: the block (40 ohm m, 80 mV/V) lies beyond both.
+HELD_FLOOR_OHM_M, HELD_CEILING_MV_V = 100.0, 30.0
+
+
+@pytest.fixture(scope="module")
+def held(tmp_path_factory):
+    """Lines with chargeability at 0 m and 120 m and a resistivity-only line between them at
+    40 m, over the conductive, chargeable block, inverted with a resistivity floor and a
+    chargeability ceiling the block lies beyond, so the fits hold its cells at both."""
+
+    return _invert(
+        tmp_path_factory.mktemp("ip3d_held"),
+        {"T1": 0.0, "T2": 120.0, "T3": 40.0},
+        padding_m=250.0,
+        min_depth_m=80.0,
+        max_iterations=6,
+        doi=False,
+        slice_depths_m=(30.0,),
+        resistivity_only_lines=["T3"],
+        conductivity_max=1.0 / HELD_FLOOR_OHM_M,
+        eta_upper=HELD_CEILING_MV_V / 1000.0,
+    )
+
+
+def test_cells_held_at_a_chosen_bound_are_in_no_shell(held):
+    """A cell the DC fit held at the resistivity floor, or the IP fit at the chargeability
+    ceiling, is set by that limit: the run marks it in the model file, counts it, and leaves it
+    out of the percentile population, the chargeable threshold and the shells. The conductors
+    are contoured on a logarithmic scale; the chargeability stays linear."""
+
+    import pyvista as pv
+    from shapely import wkt
+
+    from mining_pipeline.core.magnetics import bodies
+
+    result, out, _origin, _block, _cc = held
+    scope = out / "inversion" / ip_inversion_3d.IP3D_SCOPE
+    metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
+    # The chargeability's lines are 120 m apart, the whole set's 40 m: its footprint keeps
+    # within the resistivity's, which every reader of the model core keeps to.
+    charge_ground = wkt.loads(metadata["footprint_wkt"])
+    rho_ground = wkt.loads(metadata["resistivity_footprint_wkt"])
+    assert charge_ground.difference(rho_ground).area == pytest.approx(0.0, abs=1e-6)
+
+    model = pv.read(result.model)
+    core = np.asarray(model.cell_data["in_core"]) > 0.5
+    rho = np.asarray(model.cell_data["resistivity_ohm_m"])
+    charge = np.asarray(model.cell_data["chargeability_mv_v"])
+    rho_held = np.asarray(model.cell_data[ip_inversion_3d.RESISTIVITY_AT_BOUND]) > 0.5
+    charge_held = np.asarray(model.cell_data[ip_inversion_3d.CHARGEABILITY_AT_BOUND]) > 0.5
+    assert (rho_held & core).any() and (charge_held & core).any()
+    assert np.allclose(rho[rho_held], HELD_FLOOR_OHM_M, rtol=0.05)
+    assert np.allclose(charge[charge_held], HELD_CEILING_MV_V, rtol=0.05)
+
+    conductors = metadata["conductor_bodies"]
+    assert conductors["contour_scale"] == "log10"
+    assert conductors["held_at_bound"] == {
+        "field": ip_inversion_3d.RESISTIVITY_AT_BOUND,
+        "bounds_ohm_m": [pytest.approx(HELD_FLOOR_OHM_M), pytest.approx(1e5)],
+        "tolerance": 0.05,
+        "cells": int(rho_held.sum()),
+        "core_cells": int((rho_held & core).sum()),
+    }
+    ceiling = metadata["chargeability_held_at_bound"]
+    assert ceiling["field"] == ip_inversion_3d.CHARGEABILITY_AT_BOUND
+    assert ceiling["bounds_mv_v"] == [pytest.approx(HELD_CEILING_MV_V)]
+    assert ceiling["cells"] == int(charge_held.sum()) and ceiling["core_cells"] > 0
+
+    for name, quantity, field, scale, cells in (
+        (ip_inversion_3d.IP3D_CONDUCTOR_SCOPE, "conductivity", "resistivity_at_bound", "log10", rho_held),
+        (ip_inversion_3d.IP3D_SCOPE, "chargeability", "chargeability_at_bound", "linear", charge_held),
+    ):  # fmt: skip
+        manifest = json.loads((scope / f"{name}_Inversion_Bodies_v01.json").read_text("utf-8"))
+        assert manifest["contour_scale"] == {quantity: scale}
+        assert manifest["held_at_bound"] == {quantity: {"field": field, "cells": int(cells.sum())}}
+    loaded = bodies.load_bodies(out / "inversion")
+    shells = [b for b in loaded if b["scope"] == ip_inversion_3d.IP3D_CONDUCTOR_SCOPE]
+    assert shells
+    assert {(b["contour_scale"], b["held_at_bound_field"]) for b in shells} == {
+        ("log10", "resistivity_at_bound")
+    }
+    # Every cell left in is more resistive than the floor's tolerance, so no conductor level
+    # can reach the conductivity of a held cell; the levels are stated in mS/m.
+    assert all(b["unit"] == "mS/m" for b in shells)
+    assert max(b["level"] for b in shells) < 1000.0 / (1.05 * HELD_FLOOR_OHM_M)
+    # Likewise every chargeability shell and the chargeable threshold stay below the ceiling.
+    charged = [b for b in loaded if b["scope"] == ip_inversion_3d.IP3D_SCOPE]
+    assert charged and {b["contour_scale"] for b in charged} == {"linear"}
+    assert max(b["level"] for b in charged) < 0.95 * HELD_CEILING_MV_V
+    assert metadata["chargeable_threshold_mv_v"] < 0.95 * HELD_CEILING_MV_V
+
+
+def test_the_view_contours_a_conductor_as_its_run_did(held):
+    """The view contours each conductor shell again from the model file by what the shell
+    records, so its faint whole is the run's shell, drawn on a grid twice as fine."""
+
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.spatial.model_surfaces import read_surface
+    from mining_pipeline.products.licence_scene import doi_solids
+
+    _result, out, (_oe, _on, z0), _block, _cc = held
+    shells = [
+        b
+        for b in bodies.load_bodies(out / "inversion")
+        if b["scope"] == ip_inversion_3d.IP3D_CONDUCTOR_SCOPE
+    ]
+    doi_solids(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
+    for shell in shells:
+        run_points, _ = read_surface(shell["path"])
+        drawn, faces = shell["display_shell"]
+        assert len(faces)
+        cell = float(shell["display_cell_m"])
+        assert np.allclose(drawn.min(axis=0), run_points.min(axis=0), atol=cell)
+        assert np.allclose(drawn.max(axis=0), run_points.max(axis=0), atol=cell)
+
+
 def test_a_resistivity_only_lines_readings_join_the_dc_fit_alone(resistivity_only):
     import pandas as pd
 
