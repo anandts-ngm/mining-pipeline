@@ -806,6 +806,79 @@ def test_a_joint_models_conductor_is_solid_where_the_resistivity_is_resolved(tmp
     assert halo != shell_colour("chargeability", 90.0)
 
 
+def test_the_view_contours_a_conductor_on_the_scale_and_cells_its_run_recorded(tmp_path):
+    """A conductor shell records the scale its run contoured on and the model field marking the
+    cells the inversion held at a bound it was given. The view contours the model again by that
+    record, so its solid and faint whole leave the held cells out, put conductivity on its
+    logarithm and agree with the run's shell. A shell recorded before the record existed is
+    contoured as it was: on the linear scale, nothing left out."""
+
+    import pyvista as pv
+
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.spatial.model_surfaces import read_surface
+    from mining_pipeline.products.licence_scene import doi_solids
+
+    scope = tmp_path / "IP_3D"
+    scope.mkdir()
+    grid = pv.ImageData(
+        dimensions=(31, 31, 16), spacing=(20.0, 20.0, 20.0), origin=(WEST, SOUTH, 500.0)
+    )
+    mesh = grid.cast_to_unstructured_grid()
+    centres = np.asarray(mesh.cell_centers().points)
+    # 1 mS/m around a broad 20 mS/m conductor; in one corner a 3 x 3 x 3 cluster the fit held at
+    # the 0.1 ohm m floor (10,000 mS/m), in another one 3,000 mS/m cell it did not hold.
+    radius = np.sqrt(
+        (((centres - [WEST + 300, SOUTH + 300, 700.0]) / [150.0, 150.0, 100.0]) ** 2).sum(axis=1)
+    )
+    conductivity = 1.0 + 19.0 * np.exp(-(radius**2))
+    cluster = np.array([WEST + 510.0, SOUTH + 90.0, 710.0])
+    lone = np.array([WEST + 90.0, SOUTH + 510.0, 710.0])
+    held = (np.abs(centres - cluster) <= 20.2).all(axis=1)
+    conductivity[held] = 1.0e4
+    conductivity[np.argmin(np.linalg.norm(centres - lone, axis=1))] = 3.0e3
+    mesh.cell_data["conductivity_ms_m"] = conductivity
+    mesh.cell_data["resistivity_at_bound"] = held.astype(float)
+    mesh.cell_data["doi_dc_index"] = np.full(len(centres), 0.1)
+    mesh.save(scope / "IP_3D_Chargeability_Model_v01.vtu")
+    ground = lambda e, n: np.full(np.shape(e), 800.0)  # noqa: E731
+    bodies.write_scope_bodies(
+        centres=centres,
+        widths=np.full_like(centres, 20.0),
+        quantities={"conductivity": conductivity},
+        output_dir=scope,
+        scope="IP_3D_Conductors",
+        cell=20.0,
+        epsg=EPSG,
+        terrain_of=ground,
+        level_unit="mS/m",
+        contour_scale={"conductivity": "log10"},
+        held_at_bound={"conductivity": ("resistivity_at_bound", held)},
+    )
+    shells = bodies.load_bodies(tmp_path)
+    assert shells and {shell["quantity_field"] for shell in shells} == {"conductivity_ms_m"}
+    legacy = [
+        {k: v for k, v in shell.items() if k not in {"contour_scale", "held_at_bound_field"}}
+        for shell in shells
+    ]
+    doi_solids([*shells, *legacy], ground, magnetic=0.2, ip=0.4)
+
+    def nearest(points, point) -> float:
+        return float(np.linalg.norm(points - point, axis=1).min())
+
+    for shell in shells:
+        run_points, _ = read_surface(shell["path"])
+        for name in ("doi_solid", "display_shell"):
+            points, faces = shell[name]
+            assert len(faces)
+            assert np.allclose(points.min(axis=0), run_points.min(axis=0), atol=20.0), name
+            assert np.allclose(points.max(axis=0), run_points.max(axis=0), atol=20.0), name
+            assert nearest(points, cluster) > 100.0 and nearest(points, lone) > 100.0
+    for shell in legacy:
+        points, _ = shell["display_shell"]
+        assert nearest(points, cluster) < 100.0 and nearest(points, lone) < 100.0
+
+
 def test_the_view_opens_on_its_focus_area_and_lists_its_layers_by_kind(tmp_path):
     from mining_pipeline.core.datasets.scene_transport import SceneDocument
     from mining_pipeline.engine.workflows.interpretation_scene import execute

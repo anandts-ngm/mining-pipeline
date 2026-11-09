@@ -332,8 +332,12 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
     ground, below its core depth and outside the footprint the run contoured its bodies within
     (``footprint_wkt``: an IP model's lines widened by half their spacing, a magnetic model's
     survey coverage), smoothed by one cell and contoured on a grid ``SOLID_REFINE`` times finer,
-    interpolated between the cells. A blanked cell counts as below the level, so the solid
-    closes where the resolved ground ends, as the shell closes at the ground. The shell stays
+    interpolated between the cells. The values are prepared as the run prepared them
+    (``bodies.contour_values``): on the scale the shell records (``contour_scale``, a joint
+    model's conductors on ``log10``), and blank in the cells its inversion held at a bound it was
+    given, which the model marks in the field the shell names (``held_at_bound_field``). A
+    blanked cell counts as below the level, so the solid closes where the resolved ground ends,
+    as the shell closes at the ground, and around a held cell, which is unknown. The shell stays
     the run's and gains its solid (``doi_solid``, points and triangles, empty where nothing above
     the level is resolved), its whole drawn the same way from the same field without the DOI
     (``display_shell``), so the faint shell and the solid coincide where both reach, the share
@@ -378,19 +382,44 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
                 )
             )
             field = next((name for name in fields if name in mesh.cell_data), None)
+            # The run's own contouring, as the shell records it (``bodies.contour_values``):
+            # bodies recorded before the record existed were contoured on the linear scale with
+            # no cell left out, and are contoured again that way.
+            scale = shell.get("contour_scale") or "linear"
+            held_field = shell.get("held_at_bound_field") or None
             threshold = finite_float(shell.get("level"))
+            contour = (
+                float(bodies.to_contour_scale(threshold, scale))
+                if scale in bodies.CONTOUR_SCALES
+                else float("nan")
+            )
             if (
                 field is None
                 or values_field is None
                 or values_field not in mesh.cell_data
-                or threshold is None
+                or (held_field is not None and held_field not in mesh.cell_data)
+                or not np.isfinite(contour)
             ):
                 continue
             cell = finite_float(shell.get("display_cell_m"))
             outline = shell.get("footprint_wkt") or None
-            key = (values_field, field, cell, finite_float(shell.get("core_depth_m")), outline)
+            key = (
+                values_field,
+                field,
+                cell,
+                finite_float(shell.get("core_depth_m")),
+                outline,
+                scale,
+                held_field,
+            )
             if key not in grids:
-                values = np.asarray(mesh.cell_data[values_field], float)
+                values = bodies.contour_values(
+                    mesh.cell_data[values_field],
+                    scale=scale,
+                    held=None
+                    if held_field is None
+                    else np.asarray(mesh.cell_data[held_field], float) > 0.5,
+                )
                 active = np.isfinite(values)
                 spacing = cell or float(np.median(sizes[active]))
                 widths = np.repeat(sizes[active][:, None], 3, axis=1)
@@ -412,9 +441,9 @@ def doi_solids(shells: Sequence[dict], terrain, *, magnetic: float, ip: float) -
                 fine_kept, _ = bodies.refine_grid(kept, spacing, refine)
                 grids[key] = (whole, fine_whole, fine_kept, resolved, origin, fine)
             whole, fine_whole, fine_kept, resolved, origin, fine = grids[key]
-            above = np.isfinite(whole) & (whole >= threshold)
+            above = np.isfinite(whole) & (whole >= contour)
             for name, source in (("doi_solid", fine_kept), ("display_shell", fine_whole)):
-                surface = bodies.extract_isosurface(source, origin, fine, threshold)
+                surface = bodies.extract_isosurface(source, origin, fine, contour)
                 shell[name] = (
                     (np.asarray(surface.points, float), surface.faces.reshape(-1, 4)[:, 1:])
                     if surface is not None

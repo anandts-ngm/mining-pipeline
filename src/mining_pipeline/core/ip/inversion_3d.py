@@ -7,7 +7,7 @@ import logging
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -23,7 +23,13 @@ from .geometry import (
     next_power_of_two,
 )
 from .inversion import solve_models
-from .model_support import electrical_model_support, resistivity_model_support
+from .model_support import (
+    BOUND_RELATIVE_TOLERANCE,
+    at_bound,
+    electrical_model_support,
+    member_bounds,
+    resistivity_model_support,
+)
 from .quality import assess_readings, qc_summary
 from .readers import read_line
 from .results import attach_fit, inversion_metadata
@@ -41,6 +47,15 @@ IP3D_SCOPE = "IP_3D"
 #: resistivity's footprint and are judged against the DC depth of investigation and the DC fit,
 #: where the chargeability bodies keep to the chargeability's.
 IP3D_CONDUCTOR_SCOPE = "IP_3D_Conductors"
+#: The model fields marking the cells each fit held at a bound it was given
+#: (``model_support.at_bound`` on the fit's recorded bounds): 1 where held, 0 elsewhere. Such a
+#: cell is set by the limit, not by the readings, so the bodies leave it out, and a view
+#: contouring the model again reads which cells to leave out here.
+RESISTIVITY_AT_BOUND = "resistivity_at_bound"
+CHARGEABILITY_AT_BOUND = "chargeability_at_bound"
+#: The scale the conductor shells are contoured on (``bodies.CONTOUR_SCALES``). The chargeability
+#: bodies keep to the linear scale.
+CONDUCTOR_CONTOUR_SCALE = "log10"
 IP3D_SUFFIX = "_Phase11_IP_Inversion_3D"
 LINE_LAYER = "ip3d_line"
 CELL_LAYER = "ip3d_model_cell"
@@ -190,14 +205,22 @@ def _electrode_spacing(line_facts) -> float:
 def _footprints(frame, line_facts, separations, resistivity_only):
     """The ground each quantity's lines constrain, as ``(outline, basis)`` for the resistivity
     and for the chargeability: every line's electrodes for the first, those of the lines whose
-    chargeability is inverted for the second. Without resistivity-only lines they are one."""
+    chargeability is inverted for the second, kept within the first. Without resistivity-only
+    lines they are one.
+
+    The chargeability's outline is widened by its own lines' spacing, which is wider than the
+    whole set's when a resistivity-only line lies between them, so on its own it could reach
+    past the resistivity's. Every reader of the model core (``in_core``: the cells layer, the
+    target table) keeps to the resistivity's outline, so ground outside it would be in the
+    chargeability's bodies and threshold but in no core reader; the chargeability is therefore
+    kept within it."""
 
     resistivity = _survey_footprint(_electrodes(frame), separations, _electrode_spacing(line_facts))
     if not resistivity_only:
         return resistivity, resistivity
     charged = [facts for facts in line_facts if facts["line_id"] not in resistivity_only]
     ids = {facts["line_id"] for facts in charged}
-    return resistivity, _survey_footprint(
+    outline, basis = _survey_footprint(
         _electrodes(frame[frame["line_id"].isin(ids)]),
         [pair for pair in separations if set(pair["lines"]) <= ids],
         _electrode_spacing(charged),
@@ -205,6 +228,10 @@ def _footprints(frame, line_facts, separations, resistivity_only):
             "the electrodes of the lines whose chargeability is inverted "
             f"({', '.join(sorted(ids))})"
         ),
+    )
+    return resistivity, (
+        outline.intersection(resistivity[0]),
+        f"{basis}; kept within the resistivity's footprint",
     )
 
 
@@ -553,6 +580,7 @@ def _invert_lines_3d(
         ),
     )
     sigma, eta = np.exp(fitted.dc.model), fitted.ip.model
+    rho_held, eta_held = _held_at_bounds(fitted, sigma, eta)
     eta_sparse = fitted.sparse_ip.model if fitted.sparse_ip is not None else None
     sensitivity_dc, sensitivity_ip = fitted.dc.sensitivity, fitted.ip.sensitivity
     dc_doi, dc_basis = fitted.judged_doi("dc")
@@ -590,6 +618,8 @@ def _invert_lines_3d(
         },
         "depth_below_surface_m": np.where(active, depth_below, np.nan),
         "in_core": full(in_core_active.astype(float), 0.0),
+        rho_held.field: full(rho_held.cells.astype(float)),
+        eta_held.field: full(eta_held.cells.astype(float)),
     }
     if eta_sparse is not None:
         models["chargeability_sparse_mv_v"] = full(eta_sparse * 1000.0)
@@ -607,16 +637,8 @@ def _invert_lines_3d(
 
     # ------------------------------------------------------------------ bodies (scene + QGIS)
     chargeability_mv_v = eta * 1000.0
-    constrained = (
-        np.isfinite(doi) & (doi <= settings.doi_threshold)
-        if np.isfinite(doi).any()
-        else np.ones(n_active, bool)
-    )
-    good = chargeability_mv_v[constrained & in_ip_core_active]
-    threshold = (
-        float(max(settings.chargeable_min_mv_v, np.percentile(good, 90)))
-        if good.size
-        else settings.chargeable_min_mv_v
+    threshold = _chargeable_threshold(
+        chargeability_mv_v, doi, in_ip_core_active & ~eta_held.cells, settings
     )
     widths = mesh.h_gridded[active]
     support_metadata = inversion_metadata(
@@ -652,6 +674,7 @@ def _invert_lines_3d(
                 {**support_metadata, "scope": IP3D_SCOPE, "lines": line_facts}
             )
         },
+        held_at_bound={"chargeability": (eta_held.field, eta_held.cells)},
     )
     conductor_outputs, conductor_record = _write_conductor_bodies(
         scope_dir,
@@ -659,6 +682,7 @@ def _invert_lines_3d(
         centres=centres[active],
         widths=widths,
         conductivity_ms_m=sigma * 1000.0,
+        held=rho_held.cells,
         cell=cell,
         depth=depth,
         epsg=target_epsg,
@@ -671,6 +695,7 @@ def _invert_lines_3d(
         ),
     )
     body_outputs += conductor_outputs
+    conductor_record["held_at_bound"] = rho_held.record(in_core_active)
 
     # ------------------------------------------------------------------ depth slices
     # The slices are read off the model as inverted and kept to each quantity's footprint.
@@ -732,6 +757,7 @@ def _invert_lines_3d(
         "body_doi_support": "reported_per_body" if np.isfinite(doi).any() else "unknown",
         "chargeable_threshold_mv_v": threshold,
         "body_levels_percentile": list(settings.body_levels),
+        "chargeability_held_at_bound": eta_held.record(in_ip_core_active),
         "conductor_bodies": conductor_record,
         # The sensitivity cutoff and footprint the bodies were contoured within: the
         # chargeability's, which the target table masks the model core with. Resistivity-only
@@ -784,6 +810,7 @@ def _write_conductor_bodies(
     centres: np.ndarray,
     widths: np.ndarray,
     conductivity_ms_m: np.ndarray,
+    held: np.ndarray,
     cell: float,
     depth: float,
     epsg: int,
@@ -801,6 +828,12 @@ def _write_conductor_bodies(
     (``footprint``, the resistivity's outline and its basis), is cut by the DC sensitivity and
     judged against the DC depth of investigation (``doi``, the index and the basis it is judged
     by), and ``support`` is the decision state of the resistivity alone.
+
+    The cells the DC fit held at a bound it was given (``held``, marked in the model file by
+    ``RESISTIVITY_AT_BOUND``) are unknown, so they are neither in the percentile population nor
+    inside a shell. The conductivity is contoured on a logarithmic scale, since it spans as many
+    decades as the bounds allow and smoothing it on its own scale lets one extreme cell lift its
+    neighbours past the level; the levels are still stated in mS/m.
     """
 
     from mining_pipeline.core.magnetics import bodies as iso_bodies
@@ -827,18 +860,77 @@ def _write_conductor_bodies(
         doi_basis={"conductivity": doi_basis},
         level_unit="mS/m",
         model_support={"conductivity": support},
+        contour_scale={"conductivity": CONDUCTOR_CONTOUR_SCALE},
+        held_at_bound={"conductivity": (RESISTIVITY_AT_BOUND, held)},
     )
     record = {
         "scope": IP3D_CONDUCTOR_SCOPE,
         "quantity": "conductivity",
         "field": "conductivity_ms_m",
         "unit": "mS/m",
+        "contour_scale": CONDUCTOR_CONTOUR_SCALE,
         "levels_percentile": list(settings.body_levels),
         "footprint_wkt": outline.wkt,
         "footprint_basis": basis,
         "doi_basis": doi_basis,
     }
     return outputs, record
+
+
+class HeldCells(NamedTuple):
+    """The active cells one fit held at the bounds it was given (``model_support.at_bound``)."""
+
+    #: The model field marking them, 1 where held.
+    field: str
+    #: The bounds in the quantity's unit, under the name the run records them by.
+    bounds: tuple[str, tuple[float, ...]]
+    cells: np.ndarray
+
+    def record(self, core: np.ndarray) -> dict:
+        """What the run records of them: the field, the bounds and tolerance, and how many
+        active cells and cells of the quantity's ``core`` were held."""
+
+        name, bounds = self.bounds
+        return {
+            "field": self.field,
+            name: list(bounds),
+            "tolerance": BOUND_RELATIVE_TOLERANCE,
+            "cells": int(self.cells.sum()),
+            "core_cells": int((self.cells & core).sum()),
+        }
+
+
+def _held_at_bounds(fitted, sigma: np.ndarray, eta: np.ndarray) -> tuple[HeldCells, HeldCells]:
+    """The cells the DC fit held at a resistivity bound and the IP fit at its chargeability
+    ceiling, judged on the bounds each fit recorded, as the model check judges the run's
+    record."""
+
+    bounds = member_bounds({"dc_fit": fitted.dc.metadata, "ip_fit": fitted.ip.metadata})
+    rho = bounds.resistivity_ohm_m if bounds is not None else ()
+    charge = bounds.chargeability_mv_v if bounds is not None else ()
+    return (
+        HeldCells(RESISTIVITY_AT_BOUND, ("bounds_ohm_m", rho), at_bound(1.0 / sigma, rho)),
+        HeldCells(CHARGEABILITY_AT_BOUND, ("bounds_mv_v", charge), at_bound(eta * 1000.0, charge)),
+    )
+
+
+def _chargeable_threshold(chargeability_mv_v, doi, core, settings: Settings3D) -> float:
+    """The run's chargeable threshold: the 90th percentile of the chargeability over ``core``
+    inside the IP depth of investigation (over all of ``core`` where the model has no DOI
+    index), never below ``settings.chargeable_min_mv_v``. ``core`` leaves out the cells the fit
+    held at its ceiling, whose value is the limit's."""
+
+    constrained = (
+        np.isfinite(doi) & (doi <= settings.doi_threshold)
+        if np.isfinite(doi).any()
+        else np.ones(len(chargeability_mv_v), bool)
+    )
+    good = chargeability_mv_v[constrained & core]
+    return (
+        float(max(settings.chargeable_min_mv_v, np.percentile(good, 90)))
+        if good.size
+        else settings.chargeable_min_mv_v
+    )
 
 
 def _write_geopackage(package: Path, line_facts, frame, stations, mesh, *, cells, core, epsg):
