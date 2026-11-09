@@ -121,11 +121,16 @@ def line_sets(traces, lineaments: Sequence[tuple[str, Any]] = (), *, crs=None):
             strict=True,
         )
     ]  # fmt: skip
+    # Several sets may share a source (a terrain run's drafts, one per file), and crossings are
+    # counted only between different lines, so the numbering runs on across a source's sets.
+    numbered: dict[str, int] = {}
     for source, frame in lineaments:
+        start = numbered.get(source, 0)
         rows += [
             {"source": source, "title": source, "line": f"{source}#{n}", "geometry": geometry}
-            for n, geometry in enumerate(frame.geometry, start=1)
+            for n, geometry in enumerate(frame.geometry, start=start + 1)
         ]
+        numbered[source] = start + len(frame)
     merged = _geoframe(rows, LINE_COLUMNS, crs if crs is not None else traces.crs)
     merged = merged[merged.geometry.notna() & ~merged.geometry.is_empty]
     return merged.explode(index_parts=False).reset_index(drop=True)

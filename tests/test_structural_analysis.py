@@ -117,6 +117,28 @@ def _rows(frame: pd.DataFrame, key: str) -> dict[tuple[str, str], dict]:
     return {(row["area"], row[key]): row for row in frame.to_dict("records")}
 
 
+def test_two_drafts_of_one_source_cross_as_different_lines():
+    """A terrain run may hold a draft per file under one source; a line of one draft crossing a
+    line of the other is a crossing, which equal ids would hide."""
+
+    def draft(line):
+        return gpd.GeoDataFrame(geometry=[line], crs=EPSG)  # ty: ignore[no-matching-overload]
+
+    lines = sa.line_sets(
+        _traces([]),
+        [
+            ("terrain lineament", draft(LineString([(X0 - 200, Y0), (X0 + 200, Y0)]))),
+            ("terrain lineament", draft(LineString([(X0, Y0 - 200), (X0, Y0 + 200)]))),
+        ],
+    )
+    assert list(lines.line) == ["terrain lineament#1", "terrain lineament#2"]
+    result = sa.analyse(
+        _measurements([]), lines, areas=[], frame=(X0 - 500, Y0 - 500, X0 + 500, Y0 + 500),
+        settings=sa.AnalysisSettings(bootstrap_samples=0),
+    )  # fmt: skip
+    assert len(result.intersections) == 1
+
+
 def test_crossings_are_counted_per_square_kilometre_around_each_cell():
     grid = [
         ("fault", LineString([(X0 + 100 * i, Y0 - 500), (X0 + 100 * i, Y0 + 500)]))
