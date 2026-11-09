@@ -434,7 +434,7 @@ def geochemistry_levels(
     found: dict[str, Observation] = {}
     for key, elements in suites.items():
         table: dict[str, dict[str, dict[str, int]]] = {element: {} for element in elements}
-        for (element, population), row in counts.iterrows():  # ty: ignore[not-iterable]
+        for (element, population), row in counts.iterrows():
             if element in table:
                 table[str(element)][str(population)] = {
                     "judged": int(row["size"]),
