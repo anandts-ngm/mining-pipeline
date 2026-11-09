@@ -87,9 +87,15 @@ jobs:
           uv run --no-sync ruff format --check .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --no-sync ty check
-      # The pinned compiler also serves the suite's own check of the committed JavaScript.
+      # The pinned compiler also serves the suite's own check of the committed JavaScript. Each
+      # viewer script is a .ts with its compiled .js beside it: a .js whose .ts was deleted would
+      # otherwise pass every step after.
       - name: Viewer TypeScript types and its committed JavaScript
         run: |
+          $scripts = @(Get-ChildItem -LiteralPath src/mining_pipeline/products/viewer -File |
+            Where-Object { $_.Extension -in ".ts", ".js" -and $_.Name -notlike "*.d.ts" })
+          $unpaired = @($scripts | Group-Object BaseName | Where-Object Count -ne 2 | ForEach-Object { $_.Group.Name })
+          if ($unpaired) { throw "viewer scripts without their .ts or .js: $($unpaired -join ', ')" }
           npm ci --ignore-scripts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run typecheck
