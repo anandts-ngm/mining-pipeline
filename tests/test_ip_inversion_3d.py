@@ -280,6 +280,9 @@ def test_the_core_cell_is_a_fraction_of_the_shortest_electrode_spacing():
     mixed.append({"line_id": "IRIS", "electrode_spacing_m": 50.0})
     assert ip_inversion_3d._electrode_spacing(mixed) == pytest.approx(100.0)
     assert ip_inversion_3d._cell_spacing(mixed) == pytest.approx(50.0)
+    assert ip_inversion_3d._cell_setting_lines(mixed) == ["IRIS"]
+    basis = ip_inversion_3d._core_cell_basis(mixed, ip_inversion_3d.Settings3D())
+    assert (basis["set_by_lines"], basis["median_electrode_spacing_m"]) == (["IRIS"], 100.0)
     same = [{"line_id": f"L{i}", "electrode_spacing_m": 50.0} for i in range(3)]
     assert ip_inversion_3d._cell_spacing(same) == ip_inversion_3d._electrode_spacing(same)
     assert ip_inversion_3d._cell_spacing([{"line_id": "X", "electrode_spacing_m": None}]) == 50.0

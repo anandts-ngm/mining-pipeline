@@ -221,12 +221,21 @@ def _cell_spacing(line_facts) -> float:
     return float(min(spacings)) if spacings else 50.0
 
 
+def _cell_setting_lines(line_facts) -> list[str]:
+    """The lines whose electrode spacing is the shortest, which size every core cell."""
+
+    shortest = _cell_spacing(line_facts)
+    return sorted(f["line_id"] for f in line_facts if f["electrode_spacing_m"] == shortest)
+
+
 def _core_cell_basis(line_facts, settings: Settings3D) -> dict[str, Any]:
     """What the core cell was sized from, as the run records it."""
 
     return {
         "rule": "cell_fraction x the shortest electrode spacing of the model's lines",
         "shortest_electrode_spacing_m": _cell_spacing(line_facts),
+        "set_by_lines": _cell_setting_lines(line_facts),
+        "median_electrode_spacing_m": _electrode_spacing(line_facts),
         "cell_fraction": settings.cell_fraction,
     }
 
@@ -383,8 +392,20 @@ def _build_mesh(frame, electrodes, terrain_of, settings: Settings3D, line_facts)
     from discretize import TreeMesh
     from discretize.utils import active_from_xyz
 
-    cell = max(_cell_spacing(line_facts) * settings.cell_fraction, 1.0)
+    shortest = _cell_spacing(line_facts)
+    cell = max(shortest * settings.cell_fraction, 1.0)
     spacing = _electrode_spacing(line_facts)
+    if shortest < spacing:
+        # One short-spaced line sizes every cell of the joint model, and halving the cell
+        # multiplies the cells about eightfold, so a mis-recorded spacing must be visible here.
+        log.warning(
+            "3-D core cell %g m follows the shortest electrode spacing, %g m on %s; the median "
+            "spacing is %g m",
+            cell,
+            shortest,
+            ", ".join(_cell_setting_lines(line_facts)),
+            spacing,
+        )
     positions = {end: frame[[f"e_{end}", f"n_{end}"]].to_numpy(float) for end in "abmn"}
     b = np.where(frame["remote_b"].to_numpy(bool)[:, None], positions["a"], positions["b"])
     n = np.where(frame["remote_n"].to_numpy(bool)[:, None], positions["m"], positions["n"])
