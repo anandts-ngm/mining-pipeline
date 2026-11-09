@@ -14,9 +14,9 @@
 
 workflow:
   rules:
+    # The default branch only, whether pushed, scheduled or started by hand, so no other
+    # branch's code runs on the workstation.
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_PIPELINE_SOURCE == "web"
-    - if: $CI_PIPELINE_SOURCE == "schedule"
 
 stages:
   - validate
@@ -39,8 +39,9 @@ variables:
     - |
       $uvHome = Join-Path $env:CI_BUILDS_DIR ".tools\uv-$env:UV_VERSION"
       if (-not (Test-Path (Join-Path $uvHome "uv.exe"))) {
-        $env:UV_INSTALL_DIR = $uvHome
-        $env:UV_NO_MODIFY_PATH = "1"
+        # An unmanaged install writes no install receipt and leaves PATH alone: the
+        # runner runs as the owner's account, whose own uv keeps its receipt.
+        $env:UV_UNMANAGED_INSTALL = $uvHome
         Invoke-RestMethod "https://astral.sh/uv/$env:UV_VERSION/install.ps1" | Invoke-Expression
       }
       $env:Path = "$uvHome;$env:Path"

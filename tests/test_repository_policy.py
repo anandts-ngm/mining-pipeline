@@ -181,14 +181,15 @@ def test_gitlab_jobs_run_on_the_workstation_on_the_one_declared_python() -> None
     supported = re.fullmatch(r">=3\.(\d+),<3\.\d+", project["project"]["requires-python"])
     assert supported is not None
     assert pipeline["variables"]["UV_PYTHON"] == f"3.{supported.group(1)}"
-    # Pipelines run for the default branch, by hand and on schedule, never for merge requests
-    # from forks, which would run their code on the workstation.
+    # Pipelines run for the default branch only, pushed, scheduled or started by hand, never
+    # for another branch or a merge request from a fork, which would run its code on the
+    # workstation.
     sources = [rule["if"] for rule in pipeline["workflow"]["rules"]]
-    assert sources == [
-        "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH",
-        '$CI_PIPELINE_SOURCE == "web"',
-        '$CI_PIPELINE_SOURCE == "schedule"',
-    ]
+    assert sources == ["$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"]
+    # The pinned uv is installed unmanaged, so it leaves the runner account's own uv receipt
+    # and PATH alone.
+    install = "\n".join(pipeline[".workstation"]["before_script"])
+    assert "UV_UNMANAGED_INSTALL" in install and "UV_INSTALL_DIR" not in install
 
 
 def test_gitlab_pipeline_preserves_capabilities_and_exact_wheel_validation() -> None:
