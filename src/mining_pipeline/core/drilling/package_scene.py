@@ -726,16 +726,14 @@ def _read_structure(S: PackageScene, *, magnetics_run, terrain_run, geology_run,
             S.inputs.append(("structure: terrain lineament draft", path, True))
     if magnetics_run is not None:
         folder = Path(magnetics_run)
-        grids = sorted(folder.glob("*Magnetic_Merged_tilt_derivative_v01.tif")) or sorted(
-            folder.glob("*Ground_Magnetic_tilt_derivative_v01.tif")
-        )
-        if grids:
+        grid = sm.magnetic_tilt_grid(folder)
+        if grid is not None:
             found.tilt, zero = sm.tilt_zero_lines(
-                grids[0], frame, minimum_length_m=settings.structure_minimum_length_m
+                grid, frame, minimum_length_m=settings.structure_minimum_length_m
             )
             if zero:
                 lines.append(pd.DataFrame({"source": "magnetic edge", "geometry": zero}))
-            S.inputs.append(("structure: magnetic tilt derivative", grids[0], True))
+            S.inputs.append(("structure: magnetic tilt derivative", grid, True))
         for path in sorted(folder.glob("*Magnetic_Euler_Solutions_v01.gpkg")):
             euler = gpd.read_file(path).to_crs(S.epsg)
             euler = euler[euler.within(window) & euler.structural_index.isin([0.0, 1.0])]

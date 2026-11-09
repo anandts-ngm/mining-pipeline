@@ -33,6 +33,7 @@ __all__ = [
     "StructureMap",
     "corroborate",
     "logged_structure",
+    "magnetic_tilt_grid",
     "pieces",
     "tilt_zero_lines",
     "trench_attitudes",
@@ -128,6 +129,17 @@ def corroborate(
                 others.add(str(sources[other]))
         found.append(", ".join(sorted(others)))
     return table.assign(corroborated_by=found)
+
+
+def magnetic_tilt_grid(folder: Path) -> Path | None:
+    """The tilt-derivative grid a ``magnetics.process`` run wrote in its scientific ``folder``:
+    the merged field's where it made one, else the walking blocks'."""
+
+    folder = Path(folder)
+    grids = sorted(folder.glob("*Magnetic_Merged_tilt_derivative_v01.tif")) or sorted(
+        folder.glob("*Ground_Magnetic_tilt_derivative_v01.tif")
+    )
+    return grids[0] if grids else None
 
 
 def tilt_zero_lines(path: Path, frame, *, minimum_length_m: float):
