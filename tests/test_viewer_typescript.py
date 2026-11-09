@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from mining_pipeline.core.datasets.code_identity import asset_path, static_dependency_records
 from mining_pipeline.engine.workflows import drill_logs
@@ -32,6 +35,21 @@ def test_the_code_identity_of_a_scene_run_binds_every_inlined_script() -> None:
         )
     }
     assert {f"mining_pipeline/products/viewer/{name}" for name in VIEWER_SCRIPTS} <= bound
+
+
+@pytest.mark.parametrize("marker", ["</script>", "</SCRIPT ", "<!--"])
+def test_a_viewer_script_that_would_cut_its_page_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str
+) -> None:
+    for name in VIEWER_SCRIPTS:
+        shutil.copyfile(VIEWER / name, tmp_path / name)
+    assert "<script" in scene_browser.render_scene_html({})
+    with (tmp_path / "scene_tools.js").open("a", encoding="utf-8") as script:
+        script.write(f"const note = '{marker}';\n")
+    monkeypatch.setattr(scene_browser, "VIEWER", tmp_path)
+
+    with pytest.raises(ValueError, match="viewer/scene_tools.js holds .* which would cut the page"):
+        scene_browser.render_scene_html({})
 
 
 def _header(script: Path) -> str:

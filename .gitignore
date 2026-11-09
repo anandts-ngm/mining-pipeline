@@ -151,6 +151,8 @@ credentials/
 *.kdbx
 .netrc
 .npmrc
+# The repository's own npm configuration, which only turns install scripts off.
+!/.npmrc
 .pypirc
 id_rsa
 id_dsa

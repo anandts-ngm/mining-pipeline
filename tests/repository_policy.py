@@ -250,6 +250,10 @@ def artifact_violations(
     for path in paths:
         if is_exact_approved_fixture(repository_root, path):
             continue
+        # The root .npmrc is the repository's own npm configuration, whose one setting
+        # node_toolchain_violations checks; any other .npmrc may hold a registry token.
+        if path == PurePosixPath(NPM_CONFIGURATION):
+            continue
         if path in APPROVED_SYNTHETIC_FIXTURES:
             violations.append(str(path))
             continue
@@ -410,8 +414,9 @@ _INSTALL_SCRIPTS = frozenset(
 
 
 def node_toolchain_violations(repository_root: Path) -> tuple[str, ...]:
-    """package.json pins the TypeScript compiler exactly and nothing else, and its tracked
-    lockfile resolves only that compiler, from the public registry with integrity hashes."""
+    """package.json pins the TypeScript compiler exactly and nothing else; its tracked lockfile
+    resolves only that compiler, each package to its own tarball on the public registry with an
+    integrity hash and no install script; and the tracked .npmrc turns install scripts off."""
 
     manifest_path = repository_root / "package.json"
     lock_path = repository_root / "package-lock.json"
@@ -460,10 +465,54 @@ def node_toolchain_violations(repository_root: Path) -> tuple[str, ...]:
             continue
         if entry.get("version") != version or entry.get("dev") is not True:
             violations.append(f"package-lock.json resolves {key} at {entry.get('version')}")
-        if not str(entry.get("resolved", "")).startswith("https://registry.npmjs.org/"):
-            violations.append(f"package-lock.json resolves {key} outside the npm registry")
+        name = key.removeprefix("node_modules/")
+        # An entry naming another package installs that package under this one's name, as an
+        # npm alias does.
+        if entry.get("name", name) != name:
+            violations.append(f"package-lock.json installs {entry.get('name')} as {key}")
+        tarball = _registry_tarball(name, str(entry.get("version")))
+        if entry.get("resolved") != tarball:
+            violations.append(
+                f"package-lock.json resolves {key} to {entry.get('resolved')!r}, not {tarball}"
+            )
         if not str(entry.get("integrity", "")).startswith("sha512-"):
             violations.append(f"package-lock.json records no sha512 integrity for {key}")
+    for key, entry in packages.items():
+        if "hasInstallScript" in entry:
+            violations.append(
+                f"package-lock.json records an install script for {key or 'the root'}"
+            )
+    violations.extend(_npm_configuration_violations(repository_root))
+    return tuple(violations)
+
+
+def _registry_tarball(name: str, version: str) -> str:
+    """The URL the public npm registry serves ``name`` at ``version`` from."""
+
+    return f"https://registry.npmjs.org/{name}/-/{name.rpartition('/')[2]}-{version}.tgz"
+
+
+#: The repository's npm configuration: npm never runs a package's install scripts here, even
+#: when a command is given without --ignore-scripts. It holds nothing else, never a registry or
+#: a token.
+NPM_CONFIGURATION = ".npmrc"
+NPM_SETTINGS = ("ignore-scripts=true",)
+
+
+def _npm_configuration_violations(repository_root: Path) -> tuple[str, ...]:
+    path = repository_root / NPM_CONFIGURATION
+    if not path.is_file():
+        return (f"{NPM_CONFIGURATION} is missing",)
+    violations = []
+    if PurePosixPath(NPM_CONFIGURATION) not in tracked_files(repository_root):
+        violations.append(f"{NPM_CONFIGURATION} is not tracked")
+    settings = tuple(
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith(("#", ";"))
+    )
+    if settings != NPM_SETTINGS:
+        violations.append(f"{NPM_CONFIGURATION} must set {', '.join(NPM_SETTINGS)} alone")
     return tuple(violations)
 
 

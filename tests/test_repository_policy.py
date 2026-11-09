@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import json
 import re
+import shutil
 import subprocess
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -50,7 +51,7 @@ LOCAL_ONLY_PATHS = (
     "report.pdf",
 )
 #: The npm project that compiles the 3-D viewer's TypeScript: tracked and permitted.
-VIEWER_TOOLCHAIN_FILES = ("package.json", "package-lock.json", "tsconfig.json")
+VIEWER_TOOLCHAIN_FILES = ("package.json", "package-lock.json", "tsconfig.json", ".npmrc")
 #: Licence configurations, private only in the root's ``config/``; its ``methodology/`` is shared.
 LOCAL_CONFIGURATION_PATHS = (
     "config/areas/nergui_undur.json",
@@ -72,6 +73,7 @@ def test_gitignore_keeps_private_files_local_and_project_files_trackable(tmp_pat
         *(prefix + path for prefix in ("", "nested/") for path in LOCAL_ONLY_PATHS),
         *LOCAL_CONFIGURATION_PATHS,
         "node_modules/typescript/package.json",
+        "nested/.npmrc",
     }
     allowed = {
         ".env.example",
@@ -207,6 +209,7 @@ def test_gitlab_pipeline_preserves_capabilities_and_exact_wheel_validation() -> 
         "uv sync --locked --all-extras",
         "pip-audit --no-deps --disable-pip",
         'MINING_PIPELINE_REQUIRE_BROWSER: "1"',
+        'MINING_PIPELINE_REQUIRE_BASH: "1"',
         "python -m pytest -q -n 8",
         "--cov=mining_pipeline --cov-branch",
         "uv run --no-sync ruff check .",
@@ -293,6 +296,47 @@ def test_gitlab_quick_checks_compare_the_viewer_javascript_with_its_typescript()
     assert _in_order(test, ("npm ci --ignore-scripts", "python -m pytest -q -n 8"))
 
 
+@pytest.mark.parametrize(
+    ("files", "unpaired"),
+    [
+        (("scene_page.ts", "scene_page.js", "globals.d.ts"), None),
+        (("scene_page.ts", "scene_page.js", "scene_old.js"), "scene_old.js"),
+        (("scene_page.ts", "scene_page.js", "scene_new.ts"), "scene_new.ts"),
+    ],
+)
+def test_gitlab_quick_checks_refuse_a_viewer_script_without_its_pair(
+    tmp_path: Path, files: tuple[str, ...], unpaired: str | None
+) -> None:
+    # The quick checks run no tests, so the pair check is a step of its own; it is run here as the
+    # runner runs it, in PowerShell, against a viewer folder of the files given.
+    pwsh = shutil.which("pwsh")
+    if pwsh is None:
+        pytest.skip("PowerShell 7 (pwsh), which runs the GitLab steps, is not on PATH")
+    script = _gitlab_pipeline()["check"]["script"]
+    step = next(line for line in script if "viewer scripts without their .ts or .js" in line)
+    assert script.index(step) < script.index("npm ci --ignore-scripts")
+    viewer = tmp_path / "src" / "mining_pipeline" / "products" / "viewer"
+    viewer.mkdir(parents=True)
+    for name in files:
+        (viewer / name).write_text("// script\n", encoding="utf-8")
+
+    result = subprocess.run(
+        [pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", step],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    if unpaired is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode != 0
+        assert f"viewer scripts without their .ts or .js: {unpaired}" in result.stdout + (
+            result.stderr
+        )
+
+
 def test_github_ci_compares_the_viewer_javascript_with_its_typescript_before_the_suite(
     github_workflow: str,
 ) -> None:
@@ -311,11 +355,24 @@ def test_node_toolchain_is_the_pinned_typescript_compiler_alone() -> None:
     )
 
 
-def _node_toolchain(tmp_path: Path, manifest: dict, lock: dict, *, track: bool = True) -> Path:
+NPM_CONFIGURATION_TEXT = (REPOSITORY_ROOT / ".npmrc").read_text(encoding="utf-8")
+
+
+def _node_toolchain(
+    tmp_path: Path,
+    manifest: dict,
+    lock: dict,
+    *,
+    track: bool = True,
+    npmrc: str | None = NPM_CONFIGURATION_TEXT,
+) -> Path:
     tmp_path.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     (tmp_path / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
     (tmp_path / "package-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    if npmrc is not None:
+        (tmp_path / ".npmrc").write_text(npmrc, encoding="utf-8")
+        subprocess.run(["git", "add", ".npmrc"], cwd=tmp_path, check=True)
     if track:
         subprocess.run(["git", "add", "package-lock.json"], cwd=tmp_path, check=True)
     return tmp_path
@@ -366,6 +423,96 @@ def test_node_toolchain_policy_refuses_any_other_dependency_or_source(
     assert node_toolchain_violations(_node_toolchain(tmp_path / "valid", manifest, lock)) == ()
     _toolchain_change(change, manifest, lock)
     assert node_toolchain_violations(_node_toolchain(tmp_path / "changed", manifest, lock))
+
+
+def _swap_compiler_tarball(lock: dict) -> None:
+    # Another package's tarball, from the registry the policy trusts.
+    lock["packages"]["node_modules/typescript"]["resolved"] = (
+        "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"
+    )
+
+
+def _swap_platform_tarball(lock: dict) -> None:
+    packages = lock["packages"]
+    packages["node_modules/@typescript/typescript-win32-x64"]["resolved"] = packages[
+        "node_modules/@typescript/typescript-linux-x64"
+    ]["resolved"]
+
+
+@pytest.mark.parametrize(
+    ("change", "violation"),
+    [
+        (
+            _swap_compiler_tarball,
+            "resolves node_modules/typescript to "
+            "'https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz', not "
+            "https://registry.npmjs.org/typescript/-/typescript-7.0.2.tgz",
+        ),
+        (
+            _swap_platform_tarball,
+            "resolves node_modules/@typescript/typescript-win32-x64 to "
+            "'https://registry.npmjs.org/@typescript/typescript-linux-x64/-/"
+            "typescript-linux-x64-7.0.2.tgz'",
+        ),
+        (
+            lambda lock: lock["packages"]["node_modules/typescript"].update(name="left-pad"),
+            "installs left-pad as node_modules/typescript",
+        ),
+        (
+            lambda lock: lock["packages"]["node_modules/typescript"].update(hasInstallScript=True),
+            "records an install script for node_modules/typescript",
+        ),
+        (
+            lambda lock: lock["packages"][""].update(hasInstallScript=True),
+            "records an install script for the root",
+        ),
+    ],
+    ids=[
+        "compiler tarball swapped",
+        "platform tarball swapped",
+        "aliased package",
+        "package install script",
+        "root install script",
+    ],
+)
+def test_node_toolchain_policy_holds_each_lock_entry_to_its_own_tarball_without_scripts(
+    tmp_path: Path, change, violation: str
+) -> None:
+    manifest = json.loads((REPOSITORY_ROOT / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((REPOSITORY_ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    assert lock["packages"]["node_modules/typescript"]["version"] == "7.0.2"
+    change(lock)
+
+    violations = node_toolchain_violations(_node_toolchain(tmp_path, manifest, lock))
+
+    assert [found for found in violations if violation in found], violations
+
+
+@pytest.mark.parametrize(
+    ("npmrc", "violation"),
+    [
+        (None, ".npmrc is missing"),
+        ("ignore-scripts=false\n", ".npmrc must set ignore-scripts=true alone"),
+        (
+            NPM_CONFIGURATION_TEXT + "registry=https://example.org/\n",
+            ".npmrc must set ignore-scripts=true alone",
+        ),
+    ],
+    ids=["missing", "scripts allowed", "registry named"],
+)
+def test_node_toolchain_policy_requires_npm_to_run_no_install_scripts(
+    tmp_path: Path, npmrc: str | None, violation: str
+) -> None:
+    manifest = json.loads((REPOSITORY_ROOT / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((REPOSITORY_ROOT / "package-lock.json").read_text(encoding="utf-8"))
+
+    violations = node_toolchain_violations(_node_toolchain(tmp_path, manifest, lock, npmrc=npmrc))
+
+    assert violations == (violation,)
+    # Only the root's own configuration is trackable; elsewhere an .npmrc may hold a token.
+    assert artifact_violations(REPOSITORY_ROOT, (PurePosixPath("tools/.npmrc"),)) == (
+        "tools/.npmrc",
+    )
 
 
 def test_node_toolchain_policy_requires_a_tracked_lockfile(tmp_path: Path) -> None:
@@ -431,6 +578,7 @@ def test_windows_ci_preserves_capabilities_and_exact_wheel_validation(
         "uv sync --locked --all-extras",
         "pip-audit --no-deps --disable-pip",
         'MINING_PIPELINE_REQUIRE_BROWSER: "1"',
+        'MINING_PIPELINE_REQUIRE_BASH: "1"',
         "python -m pytest -q -n ${{ vars.CI_PYTEST_WORKERS || (vars.CI_RUNS_ON && 2) || 8 }}",
         # Hosted runners get the time two cores need; a stalled workstation run stops sooner.
         "timeout-minutes: ${{ vars.CI_RUNS_ON && 90 || 60 }}",

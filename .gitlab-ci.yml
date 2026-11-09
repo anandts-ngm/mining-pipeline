@@ -72,8 +72,14 @@ check:
     - uv run --no-sync ruff check .
     - uv run --no-sync ruff format --check .
     - uv run --no-sync ty check
-    # The 3-D viewer's TypeScript: the pinned compiler, its types, and the committed JavaScript,
-    # which must be exactly what tsc makes of the TypeScript.
+    # The 3-D viewer's TypeScript: each script a .ts with its compiled .js beside it, then the
+    # pinned compiler, its types, and the committed JavaScript, which must be exactly what tsc
+    # makes of the TypeScript. A .js whose .ts was deleted would otherwise pass every step after.
+    - |
+      $scripts = @(Get-ChildItem -LiteralPath src/mining_pipeline/products/viewer -File |
+        Where-Object { $_.Extension -in ".ts", ".js" -and $_.Name -notlike "*.d.ts" })
+      $unpaired = @($scripts | Group-Object BaseName | Where-Object Count -ne 2 | ForEach-Object { $_.Group.Name })
+      if ($unpaired) { throw "viewer scripts without their .ts or .js: $($unpaired -join ', ')" }
     - npm ci --ignore-scripts
     - npm run typecheck
     - npm run build
@@ -94,6 +100,8 @@ test:
   timeout: 60m
   variables:
     MINING_PIPELINE_REQUIRE_BROWSER: "1"
+    # The git publish tests need Git for Windows' bash, which the workstation has.
+    MINING_PIPELINE_REQUIRE_BASH: "1"
   script:
     - uv lock --check
     # The scheduled pipeline exercises the newest dependencies the declarations allow.

@@ -15,7 +15,10 @@ then ``build_ip_line_support`` into a temporary folder), so a line declared here
 A line is ready to declare only when one receiver file is chosen (an IRIS line is never merged
 from several files), it has one station table, it georeferences with every grounded electrode
 on a station, it has an area, and neither its line id nor its receiver file (by path or by
-bytes) is declared already.
+bytes) is declared already. A declared line holding a further receiver file that is not
+declared is flagged, since that file cannot be declared under the line's id. A line is credited
+to an archive only when the archive was extracted and holds the line's receiver files, with their
+sizes, beside it.
 """
 
 from __future__ import annotations
@@ -527,7 +530,14 @@ def inspect_line(
     from mining_pipeline.core.ip.readers import GDP32, IRIS
 
     report = LineReport(line.line_id, line.folder, area=_area(line.line_id, areas or {}))
-    report.archive = next((p.archive.name for p in archives if p.holds(line.folder)), None)
+    report.archive = next(
+        (
+            plan.archive.name
+            for plan in archives
+            if line.receivers and all(plan.holds(path) for path in line.receivers)
+        ),
+        None,
+    )
     definition = spec.chargeability_definition()
     reads = [read_receiver(path, definition) for path in line.receivers]
     report.receivers = [read.facts for read in reads]
@@ -538,14 +548,25 @@ def inspect_line(
             declared[path] = holder
     several = len(line.receivers) > 1
     if declared:
-        report.status = DECLARED
         report.declared_as = sorted({holder.line_id for holder in declared.values()})
         report.receiver_files = [str(path) for path in declared]
         report.stations = str(next(iter(declared.values())).stations)
-        if several:
-            named = ", ".join(
-                f"{path.name} as {holder.line_id}" for path, holder in declared.items()
+        named = ", ".join(f"{path.name} as {holder.line_id}" for path, holder in declared.items())
+        new = [read for read in reads if read.path not in declared]
+        if new:
+            # A line already declared is never declared again, so neither --receiver nor --write
+            # can take a new receiver file beside its declared one; it is flagged, or it would
+            # pass unseen.
+            report.flags.append(
+                f"{'; '.join(_describe(read) for read in new)} "
+                f"{'is' if len(new) == 1 else 'are'} not declared, beside the specification's "
+                f"{named}; that line id is taken, so --receiver and --write cannot declare "
+                f"{'it' if len(new) == 1 else 'them'}: give the acquisition a line id of its own "
+                "(its own folder and station table) and run intake again"
             )
+            return report
+        report.status = DECLARED
+        if several:
             report.flags.append(
                 f"{len(reads)} receiver files: {'; '.join(_describe(r) for r in reads)}; the "
                 f"specification declares {named}"

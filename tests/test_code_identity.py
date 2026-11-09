@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -274,6 +275,80 @@ def test_an_asset_declaration_that_cannot_be_bound_is_refused(
     root = _write_asset_package(tmp_path / "package", "viewer.py", declaration)
 
     with pytest.raises(CodeIdentityError, match=message):
+        static_dependency_records(
+            ("example_pkg.runner",), package_name="example_pkg", package_root=root
+        )
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "PROVENANCE_ASSETS += ('assets/page.js',)\n",
+        "PROVENANCE_ASSETS = ('assets/page.js',)\nPROVENANCE_ASSETS += ('assets/other.js',)\n",
+        "if True:\n    PROVENANCE_ASSETS = ('assets/page.js',)\n",
+        "try:\n    PROVENANCE_ASSETS = ('assets/page.js',)\nexcept ImportError:\n    pass\n",
+        "PROVENANCE_ASSETS, OTHER = ('assets/page.js',), ()\n",
+        "[PROVENANCE_ASSETS] = [('assets/page.js',)]\n",
+        "OTHER = PROVENANCE_ASSETS = ('assets/page.js',)\n",
+        "PROVENANCE_ASSETS: tuple[str, ...]\n",
+        "for PROVENANCE_ASSETS in [('assets/page.js',)]:\n    pass\n",
+        "(PROVENANCE_ASSETS := ('assets/page.js',))\n",
+        "from example_pkg.base import PROVENANCE_ASSETS\n",
+        "def load():\n    global PROVENANCE_ASSETS\n    PROVENANCE_ASSETS = ('assets/page.js',)\n",
+    ],
+)
+def test_a_declaration_other_than_one_plain_top_level_assignment_is_refused(
+    tmp_path: Path, declaration: str
+) -> None:
+    root = _write_asset_package(tmp_path, "viewer.py", declaration)
+
+    with pytest.raises(CodeIdentityError, match="PROVENANCE_ASSETS is bound on line"):
+        static_dependency_records(
+            ("example_pkg.runner",), package_name="example_pkg", package_root=root
+        )
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "PROVENANCE_ASSETS = ('./assets/../assets/page.js',)\n",
+        "PROVENANCE_ASSETS: tuple[str, ...] = ('assets/page.js',)\n",
+    ],
+)
+def test_a_declared_asset_is_bound_under_its_normalised_path(
+    tmp_path: Path, declaration: str
+) -> None:
+    root = _write_asset_package(tmp_path, "viewer.py", declaration)
+
+    records = static_dependency_records(
+        ("example_pkg.runner",), package_name="example_pkg", package_root=root
+    )
+
+    assert [record.module for record in records if ":" in record.module] == [
+        "example_pkg.viewer:assets/page.js"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("assets", "message"),
+    [
+        (("assets\\page.js",), "forward slashes"),
+        (("assets/page.js", "./assets/page.js"), "names the same file as 'assets/page.js'"),
+        (("assets/page.js", "assets/page.js"), "names the same file"),
+        (("Assets/page.js",), "spells 'assets' as 'Assets'"),
+        (("assets/Page.js",), "spells 'page.js' as 'Page.js'"),
+        (("../assets/../../outside.js",), "escapes package root"),
+    ],
+)
+def test_a_declared_asset_path_is_one_file_spelled_as_on_disk(
+    tmp_path: Path, assets: tuple[str, ...], message: str
+) -> None:
+    (tmp_path / "outside.js").write_bytes(b"outside();\n")
+    root = _write_asset_package(
+        tmp_path / "package", "viewer.py", f"PROVENANCE_ASSETS = {assets!r}\n"
+    )
+
+    with pytest.raises(CodeIdentityError, match=re.escape(message)):
         static_dependency_records(
             ("example_pkg.runner",), package_name="example_pkg", package_root=root
         )
