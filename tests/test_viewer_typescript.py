@@ -6,10 +6,32 @@ import os
 import subprocess
 from pathlib import Path
 
+from mining_pipeline.core.datasets.code_identity import asset_path, static_dependency_records
+from mining_pipeline.engine.workflows import drill_logs
+from mining_pipeline.products import scene_browser
 from mining_pipeline.products.scene_browser import VIEWER, VIEWER_SCRIPTS
 from tests.helpers.browser import REPOSITORY_ROOT, require_node, require_typescript
 
 SRC = REPOSITORY_ROOT / "src" / "mining_pipeline"
+
+
+def test_the_code_identity_of_a_scene_run_binds_every_inlined_script() -> None:
+    # PROVENANCE_ASSETS is a literal the identity scan reads from source, so it repeats the files
+    # VIEWER_SCRIPTS orders; the two must not drift apart.
+    assert sorted(scene_browser.PROVENANCE_ASSETS) == sorted(
+        f"viewer/{name}" for name in VIEWER_SCRIPTS
+    )
+    owner = Path(drill_logs.__file__)
+    assert {asset_path(owner, asset) for asset in drill_logs.PROVENANCE_ASSETS} <= {
+        asset_path(Path(scene_browser.__file__), asset) for asset in scene_browser.PROVENANCE_ASSETS
+    }
+    bound = {
+        record.path
+        for record in static_dependency_records(
+            ("mining_pipeline.engine.workflows.adapters.interpretation_scene",)
+        )
+    }
+    assert {f"mining_pipeline/products/viewer/{name}" for name in VIEWER_SCRIPTS} <= bound
 
 
 def _header(script: Path) -> str:

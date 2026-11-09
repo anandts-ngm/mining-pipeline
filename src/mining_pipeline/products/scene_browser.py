@@ -24,6 +24,20 @@ VIEWER_SCRIPTS = (
     "scene_page.js",
 )
 
+#: The scripts every page inlines, bound into the code identity of each run that renders one
+#: (core/datasets/code_identity). That scan reads this literal without importing the module, so it
+#: repeats the files of VIEWER_SCRIPTS, which alone gives their order; a test holds the two equal.
+PROVENANCE_ASSETS = (
+    "viewer/scene_i18n.js",
+    "viewer/scene_tools.js",
+    "viewer/scene_inspection.js",
+    "viewer/scene_camera.js",
+    "viewer/scene_transparency.js",
+    "viewer/scene_drill_logs.js",
+    "viewer/scene_asset_loader.js",
+    "viewer/scene_page.js",
+)
+
 
 def _json_safe(value):
     if isinstance(value, dict):
