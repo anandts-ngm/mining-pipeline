@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# git publish: publish local main to GitLab (gitlab); with --github, push it to GitHub (origin) too.
+#
+# GitLab is where the work is shared; GitHub is updated only when the owner asks, about monthly.
+# GitHub receives the real history with an ordinary push. GitLab never receives local history:
+# it gets one new commit per publish, on top of its own last commit, whose tree is main's tree
+# without the GitHub-only paths (publish.gitlabDrop, default .github). Nothing is force-pushed.
+#
+# Per-repository settings live in the repository's own git config, never in a commit:
+#   publish.gitlabDrop        path left out of the GitLab snapshot (default .github); repeatable
+#   publish.localOnly         extended regex of paths that must never be published; repeatable.
+#                             AGENTS.md and architecture.md, in any folder and case, always are.
+#   publish.localOnlyExcept   extended regex of paths exempt from publish.localOnly
+# refs/publish/gitlab records the local commit last published to GitLab.
+#
+# Usage: git publish [--dry-run] [--github | --github-only] [-m <GitLab commit message>]
+#   (default)      GitLab only
+#   --github       GitHub first, then GitLab
+#   --github-only  GitHub only
+set -euo pipefail
+
+dry_run=0 github=0 gitlab=1 message=
+while (($#)); do
+    case $1 in
+        --dry-run) dry_run=1 ;;
+        --github) github=1 ;;
+        --github-only) github=1 gitlab=0 ;;
+        --gitlab-only) github=0 gitlab=1 ;;
+        -m) message=${2:?-m needs a message}; shift ;;
+        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "git publish: unknown option $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+fail() { echo "git publish: $*" >&2; exit 1; }
+run() { if ((dry_run)); then echo "(dry run) $*"; else "$@"; fi; }
+
+cd "$(git rev-parse --show-toplevel)"
+repo=$(basename "$PWD")
+git rev-parse --verify --quiet main^{commit} >/dev/null || fail "$repo has no main branch"
+main=$(git rev-parse main)
+
+# Paths that must never leave this machine. Reads NUL-separated paths on stdin (git's -z output,
+# so a name git would otherwise quote, such as a Mongolian one, is matched as it is) and prints
+# those that must stay local, one per line. A pattern grep cannot read stops the command instead
+# of matching nothing. Call it only as `var=$(... | local_only)`, so that stop reaches the caller.
+local_only() {
+    local patterns except pattern status found
+    patterns=('(^|/)(agents|architecture)\.md$')
+    mapfile -t -O 1 patterns < <(git config --get-all publish.localOnly || true)
+    except=$(git config --get publish.localOnlyExcept || true)
+    for pattern in "${patterns[@]}" ${except:+"$except"}; do
+        status=0
+        grep -E -e "$pattern" </dev/null >/dev/null 2>&1 || status=$?
+        ((status != 2)) || fail "the publish settings hold a pattern grep cannot read: $pattern"
+    done
+    found=$(grep -z -i -E -e "$(IFS='|'; echo "${patterns[*]}")" | tr '\0' '\n') || true
+    if [[ -n $except && -n $found ]]; then
+        found=$(printf '%s\n' "$found" | grep -v -E -e "$except") || true
+    fi
+    printf '%s' "$found"
+}
+
+tree_paths() { git ls-tree -r -z --name-only "$1"; }
+
+# The paths left out of the GitLab snapshot, one per line.
+gitlab_drops() {
+    local drops
+    mapfile -t drops < <(git config --get-all publish.gitlabDrop || true)
+    ((${#drops[@]})) || drops=(.github)
+    printf '%s\n' "${drops[@]}"
+}
+
+snapshot_tree() {
+    local source=$1 drop index tree
+    index=$(mktemp)
+    rm -f "$index"
+    GIT_INDEX_FILE=$index git read-tree "$source"
+    while IFS= read -r drop; do
+        if GIT_INDEX_FILE=$index git ls-files --error-unmatch -- "$drop" >/dev/null 2>&1; then
+            GIT_INDEX_FILE=$index git rm -r -q -f --cached -- "$drop"
+        fi
+    done < <(gitlab_drops)
+    tree=$(GIT_INDEX_FILE=$index git write-tree)
+    rm -f "$index"
+    [[ $tree =~ ^[0-9a-f]{40}$ ]] || fail "could not build the GitLab snapshot of $source"
+    echo "$tree"
+}
+
+leaked=$(tree_paths "$main" | local_only)
+[[ -z $leaked ]] || fail "main holds local-only files; untrack them before publishing:
+$leaked"
+
+if ((github)); then
+    git remote get-url origin >/dev/null 2>&1 || fail "$repo has no origin remote"
+    git fetch -q origin main
+    if ! git merge-base --is-ancestor origin/main "$main"; then
+        fail "GitHub's main has commits that local main lacks; integrate them first"
+    fi
+    # GitHub receives every commit, not only main's last, so a local-only file committed and
+    # deleted again before this publish would stay in GitHub's history.
+    leaked=$(git log -m --format= --name-only -z --diff-filter=ACMRT origin/main.."$main" | local_only)
+    [[ -z $leaked ]] || fail "a commit not yet on GitHub holds local-only files; rewrite it before publishing:
+$leaked"
+    ahead=$(git rev-list --count origin/main.."$main")
+    if ((ahead)); then
+        echo "GitHub: pushing $ahead commit(s) of main"
+        run git push origin "$main:refs/heads/main"
+    else
+        echo "GitHub: already up to date"
+    fi
+fi
+
+if ((gitlab)); then
+    git remote get-url gitlab >/dev/null 2>&1 || fail "$repo has no gitlab remote"
+    tree=$(snapshot_tree "$main")
+    files=$(git ls-tree -r --name-only "$tree" | wc -l)
+    ((files > 0)) || fail "the GitLab snapshot is empty"
+    leaked=$(tree_paths "$tree" | local_only)
+    [[ -z $leaked ]] || fail "the GitLab snapshot holds local-only files"
+    while IFS= read -r drop; do
+        [[ -z $(git ls-tree -r --name-only "$tree" -- "$drop") ]] ||
+            fail "the GitLab snapshot still holds $drop"
+    done < <(gitlab_drops)
+
+    last=$(git rev-parse --verify --quiet refs/publish/gitlab || true)
+    # Exit status 2 is a project without a main branch. Any other failure means GitLab could not
+    # be read, which must not pass for an empty project and skip the check below.
+    status=0
+    git ls-remote --exit-code gitlab refs/heads/main >/dev/null || status=$?
+    ((status == 0 || status == 2)) || fail "could not read GitLab's main (git ls-remote exited $status)"
+    if ((status == 0)); then
+        git fetch -q gitlab main
+        parent=(-p gitlab/main)
+        # GitLab must hold exactly what this command last published, so a change made on
+        # GitLab itself is never overwritten by the next snapshot.
+        [[ -n $last ]] || fail "refs/publish/gitlab is not set, so GitLab's state cannot be matched to a local commit"
+        published=$(snapshot_tree "$last")
+        [[ $(git rev-parse gitlab/main^{tree}) == "$published" ]] ||
+            fail "GitLab's main differs from the last snapshot published from here; it was changed on GitLab"
+        if [[ $(git rev-parse gitlab/main^{tree}) == "$tree" ]]; then
+            echo "GitLab: already up to date"
+            ((dry_run)) || git update-ref refs/publish/gitlab "$main"
+            exit 0
+        fi
+    else
+        parent=()
+        [[ -n $message ]] || message="Initial commit"
+    fi
+
+    if [[ -z $message ]]; then
+        mapfile -t subjects < <(git log --format=%s "${last:+$last..}$main")
+        if ((${#subjects[@]} == 1)); then
+            message=$(git log -1 --format=%B "$main" | grep -v -i -E '^(co-authored-by|signed-off-by):')
+        else
+            message="Update: ${#subjects[@]} changes"$'\n\n'$(printf -- '- %s\n' "${subjects[@]}")
+        fi
+    fi
+    if ((dry_run)); then
+        echo "(dry run) GitLab: would publish $files files of main ${main:0:7} as:"
+        printf '%s\n' "$message" | sed 's/^/    /'
+        exit 0
+    fi
+    sha=$(git commit-tree "$tree" "${parent[@]}" -m "$message")
+    [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "could not create the GitLab commit"
+    echo "GitLab: publishing $files files of main ${main:0:7} as ${sha:0:7}"
+    git push gitlab "$sha:refs/heads/main"
+    git update-ref refs/publish/gitlab "$main"
+fi
