@@ -65,6 +65,9 @@ class AnalysisSettings(BaseModel):
     piece_m: float = Field(default=100.0, gt=0.0)
     #: The line sets whose crossings are counted, and the counting grid.
     density_sources: tuple[str, ...] = ("mapped fault", TERRAIN_LINEAMENT, MAGNETIC_EDGE)
+    #: Lines meeting at less than this angle are not counted as crossing: two near-parallel
+    #: drafts of one break cross at a shallow angle many times without being two structures.
+    crossing_minimum_angle_deg: float = Field(default=20.0, ge=0.0, le=90.0)
     density_cell_m: float = Field(default=50.0, gt=0.0)
     density_radius_m: float = Field(default=500.0, gt=0.0)
     #: A fault piece turned at least this far from the fault's trend is a bend.
@@ -258,14 +261,23 @@ def _rose_rows(area: str, measurements, pieces: pd.DataFrame, settings: Analysis
     return bins, summary
 
 
-def _crossings(lines, sources: Sequence[str]):
-    """The points where two lines of ``sources`` cross, each with the two sets; parts of one
-    line never cross each other."""
+def _local_strike(line, point, step: float = 10.0) -> float:
+    """The strike (0-180) of ``line`` where it passes ``point``."""
+
+    along = line.project(point)
+    start = line.interpolate(max(along - step, 0.0))
+    end = line.interpolate(min(along + step, line.length))
+    return math.degrees(math.atan2(end.x - start.x, end.y - start.y)) % 180.0
+
+
+def _crossings(lines, sources: Sequence[str], minimum_angle_deg: float):
+    """The points where two lines of ``sources`` cross at ``minimum_angle_deg`` or more, each
+    with the two sets and the angle between them; parts of one line never cross each other."""
 
     from shapely.strtree import STRtree
 
     chosen = lines[lines["source"].isin(sources)].reset_index(drop=True)
-    columns = ["source_a", "source_b", "line_a", "line_b", "geometry"]
+    columns = ["source_a", "source_b", "line_a", "line_b", "angle_deg", "geometry"]
     if len(chosen) < 2:
         return _geoframe([], columns, lines.crs)
     geometries = list(chosen.geometry)
@@ -273,18 +285,26 @@ def _crossings(lines, sources: Sequence[str]):
     rows = []
     for i, geometry in enumerate(geometries):
         for j in tree.query(geometry, predicate="intersects"):
+            j = int(j)
             if j <= i or chosen.at[i, "line"] == chosen.at[j, "line"]:
                 continue
-            crossing = geometry.intersection(geometries[int(j)])
+            crossing = geometry.intersection(geometries[j])
             points = [crossing] if crossing.geom_type == "Point" else [
                 part for part in getattr(crossing, "geoms", []) if part.geom_type == "Point"
             ]  # fmt: skip
-            pair = sorted((chosen.at[i, "source"], chosen.at[int(j), "source"]))
-            rows += [
-                {"source_a": pair[0], "source_b": pair[1], "line_a": chosen.at[i, "line"],
-                 "line_b": chosen.at[int(j), "line"], "geometry": point}
-                for point in points
-            ]  # fmt: skip
+            pair = sorted((chosen.at[i, "source"], chosen.at[j, "source"]))
+            for point in points:
+                angle = abs(
+                    stats.signed_axial_difference(
+                        _local_strike(geometry, point), _local_strike(geometries[j], point)
+                    )
+                )
+                if angle >= minimum_angle_deg:
+                    rows.append(
+                        {"source_a": pair[0], "source_b": pair[1], "line_a": chosen.at[i, "line"],
+                         "line_b": chosen.at[j, "line"], "angle_deg": float(angle),
+                         "geometry": point}
+                    )  # fmt: skip
     return _geoframe(rows, columns, lines.crs)
 
 
@@ -392,7 +412,7 @@ def analyse(
         rose_bins, rose_summary = _rose_rows(name, inside, area_pieces, settings)
         bins += rose_bins
         summary += rose_summary
-    crossings = _crossings(lines, settings.density_sources)
+    crossings = _crossings(lines, settings.density_sources, settings.crossing_minimum_angle_deg)
     present = sorted(set(lines["source"]) & set(settings.density_sources)) if len(lines) else []
     notes = []
     if len(present) < 2:

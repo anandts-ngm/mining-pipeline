@@ -299,7 +299,8 @@ def _density_sheet(d: Drawing):
                   frameon=False, alignment="left")  # fmt: skip
     s = a.settings
     notes = [
-        f"Crossings counted between {', '.join(s.density_sources)}, each pair of lines once; the "
+        f"Crossings counted between {', '.join(s.density_sources)}, each pair of lines once where "
+        f"they meet at {s.crossing_minimum_angle_deg:g} degrees or more; the "
         f"count within {s.density_radius_m:g} m of each {s.density_cell_m:g} m cell is divided by "
         "the circle's area. Near the frame's edge part of each circle lies outside the data.",
         f"A fault piece ({s.piece_m:g} m) turned at least {s.bend_threshold_deg:g} degrees from "

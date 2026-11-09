@@ -120,9 +120,16 @@ def test_crossings_are_counted_per_square_kilometre_around_each_cell():
         ("fault", LineString([(X0 + 100 * i, Y0 - 500), (X0 + 100 * i, Y0 + 500)]))
         for i in range(3)
     ]
+    shallow = math.radians(10.0)
     lineament = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
-        geometry=[LineString([(X0 - 100, Y0), (X0 + 300, Y0)])], crs=EPSG
-    )
+        geometry=[
+            LineString([(X0 - 100, Y0), (X0 + 300, Y0)]),
+            # Crosses the first fault 10 degrees off its strike: one break drawn twice.
+            LineString([(X0 - 300 * math.sin(shallow), Y0 + 400 - 300 * math.cos(shallow)),
+                        (X0 + 300 * math.sin(shallow), Y0 + 400 + 300 * math.cos(shallow))]),
+        ],
+        crs=EPSG,
+    )  # fmt: skip
     lines = sa.line_sets(_traces(grid), [("magnetic edge", lineament)])
     settings = sa.AnalysisSettings(density_cell_m=50.0, density_radius_m=200.0, bootstrap_samples=0)
 
@@ -131,8 +138,14 @@ def test_crossings_are_counted_per_square_kilometre_around_each_cell():
         settings=settings,
     )  # fmt: skip
 
-    # Parallel faults never cross; the lineament crosses each of them once.
+    # Parallel faults never cross; the first lineament crosses each of them once, square on.
     assert len(result.intersections) == 3
+    assert result.intersections.angle_deg.to_numpy() == pytest.approx([90.0] * 3)
+    loose = sa.analyse(
+        _measurements([]), lines, areas=[], frame=(X0 - 500, Y0 - 500, X0 + 500, Y0 + 500),
+        settings=settings.model_copy(update={"crossing_minimum_angle_deg": 5.0}),
+    )  # fmt: skip
+    assert len(loose.intersections) == 4
     pairs = zip(result.intersections.source_a, result.intersections.source_b, strict=True)
     assert set(pairs) == {("magnetic edge", "mapped fault")}
     density = result.density

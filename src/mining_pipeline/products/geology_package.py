@@ -332,8 +332,9 @@ def methods(analysis, sources: Sequence[dict[str, Any]], geology) -> list[str]:
         f"poles (seed {s.seed}); at least {s.fold_axis_minimum} poles are needed.",
         f"Roses count strikes in {s.rose_bin_deg:g}-degree bins: measured planes one each, "
         f"traces and lineaments by length in {s.piece_m:g} m pieces.",
-        f"Crossings of {', '.join(s.density_sources)} are counted within {s.density_radius_m:g} m "
-        f"of each {s.density_cell_m:g} m cell, per square kilometre. A piece of a mapped fault "
+        f"Crossings of {', '.join(s.density_sources)} meeting at {s.crossing_minimum_angle_deg:g} "
+        f"degrees or more are counted within {s.density_radius_m:g} m of each "
+        f"{s.density_cell_m:g} m cell, per square kilometre. A piece of a mapped fault "
         f"turned at least {s.bend_threshold_deg:g} degrees from its fault's trend is a bend that "
         "would open under dextral slip where turned clockwise and sinistral where turned "
         "anticlockwise.",
