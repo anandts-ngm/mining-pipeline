@@ -140,6 +140,8 @@ type SceneSurface = EvidenceRecord & {
     image: string | SceneAssetReference;
     group?: string;
     category?: string;
+    /** The sub-area the layer tree lists it under; licence-wide without one. */
+    area?: string;
     visible_default?: boolean;
     legend?: SurfaceLegend;
 };
@@ -158,6 +160,8 @@ type SceneTextured = SceneMeshRecord & {
     name: string;
     group?: string;
     category?: string;
+    /** The sub-area the layer tree lists it under; licence-wide without one. */
+    area?: string;
     /** Texture coordinates as base64 float32. */
     uv: string;
     image: string | SceneAssetReference;
@@ -181,6 +185,8 @@ type SceneOverlay = EvidenceRecord & {
     name?: string;
     title?: string;
     category?: string;
+    /** The sub-area the layer tree lists it under; licence-wide without one. */
+    area?: string;
     visible_default?: boolean;
     classes: {key: string; colour: Colour; label: string; count: number}[];
     rings: OverlayRing[] | SceneAssetReference;
@@ -201,6 +207,8 @@ type SceneDrillhole = EvidenceRecord & {
     title?: string;
     kind?: string;
     stage?: string;
+    /** The sub-area holding its collar, which the layer tree lists it under. */
+    area?: string;
     e: number;
     n: number;
     z: number;
@@ -433,7 +441,7 @@ type Details = {
 };
 
 /** A drill log interval or point the inspector can pick. */
-type DrillPick = {key: string; mesh: DrawableMesh | null; unlocated_label?: string; details: () => Details};
+type DrillPick = {key: string; mesh: DrawableMesh | null; hole?: number; unlocated_label?: string; details: () => Details};
 
 /** What the page shows now, read by the inspector each time it picks. */
 type InspectionState = {
@@ -444,6 +452,8 @@ type InspectionState = {
     visible: Record<number, boolean>;
     geoVisible: boolean[];
     showHoles: boolean;
+    /** Whether the hole at an index is shown where the drill holes are (its area's switch). */
+    holeShown?: (index: number) => boolean;
     overlayVisible: boolean[];
     clip: Clip;
 };

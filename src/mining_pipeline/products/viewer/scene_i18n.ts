@@ -27,7 +27,7 @@ const SceneI18n = (() => {
         'Ground image': 'Газрын зураг', 'Image opacity': 'Зургийн тод байдал', 'None': 'Байхгүй',
         'Base map': 'Суурь зураг', 'Magnetic maps': 'Соронзон зураг', 'Remote sensing': 'Зайнаас тандан судлал',
         'Areas and lines': 'Талбай ба шугам', 'Areas': 'Талбайнууд', 'IP lines': 'ӨТ шугамууд',
-        'Licence boundary': 'Тусгай зөвшөөрлийн хил', 'Display': 'Харагдац',
+        'Licence boundary': 'Тусгай зөвшөөрлийн хил', 'Licence-wide': 'Тусгай зөвшөөрлийн хэмжээнд', 'Display': 'Харагдац',
         'Vertical exaggeration': 'Босоо томруулалт', 'Shell opacity': 'Биетийн тод байдал',
         'Ground grid and coordinates': 'Газрын тор ба координат', 'Floor': 'Ёроол',
         'Depth-to-top droppers': 'Оройн гүний шугам', 'Geometric axes': 'Геометрийн тэнхлэг',

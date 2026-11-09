@@ -112,7 +112,9 @@ const SceneDrillLogs = (() => {
             sections:[{title:'Original point observations — repeats kept separately',open:true,table:{
                 columns:[['sample_id','Sample / reading'],['depth','Depth'],['result','Source result'],['raw_value','Raw value'],['qualifier','Qualifier'],['reported_error','Provider error (not full analytical uncertainty)'],['error_units','Error units'],['lod','LOD / screening bound (see source notes)'],['lod_units','LOD / bound units'],['reported_unit','Source unit statement'],['method','Method'],['source','Source'],['source_locator','Source locator'],['source_sha256','Source SHA256'],['depth_basis','Depth authority'],['notes','Notes']],records}}]} satisfies Details;
     }
-    function create(data: DrillLogData, scene: SceneDocument, holeMesh: HoleMeshBuilder, gl: WebGLRenderingContext, pointMesh: ((point: Vec3, colour: Colour) => DrillMesh | null) | null=null, style: DrillholeStyle) {
+    // The logs of a hole that shown() hides are left out of the meshes drawn. Their picks stay,
+    // each naming its hole, so the inspector leaves them out as it leaves out the hole.
+    function create(data: DrillLogData, scene: SceneDocument, holeMesh: HoleMeshBuilder, gl: WebGLRenderingContext, pointMesh: ((point: Vec3, colour: Colour) => DrillMesh | null) | null=null, style: DrillholeStyle, shown: (hole: number) => boolean=()=>true) {
         const available=(key: string)=>data.tracks.some(t=>t.channel===key)||(data.point_tracks||[]).some(t=>t.channel===key);
         let active: string=data.channels.find(c=>c.key===scene.drill_log_channel&&available(c.key))?.key || data.channels.find(c=>c.label==='Cu (copper)'&&available(c.key))?.key || data.channels.find(c=>available(c.key))?.key || '', meshes: (DrillMesh|null)[]=[], picks: DrillPick[]=[];
         const dispose=(mesh: DrawableMesh|null)=>{if(mesh)for(const k of ['vb','nb','ib'] as const)if(mesh[k])gl.deleteBuffer(mesh[k]);};
@@ -122,11 +124,11 @@ const SceneDrillLogs = (() => {
             const groups=new Map<string, {colour: Colour; segments: {h: SceneDrillhole; path: Vec3[]}[]}>();
             for(const track of data.tracks.filter(t=>t.channel===key))for(const span of track.spans){
                 const hole=scene.drillholes![track.hole_index], c=colour(channel,span,style), segments=pieces(span,hole), k=c.join(',');
-                if(segments.length){
+                if(segments.length&&shown(track.hole_index)){
                     if(!groups.has(k))groups.set(k,{colour:c,segments:[]});
                     groups.get(k)!.segments.push(...segments);
                 }
-                picks.push({key:`interval:${picks.length}`,mesh:segments.length?holeMesh(segments,c,style.interval_radius_m):null,
+                picks.push({key:`interval:${picks.length}`,hole:track.hole_index,mesh:segments.length?holeMesh(segments,c,style.interval_radius_m):null,
                     unlocated_label:segments.length?'':`${hole.id} · ${number(span.from_m)}–${number(span.to_m)} m · ${span.records.length} source record(s)`,
                     details:()=>details(hole,channel,span)});
             }
@@ -143,8 +145,8 @@ const SceneDrillLogs = (() => {
             for(const track of (data.point_tracks||[]).filter(t=>t.channel===key))for(const point of track.points){
                 if(!point.point||!pointMesh)continue;
                 const hole=scene.drillholes![track.hole_index], mesh=pointMesh(point.point,colour(channel,point,style));
-                meshes.push(mesh);
-                picks.push({key:`point:${picks.length}`,mesh,details:()=>pointDetails(hole,channel,point)});
+                if(shown(track.hole_index))meshes.push(mesh);
+                picks.push({key:`point:${picks.length}`,hole:track.hole_index,mesh,details:()=>pointDetails(hole,channel,point)});
             }
         }
         select(active);
@@ -202,7 +204,7 @@ const SceneDrillLogs = (() => {
             }
             selector.addEventListener('change',()=>{select(selector.value);update();changed();});update();
         }
-        return {get active(){return active},get meshes(){return meshes},get picks(){return picks},controls};
+        return {get active(){return active},get meshes(){return meshes},get picks(){return picks},controls,refresh:()=>select(active)};
     }
     return {create,colour,scale,details,pointDetails,pieces,tubeGeometry,pointGeometry};
 })();

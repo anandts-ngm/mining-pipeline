@@ -117,6 +117,7 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #hud .row small,#legend small{opacity:.75}
 #hud label.shell{display:block;margin:5px 0}#hud label.shell small{display:block;margin-left:42px}
 #hud details.more{margin:2px 0 6px 22px;border:0;padding:0}#hud details.more>summary{font-weight:400;font-size:12px;opacity:.85}
+#hud details.area-group{margin:4px 0 4px 8px;border-top:1px solid rgba(255,255,255,.1);padding-top:4px}#hud details.area-group>summary{font-size:12px}#hud details.area-group>summary>input{margin:0 4px 0 2px;vertical-align:middle}
 #legend{position:fixed;right:14px;bottom:118px;background:rgba(16,20,24,.9);padding:6px 10px;border-radius:6px;max-width:300px;max-height:42vh;overflow:auto;font-size:11px;z-index:2;box-sizing:border-box}
 #legend summary{cursor:pointer;font-weight:600;font-size:12px}
 #legend .entry{margin:6px 0 0}

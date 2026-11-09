@@ -102,12 +102,12 @@ def test_the_view_draws_the_package_terrain_and_samples_and_opens(tmp_path):
     stored = json.loads((tmp_path / "out" / "Scene_Facts.json").read_text(encoding="utf-8"))
     assert stored["runs"]["pxrf"] == "pxrf"
     browser = require_browser("opening the licence view")
-    # A texture still loading when its group is unticked is released, so ticking it again
-    # starts a new load instead of waiting on the abandoned one.
+    # A texture still loading when its row is unticked is released, so ticking it again starts a
+    # new load instead of waiting on the abandoned one.
     checks = (
-        "const m=textured[0];m.status='loading';m.loadToken={};texturedVisible[m.group]=false;"
+        "const m=textured[0];m.status='loading';m.loadToken={};texturedVisible[m.toggle]=false;"
         "syncTexturedTextures();const released=[m.status,m.loadToken===null];"
-        "texturedVisible[m.group]=true;syncTexturedTextures();const again=m.status;"
+        "texturedVisible[m.toggle]=true;syncTexturedTextures();const again=m.status;"
         "const out=document.createElement('pre');out.id='opened';out.textContent=JSON.stringify("
         "{title:document.title,groups:Object.keys(texturedGroups),textured:textured.length,"
         "terrain:!!TER,released,again});document.body.append(out);"
@@ -935,3 +935,268 @@ def test_the_view_takes_every_joint_3d_ip_model_it_is_given(tmp_path, monkeypatc
     adapter._run(operation, None, tmp_path / "out")  # ty: ignore[invalid-argument-type]
 
     assert seen["ip_volume_runs"] == volumes
+
+
+def test_each_kind_of_layer_is_placed_in_the_area_that_holds_it():
+    from shapely.geometry import LineString, MultiPoint, Point, box
+
+    from mining_pipeline.products.licence_scene import layer_area
+
+    areas = [("West", box(0, 0, 100, 100)), ("East", box(100, 0, 200, 100))]
+    # An IP line's declared area is taken when it is one of the view's, whatever its case;
+    # otherwise the line goes with the area its trace runs furthest through.
+    assert layer_area(areas, declared="east", trace=LineString([(10, 50), (90, 50)])) == "East"
+    assert (
+        layer_area(areas, declared="Elsewhere", trace=LineString([(40, 50), (180, 50)])) == "East"
+    )
+    assert layer_area(areas, trace=LineString([(300, 50), (400, 50)])) is None
+    # A hole by its collar and a trench by its first point.
+    assert layer_area(areas, start=Point(150, 20)) == "East"
+    assert layer_area(areas, start=Point(250, 20)) is None
+    # A population or a draped image only where one area holds all of it.
+    assert layer_area(areas, within=MultiPoint([(10, 10), (90, 90)])) == "West"
+    assert layer_area(areas, within=MultiPoint([(10, 10), (190, 90)])) is None
+    assert layer_area(areas, within=box(120, 10, 180, 90)) == "East"
+    assert layer_area(areas, within=None) is None
+    # Outlines ask with nothing and are licence-wide; overlapping areas give a layer to the
+    # first declared.
+    assert layer_area(areas) is None
+    overlapping = [("A", box(0, 0, 100, 100)), ("B", box(50, 0, 150, 100))]
+    assert layer_area(overlapping, start=Point(75, 50)) == "A"
+
+
+def _area_view(tmp_path: Path, *, areas: bool) -> tuple[dict, Path]:
+    """A licence view of every kind of layer, split by ``areas`` into a North and a South area:
+    a magnetic model and an IP line in the south, a second line declared for the south though
+    it runs in the north, the pXRF samples, historical holes and two trenches in the north, a
+    trench in the south and one in neither, and a geological map declared for the south."""
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from tests.test_ip_package import E0, N0, _ip_run, _polygon
+    from tests.test_ip_package import EPSG as IP_EPSG
+    from tests.test_ip_package import _terrain as ip_terrain
+    from tests.test_scene_omf import _drill_specification, _magnetics_run
+    from tests.test_scene_omf import _pxrf_run as omf_pxrf_run
+
+    root = tmp_path / ("areas" if areas else "flat")
+    root.mkdir()
+    ip_terrain(root / "terrain.tif")
+    _polygon(root / "licence.gpkg", (E0 - 200, N0 - 300, E0 + 700, N0 + 500))
+    _polygon(root / "north.gpkg", (E0 - 200, N0 + 100, E0 + 700, N0 + 500))
+    _polygon(root / "south.gpkg", (E0 - 200, N0 - 300, E0 + 700, N0 + 100))
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"unit_code": ["U01"]}, geometry=[box(E0, N0 - 250, E0 + 300, N0)], crs=f"EPSG:{IP_EPSG}"
+    ).to_file(root / "south_map.gpkg", layer="geology", driver="GPKG")
+    south = _ip_run(root, "L2", northing=N0 + 300)
+    support = south / "TEST_Area_Phase11_IP_Line_Support_v01.json"
+    record = json.loads(support.read_text(encoding="utf-8"))
+    record["lines"][0]["area"] = "south"
+    support.write_text(json.dumps(record), encoding="utf-8")
+    pd.DataFrame(
+        {
+            "Нэр": ["K-9", "K-20"],
+            "Эхлэл_E": [E0 + 600.0, E0 + 720.0],
+            "Эхлэл_N": [N0 - 200.0, N0 - 280.0],
+            "Төгсгөл_E": [E0 + 650.0, E0 + 740.0],
+            "Төгсгөл_N": [N0 - 200.0, N0 - 280.0],
+        }
+    ).to_csv(root / "endpoints.csv", index=False, encoding="utf-8-sig")
+    declared = {
+        "project": "Area licence", "epsg": IP_EPSG, "terrain": "terrain.tif",
+        "boundary": "licence.gpkg", "elements": ["Cu"], "margin_m": 50.0, "terrain_cells": 32,
+        "geology": [
+            {"title": "South map", "path": "south_map.gpkg", "layer": "geology",
+             "unit": "unit_code", **({"area": "South"} if areas else {})}
+        ],
+        "translations": {"mn": {"North": "Хойд"}},
+    }  # fmt: skip
+    if areas:
+        declared["areas"] = [
+            {"name": "North", "path": "north.gpkg"},
+            {"name": "South", "path": "south.gpkg"},
+        ]
+        declared["focus_area"] = "South"
+    spec = root / "scene.json"
+    spec.write_text(json.dumps(declared), encoding="utf-8")
+    facts = execute(
+        spec,
+        root / "out",
+        magnetics_runs=[_magnetics_run(root / "mag")],
+        ip_runs=[_ip_run(root, "L1"), south],
+        pxrf_run=omf_pxrf_run(root / "pxrf"),
+        drill_specs=[_drill_specification(root / "drill")],
+        trenches=root / "endpoints.csv",
+    )
+    return facts, root / "out"
+
+
+def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
+    import warnings
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+
+    facts, out = _area_view(tmp_path, areas=True)
+    page = read_scene_payload(out / facts["html"])
+    # The inversion goes with the area nearest its shells; a section with its line's declared
+    # area, else the area its trace runs through; the samples and holes in the area holding
+    # them all; the outlines and the hillshade licence-wide; the map with its declared area.
+    assert {body["scope_area"] for body in page["bodies"]} == {"South"}
+    sections = {
+        record["name"]: record.get("area")
+        for record in page["textured"]
+        if record["group"].startswith("IP sections")
+    }
+    assert sections == {
+        "L1 chargeability": "South",
+        "L1 resistivity": "South",
+        "L2 chargeability": "South",
+        "L2 resistivity": "South",
+    }
+    assert {
+        record.get("area")
+        for record in page["textured"]
+        if record["group"].startswith("Surface samples")
+    } == {"North"}
+    assert page["drillholes"] and {hole["area"] for hole in page["drillholes"]} == {"North"}
+    drawn = json.loads((out / "Scene_Drill_Logs.json").read_text(encoding="utf-8"))
+    assert {hole["area"] for hole in drawn["holes"]} == {"North"}
+    assert [surface.get("area") for surface in page["surfaces"]] == [None, "South"]
+    # The trenches are one outline layer per area holding their first points, licence-wide
+    # where none does; the facts and the OMF file still hold them as one layer.
+    trenches = [overlay for overlay in page["overlays"] if overlay["name"] == "Historical trenches"]
+    assert [overlay.get("area") for overlay in trenches] == ["North", "South", None]
+    labels = [{ring["label"] for ring in overlay["rings"] if ring["label"]} for overlay in trenches]
+    assert labels[1:] == [{"K-9"}, {"K-20"}] and "K-1" in labels[0]
+    assert [overlay.get("area") for overlay in page["overlays"][:2]] == [None, None]
+    assert facts["layers"]["overlays"] == ["Areas", "IP lines", "Historical trenches"]
+    assert set(facts["historical"]["trenches"]) == set().union(*labels)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        import omf
+
+        project = omf.OMFReader(str(out / facts["omf"])).get_project()
+    (element,) = [element for element in project.elements if element.name == "Historical trenches"]
+    written = {item.name: item.array.array for item in element.data}["label"]
+    assert set(written) == set().union(*labels)
+
+    browser = require_browser("the layer tree grouped by area")
+    checks = r"""
+(() => {
+ const result={},check=(condition,message)=>{if(!condition)throw Error(message);};
+ try{
+  const groups=c=>[...document.querySelectorAll(`#layers-${c} details.area-group`)].map(d=>[d.querySelector(':scope>summary').textContent.trim(),d.open,d.querySelector(':scope>summary>input').checked]);
+  result.tree={drilling:groups('drilling'),geophysics:groups('geophysics'),geochemistry:groups('geochemistry'),maps:groups('maps'),context:groups('context')};
+  result.ground=[...document.getElementById('drape').querySelectorAll('optgroup')].map(g=>[g.label,g.children.length]);
+  // Every layer opens as it did before the tree was grouped.
+  check(S.bodies.every((b,i)=>visible[i]===(b.visible_default!==false&&(!b.planning_excluded||!!b.shown_despite_exclusion))),'a shell opens otherwise');
+  check(textured.every(m=>texturedVisible[m.toggle]===(S.textured[m.index].visible_default!==false)),'a textured layer opens otherwise');
+  check(S.overlays.every((o,i)=>overlayVisible[i]===(o.visible_default!==false)),'an outline opens otherwise');
+  check(holes.every((_,i)=>holeAreaShown(i))&&showHoles&&!document.getElementById('hol'),'the holes open otherwise');
+  const legend=()=>[...document.querySelectorAll('#legend-layers .entry b')].map(b=>b.textContent);
+  check(legend().filter(t=>t==='Historical trenches').length===1,'the trenches have one legend entry');
+  const trenchEntry=[...document.querySelectorAll('#legend-layers .entry')].find(e=>e.querySelector('b')?.textContent==='Historical trenches');
+  const trenchTotal=S.overlays.filter(o=>o.name==='Historical trenches').reduce((n,o)=>n+o.classes.find(c=>c.key==='trench').count,0);
+  check(trenchEntry.textContent.includes(`(${trenchTotal})`),'the trench legend does not count every area');
+  // The north's drilling: its holes and its trenches switch together and come back as they were.
+  const drilling=document.querySelector('#layers-drilling details.area-group'),tick=drilling.querySelector(':scope>summary>input');
+  const north=holes.findIndex(o=>o.h.area==='North'&&o.path),trenches=S.overlays.findIndex(o=>o.area==='North');
+  check(drilling.querySelector(`input[data-holes="North"]`)&&drilling.querySelector(`input[data-ov="${trenches}"]`),'the north lists its holes and trenches');
+  inspector.inspect('hole:'+north);const details=document.getElementById('feature-inspector');check(!details.hidden,'a north hole cannot be inspected');
+  tick.click();
+  check(!drilling.open,'ticking a group opens it');
+  check(!tick.checked&&!holeAreaShown(north)&&!overlayVisible[trenches],'switching the north off leaves its holes or trenches shown');
+  check(details.hidden,'the details of a hidden hole stay open');
+  inspector.inspect('hole:'+north);check(details.hidden,'a hidden hole can be inspected');
+  check(overlayVisible[S.overlays.findIndex(o=>o.area==='South')],'switching the north off hides the south');
+  tick.click();
+  check(tick.checked&&holeAreaShown(north)&&overlayVisible[trenches],'switching the north on does not bring its layers back');
+  inspector.inspect('hole:'+north);check(!details.hidden,'a shown hole cannot be inspected again');
+  // The south's geophysics: off hides every shell and section, on brings back only those shown.
+  const geophysics=document.querySelector('#layers-geophysics details.area-group'),geoTick=geophysics.querySelector(':scope>summary>input');
+  const before=JSON.stringify([S.bodies.map((_,i)=>visible[i]),texturedVisible]);
+  geoTick.click();
+  check(S.bodies.every((_,i)=>!visible[i])&&textured.filter(m=>m.area==='South').every(m=>!texturedVisible[m.toggle]),'switching the south off leaves a layer shown');
+  check(texturedVisible[textured.find(m=>m.area==='North').toggle],'switching the south geophysics off hides the north samples');
+  geoTick.click();
+  check(JSON.stringify([S.bodies.map((_,i)=>visible[i]),texturedVisible])===before,'switching the south on changes what it shows');
+  // A layer ticked in a group switched off turns the group on, and the group then remembers it.
+  geoTick.click();const one=geophysics.querySelector('input[data-i]');one.click();
+  check(geoTick.checked&&visible[+one.dataset.i],'ticking a layer of a group switched off leaves the group off');
+  geoTick.click();geoTick.click();
+  check(S.bodies.filter((_,i)=>visible[i]).length===1&&visible[+one.dataset.i],'the group forgets the layer ticked in it');
+  // The groups keep their names, their state and their opening in Mongolian.
+  SceneI18n.set('mn');
+  result.mongolian=groups('drilling');
+  SceneI18n.set('en');
+  result.passed=true;
+ }catch(error){result.error=String(error);}
+ const output=document.createElement('pre');output.id='grouped';output.textContent=JSON.stringify(result);document.body.append(output);
+})();
+"""
+    result = browser_result(
+        browser,
+        tmp_path,
+        before_first_draw((out / facts["html"]).read_text(encoding="utf-8"), checks),
+        "grouped",
+        window="1200,900",
+    )
+    assert result.pop("passed", False), result
+    # Each category's areas in the view's order, then the licence-wide group; groups with no
+    # layers are left out. The page opens on the south, so the south's groups are open, as is a
+    # category's only group.
+    assert result["tree"] == {
+        "drilling": [["North", False, True], ["South", True, True], ["Licence-wide", False, True]],
+        "geophysics": [["South", True, True]],
+        "geochemistry": [["North", True, True]],
+        "maps": [],
+        "context": [["Licence-wide", True, True]],
+    }
+    # One ground image shows at a time: the images stay in one list, headed by area as the tree.
+    assert result["ground"] == [["South · Geology", 1], ["Base map", 1]]
+    assert result["mongolian"] == [
+        ["Хойд", False, True],
+        ["South", True, True],
+        ["Тусгай зөвшөөрлийн хэмжээнд", False, True],
+    ]
+
+
+def test_a_view_without_areas_lists_its_layers_as_before(tmp_path):
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+
+    facts, out = _area_view(tmp_path, areas=False)
+    page = read_scene_payload(out / facts["html"])
+    assert not any(
+        "area" in record
+        for kind in ("textured", "overlays", "surfaces", "drillholes")
+        for record in page[kind]
+    )
+    assert not any("scope_area" in body for body in page["bodies"])
+    trenches = [overlay for overlay in page["overlays"] if overlay["name"] == "Historical trenches"]
+    assert len(trenches) == 1
+    browser = require_browser("the layer tree without areas")
+    checks = r"""
+(() => {
+ const result={};
+ result.groups=document.querySelectorAll('details.area-group').length;
+ result.holes=!!document.querySelector('#layers-drilling #hol');
+ result.toggles=Object.keys(texturedVisible).sort();
+ result.groupsByName=Object.keys(texturedGroups).sort();
+ result.ground=[...document.getElementById('drape').querySelectorAll('optgroup')].map(g=>[g.label,g.children.length]);
+ result.rows=[...document.querySelectorAll('#layers-drilling input[data-ov], #layers-context input[data-ov]')].map(i=>i.closest('details').id);
+ const output=document.createElement('pre');output.id='flat';output.textContent=JSON.stringify(result);document.body.append(output);
+})();
+"""
+    result = browser_result(
+        browser,
+        tmp_path,
+        before_first_draw((out / facts["html"]).read_text(encoding="utf-8"), checks),
+        "flat",
+    )
+    assert result["groups"] == 0 and result["holes"]
+    assert result["toggles"] == result["groupsByName"]
+    assert result["ground"] == [["Base map", 1], ["Geology", 1]]
+    # The trenches and the IP lines straight under their categories, as before.
+    assert result["rows"] == ["layers-drilling", "layers-context"]

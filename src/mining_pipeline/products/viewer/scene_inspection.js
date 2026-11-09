@@ -195,7 +195,9 @@ const SceneInspection = (() => {
         };
         meshes.forEach((mesh, i) => add(`body:${i}`, mesh, () => state().visible[i], () => bodyDetails(scene.bodies[i], scene.epsg, null, mesh.bounds)));
         geoMeshes.forEach((mesh, i) => add(`geology:${i}`, mesh, () => state().geoVisible[i], () => ({ title: mesh.name, rows: [["Type", "Geological surface"], ["CRS", `EPSG:${scene.epsg}`]] })));
-        holes.forEach((hole, i) => add(`hole:${i}`, holeMesh([hole], [1, 1, 1]), () => state().showHoles, () => {
+        // A hole, and its logs, can be picked while the drill holes are shown and its area's are.
+        const holeShown = (index) => state().showHoles && (index === undefined || (state().holeShown?.(index) ?? true));
+        holes.forEach((hole, i) => add(`hole:${i}`, holeMesh([hole], [1, 1, 1]), () => holeShown(i), () => {
             const details = drillDetails(hole.h, scene.epsg);
             details.rows.push(['Display trajectory', hole.path_basis || 'Not displayed — collar or trajectory coordinates incomplete']);
             if (!hole.path)
@@ -222,7 +224,7 @@ const SceneInspection = (() => {
             for (const mesh of overlayMeshes)
                 add(`overlay:${mesh.ov}:${mesh.ri}`, mesh, () => state().overlayVisible[mesh.ov], () => featureDetails(scene.overlays[mesh.ov], mesh.feature, scene.epsg), true);
             for (const item of intervalItems)
-                add(item.key, item.mesh, () => state().showHoles, item.details, true);
+                add(item.key, item.mesh, () => holeShown(item.hole), item.details, true);
             revision = -1;
             if (pinned) {
                 const replacement = keys.get(pinned.key);
