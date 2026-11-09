@@ -872,10 +872,20 @@ def _raw_facts(delivery: IpLineDelivery, chain=None) -> dict[str, Any]:
     return facts
 
 
-def receiver_notes(line_id: str, line, chain=None) -> list[str]:
-    """What a line's receiver files hold that a reader of its sections must know."""
+def electrodes_off_stations(readings, chain) -> np.ndarray:
+    """The grounded electrode chainages that lie on no station, more than 0.5 m from every one."""
 
     from .geometry import line_electrodes
+
+    electrodes = line_electrodes(readings)
+    if not len(electrodes):
+        return electrodes
+    nearest = np.min(np.abs(electrodes[:, None] - np.asarray(chain, dtype=float)[None, :]), axis=1)
+    return electrodes[nearest > 0.5]
+
+
+def receiver_notes(line_id: str, line, chain=None) -> list[str]:
+    """What a line's receiver files hold that a reader of its sections must know."""
 
     readings, metadata = line.readings, line.instrument
     notes = []
@@ -944,9 +954,7 @@ def receiver_notes(line_id: str, line, chain=None) -> list[str]:
                     )
                 )
     if chain is not None and len(chain):
-        electrodes = line_electrodes(readings)
-        nearest = np.min(np.abs(electrodes[:, None] - np.asarray(chain)[None, :]), axis=1)
-        off = electrodes[nearest > 0.5]
+        off = electrodes_off_stations(readings, chain)
         if len(off):
             notes.append(
                 f"IP line {line_id}: {len(off)} electrode positions lie on no station of the "
