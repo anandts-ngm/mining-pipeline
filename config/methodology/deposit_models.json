@@ -1,0 +1,1971 @@
+{
+  "schema": "mining-pipeline.deposit-models.v1",
+  "version": "1.0.0",
+  "status": "Drafted judgement of 2026-11-09 for the owner's review. Every likelihood is a stated belief, from the literature cited beside it, about how often a deposit model shows each level of each kind of evidence; none is a frequency measured at a licence. The shape, size, depth and IP rows of the models taken over from Nergui Undur's hypotheses (2026-10-21, extended 2026-11-03) keep its numbers; the magnetic levels were re-cut as direct, halo, adjacent and absent, and the resistivity, geochemistry, mineral-system and geology rows are new. Revise them as drilling tests targets.",
+  "basis": "One catalogue for every licence. A target (an area or a 3-D body) is scored against each deposit model a licence finds plausible and against a barren rock unit, because most magnetic and chargeable bodies, and most areas, are rock units rather than deposits. The geophysical likelihoods describe the recovered, smoothed inversion, not the deposit itself: a smooth inversion rounds thin bodies and spreads compact ones, so the shape rows are deliberately less sharp than the geological models. The kinds of evidence are treated as independent given the model (naive Bayes); they are not quite, so the posterior is a ranking of explanations under stated assumptions, and every target keeps the contribution of each kind of evidence beside it.",
+  "mineral_systems": "mineral_systems.json",
+  "grade_tonnage_models": "../economics/grade_tonnage_models.json",
+  "references": [
+    "Beaudoin, G. and Sangster, D.F. (1992). A descriptive model for silver-lead-zinc veins in clastic metasedimentary terranes. Economic Geology 87, 1005-1021.",
+    "Clark, D.A. (2014). Magnetic effects of hydrothermal alteration in porphyry copper and iron-oxide copper-gold systems: a review. Tectonophysics 624-625, 46-65.",
+    "Cox, D.P. (1992). Descriptive model of distal disseminated Ag-Au deposits. In Bliss, J.D. (ed.), Developments in mineral deposit modeling. U.S. Geological Survey Bulletin 2004, 19-22.",
+    "Cox, D.P. and Singer, D.A. (eds.) (1986). Mineral deposit models. U.S. Geological Survey Bulletin 1693.",
+    "Franklin, J.M., Gibson, H.L., Jonasson, I.R. and Galley, A.G. (2005). Volcanogenic massive sulfide deposits. Economic Geology 100th Anniversary Volume, 523-560.",
+    "Hart, C.J.R. (2007). Reduced intrusion-related gold systems. In Goodfellow, W.D. (ed.), Mineral Deposits of Canada, GAC Mineral Deposits Division Special Publication 5, 95-112.",
+    "Hedenquist, J.W., Arribas R., A. and Gonzalez-Urien, E. (2000). Exploration for epithermal gold deposits. Reviews in Economic Geology 13, 245-277.",
+    "Irvine, R.J. and Smith, M.J. (1990). Geophysical exploration for epithermal gold deposits. Journal of Geochemical Exploration 36, 375-412.",
+    "Ishihara, S. (1977). The magnetite-series and ilmenite-series granitic rocks. Mining Geology 27, 293-305.",
+    "Mars, J.C. and Rowan, L.C. (2006). Regional mapping of phyllic- and argillic-altered rocks in the Zagros magmatic arc, Iran, using ASTER data and logical operator algorithms. Geosphere 2, 161-186.",
+    "Meinert, L.D., Dipple, G.M. and Nicolescu, S. (2005). World skarn deposits. Economic Geology 100th Anniversary Volume, 299-336.",
+    "Seigel, H.O., Nabighian, M., Parasnis, D.S. and Vozoff, K. (2007). The early history of the induced polarization method. The Leading Edge 26(3), 312-321.",
+    "Sillitoe, R.H. (2010). Porphyry copper systems. Economic Geology 105(1), 3-41.",
+    "Sillitoe, R.H. and Hedenquist, J.W. (2003). Linkages between volcanotectonic settings, ore-fluid compositions, and epithermal precious metal deposits. Society of Economic Geologists Special Publication 10, 315-343.",
+    "Simmons, S.F., White, N.C. and John, D.A. (2005). Geological characteristics of epithermal precious and base metal deposits. Economic Geology 100th Anniversary Volume, 485-522.",
+    "Sinclair, W.D. (2007). Porphyry deposits. In Goodfellow, W.D. (ed.), Mineral Deposits of Canada, GAC Mineral Deposits Division Special Publication 5, 223-243.",
+    "Singer, D.A., Berger, V.I. and Moring, B.C. (2008). Porphyry copper deposits of the world: database and grade and tonnage models. U.S. Geological Survey Open-File Report 2008-1155.",
+    "Taylor, R.G. (1979). Geology of Tin Deposits. Elsevier, Amsterdam.",
+    "Thompson, J.F.H., Sillitoe, R.H., Baker, T., Lang, J.R. and Mortensen, J.K. (1999). Intrusion-related gold deposits associated with tungsten-tin provinces. Mineralium Deposita 34, 323-334."
+  ],
+  "evidence": {
+    "shape": {
+      "levels": [
+        "tabular_steep",
+        "tabular_moderate",
+        "tabular_flat",
+        "rod",
+        "volume"
+      ],
+      "definition": "The shape class of a 3-D body from the principal axes of its cells (the body inventory's): tabular where the intermediate span is at least three times the shortest, split by dip; rod where the longest span is at least three times the intermediate; otherwise a volume. Not observed for an area, a 2.5-D zone or a body open at depth.",
+      "cuts": {
+        "steep_from_deg": {
+          "value": 60.0,
+          "basis": "Dips at or above 60 degrees are steep sheets such as veins and feeders, below 30 degrees flat ones such as mantos, sills and stratabound lenses (Nergui Undur's declaration of 2026-10-21; Franklin et al. 2005)."
+        },
+        "flat_below_deg": {
+          "value": 30.0,
+          "basis": "See steep_from_deg."
+        }
+      }
+    },
+    "size": {
+      "levels": [
+        "small",
+        "medium",
+        "large"
+      ],
+      "definition": "The plan length of a 3-D body, its longest principal span. Not observed for an area or a 2.5-D zone.",
+      "cuts": {
+        "small_below_m": {
+          "value": 250.0,
+          "basis": "Veins and greisens are recovered as bodies of a few hundred metres at most and porphyry systems and intrusions as a kilometre or more (Sillitoe 2010; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "large_from_m": {
+          "value": 750.0,
+          "basis": "See small_below_m."
+        }
+      }
+    },
+    "depth": {
+      "levels": [
+        "near_surface",
+        "buried"
+      ],
+      "definition": "The depth of a 3-D body's top below the local ground: near the surface or buried. Not observed for an area.",
+      "cuts": {
+        "buried_from_m": {
+          "value": 30.0,
+          "basis": "A top within 30 m of the ground lies within reach of trenches, rock chips and soil and of the first cells of a ground survey (Nergui Undur's declaration of 2026-10-21)."
+        }
+      }
+    },
+    "magnetic": {
+      "levels": [
+        "direct",
+        "halo",
+        "adjacent",
+        "absent"
+      ],
+      "definition": "The magnetic models' interpretable cells under the target (judged depth of investigation, sensitivity floor and depth core, painted on the body inventory's 25 m lattice): for an area its outline from the ground to area_depth_m, for a body its plan footprint between its top and its base. direct where at least direct_minimum_share of the cells reach direct_from_si; halo where not, but at least halo_minimum_share lie below halo_below_si within halo_within_m of a cell reaching direct_from_si; adjacent where neither, but a cell reaching direct_from_si lies within adjacent_within_m of the target; absent where the models interpret the ground and none of these holds. Not observed where no magnetic model interprets a cell under the target.",
+      "cuts": {
+        "direct_from_si": {
+          "value": 0.01,
+          "basis": "About 0.3-0.5 volume per cent magnetite gives 0.01 SI: rocks above it are magnetite-bearing, rocks well below it paramagnetic (Clark 2014). The cut is absolute so that every model and licence is read alike."
+        },
+        "halo_below_si": {
+          "value": 0.003,
+          "basis": "The magnetite-series to ilmenite-series boundary of about 3 x 10^-3 SI (Ishihara 1977): below it a rock holds little magnetite, as where alteration destroyed it."
+        },
+        "halo_within_m": {
+          "value": 150.0,
+          "basis": "A magnetite-destructive phyllic or argillic shell reaches about 100-200 m beyond a magnetite-bearing core at the scale of a ground survey (Clark 2014); 150 m is the halo distance the drilling specifications already declare."
+        },
+        "adjacent_within_m": {
+          "value": 250.0,
+          "basis": "Ten 25 m cells: a magnetic body this close shares the system's footprint without lying under the target."
+        },
+        "direct_minimum_share": {
+          "value": 0.05,
+          "basis": "One cell in twenty: enough for a magnetite-bearing body of a few cells inside an area of tens of hectares, more than the scatter of single cells in a smooth model."
+        },
+        "halo_minimum_share": {
+          "value": 0.25,
+          "basis": "A quarter of the target: a halo is a shell around a core, so it fills much of the ground beside it."
+        },
+        "area_depth_m": {
+          "value": 200.0,
+          "basis": "The ground a scout hole tests and a ground survey's depth of investigation reaches (about 130-200 m at the licences held); deeper cells are mostly outside the DOI anyway."
+        }
+      }
+    },
+    "ip": {
+      "levels": [
+        "chargeable_conductive",
+        "chargeable_resistive",
+        "adjacent_chargeable",
+        "not_chargeable"
+      ],
+      "definition": "The IP models' cells inside their chargeability depth of investigation under the target (3-D: the run's judged index at its threshold within its core; 2.5-D: the line's judged index at its threshold), from the ground to area_depth_m for an area and between a body's top and base for a body. A cell is chargeable at or above its own run's recorded chargeable threshold, since receivers and decay windows differ. chargeable where at least chargeable_minimum_share of the cells are, then conductive where the chargeable cells' median resistivity lies below the median resistivity of the same model's cells inside its resistivity DOI (both levels allowed where no resistivity is held); adjacent_chargeable where not, but a chargeable cell lies within adjacent_within_m of the target; not_chargeable where the models see the ground and none of these holds. Not observed where no IP cell inside its DOI lies under the target.",
+      "cuts": {
+        "chargeable_minimum_share": {
+          "value": 0.05,
+          "basis": "One cell in twenty, as for a magnetic body: a pyrite zone of a few cells inside an area."
+        },
+        "adjacent_within_m": {
+          "value": 100.0,
+          "basis": "Two 50 m dipoles, or half the 200 m between neighbouring lines: a chargeable zone this close belongs to the same sulphide system without lying under the target."
+        },
+        "area_depth_m": {
+          "value": 200.0,
+          "basis": "As for the magnetic models: the ground a scout hole tests and the IP depth of investigation reaches."
+        }
+      }
+    },
+    "resistivity": {
+      "levels": [
+        "conductive",
+        "resistive",
+        "neutral"
+      ],
+      "definition": "The joint 3-D models' cells inside their resistivity depth of investigation under the target, against the shells the run drew: conductive where at least shell_minimum_share of them lie in the run's conductor shell (conductivity at or above the shell's 90th-percentile level); resistive where at least that share lie in a resistor shell, where the run drew one; neutral where it drew one and neither holds. Where the run drew no resistor shell, ground outside the conductor shell is resistive or neutral and is scored as allowing both. Not observed where no joint 3-D model's resistivity cell lies under the target; 2.5-D lines draw no shells.",
+      "cuts": {
+        "shell_minimum_share": {
+          "value": 0.25,
+          "basis": "A quarter of the target's cells, two and a half times the tenth of the model a 90th-percentile shell holds by construction, so a target is conductive only where the shell is concentrated in it."
+        },
+        "area_depth_m": {
+          "value": 200.0,
+          "basis": "As for the magnetic models."
+        }
+      }
+    },
+    "geochemistry": {
+      "levels": [
+        "strong",
+        "moderate",
+        "weak",
+        "absent"
+      ],
+      "definition": "The samples of every declared population inside the target (an area's outline; a body's plan footprint widened by body_reach_m). A sample is anomalous above its population's fence for the element: the run's own fence where it drew one, else the fallback_percentile-th percentile of the population's results where at least fallback_minimum_results were reported and the percentile lies above every detection limit. A result below detection is below the fence where its limit is, and unknown otherwise. An element is observed in the target where at least minimum_samples of its results can be judged, and anomalous there where at least sample_share of them are. A suite is observed where at least minimum_elements of its elements are (all of a smaller suite), and its level is the share of its observed elements anomalous: strong from strong_from, moderate from moderate_from, weak above none, absent at none.",
+      "cuts": {
+        "sample_share": {
+          "value": 0.1,
+          "basis": "A fence lies near the top of background, so about one background sample in twenty lies above it by chance; an element is anomalous in a target where twice that share does."
+        },
+        "minimum_samples": {
+          "value": 3.0,
+          "basis": "Fewer than three results cannot tell a share of a tenth from chance."
+        },
+        "minimum_elements": {
+          "value": 2.0,
+          "basis": "A suite read from one element is that element, not an association."
+        },
+        "strong_from": {
+          "value": 0.5,
+          "basis": "Half or more of a suite's elements anomalous together is the association that defines the model."
+        },
+        "moderate_from": {
+          "value": 0.25,
+          "basis": "A quarter of the suite: part of the association, as in a deposit's outer halo."
+        },
+        "fallback_percentile": {
+          "value": 95.0,
+          "basis": "Where a run drew no fence (its background quartiles below detection, say), the 95th percentile of the population is the conventional upper limit of background."
+        },
+        "fallback_minimum_results": {
+          "value": 20.0,
+          "basis": "A 95th percentile needs about twenty results to be more than the largest value."
+        },
+        "body_reach_m": {
+          "value": 100.0,
+          "basis": "Two 50 m sample spacings around a body's footprint: the soil and rock chips that would sample its surface expression."
+        }
+      }
+    },
+    "mineral_system": {
+      "levels": [
+        "expressed",
+        "weak",
+        "not_expressed"
+      ],
+      "definition": "The interpretation.mineral-systems run's system raster (the number of the system's groups anomalous in each cell) inside the target (an area's outline; a body's footprint widened by body_reach_m): the share of the target's observed cells reaching the run's own minimum number of groups for the system, divided by the same share over every observed cell of the run (the ratio). expressed from expressed_from_ratio, weak from weak_from_ratio, not_expressed below it. Not observed where fewer than minimum_cells cells are observed in the target. Anomalies are relative to the run's area (the top percentile of each indicator there), so the ratio, not the share, says whether the target stands out.",
+      "cuts": {
+        "expressed_from_ratio": {
+          "value": 2.0,
+          "basis": "Twice the run's own share: the assemblage is concentrated in the target, not merely present."
+        },
+        "weak_from_ratio": {
+          "value": 1.0,
+          "basis": "At or above the run's own share: as common in the target as anywhere."
+        },
+        "minimum_cells": {
+          "value": 10.0,
+          "basis": "Ten 30 m cells, about a hectare: fewer cannot show a share."
+        },
+        "body_reach_m": {
+          "value": 100.0,
+          "basis": "Three 30 m cells around a body's footprint, the surface over and beside it."
+        }
+      }
+    },
+    "intrusion_proximity": {
+      "levels": [
+        "inside",
+        "proximal",
+        "distal",
+        "remote"
+      ],
+      "definition": "The share of the target's footprint on a mapped intrusive unit (inside), within proximal_within_m of one (proximal), within distal_within_m (distal) and beyond (remote), from the declared maps' units the licence's rock-unit table marks intrusive. Every band holding at least minimum_share of the footprint is allowed, so mixed ground scores the sum of its bands. Not observed where no declared map covers the footprint.",
+      "cuts": {
+        "proximal_within_m": {
+          "value": 300.0,
+          "basis": "Skarns and intrusion-hosted veins lie at or within a few hundred metres of their causative contact (Meinert et al. 2005; Hart 2007)."
+        },
+        "distal_within_m": {
+          "value": 1500.0,
+          "basis": "Distal skarn, vein and intrusion-related gold zones reach one to three kilometres from their pluton (Sillitoe 2010; Hart 2007)."
+        },
+        "minimum_share": {
+          "value": 0.2,
+          "basis": "A fifth of the footprint: a band smaller than that is the edge of the target, not ground it stands on."
+        }
+      }
+    },
+    "host_rock": {
+      "levels": [
+        "felsic_intrusive",
+        "intermediate_mafic_intrusive",
+        "volcanic",
+        "carbonate",
+        "clastic",
+        "chemical",
+        "metamorphic"
+      ],
+      "definition": "The share of the target's mapped ground, cover left out, on each host class of the licence's rock-unit table, from the target's own area map where one is declared and the licence map elsewhere. Every class holding at least minimum_share is allowed. Not observed where only cover, or no map, lies under the target.",
+      "cuts": {
+        "minimum_share": {
+          "value": 0.2,
+          "basis": "As for the intrusion bands."
+        }
+      }
+    }
+  },
+  "unlinked": {
+    "geochemistry": {
+      "likelihood": {
+        "strong": 0.1,
+        "moderate": 0.2,
+        "weak": 0.35,
+        "absent": 0.35
+      },
+      "basis": "A deposit's fluids enrich more than its defining suite, and its halo reaches other models' elements (Zn-Pb-Ag halos around Cu-Mo cores, Sillitoe 2010; Bi-Te-W-As zoning around reduced intrusions, Hart 2007), so an unrelated suite is weak or moderate more often than over barren ground, but rarely strong."
+    },
+    "mineral_system": {
+      "likelihood": {
+        "expressed": 0.2,
+        "weak": 0.35,
+        "not_expressed": 0.45
+      },
+      "basis": "Alteration and weathering of any mineralised system lift some groups (ferric oxide over sulphide, sericite and silica in most hydrothermal systems), so an unlinked system is expressed somewhat more often than over barren ground."
+    }
+  },
+  "models": {
+    "porphyry_cu_mo": {
+      "label": "Porphyry Cu-Mo(-Au) stockwork",
+      "commodities": [
+        "Cu",
+        "Mo",
+        "Au"
+      ],
+      "suite": {
+        "elements": [
+          "Cu",
+          "Mo",
+          "Au",
+          "Bi",
+          "W"
+        ],
+        "basis": "Cu and Mo with Au, Bi and W define the potassic and phyllic core and its stockwork; Zn, Pb and Ag belong to the distal halo (Sillitoe 2010; Cox and Singer 1986, model 21a)."
+      },
+      "alteration_groups": [
+        "sericite",
+        "kaolinite",
+        "chlorite_epidote",
+        "silica",
+        "ferric_oxide",
+        "jarosite"
+      ],
+      "mineral_systems": [
+        "porphyry"
+      ],
+      "expected": {
+        "geometry": "An equant to cylindrical stockwork several hundred metres to kilometres across, open at depth; recovered as a volume or a steep pipe.",
+        "magnetic": "A magnetite-bearing potassic core flanked or replaced by the low of its magnetite-destructive phyllic shell.",
+        "ip": "A chargeable pyrite shell, resistive where quartz-sericite-pyrite silicifies it, as an annulus beside the core.",
+        "resistivity": "Resistive quartz stockwork and potassic core; conductive argillic zones.",
+        "elements": "Cu, Mo, Au, Bi and W; Zn, Pb and Ag in the distal halo.",
+        "geology": "In and around an intermediate to felsic porphyry stock and its volcanic or intrusive wall rocks."
+      },
+      "likelihoods": {
+        "shape": {
+          "likelihood": {
+            "tabular_steep": 0.15,
+            "tabular_moderate": 0.1,
+            "tabular_flat": 0.05,
+            "rod": 0.25,
+            "volume": 0.45
+          },
+          "basis": "Stockworks are equant to cylindrical and open at depth (Sillitoe 2010); a smooth inversion draws them as a volume or a steep pipe (Nergui Undur's declaration of 2026-10-21)."
+        },
+        "size": {
+          "likelihood": {
+            "small": 0.1,
+            "medium": 0.35,
+            "large": 0.55
+          },
+          "basis": "Porphyry systems span about a kilometre or more (Sillitoe 2010; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "depth": {
+          "likelihood": {
+            "near_surface": 0.6,
+            "buried": 0.4
+          },
+          "basis": "Porphyries reach the present surface or lie under their leached caps, lithocaps and younger cover (Sillitoe 2010; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "magnetic": {
+          "likelihood": {
+            "direct": 0.35,
+            "halo": 0.35,
+            "adjacent": 0.15,
+            "absent": 0.15
+          },
+          "basis": "Potassic cores keep their magnetite and phyllic shells destroy it, so a magnetic high flanked or replaced by a low is the common signature; deeply eroded or magnetite-poor systems show neither (Clark 2014)."
+        },
+        "ip": {
+          "likelihood": {
+            "chargeable_conductive": 0.25,
+            "chargeable_resistive": 0.4,
+            "adjacent_chargeable": 0.25,
+            "not_chargeable": 0.1
+          },
+          "basis": "The pyrite shell is chargeable and commonly resistive where quartz-sericite-pyrite silicifies it, beside a low-sulphide core (Sillitoe 2010; Seigel et al. 2007; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "resistivity": {
+          "likelihood": {
+            "conductive": 0.25,
+            "resistive": 0.45,
+            "neutral": 0.3
+          },
+          "basis": "Quartz stockwork and potassic cores are resistive and argillic zones conductive; the system as a whole leans resistive (Sillitoe 2010)."
+        },
+        "geochemistry": {
+          "likelihood": {
+            "strong": 0.55,
+            "moderate": 0.3,
+            "weak": 0.1,
+            "absent": 0.05
+          },
+          "basis": "Soil and rock chips over an exposed or shallowly covered stockwork show most of Cu, Mo, Au, Bi and W above their fences (Sillitoe 2010)."
+        },
+        "mineral_system": {
+          "porphyry": {
+            "likelihood": {
+              "expressed": 0.5,
+              "weak": 0.3,
+              "not_expressed": 0.2
+            },
+            "basis": "Phyllic and argillic cores, propylitic halos and leached caps are what ASTER-class sensors map over porphyries; cover, vegetation and a deep erosion level hide them in a minority (Sillitoe 2010; Mars and Rowan 2006)."
+          }
+        },
+        "intrusion_proximity": {
+          "likelihood": {
+            "inside": 0.55,
+            "proximal": 0.35,
+            "distal": 0.08,
+            "remote": 0.02
+          },
+          "basis": "The stockwork lies in and around its porphyry stock, so a mapped intrusion is in or beside it unless the stock is unexposed (Sillitoe 2010)."
+        },
+        "host_rock": {
+          "likelihood": {
+            "felsic_intrusive": 0.4,
+            "intermediate_mafic_intrusive": 0.2,
+            "volcanic": 0.25,
+            "carbonate": 0.03,
+            "clastic": 0.08,
+            "chemical": 0.02,
+            "metamorphic": 0.02
+          },
+          "basis": "Intermediate to felsic porphyry stocks and their volcanic and intrusive wall rocks host most of the ore; carbonate wall rock makes skarn instead (Sillitoe 2010)."
+        }
+      },
+      "grade_tonnage": {
+        "models": [
+          "porphyry_cu_mo_2008"
+        ],
+        "usgs": "21a Porphyry Cu-Mo (Cox and Singer 1986); grade and tonnage of Singer et al. (2008)",
+        "basis": "The 2008 Cu-Mo subtype, as Nergui Undur declared for its Zamt stockwork read as a copper porphyry; a Mo-dominant stockwork is the porphyry_mo model."
+      },
+      "references": [
+        "Sillitoe 2010",
+        "Clark 2014",
+        "Seigel et al. 2007",
+        "Cox and Singer 1986",
+        "Mars and Rowan 2006"
+      ]
+    },
+    "porphyry_mo": {
+      "label": "Porphyry Mo(-W-Cu) stockwork, low fluorine",
+      "commodities": [
+        "Mo",
+        "W",
+        "Cu"
+      ],
+      "suite": {
+        "elements": [
+          "Mo",
+          "W",
+          "Bi",
+          "Cu"
+        ],
+        "basis": "Mo with W, Bi and some Cu define calc-alkaline (low-F) Mo stockworks and their halo (Sinclair 2007; Cox and Singer 1986, model 21b)."
+      },
+      "alteration_groups": [
+        "sericite",
+        "kaolinite",
+        "chlorite_epidote",
+        "silica",
+        "ferric_oxide",
+        "jarosite"
+      ],
+      "mineral_systems": [
+        "porphyry"
+      ],
+      "expected": {
+        "geometry": "A cylindrical or inverted-cup stockwork around and above a small porphyry stock, several hundred metres to a kilometre across.",
+        "magnetic": "Little hydrothermal magnetite; the quartz-sericite-pyrite shell destroys the wall rock's, so a low beside or over the stock.",
+        "ip": "A chargeable pyrite halo around and above a resistive quartz stockwork.",
+        "resistivity": "Resistive quartz-veined and silicified stockwork.",
+        "elements": "Mo with W, Bi and Cu.",
+        "geology": "In and over a granodiorite to granite porphyry stock."
+      },
+      "likelihoods": {
+        "shape": {
+          "likelihood": {
+            "tabular_steep": 0.15,
+            "tabular_moderate": 0.1,
+            "tabular_flat": 0.05,
+            "rod": 0.25,
+            "volume": 0.45
+          },
+          "basis": "Mo stockworks are cylindrical to inverted-cup-shaped shells around and above small stocks (Sinclair 2007), drawn by a smooth inversion as a volume or a steep pipe."
+        },
+        "size": {
+          "likelihood": {
+            "small": 0.15,
+            "medium": 0.4,
+            "large": 0.45
+          },
+          "basis": "Porphyry Mo stockworks are several hundred metres to about a kilometre across, somewhat smaller than porphyry Cu systems (Sinclair 2007)."
+        },
+        "depth": {
+          "likelihood": {
+            "near_surface": 0.55,
+            "buried": 0.45
+          },
+          "basis": "Many porphyry Mo deposits lie over cupolas below the present surface, their tops marked by a pyrite halo (Sinclair 2007)."
+        },
+        "magnetic": {
+          "likelihood": {
+            "direct": 0.2,
+            "halo": 0.35,
+            "adjacent": 0.2,
+            "absent": 0.25
+          },
+          "basis": "Calc-alkaline Mo stocks carry less hydrothermal magnetite than Cu porphyries, and their quartz-sericite-pyrite shells destroy the wall rock's (Sinclair 2007; Clark 2014)."
+        },
+        "ip": {
+          "likelihood": {
+            "chargeable_conductive": 0.2,
+            "chargeable_resistive": 0.45,
+            "adjacent_chargeable": 0.25,
+            "not_chargeable": 0.1
+          },
+          "basis": "A pyrite halo around and above the stockwork is chargeable and the quartz stockwork resistive (Sinclair 2007; Seigel et al. 2007)."
+        },
+        "resistivity": {
+          "likelihood": {
+            "conductive": 0.2,
+            "resistive": 0.5,
+            "neutral": 0.3
+          },
+          "basis": "Quartz-veined stockwork and silicified, sericitised shells are resistive (Sinclair 2007)."
+        },
+        "geochemistry": {
+          "likelihood": {
+            "strong": 0.55,
+            "moderate": 0.3,
+            "weak": 0.1,
+            "absent": 0.05
+          },
+          "basis": "Surface samples over an exposed or shallow stockwork show most of Mo, W, Bi and Cu above their fences (Sinclair 2007)."
+        },
+        "mineral_system": {
+          "porphyry": {
+            "likelihood": {
+              "expressed": 0.45,
+              "weak": 0.3,
+              "not_expressed": 0.25
+            },
+            "basis": "The phyllic, argillic and propylitic assemblage of Cu porphyries, generally less extensive around Mo stocks (Sinclair 2007)."
+          }
+        },
+        "intrusion_proximity": {
+          "likelihood": {
+            "inside": 0.55,
+            "proximal": 0.35,
+            "distal": 0.08,
+            "remote": 0.02
+          },
+          "basis": "The ore lies in and over its causative stock (Sinclair 2007)."
+        },
+        "host_rock": {
+          "likelihood": {
+            "felsic_intrusive": 0.55,
+            "intermediate_mafic_intrusive": 0.1,
+            "volcanic": 0.15,
+            "carbonate": 0.03,
+            "clastic": 0.12,
+            "chemical": 0.02,
+            "metamorphic": 0.03
+          },
+          "basis": "Granodiorite to granite porphyry stocks host the stockwork, which extends into volcanic and sedimentary wall rocks (Sinclair 2007)."
+        }
+      },
+      "grade_tonnage": {
+        "models": [
+          "porphyry_mo_low_f",
+          "climax_mo"
+        ],
+        "usgs": "21b Porphyry Mo, low-F; 16 Climax Mo (Cox and Singer 1986)",
+        "basis": "The low-F (calc-alkaline) model for a Mo stockwork with Cu, with the Climax (high-F) model kept beside it because the fluorine that separates them is seldom analysed, as Nergui Undur declared for its buried intrusion."
+      },
+      "references": [
+        "Sinclair 2007",
+        "Clark 2014",
+        "Seigel et al. 2007",
+        "Cox and Singer 1986"
+      ]
+    },
+    "buried_intrusion": {
+      "label": "Buried mineralised intrusion (cupola)",
+      "commodities": [
+        "Mo",
+        "W",
+        "Sn"
+      ],
+      "suite": {
+        "elements": [
+          "Mo",
+          "W",
+          "Bi",
+          "Sn"
+        ],
+        "basis": "Mo, W, Bi and Sn of a mineralised cupola; little Ag, Zn or Pb (Nergui Undur's declaration of 2026-10-21; Sinclair 2007)."
+      },
+      "alteration_groups": [],
+      "mineral_systems": [],
+      "expected": {
+        "geometry": "A broad, equant body whose top lies below cover or wall rock, continuing beyond the depth the data resolve.",
+        "magnetic": "A broad moderate high for a magnetite-series granitoid; weak or nothing for an ilmenite-series one.",
+        "ip": "Weakly chargeable itself; a pyrite halo in its roof or beside it.",
+        "resistivity": "Resistive crystalline rock.",
+        "elements": "Mo, W, Bi and Sn, weak at surface.",
+        "geology": "Not on the map; its exposed parts or satellite stocks nearby."
+      },
+      "likelihoods": {
+        "shape": {
+          "likelihood": {
+            "tabular_steep": 0.05,
+            "tabular_moderate": 0.1,
+            "tabular_flat": 0.15,
+            "rod": 0.15,
+            "volume": 0.55
+          },
+          "basis": "Plutons and cupolas are broad and equant, recovered as volumes, with flat roofs where only their tops are resolved (Nergui Undur's declaration of 2026-10-21)."
+        },
+        "size": {
+          "likelihood": {
+            "small": 0.1,
+            "medium": 0.3,
+            "large": 0.6
+          },
+          "basis": "Intrusions span about a kilometre or more (Sillitoe 2010; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "depth": {
+          "likelihood": {
+            "near_surface": 0.2,
+            "buried": 0.8
+          },
+          "basis": "A buried intrusion lies below cover or wall rock by definition; the near-surface share allows a cupola whose top the data place shallow (Nergui Undur's declaration of 2026-10-21)."
+        },
+        "magnetic": {
+          "likelihood": {
+            "direct": 0.5,
+            "halo": 0.05,
+            "adjacent": 0.15,
+            "absent": 0.3
+          },
+          "basis": "Magnetite-series granitoids read as broad highs and ilmenite-series ones weak or not at all (Ishihara 1977); alteration halos are confined to the cupola."
+        },
+        "ip": {
+          "likelihood": {
+            "chargeable_conductive": 0.1,
+            "chargeable_resistive": 0.15,
+            "adjacent_chargeable": 0.3,
+            "not_chargeable": 0.45
+          },
+          "basis": "The intrusion itself is weakly chargeable; a pyrite halo may sit in its roof or beside it (Sillitoe 2010; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "resistivity": {
+          "likelihood": {
+            "conductive": 0.1,
+            "resistive": 0.65,
+            "neutral": 0.25
+          },
+          "basis": "Fresh crystalline intrusive rock is resistive; only clay alteration or sulphide make parts of it conductive (Sillitoe 2010)."
+        },
+        "geochemistry": {
+          "likelihood": {
+            "strong": 0.2,
+            "moderate": 0.3,
+            "weak": 0.25,
+            "absent": 0.25
+          },
+          "basis": "The cupola's Mo, W, Bi and Sn reach the surface only through veins and leakage, so surface samples over a buried intrusion are weak more often than strong (Sinclair 2007)."
+        },
+        "mineral_system_other": {
+          "likelihood": {
+            "expressed": 0.1,
+            "weak": 0.3,
+            "not_expressed": 0.6
+          },
+          "basis": "A buried intrusion leaves little alteration at surface; an assemblage seen there belongs to another system over it."
+        },
+        "intrusion_proximity": {
+          "likelihood": {
+            "inside": 0.15,
+            "proximal": 0.3,
+            "distal": 0.35,
+            "remote": 0.2
+          },
+          "basis": "A buried intrusion is not on the map itself; its exposed parts or satellite stocks usually lie within a kilometre or two (Sinclair 2007)."
+        },
+        "host_rock": {
+          "likelihood": {
+            "felsic_intrusive": 0.3,
+            "intermediate_mafic_intrusive": 0.1,
+            "volcanic": 0.25,
+            "carbonate": 0.07,
+            "clastic": 0.2,
+            "chemical": 0.03,
+            "metamorphic": 0.05
+          },
+          "basis": "The surface over a buried intrusion is its wall rock of any kind, or a roof pendant of an earlier phase."
+        }
+      },
+      "grade_tonnage": {
+        "models": [
+          "porphyry_mo_low_f",
+          "climax_mo"
+        ],
+        "usgs": "21b Porphyry Mo, low-F; 16 Climax Mo (Cox and Singer 1986)",
+        "basis": "A mineralised cupola of a Mo-bearing granite would be a porphyry Mo deposit; nothing held measures the fluorine that separates the low-F model from the Climax one, so both are kept (Nergui Undur's declaration of 2026-10-21)."
+      },
+      "references": [
+        "Sinclair 2007",
+        "Sillitoe 2010",
+        "Ishihara 1977",
+        "Cox and Singer 1986"
+      ]
+    },
+    "cu_au_skarn": {
+      "label": "Cu(-Au-Mo) skarn",
+      "commodities": [
+        "Cu",
+        "Au",
+        "Mo"
+      ],
+      "suite": {
+        "elements": [
+          "Cu",
+          "Au",
+          "Mo",
+          "Bi",
+          "Ag"
+        ],
+        "basis": "Cu with Au, Mo, Bi and Ag define proximal, oxidised Cu skarns (Meinert et al. 2005; Cox and Singer 1986, model 18b)."
+      },
+      "alteration_groups": [
+        "carbonate",
+        "chlorite_epidote",
+        "ferrous_iron",
+        "ferric_oxide"
+      ],
+      "mineral_systems": [
+        "skarn"
+      ],
+      "expected": {
+        "geometry": "Lenses and sheets along the intrusive contact and favourable beds, a few hundred metres long.",
+        "magnetic": "Magnetite with andradite garnet reads high; pyrrhotite-bearing reduced skarn less so.",
+        "ip": "Chalcopyrite, pyrite and pyrrhotite: chargeable, conductive where massive.",
+        "resistivity": "Conductive sulphide- and magnetite-rich skarn; resistive barren calc-silicate and marble.",
+        "elements": "Cu with Au, Mo, Bi and Ag.",
+        "geology": "Endoskarn in and exoskarn within a few hundred metres of the pluton's contact, in carbonate or calcareous volcanic and clastic rock."
+      },
+      "likelihoods": {
+        "shape": {
+          "likelihood": {
+            "tabular_steep": 0.25,
+            "tabular_moderate": 0.3,
+            "tabular_flat": 0.15,
+            "rod": 0.1,
+            "volume": 0.2
+          },
+          "basis": "Skarns are lenses and sheets along intrusive contacts and favourable beds, tabular with the attitude of the contact, and a smooth inversion rounds them (Meinert et al. 2005; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "size": {
+          "likelihood": {
+            "small": 0.3,
+            "medium": 0.5,
+            "large": 0.2
+          },
+          "basis": "Skarn lenses run a few hundred metres (Meinert et al. 2005; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "depth": {
+          "likelihood": {
+            "near_surface": 0.6,
+            "buried": 0.4
+          },
+          "basis": "Exposed contacts make most skarns crop out; others follow the contact under cover (Meinert et al. 2005; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "magnetic": {
+          "likelihood": {
+            "direct": 0.55,
+            "halo": 0.1,
+            "adjacent": 0.2,
+            "absent": 0.15
+          },
+          "basis": "Oxidised Cu skarns carry magnetite with andradite garnet and read magnetic; reduced, pyrrhotite-bearing ones less so (Meinert et al. 2005)."
+        },
+        "ip": {
+          "likelihood": {
+            "chargeable_conductive": 0.5,
+            "chargeable_resistive": 0.15,
+            "adjacent_chargeable": 0.2,
+            "not_chargeable": 0.15
+          },
+          "basis": "Chalcopyrite, pyrite and pyrrhotite make Cu skarn chargeable and, where massive, conductive (Meinert et al. 2005; Seigel et al. 2007)."
+        },
+        "resistivity": {
+          "likelihood": {
+            "conductive": 0.45,
+            "resistive": 0.2,
+            "neutral": 0.35
+          },
+          "basis": "Sulphide- and magnetite-rich skarn is conductive; barren garnet-pyroxene skarn and marble are resistive (Meinert et al. 2005)."
+        },
+        "geochemistry": {
+          "likelihood": {
+            "strong": 0.55,
+            "moderate": 0.3,
+            "weak": 0.1,
+            "absent": 0.05
+          },
+          "basis": "Rock chips and soil over a skarn show most of Cu, Au, Mo, Bi and Ag above their fences (Meinert et al. 2005)."
+        },
+        "mineral_system": {
+          "skarn": {
+            "likelihood": {
+              "expressed": 0.5,
+              "weak": 0.3,
+              "not_expressed": 0.2
+            },
+            "basis": "Calc-silicate garnet and pyroxene with retrograde epidote and chlorite against carbonate, oxidised at surface, is the skarn assemblage the library maps (Meinert et al. 2005)."
+          }
+        },
+        "intrusion_proximity": {
+          "likelihood": {
+            "inside": 0.15,
+            "proximal": 0.65,
+            "distal": 0.17,
+            "remote": 0.03
+          },
+          "basis": "Cu skarns are proximal: endoskarn in the pluton and exoskarn within a few hundred metres of its contact (Meinert et al. 2005)."
+        },
+        "host_rock": {
+          "likelihood": {
+            "felsic_intrusive": 0.07,
+            "intermediate_mafic_intrusive": 0.05,
+            "volcanic": 0.2,
+            "carbonate": 0.45,
+            "clastic": 0.15,
+            "chemical": 0.03,
+            "metamorphic": 0.05
+          },
+          "basis": "Limestone and dolomite host most exoskarn, calcareous volcanic and clastic rocks the rest, and the pluton its endoskarn (Meinert et al. 2005)."
+        }
+      },
+      "grade_tonnage": {
+        "models": [],
+        "usgs": "18b Cu skarn (Cox and Singer 1986)",
+        "basis": "The USGS Cu skarn grade-tonnage model is published with the descriptive model but not transcribed in grade_tonnage_models.json; transcribe it before sizing a Cu skarn."
+      },
+      "references": [
+        "Meinert et al. 2005",
+        "Seigel et al. 2007",
+        "Cox and Singer 1986"
+      ]
+    },
+    "fe_zn_skarn": {
+      "label": "Fe-Zn(-Pb) skarn",
+      "commodities": [
+        "Fe",
+        "Zn",
+        "Pb",
+        "Ag"
+      ],
+      "suite": {
+        "elements": [
+          "Zn",
+          "Pb",
+          "Ag",
+          "Cd",
+          "Fe"
+        ],
+        "basis": "Zn, Pb, Ag and Cd with Fe define Fe-Zn and Zn-Pb skarns (Meinert et al. 2005; Cox and Singer 1986, models 18c and 18d; Nergui Undur's declaration of 2026-10-21)."
+      },
+      "alteration_groups": [
+        "carbonate",
+        "chlorite_epidote",
+        "ferrous_iron",
+        "ferric_oxide"
+      ],
+      "mineral_systems": [
+        "skarn"
+      ],
+      "expected": {
+        "geometry": "Lenses and sheets along contacts and favourable beds, tabular with the contact, a few hundred metres long.",
+        "magnetic": "Strong where magnetite-rich; weaker where pyrrhotite or sphalerite dominate.",
+        "ip": "Chargeable and conductive where sulphide accompanies the magnetite.",
+        "resistivity": "Conductive sulphide- and magnetite-rich lenses.",
+        "elements": "Zn, Pb, Ag, Cd and Fe, with Cu and W or Mo near the intrusion.",
+        "geology": "Along carbonate beds and faults from the contact to kilometres beyond it."
+      },
+      "likelihoods": {
+        "shape": {
+          "likelihood": {
+            "tabular_steep": 0.25,
+            "tabular_moderate": 0.3,
+            "tabular_flat": 0.15,
+            "rod": 0.1,
+            "volume": 0.2
+          },
+          "basis": "Skarns are lenses and sheets along intrusive contacts and favourable beds, tabular with the attitude of the contact, and a smooth inversion rounds them (Meinert et al. 2005; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "size": {
+          "likelihood": {
+            "small": 0.3,
+            "medium": 0.5,
+            "large": 0.2
+          },
+          "basis": "Skarn lenses run a few hundred metres (Meinert et al. 2005; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "depth": {
+          "likelihood": {
+            "near_surface": 0.6,
+            "buried": 0.4
+          },
+          "basis": "Exposed contacts make most skarns crop out; others follow beds under cover (Meinert et al. 2005; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "magnetic": {
+          "likelihood": {
+            "direct": 0.65,
+            "halo": 0.05,
+            "adjacent": 0.15,
+            "absent": 0.15
+          },
+          "basis": "Fe skarns are the most magnetic ore bodies and Fe-Zn skarn belts keep magnetite with the sphalerite; Zn-rich, pyrrhotite-bearing distal parts read weaker (Meinert et al. 2005)."
+        },
+        "ip": {
+          "likelihood": {
+            "chargeable_conductive": 0.45,
+            "chargeable_resistive": 0.15,
+            "adjacent_chargeable": 0.2,
+            "not_chargeable": 0.2
+          },
+          "basis": "Sphalerite, pyrrhotite, pyrite and chalcopyrite with the magnetite make the skarn chargeable and conductive (Meinert et al. 2005; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "resistivity": {
+          "likelihood": {
+            "conductive": 0.45,
+            "resistive": 0.2,
+            "neutral": 0.35
+          },
+          "basis": "Sulphide- and magnetite-rich skarn is conductive; barren calc-silicate and marble resistive (Meinert et al. 2005)."
+        },
+        "geochemistry": {
+          "likelihood": {
+            "strong": 0.55,
+            "moderate": 0.3,
+            "weak": 0.1,
+            "absent": 0.05
+          },
+          "basis": "Rock chips and soil over the belt show most of Zn, Pb, Ag, Cd and Fe above their fences (Meinert et al. 2005)."
+        },
+        "mineral_system": {
+          "skarn": {
+            "likelihood": {
+              "expressed": 0.5,
+              "weak": 0.3,
+              "not_expressed": 0.2
+            },
+            "basis": "Calc-silicate with retrograde epidote and chlorite against carbonate, oxidised at surface, is the skarn assemblage the library maps (Meinert et al. 2005)."
+          }
+        },
+        "intrusion_proximity": {
+          "likelihood": {
+            "inside": 0.05,
+            "proximal": 0.4,
+            "distal": 0.45,
+            "remote": 0.1
+          },
+          "basis": "Fe skarns lie at contacts, but Zn-Pb skarns are distal, along beds and faults up to kilometres from the pluton (Meinert et al. 2005)."
+        },
+        "host_rock": {
+          "likelihood": {
+            "felsic_intrusive": 0.03,
+            "intermediate_mafic_intrusive": 0.03,
+            "volcanic": 0.12,
+            "carbonate": 0.55,
+            "clastic": 0.15,
+            "chemical": 0.07,
+            "metamorphic": 0.05
+          },
+          "basis": "Carbonate beds host Fe and Zn-Pb skarns; calcareous volcanic and clastic beds and iron-rich chemical sediments the rest (Meinert et al. 2005)."
+        }
+      },
+      "grade_tonnage": {
+        "models": [
+          "zn_pb_skarn",
+          "fe_skarn"
+        ],
+        "usgs": "18c Zn-Pb skarn; 18d Fe skarn (Cox and Singer 1986)",
+        "basis": "A belt carrying both magnetite and zinc; the USGS models Zn-Pb skarn and Fe skarn separately and has no Fe-Zn skarn model, so both are kept (Nergui Undur's declaration of 2026-10-21)."
+      },
+      "references": [
+        "Meinert et al. 2005",
+        "Seigel et al. 2007",
+        "Cox and Singer 1986"
+      ]
+    },
+    "polymetallic_vein": {
+      "label": "Polymetallic Ag-Pb-Zn(-Cu) vein or replacement",
+      "commodities": [
+        "Ag",
+        "Pb",
+        "Zn",
+        "Cu"
+      ],
+      "suite": {
+        "elements": [
+          "Ag",
+          "Pb",
+          "Zn",
+          "Cu",
+          "Cd",
+          "Sb"
+        ],
+        "basis": "Ag, Pb, Zn, Cu, Cd and Sb define polymetallic veins and mantos (Cox and Singer 1986, models 22c and 19a; Beaudoin and Sangster 1992). Nergui Undur's ag_base_metal_vein is this model."
+      },
+      "alteration_groups": [
+        "silica",
+        "sericite",
+        "ferric_oxide"
+      ],
+      "mineral_systems": [
+        "quartz_veins"
+      ],
+      "expected": {
+        "geometry": "Steep veins and breccias, narrow but long along strike; flat mantos where replacement follows beds.",
+        "magnetic": "Little or no magnetite; alteration destroys the host's, so a low or nothing, at most a magnetic body beside the vein.",
+        "ip": "Chargeable where sulphides are abundant, conductive in massive veins, resistive in silicified selvages.",
+        "resistivity": "Conductive sulphide veins and clay selvages; resistive quartz veins.",
+        "elements": "Ag, Pb, Zn, Cu, Cd and Sb.",
+        "geology": "In and around an intrusion and in its distal halo; replacement in carbonate."
+      },
+      "likelihoods": {
+        "shape": {
+          "likelihood": {
+            "tabular_steep": 0.5,
+            "tabular_moderate": 0.2,
+            "tabular_flat": 0.1,
+            "rod": 0.1,
+            "volume": 0.1
+          },
+          "basis": "Steep veins and breccias, with flat mantos where replacement follows beds (Beaudoin and Sangster 1992; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "size": {
+          "likelihood": {
+            "small": 0.4,
+            "medium": 0.45,
+            "large": 0.15
+          },
+          "basis": "Veins are narrow, so their recovered bodies are small even where the structure is long (Nergui Undur's declaration of 2026-10-21)."
+        },
+        "depth": {
+          "likelihood": {
+            "near_surface": 0.65,
+            "buried": 0.35
+          },
+          "basis": "Veins crop out along their structures more often than not (Nergui Undur's declaration of 2026-10-21)."
+        },
+        "magnetic": {
+          "likelihood": {
+            "direct": 0.1,
+            "halo": 0.3,
+            "adjacent": 0.25,
+            "absent": 0.35
+          },
+          "basis": "Veins carry little magnetite and their alteration destroys the host's, leaving a low or nothing, at most a magnetic body beside the vein (Irvine and Smith 1990)."
+        },
+        "ip": {
+          "likelihood": {
+            "chargeable_conductive": 0.35,
+            "chargeable_resistive": 0.3,
+            "adjacent_chargeable": 0.2,
+            "not_chargeable": 0.15
+          },
+          "basis": "Chargeable where sulphides are abundant, conductive in massive veins and resistive in silicified selvages (Seigel et al. 2007; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "resistivity": {
+          "likelihood": {
+            "conductive": 0.4,
+            "resistive": 0.25,
+            "neutral": 0.35
+          },
+          "basis": "Sulphide veins and their clay selvages are conductive and quartz-rich veins resistive (Irvine and Smith 1990)."
+        },
+        "geochemistry": {
+          "likelihood": {
+            "strong": 0.55,
+            "moderate": 0.3,
+            "weak": 0.1,
+            "absent": 0.05
+          },
+          "basis": "Rock chips of the veins and soil over them show most of Ag, Pb, Zn, Cu, Cd and Sb above their fences (Beaudoin and Sangster 1992)."
+        },
+        "mineral_system": {
+          "quartz_veins": {
+            "likelihood": {
+              "expressed": 0.3,
+              "weak": 0.35,
+              "not_expressed": 0.35
+            },
+            "basis": "Vein swarms and silicified selvages show as silica; a single narrow vein is below the thermal pixel (mineral-systems library)."
+          }
+        },
+        "intrusion_proximity": {
+          "likelihood": {
+            "inside": 0.2,
+            "proximal": 0.4,
+            "distal": 0.3,
+            "remote": 0.1
+          },
+          "basis": "Polymetallic veins lie in and around their intrusion and in its distal halo (Sillitoe 2010)."
+        },
+        "host_rock": {
+          "likelihood": {
+            "felsic_intrusive": 0.2,
+            "intermediate_mafic_intrusive": 0.15,
+            "volcanic": 0.25,
+            "carbonate": 0.1,
+            "clastic": 0.2,
+            "chemical": 0.03,
+            "metamorphic": 0.07
+          },
+          "basis": "Veins cut any competent rock; replacement needs carbonate (Beaudoin and Sangster 1992)."
+        }
+      },
+      "grade_tonnage": {
+        "models": [
+          "polymetallic_veins",
+          "polymetallic_replacement"
+        ],
+        "usgs": "22c Polymetallic veins; 19a Polymetallic replacement (Cox and Singer 1986)",
+        "basis": "Steep veins are the polymetallic vein model and bedded mantos the polymetallic replacement model (Nergui Undur's declaration of 2026-10-21)."
+      },
+      "references": [
+        "Beaudoin and Sangster 1992",
+        "Sillitoe 2010",
+        "Irvine and Smith 1990",
+        "Seigel et al. 2007",
+        "Cox and Singer 1986"
+      ]
+    },
+    "epithermal_ag_au": {
+      "label": "Epithermal Ag-Au vein (low or intermediate sulphidation)",
+      "commodities": [
+        "Au",
+        "Ag"
+      ],
+      "suite": {
+        "elements": [
+          "Au",
+          "Ag",
+          "As",
+          "Sb"
+        ],
+        "basis": "Au and Ag with As and Sb (and Hg and Te) define low- and intermediate-sulphidation veins (Hedenquist et al. 2000; Simmons et al. 2005)."
+      },
+      "alteration_groups": [
+        "alunite",
+        "kaolinite",
+        "silica",
+        "sericite",
+        "ferric_oxide"
+      ],
+      "mineral_systems": [
+        "epithermal",
+        "quartz_veins"
+      ],
+      "expected": {
+        "geometry": "Steep veins, vein swarms and stockwork-breccia zones along faults, hundreds of metres along strike and down dip.",
+        "magnetic": "A low where alteration destroyed the host's magnetite, or nothing; at most a magnetic unit beside the veins.",
+        "ip": "Silicified, sulphide-poor veins resistive and weakly chargeable; intermediate-sulphidation veins chargeable.",
+        "resistivity": "Resistive silicified veins and sinter; conductive argillic halos.",
+        "elements": "Au and Ag with As and Sb; Zn, Pb and Cu in intermediate-sulphidation veins.",
+        "geology": "In volcanic arcs within about a kilometre of the palaeosurface, above or beside rather than in their intrusions."
+      },
+      "likelihoods": {
+        "shape": {
+          "likelihood": {
+            "tabular_steep": 0.45,
+            "tabular_moderate": 0.2,
+            "tabular_flat": 0.1,
+            "rod": 0.1,
+            "volume": 0.15
+          },
+          "basis": "Steep veins with stockwork-breccia volumes (Simmons et al. 2005; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "size": {
+          "likelihood": {
+            "small": 0.35,
+            "medium": 0.45,
+            "large": 0.2
+          },
+          "basis": "Veins are narrow; the stockwork and alteration of a system can be broader (Simmons et al. 2005; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "depth": {
+          "likelihood": {
+            "near_surface": 0.6,
+            "buried": 0.4
+          },
+          "basis": "Epithermal veins form within about a kilometre of the palaeosurface and their ore shoots often start below a barren top (Hedenquist et al. 2000; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "magnetic": {
+          "likelihood": {
+            "direct": 0.05,
+            "halo": 0.4,
+            "adjacent": 0.2,
+            "absent": 0.35
+          },
+          "basis": "Hydrothermal alteration destroys the host's magnetite, leaving lows over the veins and their halos, with at most a magnetic unit beside them (Irvine and Smith 1990)."
+        },
+        "ip": {
+          "likelihood": {
+            "chargeable_conductive": 0.2,
+            "chargeable_resistive": 0.35,
+            "adjacent_chargeable": 0.2,
+            "not_chargeable": 0.25
+          },
+          "basis": "Silicified, sulphide-poor veins are resistive and weakly chargeable, intermediate-sulphidation veins chargeable, argillic halos conductive (Irvine and Smith 1990; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "resistivity": {
+          "likelihood": {
+            "conductive": 0.3,
+            "resistive": 0.45,
+            "neutral": 0.25
+          },
+          "basis": "Silicified veins and sinter are resistive and their argillic halos conductive (Irvine and Smith 1990)."
+        },
+        "geochemistry": {
+          "likelihood": {
+            "strong": 0.55,
+            "moderate": 0.3,
+            "weak": 0.1,
+            "absent": 0.05
+          },
+          "basis": "Vein rock chips and soil over the veins show most of Au, Ag, As and Sb above their fences (Hedenquist et al. 2000)."
+        },
+        "mineral_system": {
+          "epithermal": {
+            "likelihood": {
+              "expressed": 0.55,
+              "weak": 0.3,
+              "not_expressed": 0.15
+            },
+            "basis": "Argillic and advanced argillic alteration, silica caps and sericite halos are what the library's epithermal assemblage maps (Hedenquist et al. 2000)."
+          },
+          "quartz_veins": {
+            "likelihood": {
+              "expressed": 0.4,
+              "weak": 0.35,
+              "not_expressed": 0.25
+            },
+            "basis": "Vein swarms, sinter and silicified zones show as silica (Hedenquist et al. 2000)."
+          }
+        },
+        "intrusion_proximity": {
+          "likelihood": {
+            "inside": 0.05,
+            "proximal": 0.2,
+            "distal": 0.4,
+            "remote": 0.35
+          },
+          "basis": "Epithermal deposits lie above and beside their intrusions, which are often unexposed (Hedenquist et al. 2000; Sillitoe and Hedenquist 2003)."
+        },
+        "host_rock": {
+          "likelihood": {
+            "felsic_intrusive": 0.1,
+            "intermediate_mafic_intrusive": 0.07,
+            "volcanic": 0.6,
+            "carbonate": 0.03,
+            "clastic": 0.15,
+            "chemical": 0.02,
+            "metamorphic": 0.03
+          },
+          "basis": "Volcanic arc rocks host most epithermal deposits (Sillitoe and Hedenquist 2003; Simmons et al. 2005)."
+        }
+      },
+      "grade_tonnage": {
+        "models": [
+          "creede_epithermal_veins",
+          "comstock_epithermal_veins",
+          "sado_epithermal_veins"
+        ],
+        "usgs": "25b Creede, 25c Comstock and 25d Sado epithermal veins (Cox and Singer 1986)",
+        "basis": "The quartz-adularia vein models: Creede for silver with base metals, Comstock and Sado for gold-silver veins (Nergui Undur's declaration of 2026-10-21, extended 2026-11-03)."
+      },
+      "references": [
+        "Hedenquist et al. 2000",
+        "Simmons et al. 2005",
+        "Sillitoe and Hedenquist 2003",
+        "Irvine and Smith 1990",
+        "Cox and Singer 1986"
+      ]
+    },
+    "greisen": {
+      "label": "Greisen Sn-W",
+      "commodities": [
+        "Sn",
+        "W"
+      ],
+      "suite": {
+        "elements": [
+          "Sn",
+          "W",
+          "Mo",
+          "Bi"
+        ],
+        "basis": "Sn, W, Mo and Bi (with F and Li, rarely analysed) define greisens (Taylor 1979)."
+      },
+      "alteration_groups": [
+        "sericite",
+        "silica",
+        "kaolinite"
+      ],
+      "mineral_systems": [
+        "greisen"
+      ],
+      "expected": {
+        "geometry": "A small cupola top, pipe or sheeted zone, often flat under the granite roof.",
+        "magnetic": "Non-magnetic: reduced, ilmenite-series granite, its magnetite destroyed.",
+        "ip": "Chargeable and resistive where quartz-muscovite greisen carries disseminated sulphide.",
+        "resistivity": "Resistive greisen and granite.",
+        "elements": "Sn, W, Mo and Bi.",
+        "geology": "In the cupola and roof of a fractionated granite."
+      },
+      "likelihoods": {
+        "shape": {
+          "likelihood": {
+            "tabular_steep": 0.15,
+            "tabular_moderate": 0.15,
+            "tabular_flat": 0.2,
+            "rod": 0.2,
+            "volume": 0.3
+          },
+          "basis": "Greisens sit as cupola tops, pipes and flat sheets under the roof (Taylor 1979; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "size": {
+          "likelihood": {
+            "small": 0.5,
+            "medium": 0.4,
+            "large": 0.1
+          },
+          "basis": "Greisens are small; their recovered bodies are small (Taylor 1979; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "depth": {
+          "likelihood": {
+            "near_surface": 0.35,
+            "buried": 0.65
+          },
+          "basis": "Greisens lie in the cupola, often below the present surface (Taylor 1979; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "magnetic": {
+          "likelihood": {
+            "direct": 0.05,
+            "halo": 0.25,
+            "adjacent": 0.2,
+            "absent": 0.5
+          },
+          "basis": "Greisens form in reduced, ilmenite-series granites and destroy what magnetite there was (Ishihara 1977; Taylor 1979)."
+        },
+        "ip": {
+          "likelihood": {
+            "chargeable_conductive": 0.1,
+            "chargeable_resistive": 0.3,
+            "adjacent_chargeable": 0.2,
+            "not_chargeable": 0.4
+          },
+          "basis": "Disseminated sulphide in resistive quartz-muscovite rock: chargeable and resistive where present (Nergui Undur's declaration of 2026-10-21)."
+        },
+        "resistivity": {
+          "likelihood": {
+            "conductive": 0.1,
+            "resistive": 0.65,
+            "neutral": 0.25
+          },
+          "basis": "Quartz-muscovite greisen and its granite are resistive (Taylor 1979)."
+        },
+        "geochemistry": {
+          "likelihood": {
+            "strong": 0.55,
+            "moderate": 0.3,
+            "weak": 0.1,
+            "absent": 0.05
+          },
+          "basis": "Rock chips and soil over a greisen show most of Sn, W, Mo and Bi above their fences (Taylor 1979)."
+        },
+        "mineral_system": {
+          "greisen": {
+            "likelihood": {
+              "expressed": 0.45,
+              "weak": 0.3,
+              "not_expressed": 0.25
+            },
+            "basis": "Quartz-muscovite greisen shows as sericite and silica with an argillic overprint; topaz and fluorite are not resolved (mineral-systems library)."
+          }
+        },
+        "intrusion_proximity": {
+          "likelihood": {
+            "inside": 0.7,
+            "proximal": 0.22,
+            "distal": 0.06,
+            "remote": 0.02
+          },
+          "basis": "Greisens lie in the cupola and roof of their granite (Taylor 1979)."
+        },
+        "host_rock": {
+          "likelihood": {
+            "felsic_intrusive": 0.8,
+            "intermediate_mafic_intrusive": 0.03,
+            "volcanic": 0.05,
+            "carbonate": 0.02,
+            "clastic": 0.06,
+            "chemical": 0.01,
+            "metamorphic": 0.03
+          },
+          "basis": "Fractionated granite hosts the greisen; its roof rocks host the sheeted veins (Taylor 1979)."
+        }
+      },
+      "grade_tonnage": {
+        "models": [
+          "sn_greisen",
+          "w_veins",
+          "sn_veins"
+        ],
+        "usgs": "15c Sn greisen; 15a W veins; 15b Sn veins (Cox and Singer 1986)",
+        "basis": "The Sn greisen model for the cupola and the W and Sn vein models for its sheeted veins; the USGS has no W greisen model (Nergui Undur's declaration of 2026-10-21)."
+      },
+      "references": [
+        "Taylor 1979",
+        "Ishihara 1977",
+        "Cox and Singer 1986"
+      ]
+    },
+    "intrusion_related_gold": {
+      "label": "Intrusion-related gold (reduced)",
+      "commodities": [
+        "Au"
+      ],
+      "suite": {
+        "elements": [
+          "Au",
+          "Bi",
+          "Te",
+          "W",
+          "As"
+        ],
+        "basis": "Au with Bi, Te, W and As (some Mo and Sb) defines reduced intrusion-related gold (Thompson et al. 1999; Hart 2007)."
+      },
+      "alteration_groups": [
+        "silica",
+        "sericite"
+      ],
+      "mineral_systems": [
+        "quartz_veins"
+      ],
+      "expected": {
+        "geometry": "Sheeted quartz veins and stockworks in and over the cupola of a reduced granite, with skarn and distal veins around it.",
+        "magnetic": "Weak: ilmenite-series granite; pyrrhotite hornfels may give a moderate response around the pluton.",
+        "ip": "Little sulphide in the veins; pyrrhotite-bearing hornfels chargeable and conductive.",
+        "resistivity": "Resistive quartz veins and granite; conductive pyrrhotite hornfels.",
+        "elements": "Au with Bi, Te, W and As; little Cu, Pb or Zn.",
+        "geology": "In and around a reduced granite and its metasedimentary hornfels, zoned from intrusion-hosted Au-Bi-Te-W to distal As-Sb-Au veins."
+      },
+      "likelihoods": {
+        "shape": {
+          "likelihood": {
+            "tabular_steep": 0.2,
+            "tabular_moderate": 0.15,
+            "tabular_flat": 0.1,
+            "rod": 0.15,
+            "volume": 0.4
+          },
+          "basis": "Sheeted vein arrays and stockworks in and over a cupola, drawn as a volume or a steep pipe (Hart 2007; Nergui Undur's declaration of 2026-10-21, extended 2026-11-03)."
+        },
+        "size": {
+          "likelihood": {
+            "small": 0.2,
+            "medium": 0.45,
+            "large": 0.35
+          },
+          "basis": "A system's cupola and roof span several hundred metres to kilometres (Hart 2007)."
+        },
+        "depth": {
+          "likelihood": {
+            "near_surface": 0.4,
+            "buried": 0.6
+          },
+          "basis": "Expected over and in a cupola, often below cover (Hart 2007; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "magnetic": {
+          "likelihood": {
+            "direct": 0.15,
+            "halo": 0.25,
+            "adjacent": 0.25,
+            "absent": 0.35
+          },
+          "basis": "Reduced, ilmenite-series granites carry little magnetite; pyrrhotite in the hornfels can give a weak high around the pluton (Thompson et al. 1999; Hart 2007)."
+        },
+        "ip": {
+          "likelihood": {
+            "chargeable_conductive": 0.25,
+            "chargeable_resistive": 0.2,
+            "adjacent_chargeable": 0.25,
+            "not_chargeable": 0.3
+          },
+          "basis": "The veins carry little sulphide; pyrrhotite hornfels around them is chargeable and conductive (Hart 2007; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "resistivity": {
+          "likelihood": {
+            "conductive": 0.25,
+            "resistive": 0.45,
+            "neutral": 0.3
+          },
+          "basis": "Quartz veins in granite are resistive; pyrrhotite-bearing hornfels can be conductive (Hart 2007)."
+        },
+        "geochemistry": {
+          "likelihood": {
+            "strong": 0.55,
+            "moderate": 0.3,
+            "weak": 0.1,
+            "absent": 0.05
+          },
+          "basis": "Rock chips and soil over the veins show most of Au, Bi, Te, W and As above their fences (Thompson et al. 1999; Hart 2007)."
+        },
+        "mineral_system": {
+          "quartz_veins": {
+            "likelihood": {
+              "expressed": 0.3,
+              "weak": 0.35,
+              "not_expressed": 0.35
+            },
+            "basis": "Sheeted quartz veins show as silica only where they swarm (mineral-systems library; Hart 2007)."
+          }
+        },
+        "intrusion_proximity": {
+          "likelihood": {
+            "inside": 0.35,
+            "proximal": 0.35,
+            "distal": 0.22,
+            "remote": 0.08
+          },
+          "basis": "Intrusion-hosted sheeted veins lie in the cupola, skarn and replacement at its contact, and As-Sb-Au veins in the hornfels kilometres out (Hart 2007)."
+        },
+        "host_rock": {
+          "likelihood": {
+            "felsic_intrusive": 0.4,
+            "intermediate_mafic_intrusive": 0.1,
+            "volcanic": 0.15,
+            "carbonate": 0.05,
+            "clastic": 0.22,
+            "chemical": 0.02,
+            "metamorphic": 0.06
+          },
+          "basis": "Reduced granites and their metasedimentary hornfels host the model (Thompson et al. 1999; Hart 2007)."
+        }
+      },
+      "grade_tonnage": {
+        "models": [],
+        "no_model": "intrusion_related_gold",
+        "basis": "The USGS has published no grade-tonnage model for intrusion-related gold, and none is substituted for it (Nergui Undur's declaration of 2026-10-21)."
+      },
+      "references": [
+        "Thompson et al. 1999",
+        "Hart 2007",
+        "Ishihara 1977"
+      ]
+    },
+    "cu_zn_vms": {
+      "label": "Cu-Zn volcanogenic massive sulphide",
+      "commodities": [
+        "Cu",
+        "Zn",
+        "Pb",
+        "Ag",
+        "Au"
+      ],
+      "suite": {
+        "elements": [
+          "Cu",
+          "Zn",
+          "Pb",
+          "Cd",
+          "Ag"
+        ],
+        "basis": "Cu, Zn, Pb, Cd and Ag define Cu-Zn massive sulphide and its gossan (Franklin et al. 2005; Cox and Singer 1986, models 24a and 28a)."
+      },
+      "alteration_groups": [
+        "chlorite_epidote",
+        "sericite",
+        "ferric_oxide",
+        "jarosite",
+        "ferrous_iron",
+        "mafic"
+      ],
+      "mineral_systems": [
+        "vms"
+      ],
+      "expected": {
+        "geometry": "Stratabound, conformable lenses over discordant stringer pipes; flat or moderate where undeformed, steep where folded.",
+        "magnetic": "High where pyrrhotite- or magnetite-rich; nothing for pyrite-chalcopyrite-sphalerite; a low where footwall alteration destroyed the basalt's magnetite.",
+        "ip": "Chargeable and conductive massive and semi-massive sulphide.",
+        "resistivity": "Conductive connected sulphide.",
+        "elements": "Cu, Zn, Pb, Cd and Ag; Zn and Cd leached from gossans.",
+        "geology": "In mafic or bimodal volcanic sequences with exhalative chert and jasper, independent of later plutons."
+      },
+      "likelihoods": {
+        "shape": {
+          "likelihood": {
+            "tabular_steep": 0.2,
+            "tabular_moderate": 0.25,
+            "tabular_flat": 0.3,
+            "rod": 0.05,
+            "volume": 0.2
+          },
+          "basis": "Massive sulphide lenses are stratabound and conformable, flat to moderate where undeformed and steep where folded, over discordant stringer pipes (Franklin et al. 2005)."
+        },
+        "size": {
+          "likelihood": {
+            "small": 0.35,
+            "medium": 0.45,
+            "large": 0.2
+          },
+          "basis": "Most lenses run a few hundred metres; the largest systems reach kilometres (Franklin et al. 2005)."
+        },
+        "depth": {
+          "likelihood": {
+            "near_surface": 0.5,
+            "buried": 0.5
+          },
+          "basis": "Lenses lie buried in their volcanic pile as often as exposed; gossans mark the exposed ones (Franklin et al. 2005)."
+        },
+        "magnetic": {
+          "likelihood": {
+            "direct": 0.25,
+            "halo": 0.25,
+            "adjacent": 0.15,
+            "absent": 0.35
+          },
+          "basis": "Pyrrhotite- or magnetite-rich lenses read magnetic, pyrite-chalcopyrite-sphalerite lenses do not, and chlorite-sericite footwall alteration destroys the host's magnetite (Franklin et al. 2005)."
+        },
+        "ip": {
+          "likelihood": {
+            "chargeable_conductive": 0.65,
+            "chargeable_resistive": 0.05,
+            "adjacent_chargeable": 0.15,
+            "not_chargeable": 0.15
+          },
+          "basis": "Massive and semi-massive sulphide is chargeable and conductive, the classic electrical target (Franklin et al. 2005; Seigel et al. 2007)."
+        },
+        "resistivity": {
+          "likelihood": {
+            "conductive": 0.7,
+            "resistive": 0.05,
+            "neutral": 0.25
+          },
+          "basis": "Connected massive sulphide is conductive (Franklin et al. 2005)."
+        },
+        "geochemistry": {
+          "likelihood": {
+            "strong": 0.5,
+            "moderate": 0.3,
+            "weak": 0.13,
+            "absent": 0.07
+          },
+          "basis": "Gossans and soils over a lens show most of Cu, Zn, Pb, Cd and Ag above their fences, although weathering leaches Zn and Cd from gossans (Franklin et al. 2005)."
+        },
+        "mineral_system": {
+          "vms": {
+            "likelihood": {
+              "expressed": 0.45,
+              "weak": 0.3,
+              "not_expressed": 0.25
+            },
+            "basis": "Chlorite- and sericite-altered footwall in volcanic hosts with ferric gossans over the sulphide is the library's VMS assemblage (Franklin et al. 2005)."
+          }
+        },
+        "intrusion_proximity": {
+          "likelihood": {
+            "inside": 0.03,
+            "proximal": 0.12,
+            "distal": 0.35,
+            "remote": 0.5
+          },
+          "basis": "Massive sulphide forms on or below the sea floor of its volcanic pile, independent of the later plutons a map draws; only synvolcanic intrusions lie near (Franklin et al. 2005)."
+        },
+        "host_rock": {
+          "likelihood": {
+            "felsic_intrusive": 0.03,
+            "intermediate_mafic_intrusive": 0.04,
+            "volcanic": 0.65,
+            "carbonate": 0.01,
+            "clastic": 0.12,
+            "chemical": 0.1,
+            "metamorphic": 0.05
+          },
+          "basis": "Mafic and bimodal volcanic sequences with exhalative chert and jasper host Cu-Zn massive sulphide (Franklin et al. 2005)."
+        }
+      },
+      "grade_tonnage": {
+        "models": [],
+        "usgs": "24a Cyprus massive sulphide; 28a Kuroko massive sulphide (Cox and Singer 1986)",
+        "basis": "Grade-tonnage models for both are published with the descriptive models but not transcribed in grade_tonnage_models.json; transcribe them before sizing a massive sulphide."
+      },
+      "references": [
+        "Franklin et al. 2005",
+        "Seigel et al. 2007",
+        "Cox and Singer 1986"
+      ]
+    },
+    "pyritic_silicified_replacement": {
+      "label": "Pyritic silicified replacement (distal or epithermal)",
+      "commodities": [
+        "Ag",
+        "Au",
+        "Pb",
+        "Zn"
+      ],
+      "suite": {
+        "elements": [
+          "As",
+          "Pb",
+          "Zn",
+          "Sb",
+          "Ag"
+        ],
+        "basis": "As, Pb, Zn and Sb with Ag (and Au) mark distal silica-pyrite replacement (Cox 1992; Hedenquist et al. 2000)."
+      },
+      "alteration_groups": [
+        "silica",
+        "sericite",
+        "kaolinite",
+        "ferric_oxide",
+        "jarosite"
+      ],
+      "mineral_systems": [
+        "quartz_veins",
+        "epithermal"
+      ],
+      "expected": {
+        "geometry": "Flat to moderate sheets and irregular bodies along permeable beds and the faults that fed them.",
+        "magnetic": "Silicification and pyritisation destroy the host's magnetite: a low or nothing.",
+        "ip": "Disseminated pyrite in silicified rock: chargeable and resistive.",
+        "resistivity": "Resistive silicified rock.",
+        "elements": "As, Pb, Zn, Sb and Ag.",
+        "geology": "In reactive volcanic, calcareous and clastic beds, distal to an intrusion or in an epithermal setting."
+      },
+      "likelihoods": {
+        "shape": {
+          "likelihood": {
+            "tabular_steep": 0.2,
+            "tabular_moderate": 0.2,
+            "tabular_flat": 0.3,
+            "rod": 0.05,
+            "volume": 0.25
+          },
+          "basis": "Silica-pyrite replacement follows permeable beds and the faults that fed them: flat to moderate sheets and irregular bodies (Cox 1992; Hedenquist et al. 2000)."
+        },
+        "size": {
+          "likelihood": {
+            "small": 0.25,
+            "medium": 0.45,
+            "large": 0.3
+          },
+          "basis": "Replacement bodies extend hundreds of metres along their beds (Cox 1992)."
+        },
+        "depth": {
+          "likelihood": {
+            "near_surface": 0.6,
+            "buried": 0.4
+          },
+          "basis": "Silicified replacement is resistant and tends to crop out (Cox 1992)."
+        },
+        "magnetic": {
+          "likelihood": {
+            "direct": 0.05,
+            "halo": 0.4,
+            "adjacent": 0.15,
+            "absent": 0.4
+          },
+          "basis": "Silicification and pyritisation destroy the host's magnetite (Irvine and Smith 1990)."
+        },
+        "ip": {
+          "likelihood": {
+            "chargeable_conductive": 0.2,
+            "chargeable_resistive": 0.55,
+            "adjacent_chargeable": 0.15,
+            "not_chargeable": 0.1
+          },
+          "basis": "Disseminated pyrite in silicified rock is chargeable and resistive (Irvine and Smith 1990; Seigel et al. 2007)."
+        },
+        "resistivity": {
+          "likelihood": {
+            "conductive": 0.15,
+            "resistive": 0.6,
+            "neutral": 0.25
+          },
+          "basis": "Silicified rock is resistive (Irvine and Smith 1990)."
+        },
+        "geochemistry": {
+          "likelihood": {
+            "strong": 0.5,
+            "moderate": 0.3,
+            "weak": 0.13,
+            "absent": 0.07
+          },
+          "basis": "Rock chips and soil over the replacement show most of As, Pb, Zn, Sb and Ag above their fences (Cox 1992)."
+        },
+        "mineral_system": {
+          "quartz_veins": {
+            "likelihood": {
+              "expressed": 0.5,
+              "weak": 0.3,
+              "not_expressed": 0.2
+            },
+            "basis": "Silicification is the defining alteration and shows as silica (mineral-systems library)."
+          },
+          "epithermal": {
+            "likelihood": {
+              "expressed": 0.35,
+              "weak": 0.35,
+              "not_expressed": 0.3
+            },
+            "basis": "Where the replacement is epithermal, argillic and sericitic groups accompany the silica (Hedenquist et al. 2000)."
+          }
+        },
+        "intrusion_proximity": {
+          "likelihood": {
+            "inside": 0.05,
+            "proximal": 0.25,
+            "distal": 0.45,
+            "remote": 0.25
+          },
+          "basis": "The replacement is distal to its intrusion or epithermal with no exposed intrusion (Cox 1992; Hedenquist et al. 2000)."
+        },
+        "host_rock": {
+          "likelihood": {
+            "felsic_intrusive": 0.04,
+            "intermediate_mafic_intrusive": 0.03,
+            "volcanic": 0.4,
+            "carbonate": 0.15,
+            "clastic": 0.25,
+            "chemical": 0.08,
+            "metamorphic": 0.05
+          },
+          "basis": "Reactive volcanic, calcareous and clastic beds host replacement; intrusions rarely (Cox 1992)."
+        }
+      },
+      "grade_tonnage": {
+        "models": [],
+        "usgs": "19c Distal disseminated Ag-Au (Cox 1992)",
+        "basis": "No transcribed grade-tonnage model describes a pyritic silicified replacement; it is sized only once its metal is known."
+      },
+      "references": [
+        "Cox 1992",
+        "Hedenquist et al. 2000",
+        "Irvine and Smith 1990",
+        "Seigel et al. 2007"
+      ]
+    },
+    "barren_lithology": {
+      "label": "Barren rock unit",
+      "commodities": [],
+      "suite": {
+        "elements": [],
+        "basis": "A barren unit has no pathfinder suite; its geochemistry row scores every suite."
+      },
+      "alteration_groups": [],
+      "mineral_systems": [],
+      "expected": {
+        "geometry": "Any shape: dykes and beds tabular, flows and stocks broad.",
+        "magnetic": "Anything from strong (mafic rock, magnetite-rich volcanics) to absent.",
+        "ip": "Usually not chargeable; graphitic or pyritic sediments chargeable and conductive.",
+        "resistivity": "Any.",
+        "elements": "No suite above its fences beyond chance.",
+        "geology": "Any rock at any distance from an intrusion."
+      },
+      "likelihoods": {
+        "shape": {
+          "likelihood": {
+            "tabular_steep": 0.25,
+            "tabular_moderate": 0.2,
+            "tabular_flat": 0.2,
+            "rod": 0.1,
+            "volume": 0.25
+          },
+          "basis": "Rock units take any shape (Nergui Undur's declaration of 2026-10-21)."
+        },
+        "size": {
+          "likelihood": {
+            "small": 0.35,
+            "medium": 0.35,
+            "large": 0.3
+          },
+          "basis": "Rock units take any size (Nergui Undur's declaration of 2026-10-21)."
+        },
+        "depth": {
+          "likelihood": {
+            "near_surface": 0.5,
+            "buried": 0.5
+          },
+          "basis": "Rock units are as likely buried as exposed (Nergui Undur's declaration of 2026-10-21)."
+        },
+        "magnetic": {
+          "likelihood": {
+            "direct": 0.35,
+            "halo": 0.1,
+            "adjacent": 0.2,
+            "absent": 0.35
+          },
+          "basis": "Magnetite-bearing volcanic, intrusive and sedimentary units are common and barren, and so is non-magnetic rock; a demagnetised halo needs an alteration system and is rare without one (Clark 2014)."
+        },
+        "ip": {
+          "likelihood": {
+            "chargeable_conductive": 0.2,
+            "chargeable_resistive": 0.1,
+            "adjacent_chargeable": 0.1,
+            "not_chargeable": 0.6
+          },
+          "basis": "Most rock units are not chargeable; graphitic and pyritic sediments are the conductive exception (Seigel et al. 2007; Nergui Undur's declaration of 2026-10-21)."
+        },
+        "resistivity": {
+          "likelihood": {
+            "conductive": 0.25,
+            "resistive": 0.3,
+            "neutral": 0.45
+          },
+          "basis": "Rock units span every resistivity: graphitic and clay-rich units conductive, fresh crystalline rock resistive."
+        },
+        "geochemistry": {
+          "likelihood": {
+            "strong": 0.03,
+            "moderate": 0.12,
+            "weak": 0.35,
+            "absent": 0.5
+          },
+          "basis": "Barren ground carries an element above its fence only by chance, about one sample in twenty, so a suite is mostly absent or weak there."
+        },
+        "mineral_system_other": {
+          "likelihood": {
+            "expressed": 0.15,
+            "weak": 0.35,
+            "not_expressed": 0.5
+          },
+          "basis": "Every area shows its relatively strongest responses by the library's percentile rule, so barren ground holds some anomalous cells, but less often a concentration of one system's groups."
+        },
+        "intrusion_proximity": {
+          "likelihood": {
+            "inside": 0.2,
+            "proximal": 0.25,
+            "distal": 0.3,
+            "remote": 0.25
+          },
+          "basis": "Barren ground lies at any distance from an intrusion; no preference."
+        },
+        "host_rock": {
+          "likelihood": {
+            "felsic_intrusive": 0.15,
+            "intermediate_mafic_intrusive": 0.15,
+            "volcanic": 0.2,
+            "carbonate": 0.1,
+            "clastic": 0.25,
+            "chemical": 0.05,
+            "metamorphic": 0.1
+          },
+          "basis": "Roughly the abundance of each rock family in a mapped belt; no preference."
+        }
+      },
+      "grade_tonnage": {
+        "models": [],
+        "no_model": "not_a_deposit",
+        "basis": "A barren rock unit holds no deposit."
+      },
+      "references": [
+        "Clark 2014",
+        "Seigel et al. 2007"
+      ]
+    }
+  }
+}

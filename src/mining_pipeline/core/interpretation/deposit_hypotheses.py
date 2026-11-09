@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +39,10 @@ __all__ = [
     "shape_level",
 ]
 
-#: The evidence a body can show and the levels each takes. The cut values that turn a
-#: measurement into a level are declared with the likelihoods.
+#: The evidence a body can show and the levels each takes, in a configuration of this module's
+#: own form (:func:`hypotheses_from`). The cut values that turn a measurement into a level are
+#: declared with the likelihoods. A model compiled from the general deposit catalogue
+#: (``deposit_models``) declares its own kinds of evidence and their levels instead.
 EVIDENCE: dict[str, tuple[str, ...]] = {
     "shape": ("tabular_steep", "tabular_moderate", "tabular_flat", "rod", "volume"),
     "size": ("small", "medium", "large"),
@@ -58,7 +60,11 @@ _TOLERANCE = 1e-6
 
 @dataclass(frozen=True)
 class HypothesisModel:
-    """The declared hypotheses, priors, likelihoods and level cuts, as read and checked."""
+    """The declared hypotheses, priors, likelihoods and level cuts, as read and checked.
+
+    ``levels`` names the levels of every kind of evidence the likelihoods score; an observation
+    of a level its kind does not have is refused rather than scored as nothing.
+    """
 
     hypotheses: dict[str, dict[str, Any]]
     priors: dict[str, float]
@@ -67,6 +73,7 @@ class HypothesisModel:
     cuts: dict[str, dict[str, float]]
     document: dict[str, Any]
     path: Path | None = None
+    levels: dict[str, tuple[str, ...]] = field(default_factory=lambda: dict(EVIDENCE))
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -194,7 +201,7 @@ def posterior(
         if observed is None or name not in model.likelihoods:
             continue
         levels = (observed,) if isinstance(observed, str) else tuple(observed)
-        unknown = [level for level in levels if level not in EVIDENCE[name]]
+        unknown = [level for level in levels if level not in model.levels[name]]
         if unknown:
             raise ValueError(f"{name} has no level {unknown}")
         likelihood = {
