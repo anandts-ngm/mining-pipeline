@@ -136,6 +136,13 @@ def read_zonation_run(folder: Path) -> ZonationRun:
         raise ValueError(f"{folder} is not a {OPERATION} run: it holds {len(found)} summaries")
     folder, run_id = sheet_package.run_folder(folder, OPERATION, found[0].name)
     summary = json.loads(found[0].read_text(encoding="utf-8"))
+    if "laboratory_gate" not in summary:
+        # A run from before the gate mapped every pXRF element, supported or not, so drawing it
+        # would bring back surfaces the laboratory does not support.
+        raise ValueError(
+            f"zonation run {run_id} records no laboratory gate: it predates the gate and may map "
+            "pXRF elements the laboratory does not support; run the zonation again"
+        )
     stem = found[0].name.removesuffix("_Summary.json")
     package = folder / f"{stem}.gpkg"
     quantities = [_quantity(record) for record in summary["quantities"]]

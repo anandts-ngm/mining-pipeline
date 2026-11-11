@@ -383,3 +383,33 @@ def test_invalid_derivative_requests_fail_before_output_creation(tmp_path, deriv
     with pytest.raises(ValueError):
         processing.process(_spec(source, derivatives=derivatives), tmp_path / "out", base=tmp_path)
     assert not (tmp_path / "out").exists()
+
+
+def test_the_topographic_position_radius_is_counted_in_cells():
+    from mining_pipeline.core.terrain import stack
+
+    # The stack's 5 m default is one cell on a 30 m grid and ten on a 0.5 m one.
+    assert stack.tpi_cells(30.0, stack.TPI_RADIUS_M, None) == 1
+    assert stack.tpi_cells(0.5, stack.TPI_RADIUS_M, None) == 10
+    assert stack.tpi_cells(30.0, stack.TPI_RADIUS_M, 2) == 2
+    with pytest.raises(stack.TerrainStackError, match="at least one cell"):
+        stack.tpi_cells(30.0, stack.TPI_RADIUS_M, 0)
+    assert processing.TerrainProcessing.model_fields["tpi_radius_cells"].default == 1
+
+
+def test_the_licence_polygon_is_widened_by_its_buffer(tmp_path):
+    source = _source(tmp_path, "ground", "GEDTM30")
+    inner = str(_inner_boundary(tmp_path))
+    valid = {}
+    for buffer in (0.0, 60.0):
+        result = processing.process(
+            _spec(source, boundary=inner, boundary_buffer_m=buffer, derivatives=[]),
+            tmp_path / f"buffer_{buffer:g}",
+            base=tmp_path,
+        )
+        with rasterio.open(_product(result, "ground:elevation")) as dataset:
+            valid[buffer] = int((dataset.dataset_mask() > 0).sum())
+    # The 300 m square holds about 10 x 10 cells; 60 m around it reaches two more on every
+    # side, less the rounded corners.
+    assert 90 <= valid[0.0] <= 100
+    assert valid[60.0] >= valid[0.0] + 60

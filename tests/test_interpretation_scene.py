@@ -73,6 +73,7 @@ def _spec(tmp_path: Path) -> Path:
                 "standard_exceptions": {
                     "margin_m": "a small test licence",
                     "terrain_cells": "a small test terrain",
+                    "elements": "the test samples hold Cu alone",
                 },
             }
         ),
@@ -1131,7 +1132,8 @@ def _area_view(
     declared = {
         "project": "Area licence", "epsg": IP_EPSG, "terrain": "terrain.tif",
         "boundary": "licence.gpkg", "elements": ["Cu"], "margin_m": 50.0, "terrain_cells": 32,
-                "standard_exceptions": {"margin_m": "a small test licence", "terrain_cells": "a small test terrain"},
+                "standard_exceptions": {"margin_m": "a small test licence", "terrain_cells": "a small test terrain",
+                                        "elements": "the test samples hold Cu alone"},
         "geology": [
             {"title": "South map", "path": "south_map.gpkg", "layer": "geology",
              "unit": "unit_code", **({"area": "South"} if areas else {})}
@@ -1326,3 +1328,24 @@ def test_a_view_without_areas_lists_its_layers_as_before(tmp_path):
     assert result["ground"] == [["Base map", 1], ["Geology", 1]]
     # The trenches and the IP lines straight under their categories, as before.
     assert result["rows"] == ["layers-drilling", "layers-context"]
+
+
+def test_a_solid_is_judged_at_the_level_its_model_s_inversion_recorded(tmp_path):
+    from mining_pipeline.products.licence_scene import recorded_doi_level
+
+    scope = tmp_path / "block_B01"
+    scope.mkdir()
+    model = scope / "block_B01_Scalar_Susceptibility_Model_v01.vtu"
+    # A model that records no level gains no solid in the view.
+    assert recorded_doi_level(model, "susceptibility") is None
+    (scope / "block_B01_Inversion_Metadata_v01.json").write_text(
+        json.dumps(
+            {
+                "depth_of_investigation": {"threshold": 0.3},
+                "mvi_depth_of_investigation": {"sensitivity": {"threshold": 0.25}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert recorded_doi_level(model, "susceptibility") == pytest.approx(0.3)
+    assert recorded_doi_level(model, "mvi_amplitude") == pytest.approx(0.25)

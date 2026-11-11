@@ -113,8 +113,15 @@ def zonation_spec() -> dict[str, Any]:
             {"name": "Zn_Pb", "numerator": "Zn", "denominator": "Pb", "proximal": "high",
              "basis": "Zn nearer the source than Pb."},
         ],
-        "grid": {"cell_m": 50.0, "max_lag_m": 900.0, "minimum_index_skill": 0.0, "basis": "test"},
-        "standard_exceptions": {"grid.minimum_index_skill": "every surface steers the test index"},
+        # On the 100 m test grid: 50 m cells, a variogram to 900 m and no declustering.
+        "grid": {"cell_spacing_fraction": 0.5, "max_lag_spacing_factor": 9.0,
+                 "declustering_spacing_factor": None, "minimum_index_skill": 0.0},
+        "standard_exceptions": {
+            "grid.cell_spacing_fraction": "a coarse grid keeps the test quick",
+            "grid.max_lag_spacing_factor": "the test grid is 1.2 km across",
+            "grid.declustering_spacing_factor": "the test grid is regular",
+            "grid.minimum_index_skill": "every surface steers the test index",
+        },
     }  # fmt: skip
 
 

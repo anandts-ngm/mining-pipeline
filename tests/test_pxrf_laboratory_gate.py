@@ -310,3 +310,17 @@ def test_a_borrowing_is_refused_across_media_sources_without_pairs_and_unproven_
     assert (
         record["west"]["gate_rests_on"]["instrument"] == "model vanta, no serial recorded on both"
     )
+
+
+def test_a_campaign_taking_every_element_takes_its_declared_ones_first_and_no_balance():
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import intake_elements
+
+    reported = pd.DataFrame({"element": ["Zr", "Cu", "LE", "As", "Ba", None]})
+    readings = SimpleNamespace(primary=SimpleNamespace(results=reported))
+    spec = SimpleNamespace(elements=("Cu", "Zn"), take_all_elements=True)
+    assert intake_elements(cast(Any, spec), [readings]) == ("Cu", "Zn", "As", "Ba", "Zr")
+    spec.take_all_elements = False
+    assert intake_elements(cast(Any, spec), [readings]) == ("Cu", "Zn")

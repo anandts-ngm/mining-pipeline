@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.geochemistry import geochem, pxrf_accuracy, qc_controls
+from mining_pipeline.core.geochemistry.pxrf import ELEMENT_SYMBOLS
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
     CampaignSpec,
     instrument_models,
@@ -41,6 +42,21 @@ class CampaignData:
     #: element that does not pass is kept in every table but has no fence.
     element_gate: pd.DataFrame
     provenance: dict
+
+
+def intake_elements(spec: CampaignSpec, populations) -> tuple[str, ...]:
+    """The elements a campaign takes: its declared ``elements``, and with ``take_all_elements``
+    every other element symbol its populations' readings report, alphabetically after them."""
+
+    if not spec.take_all_elements:
+        return tuple(spec.elements)
+    reported = {
+        str(element)
+        for pop in populations
+        for element in pop.primary.results.element.dropna().unique()
+        if str(element) in ELEMENT_SYMBOLS
+    }
+    return (*spec.elements, *sorted(reported - set(spec.elements)))
 
 
 def aggregate_samples(pop: PopulationReadings, elements: tuple[str, ...]):
@@ -409,6 +425,7 @@ def process_campaign(
 
     rule = rule or pxrf_accuracy.standard_rule()
     populations = [read_population(spec, pop) for pop in spec.populations]
+    spec = spec.model_copy(update={"elements": intake_elements(spec, populations)})
     certified = certificates(spec)
     tables = {
         k: []

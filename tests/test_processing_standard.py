@@ -34,14 +34,10 @@ def test_a_licence_starts_from_the_standard_and_adds_what_only_it_knows():
         "doi": True,
         "excluded_injections": [],
     }
-    # A licence restating a standard value unchanged is no exception.
+    # A licence restating a standard value holds a copy that would hide a later change.
     same = {"ip_survey": {"inversion_settings": {"max_iterations": 100}}}
-    assert (
-        apply_processing_standard(same, STANDARD)["ip_survey"]["inversion_settings"][
-            "max_iterations"
-        ]
-        == 100
-    )
+    with pytest.raises(ValueError, match="restates the processing standard's 100"):
+        apply_processing_standard(same, STANDARD)
 
 
 def test_a_licence_changes_a_standard_value_only_with_its_reason():
@@ -76,18 +72,20 @@ def test_the_shipped_standard_is_valid_settings():
 
 def test_a_specification_is_laid_mapping_by_mapping_and_lists_are_compared_whole():
     standard = {"percentile": 95.0, "grid": {"variogram": "spherical", "minimum_pairs": 30}}
-    spec = {"project": "X", "grid": {"basis": "own words"}, "percentile": 95}
+    spec = {"project": "X", "grid": {"basis": "own words"}}
     laid = lay_standard(spec, standard, label="specification")
     assert laid == {
         "project": "X",
-        "percentile": 95,
+        "percentile": 95.0,
         "grid": {"basis": "own words", "variogram": "spherical", "minimum_pairs": 30},
     }
-    # Laying the result again gives it back, with its exceptions, so every reader may lay it.
     reasoned = {"grid": {"minimum_pairs": 20}, "standard_exceptions": {"grid.minimum_pairs": "few"}}
     once = lay_standard(reasoned, standard, label="specification")
-    assert lay_standard(once, standard, label="specification") == once
     assert once["grid"]["minimum_pairs"] == 20
+    assert once["standard_exceptions"] == {"grid.minimum_pairs": "few"}
+    # A laid specification holds every standard value, so it is passed on, never laid again.
+    with pytest.raises(ValueError, match="percentile restates"):
+        lay_standard(once, standard, label="specification")
     with pytest.raises(ValueError, match="grid.minimum_pairs is 20"):
         lay_standard({"grid": {"minimum_pairs": 20}}, standard, label="specification")
     lists = {"levels": [0.01, 0.02]}
@@ -155,3 +153,42 @@ def test_the_shipped_operation_sections_load():
     assert operations
     for operation, section in operations.items():
         assert operation_standard(operation) == section["specification"]
+
+
+def test_every_operation_section_sets_keys_its_specification_holds():
+    from mining_pipeline.engine.phase_registry import operation_spec
+
+    for operation, values in (
+        (name, section["specification"])
+        for name, section in processing_standard()["operations"].items()
+    ):
+        keys = {key.removesuffix("[]").removesuffix("?") for key in values}
+        declared = operation_spec(operation).native_keys
+        assert declared is None or keys <= declared, (operation, sorted(keys - declared))
+
+
+def test_a_pending_value_is_checked_and_laid_under_nothing():
+    pending = processing_standard()["pending"]
+    assert pending["drilling.database-package"]["specification"] == {"plan_margin_m": 300.0}
+    assert operation_standard("drilling.database-package") == {}
+    spec = {"plan_margin_m": 250.0}
+    assert standard_specification("drilling.database-package", spec) == spec
+
+
+def test_the_decisions_stand_in_the_standard():
+    operations = processing_standard()["operations"]
+    assert operations["pxrf.process"]["specification"]["take_all_elements"] is True
+    assert {
+        operations[name]["specification"]["vegetation_ndvi"]
+        for name in (
+            "remote-sensing.process",
+            "interpretation.geological-mapping",
+            "interpretation.mineral-systems",
+        )
+    } == {0.3}
+    terrain = operations["terrain.process"]["specification"]
+    assert len(terrain["sources[]"]["derivatives"]) == 14
+    assert terrain["boundary_buffer_m"] == 500.0 and terrain["tpi_radius_cells"] == 1
+    assert operations["interpretation.scene"]["specification"]["elements"] == [
+        "Cu", "Zn", "Pb", "Mo", "Au", "As", "Fe",
+    ]  # fmt: skip

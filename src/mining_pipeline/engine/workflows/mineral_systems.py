@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.processing_standard import read_specification, standard_specification
+from mining_pipeline.core.processing_standard import read_specification
 
 __all__ = ["execute", "read_spec", "source_paths"]
 
@@ -99,13 +99,12 @@ def execute(
 
 
 def read_spec(document: dict[str, Any]):
-    """The mapping's settings and the package's, from one native specification laid over the
-    processing standard."""
+    """The mapping's settings and the package's, from one native specification as read (laid
+    over the processing standard by ``read_specification`` or the operation layer)."""
 
     from mining_pipeline.core.remote_sensing.mineral_systems import MineralSystemsSpec
     from mining_pipeline.products.mineral_systems import PackageSpec
 
-    document = standard_specification(STANDARD, document)
     package = {key: value for key, value in document.items() if key in PackageSpec.model_fields}
     mapping = {key: value for key, value in document.items() if key not in package}
     return MineralSystemsSpec.model_validate(mapping), PackageSpec.model_validate(package)

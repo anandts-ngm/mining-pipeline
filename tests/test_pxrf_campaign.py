@@ -166,7 +166,11 @@ def test_products_keep_nondetects_and_all_qa_rows(tmp_path):
 def test_cli_runs_the_campaign_through_its_operation(tmp_path, project):
     spec = spec_for(tmp_path)
     path = tmp_path / "campaign.json"
-    path.write_text(spec.model_dump_json(), encoding="utf8")
+    document = json.loads(spec.model_dump_json(exclude_defaults=True))
+    # The run is compared with a direct one of its declared elements alone.
+    document["take_all_elements"] = False
+    document["standard_exceptions"] = {"take_all_elements": "the declared elements, as compared"}
+    path.write_text(json.dumps(document), encoding="utf8")
     config, _register, work = project
     config_path = work / "config/areas/buduunkhad.json"
     document = json.loads(config_path.read_text(encoding="utf8"))
@@ -201,7 +205,7 @@ def test_cli_runs_the_campaign_through_its_operation(tmp_path, project):
 
 def test_relative_input_root_resolves_from_campaign_location(tmp_path):
     spec = spec_for(tmp_path)
-    payload = spec.model_dump(mode="json")
+    payload = spec.model_dump(mode="json", exclude_defaults=True)
     payload["input_root"] = ".."
     config = tmp_path / "config/campaign.json"
     config.parent.mkdir()

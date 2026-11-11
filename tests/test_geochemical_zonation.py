@@ -616,3 +616,34 @@ def test_a_zonation_run_reads_back_as_it_mapped_its_surfaces(tmp_path):
     assert len(population.vectors) and population.settings.vector_step_cells == 4
     with pytest.raises(ValueError, match="not a interpretation.geochemical-zonation run"):
         read_zonation_run(tmp_path)
+
+
+def test_a_grid_is_ruled_by_its_population_s_station_spacing():
+    from mining_pipeline.core.processing_standard import operation_standard
+    from mining_pipeline.engine.workflows.geochemical_zonation import GridSpec
+
+    grid = GridSpec.model_validate(
+        operation_standard("interpretation.geochemical-zonation")["grid"]
+    )
+    for spacing in (48.5, 99.4):
+        settings = grid.settings(spacing)
+        assert settings.cell_m == pytest.approx(spacing / 4)
+        assert settings.reach_m == pytest.approx(1.5 * spacing)
+        assert settings.lag_m == pytest.approx(spacing)
+        assert settings.max_lag_m == pytest.approx(15 * spacing)
+        assert settings.declustering_cell_m == pytest.approx(2 * spacing)
+    assert GridSpec(declustering_spacing_factor=None).settings(50.0).declustering_cell_m is None
+
+
+def test_a_zonation_run_from_before_the_laboratory_gate_is_drawn_nowhere(tmp_path):
+    from mining_pipeline.products.geochemistry_zonation import read_zonation_run
+    from tests.helpers.zonation import zonation_run
+
+    folder = zonation_run(tmp_path)
+    summary_path = next(folder.glob("*_Geochemical_Zonation_Summary.json"))
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary["surface"][0]["cell_m"] == pytest.approx(50.0)
+    summary.pop("laboratory_gate")
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    with pytest.raises(ValueError, match="records no laboratory gate"):
+        read_zonation_run(folder)

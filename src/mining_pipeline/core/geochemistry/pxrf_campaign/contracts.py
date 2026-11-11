@@ -234,6 +234,9 @@ class CampaignSpec(PopulationSpec[Population]):
     STANDARD: ClassVar[str] = "pxrf.process"
 
     elements: tuple[str, ...] = SCREENING_ELEMENTS
+    #: Take every element the readings report, ``elements`` first in their order and the others
+    #: after them alphabetically; each is judged by the laboratory gate like any other.
+    take_all_elements: bool = False
     certificates: TableSource | None = None
     certificate_code_prefix: str = ""
     controls_one_in: int = Field(default=20, gt=0)

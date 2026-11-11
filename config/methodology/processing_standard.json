@@ -1,5 +1,5 @@
 {
-  "description": "The company's processing standard: the settings every licence's processing starts from, so the same data are processed the same way on every licence. Its area sections lie under every licence and survey-area config, and each operations section under the native specification of that operation wherever it is read (core.processing_standard): a key ending in [] lays its values under every item of that list, and one ending in ? only where the specification has that block. A config or specification may change a value set here only by naming its dotted path under standard_exceptions with its reason (for example \"ip_survey.inversion_settings.max_iterations\" in a licence config, \"grid.minimum_pairs\" in a zonation specification, \"populations[soil].maximum_repeat_position_distance_m\" for one item); a changed value without one, or an exception that changes nothing, is refused when it loads. Each operations section gives the basis of every value it sets. Settings a licence alone can know (its CRS, paths, populations, outlines, declared exclusions, base station) stay in its own config and specifications.",
+  "description": "The company's processing standard: the settings every licence's processing starts from, so the same data are processed the same way on every licence. Its area sections lie under every licence and survey-area config, and each operations section under the native specification of that operation wherever it is read (core.processing_standard): a key ending in [] lays its values under every item of that list, and one ending in ? only where the specification has that block. A config or specification may change a value set here only by naming its dotted path under standard_exceptions with its reason (for example \"ip_survey.inversion_settings.max_iterations\" in a licence config, \"grid.minimum_pairs\" in a zonation specification, \"populations[soil].maximum_repeat_position_distance_m\" for one item); a changed value without one, a value restated unchanged (a copy that would hide a later change of the standard) and an exception that changes nothing are refused when it loads. Each operations section gives the basis of every value it sets. Settings a licence alone can know (its CRS, paths, populations, outlines, declared exclusions, base station) stay in its own config and specifications.",
   "area": {
     "ip_survey": {
       "inversion_settings": {
@@ -100,7 +100,8 @@
         "fence_iqr_multiple": 1.5,
         "populations[]": {
           "maximum_repeat_position_distance_m": 10.0
-        }
+        },
+        "take_all_elements": true
       },
       "basis": {
         "duplicate_good_pct": "A field duplicate pair within 30 % relative difference agrees as well as a soil or rock-chip split is expected to; the conventional field-duplicate precision of exploration QA/QC.",
@@ -108,7 +109,8 @@
         "controls_one_in": "One reference material, blank or duplicate in every twenty readings, the insertion rate the field programmes are designed to; the run reports the rate achieved against it.",
         "fence_minimum_detections": "Below eight detections a population cannot describe its own background: the quartiles that set the fence rest on two values each.",
         "fence_iqr_multiple": "Tukey's upper fence, 1.5 interquartile ranges above the upper quartile, on the logarithms of the detected values because geochemical populations are lognormal. Unlike a percentile it does not call a fixed share of every population anomalous.",
-        "populations[].maximum_repeat_position_distance_m": "Repeat readings of one sample are refused as conflicting where their recorded positions lie more than 10 m apart, the error of a handheld GPS; a larger spread means two samples share an id."
+        "populations[].maximum_repeat_position_distance_m": "Repeat readings of one sample are refused as conflicting where their recorded positions lie more than 10 m apart, the error of a handheld GPS; a larger spread means two samples share an id.",
+        "take_all_elements": "Owner's decision of 11 November 2026: a pXRF campaign takes every element its readings report, its declared elements first. Every element is judged by the laboratory gate (pxrf_laboratory_gate), and only one that passes is fenced, mapped, zoned or used as evidence, so taking an element costs nothing and leaving one out loses a judgement."
       }
     },
     "assays.process": {
@@ -144,7 +146,11 @@
           "minimum_measured": 30,
           "vector_step_cells": 4,
           "minimum_index_quantities": 2,
-          "minimum_index_skill": 0.1
+          "minimum_index_skill": 0.1,
+          "cell_spacing_fraction": 0.25,
+          "lag_spacing_factor": 1.0,
+          "max_lag_spacing_factor": 15.0,
+          "declustering_spacing_factor": 2.0
         }
       },
       "basis": {
@@ -156,7 +162,11 @@
         "grid.minimum_measured": "A distribution needs 30 measured values to be mapped.",
         "grid.vector_step_cells": "Proximal vectors are drawn every four cells.",
         "grid.minimum_index_quantities": "The proximity index needs two signed surfaces, so no single ratio steers it.",
-        "grid.minimum_index_skill": "A surface steers the proximity index only where it explains at least a tenth of a withheld sample's score; one below that is mapped but does not steer it."
+        "grid.minimum_index_skill": "A surface steers the proximity index only where it explains at least a tenth of a withheld sample's score; one below that is mapped but does not steer it.",
+        "grid.cell_spacing_fraction": "Owner's decision of 11 November 2026: grids are rules on each population's measured station spacing, not fixed cell sizes. A cell is a quarter of the spacing, the rule both licences' grids were declared by (25 m at Nergui Undur's 100 m, 12.5 m at Nudengiin Khar's 50 m).",
+        "grid.lag_spacing_factor": "The variogram's lag is one station spacing.",
+        "grid.max_lag_spacing_factor": "The variogram reaches fifteen station spacings, the range both licences declared (1,500 m at 100 m, 750 m at 50 m).",
+        "grid.declustering_spacing_factor": "Declustering at two station spacings evens out infill stations without touching the regular grid, as both licences declared (200 m at 100 m, 100 m at 50 m)."
       }
     },
     "geochemistry.package": {
@@ -189,7 +199,7 @@
       },
       "basis": {
         "profile": "Only the products the evidence and its screening need are processed; full hyperspectral cubes and inspection rasters are asked for scene by scene.",
-        "vegetation_ndvi": "A Sentinel-2 pixel whose NDVI exceeds 0.3 is vegetation, not exposed ground, and is left out of the geological products; the value the mineral-system mapping screens ASTER with."
+        "vegetation_ndvi": "Owner's decision of 11 November 2026: one NDVI vegetation cut-off, 0.3, everywhere. A Sentinel-2 pixel above it is vegetation, not exposed ground, and is left out of the geological products."
       }
     },
     "interpretation.geological-mapping": {
@@ -197,13 +207,13 @@
         "spectral_percentile": 95,
         "minimum_polygon_area_m2": 20000,
         "output_profile": "technical",
-        "vegetation_ndvi": 0.35
+        "vegetation_ndvi": 0.3
       },
       "basis": {
         "spectral_percentile": "An ASTER index is outlined above its 95th percentile inside the analysis area, the relatively strongest twentieth of the area's responses.",
         "minimum_polygon_area_m2": "An outline smaller than 2 ha (about 22 ASTER SWIR cells at 30 m) is dropped as speckle.",
         "output_profile": "Every licence keeps the technical products, not only the essentials.",
-        "vegetation_ndvi": "A VNIR pixel whose NDVI exceeds 0.35 is flagged as vegetation (QA bit 2) and left out of every index."
+        "vegetation_ndvi": "Owner's decision of 11 November 2026: one NDVI vegetation cut-off, 0.3, everywhere: the ASTER VNIR quality flag, the Sentinel-2 vegetation mask and the mineral-system mapping's ASTER mask. It was 0.35 for the ASTER flag alone."
       }
     },
     "terrain.process": {
@@ -213,13 +223,34 @@
         "tpi_radius_cells": 1,
         "lineaments?": {
           "min_length_m": 500.0
-        }
+        },
+        "sources[]": {
+          "derivatives": [
+            "slope",
+            "aspect",
+            "curvature_profile",
+            "curvature_plan",
+            "tpi",
+            "tri",
+            "roughness",
+            "hillshade_000",
+            "hillshade_045",
+            "hillshade_090",
+            "hillshade_315",
+            "lrm_150m",
+            "lrm_300m",
+            "lrm_600m"
+          ]
+        },
+        "boundary_buffer_m": 500.0
       },
       "basis": {
         "resolution_m": "The 30 m native support of GEDTM30, GLO-30 and AW3D30.",
         "profile": "The essential surfaces and the declared derivatives; comparisons are opt-in.",
-        "tpi_radius_cells": "The topographic position index compares a cell with its eight neighbours, one cell around it. Stated in cells because a radius in metres changes meaning with the grid: the stack's 5 m default, written for sub-metre grids, rounds to one cell on the 30 m grid.",
-        "lineaments?.min_length_m": "A drafted lineament shorter than 500 m (about 17 cells) is not kept: shorter traces follow single slopes and gullies rather than structure."
+        "tpi_radius_cells": "Owner's decision of 11 November 2026: the topographic position radius is stated in cells. One cell, the eight neighbours, which is what the stack's 5 m default gave on the 30 m grid.",
+        "lineaments?.min_length_m": "A drafted lineament shorter than 500 m (about 17 cells) is not kept: shorter traces follow single slopes and gullies rather than structure.",
+        "sources[].derivatives": "Owner's decision of 11 November 2026: Nergui Undur's fourteen derivatives for every licence: slope, aspect, profile and plan curvature, topographic position, ruggedness, roughness, hillshades from 0, 45, 90 and 315 degrees, and local relief over 150, 300 and 600 m. A source kept only for comparison names its own list as an exception.",
+        "boundary_buffer_m": "Owner's decision of 11 November 2026: terrain is delivered on the licence polygon and a buffer around it, 500 m, the widest ground any product draws around the licence (the 3-D view's margin and the magnetic inversions' area margin); declared bounds no longer clip it."
       }
     },
     "interpretation.mineral-systems": {
@@ -238,7 +269,7 @@
         "resolution_m": "One 30 m grid, the ASTER SWIR and Sentinel-2 SWIR support.",
         "percentile": "An indicator is anomalous above its 95th percentile inside the area, and above its physical floor (the library's anomaly).",
         "minimum_polygon_area_m2": "A candidate area is at least 2 ha.",
-        "vegetation_ndvi": "An ASTER L1B indicator is masked where its own scene's NDVI exceeds 0.3, green vegetation.",
+        "vegetation_ndvi": "Owner's decision of 11 November 2026: one NDVI vegetation cut-off, 0.3, everywhere. An ASTER L1B indicator is masked where its own scene's NDVI exceeds it.",
         "minimum_valid_pixels": "An indicator with fewer than 100 cells in the area describes no distribution and is not used.",
         "silica_trend": "A silica anomaly is an elongate trend where its principal axis is at least 300 m long and three times its width."
       }
@@ -350,11 +381,21 @@
     "interpretation.scene": {
       "specification": {
         "margin_m": 500.0,
-        "terrain_cells": 256
+        "terrain_cells": 256,
+        "elements": [
+          "Cu",
+          "Zn",
+          "Pb",
+          "Mo",
+          "Au",
+          "As",
+          "Fe"
+        ]
       },
       "basis": {
         "margin_m": "The view draws 500 m of ground around the licence, the margin the magnetic inversions model around a declared area.",
-        "terrain_cells": "The ground is drawn as a mesh of 256 cells along its longer side."
+        "terrain_cells": "The ground is drawn as a mesh of 256 cells along its longer side.",
+        "elements": "Owner's decision of 11 November 2026: the view's surface and drill-hole elements are the union of the licences' sets, Cu Zn Pb Mo Au As Fe, drawn where a population reports them and the laboratory gate lets a pXRF element through."
       }
     }
   },
@@ -366,5 +407,16 @@
     "references": [
       "US EPA (2007) Method 6200: Field portable X-ray fluorescence spectrometry for the determination of elemental concentrations in soil and sediment. SW-846 Test Methods for Evaluating Solid Waste, Revision 0, February 2007, section 9.7."
     ]
+  },
+  "pending": {
+    "description": "Values decided for operations that do not yet read them from this standard. They are laid under nothing until the operation adopts them, when they move to operations.",
+    "drilling.database-package": {
+      "specification": {
+        "plan_margin_m": 300.0
+      },
+      "basis": {
+        "plan_margin_m": "Owner's decision of 11 November 2026: the drill-plan margin is 300 m, the margin the drill design package already draws its structure maps with (drill_package_structure.structure_bounds); the drillhole database package's PresentationSpec default is 250 m. Drilling adopts it in its own change."
+      }
+    }
   }
 }

@@ -11,8 +11,8 @@ a stale reason cannot hide a later change.
 
 An operation's section holds the values laid under its specification (``specification``) and,
 beside them, the reason for each (``basis``, by the same dotted path), which are never laid
-under anything. The other top-level sections (the pXRF laboratory gate, the values awaiting
-their operation) are read by the code that applies them.
+under anything. The pXRF laboratory gate is read by the code that applies it, and ``pending``
+holds values decided for operations that do not read them yet, laid under nothing.
 """
 
 from __future__ import annotations
@@ -63,6 +63,14 @@ def processing_standard() -> dict[str, Any]:
         raise ValueError(f"{STANDARD_FILE}: operations must map operation ids to sections")
     for operation, section in operations.items():
         _check_section(operation, section)
+    # Values decided for an operation that does not read them yet: checked alike, laid under
+    # nothing until the operation adopts them and they move to ``operations``.
+    pending = document.get("pending", {})
+    if not isinstance(pending, dict):
+        raise ValueError(f"{STANDARD_FILE}: pending must map operation ids to sections")
+    for operation, section in pending.items():
+        if operation != "description":
+            _check_section(operation, section)
     return document
 
 
@@ -134,13 +142,14 @@ def lay_standard(
 ) -> dict[str, Any]:
     """``document`` laid over ``standard``, mapping by mapping.
 
-    A value the document leaves out takes the standard's; a mapping in both is laid key by key,
+    A value the document leaves out takes the standard's, and one it restates unchanged is
+    refused, so a licence holds no copy of the standard; a mapping in both is laid key by key,
     so the document adds what only it can know; a standard key ending in ``[]`` is laid under
     every item of the document's list of that name, and one ending in ``?`` under its mapping of
     that name where it has one; any other value, a list among them, is compared whole. A value that differs from the standard's is refused unless the document's
     ``standard_exceptions`` names its dotted path with a reason, and an exception naming a value
-    the document does not change is refused too. The exceptions stay in the result, so laying
-    it over the standard again gives it back unchanged. ``label`` names the document in the
+    the document does not change is refused too. The exceptions stay in the result, which
+    holds every standard value and so is never laid again. ``label`` names the document in the
     refusals ("config", "specification").
     """
 
@@ -192,7 +201,10 @@ def _lay(
             merged[key] = _lay(declared, value, f"{path}.", exceptions, used)
             continue
         if declared == value:
-            continue
+            # A copy would hide a later change of the standard behind the licence's own value.
+            raise ValueError(
+                f"{path} restates the processing standard's {value!r}; leave it to the standard"
+            )
         reason = exceptions.get(path)
         if not (isinstance(reason, str) and reason.strip()):
             raise ValueError(
@@ -214,9 +226,10 @@ def _item_label(item: Mapping[str, Any], index: int) -> str:
 def standard_specification(operation: str, document: Mapping[str, Any]) -> dict[str, Any]:
     """An operation's native specification laid over the standard's section for it.
 
-    Every reader of the specification lays it, so the operation reads the same values wherever
-    it is read from; laying it again changes nothing. A specification of an operation the
-    standard holds nothing for may name no exception.
+    Every reader of the specification's file lays it once, so the operation reads the same
+    values wherever it is read from; a laid specification is passed on as it is, never laid
+    again. A specification of an operation the standard holds nothing for may name no
+    exception.
     """
 
     return lay_standard(document, operation_standard(operation), label="specification")

@@ -100,7 +100,8 @@ def test_the_view_writes_what_it_draws_as_an_omf_file_beside_it(tmp_path):
                 "project": "OMF licence", "epsg": EPSG, "terrain": "terrain.tif",
                 "boundary": "licence.gpkg", "areas": [{"name": "Area A", "path": "licence.gpkg"}],
                 "elements": ["Cu"], "margin_m": 50.0, "terrain_cells": 32,
-                "standard_exceptions": {"margin_m": "a small test licence", "terrain_cells": "a small test terrain"},
+                "standard_exceptions": {"margin_m": "a small test licence", "terrain_cells": "a small test terrain",
+                                        "elements": "the test samples hold Cu alone"},
             }
         ),
         encoding="utf-8",

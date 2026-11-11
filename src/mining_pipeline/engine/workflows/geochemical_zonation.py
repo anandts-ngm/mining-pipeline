@@ -38,7 +38,7 @@ from mining_pipeline.core.geochemistry.zonation import (
     quantity_bounds,
     vector_lattice,
 )
-from mining_pipeline.core.processing_standard import read_specification, standard_specification
+from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.strict_json import load_json
 
 __all__ = [
@@ -95,34 +95,42 @@ class QuantitySpec(_Contract):
 
 
 class GridSpec(_Contract):
-    cell_m: float = Field(gt=0)
-    reach_m: float | None = Field(default=None, gt=0)
+    """How every surface population is gridded, as rules on its own measured station spacing
+    (``zonation.nearest_spacing``, the median distance from a sample to its nearest neighbour):
+    the cell, the reach, the variogram's lag and longest lag and the declustering cell are each
+    a declared multiple of it, so two licences sampled at different spacings are gridded alike.
+    The processing standard sets them; ``basis`` may add a licence's own words."""
+
+    cell_spacing_fraction: float = Field(default=0.25, gt=0)
     reach_spacing_factor: float = Field(default=1.5, gt=0)
+    lag_spacing_factor: float = Field(default=1.0, gt=0)
+    max_lag_spacing_factor: float = Field(default=15.0, gt=0)
+    #: None leaves the samples undeclustered.
+    declustering_spacing_factor: float | None = Field(default=2.0, gt=0)
     informed_relative_variance: float = Field(default=0.75, gt=0, lt=1)
-    lag_m: float | None = Field(default=None, gt=0)
-    max_lag_m: float = Field(gt=0)
     variogram: Literal["spherical", "exponential", "gaussian"] = "spherical"
     minimum_pairs: int = Field(default=30, ge=1)
     minimum_measured: int = Field(default=30, ge=3)
-    declustering_cell_m: float | None = Field(default=None, gt=0)
     vector_step_cells: int = Field(default=4, ge=1)
     minimum_index_quantities: int = Field(default=2, ge=1)
     minimum_index_skill: float = Field(default=0.1, ge=0, lt=1)
-    basis: str = Field(min_length=1)
+    basis: str = ""
 
     def settings(self, spacing_m: float) -> SurfaceSettings:
-        """The settings of one population, whose reach and lag default to its station spacing."""
+        """The settings of one population whose station spacing is ``spacing_m``."""
 
         return SurfaceSettings(
-            cell_m=self.cell_m,
-            reach_m=self.reach_m or self.reach_spacing_factor * spacing_m,
+            cell_m=self.cell_spacing_fraction * spacing_m,
+            reach_m=self.reach_spacing_factor * spacing_m,
             informed_relative_variance=self.informed_relative_variance,
-            lag_m=self.lag_m or spacing_m,
-            max_lag_m=self.max_lag_m,
+            lag_m=self.lag_spacing_factor * spacing_m,
+            max_lag_m=self.max_lag_spacing_factor * spacing_m,
             variogram=self.variogram,
             minimum_pairs=self.minimum_pairs,
             minimum_measured=self.minimum_measured,
-            declustering_cell_m=self.declustering_cell_m,
+            declustering_cell_m=None
+            if self.declustering_spacing_factor is None
+            else self.declustering_spacing_factor * spacing_m,
             vector_step_cells=self.vector_step_cells,
         )
 
@@ -309,7 +317,7 @@ def source_paths(document: dict[str, Any], base: Path) -> list[Path]:
     from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import campaign_source_paths
     from mining_pipeline.engine.workflows.drill_targeting import hole_source_paths
 
-    spec = ZonationSpec.model_validate(standard_specification(STANDARD, document))
+    spec = ZonationSpec.model_validate(document)
     found = [beside(spec.boundary, base), beside(spec.pxrf_spec, base)]
     if spec.terrain is not None:
         found.append(beside(spec.terrain, base))
@@ -452,8 +460,11 @@ def _surface_population(
             "instrument": item.instrument,
             "samples": len(samples),
             "station_spacing_m": spacing,
+            "cell_m": settings.cell_m,
             "reach_m": settings.reach_m,
             "lag_m": settings.lag_m,
+            "max_lag_m": settings.max_lag_m,
+            "declustering_cell_m": settings.declustering_cell_m,
             "not_quantitative": excluded,
             "quantities": {s.quantity.name: s.summary for s in surfaces},
             "proximity_index": {
