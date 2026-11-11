@@ -58,20 +58,25 @@ MISSING = "-"
 TERRAIN_PIXELS = 1200
 
 
-def new_sheet():
-    """An empty A4 landscape sheet, drawn off-screen."""
+def new_sheet(*, portrait: bool = False):
+    """An empty A4 sheet, landscape unless ``portrait``, drawn off-screen."""
 
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
-    figure = Figure(figsize=SHEET_SIZE_IN, dpi=SHEET_DPI, facecolor="white")
+    size = SHEET_SIZE_IN[::-1] if portrait else SHEET_SIZE_IN
+    figure = Figure(figsize=size, dpi=SHEET_DPI, facecolor="white")
     FigureCanvasAgg(figure)
     return figure
 
 
 def titles(figure, project: str, title: str) -> None:
-    figure.text(0.04, 0.955, project, fontsize=14, fontweight="bold", va="top")
-    figure.text(0.04, 0.915, title, fontsize=11.5, va="top", color="#222222")
+    """The project and the sheet's title, the same distance from the top of a landscape or a
+    portrait sheet."""
+
+    height = figure.get_figheight()
+    figure.text(0.04, 1 - 0.372 / height, project, fontsize=14, fontweight="bold", va="top")
+    figure.text(0.04, 1 - 0.703 / height, title, fontsize=11.5, va="top", color="#222222")
 
 
 def footer(figure, text: str) -> None:
@@ -324,7 +329,7 @@ def wrapped(
     """
 
     for scale in (1.0, 0.92, 0.85, 0.78):
-        step = size * scale * 1.45 / (SHEET_SIZE_IN[1] * 72)
+        step = size * scale * 1.45 / (figure.get_figheight() * 72)
         # Each line with the height it takes: half a line more after the end of every note.
         lines = [
             (line, step * (1.5 if index == len(block) - 1 else 1.0))

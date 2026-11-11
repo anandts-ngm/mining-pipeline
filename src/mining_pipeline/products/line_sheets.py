@@ -1,0 +1,960 @@
+"""The line sheets: one A4 page per DC/IP line, stacking on the line's own chainage what the
+licence's finished runs hold under it, in the manner of the integrated profiles of Wang et al.
+(2024, Minerals 14(11), 1066, Figures 16 and 17).
+
+Each sheet draws, from the top: the declared geological maps under the line with the mapped
+structures that cross it; the soil results of a corridor either side, each over its population's
+fence; the magnetic field along the line from a magnetics run's grid; the 3-D magnetic model on
+the vertical plane through the line; the line's 2.5-D chargeability and resistivity sections and
+the joint 3-D model's along the same plane; the drill traces in the corridor projected onto the
+section; and the bodies of a deposit-hypotheses run the line crosses, numbered and keyed with
+their leading deposit model. Every section is at one true scale over one elevation window
+(``products.line_sheet_panels``), faded below its model's depth of investigation. The workflow
+(``engine.workflows.line_sheets``) places everything along the line; this module draws it from
+the runs' own values and writes the package's standard outputs (``products.package_outputs``).
+Nothing here computes a scientific quantity.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.products import (
+    color_ramps,
+    geology_map,
+    line_sheet_panels,
+    map_sheets,
+    package_outputs,
+    sheet_package,
+)
+from mining_pipeline.products.ip_package_outputs import fit_words
+from mining_pipeline.products.ip_section_display import (
+    DISPLAY_STEP_M,
+    Section,
+    line_section,
+    volume_doi,
+    volume_section,
+)
+
+__all__ = ["FOLDER", "KIND", "LineSheet", "write_package"]
+
+FOLDER = "package"
+#: The kind the package's index names, which the licence project files under Targeting.
+KIND = "line sheets"
+#: Without a declared depth, the sections reach this share of their elevation range below the
+#: deepest depth of investigation of the line's 2.5-D sections, so that line stands clear of the
+#: panel's foot.
+DEPTH_MARGIN = 0.10
+#: Panels with fewer resolved cells than this take their colour stretch over every cell drawn.
+MINIMUM_STRETCH_CELLS = 10
+QUALIFICATION = (
+    "Presentation of finished runs along each DC/IP line: the sections are the runs' own models "
+    "(the 2.5-D model interpolated between cell centres, the 3-D models' cells as inverted) with "
+    "their own depths of investigation and thresholds; the soil results, magnetic grids, maps, "
+    "drill traces and deposit-hypothesis bodies are those of their runs and files, placed at "
+    "their chainage along the line."
+)
+
+
+@dataclass
+class LineSheet:
+    """What one line's sheet draws, placed along the line by the workflow.
+
+    ``line`` is the 2.5-D line (``core.ip.package.PackageLine``) whose chainage, ground and
+    stations every panel shares; ``corridor`` the polygon either side of it. ``volume`` is the
+    joint 3-D model drawn with it (``core.ip.package.PackageVolume``), ``magnetic_models`` the 3-D
+    magnetic models (``core.interpretation.line_profiles.SectionModel``) and
+    ``magnetic_grids`` the field grids by product (``residual_tmi``, ``reduced_to_pole``) of the
+    magnetics run named by ``magnetic_grid_label``. ``soils`` are the judged soil results in the
+    corridor with their chainage and offset (``deposit_sources.judged_samples``), drawn for
+    ``elements``; ``populations`` names each population drawn. ``geology`` holds each map's
+    units under the line (title, intervals) and ``structures`` the mapped traces crossing it.
+    ``bodies`` are the crossings of the deposit-hypothesis bodies (one row per interval along the
+    line), ``ranking`` the line's area's models as the hypotheses run ranked them and ``holes``
+    the drill traces entering the corridor (``line_profiles.hole_traces``).
+    """
+
+    line: Any
+    area: str | None
+    corridor: Any
+    volume: Any = None
+    magnetic_models: tuple = ()
+    magnetic_grids: dict[str, Path] = field(default_factory=dict)
+    magnetic_grid_label: str = ""
+    soils: pd.DataFrame = field(default_factory=pd.DataFrame)
+    elements: tuple[str, ...] = ()
+    element_basis: str = ""
+    populations: tuple[tuple[str, str], ...] = ()
+    geology: list[tuple[str, pd.DataFrame]] = field(default_factory=list)
+    structures: pd.DataFrame = field(default_factory=pd.DataFrame)
+    bodies: pd.DataFrame = field(default_factory=pd.DataFrame)
+    ranking: list[tuple[str, float]] = field(default_factory=list)
+    holes: pd.DataFrame = field(default_factory=pd.DataFrame)
+
+
+@dataclass
+class _Panel:
+    """One section of a sheet: its field on the 2.5-D display grid of the window, the DOI line
+    (``None`` where the model holds no index), its colour scale and chargeable threshold."""
+
+    key: str
+    title: str
+    field: np.ndarray
+    doi: np.ndarray | None
+    scale: color_ramps.ColorScale
+    threshold: float = math.nan
+
+
+@dataclass
+class _Drawing:
+    sheet: LineSheet
+    section: Section
+    panels: list[_Panel]
+    window: tuple[float, float]
+    depth_basis: str
+    profile: dict[str, np.ndarray]
+    profile_scale: color_ramps.ColorScale | None
+    magnetic_used: list[str]
+    bodies: list[dict[str, Any]]
+
+
+@dataclass
+class _Context:
+    project: str
+    epsg: int
+    boundary: list
+    areas: list[tuple[str, Any]]
+    geology: tuple
+    corridor: tuple[float, str]
+    depth_m: float | None
+    runs: dict[str, Any]
+    traces: dict[str, Any]
+    created: str
+    ratio: color_ramps.ColorScale = field(init=False)
+    drawings: dict[str, _Drawing] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.ratio = line_sheet_panels.ratio_scale()
+
+    def colours(self) -> dict[str, dict[str, str]]:
+        return {layer.title: layer.colours for layer in self.geology}
+
+
+def write_package(
+    sheets: Sequence[LineSheet],
+    output: Path,
+    *,
+    project: str,
+    epsg: int,
+    corridor: tuple[float, str],
+    boundary: Sequence = (),
+    areas: Sequence[tuple[str, Any]] = (),
+    geology: Sequence[Any] = (),
+    depth_m: float | None = None,
+    runs: dict[str, Any] | None = None,
+    provenance: tuple[Sequence[Any], Sequence[Any]] = ((), ()),
+) -> dict[str, Any]:
+    """Draw one sheet per line of ``sheets`` into ``output/package`` with the package's facts and
+    standard outputs, and return the facts.
+
+    ``corridor`` is the half-width either side of each line, in metres, with its basis;
+    ``boundary`` the licence's geometries and ``areas`` the named outlines, in ``epsg``;
+    ``geology`` the declared maps (``geology_map.GeologyLayer``). ``depth_m``, where given, is
+    how far below a line's lowest ground its sections reach. ``runs`` records the runs each kind
+    of panel came from, for the notes and the facts; ``provenance`` is the package's lineage.
+    """
+
+    if not sheets:
+        raise ValueError("the line sheets need at least one line")
+    folder = Path(output) / FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    c = _Context(
+        project=project,
+        epsg=int(epsg),
+        boundary=list(boundary),
+        areas=list(areas),
+        geology=tuple(geology),
+        corridor=corridor,
+        depth_m=depth_m,
+        runs=dict(runs or {}),
+        traces={sheet.line.line_id: sheet.line.trace for sheet in sheets},
+        created=datetime.now(UTC).strftime("%Y-%m-%d"),
+    )
+    for sheet in sheets:
+        c.drawings[sheet.line.line_id] = drawing(sheet, depth_m)
+    stem = f"{sheet_package.safe_name(project, 'Licence')}_Line_Sheets"
+    makers = [
+        sheet_package.Sheet(
+            f"Line_{sheet_package.safe_name(sheet.line.line_id, 'line')}",
+            lambda d=c.drawings[sheet.line.line_id]: _line_sheet(c, d),
+        )
+        for sheet in sheets
+    ]
+    lineage_runs, lineage_files = provenance
+    sources_name = f"{stem}_Sources.csv"
+    closing = package_outputs.provenance_sheets(
+        project, statements=methods(c), runs=lineage_runs, files=lineage_files, epsg=c.epsg,
+        terrain=None, sources_name=sources_name,
+    )  # fmt: skip
+
+    def footer(file: str) -> str:
+        return (
+            f"Line sheets | EPSG:{c.epsg} | colour standard {color_ramps.STYLE_VERSION} | "
+            f"generated {c.created} | {file}"
+        )
+
+    pdf = folder / f"{stem}.pdf"
+    records = sheet_package.write_sheets(
+        [*makers, *closing], folder, pdf, file_name=sheet_package.numbered(stem),
+        title=f"{project}: line sheets", footer=footer,
+    )  # fmt: skip
+    files = {record["sheet"]: record["file"] for record in records}
+    area_pdfs = {}
+    for area in dict.fromkeys(sheet.area for sheet in sheets if sheet.area):
+        own = [m for m, s in zip(makers, sheets, strict=True) if s.area == area]
+        path = folder / f"{stem}_{sheet_package.safe_name(area, 'area')}.pdf"
+        sheet_package.write_document(
+            [*own, *closing], path, title=f"{project}: line sheets, {area}",
+            footer=lambda item: footer(files[item.name]),
+        )  # fmt: skip
+        area_pdfs[area] = path.name
+    pages = {
+        sheet.line.line_id: files[maker.name] for sheet, maker in zip(sheets, makers, strict=True)
+    }
+    facts = _facts(c, sheets, pdf, area_pdfs, pages, list(files.values()))
+    atomic_bytes(
+        folder / f"{stem}_Facts.json",
+        (json.dumps(facts, indent=2, ensure_ascii=False, default=_plain) + "\n").encode("utf-8"),
+    )
+    package_outputs.write_outputs(
+        folder, stem, title=f"{project}: line sheets", epsg=c.epsg,
+        layers=_layers(c, sheets, pages), tables=_tables(c, sheets), files=lineage_files,
+        groups=["Line sheets", geology_map.GROUP, package_outputs.OUTLINES],
+    )  # fmt: skip
+    package_outputs.write_index(folder, stem, project=project, package=KIND)
+    return facts
+
+
+# ---- what each sheet draws ------------------------------------------------------------------------
+def drawing(sheet: LineSheet, depth_m: float | None) -> _Drawing:
+    """The panels of one line's sheet on its 2.5-D display grid, cut to the sheet's window."""
+
+    full = line_section(sheet.line)
+    low, high, basis = _window(full, depth_m)
+    s = _crop(full, low, high)
+    line = sheet.line
+    panels = []
+    magnetic, used = _magnetic_panel(sheet, s)
+    if magnetic is not None:
+        panels.append(magnetic)
+    v = volume_section(line, s, sheet.volume) if sheet.volume is not None else None
+    for name, label in (("chargeability", "Chargeability"), ("resistivity", "Resistivity")):
+        panels.append(
+            _Panel(
+                f"{name}_2d", f"{label}\n2.5-D model", s.fields[name], s.doi[name],
+                s.scales[name],
+                line.chargeable_mv_v if name == "chargeability" else math.nan,
+            )
+        )  # fmt: skip
+        if v is None or not np.isfinite(v.fields[name]).any():
+            continue
+        panels.append(
+            _Panel(
+                f"{name}_3d", f"{label}\njoint 3-D model", v.fields[name], v.doi[name],
+                s.scales[name],
+                sheet.volume.chargeable_mv_v if name == "chargeability" else math.nan,
+            )
+        )  # fmt: skip
+    profile, scale = _profile(sheet, s)
+    return _Drawing(
+        sheet=sheet,
+        section=s,
+        panels=panels,
+        window=(low, high),
+        depth_basis=basis,
+        profile=profile,
+        profile_scale=scale,
+        magnetic_used=used,
+        bodies=_numbered_bodies(sheet, [panel.key for panel in panels]),
+    )
+
+
+def _window(s: Section, depth_m: float | None) -> tuple[float, float, str]:
+    """The elevations every section of the sheet spans, and why they end where they do."""
+
+    top = float(np.max(s.ground))
+    if depth_m is not None:
+        low = float(np.min(s.ground)) - depth_m
+        basis = f"{depth_m:g} m below the line's lowest ground, as declared"
+    else:
+        reach = min(float(np.nanmin(s.doi[name])) for name in ("chargeability", "resistivity"))
+        low = reach - DEPTH_MARGIN * (top - reach)
+        basis = (
+            f"{DEPTH_MARGIN:.0%} of the window below the deepest depth of investigation of the "
+            "line's 2.5-D sections"
+        )
+    low = max(low, float(s.z[0]) - DISPLAY_STEP_M / 2)
+    return low, top + max(10.0, 0.03 * (top - low)), basis
+
+
+def _crop(s: Section, low: float, high: float) -> Section:
+    rows = (s.z >= low - DISPLAY_STEP_M) & (s.z <= high)
+    return replace(s, z=s.z[rows], fields={name: values[rows] for name, values in s.fields.items()})
+
+
+def _magnetic_panel(sheet: LineSheet, s: Section) -> tuple[_Panel | None, list[str]]:
+    """The 3-D magnetic models' cells on the section, below the line's ground, with their DOI
+    line from each cell's own model and level, and the labels of the models drawn."""
+
+    from mining_pipeline.core.interpretation.line_profiles import model_section
+
+    if not sheet.magnetic_models:
+        return None, []
+    line = sheet.line
+    along = line.stations.station_m.to_numpy(float)
+    east = np.interp(s.x, along, line.stations.easting.to_numpy(float))
+    north = np.interp(s.x, along, line.stations.northing.to_numpy(float))
+    rows, columns = np.meshgrid(np.arange(len(s.z)), np.arange(len(s.x)), indexing="ij")
+    below = s.z[:, None] <= s.ground[None, :]
+    points = np.c_[east[columns[below]], north[columns[below]], s.z[rows[below]]]
+    found = model_section(sheet.magnetic_models, points)
+    value = np.full(below.shape, np.nan)
+    index = np.full(below.shape, np.nan)
+    value[below], index[below] = found["value"], found["doi"]
+    if not np.isfinite(value).any():
+        return None, []
+    used = [sheet.magnetic_models[i].label for i in sorted(set(found["model"]) - {-1})]
+    resolved = np.isfinite(index) & (index <= 1.0)
+    chosen = value[resolved] if resolved.sum() >= MINIMUM_STRETCH_CELLS else value
+    model = sheet.magnetic_models[int(found["model"][found["model"] >= 0][0])]
+    quantity = "susceptibility_si" if "susceptibility" in model.field else model.field
+    scale = color_ramps.resolve_scale(color_ramps.quantity_style(quantity, unit="SI"), chosen)
+    doi = volume_doi(s, index, 1.0) if np.isfinite(index).any() else None
+    words = "Susceptibility" if "susceptibility" in model.field else "Magnetisation"
+    return _Panel("magnetic", f"{words}\n3-D magnetic model", value, doi, scale), used
+
+
+def _profile(sheet: LineSheet, s: Section):
+    """The magnetic grids under each point of the line, and the colours of the first on its
+    grid's own stretch, as the magnetics package draws it."""
+
+    import rasterio
+
+    from mining_pipeline.core.interpretation.line_profiles import grid_profile
+
+    if not sheet.magnetic_grids:
+        return {}, None
+    line = sheet.line
+    along = line.stations.station_m.to_numpy(float)
+    east = np.interp(s.x, along, line.stations.easting.to_numpy(float))
+    north = np.interp(s.x, along, line.stations.northing.to_numpy(float))
+    profile = {name: grid_profile(path, east, north) for name, path in sheet.magnetic_grids.items()}
+    first = next(name for name in ("residual_tmi", "reduced_to_pole") if name in profile)
+    with rasterio.open(sheet.magnetic_grids[first]) as source:
+        grid = source.read(1, masked=True).astype(float).filled(np.nan)
+    scale = color_ramps.resolve_scale(color_ramps.quantity_style(first, unit="nT"), grid)
+    return profile, scale
+
+
+def _numbered_bodies(sheet: LineSheet, panels: Sequence[str]) -> list[dict[str, Any]]:
+    """The crossed bodies numbered along the line, each with the panel it is drawn on: a magnetic
+    body on the magnetic model, any other on the chargeability of the joint 3-D model where it is
+    drawn, else of the 2.5-D model."""
+
+    bodies = sheet.bodies
+    if not len(bodies):
+        return []
+    order = bodies.groupby("target", sort=False)["from_m"].min().sort_values()
+    numbers = {target: index for index, target in enumerate(order.index, start=1)}
+    out: list[dict[str, Any]] = []
+    for record in bodies.to_dict("records"):
+        row = {str(key): value for key, value in record.items()}
+        if row.get("method") == "magnetic" and "magnetic" in panels:
+            panel = "magnetic"
+        elif "chargeability_3d" in panels:
+            panel = "chargeability_3d"
+        else:
+            panel = "chargeability_2d"
+        out.append({**row, "number": numbers[row["target"]], "panel": panel})
+    return out
+
+
+# ---- the sheet ------------------------------------------------------------------------------------
+def _line_sheet(c: _Context, d: _Drawing):
+    panels = line_sheet_panels
+    sheet, s = d.sheet, d.section
+    line = sheet.line
+    figure = map_sheets.new_sheet(portrait=True)
+    size = (figure.get_figwidth(), figure.get_figheight())
+    map_sheets.titles(
+        figure, c.project,
+        f"{line.line_id}{f' ({sheet.area})' if sheet.area else ''}: integrated section",
+    )  # fmt: skip
+    half = DISPLAY_STEP_M / 2
+    x_limits = (s.x[0] - half, s.x[0] - half + s.x_span)
+    profiles = [
+        ("geology", panels.STRIP_ROW_IN * max(len(sheet.geology), 1) + 0.04),
+        ("soils", panels.SOIL_ROW_IN * max(len(sheet.elements), 1) + 0.10),
+        ("field", panels.PROFILE_IN),
+    ]
+    place = panels.layout(
+        size, x_span=s.x_span, z_span=d.window[1] - d.window[0], profiles=profiles,
+        sections=[panel.key for panel in d.panels],
+    )  # fmt: skip
+    rects = place.rects
+    panels.draw_geology(
+        figure, rects["geology"], sheet.geology, c.colours(), sheet.structures, x_limits=x_limits
+    )
+    corridor_m = c.corridor[0]
+    panels.draw_soils(
+        figure, rects["soils"], sheet.soils, sheet.elements, sheet.populations, c.ratio,
+        x_limits=x_limits,
+        empty=f"No soil result of the declared populations within {corridor_m:g} m of the line.",
+    )  # fmt: skip
+    last = panels.draw_magnetic_profile(
+        figure, rects["field"], s.x, d.profile, d.profile_scale, x_limits=x_limits,
+        empty="No magnetic grid of the runs read lies under the line.",
+    )  # fmt: skip
+    for index, panel in enumerate(d.panels):
+        last = panels.draw_section(
+            figure, rects[panel.key], s, panel, x_limits=x_limits, window=d.window,
+            holes=sheet.holes, bodies=[b for b in d.bodies if b["panel"] == panel.key],
+            label_holes=index == 0,
+        )  # fmt: skip
+    scale = f"true scale 1:{place.scale_denominator:,.0f}, no vertical exaggeration"
+    panels.chainage_axis(last, line.line_id, scale)
+    stations = line.stations
+    bearings = panels.bearing_words(stations.easting.to_numpy(), stations.northing.to_numpy())
+    top_axes = figure.axes[0]
+    panels.end_labels(figure, top_axes, bearings)
+    _plan_and_notes(c, d, figure, place.below)
+    return figure
+
+
+def _plan_and_notes(c: _Context, d: _Drawing, figure, below: float) -> None:
+    from mining_pipeline.core.drilling.package_models import StationLine
+    from mining_pipeline.core.interpretation.line_profiles import stretch
+
+    sheet, s = d.sheet, d.section
+    width_in, height_in = figure.get_figwidth(), figure.get_figheight()
+    # ``below`` is a figure fraction; the plan is sized in inches, square, and kept above the
+    # footer.
+    top = below - 0.12 / height_in
+    side = min(1.75, top * height_in - line_sheet_panels.FOOTER_IN - 0.25)
+    rect = (0.55 / width_in, top - side / height_in, side / width_in, side / height_in)
+    station_line = StationLine(sheet.line.stations)
+    path = stretch(station_line, float(s.x[0]), float(s.x[-1]))
+    frame = line_sheet_panels.plan_frame(path, sheet.corridor, 1.0)
+    samples = (
+        sheet.soils.drop_duplicates(["population", "sample_id"])
+        if len(sheet.soils)
+        else pd.DataFrame({"easting": [], "northing": []})
+    )
+    collars = (
+        sheet.holes.sort_values("depth_m").drop_duplicates("hole_id")
+        if len(sheet.holes)
+        else pd.DataFrame({"easting": [], "northing": []})
+    )
+    start, end = path.coords[0], path.coords[-1]
+    line_sheet_panels.draw_plan(
+        figure, rect, frame=frame, epsg=c.epsg, stretch=path, corridor=sheet.corridor,
+        others=[trace for key, trace in c.traces.items() if key != sheet.line.line_id],
+        areas=c.areas, layers=c.geology, area=sheet.area, samples=samples, collars=collars,
+        bodies=list({body["target"]: body for body in d.bodies}.values()),
+        ends=[(start, f"{s.x[0]:.0f}"), (end, f"{s.x[-1]:.0f}")],
+    )  # fmt: skip
+    left = rect[0] + rect[2] + 0.22 / width_in
+    size = 5.6
+    # A character of the notes' face is a little over half its size wide.
+    characters = int((0.96 - left) * width_in * 72 / (size * 0.56))
+    map_sheets.wrapped(
+        figure, _notes(c, d), x=left, y=top + 0.10 / height_in, width=characters,
+        bottom=(line_sheet_panels.FOOTER_IN + 0.05) / height_in, size=size,
+    )  # fmt: skip
+
+
+def _scale_words(scale: color_ramps.ColorScale) -> str:
+    kind = "logarithmic" if scale.normalization == "log" else "linear"
+    name = color_ramps.PALETTE_NAMES[scale.palette]
+    return (
+        f"{name}, {kind} {map_sheets.format_value(scale.minimum)}-"
+        f"{map_sheets.format_value(scale.maximum)} {scale.unit}"
+    )
+
+
+def _notes(c: _Context, d: _Drawing) -> list[str]:
+    sheet, s = d.sheet, d.section
+    line = sheet.line
+    meta = line.metadata
+    panels = {panel.key: panel for panel in d.panels}
+    notes = [
+        f"Sections {d.window[0]:,.0f}-{d.window[1]:,.0f} m elevation, reaching {d.depth_basis}; "
+        "faded below each black line, beyond that model's depth of investigation by its run's "
+        "rule.",
+        f"2.5-D model, run {line.run_id}: DC {fit_words(meta.get('dc', {}))}, IP "
+        f"{fit_words(meta.get('ip', {}))}; interpolated between cell centres; dashed contour at "
+        f"its chargeable threshold, {line.chargeable_mv_v:.1f} mV/V. Chargeability "
+        f"{_scale_words(s.scales['chargeability'])}, resistivity "
+        f"{_scale_words(s.scales['resistivity'])}: the line's stretch inside its DOI, shared by "
+        "the 3-D panels.",
+    ]
+    volume = sheet.volume
+    if volume is not None:
+        alone = "chargeability_3d" not in panels
+        notes.append(
+            f"Joint 3-D model, run {volume.key} of {', '.join(volume.lines)}: DC "
+            f"{fit_words(volume.metadata.get('dc', {}))}, IP "
+            f"{fit_words(volume.metadata.get('ip', {}))}; the cell under each point as inverted"
+            + (
+                f"; it fitted {line.line_id}'s readings for resistivity only."
+                if alone
+                else f"; chargeable threshold {volume.chargeable_mv_v:.1f} mV/V."
+            )
+        )
+    if "magnetic" in panels:
+        notes.append(
+            f"Magnetic model, {', '.join(d.magnetic_used)}: the cell under each point as "
+            f"inverted, the finest where models overlap; {_scale_words(panels['magnetic'].scale)}"
+            " over its resolved cells; DOI by each model's judged index at its run's level."
+        )
+    if d.profile:
+        centre = d.profile_scale.center if d.profile_scale is not None else None
+        notes.append(
+            f"Magnetic field, {sheet.magnetic_grid_label}: the grid cell under each point, filled "
+            f"from {map_sheets.format_value(centre)} nT in its maps' colours "
+            f"({color_ramps.PALETTE_NAMES[color_ramps.palette_of('residual_tmi')]})."
+        )
+    notes.append(_soil_note(c, sheet))
+    notes += _context_notes(c, d)
+    return notes
+
+
+def _soil_note(c: _Context, sheet: LineSheet) -> str:
+    half = c.corridor[0]
+    if not len(sheet.soils):
+        counts = "none"
+    else:
+        samples = sheet.soils.drop_duplicates(["population", "sample_id"])
+        counts = ", ".join(
+            f"{key} {count}" for key, count in samples.population.value_counts(sort=False).items()
+        )
+    return (
+        f"Soil samples within {half:g} m of the line: {counts}. Elements "
+        f"{', '.join(sheet.elements) or 'none'}: {sheet.element_basis}. Each result over its "
+        "population's fence, as the deposit hypotheses judge it; ringed above the fence, hollow "
+        f"below detection, grey unjudged; {_scale_words(c.ratio)}."
+    )
+
+
+def _context_notes(c: _Context, d: _Drawing) -> list[str]:
+    sheet = d.sheet
+    notes = []
+    if sheet.geology:
+        notes.append(
+            "Geology: "
+            + "; ".join(title for title, _ in sheet.geology)
+            + (
+                f". Structures crossing the line: geology run {c.runs['geology']}."
+                if c.runs.get("geology")
+                else "."
+            )
+        )
+    hypotheses = c.runs.get("hypotheses")
+    if hypotheses and sheet.ranking:
+        notes.append(
+            f"{sheet.area or 'The area'} as run {hypotheses} ranks it: "
+            + ", ".join(f"{_short(label)} {share:.0%}" for label, share in sheet.ranking)
+            + "."
+        )
+    seen: dict[int, dict[str, Any]] = {body["number"]: body for body in d.bodies}
+    if seen:
+        runs = sorted({str(body["target"]).rsplit(" ", 1)[0] for body in seen.values()})
+        keyed = []
+        for number, body in sorted(seen.items()):
+            models = f"{_short(body['top_label'])} {body['top_posterior']:.0%}"
+            if body.get("second_label"):
+                models += f", {_short(body['second_label'])} {body['second_posterior']:.0%}"
+            keyed.append(
+                f"{number} {str(body['target']).rsplit(' ', 1)[-1]} "
+                f"({body['depth_from_m']:.0f}-{body['depth_to_m']:.0f} m): {models}"
+            )
+        notes.append(
+            f"Bodies of {', '.join(runs)} the line crosses, as run {hypotheses} ranks them, each "
+            "drawn by its plan footprint between its top and base below ground: "
+            + "; ".join(keyed)
+            + "."
+        )
+    elif hypotheses:
+        notes.append(f"The line crosses no body of run {hypotheses}.")
+    database = c.runs.get("database")
+    if database and len(sheet.holes):
+        collars = sheet.holes.sort_values("depth_m").drop_duplicates("hole_id")
+        notes.append(
+            f"Drill traces of run {database} entering the corridor, projected along the line's "
+            "normal (solid inside it): "
+            + ", ".join(
+                f"{row.hole_id} ({row.offset_m:+.0f} m at the collar)"
+                for row in collars.itertuples()
+            )
+            + "."
+        )
+    elif database:
+        notes.append(f"No drill trace of run {database} enters the corridor.")
+    return notes
+
+
+# ---- facts and outputs ----------------------------------------------------------------------------
+def methods(c: _Context) -> list[str]:
+    """What the package does, for its Methods sheet."""
+
+    half, basis = c.corridor
+    statements = [
+        "Each sheet stacks, on its DC/IP line's chainage at one horizontal scale, the geological "
+        "maps under the line with the mapped structures that cross it, the soil results of a "
+        "corridor either side, the magnetic field along the line, the 3-D magnetic model, the "
+        "line's 2.5-D chargeability and resistivity sections and the joint 3-D model's, the "
+        "drill traces in the corridor and the deposit-hypothesis bodies the line crosses. Every "
+        "section is at one true scale, the same along the line and in elevation, over one "
+        "elevation window, "
+        + (
+            f"{c.depth_m:g} m below the line's lowest ground, as declared."
+            if c.depth_m is not None
+            else f"ending {DEPTH_MARGIN:.0%} of it below the deepest depth of investigation of "
+            "the line's 2.5-D sections."
+        ),
+        "Sections: the 2.5-D model interpolated between cell centres on a 2.5 m display grid "
+        "(products.ip_section_display), the joint 3-D and magnetic models' cells under each "
+        "point of the vertical plane through the stations as inverted (the finest cell where "
+        "magnetic models overlap); each is faded below its depth of investigation, drawn as a "
+        "black line by the run's own rule. The 3-D chargeability and resistivity take the "
+        "line's own 2.5-D colour stretch.",
+        f"Soils: the declared populations' results within {half:g} m either side of the line "
+        f"({basis}), each judged against its population's fence as the deposit hypotheses "
+        "judge it (deposit_sources.judged_samples) and drawn as its value over that fence on "
+        "one logarithmic stretch from a tenth to ten times the fence.",
+        "Magnetic field: the grid cell under each point of the line, of the scope whose grid "
+        "covers most of it; filled from the grid's colour centre in its maps' colours.",
+        "Bodies: the deposit-hypothesis bodies whose plan footprint the line crosses, drawn "
+        "between their top and base below the ground over the crossing, numbered along the "
+        "line and keyed with the leading and second deposit models of their ranking. A "
+        "magnetic body is drawn on the magnetic model, any other on the chargeability.",
+        "Drill traces: each hole's straight trace from its collar, azimuth, dip and length, "
+        "sampled every 2 m (model_check.hole_samples), kept where it enters the corridor and "
+        "placed at the chainage of the nearest point of the line.",
+        "GeoPackage: the lines as drawn, their corridors, the soil samples drawn, the bodies' "
+        "crossings and the geological units under each line. Tables: the lines, the panels' "
+        "colour scales, the soil results, the units, the structures, the bodies and the holes.",
+    ]
+    return [*statements, *geology_map.statement(c.geology, drawn=geology_map.FILLED)]
+
+
+def _plain(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if hasattr(value, "item"):
+        return value.item()
+    return str(value)
+
+
+def _facts(c, sheets, pdf: Path, area_pdfs, pages, files) -> dict[str, Any]:
+    from mining_pipeline.core.datasets.fingerprints import sha256_file
+
+    lines, inputs = [], set()
+    for sheet in sheets:
+        d = c.drawings[sheet.line.line_id]
+        line = sheet.line
+        inputs |= set(line.files)
+        if sheet.volume is not None:
+            inputs |= set(sheet.volume.files)
+        inputs |= {Path(model.path) for model in sheet.magnetic_models}
+        inputs |= set(sheet.magnetic_grids.values())
+        lines.append(
+            {
+                "line_id": line.line_id,
+                "run_id": line.run_id,
+                "area": sheet.area,
+                "sheet": pages[line.line_id],
+                "chainage_m": [float(d.section.x[0]), float(d.section.x[-1])],
+                "elevation_m": [round(d.window[0], 1), round(d.window[1], 1)],
+                "window_basis": d.depth_basis,
+                "panels": [
+                    {
+                        "panel": panel.key,
+                        "title": _flat(panel.title),
+                        "colour_scale": panel.scale.as_dict(),
+                    }
+                    for panel in d.panels
+                ],
+                "joint_3d_model": sheet.volume.key if sheet.volume is not None else None,
+                "magnetic_models": d.magnetic_used,
+                "magnetic_grids": {name: str(path) for name, path in sheet.magnetic_grids.items()},
+                "soils": {
+                    "elements": list(sheet.elements),
+                    "element_basis": sheet.element_basis,
+                    "samples": int(
+                        sheet.soils.drop_duplicates(["population", "sample_id"]).shape[0]
+                    )
+                    if len(sheet.soils)
+                    else 0,
+                    "anomalous": {
+                        str(element): int(count)
+                        for element, count in sheet.soils[
+                            sheet.soils.anomalous.astype("boolean").fillna(False).astype(bool)
+                            & sheet.soils.element.isin(sheet.elements)
+                        ]
+                        .element.value_counts()
+                        .items()
+                    }
+                    if len(sheet.soils)
+                    else {},
+                },
+                "geology": [
+                    {"map": title, "intervals": intervals.to_dict("records")}
+                    for title, intervals in sheet.geology
+                ],
+                "structures": sheet.structures.to_dict("records") if len(sheet.structures) else [],
+                "bodies": [
+                    {key: body[key] for key in body if key != "footprint"} for body in d.bodies
+                ],
+                "ranking": [{"model": label, "posterior": share} for label, share in sheet.ranking],
+                "holes": sorted(set(sheet.holes.hole_id.astype(str))) if len(sheet.holes) else [],
+            }
+        )
+    return {
+        "project": c.project,
+        "epsg": c.epsg,
+        "style_version": color_ramps.STYLE_VERSION,
+        "corridor": {"half_width_m": c.corridor[0], "basis": c.corridor[1]},
+        "depth_m": c.depth_m,
+        "runs": c.runs,
+        "lines": lines,
+        "pdf": pdf.name,
+        "area_pdfs": area_pdfs,
+        "pages": files,
+        "inputs": [
+            {"path": str(path), "sha256": sha256_file(path)}
+            for path in sorted(inputs, key=str)
+            if Path(path).is_file()
+        ],
+        "qualification": QUALIFICATION,
+    }
+
+
+def _layers(c: _Context, sheets, pages) -> list[package_outputs.Layer]:
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    from mining_pipeline.core.drilling.package_models import StationLine
+    from mining_pipeline.core.interpretation.line_profiles import stretch
+    from mining_pipeline.products.qgis_project import (
+        line_symbol,
+        polygon_outline,
+        single_symbol_qml,
+    )
+
+    crs = f"EPSG:{c.epsg}"
+    lines, corridors, crossings, units = [], [], [], []
+    for sheet in sheets:
+        d = c.drawings[sheet.line.line_id]
+        frame = StationLine(sheet.line.stations)
+        x0, x1 = float(d.section.x[0]), float(d.section.x[-1])
+        lines.append(
+            {
+                "line_id": sheet.line.line_id,
+                "area": sheet.area,
+                "run_id": sheet.line.run_id,
+                "sheet": pages[sheet.line.line_id],
+                "geometry": stretch(frame, x0, x1),
+            }
+        )
+        corridors.append(
+            {
+                "line_id": sheet.line.line_id,
+                "half_width_m": c.corridor[0],
+                "geometry": sheet.corridor,
+            }
+        )
+        for body in d.bodies:
+            east, north = frame.xy(np.array([body["from_m"], body["to_m"]]))
+            crossings.append(
+                {
+                    "line_id": sheet.line.line_id,
+                    "number": body["number"],
+                    "target": body["target"],
+                    "top_label": body["top_label"],
+                    "top_posterior": body["top_posterior"],
+                    "depth_from_m": body["depth_from_m"],
+                    "depth_to_m": body["depth_to_m"],
+                    "geometry": LineString(np.c_[east, north]),
+                }
+            )
+        for title, intervals in sheet.geology:
+            for item in intervals.itertuples():
+                east, north = frame.xy(np.array([item.from_m, item.to_m]))
+                units.append(
+                    {
+                        "line_id": sheet.line.line_id,
+                        "map": title,
+                        "unit": item.unit,
+                        "from_m": item.from_m,
+                        "to_m": item.to_m,
+                        "geometry": LineString(np.c_[east, north]),
+                    }
+                )
+
+    def frame_of(rows, columns):
+        if rows:
+            return gpd.GeoDataFrame(rows, geometry="geometry", crs=crs)  # ty: ignore[no-matching-overload]
+        return gpd.GeoDataFrame({key: [] for key in columns}, geometry=[], crs=crs)  # ty: ignore[no-matching-overload]
+
+    samples = _sample_points(c, sheets)
+    layers = [
+        package_outputs.Layer(
+            "lines", frame_of(lines, ["line_id"]), "Lines drawn", "Line sheets",
+            single_symbol_qml(line_symbol("0,0,0,255", 0.6), geometry_type=1), label="line_id",
+            tip='<b>[% "line_id" %]</b> ([% "sheet" %])',
+        ),
+        package_outputs.Layer(
+            "corridors", frame_of(corridors, ["line_id"]), "Soil corridors", "Line sheets",
+            single_symbol_qml(polygon_outline("68,68,68,255", 0.25), geometry_type=2),
+            visible=False,
+        ),
+        package_outputs.Layer(
+            "body_crossings", frame_of(crossings, ["line_id"]), "Bodies crossed", "Line sheets",
+            single_symbol_qml(line_symbol("189,13,13,255", 1.0), geometry_type=1),
+            tip='[% "number" %]: [% "target" %], [% "top_label" %]',
+        ),
+        package_outputs.Layer(
+            "units_under_lines", frame_of(units, ["line_id"]), "Units under the lines",
+            "Line sheets", single_symbol_qml(line_symbol("110,110,110,255", 0.4), geometry_type=1),
+            visible=False, tip='[% "unit" %] ([% "map" %])',
+        ),
+    ]  # fmt: skip
+    if samples is not None:
+        layers.append(
+            package_outputs.Layer(
+                "soil_samples", samples, "Soil samples drawn (largest ratio to its fence)",
+                "Line sheets",
+                package_outputs.scale_qml("largest_ratio", c.ratio, samples["largest_ratio"]),
+                tip='[% "sample_id" %] ([% "population" %]): [% "largest_ratio" %] x fence',
+            )
+        )  # fmt: skip
+    layers += package_outputs.geology_layers(c.geology)
+    if c.boundary:
+        layers.append(
+            package_outputs.Layer(
+                "licence", gpd.GeoDataFrame(geometry=list(c.boundary), crs=crs), "Licence",  # ty: ignore[no-matching-overload]
+                package_outputs.OUTLINES,
+                single_symbol_qml(polygon_outline("191,13,13,255", 0.5), geometry_type=2),
+            )
+        )  # fmt: skip
+    return layers
+
+
+def _sample_points(c: _Context, sheets):
+    import geopandas as gpd
+
+    frames = []
+    for sheet in sheets:
+        soils = sheet.soils
+        if not len(soils):
+            continue
+        soils = soils[soils.element.isin(sheet.elements)]
+        ratio = soils.value_ppm / soils.fence_ppm
+        grouped = soils.assign(ratio=ratio).groupby(["population", "sample_id"], sort=True)
+        frame = grouped.agg(
+            easting=("easting", "first"),
+            northing=("northing", "first"),
+            chainage_m=("chainage_m", "first"),
+            offset_m=("offset_m", "first"),
+            largest_ratio=("ratio", "max"),
+        ).reset_index()
+        frames.append(frame.assign(line_id=sheet.line.line_id))
+    if not frames:
+        return None
+    table = pd.concat(frames, ignore_index=True)
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        table, geometry=gpd.points_from_xy(table.easting, table.northing), crs=f"EPSG:{c.epsg}"
+    )
+
+
+def _tables(c: _Context, sheets) -> list[package_outputs.Table]:
+    lines, scales, soils, units, structures, bodies, holes = [], [], [], [], [], [], []
+    for sheet in sheets:
+        d = c.drawings[sheet.line.line_id]
+        line_id = sheet.line.line_id
+        lines.append(
+            {
+                "line_id": line_id,
+                "area": sheet.area,
+                "run_id": sheet.line.run_id,
+                "chainage_from_m": float(d.section.x[0]),
+                "chainage_to_m": float(d.section.x[-1]),
+                "elevation_from_m": d.window[0],
+                "elevation_to_m": d.window[1],
+                "window_basis": d.depth_basis,
+                "panels": "; ".join(_flat(panel.title) for panel in d.panels),
+                "elements": ", ".join(sheet.elements),
+            }
+        )
+        for panel in d.panels:
+            record = panel.scale.as_dict()
+            scales.append(
+                {
+                    "line_id": line_id,
+                    "panel": panel.key,
+                    **{key: record[key] for key in ("quantity", "unit", "palette_name",
+                                                    "normalization", "minimum", "maximum",
+                                                    "limits_basis")},
+                }
+            )  # fmt: skip
+        if len(sheet.soils):
+            soils.append(sheet.soils.assign(line_id=line_id))
+        for title, intervals in sheet.geology:
+            units.append(intervals.assign(line_id=line_id, map=title))
+        if len(sheet.structures):
+            structures.append(sheet.structures.assign(line_id=line_id))
+        bodies += [
+            {"line_id": line_id, **{k: v for k, v in body.items() if k != "footprint"}}
+            for body in d.bodies
+        ]
+        if len(sheet.holes):
+            first = sheet.holes.sort_values("depth_m").drop_duplicates("hole_id")
+            holes.append(first[["hole_id", "chainage_m", "offset_m"]].assign(line_id=line_id))
+    return [
+        package_outputs.Table("lines", pd.DataFrame(lines)),
+        package_outputs.Table("colour_scales", pd.DataFrame(scales)),
+        package_outputs.Table("soil_results", _joined(soils)),
+        package_outputs.Table("units", _joined(units)),
+        package_outputs.Table("structures", _joined(structures)),
+        package_outputs.Table("bodies", pd.DataFrame(bodies)),
+        package_outputs.Table("holes", _joined(holes)),
+    ]
+
+
+def _short(label: str) -> str:
+    """A deposit model's label without its closing parenthesis, for the notes: "Pyritic
+    silicified replacement (distal or epithermal)" is named "Pyritic silicified replacement".
+    The facts and tables keep the whole label."""
+
+    return label.split(" (", 1)[0]
+
+
+def _flat(title: str) -> str:
+    """A panel's name, set on two lines beside the panel, on one line."""
+
+    return title.replace("\n", ", ")
+
+
+def _joined(frames) -> pd.DataFrame:
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()

@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
@@ -57,20 +57,19 @@ from mining_pipeline.products.ip_package_outputs import (
 )
 from mining_pipeline.products.ip_section_display import (
     CONTOUR_DASHES,
+    DISPLAY_STEP_M,
     DOI_LINE,
     DOI_MEDIAN_STATIONS,
     HALO,
-    interpolators,
-    kept_cells,
-    running_median,
-    station_doi_depths,
-    stretch_cells,
+    Section,
+    decade_ticks,
+    line_section,
+    volume_section,
 )
 
 __all__ = ["FOLDER", "SECTIONS", "VOLUMES", "DetailArea", "PackageSpec", "write_package"]
 
 FOLDER = "package"
-DISPLAY_STEP_M = 2.5
 OTHER_LINES = "#2b2b2b"
 FAINT_LINE = "#8c8c8c"
 _MAP = (0.05, 0.10, 0.60, 0.78)
@@ -107,33 +106,6 @@ class PackageSpec(BaseModel):
 
 
 @dataclass
-class _Section:
-    """A line drawn in its own (station, elevation) frame on a 2.5 m display grid."""
-
-    line: Any
-    x: np.ndarray
-    z: np.ndarray
-    ground: np.ndarray
-    fields: dict[str, np.ndarray]
-    doi: dict[str, np.ndarray]
-    scales: dict[str, color_ramps.ColorScale]
-    #: Whether each scale spans the cells inside the DOI, or every kept cell where it admits too
-    #: few (``ip_section_display.stretch_cells``).
-    stretched_in_doi: dict[str, bool]
-    held_cells: int
-    stations: np.ndarray
-    station_ground: np.ndarray
-
-    @property
-    def x_span(self) -> float:
-        return float(self.x[-1] - self.x[0] + DISPLAY_STEP_M)
-
-    @property
-    def z_span(self) -> float:
-        return float(self.z[-1] - self.z[0] + DISPLAY_STEP_M)
-
-
-@dataclass
 class _Context:
     project: str
     epsg: int
@@ -141,14 +113,14 @@ class _Context:
     terrain: Path | None
     lines: list
     areas: list[tuple[str, Any, list[str], str]]
-    sections: dict[str, _Section]
+    sections: dict[str, Section]
     frame: tuple[float, float, float, float]
     created: str
     volumes: list = field(default_factory=list)
     #: Which package is drawn: the 2.5-D sections (``SECTIONS``) or the joint 3-D models
     #: (``VOLUMES``).
     kind: str = SECTIONS
-    volume_sections: dict[tuple[str, str], _Section] = field(default_factory=dict)
+    volume_sections: dict[tuple[str, str], Section] = field(default_factory=dict)
     volume_scales: dict[tuple[str, str], color_ramps.ColorScale] = field(default_factory=dict)
     #: The declared geological maps (``geology_map.GeologyLayer``).
     geology: tuple = ()
@@ -356,71 +328,7 @@ def write_package(
 
 
 # ---- sections ------------------------------------------------------------------------------------
-def line_section(line) -> _Section:
-    """The line's chargeability and resistivity on the display grid over its electrode spread,
-    each panel's DOI line by the run's rule, and the line's colour scales."""
-
-    cells = line.cells
-    frame = cells.assign(surface=cells.elevation_m + cells.depth_m)
-    surface = frame.groupby("along_m", sort=True)["surface"].mean()
-    x = np.arange(line.electrode_from, line.electrode_to + DISPLAY_STEP_M / 2, DISPLAY_STEP_M)
-    ground = np.interp(x, surface.index.to_numpy(float), surface.to_numpy(float))
-    deepest = float((cells.depth_m + cells.cell_m / 2).max())
-    z = np.arange(
-        math.floor((ground.min() - deepest) / DISPLAY_STEP_M) * DISPLAY_STEP_M,
-        ground.max() + DISPLAY_STEP_M,
-        DISPLAY_STEP_M,
-    )
-    depth = ground[None, :] - z[:, None]
-    query = np.c_[np.broadcast_to(x[None, :], depth.shape).ravel(), depth.ravel()]
-    inside = (depth >= 0) & (depth <= deepest)
-    smooth = interpolators(cells)
-    fields = {}
-    for name, key in (("chargeability", "chargeability_mv_v"), ("resistivity", "log_resistivity")):
-        values = smooth[key](query).reshape(depth.shape)
-        values = 10.0**values if name == "resistivity" else values
-        fields[name] = np.where(inside, values, np.nan)
-    stations = line.stations.station_m.to_numpy(float)
-    stations = stations[(stations >= line.electrode_from) & (stations <= line.electrode_to)]
-    if not len(stations):
-        stations = np.arange(line.electrode_from, line.electrode_to + 0.1, 50.0)
-    keep = kept_cells(cells, line.electrode_from, line.electrode_to, line.bounds)
-    doi, scales, stretched_in_doi = {}, {}, {}
-    for name, quantity, column, unit in (
-        ("chargeability", "ip", "chargeability_mv_v", "mV/V"),
-        ("resistivity", "dc", "resistivity_ohm_m", "ohm m"),
-    ):
-        admitted = line.admitted(quantity)
-        depths = running_median(
-            station_doi_depths(cells, admitted, stations, "deepest"), DOI_MEDIAN_STATIONS
-        )
-        doi[name] = ground - np.interp(x, stations, depths)
-        chosen = stretch_cells(keep, admitted)
-        stretched_in_doi[name] = bool(np.all(admitted[chosen]))
-        scales[name] = color_ramps.resolve_scale(
-            color_ramps.quantity_style(name, unit=unit), cells[column].to_numpy(float)[chosen]
-        )
-    return _Section(
-        line=line,
-        x=x,
-        z=z,
-        ground=ground,
-        fields=fields,
-        doi=doi,
-        scales=scales,
-        stretched_in_doi=stretched_in_doi,
-        held_cells=int((~keep & _in_spread(line)).sum()),
-        stations=stations,
-        station_ground=np.interp(stations, x, ground),
-    )
-
-
-def _in_spread(line) -> np.ndarray:
-    along = line.cells.along_m.to_numpy(float)
-    return (along >= line.electrode_from) & (along <= line.electrode_to)
-
-
-def _layout(slots, sections: Sequence[_Section], x_span: float):
+def _layout(slots, sections: Sequence[Section], x_span: float):
     """One scale for every panel of a sheet, the same along the line and in depth: sections are
     drawn at true scale, never exaggerated vertically, so a body's shape and dip read as they
     are in the ground.
@@ -449,7 +357,7 @@ def _layout(slots, sections: Sequence[_Section], x_span: float):
 
 
 def _draw_section(
-    figure, rect, s: _Section, name: str, *, x_span: float, title: str,
+    figure, rect, s: Section, name: str, *, x_span: float, title: str,
     bar: bool = True, size: float = 6.5,
 ):  # fmt: skip
     """One panel: the field on its line's scale, the DOI line, the ground and the electrodes,
@@ -494,21 +402,10 @@ def _draw_section(
             figure, scale, (box.x1 + 0.008, box.y0 + (box.height - height) / 2, 0.009, height),
             title=scale.unit, size=size - 0.5,
         )  # fmt: skip
-        _decades(ramp, scale)
+        decade_ticks(ramp, scale)
         if scale.minimum < threshold < scale.maximum:
             ramp.axhline(threshold, color="black", lw=0.9, ls=CONTOUR_DASHES)
     return axes
-
-
-def _decades(bar, scale: color_ramps.ColorScale, *, horizontal: bool = False) -> None:
-    """A logarithmic bar over more than three decades ticked at the decades alone: the 1-2-5
-    steps of ``map_sheets.plain_log_ticks`` crowd a short bar there."""
-
-    from matplotlib.ticker import LogLocator
-
-    if scale.normalization == "log" and scale.maximum > 1e3 * scale.minimum:
-        axis = bar.xaxis if horizontal else bar.yaxis
-        axis.set_major_locator(LogLocator(base=10.0, subs=(1.0,), numticks=12))
 
 
 def _line_sheet(c: _Context, line):
@@ -533,7 +430,7 @@ def _line_sheet(c: _Context, line):
     return figure
 
 
-def _line_notes(c: _Context, line, s: _Section) -> list[str]:
+def _line_notes(c: _Context, line, s: Section) -> list[str]:
     meta, support = line.metadata, line.support
     qc = meta.get("qc", {})
     doi = meta.get("depth_of_investigation", {})
@@ -583,7 +480,7 @@ def _line_notes(c: _Context, line, s: _Section) -> list[str]:
     return notes
 
 
-def _stretch_words(s: _Section, name: str, label: str) -> str:
+def _stretch_words(s: Section, name: str, label: str) -> str:
     if s.stretched_in_doi[name]:
         return f"inside its {label} DOI"
     return f"across its electrode spread (its {label} DOI admits too few cells for percentiles)"
@@ -642,61 +539,6 @@ def _area_sections(c: _Context, name: str, lines: Sequence[Any]):
 
 
 # ---- joint 3-D models ----------------------------------------------------------------------------
-def _volume_section(line, s: _Section, volume) -> _Section:
-    """The joint 3-D model in the line's own section frame: the model cell under each display
-    point of the vertical plane through the line's stations, on the line's colour stretch, with
-    each panel's depth of investigation from the 3-D model's own index and level and the 3-D
-    run's chargeable threshold. A line the run inverted for resistivity only has no 3-D
-    chargeability: what the model holds under it came from other lines' readings."""
-
-    from mining_pipeline.core.ip.package import sample_volume
-
-    along = line.stations.station_m.to_numpy(float)
-    east = np.interp(s.x, along, line.stations.easting.to_numpy(float))
-    north = np.interp(s.x, along, line.stations.northing.to_numpy(float))
-    rows, columns = np.meshgrid(np.arange(len(s.z)), np.arange(len(s.x)), indexing="ij")
-    points = np.c_[east[columns.ravel()], north[columns.ravel()], s.z[rows.ravel()]]
-    values = {
-        key: value.reshape(rows.shape) for key, value in sample_volume(volume, points).items()
-    }
-    if line.line_id in volume.resistivity_only:
-        values["chargeability"] = np.full(rows.shape, np.nan)
-        values["doi_ip"] = np.full(rows.shape, np.nan)
-    below = s.z[:, None] <= s.ground[None, :]
-    return replace(
-        s,
-        line=replace(line, chargeable_mv_v=volume.chargeable_mv_v),
-        fields={
-            name: np.where(below, values[name], np.nan) for name in ("chargeability", "resistivity")
-        },
-        doi={
-            name: _volume_doi(s, np.where(below, values[index], np.nan), volume.doi_threshold)
-            for name, index in (("chargeability", "doi_ip"), ("resistivity", "doi_dc"))
-        },
-        held_cells=0,
-    )
-
-
-def _volume_doi(s: _Section, index: np.ndarray, level: float) -> np.ndarray:
-    """The 3-D model's depth of investigation along the section, by the 2.5-D sections' rule: at
-    each electrode station, the base of the run of resolved cells (DOI index at most ``level``)
-    reached from the ground down (none where the top cell is not resolved), then a running
-    median over ``DOI_MEDIAN_STATIONS`` stations."""
-
-    resolved = np.isfinite(index) & (index <= level)
-    depths = []
-    for station in s.stations:
-        column = int(np.argmin(np.abs(s.x - station)))
-        held = np.flatnonzero(resolved[:, column])
-        row = held.max() if held.size else -1
-        while row > 0 and resolved[row - 1, column]:
-            row -= 1
-        base = s.z[row] - DISPLAY_STEP_M / 2 if row >= 0 else s.ground[column]
-        depths.append(s.ground[column] - base)
-    smoothed = running_median(depths, DOI_MEDIAN_STATIONS)
-    return s.ground - np.interp(s.x, s.stations, smoothed)
-
-
 def _volume_line_sheet(c: _Context, line, volume):
     """The line's 2.5-D sections beside the joint 3-D model's cells along the same line, at one
     scale and on the line's own colour stretch."""
@@ -704,7 +546,7 @@ def _volume_line_sheet(c: _Context, line, volume):
     s = c.sections[line.line_id]
     key = (volume.key, line.line_id)
     if key not in c.volume_sections:
-        c.volume_sections[key] = _volume_section(line, s, volume)
+        c.volume_sections[key] = volume_section(line, s, volume)
     v = c.volume_sections[key]
     figure = map_sheets.new_sheet()
     area = c.area_of(line.line_id)
@@ -897,7 +739,7 @@ def _volume_depth_sheet(c: _Context, volume, depth: float):
             figure, scale, (box.x1 + 0.006, box.y0 + box.height * 0.2, 0.009, box.height * 0.6),
             title=scale.unit, size=6.2,
         )  # fmt: skip
-        _decades(ramp, scale)
+        decade_ticks(ramp, scale)
         if name == "chargeability" and scale.minimum < threshold < scale.maximum:
             ramp.axhline(threshold, color="black", lw=0.9, ls=CONTOUR_DASHES)
     map_sheets.north_arrow(figure, x=0.95, y=0.10, height=0.06)

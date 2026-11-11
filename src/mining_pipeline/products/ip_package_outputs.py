@@ -47,7 +47,8 @@ from mining_pipeline.products import (
 from mining_pipeline.products.ip_section_display import DOI_MEDIAN_STATIONS
 
 if TYPE_CHECKING:
-    from mining_pipeline.products.ip_package import _Context, _Section
+    from mining_pipeline.products.ip_package import _Context
+    from mining_pipeline.products.ip_section_display import Section
 
 __all__ = [
     "SECTIONS",
@@ -311,7 +312,7 @@ def repeat_notes(c: _Context) -> list[str]:
 
 
 # ---- chargeable stretches ------------------------------------------------------------------------
-def chargeable_stretches(s: _Section) -> list[dict[str, Any]]:
+def chargeable_stretches(s: Section) -> list[dict[str, Any]]:
     """The stretches along a line where its section, as drawn, reaches the run's chargeable
     threshold between the ground and its IP depth of investigation.
 

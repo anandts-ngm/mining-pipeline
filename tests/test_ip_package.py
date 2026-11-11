@@ -755,7 +755,7 @@ def _volume_run(root, line_ids=("L1",), resistivity_only=(), *, resistors=True, 
 
 def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path):
     from mining_pipeline.core.ip.package import read_volumes
-    from mining_pipeline.products.ip_package import _volume_section, line_section
+    from mining_pipeline.products.ip_section_display import line_section, volume_section
 
     line_run = _ip_run(tmp_path, "L1")
     volume_run = _volume_run(tmp_path)
@@ -788,7 +788,7 @@ def test_a_joint_3d_model_is_drawn_beside_its_lines_and_in_depth_slices(tmp_path
     # with its DOI where the resolved cells end (850 m) and the 3-D run's threshold.
     line = read_runs([line_run], EPSG)[0]
     s = line_section(line)
-    v = _volume_section(line, s, read_volumes(volume_run)[0])
+    v = volume_section(line, s, read_volumes(volume_run)[0])
     assert v.scales is s.scales and v.line.chargeable_mv_v == 17.5
     column = int(np.argmin(np.abs(s.x - 250.0)))
     upper, lower = np.argmin(np.abs(s.z - 950.0)), np.argmin(np.abs(s.z - 800.0))
@@ -804,7 +804,7 @@ def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
 
     from mining_pipeline.core.ip.package import read_volumes
     from mining_pipeline.products import table1
-    from mining_pipeline.products.ip_package import _volume_section, line_section
+    from mining_pipeline.products.ip_section_display import line_section, volume_section
 
     runs = [_ip_run(tmp_path, "L1"), _ip_run(tmp_path, "L2", northing=N0 + 75.0)]
     volume_run = _volume_run(tmp_path, ("L1", "L2"), resistivity_only=("L2",))
@@ -819,11 +819,11 @@ def test_a_line_inverted_for_resistivity_only_has_no_3d_chargeability(tmp_path):
     assert volume.resistivity_only == ("L2",) and volume.chargeability_lines == ("L1",)
     assert volume.chargeability_of("L2") == IRIS_M
     lines = {line.line_id: line for line in read_runs(runs, EPSG)}
-    along = _volume_section(lines["L2"], line_section(lines["L2"]), volume)
+    along = volume_section(lines["L2"], line_section(lines["L2"]), volume)
     assert np.isnan(along.fields["chargeability"]).all()
     assert np.isfinite(along.fields["resistivity"]).any()
     assert np.isfinite(
-        _volume_section(lines["L1"], line_section(lines["L1"]), volume).fields["chargeability"]
+        volume_section(lines["L1"], line_section(lines["L1"]), volume).fields["chargeability"]
     ).any()
 
     package = out / "package"

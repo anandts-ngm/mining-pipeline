@@ -113,7 +113,7 @@ def execute(
         scene_omf,
     )
     from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
-    from mining_pipeline.products.ip_package import line_section
+    from mining_pipeline.products.ip_section_display import line_section
     from mining_pipeline.products.sheet_package import safe_name
 
     spec_path = Path(spec_path).resolve()

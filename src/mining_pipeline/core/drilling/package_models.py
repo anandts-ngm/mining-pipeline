@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString
 
 # Susceptibility classes in SI: non-magnetic, weakly, moderately and strongly magnetic.
 CHI_EDGES = (0.001, 0.005, 0.01)
@@ -62,19 +62,24 @@ class StationLine:
         return np.interp(s, self.s, self.e), np.interp(s, self.s, self.n)
 
     def project(self, e, n):
+        """The station of the nearest point of the line and the signed distance to it, for
+        every point at once."""
+
+        import shapely
+
         e, n = np.broadcast_arrays(
             np.atleast_1d(np.asarray(e, float)), np.atleast_1d(np.asarray(n, float))
         )
-        station, offset = np.empty(e.shape), np.empty(e.shape)
-        for i, (a, b) in enumerate(zip(e.ravel(), n.ravel(), strict=True)):
-            along = self.geometry.project(Point(a, b))
-            k = int(np.clip(np.searchsorted(self.lengths, along), 1, len(self.lengths) - 1))
-            de, dn = self.e[k] - self.e[k - 1], self.n[k] - self.n[k - 1]
-            q = self.geometry.interpolate(along)
-            side = de * (b - q.y) - dn * (a - q.x)
-            station.flat[i] = np.interp(along, self.lengths, self.s)
-            offset.flat[i] = math.copysign(math.hypot(a - q.x, b - q.y), side)
-        return station, offset
+        a, b = e.ravel(), n.ravel()
+        along = shapely.line_locate_point(self.geometry, shapely.points(a, b))
+        nearest = shapely.line_interpolate_point(self.geometry, along)
+        qx, qy = shapely.get_x(nearest), shapely.get_y(nearest)
+        k = np.clip(np.searchsorted(self.lengths, along), 1, len(self.lengths) - 1)
+        de, dn = self.e[k] - self.e[k - 1], self.n[k] - self.n[k - 1]
+        side = de * (b - qy) - dn * (a - qx)
+        station = np.interp(along, self.lengths, self.s)
+        offset = np.copysign(np.hypot(a - qx, b - qy), side)
+        return station.reshape(e.shape), offset.reshape(e.shape)
 
 
 class StraightPlane:

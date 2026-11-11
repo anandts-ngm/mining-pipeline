@@ -1,0 +1,480 @@
+"""The panels of a line sheet (``products.line_sheets``), each drawn on the line's own chainage.
+
+A sheet is an A4 portrait page. Its panels share one horizontal scale: from the top, the
+geological maps under the line as a strip (with the mapped structures that cross it), the soil
+results of the corridor either side as one row per element, the magnetic field along the line as
+a profile, and then the sections, each at true scale (the same scale along the line and in
+elevation, so a body's shape and dip read as they are in the ground) over one elevation window.
+Under the panels lie a plan of the line's ground and the sheet's notes. Every colour is the
+shared colour standard's (``products.color_ramps``); a section is faded below its model's depth
+of investigation as the IP 3-D package's depth sheets fade theirs, with its DOI line drawn as the
+IP sections draw it. Nothing here computes a scientific quantity.
+"""
+
+from __future__ import annotations
+
+import math
+import textwrap
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from mining_pipeline.products import color_ramps, geology_map, map_sheets, sheet_package
+from mining_pipeline.products.geology_sheets import LINE_STYLES
+from mining_pipeline.products.ip_package_outputs import BEYOND_ALPHA, RESOLVED_ALPHA
+from mining_pipeline.products.ip_section_display import (
+    CONTOUR_DASHES,
+    DISPLAY_STEP_M,
+    DOI_LINE,
+    HALO,
+    decade_ticks,
+)
+
+__all__ = [
+    "Layout",
+    "POPULATION_MARKERS",
+    "RATIO_LIMITS",
+    "draw_geology",
+    "draw_magnetic_profile",
+    "draw_plan",
+    "draw_section",
+    "draw_soils",
+    "layout",
+    "ratio_scale",
+]
+
+#: The soil results are coloured by their value over their population's fence, a tenth to ten
+#: times it on every sheet, so one colour is one ratio on every line.
+RATIO_LIMITS = (0.1, 10.0)
+#: The markers of the soil populations, in the order the specification declares them, with the
+#: character the key draws each with.
+POPULATION_MARKERS = (("o", "●"), ("s", "■"), ("^", "▲"), ("D", "◆"), ("v", "▼"), ("P", "+"))
+#: Where the panels lie on the page, in inches: the margin left of the panels (their axis
+#: labels), the room right of them (colour bars and keys), the titles above, the plan and notes
+#: below, the footer, the gap between panels and the chainage labels under the last one.
+LEFT_IN, RIGHT_IN, TOP_IN = 0.80, 1.20, 1.20
+NOTES_IN, FOOTER_IN, GAP_IN, AXIS_IN = 2.35, 0.40, 0.07, 0.34
+#: The heights of the panels that are not sections: one row of the geology strip, one element
+#: of the soil rows, and the magnetic profile.
+STRIP_ROW_IN, SOIL_ROW_IN, PROFILE_IN = 0.16, 0.13, 0.80
+FAINT = "#8c8c8c"
+BODY_COLOUR = "#111111"
+
+
+@dataclass(frozen=True)
+class Layout:
+    """Where each panel lies, in figure fractions (left, bottom, width, height), with the
+    sheet's scale in inches per metre and the top of the room under the panels."""
+
+    rects: dict[str, tuple[float, float, float, float]]
+    inches_per_m: float
+    below: float
+
+    @property
+    def scale_denominator(self) -> float:
+        return 1.0 / (self.inches_per_m * 0.0254)
+
+
+def layout(
+    size: tuple[float, float],
+    *,
+    x_span: float,
+    z_span: float,
+    profiles: Sequence[tuple[str, float]],
+    sections: Sequence[str],
+) -> Layout:
+    """One true scale for every section of a sheet and the chainage axis it shares with the
+    profiles: the larger scale at which the panels fit the page's width and its height.
+
+    ``profiles`` are the panels drawn above the sections, by name and height in inches, and
+    ``sections`` the names of the sections, each ``z_span`` metres high and ``x_span`` long.
+    """
+
+    width_in, height_in = size
+    stacked = sum(height for _, height in profiles) + GAP_IN * (len(profiles) + len(sections))
+    room = height_in - TOP_IN - NOTES_IN - FOOTER_IN - AXIS_IN - stacked
+    scale = (width_in - LEFT_IN - RIGHT_IN) / x_span
+    if sections:
+        scale = min(scale, room / (len(sections) * z_span))
+    panel = scale * x_span
+    top = height_in - TOP_IN
+    rects = {}
+    for name, height in [*profiles, *((name, scale * z_span) for name in sections)]:
+        rects[name] = (
+            LEFT_IN / width_in,
+            (top - height) / height_in,
+            panel / width_in,
+            height / height_in,
+        )
+        top -= height + GAP_IN
+    return Layout(rects, scale, (top + GAP_IN - AXIS_IN) / height_in)
+
+
+def ratio_scale() -> color_ramps.ColorScale:
+    """The colours of a result over its fence: the geochemistry palette, logarithmic, over
+    ``RATIO_LIMITS``."""
+
+    return color_ramps.resolve_scale(
+        color_ramps.quantity_style("element_ratio", unit="x fence"),
+        np.asarray(RATIO_LIMITS),
+        limits=RATIO_LIMITS,
+    )
+
+
+def _axes(figure, rect, x_limits):
+    axes = figure.add_axes(rect)
+    axes.set_xlim(*x_limits)
+    axes.tick_params(labelsize=5.6, length=2.0, pad=1.5)
+    axes.tick_params(axis="x", labelbottom=False)
+    return axes
+
+
+def _label(figure, axes, text: str) -> float:
+    """The panel's name in the room right of it, from its top; returns the figure height (as a
+    fraction) the name takes. Names stand beside their panels, not on them, so no name hides a
+    value."""
+
+    box = axes.get_position()
+    figure.text(box.x1 + 0.010, box.y1, text, fontsize=5.8, va="top", ha="left",
+                fontweight="bold", linespacing=1.1)  # fmt: skip
+    return (text.count("\n") + 1) * 5.8 * 1.25 / 72 / figure.get_figheight()
+
+
+def _bar(figure, axes, scale, *, below: float, threshold: float = math.nan) -> None:
+    """The panel's colour bar right of it, under its name (``below`` of the figure's height)
+    and the unit over the bar."""
+
+    box = axes.get_position()
+    unit = 5.6 * 2.2 / 72 / figure.get_figheight()
+    top = box.y1 - below - unit
+    bottom = box.y0 + min(0.04 * box.height, 0.004)
+    bar = map_sheets.ramp_bar(
+        figure, scale, (box.x1 + 0.010, bottom, 0.009, max(top - bottom, 0.012)),
+        title=scale.unit, size=5.0,
+    )  # fmt: skip
+    bar.title.set_fontsize(5.4)
+    bar.title.set_y(1.0)
+    if scale.normalization != "log":
+        from matplotlib.ticker import MaxNLocator
+
+        # A bar about an inch tall reads five values; the sheet bars' eight crowd it.
+        bar.yaxis.set_major_locator(MaxNLocator(nbins=5))
+    decade_ticks(bar, scale)
+    if scale.minimum < threshold < scale.maximum:
+        bar.axhline(threshold, color="black", lw=0.9, ls=CONTOUR_DASHES)
+
+
+def draw_section(figure, rect, s, panel, *, x_limits, window, holes, bodies, label_holes: bool):
+    """One section panel: the field faded below its DOI line, the ground, the electrodes, the
+    chargeable threshold as a dashed contour, the projected holes and the numbered bodies drawn
+    on this panel, with its colour bar. ``s`` is the 2.5-D section whose display grid, ground
+    and stations every panel shares."""
+
+    axes = _axes(figure, rect, x_limits)
+    half = DISPLAY_STEP_M / 2
+    rgba = color_ramps.colourize(panel.field, panel.scale)
+    finite = np.isfinite(panel.field)
+    if panel.doi is not None:
+        beyond = s.z[:, None] < panel.doi[None, :]
+        rgba[..., 3] = np.where(finite, np.where(beyond, BEYOND_ALPHA, RESOLVED_ALPHA), 0)
+    axes.imshow(
+        rgba, extent=(s.x[0] - half, s.x[-1] + half, s.z[0] - half, s.z[-1] + half),
+        origin="lower", interpolation="nearest", zorder=1, aspect="auto",
+    )  # fmt: skip
+    if math.isfinite(panel.threshold):
+        values = np.ma.masked_invalid(panel.field)
+        if values.count() > 10 and values.min() < panel.threshold < values.max():
+            axes.contour(
+                s.x, s.z, values, levels=[panel.threshold], colors="black", linewidths=0.5,
+                linestyles=[CONTOUR_DASHES], zorder=4,
+            )  # fmt: skip
+    if panel.doi is not None:
+        axes.plot(s.x, panel.doi, zorder=4, **DOI_LINE)
+    axes.plot(s.x, s.ground, color="black", lw=0.8, zorder=5)
+    axes.plot(
+        s.stations, s.station_ground, ls="none", marker="|", markersize=2.5, color="black",
+        markeredgewidth=0.5, zorder=5,
+    )  # fmt: skip
+    _draw_bodies(axes, s, bodies)
+    _draw_holes(axes, holes, label=label_holes)
+    axes.set_ylim(*window)
+    axes.set_ylabel("elevation (m)", fontsize=5.8, labelpad=1.5)
+    axes.grid(alpha=0.15, lw=0.4)
+    below = _label(figure, axes, panel.title)
+    _bar(figure, axes, panel.scale, below=below, threshold=panel.threshold)
+    return axes
+
+
+def _draw_bodies(axes, s, bodies) -> None:
+    """Each body drawn on this panel: its plan footprint where the line crosses it, between its
+    top and base below the ground, outlined, with its number. A number that would sit on one
+    already placed is moved along the line, so stacked bodies keep both numbers legible."""
+
+    placed: list[tuple[float, float]] = []
+    x_room = (s.x[-1] - s.x[0]) * 0.025
+    z_room = (s.z[-1] - s.z[0]) * 0.08
+    for body in bodies:
+        x = np.arange(body["from_m"], body["to_m"] + 0.01, DISPLAY_STEP_M / 2)
+        if len(x) < 2:
+            x = np.array([body["from_m"], body["to_m"]])
+        ground = np.interp(x, s.x, s.ground)
+        top, base = ground - body["depth_from_m"], ground - body["depth_to_m"]
+        outline = np.r_[top, base[::-1], top[:1]]
+        axes.plot(
+            np.r_[x, x[::-1], x[:1]], outline, color=BODY_COLOUR, lw=0.9, zorder=6,
+            path_effects=HALO,
+        )  # fmt: skip
+        tag_x, tag_z = float(x.mean()), float(top.mean() + base.mean()) / 2
+        while any(abs(tag_x - a) < x_room and abs(tag_z - b) < z_room for a, b in placed):
+            tag_x += x_room
+        placed.append((tag_x, tag_z))
+        axes.text(
+            tag_x, tag_z, str(body["number"]), ha="center", va="center", fontsize=5.4, zorder=7,
+            fontweight="bold",
+            bbox={"boxstyle": "circle,pad=0.12", "facecolor": "white", "edgecolor": BODY_COLOUR,
+                  "linewidth": 0.5},
+        )  # fmt: skip
+
+
+def _draw_holes(axes, holes, *, label: bool) -> None:
+    """Each hole's trace projected onto the section: solid where it lies in the corridor, its
+    collar marked, and on the first section its name and offset from the line."""
+
+    if holes is None or not len(holes):
+        return
+    for hole, trace in holes.groupby("hole_id", sort=True):
+        trace = trace.sort_values("depth_m")
+        x, z = trace.chainage_m.to_numpy(float), trace.elevation_m.to_numpy(float)
+        inside = trace.inside.to_numpy(bool)
+        axes.plot(x, z, color=FAINT, lw=0.7, zorder=6)
+        axes.plot(
+            np.where(inside, x, np.nan), np.where(inside, z, np.nan), color="black", lw=1.1,
+            zorder=6, path_effects=HALO,
+        )  # fmt: skip
+        axes.plot(x[0], z[0], marker="v", markersize=3.5, color="black", zorder=7)
+        if label:
+            axes.text(
+                x[0], z[0], f" {hole} ({trace.offset_m.iloc[0]:+.0f} m)", fontsize=5.4,
+                ha="left", va="bottom", zorder=7, path_effects=HALO,
+            )  # fmt: skip
+
+
+def draw_geology(figure, rect, rows, colours, structures, *, x_limits) -> None:
+    """The units of each map under the line, one row per map, each labelled with its code where
+    it is wide enough to hold it, and the mapped structures that cross the line as ticks through
+    every row, keyed beside the strip."""
+
+    from matplotlib.patches import Rectangle
+
+    axes = _axes(figure, rect, x_limits)
+    axes.set_ylim(0, max(len(rows), 1))
+    axes.set_yticks([])
+    axes.tick_params(axis="y", length=0)
+    if not rows:
+        axes.text(0.5, 0.5, "No declared geological map lies under the line.", ha="center",
+                  va="center", fontsize=6, transform=axes.transAxes, color="#444444")  # fmt: skip
+    span = x_limits[1] - x_limits[0]
+    width_in = rect[2] * figure.get_figwidth()
+    alpha = color_ramps.GEOLOGY_UNDERLAY_ALPHA
+    for row, (title, intervals) in enumerate(rows):
+        level = len(rows) - row - 1
+        for item in intervals.itertuples():
+            colour = colours.get(title, {}).get(item.unit, "#cccccc")
+            axes.add_patch(
+                Rectangle((item.from_m, level), item.to_m - item.from_m, 1.0, facecolor=colour,
+                          alpha=alpha, edgecolor="#555555", linewidth=0.3, zorder=1)
+            )  # fmt: skip
+            room_in = (item.to_m - item.from_m) / span * width_in
+            if room_in >= 0.045 * max(len(item.unit), 2):
+                axes.text((item.from_m + item.to_m) / 2, level + 0.5, item.unit, ha="center",
+                          va="center", fontsize=4.8, zorder=3, clip_on=True)  # fmt: skip
+        name = "\n".join(textwrap.wrap(title, 20, max_lines=2, placeholder="..."))
+        axes.text(-0.008, (level + 0.5) / max(len(rows), 1), name, transform=axes.transAxes,
+                  ha="right", va="center", fontsize=4.4, linespacing=1.0)  # fmt: skip
+    shown = []
+    for crossing in structures.itertuples() if structures is not None else ():
+        colour, width, _dashes = LINE_STYLES.get(crossing.source, ("#111111", 0.8, None))
+        axes.axvline(crossing.chainage_m, color=colour, lw=max(width, 0.9), zorder=4)
+        if crossing.source not in shown:
+            shown.append(crossing.source)
+    below = _label(figure, axes, "Geology")
+    box = axes.get_position()
+    step = 5.2 * 1.3 / 72 / figure.get_figheight()
+    for index, source in enumerate(shown):
+        colour = LINE_STYLES.get(source, ("#111111", 0.8, None))[0]
+        figure.text(box.x1 + 0.010, box.y1 - below - index * step, f"| {source}",
+                    color=colour, fontsize=5.2, va="top", fontweight="bold")  # fmt: skip
+
+
+def draw_soils(figure, rect, soils, elements, populations, scale, *, x_limits, empty: str):
+    """The soil results of the corridor, one row per element: each result at its chainage,
+    coloured by its value over its population's fence, ringed where it lies above the fence,
+    hollow below detection and grey where no fence judges it; one marker per population."""
+
+    axes = _axes(figure, rect, x_limits)
+    count = max(len(elements), 1)
+    axes.set_ylim(-0.5, count - 0.5)
+    axes.set_yticks(range(len(elements)), list(elements)[::-1] if elements else [])
+    axes.tick_params(axis="y", labelsize=5.4, length=0)
+    axes.grid(axis="x", alpha=0.15, lw=0.4)
+    for row in range(1, count):
+        axes.axhline(row - 0.5, color="#dddddd", lw=0.4, zorder=0)
+    if not len(soils) or not elements:
+        axes.text(0.5, 0.5, empty, ha="center", va="center", fontsize=6,
+                  transform=axes.transAxes, color="#444444")  # fmt: skip
+    level = {element: count - 1 - index for index, element in enumerate(elements)}
+    markers = {
+        key: POPULATION_MARKERS[index % len(POPULATION_MARKERS)]
+        for index, (key, _label) in enumerate(populations)
+    }
+    # Two populations often measured the same stations (the laboratory and the pXRF the same
+    # soils); each takes its own height in the row so neither hides the other.
+    drawn = sorted(set(soils.population.astype(str))) if len(soils) else []
+    shift = {key: (index - (len(drawn) - 1) / 2) * 0.26 for index, key in enumerate(drawn)}
+    size = 10.0
+    for key, group in soils.groupby("population", sort=True) if len(soils) else ():
+        marker = markers.get(str(key), POPULATION_MARKERS[-1])[0]
+        group = group[group.element.isin(elements)]
+        y = group.element.map(level).to_numpy(float) + shift[str(key)]
+        x = group.chainage_m.to_numpy(float)
+        ratio = (group.value_ppm / group.fence_ppm).to_numpy(float)
+        censored = group.censored.to_numpy(bool)
+        judged = np.isfinite(group.fence_ppm.to_numpy(float)) & ~censored & np.isfinite(ratio)
+        above = group.anomalous.astype("boolean").fillna(False).to_numpy(bool)
+        colours = color_ramps.colourize(np.where(judged, ratio, np.nan), scale)[..., :3] / 255.0
+        axes.scatter(x[judged], y[judged], s=size, marker=marker, c=colours[judged],
+                     edgecolors=np.where(above[judged, None], [[0, 0, 0]], [[0.45, 0.45, 0.45]]),
+                     linewidths=np.where(above[judged], 0.8, 0.25), zorder=3)  # fmt: skip
+        detected = ~censored & ~judged
+        axes.scatter(x[detected], y[detected], s=size * 0.7, marker=marker, c="#bdbdbd",
+                     edgecolors="#7a7a7a", linewidths=0.25, zorder=2)  # fmt: skip
+        axes.scatter(x[censored], y[censored], s=size * 0.7, marker=marker, facecolors="none",
+                     edgecolors="#7a7a7a", linewidths=0.4, zorder=2)  # fmt: skip
+    below = _label(figure, axes, "Soils")
+    _bar(figure, axes, scale, below=below)
+    box = axes.get_position()
+    step = 4.8 * 1.35 / 72 / figure.get_figheight()
+    for index, (key, label) in enumerate(populations):
+        symbol = markers[key][1]
+        figure.text(box.x1 + 0.050, box.y1 - below - (index + 1.6) * step, f"{symbol} {label}",
+                    fontsize=4.8, va="top")  # fmt: skip
+    return axes
+
+
+def draw_magnetic_profile(figure, rect, x, profile, scale, *, x_limits, empty: str):
+    """The magnetic field along the line: the residual total field (or its reduction to the
+    pole) as a curve, filled from the colour scale's centre to the curve in the colour each value
+    takes on the magnetics package's maps, with the reduction to the pole dashed beside it."""
+
+    axes = _axes(figure, rect, x_limits)
+    axes.grid(alpha=0.15, lw=0.4)
+    axes.set_ylabel("nT", fontsize=5.8, labelpad=1.5)
+    names = [name for name in ("residual_tmi", "reduced_to_pole") if name in profile]
+    if not names:
+        axes.set_yticks([])
+        axes.text(0.5, 0.5, empty, ha="center", va="center", fontsize=6,
+                  transform=axes.transAxes, color="#444444")  # fmt: skip
+        _label(figure, axes, "Magnetic field")
+        return axes
+    first = profile[names[0]]
+    if scale is not None and np.isfinite(first).any():
+        centre = scale.center if scale.center is not None else 0.0
+        colours = color_ramps.colourize(first, scale)[..., :3] / 255.0
+        finite = np.isfinite(first)
+        axes.bar(
+            x[finite], (first - centre)[finite], bottom=centre, width=DISPLAY_STEP_M,
+            color=colours[finite], linewidth=0, zorder=1,
+        )  # fmt: skip
+        axes.axhline(centre, color="#555555", lw=0.4, zorder=2)
+    words = {"residual_tmi": "residual total field", "reduced_to_pole": "reduced to the pole"}
+    for name, style in zip(names, ("-", "--"), strict=False):
+        axes.plot(x, profile[name], color="black" if style == "-" else "#444444", lw=0.8,
+                  ls=style, zorder=3, label=words[name])  # fmt: skip
+    values = np.concatenate([profile[name][np.isfinite(profile[name])] for name in names])
+    if values.size:
+        low, high = float(values.min()), float(values.max())
+        pad = max((high - low) * 0.08, 1.0)
+        axes.set_ylim(low - pad, high + pad)
+    below = _label(figure, axes, "Magnetic field")
+    box_height = axes.get_position().height
+    axes.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0 - below / box_height), fontsize=4.8,
+                frameon=False, handlelength=1.8, borderaxespad=0.6, labelspacing=0.3)  # fmt: skip
+    return axes
+
+
+def draw_plan(figure, rect, *, frame, epsg, stretch, corridor, others, areas, layers, area,
+              samples, collars, bodies, ends) -> None:  # fmt: skip
+    """A plan of the line's ground: the area's geological map filled, the other lines faint, the
+    line drawn by the sheet with its corridor, the soil samples and collars in it, and the
+    numbered footprints of the bodies it crosses, with a scale bar."""
+
+    axes = figure.add_axes(rect)
+    axes.set_facecolor("white")
+    axes.set_xlim(frame[0], frame[1])
+    axes.set_ylim(frame[2], frame[3])
+    axes.set_aspect("equal", adjustable="box", anchor="NW")
+    axes.set_xticks([])
+    axes.set_yticks([])
+    geology_map.draw(axes, geology_map.for_sheet(layers, area), frame)
+    for _name, geometry in areas:
+        map_sheets.draw_outline(
+            axes, map_sheets.exterior(geometry), colour=map_sheets.AREA_COLOUR, width=0.6
+        )
+    for trace in others:
+        east, north = trace.xy
+        axes.plot(east, north, color=FAINT, lw=0.6, zorder=3)
+    map_sheets.draw_outline(axes, map_sheets.exterior(corridor), colour="#444444", width=0.5,
+                            dashes=(3, 2))  # fmt: skip
+    east, north = stretch.xy
+    axes.plot(east, north, color="black", lw=1.4, zorder=5, solid_capstyle="butt")
+    if len(samples):
+        axes.scatter(samples.easting, samples.northing, s=2.0, color="black", zorder=6, lw=0)
+    if len(collars):
+        axes.scatter(collars.easting, collars.northing, s=12, marker="v", color="black", zorder=7)
+    for body in bodies:
+        map_sheets.draw_outline(axes, map_sheets.exterior(body["footprint"]),
+                                colour=BODY_COLOUR, width=0.6, dashes=(3, 1.5))  # fmt: skip
+        point = body["footprint"].representative_point()
+        if frame[0] < point.x < frame[1] and frame[2] < point.y < frame[3]:
+            axes.text(point.x, point.y, str(body["number"]), fontsize=5, ha="center",
+                      va="center", zorder=8, fontweight="bold", path_effects=HALO)  # fmt: skip
+    for (x, y), text in ends:
+        axes.text(x, y, text, fontsize=5.2, ha="center", va="center", zorder=8,
+                  path_effects=HALO)  # fmt: skip
+    map_sheets.scale_bar(axes, frame)
+    axes.set_title(f"Plan (EPSG:{epsg}, grid north up)", fontsize=6.0, loc="left", pad=2)
+
+
+def plan_frame(stretch, corridor, aspect: float):
+    """The plan's frame: the corridor with a margin, widened to the plan's aspect."""
+
+    west, south, east, north = corridor.union(stretch).bounds
+    frame = sheet_package.padded((west, east, south, north), 0.25)
+    return sheet_package.to_aspect(frame, aspect)
+
+
+def chainage_axis(axes, line_id: str, scale: str) -> None:
+    """The chainage labels under the last panel, with the sheet's scale."""
+
+    axes.tick_params(axis="x", labelbottom=True)
+    axes.set_xlabel(f"chainage along {line_id} (m); {scale}", fontsize=6.0, labelpad=1.5)
+
+
+def bearing_words(east: Sequence[float], north: Sequence[float]) -> tuple[str, str]:
+    """The compass points of a line's two ends, from its first point to its last."""
+
+    names = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+    azimuth = math.degrees(math.atan2(east[-1] - east[0], north[-1] - north[0])) % 360.0
+    ahead = names[round(azimuth / 45.0) % 8]
+    behind = names[round(((azimuth + 180.0) % 360.0) / 45.0) % 8]
+    return behind, ahead
+
+
+def end_labels(figure, axes, bearings: tuple[str, str]) -> None:
+    """The bearing of each end of the line above the top panel."""
+
+    box = axes.get_position()
+    for x, text, align in ((box.x0, bearings[0], "left"), (box.x1, bearings[1], "right")):
+        figure.text(x, box.y1 + 0.004, text, fontsize=7, fontweight="bold", ha=align,
+                    va="bottom")  # fmt: skip

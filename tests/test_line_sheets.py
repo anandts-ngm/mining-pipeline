@@ -1,0 +1,441 @@
+"""interpretation.line-sheets: one sheet per DC/IP line stacking, on the line's chainage, what the
+finished runs hold under it, every section at one true scale."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import pyogrio
+import pytest
+from shapely.geometry import LineString, box
+
+from mining_pipeline.core.drilling.package_models import StationLine
+from mining_pipeline.core.interpretation import line_profiles
+from tests.helpers import deposit_runs
+from tests.helpers.rasters import write_raster
+from tests.test_ip_package import E0, EPSG, GROUND, N0, _ip_run, _volume_run
+
+STEM = "Test_licence_Line_Sheets"
+PRIORS = {"cu_au_skarn": 0.4, "polymetallic_vein": 0.3, "barren_lithology": 0.3}
+
+
+def _station_line(length: float = 500.0) -> StationLine:
+    stations = np.arange(0.0, length + 1.0, 50.0)
+    return StationLine(
+        pd.DataFrame({"station_m": stations, "easting": E0 + stations, "northing": N0})
+    )
+
+
+def test_a_point_takes_the_chainage_and_offset_of_the_nearest_point_of_the_line():
+    line = _station_line()
+    corridor = line_profiles.corridor(line, 0.0, 500.0, 25.0)
+    east = np.array([E0 + 120.0, E0 + 120.0, E0 + 300.0, E0 + 520.0, E0])
+    north = np.array([N0 + 10.0, N0 - 20.0, N0 + 40.0, N0, N0])
+    placed = line_profiles.inside_corridor(line, corridor, east, north)
+    assert placed.chainage_m.to_numpy() == pytest.approx([120.0, 120.0, 300.0, 500.0, 0.0])
+    # Offsets are positive to the left of increasing chainage (north of an eastward line).
+    assert placed.offset_m.to_numpy()[:3] == pytest.approx([10.0, -20.0, 40.0])
+    # The corridor is flat across its ends: a point beyond the last station is not drawn at the
+    # end of the line, while a sample on the first station is.
+    assert list(placed.inside) == [True, True, False, False, True]
+
+
+def test_the_units_under_a_line_and_the_traces_crossing_it_are_placed_along_it():
+    line = _station_line()
+    units = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"unit": ["A", "B", "A"]},
+        geometry=[
+            box(E0 - 100, N0 - 100, E0 + 200, N0 + 100),
+            box(E0 + 200, N0 - 100, E0 + 350, N0 + 100),
+            box(E0 + 350, N0 - 100, E0 + 450, N0 + 100),
+        ],
+        crs=EPSG,
+    )
+    intervals = line_profiles.unit_intervals(line, units, 0.0, 500.0)
+    assert list(intervals.unit) == ["A", "B", "A"]
+    assert intervals.from_m.to_numpy() == pytest.approx([0.0, 200.0, 350.0], abs=1.0)
+    # Ground under no polygon (beyond 450 m) is left unmapped.
+    assert intervals.to_m.to_numpy() == pytest.approx([200.0, 350.0, 450.0], abs=1.0)
+    traces = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"source": ["mapped fault", "mapped fault"], "title": ["map", "map"]},
+        geometry=[
+            LineString([(E0 + 150, N0 - 50), (E0 + 170, N0 + 50)]),
+            LineString([(E0 + 150, N0 + 60), (E0 + 170, N0 + 200)]),
+        ],
+        crs=EPSG,
+    )
+    crossings = line_profiles.trace_crossings(line, traces, 0.0, 500.0)
+    assert list(crossings.chainage_m) == pytest.approx([160.0])
+    assert crossings.source.tolist() == ["mapped fault"]
+    footprint = box(E0 + 100, N0 - 10, E0 + 180, N0 + 10)
+    assert line_profiles.crossed_intervals(line, footprint, 0.0, 500.0) == [
+        pytest.approx((100.0, 180.0), abs=1.0)
+    ]
+
+
+def _cell_model(path: Path, origin, cell: float, shape, value: float, doi: float) -> Path:
+    import pyvista as pv
+
+    grid = pv.ImageData(dimensions=tuple(n + 1 for n in shape), spacing=(cell,) * 3, origin=origin)
+    count = grid.n_cells
+    grid.cell_data["susceptibility_si"] = np.full(count, value)
+    grid.cell_data["sensitivity_doi_index"] = np.full(count, doi)
+    grid.cast_to_unstructured_grid().save(str(path))
+    return path
+
+
+def test_the_finest_cell_gives_a_point_where_magnetic_models_overlap(tmp_path):
+    coarse = _cell_model(tmp_path / "coarse.vtu", (0.0, 0.0, 0.0), 50.0, (4, 4, 4), 0.01, 0.1)
+    fine = _cell_model(tmp_path / "fine.vtu", (50.0, 50.0, 50.0), 10.0, (5, 5, 5), 0.05, 0.3)
+    models = [
+        line_profiles.SectionModel("coarse", coarse, "susceptibility_si", "sensitivity_doi_index", 0.2),
+        line_profiles.SectionModel("fine", fine, "susceptibility_si", "sensitivity_doi_index", 0.2),
+    ]  # fmt: skip
+    found = line_profiles.model_section(models, np.array([[25, 25, 25], [75, 75, 75], [500, 0, 0]]))
+    assert list(found["model"]) == [0, 1, -1]
+    assert found["value"][:2] == pytest.approx([0.01, 0.05])
+    # Each cell's DOI index is read against its own model's level: resolved at or below 1.
+    assert found["doi"][:2] == pytest.approx([0.5, 1.5])
+    assert np.isnan(found["value"][2])
+
+
+def test_a_grid_is_read_cell_by_cell_under_the_line(tmp_path):
+    from rasterio.transform import from_origin
+
+    values = np.arange(12, dtype="float32").reshape(3, 4)
+    grid = write_raster(
+        tmp_path / "grid.tif", values, crs=EPSG, transform=from_origin(E0, N0 + 30, 10.0, 10.0),
+        nodata=-9999.0,
+    )  # fmt: skip
+    found = line_profiles.grid_profile(grid, [E0 + 5, E0 + 35, E0 + 99], [N0 + 25, N0 + 5, N0])
+    assert found[:2] == pytest.approx([0.0, 11.0])
+    assert np.isnan(found[2])
+
+
+def _magnetic_run(root: Path) -> Path:
+    """A magnetics run holding both a residual-field grid over the line and the scalar model of
+    one walking block: 0.04 SI under stations 200-300 above 900 m, 0.001 elsewhere, resolved
+    (reference-pair index 0.1) above 900 m."""
+
+    import pyvista as pv
+    from rasterio.transform import from_origin
+
+    run = root / "runs" / "mag" / "phases" / "11" / "scientific"
+    scope = run / "inversion" / "block_GROUND_B01"
+    scope.mkdir(parents=True)
+    grid = pv.ImageData(
+        dimensions=(41, 9, 15), spacing=(25.0, 25.0, 25.0), origin=(E0 - 250.0, N0 - 100.0, 650.0)
+    )
+    centres = np.asarray(grid.cell_centers().points)
+    body = (centres[:, 0] > E0 + 200) & (centres[:, 0] < E0 + 300) & (centres[:, 2] > 900)
+    grid.cell_data["susceptibility_si"] = np.where(body, 0.04, 0.001)
+    grid.cell_data["doi_index"] = np.where(centres[:, 2] > 900, 0.1, 0.9)
+    grid.cell_data["sensitivity_doi_index"] = grid.cell_data["doi_index"]
+    grid.cell_data["depth_below_surface_m"] = GROUND - centres[:, 2]
+    grid.cast_to_unstructured_grid().save(
+        str(scope / "block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu")
+    )
+    (scope / "block_GROUND_B01_Inversion_Metadata_v01.json").write_text(
+        json.dumps(
+            {
+                "mesh": {"depth_core_m": 300.0},
+                "depth_of_investigation": {
+                    "status": "ESTIMATED", "threshold": 0.2, "basis": "reference_pair",
+                },
+                "model_quality": {"scalar": {"status": "FIT_TARGET_REACHED"}},
+            }
+        ),
+        encoding="utf-8",
+    )  # fmt: skip
+    (run / "TEST_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text("{}", "utf-8")
+    field = 100.0 * np.sin(np.arange(80) / 8.0)[None, :].repeat(40, axis=0)
+    write_raster(
+        run / "TEST_Phase11_Ground_Magnetic_residual_tmi_v01.tif", field.astype("float32"),
+        crs=EPSG, transform=from_origin(E0 - 100.0, N0 + 200.0, 10.0, 10.0), nodata=-9999.0,
+    )  # fmt: skip
+    (run / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "magnetics.process"}), encoding="utf-8"
+    )
+    return run
+
+
+def _geology_run(root: Path) -> Path:
+    run = root / "geology"
+    package = run / "package"
+    package.mkdir(parents=True)
+    (run / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "geology.package"}), encoding="utf-8"
+    )
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"source": ["mapped fault", "mapped contact"], "title": ["map", "map"], "line": ["a", "b"]},
+        geometry=[
+            LineString([(E0 + 140, N0 - 80), (E0 + 160, N0 + 80)]),
+            LineString([(E0 + 300, N0 - 80), (E0 + 300, N0 + 80)]),
+        ],
+        crs=EPSG,
+    ).to_file(package / "Test_licence_Geology.gpkg", layer="traces")
+    (package / "Test_licence_Geology_Index.json").write_text("{}", encoding="utf-8")
+    return run
+
+
+def _database_run(root: Path) -> Path:
+    """Two vertical holes: H1 at station 300, 10 m north of the line; H2 200 m north of it."""
+
+    run = root / "database"
+    (run / "csv").mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "hole_id": ["H1", "H2"],
+            "easting": [E0 + 300.0, E0 + 300.0],
+            "northing": [N0 + 10.0, N0 + 200.0],
+            "elevation_m": [GROUND, GROUND],
+            "azimuth_deg": [0.0, 0.0],
+            "dip_deg": [90.0, 90.0],
+            "length_m": [80.0, 80.0],
+        }
+    ).to_csv(run / "csv" / "Collars.csv", index=False)
+    (run / "Drillhole_Database.json").write_text("{}", encoding="utf-8")
+    (run / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "drilling.database"}), encoding="utf-8"
+    )
+    return run
+
+
+def _runs(tmp_path: Path) -> dict[str, Path]:
+    from mining_pipeline.engine.workflows.assay_process import execute as assays
+    from tests.helpers.assays import laboratory
+
+    licence = deposit_runs.licence(tmp_path, PRIORS)
+    targets = [
+        ("area", "Area A", "Area A", box(E0 - 100, N0 - 50, E0 + 600, N0 + 50), 0.0, 200.0,
+         {"ip": ["chargeable_conductive"]}),
+        ("body", "B1", "Area A", box(E0 + 100, N0 - 20, E0 + 180, N0 + 20), 20.0, 60.0,
+         {"ip": ["chargeable_conductive"]}),
+        ("body", "far", "Area A", box(E0 + 100, N0 + 300, E0 + 180, N0 + 340), 20.0, 60.0,
+         {"ip": ["chargeable_conductive"]}),
+    ]  # fmt: skip
+    assays(laboratory(tmp_path / "lab"), tmp_path / "assay_run")
+    return {
+        "licence": licence,
+        "ip_run": _ip_run(tmp_path, "L1"),
+        "volume_run": _volume_run(tmp_path),
+        "magnetic_run": _magnetic_run(tmp_path),
+        "assay_run": tmp_path / "assay_run",
+        "geology_run": _geology_run(tmp_path),
+        "database_run": _database_run(tmp_path),
+        "hypotheses_run": deposit_runs.hypotheses_run(tmp_path / "hypotheses", licence, targets),
+    }
+
+
+def _specification(tmp_path: Path, **changes) -> Path:
+    area = tmp_path / "area.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["A"]}, geometry=[box(E0 - 100, N0 - 50, E0 + 600, N0 + 50)], crs=EPSG
+    ).to_file(area)
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"code": ["D1ul", "Q"]},
+        geometry=[
+            box(E0 - 200, N0 - 200, E0 + 250, N0 + 200),
+            box(E0 + 250, N0 - 200, E0 + 700, N0 + 200),
+        ],
+        crs=EPSG,
+    ).to_file(tmp_path / "geology.gpkg")
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["licence"]}, geometry=[box(E0 - 300, N0 - 300, E0 + 800, N0 + 400)], crs=EPSG
+    ).to_file(tmp_path / "licence.gpkg")
+    spec = {
+        "project": "Test licence",
+        "epsg": EPSG,
+        "boundary": "licence.gpkg",
+        "detail_areas": [{"name": "Area A", "path": area.name, "lines": ["L1"]}],
+        "corridor": {"half_width_m": 25.0, "basis": "half the 50 m sample spacing"},
+        "hypotheses": "test_deposit_priors.json",
+        "soils": {"populations": ["assay/soil"], "models": 1, "basis": "the laboratory soils"},
+        "geology": [{"title": "Licence map", "path": "geology.gpkg", "unit": "code"}],
+        **changes,
+    }
+    path = tmp_path / "line_sheets.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def drawn(tmp_path):
+    from mining_pipeline.engine.workflows.line_sheets import execute
+
+    runs = _runs(tmp_path)
+    out = tmp_path / "out"
+    result = execute(
+        _specification(tmp_path),
+        out,
+        ip_runs=[runs["ip_run"]],
+        ip_volume_runs=[runs["volume_run"]],
+        magnetic_runs=[runs["magnetic_run"]],
+        assay_runs=[runs["assay_run"]],
+        geology_run=runs["geology_run"],
+        database_run=runs["database_run"],
+        hypotheses_run=runs["hypotheses_run"],
+    )
+    facts = json.loads((out / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    return result, facts, out / "package", runs
+
+
+def test_each_line_stacks_what_every_run_holds_under_it(drawn):
+    result, facts, package, runs = drawn
+    assert result["lines"] == ["L1"] and result["areas"] == {"L1": "Area A"}
+    (line,) = facts["lines"]
+    # From the top: the magnetic model, then each quantity's 2.5-D and joint 3-D sections.
+    assert [panel["panel"] for panel in line["panels"]] == [
+        "magnetic", "chargeability_2d", "chargeability_3d", "resistivity_2d", "resistivity_3d",
+    ]  # fmt: skip
+    assert line["joint_3d_model"] == "ip-3d"
+    assert line["magnetic_models"] == ["mag GROUND_B01 SCALAR"]
+    assert set(line["magnetic_grids"]) == {"residual_tmi"}
+    # The units under the line from the declared map and the fault crossing it; the contact is
+    # the strip's own unit boundary.
+    (geology,) = line["geology"]
+    assert [item["unit"] for item in geology["intervals"]] == ["D1ul", "Q"]
+    assert [round(item["chainage_m"]) for item in line["structures"]] == [150]
+    # The body the line crosses is numbered and drawn on the 3-D chargeability; the far one is
+    # not drawn.
+    (body,) = line["bodies"]
+    assert body["target"] == "B1" and body["number"] == 1 and body["panel"] == "chargeability_3d"
+    assert (body["from_m"], body["to_m"]) == (
+        pytest.approx(100.0, abs=1),
+        pytest.approx(180.0, abs=1),
+    )
+    assert body["top_label"] and body["second_label"]
+    # Only the hole in the corridor is placed on the section, at its station and offset.
+    assert line["holes"] == ["H1"]
+    holes = pd.read_csv(package / "tables" / "holes.csv")
+    assert (holes.chainage_m.iloc[0], holes.offset_m.iloc[0]) == (
+        pytest.approx(300.0),
+        pytest.approx(10.0),
+    )
+    assert facts["runs"]["hypotheses"] == "hypotheses" and facts["runs"]["database"] == "database"
+    assert facts["corridor"] == {"half_width_m": 25.0, "basis": "half the 50 m sample spacing"}
+    assert str(runs["ip_run"] / "inversion" / "IP_2D" / "IP_Collection.json") in {
+        item["path"] for item in facts["inputs"]
+    }
+
+
+def test_the_soils_are_the_corridors_results_of_the_areas_leading_models_suites(drawn):
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.products.deposit_hypotheses import read_results
+
+    _result, facts, package, runs = drawn
+    (line,) = facts["lines"]
+    rankings = read_results(runs["hypotheses_run"]).rankings
+    leading = rankings[(rankings.kind == "area") & (rankings["rank"] == 1)].model.iloc[0]
+    suite = load_licence(runs["licence"]).suites[leading]
+    measured = ("Cu", "Mo", "Zn", "Au")
+    assert line["soils"]["elements"] == [element for element in suite if element in measured]
+    assert "pathfinder suites" in line["soils"]["element_basis"]
+    # The first row of stations lies on the line; the next, 50 m north, beyond the 25 m corridor.
+    assert line["soils"]["samples"] == 10
+    results = pd.read_csv(package / "tables" / "soil_results.csv")
+    assert results.offset_m.abs().max() <= 25.0
+    assert set(results.population) == {"assay/soil"}
+    assert {"fence_ppm", "fence_rule", "chainage_m"} <= set(results.columns)
+
+
+def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window(drawn):
+    from mining_pipeline.products.line_sheet_panels import layout
+
+    _result, facts, _package, _runs = drawn
+    (line,) = facts["lines"]
+    low, high = line["elevation_m"]
+    # The window reaches a tenth of itself below the deepest DOI of the 2.5-D sections: the
+    # chargeability's, the base of the 25 m cells its index admits, 75 m below the flat ground.
+    assert low == pytest.approx(GROUND - 75.0 - 0.1 * 75.0) and high > GROUND
+    place = layout(
+        (8.27, 11.69), x_span=500.0, z_span=300.0, profiles=[("strip", 0.3), ("field", 0.8)],
+        sections=["a", "b", "c"],
+    )  # fmt: skip
+    for name in ("a", "b", "c"):
+        _left, _bottom, width, height = place.rects[name]
+        assert width * 8.27 / 500.0 == pytest.approx(height * 11.69 / 300.0)
+        assert width * 8.27 / 500.0 == pytest.approx(place.inches_per_m)
+    assert place.rects["strip"][2] == pytest.approx(place.rects["a"][2])
+
+
+def test_the_package_is_filed_by_the_licence_project_under_targeting(drawn):
+    from pypdf import PdfReader
+
+    from mining_pipeline.products import licence_project
+
+    _result, facts, package, _runs = drawn
+    assert len(PdfReader(package / facts["pdf"]).pages) >= 3
+    assert facts["area_pdfs"] == {"Area A": f"{STEM}_Area_A.pdf"}
+    page = PdfReader(package / facts["pdf"]).pages[0]
+    width, height = float(page.mediabox.width), float(page.mediabox.height)
+    assert height > width  # an A4 portrait sheet
+    filed = licence_project.read_package(package)
+    assert (filed.kind, filed.category) == ("line sheets", "Targeting")
+    layers = {name for name, _ in pyogrio.list_layers(package / f"{STEM}.gpkg")}
+    assert {"lines", "corridors", "body_crossings", "soil_samples", "licence"} <= layers
+    for name in ("lines", "colour_scales", "units", "structures", "bodies", "holes"):
+        assert (package / "tables" / f"{name}.csv").is_file(), name
+    assert any(item["path"].endswith(".vtu") for item in facts["inputs"])
+
+
+def test_a_line_without_soils_magnetics_or_3d_model_draws_what_it_has(tmp_path):
+    from mining_pipeline.engine.workflows.line_sheets import execute
+
+    spec = _specification(tmp_path, soils=None, hypotheses=None, geology=[])
+    out = tmp_path / "out"
+    execute(spec, out, ip_runs=[_ip_run(tmp_path, "L1")])
+    facts = json.loads((out / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    (line,) = facts["lines"]
+    assert [panel["panel"] for panel in line["panels"]] == ["chargeability_2d", "resistivity_2d"]
+    assert line["soils"]["elements"] == [] and line["bodies"] == [] and line["holes"] == []
+
+
+def test_the_specification_is_checked_before_any_run_is_read(tmp_path):
+    from mining_pipeline.engine.workflows.line_sheets import LineSheetsSpec, execute
+
+    with pytest.raises(ValueError, match="hypotheses file"):
+        LineSheetsSpec.model_validate(
+            json.loads(_specification(tmp_path, hypotheses=None).read_text(encoding="utf-8"))
+        )
+    spec = _specification(tmp_path, lines=["L9"], soils=None, hypotheses=None)
+    with pytest.raises(ValueError, match="names lines no run inverted"):
+        execute(spec, tmp_path / "out", ip_runs=[_ip_run(tmp_path, "L1")])
+
+
+def test_the_operation_declares_its_specification_and_binds_its_runs(project, tmp_path):
+    from mining_pipeline.engine.phase_registry import operation_spec
+    from mining_pipeline.engine.workflows.line_sheets import LineSheetsSpec
+    from mining_pipeline.engine.workflows.operations import resolve_operation
+
+    operation = operation_spec("interpretation.line-sheets")
+    assert operation.native_keys == set(LineSheetsSpec.model_fields)
+    assert set(operation.run_folder_inputs) == set(operation.input_keys)
+    cfg, register, work = project
+    runs = _runs(tmp_path)
+    spec = _specification(tmp_path)
+    invocation = work / "operation.json"
+    invocation.write_text(
+        json.dumps(
+            {
+                "source_spec": str(spec),
+                "inputs": {
+                    "ip_runs": [str(runs["ip_run"])],
+                    "assay_runs": [str(runs["assay_run"])],
+                    "hypotheses_run": str(runs["hypotheses_run"]),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    resolved = resolve_operation("interpretation.line-sheets", invocation)
+    resolved.bind_context(cfg, register)
+    bound = {Path(item.path).resolve() for item in resolved.input_candidates() if item.path}
+    assert runs["licence"].resolve() in bound
+    assert deposit_runs.CATALOGUE.resolve() in bound
+    assert (tmp_path / "geology.gpkg").resolve() in bound
+    assert (tmp_path / "area.gpkg").resolve() in bound

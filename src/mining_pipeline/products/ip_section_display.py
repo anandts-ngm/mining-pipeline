@@ -3,29 +3,41 @@
 A section is drawn in its own (station, depth) frame: values are interpolated linearly between
 the model's cell centres for the picture, the depth of investigation is one line per panel, read
 from the model cells over each electrode station and smoothed along the line, and each line keeps
-its own colour stretch over the cells that speak for the ground. The drill design package and the
-IP package both draw sections this way. Nothing here changes a model value.
+its own colour stretch over the cells that speak for the ground. The drill design package, the IP
+packages and the line sheets draw sections this way: :func:`line_section` lays a line's 2.5-D
+model on its display grid, and :func:`volume_section` a joint 3-D model's cells along the same
+line. Nothing here changes a model value.
 """
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass, replace
 from typing import Any
 
 import matplotlib.patheffects as pe
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.products import color_ramps
+
 __all__ = [
     "CONTOUR_DASHES",
+    "DISPLAY_STEP_M",
     "DOI_LINE",
     "DOI_MEDIAN_STATIONS",
     "HALO",
+    "Section",
     "column_doi_depth",
+    "decade_ticks",
     "interpolators",
     "kept_cells",
+    "line_section",
     "running_median",
     "station_doi_depths",
     "stretch_cells",
+    "volume_doi",
+    "volume_section",
 ]
 
 HALO = [pe.withStroke(linewidth=2.4, foreground="white")]
@@ -36,6 +48,8 @@ DOI_LINE: dict[str, Any] = {
     "path_effects": [pe.withStroke(linewidth=1.9, foreground="white")],
 }
 DOI_MEDIAN_STATIONS = 5  # running median of the DOI depth over this many electrode stations
+#: The pixel of a section's display grid, along the line and in elevation.
+DISPLAY_STEP_M = 2.5
 #: Fewer admitted cells than this give no stable percentiles, so the stretch then takes every
 #: cell the line keeps.
 MINIMUM_STRETCH_CELLS = 10
@@ -139,3 +153,160 @@ def station_doi_depths(
         over = np.abs(along - s) <= half + 1e-6
         out.append(column_doi_depth(cells[over], admitted[over], surface) if over.any() else np.nan)
     return np.asarray(out, float)
+
+
+@dataclass
+class Section:
+    """A line drawn in its own (station, elevation) frame on a 2.5 m display grid."""
+
+    line: Any
+    x: np.ndarray
+    z: np.ndarray
+    ground: np.ndarray
+    fields: dict[str, np.ndarray]
+    doi: dict[str, np.ndarray]
+    scales: dict[str, color_ramps.ColorScale]
+    #: Whether each scale spans the cells inside the DOI, or every kept cell where it admits too
+    #: few (``stretch_cells``).
+    stretched_in_doi: dict[str, bool]
+    held_cells: int
+    stations: np.ndarray
+    station_ground: np.ndarray
+
+    @property
+    def x_span(self) -> float:
+        return float(self.x[-1] - self.x[0] + DISPLAY_STEP_M)
+
+    @property
+    def z_span(self) -> float:
+        return float(self.z[-1] - self.z[0] + DISPLAY_STEP_M)
+
+
+def line_section(line) -> Section:
+    """The line's chargeability and resistivity (``core.ip.package.PackageLine``) on the display
+    grid over its electrode spread, each panel's DOI line by the run's rule, and the line's colour
+    scales."""
+
+    cells = line.cells
+    frame = cells.assign(surface=cells.elevation_m + cells.depth_m)
+    surface = frame.groupby("along_m", sort=True)["surface"].mean()
+    x = np.arange(line.electrode_from, line.electrode_to + DISPLAY_STEP_M / 2, DISPLAY_STEP_M)
+    ground = np.interp(x, surface.index.to_numpy(float), surface.to_numpy(float))
+    deepest = float((cells.depth_m + cells.cell_m / 2).max())
+    z = np.arange(
+        math.floor((ground.min() - deepest) / DISPLAY_STEP_M) * DISPLAY_STEP_M,
+        ground.max() + DISPLAY_STEP_M,
+        DISPLAY_STEP_M,
+    )
+    depth = ground[None, :] - z[:, None]
+    query = np.c_[np.broadcast_to(x[None, :], depth.shape).ravel(), depth.ravel()]
+    inside = (depth >= 0) & (depth <= deepest)
+    smooth = interpolators(cells)
+    fields = {}
+    for name, key in (("chargeability", "chargeability_mv_v"), ("resistivity", "log_resistivity")):
+        values = smooth[key](query).reshape(depth.shape)
+        values = 10.0**values if name == "resistivity" else values
+        fields[name] = np.where(inside, values, np.nan)
+    stations = line.stations.station_m.to_numpy(float)
+    stations = stations[(stations >= line.electrode_from) & (stations <= line.electrode_to)]
+    if not len(stations):
+        stations = np.arange(line.electrode_from, line.electrode_to + 0.1, 50.0)
+    keep = kept_cells(cells, line.electrode_from, line.electrode_to, line.bounds)
+    doi, scales, stretched_in_doi = {}, {}, {}
+    for name, quantity, column, unit in (
+        ("chargeability", "ip", "chargeability_mv_v", "mV/V"),
+        ("resistivity", "dc", "resistivity_ohm_m", "ohm m"),
+    ):
+        admitted = line.admitted(quantity)
+        depths = running_median(
+            station_doi_depths(cells, admitted, stations, "deepest"), DOI_MEDIAN_STATIONS
+        )
+        doi[name] = ground - np.interp(x, stations, depths)
+        chosen = stretch_cells(keep, admitted)
+        stretched_in_doi[name] = bool(np.all(admitted[chosen]))
+        scales[name] = color_ramps.resolve_scale(
+            color_ramps.quantity_style(name, unit=unit), cells[column].to_numpy(float)[chosen]
+        )
+    along = cells.along_m.to_numpy(float)
+    spread = (along >= line.electrode_from) & (along <= line.electrode_to)
+    return Section(
+        line=line,
+        x=x,
+        z=z,
+        ground=ground,
+        fields=fields,
+        doi=doi,
+        scales=scales,
+        stretched_in_doi=stretched_in_doi,
+        held_cells=int((~keep & spread).sum()),
+        stations=stations,
+        station_ground=np.interp(stations, x, ground),
+    )
+
+
+def volume_section(line, s: Section, volume) -> Section:
+    """The joint 3-D model (``core.ip.package.PackageVolume``) in the line's own section frame:
+    the model cell under each display point of the vertical plane through the line's stations, on
+    the line's colour stretch, with each panel's depth of investigation from the 3-D model's own
+    index and level and the 3-D run's chargeable threshold. A line the run inverted for
+    resistivity only has no 3-D chargeability: what the model holds under it came from other
+    lines' readings."""
+
+    from mining_pipeline.core.ip.package import sample_volume
+
+    along = line.stations.station_m.to_numpy(float)
+    east = np.interp(s.x, along, line.stations.easting.to_numpy(float))
+    north = np.interp(s.x, along, line.stations.northing.to_numpy(float))
+    rows, columns = np.meshgrid(np.arange(len(s.z)), np.arange(len(s.x)), indexing="ij")
+    points = np.c_[east[columns.ravel()], north[columns.ravel()], s.z[rows.ravel()]]
+    values = {
+        key: value.reshape(rows.shape) for key, value in sample_volume(volume, points).items()
+    }
+    if line.line_id in volume.resistivity_only:
+        values["chargeability"] = np.full(rows.shape, np.nan)
+        values["doi_ip"] = np.full(rows.shape, np.nan)
+    below = s.z[:, None] <= s.ground[None, :]
+    return replace(
+        s,
+        line=replace(line, chargeable_mv_v=volume.chargeable_mv_v),
+        fields={
+            name: np.where(below, values[name], np.nan) for name in ("chargeability", "resistivity")
+        },
+        doi={
+            name: volume_doi(s, np.where(below, values[index], np.nan), volume.doi_threshold)
+            for name, index in (("chargeability", "doi_ip"), ("resistivity", "doi_dc"))
+        },
+        held_cells=0,
+    )
+
+
+def volume_doi(s: Section, index: np.ndarray, level: float) -> np.ndarray:
+    """A 3-D model's depth of investigation along the section, by the 2.5-D sections' rule: at
+    each electrode station, the base of the run of resolved cells (DOI index at most ``level``)
+    reached from the ground down (none where the top cell is not resolved), then a running
+    median over ``DOI_MEDIAN_STATIONS`` stations. ``index`` is the model's DOI index on the
+    section's display grid."""
+
+    resolved = np.isfinite(index) & (index <= level)
+    depths = []
+    for station in s.stations:
+        column = int(np.argmin(np.abs(s.x - station)))
+        held = np.flatnonzero(resolved[:, column])
+        row = held.max() if held.size else -1
+        while row > 0 and resolved[row - 1, column]:
+            row -= 1
+        base = s.z[row] - DISPLAY_STEP_M / 2 if row >= 0 else s.ground[column]
+        depths.append(s.ground[column] - base)
+    smoothed = running_median(depths, DOI_MEDIAN_STATIONS)
+    return s.ground - np.interp(s.x, s.stations, smoothed)
+
+
+def decade_ticks(bar, scale: color_ramps.ColorScale, *, horizontal: bool = False) -> None:
+    """A logarithmic bar over more than three decades ticked at the decades alone: the 1-2-5
+    steps of ``map_sheets.plain_log_ticks`` crowd a short bar there."""
+
+    from matplotlib.ticker import LogLocator
+
+    if scale.normalization == "log" and scale.maximum > 1e3 * scale.minimum:
+        axis = bar.xaxis if horizontal else bar.yaxis
+        axis.set_major_locator(LogLocator(base=10.0, subs=(1.0,), numticks=12))
