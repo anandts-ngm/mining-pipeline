@@ -288,7 +288,13 @@ def test_native_log_constant_or_qualified_points_do_not_invent_a_numeric_scale(
         ) in text
         displayed = view.displayed[1]
         assert displayed is not None
-        expected = [168, 173, 180] if qualified else [66, 165, 245]
+        # One recorded value takes the middle of its palette, as the 3-D view draws it, and never
+        # the colour of the trace it hangs on.
+        palette = view.style["point_palette"]
+        middle = np.round(255 * np.asarray(palette[len(palette) // 2])).astype(int).tolist()
+        trace = np.round(255 * np.asarray(view.style["actual_color"])).astype(int).tolist()
+        assert middle != trace
+        expected = [168, 173, 180] if qualified else middle
         np.testing.assert_array_equal(displayed.cell_data["display_rgb"], [expected] * 3)
     finally:
         view.plotter.close()

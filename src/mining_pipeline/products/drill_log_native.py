@@ -363,6 +363,10 @@ class NativeDrillLogView:
                 ).astype(int)
                 colours[valid] = palette[indices]
             else:
+                if limits is not None:
+                    # One recorded value has no range to stretch over: the middle of its palette,
+                    # as the 3-D view draws it, never the trace's own colour.
+                    colours[:] = palette[len(palette) // 2]
                 suffix = (
                     f"\nConstant recorded value: {limits[0]:g} {unit}"
                     if limits is not None
