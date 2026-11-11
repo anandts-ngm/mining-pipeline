@@ -25,6 +25,7 @@ import json
 import logging
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -41,6 +42,7 @@ from mining_pipeline.core.magnetics.model_quality import (
 __all__ = [
     "BodyCells",
     "CampaignTargets",
+    "block_models",
     "discover_blocks",
     "interpret_campaign",
     "mesh_cells",
@@ -114,6 +116,29 @@ def discover_blocks(deliverables: Path) -> tuple[str, ...]:
             if path.is_dir() and path.name.startswith("block_")
         )
     )
+
+
+#: The model file each kind of magnetic inversion of a block scope writes.
+MODEL_FILES = {"scalar": "Scalar_Susceptibility_Model", "mvi": "MVI_Sparse_Spherical_Model"}
+
+
+def block_models(deliverables: Path) -> list[tuple[str, dict[str, Path], dict[str, Any]]]:
+    """Every inverted block scope of a campaign folder, as ``body_inventory.magnetic_models``
+    reads it: the scope, the model files it wrote by kind (``scalar``, ``mvi``) and its
+    inversion record."""
+
+    found = []
+    for block in discover_blocks(Path(deliverables)):
+        scope = f"block_{block}"
+        folder = Path(deliverables) / "inversion" / scope
+        record = folder / f"{scope}_Inversion_Metadata_v01.json"
+        paths = {
+            kind: folder / f"{scope}_{stem}_v01.vtu"
+            for kind, stem in MODEL_FILES.items()
+            if (folder / f"{scope}_{stem}_v01.vtu").is_file()
+        }
+        found.append((scope, paths, json.loads(record.read_text(encoding="utf-8"))))
+    return found
 
 
 def _targets_for_model(

@@ -13,7 +13,6 @@ the package. Nothing is re-inverted or re-scored.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -131,32 +130,21 @@ def _magnetics(runs: Sequence[Path], tag: str, epsg: int):
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.line_profiles import SectionModel
-    from mining_pipeline.core.interpretation.target_table import discover_blocks
+    from mining_pipeline.core.interpretation.target_table import block_models
     from mining_pipeline.products import magnetics_run
 
-    names = {"scalar": "Scalar_Susceptibility_Model", "mvi": "MVI_Sparse_Spherical_Model"}
     models, grids = [], []
     for run in runs:
         run = Path(run)
         run_id = _run_id(run)
-        blocks = discover_blocks(run)
-        for block in blocks:
-            scope = f"block_{block}"
-            folder = run / "inversion" / scope
-            metadata = json.loads(
-                (folder / f"{scope}_Inversion_Metadata_v01.json").read_text("utf-8")
-            )
-            paths = {
-                kind: folder / f"{scope}_{stem}_v01.vtu"
-                for kind, stem in names.items()
-                if (folder / f"{scope}_{stem}_v01.vtu").is_file()
-            }
+        scopes = block_models(run)
+        for scope, paths, metadata in scopes:
             for model in inventory.magnetic_models(scope, paths, metadata):
                 if model.tag != tag:
                     continue
                 models.append(
                     SectionModel(
-                        label=f"{run_id} {block} {model.tag}",
+                        label=f"{run_id} {scope.removeprefix('block_')} {model.tag}",
                         path=model.path,
                         field=model.field,
                         doi_field=model.dois.get(model.judged) if model.judged else None,
@@ -172,7 +160,7 @@ def _magnetics(runs: Sequence[Path], tag: str, epsg: int):
                 found = {name: path for name, path in found.items() if path is not None}
                 if found:
                     grids.append((f"{run_id} {scope} grid", found))
-        if not blocks and not held:
+        if not scopes and not held:
             raise ValueError(f"{run_id} holds neither a magnetic model nor a magnetic grid")
     return models, grids
 

@@ -35,12 +35,16 @@ __all__ = [
     "Layout",
     "POPULATION_MARKERS",
     "RATIO_LIMITS",
+    "bearing_words",
+    "chainage_axis",
     "draw_geology",
     "draw_magnetic_profile",
     "draw_plan",
     "draw_section",
     "draw_soils",
+    "end_labels",
     "layout",
+    "plan_frame",
     "ratio_scale",
 ]
 

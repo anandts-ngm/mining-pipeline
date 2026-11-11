@@ -131,27 +131,16 @@ def _withheld(label: str, support, notes: list[str]) -> bool:
 def _magnetics(runs: Sequence[Path], tags: Sequence[str], notes: list[str]):
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.deposit_sources import lattice_cells
-    from mining_pipeline.core.interpretation.target_table import discover_blocks
+    from mining_pipeline.core.interpretation.target_table import block_models
 
     cells, bodies, facts = [], [], []
-    names = {"scalar": "Scalar_Susceptibility_Model", "mvi": "MVI_Sparse_Spherical_Model"}
     for run in runs:
         run = Path(run)
         run_id = _run_id(run)
-        blocks = discover_blocks(run)
-        if not blocks:
+        scopes = block_models(run)
+        if not scopes:
             notes.append(f"{run_id} holds no inverted magnetic scope; it gave no evidence")
-        for block in blocks:
-            scope = f"block_{block}"
-            folder = run / "inversion" / scope
-            metadata = json.loads(
-                (folder / f"{scope}_Inversion_Metadata_v01.json").read_text("utf-8")
-            )
-            paths = {
-                kind: folder / f"{scope}_{stem}_v01.vtu"
-                for kind, stem in names.items()
-                if (folder / f"{scope}_{stem}_v01.vtu").is_file()
-            }
+        for scope, paths, metadata in scopes:
             for model in inventory.magnetic_models(scope, paths, metadata):
                 if model.tag not in tags:
                     continue
