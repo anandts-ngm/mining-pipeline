@@ -39,10 +39,14 @@ def vanta_export(path: Path, rows) -> None:
 
 
 def soil_campaign(root: Path) -> None:
-    """The campaign (``pxrf.json``, population ``soil``), its export and a licence around it."""
+    """The campaign (``pxrf.json``, population ``soil``), its export, a licence around it and
+    the laboratory run (``assay_run``, population ``lab_soil``) whose results of the same
+    samples agree with the pXRF, so the laboratory gate passes Cu, Zn and Pb."""
 
     import geopandas as gpd
     from shapely.geometry import box
+
+    from tests.helpers.laboratory import laboratory_run, results
 
     rng = np.random.default_rng(3)
     rows = []
@@ -55,6 +59,16 @@ def soil_campaign(root: Path) -> None:
             pb = 20.0 * np.exp(-j / 8.0) * rng.lognormal(0, 0.1)
             rows.append((f"S{i:02d}{j:02d}", round(cu, 1), round(zn, 1), round(pb, 1), east, north))
     vanta_export(root / "soil.xlsx", rows)
+    laboratory_run(
+        root / "assay_run",
+        results(
+            "lab_soil",
+            {
+                element: {row[0]: row[column] for row in rows}
+                for column, element in ((1, "Cu"), (2, "Zn"), (3, "Pb"))
+            },
+        ),
+    )
     (root / "pxrf.json").write_text(
         json.dumps(
             {
@@ -63,7 +77,12 @@ def soil_campaign(root: Path) -> None:
                 "epsg": 32649,
                 "elements": ["Cu", "Zn", "Pb"],
                 "populations": [
-                    {"id": "soil", "name": "Soil", "sources": [{"id": "a", "path": "soil.xlsx"}]}
+                    {
+                        "id": "soil",
+                        "name": "Soil",
+                        "sources": [{"id": "a", "path": "soil.xlsx"}],
+                        "laboratory_populations": ["lab_soil"],
+                    }
                 ],
             }
         ),
@@ -111,7 +130,12 @@ def zonation_run(root: Path, **changes: Any) -> Path:
     spec.write_text(json.dumps(zonation_spec() | changes), encoding="utf-8")
     folder = root / "zonation_run"
     geochemical_zonation.execute(
-        spec, folder, data_prefix="T", project_name="Test", run_id="zonation_run"
+        spec,
+        folder,
+        data_prefix="T",
+        project_name="Test",
+        run_id="zonation_run",
+        assay_run=inputs / "assay_run",
     )
     (folder / "Operation_Facts.json").write_text(
         json.dumps({"operation": "interpretation.geochemical-zonation"}), encoding="utf-8"

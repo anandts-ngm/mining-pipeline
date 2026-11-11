@@ -29,11 +29,14 @@ def _campaign(operation: OperationPhase):
 
 def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     from mining_pipeline.core.geochemistry import pxrf_campaign
+    from mining_pipeline.engine.workflows.assay_process import laboratory_results
     from mining_pipeline.products import pxrf
 
     spec = _campaign(operation)
     refuse_parameters(operation, "pXRF scientific options belong in its typed native source_spec")
-    return pxrf.write_delivery(pxrf_campaign.process_campaign(spec), output)
+    assay_run = operation.path("assay_run", optional=True)
+    laboratory = laboratory_results(assay_run) if assay_run is not None else None
+    return pxrf.write_delivery(pxrf_campaign.process_campaign(spec, laboratory), output)
 
 
 def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):
@@ -45,7 +48,8 @@ OPERATION = ScientificOperation(
     id="pxrf.process",
     phase_id="06",
     run=_run,
-    input_keys=("input_root",),
+    input_keys=("input_root", "assay_run"),
+    run_folder_inputs=("assay_run",),
     native_spec=True,
     native_sources=_sources,
     required_outputs=("pXRF_Field_Screening_Register.xlsx",),

@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
+from tests.helpers.laboratory import passing_gate
 
 EPSG = 32649
 WEST, SOUTH = 683_000.0, 5_452_000.0
@@ -52,6 +53,7 @@ def _pxrf_run(folder: Path) -> Path:
             "Cu_raw": ["5", "50", "500", "<LOD"],
         }
     ).to_csv(folder / "pXRF_samples.csv", index=False)  # fmt: skip
+    passing_gate(folder, "field", ["Cu"])
     return folder
 
 

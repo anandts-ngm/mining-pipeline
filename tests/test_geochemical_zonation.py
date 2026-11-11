@@ -342,8 +342,9 @@ def test_the_operation_delivers_its_package_sheets_and_summary(tmp_path):
     sources = workflow.source_paths(json.loads(path.read_text()), tmp_path)
     assert {p.name for p in sources} == {"boundary.gpkg", "pxrf.json", "soil.xlsx"}
     result = workflow.execute(
-        path, tmp_path / "out", data_prefix="T", project_name="Test", run_id="r1"
-    )
+        path, tmp_path / "out", data_prefix="T", project_name="Test", run_id="r1",
+        assay_run=tmp_path / "assay_run",
+    )  # fmt: skip
     assert result["surface"]["soil"] == {"Cu_Zn": "mapped", "Zn_Pb": "mapped"}
     out = tmp_path / "out"
     summary = json.loads((out / "T_Geochemical_Zonation_Summary.json").read_text("utf-8"))
@@ -379,13 +380,47 @@ def test_the_specification_names_its_keys_and_every_instrument_s_calibration(tmp
         workflow.load_spec(path)
 
 
+def test_a_surface_element_the_laboratory_does_not_support_is_not_mapped(tmp_path):
+    """The laboratory's lead disagrees with the pXRF's, so Zn/Pb is excluded with the gate's
+    reason while Cu/Zn, which it supports, is mapped; the summary records the gate."""
+
+    from tests.helpers.laboratory import laboratory_run
+
+    soil_campaign(tmp_path)
+    observations = pd.read_csv(tmp_path / "assay_run" / "Assay_Observations.csv")
+    lead = observations.element == "Pb"
+    shuffled = np.random.default_rng(0).permutation(observations.loc[lead, "value_ppm"])
+    observations.loc[lead, "value_ppm"] = shuffled
+    laboratory_run(tmp_path / "assay_run", observations)
+    path = tmp_path / "zonation.json"
+    path.write_text(json.dumps(zonation_spec()), encoding="utf-8")
+    result = workflow.execute(
+        path, tmp_path / "out", data_prefix="T", project_name="Test", run_id="r1",
+        assay_run=tmp_path / "assay_run",
+    )  # fmt: skip
+    assert result["surface"]["soil"] == {"Cu_Zn": "mapped", "Zn_Pb": "excluded"}
+    summary = json.loads((tmp_path / "out" / "T_Geochemical_Zonation_Summary.json").read_text())
+    gate = summary["laboratory_gate"]
+    assert gate["assay_run"] == "assay_run" and gate["rule"]["minimum_r2"] == 0.7
+    assert gate["populations"]["soil"]["Pb"]["passes"] is False
+    assert gate["populations"]["soil"]["Cu"]["passes"] is True
+    reason = summary["surface"][0]["not_quantitative"]["Pb"]
+    assert reason.startswith("held out by the laboratory gate: r2")
+    # A population naming its laboratory populations is not mapped without their run.
+    with pytest.raises(ValueError, match="bind the assays.process run"):
+        workflow.execute(path, tmp_path / "bare", data_prefix="T", project_name="T", run_id="r2")
+
+
 def test_a_population_without_an_index_still_delivers_its_grid(tmp_path):
     soil_campaign(tmp_path)
     spec = zonation_spec()
     spec["quantities"] = spec["quantities"][:1]
     path = tmp_path / "zonation.json"
     path.write_text(json.dumps(spec), encoding="utf-8")
-    workflow.execute(path, tmp_path / "out", data_prefix="T", project_name="Test", run_id="r1")
+    workflow.execute(
+        path, tmp_path / "out", data_prefix="T", project_name="Test", run_id="r1",
+        assay_run=tmp_path / "assay_run",
+    )  # fmt: skip
     package = tmp_path / "out" / "T_Geochemical_Zonation.gpkg"
     assert "soil_grid" in gpd.list_layers(package).name.tolist()
     summary = json.loads(

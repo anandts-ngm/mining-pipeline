@@ -12,6 +12,12 @@ from tests.helpers.assays import laboratory
 from tests.helpers.pxrf_campaign import spec_for
 
 
+def _rule():
+    from mining_pipeline.core.geochemistry.pxrf_accuracy import standard_rule
+
+    return standard_rule()
+
+
 def test_an_assay_run_writes_every_population_with_its_fences_and_controls(tmp_path):
     from mining_pipeline.engine.workflows.assay_process import TABLES, execute
 
@@ -67,13 +73,15 @@ def test_a_fence_needs_a_background_above_detection():
 
 def _runs(tmp_path):
     from mining_pipeline.core.geochemistry.pxrf_campaign import process_campaign
-    from mining_pipeline.engine.workflows.assay_process import execute
+    from mining_pipeline.engine.workflows.assay_process import execute, laboratory_results
     from mining_pipeline.products import pxrf
 
     pxrf_root = tmp_path / "pxrf_inputs"
     pxrf_root.mkdir()
-    pxrf.write_delivery(process_campaign(spec_for(pxrf_root)), tmp_path / "pxrf_run")
     execute(laboratory(tmp_path / "lab"), tmp_path / "assay_run")
+    # The laboratory analysed none of the pXRF samples, so the pXRF run holds every element out.
+    data = process_campaign(spec_for(pxrf_root), laboratory_results(tmp_path / "assay_run"))
+    pxrf.write_delivery(data, tmp_path / "pxrf_run")
     spec = tmp_path / "package.json"
     spec.write_text(
         json.dumps({"project": "Test", "epsg": 32649, "elements": ["Cu", "Mo", "Zn"]}),
@@ -124,6 +132,17 @@ def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
     )
     area = read_pxrf_run(tmp_path / "pxrf_run")[0]
     assert set(area.values.element) == {"Cu"} and area.method.startswith("pXRF")
+    # The pXRF copper no laboratory result supports is kept in the samples layer but drawn on
+    # no sheet and in no project layer, and the facts and gate table say why.
+    assert area.excluded == {"Cu": "no laboratory result of the same samples"}
+    assert facts["populations"]["pxrf/area"]["elements_mapped"] == []
+    assert facts["populations"]["pxrf/area"]["elements_held_out"] == area.excluded
+    assert not any(sheet.startswith("pxrf_area_") and "QAQC" not in sheet for sheet in sheets)
+    held = gpd.read_file(package / "Test_Geochemistry_Package.gpkg", layer="samples_pxrf_area")
+    assert "Cu_ppm" in held.columns
+    gate = pd.read_csv(package / "tables" / "pxrf_element_gate.csv")
+    assert gate.reason.tolist() == ["no laboratory result of the same samples"]
+    assert "Runs assay_run, pxrf_run" in json.dumps(facts) or "assay_run" in facts["runs"]
 
 
 def _table1(package: Path) -> pd.DataFrame:
@@ -198,9 +217,11 @@ def test_the_operations_take_their_declared_settings_and_runs():
     assert package.native_keys == set(PackageSpec.model_fields)
     assert set(package.run_folder_inputs) == {"pxrf_run", "assay_run", "zonation_run"}
     assert set(package.input_keys) == set(package.run_folder_inputs)
+    # The laboratory run comes first; the pXRF run is judged against it.
     assays = operation_spec("assays.process")
-    assert assays.input_keys == ("input_root", "pxrf_run")
-    assert assays.run_folder_inputs == ("pxrf_run",)
+    assert assays.input_keys == ("input_root",) and assays.run_folder_inputs == ()
+    pxrf = operation_spec("pxrf.process")
+    assert pxrf.run_folder_inputs == ("assay_run",)
 
 
 def test_only_control_results_a_rule_judged_are_counted():
@@ -339,25 +360,25 @@ def test_pxrf_is_compared_with_the_laboratory_on_the_samples_both_detected():
     pxrf = lab.drop(columns=["method", "over_limit"]).assign(value_ppm=lab.value_ppm * 0.7)
     pxrf.loc[0, "sample_id"] = "nu26-1-ss"
     pxrf.loc[1, ["value_ppm", "censored"]] = [np.nan, True]
-    row = accuracy(pxrf, lab).set_index("element").loc["Cu"]
+    row = accuracy(pxrf, lab, rule=_rule()).set_index("element").loc["Cu"]
     assert row.pairs == 11 and row.method == "IC40A"
     assert row.pxrf_over_laboratory == pytest.approx(0.7)
     assert row.within_window == 0.0 and row.within_window_after_factor == 1.0
     assert row.rank_correlation == pytest.approx(1.0)
-    few = accuracy(pxrf.head(5), lab).set_index("element").loc["Cu"]
+    few = accuracy(pxrf.head(5), lab, rule=_rule()).set_index("element").loc["Cu"]
     # Four detected pairs of the first five (one was below detection) describe no relation.
     assert few.pairs == 4 and pd.isna(few.pxrf_over_laboratory)
     # A result over the method's range holds its ceiling, not a value, so it pairs with nothing.
     capped = lab.assign(over_limit=lab.index == 11)
-    assert accuracy(pxrf, capped).pairs.tolist() == [10]
+    assert accuracy(pxrf, capped, rule=_rule()).pairs.tolist() == [10]
     # Two methods are compared each on its own scale, never pooled.
     second = lab.assign(method="FAA", value_ppm=lab.value_ppm * 2)
-    both = accuracy(pxrf, pd.concat([lab, second])).set_index("method")
+    both = accuracy(pxrf, pd.concat([lab, second]), rule=_rule()).set_index("method")
     assert both.pxrf_over_laboratory.to_dict() == pytest.approx({"FAA": 0.35, "IC40A": 0.7})
     with pytest.raises(ValueError, match="more than one result"):
-        accuracy(pxrf, pd.concat([lab, lab.head(1)]))
+        accuracy(pxrf, pd.concat([lab, lab.head(1)]), rule=_rule())
     with pytest.raises(ValueError, match="no sample"):
-        accuracy(pxrf.assign(sample_id="other"), lab)
+        accuracy(pxrf.assign(sample_id="other"), lab, rule=_rule())
 
 
 def test_the_one_factor_share_is_measured_on_pairs_the_factor_was_not_fitted_to():
@@ -375,82 +396,64 @@ def test_the_one_factor_share_is_measured_on_pairs_the_factor_was_not_fitted_to(
     # Half the readings agree, half read 1.5 times: fitted on all ten, the factor (1.22) puts
     # the first half within 20 %; fitted on the other nine, it sits at 1.0 or 1.5 and puts none.
     pxrf = lab.drop(columns="method").assign(value_ppm=[100.0] * 5 + [150.0] * 5)
-    row = accuracy(pxrf, lab).iloc[0]
+    row = accuracy(pxrf, lab, rule=_rule()).iloc[0]
     assert row.within_window == 0.5 and row.within_window_after_factor == 0.0
 
 
-def test_an_assay_run_compares_each_population_with_the_pxrf_of_the_same_samples(tmp_path):
-    from mining_pipeline.engine.workflows.assay_process import execute
+def test_a_pxrf_population_is_compared_with_the_laboratory_of_the_same_samples(tmp_path):
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.geochemistry.pxrf_accuracy import judge_population
+    from mining_pipeline.engine.workflows.assay_process import execute, laboratory_results
     from mining_pipeline.products.geochemistry_package import (
+        Population,
         _accuracy_blocks,
         read_assay_run,
         write_package,
     )
 
-    spec_path = laboratory(tmp_path / "lab")
-    spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    spec["populations"][0]["pxrf_populations"] = ["field"]
-    spec_path.write_text(json.dumps(spec), encoding="utf-8")
-    first = execute(spec_path, tmp_path / "first")
-    lab = pd.read_csv(tmp_path / "first" / "Assay_Observations.csv")
-    copper = lab[(lab.element == "Cu") & ~lab.censored.astype(bool)]
-    pxrf_run = tmp_path / "pxrf_run"
-    pxrf_run.mkdir()
-    pd.DataFrame(
-        {
-            "population": "field",
-            "area": "Field",
-            "sample_id": copper.sample_id,
-            "easting": copper.easting,
-            "northing": copper.northing,
-            "instrument": "Bruker",
-            "Cu_ppm": copper.value_ppm * 0.7,
-            "Cu_raw": (copper.value_ppm * 0.7).map("{:.6g}".format),
-        }
-    ).to_csv(pxrf_run / "pXRF_samples.csv", index=False)
+    first = execute(laboratory(tmp_path / "lab"), tmp_path / "assay_run")
     assert first["populations"] == ["soil"]
-    execute(spec_path, tmp_path / "out", pxrf_run=pxrf_run)
-    table = pd.read_csv(tmp_path / "out" / "Assay_pXRF_Accuracy.csv").set_index("element")
-    assert table.loc["Cu", "pxrf_population"] == "field"
-    assert table.loc["Cu", "method"] == "IC40A"
-    assert table.loc["Cu", "pxrf_over_laboratory"] == pytest.approx(0.7)
-    soil = read_assay_run(tmp_path / "out")[0]
-    assert set(soil.accuracy.element) == {"Cu"}
-    # The run records which pXRF run its laboratory was compared with.
-    assert soil.compared_with == "pxrf_run"
-    for named, refusal in (
-        (["absent"], "holds no population 'absent'"),
-        (["field", "field"], "named more than once"),
-    ):
-        spec["populations"][0]["pxrf_populations"] = named
-        spec_path.write_text(json.dumps(spec), encoding="utf-8")
-        with pytest.raises(ValueError, match=refusal):
-            execute(spec_path, tmp_path / "refused", pxrf_run=pxrf_run)
-    spec["populations"][0]["pxrf_populations"] = ["field"]
-    spec_path.write_text(json.dumps(spec), encoding="utf-8")
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    readings = pd.read_csv(pxrf_run / "pXRF_samples.csv")
-    readings.assign(sample_id="OTHER-" + readings.sample_id.astype(str)).to_csv(
-        elsewhere / "pXRF_samples.csv", index=False
+    lab = laboratory_results(tmp_path / "assay_run")
+    assert lab.run_id == "assay_run"
+    observed = lab.observations
+    copper = observed[(observed.element == "Cu") & ~observed.censored.astype(bool)]
+    readings = pd.DataFrame(
+        {
+            "sample_id": copper.sample_id,
+            "element": "Cu",
+            "value_ppm": copper.value_ppm * 0.7,
+            "censored": False,
+        }
     )
-    with pytest.raises(ValueError, match="soil against pXRF 'field': no sample"):
-        execute(spec_path, tmp_path / "unmatched", pxrf_run=elsewhere)
-    from types import SimpleNamespace
-
-    from mining_pipeline.products.geochemistry_package import Population
-
-    # A laboratory and a pXRF population may share an id; the pXRF column names the pXRF one.
-    soil.key, soil.accuracy = "assay/field", soil.accuracy.assign(pxrf_population="field")
+    compared, gate = judge_population(
+        readings, lab, ("soil",), ["Cu"], rule=_rule(), pxrf_population="field"
+    )
+    row = compared.set_index("element").loc["Cu"]
+    assert row.laboratory_population == "soil" and row.method == "IC40A"
+    assert row.pxrf_over_laboratory == pytest.approx(0.7) and row.r2 == pytest.approx(1.0)
+    assert bool(gate.passes.iloc[0])
+    with pytest.raises(ValueError, match="holds no population 'absent'"):
+        judge_population(readings, lab, ("absent",), ["Cu"], rule=_rule(), pxrf_population="f")
+    elsewhere = readings.assign(sample_id="OTHER-" + readings.sample_id.astype(str))
+    with pytest.raises(ValueError, match="'field' against soil: no sample"):
+        judge_population(elsewhere, lab, ("soil",), ["Cu"], rule=_rule(), pxrf_population="field")
+    # A laboratory and a pXRF population may share an id; the laboratory column names the
+    # laboratory one.
+    soil = read_assay_run(tmp_path / "assay_run")[0]
+    soil.key = "assay/field"
     field = Population(
         "pxrf/field", "Field (Bruker)", "pXRF", "r1", pd.DataFrame(), pd.DataFrame(),
-        pd.DataFrame(), pd.DataFrame(),
+        pd.DataFrame(), pd.DataFrame(), accuracy=compared.assign(laboratory_population="field"),
+        compared_with="assay_run", gate=gate,
     )  # fmt: skip
     context = SimpleNamespace(populations=[field, soil], spec=SimpleNamespace(elements=("Cu",)))
     rows = _accuracy_blocks(context)[0]  # ty: ignore[invalid-argument-type]
-    assert rows[0][1:6] == ("Field (Bruker)", "Cu", "IC40A", str(len(copper)), "0.70")
-    # The package draws the comparison only beside the pXRF run it was measured against.
-    with pytest.raises(ValueError, match="compared with pXRF run pxrf_run, but the package draws"):
+    assert rows[0][:6] == (soil.name, "Field (Bruker)", "Cu", "IC40A", str(len(copper)), "0.70")
+    assert rows[0][-2:] == ("1.00", "used")
+    # The package draws the comparison only beside the laboratory run it was measured against.
+    soil.run_id = "another_assay_run"
+    with pytest.raises(ValueError, match="compared with assay run assay_run, but the package"):
         write_package(tmp_path / "package", None, [field, soil])  # ty: ignore[invalid-argument-type]
 
 
@@ -461,16 +464,17 @@ def test_the_comparison_runs_onto_further_sheets_keeping_each_pair_together():
 
     elements = [f"E{n}" for n in range(50)]
 
-    def compared(count: int, pxrf_population: str) -> pd.DataFrame:
+    def compared(count: int, laboratory: str) -> pd.DataFrame:
         return pd.DataFrame(
             {"element": elements[:count], "method": "M", "pairs": 0,
-             "pxrf_population": pxrf_population}
+             "laboratory_population": laboratory}
         )  # fmt: skip
 
     def pages(*blocks: pd.DataFrame) -> list[int]:
         population = SimpleNamespace(
-            key="assay/lab", name="Lab", accuracy=pd.concat(blocks, ignore_index=True)
-        )
+            key="pxrf/field", name="Field", accuracy=pd.concat(blocks, ignore_index=True),
+            excluded={},
+        )  # fmt: skip
         context = SimpleNamespace(populations=[population], spec=SimpleNamespace(elements=elements))
         return [len(page) for page in _accuracy_pages(context)]  # ty: ignore[invalid-argument-type]
 
@@ -577,7 +581,8 @@ def test_without_a_zonation_run_the_package_draws_no_zonation(tmp_path):
     assert not any(page["sheet"].startswith("Zonation") for page in facts["pages"])
     assert not (package / "rasters").exists()
     assert sorted(path.stem for path in (package / "tables").glob("*.csv")) == [
-        "Table1", "controls", "duplicates", "fences", "populations", "pxrf_vs_laboratory"
+        "Table1", "controls", "duplicates", "fences", "populations", "pxrf_element_gate",
+        "pxrf_vs_laboratory",
     ]  # fmt: skip
     assert (
         _held(_table1(package), "Other substantive exploration data") == "Not held in this package."

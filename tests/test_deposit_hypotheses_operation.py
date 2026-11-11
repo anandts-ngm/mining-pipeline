@@ -278,7 +278,11 @@ def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
     roles = {item["population"]: item["role"] for item in facts["inputs"]["populations"]}
     assert roles == {"assay/soil": "soil", "pxrf/area": "rock chip"}
     assert facts["cuts"]["geochemistry"]["rock_family_weight"]["value"] == 0.5
-    assert any("rock-chip results not judged" in note for note in facts["inputs"]["notes"])
+    # No laboratory result supports the pXRF copper, so it is held out of the evidence and the
+    # notes say why.
+    notes = facts["inputs"]["notes"]
+    assert any(n.startswith("pxrf/area: Cu held out by the pXRF laboratory gate") for n in notes)
+    assert not any("rock-chip results not judged" in note for note in notes)
     summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
     assert "## Porphyry" in summary and "Not observed" in summary
     # Each model reads as a Bayes factor against barren ground and a rank; the posterior reads

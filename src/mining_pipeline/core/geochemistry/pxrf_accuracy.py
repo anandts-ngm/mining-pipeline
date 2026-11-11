@@ -1,4 +1,5 @@
-"""How far a population's pXRF readings sit from the laboratory's results of the same samples.
+"""How far a population's pXRF readings sit from the laboratory's results of the same samples,
+and which of its elements those results support.
 
 A handheld analyser reads an unprepared sample through its surface, where a laboratory digests a
 prepared split, so the two differ by a calibration offset and by a scatter that no factor
@@ -8,36 +9,109 @@ method's range on either side carries no value to compare. The share of pairs wi
 the acceptance window US EPA Method 6200 sets for pXRF calibration checks. It is shown as read
 and again after one correction factor, each pair divided by the median ratio of the other pairs,
 so the share is what that factor achieves on a sample it was not fitted to.
+
+The same method judges whether the readings are screening-level data at all: the coefficient of
+determination of a least-squares line through the pairs, on logarithms where the laboratory
+results span more than an order of magnitude. :func:`element_gate` applies the company
+processing standard's rule (``pxrf_laboratory_gate`` in ``processing_standard.json``,
+:class:`GateRule`) to it, and an element that fails is kept in the run's tables but drawn into no
+fence, map, index or evidence.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
+from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.geochemistry import geochem, sample_ids
 
-__all__ = ["WINDOW", "accuracy"]
+__all__ = [
+    "WINDOW",
+    "GateRule",
+    "Laboratory",
+    "accuracy",
+    "element_gate",
+    "judge_population",
+    "standard_rule",
+]
 
 #: The relative window a pXRF reading must fall within of its laboratory result.
 WINDOW = 0.2
-#: Fewer measured pairs than this describe no relation.
-MINIMUM_PAIRS = 10
+#: The key of the rule in the processing standard.
+STANDARD_KEY = "pxrf_laboratory_gate"
+#: The columns of one comparison (:func:`accuracy`).
+ACCURACY_COLUMNS = (
+    "element", "method", "pairs", "pxrf_over_laboratory", "log_sd", "within_window",
+    "within_window_after_factor", "rank_correlation", "regression_scale", "r2",
+)  # fmt: skip
+
+
+class GateRule(BaseModel):
+    """When the laboratory results of the same samples support a pXRF element."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    #: Fewer measured pairs than this describe no relation and judge nothing.
+    minimum_pairs: int = Field(ge=3)
+    #: The coefficient of determination a judging comparison must reach.
+    minimum_r2: float = Field(gt=0, le=1)
+    #: Above this ratio of the highest to the lowest laboratory result the line is fitted to
+    #: the logarithms of both, whose scatter grows with concentration.
+    log_transform_span: float = Field(gt=1)
+    basis: str = Field(min_length=1)
+    references: tuple[str, ...] = ()
+
+
+def standard_rule() -> GateRule:
+    """The rule of the company processing standard as shipped with the code."""
+
+    from mining_pipeline.config import processing_standard
+
+    return GateRule.model_validate(processing_standard()[STANDARD_KEY])
+
+
+@dataclass(frozen=True)
+class Laboratory:
+    """The laboratory results a pXRF campaign is judged against: ``observations`` holds one row
+    per kept routine result (``population``, ``sample_id``, ``element``, ``method``,
+    ``value_ppm``, ``censored`` and, where recorded, ``over_limit`` and ``not_analysed``), as an
+    ``assays.process`` run writes them; ``run_id`` names that run."""
+
+    run_id: str
+    observations: pd.DataFrame
+
+    @property
+    def populations(self) -> set[str]:
+        return set(self.observations.population.astype(str))
 
 
 def _keys(frame: pd.DataFrame) -> pd.Series:
     return frame.sample_id.astype(str).map(sample_ids.normalise)
 
 
+def _true(series: pd.Series) -> pd.Series:
+    """A flag column read from a table, where it may be text."""
+
+    if series.dtype == bool:
+        return series
+    return series.astype("string").str.strip().str.casefold().eq("true").fillna(False)
+
+
 def _measured(frame: pd.DataFrame, by: list[str]) -> pd.DataFrame:
     """The results with a value to compare, keyed by normalised sample id; one per ``by``."""
 
-    kept = ~frame.censored.astype(bool) & (pd.to_numeric(frame.value_ppm, errors="coerce") > 0)
+    kept = ~_true(frame.censored) & (pd.to_numeric(frame.value_ppm, errors="coerce") > 0)
     for bound in ("over_limit", "not_analysed"):
         if bound in frame:
-            kept &= ~frame[bound].eq(True)
+            kept &= ~_true(frame[bound])
     rows = frame[kept]
-    out = rows.assign(key=_keys(rows))[["key", *by, "value_ppm"]]
+    out = rows.assign(key=_keys(rows), value_ppm=pd.to_numeric(rows.value_ppm))[
+        ["key", *by, "value_ppm"]
+    ]
     repeated = out[out.duplicated(["key", *by], keep=False)]
     if len(repeated):
         raise ValueError(
@@ -46,10 +120,23 @@ def _measured(frame: pd.DataFrame, by: list[str]) -> pd.DataFrame:
     return out
 
 
-def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame) -> pd.DataFrame:
+def _fit(reading: np.ndarray, reference: np.ndarray, rule: GateRule) -> tuple[str, float]:
+    """The scale the line is fitted on and its coefficient of determination; NaN where either
+    side does not vary."""
+
+    scale = "log10" if reference.max() / reference.min() > rule.log_transform_span else "linear"
+    x, y = (np.log10(reference), np.log10(reading)) if scale == "log10" else (reference, reading)
+    if np.ptp(x) == 0 or np.ptp(y) == 0:
+        return scale, float("nan")
+    return scale, float(np.corrcoef(x, y)[0, 1] ** 2)
+
+
+def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame, *, rule: GateRule) -> pd.DataFrame:
     """One row per element the pXRF reads and laboratory method that reports it: the pairs, the
     pXRF reading over the laboratory result (median), its scatter, the shares within the window
-    as read and after a factor fitted on the other pairs, and the rank correlation.
+    as read and after a factor fitted on the other pairs, the rank correlation, and the
+    regression's scale and r2 that :func:`element_gate` judges; fewer pairs than the rule's
+    minimum give the count alone.
 
     ``pxrf`` holds ``sample_id``, ``element``, ``value_ppm`` and ``censored``, one row per sample
     and element. ``laboratory`` holds the same with ``method`` and, where the run records them,
@@ -73,7 +160,7 @@ def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame) -> pd.DataFrame:
     ):
         both = pairs[(pairs.element == element) & (pairs.method.astype(str) == method)]
         row: dict = {"element": element, "method": method, "pairs": len(both)}
-        if len(both) >= MINIMUM_PAIRS:
+        if len(both) >= rule.minimum_pairs:
             reading = both.value_ppm_pxrf.to_numpy(float)
             reference = both.value_ppm_lab.to_numpy(float)
             conversion = geochem.median_ratio_conversion(reference, reading)
@@ -81,6 +168,7 @@ def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame) -> pd.DataFrame:
             others = np.array(
                 [np.median(np.delete(log_ratio, index)) for index in range(len(log_ratio))]
             )
+            scale, r2 = _fit(reading, reference, rule)
             row |= {
                 "pxrf_over_laboratory": float(10**-conversion.log10_factor),
                 "log_sd": conversion.log_sd,
@@ -91,10 +179,126 @@ def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame) -> pd.DataFrame:
                 "rank_correlation": float(
                     pd.Series(reading).rank().corr(pd.Series(reference).rank())
                 ),
+                "regression_scale": scale,
+                "r2": r2,
             }
         rows.append(row)
-    columns = [
-        "element", "method", "pairs", "pxrf_over_laboratory", "log_sd", "within_window",
-        "within_window_after_factor", "rank_correlation",
-    ]  # fmt: skip
-    return pd.DataFrame(rows).reindex(columns=columns)
+    return pd.DataFrame(rows).reindex(columns=list(ACCURACY_COLUMNS))
+
+
+def element_gate(
+    compared: pd.DataFrame, elements: Sequence[str], *, rule: GateRule
+) -> pd.DataFrame:
+    """Per element, whether the laboratory comparisons ``compared`` (rows of :func:`accuracy`
+    with a ``laboratory_population`` column) support it, and why.
+
+    A comparison with at least the rule's minimum pairs judges the element; the element passes
+    only where at least one judges it and every one that judges it reaches the rule's r2. One
+    with fewer pairs judges nothing; an element no comparison reports, or that only such
+    comparisons report, does not pass, for nothing then shows that the readings follow the
+    element.
+    """
+
+    rows = []
+    for element in elements:
+        mine = (
+            compared[compared.element == element]
+            if len(compared)
+            else pd.DataFrame(columns=["laboratory_population", "method", "pairs", "r2"])
+        )
+        judging = mine[pd.to_numeric(mine.pairs, errors="coerce") >= rule.minimum_pairs]
+        if mine.empty:
+            passes, reason = False, "no laboratory result of the same samples"
+        elif judging.empty:
+            most = int(pd.to_numeric(mine.pairs, errors="coerce").fillna(0).max())
+            passes = False
+            reason = (
+                f"{most} laboratory pair{'s' if most != 1 else ''}, fewer than the "
+                f"{rule.minimum_pairs} that judge an element"
+            )
+        else:
+            r2 = pd.to_numeric(judging.r2, errors="coerce")
+            failing = judging[~(r2 >= rule.minimum_r2)]
+            passes = failing.empty
+            shown = judging if passes else failing
+            reason = "; ".join(
+                f"r2 {_r2(row['r2'])} on {int(row['pairs'])} pairs "
+                f"({row['laboratory_population']} {row['method']}, {row['regression_scale']})"
+                for row in shown.to_dict("records")
+            ) + (
+                f", reaching {rule.minimum_r2:g}"
+                if passes
+                else f", below {rule.minimum_r2:g}: not screening-level data"
+            )
+        rows.append(
+            {
+                "element": element,
+                "passes": passes,
+                "judging_comparisons": len(judging),
+                "pairs": int(pd.to_numeric(mine.pairs, errors="coerce").fillna(0).max())
+                if len(mine)
+                else 0,
+                "r2": float(pd.to_numeric(judging.r2, errors="coerce").min())
+                if len(judging)
+                else None,
+                "reason": reason,
+            }
+        )
+    return pd.DataFrame(
+        rows, columns=["element", "passes", "judging_comparisons", "pairs", "r2", "reason"]
+    )
+
+
+def _r2(value) -> str:
+    number = pd.to_numeric(value, errors="coerce")
+    return "undefined" if pd.isna(number) else f"{float(number):.2f}"
+
+
+def judge_population(
+    values: pd.DataFrame,
+    laboratory: Laboratory | None,
+    populations: Sequence[str],
+    elements: Sequence[str],
+    *,
+    rule: GateRule,
+    pxrf_population: str,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The comparison of one pXRF population's ``values`` (one row per sample and element) with
+    each of the laboratory ``populations`` that analysed its samples, and the gate of each of
+    its ``elements``.
+
+    A population naming laboratory populations needs the laboratory run that holds them; one
+    naming none, or given no laboratory, is compared with nothing, so none of its elements
+    passes.
+    """
+
+    if populations and laboratory is None:
+        raise ValueError(
+            f"pXRF population {pxrf_population} names laboratory populations "
+            f"{list(populations)}; bind the assays.process run that holds them (assay_run)"
+        )
+    parts = []
+    for population in populations:
+        if laboratory is None or population not in laboratory.populations:
+            run = laboratory.run_id if laboratory is not None else "none"
+            raise ValueError(
+                f"pXRF population {pxrf_population}: the laboratory run {run} holds no "
+                f"population {population!r}"
+            )
+        observed = laboratory.observations[
+            laboratory.observations.population.astype(str) == population
+        ]
+        try:
+            compared = accuracy(values, observed, rule=rule)
+        except ValueError as exc:
+            raise ValueError(f"pXRF {pxrf_population!r} against {population}: {exc}") from exc
+        parts.append(compared.assign(laboratory_population=population))
+    compared = (
+        pd.concat(parts, ignore_index=True)
+        if parts
+        else pd.DataFrame(columns=[*ACCURACY_COLUMNS, "laboratory_population"])
+    )
+    gate = element_gate(compared, elements, rule=rule)
+    return compared.assign(pxrf_population=pxrf_population), gate.assign(
+        pxrf_population=pxrf_population
+    )

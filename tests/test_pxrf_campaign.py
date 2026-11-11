@@ -72,17 +72,28 @@ def test_subset_must_match_full_values_not_just_reading_numbers(tmp_path):
 
 
 def test_population_fences_use_samples_not_repeated_readings_or_other_instruments(tmp_path):
-    populations = []
+    from mining_pipeline.engine.workflows.assay_process import laboratory_results
+    from tests.helpers.laboratory import laboratory_run, results
+
+    populations, laboratory = [], []
     for area, scale in (("low", 1), ("high", 1000)):
         values = np.arange(1.0, 101.0) * scale
         values[-1] = 1000 * scale
         ids = [f"S{i}" for i in range(100)]
+        # The laboratory agrees with every sample, so the gate lets copper be fenced.
+        laboratory.append(results(f"lab_{area}", {"Cu": dict(zip(ids, values, strict=True))}))
         values = np.r_[values, [values[0]] * 20]
         ids += ["S0"] * 20
         export(tmp_path / f"{area}.xlsx", values=values, ids=ids)
         populations.append(
-            Population(id=area, name=area, sources=(Source(id="main", path=Path(f"{area}.xlsx")),))
+            Population(
+                id=area,
+                name=area,
+                sources=(Source(id="main", path=Path(f"{area}.xlsx")),),
+                laboratory_populations=(f"lab_{area}",),
+            )
         )
+    assay_run = laboratory_run(tmp_path / "assay_run", pd.concat(laboratory))
     data = process_campaign(
         CampaignSpec(
             name="Separate populations",
@@ -90,7 +101,8 @@ def test_population_fences_use_samples_not_repeated_readings_or_other_instrument
             input_root=tmp_path,
             populations=tuple(populations),
             elements=("Cu",),
-        )
+        ),
+        laboratory_results(assay_run),
     )
     assert data.thresholds.samples.tolist() == [100, 100]
     low, high = data.thresholds.threshold_ppm
@@ -230,19 +242,35 @@ def test_configured_qa_source_and_certificates_are_used(tmp_path):
 
 
 def test_qgis_sample_colours_cover_extreme_detected_values(tmp_path):
-    export(tmp_path / "samples.xlsx", values=(1.0, 20.0, 1000.0), ids=("A", "B", "C"))
-    data = process_campaign(
-        spec_for(tmp_path, sources=(Source(id="samples", path=Path("samples.xlsx")),))
+    from mining_pipeline.core.geochemistry.pxrf_accuracy import GateRule
+    from mining_pipeline.engine.workflows.assay_process import laboratory_results
+    from tests.helpers.laboratory import laboratory_run, results
+
+    values = (1.0, 20.0, 1000.0)
+    export(tmp_path / "samples.xlsx", values=values, ids=("A", "B", "C"))
+    lab = laboratory_run(
+        tmp_path / "assay_run", results("lab", {"Cu": dict(zip("ABC", values, strict=True))})
     )
-    output = tmp_path / "products"
-    write_delivery(data, output)
-    with sqlite3.connect(output / "pXRF_Field_Screening.gpkg") as database:
-        qml = database.execute(
-            "select styleQML from layer_styles where f_table_name = 'area_sample'"
-        ).fetchone()[0]
+    # Three pairs judge the copper under this rule, so the gate passes it.
+    rule = GateRule(minimum_pairs=3, minimum_r2=0.7, log_transform_span=10.0, basis="test")
+    sources = (Source(id="samples", path=Path("samples.xlsx")),)
+
+    def sample_style(laboratory, folder: str, **population) -> str:
+        data = process_campaign(
+            spec_for(tmp_path, sources=sources, **population), laboratory, rule=rule
+        )
+        write_delivery(data, tmp_path / folder)
+        with sqlite3.connect(tmp_path / folder / "pXRF_Field_Screening.gpkg") as database:
+            return database.execute(
+                "select styleQML from layer_styles where f_table_name = 'area_sample'"
+            ).fetchone()[0]
+
+    qml = sample_style(laboratory_results(lab), "products", laboratory_populations=("lab",))
     ranges = ET.fromstring(qml).findall(".//range")
     assert float(ranges[0].attrib["lower"]) <= 1
     assert float(ranges[-1].attrib["upper"]) >= 1000
+    # An element the gate holds out colours nothing: the samples keep one symbol.
+    assert not ET.fromstring(sample_style(None, "unjudged")).findall(".//range")
 
 
 def test_native_scale_is_checked_against_configured_reference(tmp_path):

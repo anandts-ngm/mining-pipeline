@@ -89,12 +89,16 @@ class Population:
     fences: pd.DataFrame
     controls: pd.DataFrame
     duplicates: pd.DataFrame
-    #: The laboratory population against the pXRF populations of the same samples, one row per
-    #: pXRF population, element and method (``Assay_pXRF_Accuracy.csv``); empty for a pXRF
-    #: population.
+    #: A pXRF population against the laboratory populations of the same samples, one row per
+    #: ``laboratory_population``, element and method (``pXRF_laboratory_accuracy.csv``); empty
+    #: for a laboratory population.
     accuracy: pd.DataFrame = field(default_factory=pd.DataFrame)
-    #: The id of the ``pxrf.process`` run ``accuracy`` was measured against.
+    #: The id of the ``assays.process`` run ``accuracy`` was measured against.
     compared_with: str | None = None
+    #: A pXRF population's laboratory gate, one row per element (``passes``, ``pairs``, ``r2``,
+    #: ``reason``; ``pXRF_element_gate.csv``); empty for a laboratory population, whose results
+    #: are the reference.
+    gate: pd.DataFrame = field(default_factory=pd.DataFrame)
     #: What the run recorded of the population beside its tables, for the package's Table 1:
     #: the assay run's population facts (``Assay_Summary.json``), or the pXRF run's provenance
     #: of it (``pXRF_Provenance.json``) with its source files, control insertions and how its
@@ -108,6 +112,23 @@ class Population:
     def samples(self) -> pd.DataFrame:
         return self.values.drop_duplicates("sample_id")[["sample_id", "easting", "northing"]]
 
+    @property
+    def excluded(self) -> dict[str, str]:
+        """The elements the run keeps in its tables but holds out of fences, maps, indices and
+        evidence, each with why: a pXRF element the laboratory results of the same samples do
+        not support."""
+
+        if self.gate.empty:
+            return {}
+        failing = self.gate[~_flag(self.gate.passes)]
+        return dict(zip(failing.element.astype(str), failing.reason.astype(str), strict=True))
+
+    @property
+    def evidence(self) -> pd.DataFrame:
+        """``values`` without the held-out elements: what a map, an index or evidence reads."""
+
+        return self.values[~self.values.element.isin(set(self.excluded))]
+
     def fence(self, element: str) -> float | None:
         """The element's fence where one method gives it; ``None`` where the run drew none or
         drew one per method (each result is then screened against its own method's fence)."""
@@ -119,7 +140,10 @@ class Population:
 
 
 #: Columns holding identifiers, read as text: a sample written ``0123`` must stay ``0123``.
-_IDS = ("population", "pxrf_population", "sample_id", "original_id", "duplicate_id")
+_IDS = (
+    "population", "pxrf_population", "laboratory_population", "sample_id", "original_id",
+    "duplicate_id",
+)  # fmt: skip
 
 
 def _csv(path: Path) -> pd.DataFrame:
@@ -146,7 +170,11 @@ def read_pxrf_run(folder: Path) -> list[Population]:
     thresholds = _csv(folder / "pXRF_thresholds.csv")
     crm, blanks = _csv(folder / "pXRF_crm.csv"), _csv(folder / "pXRF_blanks.csv")
     duplicates = _csv(folder / "pXRF_duplicates.csv")
+    accuracy = _csv(folder / "pXRF_laboratory_accuracy.csv")
+    gates = _csv(folder / "pXRF_element_gate.csv")
     records = _pxrf_records(folder)
+    gated = next((r["laboratory_gate"] for r in records.values() if r["laboratory_gate"]), {})
+    compared_with = None if gated.get("assay_run") is None else str(gated["assay_run"])
     populations = []
     for population, group in samples.groupby("population", sort=False):
         instruments = sorted(
@@ -181,10 +209,32 @@ def read_pxrf_run(folder: Path) -> list[Population]:
                 duplicates=_pairs(duplicates[duplicates.population == population])
                 if len(duplicates)
                 else _pairs(pd.DataFrame()),
+                accuracy=accuracy[accuracy.pxrf_population == population].reset_index(drop=True)
+                if len(accuracy)
+                else pd.DataFrame(),
+                compared_with=compared_with,
+                gate=_gate(gates, str(population), values[values.population == population]),
                 record=records.get(str(population), {}),
             )
         )
     return populations
+
+
+#: Why an element of a pXRF run that records no laboratory gate is held out.
+NO_GATE = (
+    "the run records no laboratory gate (it was made before pXRF elements were judged against "
+    "the laboratory); run pxrf.process again"
+)
+
+
+def _gate(gates: pd.DataFrame, population: str, values: pd.DataFrame) -> pd.DataFrame:
+    """A pXRF population's gate as its run wrote it. A run made before the gate judged nothing,
+    so each of its elements is held out with that reason."""
+
+    if len(gates):
+        return gates[gates.pxrf_population == population].reset_index(drop=True)
+    elements = list(dict.fromkeys(values.element.astype(str)))
+    return pd.DataFrame({"element": elements, "passes": False, "reason": NO_GATE})
 
 
 def _pxrf_records(folder: Path) -> dict[str, dict[str, Any]]:
@@ -207,6 +257,7 @@ def _pxrf_records(folder: Path) -> dict[str, dict[str, Any]]:
         located = own[own.notna() & (own != "none")]
         records[population] = {
             **record,
+            "laboratory_gate": provenance.get("laboratory_gate") or {},
             "sources": [
                 {"file": Path(str(item["path"])).name, "readings": item.get("readings")}
                 for item in provenance.get("sources") or []
@@ -227,12 +278,10 @@ def read_assay_run(folder: Path) -> list[Population]:
 
     folder, run_id = sheet_package.run_folder(folder, "assays.process", "Assay_Summary.json")
     summary = json.loads((folder / "Assay_Summary.json").read_text(encoding="utf-8"))
-    compared_with = summary.get("pxrf_run")
     observations = _csv(folder / "Assay_Observations.csv")
     fences = _csv(folder / "Assay_Fences.csv")
     controls = _csv(folder / "Assay_QC_Controls.csv")
     duplicates = _csv(folder / "Assay_QC_Duplicates.csv")
-    accuracy = _csv(folder / "Assay_pXRF_Accuracy.csv")
     batches = _csv(folder / "Assay_QC_Batches.csv")
     populations = []
     for population, facts in summary.get("populations", {}).items():
@@ -269,10 +318,6 @@ def read_assay_run(folder: Path) -> list[Population]:
                     if len(duplicates)
                     else duplicates
                 ),
-                accuracy=accuracy[accuracy.population == population].reset_index(drop=True)
-                if len(accuracy)
-                else pd.DataFrame(),
-                compared_with=None if compared_with is None else str(compared_with),
                 record=facts,
                 batches=batches[batches.population == population].reset_index(drop=True)
                 if len(batches)
@@ -337,8 +382,17 @@ class _Context:
     geology: tuple = ()
 
     def elements(self, population: Population) -> list[str]:
-        held = set(population.values.element)
+        """The package's elements the population reports and does not hold out: those it
+        maps."""
+
+        held = set(population.evidence.element)
         return [element for element in self.spec.elements if element in held]
+
+    def held_out(self, population: Population) -> dict[str, str]:
+        """The package's elements the population reports but holds out, each with why."""
+
+        reported, excluded = set(population.values.element), population.excluded
+        return {e: excluded[e] for e in self.spec.elements if e in reported and e in excluded}
 
 
 def write_package(
@@ -370,14 +424,23 @@ def write_package(
     keys = [population.key for population in populations]
     if len(set(keys)) != len(keys):
         raise ValueError(f"populations are listed more than once: {keys}")
-    # The comparison names its pXRF populations after the ones drawn, so they must be the run
-    # it was measured against.
-    drawn = {population.run_id for population in populations if population.key.startswith("pxrf/")}
+    # The comparison names its laboratory populations after the ones drawn, so they must be
+    # the run it was measured against.
+    drawn = {p.run_id for p in populations if p.key.startswith("assay/")}
     for population in populations:
         if len(population.accuracy) and drawn and population.compared_with not in drawn:
             raise ValueError(
-                f"{population.key} was compared with pXRF run {population.compared_with}, but the "
-                f"package draws pXRF run {', '.join(sorted(drawn))}"
+                f"{population.key} was compared with assay run {population.compared_with}, but "
+                f"the package draws assay run {', '.join(sorted(drawn))}"
+            )
+    # The zonation section and the element maps must hold the same elements out.
+    gated = {p.compared_with for p in populations if p.key.startswith("pxrf/")}
+    if zonation is not None and gated:
+        zoned = (zonation.summary.get("laboratory_gate") or {}).get("assay_run")
+        if zoned not in gated:
+            raise ValueError(
+                f"the zonation run {zonation.run_id} judged its pXRF against assay run {zoned}, "
+                f"but the pXRF run against {', '.join(sorted(map(str, gated)))}"
             )
     colours = color_ramps.categorical_colours(len(populations))
     context = _Context(
@@ -473,6 +536,7 @@ def write_package(
                 "run_id": population.run_id,
                 "samples": len(population.samples),
                 "elements_mapped": context.elements(population),
+                "elements_held_out": context.held_out(population),
             }
             for population in populations
         },
@@ -521,8 +585,13 @@ METHODS = (
     "population's logarithmic values.",
     "Controls: reference materials pass, warn or fail against their certified windows and blanks "
     "against what their material may hold, as the runs judged them; duplicates as the runs paired "
-    "them. pXRF against the laboratory: the comparison the assay run measured between its "
-    "results and the pXRF populations of the same samples.",
+    "them. pXRF against the laboratory: the comparison the pXRF run measured between its "
+    "populations and the laboratory results of the same samples.",
+    "Laboratory gate: a pXRF element is fenced and mapped only where the pXRF run's comparison "
+    "with the laboratory results of the same samples supports it (US EPA Method 6200: r2 of the "
+    "least-squares line through enough pairs, at least the company processing standard's "
+    "level). An element held out stays in the tables with the reason, and no sheet, layer or "
+    "fence draws it.",
     "GeoPackage: every sample of each population with each element's value, censoring, detection "
     "limit and fence verdict; the QGIS project draws each mapped element on its sheet's colours.",
 )
@@ -670,6 +739,7 @@ def _tables(c: _Context) -> list:
         package_outputs.Table("controls", joined("controls")),
         package_outputs.Table("duplicates", joined("duplicates")),
         package_outputs.Table("pxrf_vs_laboratory", joined("accuracy")),
+        package_outputs.Table("pxrf_element_gate", joined("gate")),
     ]
 
 
@@ -766,8 +836,34 @@ def _summary_sheet(c: _Context):
         "its material may hold or below detection. Results with no certified value for the element "
         "judge nothing and are not counted.",
     ]
+    notes += [
+        f"Held out of the fences and maps of {population.name} by the laboratory gate (kept in "
+        f"the tables): {_held_out_note(population, held)}."
+        for population in c.populations
+        if (held := c.held_out(population))
+    ]
     map_sheets.wrapped(figure, notes, x=0.04, y=bottom - 0.03, width=210, bottom=0.06, size=7.2)
     return figure
+
+
+def _held_out_note(population: Population, held: dict[str, str]) -> str:
+    """Each held-out element with the evidence against it, briefly; the reasons in full are in
+    the run's gate table."""
+
+    gate = population.gate.set_index("element") if len(population.gate) else pd.DataFrame()
+    parts = []
+    for element, reason in held.items():
+        row = gate.loc[element] if element in gate.index else pd.Series(dtype=object)
+        r2, pairs = finite_float(row.get("r2")), finite_float(row.get("pairs"))
+        if not np.isnan(r2):
+            parts.append(f"{element} r2 {r2:.2f} on {pairs:.0f} pairs")
+        elif not np.isnan(pairs) and pairs > 0:
+            parts.append(f"{element} {pairs:.0f} pairs")
+        elif reason == NO_GATE:
+            parts.append(f"{element} not judged (the run predates the gate)")
+        else:
+            parts.append(f"{element} no laboratory pair")
+    return "; ".join(parts)
 
 
 # ---- pXRF against the laboratory -------------------------------------------------------------
@@ -780,11 +876,11 @@ def _accuracy_blocks(c: _Context) -> list[list[tuple[str, ...]]]:
     order."""
 
     # A pXRF population and a laboratory one may share an id (both "urtiin_gol"), so the names
-    # are looked up among the pXRF populations alone.
+    # are looked up among the laboratory populations alone.
     names = {
         population.key.split("/", 1)[1]: population.name
         for population in c.populations
-        if population.key.startswith("pxrf/")
+        if population.key.startswith("assay/")
     }
     order = {element: index for index, element in enumerate(c.spec.elements)}
 
@@ -796,19 +892,26 @@ def _accuracy_blocks(c: _Context) -> list[list[tuple[str, ...]]]:
         number = finite_float(value)
         return map_sheets.MISSING if np.isnan(number) else f"{number:.2f}"
 
+    def fit(row) -> str:
+        number = finite_float(row.get("r2"))
+        if np.isnan(number):
+            return map_sheets.MISSING
+        return f"{number:.2f}" + (" (log)" if row.get("regression_scale") == "log10" else "")
+
     blocks = []
     for population in c.populations:
         if population.accuracy.empty:
             continue
-        for pxrf_population, block in population.accuracy.groupby("pxrf_population", sort=False):
+        held = population.excluded
+        for laboratory, block in population.accuracy.groupby("laboratory_population", sort=False):
             block = block[block.element.isin(order)]
             block = block.sort_values(
                 "element", key=lambda column: column.map(order), kind="stable"
             )
             rows: list[tuple[str, ...]] = [
                 (
+                    names.get(str(laboratory), str(laboratory)),
                     population.name,
-                    names.get(str(pxrf_population), str(pxrf_population)),
                     str(row["element"]),
                     row["method"] if isinstance(row.get("method"), str) else map_sheets.MISSING,
                     str(int(row["pairs"])),
@@ -816,6 +919,8 @@ def _accuracy_blocks(c: _Context) -> list[list[tuple[str, ...]]]:
                     share(row.get("within_window")),
                     share(row.get("within_window_after_factor")),
                     ratio(row.get("rank_correlation")),
+                    fit(row),
+                    "held out" if str(row["element"]) in held else "used",
                 )
                 for row in block.to_dict("records")
             ]
@@ -848,9 +953,9 @@ def _accuracy_sheet(c: _Context, rows: Sequence[tuple[str, ...]]):
     map_sheets.titles(figure, c.spec.project, "pXRF against the laboratory: the same samples")
     header = (
         "Laboratory population", "pXRF population", "Element", "Method", "Pairs", "pXRF / lab",
-        f"Within {WINDOW:.0%}", "After one factor", "Rank agreement",
+        f"Within {WINDOW:.0%}", "After one factor", "Rank agreement", "r2", "Element",
     )  # fmt: skip
-    widths = (0.21, 0.18, 0.06, 0.08, 0.05, 0.07, 0.08, 0.1, 0.1)
+    widths = (0.18, 0.16, 0.05, 0.065, 0.045, 0.065, 0.07, 0.085, 0.085, 0.07, 0.06)
     bottom = map_sheets.table(figure, [header, *rows], x=0.04, y=0.86, widths=widths, size=6.4)
     notes = [
         "Pairs are samples that both the field pXRF and the laboratory measured, element by "
@@ -863,9 +968,27 @@ def _accuracy_sheet(c: _Context, rows: Sequence[tuple[str, ...]]):
         "other pairs, what a single correction factor per population achieves on a sample it was "
         "not fitted to. Rank agreement is the Spearman correlation: whether the pXRF orders the "
         "samples as the laboratory does.",
+        _gate_note(c),
     ]
     map_sheets.wrapped(figure, notes, x=0.04, y=bottom - 0.02, width=215, bottom=0.06, size=6.8)
     return figure
+
+
+def _gate_note(c: _Context) -> str:
+    """The laboratory gate as the pXRF run applied it."""
+
+    rule = next((g["rule"] for p in c.populations if (g := p.record.get("laboratory_gate"))), None)
+    if not rule:
+        return "Element: whether the pXRF run uses the element (no laboratory gate is recorded)."
+    return (
+        "r2: the coefficient of determination of the least-squares line through the pairs, "
+        f"fitted to logarithms ('log') where the laboratory results span more than "
+        f"{float(rule['log_transform_span']):g} times (US EPA Method 6200, section 9.7). "
+        "Element: the element is used, fenced and mapped only where a comparison with at least "
+        f"{int(rule['minimum_pairs'])} pairs judges it and every such comparison reaches r2 "
+        f"{float(rule['minimum_r2']):g}; otherwise it is held out (the laboratory gate of the "
+        "company processing standard)."
+    )
 
 
 # ---- maps ------------------------------------------------------------------------------------

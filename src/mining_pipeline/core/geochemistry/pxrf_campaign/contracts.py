@@ -164,12 +164,21 @@ class Population(NamedPopulation):
     duplicate_parent_replacement: str = ""
     maximum_repeat_position_distance_m: float = Field(default=10, ge=0)
     reference_samples: TableSource | None = None
+    #: The populations of the laboratory run bound to ``pxrf.process`` (``assay_run``) that
+    #: analysed this population's samples. Its elements are judged against them
+    #: (``core.geochemistry.pxrf_accuracy``); a population naming none has no element that
+    #: passes, so none is fenced.
+    laboratory_populations: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def source_identity(self) -> Self:
         ids = [s.id for s in self.sources]
         if len(ids) != len(set(ids)) or not any(s.role == "primary" for s in self.sources):
             raise ValueError("a population needs unique source IDs and a primary source")
+        if len(set(self.laboratory_populations)) != len(self.laboratory_populations):
+            raise ValueError(
+                f"a laboratory population is named more than once: {list(self.laboratory_populations)}"
+            )
         declared = {key.casefold() for key in (*self.control_codes, *self.control_aliases)}
         unexplained = sorted(key for key in self.control_basis if key.casefold() not in declared)
         if unexplained:

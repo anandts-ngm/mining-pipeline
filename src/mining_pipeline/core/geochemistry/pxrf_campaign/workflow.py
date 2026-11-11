@@ -1,11 +1,12 @@
 """Sample-level screening and control assessment without mixing populations."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.geochemistry import geochem, qc_controls
+from mining_pipeline.core.geochemistry import geochem, pxrf_accuracy, qc_controls
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import CampaignSpec
 from mining_pipeline.core.geochemistry.pxrf_campaign.ingest import (
     PopulationReadings,
@@ -30,6 +31,12 @@ class CampaignData:
     blanks: pd.DataFrame
     duplicates: pd.DataFrame
     insertion: pd.DataFrame
+    #: Each population's elements against the laboratory results of the same samples, one row
+    #: per laboratory population, element and method (``pxrf_accuracy.judge_population``).
+    laboratory_accuracy: pd.DataFrame
+    #: Per population and element, whether those results support it (``passes``) and why; an
+    #: element that does not pass is kept in every table but has no fence.
+    element_gate: pd.DataFrame
     provenance: dict
 
 
@@ -135,14 +142,22 @@ def sample_values(samples: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=columns)
 
 
-def screen_samples(samples, elements, population):
+def screen_samples(samples, elements, population, held_out: Mapping[str, str] | None = None):
+    """Each element's fence over the population's detected sample values, and each sample's
+    flag against it. An element in ``held_out`` (element: why) gets no fence and that reason, so
+    no sample is anomalous in it."""
+
+    held_out = held_out or {}
     rows = []
     for element in elements:
         values = pd.to_numeric(
             samples.get(f"{element}_ppm", pd.Series(dtype=float)), errors="coerce"
         )
         detected = values.dropna()
-        fence, reason = geochem.background_fence(detected)
+        if element in held_out:
+            fence, reason = None, f"held out by the laboratory gate: {held_out[element]}"
+        else:
+            fence, reason = geochem.background_fence(detected)
         samples[f"{element}_anomalous"] = pd.array(
             (values > fence).where(values.notna()) if fence is not None else [pd.NA] * len(samples),
             dtype="boolean",
@@ -285,7 +300,22 @@ def quality_tables(pop: PopulationReadings, spec: CampaignSpec, certified):
     )
 
 
-def process_campaign(spec: CampaignSpec) -> CampaignData:
+def process_campaign(
+    spec: CampaignSpec,
+    laboratory: pxrf_accuracy.Laboratory | None = None,
+    *,
+    rule: pxrf_accuracy.GateRule | None = None,
+) -> CampaignData:
+    """Every population read, averaged per sample, judged against the laboratory results of the
+    same samples and fenced in the elements those results support.
+
+    ``laboratory`` holds the results of the ``assays.process`` run that each population's
+    ``laboratory_populations`` name; ``rule`` defaults to the processing standard's
+    (``pxrf_accuracy.standard_rule``). A population naming laboratory populations is refused
+    without them; one naming none has no element that passes, so none is fenced.
+    """
+
+    rule = rule or pxrf_accuracy.standard_rule()
     populations = [read_population(spec, pop) for pop in spec.populations]
     certified = certificates(spec)
     tables = {
@@ -300,6 +330,8 @@ def process_campaign(spec: CampaignSpec) -> CampaignData:
             "blanks",
             "duplicates",
             "insertion",
+            "laboratory_accuracy",
+            "element_gate",
         ]
     }
     provenance = {
@@ -307,12 +339,28 @@ def process_campaign(spec: CampaignSpec) -> CampaignData:
         "epsg": spec.epsg,
         "sources": [],
         "populations": {},
-        "screening_basis": "one sample mean per population; detected repeat values only",
+        "screening_basis": "one sample mean per population; detected repeat values only; "
+        "an element is fenced only where the laboratory results of the same samples support it",
+        "laboratory_gate": {
+            "assay_run": laboratory.run_id if laboratory is not None else None,
+            "rule": rule.model_dump(mode="json"),
+        },
         "live_ai_provider_used": False,
     }
     for pop in populations:
         samples = aggregate_samples(pop, spec.elements)
-        thresholds = screen_samples(samples, spec.elements, pop.spec.id)
+        compared, gate = pxrf_accuracy.judge_population(
+            sample_values(samples),
+            laboratory,
+            pop.spec.laboratory_populations,
+            spec.elements,
+            rule=rule,
+            pxrf_population=pop.spec.id,
+        )
+        held_out = {str(row.element): str(row.reason) for row in gate[~gate.passes].itertuples()}
+        thresholds = screen_samples(samples, spec.elements, pop.spec.id, held_out)
+        tables["laboratory_accuracy"].append(compared)
+        tables["element_gate"].append(gate)
         tables["samples"].append(samples)
         tables["thresholds"].append(thresholds)
         tables["readings"].append(pop.primary.readings)
@@ -372,6 +420,8 @@ def process_campaign(spec: CampaignSpec) -> CampaignData:
                 - {r.code for r in certified}
             ),
             "anomalous_samples": int(samples.anomalous_elements.ne("").sum()),
+            "laboratory_populations": list(pop.spec.laboratory_populations),
+            "elements_held_out": held_out,
             "unknown_scale_results": int(
                 pop.primary.results.get("reported_unit", pd.Series(dtype=str))
                 .astype(str)

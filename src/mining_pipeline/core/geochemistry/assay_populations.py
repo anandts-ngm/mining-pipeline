@@ -161,20 +161,10 @@ class Register(TableSource):
 class AssayPopulation(NamedPopulation):
     certificates: tuple[Path, ...] = Field(min_length=1)
     sample_register: Register
-    #: The pXRF campaign populations that read the same samples in the field, each compared with
-    #: this population's results where both are given (``core.geochemistry.pxrf_accuracy``).
-    pxrf_populations: tuple[str, ...] = ()
     #: Element -> material -> why that material's failure on that element does not set its
     #: batches aside. A failure of any other material still does. Elements are read as element
     #: symbols and materials as the register's codes, whatever their case and spacing.
     accepted_failures: dict[str, dict[str, str]] = Field(default_factory=dict)
-
-    @field_validator("pxrf_populations")
-    @classmethod
-    def named_once(cls, declared: tuple[str, ...]) -> tuple[str, ...]:
-        if len(set(declared)) != len(declared):
-            raise ValueError(f"a pXRF population is named more than once: {list(declared)}")
-        return declared
 
     @field_validator("accepted_failures")
     @classmethod

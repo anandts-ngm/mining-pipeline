@@ -264,7 +264,15 @@ def _samples(assay_runs, pxrf_runs, choice: PopulationChoice | None, cuts, notes
     left = sorted(p.key for p in populations if p.key not in soil_keys | rock_keys)
     if left:
         notes.append(f"populations not read, neither soil nor rock chip: {', '.join(left)}")
-    samples = judged_samples([(p.key, p.values, p.fences) for p in soils], cuts) if soils else None
+    for p in (*soils, *rocks):
+        if p.excluded:
+            notes.append(
+                f"{p.key}: {', '.join(sorted(p.excluded))} held out by the pXRF laboratory gate "
+                f"({'; '.join(f'{e}: {r}' for e, r in sorted(p.excluded.items()))})"
+            )
+    samples = (
+        judged_samples([(p.key, p.evidence, p.fences) for p in soils], cuts) if soils else None
+    )
     if samples is not None:
         rules = (
             samples.groupby(["population", "element"])[["fence_ppm", "fence_rule"]]
@@ -277,7 +285,7 @@ def _samples(assay_runs, pxrf_runs, choice: PopulationChoice | None, cuts, notes
                 "soil results not judged, no fence and no usable percentile: "
                 + ", ".join(f"{row.population} {row.element}" for row in unjudged.itertuples())
             )
-    judged = judged_rocks([(p.key, p.values, p.fences) for p in rocks], cuts) if rocks else None
+    judged = judged_rocks([(p.key, p.evidence, p.fences) for p in rocks], cuts) if rocks else None
     if judged is not None:
         levels = judged.groupby(["population", "element"])["strong_ppm"].first().reset_index()
         unjudged = levels[levels["strong_ppm"].isna()]

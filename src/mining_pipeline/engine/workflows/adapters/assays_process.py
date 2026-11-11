@@ -22,10 +22,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
 
     refuse_parameters(operation, "assay settings belong in the typed native source_spec")
     return assay_process.execute(
-        native_path(operation),
-        output,
-        input_root=operation.path("input_root", optional=True),
-        pxrf_run=operation.path("pxrf_run", optional=True),
+        native_path(operation), output, input_root=operation.path("input_root", optional=True)
     )
 
 
@@ -45,8 +42,7 @@ OPERATION = ScientificOperation(
     id="assays.process",
     phase_id="09",
     run=_run,
-    input_keys=("input_root", "pxrf_run"),
-    run_folder_inputs=("pxrf_run",),
+    input_keys=("input_root",),
     native_spec=True,
     native_sources=_sources,
     required_outputs=("Assay_Observations.csv", "Assay_Fences.csv", "Assay_Summary.json"),

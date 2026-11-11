@@ -414,7 +414,7 @@ def geochemistry(
     ``elements`` the elements mapped and ``stem`` the package's file stem."""
 
     rows = common(epsg, files=files, sources_name=f"{stem}_Sources.csv", geology=geology)
-    names = {p.key.split("/", 1)[1]: p.name for p in populations if p.key.startswith("pxrf/")}
+    names = {p.key.split("/", 1)[1]: p.name for p in populations if p.key.startswith("assay/")}
     for population in populations:
         rows += _population(population, elements, names)
     gpkg = f"{stem}.gpkg"
@@ -450,6 +450,7 @@ def _population(p: Any, elements: Sequence[str], names: Mapping[str, str]) -> li
     rows += _controls(p, run, laboratory)
     if len(p.accuracy):
         rows += _accuracy(p, run, elements, names)
+    rows += _held_out(p, run, elements)
     count, spacing = _nearest_spacing(p.samples.easting, p.samples.northing)
     if spacing is not None:
         rows.append(
@@ -709,7 +710,7 @@ def _accuracy(p: Any, run: str, elements: Sequence[str], names: Mapping[str, str
 
     order = {element: index for index, element in enumerate(elements)}
     rows = []
-    for pxrf_population, block in p.accuracy.groupby("pxrf_population", sort=False):
+    for laboratory, block in p.accuracy.groupby("laboratory_population", sort=False):
         block = block[block.element.isin(order)].sort_values(
             "element", key=lambda column: column.map(order), kind="stable"
         )
@@ -726,18 +727,40 @@ def _accuracy(p: Any, run: str, elements: Sequence[str], names: Mapping[str, str
                     f"{WINDOW:.0%} as read and {row['within_window_after_factor']:.0%} after one "
                     f"factor, rank correlation {row['rank_correlation']:.2f}"
                 )
+            r2 = pd.to_numeric(row.get("r2"), errors="coerce")
+            if pd.notna(r2):
+                scale = " on logarithms" if row.get("regression_scale") == "log10" else ""
+                text += f", r2 {r2:.2f}{scale}"
             parts.append(text)
         if parts:
-            name = names.get(str(pxrf_population), str(pxrf_population))
+            name = names.get(str(laboratory), str(laboratory))
             rows.append(
                 fact(
                     VERIFICATION,
-                    f"{p.name} against the pXRF population {name}, the same samples, mapped "
-                    f"elements: {'; '.join(parts)}.",
-                    f"{run}, Assay_pXRF_Accuracy.csv (pxrf.process run {p.compared_with})",
+                    f"{p.name} against the laboratory population {name}, the same samples: "
+                    f"{'; '.join(parts)}.",
+                    f"{run}, pXRF_laboratory_accuracy.csv (assays.process run {p.compared_with})",
                 )
             )
     return rows
+
+
+def _held_out(p: Any, run: str, elements: Sequence[str]) -> list[Row]:
+    """The elements of a pXRF population its run's laboratory gate holds out, with why."""
+
+    held = {element: reason for element, reason in p.excluded.items() if element in elements}
+    if not held:
+        return []
+    return [
+        fact(
+            VERIFICATION,
+            f"{p.name}: held out of the fences and maps by the laboratory gate, kept in the "
+            "tables: "
+            + "; ".join(f"{element}: {reason}" for element, reason in held.items())
+            + ".",
+            f"{run}, pXRF_element_gate.csv",
+        )
+    ]
 
 
 def _zonation(run: Any) -> list[Row]:

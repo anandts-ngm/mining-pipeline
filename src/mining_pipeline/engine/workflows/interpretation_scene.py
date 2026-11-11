@@ -217,7 +217,8 @@ def execute(
     if pxrf_run is not None:
         populations += read_pxrf_run(Path(pxrf_run))
     for population in populations:
-        held = set(population.values.element)
+        # An element the pXRF run's laboratory gate holds out is drawn nowhere.
+        held = set(population.evidence.element)
         elements = [element for element in spec.elements if element in held]
         textured += _tagged(
             licence_scene.geochemistry_layers(population, elements, terrain, visible=True),

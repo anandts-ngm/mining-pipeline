@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from tests.helpers.laboratory import passing_gate
 from tests.test_ip_package import E0, EPSG, N0, _ip_run, _polygon, _terrain
 
 
@@ -54,6 +55,7 @@ def _pxrf_run(folder: Path) -> Path:
             "Cu_raw": ["5", "50", "500", "<LOD"],
         }
     ).to_csv(folder / "pXRF_samples.csv", index=False)  # fmt: skip
+    passing_gate(folder, "field", ["Cu"])
     return folder
 
 

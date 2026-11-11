@@ -332,11 +332,20 @@ def source_paths(document: dict[str, Any], base: Path) -> list[Path]:
     return unique
 
 
-def _gate(wide: pd.DataFrame, calibration: pd.DataFrame, population: str):
-    """``wide`` with the elements not quantitative on ``population``'s instrument set absent."""
+def _gate(
+    wide: pd.DataFrame,
+    calibration: pd.DataFrame,
+    population: str,
+    held_out: dict[str, str] | None = None,
+):
+    """``wide`` with the elements not quantitative on ``population``'s instrument set absent,
+    and those the laboratory gate holds out (``held_out``: element, why) too."""
 
     rows = calibration[(calibration.population == population) & calibration.quantitative.eq(False)]
     excluded = {str(e): str(b) for e, b in zip(rows.element, rows.basis, strict=True)}
+    for element, reason in (held_out or {}).items():
+        gate = f"held out by the laboratory gate: {reason}"
+        excluded[element] = f"{excluded[element]}; {gate}" if element in excluded else gate
     gated = wide.copy()
     for element in excluded:
         if element in gated["missing"].columns:
@@ -371,12 +380,14 @@ def _point_table(frame: pd.DataFrame, wide: pd.DataFrame, bounds: dict[str, pd.D
     return table
 
 
-def _surface_population(item: SurfaceSpec, source, spec: ZonationSpec, calibration):
+def _surface_population(
+    item: SurfaceSpec, source, spec: ZonationSpec, calibration, held_out: dict[str, str]
+):
     from mining_pipeline.core.geochemistry.zonation import Surface
 
     quantities = [q.quantity() for q in spec.quantities]
     population_of = spec.calibration.instruments[item.instrument]
-    gated, excluded = _gate(source.wide, calibration, population_of)
+    gated, excluded = _gate(source.wide, calibration, population_of, held_out)
     bounds = _quantity_bounds(gated, quantities)
     samples = source.samples
     xy = samples[["easting", "northing"]].to_numpy(float)
@@ -690,9 +701,63 @@ def _affinity_by_hole(table: pd.DataFrame, ratios) -> dict[str, dict[str, Any]]:
     return holes
 
 
+def _laboratory_gate(spec: ZonationSpec, campaign, populations, elements, assay_run):
+    """Each surface population's elements judged against the laboratory results of the same
+    samples (``pxrf_accuracy.judge_population``, the rule ``pxrf.process`` applies), with the
+    record the summary keeps. Only the surface populations are judged: a laboratory result of
+    soil says nothing of how the instrument reads core or a trench wall, so drilled and trench
+    readings keep their reference-material check alone."""
+
+    from mining_pipeline.core.geochemistry.pxrf_accuracy import judge_population, standard_rule
+    from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import sample_values
+    from mining_pipeline.engine.workflows.assay_process import laboratory_results
+
+    laboratory = laboratory_results(assay_run) if assay_run is not None else None
+    rule = standard_rule()
+    held: dict[str, dict[str, str]] = {}
+    record: dict[str, Any] = {}
+    for population in dict.fromkeys(item.population for item in spec.surface):
+        _, gate = judge_population(
+            sample_values(populations[population].samples),
+            laboratory,
+            campaign.population(population).laboratory_populations,
+            elements,
+            rule=rule,
+            pxrf_population=population,
+        )
+        held[population] = {
+            str(row.element): str(row.reason) for row in gate[~gate.passes].itertuples()
+        }
+        record[population] = {
+            str(row.element): {"passes": bool(row.passes), "reason": str(row.reason)}
+            for row in gate.itertuples()
+        }
+    return held, {
+        "assay_run": laboratory.run_id if laboratory is not None else None,
+        "rule": rule.model_dump(mode="json"),
+        "populations": record,
+        "basis": "Surface pXRF elements are mapped only where the laboratory results of the same "
+        "samples support them; drilled and trench pXRF keep the reference-material check alone.",
+    }
+
+
 def execute(
-    spec_path: Path, output: Path, *, data_prefix: str, project_name: str, run_id: str
+    spec_path: Path,
+    output: Path,
+    *,
+    data_prefix: str,
+    project_name: str,
+    run_id: str,
+    assay_run: Path | None = None,
 ) -> dict[str, Any]:
+    """Map, vector and screen the zonation specification at ``spec_path`` into ``output``.
+
+    ``assay_run`` is the finished ``assays.process`` run whose results the surface pXRF
+    populations' declared ``laboratory_populations`` name. A population naming some is refused
+    without it; one naming none has no element that passes the laboratory gate, so none of its
+    quantities is mapped.
+    """
+
     import geopandas as gpd
 
     from mining_pipeline.core.geochemistry.zonation_sources import (
@@ -733,11 +798,14 @@ def execute(
         pd.concat([p.crm for p in populations.values()], ignore_index=True),
         maximum_bias_pct=spec.calibration.maximum_crm_bias_pct,
     )
+    held_out, laboratory_gate = _laboratory_gate(spec, campaign, populations, elements, assay_run)
     counts: list[dict[str, Any]] = []
     surfaces = []
     for item in spec.surface:
         source = populations[item.population]
-        surfaces.append(_surface_population(item, source, spec, calibration))
+        surfaces.append(
+            _surface_population(item, source, spec, calibration, held_out[item.population])
+        )
         counts += data_counts(
             source.wide, source=item.label, kind="surface pXRF", elements=elements
         )
@@ -787,6 +855,7 @@ def execute(
             "instruments": spec.calibration.instruments,
             "basis": spec.calibration.basis,
         },
+        "laboratory_gate": laboratory_gate,
         "surface": [p.summary for p in surfaces],
         "drill": {
             "holes_from": None

@@ -48,7 +48,7 @@ def test_public_commands_and_registered_scientific_capabilities():
     assert [row["id"] for row in metadata["phases"]] == ["02", "06", "07", "09", "11"]
     operations = {row["id"] for row in metadata["workflows"]}
     pxrf = next(row for row in metadata["workflows"] if row["id"] == "pxrf.process")
-    assert pxrf["input_keys"] == ["input_root"]
+    assert pxrf["input_keys"] == ["input_root", "assay_run"]
     assert pxrf["native_spec_required"] is True
     assert {
         "magnetics.process",

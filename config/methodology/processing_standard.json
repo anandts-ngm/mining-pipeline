@@ -77,5 +77,14 @@
         "inversion_position_error_m": 2.0
       }
     }
+  },
+  "pxrf_laboratory_gate": {
+    "minimum_pairs": 10,
+    "minimum_r2": 0.7,
+    "log_transform_span": 10.0,
+    "basis": "A pXRF element enters fences, maps, indices, zonation surfaces and deposit evidence only where the laboratory results of the same samples support it, as US EPA Method 6200 judges field-portable XRF data (section 9.7): the pXRF readings and the confirmatory laboratory results are compared by least-squares linear regression, on their logarithms where the laboratory results span more than one order of magnitude (log_transform_span, the ratio of the highest to the lowest), and the fit decides whether the readings are screening-level data. Method 6200 (Revision 0, 2007) writes that threshold as a correlation coefficient of 0.7; this standard requires the coefficient of determination r2 to reach 0.7 (r of 0.84 or more), the stricter reading. Each laboratory population and method reporting the element with at least minimum_pairs samples measured by both judges it; the element passes only where at least one judges it and every one that judges it reaches minimum_r2. Ten pairs is the fewest from which the accuracy comparison describes a relation. A failing element stays in the run's tables with its reason.",
+    "references": [
+      "US EPA (2007) Method 6200: Field portable X-ray fluorescence spectrometry for the determination of elemental concentrations in soil and sediment. SW-846 Test Methods for Evaluating Solid Waste, Revision 0, February 2007, section 9.7."
+    ]
   }
 }

@@ -55,6 +55,8 @@ def write_delivery(data: CampaignData, output: Path) -> dict:
             "blanks",
             "duplicates",
             "insertion",
+            "laboratory_accuracy",
+            "element_gate",
         )
     }
     tables["qa_readings"] = pd.concat([p.qa.readings for p in data.populations], ignore_index=True)
@@ -114,8 +116,16 @@ def write_delivery(data: CampaignData, output: Path) -> dict:
             symbol = qgis_project.point_symbol(colour, 2.4 if kind == "sample" else 3.2)
             qml = qgis_project.single_symbol_qml(symbol, geometry_type=0)
             if kind == "sample":
+                # Only an element the laboratory gate passes colours the samples; with none the
+                # layer keeps one symbol.
+                gate = data.element_gate[data.element_gate.pxrf_population == pop.id]
+                passing = set(gate.element[gate.passes.astype(bool)])
                 value_column = next(
-                    (f"{e}_ppm" for e in data.spec.elements if subset[f"{e}_ppm"].notna().any()),
+                    (
+                        f"{e}_ppm"
+                        for e in data.spec.elements
+                        if e in passing and subset[f"{e}_ppm"].notna().any()
+                    ),
                     None,
                 )
                 if value_column:
