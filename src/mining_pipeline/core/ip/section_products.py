@@ -93,13 +93,17 @@ def chargeable_threshold(cells, settings) -> float:
     """The chargeable-zone rule: ``chargeable_min_mv_v`` or the line's P90 if that is higher.
 
     The P90 is taken over cells within the IP depth of investigation when it was assessed, and
-    over every cell otherwise.
+    over every cell otherwise, leaving out the cells the fit held at its chargeability ceiling
+    (``eta_upper``): their value is the limit's, and a line with many of them would otherwise
+    take the ceiling itself as its threshold, as the 3-D models already leave them out.
     """
+
+    from .model_support import at_bound
 
     assessed = "doi_index" in cells and np.isfinite(cells["doi_index"]).any()
     good = cells[cells["doi_index"] <= settings.doi_threshold] if assessed else cells
     values = good["chargeability_mv_v"].to_numpy(float) if len(good) else np.array([])
-    values = values[np.isfinite(values)]
+    values = values[np.isfinite(values) & ~at_bound(values, (settings.eta_upper * 1000.0,))]
     return (
         float(max(settings.chargeable_min_mv_v, np.percentile(values, 90)))
         if values.size
