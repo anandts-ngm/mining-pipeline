@@ -138,9 +138,18 @@ def test_nudengiin_khar_areas_share_the_licence_frame_boundary_and_terrain(area)
     assert acceptance is not None and acceptance.accepted_on == "2026-11-05"
 
 
-def test_nergui_undur_accepts_no_provisional_magnetic_campaign():
-    for path in sorted(Path("config/areas").glob("nergui_undur*.json")):
-        assert load_config(path).magnetic_survey.provisional_decision_use is None, path.name
+@pytest.mark.licence_config
+def test_nergui_undur_accepts_its_walking_magnetic_surveys_as_nudengiin_khar_does():
+    # The owner's decision of 11 November 2026, that every licence is processed and used under
+    # one standard, applies to Nergui Undur's walking surveys the acceptance Nudengiin Khar's
+    # were given on 5 November; each area inherits it with the rest of the licence's survey.
+    licence = load_config(Path("config/areas/nergui_undur.json"))
+    acceptance = licence.magnetic_survey.provisional_decision_use
+    assert acceptance is not None and acceptance.accepted_on == "2026-11-11"
+    areas = sorted(Path("config/areas").glob("nergui_undur-*.json"))
+    assert areas
+    for path in areas:
+        assert load_config(path).magnetic_survey == licence.magnetic_survey, path.name
 
 
 @pytest.mark.parametrize(
