@@ -420,7 +420,7 @@ def test_the_view_draws_each_element_beside_the_trace_on_its_fixed_classes(tmp_p
         _element_track("Fe", [_interval(0, "value", 50_000.0, 0)]),
         _element_track("As", [_interval(0, "value", 12.0, 1)]),
     ]
-    second = dict(actual, id="SECOND", e=-24, e1=-24, kind="current")
+    second: dict = dict(actual, id="SECOND", e=-24, e1=-24, kind="current")
     second["element_tracks"] = [_element_track("Cu", [_interval(0, "value", 400.0, 3)])]
     scene["drillholes"].append(second)
     scene["element_scales"] = drill_pxrf_tracks.scale_record(
