@@ -168,10 +168,12 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
     function trackDetails(hole: SceneDrillhole, track: ElementTrackData, span: TrackSpan, scales: ElementScales) {
         const element=scales.elements.find(item=>item.element===track.element),unit=track.unit;
         const className=(index: number)=>`${say(scales.classes[index].label)} (${element?classRange(element.breaks,index):'?'} ${unit})`;
-        const bound=span.censored_bound_ppm;
-        const value=span.status==='not_converted'?say('Not on the reference scale')
-            :span.censored_share>0?format('{0} to {1} {2} ({3}% below detection)',number(span.value_ppm),bound==null?say('open'):number(span.value_ppm!+bound),unit,Math.round(100*span.censored_share))
-            :`${number(span.value_ppm)} ${unit}`;
+        // A composite's value counts its readings below detection as nothing, so where it has
+        // any its truth lies between that value and the value plus their limits.
+        const ranged=(value: number,censored: number,bound: number | null)=>censored>0
+            ?format('{0} to {1} {2} ({3}% below detection)',number(value),bound==null?say('open'):number(value+bound),unit,Math.round(100*censored))
+            :`${number(value)} ${unit}`;
+        const value=span.status==='not_converted'?say('Not on the reference scale'):ranged(span.value_ppm!,span.censored_share,span.censored_bound_ppm);
         const converted=span.status==='not_converted'?say('No: the database did not convert this instrument for this element and hole')
             :span.converted_share>0?format('Yes: {0}% of it converted from {1}',Math.round(100*span.converted_share),span.converted_from.join(', ')||say('another instrument'))
             :say('No: read by the reference instrument');
@@ -183,7 +185,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         const sections: DetailSection[]=[];
         if(span.readings.length)sections.push({title:'Readings not on the reference scale',open:true,table:{
             columns:[['instrument','Instrument'],['value','Value as read'],['below','Below detection'],['reason','Why not converted']],
-            records:span.readings.map(r=>({instrument:r.instrument,value:`${number(r.value_ppm)} ${unit}`,below:`${Math.round(100*r.censored_share)}%`,reason:r.reason}))}});
+            records:span.readings.map(r=>({instrument:r.instrument,value:ranged(r.value_ppm,r.censored_share,r.censored_bound_ppm),below:`${Math.round(100*r.censored_share)}%`,reason:r.reason}))}});
         if(element)sections.push({title:'Fixed scale',table:{columns:[['label','Class'],['range','Range']],
             records:scales.classes.map((c,i)=>({label:say(c.label),range:`${classRange(element.breaks,i)} ${unit}`}))},rows:[['Basis',element.basis]]});
         return {title:hole.id,subtitle:format('{0}, core pXRF',track.element),rows,sections} satisfies Details;

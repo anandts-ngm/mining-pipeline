@@ -152,7 +152,7 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #legend summary{cursor:pointer;font-weight:600;font-size:12px}
 #legend .entry{margin:6px 0 0}
 #legend .sw{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:5px;vertical-align:middle}
-#legend table.classes{border-collapse:collapse;margin:3px 0}#legend table.classes th,#legend table.classes td{padding:1px 4px 1px 0;text-align:left;font-weight:400;white-space:nowrap}#legend table.classes th{opacity:.8}
+#legend:has(table.classes){max-width:min(480px,46vw)}#legend table.classes{border-collapse:collapse;margin:3px 0}#legend table.classes th,#legend table.classes td{padding:1px 4px 1px 0;text-align:left;font-weight:400;white-space:nowrap}#legend table.classes th{opacity:.8}
 #compass{position:fixed;right:14px;bottom:40px;display:flex;flex-direction:column;align-items:flex-end;gap:4px;pointer-events:none;z-index:2;font:11px Consolas,monospace;color:#e6e6e6;text-shadow:0 0 3px #000}
 #compass svg{width:44px;height:44px}
 #scale-bar{height:6px;border:1px solid #e6e6e6;border-top:0;background:linear-gradient(to right,#e6e6e6 50%,transparent 50%)}
