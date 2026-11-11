@@ -126,6 +126,8 @@ class _Drawing:
     profile_scale: color_ramps.ColorScale | None
     magnetic_used: list[str]
     bodies: list[dict[str, Any]]
+    #: The sheet's true scale, one to this, set when the sheet is laid out.
+    scale_denominator: float = math.nan
 
 
 @dataclass
@@ -299,10 +301,7 @@ def _window(s: Section, depth_m: float | None) -> tuple[float, float, str]:
     else:
         reach = min(float(np.nanmin(s.doi[name])) for name in ("chargeability", "resistivity"))
         low = reach - DEPTH_MARGIN * (top - reach)
-        basis = (
-            f"{DEPTH_MARGIN:.0%} of the window below the deepest depth of investigation of the "
-            "line's 2.5-D sections"
-        )
+        basis = f"{DEPTH_MARGIN:.0%} of the window below the 2.5-D sections' deepest DOI"
     low = max(low, float(s.z[0]) - DISPLAY_STEP_M / 2)
     return low, top + max(10.0, 0.03 * (top - low)), basis
 
@@ -431,6 +430,7 @@ def _line_sheet(c: _Context, d: _Drawing):
             holes=sheet.holes, bodies=[b for b in d.bodies if b["panel"] == panel.key],
             label_holes=index == 0,
         )  # fmt: skip
+    d.scale_denominator = place.scale_denominator
     scale = f"true scale 1:{place.scale_denominator:,.0f}, no vertical exaggeration"
     panels.chainage_axis(last, line.line_id, scale)
     stations = line.stations
@@ -498,12 +498,12 @@ def _notes(c: _Context, d: _Drawing) -> list[str]:
     meta = line.metadata
     panels = {panel.key: panel for panel in d.panels}
     notes = [
-        f"Sections {d.window[0]:,.0f}-{d.window[1]:,.0f} m elevation, reaching {d.depth_basis}; "
-        "faded below each black line, beyond that model's depth of investigation by its run's "
-        "rule.",
+        f"Sections {d.window[0]:,.0f}-{d.window[1]:,.0f} m elevation, to {d.depth_basis}; faded "
+        "below each black line, its model's depth of investigation by its run's rule.",
         f"2.5-D model, run {line.run_id}: DC {fit_words(meta.get('dc', {}))}, IP "
-        f"{fit_words(meta.get('ip', {}))}; interpolated between cell centres; dashed contour at "
-        f"its chargeable threshold, {line.chargeable_mv_v:.1f} mV/V. Chargeability "
+        f"{fit_words(meta.get('ip', {}))}; decision use "
+        f"{_use((meta.get('model_support') or {}).get('decision_use'))}; dashed contour at its "
+        f"chargeable threshold, {line.chargeable_mv_v:.1f} mV/V. Chargeability "
         f"{_scale_words(s.scales['chargeability'])}, resistivity "
         f"{_scale_words(s.scales['resistivity'])}: the line's stretch inside its DOI, shared by "
         "the 3-D panels.",
@@ -514,7 +514,7 @@ def _notes(c: _Context, d: _Drawing) -> list[str]:
         notes.append(
             f"Joint 3-D model, run {volume.key} of {', '.join(volume.lines)}: DC "
             f"{fit_words(volume.metadata.get('dc', {}))}, IP "
-            f"{fit_words(volume.metadata.get('ip', {}))}; the cell under each point as inverted"
+            f"{fit_words(volume.metadata.get('ip', {}))}"
             + (
                 f"; it fitted {line.line_id}'s readings for resistivity only."
                 if alone
@@ -522,16 +522,20 @@ def _notes(c: _Context, d: _Drawing) -> list[str]:
             )
         )
     if "magnetic" in panels:
+        support = {model.label: model.support for model in sheet.magnetic_models}
+        used = ", ".join(
+            f"{label} (decision use {_use(getattr(support.get(label), 'decision_use', None))})"
+            for label in d.magnetic_used
+        )
         notes.append(
-            f"Magnetic model, {', '.join(d.magnetic_used)}: the cell under each point as "
-            f"inverted, the finest where models overlap; {_scale_words(panels['magnetic'].scale)}"
-            " over its resolved cells; DOI by each model's judged index at its run's level."
+            f"Magnetic model, {used}: {_scale_words(panels['magnetic'].scale)} over its "
+            "resolved cells."
         )
     if d.profile:
         centre = d.profile_scale.center if d.profile_scale is not None else None
         notes.append(
-            f"Magnetic field, {sheet.magnetic_grid_label}: the grid cell under each point, filled "
-            f"from {map_sheets.format_value(centre)} nT in its maps' colours "
+            f"Magnetic field, {sheet.magnetic_grid_label}: filled from "
+            f"{map_sheets.format_value(centre)} nT in its maps' colours "
             f"({color_ramps.PALETTE_NAMES[color_ramps.palette_of('residual_tmi')]})."
         )
     notes.append(_soil_note(c, sheet))
@@ -549,10 +553,10 @@ def _soil_note(c: _Context, sheet: LineSheet) -> str:
             f"{key} {count}" for key, count in samples.population.value_counts(sort=False).items()
         )
     return (
-        f"Soil samples within {half:g} m of the line: {counts}. Elements "
-        f"{', '.join(sheet.elements) or 'none'}: {sheet.element_basis}. Each result over its "
-        "population's fence, as the deposit hypotheses judge it; ringed above the fence, hollow "
-        f"below detection, grey unjudged; {_scale_words(c.ratio)}."
+        f"Soil samples within {half:g} m: {counts}. Elements "
+        f"{', '.join(sheet.elements) or 'none'}: {sheet.element_basis}. Each over its "
+        "population's fence: ringed above it, hollow below detection, grey unjudged; "
+        f"{_scale_words(c.ratio)}."
     )
 
 
@@ -589,10 +593,8 @@ def _context_notes(c: _Context, d: _Drawing) -> list[str]:
                 f"({body['depth_from_m']:.0f}-{body['depth_to_m']:.0f} m): {models}"
             )
         notes.append(
-            f"Bodies of {', '.join(runs)} the line crosses, as run {hypotheses} ranks them, each "
-            "drawn by its plan footprint between its top and base below ground: "
-            + "; ".join(keyed)
-            + "."
+            f"Bodies of {', '.join(runs)} crossed (m below ground; leading models in run "
+            f"{hypotheses}): " + "; ".join(keyed) + "."
         )
     elif hypotheses:
         notes.append(f"The line crosses no body of run {hypotheses}.")
@@ -618,42 +620,31 @@ def methods(c: _Context) -> list[str]:
     """What the package does, for its Methods sheet."""
 
     half, basis = c.corridor
+    window = (
+        f"{c.depth_m:g} m below the line's lowest ground, as declared"
+        if c.depth_m is not None
+        else f"to {DEPTH_MARGIN:.0%} of it below the deepest DOI of the line's 2.5-D sections"
+    )
     statements = [
-        "Each sheet stacks, on its DC/IP line's chainage at one horizontal scale, the geological "
-        "maps under the line with the mapped structures that cross it, the soil results of a "
-        "corridor either side, the magnetic field along the line, the 3-D magnetic model, the "
-        "line's 2.5-D chargeability and resistivity sections and the joint 3-D model's, the "
-        "drill traces in the corridor and the deposit-hypothesis bodies the line crosses. Every "
-        "section is at one true scale, the same along the line and in elevation, over one "
-        "elevation window, "
-        + (
-            f"{c.depth_m:g} m below the line's lowest ground, as declared."
-            if c.depth_m is not None
-            else f"ending {DEPTH_MARGIN:.0%} of it below the deepest depth of investigation of "
-            "the line's 2.5-D sections."
-        ),
-        "Sections: the 2.5-D model interpolated between cell centres on a 2.5 m display grid "
-        "(products.ip_section_display), the joint 3-D and magnetic models' cells under each "
-        "point of the vertical plane through the stations as inverted (the finest cell where "
-        "magnetic models overlap); each is faded below its depth of investigation, drawn as a "
-        "black line by the run's own rule. The 3-D chargeability and resistivity take the "
-        "line's own 2.5-D colour stretch.",
-        f"Soils: the declared populations' results within {half:g} m either side of the line "
-        f"({basis}), each judged against its population's fence as the deposit hypotheses "
-        "judge it (deposit_sources.judged_samples) and drawn as its value over that fence on "
-        "one logarithmic stretch from a tenth to ten times the fence.",
-        "Magnetic field: the grid cell under each point of the line, of the scope whose grid "
-        "covers most of it; filled from the grid's colour centre in its maps' colours.",
-        "Bodies: the deposit-hypothesis bodies whose plan footprint the line crosses, drawn "
-        "between their top and base below the ground over the crossing, numbered along the "
-        "line and keyed with the leading and second deposit models of their ranking. A "
-        "magnetic body is drawn on the magnetic model, any other on the chargeability.",
-        "Drill traces: each hole's straight trace from its collar, azimuth, dip and length, "
-        "sampled every 2 m (model_check.hole_samples), kept where it enters the corridor and "
-        "placed at the chainage of the nearest point of the line.",
-        "GeoPackage: the lines as drawn, their corridors, the soil samples drawn, the bodies' "
-        "crossings and the geological units under each line. Tables: the lines, the panels' "
-        "colour scales, the soil results, the units, the structures, the bodies and the holes.",
+        "Each sheet stacks, on its DC/IP line's chainage, the maps under the line with the mapped "
+        "structures crossing it, the soils of a corridor either side, the magnetic field, the "
+        "3-D magnetic model, the 2.5-D and joint 3-D chargeability and resistivity, the drill "
+        "traces in the corridor and the deposit-hypothesis bodies the line crosses. Every "
+        f"section is at one true scale, the same along the line and in elevation, over one "
+        f"elevation window, {window}.",
+        "Sections: the 2.5-D model interpolated between cell centres on a 2.5 m grid, the joint "
+        "3-D and magnetic models' cells on the vertical plane through the stations as inverted "
+        "(the finest where magnetic models overlap), each faded below its DOI line by its run's "
+        "rule; the 3-D panels take the line's own 2.5-D colour stretch.",
+        f"Soils: the declared populations' results within {half:g} m either side, each over its "
+        "population's fence as the deposit hypotheses judge it (deposit_sources.judged_samples), "
+        f"a tenth to ten times the fence on one logarithmic stretch. The corridor: {basis}",
+        "Magnetic field: the grid cell under each point, of the scope covering most of the line, "
+        "filled from the grid's colour centre in its maps' colours. Drill traces: each hole's "
+        "straight trace every 2 m (model_check.hole_samples), kept where it enters the corridor.",
+        "Bodies: those whose plan footprint the line crosses, between their top and base below "
+        "ground, numbered along the line with their leading two models; a magnetic body on the "
+        "magnetic model, any other on the chargeability.",
     ]
     return [*statements, *geology_map.statement(c.geology, drawn=geology_map.FILLED)]
 
@@ -683,10 +674,12 @@ def _facts(c, sheets, pdf: Path, area_pdfs, pages, files) -> dict[str, Any]:
                 "line_id": line.line_id,
                 "run_id": line.run_id,
                 "area": sheet.area,
+                "decision_use": (line.metadata.get("model_support") or {}).get("decision_use"),
                 "sheet": pages[line.line_id],
                 "chainage_m": [float(d.section.x[0]), float(d.section.x[-1])],
                 "elevation_m": [round(d.window[0], 1), round(d.window[1], 1)],
                 "window_basis": d.depth_basis,
+                "scale_denominator": round(d.scale_denominator),
                 "panels": [
                     {
                         "panel": panel.key,
@@ -940,6 +933,12 @@ def _tables(c: _Context, sheets) -> list[package_outputs.Table]:
         package_outputs.Table("bodies", pd.DataFrame(bodies)),
         package_outputs.Table("holes", _joined(holes)),
     ]
+
+
+def _use(decision_use) -> str:
+    """A run's recorded decision use in words: ``diagnostic_only`` reads "diagnostic only"."""
+
+    return str(decision_use or "not recorded").replace("_", " ")
 
 
 def _short(label: str) -> str:

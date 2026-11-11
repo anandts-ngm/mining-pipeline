@@ -352,6 +352,8 @@ def test_every_section_of_a_sheet_is_at_one_true_scale_over_one_elevation_window
     # The window reaches a tenth of itself below the deepest DOI of the 2.5-D sections: the
     # chargeability's, the base of the 25 m cells its index admits, 75 m below the flat ground.
     assert low == pytest.approx(GROUND - 75.0 - 0.1 * 75.0) and high > GROUND
+    # A 500 m line over a window of about 100 m fits the page's width: some 1:2,000.
+    assert 1_000 < line["scale_denominator"] < 5_000
     place = layout(
         (8.27, 11.69), x_span=500.0, z_span=300.0, profiles=[("strip", 0.3), ("field", 0.8)],
         sections=["a", "b", "c"],

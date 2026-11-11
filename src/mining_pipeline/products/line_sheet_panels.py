@@ -54,7 +54,7 @@ POPULATION_MARKERS = (("o", "●"), ("s", "■"), ("^", "▲"), ("D", "◆"), ("
 #: labels), the room right of them (colour bars and keys), the titles above, the plan and notes
 #: below, the footer, the gap between panels and the chainage labels under the last one.
 LEFT_IN, RIGHT_IN, TOP_IN = 0.80, 1.20, 1.20
-NOTES_IN, FOOTER_IN, GAP_IN, AXIS_IN = 2.35, 0.40, 0.07, 0.34
+NOTES_IN, FOOTER_IN, GAP_IN, AXIS_IN = 2.30, 0.40, 0.07, 0.42
 #: The heights of the panels that are not sections: one row of the geology strip, one element
 #: of the soil rows, and the magnetic profile.
 STRIP_ROW_IN, SOIL_ROW_IN, PROFILE_IN = 0.16, 0.13, 0.80
@@ -458,7 +458,11 @@ def chainage_axis(axes, line_id: str, scale: str) -> None:
     """The chainage labels under the last panel, with the sheet's scale."""
 
     axes.tick_params(axis="x", labelbottom=True)
-    axes.set_xlabel(f"chainage along {line_id} (m); {scale}", fontsize=6.0, labelpad=1.5)
+    # Set from the panels' left edge, so a narrow stack does not push it off the page.
+    axes.set_xlabel(
+        f"chainage along {line_id} (m)\n{scale}", fontsize=6.0, labelpad=1.5, loc="left",
+        linespacing=1.15,
+    )  # fmt: skip
 
 
 def bearing_words(east: Sequence[float], north: Sequence[float]) -> tuple[str, str]:
