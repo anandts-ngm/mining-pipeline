@@ -18,9 +18,12 @@ type were. Tonnage and each grade are drawn independently, as the USGS simulator
   and the value it would add is left out (recorded with the reason).
 
 A deposit model with several USGS models (Zn-Pb and Fe skarn for the Fe-Zn skarn, say) draws each
-equally often: the catalogue keeps them as readings it cannot tell apart. Each draw is valued by
-the declared mine model (``mine_economics``); a draw whose ore does not pay its mining and
-processing is not mined and is worth nothing, so a value is never negative.
+equally often: the catalogue keeps them as readings it cannot tell apart. Each draw is valued as
+a mine (``cash_flow``) by the declared economic inputs (``mine_economics``): its production rate
+and life from its tonnage, its initial capital from that rate, and its pre-tax and after-tax net
+present value at the start of construction. A deposit whose after-tax value is not positive
+would not be built, so it is worth nothing: a draw's value is its after-tax net present value
+where that is positive and zero otherwise, and it is economic where it is positive.
 
 A target's value mixes the types of its deposit-hypotheses ranking by their relative weights:
 the run's posterior under the catalogue's drafted likelihoods and the licence's priors, which
@@ -43,6 +46,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.economics.cash_flow import Projects, value_projects
 from mining_pipeline.core.economics.grade_tonnage import (
     PERCENTILES,
     Distribution,
@@ -139,10 +143,23 @@ def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDra
     return DepositDraws(model.key, tonnage, grades, units, drawn_as, not_drawn)
 
 
+def _quantiles(name: str, values: np.ndarray) -> dict[str, float]:
+    return {
+        f"{name}_p{int(100 * q)}_usd": float(v)
+        for q, v in zip(QUANTILES, np.quantile(values, QUANTILES), strict=True)
+    }
+
+
+def _median(values: np.ndarray, where: np.ndarray) -> float:
+    return float(np.median(values[where])) if where.any() else math.nan
+
+
 @dataclass(frozen=True)
 class TypeValue:
-    """A deposit type's draws valued by each mining method: the value of every draw in USD
-    (zero where uneconomic), whether it pays, and the per-tonne figures behind it."""
+    """A deposit type's draws valued by each mining method: the value of every draw in USD (its
+    after-tax net present value where positive, zero where the deposit would not be built),
+    whether it is economic, the mine behind it (``projects``) and the per-tonne figures; the
+    grade-tonnage model each draw came from and its grades."""
 
     model: str
     sources: tuple[str, ...]
@@ -151,24 +168,56 @@ class TypeValue:
     margin_per_t: dict[str, np.ndarray]
     net_per_t: np.ndarray
     tonnage_mt: np.ndarray
+    projects: dict[str, Projects]
+    drawn_from: np.ndarray
+    grades: dict[str, np.ndarray]
     notes: list[str] = field(default_factory=list)
 
     def summary(self, method: str) -> dict[str, float]:
         value = self.value_usd[method]
         paying = self.economic[method]
+        mine = self.projects[method]
         return {
             "p_economic": float(paying.mean()),
-            **{
-                f"value_p{int(100 * q)}_usd": float(v)
-                for q, v in zip(QUANTILES, np.quantile(value, QUANTILES), strict=True)
-            },
+            **_quantiles("value", value),
             "value_mean_usd": float(value.mean()),
+            "npv_pre_tax_mean_usd": float(mine.npv_pre_tax_usd.mean()),
+            **_quantiles("npv_pre_tax", mine.npv_pre_tax_usd),
+            "npv_after_tax_mean_usd": float(mine.npv_after_tax_usd.mean()),
+            **_quantiles("npv_after_tax", mine.npv_after_tax_usd),
+            "p_pre_tax_positive": float((mine.npv_pre_tax_usd > 0).mean()),
+            "rate_p50_mtpa": float(np.median(mine.rate_tpy)) / 1e6,
+            "life_p50_years": float(np.median(mine.life_years)),
+            "initial_capital_p50_usd": float(np.median(mine.initial_capital_usd)),
+            "irr_after_tax_p50_economic": _median(mine.irr_after_tax, paying),
             "net_per_t_p50_usd": float(np.median(self.net_per_t)),
             "margin_per_t_p50_usd": float(np.median(self.margin_per_t[method])),
             "tonnage_p50_mt": float(np.median(self.tonnage_mt)),
-            "tonnage_p50_economic_mt": float(np.median(self.tonnage_mt[paying]))
-            if paying.any()
-            else math.nan,
+            "tonnage_p50_economic_mt": _median(self.tonnage_mt, paying),
+        }
+
+    def draws(self, method: str) -> dict[str, np.ndarray]:
+        """Every draw of ``method`` as columns: where it came from, its tonnage and grades, and
+        its mine."""
+
+        mine = self.projects[method]
+        return {
+            "grade_tonnage_model": self.drawn_from,
+            "tonnage_mt": self.tonnage_mt,
+            **{f"grade_{commodity}": grade for commodity, grade in self.grades.items()},
+            "net_per_t_usd": self.net_per_t,
+            "margin_per_t_usd": self.margin_per_t[method],
+            "rate_mtpa": mine.rate_tpy / 1e6,
+            "life_years": mine.life_years,
+            "initial_capital_usd": mine.initial_capital_usd,
+            "operating_cash_flow_usd_per_year": mine.operating_cash_flow_usd,
+            "income_tax_usd_per_year": mine.income_tax_usd,
+            "closure_usd": mine.closure_usd,
+            "npv_pre_tax_usd": mine.npv_pre_tax_usd,
+            "npv_after_tax_usd": mine.npv_after_tax_usd,
+            "irr_pre_tax": mine.irr_pre_tax,
+            "irr_after_tax": mine.irr_after_tax,
+            "value_usd": self.value_usd[method],
         }
 
 
@@ -209,11 +258,13 @@ def value_type(
     seed: int,
 ) -> TypeValue:
     """Value ``count`` draws of each of ``models`` (the deposit type ``key``'s grade-tonnage
-    models), pooled with equal weight, by each mining method the type may be mined by."""
+    models), pooled with equal weight, by each mining method the type may be mined by: each draw
+    as a mine (``cash_flow.value_projects``), worth its after-tax net present value where that
+    is positive and nothing otherwise."""
 
     if not models:
         raise ValueError(f"{key} has no grade-tonnage model to value")
-    nets, tonnages, notes = [], [], []
+    nets, tonnages, notes, drawn_from, grades = [], [], [], [], []
     for model in models:
         draws = draw_deposits(model, count, seed)
         economics.require(key, draws.units)
@@ -230,6 +281,8 @@ def value_type(
         net = economics.net_per_tonne(key, recovered, draws.units)
         nets.append(net if len(net) else np.zeros(count))
         tonnages.append(draws.tonnage_mt)
+        drawn_from.append(np.full(count, model.key, dtype=object))
+        grades.append(draws.grades)
         notes += [
             f"{model.key} {commodity} not valued: {why}"
             for commodity, why in draws.not_drawn.items()
@@ -237,14 +290,30 @@ def value_type(
         ]
     net = np.concatenate(nets)
     tonnage = np.concatenate(tonnages)
-    margins, values, paying = {}, {}, {}
+    commodities = list(dict.fromkeys(c for drawn in grades for c in drawn))
+    pooled = {
+        c: np.concatenate([drawn.get(c, np.full(count, np.nan)) for drawn in grades])
+        for c in commodities
+    }
+    margins, values, paying, projects = {}, {}, {}, {}
     for method in economics.methods_of(key):
-        margin = net - economics.cost_per_tonne(key, method)
-        margins[method] = margin
-        paying[method] = margin > 0
-        values[method] = np.where(margin > 0, margin * tonnage * 1e6, 0.0)
+        margins[method] = net - economics.cost_per_tonne(key, method)
+        mine = value_projects(economics, key, method, tonnage * 1e6, net)
+        projects[method] = mine
+        paying[method] = mine.npv_after_tax_usd > 0
+        values[method] = np.where(paying[method], mine.npv_after_tax_usd, 0.0)
     return TypeValue(
-        key, tuple(m.key for m in models), values, paying, margins, net, tonnage, notes
+        model=key,
+        sources=tuple(m.key for m in models),
+        value_usd=values,
+        economic=paying,
+        margin_per_t=margins,
+        net_per_t=net,
+        tonnage_mt=tonnage,
+        projects=projects,
+        drawn_from=np.concatenate(drawn_from),
+        grades=pooled,
+        notes=notes,
     )
 
 
@@ -302,10 +371,11 @@ def target_value(
 
 @dataclass(frozen=True)
 class Decision:
-    """The go/no-go rule: a target is a go where it is economic with at least
-    ``minimum_probability`` (counting the types not valued as uneconomic) and its conditional
-    value averages at least ``minimum_value_usd``; a no-go where it is not, unless the types not
-    valued hold at least ``minimum_probability`` of its relative weight, when it is undecided."""
+    """The go/no-go rule (``mine_economics.GoRule``): a target is a go where its after-tax net
+    present value is positive with at least ``minimum_probability`` (counting the types not valued
+    as uneconomic) and its conditional value averages at least ``minimum_value_usd``; a no-go
+    where it is not, unless the types not valued hold at least ``minimum_probability`` of its
+    relative weight, when it is undecided."""
 
     minimum_probability: float
     minimum_value_usd: float

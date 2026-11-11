@@ -11,8 +11,12 @@ Written to ``package/`` beside the operation's records, the way every package wr
   and Bayes factor against barren ground, the mining method, the share of a type's draws that pay
   and its mean value;
   ``tables/type_values.csv``: each deposit type's valuation by each method, or why it has none;
-  ``tables/economic_inputs.csv``: every declared price, recovery, cost and rate with its source
-  and review state;
+  ``tables/economic_inputs.csv``: every declared price, recovery, cost, rate and threshold with
+  its source and review state;
+- ``<stem>_Draws.parquet``: every draw of every valued type by each method it may be mined by:
+  its grade-tonnage model, tonnage and grades, production rate, life, initial capital, yearly
+  operating cash flow and income tax, closure cost, pre-tax and after-tax net present value and
+  internal rate of return, and value;
 - ``<stem>.xlsx``, ``<stem>_Summary.md``, ``<stem>_Facts.json``, ``<stem>_Sources.csv``,
   ``<stem>.qgz`` and ``<stem>_Index.json``.
 
@@ -42,15 +46,39 @@ FOLDER = package_outputs.FOLDER
 QUALIFICATION = (
     "Conditional value: what a deposit of each type the deposit-hypotheses run ranks would be "
     "worth if the target holds one, drawn from the published USGS grade-tonnage models of that "
-    "type, never from the target's geophysics, and valued by a simple mine model (recovered metal "
-    "at a fixed price, less mining and processing cost and the Mongolian royalty with its surtax; "
-    "no capital cost, discounting, income tax or smelter terms; a deposit that does not pay is "
-    "worth nothing). The types are mixed by the run's relative weights, its posterior under the "
+    "type, never from the target's geophysics, and valued as a simple mine: a production rate and "
+    "life from the drawn tonnage by a published capacity-tonnage relation, initial capital scaled "
+    "from published studies by that rate, recovered metal at a fixed real price less mining and "
+    "processing cost, sustaining capital, the Mongolian royalty with its surtax and corporate "
+    "income tax, discounted at a real rate to the start of construction (no smelter terms, "
+    "financing or time from discovery to construction). A deposit whose after-tax net present "
+    "value is not positive would not be built and is worth nothing; it is economic where that "
+    "value is positive. The types are mixed by the run's relative weights, its posterior under the "
     "catalogue's drafted likelihoods and the licence's priors, which rank explanations for the "
     "owner's review and are not probabilities of discovery; each type also carries its Bayes "
     "factor against barren ground. The probability of being economic (P(economic), as bounds) is "
     "computed over those relative weights, so it holds only as far as the drafted likelihoods and "
     "the priors do. Nothing here is a resource or a reserve."
+)
+#: The mine each draw is valued as (``core.economics.cash_flow``), as the facts and the summary
+#: state it.
+MINE_MODEL = (
+    "Rate: the mining method's capacity-tonnage relation (production.<method>) on the drawn "
+    "tonnage; life: the tonnage over the rate.",
+    "Initial capital: the method's mining capital plus the process route's plant and site "
+    "capital, each a published study's capital times (rate / the study's capacity) raised to "
+    "that part's own exponent (capital.mining.<method>, capital.processing.<route>).",
+    "Operating cash flow a year: the rate times the net value of a tonne (recovered metal at its "
+    "price less royalty and surtax) less the mining and processing cost and the sustaining "
+    "capital per tonne.",
+    "Income tax a year: the declared brackets on the operating cash flow less the initial "
+    "capital depreciated straight-line over the life; none on a loss.",
+    "Schedule: the initial capital spent evenly over the construction years, then constant "
+    "production for the life, and the closure cost (a share of the initial capital) at its end; "
+    "real terms, each cash flow at the end of its year, discounted at the real rate to the "
+    "start of construction.",
+    "Value of a draw: its after-tax net present value where positive, zero where the deposit "
+    "would not be built; economic where the after-tax net present value is positive.",
 )
 DECISIONS = ("go", "undecided", "no-go")
 _VALUE_COLUMNS = (
@@ -117,6 +145,7 @@ def _target_types(targets, types, mapped, worthless, labels) -> pd.DataFrame:
                     method=method,
                     p_economic_given_type=summary["p_economic"],
                     value_mean_given_type_usd=summary["value_mean_usd"],
+                    npv_after_tax_p50_given_type_usd=summary["npv_after_tax_p50_usd"],
                     contribution_usd=weight * summary["value_mean_usd"],
                 )
             else:
@@ -158,12 +187,27 @@ def _type_values(types, mapped, worthless, labels) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _draws(types) -> pd.DataFrame:
+    """Every draw of every valued type by each method it may be mined by, with its mine."""
+
+    frames = []
+    for key, item in types.items():
+        for method in item.value_usd:
+            columns = item.draws(method)
+            frame = pd.DataFrame(columns)
+            frame.insert(0, "draw", range(len(frame)))
+            frame.insert(0, "method", method)
+            frame.insert(0, "type", key)
+            frames.append(frame)
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
 def _inputs(economics) -> pd.DataFrame:
     rows = []
     for name, item in economics.values().items():
         value = getattr(item, "value", None)
-        if hasattr(item, "brackets"):
-            value = "; ".join(f"from {b.from_price:g}: {b.rate:g}" for b in item.brackets)
+        if hasattr(item, "schedule_text"):
+            value = item.schedule_text()
         rows.append(
             {
                 "input": name,
@@ -205,13 +249,16 @@ def _layer(frame: pd.DataFrame, features, epsg: int):
 def _summary(project, status, rule, areas, bodies, type_values) -> str:
     lines = [f"# {project}: conditional value before drilling", "", status, "", QUALIFICATION, ""]
     lines += [
-        "Decision: go where P(economic) is at least "
+        "Decision: go where P(economic), the share of the relative weight on deposits whose "
+        "after-tax net present value is positive, is at least "
         f"{rule['minimum_probability']['value']:g} (types not valued counted as uneconomic) and "
         f"the mean conditional value is at least USD "
         f"{_millions(rule['minimum_value_usd']['value'])} M; undecided where it is not, but the "
-        "types not valued hold at least that relative weight; no-go otherwise. P(economic) is "
-        "computed over the relative weights of the deposit-hypotheses run (its posterior under "
-        "drafted likelihoods and the priors), not over probabilities of discovery.",
+        "types not valued hold at least that relative weight; no-go otherwise. A deposit's value "
+        "is its after-tax net present value where positive and zero where it would not be "
+        "built. P(economic) is computed over the relative weights of the deposit-hypotheses run "
+        "(its posterior under drafted likelihoods and the priors), not over probabilities of "
+        "discovery.",
         "",
         "## Areas, by mean conditional value",
         "",
@@ -227,14 +274,24 @@ def _summary(project, status, rule, areas, bodies, type_values) -> str:
             f" | {row.weight_not_valued:.2f} | {row.top_label} ({row.top_weight:.2f}, "
             f"{factor_text(row.top_bayes_factor)}) |"
         )
+    lines += ["", "## Mine model", "", *(f"- {line}" for line in MINE_MODEL)]
     lines += ["", "## Deposit types", ""]
     valued = type_values[type_values["valued"] == "valued"]
     for row in valued.itertuples():
+        irr = row.irr_after_tax_p50_economic
         lines.append(
-            f"- {row.label}, {row.method.replace('_', ' ')}: pays in {row.p_economic:.0%} of "
-            f"draws; mean USD {_millions(row.value_mean_usd)} M, median net USD "
+            f"- {row.label}, {row.method.replace('_', ' ')}: after-tax NPV positive in "
+            f"{row.p_economic:.0%} of draws (pre-tax {row.p_pre_tax_positive:.0%}); after-tax NPV "
+            f"P10-P50-P90 USD {_millions(row.npv_after_tax_p10_usd)} to "
+            f"{_millions(row.npv_after_tax_p50_usd)} to {_millions(row.npv_after_tax_p90_usd)} M "
+            f"(pre-tax median {_millions(row.npv_pre_tax_p50_usd)} M), mean value USD "
+            f"{_millions(row.value_mean_usd)} M. Median draw: {row.tonnage_p50_mt:,.1f} Mt mined "
+            f"at {row.rate_p50_mtpa:,.2f} Mt a year for {row.life_p50_years:,.1f} years on USD "
+            f"{_millions(row.initial_capital_p50_usd)} M of initial capital, net USD "
             f"{row.net_per_t_p50_usd:,.0f}/t against a cost leaving USD "
-            f"{row.margin_per_t_p50_usd:,.0f}/t ({row.grade_tonnage_models})."
+            f"{row.margin_per_t_p50_usd:,.0f}/t"
+            + (f"; after-tax IRR of the economic draws {irr:.0%}" if math.isfinite(irr) else "")
+            + f" ({row.grade_tonnage_models})."
         )
     for row in type_values[type_values["valued"] != "valued"].itertuples():
         lines.append(f"- {row.label}: {row.valued}. {row.basis}")
@@ -286,11 +343,6 @@ def write_values(
     stem = f"{sheet_package.safe_name(project, 'Licence')}_Deposit_Value"
     labels = {key: item["label"] for key, item in compiled.model.hypotheses.items()}
     unconfirmed = economics.unconfirmed()
-    unconfirmed += [
-        f"decision.{name}"
-        for name, item in settings["decision"].items()
-        if item["review"] != "confirmed"
-    ]
     status = (
         f"PROVISIONAL: {len(unconfirmed)} economic inputs await the owner's confirmation"
         if unconfirmed
@@ -334,6 +386,7 @@ def write_values(
         files=files,
     )
     write_workbook(folder / f"{stem}.xlsx", tables)
+    _draws(types).to_parquet(folder / f"{stem}_Draws.parquet", index=False)
     atomic_bytes(
         folder / f"{stem}_Summary.md",
         _summary(project, status, settings["decision"], areas, bodies, type_values).encode("utf-8"),
@@ -359,6 +412,7 @@ def write_values(
             "status": library.document.get("status"),
         },
         "economics": {"status": economics.status, "unconfirmed": unconfirmed},
+        "mine_model": list(MINE_MODEL),
         "settings": dict(settings),
         "types": {
             key: {

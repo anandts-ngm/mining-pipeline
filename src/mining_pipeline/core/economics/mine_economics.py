@@ -1,17 +1,21 @@
 """The economic inputs of the pre-drilling valuation, read and checked.
 
-Every price, recovery, cost and royalty rate the valuation uses comes from one declared file
+Every price, recovery, cost, rate and threshold the valuation uses comes from one declared file
 (``config/methodology/mine_economics.json``), each value beside its source and its review state:
 ``proposed`` (a public benchmark offered for the owner's review) or ``confirmed`` (the owner's
 figure). Nothing here holds a number of its own, and a value without a source, a commodity a
 valued deposit model reports without a price or a recovery, or a deposit model without its
-mining method and processing cost is refused rather than filled in.
+mining method, process route and processing cost is refused rather than filled in.
 
-The mine model is the simplest the owner approved on 3 November 2026: per tonne of ore, the
-recovered metal at its price, less the Mongolian royalty (a base rate of the sales value and the
-commodity's surtax, which depends on the price), less the mining cost of the method (open pit,
-bulk or selective underground) and the processing cost of the deposit model's process route. It
-holds no capital cost, discounting, income tax or smelter terms.
+Per tonne of ore, a deposit yields the recovered metal at its price, less the Mongolian royalty
+(a base rate of the sales value and the commodity's surtax, which depends on the price), less the
+mining cost of the method (open pit, bulk or selective underground) and the processing cost of
+the deposit model's process route. The same file declares what its mine is as a project
+(``cash_flow``): the capacity-tonnage relation of each method that sets the production rate and
+life, the initial capital of each method and process route at a published study's capacity with
+the power of the capacity ratio it scales by, sustaining capital per tonne, the closure cost, the
+construction years, the real discount rate and the income-tax brackets; and the go rule the
+valuation decides by (``decision``). It holds no smelter terms or financing.
 """
 
 from __future__ import annotations
@@ -30,11 +34,12 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 __all__ = [
     "SCHEMA",
     "TROY_OUNCE_G",
+    "GoRule",
     "MineEconomics",
     "load_economics",
 ]
 
-SCHEMA = "mining-pipeline.mine-economics.v1"
+SCHEMA = "mining-pipeline.mine-economics.v2"
 #: Grams in a troy ounce, the unit gold and silver are priced in.
 TROY_OUNCE_G = 31.1034768
 METHODS = ("open_pit", "underground_bulk", "underground_selective")
@@ -73,6 +78,33 @@ class Cost(Sourced):
     def _positive(cls, value: float) -> float:
         if value < 0:
             raise ValueError("a cost must not be negative")
+        return value
+
+
+class Positive(Sourced):
+    @field_validator("value")
+    @classmethod
+    def _positive(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("this value must be positive")
+        return value
+
+
+class Exponent(Sourced):
+    @field_validator("value")
+    @classmethod
+    def _power(cls, value: float) -> float:
+        if not 0.0 < value <= 1.0:
+            raise ValueError("an exponent of capacity or tonnage must lie above 0 and at most 1")
+        return value
+
+
+class Years(Sourced):
+    @field_validator("value")
+    @classmethod
+    def _whole(cls, value: float) -> float:
+        if value < 1 or value != int(value):
+            raise ValueError("a number of years must be a whole number of at least 1")
         return value
 
 
@@ -115,6 +147,51 @@ class Surtax(Contract):
         read = self.benchmark_price if self.benchmark_price is not None else price
         return next(b.rate for b in reversed(self.brackets) if read >= b.from_price)
 
+    def schedule_text(self) -> str:
+        return "; ".join(f"from {b.from_price:g}: {b.rate:g}" for b in self.brackets)
+
+
+class IncomeBracket(Contract):
+    """The income-tax rate on the part of a year's taxable income above ``from_income``, in the
+    currency the law states its brackets in."""
+
+    from_income: float = Field(ge=0.0)
+    rate: float = Field(ge=0.0, le=1.0)
+
+
+class IncomeTax(Contract):
+    """Income tax by brackets of a year's taxable income, each rate charged on the part of the
+    income that lies within its bracket, as the law states them in ``currency``."""
+
+    currency: str = Field(min_length=1)
+    brackets: tuple[IncomeBracket, ...] = Field(min_length=1)
+    source: str = Field(min_length=1)
+    review: Literal["proposed", "confirmed"]
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        starts = [bracket.from_income for bracket in self.brackets]
+        if starts[0] != 0.0 or any(low >= high for low, high in itertools.pairwise(starts)):
+            raise ValueError("income-tax brackets must start at an income of 0 and rise")
+        return self
+
+    def tax(self, income) -> np.ndarray:
+        """The tax on each year's taxable ``income`` (in ``currency``); none on a loss."""
+
+        income = np.maximum(np.asarray(income, dtype=float), 0.0)
+        tax = np.zeros_like(income)
+        ends = [b.from_income for b in self.brackets[1:]] + [math.inf]
+        for bracket, end in zip(self.brackets, ends, strict=True):
+            tax = tax + bracket.rate * (
+                np.minimum(income, end) - np.minimum(income, bracket.from_income)
+            )
+        return tax
+
+    def schedule_text(self) -> str:
+        return "; ".join(
+            f"from {b.from_income:g} {self.currency}: {b.rate:g}" for b in self.brackets
+        )
+
 
 class Royalty(Contract):
     base: Rate
@@ -138,13 +215,120 @@ class Mining(Contract):
     open_pit_maximum_depth_m: Cost
 
 
+class RouteChoice(Contract):
+    value: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    review: Literal["proposed", "confirmed"]
+
+
+class Throughput(Contract):
+    """A capacity-tonnage relation: a mine's ore rate, in ``unit``, is ``coefficient`` times the
+    deposit's tonnage in tonnes raised to ``exponent`` (Taylor's rule and its re-estimates)."""
+
+    coefficient: Positive
+    exponent: Exponent
+    unit: Literal["t/d", "t/y"]
+
+
+class Production(Contract):
+    """The capacity-tonnage relation of each method, and the operating days a year that turn a
+    daily rate into a yearly one (required where a relation gives a daily rate)."""
+
+    open_pit: Throughput
+    underground_bulk: Throughput
+    underground_selective: Throughput
+    operating_days_per_year: Positive | None = None
+
+    @model_validator(mode="after")
+    def _days(self):
+        daily = [m for m in METHODS if getattr(self, m).unit == "t/d"]
+        days = self.operating_days_per_year
+        if daily and days is None:
+            raise ValueError(
+                f"{daily} give daily rates, so declare production.operating_days_per_year"
+            )
+        if days is not None and days.value > 366:
+            raise ValueError("operating_days_per_year must not exceed 366")
+        return self
+
+
+class Anchor(Contract):
+    """A published study's initial capital (USD) at its design capacity (Mt of ore a year), and
+    the power of the ratio of capacities it scales by: a mine or plant of another capacity costs
+    ``capital_usd * (capacity / capacity_mtpa) ** exponent``. The capital may be zero where the
+    study carries that part in its operating cost (contract mining, whose rate pays for the
+    contractor's fleet)."""
+
+    capital_usd: Cost
+    capacity_mtpa: Positive
+    exponent: Exponent
+
+    def capital(self, rate_mtpa: np.ndarray) -> np.ndarray:
+        return self.capital_usd.value * (rate_mtpa / self.capacity_mtpa.value) ** (
+            self.exponent.value
+        )
+
+
+class MiningCapital(Contract):
+    open_pit: Anchor
+    underground_bulk: Anchor
+    underground_selective: Anchor
+
+
+class Sustaining(Contract):
+    """Sustaining capital per tonne of ore mined, by method."""
+
+    open_pit: Cost
+    underground_bulk: Cost
+    underground_selective: Cost
+
+
+class Capital(Contract):
+    """The initial capital of a mine: its method's mining capital plus its process route's plant
+    and site capital, each scaled from a study's capital at its capacity (``Anchor``);
+    sustaining capital per tonne; the closure cost as a share of the initial capital."""
+
+    mining: MiningCapital
+    processing: dict[str, Anchor] = Field(min_length=1)
+    sustaining_usd_per_t: Sustaining
+    closure_share_of_initial_capital: Rate
+
+
+class Finance(Contract):
+    """The real discount rate, the construction years over which the initial capital is spent,
+    the income tax, and the exchange rate (units of the tax's currency per USD) its brackets are
+    converted at."""
+
+    discount_rate: Rate
+    construction_years: Years
+    income_tax: IncomeTax
+    exchange_rate_per_usd: Positive
+
+    @model_validator(mode="after")
+    def _discounted(self):
+        if self.discount_rate.value <= 0.0:
+            raise ValueError("the discount rate must be positive")
+        return self
+
+
+class GoRule(Contract):
+    """The go/no-go thresholds (``deposit_value.Decision``): the least share of a target's
+    relative weight on deposits whose after-tax value is positive, and the least mean
+    conditional value."""
+
+    minimum_probability: Rate
+    minimum_value_usd: Cost
+
+
 class DepositEconomics(Contract):
     """How a deposit model would be mined (``method``, and ``underground_method`` where its top
-    lies too deep for an open pit) and processed, and what it recovers of each commodity its
-    grade-tonnage models report (zero for one it does not recover)."""
+    lies too deep for an open pit) and processed (its route, whose capital ``capital.processing``
+    declares, and its cost per tonne), and what it recovers of each commodity its grade-tonnage
+    models report (zero for one it does not recover)."""
 
     method: MethodChoice
     underground_method: MethodChoice
+    processing_route: RouteChoice
     processing_cost_usd_per_t: Cost
     recoveries: dict[str, Rate] = Field(min_length=1)
 
@@ -155,15 +339,24 @@ class DepositEconomics(Contract):
         return self
 
 
+#: One declared input as ``values`` lists it: a number, a schedule or a choice, each with its
+#: source and review state.
+type Declared = Sourced | Surtax | IncomeTax | MethodChoice | RouteChoice
+
+
 class MineEconomics(Contract):
     """The declared economic inputs, as read and checked."""
 
-    schema_id: Literal["mining-pipeline.mine-economics.v1"] = Field(alias="schema")
+    schema_id: Literal["mining-pipeline.mine-economics.v2"] = Field(alias="schema")
     status: str = Field(min_length=1)
     currency: Literal["USD"]
     prices: dict[str, Price] = Field(min_length=1)
     royalty: Royalty
     mining: Mining
+    production: Production
+    capital: Capital
+    finance: Finance
+    decision: GoRule
     deposit_models: dict[str, DepositEconomics] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -173,25 +366,65 @@ class MineEconomics(Contract):
             raise ValueError(f"declare the surtax of every priced commodity: {missing}")
         return self
 
-    def values(self) -> dict[str, Sourced | Surtax | MethodChoice]:
-        """Every declared number (a surtax schedule counts as one) by where it is declared."""
-
-        found: dict[str, Sourced | Surtax | MethodChoice] = {
-            f"prices.{key}": item for key, item in self.prices.items()
+    @model_validator(mode="after")
+    def _capital_for_every_route(self):
+        missing = {
+            key: item.processing_route.value
+            for key, item in self.deposit_models.items()
+            if item.processing_route.value not in self.capital.processing
         }
+        if missing:
+            raise ValueError(f"declare the capital of every processing route: {missing}")
+        return self
+
+    def values(self) -> dict[str, Declared]:
+        """Every declared number (a surtax or income-tax schedule counts as one) by where it is
+        declared."""
+
+        found: dict[str, Declared] = {f"prices.{key}": item for key, item in self.prices.items()}
         found["royalty.base"] = self.royalty.base
         found.update({f"royalty.surtax.{key}": item for key, item in self.royalty.surtax.items()})
         for name in (*METHODS, "open_pit_maximum_depth_m"):
             found[f"mining.{name}"] = getattr(self.mining, name)
+        found.update(self._project_values())
         for key, item in self.deposit_models.items():
             found[f"deposit_models.{key}.method"] = item.method
             found[f"deposit_models.{key}.underground_method"] = item.underground_method
+            found[f"deposit_models.{key}.processing_route"] = item.processing_route
             found[f"deposit_models.{key}.processing_cost_usd_per_t"] = (
                 item.processing_cost_usd_per_t
             )
             found.update(
                 {f"deposit_models.{key}.recoveries.{c}": r for c, r in item.recoveries.items()}
             )
+        return found
+
+    def _project_values(self) -> dict[str, Declared]:
+        found: dict[str, Declared] = {}
+        for method in METHODS:
+            relation = getattr(self.production, method)
+            found[f"production.{method}.coefficient"] = relation.coefficient
+            found[f"production.{method}.exponent"] = relation.exponent
+        if self.production.operating_days_per_year is not None:
+            found["production.operating_days_per_year"] = self.production.operating_days_per_year
+        anchors = {
+            **{f"mining.{m}": getattr(self.capital.mining, m) for m in METHODS},
+            **{f"processing.{route}": item for route, item in self.capital.processing.items()},
+        }
+        for name, anchor in anchors.items():
+            for part in ("capital_usd", "capacity_mtpa", "exponent"):
+                found[f"capital.{name}.{part}"] = getattr(anchor, part)
+        for method in METHODS:
+            found[f"capital.sustaining_usd_per_t.{method}"] = getattr(
+                self.capital.sustaining_usd_per_t, method
+            )
+        found["capital.closure_share_of_initial_capital"] = (
+            self.capital.closure_share_of_initial_capital
+        )
+        for name in ("discount_rate", "construction_years", "income_tax", "exchange_rate_per_usd"):
+            found[f"finance.{name}"] = getattr(self.finance, name)
+        found["decision.minimum_probability"] = self.decision.minimum_probability
+        found["decision.minimum_value_usd"] = self.decision.minimum_value_usd
         return found
 
     def unconfirmed(self) -> list[str]:
@@ -267,6 +500,44 @@ class MineEconomics(Contract):
     def cost_per_tonne(self, model: str, method: str) -> float:
         mining = getattr(self.mining, method).value
         return mining + self.deposit_models[model].processing_cost_usd_per_t.value
+
+    def production_rate_tpy(self, method: str, tonnage_t) -> np.ndarray:
+        """The ore rate, in tonnes a year, of a mine of ``method`` on deposits of ``tonnage_t``
+        tonnes, by the method's capacity-tonnage relation."""
+
+        relation = getattr(self.production, method)
+        tonnage = np.asarray(tonnage_t, dtype=float)
+        rate = relation.coefficient.value * tonnage**relation.exponent.value
+        if relation.unit == "t/d":
+            days = self.production.operating_days_per_year
+            if days is None:
+                raise ValueError(f"production.{method} gives a daily rate and no days a year")
+            rate = rate * days.value
+        return rate
+
+    def initial_capital_usd(self, model: str, method: str, rate_tpy) -> np.ndarray:
+        """The initial capital of a mine of ``method`` and of ``model``'s process route producing
+        ``rate_tpy`` tonnes of ore a year: the method's mining capital and the route's plant and
+        site capital, each scaled from its study (``Anchor.capital``)."""
+
+        megatonnes = np.asarray(rate_tpy, dtype=float) / 1e6
+        route = self.deposit_models[model].processing_route.value
+        mining = getattr(self.capital.mining, method).capital(megatonnes)
+        return mining + self.capital.processing[route].capital(megatonnes)
+
+    def sustaining_usd_per_t(self, method: str) -> float:
+        return getattr(self.capital.sustaining_usd_per_t, method).value
+
+    def income_tax_usd(self, income_usd) -> np.ndarray:
+        """The income tax on each year's taxable income in USD, the law's brackets converted
+        from its currency at the declared exchange rate."""
+
+        exchange = self.finance.exchange_rate_per_usd.value
+        income = np.asarray(income_usd, dtype=float) * exchange
+        return self.finance.income_tax.tax(income) / exchange
+
+    def construction_years(self) -> int:
+        return int(self.finance.construction_years.value)
 
 
 def load_economics(path: Path) -> MineEconomics:

@@ -15,30 +15,19 @@ import math
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.economics.mine_economics import Sourced
 from mining_pipeline.products.sheet_package import ProvenanceRegister
 
 __all__ = ["DepositValueSpec", "execute", "source_paths"]
 
 
-class GoRule(BaseModel):
-    """The owner's go/no-go thresholds (``deposit_value.Decision``), each with its basis and
-    review state like every economic input."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    minimum_probability: Sourced
-    minimum_value_usd: Sourced
-
-
 class DepositValueSpec(BaseModel):
     """The native specification: the licence's hypotheses (the file the run was scored with),
-    the declared economic inputs, how many deposits are drawn of each grade-tonnage model and
-    the seed they are drawn from, the go/no-go rule, and the ``archive_root`` and ``provenance``
-    of the Sources (``sheet_package.PresentationSpec``)."""
+    the declared economic inputs (which hold the go/no-go rule too), how many deposits are drawn
+    of each grade-tonnage model and the seed they are drawn from, and the ``archive_root`` and
+    ``provenance`` of the Sources (``sheet_package.PresentationSpec``)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -48,9 +37,18 @@ class DepositValueSpec(BaseModel):
     economics: str = Field(min_length=1)
     draws: int = Field(ge=1000)
     seed: int
-    decision: GoRule
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _rule_in_the_economics(cls, data):
+        if isinstance(data, dict) and "decision" in data:
+            raise ValueError(
+                "the go/no-go rule is declared in the economic inputs (decision), beside the "
+                "capital and discount rate its value depends on, not in the specification"
+            )
+        return data
 
 
 def _library_path(hypotheses: Path) -> tuple[Path, Path]:
@@ -109,7 +107,7 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
         if models
     }
     rule = value.Decision(
-        spec.decision.minimum_probability.value, spec.decision.minimum_value_usd.value
+        economics.decision.minimum_probability.value, economics.decision.minimum_value_usd.value
     )
     depths = {
         str(row.target): float(row.depth_from_m)
@@ -153,7 +151,7 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
         settings={
             "draws": spec.draws,
             "seed": spec.seed,
-            "decision": spec.decision.model_dump(mode="json"),
+            "decision": economics.decision.model_dump(mode="json"),
         },
         provenance=package_lineage(spec, base, [Path(hypotheses_run)], own),
     )

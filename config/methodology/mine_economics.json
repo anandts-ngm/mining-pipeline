@@ -1,6 +1,6 @@
 {
-  "schema": "mining-pipeline.mine-economics.v1",
-  "status": "Proposed public benchmark defaults of 2026-11-11 for the owner's review; none is confirmed. Prices are 2025 annual averages; royalty and surtax are the Minerals Law of Mongolia as amended on 22 November 2019; costs and recoveries are those published for Mongolian projects where one was found (Kharmagtai, Oyu Tolgoi, Bayan Khundii) and otherwise for a comparable project abroad. A value no public source gave is declared as judgement or as zero, and says so.",
+  "schema": "mining-pipeline.mine-economics.v2",
+  "status": "Proposed public benchmark defaults of 2026-11-11 for the owner's review; none is confirmed. Prices are 2025 annual averages; royalty and surtax are the Minerals Law of Mongolia as amended on 22 November 2019, and income tax the Corporate Income Tax Law as amended on 26 June 2026; costs, capital and recoveries are those published for Mongolian projects where one was found (Kharmagtai, Oyu Tolgoi, Bayan Khundii) and otherwise for a comparable project abroad (Prairie Creek); production rates follow Long (2009) and capital scales by the exponents of Camm (1991). A value no public source gave is declared as judgement or as zero, and says so.",
   "currency": "USD",
   "prices": {
     "Cu": {"value": 9947, "unit": "USD/t", "period": "2025 annual average", "source": "World Bank Commodity Price Data (Pink Sheet), 3 November 2026, p. 2: copper, LME grade A. https://thedocs.worldbank.org/en/doc/74e8be41ceb20fa0da750cda2f6b9e4e-0050012026/related/CMO-Pink-Sheet-November-2026.pdf (October 2026: 14,508)", "review": "proposed"},
@@ -33,10 +33,81 @@
     "underground_selective": {"value": 53.97, "source": "Prairie Creek Pb-Zn-Ag, northern Canada, preliminary economic assessment (NorZinc, 21 October 2021), Table 3: underground mining 53.97 USD per tonne milled. A remote site; no Mongolian selective underground cost was found.", "review": "proposed"},
     "open_pit_maximum_depth_m": {"value": 300, "source": "No public benchmark was found. Judgement for the owner's review: a body whose top lies 300 m or more below ground would need a strip ratio no pit in these sources carries, so a model mined in an open pit is mined underground there.", "review": "proposed"}
   },
+  "production": {
+    "open_pit": {
+      "unit": "t/d",
+      "coefficient": {"value": 0.123, "source": "Long, K.R., 2009, A test and re-estimation of Taylor's empirical capacity-reserve relationship: Natural Resources Research 18(1), 57-63, doi:10.1007/s11053-009-9088-y. Eq. 1, C = b T^a, C the capacity in metric tonnes a day and T the reserve in metric tonnes; Table 3, open pit plus block cave (796 observations, R2 0.870): ln b = -2.093, so b = e^-2.093 = 0.123 (derived). The intercept was read from an unofficial copy of the article and is to be checked against the published Table 3; the abstract (https://pubs.usgs.gov/publication/70032243) confirms the elasticity. Valid for reserves of 82,000 to 2,584,000,000 t (p. 59). It gives Kharmagtai's 1,270 Mt 35 Mt a year (PFS 2024: 26 rising to 52) and Bayan Khundii's 4.0 Mt 2,380 t a day (FS 2023: 1,935). Taylor's rule (Taylor, H.K., 1986, Rates of working of mines - a simple rule of thumb: Transactions of the Institution of Mining and Metallurgy, Section A, 95, A203-A204: 0.014 T^0.75 t a day), which Long re-estimated on 1,195 mines, gives large pits lower rates.", "review": "proposed"},
+      "exponent": {"value": 0.649, "source": "Long (2009), Table 3, open pit plus block cave: a = 0.649 (95 % interval 0.631-0.666); the abstract: 'an elasticity of 0.65 estimated for open-pit plus block-cave underground mines'", "review": "proposed"}
+    },
+    "underground_bulk": {
+      "unit": "t/d",
+      "coefficient": {"value": 0.123, "source": "Long (2009) fitted block-cave mines with the open pits (Table 1 note), so a block cave takes the open-pit relation: b = e^-2.093 = 0.123 (Table 3, derived; to be checked against the published table as for open_pit)", "review": "proposed"},
+      "exponent": {"value": 0.649, "source": "Long (2009), Table 3 and abstract: elasticity 0.65 for open-pit plus block-cave underground mines", "review": "proposed"}
+    },
+    "underground_selective": {
+      "unit": "t/d",
+      "coefficient": {"value": 0.297, "source": "Long (2009), Table 3, underground mines other than block caves (400 observations, R2 0.821): ln b = -1.214, so b = e^-1.214 = 0.297 (derived; read from an unofficial copy of the article, to be checked against the published table). It gives Prairie Creek's 17.2 Mt 3,510 t a day (PEA 2021: 2,400).", "review": "proposed"},
+      "exponent": {"value": 0.563, "source": "Long (2009), Table 3, underground: a = 0.563 (95 % interval 0.538-0.589); the abstract: '0.56 for all other underground mines'", "review": "proposed"}
+    },
+    "operating_days_per_year": {"value": 350, "source": "Camm, T.W., 1991, Simplified cost models for prefeasibility mineral evaluations: US Bureau of Mines Information Circular 9298, Eq. 4 (Taylor's rule as a daily rate, T / (350 L), for 350 days a year; https://pubs.usgs.gov/usbmic/ic-9298/html/camm5sfo.htm); Robinson and Menzie (2012, USGS SIR 2010-5090-H, p. 5): 350 days for a full-time operation; Oyu Tolgoi TRS 2022, p. 151: 95,000 t a day for 350 operating days a year", "review": "proposed"}
+  },
+  "capital": {
+    "mining": {
+      "open_pit": {
+        "capital_usd": {"value": 0, "source": "Kharmagtai PFS (Xanadu Mines, 14 October 2024), Table 14, p. 56: mining capital 0, 'a PFS assumes contractor mining not owner mining; capital cost is within project operating costs'; pre-strip is in the operating cost (Table 17, p. 58). The open-pit mining cost declared above (mining.open_pit, 4.90 USD/t ore) is that contract rate, so it pays for the fleet. https://minedocs.com/27/Kharmagtai-PFS-10142024.pdf", "review": "proposed"},
+        "capacity_mtpa": {"value": 26, "source": "Kharmagtai PFS, Table 3, p. 7: Stage 1 ore process rate 26 Mtpa", "review": "proposed"},
+        "exponent": {"value": 0.917, "source": "Camm (1991, USBM IC 9298), Appendix A: large open pit capital 2,670 X^0.917 (X short tons a day of material, 20,000-200,000; 1989 USD); it has no effect while the open-pit mining capital is 0. https://pubs.usgs.gov/usbmic/ic-9298/html/camm5n35.htm", "review": "proposed"}
+      },
+      "underground_bulk": {
+        "capital_usd": {"value": 7191000000, "source": "Oyu Tolgoi S-K 1300 Technical Report Summary (Rio Tinto, effective 31 December 2022), Table 1-3, p. 19 (Table 18-1, p. 188): Hugo North Phase 2 development capital 7,358 M USD (nominal, 100 %, including 505 M of pre-restart costs; underground mine 3,005, concentrator conversion 167, utilities 149, offsite facilities 159, indirect costs 1,563, owner's costs 2,135, escalation, growth, contingency and exchange 179), less the concentrator conversion, which is the plant's: 7,191 M (derived). A 1.3 km deep cave with shafts; scaled to a smaller, shallower cave it may cost too much. Lateral development, undercut and drawbells to nameplate are sustaining capital there (p. 189).", "review": "proposed"},
+        "capacity_mtpa": {"value": 33.25, "source": "Oyu Tolgoi TRS 2022, p. 151: peak underground production 95,000 t a day for 350 operating days a year (33.25 Mt a year)", "review": "proposed"},
+        "exponent": {"value": 0.759, "source": "Camm (1991, USBM IC 9298), Appendix A: block caving capital 64,800 X^0.759 (X short tons a day; 1989 USD; r2 0.999, 4 observations)", "review": "proposed"}
+      },
+      "underground_selective": {
+        "capital_usd": {"value": 55400000, "source": "Prairie Creek PEA (Ausenco for NorZinc, effective 15 October 2021), Table 1-5, p. 17 (Table 21-9, p. 270): mining 51.3 M USD and its contingency 4.1 M (p. 270): 55.4 M (derived); the site indirects and owner's costs are carried with the plant (capital.processing.base_metal_plant). The site holds about 5 km of underground workings and a nearly complete 1,000 t a day mill built in 1982 (Canadian Zinc, Form 6-K, May 2011), so its capital understates a new mine. https://minedocs.com/21/Prairie-Creek-PEA-10152021.pdf", "review": "proposed"},
+        "capacity_mtpa": {"value": 0.876, "source": "Prairie Creek PEA news release (NorZinc, 21 October 2021), Table 5: 2,400 t a day, nominally 876,000 t a year", "review": "proposed"},
+        "exponent": {"value": 0.552, "source": "Camm (1991, USBM IC 9298), Appendix A: sublevel longhole capital 115,000 X^0.552 (X short tons a day; 1989 USD); Prairie Creek is mined by longitudinal retreat longhole open stoping (PEA news release, p. 6)", "review": "proposed"}
+      }
+    },
+    "processing": {
+      "flotation": {
+        "capital_usd": {"value": 890000000, "source": "Kharmagtai PFS (14 October 2024), Table 14, p. 56: total project capital 890 M USD (process plant 540, tailings 55, site infrastructure 80, indirects 90, contingency 110, owner's costs 15; mining 0 under contract mining). The deferred Stage 2 expansion to 52 Mtpa (720 M, Table 15) is left out.", "review": "proposed"},
+        "capacity_mtpa": {"value": 26, "source": "Kharmagtai PFS, Table 3, p. 7: Stage 1 ore process rate 26 Mtpa", "review": "proposed"},
+        "exponent": {"value": 0.667, "source": "Camm (1991, USBM IC 9298), Appendix A: flotation mill, one product, capital 92,600 X^0.667 (X short tons a day; 1989 USD); two products 0.702, three 0.708. Kharmagtai's Stage 2 doubling for 720 M on 890 M implies 0.86.", "review": "proposed"}
+      },
+      "base_metal_plant": {
+        "capital_usd": {"value": 216700000, "source": "Prairie Creek PEA (2021), Table 1-5, p. 17: pre-production capital 368.1 M USD less the all-season road (88.9 M and its contingency 7.1 M, a 170 km road to a remote site) and the mining capital with its contingency (55.4 M): 216.7 M (derived): site preparation 1.4, process plant 41.0, paste tailings plant 27.6, surface infrastructure 40.8, site indirects with EPCM 39.0, owner's costs 25.4 and capitalised operating cost 17.4, and their contingency 24.0. The plant was nearly complete in 1982 (Canadian Zinc, Form 6-K, May 2011), so its capital understates a new plant.", "review": "proposed"},
+        "capacity_mtpa": {"value": 0.876, "source": "Prairie Creek PEA news release (21 October 2021), Table 5: 2,400 t a day, nominally 876,000 t a year", "review": "proposed"},
+        "exponent": {"value": 0.702, "source": "Camm (1991, USBM IC 9298), Appendix A: flotation mill, two products (a lead and a zinc concentrate), capital 82,500 X^0.702 (X short tons a day; 1989 USD)", "review": "proposed"}
+      },
+      "carbon_in_pulp": {
+        "capital_usd": {"value": 100427000, "source": "Bayan Khundii Gold Project Feasibility Study Update, NI 43-101 Technical Report (O2 Mining for Erdene, effective 15 August 2023), Table 21-2, p. 385: total capital 100,427 k USD (process plant 46,251, site general works 12,163, distribution 2,175, construction indirects 28,051, owner's 1,383, contingency 10,403). Mining is by a rented fleet, so no mining capital. https://erdene.com/site/assets/files/4450/bayan_khundii_gold_project_43-101_fs_update_2023.pdf", "review": "proposed"},
+        "capacity_mtpa": {"value": 0.65, "source": "Bayan Khundii FS Update (2023), p. 35: plant throughput 650 thousand tonnes a year", "review": "proposed"},
+        "exponent": {"value": 0.540, "source": "Camm (1991, USBM IC 9298), Appendix A: CIP-EW mill capital 372,000 X^0.540 (X short tons a day; 1989 USD)", "review": "proposed"}
+      }
+    },
+    "sustaining_usd_per_t": {
+      "open_pit": {"value": 0.20, "source": "Kharmagtai PFS (2024), Table 16, p. 57: plant and infrastructure sustaining 260 M USD, mine sustaining 0 under contract mining (closure 100 M declared apart), over 1,270 Mt processed (Table 3, p. 7): 0.20 USD/t (derived)", "review": "proposed"},
+      "underground_bulk": {"value": 6.2, "source": "Oyu Tolgoi TRS 2022, Table 18-4, p. 189: underground sustaining capital 6.2 USD per tonne of underground ore mined, which carries lateral development, undercut and drawbells to nameplate", "review": "proposed"},
+      "underground_selective": {"value": 18.40, "source": "Prairie Creek PEA (2021), Table 21-8, p. 269: sustaining capital 315.8 M USD (fleet replacement 97.6, mine development 211.6, process plant 6.6) over 17,162 kt milled (Table 22-1, p. 281): 18.40 USD/t (derived)", "review": "proposed"}
+    },
+    "closure_share_of_initial_capital": {"value": 0.068, "source": "The median of the three studies' closure cost over their initial capital (derived): Kharmagtai PFS 100 M over 890 M, 0.112 (Tables 14 and 16); Bayan Khundii FS Update 6.8 M over 100.4 M, 0.068 (Table 1-1, p. 27; section 20.7 gives 3.1 M); Prairie Creek PEA 16 M over 368.1 M, 0.043 (p. 270)", "review": "proposed"}
+  },
+  "finance": {
+    "discount_rate": {"value": 0.08, "source": "Real, after tax. Kharmagtai PFS (2024), JORC Table 1, p. 86: 'using a discount rate of 8%', 'The financial model is in real terms based on yearly increments'; Oyu Tolgoi Technical Report (AMC for Turquoise Hill, effective 30 June 2020), section 22.3, p. 282: 'a real, after tax discount rate of 8%'; Prairie Creek PEA (2021), p. 279: 8 %, constant dollars, discounted to the start of construction. Bayan Khundii's FS Update used 5 %.", "review": "proposed"},
+    "construction_years": {"value": 2, "source": "Kharmagtai PFS (2024), p. 53: 'a two-year period to build the remaining infrastructure, the ore processing facility and establish the open pits' (a 30-month construction period with early works, p. 10); Bayan Khundii FS Update (2023), Table 22-3, p. 396: pre-production from Year -1 month 4 to Year 1 month 3; Prairie Creek PEA (2021), p. 279: 2.4 years. A block cave takes longer (Oyu Tolgoi's Hugo North, about 7 years from mid-2016 to first sustainable production in 2023).", "review": "proposed"},
+    "income_tax": {"currency": "MNT", "brackets": [{"from_income": 0, "rate": 0.10}, {"from_income": 6000000000, "rate": 0.15}, {"from_income": 10000000000, "rate": 0.25}], "source": "Corporate Income Tax Law of Mongolia (22 March 2019, in force from 1 January 2020), Article 20.1 as amended by the law of 26 June 2026, in force from 1 January 2027: 10 % on a year's taxable income up to MNT 6 billion; MNT 600 million plus 15 % of the part above 6 billion up to 10 billion; MNT 1.2 billion plus 25 % of the part above 10 billion (https://legalinfo.mn/mn/detail?lawId=14407). Until 2027 the 2019 text charged 10 % up to 6 billion and 25 % above (Bayan Khundii FS Update 2023, Table 22-3). Losses carry forward four years, capped at half of taxable income (Article 19.2); the valuation's production years are alike, so it carries none.", "review": "proposed"},
+    "exchange_rate_per_usd": {"value": 3545.14, "source": "MNT per USD, 2025 average: the mean of the Bank of Mongolia's twelve monthly averages (3,431.77 in January to 3,549.18 in December; https://www.mongolbank.mn/en/currency-rate-movement/monthly), the same as the World Bank's official rate, period average, 2025 (PA.NUS.FCRF: 3,545.14)", "review": "proposed"}
+  },
+  "decision": {
+    "minimum_probability": {"value": 0.1, "source": "No public benchmark. Judgement for the owner's review: a target on whose ranked types a deposit worth building (positive after-tax net present value) holds less than a tenth of the relative weight is not worth a first drill test on value alone.", "review": "proposed"},
+    "minimum_value_usd": {"value": 50000000, "source": "Judgement for the owner's review: the order of what takes a discovery to a decision to build, which the after-tax value does not hold: Bayan Khundii was drilled with about 79,300 m to its feasibility study (FS Update 2023, pp. 116 and 119), 21.8 M USD at 275 USD/m (the all-in core-drilling rate of the Oyu Tolgoi JV technical report, Wood for Entree Resources, July 2021, section 26.3), and Kharmagtai budgets about 30 M USD for its bankable feasibility study (PFS 2024, p. 54). A porphyry takes far more drilling: Kharmagtai's resource rests on about 341,000 m (resource release, December 2023, Table 4), 94 M USD at that rate.", "review": "proposed"}
+  },
   "deposit_models": {
     "porphyry_cu_mo": {
       "method": {"value": "open_pit", "source": "Porphyry Cu deposits in Mongolia are mined or planned in open pits (Erdenet; Kharmagtai PFS 2024; Oyu Tolgoi's Oyut pit)", "review": "proposed"},
       "underground_method": {"value": "underground_bulk", "source": "A deep porphyry is block caved, as Oyu Tolgoi's Hugo North (Oyu Tolgoi TRS 2022)", "review": "proposed"},
+      "processing_route": {"value": "flotation", "source": "Sulphide flotation, as Kharmagtai (PFS 2024) and Oyu Tolgoi", "review": "proposed"},
       "processing_cost_usd_per_t": {"value": 7.50, "source": "Kharmagtai PFS (October 2024), Table 17, p. 58: processing 6.60 and G&A 0.90 USD per tonne of ore", "review": "proposed"},
       "recoveries": {
         "Cu": {"value": 0.82, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Cu-Au-Mo 82 % (Kharmagtai PFS: 82 % overall)", "review": "proposed"},
@@ -48,6 +119,7 @@
     "porphyry_mo": {
       "method": {"value": "open_pit", "source": "Porphyry Mo stockworks are mined in open pits where they reach near the surface (as the porphyry Cu benchmarks above); judgement for the owner's review", "review": "proposed"},
       "underground_method": {"value": "underground_bulk", "source": "A deep stockwork is block caved (Oyu Tolgoi TRS 2022)", "review": "proposed"},
+      "processing_route": {"value": "flotation", "source": "Molybdenite is recovered by flotation, as its processing cost (Kharmagtai PFS 2024); no primary Mo mill capital was found", "review": "proposed"},
       "processing_cost_usd_per_t": {"value": 7.50, "source": "Flotation, as the Kharmagtai PFS (October 2024), Table 17, p. 58: processing 6.60 and G&A 0.90 USD per tonne of ore; no primary Mo mill cost was found", "review": "proposed"},
       "recoveries": {
         "Mo": {"value": 0.60, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Mo 60 % (Mt Mulgine, ASX release 29 January 2021: Mo 62.6 %); a primary Mo mill may recover more", "review": "proposed"}
@@ -56,6 +128,7 @@
     "buried_intrusion": {
       "method": {"value": "underground_bulk", "source": "A cupola whose top lies below cover is reached only underground; a Mo stockwork is bulk mined (Oyu Tolgoi TRS 2022, block cave)", "review": "proposed"},
       "underground_method": {"value": "underground_bulk", "source": "As its method", "review": "proposed"},
+      "processing_route": {"value": "flotation", "source": "Molybdenite is recovered by flotation, as its processing cost (Kharmagtai PFS 2024)", "review": "proposed"},
       "processing_cost_usd_per_t": {"value": 7.50, "source": "Flotation, as the Kharmagtai PFS (October 2024), Table 17, p. 58: processing 6.60 and G&A 0.90 USD per tonne of ore", "review": "proposed"},
       "recoveries": {
         "Mo": {"value": 0.60, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Mo 60 %", "review": "proposed"}
@@ -64,6 +137,7 @@
     "fe_zn_skarn": {
       "method": {"value": "underground_selective", "source": "Skarn lenses along contacts and beds are mostly stoped (as the Prairie Creek benchmark); judgement for the owner's review", "review": "proposed"},
       "underground_method": {"value": "underground_selective", "source": "As its method", "review": "proposed"},
+      "processing_route": {"value": "base_metal_plant", "source": "A small Zn-Pb-Ag concentrator, as its processing cost (Prairie Creek PEA 2021)", "review": "proposed"},
       "processing_cost_usd_per_t": {"value": 38.76, "source": "Prairie Creek PEA (NorZinc, 21 October 2021), Table 3: processing 26.64 and G&A 12.12 USD per tonne milled; no Mongolian base-metal or magnetite plant cost was found", "review": "proposed"},
       "recoveries": {
         "Zn": {"value": 0.857, "source": "Prairie Creek PEA (2021): Zn 85.7 %", "review": "proposed"},
@@ -77,6 +151,7 @@
     "polymetallic_vein": {
       "method": {"value": "underground_selective", "source": "Narrow veins are stoped (Prairie Creek PEA 2021); judgement for the owner's review", "review": "proposed"},
       "underground_method": {"value": "underground_selective", "source": "As its method", "review": "proposed"},
+      "processing_route": {"value": "base_metal_plant", "source": "A small Zn-Pb-Ag concentrator, as its processing cost (Prairie Creek PEA 2021)", "review": "proposed"},
       "processing_cost_usd_per_t": {"value": 38.76, "source": "Prairie Creek PEA (NorZinc, 21 October 2021), Table 3: processing 26.64 and G&A 12.12 USD per tonne milled", "review": "proposed"},
       "recoveries": {
         "Ag": {"value": 0.946, "source": "Prairie Creek PEA (2021): Ag 86.8 % to the lead and 7.8 % to the zinc concentrate", "review": "proposed"},
@@ -89,6 +164,7 @@
     "epithermal_ag_au": {
       "method": {"value": "underground_selective", "source": "Epithermal veins of the Creede, Comstock and Sado models (medians 0.3-1.4 Mt) are stoped; judgement for the owner's review", "review": "proposed"},
       "underground_method": {"value": "underground_selective", "source": "As its method", "review": "proposed"},
+      "processing_route": {"value": "carbon_in_pulp", "source": "Cyanide leach and carbon-in-pulp, as its processing cost (Bayan Khundii updated FS 2023)", "review": "proposed"},
       "processing_cost_usd_per_t": {"value": 46.0, "source": "Bayan Khundii gold, Mongolia, updated feasibility study (Erdene, 15 August 2023), Table 7: processing 41 and G&A 5 USD per tonne (carbon-in-pulp)", "review": "proposed"},
       "recoveries": {
         "Au": {"value": 0.93, "source": "Bayan Khundii updated FS (2023): 93 % life-of-mine gold recovery, carbon-in-pulp", "review": "proposed"},
@@ -101,6 +177,7 @@
     "greisen": {
       "method": {"value": "underground_selective", "source": "Two of the three models (W and Sn veins) are stoped veins; judgement for the owner's review", "review": "proposed"},
       "underground_method": {"value": "underground_selective", "source": "As its method", "review": "proposed"},
+      "processing_route": {"value": "base_metal_plant", "source": "No gravity-plant capital was found; the small base-metal concentrator of the Prairie Creek PEA (2021) stands in, as for its processing cost", "review": "proposed"},
       "processing_cost_usd_per_t": {"value": 38.76, "source": "No gravity-plant cost was found; the small base-metal plant of the Prairie Creek PEA (2021, Table 3: processing 26.64 and G&A 12.12 USD per tonne milled) stands in", "review": "proposed"},
       "recoveries": {
         "Sn": {"value": 0.715, "source": "Taronga tin, Australia, coarse gravity testwork (2024): 71.5 % at 0.11 % Sn head", "review": "proposed"},

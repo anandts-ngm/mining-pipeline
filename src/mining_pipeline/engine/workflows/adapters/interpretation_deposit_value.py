@@ -48,7 +48,6 @@ OPERATION = ScientificOperation(
             "economics",
             "draws",
             "seed",
-            "decision",
             "archive_root",
             "provenance",
         }

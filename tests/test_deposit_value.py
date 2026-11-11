@@ -44,12 +44,24 @@ def _surtax(brackets, **extra):
     }
 
 
+def _anchor(capital_usd: float, capacity_mtpa: float, exponent: float = 0.6) -> dict:
+    return {
+        "capital_usd": _sourced(capital_usd),
+        "capacity_mtpa": _sourced(capacity_mtpa),
+        "exponent": _sourced(exponent),
+    }
+
+
+def _taylor() -> dict:
+    return {"coefficient": _sourced(0.014), "exponent": _sourced(0.75), "unit": "t/d"}
+
+
 def economics_document() -> dict:
     method = {"value": "open_pit", "source": "test", "review": "confirmed"}
     deep = {"value": "underground_bulk", "source": "test", "review": "confirmed"}
     stoped = {"value": "underground_selective", "source": "test", "review": "confirmed"}
     return {
-        "schema": "mining-pipeline.mine-economics.v1",
+        "schema": "mining-pipeline.mine-economics.v2",
         "status": "test",
         "currency": "USD",
         "prices": {
@@ -71,16 +83,64 @@ def economics_document() -> dict:
             "underground_selective": _sourced(50.0),
             "open_pit_maximum_depth_m": _sourced(300.0),
         },
+        "production": {
+            "open_pit": _taylor(),
+            "underground_bulk": _taylor(),
+            "underground_selective": _taylor(),
+            "operating_days_per_year": _sourced(350.0),
+        },
+        "capital": {
+            "mining": {
+                "open_pit": _anchor(300e6, 10.0),
+                "underground_bulk": _anchor(1e9, 10.0),
+                "underground_selective": _anchor(100e6, 0.5),
+            },
+            "processing": {
+                "flotation": _anchor(500e6, 10.0, exponent=0.7),
+                "base_metal_plant": _anchor(150e6, 0.5),
+            },
+            "sustaining_usd_per_t": {
+                "open_pit": _sourced(2.0),
+                "underground_bulk": _sourced(3.0),
+                "underground_selective": _sourced(10.0),
+            },
+            "closure_share_of_initial_capital": _sourced(0.05),
+        },
+        "finance": {
+            "discount_rate": _sourced(0.08),
+            "construction_years": _sourced(2),
+            "income_tax": {
+                "currency": "MNT",
+                "brackets": [
+                    {"from_income": 0, "rate": 0.10},
+                    {"from_income": 6e9, "rate": 0.15},
+                    {"from_income": 10e9, "rate": 0.25},
+                ],
+                "source": "test",
+                "review": "proposed",
+            },
+            "exchange_rate_per_usd": _sourced(3_000.0),
+        },
+        "decision": {
+            "minimum_probability": _sourced(0.1),
+            "minimum_value_usd": _sourced(1e8),
+        },
         "deposit_models": {
             "porphyry_cu_mo": {
                 "method": method,
                 "underground_method": deep,
+                "processing_route": {"value": "flotation", "source": "test", "review": "proposed"},
                 "processing_cost_usd_per_t": _sourced(8.0),
                 "recoveries": {"Cu": _sourced(0.8)},
             },
             "polymetallic_vein": {
                 "method": stoped,
                 "underground_method": stoped,
+                "processing_route": {
+                    "value": "base_metal_plant",
+                    "source": "test",
+                    "review": "proposed",
+                },
                 "processing_cost_usd_per_t": _sourced(40.0),
                 "recoveries": {"Ag": _sourced(0.9), "Pb": _sourced(0.0)},
             },
@@ -132,6 +192,86 @@ def test_a_tonne_of_ore_is_worth_its_recovered_metal_less_royalty_and_surtax():
     assert economics.cost_per_tonne("porphyry_cu_mo", "open_pit") == 13.0
 
 
+def test_a_mine_is_worth_its_cash_flows_discounted_to_the_start_of_construction():
+    from mining_pipeline.core.economics.cash_flow import annuity, internal_rate, present_value
+
+    # 100 spent over two years, then 30 a year for five years, and 10 to close at the end.
+    flows = [-50, -50, 30, 30, 30, 30, 30 - 10]
+    explicit = sum(flow / 1.1 ** (year + 1) for year, flow in enumerate(flows))
+    mine = {"capital": 100.0, "construction_years": 2, "life": 5.0, "closure": 10.0}
+    assert present_value(0.1, annual=30.0, **mine) == pytest.approx(explicit)
+    # A life that is not a whole number of years is discounted as an annuity of that length.
+    assert annuity(0.1, 5.5) == pytest.approx((1 - 1.1**-5.5) / 0.1)
+    assert annuity(0.0, 5.5) == pytest.approx(5.5)
+    rates = internal_rate(annual=np.array([30.0, -1.0, 1e6]), **mine)
+    assert present_value(rates[0], annual=30.0, **mine) == pytest.approx(0.0, abs=1e-6)
+    # Worth more than nothing at 10 %, so it returns more than 10 %.
+    assert explicit > 0 and 0.1 < rates[0] < 0.2
+    # A mine that never repays its capital has no internal rate of return; one still worth
+    # more than nothing at 1,000 % a year returns more than the search reaches.
+    assert np.isnan(rates[1]) and np.isinf(rates[2])
+    # A long, marginal life whose closure exceeds two years' cash: rates below zero weigh the
+    # closure above everything before it, so the value changes sign twice; the rate of return
+    # is the one above zero.
+    marginal = {"capital": 1000.0, "construction_years": 2, "life": 40.0, "closure": 68.0}
+    assert (
+        present_value(-0.5, annual=30.0, **marginal) < 0 < present_value(0, annual=30.0, **marginal)
+    )
+    rate = internal_rate(annual=30.0, **marginal)
+    assert 0 < rate < 0.08
+    assert present_value(rate, annual=30.0, **marginal) == pytest.approx(0, abs=1e-6)
+
+
+def test_income_tax_charges_each_bracket_on_its_own_part_of_a_years_income():
+    economics = MineEconomics.model_validate(economics_document())
+    # At 3,000 MNT to the dollar: 10 % on the first MNT 6 billion (USD 2 million), 15 % on the
+    # next 4 billion (USD 1.33 million), 25 % above MNT 10 billion.
+    tax = economics.income_tax_usd(np.array([-5e6, 1e6, 3e6, 10e6]))
+    upper = 10e9 / 3_000
+    assert tax == pytest.approx(
+        [
+            0.0,
+            0.1e6,
+            0.1 * 2e6 + 0.15 * 1e6,
+            0.1 * 2e6 + 0.15 * (upper - 2e6) + 0.25 * (10e6 - upper),
+        ]
+    )
+
+
+def test_a_drawn_deposit_is_valued_as_a_mine_its_tonnage_sizes():
+    from mining_pipeline.core.economics.cash_flow import value_projects
+
+    economics = MineEconomics.model_validate(economics_document())
+    mine = value_projects(
+        economics, "porphyry_cu_mo", "open_pit", np.array([1e8]), np.array([30.0])
+    )
+    # Taylor's rule: 0.014 t a day per tonne^0.75 for 350 days, 4.9 Mt a year for 20.4 years.
+    rate = 0.014 * 1e8**0.75 * 350
+    life = 1e8 / rate
+    assert mine.rate_tpy == pytest.approx([rate]) and mine.life_years == pytest.approx([life])
+    # The pit's and the flotation plant's study capital, each at 10 Mt a year, scaled by the
+    # power each declares.
+    capital = 300e6 * (rate / 10e6) ** 0.6 + 500e6 * (rate / 10e6) ** 0.7
+    assert mine.initial_capital_usd == pytest.approx([capital])
+    # 30 USD/t net, less 13 USD/t of mining and processing and 2 USD/t of sustaining capital.
+    annual = rate * (30.0 - 13.0 - 2.0)
+    taxable = annual - capital / life
+    upper = 10e9 / 3_000
+    assert taxable > upper
+    tax = 0.10 * 2e6 + 0.15 * (upper - 2e6) + 0.25 * (taxable - upper)
+    assert mine.income_tax_usd == pytest.approx([tax])
+    discount = 1 / 1.08
+
+    def worth(flow: float) -> float:
+        building = capital / 2 * (discount + discount**2)
+        producing = flow * (1 - discount**life) / 0.08 * discount**2
+        return producing - building - 0.05 * capital * discount ** (2 + life)
+
+    assert mine.npv_pre_tax_usd == pytest.approx([worth(annual)])
+    assert mine.npv_after_tax_usd == pytest.approx([worth(annual - tax)])
+    assert mine.irr_after_tax[0] < mine.irr_pre_tax[0]
+
+
 def test_a_deposit_too_deep_for_an_open_pit_is_mined_by_its_underground_method():
     economics = MineEconomics.model_validate(economics_document())
     assert economics.method("porphyry_cu_mo", None) == "open_pit"
@@ -168,6 +308,34 @@ def _broken(change):
         ),
         (_broken(lambda d: d["royalty"]["base"].update(value=1.5)), "between 0 and 1"),
         (_broken(lambda d: d["prices"]["Ag"].update(review="maybe")), "review"),
+        (_broken(lambda d: d.pop("production")), "production"),
+        (_broken(lambda d: d.pop("decision")), "decision"),
+        (_broken(lambda d: d["capital"]["mining"].pop("open_pit")), "open_pit"),
+        (
+            _broken(lambda d: d["capital"]["processing"]["flotation"]["capital_usd"].pop("source")),
+            "source",
+        ),
+        (
+            _broken(
+                lambda d: d["capital"]["processing"]["flotation"]["exponent"].update(value=1.2)
+            ),
+            "exponent",
+        ),
+        (
+            _broken(
+                lambda d: d["deposit_models"]["porphyry_cu_mo"]["processing_route"].update(
+                    value="heap_leach"
+                )
+            ),
+            "capital of every processing route",
+        ),
+        (_broken(lambda d: d["production"].pop("operating_days_per_year")), "operating_days"),
+        (_broken(lambda d: d["finance"]["construction_years"].update(value=1.5)), "whole"),
+        (_broken(lambda d: d["finance"]["discount_rate"].update(value=0.0)), "positive"),
+        (
+            _broken(lambda d: d["finance"]["income_tax"]["brackets"].reverse()),
+            "start at an income of 0",
+        ),
     ],
 )
 def test_unsourced_or_malformed_economic_inputs_are_refused(document, message):
@@ -199,9 +367,13 @@ def test_a_target_mixes_its_types_and_bounds_what_the_unvalued_types_leave_open(
     pit = value.value_type(
         "porphyry_cu_mo", [library.models["porphyry_cu_mo_2008"]], economics, count=5_000, seed=3
     )
-    # A pit grade of 0.5 % Cu nets about 30 USD/t against 13 USD/t of cost: nearly every draw pays.
-    assert pit.summary("open_pit")["p_economic"] > 0.9
-    assert (pit.value_usd["open_pit"] >= 0).all()
+    # A pit grade of 0.5 % Cu nets about 30 USD/t against 13 USD/t of cost, but the small and
+    # poor draws do not repay their capital.
+    mine = pit.projects["open_pit"]
+    assert 0.3 < pit.summary("open_pit")["p_economic"] < 0.95
+    assert (pit.economic["open_pit"] == (mine.npv_after_tax_usd > 0)).all()
+    assert (pit.value_usd["open_pit"] == np.maximum(mine.npv_after_tax_usd, 0.0)).all()
+    assert (mine.npv_after_tax_usd <= mine.npv_pre_tax_usd).all()
     types = {"porphyry_cu_mo": pit}
     row = value.target_value(
         {"porphyry_cu_mo": 0.4, "intrusion_related_gold": 0.25, "barren_lithology": 0.35},
@@ -247,10 +419,6 @@ def _value_inputs(tmp_path: Path):
         "economics": economics.name,
         "draws": 2_000,
         "seed": 7,
-        "decision": {
-            "minimum_probability": _sourced(0.1),
-            "minimum_value_usd": _sourced(1e8),
-        },
     }
     path = tmp_path / "deposit_value.json"
     path.write_text(json.dumps(spec), encoding="utf-8")
@@ -301,6 +469,31 @@ def test_every_area_and_body_of_the_run_is_valued_and_ranked(tmp_path):
     assert set(barren["bayes_factor_vs_barren"]) == {1.0}
     assert "computed over the relative weights" in summary
     assert "computed over those relative weights" in facts["qualification"]
+
+
+def test_each_draw_is_written_with_its_mine_and_the_go_rule_comes_from_the_economics(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_value import DepositValueSpec, execute
+
+    spec, run = _value_inputs(tmp_path)
+    execute(spec, tmp_path / "out", hypotheses_run=run)
+    folder = tmp_path / "out" / "package"
+    draws = pd.read_parquet(folder / f"{STEM}_Draws.parquet")
+    pit = draws[(draws.type == "porphyry_cu_mo") & (draws.method == "open_pit")]
+    assert len(pit) == 2_000 and set(pit.grade_tonnage_model) == {"porphyry_cu_mo_2008"}
+    assert (pit.value_usd == pit.npv_after_tax_usd.clip(lower=0)).all()
+    assert np.allclose(pit.life_years * pit.rate_mtpa, pit.tonnage_mt)
+    types = pd.read_csv(folder / "tables" / "type_values.csv")
+    assert {"npv_after_tax_p50_usd", "initial_capital_p50_usd", "life_p50_years"} <= set(types)
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    assert facts["settings"]["decision"]["minimum_value_usd"]["value"] == 1e8
+    inputs = pd.read_csv(folder / "tables" / "economic_inputs.csv").set_index("input")
+    assert inputs.loc["finance.income_tax", "value"] == (
+        "from 0 MNT: 0.1; from 6e+09 MNT: 0.15; from 1e+10 MNT: 0.25"
+    )
+    document = json.loads(spec.read_text(encoding="utf-8"))
+    document["decision"] = {"minimum_probability": _sourced(0.1)}
+    with pytest.raises(ValidationError, match="declared in the economic inputs"):
+        DepositValueSpec.model_validate(document)
 
 
 def test_a_run_ranked_with_other_priors_is_refused(tmp_path):
