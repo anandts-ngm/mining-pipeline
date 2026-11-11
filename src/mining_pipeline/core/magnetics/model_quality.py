@@ -7,7 +7,6 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from mining_pipeline.core.ip.model_support import BOUND_RELATIVE_TOLERANCE
 from mining_pipeline.core.magnetics.decision_acceptance import accepted_provisional_use
 from mining_pipeline.core.model_support import (
     DECISION_ELIGIBLE,
@@ -19,9 +18,13 @@ from mining_pipeline.core.model_support import (
 #: The normalised misfit a model must reach to count as fitting its assigned uncertainties.
 MAXIMUM_NRMS = 1.2
 
-#: A value within this many SI of a bound at zero is held at it. A relative tolerance
-#: (``BOUND_RELATIVE_TOLERANCE`` of the bound, the DC/IP rule) is no tolerance at zero, and
-#: 1e-6 SI in a 25 m cell 15 m below a walker gives about 0.04 nT, far under any reading's noise.
+#: How far from a bound, as a fraction of the bound, a value is still held by it: the DC/IP rule
+#: (``ip.model_support.BOUND_RELATIVE_TOLERANCE``). It is stated again here rather than imported
+#: so the code identity of a magnetic fit does not take in the electrical modules.
+BOUND_RELATIVE_TOLERANCE = 0.05
+#: A value within this many SI of a bound at zero is held at it, where a relative tolerance is
+#: none: 1e-6 SI in a 25 m cell 15 m below a walker gives about 0.04 nT, far under any reading's
+#: noise.
 ZERO_BOUND_TOLERANCE_SI = 1e-6
 
 
