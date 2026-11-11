@@ -113,6 +113,41 @@ def test_realisations_keep_the_stratified_option_shares_and_find_the_coincidence
     assert first["persistence_mean"] > 0.5
 
 
+def test_a_cell_counts_only_where_its_persistence_is_decided_above_the_bar():
+    from dataclasses import replace
+
+    from mining_pipeline.core.interpretation.target_model import (
+        PersistenceRule,
+        persistence_rule,
+        undecided_regions,
+    )
+
+    rule = persistence_rule()
+    # The standard holds the Monte Carlo error at the bar to 0.01: 2,100 realisations at 0.3.
+    assert rule.realisations(0.3) == 2100 and rule.realisations(0.5) == 2500
+    assert PersistenceRule.standard_error(0.3, 2100) == pytest.approx(0.01, abs=1e-4)
+    lower, upper = rule.bounds(np.array([0.0, 0.32, 0.36, 1.0]), 512)
+    assert lower[0] == 0.0 and upper[3] == pytest.approx(1.0)
+    # At 512 realisations 0.32 could lie on either side of 0.3; 0.36 lies above it.
+    assert lower[1] < 0.3 < upper[1] and lower[2] >= 0.3
+    model = _model()
+    persistence = np.zeros(GRID.count)
+    near = _block(400, 500, 400, 500, 200, 300).ravel()  # 4 x 4 x 4 cells at 0.32
+    clear = _block(700, 800, 700, 800, 200, 300).ravel()  # 64 cells at 0.6
+    persistence[near], persistence[clear] = 0.32, 0.6
+    tested = replace(model, persistence=persistence, target=np.zeros((512, GRID.count), bool))
+    without, _ = target_regions(tested, persistence_threshold=0.3, minimum_cells=8)
+    regions, table = target_regions(tested, persistence_threshold=0.3, minimum_cells=8, rule=rule)
+    # Without the rule both groups are target volumes; with it only the decided one is, and the
+    # other is reported as undecided rather than dropped.
+    assert len(without) == 2 and len(regions) == 1
+    assert set(regions[0]["cells"]) == set(np.flatnonzero(clear))
+    assert table.persistence_lower_min.iloc[0] >= 0.3
+    undecided = undecided_regions(tested, persistence_threshold=0.3, minimum_cells=8, rule=rule)
+    assert list(undecided.region_id) == ["UV01"] and undecided.cells.iloc[0] == 64
+    assert undecided.decided_cells.iloc[0] == 0 and set(undecided.status) == {"undecided"}
+
+
 def test_no_persistent_ground_gives_no_region_but_headed_tables():
     # Evidence that never makes a persistent target is a result, not a failure: the designs
     # stage must still read the empty tables by their columns.

@@ -39,6 +39,40 @@ def test_geophysical_options_cover_every_member_and_bracket_with_their_own_thres
     assert layer.source == "ip"
 
 
+def test_a_line_ranked_within_itself_keeps_its_threshold_whatever_lines_lie_elsewhere():
+    # Two IP lines' within-line ranks on the grid: the first line's cells sample its section
+    # evenly; a second line, added elsewhere, reaches many grid cells at low ranks.
+    first = np.zeros(GRID.count, bool)
+    first[:200] = True
+    second = np.zeros(GRID.count, bool)
+    second[500:900] = True
+    values = np.full(GRID.count, np.nan)
+    values[first] = (np.arange(200) + 1) / 200
+    values[second] = np.linspace(0.01, 0.6, 400)
+
+    def first_line_belief(supported, ranked):
+        source = geophysical_source(
+            "ip",
+            [GridMember("m1", values, supported)],
+            threshold_percentiles=(90,),
+            reliability=0.4,
+            width_fraction=0.25,
+            ranked=ranked,
+        )
+        return source.layer(0).target[first]
+
+    alone = first_line_belief(first, ranked=True)
+    both = first_line_belief(first | second, ranked=True)
+    # Judged on its own ranks, the first line's belief does not move when the second is added,
+    # and its threshold is its own 90th percentile: half the reliability at rank 0.90.
+    assert np.array_equal(alone, both)
+    assert alone[np.argmin(np.abs(values[first] - 0.90))] == pytest.approx(0.2, abs=0.01)
+    # A percentile pooled over the grid cells moves under the first line with the second.
+    assert not np.allclose(
+        first_line_belief(first, ranked=False), first_line_belief(first | second, ranked=False)
+    )
+
+
 def test_halo_marks_low_cells_beside_a_high_and_nothing_far_away():
     values = np.zeros(GRID.shape)
     values[4:6, 4:6, 4:6] = 10.0

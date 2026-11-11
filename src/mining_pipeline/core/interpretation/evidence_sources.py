@@ -330,6 +330,7 @@ def fixed_sources(
                 threshold_percentiles=ip_spec["threshold_percentiles"],
                 reliability=float(ip_spec["reliability"]),
                 width_fraction=float(ip_spec["width_fraction"]),
+                ranked=True,
             )
         )
     mag_spec = sources_spec["magnetics"]

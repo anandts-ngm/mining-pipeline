@@ -711,8 +711,10 @@ def methods(D: PackageDrawing) -> list[str]:
         )
     statements = [
         designs,
-        "Target volumes: the run's regions rebuilt from Target_Model.npz (26-connected cells at or "
-        "above the run's persistence threshold, at least its minimum cells, ranked largest first, "
+        "Target volumes: the run's regions rebuilt from Target_Model.npz (26-connected cells whose "
+        "persistence is decided at or above the run's threshold, the lower end of its 95 % "
+        "interval over the run's realisations reaching it, at least its minimum cells, ranked "
+        "largest first, "
         "checked cell for cell against Target_Regions.csv), each named by the nearest IP line and "
         "station (line@station) where a line passes within twice its lateral support, else by "
         f"its centre; its dashed extent is the union of the regions of the run's other {S.sets} "

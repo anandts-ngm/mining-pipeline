@@ -532,10 +532,25 @@ def target_model(
         drilled_sources,
         grade_evidence,
     )
-    from mining_pipeline.core.interpretation.target_model import build_realisations, target_regions
+    from mining_pipeline.core.interpretation.target_model import (
+        build_realisations,
+        persistence_rule,
+        target_regions,
+        undecided_regions,
+    )
 
     out = ctx.stage(f"05_targets{label}") if write else ctx.output
     spec = ctx.spec["targets"]
+    rule = persistence_rule(spec)
+    bar = float(spec["persistence_threshold"])
+    # The target volumes the designs are searched in are drawn with enough realisations to
+    # decide a cell near the bar (the processing standard's rule); a hold-out fold asks for its
+    # own count, since it scores the persistence along a withheld hole and outlines no volume.
+    count = (
+        int(realisations)
+        if realisations
+        else max(int(spec["realisations"]), rule.realisations(bar))
+    )
     sources_spec = spec["sources"]
     assert ctx.grid is not None
     grid = ctx.grid
@@ -592,15 +607,13 @@ def target_model(
         classes=shared.geology["classes"],
         class_names=[rule.name for rule in holes.rules],
         sources=sources,
-        count=int(realisations or spec["realisations"]),
+        count=count,
         belief_threshold=float(spec["belief_threshold"]),
         rng=rng,
         dependent=spec.get("dependent_sources") or (),
     )
     regions, table = target_regions(
-        model,
-        persistence_threshold=float(spec["persistence_threshold"]),
-        minimum_cells=int(spec["minimum_cells"]),
+        model, persistence_threshold=bar, minimum_cells=int(spec["minimum_cells"]), rule=rule
     )
     threshold = float(spec["belief_threshold"])
     attainable = [
@@ -622,9 +635,17 @@ def target_model(
             "grade": grade,
         }
     table.to_csv(out / "Target_Regions.csv", index=False)
+    undecided = undecided_regions(
+        model, persistence_threshold=bar, minimum_cells=int(spec["minimum_cells"]), rule=rule
+    )
+    undecided.to_csv(out / "Undecided_Regions.csv", index=False)
+    lower, upper = rule.bounds(model.persistence, model.count)
     np.savez_compressed(
         out / "Target_Model.npz",
         persistence=model.persistence.astype(np.float32),
+        persistence_lower=lower.astype(np.float32),
+        persistence_upper=upper.astype(np.float32),
+        realisations=np.int64(model.count),
         belief=model.belief_mean.astype(np.float32),
         plausibility=model.plausibility_mean.astype(np.float32),
         conflict=model.conflict_mean.astype(np.float32),
@@ -632,10 +653,20 @@ def target_model(
         cell=grid.cell,
         shape=np.asarray(grid.shape),
     )
+    if len(undecided) and not label:
+        ctx.notes.append(
+            f"{len(undecided)} undecided target volumes ({', '.join(undecided.region_id)}; "
+            f"Undecided_Regions.csv): cells whose persistence could reach {bar:g} but is not "
+            f"decided to at {100 * rule.confidence:g} % over {model.count} realisations; no hole "
+            "is designed for them."
+        )
     sensitivity = []
     for threshold in spec.get("persistence_sensitivity", []):
         _, alt = target_regions(
-            model, persistence_threshold=float(threshold), minimum_cells=int(spec["minimum_cells"])
+            model,
+            persistence_threshold=float(threshold),
+            minimum_cells=int(spec["minimum_cells"]),
+            rule=rule,
         )
         sensitivity.append(
             {
@@ -646,6 +677,11 @@ def target_model(
         )
     summary = {
         "realisations": model.count,
+        "persistence_decision": {
+            **rule.record(bar, model.count),
+            "declared_realisations": int(spec["realisations"]),
+            "undecided_regions": undecided.to_dict("records"),
+        },
         "sources": [s.name for s in [geology_layer, *sources]],
         "regions": len(regions),
         "region_table": table.to_dict("records"),

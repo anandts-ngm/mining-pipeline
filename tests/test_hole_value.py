@@ -63,6 +63,43 @@ def _design(design_id, e, n, *, dip=-90.0, azimuth=0.0, length=200.0, entry, exi
     }
 
 
+#: Three target volumes TV01-TV03 on a small grid, largest first, as a drill calculation numbers
+#: them.
+VOLUMES = {
+    "TV01": (slice(0, 2), slice(0, 3), slice(0, 2)),
+    "TV02": (slice(3, 5), slice(0, 5), slice(0, 1)),
+    "TV03": (slice(0, 3), slice(5, 8), slice(2, 3)),
+}
+SHAPE = (6, 8, 3)
+
+
+def _targets(folder: Path, *, tv01: float = 0.9, decided_form: bool = True) -> None:
+    """The run's target volumes: every cell of each volume at its persistence. A run of the
+    decided form records each cell's interval; an earlier one only the persistence."""
+
+    from mining_pipeline.core.interpretation.target_model import persistence_rule
+
+    targets = folder / "05_targets"
+    targets.mkdir(parents=True, exist_ok=True)
+    persistence = np.zeros(SHAPE)
+    for name, cells in VOLUMES.items():
+        persistence[cells] = tv01 if name == "TV01" else 0.9
+    persistence = persistence.ravel()
+    record = {"persistence": persistence, "origin": np.zeros(3), "cell": 25.0}
+    record["shape"] = np.asarray(SHAPE)
+    if decided_form:
+        lower, upper = persistence_rule().bounds(persistence, 2100)
+        record.update(persistence_lower=lower, persistence_upper=upper, realisations=2100)
+    np.savez(targets / "Target_Model.npz", **record)  # ty: ignore[invalid-argument-type]
+    sizes = {name: int(np.zeros(SHAPE)[cells].size) for name, cells in VOLUMES.items()}
+    pd.DataFrame({"region_id": list(sizes), "cells": list(sizes.values())}).to_csv(
+        targets / "Target_Regions.csv", index=False
+    )
+    (targets / "Target_Summary.json").write_text(
+        json.dumps({"realisations": 512}), encoding="utf-8"
+    )
+
+
 def _drill_run(folder: Path) -> Path:
     """A finished drill calculation of three programme holes, one in each area, a further
     option through the open body, and a declared hole that meets no target."""
@@ -70,8 +107,16 @@ def _drill_run(folder: Path) -> Path:
     designs = folder / "06_designs"
     designs.mkdir(parents=True)
     (folder / "Operation_Native_Spec.json").write_text(
-        json.dumps({"project": "Test licence", "epsg": deposit_runs.EPSG}), encoding="utf-8"
+        json.dumps(
+            {
+                "project": "Test licence",
+                "epsg": deposit_runs.EPSG,
+                "targets": {"persistence_threshold": 0.3, "minimum_cells": 8},
+            }
+        ),
+        encoding="utf-8",
     )
+    _targets(folder)
     (folder / "Operation_Facts.json").write_text(
         json.dumps({"operation": "drilling.calculate"}), encoding="utf-8"
     )
@@ -304,6 +349,24 @@ def test_every_candidate_is_classed_and_ranked_by_what_it_would_learn_less_its_c
     assert result["classes"] == {"resource": 1, "exploration": 2, "not worth drilling": 2}
     summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
     assert "not probabilities of discovery" in summary and "Eidsvik" in summary
+
+
+def test_a_hole_aimed_at_an_undecided_target_volume_is_never_a_resource_hole(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import decided_regions, execute
+
+    spec, inputs = _inputs(tmp_path)
+    drill = inputs["drill_run"]
+    assert decided_regions(drill) == {"TV01": True, "TV02": True, "TV03": True}
+    # An earlier run drew TV01 on persistence alone: its cells at 0.32 over 512 realisations
+    # could lie below the 0.3 bar, so the volume is undecided and its hole can only explore.
+    _targets(drill, tv01=0.32, decided_form=False)
+    assert decided_regions(drill) == {"TV01": False, "TV02": True, "TV03": True}
+    execute(spec, tmp_path / "out", **inputs)
+    holes = pd.read_csv(tmp_path / "out" / "Hole_Values.csv").set_index("hole_id")
+    first = holes.loc["TH-01"]
+    assert not first["region_decided"]
+    assert first["hole_class"] == "exploration"
+    assert first["value_of_information_usd"] > first["hole_cost_usd"]
 
 
 def test_a_hole_is_never_costed_without_declared_drilling_costs(tmp_path):

@@ -403,9 +403,9 @@ def region_ranks(spec: dict[str, Any], model, table, overrides=None) -> np.ndarr
     """A run's target regions rebuilt from its persistence: rank r is region TV<r>, as the run
     numbers them.
 
-    Regions are 26-connected cells whose persistence reaches the threshold, at least minimum_cells
-    of them, ranked largest first; each rebuilt region is checked against the run's
-    Target_Regions.csv.
+    Regions are 26-connected cells whose persistence reaches the threshold (the lower end of its
+    interval, where the run recorded one), at least minimum_cells of them, ranked largest first;
+    each rebuilt region is checked against the run's Target_Regions.csv.
     """
 
     from mining_pipeline.core.interpretation.volume_stack import target_components
@@ -415,7 +415,10 @@ def region_ranks(spec: dict[str, Any], model, table, overrides=None) -> np.ndarr
         if key.startswith("targets.") and key.count(".") == 1:
             targets[key.split(".", 1)[1]] = value
     shape = tuple(int(v) for v in model["shape"])
-    persistence = np.asarray(model["persistence"]).reshape(shape)
+    # A run that decided its cells on their persistence interval drew its regions on the lower
+    # end of it; an earlier run on the persistence itself.
+    decided_on = "persistence_lower" if "persistence_lower" in model.files else "persistence"
+    persistence = np.asarray(model[decided_on]).reshape(shape)
     labels, kept = target_components(
         persistence >= float(targets.get("persistence_threshold", 0.5)),
         minimum_cells=int(targets.get("minimum_cells", 8)),

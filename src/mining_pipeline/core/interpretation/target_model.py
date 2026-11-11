@@ -14,13 +14,22 @@ that over a stratified sample of realisations gives, for every cell:
 Target volumes are connected groups of persistent cells. Persistence is a frequency over the
 stated set of plausible models, conditional on the priors and weights given to them; it is not
 the probability that the ground is mineralised.
+
+A persistence drawn from a finite number of realisations carries a Monte Carlo error, and a
+cell near the bar can fall on either side of it with another draw. With a
+:class:`PersistenceRule` a cell counts towards a target volume only where its persistence is
+decided: the lower end of its Wilson score interval reaches the bar. Cells that could reach it
+but are not decided make *undecided* volumes, reported beside the target volumes and never
+searched for holes.
 """
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from statistics import NormalDist
 
 import numpy as np
 
@@ -32,13 +41,96 @@ from mining_pipeline.core.interpretation.volume_stack import (
 )
 
 __all__ = [
+    "PersistenceRule",
     "RealisationSet",
     "SourceModel",
     "build_realisations",
     "draw_options",
     "grid_cell_index",
+    "persistence_rule",
     "target_regions",
+    "undecided_regions",
 ]
+
+
+@dataclass(frozen=True)
+class PersistenceRule:
+    """When a cell's persistence decides whether it reaches the bar.
+
+    Persistence is the share of n realisations, so its Monte Carlo standard error is that of a
+    binomial share, sqrt(p(1-p)/n); the stratified draws (:func:`draw_options`) scatter no more
+    than independent ones. A cell is decided above the bar where the lower end of its
+    two-sided ``confidence`` Wilson score interval reaches it, and below where the upper end
+    does not. The run draws at least :meth:`realisations` so the standard error at the bar is
+    within ``maximum_standard_error``.
+    """
+
+    maximum_standard_error: float
+    confidence: float
+    basis: str = ""
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.maximum_standard_error < 0.5:
+            raise ValueError("the maximum standard error must lie between 0 and 0.5")
+        if not 0.0 < self.confidence < 1.0:
+            raise ValueError("the confidence must lie strictly between 0 and 1")
+
+    @property
+    def z(self) -> float:
+        return NormalDist().inv_cdf(0.5 + self.confidence / 2.0)
+
+    def realisations(self, bar: float) -> int:
+        """The fewest realisations whose standard error at ``bar`` is within the maximum."""
+
+        return math.ceil(bar * (1.0 - bar) / self.maximum_standard_error**2)
+
+    def bounds(self, persistence, count: int) -> tuple[np.ndarray, np.ndarray]:
+        """The Wilson score interval of each persistence drawn from ``count`` realisations."""
+
+        p = np.clip(np.asarray(persistence, dtype=float), 0.0, 1.0)
+        z2 = self.z**2
+        centre = (p + z2 / (2.0 * count)) / (1.0 + z2 / count)
+        half = (self.z / (1.0 + z2 / count)) * np.sqrt(
+            p * (1.0 - p) / count + z2 / (4.0 * count**2)
+        )
+        return np.clip(centre - half, 0.0, 1.0), np.clip(centre + half, 0.0, 1.0)
+
+    @staticmethod
+    def standard_error(persistence, count: int) -> np.ndarray:
+        p = np.asarray(persistence, dtype=float)
+        return np.sqrt(p * (1.0 - p) / count)
+
+    def record(self, bar: float, count: int) -> dict:
+        return {
+            "maximum_standard_error": self.maximum_standard_error,
+            "confidence": self.confidence,
+            "z": self.z,
+            "realisations_required": self.realisations(bar),
+            "realisations": count,
+            "standard_error_at_bar": float(math.sqrt(bar * (1.0 - bar) / count)),
+            "basis": self.basis,
+        }
+
+
+def persistence_rule(targets=None) -> PersistenceRule:
+    """The rule of a drill specification's ``targets`` block laid over the processing standard
+    (``targets.persistence_decision``); the standard's own where the block holds none (a
+    specification read without the standard laid under it, as a fixture builds one)."""
+
+    from mining_pipeline.core.processing_standard import operation_standard, processing_standard
+
+    if targets is None or "persistence_decision" not in targets:
+        targets = operation_standard("drilling.calculate")["targets"]
+    block = targets["persistence_decision"]
+    reasons = processing_standard()["operations"]["drilling.calculate"]["basis"]
+    basis = " ".join(
+        str(reasons[f"targets.persistence_decision.{key}"])
+        for key in ("maximum_standard_error", "confidence")
+        if f"targets.persistence_decision.{key}" in reasons
+    )
+    return PersistenceRule(
+        float(block["maximum_standard_error"]), float(block["confidence"]), basis
+    )
 
 
 @dataclass
@@ -306,25 +398,41 @@ def build_realisations(
     )
 
 
+def decided_cells(
+    model: RealisationSet, persistence_threshold: float, rule: PersistenceRule | None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each cell's persistence interval (lower, upper) and whether it is decided at or above
+    the bar; without a rule the interval is the persistence itself."""
+
+    if rule is None:
+        p = np.asarray(model.persistence, dtype=float)
+        return p, p, p >= persistence_threshold
+    lower, upper = rule.bounds(model.persistence, model.count)
+    return lower, upper, lower >= persistence_threshold
+
+
 def target_regions(
     model: RealisationSet,
     *,
     persistence_threshold: float,
     minimum_cells: int,
     known_mass: float = 0.05,
+    rule: PersistenceRule | None = None,
 ):
     """Connected groups of persistent cells, largest first, with what supports each.
 
-    A source *supports* a region where its mean target mass exceeds its mean mass against,
-    *opposes* it where the reverse holds by more than ``known_mass``, and is *unknown* where it
-    committed less than ``known_mass`` either way.
+    With a ``rule`` a cell counts only where its persistence is decided at or above the bar
+    (:func:`decided_cells`). A source *supports* a region where its mean target mass exceeds
+    its mean mass against, *opposes* it where the reverse holds by more than ``known_mass``, and
+    is *unknown* where it committed less than ``known_mass`` either way.
     """
 
     import pandas as pd
 
     shape = model.grid.shape
-    mask = (model.persistence >= persistence_threshold).reshape(shape)
-    labels, kept = target_components(mask, minimum_cells=minimum_cells)
+    lower, _upper, decided = decided_cells(model, persistence_threshold, rule)
+    errors = PersistenceRule.standard_error(model.persistence, model.count)
+    labels, kept = target_components(decided.reshape(shape), minimum_cells=minimum_cells)
     flat = labels.ravel()
     centres = model.centres()
     regions, rows = [], []
@@ -361,6 +469,8 @@ def target_regions(
                 "elevation_p90_m": float(np.percentile(elevations, 90)),
                 "persistence_mean": float(weight.mean()),
                 "persistence_max": float(weight.max()),
+                "persistence_lower_min": float(lower[cells].min()),
+                "persistence_standard_error_max": float(errors[cells].max()),
                 "belief_mean": float(model.belief_mean[cells].mean()),
                 "plausibility_mean": float(model.plausibility_mean[cells].mean()),
                 "conflict_mean": float(model.conflict_mean[cells].mean()),
@@ -382,6 +492,8 @@ def target_regions(
         "elevation_p90_m",
         "persistence_mean",
         "persistence_max",
+        "persistence_lower_min",
+        "persistence_standard_error_max",
         "belief_mean",
         "plausibility_mean",
         "conflict_mean",
@@ -391,3 +503,70 @@ def target_regions(
         *(f"evidence_{name}" for name in model.source_target_mean),
     ]
     return regions, pd.DataFrame(rows, columns=columns)
+
+
+#: The columns of :func:`undecided_regions`, so a run with none still writes them.
+UNDECIDED_COLUMNS = (
+    "region_id",
+    "status",
+    "cells",
+    "decided_cells",
+    "centroid_easting",
+    "centroid_northing",
+    "centroid_elevation_m",
+    "persistence_max",
+    "persistence_lower_max",
+    "persistence_upper_max",
+    "persistence_standard_error_max",
+)
+
+
+def undecided_regions(
+    model: RealisationSet,
+    *,
+    persistence_threshold: float,
+    minimum_cells: int,
+    rule: PersistenceRule,
+):
+    """Groups of cells that could make a target volume but are not decided to.
+
+    A group is the 26-connected cells whose persistence interval reaches the bar at its upper
+    end, at least ``minimum_cells`` of them, holding no target volume (:func:`target_regions`):
+    the realisations cannot tell whether a volume is there, so it is reported as undecided
+    (``UV01``, largest first) and searched for no hole.
+    """
+
+    import pandas as pd
+
+    shape = model.grid.shape
+    lower, upper, decided = decided_cells(model, persistence_threshold, rule)
+    errors = PersistenceRule.standard_error(model.persistence, model.count)
+    decided_labels, _ = target_components(decided.reshape(shape), minimum_cells=minimum_cells)
+    in_target = decided_labels.ravel() > 0
+    could = upper >= persistence_threshold
+    labels, kept = target_components(could.reshape(shape), minimum_cells=minimum_cells)
+    flat = labels.ravel()
+    centres = model.centres()
+    rows = []
+    for label in kept:
+        cells = np.flatnonzero(flat == label)
+        if in_target[cells].any():
+            continue
+        weight = np.maximum(model.persistence[cells], 1e-9)
+        centroid = (centres[cells] * weight[:, None]).sum(axis=0) / weight.sum()
+        rows.append(
+            {
+                "region_id": f"UV{len(rows) + 1:02d}",
+                "status": "undecided",
+                "cells": int(len(cells)),
+                "decided_cells": int(decided[cells].sum()),
+                "centroid_easting": float(centroid[0]),
+                "centroid_northing": float(centroid[1]),
+                "centroid_elevation_m": float(centroid[2]),
+                "persistence_max": float(model.persistence[cells].max()),
+                "persistence_lower_max": float(lower[cells].max()),
+                "persistence_upper_max": float(upper[cells].max()),
+                "persistence_standard_error_max": float(errors[cells].max()),
+            }
+        )
+    return pd.DataFrame(rows, columns=list(UNDECIDED_COLUMNS))

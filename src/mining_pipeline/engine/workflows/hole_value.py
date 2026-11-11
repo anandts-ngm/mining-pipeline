@@ -104,6 +104,42 @@ def candidates(drill: Path) -> pd.DataFrame:
     )
 
 
+def decided_regions(drill: Path) -> dict[str, bool]:
+    """Whether each target region of the drill calculation in ``drill`` is decided: its cells'
+    persistence reaches the bar at the lower end of their interval, in a group of at least the
+    run's minimum cells (``target_model.PersistenceRule``). A run that drew its regions so says
+    every region is; for an earlier run, which drew them on the persistence itself, each region
+    is judged again from its persistence and the realisations it drew."""
+
+    from mining_pipeline.core.drilling.package_scene import region_ranks
+    from mining_pipeline.core.interpretation.target_model import persistence_rule
+    from mining_pipeline.core.interpretation.volume_stack import target_components
+
+    folder = Path(drill) / "05_targets"
+    model = np.load(folder / "Target_Model.npz")
+    try:
+        table = pd.read_csv(folder / "Target_Regions.csv")
+    except pd.errors.EmptyDataError:
+        table = pd.DataFrame(columns=["region_id", "cells"])
+    ids = [str(region) for region in table.get("region_id", [])]
+    if "persistence_lower" in model.files:
+        return dict.fromkeys(ids, True)
+    spec = json.loads((Path(drill) / "Operation_Native_Spec.json").read_text(encoding="utf-8"))
+    count = json.loads((folder / "Target_Summary.json").read_text(encoding="utf-8"))["realisations"]
+    bar = float(spec["targets"]["persistence_threshold"])
+    minimum = int(spec["targets"]["minimum_cells"])
+    shape = tuple(int(v) for v in model["shape"])
+    ranks = region_ranks(spec, model, table)
+    lower, _ = persistence_rule().bounds(model["persistence"], int(count))
+    found = {}
+    for rank, region in enumerate(ids, start=1):
+        _, kept = target_components(
+            ((ranks == rank) & (lower >= bar)).reshape(shape), minimum_cells=minimum
+        )
+        found[region] = bool(kept)
+    return found
+
+
 def _same(a, b) -> bool:
     try:
         return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-9)
@@ -189,12 +225,15 @@ def _rank(holes: pd.DataFrame) -> pd.DataFrame:
     return order.drop(columns=["_class", "_candidate"]).assign(rank=range(1, len(order) + 1))
 
 
-def _hole_row(item, tested, targets, information, drilling) -> dict[str, Any]:
+def _hole_row(item, tested, targets, information, drilling, decided) -> dict[str, Any]:
     from mining_pipeline.core.economics.information_value import classify
 
     share = float(item["crossing_share"]) if math.isfinite(item["crossing_share"]) else 0.0
+    region_decided = bool(decided.get(str(item.get("region_id")), False))
     rows = [(key, *targets[key]) for key in tested if key in targets]
-    go = [(key, row) for key, _target, row in rows if row["decision"] == "go"]
+    # A hole aimed at a target volume the realisations do not decide may still learn something,
+    # but it cannot be a resource hole: whether the volume is there is itself undecided.
+    go = [(key, row) for key, _target, row in rows if row["decision"] == "go" and region_decided]
     voi = {
         key: share * information[key]["value_of_information_given_crossing_usd"] for key, *_ in rows
     }
@@ -213,6 +252,7 @@ def _hole_row(item, tested, targets, information, drilling) -> dict[str, Any]:
         "candidate": item["candidate"],
         "design_id": item["design_id"],
         "region_id": item.get("region_id"),
+        "region_decided": region_decided,
         "easting": item["easting"],
         "northing": item["northing"],
         "rl_m": item["rl_m"],
@@ -295,6 +335,7 @@ def execute(
         if len(layer) and layer.crs is not None and layer.crs.to_epsg() != spec.epsg:
             raise ValueError(f"{hypotheses.run_id}'s {name} are in {layer.crs}")
     found = candidates(drill)
+    decided = decided_regions(drill)
     if found.empty:
         raise ValueError(f"{drill_id} designed no hole, so there is no candidate to value")
     rule_settings = values.decision_rule()
@@ -309,7 +350,7 @@ def execute(
     holes = _rank(
         pd.DataFrame(
             [
-                _hole_row(item, tested[item["hole_id"]], targets, information, drilling)
+                _hole_row(item, tested[item["hole_id"]], targets, information, drilling, decided)
                 for item in found.to_dict("records")
             ]
         )
@@ -362,6 +403,7 @@ def execute(
         },
         "licence": {"path": compiled.paths.get("licence"), "barren": compiled.barren},
         "not_worth_drilling": holes.loc[holes["hole_class"] == CLASSES[2], "hole_id"].tolist(),
+        "target_volumes_decided": decided,
     }
     return product.write_hole_values(Path(output), holes=holes, targets=target_rows, facts=facts)
 
@@ -393,7 +435,9 @@ METHOD = (
 )
 CLASS_RULES = (
     "tests a target whose deposit-value decision is go: its predicted target interval lies in "
-    "the area or passes through the body valued as a go.",
+    "the area or passes through the body valued as a go, and the drill calculation's target "
+    "volume it is aimed at is decided (its cells' persistence reaches the bar at the lower end "
+    "of their interval); a hole aimed at an undecided volume is at most an exploration hole.",
     "tests no go target, and the value of what it would learn exceeds its cost.",
     "tests no go target, and the value of what it would learn does not exceed its cost; listed "
     "here only, never in a drill package.",

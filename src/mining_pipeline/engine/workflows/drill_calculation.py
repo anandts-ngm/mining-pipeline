@@ -8,7 +8,6 @@ either.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -38,8 +37,10 @@ __all__ = ["execute"]
 
 
 def execute(spec_path: Path, output: Path, *, stages=None, reuse=()):
+    from mining_pipeline.core.processing_standard import read_specification
+
     spec_path, output = Path(spec_path).resolve(), Path(output).resolve()
-    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec = read_specification(spec_path, "drilling.calculate")
     output.mkdir(parents=True, exist_ok=True)
     ctx = Context(
         spec=spec,

@@ -75,6 +75,7 @@ def geophysical_source(
     width_fraction: float,
     increasing: bool = True,
     groups: Sequence[str] | None = None,
+    ranked: bool = False,
 ) -> SourceModel:
     """Options are every accepted member at every threshold bracket, equally weighted.
 
@@ -82,6 +83,12 @@ def geophysical_source(
     smoother or rougher is judged against its own distribution. The logistic width is
     ``width_fraction`` times the spread between the lowest and highest brackets, so the step is
     as soft as the disagreement about where it should be.
+
+    A ``ranked`` member's values are already ranks within each line in (0, 1] (the 2.5-D IP
+    sections, ``geophysical_members.within_line_ranks``): its threshold at the q-th percentile
+    is the rank q/100 itself, so every line is judged by its own percentile. Taken over the
+    member's supported grid cells instead, the percentile would pool the lines, weigh each by
+    the grid cells it reaches, and move with every line added elsewhere.
 
     A member with a ``bound`` also commits mass against the target in the cells it cannot see,
     as far as the readings rule out a body at the option's threshold there; it never commits
@@ -92,6 +99,10 @@ def geophysical_source(
         raise ValueError(f"{name}: at least one member and one threshold bracket are needed")
     options, labels, option_groups = [], [], []
     low, high = min(threshold_percentiles), max(threshold_percentiles)
+
+    def level(member: GridMember, q: float) -> float:
+        return q / 100.0 if ranked else _percentile(member.values, member.supported, q)
+
     for index, member in enumerate(members):
         bound = member.bound
         if bound is not None:
@@ -99,12 +110,10 @@ def geophysical_source(
                 raise ValueError(f"{name}: a body bound rules out high values only")
             if np.asarray(member.supported, bool)[bound.cells].any():
                 raise ValueError(f"{name}: {member.label}'s body bound covers cells it supports")
-        spread = _percentile(member.values, member.supported, high) - _percentile(
-            member.values, member.supported, low
-        )
+        spread = level(member, high) - level(member, low)
         width = max(abs(spread) * width_fraction, 1e-12)
         for q in threshold_percentiles:
-            threshold = _percentile(member.values, member.supported, q)
+            threshold = level(member, q)
 
             def build(member=member, threshold=threshold, width=width, q=q):
                 layer = belief_from_values(
