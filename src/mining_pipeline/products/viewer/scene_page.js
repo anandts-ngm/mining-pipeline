@@ -65,10 +65,10 @@
             return selected === i;
         return labelAll || p.major;
     }
-    const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat3 nm;uniform float vex;uniform vec3 org;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;
-void main(){vec3 q=vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex);wp=p-org;gl_Position=mvp*vec4(q,1.0);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=uv;vz=p.z;}`;
-    const fsrc = `precision mediump float;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int unlit;uniform int transparencyPass;uniform float alpha;varying vec3 vn;varying vec2 vuv;varying vec3 wp;${SceneTools.CLIP_GLSL}
-void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){c=texture2D(tex,vuv);}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+    const vsrc = `attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat3 nm;uniform float vex;uniform vec3 org;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;${SceneDrillLogs.GLSL}
+void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=uv;vz=p.z;}`;
+    const fsrc = `precision mediump float;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int unlit;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}
+void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){c=texture2D(tex,vuv);}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
     function shader(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
     const prog = gl.createProgram();
     gl.attachShader(prog, shader(gl.VERTEX_SHADER, vsrc));
@@ -79,7 +79,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const CLIP = SceneTools.clipLocations(gl, prog);
     let clip = { mode: 0 };
     const A = { p: gl.getAttribLocation(prog, 'p'), n: gl.getAttribLocation(prog, 'nrm'), uv: gl.getAttribLocation(prog, 'uv') };
-    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), alpha: gl.getUniformLocation(prog, 'alpha') };
+    const U = { mvp: gl.getUniformLocation(prog, 'mvp'), nm: gl.getUniformLocation(prog, 'nm'), vex: gl.getUniformLocation(prog, 'vex'), org: gl.getUniformLocation(prog, 'org'), col: gl.getUniformLocation(prog, 'col'), tex: gl.getUniformLocation(prog, 'tex'), useTex: gl.getUniformLocation(prog, 'useTex'), unlit: gl.getUniformLocation(prog, 'unlit'), alpha: gl.getUniformLocation(prog, 'alpha'), rim: gl.getUniformLocation(prog, 'rim'), hatch: gl.getUniformLocation(prog, 'hatch'), halo: gl.getUniformLocation(prog, 'halo'), hatchCol: gl.getUniformLocation(prog, 'hatchCol') };
+    const DRILL = SceneDrillLogs.drillLocations(gl, prog);
     function localPositions(arr) { const out = new Float32Array(arr.length); for (let i = 0; i < arr.length; i++)
         out[i] = arr[i] - O[i % 3]; return out; }
     function positionBuffer(arr) { return buf(localPositions(arr)); }
@@ -576,23 +577,43 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     const droppers = dropVerts.length ? { vb: positionBuffer(dropVerts), count: dropVerts.length / 3 } : null;
     const holes = (S.drillholes || []).map((h, i) => ({ h, z: h.z, d: h.depth_m, e1: h.e1, n1: h.n1, z1: h.z1, kind: h.kind || 'historical', path: drillLogData.paths[String(i)] || null, path_basis: drillLogData.path_basis[String(i)] || null }));
     function drillMesh(geometry, colour) {
-        let { positions: P, normals: N, indices: I } = geometry;
+        let { positions: P, normals: N, indices: I } = geometry, UV = geometry.uvs || null;
         if (!I.length)
             return null;
         const wide = P.length / 3 > 65535, indexed = !wide || gl.getExtension('OES_element_index_uint');
         if (!indexed) {
-            const vertices = [], normals = [];
+            const vertices = [], normals = [], uvs = [];
             for (const index of I) {
                 vertices.push(...P.slice(index * 3, index * 3 + 3));
                 normals.push(...N.slice(index * 3, index * 3 + 3));
+                if (UV)
+                    uvs.push(...UV.slice(index * 2, index * 2 + 2));
             }
             P = vertices;
             N = normals;
+            if (UV)
+                UV = uvs;
         }
-        return { vb: positionBuffer(P), nb: buf(new Float32Array(N)), ib: indexed ? buf(wide ? new Uint32Array(I) : new Uint16Array(I), gl.ELEMENT_ARRAY_BUFFER) : null, count: indexed ? I.length : P.length / 3, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, mode: gl.TRIANGLES, tri: true, colour };
+        return { vb: positionBuffer(P), nb: buf(new Float32Array(N)), uvb: UV ? buf(new Float32Array(UV)) : null, ib: indexed ? buf(wide ? new Uint32Array(I) : new Uint16Array(I), gl.ELEMENT_ARRAY_BUFFER) : null, count: indexed ? I.length : P.length / 3, type: wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, mode: gl.TRIANGLES, tri: true, colour };
     }
+    // A tube is at least trace_minimum_px across however far off, a logged interval's sleeve two
+    // pixels more, so it still shows around the trace.
     function holeMesh(list, colour, radius = drillStyle.radius_m) {
-        return drillMesh(SceneDrillLogs.tubeGeometry(list.filter(o => o.path).map(o => o.path), radius, drillStyle.tube_sides), colour);
+        const mesh = drillMesh(SceneDrillLogs.tubeGeometry(list.filter(o => o.path).map(o => o.path), radius, drillStyle.tube_sides), colour);
+        if (mesh) {
+            mesh.drill = 1;
+            mesh.radius = radius;
+            mesh.minimum_px = drillStyle.trace_minimum_px + (radius > drillStyle.radius_m ? 2 : 0);
+        }
+        return mesh;
+    }
+    function ribbonMesh(geometry, colour, hatch) {
+        const mesh = drillMesh(geometry, colour);
+        if (mesh) {
+            mesh.drill = 2;
+            mesh.hatch = hatch;
+        }
+        return mesh;
     }
     function pointMesh(point, colour) {
         return drillMesh(SceneDrillLogs.pointGeometry(point, drillStyle.point_radius_m, drillStyle.sphere_theta_resolution, drillStyle.sphere_phi_resolution), colour);
@@ -605,11 +626,13 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     let histMesh = holeMesh(holes.filter(o => o.kind !== 'proposed'), drillStyle.actual_color), propMesh = holeMesh(holes.filter(o => o.kind === 'proposed'), drillStyle.planned_color);
     const holeBuf = (histMesh || propMesh) ? true : null;
     let showHoles = true;
-    const drillLogs = SceneDrillLogs.create(drillLogData, S, holeMesh, gl, pointMesh, drillStyle, holeAreaShown);
+    const drillLogs = SceneDrillLogs.create(drillLogData, S, holeMesh, gl, pointMesh, drillStyle, holeAreaShown, ribbonMesh);
+    // Where the camera was when the drill symbols were last drawn, which picking places them by.
+    let drillView = null;
     function rebuildHoles() {
         for (const mesh of [histMesh, propMesh])
             if (mesh && !contextLost)
-                for (const buffer of [mesh.vb, mesh.nb, mesh.ib])
+                for (const buffer of [mesh.vb, mesh.nb, mesh.ib, mesh.uvb])
                     if (buffer)
                         gl.deleteBuffer(buffer);
         histMesh = holeMesh(holes.filter((o, i) => o.kind !== 'proposed' && holeAreaShown(i)), drillStyle.actual_color);
@@ -702,6 +725,14 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         currentMvp = mvp;
         viewW = w;
         viewH = h;
+        // The eye is the view's translation turned back by its rotation (the view is a rigid motion).
+        {
+            const t = [view[12], view[13], view[14]], eye = [0, 1, 2].map(j => -(view[j * 4] * t[0] + view[j * 4 + 1] * t[1] + view[j * 4 + 2] * t[2]));
+            drillView = { eye, right: [view[0], view[4], view[8]], pxm: 2 * Math.tan(camera.fov / 2) / Math.max(1, h), vexag };
+        }
+        SceneDrillLogs.applyView(gl, DRILL, drillView);
+        gl.uniform1i(U.rim, 0);
+        gl.uniform1i(U.hatch, 0);
         gl.uniformMatrix4fv(U.mvp, false, mvp);
         gl.uniformMatrix3fv(U.nm, false, new Float32Array([view[0], view[1], view[2], view[4], view[5], view[6], view[8], view[9], view[10]]));
         gl.uniform1f(U.vex, vexag);
@@ -817,14 +848,52 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
             parts.forEach((p, i) => { if (p.strikeOk && shown(p, i))
                 gl.drawArrays(gl.LINES, i * 2, 2); });
         }
-        if (showHoles)
+        // Traces and logged sleeves are drawn flat in their colours with a dark rim, the traces neon
+        // whatever log is shown; the pXRF tracks flat beside them, unconverted readings hatched.
+        if (showHoles) {
+            const drawDrill = (m) => {
+                gl.bindBuffer(gl.ARRAY_BUFFER, m.vb);
+                gl.enableVertexAttribArray(A.p);
+                gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0);
+                gl.bindBuffer(gl.ARRAY_BUFFER, m.nb);
+                gl.enableVertexAttribArray(A.n);
+                gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0);
+                if (m.uvb) {
+                    gl.bindBuffer(gl.ARRAY_BUFFER, m.uvb);
+                    gl.enableVertexAttribArray(A.uv);
+                    gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, 0, 0);
+                }
+                else {
+                    gl.disableVertexAttribArray(A.uv);
+                    gl.vertexAttrib2f(A.uv, 0, 0);
+                }
+                if (m.ib) {
+                    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib);
+                    gl.drawElements(m.mode, m.count, m.type, 0);
+                }
+                else
+                    gl.drawArrays(m.mode, 0, m.count);
+                gl.disableVertexAttribArray(A.uv);
+                gl.vertexAttrib2f(A.uv, 0, 0);
+                gl.disableVertexAttribArray(A.n);
+                gl.vertexAttrib3f(A.n, 0, 0, 1);
+            };
+            gl.uniform1i(U.useTex, 0);
+            gl.uniform1f(U.alpha, 1.0);
+            gl.uniform1i(U.unlit, 1);
+            const halo = drillStyle.trace_halo_color, stripes = drillStyle.hatch_color;
+            gl.uniform3f(U.halo, halo[0], halo[1], halo[2]);
+            gl.uniform3f(U.hatchCol, stripes[0], stripes[1], stripes[2]);
             [histMesh, propMesh, ...drillLogs.meshes].forEach(m => { if (!m)
-                return; gl.depthFunc(m === histMesh || m === propMesh ? gl.LESS : gl.LEQUAL); gl.uniform1i(U.useTex, 0); const hc = m === histMesh && drillLogs.active ? drillStyle.inactive_color : m.colour; gl.uniform4f(U.col, hc[0], hc[1], hc[2], 1); gl.uniform1f(U.alpha, 1.0); gl.bindBuffer(gl.ARRAY_BUFFER, m.vb); gl.enableVertexAttribArray(A.p); gl.vertexAttribPointer(A.p, 3, gl.FLOAT, false, 0, 0); gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(A.n); gl.vertexAttribPointer(A.n, 3, gl.FLOAT, false, 0, 0); gl.disableVertexAttribArray(A.uv); gl.vertexAttrib2f(A.uv, 0, 0); if (m.ib) {
-                gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib);
-                gl.drawElements(m.mode, m.count, m.type, 0);
-            }
-            else
-                gl.drawArrays(m.mode, 0, m.count); gl.disableVertexAttribArray(A.n); gl.vertexAttrib3f(A.n, 0, 0, 1); });
+                return; gl.depthFunc(m === histMesh || m === propMesh ? gl.LESS : gl.LEQUAL); SceneDrillLogs.applyMesh(gl, DRILL, m, drillStyle); gl.uniform1i(U.rim, m.drill === 1 ? 1 : 0); gl.uniform1i(U.unlit, m.drill ? 1 : 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); drawDrill(m); });
+            gl.depthFunc(gl.LEQUAL);
+            gl.uniform1i(U.rim, 0);
+            drillLogs.trackMeshes.forEach(m => { if (!m)
+                return; SceneDrillLogs.applyMesh(gl, DRILL, m, drillStyle); gl.uniform1i(U.hatch, m.hatch ? 1 : 0); gl.uniform4f(U.col, m.colour[0], m.colour[1], m.colour[2], 1); drawDrill(m); });
+            gl.uniform1i(U.hatch, 0);
+            gl.uniform1i(U.unlit, 0);
+            SceneDrillLogs.applyView(gl, DRILL, drillView);
+        }
         gl.depthFunc(gl.LESS);
         // The measured line stays visible through whatever lies in front of it.
         if (measureLine) {
@@ -885,6 +954,8 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         if (showHoles)
             holes.forEach((o, i) => { if (o.path && holeAreaShown(i) && (o.kind !== 'historical' || labelHistorical))
                 put(o.kind === 'proposed' ? 'hole proposed' : 'hole', o.h.label || o.h.id, at(o.h.e, o.h.n, o.z + 6), `hole:${i}`); });
+        if (showHoles && drillView)
+            drillLogs.trackLabels(drillView, O).forEach(label => put('track', label.text, at(...label.at)));
         measurePoints.forEach((q, i) => put('measure', i ? 'B' : 'A', project(q[0] + O[0], q[1] + O[1], q[2] + O[2])));
         if (measurePoints.length === 2) {
             const a = measurePoints[0], b = measurePoints[1], r = SceneTools.measure(a, b);
@@ -1191,7 +1262,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
         }
         (S.overlays || []).forEach((_, oi) => overlayLoadStatus(oi));
         drillLogs.controls(document.getElementById('drill-log-controls'), () => { if (inspector)
-            inspector.setIntervals(drillLogs.picks); draw(); });
+            inspector.setIntervals(drillLogs.picks); updateLegend(); draw(); });
         areaSwitches();
     }
     function updateSurfaceLegend() {
@@ -1280,6 +1351,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
                 classes.push({ ...c }); });
         });
         outlines.forEach((classes, name) => { html += `<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0, 8).map(c => { const k = c.colour.map(v => Math.round(v * 255)); return `<div><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`; }).join('')}</div>`; });
+        html = drillLogs.legendHTML(showHoles && !!holeBuf) + html;
         document.getElementById('legend-layers').innerHTML = html;
         updateSurfaceLegend();
         document.getElementById('legend').hidden = !html && !sd;
@@ -1594,7 +1666,7 @@ void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=
     updateLegend();
     SceneI18n.onChange(() => { rebuildAll(); draw(); });
     SceneSite.install(window.location.href);
-    inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, clip }), sidebar: panel, active: () => !measuring, onOpen: () => { inspecting = true; panelsOn = true; applyPanels(); }, onClose: () => { inspecting = false; applyPanels(); } });
+    inspector = SceneInspection.install({ canvas, gl, scene: S, meshes, geoMeshes, holes, holeMesh, overlayBufs, parts, intervals: drillLogs.picks, state: () => ({ mvp: currentMvp, vexag, revision: sceneRevision, gpuLocal: true, visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, clip, drill: drillView, drillStyle }), sidebar: panel, active: () => !measuring, onOpen: () => { inspecting = true; panelsOn = true; applyPanels(); }, onClose: () => { inspecting = false; applyPanels(); } });
     renderPartsTable();
     applyPanels();
     if (restoredState) {

@@ -32,6 +32,7 @@ def test_only_active_processing_resources_remain():
     root = Path(__file__).resolve().parents[1] / "config" / "methodology"
     assert {p.name for p in root.iterdir()} == {
         "deposit_models.json",
+        "element_scales.json",
         "execution_policy.json",
         "grade_tonnage_models.json",
         "mine_economics.json",

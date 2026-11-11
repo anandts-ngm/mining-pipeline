@@ -61,6 +61,13 @@ def _extra_inputs(operation: OperationPhase):
             yield "drill_specs extent", source
         for source in drill_targeting.hole_source_paths(spec, path.parent):
             yield "drill_specs source", source
+    # A database's core pXRF is drawn on the methodology's element scales, whose upper anchors
+    # are read from the grade-tonnage models.
+    if operation.path("database_run", optional=True) is not None:
+        from mining_pipeline.core import methodology
+
+        for name in (methodology.ELEMENT_SCALES, methodology.GRADE_TONNAGE_MODELS):
+            yield "element scales", methodology.methodology_resource_path(name)
 
 
 OPERATION = ScientificOperation(

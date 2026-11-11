@@ -263,7 +263,7 @@ const SceneInspection = (() => {
             refreshEntries();
         }
         function setIntervals(items) {
-            if (pinned?.key.startsWith('interval:') || pinned?.key.startsWith('point:'))
+            if (pinned?.key.startsWith('interval:') || pinned?.key.startsWith('point:') || pinned?.key.startsWith('track:'))
                 clear();
             intervalItems = items.slice();
             refreshEntries();
@@ -279,13 +279,18 @@ const SceneInspection = (() => {
         const program = gl.createProgram();
         // A slice hides geometry from picking as it hides it from view.
         const tools = typeof SceneTools !== "undefined" ? SceneTools : null;
-        gl.attachShader(program, shader(gl.VERTEX_SHADER, "attribute vec3 p; uniform mat4 mvp; uniform vec3 org; uniform float vex; varying vec3 wp; void main(){wp=p-org;gl_Position=mvp*vec4(p.x-org.x,p.y-org.y,(p.z-org.z)*vex,1.0);}"));
-        gl.attachShader(program, shader(gl.FRAGMENT_SHADER, "precision mediump float; uniform vec3 id; varying vec3 wp; " + (tools ? tools.CLIP_GLSL + " void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}" : "void main(){gl_FragColor=vec4(id,1.0);}")));
+        // Drill symbols are picked where the page draws them: a widened trace, a track beside it.
+        const drill = typeof SceneDrillLogs !== "undefined" ? SceneDrillLogs : null;
+        gl.attachShader(program, shader(gl.VERTEX_SHADER, drill
+            ? "attribute vec3 p; attribute vec3 nrm; attribute vec2 uv; uniform mat4 mvp; uniform vec3 org; uniform float vex; varying vec3 wp; " + drill.GLSL + " void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);}"
+            : "attribute vec3 p; uniform mat4 mvp; uniform vec3 org; uniform float vex; varying vec3 wp; void main(){wp=p-org;gl_Position=mvp*vec4(p.x-org.x,p.y-org.y,(p.z-org.z)*vex,1.0);}"));
+        gl.attachShader(program, shader(gl.FRAGMENT_SHADER, "precision mediump float; uniform vec3 id; varying vec3 wp; " + (drill ? "varying float vf; varying float vh; " : "") + (tools ? tools.CLIP_GLSL + " void main(){if(clipped(wp))discard;gl_FragColor=vec4(id,1.0);}" : "void main(){gl_FragColor=vec4(id,1.0);}")));
         gl.linkProgram(program);
         if (!gl.getProgramParameter(program, gl.LINK_STATUS))
             throw Error(gl.getProgramInfoLog(program));
         const position = gl.getAttribLocation(program, "p"), matrix = gl.getUniformLocation(program, "mvp"), origin = gl.getUniformLocation(program, "org"), exaggeration = gl.getUniformLocation(program, "vex"), identity = gl.getUniformLocation(program, "id");
         const clipAt = tools ? tools.clipLocations(gl, program) : null;
+        const drillAt = drill ? drill.drillLocations(gl, program) : null, normal = gl.getAttribLocation(program, "nrm"), across = gl.getAttribLocation(program, "uv");
         const framebuffer = gl.createFramebuffer(), texture = gl.createTexture(), depth = gl.createRenderbuffer();
         let size = "", revision = -1;
         function renderIds() {
@@ -328,6 +333,8 @@ const SceneInspection = (() => {
                 gl.uniform1f(exaggeration, view.vexag);
                 if (clipAt)
                     tools.applyClip(gl, clipAt, view.clip);
+                if (drillAt)
+                    drill.applyView(gl, drillAt, view.drill);
                 // Thin field features remain selectable through translucent model shells and drapes.
                 // Within each group the nearest visible geometry wins; hidden layers never participate.
                 for (const priority of [false, true]) {
@@ -342,12 +349,27 @@ const SceneInspection = (() => {
                         gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vb);
                         gl.enableVertexAttribArray(position);
                         gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 0, 0);
+                        const placed = !!(drillAt && mesh.drill && mesh.nb && mesh.uvb && view.drill);
+                        if (drillAt)
+                            drill.applyMesh(gl, drillAt, mesh, placed ? view.drillStyle ?? null : null);
+                        if (placed) {
+                            gl.bindBuffer(gl.ARRAY_BUFFER, mesh.nb);
+                            gl.enableVertexAttribArray(normal);
+                            gl.vertexAttribPointer(normal, 3, gl.FLOAT, false, 0, 0);
+                            gl.bindBuffer(gl.ARRAY_BUFFER, mesh.uvb);
+                            gl.enableVertexAttribArray(across);
+                            gl.vertexAttribPointer(across, 2, gl.FLOAT, false, 0, 0);
+                        }
                         if (mesh.ib) {
                             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ib);
                             gl.drawElements(mesh.mode ?? gl.TRIANGLES, mesh.count, mesh.type, 0);
                         }
                         else
                             gl.drawArrays(mesh.tri ? gl.TRIANGLES : gl.LINE_STRIP, 0, mesh.count);
+                        if (placed) {
+                            gl.disableVertexAttribArray(normal);
+                            gl.disableVertexAttribArray(across);
+                        }
                     }
                 }
                 gl.depthFunc(gl.LESS);

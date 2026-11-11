@@ -69,8 +69,24 @@ PALETTES = {
     "slope": Palette("magma"),
     "direction": Palette("twilight", cyclic=True),
     "magnitude": Palette("cividis"),
+    # The fixed concentration classes of core pXRF along the holes of a 3-D view
+    # (config/methodology/element_scales.json), one colour per class (class_colours), the same
+    # for every element. Resistivity also takes viridis, so a view names the element and its
+    # unit wherever it draws these classes.
+    "element_classes": Palette("viridis"),
 }
 PALETTE_NAMES = {key: palette.name for key, palette in PALETTES.items()}
+
+#: The colour of every drill-hole trace in every 3-D view: neon magenta, the sRGB red and blue
+#: primaries at full strength. Of the neon colours compared it lies farthest (CIEDE2000) from
+#: every palette a view draws data in: 36 from viridis, so a trace never reads as a pXRF class or
+#: a resistivity; 20 from plasma (chargeability), 29 from inferno (susceptibility) and RdBu_r
+#: (magnetic drapes), 39 from YlOrRd (surface samples), 32 from the terrain and hillshade greys
+#: and 13 from the nearest geology unit colour (tab20b's pink). Neon blue lies 11 from RdBu_r and
+#: 9 from the geology colours, neon green 11 from viridis.
+DRILL_TRACE_COLOUR = "#ff00ff"
+#: The thin dark rim a trace is drawn with, so it stays legible over bright shells and ground.
+DRILL_TRACE_HALO = "#1a0420"
 
 #: Matplotlib's categorical palettes for classes without a legend of their own: the first up to
 #: ten classes, the second beyond.
@@ -646,6 +662,16 @@ def sample(ramp: str | tuple[Stop, ...], position: float) -> RGB:
                 left[2] + (right[2] - left[2]) * weight,
             )
     return hex_to_rgb(table[-1][1])
+
+
+def class_colours(ramp: str, count: int) -> tuple[RGB, ...]:
+    """One colour for each of ``count`` ordered classes: the ramp sampled at each class's
+    middle, so the lowest class is not the ramp's very end (viridis' near-black purple, lost on a
+    dark page) and the classes are evenly spaced along it."""
+
+    if count < 2:
+        raise ValueError("ordered classes need at least two colours")
+    return tuple(sample(ramp, (index + 0.5) / count) for index in range(count))
 
 
 @lru_cache(maxsize=64)

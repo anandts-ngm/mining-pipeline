@@ -152,6 +152,7 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #legend summary{cursor:pointer;font-weight:600;font-size:12px}
 #legend .entry{margin:6px 0 0}
 #legend .sw{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:5px;vertical-align:middle}
+#legend table.classes{border-collapse:collapse;margin:3px 0}#legend table.classes th,#legend table.classes td{padding:1px 4px 1px 0;text-align:left;font-weight:400;white-space:nowrap}#legend table.classes th{opacity:.8}
 #compass{position:fixed;right:14px;bottom:40px;display:flex;flex-direction:column;align-items:flex-end;gap:4px;pointer-events:none;z-index:2;font:11px Consolas,monospace;color:#e6e6e6;text-shadow:0 0 3px #000}
 #compass svg{width:44px;height:44px}
 #scale-bar{height:6px;border:1px solid #e6e6e6;border-top:0;background:linear-gradient(to right,#e6e6e6 50%,transparent 50%)}
@@ -181,6 +182,7 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #labels .strike{color:#8ef0a4;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
 #labels .hole{color:#f6b5f0;background:rgba(16,20,24,.72);padding:1px 4px;border-radius:3px;cursor:help}
 #labels .hole.proposed{color:#ff9d93}
+#labels .track{color:#f2f2f2;background:rgba(16,20,24,.72);padding:0 3px;border-radius:3px;font-size:10px;transform:translate(-50%,-140%)}
 #labels .floor{color:#e6b98f;background:rgba(16,20,24,.7);padding:1px 4px;border-radius:3px}
 #labels .ground{color:#cfe6ff}
 #labels .line{color:#e9c4ff;background:rgba(16,20,24,.72);padding:1px 4px;border-radius:3px;cursor:help}

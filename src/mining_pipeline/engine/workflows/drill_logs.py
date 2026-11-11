@@ -16,7 +16,12 @@ from mining_pipeline.core.datasets.scene_transport import (
     scene_asset_dependencies,
 )
 from mining_pipeline.core.drilling import interval_logs, trajectories
-from mining_pipeline.core.drilling.interval_logs import LogChannel, PointChannel, build_scene_logs
+from mining_pipeline.core.drilling.interval_logs import (
+    ElementTrack,
+    LogChannel,
+    PointChannel,
+    build_scene_logs,
+)
 from mining_pipeline.core.magnetics import bodies
 from mining_pipeline.products.scene_assets import write_scene_document
 from mining_pipeline.products.scene_update import copy_scene_links
@@ -68,6 +73,8 @@ class HoleLogs(BaseModel):
     hole_id: str
     channels: list[LogChannel] = Field(default_factory=list)
     point_channels: list[PointChannel] = Field(default_factory=list)
+    #: The hole's core pXRF on the fixed element scales, one track per element drawn.
+    element_tracks: list[ElementTrack] = Field(default_factory=list)
     trajectory: Literal["recorded", "planned_projection", "local_illustration"] = "recorded"
     projection_basis: str = ""
 
@@ -77,6 +84,8 @@ class HoleLogs(BaseModel):
             raise ValueError(
                 "planned projections and local illustrations require an explicit basis"
             )
+        if self.element_tracks and self.trajectory != "recorded":
+            raise ValueError("core pXRF tracks are drawn on recorded holes only")
         return self
 
 
@@ -87,6 +96,9 @@ class LogSpecification(BaseModel):
     epsg: int | None = None
     holes: list[MeasuredHole] = Field(default_factory=list)
     logs: list[HoleLogs] = Field(default_factory=list)
+    #: The fixed element scales the holes' element tracks are classed on
+    #: (``drill_pxrf_tracks.scale_record``), which the page draws and explains them by.
+    element_scales: dict | None = None
 
     @model_validator(mode="after")
     def coordinates(self):
@@ -104,6 +116,8 @@ class LogSpecification(BaseModel):
                 raise ValueError("projected drill logs require an EPSG")
             if any(item.trajectory == "local_illustration" for item in self.logs):
                 raise ValueError("local illustrations cannot be attached to projected scenes")
+        if any(item.element_tracks for item in self.logs) and self.element_scales is None:
+            raise ValueError("core pXRF tracks need the element scales they are classed on")
         return self
 
 
@@ -179,6 +193,9 @@ def _apply_spec(scene, spec):
             hole["log_projection_basis"] = item.projection_basis
         matches[0]["logs"] = channels
         matches[0]["point_logs"] = point_channels
+        matches[0]["element_tracks"] = [track.model_dump() for track in item.element_tracks]
+    if spec.element_scales is not None:
+        scene["element_scales"] = spec.element_scales
 
 
 def execute(
@@ -209,6 +226,8 @@ def execute(
         "holes": len(scene.get("drillholes", [])),
         "channels": len(logs["channels"]),
         "interval_spans": sum(len(t["spans"]) for t in logs["tracks"]),
+        "element_tracks": len(logs["element_tracks"]),
+        "element_track_spans": sum(len(t["spans"]) for t in logs["element_tracks"]),
         "point_records": sum(len(p["records"]) for t in logs["point_tracks"] for p in t["points"]),
         "located_point_records": sum(
             len(p["records"])

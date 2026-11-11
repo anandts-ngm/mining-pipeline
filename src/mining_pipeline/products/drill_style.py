@@ -89,12 +89,21 @@ def drillhole_style(scene: dict) -> dict:
         "tube_sides": 24,
         "sphere_theta_resolution": 16,
         "sphere_phi_resolution": 12,
-        "actual_color": [66 / 255, 165 / 255, 245 / 255],
+        # Far off, a trace and a pXRF track keep these widths on screen however thin their
+        # radius would draw them; close up they take their radius and width in metres.
+        "trace_minimum_px": 3.0,
+        "track_width_m": radius * 1.5,
+        "track_minimum_px": 6.0,
+        "actual_color": list(color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_COLOUR)),
+        "trace_halo_color": list(color_ramps.hex_to_rgb(color_ramps.DRILL_TRACE_HALO)),
         "planned_color": [239 / 255, 64 / 255, 51 / 255],
         "inactive_color": [107 / 255, 123 / 255, 141 / 255],
         "missing_color": [168 / 255, 173 / 255, 180 / 255],
         "qualified_color": [168 / 255, 173 / 255, 180 / 255],
         "conflict_color": [242 / 255, 164 / 255, 239 / 255],
+        # The stripes over the grey of a reading not on the reference scale: hatched, so it is
+        # never read as a reading below detection (plain grey) or as a class.
+        "hatch_color": [72 / 255, 76 / 255, 82 / 255],
         # A logged description or rock class has no legend of its own: the shared categorical
         # palettes, the wide one only for a channel of more than ten classes.
         "categorical_palette": [

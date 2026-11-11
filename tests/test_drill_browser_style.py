@@ -56,7 +56,7 @@ assert.ok(sphere.indices.every(index=>index<sphere.positions.length/3&&index>=0)
 const row={from_m:2,to_m:5,value:7,source:'Literal.xlsx',source_sha256:'a'.repeat(64),source_locator:'Log!G3',notes:'Native value; position unavailable'};
 const unsupported={channels:[{key:'cu',label:'Copper',unit:'ppm',type:'numeric',minimum:7,maximum:7}],tracks:[{hole_index:0,channel:'cu',spans:[{...row,points:null,status:'value',records:[row]},{...row,points:[],status:'value',records:[row]}]}],point_tracks:[]};
 const before=JSON.stringify(unsupported);
-const sourceOnly=SceneDrillLogs.create(unsupported,{drillholes:[{id:'UNLOCATED'}]},()=>null,{deleteBuffer:()=>{}},null,{actual_color:[.2,.4,.8],interval_radius_m:1,tube_sides:24});
+const sourceOnly=SceneDrillLogs.create(unsupported,{drillholes:[{id:'UNLOCATED'}]},()=>null,{deleteBuffer:()=>{}},null,{actual_color:[.2,.4,.8],numeric_palette:[[0,0,0],[1,1,1]],interval_radius_m:1,tube_sides:24});
 assert.equal(sourceOnly.meshes.length,0,'unsupported interval geometry is never fabricated');
 assert.equal(sourceOnly.picks.length,2,'every source interval remains inspectable');
 for(const pick of sourceOnly.picks){
@@ -157,7 +157,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   check(histMesh.mode===gl.TRIANGLES&&propMesh.mode===gl.TRIANGLES,'actual and planned drillholes are smooth capped tubes');
   check(JSON.stringify(histMesh.colour)!==JSON.stringify(propMesh.colour),'planned and actual holes retain distinct status colours');
   const constant={type:'numeric',support:'interval',unit:'ppm',minimum:7,maximum:7};
-  check(JSON.stringify(SceneDrillLogs.colour(constant,{status:'value',value:7},drillStyle))===JSON.stringify(drillStyle.actual_color),'constant values have no fabricated expanded colour range');
+  check(JSON.stringify(SceneDrillLogs.colour(constant,{status:'value',value:7},drillStyle))===JSON.stringify(drillStyle.numeric_palette[drillStyle.numeric_palette.length>>1])&&JSON.stringify(SceneDrillLogs.colour(constant,{status:'value',value:7},drillStyle))!==JSON.stringify(drillStyle.actual_color),'constant values have no fabricated expanded colour range and never take the trace colour');
   const percentage={type:'numeric',support:'interval',unit:'%',minimum:20,maximum:80};
   check(JSON.stringify(SceneDrillLogs.scale(percentage))==='[0,100]','percentage semantics are independent of observed range');
   check(JSON.stringify(SceneDrillLogs.colour(percentage,{status:'value',value:0},drillStyle))===JSON.stringify(drillStyle.numeric_palette[0]),'percentage zero uses the common palette origin');

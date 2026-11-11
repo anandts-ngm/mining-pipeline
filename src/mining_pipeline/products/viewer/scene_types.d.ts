@@ -327,7 +327,57 @@ type DrillLogData = {
     paths: Record<string, Vec3[]>;
     path_basis: Record<string, string>;
     unlocated_hole_indices: number[];
+    element_tracks?: ElementTrackData[];
+    element_scales?: ElementScales | null;
 };
+
+/** One instrument's composite over a track interval, as that instrument read it. */
+type TrackReading = {
+    instrument: string;
+    value_ppm: number;
+    censored_share: number;
+    censored_bound_ppm: number | null;
+    coverage: number;
+    converted: boolean;
+    reason: string;
+};
+
+/** A composite of a core pXRF element track (interval_logs.TrackInterval) on the hole's path. */
+type TrackSpan = {
+    from_m: number;
+    to_m: number;
+    status: "value" | "below_detection" | "not_converted";
+    value_ppm: number | null;
+    class_index: number | null;
+    instrument: string;
+    converted_from: string[];
+    converted_share: number;
+    coverage: number;
+    censored_share: number;
+    censored_bound_ppm: number | null;
+    readings: TrackReading[];
+    points: Vec3[];
+};
+
+type ElementTrackData = {hole_index: number; element: string; unit: string; reference: string; spans: TrackSpan[]};
+
+/** drill_pxrf_tracks.scale_record: the fixed element classes the tracks are drawn on. */
+type ElementScales = {
+    unit: string;
+    palette: string;
+    style_version: string;
+    classes: {label: string; colour: Colour}[];
+    elements: {element: string; breaks: number[]; basis: string}[];
+    opening: string[];
+    maximum_tracks: number;
+    not_offered: {element: string; reason: string}[];
+    reference: string | null;
+    rule: string;
+};
+
+/** Where the camera is, for the shaders that size and place drill symbols: the eye and the
+    screen's right in displayed metres, metres per pixel at unit distance and the exaggeration. */
+type DrillView = {eye: Vec3; right: Vec3; pxm: number; vexag: number};
 
 /** drill_style.drillhole_style: display symbol sizes and colours, never physical dimensions. */
 type DrillholeStyle = {
@@ -347,10 +397,16 @@ type DrillholeStyle = {
     categorical_palette_wide: Colour[];
     numeric_palette: Colour[];
     point_palette: Colour[];
+    trace_minimum_px: number;
+    track_width_m: number;
+    track_minimum_px: number;
+    trace_halo_color: Colour;
+    hatch_color: Colour;
 };
 
-/** Mesh positions, normals and triangle indices before they reach the GPU. */
-type MeshGeometry = {positions: number[]; normals: number[]; indices: number[]};
+/** Mesh positions, normals and triangle indices before they reach the GPU; a drill symbol's
+    ``uvs`` tell the vertex shader how to place it (SceneDrillLogs.GLSL). */
+type MeshGeometry = {positions: number[]; normals: number[]; indices: number[]; uvs?: number[]};
 
 /** Geometry on the GPU. Without an index buffer it draws as triangles when ``tri`` is set,
     otherwise as a line strip. */
@@ -362,6 +418,14 @@ type DrawableMesh = {
     type?: number;
     mode?: number;
     tri?: boolean;
+    /** A drill symbol's placement (SceneDrillLogs.GLSL): 1 a tube, 2 a core pXRF track. */
+    drill?: number;
+    uvb?: WebGLBuffer | null;
+    /** A tube's radius and the fewest pixels it is drawn across. */
+    radius?: number;
+    minimum_px?: number;
+    /** A track interval read only by an unconverted instrument, drawn hatched. */
+    hatch?: boolean;
 };
 
 /** A drill hole as the page holds it: its record and its display trajectory, if it has one. */
@@ -391,9 +455,15 @@ type DrillMesh = {
     mode: number;
     tri: true;
     colour: Colour;
+    drill?: number;
+    uvb?: WebGLBuffer | null;
+    radius?: number;
+    minimum_px?: number;
+    hatch?: boolean;
 };
 
 type HoleMeshBuilder = (list: HoleSegment[], colour: Colour, radius?: number) => DrillMesh | null;
+type RibbonMeshBuilder = (geometry: MeshGeometry, colour: Colour, hatch: boolean) => DrillMesh | null;
 
 /** One measured part of a body, ranked by size for labelling. Only parts whose top and ground
     elevations are recorded are listed. */
@@ -457,6 +527,9 @@ type InspectionState = {
     holeShown?: (index: number) => boolean;
     overlayVisible: boolean[];
     clip: Clip;
+    /** The camera as the drill symbols were last drawn, so they are picked where they are drawn. */
+    drill?: DrillView | null;
+    drillStyle?: DrillholeStyle | null;
 };
 
 type InspectionOptions = {

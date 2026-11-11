@@ -176,7 +176,7 @@ def test_a_section_hangs_from_the_view_terrain_faded_below_its_doi():
 
 
 def test_samples_and_log_channels_follow_the_packages():
-    from mining_pipeline.engine.workflows.interpretation_scene import _drawn_element
+    from mining_pipeline.engine.workflows.interpretation_scene import _core_pxrf_channel
     from mining_pipeline.products.licence_scene import (
         FENCE_RADIUS_M,
         STRIP,
@@ -236,8 +236,9 @@ def test_samples_and_log_channels_follow_the_packages():
     assert section["label"] == "Model check: sulphides (IP 2.5-D)"
     assert section["intervals"][0]["value"] == "explained by the log"
     assert volume["intervals"][0]["value"] == "not explained by the log"
-    assert _drawn_element("pxrf_bruker_cu", ["Cu"]) and not _drawn_element("pxrf_bruker_zn", ["Cu"])
-    assert _drawn_element("pxrf_rock_class", ["Cu"]) and _drawn_element("logged_lithology", [])
+    # The database's core pXRF channels give way to the element tracks; its other channels stay.
+    assert _core_pxrf_channel("pxrf_bruker_cu") and _core_pxrf_channel("pxrf_reference_s")
+    assert not _core_pxrf_channel("pxrf_rock_class") and not _core_pxrf_channel("logged_lithology")
 
 
 def test_a_models_only_scope_is_contoured_at_its_own_cutoffs(tmp_path):

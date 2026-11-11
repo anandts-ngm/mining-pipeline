@@ -26,6 +26,16 @@ __all__ = ["SceneSpec", "execute", "source_paths"]
 BASE_SCENE = "Scene_Base.json"
 LOG_SPECIFICATION = "Scene_Drill_Logs.json"
 FACTS = "Scene_Facts.json"
+#: The note behind About where the view draws core pXRF tracks.
+PXRF_TRACK_NOTE = (
+    "Drill-hole traces are neon magenta, a colour no data is drawn in. Core pXRF runs beside "
+    "them as tracks of the database's composites, each in a class of its element's fixed scale "
+    "(config/methodology/element_scales.json): the same classes and colours on every hole and "
+    "every licence, from twice the element's crustal abundance to the low-end grade of a "
+    "deposit type. Grey: below detection, its class not known. Hatched: read only by an "
+    "instrument whose readings the database did not convert to the reference scale, shown as "
+    "read and given no class. pXRF is screening grade; a class is not a grade."
+)
 
 
 class SceneSpec(BaseModel):
@@ -34,7 +44,8 @@ class SceneSpec(BaseModel):
     ``terrain`` is the elevation raster the packages draw their hillshade from: the view's ground,
     its hillshade and the height every section and sample hangs from. ``boundary`` is the licence
     and ``areas`` the named outlines. ``elements`` are the surface sample elements drawn, the first
-    shown when the page opens. ``margin_m`` widens the licence for the ground drawn around it.
+    shown when the page opens, and the elements a database's core pXRF is offered for as tracks
+    on their fixed scales. ``margin_m`` widens the licence for the ground drawn around it.
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
     solid where its model's DOI index is at most ``magnetic_doi_threshold`` (magnetics) or
     ``ip_doi_threshold`` (IP), the levels the model check judges the holes at. ``translations``
@@ -291,9 +302,9 @@ def execute(
         "initial_focus": _focus(spec.focus_area, focus_areas),
         "translations": spec.translations,
     }
-    holes, channels = 0, 0
+    holes, channels, pxrf = 0, 0, None
     if database_run is not None or historical:
-        specification = _log_specification(
+        specification, pxrf = _log_specification(
             Path(database_run) if database_run is not None else None,
             model_check_run,
             output,
@@ -302,6 +313,8 @@ def execute(
             historical=(historical, historical_logs),
             areas=areas,
         )
+        if pxrf["offered"]:
+            layers["scene_notes"] = [*layers["scene_notes"], PXRF_TRACK_NOTE]
         scene_compose.write_scene_html(output, stem, filename=BASE_SCENE, **layers)
         report = drill_logs.execute(output / BASE_SCENE, html, specification=specification)
         holes, channels = report["holes"], report["channels"]
@@ -358,6 +371,9 @@ def execute(
             "overlays": list(dict.fromkeys(overlay["name"] for overlay in overlays)),
             "holes": holes,
             "log_channels": channels,
+            # The core pXRF drawn as element tracks on the fixed element scales, and why a
+            # declared element is not.
+            "pxrf_tracks": pxrf,
             "historical_holes": len(historical),
             "trenches": len(drawn_trenches),
             "remote_sensing_drapes": sum(
@@ -551,14 +567,12 @@ def _shells(records: list[dict], run_id: str) -> list[dict]:
     return records
 
 
-def _drawn_element(key: str, elements: Sequence[str]) -> bool:
-    """Whether a log channel is drawn: a core pXRF channel (``pxrf_<series>_<element>``) only for
-    an element the view declares, every other channel always."""
+def _core_pxrf_channel(key: str) -> bool:
+    """Whether a database log channel is one of its core pXRF element channels
+    (``pxrf_<series>_<element>``), which the view draws as element tracks instead."""
 
     parts = key.casefold().split("_")
-    if parts[0] != "pxrf" or len(parts) < 3 or len(parts[-1]) > 2:
-        return True
-    return parts[-1] in {element.casefold() for element in elements}
+    return parts[0] == "pxrf" and len(parts) >= 3 and len(parts[-1]) <= 2
 
 
 def _log_specification(
@@ -570,20 +584,24 @@ def _log_specification(
     epsg: int,
     historical: tuple[list[dict], list[dict]] = ([], []),
     areas: Sequence[tuple[str, Any]] = (),
-) -> Path:
+) -> tuple[Path, dict[str, Any]]:
     """The database run's drill-log specification with its alteration assemblages and, where a
     model check is given, its intervals added as categorical channels, and the ``historical``
-    holes with their logs; written beside the view. Core pXRF channels are kept for the view's
-    declared ``elements``, as the surface samples are. Each hole names the area holding its
-    collar (``licence_scene.layer_area``), the one the page lists it under."""
+    holes with their logs; written beside the view, with what it drew of the core pXRF. The
+    database's core pXRF channels give way to element tracks of the view's declared
+    ``elements`` on their fixed scales (``drill_pxrf_tracks``), for the elements the
+    methodology offers. Each hole names the area holding its collar
+    (``licence_scene.layer_area``), the one the page lists it under."""
 
     from shapely.geometry import Point
 
+    from mining_pipeline.core.methodology import load_element_scales
     from mining_pipeline.engine.workflows.drill_logs import LogSpecification
-    from mining_pipeline.products import licence_scene
+    from mining_pipeline.products import drill_pxrf_tracks, licence_scene
 
     specification: dict[str, Any] = {"version": 1, "epsg": epsg, "holes": [], "logs": []}
     added: dict[str, list[dict]] = {}
+    pxrf: dict[str, Any] = {"offered": [], "not_offered": {}, "tracks": 0, "intervals": {}}
     if database_run is not None:
         specification = json.loads(
             (database_run / "Drill_Log_Specification.json").read_text(encoding="utf-8")
@@ -609,8 +627,36 @@ def _log_specification(
     for item in logs.values():
         for key in ("channels", "point_channels"):
             item[key] = [
-                channel for channel in item.get(key, []) if _drawn_element(channel["key"], elements)
+                channel for channel in item.get(key, []) if not _core_pxrf_channel(channel["key"])
             ]
+    if database_run is not None:
+        scales = load_element_scales()
+        offered, not_offered = drill_pxrf_tracks.offered_elements(elements, scales)
+        lengths = {str(hole["id"]): float(hole["depth_m"]) for hole in specification["holes"]}
+        tracks = drill_pxrf_tracks.database_tracks(database_run, offered, scales, lengths)
+        drawn = {track["element"] for items in tracks.values() for track in items}
+        for element in offered:
+            if element not in drawn:
+                not_offered[element] = "the database run holds no core pXRF composite of it"
+        offered = [element for element in offered if element in drawn]
+        for hole, items in tracks.items():
+            logs.setdefault(hole, {"hole_id": hole, "channels": []})["element_tracks"] = items
+        if offered:
+            specification["element_scales"] = drill_pxrf_tracks.scale_record(
+                scales, offered, not_offered, drill_pxrf_tracks.database_reference(database_run)
+            )
+        statuses = [
+            interval["status"]
+            for items in tracks.values()
+            for track in items
+            for interval in track["intervals"]
+        ]
+        pxrf = {
+            "offered": offered,
+            "not_offered": not_offered,
+            "tracks": sum(len(items) for items in tracks.values()),
+            "intervals": {status: statuses.count(status) for status in sorted(set(statuses))},
+        }
     for hole, items in added.items():
         entry = logs.setdefault(hole, {"hole_id": hole, "channels": []})
         entry.setdefault("channels", []).extend(items)
@@ -627,7 +673,7 @@ def _log_specification(
     path.write_text(
         LogSpecification.model_validate(specification).model_dump_json(), encoding="utf-8"
     )
-    return path
+    return path, pxrf
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:

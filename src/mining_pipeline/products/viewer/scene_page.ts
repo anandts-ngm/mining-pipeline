@@ -48,16 +48,17 @@ let vexag=1.0,surfaceAlpha=0.4,bodyAlpha=1.0;const visible: Record<number, boole
 let showGround=true,showDepths=false,showStrikes=false,labelAll=false,showBoundary=true,labelHistorical=false;
 function shown(p: ScenePart,i: number){if(!visible[p.body])return false;if(selected>=0)return selected===i;
  return labelAll||p.major;}
-const vsrc=`attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat3 nm;uniform float vex;uniform vec3 org;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;
-void main(){vec3 q=vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex);wp=p-org;gl_Position=mvp*vec4(q,1.0);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=uv;vz=p.z;}`;
-const fsrc=`precision mediump float;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int unlit;uniform int transparencyPass;uniform float alpha;varying vec3 vn;varying vec2 vuv;varying vec3 wp;${SceneTools.CLIP_GLSL}
-void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){c=texture2D(tex,vuv);}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
+const vsrc=`attribute vec3 p;attribute vec3 nrm;attribute vec2 uv;uniform mat4 mvp;uniform mat3 nm;uniform float vex;uniform vec3 org;varying vec3 vn;varying vec2 vuv;varying float vz;varying vec3 wp;${SceneDrillLogs.GLSL}
+void main(){vec3 q=drillPlace(vec3(p.x-org.x,p.y-org.y,(p.z-org.z)*vex),nrm,uv,vex);wp=vec3(q.x,q.y,q.z/vex);gl_Position=mvp*vec4(q,1.0);vn=nm*vec3(nrm.x,nrm.y,nrm.z/vex);vuv=uv;vz=p.z;}`;
+const fsrc=`precision mediump float;uniform vec4 col;uniform sampler2D tex;uniform int useTex;uniform int unlit;uniform int transparencyPass;uniform float alpha;uniform int rim;uniform int hatch;uniform vec3 halo;uniform vec3 hatchCol;varying vec3 vn;varying vec2 vuv;varying vec3 wp;varying float vf;varying float vh;${SceneTools.CLIP_GLSL}
+void main(){if(clipped(wp))discard;vec3 L=normalize(vec3(0.4,0.3,0.85));float d=abs(dot(normalize(vn),L));vec4 c=col;if(useTex==1){c=texture2D(tex,vuv);}float a=clamp(alpha*c.a,0.,1.);if(a<=0.)discard;vec3 rgb=unlit==1?c.rgb:c.rgb*(0.45+0.55*d);if(hatch==1&&fract(vh*1.5)<0.45)rgb=hatchCol;if(rim==1)rgb=mix(halo,rgb,smoothstep(0.18,0.45,vf));if(transparencyPass==1){gl_FragColor=vec4(rgb*a,a);}else if(transparencyPass==2){gl_FragColor=vec4(a);}else{gl_FragColor=vec4(rgb,transparencyPass==3?1.:a);}}`;
 function shader(t: number,s: string){const sh=gl.createShader(t)!;gl.shaderSource(sh,s);gl.compileShader(sh);return sh;}
 const prog=gl.createProgram()!;gl.attachShader(prog,shader(gl.VERTEX_SHADER,vsrc));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fsrc));gl.linkProgram(prog);gl.useProgram(prog);
 const transparency=SceneTransparency.create(gl),transparencyPass=gl.getUniformLocation(prog,'transparencyPass');
 const CLIP=SceneTools.clipLocations(gl,prog);let clip: Clip={mode:0};
 const A={p:gl.getAttribLocation(prog,'p'),n:gl.getAttribLocation(prog,'nrm'),uv:gl.getAttribLocation(prog,'uv')};
-const U={mvp:gl.getUniformLocation(prog,'mvp'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),unlit:gl.getUniformLocation(prog,'unlit'),alpha:gl.getUniformLocation(prog,'alpha')};
+const U={mvp:gl.getUniformLocation(prog,'mvp'),nm:gl.getUniformLocation(prog,'nm'),vex:gl.getUniformLocation(prog,'vex'),org:gl.getUniformLocation(prog,'org'),col:gl.getUniformLocation(prog,'col'),tex:gl.getUniformLocation(prog,'tex'),useTex:gl.getUniformLocation(prog,'useTex'),unlit:gl.getUniformLocation(prog,'unlit'),alpha:gl.getUniformLocation(prog,'alpha'),rim:gl.getUniformLocation(prog,'rim'),hatch:gl.getUniformLocation(prog,'hatch'),halo:gl.getUniformLocation(prog,'halo'),hatchCol:gl.getUniformLocation(prog,'hatchCol')};
+const DRILL=SceneDrillLogs.drillLocations(gl,prog);
 function localPositions(arr: ArrayLike<number>){const out=new Float32Array(arr.length);for(let i=0;i<arr.length;i++)out[i]=arr[i]-O[i%3];return out;}
 function positionBuffer(arr: ArrayLike<number>){return buf(localPositions(arr));}
 function surfaceVertices(record: SceneMeshRecord){const local=b64f(record.vertices),out=new Float64Array(local.length),o=record.encoding==='local_float32'?record.render_origin_m!:[0,0,0];for(let i=0;i<local.length;i++)out[i]=local[i]+o[i%3];return out;}
@@ -286,13 +287,20 @@ parts.forEach(p=>{dropVerts.push(p.p.top_easting_m,p.p.top_northing_m,p.p.top_el
 const droppers=dropVerts.length?{vb:positionBuffer(dropVerts),count:dropVerts.length/3}:null;
 const holes: SceneHole[]=(S.drillholes||[]).map((h,i)=>({h,z:h.z,d:h.depth_m,e1:h.e1,n1:h.n1,z1:h.z1,kind:h.kind||'historical',path:drillLogData.paths[String(i)]||null,path_basis:drillLogData.path_basis[String(i)]||null}));
 function drillMesh(geometry: MeshGeometry,colour: Colour): DrillMesh | null{
- let {positions:P,normals:N,indices:I}=geometry;if(!I.length)return null;
+ let {positions:P,normals:N,indices:I}=geometry,UV=geometry.uvs||null;if(!I.length)return null;
  const wide=P.length/3>65535,indexed=!wide||gl.getExtension('OES_element_index_uint');
- if(!indexed){const vertices: number[]=[],normals: number[]=[];for(const index of I){vertices.push(...P.slice(index*3,index*3+3));normals.push(...N.slice(index*3,index*3+3));}P=vertices;N=normals;}
- return {vb:positionBuffer(P),nb:buf(new Float32Array(N)),ib:indexed?buf(wide?new Uint32Array(I):new Uint16Array(I),gl.ELEMENT_ARRAY_BUFFER):null,count:indexed?I.length:P.length/3,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,mode:gl.TRIANGLES,tri:true,colour};
+ if(!indexed){const vertices: number[]=[],normals: number[]=[],uvs: number[]=[];for(const index of I){vertices.push(...P.slice(index*3,index*3+3));normals.push(...N.slice(index*3,index*3+3));if(UV)uvs.push(...UV.slice(index*2,index*2+2));}P=vertices;N=normals;if(UV)UV=uvs;}
+ return {vb:positionBuffer(P),nb:buf(new Float32Array(N)),uvb:UV?buf(new Float32Array(UV)):null,ib:indexed?buf(wide?new Uint32Array(I):new Uint16Array(I),gl.ELEMENT_ARRAY_BUFFER):null,count:indexed?I.length:P.length/3,type:wide?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,mode:gl.TRIANGLES,tri:true,colour};
 }
+// A tube is at least trace_minimum_px across however far off, a logged interval's sleeve two
+// pixels more, so it still shows around the trace.
 function holeMesh(list: HoleSegment[],colour: Colour,radius=drillStyle.radius_m){
- return drillMesh(SceneDrillLogs.tubeGeometry(list.filter(o=>o.path).map(o=>o.path!),radius,drillStyle.tube_sides),colour);
+ const mesh=drillMesh(SceneDrillLogs.tubeGeometry(list.filter(o=>o.path).map(o=>o.path!),radius,drillStyle.tube_sides),colour);
+ if(mesh){mesh.drill=1;mesh.radius=radius;mesh.minimum_px=drillStyle.trace_minimum_px+(radius>drillStyle.radius_m?2:0);}
+ return mesh;
+}
+function ribbonMesh(geometry: MeshGeometry,colour: Colour,hatch: boolean){
+ const mesh=drillMesh(geometry,colour);if(mesh){mesh.drill=2;mesh.hatch=hatch;}return mesh;
 }
 function pointMesh(point: Vec3,colour: Colour){
  return drillMesh(SceneDrillLogs.pointGeometry(point,drillStyle.point_radius_m,drillStyle.sphere_theta_resolution,drillStyle.sphere_phi_resolution),colour);
@@ -302,8 +310,10 @@ function pointMesh(point: Vec3,colour: Colour){
 const holeAreaOn: Record<string, boolean>={};holes.forEach(o=>{holeAreaOn[layerArea(o.h)]=true;});
 function holeAreaShown(i: number){return holeAreaOn[layerArea(holes[i]?.h)]!==false;}
 let histMesh=holeMesh(holes.filter(o=>o.kind!=='proposed'),drillStyle.actual_color),propMesh=holeMesh(holes.filter(o=>o.kind==='proposed'),drillStyle.planned_color);const holeBuf=(histMesh||propMesh)?true:null;let showHoles=true;
-const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,gl,pointMesh,drillStyle,holeAreaShown);
-function rebuildHoles(){for(const mesh of [histMesh,propMesh])if(mesh&&!contextLost)for(const buffer of [mesh.vb,mesh.nb,mesh.ib])if(buffer)gl.deleteBuffer(buffer);
+const drillLogs=SceneDrillLogs.create(drillLogData,S,holeMesh,gl,pointMesh,drillStyle,holeAreaShown,ribbonMesh);
+// Where the camera was when the drill symbols were last drawn, which picking places them by.
+let drillView: DrillView | null=null;
+function rebuildHoles(){for(const mesh of [histMesh,propMesh])if(mesh&&!contextLost)for(const buffer of [mesh.vb,mesh.nb,mesh.ib,mesh.uvb])if(buffer)gl.deleteBuffer(buffer);
  histMesh=holeMesh(holes.filter((o,i)=>o.kind!=='proposed'&&holeAreaShown(i)),drillStyle.actual_color);propMesh=holeMesh(holes.filter((o,i)=>o.kind==='proposed'&&holeAreaShown(i)),drillStyle.planned_color);
  drillLogs.refresh();if(inspector)inspector.setIntervals(drillLogs.picks);}
 // The PCA long axis is an unoriented geometric axis. Its bar runs both ways;
@@ -340,6 +350,10 @@ function draw(){if(contextLost||applyingRestoredState||switchingArea||gl.isConte
  const dist=camera.distance;const near=Math.max(span*1e-10,dist*1e-3),far=Math.max(span*40,dist*20);
  const view=camera.view();const mvp=mul(persp(camera.fov,w/h,near,far),view);
  currentMvp=mvp;viewW=w;viewH=h;
+ // The eye is the view's translation turned back by its rotation (the view is a rigid motion).
+ {const t=[view[12],view[13],view[14]],eye: Vec3=[0,1,2].map(j=>-(view[j*4]*t[0]+view[j*4+1]*t[1]+view[j*4+2]*t[2])) as Vec3;
+  drillView={eye,right:[view[0],view[4],view[8]],pxm:2*Math.tan(camera.fov/2)/Math.max(1,h),vexag};}
+ SceneDrillLogs.applyView(gl,DRILL,drillView);gl.uniform1i(U.rim,0);gl.uniform1i(U.hatch,0);
  gl.uniformMatrix4fv(U.mvp,false,mvp);gl.uniformMatrix3fv(U.nm,false,new Float32Array([view[0],view[1],view[2],view[4],view[5],view[6],view[8],view[9],view[10]]));gl.uniform1f(U.vex,vexag);gl.uniform3f(U.org,0,0,0);gl.uniform1i(U.unlit,0);SceneTools.applyClip(gl,CLIP,clip);
  function drawMesh(m: DrawableMesh & {colour: Colour},alpha: number,g: DrawableMesh=m){if(!g.count)return;gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);gl.uniform1f(U.alpha,alpha);gl.bindBuffer(gl.ARRAY_BUFFER,g.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,g.nb!);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,g.ib!);gl.drawElements(gl.TRIANGLES,g.count,g.type!,0);}
  const solid=(m: BodyMesh)=>m.judged?m.solid:m.full;
@@ -367,7 +381,16 @@ function draw(){if(contextLost||applyingRestoredState||switchingArea||gl.isConte
   parts.forEach((p,i)=>{if(shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
  if(strikes&&showStrikes){gl.uniform4f(U.col,0.35,0.94,0.55,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,strikes.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);
   parts.forEach((p,i)=>{if(p.strikeOk&&shown(p,i))gl.drawArrays(gl.LINES,i*2,2);});}
- if(showHoles)[histMesh,propMesh,...drillLogs.meshes].forEach(m=>{if(!m)return;gl.depthFunc(m===histMesh||m===propMesh?gl.LESS:gl.LEQUAL);gl.uniform1i(U.useTex,0);const hc=m===histMesh&&drillLogs.active?drillStyle.inactive_color:m.colour;gl.uniform4f(U.col,hc[0],hc[1],hc[2],1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);if(m.ib){gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(m.mode,m.count,m.type,0);}else gl.drawArrays(m.mode,0,m.count);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);});
+ // Traces and logged sleeves are drawn flat in their colours with a dark rim, the traces neon
+ // whatever log is shown; the pXRF tracks flat beside them, unconverted readings hatched.
+ if(showHoles){const drawDrill=(m: DrillMesh)=>{gl.bindBuffer(gl.ARRAY_BUFFER,m.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.nb);gl.enableVertexAttribArray(A.n);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,0,0);
+   if(m.uvb){gl.bindBuffer(gl.ARRAY_BUFFER,m.uvb);gl.enableVertexAttribArray(A.uv);gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,0,0);}else{gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);}
+   if(m.ib){gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.ib);gl.drawElements(m.mode,m.count,m.type,0);}else gl.drawArrays(m.mode,0,m.count);gl.disableVertexAttribArray(A.uv);gl.vertexAttrib2f(A.uv,0,0);gl.disableVertexAttribArray(A.n);gl.vertexAttrib3f(A.n,0,0,1);};
+  gl.uniform1i(U.useTex,0);gl.uniform1f(U.alpha,1.0);gl.uniform1i(U.unlit,1);const halo=drillStyle.trace_halo_color,stripes=drillStyle.hatch_color;gl.uniform3f(U.halo,halo[0],halo[1],halo[2]);gl.uniform3f(U.hatchCol,stripes[0],stripes[1],stripes[2]);
+  [histMesh,propMesh,...drillLogs.meshes].forEach(m=>{if(!m)return;gl.depthFunc(m===histMesh||m===propMesh?gl.LESS:gl.LEQUAL);SceneDrillLogs.applyMesh(gl,DRILL,m,drillStyle);gl.uniform1i(U.rim,m.drill===1?1:0);gl.uniform1i(U.unlit,m.drill?1:0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);drawDrill(m);});
+  gl.depthFunc(gl.LEQUAL);gl.uniform1i(U.rim,0);
+  drillLogs.trackMeshes.forEach(m=>{if(!m)return;SceneDrillLogs.applyMesh(gl,DRILL,m,drillStyle);gl.uniform1i(U.hatch,m.hatch?1:0);gl.uniform4f(U.col,m.colour[0],m.colour[1],m.colour[2],1);drawDrill(m);});
+  gl.uniform1i(U.hatch,0);gl.uniform1i(U.unlit,0);SceneDrillLogs.applyView(gl,DRILL,drillView);}
  gl.depthFunc(gl.LESS);
  // The measured line stays visible through whatever lies in front of it.
  if(measureLine){gl.disable(gl.DEPTH_TEST);gl.uniform1i(U.useTex,0);gl.uniform4f(U.col,0.84,1.0,0.35,1);gl.uniform1f(U.alpha,1.0);gl.bindBuffer(gl.ARRAY_BUFFER,measureLine.vb);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,0,0);gl.drawArrays(gl.LINES,0,measureLine.count);gl.enable(gl.DEPTH_TEST);}
@@ -397,6 +420,7 @@ function drawLabels(){const host=document.getElementById('labels')!;const out: s
   put('strike',`${fmt(q.strike_azimuth_deg)}&deg;`,
       project(q.centroid_easting_m+Math.sin(a)*r,q.centroid_northing_m+Math.cos(a)*r,q.centroid_elevation_m!));});
  if(showHoles)holes.forEach((o,i)=>{if(o.path&&holeAreaShown(i)&&(o.kind!=='historical'||labelHistorical))put(o.kind==='proposed'?'hole proposed':'hole',o.h.label||o.h.id,at(o.h.e,o.h.n,o.z+6),`hole:${i}`);});
+ if(showHoles&&drillView)drillLogs.trackLabels(drillView,O).forEach(label=>put('track',label.text,at(...label.at)));
  measurePoints.forEach((q,i)=>put('measure',i?'B':'A',project(q[0]+O[0],q[1]+O[1],q[2]+O[2])));
  if(measurePoints.length===2){const a=measurePoints[0],b=measurePoints[1],r=SceneTools.measure(a,b);put('measure',`${fmt(r.slope,1)} m`,project((a[0]+b[0])/2+O[0],(a[1]+b[1])/2+O[1],(a[2]+b[2])/2+O[2]));}
  // An outline that carries a label (an IP line) is named on the ground at its midpoint.
@@ -564,7 +588,7 @@ function buildHud(){
  hud.querySelectorAll<HTMLInputElement>('input[data-i]').forEach(cb=>cb.addEventListener('change',e=>{visible[+(e.target as HTMLInputElement).dataset.i!]=(e.target as HTMLInputElement).checked;updateLegend();if(tableOn)renderPartsTable();draw();}));
  const drape=document.getElementById('drape') as HTMLSelectElement | null;if(drape){drape.value=String(surfaceIndex);drape.addEventListener('change',e=>{const index=parseInt((e.target as HTMLSelectElement).value,10);if(index===surfaceIndex&&surfaces[index]?.status==='error')releaseSurfaceTexture(index);surfaceIndex=index;updateLegend();draw();});}
  (S.overlays||[]).forEach((_,oi)=>overlayLoadStatus(oi));
- drillLogs.controls(document.getElementById('drill-log-controls')!,()=>{if(inspector)inspector.setIntervals(drillLogs.picks);draw();});
+ drillLogs.controls(document.getElementById('drill-log-controls')!,()=>{if(inspector)inspector.setIntervals(drillLogs.picks);updateLegend();draw();});
  areaSwitches();
 }
 function updateSurfaceLegend(){
@@ -592,6 +616,7 @@ function updateLegend(){const body=document.getElementById('legend-body');if(!bo
  (S.overlays||[]).forEach((ov,oi)=>{if(!overlayVisible[oi])return;const name=ov.name||ov.title||'',classes=outlines.get(name)||[];outlines.set(name,classes);
   ov.classes.forEach(c=>{const held=classes.find(k=>k.key===c.key);if(held)held.count+=c.count;else classes.push({...c});});});
  outlines.forEach((classes,name)=>{html+=`<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0,8).map(c=>{const k=c.colour.map(v=>Math.round(v*255));return `<div><span class="sw" style="background:rgb(${k[0]},${k[1]},${k[2]})"></span>${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`;}).join('')}</div>`;});
+ html=drillLogs.legendHTML(showHoles&&!!holeBuf)+html;
  document.getElementById('legend-layers')!.innerHTML=html;updateSurfaceLegend();document.getElementById('legend')!.hidden=!html&&!sd;}
 // The toolbar: where to go, which way to look, the tools and the language.
 const openingArea=(()=>{let best=-1,size=Infinity;(S.focus_areas||[]).forEach((a,i)=>{const [w,s,e,n]=a.bounds;if(O[0]>=w&&O[0]<=e&&O[1]>=s&&O[1]<=n&&(e-w)*(n-s)<size){best=i;size=(e-w)*(n-s);}});return best;})();
@@ -719,7 +744,7 @@ function rebuildAll(){buildToolbar();buildHud();buildAbout();updateLegend();rend
 buildToolbar();buildHud();buildAbout();updateLegend();
 SceneI18n.onChange(()=>{rebuildAll();draw();});
 SceneSite.install(window.location.href);
-inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip}),sidebar:panel,active:()=>!measuring,onOpen:()=>{inspecting=true;panelsOn=true;applyPanels();},onClose:()=>{inspecting=false;applyPanels();}});
+inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip,drill:drillView,drillStyle}),sidebar:panel,active:()=>!measuring,onOpen:()=>{inspecting=true;panelsOn=true;applyPanels();},onClose:()=>{inspecting=false;applyPanels();}});
 renderPartsTable();applyPanels();
 if(restoredState){
  applyingRestoredState=true;

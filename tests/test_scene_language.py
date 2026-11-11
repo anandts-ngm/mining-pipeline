@@ -188,15 +188,26 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from tests.helpers.zonation import zonation_run
+    from tests.test_drill_pxrf_tracks import database_run
     from tests.test_interpretation_scene import _area_view
+    from tests.test_ip_package import E0, EPSG, N0
 
+    # Recent holes in the north with core pXRF tracks: on the scale, part below detection and
+    # read only by an unconverted instrument.
+    database = database_run(
+        tmp_path / "database",
+        holes={"DH1": (E0 + 100.0, N0 + 300.0), "DH2": (E0 + 300.0, N0 + 300.0)},
+        epsg=EPSG,
+    )
     facts, out = _area_view(
         tmp_path,
         areas=True,
         translations=TRANSLATIONS,
         ip_volume_runs=[_joint_ip_run(tmp_path / "joint")],
         zonation_run=zonation_run(tmp_path / "zonation"),
+        database_run=database,
     )
+    assert facts["layers"]["pxrf_tracks"]["offered"] == ["Cu"]
     scene = read_scene_payload(out / facts["html"])
     assert {body["quantity"] for body in scene["bodies"]} >= {
         "susceptibility",

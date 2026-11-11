@@ -10,10 +10,86 @@ const SceneDrillLogs = (() => {
     const dot = (a, b) => a.reduce((value, x, i) => value + x * b[i], 0);
     const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
     const unit = (a) => { const length = Math.hypot(...a); return length > 1e-12 ? a.map(value => value / length) : null; };
+    const escape = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    /* Where the vertex shaders put a drill symbol, in displayed metres (z exaggerated), so the page
+       and its picking agree. ``drill`` 1 is a tube: its side vertices (uv.x 1) move out along their
+       normals until it is at least drillSize.y pixels wide, so a trace stays visible far off, and
+       vf is how squarely it faces the eye, which the rim darkens by. ``drill`` 2 is a core pXRF
+       track: a ribbon square to the eye beside the trace, uv.x across it in track widths and uv.y
+       the depth along the hole; nrm holds the hole's direction. Tracks keep the same order left to
+       right on screen from any side, and a track is drillSize.z metres wide, or drillSize.w
+       pixels where that is wider. */
+    const GLSL = `uniform int drill;uniform vec3 eye;uniform vec3 right;uniform float pxm;uniform vec4 drillSize;varying float vf;varying float vh;
+vec3 drillPlace(vec3 q,vec3 n,vec2 s,float ve){vf=1.0;vh=0.0;if(drill==0)return q;
+float metre=max(length(eye-q),1e-6)*pxm;float r=max(drillSize.x,0.5*drillSize.y*metre);
+if(drill==1){vec3 m=normalize(vec3(n.x,n.y,n.z/ve));vec3 p=q+m*(r-drillSize.x)*s.x;vf=abs(dot(m,normalize(eye-p)));return p;}
+vec3 t=normalize(vec3(n.x,n.y,n.z*ve));vec3 side=cross(t,normalize(eye-q));float l=length(side);side=l>1e-6?side/l:right;if(dot(side,right)<0.0)side=-side;
+float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s.x*w);}`;
+    function drillLocations(gl, program) {
+        return { mode: gl.getUniformLocation(program, 'drill'), eye: gl.getUniformLocation(program, 'eye'), right: gl.getUniformLocation(program, 'right'),
+            pxm: gl.getUniformLocation(program, 'pxm'), size: gl.getUniformLocation(program, 'drillSize') };
+    }
+    function applyView(gl, at, view) {
+        gl.uniform1i(at.mode, 0);
+        gl.uniform3fv(at.eye, view?.eye || [0, 0, 1]);
+        gl.uniform3fv(at.right, view?.right || [1, 0, 0]);
+        gl.uniform1f(at.pxm, view?.pxm || 0);
+    }
+    // ``mesh.drill`` sets how the vertex shader places it; the trace's and the tracks' sizes come
+    // from the style.
+    function applyMesh(gl, at, mesh, style) {
+        const mode = mesh.drill || 0;
+        gl.uniform1i(at.mode, style ? mode : 0);
+        if (!style || !mode)
+            return;
+        gl.uniform4f(at.size, mode === 1 ? mesh.radius ?? style.radius_m : style.radius_m, mode === 1 ? mesh.minimum_px ?? style.trace_minimum_px : style.trace_minimum_px, style.track_width_m, style.track_minimum_px);
+    }
+    // The CPU twin of drillPlace for a track, in displayed metres: where a track label stands.
+    function trackPlace(q, direction, across, view, style) {
+        const metre = Math.max(Math.hypot(...subtract(view.eye, q)), 1e-6) * view.pxm;
+        const r = Math.max(style.radius_m, 0.5 * style.trace_minimum_px * metre), w = Math.max(style.track_width_m, style.track_minimum_px * metre);
+        const t = unit([direction[0], direction[1], direction[2] * view.vexag]) || [0, 0, -1];
+        let side = unit(cross(t, unit(subtract(view.eye, q)) || [0, 0, 1])) || view.right.slice();
+        if (dot(side, view.right) < 0)
+            side = side.map(v => -v);
+        return q.map((v, k) => v + side[k] * (r + 0.4 * w + across * w));
+    }
+    /* A track's ribbon along ``path`` from ``fromM`` down the hole: two vertices at every point,
+       ``across`` its two edges in track widths. Positions are the trace itself; the shader moves
+       them beside it. Normals carry the hole's direction and uvs (across, depth along the hole). */
+    function ribbonGeometry(path, fromM, across) {
+        const points = [];
+        for (const point of path) {
+            if (!Array.isArray(point) || point.length !== 3 || !point.every(Number.isFinite))
+                throw Error('Drill track requires finite XYZ coordinates');
+            if (!points.length || Math.hypot(...subtract(point, points.at(-1))) > 1e-12)
+                points.push(point);
+        }
+        const positions = [], normals = [], uvs = [], indices = [];
+        if (points.length < 2)
+            return { positions, normals, indices, uvs };
+        const segments = points.slice(1).map((point, i) => unit(subtract(point, points[i])));
+        let depth = fromM;
+        points.forEach((point, i) => {
+            const tangent = i === 0 ? segments[0] : i === points.length - 1 ? segments.at(-1) : unit(segments[i - 1].map((v, k) => v + segments[i][k])) || segments[i];
+            if (i)
+                depth += Math.hypot(...subtract(point, points[i - 1]));
+            for (const edge of across) {
+                positions.push(...point);
+                normals.push(...tangent);
+                uvs.push(edge, depth);
+            }
+            if (i) {
+                const a = 2 * (i - 1);
+                indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+            }
+        });
+        return { positions, normals, indices, uvs };
+    }
     function tubeGeometry(paths, radius, sides) {
         if (!Number.isFinite(radius) || radius <= 0 || !Number.isInteger(sides) || sides < 3)
             throw Error('Invalid drill tube display dimensions');
-        const positions = [], normals = [], indices = [];
+        const positions = [], normals = [], indices = [], uvs = [];
         for (const path of paths) {
             const points = [];
             for (const point of path) {
@@ -42,6 +118,7 @@ const SceneDrillLogs = (() => {
                     const theta = 2 * Math.PI * side / sides, n = normal.map((v, k) => v * Math.cos(theta) + binormal[k] * Math.sin(theta));
                     positions.push(...point.map((value, k) => value + radius * n[k]));
                     normals.push(...n);
+                    uvs.push(1, 0);
                     if (i) {
                         const a = start + (i - 1) * sides + side, b = start + (i - 1) * sides + (side + 1) % sides, c = start + i * sides + side, d = start + i * sides + (side + 1) % sides;
                         indices.push(a, b, c, b, d, c);
@@ -51,11 +128,14 @@ const SceneDrillLogs = (() => {
             // Separate cap vertices keep their flat normals out of the smooth side wall.
             for (const end of [0, points.length - 1]) {
                 const centre = positions.length / 3, normal = tangents[end].map(v => end === 0 ? -v : v);
+                // Cap vertices (uv.x 0) do not widen, so a widened trace does not grow past its ends.
                 positions.push(...points[end]);
                 normals.push(...normal);
+                uvs.push(0, 0);
                 for (let side = 0; side < sides; side++) {
                     positions.push(...positions.slice((start + end * sides + side) * 3, (start + end * sides + side + 1) * 3));
                     normals.push(...normal);
+                    uvs.push(0, 0);
                 }
                 for (let side = 0; side < sides; side++) {
                     const a = centre + 1 + side, b = centre + 1 + (side + 1) % sides;
@@ -63,7 +143,7 @@ const SceneDrillLogs = (() => {
                 }
             }
         }
-        return { positions, normals, indices };
+        return { positions, normals, indices, uvs };
     }
     function pointGeometry(point, radius, thetaResolution, phiResolution) {
         if (!Array.isArray(point) || point.length !== 3 || !point.every(Number.isFinite) || !Number.isFinite(radius) || radius <= 0 || !Number.isInteger(thetaResolution) || thetaResolution < 3 || !Number.isInteger(phiResolution) || phiResolution < 3)
@@ -101,11 +181,57 @@ const SceneDrillLogs = (() => {
         if (channel.type === 'categorical')
             return category(channel, span.value, style);
         const [minimum, maximum] = scale(channel), range = maximum - minimum;
-        if (!range)
-            return style.actual_color;
         const palette = channel.support === 'point' ? style.point_palette : style.numeric_palette;
+        if (!range)
+            return constant(palette);
         const index = Math.min(palette.length - 1, Math.max(0, Math.floor((span.value - minimum) / range * palette.length)));
         return palette[index];
+    }
+    // One recorded value has no range to stretch over: the middle of its palette, never the
+    // trace's own colour.
+    function constant(palette) { return palette[Math.floor(palette.length / 2)]; }
+    // A core pXRF track's interval: its class's colour on the reference scale; grey where readings
+    // below detection leave its class open; grey under hatching where only an unconverted
+    // instrument read it.
+    function trackColour(span, scales, style) {
+        if (span.status === 'value' && span.class_index != null)
+            return scales.classes[span.class_index].colour;
+        return span.status === 'below_detection' ? style.qualified_color : style.missing_color;
+    }
+    function grouped(value) { return value.toLocaleString('en-US', { maximumSignificantDigits: 6 }); }
+    // What a class of an element's scale spans, in the scale's unit.
+    function classRange(breaks, index) {
+        if (index <= 0)
+            return `< ${grouped(breaks[0])}`;
+        if (index >= breaks.length)
+            return `≥ ${grouped(breaks.at(-1))}`;
+        return `${grouped(breaks[index - 1])}–${grouped(breaks[index])}`;
+    }
+    function trackDetails(hole, track, span, scales) {
+        const element = scales.elements.find(item => item.element === track.element), unit = track.unit;
+        const className = (index) => `${say(scales.classes[index].label)} (${element ? classRange(element.breaks, index) : '?'} ${unit})`;
+        const bound = span.censored_bound_ppm;
+        const value = span.status === 'not_converted' ? say('Not on the reference scale')
+            : span.censored_share > 0 ? format('{0} to {1} {2} ({3}% below detection)', number(span.value_ppm), bound == null ? say('open') : number(span.value_ppm + bound), unit, Math.round(100 * span.censored_share))
+                : `${number(span.value_ppm)} ${unit}`;
+        const converted = span.status === 'not_converted' ? say('No: the database did not convert this instrument for this element and hole')
+            : span.converted_share > 0 ? format('Yes: {0}% of it converted from {1}', Math.round(100 * span.converted_share), span.converted_from.join(', ') || say('another instrument'))
+                : say('No: read by the reference instrument');
+        const rows = [['Element', track.element], ['Depth along hole', `${number(span.from_m)}–${number(span.to_m)} m`],
+            ['Value', value],
+            ['Class', span.status === 'value' ? className(span.class_index) : say(span.status === 'below_detection' ? 'Not known: readings below detection leave it open' : 'None: not on the reference scale')],
+            ['Scale', format('{0} scale', track.reference)], ['Instrument', span.instrument], ['Converted', converted],
+            ['Coverage', format('{0}% of the interval read', Math.round(100 * span.coverage))], ...drillBasis(hole)];
+        const sections = [];
+        if (span.readings.length)
+            sections.push({ title: 'Readings not on the reference scale', open: true, table: {
+                    columns: [['instrument', 'Instrument'], ['value', 'Value as read'], ['below', 'Below detection'], ['reason', 'Why not converted']],
+                    records: span.readings.map(r => ({ instrument: r.instrument, value: `${number(r.value_ppm)} ${unit}`, below: `${Math.round(100 * r.censored_share)}%`, reason: r.reason }))
+                } });
+        if (element)
+            sections.push({ title: 'Fixed scale', table: { columns: [['label', 'Class'], ['range', 'Range']],
+                    records: scales.classes.map((c, i) => ({ label: say(c.label), range: `${classRange(element.breaks, i)} ${unit}` })) }, rows: [['Basis', element.basis]] });
+        return { title: hole.id, subtitle: format('{0}, core pXRF', track.element), rows, sections };
     }
     function pieces(span, hole) {
         return Array.isArray(span.points) && span.points.length >= 2 ? [{ h: hole, path: span.points }] : [];
@@ -147,11 +273,17 @@ const SceneDrillLogs = (() => {
     }
     // The logs of a hole that shown() hides are left out of the meshes drawn. Their picks stay,
     // each naming its hole, so the inspector leaves them out as it leaves out the hole.
-    function create(data, scene, holeMesh, gl, pointMesh = null, style, shown = () => true) {
+    // A view with core pXRF tracks opens on them beside bare traces; the log channels wait in
+    // their list.
+    function create(data, scene, holeMesh, gl, pointMesh = null, style, shown = () => true, ribbonMesh = null) {
         const available = (key) => data.tracks.some(t => t.channel === key) || (data.point_tracks || []).some(t => t.channel === key);
-        let active = data.channels.find(c => c.key === scene.drill_log_channel && available(c.key))?.key || data.channels.find(c => c.label === 'Cu (copper)' && available(c.key))?.key || data.channels.find(c => available(c.key))?.key || '', meshes = [], picks = [];
+        const scales = data.element_scales || null, elementTracks = data.element_tracks || [];
+        const order = scales ? scales.elements.map(item => item.element).filter(element => elementTracks.some(t => t.element === element)) : [];
+        const maximum = scales?.maximum_tracks || 4;
+        let active = data.channels.find(c => c.key === scene.drill_log_channel && available(c.key))?.key || (order.length ? '' : data.channels.find(c => c.label === 'Cu (copper)' && available(c.key))?.key || data.channels.find(c => available(c.key))?.key || ''), meshes = [], picks = [];
+        let ticked = scales ? scales.opening.filter(element => order.includes(element)) : [], trackMeshes = [], trackPicks = [];
         const dispose = (mesh) => { if (mesh)
-            for (const k of ['vb', 'nb', 'ib'])
+            for (const k of ['vb', 'nb', 'ib', 'uvb'])
                 if (mesh[k])
                     gl.deleteBuffer(mesh[k]); };
         function select(key) {
@@ -203,6 +335,95 @@ const SceneDrillLogs = (() => {
                 }
         }
         select(active);
+        // Each ticked element is a track beside every hole that has it, in the scale's order of
+        // elements whatever order they were ticked in, so a track sits in the same place on
+        // every hole. One mesh per colour draws them; each interval keeps a mesh of its own to
+        // be picked by.
+        function selectTracks(list) {
+            trackMeshes.forEach(dispose);
+            trackPicks.forEach(p => dispose(p.mesh));
+            trackMeshes = [];
+            trackPicks = [];
+            ticked = order.filter(element => list.includes(element)).slice(0, maximum);
+            if (!scales || !ribbonMesh)
+                return;
+            const groups = new Map();
+            for (const track of elementTracks) {
+                const position = ticked.indexOf(track.element);
+                if (position < 0)
+                    continue;
+                const hole = scene.drillholes[track.hole_index];
+                for (const span of track.spans) {
+                    const geometry = ribbonGeometry(span.points, span.from_m, [position + 0.06, position + 0.94]);
+                    if (!geometry.indices.length)
+                        continue;
+                    const c = trackColour(span, scales, style), hatch = span.status === 'not_converted', k = c.join(',') + (hatch ? ':hatch' : '');
+                    if (shown(track.hole_index)) {
+                        if (!groups.has(k))
+                            groups.set(k, { colour: c, hatch, geometries: [] });
+                        groups.get(k).geometries.push(geometry);
+                    }
+                    trackPicks.push({ key: `track:${trackPicks.length}`, hole: track.hole_index, mesh: ribbonMesh(geometry, c, hatch), details: () => trackDetails(hole, track, span, scales) });
+                }
+            }
+            for (const group of groups.values()) {
+                let batch = [], vertices = 0;
+                for (const geometry of group.geometries) {
+                    const count = geometry.positions.length / 3;
+                    if (batch.length && vertices + count > 65000) {
+                        trackMeshes.push(ribbonMesh(merge(batch), group.colour, group.hatch));
+                        batch = [];
+                        vertices = 0;
+                    }
+                    batch.push(geometry);
+                    vertices += count;
+                }
+                if (batch.length)
+                    trackMeshes.push(ribbonMesh(merge(batch), group.colour, group.hatch));
+            }
+        }
+        selectTracks(ticked);
+        // Where each shown hole's tracks are named: above its collar, over each track.
+        function trackLabels(view, origin) {
+            const labels = [];
+            const holesWith = new Map();
+            for (const track of elementTracks)
+                if (ticked.includes(track.element) && shown(track.hole_index))
+                    holesWith.set(track.hole_index, (holesWith.get(track.hole_index) || new Set()).add(track.element));
+            for (const [index, elements] of holesWith) {
+                const path = data.paths[String(index)];
+                if (!path || path.length < 2)
+                    continue;
+                const displayed = (p) => [p[0] - origin[0], p[1] - origin[1], (p[2] - origin[2]) * view.vexag];
+                const collar = displayed(path[0]), direction = subtract(path[1], path[0]);
+                ticked.forEach((element, position) => {
+                    if (!elements.has(element))
+                        return;
+                    const q = trackPlace(collar, direction, position + 0.5, view, style);
+                    labels.push({ text: element, at: [q[0] + origin[0], q[1] + origin[1], q[2] / view.vexag + origin[2]] });
+                });
+            }
+            return labels;
+        }
+        // The legend's entries: the trace's colour, and the classes of the elements shown with
+        // each element's ranges, unit and scale.
+        function legendHTML(holesShown) {
+            if (!holesShown)
+                return '';
+            let html = `<div class="entry"><span class="sw" style="background:${css(style.actual_color)}"></span>${escape(say('Drill-hole trace'))}</div>`;
+            if (!scales || !ticked.length || !trackMeshes.length)
+                return html;
+            const elements = ticked.map(element => scales.elements.find(item => item.element === element));
+            const hatch = `repeating-linear-gradient(135deg,${css(style.missing_color)} 0 3px,${css(style.hatch_color)} 3px 5px)`;
+            html += `<div class="entry" id="pxrf-legend"><b>${escape(say('Core pXRF: fixed element classes'))}</b>`
+                + `<div><small>${escape(format('{0} scale', scales.reference || ''))} · ${escape(format('palette {0}', scales.palette))}</small></div>`
+                + `<table class="classes"><tr><th></th><th>${escape(say('Class'))}</th>${elements.map(item => `<th>${escape(item.element)} (${escape(scales.unit)})</th>`).join('')}</tr>`
+                + scales.classes.map((c, i) => `<tr><td><span class="sw" style="background:${css(c.colour)}"></span></td><td>${escape(say(c.label))}</td>${elements.map(item => `<td>${escape(classRange(item.breaks, i))}</td>`).join('')}</tr>`).join('') + '</table>'
+                + `<div><span class="sw" style="background:${css(style.qualified_color)}"></span>${escape(say('Below detection: class not known'))}</div>`
+                + `<div><span class="sw" style="background:${hatch}"></span>${escape(say('Not converted to the reference scale: as read, no class'))}</div>`
+                + `<div><small>${escape(format('Tracks beside each hole, left to right: {0}', ticked.join(', ')))}</small></div></div>`;
+            return html;
+        }
         function controls(parent, changed) {
             for (const item of scene.drill_documents || []) {
                 const url = SceneInspection.safeLink(item.url);
@@ -215,6 +436,48 @@ const SceneDrillLogs = (() => {
                 link.style.cssText = 'color:#78c7ed;display:block;margin:8px 0';
                 link.textContent = say(item.label);
                 parent.append(link);
+            }
+            if (scales && order.length) {
+                const box = document.createElement('div');
+                box.id = 'pxrf-tracks';
+                box.style.cssText = 'margin:4px 0 8px';
+                const head = document.createElement('div');
+                head.className = 'grpnote';
+                head.textContent = format('Core pXRF tracks: up to {0} elements, on fixed classes', maximum);
+                box.append(head);
+                const row = document.createElement('div');
+                row.className = 'row';
+                row.style.flexWrap = 'wrap';
+                box.append(row);
+                const ticks = [];
+                const limit = () => { const full = ticks.filter(t => t.checked).length >= maximum; ticks.forEach(t => { t.disabled = full && !t.checked; }); };
+                for (const element of order) {
+                    const label = document.createElement('label'), tick = document.createElement('input');
+                    tick.type = 'checkbox';
+                    tick.id = `pxrf-track-${element}`;
+                    tick.dataset.element = element;
+                    tick.checked = ticked.includes(element);
+                    label.style.cssText = 'display:inline-flex;gap:3px;margin:2px 8px 2px 0';
+                    label.append(tick, document.createTextNode(element));
+                    row.append(label);
+                    ticks.push(tick);
+                    tick.addEventListener('change', () => { selectTracks(ticks.filter(t => t.checked).map(t => t.dataset.element)); limit(); changed(); });
+                }
+                limit();
+                if (scales.not_offered.length) {
+                    const details = document.createElement('details'), summary = document.createElement('summary');
+                    summary.textContent = format('Not offered ({0})', scales.not_offered.length);
+                    details.append(summary);
+                    for (const item of scales.not_offered) {
+                        const line = document.createElement('div'), name = document.createElement('b');
+                        name.textContent = item.element;
+                        line.append(name, document.createTextNode(': '), document.createTextNode(item.reason));
+                        line.style.margin = '4px 0';
+                        details.append(line);
+                    }
+                    box.append(details);
+                }
+                parent.append(box);
             }
             if (!data.channels.length)
                 return;
@@ -243,7 +506,7 @@ const SceneDrillLogs = (() => {
                 if (c?.type === 'numeric' && c.minimum != null) {
                     const [minimum, maximum] = scale(c), palette = c.support === 'point' ? style.point_palette : style.numeric_palette;
                     const bar = document.createElement('div');
-                    bar.style.cssText = 'height:12px;background:' + (minimum === maximum ? css(style.actual_color) : 'linear-gradient(to right,' + palette.map(css).join(',') + ')');
+                    bar.style.cssText = 'height:12px;background:' + (minimum === maximum ? css(constant(palette)) : 'linear-gradient(to right,' + palette.map(css).join(',') + ')');
                     legend.append(bar);
                     const unit = c.unit || say('(units unknown)');
                     const range = document.createElement('div');
@@ -331,7 +594,20 @@ const SceneDrillLogs = (() => {
             selector.addEventListener('change', () => { select(selector.value); update(); changed(); });
             update();
         }
-        return { get active() { return active; }, get meshes() { return meshes; }, get picks() { return picks; }, controls, refresh: () => select(active) };
+        return { get active() { return active; }, get meshes() { return meshes; }, get trackMeshes() { return trackMeshes; }, get picks() { return [...picks, ...trackPicks]; }, get ticked() { return ticked.slice(); },
+            controls, selectTracks, trackLabels, legendHTML, refresh: () => { select(active); selectTracks(ticked); } };
     }
-    return { create, colour, scale, details, pointDetails, pieces, tubeGeometry, pointGeometry };
+    // A batch of ribbons as one mesh.
+    function merge(geometries) {
+        const merged = { positions: [], normals: [], indices: [], uvs: [] };
+        for (const geometry of geometries) {
+            const offset = merged.positions.length / 3;
+            merged.positions.push(...geometry.positions);
+            merged.normals.push(...geometry.normals);
+            merged.uvs.push(...(geometry.uvs || []));
+            merged.indices.push(...geometry.indices.map(index => index + offset));
+        }
+        return merged;
+    }
+    return { create, colour, scale, details, pointDetails, trackDetails, trackColour, classRange, pieces, tubeGeometry, pointGeometry, ribbonGeometry, trackPlace, GLSL, drillLocations, applyView, applyMesh };
 })();

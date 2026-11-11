@@ -963,6 +963,39 @@ SERIES_COLUMNS = [
 ]
 
 
+Conversions = dict[tuple[str, str, str], tuple[float, float]]
+
+
+def accepted_conversions(relation: pd.DataFrame) -> Conversions:
+    """The conversions :func:`instrument_relation` accepts, by instrument, element and hole
+    (empty for the pooled one), each its factor and log10 scatter."""
+
+    return {
+        (str(row["instrument"]), str(row["element"]), relation_hole(row.get("hole_id"))): (
+            float(row["factor"]),
+            float(row["log_sd"]),
+        )
+        for row in relation.to_dict("records")
+        if bool(row["converted"])
+    }
+
+
+def relation_hole(value) -> str:
+    # The pooled row's hole is empty, which a relation read back from its CSV holds as NaN.
+    return "" if value is None or (isinstance(value, float) and math.isnan(value)) else str(value)
+
+
+def conversion_of(
+    conversions: Conversions, instrument: object, element: object, hole: object
+) -> tuple[float, float] | None:
+    """The conversion that puts ``instrument``'s ``element`` in ``hole`` on the reference's
+    scale: the hole's own before the pooled one, or ``None`` where neither is accepted."""
+
+    return conversions.get((str(instrument), str(element), str(hole))) or conversions.get(
+        (str(instrument), str(element), "")
+    )
+
+
 def reference_series(
     readings: pd.DataFrame,
     relation: pd.DataFrame,
@@ -986,15 +1019,7 @@ def reference_series(
     """
 
     reference = ranked[0]
-    # A hole's own conversion (hole_id set) is used before the pooled one (hole_id empty).
-    factors: dict[tuple[str, str, str], tuple[float, float]] = {
-        (str(row["instrument"]), str(row["element"]), str(row.get("hole_id") or "")): (
-            float(row["factor"]),
-            float(row["log_sd"]),
-        )
-        for row in relation.to_dict("records")
-        if bool(row["converted"])
-    }
+    factors = accepted_conversions(relation)
     frames = []
     for (hole, element), block in readings.groupby(["hole_id", "element"], sort=True):
         starts, ends = np.zeros(0), np.zeros(0)
@@ -1004,10 +1029,8 @@ def reference_series(
                 continue
             if instrument == reference:
                 factor, log_sd = 1.0, 0.0
-            elif (instrument, str(element), str(hole)) in factors:
-                factor, log_sd = factors[(instrument, str(element), str(hole))]
-            elif (instrument, str(element), "") in factors:
-                factor, log_sd = factors[(instrument, str(element), "")]
+            elif (found := conversion_of(factors, instrument, element, hole)) is not None:
+                factor, log_sd = found
             else:
                 continue
             depth = group.depth_m.to_numpy(float)[:, None]

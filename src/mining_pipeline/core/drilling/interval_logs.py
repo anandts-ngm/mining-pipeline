@@ -104,6 +104,71 @@ class PointChannel(BaseModel):
         return self
 
 
+class TrackReading(BaseModel):
+    """One instrument's composite over a track interval, as that instrument read it."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    instrument: str = Field(min_length=1)
+    value_ppm: float
+    censored_share: float = Field(ge=0, le=1)
+    censored_bound_ppm: float | None = None
+    coverage: float = Field(ge=0, le=1)
+    converted: bool
+    reason: str = ""
+
+
+class TrackInterval(BaseModel):
+    """One composite of an element track (``products.drill_pxrf_tracks``).
+
+    ``value``: on the reference scale, in the class ``class_index`` of the element's fixed scale.
+    ``below_detection``: on the reference scale, but readings below detection leave its class
+    open. ``not_converted``: only instruments whose conversion was refused read it; their
+    ``readings`` are kept as read, and it has neither a value on the scale nor a class.
+    """
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    from_m: float = Field(ge=0)
+    to_m: float = Field(gt=0)
+    status: Literal["value", "below_detection", "not_converted"]
+    value_ppm: float | None
+    class_index: int | None = Field(default=None, ge=0)
+    instrument: str = Field(min_length=1)
+    converted_from: list[str] = Field(default_factory=list)
+    converted_share: float = Field(ge=0, le=1)
+    coverage: float = Field(ge=0, le=1)
+    censored_share: float = Field(ge=0, le=1)
+    censored_bound_ppm: float | None = None
+    readings: list[TrackReading] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def scale(self):
+        if self.to_m <= self.from_m:
+            raise ValueError("interval end must follow its start")
+        if (self.status == "value") != (self.class_index is not None):
+            raise ValueError("an interval has a class exactly where its value is on the scale")
+        if self.status == "not_converted":
+            if self.value_ppm is not None or not self.readings:
+                raise ValueError("an interval off the scale keeps only its instruments' readings")
+            if any(reading.converted for reading in self.readings):
+                raise ValueError("a converted reading is on the reference scale")
+        elif self.value_ppm is None:
+            raise ValueError("an interval on the reference scale needs its value")
+        return self
+
+
+class ElementTrack(BaseModel):
+    """One element's core pXRF down one hole on its fixed scale."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    element: str = Field(min_length=1)
+    unit: Literal["ppm"]
+    reference: str = Field(min_length=1)
+    intervals: list[TrackInterval]
+
+
 def _finite(value):
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -284,8 +349,66 @@ def _build_point_tracks(hole, hole_index, channels, issues):
     return tracks
 
 
+def _span_depths(hole, start, end):
+    """The depths a span is drawn through: its ends, and on a surveyed hole every 2 m and every
+    survey station between, so the drawn span follows the hole's curve."""
+
+    if not hole.get("surveys"):
+        return [start, end]
+    count = max(1, math.ceil((end - start) / 2))
+    return sorted(
+        {start + (end - start) * i / count for i in range(count + 1)}
+        | {r["depth_m"] for r in hole["surveys"] if start < r["depth_m"] < end}
+    )
+
+
+def _build_element_tracks(hole, hole_index, issues):
+    """The hole's core pXRF element tracks, each interval placed on the hole's display path."""
+
+    tracks = []
+    for raw in hole.get("element_tracks", []):
+        track = ElementTrack.model_validate(raw)
+        spans = []
+        for interval in track.intervals:
+            if not _finite(hole.get("depth_m")) or interval.to_m > hole["depth_m"]:
+                issues.append(
+                    {
+                        "hole_id": hole["id"],
+                        "channel": f"pxrf_track_{track.element}",
+                        "reason": "outside_recorded_depth",
+                        "record": interval.model_dump(),
+                    }
+                )
+                continue
+            points = hole_positions(hole, _span_depths(hole, interval.from_m, interval.to_m))
+            if points is None:
+                issues.append(
+                    {
+                        "hole_id": hole["id"],
+                        "channel": f"pxrf_track_{track.element}",
+                        "reason": "unlocated_interval",
+                        "from_m": interval.from_m,
+                        "to_m": interval.to_m,
+                    }
+                )
+                continue
+            spans.append(interval.model_dump() | {"points": points})
+        if spans:
+            tracks.append(
+                {
+                    "hole_index": hole_index,
+                    "element": track.element,
+                    "unit": track.unit,
+                    "reference": track.reference,
+                    "spans": spans,
+                }
+            )
+    return tracks
+
+
 def build_scene_logs(scene):
     channels, tracks, point_tracks, issues, paths = {}, [], [], [], {}
+    element_tracks = []
     for hi, hole in enumerate(scene.get("drillholes", [])):
         if hole.get("surveys") and _finite(hole.get("depth_m")) and hole["depth_m"] > 0:
             count = max(1, math.ceil(hole["depth_m"] / 2))
@@ -339,14 +462,7 @@ def build_scene_logs(scene):
                 ambiguous = len(values) != 1
                 qualified = any(r["qualifier"] for r in rows)
                 value = rows[0]["value"]
-                depths = [start, end]
-                if hole.get("surveys"):
-                    count = max(1, math.ceil((end - start) / 2))
-                    depths = sorted(
-                        {start + (end - start) * i / count for i in range(count + 1)}
-                        | {r["depth_m"] for r in hole["surveys"] if start < r["depth_m"] < end}
-                    )
-                points = hole_positions(hole, depths)
+                points = hole_positions(hole, _span_depths(hole, start, end))
                 if points is None:
                     issues.append(
                         {
@@ -380,6 +496,7 @@ def build_scene_logs(scene):
             if spans:
                 tracks.append({"hole_index": hi, "channel": key, "spans": spans})
         point_tracks.extend(_build_point_tracks(hole, hi, channels, issues))
+        element_tracks.extend(_build_element_tracks(hole, hi, issues))
     for key, channel in channels.items():
         values = [
             s["value"]
@@ -406,6 +523,9 @@ def build_scene_logs(scene):
         "channels": list(channels.values()),
         "tracks": tracks,
         "point_tracks": point_tracks,
+        "element_tracks": element_tracks,
+        # The fixed element scales the tracks are classed on, as the view recorded them.
+        "element_scales": scene.get("element_scales"),
         "issues": issues,
         "paths": paths,
     }
