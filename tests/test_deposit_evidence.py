@@ -176,11 +176,8 @@ def test_a_licence_may_set_the_magnetic_percentiles_with_their_basis():
         )
 
 
-def test_cells_a_magnetic_fit_held_at_a_bound_are_unknown_not_low(tmp_path):
+def test_low_ground_outside_the_interpretable_mask_is_unknown_not_halo():
     from dataclasses import replace
-
-    from mining_pipeline.core.interpretation import body_inventory as inventory
-    from tests.test_body_inventory import _models, _write_scope
 
     # West of a magnetic body, the ground under the area lies below the run's median and within
     # 150 m of the body: a halo.
@@ -188,23 +185,17 @@ def test_cells_a_magnetic_fit_held_at_a_bound_are_unknown_not_low(tmp_path):
     cells = _cells(_with_body(575, 650))
     cuts = CUTS.kind_cuts("magnetic")
     assert evidence.magnetic_level(west, [cells], cuts).levels == ("halo",)
-    # Held at the fit's floor, that low ground is unknown: neither low nor high, and out of the
-    # run's percentiles, so only the body beside the area remains.
+    # The inventory's mask leaves out the cells a fit held at its floor
+    # (test_body_inventory.test_cells_a_fit_held_at_a_bound_are_left_out_of_the_bodies_and_their_level);
+    # that low ground is then unknown, out of the run's percentiles, and only the body beside
+    # the area remains.
     held = _band(cells.x, 400, 500) & _band(cells.y, 400, 600)
-    found = evidence.magnetic_level(west, [replace(cells, held=held)], cuts)
+    found = evidence.magnetic_level(west, [replace(cells, supported=~held)], cuts)
     assert found.levels == ("adjacent",)
-    assert (found.measure["cells"], found.measure["held_cells"]) == (128, 256)
+    assert found.measure["cells"] == 128
     (record,) = found.measure["models"]
-    known = cells.value[~held]
-    assert record["direct_from"] == pytest.approx(np.percentile(known, 90))
-    assert record["halo_below"] == pytest.approx(np.percentile(known, 50))
-    # A magnetic model marks its held cells in its own field, which the lattice cells carry.
-    (model,) = _models(_write_scope(tmp_path))
-    marked = np.zeros(len(model.centres))
-    marked[: len(marked) // 3] = 1.0
-    model.arrays["susceptibility_at_bound"] = marked
-    own, lattice = sources.lattice_cells(model, inventory.volume_inventory(model), "MAG")
-    assert lattice.held is not None and np.array_equal(lattice.held, marked[own] == 1)
+    assert record["direct_from"] == pytest.approx(np.percentile(cells.value[~held], 90))
+    assert record["halo_below"] == pytest.approx(np.percentile(cells.value[~held], 50))
 
 
 def test_ground_no_magnetic_model_interprets_is_not_observed():

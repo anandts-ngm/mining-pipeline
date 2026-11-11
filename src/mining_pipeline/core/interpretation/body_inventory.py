@@ -638,9 +638,15 @@ def _lookup(owner: np.ndarray, per_cell: np.ndarray, keep: np.ndarray | None = N
     return cube
 
 
-def _keep(model: VolumeModel, values: np.ndarray, doi: str | None) -> np.ndarray:
-    """The interpretable cells of one variant: the mask the interpreted-body table applies."""
+def _keep(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
+    """The interpretable cells of one variant, drawn on the model field ``field``: the mask the
+    interpreted-body table applies. A cell its fit held at a bound carries the limit's value, not
+    the readings', so it is left out where the model marks it (``model_quality.held_cells``), as
+    the model's own shells and their percentiles leave it out."""
 
+    from mining_pipeline.core.magnetics.model_quality import held_cells
+
+    values = np.asarray(model.arrays[field], dtype=float)
     finite = np.isfinite(model.arrays[model.field])
     keep = finite & np.isfinite(values)
     sensitivity = model.arrays.get("sensitivity")
@@ -654,7 +660,8 @@ def _keep(model: VolumeModel, values: np.ndarray, doi: str | None) -> np.ndarray
     keep &= np.isfinite(model.depth) & (model.depth >= 0.0) & (model.depth <= model.core_depth_m)
     if model.in_core is not None:
         keep &= np.isfinite(model.in_core) & (model.in_core == 1)
-    return keep
+    held = held_cells(model.arrays, field)
+    return keep & ~held if held is not None else keep
 
 
 def _labels(grid: np.ndarray, level: float) -> np.ndarray:
@@ -844,11 +851,14 @@ def volume_inventory(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies
     with the same identifiers; the variants are drawn on the same lattice.
     """
 
+    from mining_pipeline.core.magnetics.model_quality import held_cells
+
     owner, lattice, depth_cube = _owner_lattice(model, cell)
     base_values = np.asarray(model.arrays[model.field], dtype=float)
-    base_keep = _keep(model, base_values, model.judged)
+    base_keep = _keep(model, model.field, model.judged)
     base_grid = _lookup(owner, base_values, base_keep)
     population = base_grid[np.isfinite(base_grid)]
+    held = held_cells(model.arrays, model.field)
     facts: dict[str, Any] = {
         "model": model.key,
         "path": str(model.path),
@@ -867,6 +877,7 @@ def volume_inventory(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies
             "shape_zyx": list(lattice.shape),
         },
         "population_cells": int(population.size),
+        "cells_held_at_bound": int(held.sum()) if held is not None else None,
         "variants": [],
         **model.support.fields(),
     }
@@ -902,7 +913,9 @@ def volume_inventory(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies
             if model.judged
             else "no DOI mask"
         )
-        + f", 0-{model.core_depth_m:g} m depth core), {population.size:,} cells"
+        + f", 0-{model.core_depth_m:g} m depth core"
+        + (", cells held at a bound left out" if held is not None else "")
+        + f"), {population.size:,} cells"
     )
     targets = tg.volume_targets(
         base_grid,
@@ -931,7 +944,7 @@ def volume_inventory(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies
             grid = base_grid
             variant_level = float(np.percentile(population, float(variant.percentile or 90.0)))
         else:
-            grid = _lookup(owner, values, _keep(model, values, variant.doi))
+            grid = _lookup(owner, values, _keep(model, variant.field, variant.doi))
             finite = grid[np.isfinite(grid)]
             variant_level = (
                 level

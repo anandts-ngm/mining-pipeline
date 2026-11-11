@@ -30,13 +30,25 @@ ZERO_BOUND_TOLERANCE_SI = 1e-6
 #: where held, 0 elsewhere. Such a cell is set by the limit, not by the readings, so the shells
 #: and their percentiles leave it out, and a view contouring the model again reads which cells
 #: to leave out here, as it does the DC/IP models' ``*_at_bound`` fields. Each is keyed in
-#: ``HELD_FIELDS`` by the model field it marks.
+#: ``HELD_FIELDS`` by the model fields it marks (the MVI amplitude in either unit).
 SUSCEPTIBILITY_AT_BOUND = "susceptibility_at_bound"
 AMPLITUDE_AT_BOUND = "magnetization_amplitude_at_bound"
 HELD_FIELDS = {
     "susceptibility_si": SUSCEPTIBILITY_AT_BOUND,
     "magnetization_amplitude_si": AMPLITUDE_AT_BOUND,
+    "magnetization_amplitude_a_per_m": AMPLITUDE_AT_BOUND,
 }
+
+
+def held_cells(arrays: Mapping[str, np.ndarray], field: str) -> np.ndarray | None:
+    """The cells of the model field ``field`` that its fit held at a bound, or ``None`` where the
+    model marks none: a field no fit bounds, an ensemble member, or a model written before the
+    fits marked them (11 November 2026)."""
+
+    name = HELD_FIELDS.get(field)
+    if name is None or name not in arrays:
+        return None
+    return np.asarray(arrays[name], dtype=float) == 1
 
 
 def held_at_bounds(values, lower, upper) -> np.ndarray:

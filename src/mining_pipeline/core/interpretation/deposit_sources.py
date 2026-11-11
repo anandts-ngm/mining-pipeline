@@ -61,10 +61,8 @@ ABOVE_MAXIMUM = "at or above the observed maximum"
 
 def lattice_cells(model, result, source: str) -> tuple[np.ndarray, Cells]:
     """The painted lattice cells of one inventory model as :class:`Cells` of its own quantity,
-    with the model cell each lattice cell was painted from, and, for a magnetic model that marks
-    them (``model_quality.HELD_FIELDS``), the cells its fit held at a bound."""
-
-    from mining_pipeline.core.magnetics.model_quality import HELD_FIELDS
+    with the model cell each lattice cell was painted from. Its cells are supported where the
+    inventory's interpretable mask keeps them, which leaves out the cells a fit held at a bound."""
 
     if result.lattice is None or result.owner is None or result.keep is None:
         raise ValueError(f"{source}: the inventory painted no lattice")
@@ -72,12 +70,6 @@ def lattice_cells(model, result, source: str) -> tuple[np.ndarray, Cells]:
     own = result.owner[painted]
     points = result.lattice.centres(painted)
     ground = model.centres[:, 2] + np.asarray(model.depth, dtype=float)
-    held_field = HELD_FIELDS.get(model.field)
-    held = (
-        np.asarray(model.arrays[held_field], dtype=float)[own] == 1
-        if held_field in model.arrays
-        else None
-    )
     cells = Cells(
         source=source,
         method=model.method,
@@ -87,7 +79,6 @@ def lattice_cells(model, result, source: str) -> tuple[np.ndarray, Cells]:
         value=np.asarray(model.arrays[model.field], dtype=float)[own],
         supported=np.asarray(result.keep, dtype=bool)[own],
         z=points[:, 2],
-        held=held,
     )
     return own, cells
 

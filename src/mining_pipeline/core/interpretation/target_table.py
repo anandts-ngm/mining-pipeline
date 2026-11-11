@@ -33,6 +33,7 @@ from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.ip.contracts import IP3D_SCOPE
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
 from mining_pipeline.core.magnetics.model_quality import (
+    held_cells,
     magnetic_doi_basis,
     magnetic_model_support,
 )
@@ -134,11 +135,14 @@ def _targets_for_model(
     depth_caveat: str,
     core_mask: np.ndarray | None = None,
     spatial: SpatialDeclaration | None = None,
+    held: np.ndarray | None = None,
 ) -> tuple[list, dict, tuple | None, dict | None]:
     """Mask one voxel model to its interpretable core, grid it, and contour its bodies.
 
-    Returns ``(targets, masks, lattice, facts)``; the lattice is ``None`` when nothing survives
-    the mask, so the caller records the fact instead of contouring padding.
+    ``held`` marks the cells the fit held at a bound, which the mask leaves out as the body
+    inventory's does (``body_inventory._keep``). Returns ``(targets, masks, lattice, facts)``;
+    the lattice is ``None`` when nothing survives the mask, so the caller records the fact
+    instead of contouring padding.
     """
 
     finite = np.isfinite(values)
@@ -158,6 +162,8 @@ def _targets_for_model(
     if doi is not None:
         keep = keep & np.isfinite(doi) & (doi >= 0) & (doi <= doi_threshold)
     keep = keep & np.isfinite(depth) & (depth >= 0.0) & (depth <= core_depth)
+    if held is not None:
+        keep = keep & ~held
     if not keep.any():
         log.info("%s %s: nothing survives the interpretable-model mask", scope, tag)
         return (
@@ -330,6 +336,7 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
             "depth_of_investigation" if kind == "scalar" else "mvi_depth_of_investigation"
         )
         found, found_masks, lattice, found_facts = _targets_for_model(
+            held=held_cells(arrays, array_name),
             centres=centres,
             widths=widths,
             values=arrays[array_name],

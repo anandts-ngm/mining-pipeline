@@ -59,6 +59,7 @@ def _write_scope(
     reference_pair: bool = True,
     values=None,
     constrained_m: float = 300.0,
+    held: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> dict[str, Path]:
     import pyvista as pv
 
@@ -82,6 +83,8 @@ def _write_scope(
     )
     for name, member in (members or {}).items():
         grid.cell_data[f"susceptibility_si_{name}"] = member(centres)
+    if held is not None:
+        grid.cell_data["susceptibility_at_bound"] = held(centres).astype(float)
     path = folder / f"{scope}_Scalar_Susceptibility_Model_v01.vtu"
     grid.cast_to_unstructured_grid().save(str(path))
     metadata = {
@@ -148,6 +151,33 @@ def test_the_base_bodies_are_the_interpreted_body_tables_bodies(tmp_path):
         assert body.record["depth_to_top_m"] == pytest.approx(target.depth_to_top_m)
         assert body.ranges["length_m"]["base"] == pytest.approx(target.length_m)
         assert body.record["centroid_easting_m"] == pytest.approx(target.centroid_easting_m)
+
+
+def test_cells_a_fit_held_at_a_bound_are_left_out_of_the_bodies_and_their_level(tmp_path):
+    from mining_pipeline.core.interpretation import deposit_sources, target_table
+
+    def north(centres):
+        return centres[:, 1] > CENTRE[1]
+
+    (plain,) = _models(_write_scope(tmp_path / "plain"))
+    assert inventory.volume_inventory(plain).facts["cells_held_at_bound"] is None
+    (model,) = _models(_write_scope(tmp_path, held=north))
+    held = north(model.centres)
+    result = inventory.volume_inventory(model)
+    assert result.keep is not None and result.owner is not None and result.lattice is not None
+    assert result.facts["cells_held_at_bound"] == int(held.sum())
+    assert not (result.keep & held).any()
+    assert "held at a bound left out" in result.bodies[0].record["level_basis"]
+    # No body is drawn over a held cell, and the interpreted-body table draws the same bodies.
+    owner = result.owner.ravel()
+    for body in result.bodies:
+        assert not held[owner[result.lattice.locate(body.points)]].any()
+    targets, _masks, _lattices, _facts = target_table._volume_targets_for(tmp_path, "MAG_B01")
+    scalar = [target.target_id for target in targets if "-SCALAR-" in target.target_id]
+    assert [body.body_id for body in result.bodies] == scalar
+    # The deposit evidence reads the inventory's mask, so a held cell is unknown there too.
+    own, cells = deposit_sources.lattice_cells(model, result, "MAG")
+    assert not (cells.supported & held[own]).any()
 
 
 def test_every_variant_family_widens_the_range_it_moves(tmp_path):
