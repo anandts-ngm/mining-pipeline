@@ -57,6 +57,11 @@ def test_an_area_refines_one_ip_setting_without_restating_the_standard(tmp_path)
         "source_crs": 32647,
         "inversion_settings": {"data_loss": "huber", "huber_threshold": 1.5, "max_iterations": 40},
     }
+    # Both the licence and its area change a value of the company standard, so the licence names
+    # it with its reason; the area inherits the exception with the rest of the licence.
+    licence["standard_exceptions"] = {
+        "ip_survey.inversion_settings.max_iterations": "a test's own value, to see it refined"
+    }
     licence_path.write_text(json.dumps(licence), encoding="utf-8")
     area_path = config_dir / "areas" / "buduunkhad-north.json"
     area_path.write_text(
@@ -73,11 +78,14 @@ def test_an_area_refines_one_ip_setting_without_restating_the_standard(tmp_path)
     area = load_config(area_path)
 
     assert area.ip_survey.source_crs == 32647
-    assert area.ip_survey.inversion_settings == {
-        "data_loss": "huber",
-        "huber_threshold": 1.5,
-        "max_iterations": 9,
-    }
+    settings = area.ip_survey.inversion_settings
+    assert (settings["data_loss"], settings["huber_threshold"], settings["max_iterations"]) == (
+        "huber",
+        1.5,
+        9,
+    )
+    # What neither restates comes from the company standard.
+    assert settings["repeat_uncertainty"] is True
     assert load_config(licence_path).ip_survey.inversion_settings["max_iterations"] == 40
 
 

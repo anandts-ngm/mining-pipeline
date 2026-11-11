@@ -13,7 +13,7 @@ from mining_pipeline.core.economics import grade_tonnage
 from mining_pipeline.core.interpretation import deposit_hypotheses
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
-REFERENCE = CONFIG / "economics" / "grade_tonnage_models.json"
+REFERENCE = CONFIG / "methodology" / "grade_tonnage_models.json"
 HYPOTHESES = sorted((CONFIG / "interpretation").glob("*_deposit_hypotheses.json"))
 #: The standard normal quantile of the 90th percentile: the USGS curves are lognormals, so
 #: their printed 10th and 90th percentiles lie this many log standard deviations from the mean.
@@ -24,7 +24,6 @@ def _document() -> dict:
     return json.loads(REFERENCE.read_text(encoding="utf-8"))
 
 
-@pytest.mark.licence_config
 def test_every_model_declares_units_sources_and_increasing_percentiles():
     library = grade_tonnage.load_grade_tonnage(REFERENCE)
     assert {"zn_pb_skarn", "fe_skarn", "polymetallic_veins", "sn_greisen", "w_veins"} <= set(
@@ -43,7 +42,6 @@ def test_every_model_declares_units_sources_and_increasing_percentiles():
             assert 0 < grade.deposits_reporting <= model.deposits
 
 
-@pytest.mark.licence_config
 def test_the_share_of_deposits_with_a_by_product_comes_from_the_reported_counts():
     library = grade_tonnage.load_grade_tonnage(REFERENCE)
     skarn = library.models["zn_pb_skarn"]
@@ -54,7 +52,6 @@ def test_the_share_of_deposits_with_a_by_product_comes_from_the_reported_counts(
     )
 
 
-@pytest.mark.licence_config
 def test_the_printed_percentiles_agree_with_the_lognormal_they_were_drawn_from():
     """A transcription check: Bulletin 1693 draws each tonnage curve, and each grade every
     deposit reports, as the lognormal of its Appendix B mean and standard deviation, so a
@@ -114,7 +111,6 @@ def _drop_percentile_source(document: dict) -> None:
         (lambda doc: doc["no_model"]["intrusion_related_gold"].pop("reason"), "reason"),
     ],
 )
-@pytest.mark.licence_config
 def test_an_unsourced_unitless_or_disordered_model_is_refused(change, message):
     document = _document()
     change(document)
