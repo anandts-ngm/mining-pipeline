@@ -13,6 +13,9 @@ from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
+#: Google Drive's own documents appear on the mount as small stubs holding only their Drive id.
+GOOGLE_NATIVE = ".gdoc .gsheet .gslides .gform .gdraw .gmap .gsite .gjam .gtable .gscript"
+
 _KINDS: dict[str, str] = {
     "PDF": ".pdf",
     "image": ".jpg .jpeg .png .gif .bmp .heic .heif .webp .svg .ico .psd .cr2 .cr3 .dng .nef "
@@ -22,8 +25,9 @@ _KINDS: dict[str, str] = {
     "presentation": ".ppt .pptx .pptm .odp .key",
     "web page": ".htm .html .mht .mhtml",
     "CAD drawing": ".dwg",
-    "Google-native stub (export the document itself; the stub holds only its Drive id)": ".gdoc "
-    ".gsheet .gslides .gform .gdraw .gmap .gsite .gjam .gtable .gscript",
+    "Google-native stub (export the document itself; the stub holds only its Drive id)": (
+        GOOGLE_NATIVE
+    ),
     "GIS project or symbology file (made from the data, not data)": ".mxd .mxt .aprx .lyr .lyrx "
     ".mpk .mpkx .ppkx .wor .qgs .qgz .qlr .qml .sld .style .stylx",
     "program, installer or desktop link": ".exe .dll .msi .bat .cmd .ps1 .lnk .url",
@@ -38,6 +42,7 @@ def _suffixes(text: str) -> tuple[str, ...]:
 EXCLUDED_SUFFIXES: dict[str, str] = {
     suffix: kind for kind, suffixes in _KINDS.items() for suffix in _suffixes(suffixes)
 }
+GOOGLE_NATIVE_SUFFIXES = _suffixes(GOOGLE_NATIVE)
 _SYSTEM_NAMES = {"desktop.ini", "thumbs.db", ".ds_store", "icon\r"}
 #: A Drive-native shortcut appears on the mount as an empty file with this suffix.
 SHORTCUT_SUFFIX = ".lnk"

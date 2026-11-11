@@ -87,6 +87,15 @@ def intake_raw(
     copy: bool = typer.Option(
         False, "--copy", help="Copy the planned files into the archive and write the manifest."
     ),
+    exports: Path | None = typer.Option(
+        None,
+        "--exports",
+        exists=True,
+        file_okay=False,
+        help="Google-native files exported by hand, laid out as the source tree and named as "
+        "their stubs with the export's suffix (register.gsheet.xlsx); each is filed as if it lay "
+        "beside its stub.",
+    ),
     drivefs_db: Path | None = typer.Option(
         None,
         "--drivefs-db",
@@ -129,7 +138,14 @@ def intake_raw(
         refuse_inside_archive(out, declared)
         registered = _registered_names(config, declared.archive.root) if config else ()
         with _drive_index(declared, drivefs_db, no_drive_ids, out / "drivefs") as index:
-            plan = plan_pull(declared, source, drive_index=index, registered_names=registered)
+            plan = plan_pull(
+                declared,
+                source,
+                drive_index=index,
+                registered_names=registered,
+                exports=exports,
+                today=today,
+            )
         try:
             if copy:
                 manifest = carry_out(plan, out / "staging", today=today)

@@ -135,6 +135,10 @@ class IntakeMapping(_Strict):
     label: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
     source: Source = Source()
     archive: Archive
+    #: What a taken file whose destination already holds other bytes (and whose own bytes the
+    #: archive holds nowhere) does: "stop" the pull, or be filed beside it as a "dated-version",
+    #: "<name> (<date>)<suffix>", where a source keeps revising files under one name.
+    changed_files: Literal["stop", "dated-version"] = "stop"
     #: Regular expressions on folder names (case-insensitive): such folders are listed, never
     #: entered, e.g. "restricted" or "personal data".
     skip_folders: tuple[str, ...] = ()

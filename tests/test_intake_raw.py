@@ -167,7 +167,7 @@ def test_a_plan_classifies_every_file_and_writes_nothing_to_the_archive(tmp_path
     report = json.loads(written["summary"].read_text(encoding="utf-8"))
     assert report["by_action"]["would-pull"]["files"] == 1
     assert report["google_native_stubs"] == [
-        {"path": "Magnetics/register.gsheet", "drive_id": None}
+        {"path": "Magnetics/register.gsheet", "drive_id": None, "exported_as": None}
     ]
 
 
@@ -203,6 +203,103 @@ def test_a_destination_holding_other_bytes_stops_the_pull_before_anything_is_wri
     with pytest.raises(IntakeError, match="nothing was written"):
         carry_out(plan, tmp_path / "staging", today=TODAY)
     assert _tree(archive) == before
+
+
+def test_bytes_held_elsewhere_are_held_even_where_the_destination_holds_other_bytes(
+    tmp_path, layout
+):
+    drive, archive = layout
+    _write(archive / "5. Geophysics/5.1 Magnetics/Raw/Base/base_0802.txt", "older dump\n")
+    _write(
+        archive / "5. Geophysics/5.1 Magnetics/Raw/Base/base_0802 (2026-11-02).txt",
+        (drive / "Magnetics/Base/base_0802.txt").read_bytes(),
+    )
+    plan = plan_pull(_mapping(tmp_path), retry=NO_WAIT)
+    base = _row(plan, "Magnetics/Base/base_0802.txt")
+    assert base.action == "held" and not plan.blocking
+    assert "its destination holds other bytes under this name" in base.reason
+    assert "identical (sha256) to 5. Geophysics/5.1 Magnetics/Raw/Base/base_0802 (2026-11-02)" in (
+        base.reason
+    )
+
+
+def test_a_changed_file_can_be_filed_beside_its_earlier_version_under_a_dated_name(
+    tmp_path, layout
+):
+    drive, archive = layout
+    earlier = _write(archive / "5. Geophysics/5.1 Magnetics/Raw/Base/base_0802.txt", "older\n")
+    for suffix, data in ((".shp", b"shp"), (".dbf", b"dbf")):
+        _write(drive / f"Geology/contacts{suffix}", data)
+        _write(archive / f"3. Field Geology/contacts{suffix}", data + b" older")
+    mapping = _mapping(tmp_path, changed_files="dated-version")
+    plan = plan_pull(mapping, retry=NO_WAIT, today=TODAY)
+    base = _row(plan, "Magnetics/Base/base_0802.txt")
+    assert base.action == "would-pull"
+    assert base.destination == PurePosixPath(
+        "5. Geophysics/5.1 Magnetics/Raw/Base/base_0802 (2026-11-04).txt"
+    )
+    assert "base_0802.txt holds other bytes" in base.reason
+    # A dataset is never renamed file by file, so its change still stops the pull.
+    assert {row.relative.name for row in plan.blocking} == {"contacts.shp", "contacts.dbf"}
+
+    (archive / "3. Field Geology/contacts.shp").unlink()
+    (archive / "3. Field Geology/contacts.dbf").unlink()
+    plan = plan_pull(mapping, retry=NO_WAIT, today=TODAY)
+    carry_out(plan, tmp_path / "staging", today=TODAY)
+    assert earlier.read_text(encoding="utf-8") == "older\n"
+    dated = archive / "5. Geophysics/5.1 Magnetics/Raw/Base/base_0802 (2026-11-04).txt"
+    assert dated.read_bytes() == (drive / "Magnetics/Base/base_0802.txt").read_bytes()
+    again = plan_pull(mapping, retry=NO_WAIT, today=TODAY)
+    assert _row(again, "Magnetics/Base/base_0802.txt").action == "held"
+
+    (drive / "Magnetics/Base/base_0802.txt").write_text("a third version\n", encoding="utf-8")
+    third = plan_pull(mapping, retry=NO_WAIT, today=TODAY)
+    assert "WHICH ALSO HOLDS DIFFERENT BYTES" in _row(third, "Magnetics/Base/base_0802.txt").reason
+    assert third.blocking
+
+
+@pytest.mark.parametrize(
+    ("name", "dated"),
+    [
+        ("collar.xlsx", "collar (2026-11-04).xlsx"),
+        ("Shift Report.gsheet.xlsx", "Shift Report (2026-11-04).gsheet.xlsx"),
+        ("dem.tif.aux.xml", "dem (2026-11-04).tif.aux.xml"),
+        ("Drilling log", "Drilling log (2026-11-04)"),
+        ("Vanta_143.4-152.4m", "Vanta_143.4-152.4m (2026-11-04)"),
+    ],
+)
+def test_a_dated_name_keeps_the_file_type_at_the_end(name, dated):
+    from mining_pipeline.core.intake.raw_pull import dated_name
+
+    assert dated_name(PurePosixPath("a", name), TODAY) == PurePosixPath("a", dated)
+
+
+def test_google_native_files_exported_by_hand_are_filed_in_place_of_their_stubs(tmp_path, layout):
+    drive, archive = layout
+    exports = tmp_path / "exports"
+    export = _write(exports / "Magnetics/register.gsheet.xlsx", b"PK exported sheet")
+    plan = plan_pull(_mapping(tmp_path), retry=NO_WAIT, exports=exports)
+    filed = _row(plan, "Magnetics/register.gsheet.xlsx")
+    assert filed.action == "would-pull"
+    assert filed.destination == PurePosixPath(
+        "5. Geophysics/5.1 Magnetics/Raw/register.gsheet.xlsx"
+    )
+    assert filed.reason.startswith("Google-native .gsheet (Drive id not resolved) exported by hand")
+    assert "taken as register.gsheet.xlsx" in _row(plan, "Magnetics/register.gsheet").reason
+    assert summary(plan)["google_native_stubs"] == [
+        {
+            "path": "Magnetics/register.gsheet",
+            "drive_id": None,
+            "exported_as": "register.gsheet.xlsx",
+        }
+    ]
+    carry_out(plan, tmp_path / "staging", today=TODAY)
+    target = archive / "5. Geophysics/5.1 Magnetics/Raw/register.gsheet.xlsx"
+    assert target.read_bytes() == export.read_bytes()
+
+    _write(exports / "Magnetics/unknown.gsheet.xlsx", b"PK")
+    with pytest.raises(IntakeError, match="names no Google-native file"):
+        plan_pull(_mapping(tmp_path), retry=NO_WAIT, exports=exports)
 
 
 def test_carrying_out_adds_verified_copies_and_an_exclusive_manifest(tmp_path, layout):

@@ -7,9 +7,10 @@ filed again, and archive files below the routes' destinations that no source fil
 listed, because a reorganised Drive tree can be a pruned subset rather than a superset.
 
 Carrying the plan out never overwrites, moves or deletes anything in the archive. A destination
-that already holds different bytes stops the pull before anything is written. Each file is first
-copied into a staging folder, hashed as it streams and compared with the hash the plan took,
-and only then created in the archive with an exclusive create; the manifest records every file.
+that already holds different bytes stops the pull before anything is written, unless the mapping
+files such a changed file beside it under a dated name. Each file is first copied into a staging
+folder, hashed as it streams and compared with the hash the plan took, and only then created in
+the archive with an exclusive create; the manifest records every file.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable
@@ -140,6 +142,12 @@ class Row:
     held: list[str] = field(default_factory=list)
     #: Excluded by its name alone (a shortcut, a PDF): no dataset or rule can take it.
     by_name: bool = False
+    #: Where the bytes are read when not at ``relative`` below the source root: the export of a
+    #: Google-native file, which has no bytes on the mount.
+    source: Path | None = None
+
+    def location(self, root: Path) -> Path:
+        return self.source or root.joinpath(*self.relative.parts)
 
 
 @dataclass(frozen=True)
@@ -245,7 +253,7 @@ def _content_checks(rows: Iterable[Row], root: Path, retry: Retry) -> None:
         if not (row.take or row.archive_copy) or sidecar:
             continue
         suffix = file_types.compound_suffix(row.relative.name)
-        source = root.joinpath(*row.relative.parts)
+        source = row.location(root)
         if suffix in file_types.RASTER_SUFFIXES:
             picture, evidence = retry(
                 partial(file_types.raster_picture, _os(source)), f"cannot read {source}"
@@ -337,19 +345,64 @@ def _drive_identities(
     return dict(counts), shortcuts
 
 
-def _destination_states(takes: list[Row], mapping: IntakeMapping, archive: _Archive) -> None:
+def dated_name(path: PurePosixPath, day: date) -> PurePosixPath:
+    """``path`` with `` (<day>)`` before its suffix: ``x (2026-11-11).xlsx``.
+
+    The suffix is the file type (``.tif.aux.xml`` whole, an export's ``.gsheet.xlsx`` whole);
+    a name whose last dot is part of a number (``143.4-152.4m``) takes the date at its end.
+    """
+
+    name = path.name
+    suffix = file_types.compound_suffix(name)
+    if not re.fullmatch(r"(\.[a-z][a-z0-9]{0,4})+", suffix):
+        suffix = ""
+    stem = name[: len(name) - len(suffix)]
+    inner = PurePosixPath(stem).suffix.casefold()
+    if suffix and inner in file_types.GOOGLE_NATIVE_SUFFIXES:
+        stem = stem[: len(stem) - len(inner)]
+    return path.with_name(f"{stem} ({day.isoformat()}){name[len(stem) :]}")
+
+
+def _same_bytes(target: Path, row: Row) -> bool | None:
+    """Whether ``target`` holds the row's bytes; None when nothing is there."""
+
+    if not _os(target).exists():
+        return None
+    return _os(target).stat().st_size == row.size and _sha256(target)[0] == row.sha256
+
+
+def _destination_states(
+    takes: list[Row], mapping: IntakeMapping, archive: _Archive, today: date
+) -> None:
     for row in takes:
         assert row.destination is not None
-        target = mapping.archive.root.joinpath(*row.destination.parts)
-        if _os(target).exists():
-            same = _os(target).stat().st_size == row.size and _sha256(target)[0] == row.sha256
-            row.state = "at-destination" if same else "collision"
-            if not same:
-                row.reason += "; DESTINATION HOLDS DIFFERENT BYTES: the pull stops"
-            continue
         held = archive.holding(row.size, row.sha256)
         row.held = [archive.relative(path) for path in held]
-        row.state = "held" if held else "new"
+        same = _same_bytes(mapping.archive.root.joinpath(*row.destination.parts), row)
+        if same:
+            row.state = "at-destination"
+        elif same is None:
+            row.state = "held" if held else "new"
+        elif held:
+            # Nothing would be written, so the different file under its name is only noted.
+            row.state = "held"
+            row.reason += "; its destination holds other bytes under this name"
+        elif mapping.changed_files == "dated-version" and row.dataset is None:
+            original = row.destination.name
+            row.destination = dated_name(row.destination, today)
+            again = _same_bytes(mapping.archive.root.joinpath(*row.destination.parts), row)
+            row.state = {None: "new", True: "at-destination", False: "collision"}[again]
+            row.reason += (
+                f"; {original} holds other bytes, so this version is filed as "
+                f"{row.destination.name}"
+            )
+            if again is False:
+                row.reason += ", WHICH ALSO HOLDS DIFFERENT BYTES: the pull stops"
+        else:
+            row.state = "collision"
+            row.reason += "; DESTINATION HOLDS DIFFERENT BYTES: the pull stops"
+            if row.dataset is not None and mapping.changed_files == "dated-version":
+                row.reason += " (a dataset's files are not given dated names one by one)"
     by_destination: dict[tuple[str, ...], list[Row]] = defaultdict(list)
     for row in takes:
         assert row.destination is not None
@@ -502,7 +555,7 @@ def _archive_only(
                 digest = archive.sha256(path)
                 for row in candidates:
                     if not row.sha256:
-                        source = plan_root.joinpath(*row.relative.parts)
+                        source = row.location(plan_root)
                         row.sha256 = retry(lambda s=source: _sha256(s)[0], f"cannot read {source}")
                 if any(row.sha256 == digest for row in candidates):
                     continue
@@ -517,6 +570,35 @@ def _archive_only(
     return found
 
 
+def _exports(
+    rows: list[Row], exports: Path, mapping: IntakeMapping, retry: Retry
+) -> list[tuple[Row, Row]]:
+    """Rows for Google-native files exported by hand, each paired with the stub it replaces.
+
+    ``exports`` is laid out as the source tree, each export named as its stub with the export's
+    own suffix (``Sheets/register.gsheet.xlsx`` for ``Sheets/register.gsheet``), and is read
+    and filed as if it lay beside the stub.
+    """
+
+    stubs = {
+        row.relative: row
+        for row in rows
+        if PurePosixPath(row.relative.name.casefold()).suffix in file_types.GOOGLE_NATIVE_SUFFIXES
+    }
+    paired = []
+    for listed in inventory(exports, mapping, retry)[0]:
+        stub = stubs.get(listed.relative.with_suffix(""))
+        if stub is None:
+            raise IntakeError(
+                f"the export {listed.relative.as_posix()} names no Google-native file of the "
+                "source: name it as its stub with the export's suffix"
+            )
+        row = _first_pass(listed, mapping)
+        row.source = exports.joinpath(*listed.relative.parts)
+        paired.append((row, stub))
+    return paired
+
+
 def plan_pull(
     mapping: IntakeMapping,
     source_root: Path | None = None,
@@ -524,8 +606,14 @@ def plan_pull(
     drive_index: DriveIndex | None = None,
     registered_names: Collection[str] = (),
     retry: Retry | None = None,
+    exports: Path | None = None,
+    today: date | None = None,
 ) -> PullPlan:
-    """Inventory, classify and compare; nothing is written anywhere."""
+    """Inventory, classify and compare; nothing is written anywhere.
+
+    ``exports`` holds Google-native files exported by hand (:func:`_exports`); ``today`` dates
+    the name of a changed file the mapping files beside its earlier version.
+    """
 
     retry = retry or Retry()
     root = Path(source_root or mapping.source.root or "")
@@ -533,13 +621,26 @@ def plan_pull(
         raise IntakeError("name the source folder in the mapping or on the command line")
     listed, skipped = inventory(root, mapping, retry)
     rows = [_first_pass(item, mapping) for item in listed]
+    exported = _exports(rows, exports, mapping, retry) if exports is not None else []
+    drive_ids, shortcuts = _drive_identities(rows, root, mapping, drive_index)
+    for row, stub in exported:
+        row.drive_id = stub.drive_id
+        kind = PurePosixPath(stub.relative.name).suffix
+        row.reason = (
+            f"Google-native {kind} {stub.drive_id or '(Drive id not resolved)'} exported by hand "
+            f"as {file_types.compound_suffix(row.relative.name)}; {row.reason}"
+        )
+        stub.reason += f"; exported by hand and taken as {row.relative.name}"
+    rows = sorted(
+        [*rows, *(row for row, _ in exported)],
+        key=lambda row: row.relative.as_posix().casefold(),
+    )
     _follow_datasets(rows)
     _content_checks(rows, root, retry)
     _follow_datasets(rows)
-    drive_ids, shortcuts = _drive_identities(rows, root, mapping, drive_index)
     for row in rows:
         if row.take or row.archive_copy or row.hash:
-            source = root.joinpath(*row.relative.parts)
+            source = row.location(root)
             digest, size = retry(lambda s=source: _sha256(s), f"cannot read {source}")
             if size != row.size:
                 raise IntakeError(
@@ -548,7 +649,7 @@ def plan_pull(
             row.sha256 = digest
     archive = _Archive(mapping.archive.search_root)
     takes = [row for row in rows if row.take]
-    _destination_states(takes, mapping, archive)
+    _destination_states(takes, mapping, archive, today or date.today())
     _datasets_whole(takes)
     _duplicates_in_pull(takes)
     _refuse_registered(takes, archive, registered_names)
@@ -611,10 +712,15 @@ def summary(plan: PullPlan) -> dict[str, object]:
         actions[row.action]["files"] += 1
         actions[row.action]["bytes"] += row.size
         classes[row.classification] += 1
+    exported = {row.relative.with_suffix(""): row.relative.name for row in plan.rows if row.source}
     stubs = [
-        {"path": row.relative.as_posix(), "drive_id": row.drive_id or None}
+        {
+            "path": row.relative.as_posix(),
+            "drive_id": row.drive_id or None,
+            "exported_as": exported.get(row.relative),
+        }
         for row in plan.rows
-        if row.relative.suffix.casefold() in (".gsheet", ".gdoc", ".gslides")
+        if row.relative.suffix.casefold() in file_types.GOOGLE_NATIVE_SUFFIXES
     ]
     return {
         "label": plan.mapping.label,
@@ -722,7 +828,7 @@ def carry_out(plan: PullPlan, staging: Path, *, today: date) -> Path | None:
         assert row.destination is not None
         try:
             staged = staging.joinpath(*row.relative.parts)
-            _stage(plan.source_root.joinpath(*row.relative.parts), staged, row, plan.retry)
+            _stage(row.location(plan.source_root), staged, row, plan.retry)
             target = mapping.archive.root.joinpath(*row.destination.parts)
             place(staged, target, sha256=row.sha256, size=row.size, mtime=row.mtime)
             row.action = "pulled"
