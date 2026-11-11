@@ -510,7 +510,7 @@ def test_a_package_given_hole_values_draws_only_the_holes_worth_drilling(tmp_pat
     text = "\n".join(design_lines(scene, scene.designs[0]))
     assert "CLASS AND VALUE" in text
     assert (
-        "Resource hole: it tests Test area, valued at USD 2,500.0 M (P10-P90 USD 0.0-6,000.0 M)"
+        "Resource hole: it tests Test area, valued at a mean of USD 2,500.0 M (P10-P90 USD 0.0-6,000.0 M)"
         in (" ".join(text.split()))
     )
     # A package names no hole of the run as not worth drilling, nor any limit of its value.

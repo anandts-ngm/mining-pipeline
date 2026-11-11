@@ -331,19 +331,28 @@ def test_the_zuun_recent_holes_read_both_pxrf_instruments_on_the_database_scale(
     assert scale.reference == "Vanta 801119"
 
 
-#: Each Nudengiin Khar sub-area's specification, with the slug of its runs and the IP lines that
-#: cross it. Nogoon Tolgoi's Line-4 and Line-5 are diagnostic only (DC fit at the iteration
-#: limit) and Altan Jim has no IP line.
-IRIS_RUN = (
+#: Each Nudengiin Khar sub-area's specification, with the slug of its runs, the GDP-32 lines that
+#: cross it and the IRIS lines it reads, each with the ensemble run that inverted it. Nogoon
+#: Tolgoi's Line-4 and Line-5 are diagnostic only (DC fit at the iteration limit).
+IP_RUNS = (
     "C:/MINING_PIPELINE_WORK/nudengiin_khar/parallel/ip-lines-20261104/nudengiin_khar/work/runs/"
-    "nkh-ip-lines-20261106-r1/phases/11/scientific"
 )
-IRIS_SECTION = "XV022904_Nudengiin_Khar_Phase11_IP_Inversion_TD_IP_01_Model_v01.parquet"
+IRIS_SECTION = "{run}/phases/11/scientific/inversion/IP_2D/XV022904_Nudengiin_Khar_Phase11_IP_Inversion_{line}_Model_v01.parquet"
+DELIVERED_9_NOVEMBER = "nkh-ip-lines-20261109-r1"
 UNDRILLED = {
-    "nudengiin_khar_altan_jim_targeting": ("altan-jim", ()),
-    "nudengiin_khar_nogoon_tolgoi_targeting": ("nogoon-tolgoi", (1, 2, 3)),
-    "nudengiin_khar_tsagaan_del_targeting": ("tsagaan-del", (6, 7, 8, 9, 10)),
-    "nudengiin_khar_ulaan_del_targeting": ("ulaan-del", (11, 12, 13, 14, 15, 16)),
+    "nudengiin_khar_altan_jim_targeting": (
+        "altan-jim",
+        (),
+        [(DELIVERED_9_NOVEMBER, f"AJ_2_L{k}") for k in range(1, 5)],
+    ),
+    "nudengiin_khar_nogoon_tolgoi_targeting": ("nogoon-tolgoi", (1, 2, 3), []),
+    "nudengiin_khar_tsagaan_del_targeting": (
+        "tsagaan-del",
+        (6, 7, 8, 9, 10),
+        [("nkh-ip-lines-20261106-r1", "TD_IP_01")]
+        + [(DELIVERED_9_NOVEMBER, f"TD_IP_{k}") for k in ("02", "03", "04", "E1")],
+    ),
+    "nudengiin_khar_ulaan_del_targeting": ("ulaan-del", (11, 12, 13, 14, 15, 16), []),
 }
 
 
@@ -353,7 +362,7 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
     import re
 
     spec = _spec(stem)
-    area, lines = UNDRILLED[stem]
+    area, lines, iris = UNDRILLED[stem]
     # No hole has been drilled there: nothing is fitted, every trust is declared.
     assert "holes" not in spec
     cutoff = spec["targets"]["belief_threshold"]
@@ -384,14 +393,21 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
     numbers = [re.search(r"_Line_(\d+)_Model_v01", path) for path in sections]
     assert [int(found.group(1)) for found in numbers if found] == list(lines)
     assert all("/nkh-ip-lines-20261105-r2/" in path for path in sections if "_Line_" in path)
-    # Tsagaan Del also reads TD-IP-01, the IRIS line delivered on 6 November 2026, inverted
-    # alone with the ensemble.
+    # Tsagaan Del also reads TD-IP-01, the IRIS line delivered on 6 November 2026, and TD-IP-02 to
+    # TD-IP-04 and TD-IP-E1, delivered on 9 November; Altan Jim reads the AJ-2 lines delivered then.
+    # Each was inverted alone with the ensemble.
     others = [path for path in sections if "_Line_" not in path]
-    assert others == (
-        ["/".join((IRIS_RUN, "inversion/IP_2D", IRIS_SECTION))] if area == "tsagaan-del" else []
-    )
+    assert others == [IP_RUNS + IRIS_SECTION.format(run=run, line=line) for run, line in iris]
     satellite = spec["targets"]["sources"]["satellite"]
-    assert "/nkh-mineral-systems-20261105-r2/" in satellite["folder"]
+    assert "/nkh-mineral-systems-20261106-r1/" in satellite["folder"]
+    # The magnetic readings' prior is drawn from a deposit-hypotheses run's relative weights, and
+    # each of the two deposit models it names for the area is a variant of its own.
+    prior = spec["targets"]["sources"]["magnetics"]["hypothesis_prior"]
+    assert set(prior) == {"direct", "halo", "non_magnetic"}
+    assert sum(prior.values()) == pytest.approx(1.0)
+    assert "deposit-hypotheses run" in spec["hypothesis"]
+    readings = [v for v in spec["sensitivity"]["variants"] if v["name"].endswith("_reading")]
+    assert len(readings) == 2
     # Its invocation passes the operation's own checks of the specification, and asks for the
     # variants, which run within the hold-out stage.
     from mining_pipeline.engine.workflows.operations import resolve_operation

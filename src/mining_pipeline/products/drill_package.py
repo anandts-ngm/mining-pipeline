@@ -541,9 +541,9 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
                 "minerals": r["expected_minerals"],
                 "values": r["expected_values"],
                 "class": (
-                    f"{r['hole_class']}\n{r['target_tested']}: "
+                    f"{r['hole_class']}; {r['target_tested']} "
                     f"{_usd_m(r['target_value_mean_usd'])} "
-                    f"({_usd_m(r['target_value_p10_usd'])}-{_usd_m(r['target_value_p90_usd'])})\n"
+                    f"({_usd_m(r['target_value_p10_usd'])}-{_usd_m(r['target_value_p90_usd'])}); "
                     f"information {_usd_m(r['value_of_information_usd'])}; "
                     f"cost {num(r['hole_cost_usd']) / 1e6:,.2f}"
                     if r.get("hole_class")
@@ -562,9 +562,13 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
         ("Hit frac.", 0.04, "hit"),
         ("Entry p10/p50/p90 (m)", 0.09, "entry"),
         ("Exit p10/p50/p90 (m)", 0.09, "exit"),
-        ("Expected minerals", 0.12 if valued else 0.13, "minerals"),
-        ("Expected values (target zone; soil over it)", 0.115 if valued else 0.175, "values"),
-        *([("Class; target value mean (P10-P90), USD M", 0.085, "class")] if valued else []),
+        ("Expected minerals", 0.085 if valued else 0.13, "minerals"),
+        ("Expected values (target zone; soil over it)", 0.12 if valued else 0.175, "values"),
+        *(
+            [("Class; target, mean (P10-P90); information; cost, USD M", 0.09, "class")]
+            if valued
+            else []
+        ),
     ]
     subtitle = (
         (
@@ -578,14 +582,14 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
             else "Programme holes first, then the Pareto-optimal design options by the run's median utility. "
         )
         + "Entry and exit along the hole and in vertical depth below the collar; hit fraction = share of plausible "
-        "realisations in which the hole meets the target. "
+        "realisations in which the hole meets the target. Full columns in the CSV."
         + (
-            "Class: a resource hole tests a target valued as a go; an exploration hole will show more than it costs "
-            "(value of information and cost in USD M). "
+            "\nClass: a resource hole tests a target valued as a go; an exploration hole will show more than it "
+            "costs. The target's mean value with its P10-P90, the value of the hole's information and its cost, in "
+            "USD M."
             if valued
             else ""
         )
-        + "Full columns in the CSV."
     )
     return table_pages(
         f"{S.title}: design table (run {S.run_id}{', ' + S.variant_label if S.variant else ''})",
@@ -615,8 +619,8 @@ def value_words(value: dict[str, Any]) -> str:
     P10-P90) and the value of what the hole will show against its cost."""
 
     target = (
-        f"{value['target_tested']}, valued at USD {_usd_m(value['target_value_mean_usd'])} M "
-        f"(P10-P90 USD {_usd_m(value['target_value_p10_usd'])}-"
+        f"{value['target_tested']}, valued at a mean of USD "
+        f"{_usd_m(value['target_value_mean_usd'])} M (P10-P90 USD {_usd_m(value['target_value_p10_usd'])}-"
         f"{_usd_m(value['target_value_p90_usd'])} M)"
     )
     learn = (
