@@ -274,6 +274,32 @@ def test_an_area_holding_its_fits_own_share_of_chargeable_ground_is_not_chargeab
     assert rich.levels == ("chargeable_conductive",)
 
 
+def test_an_area_reads_only_chargeable_or_not_and_a_body_keeps_its_neighbours():
+    from dataclasses import replace
+
+    compiled = _compiled()
+    rows = compiled.model.likelihoods["ip"]
+    # A chargeable band from 150 m east of the area: beside it, not under it.
+    beside = _ip(lambda x, y, d: np.where(_band(x, 750, 850), 30.0, 2.0), lambda *a: 100.0)
+    inputs = evidence.EvidenceInputs(ip=[beside])
+    area = evidence.assemble(AREA, inputs, compiled)["ip"]
+    assert area.levels == ("adjacent_chargeable", "not_chargeable")
+    assert "chargeable or not only" in area.reason
+    # Scored as one minus the model's chargeable levels: the catalogue's rows as drafted.
+    scored = evidence.score(compiled, {"ip": area})
+    for key, row in rows.items():
+        chargeable = row["chargeable_conductive"] + row["chargeable_resistive"]
+        assert scored["contributions"]["ip"]["likelihood"][key] == pytest.approx(1 - chargeable)
+    # A body the same distance away reads the chargeable ground beside it.
+    body = replace(AREA, kind=evidence.BODY, footprint=box(600, 400, 700, 600), depth_to_m=200.0)
+    near = evidence.assemble(body, inputs, compiled)["ip"]
+    assert near.levels == ("adjacent_chargeable",)
+    # A concentrated band under the area still reads chargeable.
+    under = _ip(lambda x, y, d: np.where(_band(x, 450, 550), 30.0, 2.0), lambda *a: 100.0)
+    rich = evidence.assemble(AREA, evidence.EvidenceInputs(ip=[under]), compiled)["ip"]
+    assert rich.levels == ("chargeable_conductive",)
+
+
 def test_each_line_is_judged_against_its_own_background():
     from dataclasses import replace
 

@@ -434,6 +434,8 @@ def ip_level(
     models: Sequence[Cells],
     cuts: Mapping[str, float],
     cache: dict | None = None,
+    *,
+    adjacency: bool = True,
 ):
     """The chargeability level from the IP models' cells under the target, each cell judged by
     its own fit's chargeable threshold (``deposit_models`` evidence ``ip`` states the rule).
@@ -445,6 +447,12 @@ def ip_level(
     2.5-D line being a fit of its own): chargeable only where it is at least
     ``chargeable_from_ratio`` times that background and at least ``chargeable_minimum_share``.
     ``cache`` keeps each fit's background between targets.
+
+    Without ``adjacency`` (an area), a target that is not chargeable is not told apart into
+    ``adjacent_chargeable`` and ``not_chargeable``: an area of hundreds of cells always holds
+    some of its fits' ordinary chargeable ground within reach, its own, so chargeable ground
+    near it says nothing. The observation then allows both levels, and the scorer sums them:
+    one minus the model's chargeable levels, the catalogue's own rows with no new number.
     """
 
     charged, ratios, near, cells_seen, record, unjudged = [], [], 0, 0, [], []
@@ -517,6 +525,13 @@ def ip_level(
             measure,
         )
     measure["chargeable_cells_nearby"] = near
+    if not adjacency:
+        return Observation(
+            ("adjacent_chargeable", "not_chargeable"),
+            f"not chargeable: under it {against}; an area is read as chargeable or not only, "
+            "since the chargeable ground near it is its own ordinary ground",
+            measure,
+        )
     if near:
         return Observation(
             ("adjacent_chargeable",),
@@ -951,7 +966,9 @@ def assemble(
         lambda window, models, cuts: magnetic_level(window, models, cuts, inputs.cache),
     )
     found["ip"] = windowed(
-        "ip", inputs.ip, lambda window, models, cuts: ip_level(window, models, cuts, inputs.cache)
+        "ip",
+        inputs.ip,
+        lambda window, models, cuts: ip_level(window, models, cuts, inputs.cache, adjacency=body),
     )
     found["resistivity"] = windowed("resistivity", inputs.ip, resistivity_level)
     suites = {key: compiled.suites[key] for key in compiled.suites}
