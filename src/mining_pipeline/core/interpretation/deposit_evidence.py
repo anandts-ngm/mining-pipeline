@@ -115,7 +115,10 @@ class Cells:
     its resistivity DOI admits (``dc_supported``), its run's chargeable threshold, the resistivity
     dividing conductive from resistive chargeable cells, and the levels of the conductor and
     resistor shells its run drew (``None`` where it drew none). ``z`` is each cell centre's
-    elevation, by which a body's own cells are found.
+    elevation, by which a body's own cells are found. ``held`` marks the cells a magnetic fit
+    held at a bound it was given (``None`` for a model that records none, as models written before
+    11 November 2026 do): their value is the limit's, not the readings', so the magnetic evidence
+    reads them as unknown.
     """
 
     source: str
@@ -132,6 +135,17 @@ class Cells:
     conductor_ms_m: float | None = None
     resistor_ohm_m: float | None = None
     z: np.ndarray | None = None
+    held: np.ndarray | None = None
+
+
+def _known(cells: Cells) -> np.ndarray:
+    """The cells a magnetic model interprets and whose value its readings set. A cell held at a
+    bound the fit was given (its 0 SI floor, mostly) carries the limit's value rather than the
+    readings', so it is read as unknown, neither high nor low (halo) ground, as the model's shells
+    and their percentiles read it."""
+
+    keep = cells.supported & np.isfinite(cells.value)
+    return keep & ~cells.held if cells.held is not None else keep
 
 
 @dataclass(frozen=True)
@@ -265,9 +279,11 @@ def magnetic_level(
     ground and of halo ground are judged against the shares its runs hold over their whole
     interpretable core (:func:`magnetic_background`): a percentile leaves a fixed share of every
     run above it, so only a share above the run's own says the target stands out. The levels,
-    the runs' shares and the ratios are recorded with the observation. ``cache`` keeps each
-    run's background, its high cells and the search tree over the runs' high cells between
-    targets, since none of them depends on the target.
+    the runs' shares and the ratios are recorded with the observation. A cell its fit held at a
+    bound is unknown (:func:`_known`): it is left out of the target, the run's percentiles and its
+    background, and the held cells under the target are counted with the observation. ``cache``
+    keeps each run's background, its high cells and the search tree over the runs' high cells
+    between targets, since none of them depends on the target.
     """
 
     from scipy.spatial import KDTree
@@ -277,9 +293,13 @@ def magnetic_level(
     expected_direct = expected_halo = 0.0
     record: list[dict[str, Any]] = []
     cache = {} if cache is None else cache
-    run_keys = []
+    run_keys, held_under = [], 0
     for cells in models:
-        keep = cells.supported & np.isfinite(cells.value)
+        keep = _known(cells)
+        held = 0
+        if cells.held is not None and (cells.supported & cells.held).any():
+            held = int(_under(cells, target, cells.supported & cells.held).sum())
+            held_under += held
         if not keep.any():
             continue
         key = (id(cells), cells.source, *(cuts[name] for name in _MAGNETIC_BACKGROUND))
@@ -299,9 +319,14 @@ def magnetic_level(
             points.append(_xyz(cells, under))
             expected_direct += count * background.direct_share
             expected_halo += count * background.halo_share
-            record.append({"model": cells.source, **background.record(), "cells": count})
+            record.append(
+                {"model": cells.source, **background.record(), "cells": count, "held_cells": held}
+            )
     if not points:
-        return _unobserved("no magnetic model interprets the ground under it")
+        why = "no magnetic model interprets the ground under it"
+        if held_under:
+            why += f" (its {held_under} cells were held at a bound by their fit: unknown)"
+        return _unobserved(why, held_cells=held_under)
     high_flag, low_flag = np.concatenate(highs_under), np.concatenate(lows_under)
     point = np.concatenate(points)
     direct_share = float(high_flag.mean())
@@ -309,6 +334,7 @@ def magnetic_level(
     direct_ratio = _ratio(direct_share, expected_direct)
     measure: dict[str, Any] = {
         "cells": int(high_flag.size),
+        "held_cells": held_under,
         "direct_from_percentile": direct_q,
         "halo_below_percentile": low_q,
         "models": record,
@@ -402,12 +428,13 @@ class MagneticBackground:
 
 def magnetic_background(cells: Cells, cuts: Mapping[str, float]) -> MagneticBackground:
     """The high and low levels of one magnetic run, the declared percentiles of its
-    interpretable core cells, and the shares of that core that are high and that are halo
-    ground, against which a target's own shares are judged."""
+    interpretable core cells (the cells its fit held at a bound left out, :func:`_known`), and
+    the shares of that core that are high and that are halo ground, against which a target's own
+    shares are judged."""
 
     from scipy.spatial import KDTree
 
-    keep = cells.supported & np.isfinite(cells.value)
+    keep = _known(cells)
     values = cells.value[keep]
     direct_from = float(np.percentile(values, cuts["direct_from_percentile"]))
     halo_below = float(np.percentile(values, cuts["halo_below_percentile"]))

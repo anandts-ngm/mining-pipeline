@@ -26,6 +26,17 @@ BOUND_RELATIVE_TOLERANCE = 0.05
 #: none: 1e-6 SI in a 25 m cell 15 m below a walker gives about 0.04 nT, far under any reading's
 #: noise.
 ZERO_BOUND_TOLERANCE_SI = 1e-6
+#: The model fields marking the cells a fit held at a bound it was given (``held_at_bounds``): 1
+#: where held, 0 elsewhere. Such a cell is set by the limit, not by the readings, so the shells
+#: and their percentiles leave it out, and a view contouring the model again reads which cells
+#: to leave out here, as it does the DC/IP models' ``*_at_bound`` fields. Each is keyed in
+#: ``HELD_FIELDS`` by the model field it marks.
+SUSCEPTIBILITY_AT_BOUND = "susceptibility_at_bound"
+AMPLITUDE_AT_BOUND = "magnetization_amplitude_at_bound"
+HELD_FIELDS = {
+    "susceptibility_si": SUSCEPTIBILITY_AT_BOUND,
+    "magnetization_amplitude_si": AMPLITUDE_AT_BOUND,
+}
 
 
 def held_at_bounds(values, lower, upper) -> np.ndarray:

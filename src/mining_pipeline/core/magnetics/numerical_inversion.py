@@ -29,7 +29,9 @@ from mining_pipeline.core.magnetics.inversion_scopes import (
     inversion_scopes,
 )
 from mining_pipeline.core.magnetics.model_quality import (
+    AMPLITUDE_AT_BOUND,
     BOUND_RELATIVE_TOLERANCE,
+    SUSCEPTIBILITY_AT_BOUND,
     ZERO_BOUND_TOLERANCE_SI,
     held_at_bounds,
     settings_fit_quality,
@@ -109,12 +111,6 @@ class _FitDelivery:
         return rmse, nrms
 
 
-#: The model fields marking the cells a fit held at a bound it was given (``held_at_bounds``): 1
-#: where held, 0 elsewhere. Such a cell is set by the limit, not by the readings, so the shells
-#: and their percentiles leave it out, and a view contouring the model again reads which cells
-#: to leave out here, as it does the DC/IP models' ``*_at_bound`` fields.
-SUSCEPTIBILITY_AT_BOUND = "susceptibility_at_bound"
-AMPLITUDE_AT_BOUND = "magnetization_amplitude_at_bound"
 NO_MVI_DOI = {"status": "NOT_ESTIMATED", "reason": "No MVI model was run."}
 
 
