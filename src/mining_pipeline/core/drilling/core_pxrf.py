@@ -87,14 +87,35 @@ READING_COLUMNS = [
 #: Columns of a Bruker export each reading keeps, and the field each becomes. The sample is in
 #: ``ID`` where the operator typed it there, with only the project prefix in ``Name``, and in
 #: ``Name`` where ``ID`` was left blank; ``ID`` is read first and ``Name`` fills its blanks.
-BRUKER_METADATA = {
-    "ID": "sample_code",
-    "Name": "sample_code",
+#: Both are also kept as typed, because an operator may instead put a project tag in ``ID``
+#: and the sample in ``Name`` (:func:`_bruker_samples`).
+BRUKER_METADATA: dict[str, str | tuple[str, ...]] = {
+    "ID": ("sample_code", "bruker_id"),
+    "Name": ("sample_code", "bruker_name"),
     "DateTime": "measured_at",
     "Application": "application",
     "Method": "method",
     "Operator": "operator",
 }
+
+
+def _bruker_samples(readings: pd.DataFrame, sample_depth: Callable[[Any], float | None]):
+    """Each Bruker reading's sample: ``Name`` where it names a depth and ``ID`` does not.
+
+    The ZHDH2603 export of 4 November 2026 has the tag 'TR26' in ``ID`` and 'ZHDH2603-38.4' in
+    ``Name``; read ID-first, its shots would name no hole.
+    """
+
+    def depth(value) -> float | None:
+        return sample_depth(value) if pd.notna(value) and str(value).strip() else None
+
+    chosen = [
+        name if depth(identity) is None and depth(name) is not None else code
+        for code, identity, name in zip(
+            readings["sample_code"], readings["bruker_id"], readings["bruker_name"], strict=True
+        )
+    ]
+    return pd.Series(chosen, index=readings.index, dtype=object)
 
 
 @dataclass(frozen=True)
@@ -513,6 +534,8 @@ def _file_readings(export, identity, recent, source, *, sample_depth, notes, pat
 
     hole = str(recent["hole_id"])
     readings = export.readings
+    if {"bruker_id", "bruker_name"} <= set(readings.columns):
+        readings = readings.assign(sample_code=_bruker_samples(readings, sample_depth))
     field_rows = readings[readings.control_kind.isin(["field", "unknown"])]
     depth = pd.to_numeric(field_rows["sample_code"].map(sample_depth), errors="coerce")
     declared = recent["pxrf_id_token"]

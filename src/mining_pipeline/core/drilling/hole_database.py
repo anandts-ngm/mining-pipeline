@@ -379,7 +379,7 @@ def read_database(
     geology_table = _concat(geology)
     sampling = _concat(tables["sampling"])
     features, structures = (
-        read_log_features(geology_table, plan.log_features)
+        read_log_features(geology_table, plan.log_features, notes)
         if plan.log_features is not None and len(geology_table)
         else (pd.DataFrame(), pd.DataFrame())
     )

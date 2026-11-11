@@ -5,7 +5,9 @@ Typed logs write the same observation under different headers: one template writ
 specification therefore declares each feature once, with every header text a log writes it
 under, and the scale its values are written on; a log's column is the one whose whole header, or
 one line of it, equals a declared text, compared with whitespace collapsed and case ignored. A
-value off the declared scale is refused rather than read as an intensity.
+value off the declared scale is refused rather than read as an intensity, unless it is a
+declared unrated mark (a 'P' for present at an intensity the log does not record): a feature a
+hole's log writes only with such marks is read as not logged there, and said so.
 
 A structure angle is the logged angle between a structure and the core axis. The core is not
 oriented, so it is kept as logged, never turned into a dip or a strike.
@@ -68,10 +70,13 @@ class LogFeatureSpec(_Contract):
     ``basis`` for reading the logs on it. ``structure_angle`` lists the header texts of the
     column that holds a structure's angle to the core axis. ``assemblages`` are alteration
     assemblages read from the features, with the ``assemblage_basis`` for their rules.
+    ``unrated`` names marks a log writes for a feature it saw without rating it, each with its
+    meaning; they are never read as an intensity.
     """
 
     levels: dict[int, str] = Field(min_length=2)
     basis: str = Field(min_length=1)
+    unrated: dict[str, str] = Field(default_factory=dict)
     features: tuple[LogFeature, ...] = Field(min_length=1)
     structure_angle: tuple[str, ...] = ()
     assemblages: tuple[Assemblage, ...] = ()
@@ -117,17 +122,19 @@ def _column(columns: list[str], texts) -> str | None:
 
 
 def read_log_features(
-    geology: pd.DataFrame, spec: LogFeatureSpec
+    geology: pd.DataFrame, spec: LogFeatureSpec, notes: list[str] | None = None
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """``(features, structures)`` of every hole in ``geology`` (the database's geology table).
 
     ``features`` has one row per interval and feature its log writes (``hole_id``, ``from_m``,
     ``to_m``, ``feature``, ``group``, ``intensity``, ``level``, ``source_column``); a blank cell
     is not read. ``structures`` has one row per interval with a logged angle (``hole_id``,
-    ``from_m``, ``to_m``, ``angle_to_core_axis_deg``).
+    ``from_m``, ``to_m``, ``angle_to_core_axis_deg``). A feature written only with ``unrated``
+    marks is left out and named in ``notes``.
     """
 
     features, structures = [], []
+    marks = {mark.strip().casefold(): meaning for mark, meaning in spec.unrated.items()}
     for hole, rows in geology.groupby("hole_id", sort=False):
         columns = [str(column) for column in rows.columns if rows[column].notna().any()]
         for feature in spec.features:
@@ -136,6 +143,24 @@ def read_log_features(
                 continue
             values = pd.to_numeric(rows[column], errors="coerce")
             written = rows[column].notna()
+            unrated = written & rows[column].map(lambda v: str(v).strip().casefold() in marks)
+            if unrated.any():
+                found = sorted({str(value).strip() for value in rows[column][unrated]})
+                # Where the log rates some intervals, a blank one reads as none; beside unrated
+                # marks a blank could as well be an unrated feature left unmarked.
+                if (written & ~unrated).any():
+                    raise ValueError(
+                        f"{hole}: {feature.name} ({column!r}) mixes intensities with the unrated "
+                        f"mark(s) {found}, so its blank intervals cannot be read as none"
+                    )
+                if notes is not None:
+                    meaning = "; ".join(marks[mark.casefold()] for mark in found)
+                    notes.append(
+                        f"{hole}: {feature.name} ({' '.join(column.split())!r}) is marked "
+                        f"{'/'.join(found)} in {int(unrated.sum())} interval(s) ({meaning}) and "
+                        "rated nowhere, so it is read as not logged"
+                    )
+                continue
             off_scale = written & ~values.isin(list(spec.levels))
             if off_scale.any():
                 bad = sorted({str(value) for value in rows[column][off_scale]})

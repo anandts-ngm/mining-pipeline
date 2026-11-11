@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from mining_pipeline.core.datasets.values import grouped_float
+
 
 def _has_token(text: str, tokens) -> bool:
     lowered = text.casefold()
@@ -274,10 +276,17 @@ def read_collar_sheet(path: Path, sheet: str):
         {name: table[source] if source is not None else pd.NA for name, source in wanted.items()}
     )
     frame = frame[frame["hole_id"].notna() & frame["hole_id"].astype(str).str.strip().ne("")]
-    for name in ("easting", "northing", "elevation_m", "azimuth_deg", "dip_deg"):
-        frame[name] = pd.to_numeric(frame[name], errors="coerce")
-    for name in ("planned_depth_m", "drilled_depth_m"):
-        frame[name] = pd.to_numeric(frame[name], errors="coerce")
+    for name in (
+        "easting",
+        "northing",
+        "elevation_m",
+        "azimuth_deg",
+        "dip_deg",
+        "planned_depth_m",
+        "drilled_depth_m",
+    ):
+        # A set-out typed by hand can be text with its digits grouped ("671 289.0").
+        frame[name] = pd.to_numeric(frame[name].map(grouped_float), errors="coerce")
     frame["hole_id"] = frame["hole_id"].astype(str).str.strip()
     frame["source_sheet"] = sheet
     return frame[frame[["easting", "northing"]].notna().all(axis=1)].reset_index(drop=True)

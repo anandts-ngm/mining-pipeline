@@ -23,6 +23,27 @@ def test_collar_columns_are_found_by_header_not_position(tmp_path):
     assert (row.easting, row.northing, row.azimuth_deg) == (685523.9, 5452508.1, 225.0)
 
 
+def test_collar_coordinates_typed_with_grouped_digits_are_read(tmp_path):
+    # The collar sheet of 11 November 2026 types new set-outs as "671 289.0".
+    path = tmp_path / "collars.xlsx"
+    rows = [
+        ["No", "Hole Id", "E", "N", "Z", "Azimuth °", "Dip °"],
+        [1, "STDH2601", "671 289.0", "5 445 920.0", None, 256, 60],
+        [2, "KHDH2601", "677 348.0", "5 442 878.5", None, "270", 60],
+        [3, "BAD", "67 1289", "5445920", None, 256, 60],
+    ]
+    pd.DataFrame(rows).to_excel(path, sheet_name="NU_DH collar", header=False, index=False)
+    table = read_collar_sheet(path, "NU_DH collar").set_index("hole_id")
+    assert table.loc["STDH2601", ["easting", "northing"]].tolist() == [671289.0, 5445920.0]
+    assert table.loc["KHDH2601", ["easting", "northing", "azimuth_deg"]].tolist() == [
+        677348.0,
+        5442878.5,
+        270.0,
+    ]
+    # Digits grouped other than by three are not a number, so the row has no collar.
+    assert "BAD" not in table.index
+
+
 def test_depth_logs_find_their_header_below_titles(tmp_path):
     path = tmp_path / "log.xlsx"
     rows = [

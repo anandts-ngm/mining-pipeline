@@ -8,6 +8,11 @@ same way everywhere.
 from __future__ import annotations
 
 import math
+import re
+
+#: A number typed with its digits in groups of three, as "671 289.0" or "5 445 920": the
+#: separator is any space (Mongolian and Russian sheets write a no-break or thin space).
+_GROUPED = re.compile(r"[+-]?\d{1,3}(?:[    ]\d{3})+(?:\.\d+)?")
 
 
 def as_float(value) -> float:
@@ -17,6 +22,18 @@ def as_float(value) -> float:
         return float(value)
     except TypeError, ValueError:
         return math.nan
+
+
+def grouped_float(value) -> float:
+    """``value`` as :func:`as_float` reads it, also where the text groups its digits by spaces.
+
+    Only whole groups of three after the first are read, so "12 5" stays not a number rather
+    than becoming 125; a comma is never taken as a separator, since it may be a decimal point.
+    """
+
+    if isinstance(value, str) and _GROUPED.fullmatch(text := value.strip()):
+        return float(re.sub(r"\s", "", text))
+    return as_float(value)
 
 
 def finite_float(value, default: float = math.nan) -> float:

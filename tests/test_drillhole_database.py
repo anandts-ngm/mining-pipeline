@@ -161,6 +161,28 @@ def test_each_file_names_its_instrument_and_a_copy_is_read_once(field_files):
     assert below.depth_m.tolist() == [3.0] and below.detection_limit_ppm.isna().all()
 
 
+def test_a_bruker_sample_is_read_from_whichever_of_id_and_name_names_a_depth(tmp_path):
+    # Operators type the sample in ID (with only the project prefix in Name), in Name with ID
+    # blank, or in Name with a project tag in ID ('TR26', ZHDH2603 on 4 November 2026).
+    rng = np.random.default_rng(7)
+    path = tmp_path / "bruker_mixed.xlsx"
+    frame = _bruker(path, [1.0, 2.0, 3.0, 4.0, 5.0], _values(rng, 5))
+    frame["ID"] = ["NU26-H1-1", None, "TR26", "TR26", None]
+    frame["Name"] = ["NU26", "NU26-H1-2", "NU26-H1-3", "NU26", "502D"]
+    with pd.ExcelWriter(path) as writer:
+        frame.to_excel(writer, sheet_name="Data", index=False)
+    recent = _recent(tmp_path, core_pxrf=[_recent(tmp_path)["core_pxrf"][2] | {"path": str(path)}])
+    hole = core_pxrf.hole_readings(
+        recent, resolve=lambda value: tmp_path / value, notes=[], sample_depth=sample_depth
+    )
+    assert sorted(hole.readings.depth_m.unique()) == [1.0, 2.0, 3.0]
+    assert sorted(hole.readings.sample_id.unique()) == ["NU26-H1-1", "NU26-H1-2", "NU26-H1-3"]
+    # 'TR26' over a bare project prefix names no depth, so that shot belongs to no hole; the
+    # reference material is a control reading, as before.
+    source = hole.sources[0]
+    assert (source["other_hole_or_undated_rows"], source["control_rows"]) == (1, 1)
+
+
 def test_a_file_whose_content_is_another_instrument_than_declared_is_refused(field_files):
     root, _ = field_files
     recent = _recent(root, core_pxrf=[{"path": str(root / "vanta.xlsx"), "instrument": "Bruker"}])
@@ -849,6 +871,48 @@ def test_a_logged_feature_is_read_under_each_header_a_template_writes_and_kept_o
         with pytest.raises(ValueError, match="not one angle of 0-90"):
             angle = pd.Series([30, written, None], index=geology.index, dtype=object)
             read_log_features(geology.assign(**{"Structure °TCA": angle}), angled)
+
+
+def test_a_feature_marked_present_without_an_intensity_is_read_as_not_logged():
+    # ZHDH2603's transcription writes 'P' where the logsheet marks a mineral in an undivided
+    # column: seen, but at no recorded intensity.
+    from mining_pipeline.core.drilling.log_features import LogFeatureSpec, read_log_features
+
+    spec = LogFeatureSpec.model_validate(
+        {
+            "levels": {"0": "none", "1": "weak", "2": "moderate", "3": "strong"},
+            "basis": "synthetic",
+            "unrated": {"P": "marked present, intensity not recorded"},
+            "features": [
+                {"name": "pyrite", "group": "mineral", "headers": ["Pyrite (py)"]},
+                {"name": "silica", "group": "alteration", "headers": ["Silica (sil)"]},
+            ],
+        }
+    )
+    geology = pd.DataFrame(
+        {
+            "hole_id": ["A", "A", "B"],
+            "from_m": [0.0, 1.0, 0.0],
+            "to_m": [1.0, 2.0, 3.0],
+            "Pyrite (py)": ["P", None, 2],
+            "Silica (sil)": [1, None, None],
+        }
+    )
+    notes: list[str] = []
+    features, _ = read_log_features(geology, spec, notes)
+    assert features[["hole_id", "feature", "intensity"]].values.tolist() == [
+        ["A", "silica", 1],
+        ["B", "pyrite", 2],
+    ]
+    assert notes == [
+        "A: pyrite ('Pyrite (py)') is marked P in 1 interval(s) (marked present, intensity not "
+        "recorded) and rated nowhere, so it is read as not logged"
+    ]
+    mixed = geology.assign(**{"Pyrite (py)": ["P", 1, 2]})
+    with pytest.raises(ValueError, match="mixes intensities with the unrated mark"):
+        read_log_features(mixed, spec)
+    with pytest.raises(ValueError, match="off the declared scale"):
+        read_log_features(geology, spec.model_copy(update={"unrated": {}}))
 
 
 def test_an_assemblage_a_hole_does_not_log_the_minerals_of_is_not_read_as_absent():

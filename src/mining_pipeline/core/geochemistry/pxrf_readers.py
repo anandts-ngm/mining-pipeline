@@ -12,9 +12,12 @@ from typing import TYPE_CHECKING, Any
 from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT, ppm_per_unit
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
-    from collections.abc import Collection
+    from collections.abc import Collection, Mapping
 
     import pandas as pd
+
+#: A source column's field, or several fields that each receive it.
+MetadataFields = str | tuple[str, ...]
 
 
 class PXRFError(Exception):
@@ -523,23 +526,29 @@ def _read_frame(path: Path, sheet: str | None = None):
         raise PXRFError(f"cannot read pXRF workbook {path.name}: {exc}") from exc
 
 
-def _base_readings(frame, path: Path, meta: dict[str, str]):
+def _base_readings(frame, path: Path, meta: Mapping[str, MetadataFields]):
+    """The readings' metadata: each source column under the field (or fields) ``meta`` names.
+
+    Where several columns feed one field, the first listed wins and later ones fill its blanks.
+    """
+
     import numpy as np
     import pandas as pd
 
     readings = pd.DataFrame(index=frame.index)
-    for source, target in meta.items():
-        if source in frame.columns:
-            if target in readings:
-                readings[target] = (
-                    frame[source]
-                    if readings[target].isna().all()
-                    else readings[target].combine_first(frame[source])
-                )
-            else:
-                readings[target] = frame[source]
-        elif target not in readings:
-            readings[target] = pd.NA
+    for source, targets in meta.items():
+        for target in (targets,) if isinstance(targets, str) else targets:
+            if source in frame.columns:
+                if target in readings:
+                    readings[target] = (
+                        frame[source]
+                        if readings[target].isna().all()
+                        else readings[target].combine_first(frame[source])
+                    )
+                else:
+                    readings[target] = frame[source]
+            elif target not in readings:
+                readings[target] = pd.NA
     readings.insert(0, "reading_index", np.arange(1, len(frame) + 1))
     readings.insert(1, "source", path.name)
     readings["source_path"] = str(path.resolve())
@@ -850,7 +859,7 @@ def _read_native_element_table(
     projected_epsg: int | None = None,
     native_unit: str | None = None,
     sheet_name: str | None = None,
-    metadata_columns: dict[str, str] | None = None,
+    metadata_columns: Mapping[str, MetadataFields] | None = None,
     combined_rows: bool = False,
     blank_below_detection: Collection[str] = (),
 ) -> VantaExport:
@@ -919,10 +928,18 @@ def _read_native_element_table(
         absent = sorted(set(blank_below_detection) - set(element_columns))
         if absent:
             raise PXRFError(f"{path.name}: blanks are declared below detection for absent {absent}")
-        meta = {**_RAW_META, "File #": "reading_number", **(metadata_columns or {})}
+        meta: dict[str, MetadataFields] = {
+            **_RAW_META,
+            "File #": "reading_number",
+            **(metadata_columns or {}),
+        }
         reading = pd.to_numeric(frame["File #"], errors="coerce").notna()
         if combined_rows:
-            samples = [name for name, field in meta.items() if field == "sample_code"]
+            samples = [
+                name
+                for name, fields in meta.items()
+                if "sample_code" in ((fields,) if isinstance(fields, str) else fields)
+            ]
             named = frame.reindex(columns=samples).notna().any(axis=1)
             numbers = frame["File #"].astype("string").str.contains(r"\d", regex=True)
             valued = frame[element_columns].notna().any(axis=1)
