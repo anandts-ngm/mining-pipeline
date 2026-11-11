@@ -1,7 +1,7 @@
 """The economic inputs of the pre-drilling valuation, read and checked.
 
 Every price, recovery, cost and royalty rate the valuation uses comes from one declared file
-(``config/economics/mine_economics.json``), each value beside its source and its review state:
+(``config/methodology/mine_economics.json``), each value beside its source and its review state:
 ``proposed`` (a public benchmark offered for the owner's review) or ``confirmed`` (the owner's
 figure). Nothing here holds a number of its own, and a value without a source, a commodity a
 valued deposit model reports without a price or a recovery, or a deposit model without its

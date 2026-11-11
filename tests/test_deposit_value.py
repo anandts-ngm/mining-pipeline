@@ -20,7 +20,7 @@ from mining_pipeline.core.qaqc import Decision
 from tests.helpers import deposit_runs
 
 ROOT = Path(__file__).resolve().parents[1]
-REAL_ECONOMICS = ROOT / "config" / "economics" / "mine_economics.json"
+REAL_ECONOMICS = ROOT / "config" / "methodology" / "mine_economics.json"
 PRIORS = {
     "porphyry_cu_mo": 0.3,
     "polymetallic_vein": 0.2,
@@ -351,7 +351,7 @@ def test_the_declared_economics_price_every_valued_catalogue_model():
 
     economics = load_economics(REAL_ECONOMICS)
     catalogue, _library = load_catalogue(deposit_runs.CATALOGUE)
-    library = load_grade_tonnage(ROOT / "config" / "economics" / "grade_tonnage_models.json")
+    library = load_grade_tonnage(ROOT / "config" / "methodology" / "grade_tonnage_models.json")
     hypotheses = {key: model.model_dump() for key, model in catalogue.models.items()}
     for key, (models, _basis) in value.type_models(hypotheses, library).items():
         for model in models:

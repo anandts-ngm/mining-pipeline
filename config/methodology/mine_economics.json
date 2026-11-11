@@ -1,0 +1,111 @@
+{
+  "schema": "mining-pipeline.mine-economics.v1",
+  "status": "Proposed public benchmark defaults of 2026-11-11 for the owner's review; none is confirmed. Prices are 2025 annual averages; royalty and surtax are the Minerals Law of Mongolia as amended on 22 November 2019; costs and recoveries are those published for Mongolian projects where one was found (Kharmagtai, Oyu Tolgoi, Bayan Khundii) and otherwise for a comparable project abroad. A value no public source gave is declared as judgement or as zero, and says so.",
+  "currency": "USD",
+  "prices": {
+    "Cu": {"value": 9947, "unit": "USD/t", "period": "2025 annual average", "source": "World Bank Commodity Price Data (Pink Sheet), 3 November 2026, p. 2: copper, LME grade A. https://thedocs.worldbank.org/en/doc/74e8be41ceb20fa0da750cda2f6b9e4e-0050012026/related/CMO-Pink-Sheet-November-2026.pdf (October 2026: 14,508)", "review": "proposed"},
+    "Pb": {"value": 1962, "unit": "USD/t", "period": "2025 annual average", "source": "World Bank Pink Sheet, 3 November 2026, p. 2: lead, LME refined (October 2026: 1,860)", "review": "proposed"},
+    "Zn": {"value": 2868, "unit": "USD/t", "period": "2025 annual average", "source": "World Bank Pink Sheet, 3 November 2026, p. 2: zinc, LME special high grade (October 2026: 3,818)", "review": "proposed"},
+    "Sn": {"value": 34059, "unit": "USD/t", "period": "2025 annual average", "source": "World Bank Pink Sheet, 3 November 2026, p. 2: tin, LME refined (October 2026: 51,696)", "review": "proposed"},
+    "Au": {"value": 3442, "unit": "USD/oz", "period": "2025 annual average", "source": "World Bank Pink Sheet, 3 November 2026, p. 2: gold, spot (October 2026: 4,105)", "review": "proposed"},
+    "Ag": {"value": 39.8, "unit": "USD/oz", "period": "2025 annual average", "source": "World Bank Pink Sheet, 3 November 2026, p. 2: silver, 99.9 %, London afternoon fix (October 2026: 57.0)", "review": "proposed"},
+    "Fe": {"value": 161.6, "unit": "USD/t", "period": "2025 annual average", "source": "World Bank Pink Sheet, 3 November 2026, p. 2: iron ore, fines, spot, CFR China, 62 % Fe, 100.2 USD per dry tonne; per tonne of iron contained 100.2 / 0.62 = 161.6 (derived; no premium or penalty for a magnetite concentrate)", "review": "proposed"},
+    "Mo": {"value": 51000, "unit": "USD/t", "period": "2025 annual average (USGS estimate)", "source": "USGS Mineral Commodity Summaries 2026, Molybdenum, pp. 130-131: 51 USD per kg of Mo content, US molybdic oxide (57 % Mo) price from Argus; 51,000 USD per tonne of Mo (derived). https://pubs.usgs.gov/periodicals/mcs2026/mcs2026-molybdenum.pdf", "review": "proposed"},
+    "WO3": {"value": 38000, "unit": "USD/t", "period": "2025 annual average (USGS estimate)", "source": "USGS Mineral Commodity Summaries 2026, Tungsten: 380 USD per dry metric tonne unit (10 kg) of WO3, concentrate, in-warehouse Rotterdam; 38,000 USD per tonne of WO3 (derived). Prices rose through 2025 (65 % concentrate 266 to 551 USD/mtu). https://pubs.usgs.gov/periodicals/mcs2026/mcs2026-tungsten.pdf", "review": "proposed"}
+  },
+  "royalty": {
+    "base": {"value": 0.05, "source": "Minerals Law of Mongolia (2006), Article 47, as amended on 22 November 2019: 5 % of the sales value of every mineral but coal sold in Mongolia. Consolidated text https://legalinfo.mn/mn/detail?lawId=63", "review": "proposed"},
+    "surtax": {
+      "Cu": {"product": "concentrate", "brackets": [{"from_price": 0, "rate": 0.0}, {"from_price": 5000, "rate": 0.11}, {"from_price": 6000, "rate": 0.12}, {"from_price": 7000, "rate": 0.13}, {"from_price": 8000, "rate": 0.14}, {"from_price": 9000, "rate": 0.15}], "source": "Minerals Law Article 47.5 surtax table as amended 22 November 2019, copper concentrate column, by the pure-metal price in USD/t; charged once, at the processing level of the product sold (47.7). At the 2025 price the total on copper concentrate is 20 %, as the Kharmagtai PFS (October 2024, Table 21, p. 61) takes for Erdenet. A bill to amend the copper surtax was submitted in May 2026; whether it passed was not confirmed.", "review": "proposed"},
+      "Mo": {"product": "concentrate", "brackets": [{"from_price": 0, "rate": 0.0}, {"from_price": 35000, "rate": 0.008}, {"from_price": 40000, "rate": 0.016}, {"from_price": 45000, "rate": 0.024}, {"from_price": 50000, "rate": 0.032}, {"from_price": 55000, "rate": 0.04}], "source": "Minerals Law Article 47.5 surtax table as amended 22 November 2019, molybdenum concentrate column, by price in USD/t (the table does not state the price basis; read here at the Mo price)", "review": "proposed"},
+      "Zn": {"product": "concentrate", "brackets": [{"from_price": 0, "rate": 0.0}, {"from_price": 1500, "rate": 0.008}, {"from_price": 2000, "rate": 0.016}, {"from_price": 2500, "rate": 0.024}, {"from_price": 3000, "rate": 0.032}, {"from_price": 3500, "rate": 0.04}], "source": "Minerals Law Article 47.5 surtax table as amended 22 November 2019, zinc concentrate column, by the pure-metal price in USD/t", "review": "proposed"},
+      "Pb": {"product": "concentrate", "brackets": [{"from_price": 0, "rate": 0.0}, {"from_price": 1500, "rate": 0.008}, {"from_price": 1800, "rate": 0.016}, {"from_price": 2100, "rate": 0.024}, {"from_price": 2400, "rate": 0.032}, {"from_price": 2700, "rate": 0.04}], "source": "Minerals Law Article 47.5 surtax table as amended 22 November 2019, lead concentrate column, by the pure-metal price in USD/t", "review": "proposed"},
+      "Fe": {"product": "concentrate", "benchmark_price": 100.2, "brackets": [{"from_price": 0, "rate": 0.0}, {"from_price": 60, "rate": 0.007}, {"from_price": 70, "rate": 0.014}, {"from_price": 80, "rate": 0.021}, {"from_price": 90, "rate": 0.028}, {"from_price": 100, "rate": 0.035}], "source": "Minerals Law Article 47.5 surtax table as amended 22 November 2019, iron ore concentrate column, by the iron ore price in USD/t; read at the 62 % Fe fines price of 100.2 USD/dmt (World Bank Pink Sheet, 2025), which sits just above the top bracket's 100", "review": "proposed"},
+      "Sn": {"product": "concentrate", "brackets": [{"from_price": 0, "rate": 0.0}, {"from_price": 17000, "rate": 0.008}, {"from_price": 18000, "rate": 0.016}, {"from_price": 19000, "rate": 0.024}, {"from_price": 20000, "rate": 0.032}, {"from_price": 21000, "rate": 0.04}], "source": "Minerals Law Article 47.5 surtax table as amended 22 November 2019, tin concentrate column, by the pure-metal price in USD/t", "review": "proposed"},
+      "WO3": {"product": "concentrate", "benchmark_price": 24700, "brackets": [{"from_price": 0, "rate": 0.0}, {"from_price": 25000, "rate": 0.008}, {"from_price": 30000, "rate": 0.016}, {"from_price": 35000, "rate": 0.024}, {"from_price": 40000, "rate": 0.032}, {"from_price": 45000, "rate": 0.04}], "source": "Minerals Law Article 47.5 surtax table as amended 22 November 2019, tungsten concentrate column, by the concentrate price in USD/t; read at a 65 % WO3 concentrate, 380 USD/mtu x 65 = 24,700 USD/t (derived), below the first bracket", "review": "proposed"},
+      "Au": {"product": "gold sold to the Bank of Mongolia", "brackets": [{"from_price": 0, "rate": 0.0}], "source": "Minerals Law Article 47.3.2: gold sold to the Bank of Mongolia or a bank it authorises pays 5 % and no surtax. Gold sold otherwise pays the product surtax, 5 % above 1,300 USD/oz, 10 % in all.", "review": "proposed"},
+      "Ag": {"product": "silver in a base-metal concentrate", "brackets": [{"from_price": 0, "rate": 0.0}], "source": "Minerals Law Article 47.5 surtax table as amended 22 November 2019 lists silver for the final product only (3 % at 35-40 USD/oz); silver sold in a concentrate pays no surtax, the surtax being charged once at the processing level of the product sold (47.7)", "review": "proposed"}
+    }
+  },
+  "mining": {
+    "open_pit": {"value": 4.90, "source": "Kharmagtai Cu-Au porphyry, Mongolia, pre-feasibility study (Xanadu Mines, 14-15 October 2024), Table 17, p. 58: life-of-mine open-pit mining 4.90 USD per tonne of ore (2.00 USD per tonne of material mined). https://minedocs.com/27/Kharmagtai-PFS-10142024.pdf", "review": "proposed"},
+    "underground_bulk": {"value": 7.9, "source": "Oyu Tolgoi S-K 1300 Technical Report Summary (Rio Tinto 20-F, effective 31 December 2022), Table 18-4: underground block cave, 7.9 USD per tonne of ore mined. https://www.sec.gov/Archives/edgar/data/863064/000162828023004989/exhibits-963otsxk1300trs.htm", "review": "proposed"},
+    "underground_selective": {"value": 53.97, "source": "Prairie Creek Pb-Zn-Ag, northern Canada, preliminary economic assessment (NorZinc, 21 October 2021), Table 3: underground mining 53.97 USD per tonne milled. A remote site; no Mongolian selective underground cost was found.", "review": "proposed"},
+    "open_pit_maximum_depth_m": {"value": 300, "source": "No public benchmark was found. Judgement for the owner's review: a body whose top lies 300 m or more below ground would need a strip ratio no pit in these sources carries, so a model mined in an open pit is mined underground there.", "review": "proposed"}
+  },
+  "deposit_models": {
+    "porphyry_cu_mo": {
+      "method": {"value": "open_pit", "source": "Porphyry Cu deposits in Mongolia are mined or planned in open pits (Erdenet; Kharmagtai PFS 2024; Oyu Tolgoi's Oyut pit)", "review": "proposed"},
+      "underground_method": {"value": "underground_bulk", "source": "A deep porphyry is block caved, as Oyu Tolgoi's Hugo North (Oyu Tolgoi TRS 2022)", "review": "proposed"},
+      "processing_cost_usd_per_t": {"value": 7.50, "source": "Kharmagtai PFS (October 2024), Table 17, p. 58: processing 6.60 and G&A 0.90 USD per tonne of ore", "review": "proposed"},
+      "recoveries": {
+        "Cu": {"value": 0.82, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Cu-Au-Mo 82 % (Kharmagtai PFS: 82 % overall)", "review": "proposed"},
+        "Mo": {"value": 0.60, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Mo 60 %", "review": "proposed"},
+        "Au": {"value": 0.73, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Au 73 %", "review": "proposed"},
+        "Ag": {"value": 0.78, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Ag 78 %", "review": "proposed"}
+      }
+    },
+    "porphyry_mo": {
+      "method": {"value": "open_pit", "source": "Porphyry Mo stockworks are mined in open pits where they reach near the surface (as the porphyry Cu benchmarks above); judgement for the owner's review", "review": "proposed"},
+      "underground_method": {"value": "underground_bulk", "source": "A deep stockwork is block caved (Oyu Tolgoi TRS 2022)", "review": "proposed"},
+      "processing_cost_usd_per_t": {"value": 7.50, "source": "Flotation, as the Kharmagtai PFS (October 2024), Table 17, p. 58: processing 6.60 and G&A 0.90 USD per tonne of ore; no primary Mo mill cost was found", "review": "proposed"},
+      "recoveries": {
+        "Mo": {"value": 0.60, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Mo 60 % (Mt Mulgine, ASX release 29 January 2021: Mo 62.6 %); a primary Mo mill may recover more", "review": "proposed"}
+      }
+    },
+    "buried_intrusion": {
+      "method": {"value": "underground_bulk", "source": "A cupola whose top lies below cover is reached only underground; a Mo stockwork is bulk mined (Oyu Tolgoi TRS 2022, block cave)", "review": "proposed"},
+      "underground_method": {"value": "underground_bulk", "source": "As its method", "review": "proposed"},
+      "processing_cost_usd_per_t": {"value": 7.50, "source": "Flotation, as the Kharmagtai PFS (October 2024), Table 17, p. 58: processing 6.60 and G&A 0.90 USD per tonne of ore", "review": "proposed"},
+      "recoveries": {
+        "Mo": {"value": 0.60, "source": "Oyu Tolgoi TRS 2022, Tables 10-21 and 10-22, p. 111: Heruga Mo 60 %", "review": "proposed"}
+      }
+    },
+    "fe_zn_skarn": {
+      "method": {"value": "underground_selective", "source": "Skarn lenses along contacts and beds are mostly stoped (as the Prairie Creek benchmark); judgement for the owner's review", "review": "proposed"},
+      "underground_method": {"value": "underground_selective", "source": "As its method", "review": "proposed"},
+      "processing_cost_usd_per_t": {"value": 38.76, "source": "Prairie Creek PEA (NorZinc, 21 October 2021), Table 3: processing 26.64 and G&A 12.12 USD per tonne milled; no Mongolian base-metal or magnetite plant cost was found", "review": "proposed"},
+      "recoveries": {
+        "Zn": {"value": 0.857, "source": "Prairie Creek PEA (2021): Zn 85.7 %", "review": "proposed"},
+        "Pb": {"value": 0.865, "source": "Prairie Creek PEA (2021): Pb 86.5 %", "review": "proposed"},
+        "Ag": {"value": 0.946, "source": "Prairie Creek PEA (2021): Ag 86.8 % to the lead and 7.8 % to the zinc concentrate", "review": "proposed"},
+        "Cu": {"value": 0.0, "source": "No copper circuit in the base-metal benchmark: by-product copper is not valued until the owner gives a recovery", "review": "proposed"},
+        "Au": {"value": 0.0, "source": "No gold recovery in the base-metal benchmark: by-product gold is not valued until the owner gives one", "review": "proposed"},
+        "Fe": {"value": 0.0, "source": "No sourced magnetite recovery or processing cost was found (Selenge magnetite, Haranga 2012, gives only a mass yield of about 23 %): the Fe skarn's iron is not valued until the owner gives them", "review": "proposed"}
+      }
+    },
+    "polymetallic_vein": {
+      "method": {"value": "underground_selective", "source": "Narrow veins are stoped (Prairie Creek PEA 2021); judgement for the owner's review", "review": "proposed"},
+      "underground_method": {"value": "underground_selective", "source": "As its method", "review": "proposed"},
+      "processing_cost_usd_per_t": {"value": 38.76, "source": "Prairie Creek PEA (NorZinc, 21 October 2021), Table 3: processing 26.64 and G&A 12.12 USD per tonne milled", "review": "proposed"},
+      "recoveries": {
+        "Ag": {"value": 0.946, "source": "Prairie Creek PEA (2021): Ag 86.8 % to the lead and 7.8 % to the zinc concentrate", "review": "proposed"},
+        "Pb": {"value": 0.865, "source": "Prairie Creek PEA (2021): Pb 86.5 %", "review": "proposed"},
+        "Zn": {"value": 0.857, "source": "Prairie Creek PEA (2021): Zn 85.7 %", "review": "proposed"},
+        "Au": {"value": 0.0, "source": "No gold recovery in the base-metal benchmark: by-product gold is not valued until the owner gives one", "review": "proposed"},
+        "Cu": {"value": 0.0, "source": "No copper circuit in the base-metal benchmark: by-product copper is not valued until the owner gives a recovery", "review": "proposed"}
+      }
+    },
+    "epithermal_ag_au": {
+      "method": {"value": "underground_selective", "source": "Epithermal veins of the Creede, Comstock and Sado models (medians 0.3-1.4 Mt) are stoped; judgement for the owner's review", "review": "proposed"},
+      "underground_method": {"value": "underground_selective", "source": "As its method", "review": "proposed"},
+      "processing_cost_usd_per_t": {"value": 46.0, "source": "Bayan Khundii gold, Mongolia, updated feasibility study (Erdene, 15 August 2023), Table 7: processing 41 and G&A 5 USD per tonne (carbon-in-pulp)", "review": "proposed"},
+      "recoveries": {
+        "Au": {"value": 0.93, "source": "Bayan Khundii updated FS (2023): 93 % life-of-mine gold recovery, carbon-in-pulp", "review": "proposed"},
+        "Ag": {"value": 0.0, "source": "No sourced silver recovery for a cyanide plant was found: silver is not valued until the owner gives one (the Creede model is silver-dominant, so its value is understated)", "review": "proposed"},
+        "Pb": {"value": 0.0, "source": "A cyanide plant recovers no lead", "review": "proposed"},
+        "Zn": {"value": 0.0, "source": "A cyanide plant recovers no zinc", "review": "proposed"},
+        "Cu": {"value": 0.0, "source": "A cyanide plant sells no copper", "review": "proposed"}
+      }
+    },
+    "greisen": {
+      "method": {"value": "underground_selective", "source": "Two of the three models (W and Sn veins) are stoped veins; judgement for the owner's review", "review": "proposed"},
+      "underground_method": {"value": "underground_selective", "source": "As its method", "review": "proposed"},
+      "processing_cost_usd_per_t": {"value": 38.76, "source": "No gravity-plant cost was found; the small base-metal plant of the Prairie Creek PEA (2021, Table 3: processing 26.64 and G&A 12.12 USD per tonne milled) stands in", "review": "proposed"},
+      "recoveries": {
+        "Sn": {"value": 0.715, "source": "Taronga tin, Australia, coarse gravity testwork (2024): 71.5 % at 0.11 % Sn head", "review": "proposed"},
+        "WO3": {"value": 0.743, "source": "Mt Mulgine, Australia, maiden Ore Reserve (ASX release, 29 January 2021): WO3 74.3 % by gravity and flotation", "review": "proposed"}
+      }
+    }
+  }
+}

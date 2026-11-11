@@ -1,6 +1,6 @@
 """Published grade-tonnage models of the deposit types the hypotheses name, read and checked.
 
-The reference (``config/economics/grade_tonnage_models.json``) transcribes USGS grade-tonnage
+The reference (``config/methodology/grade_tonnage_models.json``) transcribes USGS grade-tonnage
 models. For each deposit type it gives the number of well-explored deposits, the 10th, 50th and
 90th percentiles of their tonnage and of each commodity's grade, how many deposits report each
 grade, and, for the Bulletin 1693 models, the mean and standard deviation the plotted curves
