@@ -143,7 +143,7 @@ class SurfaceSpec(_Contract):
 
 
 class CalibrationSpec(_Contract):
-    maximum_crm_bias_pct: float = Field(gt=0)
+    maximum_crm_bias_pct: float = Field(default=100.0, gt=0)
     instruments: dict[str, str] = Field(min_length=1)
     basis: str = Field(min_length=1)
 

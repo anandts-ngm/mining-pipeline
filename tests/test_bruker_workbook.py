@@ -371,7 +371,9 @@ def test_the_drill_surface_source_reads_one_calibration_of_a_team_workbook(tmp_p
         ),
         elements=("Cu",),
     )
-    (tmp_path / "pxrf.json").write_text(campaign.model_dump_json(), encoding="utf-8")
+    (tmp_path / "pxrf.json").write_text(
+        campaign.model_dump_json(exclude_defaults=True), encoding="utf-8"
+    )
     spec = {
         "populations": {
             "soil": {"pxrf_spec": "pxrf.json", "input_root": ".", "population": "exploration"}

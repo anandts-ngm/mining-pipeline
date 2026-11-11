@@ -102,7 +102,7 @@ def zonation_spec() -> dict[str, Any]:
         "boundary": "boundary.gpkg",
         "pxrf_spec": "pxrf.json",
         "input_root": ".",
-        "calibration": {"maximum_crm_bias_pct": 100.0, "instruments": {"Vanta": "soil"},
+        "calibration": {"instruments": {"Vanta": "soil"},
                         "basis": "test"},
         "surface": [
             {"population": "soil", "label": "Soil, Vanta", "medium": "soil", "instrument": "Vanta"}

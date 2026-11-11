@@ -446,7 +446,7 @@ def _team_workbook(tmp_path: Path, copper: np.ndarray, zinc: np.ndarray) -> Path
         elements=("Cu", "Zn"),
     )
     path = tmp_path / "pxrf.json"
-    path.write_text(campaign.model_dump_json(), encoding="utf-8")
+    path.write_text(campaign.model_dump_json(exclude_defaults=True), encoding="utf-8")
     return path
 
 
@@ -541,7 +541,7 @@ def test_campaign_and_assay_specifications_share_one_frame_and_one_way_to_find_i
         assert spec.population("soil").id == "soil"
         with pytest.raises(ValueError, match="has no population 'rock'"):
             spec.population("rock")
-        geographic = spec.model_dump(mode="json") | {"epsg": 4326}
+        geographic = spec.model_dump(mode="json", exclude_defaults=True) | {"epsg": 4326}
         with pytest.raises(ValidationError, match="projected CRS in metres"):
             type(spec).model_validate(geographic)
     assert issubclass(SurfaceSpec, Contract)

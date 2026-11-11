@@ -55,7 +55,7 @@ def test_an_area_refines_one_ip_setting_without_restating_the_standard(tmp_path)
     licence = json.loads(licence_path.read_text(encoding="utf-8"))
     licence["ip_survey"] = {
         "source_crs": 32647,
-        "inversion_settings": {"data_loss": "huber", "huber_threshold": 1.5, "max_iterations": 40},
+        "inversion_settings": {"max_iterations": 40},
     }
     # Both the licence and its area change a value of the company standard, so the licence names
     # it with its reason; the area inherits the exception with the rest of the licence.

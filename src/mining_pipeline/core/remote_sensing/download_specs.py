@@ -758,7 +758,8 @@ def build_specs(area: Path, folder: Path, output: Path, *, project: str, epsg: i
     common = {"project": project, "epsg": int(epsg), "boundary": plan.relative(area)}
     written: dict[str, Path] = {}
     if plan.satellite:
-        satellite = {**common, "profile": "essentials", "scenes": plan.satellite}
+        # The profile, like the ASTER mapping's settings below, is the processing standard's.
+        satellite = {**common, "scenes": plan.satellite}
         processing.plan_scenes(satellite)
         processing.source_paths(satellite, base=output)
         _write_json(output / SATELLITE_SPEC, satellite)
@@ -771,9 +772,6 @@ def build_specs(area: Path, folder: Path, output: Path, *, project: str, epsg: i
         geology = {
             **common,
             "analysis_boundary": common["boundary"],
-            "spectral_percentile": 95,
-            "minimum_polygon_area_m2": 20000,
-            "output_profile": "technical",
             "scenes": plan.geology,
         }
         _write_json(output / GEOLOGY_SPEC, geology)

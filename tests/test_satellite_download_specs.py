@@ -166,11 +166,9 @@ def test_written_specifications_pass_the_operation_and_adapter_readers(built):
     satellite = _spec(out, download_specs.SATELLITE_SPEC)
     assert set(satellite) <= (operation_spec("remote-sensing.process").native_keys or frozenset())
     assert _spec(out, download_specs.SATELLITE_OPERATION) == {"source_spec": "satellite.json"}
-    assert (satellite["project"], satellite["epsg"], satellite["profile"]) == (
-        "Test licence",
-        32649,
-        "essentials",
-    )
+    assert (satellite["project"], satellite["epsg"]) == ("Test licence", 32649)
+    # The profile is the processing standard's, laid when the operation reads the file.
+    assert "profile" not in satellite
     assert satellite["boundary"] == "../inputs/licence.gpkg"
     assert [scene["id"] for scene in satellite["scenes"]] == [
         "AG100_50_113",
@@ -305,9 +303,8 @@ def test_aster_l1b_goes_to_the_geological_mapping_specification(built):
         operation_spec("interpretation.geological-mapping").native_keys or frozenset()
     )
     assert _spec(out, download_specs.GEOLOGY_OPERATION) == {"source_spec": "aster_geology.json"}
-    reference = json.loads((REFERENCE / "nergui_undur_aster_geology.json").read_text())
-    for key in ("spectral_percentile", "minimum_polygon_area_m2", "output_profile"):
-        assert geology[key] == reference[key]
+    # The mapping's settings are the processing standard's, laid when the operation reads it.
+    assert not set(geology) & {"spectral_percentile", "minimum_polygon_area_m2", "output_profile"}
     assert geology["boundary"] == geology["analysis_boundary"] == "../inputs/licence.gpkg"
     loaded = geological_mapping.load_specification(out / download_specs.GEOLOGY_SPEC)
     assert [scene["id"] for scene in loaded.scenes] == [
