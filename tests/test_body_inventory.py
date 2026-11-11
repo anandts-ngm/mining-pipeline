@@ -346,12 +346,8 @@ def _spec(root: Path, *, geochemistry: dict | None = None) -> Path:
             "basis": "synthetic line",
         },
         "relation": {"adjacent_distance_m": 100.0, "basis": "four electrode spacings"},
-        "rock_classes": {"magnetic_models": ["SCALAR"], "basis": "scalar susceptibility"},
-        "sheets": {
-            "minimum_persistence": 1.0,
-            "decision_use": ["eligible"],
-            "basis": "every variant draws it, or it may carry a decision",
-        },
+        "rock_classes": {"basis": "scalar susceptibility"},
+        "sheets": {"basis": "every variant draws it, or it may carry a decision"},
         "hypotheses": str(HYPOTHESES),
     }
     if geochemistry is not None:
