@@ -10,6 +10,7 @@ const SceneI18n = (() => {
     const MN: Record<string, string> = {
         // Toolbar and panels
         'Go to': 'Очих', 'Plan': 'План', '3-D': '3D',
+        'Change licence': 'Тусгай зөвшөөрөл солих',
         'Plan view, north up': 'Дээрээс харах, хойд зүг дээш', 'Look north': 'Хойд зүг рүү харах',
         'Look south': 'Өмнөд зүг рүү харах', 'Look east': 'Зүүн зүг рүү харах', 'Look west': 'Баруун зүг рүү харах',
         'Oblique view': 'Ташуу харагдац', 'Reset': 'Анхны', 'Back to the opening view (R)': 'Анхны харагдац руу буцах (R)',

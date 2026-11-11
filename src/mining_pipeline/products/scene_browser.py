@@ -21,6 +21,7 @@ VIEWER_SCRIPTS = (
     "scene_transparency.js",
     "scene_drill_logs.js",
     "scene_asset_loader.js",
+    "scene_site.js",
     "scene_page.js",
 )
 
@@ -35,6 +36,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_transparency.js",
     "viewer/scene_drill_logs.js",
     "viewer/scene_asset_loader.js",
+    "viewer/scene_site.js",
     "viewer/scene_page.js",
 )
 
@@ -133,6 +135,13 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #toolbar button,#toolbar select,#about button,#slice-panel button,#measure-panel button,#hud button{background:#1c2630;color:#e6e6e6;border:1px solid rgba(255,255,255,.2);border-radius:4px;padding:3px 8px;font:12px system-ui,Segoe UI,Arial;cursor:pointer}
 #toolbar button[aria-pressed=true]{background:#2f5f86;border-color:#8dd8ff}
 #toolbar button:hover,#hud button:hover{background:#2c3640}
+#toolbar-title.switchable{cursor:pointer}
+#toolbar #licence-switch{margin-left:-14px;padding:1px 6px;background:transparent;border-color:transparent;font-size:13px}
+#toolbar #licence-switch:hover,#toolbar #licence-switch[aria-expanded=true]{background:#2c3640;border-color:rgba(255,255,255,.2)}
+#licence-menu{position:fixed;top:40px;left:12px;min-width:200px;padding:4px 0;background:rgba(16,20,24,.97);border:1px solid rgba(255,255,255,.2);border-radius:0 0 6px 6px;box-shadow:0 6px 18px rgba(0,0,0,.45);z-index:7}
+#licence-menu a{display:block;padding:6px 16px 6px 28px;color:#e6e6e6;text-decoration:none;white-space:nowrap;font-size:13px}
+#licence-menu a:hover,#licence-menu a:focus{background:#2c3640;outline:none}
+#licence-menu a[aria-current=page]{color:#8dd8ff;font-weight:600}#licence-menu a[aria-current=page]::before{content:'\2713';position:absolute;left:10px}
 #hud{position:fixed;left:12px;top:52px;background:rgba(16,20,24,.9);padding:8px 12px;border-radius:6px;width:330px;max-height:calc(100vh - 100px);overflow-y:auto;box-sizing:border-box;overflow-wrap:anywhere}
 #hud .layer-group>summary{font-size:13px}
 #hud .row small,#legend small{opacity:.75}
@@ -205,12 +214,13 @@ html,body{margin:0;height:100%;background:#101418;color:#e6e6e6;font:13px/1.4 sy
 #warn{position:fixed;left:12px;bottom:40px;background:rgba(120,30,30,.9);padding:8px 10px;border-radius:6px;max-width:420px}
 </style></head><body>
 <canvas id="c"></canvas>
-<div id="toolbar" role="toolbar"><strong id="toolbar-title"></strong>
+<div id="toolbar" role="toolbar"><strong id="toolbar-title"></strong><button type="button" id="licence-switch" hidden aria-haspopup="menu" aria-expanded="false" aria-controls="licence-menu" data-tip="Change licence">&#9662;</button>
 <label class="group"><span data-say="Go to">Go to</span> <select id="goto"></select></label>
 <span class="group"><button type="button" data-view="plan" data-say="Plan" data-tip="Plan view, north up">Plan</button><button type="button" data-view="n" data-letter="N" data-tip="Look north">N</button><button type="button" data-view="s" data-letter="S" data-tip="Look south">S</button><button type="button" data-view="e" data-letter="E" data-tip="Look east">E</button><button type="button" data-view="w" data-letter="W" data-tip="Look west">W</button><button type="button" data-view="oblique" data-say="3-D" data-tip="Oblique view">3-D</button><button type="button" id="view-reset" data-say="Reset" data-tip="Back to the opening view (R)">Reset</button></span>
 <span class="group"><button type="button" id="tool-slice" aria-pressed="false" data-say="Slice">Slice</button><button type="button" id="tool-measure" aria-pressed="false" data-say="Measure">Measure</button><button type="button" id="tool-snapshot" data-say="Snapshot" data-tip="Save the view as a PNG image with its title, scale and north arrow">Snapshot</button></span>
 <span class="group"><button type="button" data-language="en" aria-pressed="true">EN</button><button type="button" data-language="mn" aria-pressed="false">MN</button></span>
 <span class="group"><button type="button" id="about-open" data-say="About">About</button><button id="toggle" type="button">Hide panels</button></span></div>
+<div id="licence-menu" role="menu" hidden></div>
 <div id="hud"></div><div id="panel"></div><div id="labels"></div>
 <div id="legend"><details open><summary data-say="Legend">Legend</summary><div id="legend-body"></div></details></div>
 <div id="compass"><svg viewBox="-22 -22 44 44" aria-label="North arrow"><circle r="20" fill="rgba(16,20,24,.7)" stroke="rgba(255,255,255,.35)"/><g id="north-arrow"><path d="M0,-17 L6,4 L0,0 L-6,4 Z" fill="#e6e6e6"/><text y="15" text-anchor="middle" fill="#e6e6e6" font-size="9" data-letter="N">N</text></g></svg><div id="scale-bar"></div><div id="scale-text"></div></div>

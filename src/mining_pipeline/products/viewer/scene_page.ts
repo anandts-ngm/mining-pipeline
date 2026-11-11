@@ -2,7 +2,7 @@
 "use strict";
 /* The page's start-up: the scene drawn with WebGL, the layer panel, the legend, the toolbar and
    its tools. It runs last, after the scripts that define SceneI18n, SceneTools, SceneInspection,
-   SceneCamera, SceneTransparency, SceneDrillLogs and SceneAssets. */
+   SceneCamera, SceneTransparency, SceneDrillLogs, SceneAssets and SceneSite. */
 (function(){
 type CameraMethods = Record<string, (...args: unknown[]) => unknown>;
 type RestoredState = {
@@ -718,6 +718,7 @@ window.addEventListener('keydown',e=>{if((e.target as Element).closest?.('input,
 function rebuildAll(){buildToolbar();buildHud();buildAbout();updateLegend();renderPartsTable();renderSlice();renderMeasure();applyPanels();}
 buildToolbar();buildHud();buildAbout();updateLegend();
 SceneI18n.onChange(()=>{rebuildAll();draw();});
+SceneSite.install(window.location.href);
 inspector=SceneInspection.install({canvas,gl,scene:S,meshes,geoMeshes,holes,holeMesh,overlayBufs,parts,intervals:drillLogs.picks,state:()=>({mvp:currentMvp,vexag,revision:sceneRevision,gpuLocal:true,visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,clip}),sidebar:panel,active:()=>!measuring,onOpen:()=>{inspecting=true;panelsOn=true;applyPanels();},onClose:()=>{inspecting=false;applyPanels();}});
 renderPartsTable();applyPanels();
 if(restoredState){
