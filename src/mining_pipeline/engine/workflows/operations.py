@@ -101,7 +101,7 @@ def _own_runs_root(path: Path) -> Path | None:
     run.
     """
 
-    from mining_pipeline.core.datasets.run_records import validate_run_id
+    from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
 
     for folder in (path, *path.parents):
         if not (folder / "run_manifest.json").is_file():
@@ -109,7 +109,7 @@ def _own_runs_root(path: Path) -> Path | None:
         inside = path.relative_to(folder).parts
         try:
             validate_run_id(folder.name)
-        except ValueError:
+        except ValueError, RunStorageError:
             return None
         if not (folder / "phases").is_dir() or (inside and inside[0] != "phases"):
             return None
@@ -125,7 +125,7 @@ def _sealed_run_folder(value, runs_root: Path, parent: Path) -> tuple[Path, dict
     folder is an external delivery and carries no run record.
     """
 
-    from mining_pipeline.core.datasets.run_records import validate_run_id
+    from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
     from mining_pipeline.engine.storage.run_manifest import load_run_manifest
     from mining_pipeline.engine.storage.run_storage import RunLayout
 
@@ -134,7 +134,7 @@ def _sealed_run_folder(value, runs_root: Path, parent: Path) -> tuple[Path, dict
     if not path.exists():
         try:
             run_id = validate_run_id(str(value))
-        except ValueError:
+        except ValueError, RunStorageError:
             run_id = None
         if run_id is not None and (runs_root / run_id / "run_manifest.json").is_file():
             path = (runs_root / run_id).resolve()

@@ -624,3 +624,15 @@ def test_design_facts_preserve_qualified_rows_and_explicit_omissions(project, mo
     recorded = json.loads((output / "Operation_Spec.json").read_text())
     assert recorded["spec_sha256"] == sha256_file(operation.spec_path)
     assert recorded["native_source"]["sha256"] == sha256_file(native)
+
+
+def test_a_missing_run_folder_is_reported_as_missing_not_as_an_unsafe_run_id(tmp_path):
+    """A run-folder input naming a folder that does not exist yet (a run a chain will make) is
+    an external path with no run record, which the input inventory then reports as missing;
+    it is not refused as an unsafe run id."""
+
+    from mining_pipeline.engine.workflows.operations import _sealed_run_folder
+
+    missing = tmp_path / "elsewhere" / "nkh-x-r1" / "phases" / "11" / "scientific"
+    path, record = _sealed_run_folder(str(missing), tmp_path / "runs", tmp_path)
+    assert path == missing and record is None
