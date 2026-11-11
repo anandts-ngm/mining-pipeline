@@ -21,7 +21,9 @@ def test_the_corner_is_where_the_misfit_stops_paying_for_the_model():
     betas = list(1.0 / 2.0**k)
     phi_d = list(np.where(k < 6, 10_000.0 / 3.0**k, 10_000.0 / 3.0**6 * 0.95 ** (k - 6)))
     phi_m = list(np.where(k < 6, 10.0 * 1.1**k, 10.0 * 1.1**6 * 3.0 ** (k - 6)))
-    index, beta = l_curve_corner(betas, phi_d, phi_m)
+    corner = l_curve_corner(betas, phi_d, phi_m)
+    assert corner is not None
+    index, beta = corner
     assert index == 6 and beta == pytest.approx(1.0 / 64.0)
     assert l_curve_corner(betas[:2], phi_d[:2], phi_m[:2]) is None
     # Iterations without a usable misfit or model norm are left out, not taken as the corner.
