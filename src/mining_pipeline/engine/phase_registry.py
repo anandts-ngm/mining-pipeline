@@ -51,6 +51,7 @@ OPERATION_IDS: tuple[str, ...] = (
     "drilling.database-package",
     "drilling.model-check",
     "drilling.deposit-check",
+    "drilling.hole-value",
     "magnetics.package",
     "interpretation.body-inventory",
     "interpretation.scene",

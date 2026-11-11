@@ -333,6 +333,7 @@ def design_rows(S: PackageScene):
             "end_rl_m": round(float(d["z"][-1]), 1),
             "hit_fraction": round(num(row.get("hit_fraction")), 3),
             "expected_target_m": round(num(row.get("expected_target_m")), 1),
+            **drill_package_outputs.value_of(d),
         }
         for name, values in (("entry", d["entry"]), ("exit", d["exit"])):
             for q, value in zip((10, 50, 90), values, strict=True):
@@ -539,8 +540,18 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
                 "exit": f"{fmt_q(triple(r, 'exit_along_m'), '.1f')} along; {fmt_q(triple(r, 'exit_vertical_m'), '.1f')} vertical",
                 "minerals": r["expected_minerals"],
                 "values": r["expected_values"],
+                "class": (
+                    f"{r['hole_class']}\n{r['target_tested']}: "
+                    f"{_usd_m(r['target_value_mean_usd'])} "
+                    f"({_usd_m(r['target_value_p10_usd'])}-{_usd_m(r['target_value_p90_usd'])})\n"
+                    f"information {_usd_m(r['value_of_information_usd'])}; "
+                    f"cost {num(r['hole_cost_usd']) / 1e6:,.2f}"
+                    if r.get("hole_class")
+                    else ""
+                ),
             }
         )
+    valued = "hole_class" in table
     columns = [
         ("Hole / design", 0.07, "hole"),
         ("Status", 0.07, "status"),
@@ -551,8 +562,9 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
         ("Hit frac.", 0.04, "hit"),
         ("Entry p10/p50/p90 (m)", 0.09, "entry"),
         ("Exit p10/p50/p90 (m)", 0.09, "exit"),
-        ("Expected minerals", 0.13, "minerals"),
-        ("Expected values (target zone; soil over it)", 0.175, "values"),
+        ("Expected minerals", 0.12 if valued else 0.13, "minerals"),
+        ("Expected values (target zone; soil over it)", 0.115 if valued else 0.175, "values"),
+        *([("Class; target value mean (P10-P90), USD M", 0.085, "class")] if valued else []),
     ]
     subtitle = (
         (
@@ -566,7 +578,14 @@ def design_table_pages(S: PackageScene, table: pd.DataFrame) -> list:
             else "Programme holes first, then the Pareto-optimal design options by the run's median utility. "
         )
         + "Entry and exit along the hole and in vertical depth below the collar; hit fraction = share of plausible "
-        "realisations in which the hole meets the target. Full columns in the CSV."
+        "realisations in which the hole meets the target. "
+        + (
+            "Class: a resource hole tests a target valued as a go; an exploration hole will show more than it costs "
+            "(value of information and cost in USD M). "
+            if valued
+            else ""
+        )
+        + "Full columns in the CSV."
     )
     return table_pages(
         f"{S.title}: design table (run {S.run_id}{', ' + S.variant_label if S.variant else ''})",
@@ -587,14 +606,38 @@ def _cells(values) -> str:
     return "  ".join(f"{v:7.1f}" if np.isfinite(v) else f"{'-':>7}" for v in values)
 
 
+def _usd_m(value) -> str:
+    return f"{num(value) / 1e6:,.1f}"
+
+
+def value_words(value: dict[str, Any]) -> str:
+    """A drawn hole's class and value in one sentence: the target it tests with its value (mean,
+    P10-P90) and the value of what the hole will show against its cost."""
+
+    target = (
+        f"{value['target_tested']}, valued at USD {_usd_m(value['target_value_mean_usd'])} M "
+        f"(P10-P90 USD {_usd_m(value['target_value_p10_usd'])}-"
+        f"{_usd_m(value['target_value_p90_usd'])} M)"
+    )
+    learn = (
+        f"the value of what it will show is USD {_usd_m(value['value_of_information_usd'])} M "
+        f"against its cost of USD {num(value['hole_cost_usd']) / 1e3:,.0f} k"
+    )
+    if value["hole_class"] == "resource":
+        return f"Resource hole: it tests {target}; {learn}."
+    return f"Exploration hole: it tests {target}; {learn}."
+
+
 def design_lines(S: PackageScene, d: dict) -> list[str]:
     e, n, z = d["collar"]
     row, dip = d["row"], d["dip"]
     entry, exit_, metres = d["entry"], d["exit"], d["target_m"]
+    value = drill_package_outputs.value_of(d)
     out = [
         "PURPOSE",
         *_wrap(d["purpose"]),
         "",
+        *(["CLASS AND VALUE", *_wrap(value_words(value)), ""] if value else []),
         "COLLAR AND SURVEY",
         f"  collar E {e:.1f}  N {n:.1f}  RL {z:.1f} m ({S.vertical_datum})   {d['lat']:.6f} N {d['lon']:.6f} E   EPSG:{S.epsg}",
         f"  azimuth {d['azimuth_grid']:.1f} grid / {d['azimuth_true']:.1f} true / {d['azimuth_magnetic']:.1f} magnetic   "
@@ -732,6 +775,8 @@ def summary_lines(S: PackageScene) -> list[str]:
             f"({fmt_q(vertical(d['entry'], dip), '.1f')} m vertical), exit {fmt_q(d['exit'], '.1f')} m "
             f"({fmt_q(vertical(d['exit'], dip), '.1f')} m vertical); hit fraction {num(d['row'].get('hit_fraction')):.2f}."
         )
+        value = drill_package_outputs.value_of(d)
+        out += _wrap(value_words(value), "    ") if value else []
         out += _wrap(d["expect"][0], "    ") if d["expect"] else []
     logs = "; logs of the drilled holes near the targets with their composites" if S.holes else ""
     if declared:
@@ -750,10 +795,17 @@ def summary_lines(S: PackageScene) -> list[str]:
         "programme)",
     ]
     for d in options:
+        value = drill_package_outputs.value_of(d)
         out.append(
             f"  {d['design_id']}: E {d['collar'][0]:.0f} N {d['collar'][1]:.0f}, az {d['azimuth_grid']:.0f}, dip "
             f"{d['dip']:.0f}, {d['length']:.0f} m; hit {num(d['row'].get('hit_fraction')):.2f}; entry p50 "
             f"{d['entry'][1]:.1f} m, exit p50 {d['exit'][1]:.1f} m"
+            + (
+                f"; {value['hole_class']} hole, value of information USD "
+                f"{_usd_m(value['value_of_information_usd'])} M"
+                if value
+                else ""
+            )
         )
     out += ["", "PAGES"]
     out += _wrap(
@@ -1376,6 +1428,7 @@ def package_facts(
                 "exit_vertical": list(vertical(d["exit"], d["dip"])),
                 "target_m": d["target_m"],
                 "hit_fraction": num(d["row"].get("hit_fraction")),
+                "value": drill_package_outputs.value_of(d) or None,
                 "toe_spread_p90": d["toe_spread_p90"],
                 "zone_values": d["zone_values"],
                 "soil": d["soil"],

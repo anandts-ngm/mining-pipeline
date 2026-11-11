@@ -16,6 +16,9 @@ life, the initial capital of each method and process route at a published study'
 the power of the capacity ratio it scales by, sustaining capital per tonne, the closure cost, the
 construction years, the real discount rate and the income-tax brackets; and the go rule the
 valuation decides by (``decision``). It holds no smelter terms or financing.
+
+It also declares what a drill hole costs (``drilling``), which the value of a hole's information
+is weighed against; the valuation itself does not read it.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 __all__ = [
     "SCHEMA",
     "TROY_OUNCE_G",
+    "Drilling",
     "GoRule",
     "MineEconomics",
     "load_economics",
@@ -320,6 +324,18 @@ class GoRule(Contract):
     minimum_value_usd: Cost
 
 
+class Drilling(Contract):
+    """What a drill hole costs: a cost per metre drilled and a cost per hole (moving the rig to
+    its collar and preparing the pad), both in USD. A metre rate quoted all-in already holds the
+    moves it was averaged over; its source says so, and the cost per hole is then declared 0."""
+
+    cost_per_m: Cost
+    mobilisation_per_hole: Cost
+
+    def hole_cost(self, length_m: float) -> float:
+        return self.mobilisation_per_hole.value + self.cost_per_m.value * float(length_m)
+
+
 class DepositEconomics(Contract):
     """How a deposit model would be mined (``method``, and ``underground_method`` where its top
     lies too deep for an open pit) and processed (its route, whose capital ``capital.processing``
@@ -358,6 +374,9 @@ class MineEconomics(Contract):
     finance: Finance
     decision: GoRule
     deposit_models: dict[str, DepositEconomics] = Field(min_length=1)
+    #: Only the value of a drill hole's information reads the drilling costs
+    #: (``require_drilling``), so a valuation runs without them.
+    drilling: Drilling | None = None
 
     @model_validator(mode="after")
     def _surtax_for_every_price(self):
@@ -376,6 +395,16 @@ class MineEconomics(Contract):
         if missing:
             raise ValueError(f"declare the capital of every processing route: {missing}")
         return self
+
+    def require_drilling(self) -> Drilling:
+        """The declared drilling costs; a hole is never costed by a default."""
+
+        if self.drilling is None:
+            raise ValueError(
+                "the economics declare no drilling costs (drilling.cost_per_m and "
+                "drilling.mobilisation_per_hole, each with its source), so no hole can be costed"
+            )
+        return self.drilling
 
     def values(self) -> dict[str, Declared]:
         """Every declared number (a surtax or income-tax schedule counts as one) by where it is
@@ -397,6 +426,9 @@ class MineEconomics(Contract):
             found.update(
                 {f"deposit_models.{key}.recoveries.{c}": r for c, r in item.recoveries.items()}
             )
+        if self.drilling is not None:
+            found["drilling.cost_per_m"] = self.drilling.cost_per_m
+            found["drilling.mobilisation_per_hole"] = self.drilling.mobilisation_per_hole
         return found
 
     def _project_values(self) -> dict[str, Declared]:

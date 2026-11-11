@@ -30,6 +30,7 @@ def execute(
     magnetics_run: Path | None = None,
     terrain_run: Path | None = None,
     geology_run: Path | None = None,
+    value_run: Path | None = None,
     settings_base: Path | None = None,
     **parameters: Any,
 ) -> dict[str, Any]:
@@ -41,7 +42,9 @@ def execute(
     ``provenance``), whose relative folders resolve against ``settings_base``, the invocation's
     folder (the specification's when not given). ``compare_run``, another run of the same area,
     adds a page and a table of what changed. ``magnetics_run``, ``terrain_run`` and
-    ``geology_run``, sealed runs of the area, add a structure sheet.
+    ``geology_run``, sealed runs of the area, add a structure sheet. ``value_run``, a
+    ``drilling.hole-value`` run of ``drill_run``, draws only its resource and exploration holes,
+    each with its class, the value of the target it tests and the value of its information.
     """
 
     from mining_pipeline.core.datasets.package_lineage import run_root
@@ -56,9 +59,10 @@ def execute(
     output = Path(output).resolve()
     runs = [
         Path(run).resolve()
-        for run in (drill_run, compare_run, magnetics_run, terrain_run, geology_run)
+        for run in (drill_run, compare_run, magnetics_run, terrain_run, geology_run, value_run)
         if run is not None
     ]
+    values = _hole_values(Path(drill_run), value_run)
     with tempfile.TemporaryDirectory(prefix="drill_package_") as cache:
         scene = load_scene(
             Path(spec_path).resolve(),
@@ -70,6 +74,7 @@ def execute(
             magnetics_run=Path(magnetics_run).resolve() if magnetics_run else None,
             terrain_run=Path(terrain_run).resolve() if terrain_run else None,
             geology_run=Path(geology_run).resolve() if geology_run else None,
+            hole_values=values,
         )
         # A file the package read inside another run is that run's output, so the lineage
         # follows the run; the files outside any run are the package's own.
@@ -94,6 +99,22 @@ def execute(
         "fraction is the run's, and every value quoted along a hole is a model's own cell value; "
         "the drawn geophysics is interpolated between cell centres for display only.",
     }
+
+
+def _hole_values(drill_run: Path, value_run: Path | None):
+    """The candidate holes of a ``drilling.hole-value`` run, refused unless it valued
+    ``drill_run``."""
+
+    if value_run is None:
+        return None
+    from mining_pipeline.products.hole_value import read_hole_values
+    from mining_pipeline.products.sheet_package import run_folder
+
+    values = read_hole_values(Path(value_run))
+    _folder, drill_id = run_folder(drill_run, "drilling.calculate", "Operation_Native_Spec.json")
+    if values.drill_run != drill_id:
+        raise ValueError(f"{values.run_id} valued the holes of {values.drill_run}, not {drill_id}")
+    return values.holes
 
 
 #: The parameters that name where the package's Sources come from, beside its PackageSettings.

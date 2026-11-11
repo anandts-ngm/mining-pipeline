@@ -210,6 +210,7 @@ class PackageScene:
     hole_facts: dict[str, dict[str, Any]]
     composite_ranges: dict[str, tuple[float, float]]
     designs: list[dict[str, Any]]
+    hole_values: pd.DataFrame | None
 
     def resolve(self, value) -> Path:
         return beside(value, self.spec_path.parent)
@@ -319,6 +320,7 @@ def load_scene(
     magnetics_run: Path | None = None,
     terrain_run: Path | None = None,
     geology_run: Path | None = None,
+    hole_values: pd.DataFrame | None = None,
 ) -> PackageScene:
     """Read a finished drill calculation for drawing.
 
@@ -327,9 +329,14 @@ def load_scene(
     paths resolve beside it. The magnetics along each design are sampled here, so the
     expectations quote each model's own cells. ``magnetics_run``, ``terrain_run`` and
     ``geology_run``, sealed runs of the area, add a structure sheet (:func:`_read_structure`).
+    ``hole_values``, the table of a ``drilling.hole-value`` run of this run, leaves out the holes
+    not worth drilling and gives each drawn hole its class and value.
     """
 
     S = PackageScene()
+    S.hole_values = hole_values
+    if hole_values is not None and settings.variant:
+        raise ValueError("hole values are those of the run's own designs, not a variant's")
     S.settings, S.run, S.spec_path, S.cache = settings, Path(run), Path(spec_path), Path(cache)
     S.inputs, S.notes = [], []
     S.spec = json.loads((S.run / "Operation_Native_Spec.json").read_text(encoding="utf-8"))
@@ -1092,6 +1099,10 @@ def _build_designs(S: PackageScene) -> None:
             if len(options)
             else options
         )
+    if S.hole_values is not None:
+        from mining_pipeline.core.economics.information_value import worth_drilling
+
+        programme, pareto = worth_drilling(S.hole_values, S.run_id, programme, pareto)
     programme = renumbered(S, programme)
     rows = [(r, True) for r in programme.to_dict("records")]
     taken = set(programme.design_id) if len(programme) else set()

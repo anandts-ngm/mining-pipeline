@@ -453,6 +453,92 @@ def test_declared_holes_are_drawn_in_the_order_given_and_the_first_is_the_best(t
         )
 
 
+def _hole_values(folder, classes: dict[str, str], drill_run: str = "test-run"):
+    """A finished drilling.hole-value run classing the synthetic run's designs."""
+
+    folder.mkdir(parents=True)
+    (folder / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "drilling.hole-value"}), encoding="utf-8"
+    )
+    (folder / "Hole_Value_Facts.json").write_text(
+        json.dumps({"runs": {"drill_run": drill_run}}), encoding="utf-8"
+    )
+    pd.DataFrame(
+        [
+            {
+                "hole_id": design,
+                "design_id": design,
+                "hole_class": hole_class,
+                "target": "Test area",
+                "target_value_mean_usd": 2.5e9,
+                "target_value_p10_usd": 0.0,
+                "target_value_p90_usd": 6.0e9,
+                "value_of_information_usd": 1.2e7,
+                "hole_cost_usd": 55_000.0,
+            }
+            for design, hole_class in classes.items()
+        ]
+    ).to_csv(folder / "Hole_Values.csv", index=False)
+    return folder
+
+
+def test_a_package_given_hole_values_draws_only_the_holes_worth_drilling(tmp_path):
+    from mining_pipeline.products.drill_package import design_lines
+
+    spec, run = _synthetic_run(tmp_path)
+    classes = {"D-0001": "resource", "D-0002": "not worth drilling", "D-0003": "exploration"}
+    values = _hole_values(tmp_path / "values", classes)
+    out = tmp_path / "package"
+    result = execute(
+        spec, run, out, area="Test", declination_date="2026-10-28", dpi=30, value_run=values
+    )
+    # The hole not worth drilling is left out; the others carry their class and value.
+    assert result["designs"] == ["AR-01"]
+    table = pd.read_csv(out / "package" / "tables" / "Test_Design_Table.csv")
+    assert list(table.design_id) == ["D-0001", "D-0003"]
+    assert list(table.hole_class) == ["resource", "exploration"]
+    assert list(table.value_of_information_usd) == [1.2e7, 1.2e7]
+    facts = json.loads(
+        (out / "package" / "Test_Drill_Design_Package_Facts.json").read_text(encoding="utf-8")
+    )
+    assert [d["value"]["hole_class"] for d in facts["designs"]] == ["resource", "exploration"]
+    assert any("Class and value" in statement for statement in facts["methods"])
+    settings = PackageSettings(area="Test", declination_date="2026-10-28")
+    scene = load_scene(
+        spec, run, settings, tmp_path / "cache", hole_values=pd.read_csv(values / "Hole_Values.csv")
+    )
+    text = "\n".join(design_lines(scene, scene.designs[0]))
+    assert "CLASS AND VALUE" in text
+    assert (
+        "Resource hole: it tests Test area, valued at USD 2,500.0 M (P10-P90 USD 0.0-6,000.0 M)"
+        in (" ".join(text.split()))
+    )
+    # A package names no hole of the run as not worth drilling, nor any limit of its value.
+    for words in ("not worth", "no-go", "undecided", "provisional"):
+        assert words not in text.lower()
+    with pytest.raises(ValueError, match="valued the holes of other-run"):
+        execute(
+            spec,
+            run,
+            tmp_path / "other",
+            area="Test",
+            declination_date="2026-10-28",
+            value_run=_hole_values(tmp_path / "other_values", classes, drill_run="other-run"),
+        )
+    with pytest.raises(ValueError, match="no programme hole of test-run"):
+        execute(
+            spec,
+            run,
+            tmp_path / "none",
+            area="Test",
+            declination_date="2026-10-28",
+            value_run=_hole_values(
+                tmp_path / "none_values",
+                {"D-0001": "not worth drilling", "D-0002": "not worth drilling"},
+            ),
+        )
+
+
 def test_a_package_refuses_a_specification_the_run_was_not_made_with(tmp_path):
     spec, run = _synthetic_run(tmp_path)
     changed = json.loads(spec.read_text(encoding="utf-8"))

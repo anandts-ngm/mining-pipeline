@@ -11,7 +11,6 @@ holding its collar and every body its trace crosses; without one, against the li
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +70,7 @@ def _predictions(collars: pd.DataFrame, run, epsg: int) -> dict[str, list[tuple[
 
     import shapely
 
+    from mining_pipeline.core.drilling.deposit_check import bodies_crossed
     from mining_pipeline.core.drilling.model_check import hole_samples
 
     for name, layer in (("areas", run.areas), ("bodies", run.bodies)):
@@ -89,19 +89,8 @@ def _predictions(collars: pd.DataFrame, run, epsg: int) -> dict[str, list[tuple[
                 found[hole].append(("area", name, name))
     samples = hole_samples(collars, TRACE_STEP_M)
     ground = dict(zip(collars.hole_id.astype(str), collars.elevation_m.astype(float), strict=True))
-    depth = samples["hole_id"].astype(str).map(ground) - samples["elevation_m"]
-    points = shapely.points(samples["easting"].to_numpy(float), samples["northing"].to_numpy(float))
-    bodies = run.bodies
-    tops = pd.to_numeric(bodies["depth_from_m"], errors="coerce").to_numpy(float)
-    bases = pd.to_numeric(bodies["depth_to_m"], errors="coerce").to_numpy(float)
-    for name, shape, top, base in zip(
-        bodies["target"].astype(str), bodies.geometry, tops, bases, strict=True
-    ):
-        if not (math.isfinite(top) and math.isfinite(base)):
-            continue
-        inside = shapely.contains(shape, points) & (depth >= top) & (depth <= base)
-        for hole in sorted(set(samples.loc[inside.to_numpy(bool), "hole_id"].astype(str))):
-            found[hole].append(("body", name, name))
+    for hole, names in bodies_crossed(samples, ground, run.bodies).items():
+        found[hole] += [("body", name, name) for name in names]
     return found
 
 

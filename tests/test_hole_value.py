@@ -1,0 +1,359 @@
+"""drilling.hole-value: every candidate hole of a drill calculation classed as a resource,
+exploration or not-worth-drilling hole by the value of what it would learn about the targets of a
+deposit-value run, less its cost."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from shapely.geometry import box
+
+from mining_pipeline.core.economics import information_value as iv
+from mining_pipeline.core.economics.deposit_value import Decision
+from mining_pipeline.core.economics.mine_economics import MineEconomics
+from mining_pipeline.core.interpretation.deposit_models import load_licence
+from tests.helpers import deposit_runs
+from tests.test_deposit_value import PRIORS, _sourced, economics_document
+
+#: The go rule's minimum value: the porphyry ground is worth more, the open ground and its body
+#: somewhat less, the barren ground far less.
+MINIMUM_VALUE = 3e9
+TARGETS = [
+    ("area", "Porphyry ground", "Porphyry ground", box(0, 0, 1000, 1000), 0.0, 200.0,
+     {"intrusion_proximity": ["inside"], "host_rock": ["felsic_intrusive"], "magnetic": ["halo"]}),
+    ("area", "Open ground", "Open ground", box(2000, 0, 3000, 1000), 0.0, 200.0,
+     {"intrusion_proximity": ["proximal"]}),
+    ("area", "Barren ground", "Barren ground", box(4000, 0, 5000, 1000), 0.0, 200.0,
+     {"intrusion_proximity": ["remote"], "ip": ["not_chargeable"], "magnetic": ["absent"]}),
+    ("body", "open body", "Open ground", box(2300, 300, 2700, 700), 50.0, 250.0,
+     {"ip": ["chargeable_resistive"]}),
+]  # fmt: skip
+
+
+def _economics(drilling: bool = True) -> dict:
+    document = economics_document()
+    if drilling:
+        document["drilling"] = {
+            "cost_per_m": _sourced(275.0),
+            "mobilisation_per_hole": _sourced(5_000.0),
+        }
+    return document
+
+
+def _design(design_id, e, n, *, dip=-90.0, azimuth=0.0, length=200.0, entry, exit_, hit, **extra):
+    return {
+        "design_id": design_id,
+        "region_id": design_id.split("-")[0],
+        "easting": e,
+        "northing": n,
+        "rl_m": 1000.0,
+        "azimuth_deg": azimuth,
+        "dip_deg": dip,
+        "planned_depth_m": length,
+        "hit_fraction": hit,
+        "entry_m_p50": entry,
+        "exit_m_p50": exit_,
+        "information_gain_nats": 0.3,
+        **extra,
+    }
+
+
+def _drill_run(folder: Path) -> Path:
+    """A finished drill calculation of three programme holes, one in each area, a further
+    option through the open body, and a declared hole that meets no target."""
+
+    designs = folder / "06_designs"
+    designs.mkdir(parents=True)
+    (folder / "Operation_Native_Spec.json").write_text(
+        json.dumps({"project": "Test licence", "epsg": deposit_runs.EPSG}), encoding="utf-8"
+    )
+    (folder / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "drilling.calculate"}), encoding="utf-8"
+    )
+    pd.DataFrame(
+        [
+            _design(
+                "TV01-0001",
+                500.0,
+                500.0,
+                entry=50.0,
+                exit_=120.0,
+                hit=0.6,
+                drill_hole_id="TH-01",
+                deviated_hit_fraction=0.55,
+            ),
+            _design(
+                "TV02-0001",
+                2500.0,
+                500.0,
+                length=250.0,
+                entry=80.0,
+                exit_=150.0,
+                hit=0.8,
+                drill_hole_id="TH-02",
+                deviated_hit_fraction=0.75,
+            ),
+            _design(
+                "TV03-0001",
+                4500.0,
+                500.0,
+                entry=40.0,
+                exit_=90.0,
+                hit=0.7,
+                drill_hole_id="TH-03",
+                deviated_hit_fraction=0.7,
+            ),
+        ]  # fmt: skip
+    ).to_csv(designs / "Drill_Programme.csv", index=False)
+    pd.DataFrame(
+        [
+            _design(
+                "TV01-0001", 500.0, 500.0, entry=50.0, exit_=120.0, hit=0.6, pareto_optimal=True
+            ),
+            _design(
+                "TV02-0002",
+                2400.0,
+                600.0,
+                dip=-60.0,
+                azimuth=90.0,
+                length=300.0,
+                entry=100.0,
+                exit_=160.0,
+                hit=0.3,
+                pareto_optimal=True,
+            ),
+        ]  # fmt: skip
+    ).to_csv(designs / "Design_Options.csv", index=False)
+    pd.DataFrame(
+        [
+            _design(
+                "DECL-1", 6000.0, 500.0, entry=np.nan, exit_=np.nan, hit=0.0, status="evaluated"
+            ),
+            {"design_id": "DECL-2", "region_id": "TV09", "status": "region not among this run's"},
+        ]  # fmt: skip
+    ).to_csv(designs / "Declared_Designs.csv", index=False)
+    return folder
+
+
+def _inputs(tmp_path: Path, *, drilling: bool = True):
+    """A deposit-hypotheses run, its valuation, a drill calculation and a hole-value
+    specification."""
+
+    from mining_pipeline.engine.workflows.deposit_value import execute as value
+
+    catalogue = deposit_runs.catalogue_with_library(tmp_path)
+    licence = deposit_runs.licence(tmp_path, PRIORS, catalogue)
+    hypotheses = deposit_runs.hypotheses_run(tmp_path / "hypotheses", licence, TARGETS)
+    economics = tmp_path / "mine_economics.json"
+    economics.write_text(json.dumps(_economics(drilling)), encoding="utf-8")
+    spec = {
+        "project": "Test licence",
+        "epsg": deposit_runs.EPSG,
+        "hypotheses": licence.name,
+        "economics": economics.name,
+        "draws": 2_000,
+        "seed": 7,
+        "decision": {
+            "minimum_probability": _sourced(0.1),
+            "minimum_value_usd": _sourced(MINIMUM_VALUE),
+        },
+    }
+    (tmp_path / "deposit_value.json").write_text(json.dumps(spec), encoding="utf-8")
+    valued = tmp_path / "value"
+    value(tmp_path / "deposit_value.json", valued, hypotheses_run=hypotheses)
+    (valued / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "interpretation.deposit-value"}), encoding="utf-8"
+    )
+    drill = _drill_run(tmp_path / "drill")
+    path = tmp_path / "hole_value.json"
+    path.write_text(
+        json.dumps(
+            {
+                "project": "Test licence",
+                "epsg": deposit_runs.EPSG,
+                "hypotheses": licence.name,
+                "economics": economics.name,
+                "draws": 4_000,
+                "seed": 11,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path, {"drill_run": drill, "value_run": valued, "hypotheses_run": hypotheses}
+
+
+def test_a_hole_reads_what_deposit_check_reads_and_no_more(tmp_path):
+    catalogue = deposit_runs.catalogue_with_library(tmp_path)
+    compiled = load_licence(deposit_runs.licence(tmp_path, PRIORS, catalogue))
+    readings = iv.hole_readings(compiled)
+    kinds = {name.split(":", 1)[0] for name in readings}
+    assert not kinds & {"shape", "size", "depth", "resistivity", "rock_geochemistry"}
+    assert {"host_rock", "magnetic", "ip", "geochemistry", "mineral_system"} <= kinds
+    # Logged magnetite and sulphides reach their share or rule it out; a hole cannot tell how far
+    # an intrusion it does not cut lies.
+    assert readings["magnetic"] == (("direct",), ("halo", "adjacent", "absent"))
+    assert readings["ip"][0] == ("chargeable_conductive", "chargeable_resistive")
+    assert readings["intrusion_proximity"] == (("inside",), ("proximal", "distal", "remote"))
+    for name, sets in readings.items():
+        assert sorted(level for group in sets for level in group) == sorted(
+            compiled.model.levels[name]
+        )
+
+
+def _target(decision: str, weights: dict[str, float]) -> iv.TargetEconomics:
+    return iv.TargetEconomics(
+        key=f"area:{decision}",
+        kind="area",
+        weights=weights,
+        value_given_type={"porphyry_cu_mo": 7e9, "polymetallic_vein": 1.6e8},
+        paying_given_type={"porphyry_cu_mo": 0.99, "polymetallic_vein": 0.44},
+        not_valued=frozenset({"intrusion_related_gold"}),
+        decision=decision,
+    )
+
+
+def test_a_result_that_cannot_change_the_decision_is_worth_nothing(tmp_path):
+    catalogue = deposit_runs.catalogue_with_library(tmp_path)
+    compiled = load_licence(deposit_runs.licence(tmp_path, PRIORS, catalogue))
+    weights = {
+        "porphyry_cu_mo": 0.4,
+        "polymetallic_vein": 0.2,
+        "intrusion_related_gold": 0.1,
+        "barren_lithology": 0.3,
+    }
+    # No result takes every weight off the porphyry, so the value never falls to a dollar.
+    certain = iv.information_value(
+        compiled, _target("go", weights), Decision(0.0, 1.0), draws=2_000, seed=1
+    )
+    assert certain["value_of_information_given_crossing_usd"] == 0.0
+    assert certain["share_changing_decision"] == 0.0
+    # Just below the minimum, the results that raise the porphyry's weight make it a go.
+    rule = Decision(0.1, 3.2e9)
+    near = iv.information_value(compiled, _target("no-go", weights), rule, draws=4_000, seed=1)
+    assert near["value_mean_now_usd"] < 3.2e9
+    assert 0.0 < near["share_changing_decision"] < 1.0
+    assert near["value_of_information_given_crossing_usd"] > 0.0
+    # The same target from the same seed gives the same value.
+    again = iv.information_value(compiled, _target("no-go", weights), rule, draws=4_000, seed=1)
+    assert again == near
+    # A go target the same results could turn away saves the shortfall below the minimum.
+    turned = iv.information_value(
+        compiled, _target("go", weights), Decision(0.1, 2.6e9), draws=4_000, seed=1
+    )
+    assert turned["value_of_information_given_crossing_usd"] > 0.0
+
+
+def _run(tmp_path, **kwargs):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path, **kwargs)
+    result = execute(spec, tmp_path / "out", **inputs)
+    holes = pd.read_csv(tmp_path / "out" / "Hole_Values.csv", dtype={"design_id": str})
+    return result, holes.set_index("hole_id")
+
+
+def test_every_candidate_is_classed_and_ranked_by_what_it_would_learn_less_its_cost(tmp_path):
+    result, holes = _run(tmp_path)
+    classes = holes["hole_class"].to_dict()
+    assert classes == {
+        "TH-01": "resource",
+        "TH-02": "exploration",
+        "TV02-0002": "exploration",
+        "TH-03": "not worth drilling",
+        "DECL-1": "not worth drilling",
+    }
+    # Each design is valued once: the programme hole stands for its option.
+    assert "TV01-0001" not in holes.index and "DECL-2" not in holes.index
+    assert list(holes.sort_values("rank")["hole_class"]) == [
+        "resource",
+        "exploration",
+        "exploration",
+        "not worth drilling",
+        "not worth drilling",
+    ]
+    explore = holes[holes.hole_class == "exploration"]
+    assert explore["net_value_of_information_usd"].is_monotonic_decreasing
+    first = holes.loc["TH-01"]
+    assert first["target"] == "Porphyry ground" and first["target_decision"] == "go"
+    assert first["hole_cost_usd"] == pytest.approx(5_000 + 275 * 200)
+    # A hole learns about a target only where it meets it: over its deviated paths here.
+    assert (first["crossing_share"], first["crossing_basis"]) == (0.55, "deviated paths")
+    second = holes.loc["TH-02"]
+    assert second["targets_tested"] == "area:Open ground; body:open body"
+    targets = pd.read_csv(tmp_path / "out" / "Target_Information.csv").set_index("target")
+    best = targets.loc[second["information_target"], "value_of_information_given_crossing_usd"]
+    assert second["value_of_information_usd"] == pytest.approx(0.75 * best)
+    assert second["value_of_information_usd"] > second["hole_cost_usd"]
+    # The inclined option passes through the body within its predicted interval.
+    assert "body:open body" in holes.loc["TV02-0002", "targets_tested"]
+    # A hole that meets no target in any plausible model tests nothing and learns nothing.
+    assert pd.isna(holes.loc["DECL-1", "targets_tested"])
+    assert holes.loc["DECL-1", "value_of_information_usd"] == 0.0
+    facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert facts["status"].startswith("PROVISIONAL")
+    assert {"drilling.cost_per_m", "decision.minimum_value_usd"} <= set(facts["unconfirmed"])
+    assert facts["drilling"]["cost_per_m"]["source"] == "test"
+    assert set(facts["not_worth_drilling"]) == {"TH-03", "DECL-1"}
+    assert facts["runs"]["value_run"] == "value" and facts["runs"]["drill_run"] == "drill"
+    assert "magnetic" in facts["readings"] and len(facts["holes"]) == 5
+    assert result["classes"] == {"resource": 1, "exploration": 2, "not worth drilling": 2}
+    summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert "not probabilities of discovery" in summary and "Eidsvik" in summary
+
+
+def test_a_hole_is_never_costed_without_declared_drilling_costs(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    with pytest.raises(ValueError, match="no drilling costs"):
+        MineEconomics.model_validate(_economics(drilling=False)).require_drilling()
+    spec, inputs = _inputs(tmp_path, drilling=False)
+    with pytest.raises(ValueError, match="no drilling costs"):
+        execute(spec, tmp_path / "out", **inputs)
+    broken = copy.deepcopy(_economics())
+    del broken["drilling"]["cost_per_m"]["source"]
+    with pytest.raises(ValueError, match="source"):
+        MineEconomics.model_validate(broken)
+
+
+def test_economic_inputs_other_than_those_valued_with_are_refused(tmp_path):
+    from mining_pipeline.engine.workflows.hole_value import execute
+
+    spec, inputs = _inputs(tmp_path)
+    economics = tmp_path / "mine_economics.json"
+    document = json.loads(economics.read_text(encoding="utf-8"))
+    document["prices"]["Cu"]["value"] = 12_000
+    economics.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="other economic inputs"):
+        execute(spec, tmp_path / "out", **inputs)
+
+
+def test_the_operation_binds_its_runs_and_specification(project, tmp_path):
+    from mining_pipeline.engine.phase_registry import operation_spec
+    from mining_pipeline.engine.run_context import RunContext
+    from mining_pipeline.engine.workflows.hole_value import HoleValueSpec
+    from mining_pipeline.engine.workflows.operations import resolve_operation
+
+    assert operation_spec("drilling.hole-value").native_keys == set(HoleValueSpec.model_fields)
+    cfg, register, work = project
+    spec, inputs = _inputs(tmp_path)
+    invocation = work / "operation.json"
+    invocation.write_text(
+        json.dumps({"source_spec": str(spec), "inputs": {k: str(v) for k, v in inputs.items()}}),
+        encoding="utf-8",
+    )
+    operation = resolve_operation("drilling.hole-value", invocation)
+    operation.bind_context(cfg, register)
+    bound = {Path(item.path).resolve() for item in operation.input_candidates() if item.path}
+    assert {
+        (tmp_path / "mine_economics.json").resolve(),
+        (tmp_path / "deposit_models.json").resolve(),
+    } <= bound
+    ctx = RunContext(cfg, register, run_id="operation-test")
+    operation.run(ctx)
+    report = operation.qaqc(ctx)
+    assert any(item.decision.name == "PENDING" for item in report.items)

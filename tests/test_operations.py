@@ -248,6 +248,7 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
         magnetics_run,
         terrain_run,
         geology_run,
+        value_run,
         settings_base,
         **parameters,
     ):
@@ -255,6 +256,7 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
             drill_run=drill_run,
             compare_run=compare_run,
             structure_runs=(magnetics_run, terrain_run, geology_run),
+            value_run=value_run,
             settings_base=settings_base,
             parameters=parameters,
         )
@@ -290,6 +292,7 @@ def test_a_package_binds_the_run_it_draws_and_the_models_its_specification_names
         "drill_run": run,
         "compare_run": None,
         "structure_runs": (magnetics, None, None),
+        "value_run": None,
         "settings_base": work,
         "parameters": parameters,
     }

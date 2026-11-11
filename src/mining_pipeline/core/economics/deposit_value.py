@@ -380,11 +380,15 @@ class Decision:
     minimum_probability: float
     minimum_value_usd: float
 
+    def is_go(self, p_economic_low, value_mean_usd):
+        """Whether the rule says go, for one target or for arrays of them."""
+
+        return (np.asarray(p_economic_low) >= self.minimum_probability) & (
+            np.asarray(value_mean_usd) >= self.minimum_value_usd
+        )
+
     def __call__(self, row: Mapping[str, float]) -> str:
-        if (
-            row["p_economic_low"] >= self.minimum_probability
-            and row["value_mean_usd"] >= self.minimum_value_usd
-        ):
+        if self.is_go(row["p_economic_low"], row["value_mean_usd"]):
             return "go"
         if row["weight_not_valued"] >= self.minimum_probability:
             return "undecided"

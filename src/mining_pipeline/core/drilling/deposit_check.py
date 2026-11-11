@@ -83,6 +83,12 @@ UNSEEN = {
     "depth": "a drill hole shows no body's depth to top",
     "resistivity": "the logs record no resistivity",
 }
+#: The levels a hole shows where its logged magnetite or sulphides reach the declared share of its
+#: logged metres; below that share the hole rules them out and allows every other level.
+PRESENT = {
+    "magnetic": ("direct",),
+    "ip": ("chargeable_conductive", "chargeable_resistive"),
+}
 
 
 class FeatureProxy(Contract):
@@ -375,10 +381,8 @@ def hole_evidence(
         for kind in ("magnetic", "ip"):
             found[kind] = Observation(None, "the hole has no logged mineral intensities")
     else:
-        found["magnetic"] = _response(own, settings.magnetite, ("direct",), "magnetic")
-        found["ip"] = _response(
-            own, settings.sulphides, ("chargeable_conductive", "chargeable_resistive"), "ip"
-        )
+        found["magnetic"] = _response(own, settings.magnetite, PRESENT["magnetic"], "magnetic")
+        found["ip"] = _response(own, settings.sulphides, PRESENT["ip"], "ip")
     if own.empty:
         for system in compiled.systems:
             found[f"mineral_system:{system}"] = Observation(None, "no logged alteration")
@@ -408,6 +412,33 @@ def hole_evidence(
             )
         found[f"rock_geochemistry:{key}"] = Observation(None, "drill core is not a rock chip")
     return HoleEvidence(hole, found, mine)
+
+
+def bodies_crossed(samples: pd.DataFrame, collar_elevation: Mapping[str, float], bodies) -> dict:
+    """The bodies each hole's ``samples`` (``hole_id``, ``easting``, ``northing``,
+    ``elevation_m``) pass through: inside a body's plan footprint and between its top and base
+    (``depth_from_m``, ``depth_to_m``) below the hole's collar. A body without a finite top and
+    base is crossed by none."""
+
+    import shapely
+
+    found: dict[str, list[str]] = {}
+    if samples.empty or not len(bodies):
+        return found
+    holes = samples["hole_id"].astype(str)
+    depth = (holes.map(collar_elevation) - samples["elevation_m"]).to_numpy(float)
+    points = shapely.points(samples["easting"].to_numpy(float), samples["northing"].to_numpy(float))
+    tops = pd.to_numeric(bodies["depth_from_m"], errors="coerce").to_numpy(float)
+    bases = pd.to_numeric(bodies["depth_to_m"], errors="coerce").to_numpy(float)
+    for name, shape, top, base in zip(
+        bodies["target"].astype(str), bodies.geometry, tops, bases, strict=True
+    ):
+        if not (math.isfinite(top) and math.isfinite(base)):
+            continue
+        inside = shapely.contains(shape, points) & (depth >= top) & (depth <= base)
+        for hole in sorted(set(holes[inside])):
+            found.setdefault(hole, []).append(name)
+    return found
 
 
 def _likelihood(compiled, name: str, levels: Sequence[str]) -> dict[str, float]:

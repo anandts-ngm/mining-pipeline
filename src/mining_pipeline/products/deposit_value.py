@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,15 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 from mining_pipeline.products.deposit_hypotheses import factor_text
 
-__all__ = ["DECISIONS", "FOLDER", "QUALIFICATION", "write_values"]
+__all__ = [
+    "DECISIONS",
+    "FOLDER",
+    "QUALIFICATION",
+    "ValueRun",
+    "economic_inputs",
+    "read_results",
+    "write_values",
+]
 
 FOLDER = package_outputs.FOLDER
 QUALIFICATION = (
@@ -202,7 +211,9 @@ def _draws(types) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-def _inputs(economics) -> pd.DataFrame:
+def economic_inputs(economics) -> pd.DataFrame:
+    """Every declared economic input with its value, unit, period, product, source and review."""
+
     rows = []
     for name, item in economics.values().items():
         value = getattr(item, "value", None)
@@ -357,7 +368,7 @@ def write_values(
         "body_values": bodies,
         "target_types": _target_types(targets, types, mapped, worthless, labels),
         "type_values": type_values,
-        "economic_inputs": _inputs(economics),
+        "economic_inputs": economic_inputs(economics),
     }
     style = _style()
     layers = [
@@ -473,3 +484,61 @@ def _plain(value):
     if hasattr(value, "item"):
         return value.item()
     return str(value)
+
+
+@dataclass(frozen=True)
+class ValueRun:
+    """A finished ``interpretation.deposit-value`` run as its package wrote it: every area and
+    body with its value and decision (``targets``, with ``kind``), each target's types with their
+    relative weight, mean value and share paying (``target_types``), the economic inputs it
+    valued with, and its facts."""
+
+    folder: Path
+    run_id: str
+    facts: dict[str, Any]
+    targets: pd.DataFrame
+    target_types: pd.DataFrame
+    economic_inputs: pd.DataFrame
+
+    def decision_rule(self) -> dict[str, float]:
+        """The go rule the run decided by: ``minimum_probability`` and ``minimum_value_usd``."""
+
+        rule = self.facts["settings"]["decision"]
+        return {name: float(rule[name]["value"]) for name in DECISION_SETTINGS}
+
+
+#: The go rule's settings, as the facts record them.
+DECISION_SETTINGS = ("minimum_probability", "minimum_value_usd")
+
+
+def read_results(folder: Path) -> ValueRun:
+    """The run in ``folder`` (its scientific folder), read back from its package."""
+
+    folder, run_id = sheet_package.run_folder(
+        Path(folder), "interpretation.deposit-value", "Operation_Facts.json"
+    )
+    package = folder / FOLDER
+    facts_files = sorted(package.glob("*_Deposit_Value_Facts.json"))
+    if len(facts_files) != 1:
+        raise ValueError(f"{package} holds {len(facts_files)} deposit-value facts files, not 1")
+
+    def table(name: str) -> pd.DataFrame:
+        # A run with no body writes its body table without columns.
+        try:
+            return pd.read_csv(package / "tables" / f"{name}.csv")
+        except pd.errors.EmptyDataError:
+            return pd.DataFrame()
+
+    targets = [
+        frame.assign(kind=kind)
+        for kind, name in (("area", "area_values"), ("body", "body_values"))
+        if not (frame := table(name)).empty
+    ]
+    return ValueRun(
+        folder=folder,
+        run_id=run_id,
+        facts=json.loads(facts_files[0].read_text(encoding="utf-8")),
+        targets=pd.concat(targets, ignore_index=True) if targets else pd.DataFrame(),
+        target_types=table("target_types"),
+        economic_inputs=table("economic_inputs"),
+    )

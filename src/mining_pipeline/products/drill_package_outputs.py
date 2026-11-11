@@ -78,6 +78,28 @@ class SourceSettings(BaseModel):
     provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
 
 
+#: A drawn hole's class and value as the design table and the collars name them, each from its
+#: row of the ``drilling.hole-value`` run the package was given.
+VALUE_COLUMNS = {
+    "hole_class": "hole_class",
+    "target_tested": "target",
+    "target_value_mean_usd": "target_value_mean_usd",
+    "target_value_p10_usd": "target_value_p10_usd",
+    "target_value_p90_usd": "target_value_p90_usd",
+    "value_of_information_usd": "value_of_information_usd",
+    "hole_cost_usd": "hole_cost_usd",
+}
+
+
+def value_of(d: dict) -> dict[str, Any]:
+    """A drawn hole's class and value (``VALUE_COLUMNS``), or nothing without hole values."""
+
+    value = d["row"].get("value")
+    if not isinstance(value, dict):
+        return {}
+    return {name: value.get(key) for name, key in VALUE_COLUMNS.items()}
+
+
 def design_stage(d: dict) -> str:
     """INITIAL or RESERVE for a programme hole (the run's stage), 'option' for a Pareto-optimal
     design option."""
@@ -195,6 +217,7 @@ def _design_frames(S: PackageScene, table: pd.DataFrame, survey: pd.DataFrame) -
         record = {
             **ids(d),
             **{k: r.get(k) for k in collar_fields},
+            **{k: r.get(k) for k in VALUE_COLUMNS if k in r},
             "expected_minerals": d["minerals_short"],
             "rig": str(d["row"].get("rig", "")),
             "pareto_optimal": bool(d["pareto"]),
@@ -699,6 +722,17 @@ def methods(D: PackageDrawing) -> list[str]:
         statements.append(
             f"Targets and designs at {S.variant_label} from {S.design_root.name}; holes, geology, "
             "soil and geophysics from the base run."
+        )
+    if getattr(S, "hole_values", None) is not None:
+        statements.append(
+            "Class and value: each hole's row of the drilling.hole-value run drawn with the "
+            "package. A resource hole's predicted target interval lies in an area or passes "
+            "through a body the deposit-value run values as a go; an exploration hole's value of "
+            "information (Eidsvik, Mukerji and Bhattacharjya 2015: how much its possible results "
+            "would change the go decision and the value of the targets it tests, weighted by "
+            "their relative weights and by its hit fraction) exceeds its cost, its length at the "
+            "declared cost per metre and its cost per hole. Target values are the mean and P10-P90 "
+            "of the deposit-value run, from published grade-tonnage models."
         )
     geophysics = (
         "Geophysics: the nearest declared 2.5-D IP section within its lateral support, at its "
