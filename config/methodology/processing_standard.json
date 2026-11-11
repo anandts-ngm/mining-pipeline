@@ -34,6 +34,48 @@
         "sparse_ip": false,
         "doi_method": "both"
       }
+    },
+    "magnetic_survey": {
+      "inversion_settings": {
+        "inversion_observation_selection": "block",
+        "max_inversion_observations": 12000,
+        "inversion_noise_floor_nt": 2.0,
+        "target_depth_m": 400.0,
+        "inversion_padding_m": 1000.0,
+        "inversion_tile_size_m": 1000.0,
+        "inversion_tile_buffer_m": 250.0,
+        "inversion_area_margin_m": 500.0,
+        "inversion_data_reference": "campaign_median",
+        "inversion_data_loss": "huber",
+        "inversion_huber_threshold": 1.5,
+        "inversion_maximum_nrms": 1.2,
+        "inversion_minimum_nrms": 0.9,
+        "inversion_max_iterations": 80,
+        "inversion_irls_iterations": 25,
+        "inversion_scalar_cg_max_iterations": 30,
+        "inversion_vector_cg_max_iterations": 30,
+        "inversion_cg_relative_tolerance": 0.001,
+        "inversion_regularization_scale": 1.0,
+        "inversion_susceptibility_bounds_si": [0.0, 1.0],
+        "inversion_mvi_amplitude_upper_si": 10.0,
+        "inversion_position_error_estimate": true,
+        "inversion_sensitivity_ensemble": true,
+        "depth_of_investigation": true,
+        "doi_method": "both",
+        "doi_basis": "sensitivity",
+        "doi_threshold": 0.2,
+        "doi_sensitivity_mode": "log_percent",
+        "doi_sensitivity_cutoff": 37.5,
+        "voxel_min_sensitivity_percentile": 25.0,
+        "body_absolute_levels_si": [0.01, 0.02, 0.05]
+      },
+      "ground_settings": {
+        "ground_sensor_height_m": 2.0,
+        "inversion_position_error_m": 3.0
+      },
+      "airborne_settings": {
+        "inversion_position_error_m": 2.0
+      }
     }
   }
 }

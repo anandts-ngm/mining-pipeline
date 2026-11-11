@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from .model_quality import fit_quality
+from .model_quality import settings_fit_quality
 from .solvers import _scalar_inversion, _vector_inversion
 
 
@@ -40,7 +40,8 @@ def run(mesh, active, prepared, settings, *, scalar, vector, baseline_quality, s
                         diagnostics=diagnostics,
                         **(scalar_options if kind == "scalar" else {}),
                     )
-                    quality[kind] = fit_quality(
+                    quality[kind] = settings_fit_quality(
+                        member,
                         observations["observed"],
                         predicted,
                         observations["uncertainty"],

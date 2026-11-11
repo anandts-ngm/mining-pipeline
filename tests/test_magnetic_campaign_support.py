@@ -207,13 +207,13 @@ def test_only_a_walked_block_s_record_carries_the_acceptance(tmp_path, monkeypat
     from discretize import TensorMesh
 
     from mining_pipeline.core.magnetics import numerical_inversion as driver
+    from mining_pipeline.core.magnetics.inversion_scopes import GROUND_SCOPE_PREFIX
     from tests.test_magnetic_field_basis import _frame
 
     frame = _frame()
-    walked = f"{driver.GROUND_SCOPE_PREFIX}B01"
+    walked = f"{GROUND_SCOPE_PREFIX}B01"
     monkeypatch.setattr(
-        driver,
-        "_regional_inversion_scopes",
+        "mining_pipeline.core.magnetics.inversion_scopes._regional_inversion_scopes",
         lambda *_a: ([("regional", frame, 100, True, None), (walked, frame, 100, False, None)], ()),
     )
     mesh = TensorMesh([[40.0], [40.0], [40.0]], x0=(685_504, 5_452_360.7, -60))

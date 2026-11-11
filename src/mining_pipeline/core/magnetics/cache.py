@@ -30,26 +30,36 @@ def solver_identity(dem: Path | None, *, constraint_paths=(), settings=None):
         "constraint_sha256": constraints,
     }
     if settings is not None:
-        identity["solver_settings"] = {
-            key: str(value) if isinstance(value, Path) else value
-            for key, value in settings.to_dict().items()
-            if key.startswith("inversion_")
-            or key
-            in {
-                "depth_of_investigation",
-                "doi_reference_susceptibility_si",
-                "doi_threshold",
-                "doi_method",
-                "doi_sensitivity_mode",
-                "doi_sensitivity_cutoff",
-                "max_inversion_observations",
-                "target_epsg",
-                "target_depth_m",
-                "dem_vertical_offset_m",
-                "ground_sensor_height_m",
-            }
-        }
+        identity["solver_settings"] = solver_settings(settings)
     return identity
+
+
+def solver_settings(settings) -> dict:
+    """The settings that decide an inversion's numbers: every ``inversion_*`` setting and the
+    depth, DOI, datum and sensor-height settings beside them."""
+
+    return {
+        key: str(value) if isinstance(value, Path) else value
+        for key, value in settings.to_dict().items()
+        if key.startswith("inversion_")
+        or key
+        in {
+            "depth_of_investigation",
+            "doi_reference_susceptibility_si",
+            "doi_threshold",
+            "doi_method",
+            "doi_basis",
+            "doi_sensitivity_mode",
+            "doi_sensitivity_cutoff",
+            "max_inversion_observations",
+            "target_epsg",
+            "target_depth_m",
+            "dem_vertical_offset_m",
+            "ground_sensor_height_m",
+            "base_station_fixed",
+            "base_station_datum_nt",
+        }
+    }
 
 
 def _validate_models(directory):

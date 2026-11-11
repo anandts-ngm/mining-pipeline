@@ -326,7 +326,8 @@ def test_public_inversion_output_retains_inducing_field_basis(tmp_path, monkeypa
     active = np.ones(1, dtype=bool)
     driver = numerical_inversion
     monkeypatch.setattr(
-        driver, "_regional_inversion_scopes", lambda *_a: ([("test", frame, 100, True, None)], ())
+        "mining_pipeline.core.magnetics.inversion_scopes._regional_inversion_scopes",
+        lambda *_a: ([("test", frame, 100, True, None)], ()),
     )
     monkeypatch.setattr(driver, "_mesh", lambda *_a: (mesh, active))
     monkeypatch.setattr(driver.constraint_models, "build_for_scope", lambda *_a, **_kw: None)

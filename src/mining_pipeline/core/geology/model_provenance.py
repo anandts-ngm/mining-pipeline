@@ -177,7 +177,7 @@ def output_identity(paths) -> list[dict]:
 
 
 def verify_outputs(directory: Path, identities: list[dict]) -> None:
-    from mining_pipeline.config import _portable_component
+    from mining_pipeline.core.datasets.paths import portable_component as _portable_component
 
     for identity in identities:
         name = str(identity["file"])
@@ -216,7 +216,7 @@ def verify_model_manifest(
     An expected source fingerprint additionally establishes the requested inputs. Hashes detect
     altered local products and selections, rather than authenticating an external publisher.
     """
-    from mining_pipeline.config import _portable_component
+    from mining_pipeline.core.datasets.paths import portable_component as _portable_component
 
     selected = [package_filename]
     selected.extend(str(manifest[key]) for key in ("voxels", "bedrock_raster") if manifest.get(key))

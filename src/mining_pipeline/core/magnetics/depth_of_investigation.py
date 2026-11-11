@@ -237,23 +237,55 @@ def sensitivity_doi(mesh, active, sensitivity, *, settings, depths, core, applie
     return index, record
 
 
-def judged_doi(pair, sensitivity, *, settings, volumes, core):
+def judged_doi(pair, sensitivity, *, settings, volumes, core, basis: str | None = None):
     """The DOI a model is judged against, with the record saying which.
 
     ``pair`` is the reference-pair fields and record (no ``doi_index`` field when the pair was
-    not run or not usable) and ``sensitivity`` the sensitivity index and record. A usable pair
-    is the stricter test of the model's own regularisation and wins; the sensitivity DOI stands
-    in wherever there is none. The record's top level is that of the DOI the model is judged
-    against, as consumers have always read it, with ``basis`` naming it; the other one sits
-    beside it, and so does their agreement when both exist.
+    not run or not usable) and ``sensitivity`` the sensitivity index and record. ``basis``
+    (``settings.doi_basis`` unless given) chooses. Under ``usable_pair`` a usable pair is the
+    stricter test of the model's own regularisation and wins, and the sensitivity DOI stands in
+    wherever there is none. Under ``sensitivity`` every model is judged on its sensitivity DOI,
+    and a usable pair's index is kept beside it (``reference_pair_doi_index``) with their
+    agreement, so areas whose pairs did and did not hold are judged alike. Under
+    ``reference_pair`` a model without a usable pair has no judged DOI, and its record says why.
+    The record's top level is that of the DOI the model is judged against, as consumers have
+    always read it, with ``basis`` naming it; the other one sits beside it, and so does their
+    agreement when both exist.
     """
 
+    basis = settings.doi_basis if basis is None else basis
     pair_fields, pair_record = pair
     index, sensitivity_record = sensitivity
     fields: dict[str, np.ndarray] = {}
     if sensitivity_record.get("status") == "ESTIMATED":
         fields["sensitivity_doi_index"] = index
-    shared = {"doi_method": settings.doi_method, "sensitivity": sensitivity_record}
+    shared = {
+        "doi_method": settings.doi_method,
+        "declared_basis": basis,
+        "sensitivity": sensitivity_record,
+    }
+    if basis == "sensitivity" and "sensitivity_doi_index" in fields:
+        fields["doi_index"] = index
+        record = {**sensitivity_record, "basis": "sensitivity", "reference_pair": pair_record}
+        if "doi_index" in pair_fields:
+            fields["reference_pair_doi_index"] = pair_fields["doi_index"]
+            record["agreement"] = doi_agreement(
+                pair_fields["doi_index"],
+                index,
+                threshold=settings.doi_threshold,
+                weights=volumes,
+                mask=core,
+            )
+        return fields, {**record, **shared}
+    if basis == "reference_pair" and "doi_index" not in pair_fields:
+        return fields, {
+            "status": "NOT_ESTIMATED",
+            "basis": None,
+            "reason": "the declared DOI basis is the reference pair, and this model has no usable "
+            "pair: " + str(pair_record.get("reason") or pair_record.get("status") or "not run"),
+            "reference_pair": pair_record,
+            **shared,
+        }
     if "doi_index" in pair_fields:
         fields["doi_index"] = pair_fields["doi_index"]
         record = {**pair_record, "basis": "reference_pair", **shared}

@@ -27,18 +27,83 @@ def atlas_context(operation: OperationPhase):
     return magnetic_maps.resolve_atlas_context_for_config(operation.config, operation.register)
 
 
-def _bind(operation: OperationPhase, config, register) -> None:
-    from mining_pipeline.config import MagneticSurveyConfig
-    from mining_pipeline.core.magnetics import acquisition, processing
+#: Where the standard of a licence's magnetic inversions is declared, as exceptions name it.
+STANDARD_PATH = "magnetic_survey.inversion_settings"
 
-    # Refused here, while the operation is bound, so a misplaced declaration starts no run.
-    settings = invocation_parameters(operation).get("settings") or {}
-    restated = sorted(set(MagneticSurveyConfig.model_fields) & set(settings))
-    if restated:
+
+def _settings(config, parameters: dict) -> tuple[dict[str, Any], dict[str, str]]:
+    """The campaign settings of one invocation, and the reasons for its departures from the
+    licence's standard: the invocation's ``settings`` laid over the licence's
+    ``magnetic_survey.inversion_settings`` (``config.standard_settings``), then the licence's
+    facts and per-kind standard, which an invocation never sets."""
+
+    from mining_pipeline.config import MagneticSurveyConfig, standard_settings
+    from mining_pipeline.core.magnetics.contracts import NOT_PER_KIND
+
+    survey = config.magnetic_survey
+    own = dict(parameters.get("settings") or {})
+    facts = sorted((set(MagneticSurveyConfig.model_fields) | NOT_PER_KIND) & set(own))
+    facts = [name for name in facts if name != "target_epsg"]
+    if facts:
         raise ValueError(
-            f"{', '.join(restated)} belong to the licence and are declared in the "
+            f"{', '.join(facts)} belong to the licence and are declared in the "
             "area config's magnetic_survey, not in an invocation"
         )
+    per_kind = sorted(set(own) & (set(survey.ground_settings) | set(survey.airborne_settings)))
+    if per_kind:
+        raise ValueError(
+            f"{', '.join(per_kind)} differ by kind of survey and are set in the area config's "
+            "magnetic_survey.ground_settings or airborne_settings, with a standard exception"
+        )
+    settings, used = standard_settings(
+        survey.inversion_settings,
+        own,
+        parameters.get("standard_exceptions") or {},
+        path=STANDARD_PATH,
+    )
+    licence = {
+        path: reason
+        for path, reason in config.standard_exceptions.items()
+        if path.startswith("magnetic_survey.")
+    }
+    settings.update(survey.campaign_settings())
+    settings["standard_exceptions"] = {**licence, **used}
+    return settings, used
+
+
+def inversion_areas(operation: OperationPhase, parameters: dict, epsg: int):
+    """The declared inversion areas (``products.sheet_package.AreaOutline``: name, path, layer,
+    feature), each as its name and polygon in the project CRS."""
+
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
+    from mining_pipeline.products.sheet_package import AreaOutline
+
+    areas = [AreaOutline.model_validate(item) for item in parameters.get("inversion_areas") or ()]
+    names = [area.name for area in areas]
+    if len(set(names)) != len(names):
+        raise ValueError(f"inversion areas need distinct names: {names}")
+    return tuple(
+        (
+            area.name,
+            read_layer_in(
+                resolve_path(area.path, operation.spec_path.parent),
+                area.layer,
+                epsg,
+                feature=area.feature,
+            ).geometry.union_all(),
+        )
+        for area in areas
+    )
+
+
+def _bind(operation: OperationPhase, config, register) -> None:
+    from mining_pipeline.core.magnetics import acquisition, processing
+
+    # Checked here, while the operation is bound, so a misplaced declaration or an unexplained
+    # departure from the licence's standard starts no run.
+    parameters = invocation_parameters(operation)
+    _settings(config, parameters)
+    inversion_areas(operation, parameters, config.target_epsg)
     operation.inputs.setdefault("source_roots", list(config.phase11_magnetic_roots))
     if any(key not in operation.inputs for key in ("boundary", "dem")):
         boundary, dem = processing.resolve_registered_support_paths(config, register)
@@ -68,6 +133,10 @@ def _extra_inputs(operation: OperationPhase):
             cast(dict[str, Any], load_json(drill_spec)), drill_spec.parent
         ):
             yield "drill_spec source", path
+    # The areas decide which readings each model is fitted to, so the run binds their files.
+    for item in invocation_parameters(operation).get("inversion_areas") or ():
+        if isinstance(item, dict) and isinstance(item.get("path"), str):
+            yield "inversion_area", resolve_path(item["path"], operation.spec_path.parent)
 
 
 def _run(operation: OperationPhase, ctx: RunContext, output: Path):
@@ -79,13 +148,15 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
 
     cfg = ctx.config
     params = invocation_parameters(operation)
-    settings = dict(params.pop("settings", {}))
+    settings, _used = _settings(cfg, params)
+    areas = inversion_areas(operation, params, cfg.target_epsg)
+    for key in ("settings", "standard_exceptions", "inversion_areas"):
+        params.pop(key, None)
     if settings.get("inversion_sensitivity_directory") is not None:
         settings["inversion_sensitivity_directory"] = resolve_path(
             settings["inversion_sensitivity_directory"], operation.spec_path.parent
         )
     settings.setdefault("target_epsg", cfg.target_epsg)
-    settings.update(cfg.magnetic_survey.campaign_settings())
     common: dict[str, Any] = {
         "source_root": tuple(operation.paths("source_roots")),
         "output_dir": output,
@@ -110,6 +181,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         ip_section_settings=section_settings({**cfg.ip_survey.inversion_settings, **overrides}),
         ip_delivery=operation.path("ip_delivery", optional=True),
         drill_spec=operation.path("drill_spec", optional=True),
+        inversion_areas=areas,
         **params,
     )
 

@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from mining_pipeline.core.ip.model_support import BOUND_RELATIVE_TOLERANCE
 from mining_pipeline.core.magnetics.decision_acceptance import accepted_provisional_use
 from mining_pipeline.core.model_support import (
     DECISION_ELIGIBLE,
@@ -18,10 +19,58 @@ from mining_pipeline.core.model_support import (
 #: The normalised misfit a model must reach to count as fitting its assigned uncertainties.
 MAXIMUM_NRMS = 1.2
 
+#: A value within this many SI of a bound at zero is held at it. A relative tolerance
+#: (``BOUND_RELATIVE_TOLERANCE`` of the bound, the DC/IP rule) is no tolerance at zero, and
+#: 1e-6 SI in a 25 m cell 15 m below a walker gives about 0.04 nT, far under any reading's noise.
+ZERO_BOUND_TOLERANCE_SI = 1e-6
+
+
+def held_at_bounds(values, lower, upper) -> np.ndarray:
+    """The cells a fit held at a bound it was given: within ``BOUND_RELATIVE_TOLERANCE`` of a
+    bound, or ``ZERO_BOUND_TOLERANCE_SI`` of a bound at zero. ``lower`` and ``upper`` are one
+    value or one per cell (petrophysical constraints bound cells differently). Such a value is
+    set by the limit, not by the readings."""
+
+    values = np.asarray(values, dtype=float)
+    held = np.zeros(values.shape, dtype=bool)
+    for bound in (lower, upper):
+        bound = np.broadcast_to(np.asarray(bound, dtype=float), values.shape)
+        tolerance = np.where(
+            bound == 0, ZERO_BOUND_TOLERANCE_SI, BOUND_RELATIVE_TOLERANCE * np.abs(bound)
+        )
+        held |= np.isfinite(bound) & np.isfinite(values) & (np.abs(values - bound) <= tolerance)
+    return held
+
+
+#: A fit that ran its sparse (IRLS) cycles out before their weights stopped changing; its model
+#: depends on where the cycles happened to stop, whatever misfit it then reached.
+IRLS_CYCLE_LIMIT = "IRLS_CYCLE_LIMIT"
+#: A fit that settled well below its target misfit: it fitted noise as well as signal.
+MISFIT_BELOW_TARGET = "MISFIT_BELOW_TARGET"
+
 
 def fit_quality(
-    observed, predicted, uncertainty, diagnostics, *, maximum_nrms: float = MAXIMUM_NRMS
+    observed,
+    predicted,
+    uncertainty,
+    diagnostics,
+    *,
+    maximum_nrms: float = MAXIMUM_NRMS,
+    minimum_nrms: float = 0.0,
+    data_loss: str = "l2",
+    huber_threshold: float = 1.5,
 ):
+    """A fit's status and normalised misfit, judged as settled only inside its misfit band.
+
+    The misfit judged is the one the fit minimised: under a Huber loss the objective's own
+    normalised misfit (``objective_normalized_rmse``, as the DC/IP fits judge it), which a few
+    large residuals raise only linearly; ``normalized_rmse`` is the plain one beside it. A fit
+    is not settled when it spent its iterations (``ITERATION_LIMIT``), missed its target
+    (``MISFIT_ABOVE_TARGET``), ran its IRLS cycles out (``IRLS_CYCLE_LIMIT``) or ended below
+    ``minimum_nrms`` (``MISFIT_BELOW_TARGET``); only ``FIT_TARGET_REACHED`` is. ``stop_reason``
+    says what ended it (``regularization.stop_reason``).
+    """
+
     observed, predicted, uncertainty = (
         np.asarray(values, dtype=float) for values in (observed, predicted, uncertainty)
     )
@@ -33,24 +82,57 @@ def fit_quality(
         and np.isfinite(uncertainty).all()
         and (uncertainty > 0).all()
     )
-    nrms = float(np.sqrt(np.mean(((observed - predicted) / uncertainty) ** 2))) if valid else None
+    residual = (observed - predicted) / uncertainty if valid else np.empty(0)
+    nrms = float(np.sqrt(np.mean(residual**2))) if valid else None
+    objective = nrms
+    if valid and data_loss == "huber":
+        size = np.abs(residual)
+        loss = np.where(
+            size <= huber_threshold, size**2, 2 * huber_threshold * size - huber_threshold**2
+        )
+        objective = float(np.sqrt(np.mean(loss)))
     limit = bool(diagnostics.get("iteration_limit_reached", False))
+    reason = diagnostics.get("stop_reason")
     status = (
         "INVALID_NUMERICS"
         if not valid
         else "ITERATION_LIMIT"
         if limit
         else "MISFIT_ABOVE_TARGET"
-        if nrms is not None and nrms > maximum_nrms
+        if objective is not None and objective > maximum_nrms
+        else IRLS_CYCLE_LIMIT
+        if reason == "irls_cycle_limit"
+        else MISFIT_BELOW_TARGET
+        if objective is not None and objective < minimum_nrms
         else "FIT_TARGET_REACHED"
     )
     return {
         "status": status,
         "normalized_rmse": nrms,
+        "objective_normalized_rmse": objective,
+        "data_loss": data_loss,
         "maximum_normalized_rmse": maximum_nrms,
+        "minimum_normalized_rmse": minimum_nrms,
         "iteration_limit_reached": limit,
+        "stop_reason": reason,
+        "irls_cycles": diagnostics.get("irls_cycles"),
         "interpretation": "Data fit does not establish model uniqueness or geological accuracy.",
     }
+
+
+def settings_fit_quality(settings, observed, predicted, uncertainty, diagnostics):
+    """:func:`fit_quality` with the misfit band and data loss ``settings`` declare."""
+
+    return fit_quality(
+        observed,
+        predicted,
+        uncertainty,
+        diagnostics,
+        maximum_nrms=float(settings.inversion_maximum_nrms),
+        minimum_nrms=float(settings.inversion_minimum_nrms),
+        data_loss=settings.inversion_data_loss,
+        huber_threshold=float(settings.inversion_huber_threshold),
+    )
 
 
 def doi_pair_usable(

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from mining_pipeline.config import _portable_component
+from mining_pipeline.core.datasets.paths import portable_component as _portable_component
 from mining_pipeline.core.output_profile import OutputProfile
 from mining_pipeline.core.remote_sensing.aster_geology import build_mapping
 from mining_pipeline.core.remote_sensing.aster_products import resolve_products

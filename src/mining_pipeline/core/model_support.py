@@ -30,7 +30,9 @@ _UNQUALIFIED_FIT_STATUSES = frozenset(
     {
         "INVALID_NUMERICS",
         "ITERATION_LIMIT",
+        "IRLS_CYCLE_LIMIT",
         "MISFIT_ABOVE_TARGET",
+        "MISFIT_BELOW_TARGET",
         "FIT_REJECTED",
         "FIT_UNKNOWN",
         "UNRECORDED",

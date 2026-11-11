@@ -22,7 +22,19 @@ from mining_pipeline.core.magnetics.depth_of_investigation import (
     sensitivity_doi,
 )
 from mining_pipeline.core.magnetics.field_basis import uniform_grid_field
-from mining_pipeline.core.magnetics.model_quality import fit_quality
+from mining_pipeline.core.magnetics.inversion_scopes import (
+    GROUND_ELEVATION_NOTE,
+    Scope,
+    _terrain_values,
+    inversion_scopes,
+)
+from mining_pipeline.core.magnetics.model_quality import (
+    BOUND_RELATIVE_TOLERANCE,
+    ZERO_BOUND_TOLERANCE_SI,
+    held_at_bounds,
+    settings_fit_quality,
+)
+from mining_pipeline.core.magnetics.repeat_pairs import bin_planes
 from mining_pipeline.core.magnetics.response_validation import (
     off_node_planes,
     original_observation_identity,
@@ -50,6 +62,8 @@ class _FitDelivery:
     settings: CampaignSettings
     scope_dir: Path
     scope: str
+    geometry: Any = None
+    depth: float = 0.0
 
     def deliver(self, kind, model, predicted, model_path, outputs, response_validation):
         """Write the residuals, check the original response when enabled, return RMSE and nRMS.
@@ -95,6 +109,15 @@ class _FitDelivery:
         return rmse, nrms
 
 
+#: The model fields marking the cells a fit held at a bound it was given (``held_at_bounds``): 1
+#: where held, 0 elsewhere. Such a cell is set by the limit, not by the readings, so the shells
+#: and their percentiles leave it out, and a view contouring the model again reads which cells
+#: to leave out here, as it does the DC/IP models' ``*_at_bound`` fields.
+SUSCEPTIBILITY_AT_BOUND = "susceptibility_at_bound"
+AMPLITUDE_AT_BOUND = "magnetization_amplitude_at_bound"
+NO_MVI_DOI = {"status": "NOT_ESTIMATED", "reason": "No MVI model was run."}
+
+
 def run_inversions(
     observations,
     targets,
@@ -109,510 +132,672 @@ def run_inversions(
     constraint_paths: Sequence[Path] = (),
     ground_observations=None,
     ground_coverage=None,
+    areas: Sequence[tuple[str, Any]] = (),
 ):
     """Invert every survey block: the flown ones from ``observations``, the walked ones from
-    ``ground_observations``. Either may be absent; at least one block has to qualify."""
+    ``ground_observations``. Either may be absent; at least one block has to qualify.
+
+    ``areas`` (name and polygon) take the blocks' place: each area is inverted with every
+    reading of each kind within ``inversion_area_margin_m`` of it, and drawn inside it alone.
+    """
 
     if mode not in {"auto", "scalar", "both"}:
         raise MagneticCampaignError(f"unsupported inversion mode: {mode}")
     output_dir.mkdir(parents=True, exist_ok=True)
-    airborne = observations is not None and len(observations) > 0
-    scopes: list = []
-    skipped_blocks: tuple[str, ...] = ()
-    if airborne:
-        scopes, skipped_blocks = _regional_inversion_scopes(observations, coverage, settings)
-    regional_geometry = None
-    if airborne and coverage is not None and not coverage.empty:
-        if coverage.crs != observations.crs:
-            coverage = coverage.to_crs(observations.crs)
-        regional_geometry = coverage.geometry.union_all()
-    if airborne and targets is not None and not targets.empty:
-        targets = targets.to_crs(observations.crs)
-        for target in targets.itertuples():
-            if getattr(target, "decision", "GO") not in {"GO", "CONDITIONAL_GO"}:
-                continue
-            selection = observations.geometry.within(
-                target.geometry.buffer(settings.target_depth_m)
-            )
-            part = observations.loc[selection].copy()
-            if len(part) >= 40:
-                target_slug = _safe_token(str(target.target_id))
-                target_geometry = target.geometry
-                if regional_geometry is not None:
-                    target_geometry = target_geometry.intersection(regional_geometry)
-                scopes.append(
-                    (f"target_{target_slug}", part, settings.target_depth_m, False, target_geometry)
-                )
-    if (
-        settings.invert_ground_survey
-        and ground_observations is not None
-        and len(ground_observations) > 0
-    ):
-        walked = ground_inversion_frame(ground_observations, dem_path=dem_path, settings=settings)
-        ground_scopes, ground_skipped = _ground_inversion_scopes(walked, ground_coverage, settings)
-        scopes.extend(ground_scopes)
-        skipped_blocks = (*skipped_blocks, *ground_skipped)
+    scopes, skipped_blocks = inversion_scopes(
+        observations,
+        targets,
+        settings,
+        coverage=coverage,
+        ground_observations=ground_observations,
+        ground_coverage=ground_coverage,
+        dem_path=dem_path,
+        areas=areas,
+    )
     if not scopes:
         raise MagneticCampaignError(
             "no survey block has enough production lines for 3D inversion "
             f"(minimum {settings.inversion_min_lines_per_scope})"
         )
     outputs: list[Path] = []
-    campaign_context = dict(context or {})
     metrics: dict[str, float | int | str] = {
         "inversion_mode": mode,
         "inversion_scopes": len(scopes),
         "inversion_skipped_blocks": ",".join(skipped_blocks),
     }
-    identity = (
-        cache.solver_identity(dem_path, constraint_paths=constraint_paths, settings=settings)
+    for scope in scopes:
+        identity = (
+            cache.solver_identity(
+                dem_path, constraint_paths=constraint_paths, settings=scope.settings
+            )
+            if mode in {"auto", "both"}
+            else None
+        )
+        _invert_scope(
+            scope,
+            output_dir / scope.name,
+            mode=mode,
+            render_products=render_products,
+            dem_path=dem_path,
+            context=dict(context or {}),
+            constraint_paths=constraint_paths,
+            identity=identity,
+            outputs=outputs,
+            metrics=metrics,
+        )
+    return tuple(outputs), metrics
+
+
+def _invert_scope(
+    scope: Scope,
+    scope_dir: Path,
+    *,
+    mode,
+    render_products,
+    dem_path,
+    context,
+    constraint_paths,
+    identity,
+    outputs,
+    metrics,
+) -> None:
+    """One scope's scalar and MVI models, their DOI and ensemble, products and record."""
+
+    name, frame, depth, settings = scope.name, scope.frame, scope.depth, scope.settings
+    scope_dir.mkdir(parents=True, exist_ok=True)
+    if scope.walked and settings.provisional_decision_use is not None:
+        # The licence accepts its walking surveys, so only a walked block's record carries the
+        # acceptance beside the campaign's status; a flown block of the same campaign is judged
+        # on the campaign's status alone.
+        context = {**context, "provisional_decision_use": dict(settings.provisional_decision_use)}
+    prepared = _prepare(
+        frame, settings, level=scope.level, position=_position_error(frame, settings)
+    )
+    metrics[f"{name}_observations"] = len(prepared["observed"])
+    metrics[f"{name}_production_lines"] = int(frame["line_id"].nunique())
+    cell, spacing, agl = _mesh_resolution(frame, regional=scope.regional)
+    prepared_hash = cache.prepared_digest(prepared, (cell, spacing, agl), depth, scope.geometry)
+    padding = _padding(settings, depth, cell)
+    mesh, active = _mesh(prepared["locations"], prepared["topography"], cell, depth, padding)
+    prepared["locations"] = off_node_planes(prepared["locations"], mesh, cell)
+    constraint_model = constraint_models.build_for_scope(
+        mesh,
+        active,
+        constraint_paths,
+        epsg=settings.target_epsg,
+        terrain_of=lambda e, n, frame=frame: _terrain_values(
+            np.asarray(e, dtype=float), np.asarray(n, dtype=float), frame, dem_path, settings
+        ),
+        cell=cell,
+        core_depth_m=depth,
+    )
+    constrained = constraint_model is not None and constraint_model.applied
+    floor, ceiling = settings.inversion_susceptibility_bounds_si
+    scalar_options = {
+        "reference_model": constraint_model.reference if constrained else None,
+        "initial_model": np.maximum(constraint_model.reference, 1e-4) if constrained else None,
+        "lower": constraint_model.lower if constrained else floor,
+        "upper": constraint_model.upper if constrained else ceiling,
+    }
+    depths, core = assessment_region(
+        mesh, active, prepared, footprint=scope.geometry, core_depth_m=depth
+    )
+    volumes = np.prod(mesh.h_gridded[active], axis=1)
+    fit = _FitDelivery(
+        mesh,
+        active,
+        frame,
+        prepared,
+        cell,
+        prepared_hash,
+        settings,
+        scope_dir,
+        name,
+        scope.geometry,
+        depth,
+    )
+    response_validation: dict[str, object] = {}
+    region = (depths, core, volumes)
+    scalar = _scalar_models(fit, scalar_options, region, outputs, response_validation, metrics)
+    metrics[f"{name}_active_cells"] = int(active.sum())
+    metrics[f"{name}_base_cell_m"] = cell
+    metrics[f"{name}_representative_line_spacing_m"] = spacing
+    metrics[f"{name}_representative_agl_m"] = agl
+    vector = (
+        _vector_models(fit, region, outputs, response_validation, metrics)
         if mode in {"auto", "both"}
         else None
     )
-    for scope, frame, depth, regional, scope_geometry in scopes:
-        scope_dir = output_dir / scope
-        scope_dir.mkdir(parents=True, exist_ok=True)
-        walked_scope = scope.startswith(GROUND_SCOPE_PREFIX)
-        scope_context = campaign_context
-        if walked_scope and settings.provisional_decision_use is not None:
-            # The licence accepts its walking surveys, so only a walked block's record carries
-            # the acceptance beside the campaign's status; a flown block of the same campaign is
-            # judged on the campaign's status alone.
-            scope_context = {
-                **campaign_context,
-                "provisional_decision_use": dict(settings.provisional_decision_use),
-            }
-        prepared = _prepare(frame, settings)
-        metrics[f"{scope}_observations"] = len(prepared["observed"])
-        metrics[f"{scope}_production_lines"] = int(frame["line_id"].nunique())
-        cell, representative_spacing, representative_agl = _mesh_resolution(
-            frame, regional=regional
-        )
-        prepared_hash = cache.prepared_digest(
-            prepared, (cell, representative_spacing, representative_agl), depth, scope_geometry
-        )
-        mesh, active = _mesh(prepared["locations"], prepared["topography"], cell, depth)
-        prepared["locations"] = off_node_planes(prepared["locations"], mesh, cell)
-        constraint_model = constraint_models.build_for_scope(
+    quality = {"scalar": scalar["quality"]}
+    if vector is not None:
+        quality["mvi"] = vector["quality"]
+    for kind, assessment in quality.items():
+        metrics[f"{name}_{kind}_fit_status"] = assessment["status"]
+    ensemble = (
+        _ensemble(fit, scalar, vector, quality, scalar_options)
+        if settings.inversion_sensitivity_ensemble
+        else None
+    )
+    held = {"susceptibility": (SUSCEPTIBILITY_AT_BOUND, scalar["held"])}
+    if vector is not None:
+        held["mvi_amplitude"] = (AMPLITUDE_AT_BOUND, vector["held"])
+    outputs.extend(
+        render_products(
             mesh,
             active,
-            constraint_paths,
-            epsg=settings.target_epsg,
-            terrain_of=lambda e, n, frame=frame: _terrain_values(
-                np.asarray(e, dtype=float), np.asarray(n, dtype=float), frame, dem_path, settings
-            ),
-            cell=cell,
-            core_depth_m=depth,
-        )
-        constrained = constraint_model is not None and constraint_model.applied
-        bound_lower = constraint_model.lower if constrained else 0.0
-        bound_upper = constraint_model.upper if constrained else 1.0
-        scalar_diagnostics: dict[str, object] = {}
-        scalar_model, scalar_predicted, scalar_sensitivity = _scalar_inversion(
-            mesh,
-            active,
-            prepared,
-            diagnostics=scalar_diagnostics,
-            settings=settings,
-            reference_model=constraint_model.reference if constrained else None,
-            initial_model=(np.maximum(constraint_model.reference, 1e-4) if constrained else None),
-            lower=bound_lower,
-            upper=bound_upper,
-        )
-        depths, core = assessment_region(
-            mesh, active, prepared, footprint=scope_geometry, core_depth_m=depth
-        )
-        volumes = np.prod(mesh.h_gridded[active], axis=1)
-        started = perf_counter()
-        pair_fields, pair_metadata = estimate_scalar_doi(
-            mesh,
-            active,
-            prepared,
-            settings=settings,
-            lower=bound_lower,
-            upper=bound_upper,
-            footprint=scope_geometry,
-            core_depth_m=depth,
-        )
-        if settings.reference_pair_requested:
-            pair_metadata["elapsed_seconds"] = perf_counter() - started
-        doi_fields, doi_metadata = judged_doi(
-            (pair_fields, pair_metadata),
-            sensitivity_doi(
-                mesh,
-                active,
-                scalar_sensitivity,
-                settings=settings,
-                depths=depths,
-                core=core,
-                applies_to="scalar susceptibility",
-            ),
-            settings=settings,
-            volumes=volumes,
-            core=core,
-        )
-        scalar_fields = {
-            "susceptibility_si": scalar_model,
-            "sensitivity": scalar_sensitivity,
-            **doi_fields,
-            "depth_below_surface_m": depths,
-        }
-        _doi_metrics(metrics, f"{scope}_doi", doi_metadata)
-        scalar_path = _write_model(
-            mesh,
-            active,
-            scalar_fields,
-            scope_dir / f"{scope}_Scalar_Susceptibility_Model_v01.vtu",
-            settings.target_epsg,
-        )
-        response_validation: dict[str, object] = {}
-        fit = _FitDelivery(
-            mesh, active, frame, prepared, cell, prepared_hash, settings, scope_dir, scope
-        )
-        scalar_rmse, scalar_nrms = fit.deliver(
-            "scalar", scalar_model, scalar_predicted, scalar_path, outputs, response_validation
-        )
-        metrics[f"{scope}_scalar_rmse_nt"] = scalar_rmse
-        metrics[f"{scope}_scalar_normalized_rmse"] = scalar_nrms
-        metrics[f"{scope}_active_cells"] = int(active.sum())
-        metrics[f"{scope}_base_cell_m"] = cell
-        metrics[f"{scope}_representative_line_spacing_m"] = representative_spacing
-        metrics[f"{scope}_representative_agl_m"] = representative_agl
-        vector = None
-        vector_sensitivity = None
-        vector_rmse = None
-        vector_nrms = None
-        mvi_products = None
-        vector_diagnostics: dict[str, object] = {}
-        mvi_doi_fields: dict[str, np.ndarray] = {}
-        mvi_doi_metadata: dict[str, object] = {
-            "status": "NOT_ESTIMATED",
-            "reason": "No MVI model was run.",
-        }
-        if mode in {"auto", "both"}:
-            vector, vector_predicted, vector_sensitivity = _vector_inversion(
-                mesh,
-                active,
-                prepared,
-                diagnostics=vector_diagnostics,
-                settings=settings,
-            )
-            amplitude = np.linalg.norm(vector, axis=1)
-            mvi_products = units.vector_products(
-                vector, prepared["amplitude"], prepared["inclination"], prepared["declination"]
-            )
-            strong = amplitude >= np.nanpercentile(amplitude, 90.0)
-            perpendicular_fraction = (
-                float(
-                    mvi_products["perpendicular_si"][strong].sum()
-                    / max(amplitude[strong].sum(), 1e-12)
-                )
-                if strong.any()
-                else float("nan")
-            )
-            metrics[f"{scope}_mvi_perpendicular_fraction_p90"] = perpendicular_fraction
-            mvi_doi_fields, mvi_doi_metadata = judged_doi(
-                (
-                    {},
-                    {
-                        "status": "NOT_ESTIMATED",
-                        "reason": "The reference-model pair is run for the scalar model; it "
-                        "does not establish the vector model's resolution.",
-                    },
-                ),
-                sensitivity_doi(
-                    mesh,
-                    active,
-                    vector_sensitivity,
-                    settings=settings,
-                    depths=depths,
-                    core=core,
-                    applies_to="MVI magnetisation, three Cartesian components combined",
-                ),
-                settings=settings,
-                volumes=volumes,
-                core=core,
-            )
-            _doi_metrics(metrics, f"{scope}_mvi_doi", mvi_doi_metadata)
-            vector_path = _write_model(
-                mesh,
-                active,
-                {
-                    "magnetization_x_si": vector[:, 0],
-                    "magnetization_y_si": vector[:, 1],
-                    "magnetization_z_si": vector[:, 2],
-                    "magnetization_amplitude_si": amplitude,
-                    "magnetization_amplitude_a_per_m": mvi_products["amplitude_a_per_m"],
-                    "magnetization_parallel_si": mvi_products["parallel_si"],
-                    "magnetization_perpendicular_si": mvi_products["perpendicular_si"],
-                    "magnetization_angle_to_field_deg": mvi_products["angle_to_field_deg"],
-                    "magnetization_inclination_deg": mvi_products["inclination_deg"],
-                    "magnetization_declination_deg": mvi_products["declination_deg"],
-                    "transverse_ratio": mvi_products["transverse_ratio"],
-                    "sensitivity": vector_sensitivity,
-                    **mvi_doi_fields,
-                    "depth_below_surface_m": depths,
-                },
-                scope_dir / f"{scope}_MVI_Sparse_Spherical_Model_v01.vtu",
-                settings.target_epsg,
-            )
-            vector_rmse, vector_nrms = fit.deliver(
-                "mvi", vector, vector_predicted, vector_path, outputs, response_validation
-            )
-            metrics[f"{scope}_mvi_rmse_nt"] = vector_rmse
-            metrics[f"{scope}_mvi_normalized_rmse"] = vector_nrms
-        inducing_field = (
-            float(prepared["amplitude"]),
-            float(prepared["inclination"]),
-            float(prepared["declination"]),
-        )
-        quality = {
-            "scalar": fit_quality(
-                prepared["observed"], scalar_predicted, prepared["uncertainty"], scalar_diagnostics
-            ),
-        }
-        if vector is not None:
-            quality["mvi"] = fit_quality(
-                prepared["observed"],
-                vector_predicted,
-                prepared["uncertainty"],
-                vector_diagnostics["spherical"],
-            )
-        for kind, assessment in quality.items():
-            metrics[f"{scope}_{kind}_fit_status"] = assessment["status"]
-        ensemble_metadata = None
-        if settings.inversion_sensitivity_ensemble:
-            import pyvista as pv
-
-            from mining_pipeline.core.magnetics.ensemble import run as run_ensemble
-
-            ensemble_fields, ensemble_metadata = run_ensemble(
-                mesh,
-                active,
-                prepared,
-                settings,
-                scalar=scalar_model,
-                vector=vector,
-                baseline_quality=quality,
-                scalar_options={
-                    "reference_model": constraint_model.reference if constrained else None,
-                    "initial_model": np.maximum(constraint_model.reference, 1e-4)
-                    if constrained
-                    else None,
-                    "lower": bound_lower,
-                    "upper": bound_upper,
-                },
-            )
-            for kind, fields in ensemble_fields.items():
-                saved_path = scalar_path if kind == "scalar" else vector_path
-                saved = pv.read(saved_path)
-                for quantity, values in fields.items():
-                    saved.cell_data[quantity] = _full_model(mesh, active, values)
-                saved.save(saved_path)
-        qgis_outputs = render_products(
-            mesh,
-            active,
-            scalar_model,
-            scalar_sensitivity,
-            vector,
-            vector_sensitivity,
+            scalar["model"],
+            scalar["sensitivity"],
+            None if vector is None else vector["model"],
+            None if vector is None else vector["sensitivity"],
             frame,
-            scope_geometry,
+            scope.geometry,
             scope_dir,
-            scope,
+            name,
             depth,
             settings,
             dem_path,
-            scope_context,
-            mvi_products=mvi_products,
-            inducing_field=inducing_field,
+            context,
+            mvi_products=None if vector is None else vector["products"],
+            inducing_field=(
+                float(prepared["amplitude"]),
+                float(prepared["inclination"]),
+                float(prepared["declination"]),
+            ),
             doi_index={
                 quantity: fields["doi_index"]
                 for quantity, fields in (
-                    ("susceptibility", scalar_fields),
-                    ("mvi_amplitude", mvi_doi_fields),
+                    ("susceptibility", scalar["doi_fields"]),
+                    ("mvi_amplitude", {} if vector is None else vector["doi_fields"]),
                 )
                 if "doi_index" in fields
             },
             model_metadata={
                 "model_quality": quality,
-                "depth_of_investigation": doi_metadata,
-                "mvi_depth_of_investigation": mvi_doi_metadata,
+                "depth_of_investigation": scalar["doi"],
+                "mvi_depth_of_investigation": NO_MVI_DOI if vector is None else vector["doi"],
             },
+            held_at_bound=held,
         )
-        outputs.extend(qgis_outputs)
-        metadata = scope_dir / f"{scope}_Inversion_Metadata_v01.json"
-        metadata.write_text(
-            json.dumps(
-                {
-                    "scope": scope,
-                    "platform": (
-                        "ground walking magnetometer (GEM GSM-19W)"
-                        if walked_scope
-                        else "UAV (MagArrow)"
-                    ),
-                    "observation_elevation_basis": (
-                        str(frame.attrs.get("observation_elevation_basis", GROUND_ELEVATION_NOTE))
-                        if walked_scope
-                        else "GPS altitude of each reading; terrain from the DEM beneath it"
-                    ),
-                    "source_observations": len(frame),
-                    "source_production_lines": int(frame["line_id"].nunique()),
-                    "observations": len(prepared["observed"]),
-                    "observation_selection": prepared["selection"],
-                    "observation_uncertainty_nt": _uncertainty_summary(prepared),
-                    "original_observation_sha256": prepared["original_observation_sha256"],
-                    "original_response_validation": response_validation
-                    or {
-                        "status": "NOT_EXECUTED",
-                        "reason": "Original-receiver validation is not enabled; compressed fits do not establish original-data agreement.",
-                    },
-                    "observed_field": "levelled_nt with the selected median removed",
-                    "inducing_field": {
-                        **prepared.get("field_metadata", {}),
-                        "amplitude_nt": float(prepared["amplitude"]),
-                        "inclination_deg": float(prepared["inclination"]),
-                        "declination_deg": float(prepared["declination"]),
-                        "h_a_per_m": units.field_h_a_per_m(float(prepared["amplitude"])),
-                        "reading": "magnetisation in A/m = effective susceptibility (SI) x h_a_per_m",
-                    },
-                    "constraints": (
-                        constraint_model.metadata()
-                        if constraint_model is not None
-                        else {"status": "NONE", "constrained_cells": 0, "sources": [], "notes": []}
-                    ),
-                    "display_cutoff": {
-                        "min_sensitivity_percentile": settings.voxel_min_sensitivity_percentile,
-                        "applies_to": ["voxel view", "body shells", "model sections"],
-                    },
-                    "body_absolute_levels_si": list(settings.body_absolute_levels_si),
-                    "mvi_products": (
-                        {
-                            "coordinate_axes": "x grid easting; y grid northing; z up",
-                            "declination_reference": "projected grid north",
-                            "parallel_si": "signed projection of the magnetisation on the inducing field",
-                            "perpendicular_si": "magnitude perpendicular to the inducing field",
-                            "transverse_ratio": "perpendicular / |parallel| per cell, capped at 99; not a Koenigsberger ratio",
-                            "perpendicular_fraction_p90": metrics.get(
-                                f"{scope}_mvi_perpendicular_fraction_p90"
-                            ),
-                        }
-                        if mvi_products is not None
-                        else None
-                    ),
-                    "active_cells": int(active.sum()),
-                    "base_cell_m": cell,
-                    "depth_core_m": depth,
-                    "mesh": {
-                        "type": "TreeMesh",
-                        "cells": int(mesh.n_cells),
-                        "active_cells_below_topography": int(active.sum()),
-                        "base_cell_m": cell,
-                        "representative_parallel_line_spacing_m": representative_spacing,
-                        "representative_agl_m": representative_agl,
-                        "cell_size_basis": (
-                            "half the parallel-line spacing (the sensor height never governs "
-                            "a walked block), bounded to 5-25 m"
-                            if walked_scope
-                            else "half the coarser of representative parallel-line spacing and "
-                            "AGL for the regional scope; quarter for target scopes, bounded to "
-                            "5-25 m"
-                        ),
-                        "depth_core_m": depth,
-                        "padding_m": max(depth + cell * 4.0, 200.0),
-                    },
-                    "fit": {
-                        "scalar_rmse_nt": scalar_rmse,
-                        "scalar_normalized_rmse": scalar_nrms,
-                        "mvi_rmse_nt": vector_rmse,
-                        "mvi_normalized_rmse": vector_nrms,
-                    },
-                    "convergence": {
-                        "scalar": scalar_diagnostics,
-                        "mvi": vector_diagnostics or None,
-                    },
-                    "model_quality": quality,
-                    "sensitivity_ensemble": ensemble_metadata,
-                    "regularization_length_scale": settings.inversion_regularization_scale,
-                    "data_reference": {
-                        "method": "Median removed from the selected corrected TMI anomaly",
-                        "removed_median_nt": prepared["removed_median_nt"],
-                    },
-                    "forward_physics": {
-                        "method": "Linear prism TMI projection in the inducing field direction",
-                        "self_demagnetization": "not modelled",
-                        "sensitivity": "Jacobian column norm with each reading divided by its uncertainty; not a resolution estimate",
-                        "vector_sensitivity": "the same, combined over the three Cartesian components",
-                    },
-                    "uncertainty": scope_context.get(
-                        "inversion_uncertainty_basis",
-                        "propagated sensor, base, leveling and position uncertainty",
-                    ),
-                    "uncertainty_min_nt": float(np.min(prepared["uncertainty"])),
-                    "uncertainty_median_nt": float(np.median(prepared["uncertainty"])),
-                    "uncertainty_max_nt": float(np.max(prepared["uncertainty"])),
-                    "scalar_assumption": "induced magnetization parallel to IGRF-14",
-                    "mvi": "Cartesian smooth start followed by sparse spherical inversion",
-                    "depth_of_investigation": doi_metadata,
-                    "mvi_depth_of_investigation": mvi_doi_metadata,
-                    "regularization": {
-                        "scalar": {
-                            "model_bounds_si": [
-                                float(np.min(bound_lower)),
-                                float(np.max(bound_upper)),
-                            ],
-                            "bounds_basis": "measured scalar susceptibility where constrained; defaults elsewhere",
-                            "sparse_norms": [1.0, 1.0, 1.0, 1.0],
-                            "maximum_iterations": _iterations(settings, 8),
-                            "maximum_irls_iterations": _irls_iterations(settings, 2),
-                            "beta0_ratio": 2.0,
-                        },
-                        "mvi_cartesian": {
-                            "component_bounds_si": [-10.0, 10.0],
-                            "norms": [2.0, 2.0, 2.0, 2.0],
-                            "maximum_iterations": _iterations(settings, 8),
-                            "maximum_irls_iterations": 0,
-                            "beta0_ratio": 10.0,
-                        },
-                        "mvi_spherical": {
-                            "amplitude_sparse_norms": [0.0, 1.0, 1.0, 1.0],
-                            "amplitude_lower_bound_si": 0.0,
-                            "amplitude_upper_bound_si": 10.0,
-                            "sensitivity_weights": "updated each nonlinear iteration",
-                            "maximum_iterations": _iterations(settings, 8),
-                            "maximum_irls_iterations": _irls_iterations(settings, 2),
-                        },
-                    },
-                    "software": {
-                        "simpeg": package_version("simpeg"),
-                        "discretize": package_version("discretize"),
-                        "choclo": package_version("choclo"),
-                    },
-                    "interpretation_status": (
-                        (
-                            "PROVISIONAL"
-                            if scope_context.get("campaign_status") != "PRODUCTION"
-                            else "PRODUCTION_CORRECTED"
-                        )
-                        + (
-                            "_WITH_PETROPHYSICAL_CONSTRAINTS"
-                            if constrained
-                            else "_WITHOUT_PETROPHYSICAL_CONSTRAINTS"
-                        )
-                    ),
-                    **scope_context,
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
+    )
+    record = _scope_record(
+        scope,
+        fit,
+        scalar,
+        vector,
+        quality,
+        context,
+        padding=padding,
+        constraint_model=constraint_model,
+        response_validation=response_validation,
+        ensemble=ensemble,
+        resolution=(spacing, agl),
+        perpendicular_fraction=metrics.get(f"{name}_mvi_perpendicular_fraction_p90"),
+    )
+    metadata = scope_dir / f"{name}_Inversion_Metadata_v01.json"
+    metadata.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    outputs.append(metadata)
+    if identity is not None:
+        outputs.append(
+            cache.seal_scope(scope_dir, prepared_sha256=prepared_hash, identity=identity)
         )
-        outputs.append(metadata)
-        if identity is not None:
-            outputs.append(
-                cache.seal_scope(scope_dir, prepared_sha256=prepared_hash, identity=identity)
+
+
+def _scalar_models(fit, options, region, outputs, response_validation, metrics) -> dict:
+    """The scalar susceptibility fit, its DOI, held cells and residuals, written to its model."""
+
+    depths, core, volumes = region
+    mesh, active, prepared, settings = fit.mesh, fit.active, fit.prepared, fit.settings
+    diagnostics: dict[str, object] = {}
+    model, predicted, sensitivity = _scalar_inversion(
+        mesh, active, prepared, diagnostics=diagnostics, settings=settings, **options
+    )
+    started = perf_counter()
+    pair_fields, pair_metadata = estimate_scalar_doi(
+        mesh,
+        active,
+        prepared,
+        settings=settings,
+        lower=options["lower"],
+        upper=options["upper"],
+        footprint=fit.geometry,
+        core_depth_m=fit.depth,
+    )
+    if settings.reference_pair_requested:
+        pair_metadata["elapsed_seconds"] = perf_counter() - started
+    doi_fields, doi = judged_doi(
+        (pair_fields, pair_metadata),
+        sensitivity_doi(
+            mesh,
+            active,
+            sensitivity,
+            settings=settings,
+            depths=depths,
+            core=core,
+            applies_to="scalar susceptibility",
+        ),
+        settings=settings,
+        volumes=volumes,
+        core=core,
+    )
+    _doi_metrics(metrics, f"{fit.scope}_doi", doi)
+    held = held_at_bounds(model, options["lower"], options["upper"])
+    path = _write_model(
+        mesh,
+        active,
+        {
+            "susceptibility_si": model,
+            "sensitivity": sensitivity,
+            **doi_fields,
+            "depth_below_surface_m": depths,
+            SUSCEPTIBILITY_AT_BOUND: held.astype(float),
+        },
+        fit.scope_dir / f"{fit.scope}_Scalar_Susceptibility_Model_v01.vtu",
+        settings.target_epsg,
+    )
+    rmse, nrms = fit.deliver("scalar", model, predicted, path, outputs, response_validation)
+    metrics[f"{fit.scope}_scalar_rmse_nt"] = rmse
+    metrics[f"{fit.scope}_scalar_normalized_rmse"] = nrms
+    return {
+        "model": model,
+        "predicted": predicted,
+        "sensitivity": sensitivity,
+        "diagnostics": diagnostics,
+        "quality": settings_fit_quality(
+            settings, prepared["observed"], predicted, prepared["uncertainty"], diagnostics
+        ),
+        "doi": doi,
+        "doi_fields": doi_fields,
+        "held": held,
+        "held_record": _held_record(held, core, options["lower"], options["upper"]),
+        "path": path,
+        "rmse": rmse,
+        "nrms": nrms,
+    }
+
+
+def _vector_models(fit, region, outputs, response_validation, metrics) -> dict:
+    """The MVI fit, its sensitivity DOI, held cells and residuals, written to its model."""
+
+    depths, core, volumes = region
+    mesh, active, prepared, settings = fit.mesh, fit.active, fit.prepared, fit.settings
+    diagnostics: dict[str, object] = {}
+    vector, predicted, sensitivity = _vector_inversion(
+        mesh, active, prepared, diagnostics=diagnostics, settings=settings
+    )
+    amplitude = np.linalg.norm(vector, axis=1)
+    products = units.vector_products(
+        vector, prepared["amplitude"], prepared["inclination"], prepared["declination"]
+    )
+    strong = amplitude >= np.nanpercentile(amplitude, 90.0)
+    metrics[f"{fit.scope}_mvi_perpendicular_fraction_p90"] = (
+        float(products["perpendicular_si"][strong].sum() / max(amplitude[strong].sum(), 1e-12))
+        if strong.any()
+        else float("nan")
+    )
+    # The pair is run for the scalar model only, so every MVI model is judged on its own
+    # sensitivity DOI whatever basis the scalar models take.
+    doi_fields, doi = judged_doi(
+        (
+            {},
+            {
+                "status": "NOT_ESTIMATED",
+                "reason": "The reference-model pair is run for the scalar model; it "
+                "does not establish the vector model's resolution.",
+            },
+        ),
+        sensitivity_doi(
+            mesh,
+            active,
+            sensitivity,
+            settings=settings,
+            depths=depths,
+            core=core,
+            applies_to="MVI magnetisation, three Cartesian components combined",
+        ),
+        settings=settings,
+        volumes=volumes,
+        core=core,
+        basis="sensitivity",
+    )
+    _doi_metrics(metrics, f"{fit.scope}_mvi_doi", doi)
+    ceiling = float(settings.inversion_mvi_amplitude_upper_si)
+    held = held_at_bounds(amplitude, 0.0, ceiling)
+    path = _write_model(
+        mesh,
+        active,
+        {
+            "magnetization_x_si": vector[:, 0],
+            "magnetization_y_si": vector[:, 1],
+            "magnetization_z_si": vector[:, 2],
+            "magnetization_amplitude_si": amplitude,
+            "magnetization_amplitude_a_per_m": products["amplitude_a_per_m"],
+            "magnetization_parallel_si": products["parallel_si"],
+            "magnetization_perpendicular_si": products["perpendicular_si"],
+            "magnetization_angle_to_field_deg": products["angle_to_field_deg"],
+            "magnetization_inclination_deg": products["inclination_deg"],
+            "magnetization_declination_deg": products["declination_deg"],
+            "transverse_ratio": products["transverse_ratio"],
+            "sensitivity": sensitivity,
+            **doi_fields,
+            "depth_below_surface_m": depths,
+            AMPLITUDE_AT_BOUND: held.astype(float),
+        },
+        fit.scope_dir / f"{fit.scope}_MVI_Sparse_Spherical_Model_v01.vtu",
+        settings.target_epsg,
+    )
+    rmse, nrms = fit.deliver("mvi", vector, predicted, path, outputs, response_validation)
+    metrics[f"{fit.scope}_mvi_rmse_nt"] = rmse
+    metrics[f"{fit.scope}_mvi_normalized_rmse"] = nrms
+    return {
+        "model": vector,
+        "predicted": predicted,
+        "sensitivity": sensitivity,
+        "products": products,
+        "diagnostics": diagnostics,
+        "quality": settings_fit_quality(
+            settings,
+            prepared["observed"],
+            predicted,
+            prepared["uncertainty"],
+            diagnostics["spherical"],
+        ),
+        "doi": doi,
+        "doi_fields": doi_fields,
+        "held": held,
+        "held_record": _held_record(held, core, 0.0, ceiling),
+        "path": path,
+        "rmse": rmse,
+        "nrms": nrms,
+    }
+
+
+def _ensemble(fit, scalar, vector, quality, scalar_options):
+    """The sensitivity ensemble's members, written into the scope's models beside the base."""
+
+    import pyvista as pv
+
+    from mining_pipeline.core.magnetics.ensemble import run as run_ensemble
+
+    fields, metadata = run_ensemble(
+        fit.mesh,
+        fit.active,
+        fit.prepared,
+        fit.settings,
+        scalar=scalar["model"],
+        vector=None if vector is None else vector["model"],
+        baseline_quality=quality,
+        scalar_options=scalar_options,
+    )
+    for kind, values in fields.items():
+        path = scalar["path"] if kind == "scalar" else vector["path"]
+        saved = pv.read(path)
+        for quantity, member in values.items():
+            saved.cell_data[quantity] = _full_model(fit.mesh, fit.active, member)
+        saved.save(path)
+    return metadata
+
+
+def _held_record(held, core, lower, upper) -> dict:
+    """What a model's record says of its held cells: the field, the bounds, how many cells."""
+
+    return {
+        "bounds_si": [float(np.min(lower)), float(np.max(upper))],
+        "relative_tolerance": BOUND_RELATIVE_TOLERANCE,
+        "zero_bound_tolerance_si": ZERO_BOUND_TOLERANCE_SI,
+        "cells": int(held.sum()),
+        "core_cells": int((held & np.asarray(core, bool)).sum()),
+        "core_fraction": float((held & core).sum() / max(int(np.sum(core)), 1)),
+    }
+
+
+def _scope_record(
+    scope: Scope,
+    fit,
+    scalar,
+    vector,
+    quality,
+    context,
+    *,
+    padding,
+    constraint_model,
+    response_validation,
+    ensemble,
+    resolution,
+    perpendicular_fraction,
+) -> dict:
+    """The inversion record of one scope, ``{scope}_Inversion_Metadata_v01.json``."""
+
+    prepared, settings, frame, cell, depth = (
+        fit.prepared,
+        scope.settings,
+        scope.frame,
+        fit.cell,
+        scope.depth,
+    )
+    active = fit.active
+    spacing, agl = resolution
+    iterations = _iterations(settings, 8)
+    irls = _irls_iterations(settings, 2)
+    return {
+        "scope": scope.name,
+        "platform": (
+            "ground walking magnetometer (GEM GSM-19W)" if scope.walked else "UAV (MagArrow)"
+        ),
+        "observation_elevation_basis": (
+            str(frame.attrs.get("observation_elevation_basis", GROUND_ELEVATION_NOTE))
+            if scope.walked
+            else "GPS altitude of each reading; terrain from the DEM beneath it"
+        ),
+        "source_observations": len(frame),
+        "source_production_lines": int(frame["line_id"].nunique()),
+        "observations": len(prepared["observed"]),
+        "observation_selection": prepared["selection"],
+        "observation_uncertainty_nt": _uncertainty_summary(prepared),
+        "error_model": prepared.get("error_model"),
+        "original_observation_sha256": prepared["original_observation_sha256"],
+        "original_response_validation": response_validation
+        or {
+            "status": "NOT_EXECUTED",
+            "reason": "Original-receiver validation is not enabled; compressed fits do not "
+            "establish original-data agreement.",
+        },
+        "observed_field": "levelled_nt with the level of data_reference removed",
+        "inversion_area": scope.area,
+        "inducing_field": {
+            **prepared.get("field_metadata", {}),
+            "amplitude_nt": float(prepared["amplitude"]),
+            "inclination_deg": float(prepared["inclination"]),
+            "declination_deg": float(prepared["declination"]),
+            "h_a_per_m": units.field_h_a_per_m(float(prepared["amplitude"])),
+            "reading": "magnetisation in A/m = effective susceptibility (SI) x h_a_per_m",
+        },
+        "constraints": (
+            constraint_model.metadata()
+            if constraint_model is not None
+            else {"status": "NONE", "constrained_cells": 0, "sources": [], "notes": []}
+        ),
+        "display_cutoff": {
+            "min_sensitivity_percentile": settings.voxel_min_sensitivity_percentile,
+            "applies_to": ["voxel view", "body shells", "model sections"],
+        },
+        "body_absolute_levels_si": list(settings.body_absolute_levels_si),
+        "held_at_bound": {
+            "scalar": {"field": SUSCEPTIBILITY_AT_BOUND, **scalar["held_record"]},
+            **(
+                {"mvi": {"field": AMPLITUDE_AT_BOUND, **vector["held_record"]}}
+                if vector is not None
+                else {}
+            ),
+        },
+        "mvi_products": (
+            {
+                "coordinate_axes": "x grid easting; y grid northing; z up",
+                "declination_reference": "projected grid north",
+                "parallel_si": "signed projection of the magnetisation on the inducing field",
+                "perpendicular_si": "magnitude perpendicular to the inducing field",
+                "transverse_ratio": "perpendicular / |parallel| per cell, capped at 99; not a "
+                "Koenigsberger ratio",
+                "perpendicular_fraction_p90": perpendicular_fraction,
+            }
+            if vector is not None
+            else None
+        ),
+        "active_cells": int(active.sum()),
+        "base_cell_m": cell,
+        "depth_core_m": depth,
+        "mesh": {
+            "type": "TreeMesh",
+            "cells": int(fit.mesh.n_cells),
+            "active_cells_below_topography": int(active.sum()),
+            "base_cell_m": cell,
+            "representative_parallel_line_spacing_m": spacing,
+            "representative_agl_m": agl,
+            "cell_size_basis": (
+                "half the parallel-line spacing (the sensor height never governs a walked "
+                "block), bounded to 5-25 m"
+                if scope.walked
+                else "half the coarser of representative parallel-line spacing and AGL for the "
+                "regional scope; quarter for target scopes, bounded to 5-25 m"
+            ),
+            "depth_core_m": depth,
+            "padding_m": padding,
+            "padding_basis": "declared inversion_padding_m"
+            if settings.inversion_padding_m is not None
+            else "core depth plus four core cells, at least 200 m",
+        },
+        "fit": {
+            "scalar_rmse_nt": scalar["rmse"],
+            "scalar_normalized_rmse": scalar["nrms"],
+            "mvi_rmse_nt": None if vector is None else vector["rmse"],
+            "mvi_normalized_rmse": None if vector is None else vector["nrms"],
+            "data_loss": settings.inversion_data_loss,
+            "huber_threshold": settings.inversion_huber_threshold
+            if settings.inversion_data_loss == "huber"
+            else None,
+            "normalized_rmse_band": [
+                settings.inversion_minimum_nrms,
+                settings.inversion_maximum_nrms,
+            ],
+        },
+        "convergence": {
+            "scalar": scalar["diagnostics"],
+            "mvi": None if vector is None else vector["diagnostics"] or None,
+        },
+        "model_quality": quality,
+        "sensitivity_ensemble": ensemble,
+        "regularization_length_scale": settings.inversion_regularization_scale,
+        "data_reference": prepared.get("data_reference")
+        or {"method": "scope_median", "level_nt": prepared.get("removed_median_nt")},
+        "forward_physics": {
+            "method": "Linear prism TMI projection in the inducing field direction",
+            "self_demagnetization": "not modelled",
+            "sensitivity": "Jacobian column norm with each reading divided by its uncertainty; "
+            "not a resolution estimate",
+            "vector_sensitivity": "the same, combined over the three Cartesian components",
+        },
+        "uncertainty": context.get(
+            "inversion_uncertainty_basis",
+            "propagated sensor, base, leveling and position uncertainty",
+        ),
+        "uncertainty_min_nt": float(np.min(prepared["uncertainty"])),
+        "uncertainty_median_nt": float(np.median(prepared["uncertainty"])),
+        "uncertainty_max_nt": float(np.max(prepared["uncertainty"])),
+        "scalar_assumption": "induced magnetization parallel to IGRF-14",
+        "mvi": "Cartesian smooth start followed by sparse spherical inversion",
+        "depth_of_investigation": scalar["doi"],
+        "mvi_depth_of_investigation": NO_MVI_DOI if vector is None else vector["doi"],
+        "regularization": {
+            "scalar": {
+                "model_bounds_si": scalar["held_record"]["bounds_si"],
+                "bounds_basis": "measured scalar susceptibility where constrained; "
+                "inversion_susceptibility_bounds_si elsewhere",
+                "sparse_norms": [1.0, 1.0, 1.0, 1.0],
+                "maximum_iterations": iterations,
+                "maximum_irls_iterations": irls,
+                "cg_max_iterations": settings.inversion_scalar_cg_max_iterations,
+                "beta0_ratio": 2.0,
+            },
+            "mvi_cartesian": {
+                "component_bounds_si": [
+                    -settings.inversion_mvi_amplitude_upper_si,
+                    settings.inversion_mvi_amplitude_upper_si,
+                ],
+                "norms": [2.0, 2.0, 2.0, 2.0],
+                "maximum_iterations": iterations,
+                "maximum_irls_iterations": 0,
+                "beta0_ratio": 10.0,
+            },
+            "mvi_spherical": {
+                "amplitude_sparse_norms": [0.0, 1.0, 1.0, 1.0],
+                "amplitude_lower_bound_si": 0.0,
+                "amplitude_upper_bound_si": settings.inversion_mvi_amplitude_upper_si,
+                "sensitivity_weights": "updated each nonlinear iteration",
+                "maximum_iterations": iterations,
+                "maximum_irls_iterations": irls,
+                "cg_max_iterations": settings.inversion_vector_cg_max_iterations,
+            },
+        },
+        # The settings this scope was inverted under, for its kind of survey, and the reasons a
+        # licence or run gave for each value that departs from the processing standard.
+        "settings": {
+            "survey_kind": settings.survey_kind,
+            **cache.solver_settings(settings),
+            "standard_exceptions": dict(settings.standard_exceptions or {}),
+        },
+        "software": {
+            "simpeg": package_version("simpeg"),
+            "discretize": package_version("discretize"),
+            "choclo": package_version("choclo"),
+        },
+        "interpretation_status": (
+            (
+                "PROVISIONAL"
+                if context.get("campaign_status") != "PRODUCTION"
+                else "PRODUCTION_CORRECTED"
             )
-    return tuple(outputs), metrics
+            + (
+                "_WITH_PETROPHYSICAL_CONSTRAINTS"
+                if constraint_model is not None and constraint_model.applied
+                else "_WITHOUT_PETROPHYSICAL_CONSTRAINTS"
+            )
+        ),
+        **context,
+    }
+
+
+def _padding(settings: CampaignSettings, depth: float, cell: float) -> float:
+    """The mesh padding beyond the readings: the declared one, else the core depth plus four
+    core cells and at least 200 m."""
+
+    if settings.inversion_padding_m is not None:
+        return float(settings.inversion_padding_m)
+    return max(depth + cell * 4.0, 200.0)
+
+
+def _position_error(frame, settings: CampaignSettings) -> dict:
+    """The position error a scope's bins take: the survey's own estimate where its walking
+    readings measured one (``repeat_pairs.position_error``, carried on the frame), else the
+    declared ``inversion_position_error_m``, else none."""
+
+    estimate = frame.attrs.get("position_error") or {}
+    if settings.inversion_position_error_estimate and estimate.get("status") == "ESTIMATED":
+        return {
+            "position_error_m": float(estimate["position_error_m"]),
+            "basis": "estimated from the survey's close repeats",
+            "estimate": estimate,
+        }
+    declared = settings.inversion_position_error_m
+    reason = (
+        "not requested"
+        if not settings.inversion_position_error_estimate
+        else str(estimate.get("reason") or "no estimate was made for these readings")
+    )
+    return {
+        "position_error_m": None if declared is None else float(declared),
+        "basis": ("declared inversion_position_error_m" if declared is not None else "none")
+        + f" (estimate: {reason})",
+        "estimate": estimate or None,
+    }
 
 
 def _doi_metrics(metrics: dict, prefix: str, record: dict) -> None:
@@ -622,144 +807,19 @@ def _doi_metrics(metrics: dict, prefix: str, record: dict) -> None:
         metrics[f"{prefix}_basis"] = str(record["basis"])
 
 
-#: Scope names of the walked blocks: ``ground.py`` names them ``GROUND-B<n>``.
-GROUND_SCOPE_PREFIX = "block_GROUND_"
-GROUND_ELEVATION_NOTE = "terrain plus the carried sensor height"
+def _prepare(frame, settings: CampaignSettings, *, level=None, position=None):
+    """The readings an inversion fits. ``level`` is the one level removed from them
+    (``inversion_scopes.campaign_level``), else their own median; ``position`` the position
+    error their bins take (``_position_error``), which needs the bins' gradients."""
 
-
-def ground_inversion_frame(observations, *, dem_path: Path | None, settings: CampaignSettings):
-    """The walking survey as the inverter expects it: terrain under every reading, the sensor a
-    fixed height above it.
-
-    The GSM-19W reads at about 2 m on a staff. Its handheld GPS altitude is noisy by metres and
-    would put the sensor inside the ground on one reading and 5 m up on the next, so the DEM
-    (shifted by the campaign's datum offset, the same as the flown blocks use) is the terrain and
-    the sensor sits ``ground_sensor_height_m`` over it. Without a DEM the GPS altitude less the
-    sensor height stands in for the terrain, and the metadata says which was used.
-    """
-
-    frame = observations.copy()
-    height = float(settings.ground_sensor_height_m)
-    # The recorded altitude stays in the frame under its own name, so the residual file the
-    # inverter writes keeps the measurement beside the elevation the model was actually given.
-    frame["gps_altitude_recorded_m"] = frame["gps_altitude_m"].to_numpy(float)
-    frame = frame.loc[np.isfinite(frame["gps_altitude_recorded_m"].to_numpy(float))].copy()
-    frame["terrain_m"] = frame["gps_altitude_m"].to_numpy(float) - height
-    basis = f"handheld GPS altitude less the {height:g} m sensor height (no DEM)"
-    if dem_path is not None and Path(dem_path).is_file():
-        frame["terrain_m"] = _terrain_values(
-            frame.geometry.x.to_numpy(float),
-            frame.geometry.y.to_numpy(float),
-            frame,
-            dem_path,
-            settings,
-        )
-        offset = float(settings.dem_vertical_offset_m or 0.0)
-        basis = f"DEM terrain (datum offset {offset:+.1f} m) plus the {height:g} m sensor height"
-    frame = frame.loc[np.isfinite(frame["terrain_m"].to_numpy(float))].copy()
-    frame["gps_altitude_m"] = frame["terrain_m"].to_numpy(float) + height
-    frame["agl_m"] = height
-    if settings.inversion_noise_floor_nt is not None and "uncertainty_nt" in frame:
-        frame["uncertainty_nt"] = np.maximum(
-            frame["uncertainty_nt"].to_numpy(float), float(settings.inversion_noise_floor_nt)
-        )
-    frame.attrs["observation_elevation_basis"] = basis
-    return frame
-
-
-def _ground_inversion_scopes(observations, coverage, settings: CampaignSettings):
-    """One scope per walked block with enough lines.
-
-    A walk is never folded into one regional scope the way a single flown block is: its blocks
-    are separate days on separate ground, and the field between them was never measured.
-    """
-
-    if observations is None or not len(observations) or "block_id" not in observations:
-        return [], ()
-    coverage_frame = coverage
-    if (
-        coverage_frame is not None
-        and not coverage_frame.empty
-        and coverage_frame.crs != observations.crs
-    ):
-        coverage_frame = coverage_frame.to_crs(observations.crs)
-    scopes = []
-    skipped = []
-    for block_id in sorted(observations["block_id"].dropna().astype(str).unique()):
-        part = observations.loc[observations["block_id"].astype(str).eq(block_id)].copy()
-        part.attrs = dict(observations.attrs)
-        if int(part["line_id"].nunique()) < settings.inversion_min_lines_per_scope:
-            skipped.append(block_id)
-            continue
-        geometry = None
-        if coverage_frame is not None and not coverage_frame.empty and "block_id" in coverage_frame:
-            selected = coverage_frame.loc[coverage_frame["block_id"].astype(str).eq(block_id)]
-            if not selected.empty:
-                geometry = selected.geometry.union_all()
-        scopes.append(
-            (f"block_{_safe_token(block_id)}", part, settings.target_depth_m, True, geometry)
-        )
-    return scopes, tuple(skipped)
-
-
-def _regional_inversion_scopes(observations, coverage, settings: CampaignSettings):
-    block_ids = (
-        sorted(observations["block_id"].dropna().astype(str).unique())
-        if "block_id" in observations
-        else []
-    )
-    if len(block_ids) <= 1:
-        if int(observations["line_id"].nunique()) < settings.inversion_min_lines_per_scope:
-            return [], tuple(block_ids) or ("regional",)
-        geometry = None
-        if coverage is not None and not coverage.empty:
-            frame = (
-                coverage.to_crs(observations.crs) if coverage.crs != observations.crs else coverage
-            )
-            geometry = frame.geometry.union_all()
-        return [("regional", observations, settings.target_depth_m, True, geometry)], ()
-
-    coverage_frame = coverage
-    if (
-        coverage_frame is not None
-        and not coverage_frame.empty
-        and coverage_frame.crs != observations.crs
-    ):
-        coverage_frame = coverage_frame.to_crs(observations.crs)
-    scopes = []
-    skipped = []
-    for block_id in block_ids:
-        part = observations.loc[observations["block_id"].astype(str).eq(block_id)].copy()
-        line_count = int(part["line_id"].nunique())
-        if line_count < settings.inversion_min_lines_per_scope:
-            skipped.append(block_id)
-            continue
-        geometry = None
-        if coverage_frame is not None and not coverage_frame.empty and "block_id" in coverage_frame:
-            selected = coverage_frame.loc[coverage_frame["block_id"].astype(str).eq(block_id)]
-            if not selected.empty:
-                geometry = selected.geometry.union_all()
-        scopes.append(
-            (
-                f"block_{_safe_token(block_id)}",
-                part,
-                settings.target_depth_m,
-                True,
-                geometry,
-            )
-        )
-    return scopes, tuple(skipped)
-
-
-def _prepare(frame, settings: CampaignSettings):
     if settings.inversion_observation_selection == "block":
-        return _prepare_block_averaged(frame, settings)
+        return _prepare_block_averaged(frame, settings, level=level, position=position)
     count = min(len(frame), settings.max_inversion_observations)
     indices = np.unique(np.linspace(0, len(frame) - 1, count, dtype=int))
     selected = frame.iloc[indices]
     observed = selected["levelled_nt"].to_numpy(float).copy()
-    removed_median = float(np.median(observed))
-    observed -= removed_median
+    reference = _data_reference(observed, level)
+    observed -= reference["level_nt"]
     uncertainty = selected.get("uncertainty_nt")
     if uncertainty is None:
         uncertainty = np.full(len(selected), max(float(np.std(observed)) * 0.05, 1.0))
@@ -790,15 +850,33 @@ def _prepare(frame, settings: CampaignSettings):
         "locations": locations,
         "topography": topography,
         "observed": observed,
-        "removed_median_nt": removed_median,
+        "removed_median_nt": reference["level_nt"],
+        "data_reference": reference,
         "uncertainty": uncertainty,
         **uniform_grid_field(selected, settings.target_epsg),
         "selection": "evenly indexed across the ordered survey records",
+        "error_model": {
+            "terms": "each reading's propagated uncertainty, at least the noise floor; no "
+            "position term, which needs the bins' gradients",
+            "noise_floor_nt": settings.inversion_noise_floor_nt,
+        },
         "source_row_to_observation": membership,
         "source_weights": weights,
         "source_observation_count": len(frame),
         "original_observation_sha256": original_observation_identity(frame),
         "noise_floor_nt": settings.inversion_noise_floor_nt,
+    }
+
+
+def _data_reference(observed: np.ndarray, level) -> dict:
+    """The level removed from the readings: the declared campaign level, else their median."""
+
+    if level is not None:
+        return dict(level)
+    return {
+        "method": "scope_median",
+        "level_nt": float(np.median(observed)),
+        "basis": "median of the readings this scope fits",
     }
 
 
@@ -812,30 +890,39 @@ def _bin_spread(x: np.ndarray, y: np.ndarray, values: np.ndarray, groups) -> np.
     plane is of the order of that difference, so it is the bin's representation error.
     """
 
-    out = np.zeros(len(groups))
-    for ordinal, members in enumerate(groups.values()):
-        if len(members) < 4:
-            continue
-        design = np.column_stack(
-            (np.ones(len(members)), x[members] - x[members].mean(), y[members] - y[members].mean())
-        )
-        own = values[members]
-        kept = np.isfinite(own)
-        if kept.sum() < 4:
-            continue
-        coefficients, *_ = np.linalg.lstsq(design[kept], own[kept], rcond=None)
-        residual = own[kept] - design[kept] @ coefficients
-        out[ordinal] = float(np.sqrt(np.sum(residual**2) / (kept.sum() - 3)))
-    return out
+    return bin_planes(x, y, values, groups)[0]
 
 
-def _prepare_block_averaged(frame, settings: CampaignSettings):
+def _bin_gradients(gradient: np.ndarray, keys) -> np.ndarray:
+    """Each bin's horizontal gradient: its own plane's, else the median of its neighbours' (a
+    bin of fewer than four readings has no plane), else zero."""
+
+    filled = np.array(gradient, dtype=float)
+    known = {key: value for key, value in zip(keys, gradient, strict=True) if np.isfinite(value)}
+    for ordinal, (bx, by) in enumerate(keys):
+        if np.isfinite(filled[ordinal]):
+            continue
+        around = [
+            known[(bx + dx, by + dy)]
+            for dx in (-1, 0, 1)
+            for dy in (-1, 0, 1)
+            if (bx + dx, by + dy) in known
+        ]
+        filled[ordinal] = float(np.median(around)) if around else 0.0
+    return filled
+
+
+def _prepare_block_averaged(frame, settings: CampaignSettings, *, level=None, position=None):
     """Average readings into square bins sized to the inversion mesh core cell.
 
     All contributing readings are retained through their means. Aggregate uncertainties include
     correlated base, line and position errors, so averaging cannot divide them by sqrt(n). Each
-    bin's uncertainty also carries its representation error (:func:`_bin_spread`): the model is
-    evaluated at the bin's mean position, which a bin mean over a steep source does not equal.
+    bin's uncertainty is its readings' (at least the noise floor), the bin's horizontal gradient
+    times the position error of a reading, and its representation error (:func:`_bin_spread`),
+    added in quadrature: the model is evaluated at the bin's mean position, which a bin mean over
+    a steep source does not equal, and a reading recorded a few metres from where it was taken
+    reads the field there. The gradient is that of the plane fitted to the bin's readings, the
+    same the position error was measured against (``repeat_pairs``).
     """
 
     import pandas as pd
@@ -866,8 +953,8 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
 
     counts = np.array([len(members) for members in groups.values()], dtype=float)
     observed = bin_means("levelled_nt")
-    removed_median = float(np.median(observed))
-    observed = observed - removed_median
+    reference = _data_reference(observed, level)
+    observed = observed - reference["level_nt"]
     altitude = bin_means("gps_altitude_m")
     terrain = bin_means("terrain_m")
     if "uncertainty_nt" not in frame:
@@ -876,8 +963,23 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
         reading = np.maximum(bin_means("uncertainty_nt"), 0.25)
     if settings.inversion_noise_floor_nt is not None:
         reading = np.maximum(reading, float(settings.inversion_noise_floor_nt))
-    spread = _bin_spread(x, y, frame["levelled_nt"].to_numpy(float), groups)
-    uncertainty = np.hypot(reading, spread)
+    spread, vectors = bin_planes(x, y, frame["levelled_nt"].to_numpy(float), groups)
+    gradient = np.hypot(vectors[:, 0], vectors[:, 1])
+    gradient = _bin_gradients(gradient, list(groups))
+    position = position or {"position_error_m": None, "basis": "none"}
+    error_m = position.get("position_error_m")
+    placed = gradient * float(error_m) if error_m else np.zeros(len(observed))
+    uncertainty = np.sqrt(reading**2 + placed**2 + spread**2)
+    uncorrected = (
+        np.array(
+            [
+                float(np.mean(~frame["diurnal_correction_applied"].to_numpy(bool)[members]))
+                for members in groups.values()
+            ]
+        )
+        if "diurnal_correction_applied" in frame
+        else np.zeros(len(observed))
+    )
     bin_x = np.array([float(np.mean(x[members])) for members in groups.values()])
     bin_y = np.array([float(np.mean(y[members])) for members in groups.values()])
     membership = np.empty(len(frame), dtype=np.int64)
@@ -890,10 +992,26 @@ def _prepare_block_averaged(frame, settings: CampaignSettings):
         "locations": np.column_stack((bin_x, bin_y, altitude)),
         "topography": np.column_stack((bin_x, bin_y, terrain)),
         "observed": observed,
-        "removed_median_nt": removed_median,
+        "removed_median_nt": reference["level_nt"],
+        "data_reference": reference,
         "uncertainty": uncertainty,
         "reading_uncertainty": reading,
+        "position_uncertainty": placed,
         "representation_uncertainty": spread,
+        "bin_gradient_nt_m": gradient,
+        "diurnal_uncorrected_fraction": uncorrected,
+        "error_model": {
+            "terms": "sqrt(reading^2 + (gradient x position error)^2 + representation^2), the "
+            "reading term at least the noise floor",
+            "noise_floor_nt": settings.inversion_noise_floor_nt,
+            "position_error_m": error_m,
+            "position_error_basis": position.get("basis"),
+            "position_error_estimate": position.get("estimate"),
+            "gradient_basis": "plane fitted to each bin's readings; the median of its neighbours' "
+            "where a bin has under four readings",
+            "bins_with_uncorrected_readings": int((uncorrected > 0).sum()),
+            "readings_without_diurnal_correction": int(round(float(np.sum(uncorrected * counts)))),
+        },
         **uniform_grid_field(frame, settings.target_epsg),
         "selection": f"block averages on {bin_size:.1f} m bins ({int(counts.sum())} readings)"
         + (
@@ -988,10 +1106,10 @@ def _representative_parallel_line_spacing(frame) -> float:
     return float(np.median(nearest)) if nearest else 50.0
 
 
-def _mesh(locations, topography, cell: float, depth: float):
+def _mesh(locations, topography, cell: float, depth: float, padding: float | None = None):
     from discretize.utils import active_from_xyz, mesh_builder_xyz
 
-    padding = max(depth + cell * 4.0, 200.0)
+    padding = max(depth + cell * 4.0, 200.0) if padding is None else float(padding)
     mesh = mesh_builder_xyz(
         locations,
         [cell, cell, cell],
@@ -1030,6 +1148,7 @@ def _uncertainty_summary(prepared) -> dict[str, float]:
     for key, label in (
         ("uncertainty", "fit"),
         ("reading_uncertainty", "reading"),
+        ("position_uncertainty", "position"),
         ("representation_uncertainty", "representation"),
     ):
         if key in prepared:
@@ -1057,9 +1176,12 @@ def _write_residuals(frame, indices, observed, predicted, path: Path, *, prepare
         selected["uncertainty_nt"] = prepared["uncertainty"]
         # A block-averaged bin's uncertainty is its readings' and its representation error
         # together; both parts are kept so a reader can tell sensor noise from binning.
-        for key in ("reading_uncertainty", "representation_uncertainty"):
+        for key in ("reading_uncertainty", "position_uncertainty", "representation_uncertainty"):
             if key in prepared:
                 selected[f"{key}_nt"] = prepared[key]
+        for key in ("bin_gradient_nt_m", "diurnal_uncorrected_fraction"):
+            if key in prepared:
+                selected[key] = prepared[key]
         selected["observation_selection"] = prepared["selection"]
         selected["removed_median_nt"] = prepared["removed_median_nt"]
     selected["observed_nt"] = observed
@@ -1067,34 +1189,6 @@ def _write_residuals(frame, indices, observed, predicted, path: Path, *, prepare
     selected["residual_nt"] = observed - predicted
     selected.to_parquet(path, index=False, compression="zstd")
     return path
-
-
-def _safe_token(value: str) -> str:
-    return "".join(character if character.isalnum() else "_" for character in value).strip("_")
-
-
-def _terrain_values(eastings, northings, frame, dem_path: Path | None, settings):
-    values = np.full(len(eastings), np.nan, dtype=float)
-    if dem_path is not None and Path(dem_path).is_file():
-        from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
-
-        values[:] = RasterTerrain(
-            dem_path,
-            epsg=settings.target_epsg,
-            fallback=np.nan,
-            offset=float(settings.dem_vertical_offset_m or 0.0),
-        )(eastings, northings)
-    missing = ~np.isfinite(values)
-    if missing.any():
-        from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]
-
-        valid = frame["terrain_m"].notna()
-        coordinates = np.column_stack((frame.geometry.x[valid], frame.geometry.y[valid]))
-        if len(coordinates):
-            tree = cKDTree(coordinates)
-            _, indices = tree.query(np.column_stack((eastings[missing], northings[missing])))
-            values[missing] = frame.loc[valid, "terrain_m"].to_numpy(float)[indices]
-    return values
 
 
 def _full_model(mesh, active, values):

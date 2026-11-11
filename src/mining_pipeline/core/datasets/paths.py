@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
@@ -101,3 +102,22 @@ def beside(value, base: Path) -> Path:
 
     path = Path(value).expanduser()
     return path if path.is_absolute() else (base / path).resolve()
+
+
+def portable_component(value: str) -> str:
+    """``value`` when it is one file or folder name that every filesystem the pipeline writes
+    to accepts: not empty, no separator or reserved character, no trailing dot or space and no
+    Windows device name; otherwise a ``ValueError``."""
+
+    reserved = re.fullmatch(
+        r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³]",
+        value.split(".")[0].rstrip(" ").upper(),
+    )
+    if (
+        not value
+        or value.rstrip(" .") != value
+        or reserved
+        or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in value)
+    ):
+        raise ValueError("must be one safe portable path component")
+    return value

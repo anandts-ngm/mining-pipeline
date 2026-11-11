@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields, replace
 from enum import StrEnum
 from numbers import Integral, Real
 from pathlib import Path
@@ -42,6 +42,32 @@ class CampaignStatus(StrEnum):
     PROVISIONAL_NON_SCORING = "PROVISIONAL_NON_SCORING"
     DATA_GAP = "DATA_GAP"
 
+
+#: The data misfits a magnetic fit may use (``inversion_data_loss``).
+DATA_LOSSES = ("l2", "huber")
+#: The levels removed from the readings before a fit (``inversion_data_reference``).
+DATA_REFERENCES = ("scope_median", "campaign_median")
+#: Which DOI judges a model (``doi_basis``).
+DOI_BASES = ("usable_pair", "sensitivity", "reference_pair")
+#: The kinds of survey a campaign may hold, each with its own settings overlay.
+SURVEY_KINDS = ("ground", "airborne")
+#: Licence facts and the overlay machinery itself, which no kind of survey sets for itself.
+NOT_PER_KIND = frozenset(
+    {
+        "target_epsg",
+        "base_record_dates",
+        "base_record_dates_basis",
+        "delivered_table_columns",
+        "provisional_decision_use",
+        "base_station_fixed",
+        "base_station_datum_nt",
+        "base_station_basis",
+        "ground_settings",
+        "airborne_settings",
+        "survey_kind",
+        "standard_exceptions",
+    }
+)
 
 TARGET_COVERAGE_FIELDS = (
     "target_area_m2",
@@ -97,6 +123,27 @@ class CampaignSettings:
     #: ``magnetics.process`` fills it from the area config's ``magnetic_survey``; every inversion
     #: record carries it beside ``campaign_status``. It changes no status and no computation.
     provisional_decision_use: dict[str, str] | None = None
+    #: Whether the licence's base station stood at one place for the whole survey
+    #: (``magnetic_survey.base_station``). A fixed station's records are all measured against one
+    #: datum, ``base_station_datum_nt`` or, unset, the median of the records' own medians, so a
+    #: day's readings keep the level of every other day. A station set up somewhere else each day
+    #: reads a different steady field, so by default each record is measured against its own
+    #: median. ``magnetics.process`` fills the three from the area config.
+    base_station_fixed: bool = False
+    base_station_datum_nt: float | None = None
+    base_station_basis: str = ""
+    #: Settings of this class that apply only to the walked (``ground_settings``) or the flown
+    #: (``airborne_settings``) blocks, laid over the campaign's own for that kind of survey
+    #: (:meth:`for_kind`). They hold the values the two legitimately need differently, such as
+    #: the position error of a walker's handheld GPS against a drone's receiver.
+    ground_settings: Any = ()
+    airborne_settings: Any = ()
+    #: The kind of survey these settings were laid out for by :meth:`for_kind`, else empty.
+    survey_kind: str = ""
+    #: Why a run's invocation departs from its licence's standard settings, by the dotted path of
+    #: each value it changes (``magnetic_survey.inversion_settings.target_depth_m``). The run
+    #: records them with its settings, so a deviation is visible wherever the settings are read.
+    standard_exceptions: Any = ()
     navigation_tolerance_s: float = 1.0
     #: A block's levelling is accepted when the misfit left at its crossovers is within this
     #: many times their RMS uncertainty, which counts sensor noise and the field's change over
@@ -158,6 +205,13 @@ class CampaignSettings:
     #: runs it. A model is judged against the pair where a usable pair exists, else against the
     #: sensitivity DOI.
     doi_method: str = "reference_pair"
+    #: Which DOI judges every model (``DOI_BASES``): ``usable_pair``, the reference pair where a
+    #: usable one was run and the sensitivity DOI elsewhere; ``sensitivity``, the sensitivity DOI
+    #: for every model, the pair (where run) kept beside it for comparison; ``reference_pair``,
+    #: the pair alone, so a scalar model whose pair failed has no usable DOI. The MVI models have
+    #: only their sensitivity DOI. Areas judged on different bases cannot be compared, which is
+    #: why a licence standard names one.
+    doi_basis: str = "usable_pair"
     #: How the sensitivity DOI cuts the data-weighted sensitivity: ``percentile``, ``percent``
     #: or ``log_percent`` of the assessed core's values, at ``doi_sensitivity_cutoff`` percent.
     doi_sensitivity_mode: str = DEFAULT_MODE
@@ -186,6 +240,42 @@ class CampaignSettings:
     inversion_validate_original_response: bool = False
     inversion_validation_batch_size: int = 256
     inversion_regularization_scale: float = 1.0
+    #: The data misfit of every magnetic fit: ``l2``, or ``huber`` with its threshold in standard
+    #: deviations, as the DC/IP fits take it. Under Huber a reading's weight grows only linearly
+    #: beyond the threshold, so the few readings a walker took off the line, or beside a fence,
+    #: do not set the fit.
+    inversion_data_loss: str = "l2"
+    inversion_huber_threshold: float = 1.5
+    #: The band of normalised misfit a fit must end in to have settled at its target. A fit
+    #: above ``inversion_maximum_nrms`` has not fitted its data; one below
+    #: ``inversion_minimum_nrms`` has fitted its noise as well, and its model holds structure
+    #: the readings do not require. Zero keeps the lower limit off.
+    inversion_maximum_nrms: float = 1.2
+    inversion_minimum_nrms: float = 0.0
+    #: Padding of the mesh beyond the readings on every side. Unset, it is the core depth plus
+    #: four core cells, at least 200 m.
+    inversion_padding_m: float | None = None
+    #: The scalar susceptibility bounds (SI) where no petrophysical constraint sets them, and the
+    #: largest MVI magnetisation amplitude (SI; its Cartesian components lie within the same
+    #: magnitude). A cell held at a bound is set by the limit, not by the readings, and is marked.
+    inversion_susceptibility_bounds_si: tuple[float, ...] = (0.0, 1.0)
+    inversion_mvi_amplitude_upper_si: float = 10.0
+    #: The horizontal position error of a reading, one standard deviation per axis in metres. A
+    #: reading placed a few metres off where it was taken reads the field there, so its error
+    #: grows with the field's horizontal gradient. With ``inversion_position_error_estimate``
+    #: the error is measured from the survey's own close repeat readings
+    #: (``repeat_pairs.position_error``) and this declared value is the fall-back. Unset, and
+    #: not estimated, no position term is added.
+    inversion_position_error_m: float | None = None
+    inversion_position_error_estimate: bool = False
+    #: Readings within this distance of a declared inversion area are inverted with it, so the
+    #: area's model sees the field around it; the area's products are drawn inside it alone.
+    inversion_area_margin_m: float = 500.0
+    #: The level removed from the readings before a fit: ``scope_median``, the median of the
+    #: scope's own readings, or ``campaign_median``, one median of every reading of that kind of
+    #: survey in the campaign. Two areas inverted apart under the campaign median share one zero,
+    #: so a fixed body level means the same in both.
+    inversion_data_reference: str = "scope_median"
     inversion_sensitivity_ensemble: bool = False
     #: Write each 3-D scope's models (with their depth of investigation and any ensemble members),
     #: data residuals and metadata, and draw nothing from them: no body shells or their meshes,
@@ -403,6 +493,95 @@ class CampaignSettings:
             validate_sensitivity_doi(self.doi_sensitivity_mode, self.doi_sensitivity_cutoff)
         except (TypeError, ValueError) as exc:
             raise MagneticCampaignError(str(exc)) from exc
+        self._check_standard_settings()
+
+    def _check_standard_settings(self) -> None:
+        """The checks of the settings a licence standard declares: misfit, fit band, bounds,
+        error model, areas, data level, DOI basis, base station and the per-kind overlays."""
+
+        def positive(name: str, *, optional: bool = False, zero: bool = False) -> None:
+            value = getattr(self, name)
+            if value is None and optional:
+                return
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, Real)
+                or not math.isfinite(value)
+                or value < 0
+                or (value == 0 and not zero)
+            ):
+                raise MagneticCampaignError(f"{name} must be positive and finite")
+
+        for name, least in (("inversion_max_iterations", 1), ("inversion_irls_iterations", 0)):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, Integral) or value < least:
+                raise MagneticCampaignError(f"{name} must be an integer of at least {least}")
+        if self.inversion_data_loss not in DATA_LOSSES:
+            raise MagneticCampaignError(f"inversion_data_loss must be one of {DATA_LOSSES}")
+        for name in ("inversion_huber_threshold", "inversion_maximum_nrms"):
+            positive(name)
+        positive("inversion_minimum_nrms", zero=True)
+        if self.inversion_minimum_nrms >= self.inversion_maximum_nrms:
+            raise MagneticCampaignError(
+                "inversion_minimum_nrms must lie below inversion_maximum_nrms"
+            )
+        for name in ("inversion_padding_m", "inversion_position_error_m"):
+            positive(name, optional=True, zero=name == "inversion_position_error_m")
+        positive("inversion_area_margin_m", zero=True)
+        positive("inversion_mvi_amplitude_upper_si")
+        bounds = tuple(self.inversion_susceptibility_bounds_si)
+        if not (
+            len(bounds) == 2
+            and all(isinstance(v, Real) and not isinstance(v, bool) for v in bounds)
+            and all(math.isfinite(v) for v in bounds)
+            and bounds[0] < bounds[1]
+        ):
+            raise MagneticCampaignError(
+                "inversion_susceptibility_bounds_si must be two finite values, lower first"
+            )
+        object.__setattr__(self, "inversion_susceptibility_bounds_si", tuple(map(float, bounds)))
+        for name in ("inversion_position_error_estimate", "base_station_fixed"):
+            if not isinstance(getattr(self, name), bool):
+                raise MagneticCampaignError(f"{name} must be boolean")
+        if self.inversion_data_reference not in DATA_REFERENCES:
+            raise MagneticCampaignError(
+                f"inversion_data_reference must be one of {', '.join(DATA_REFERENCES)}"
+            )
+        if self.doi_basis not in DOI_BASES:
+            raise MagneticCampaignError(f"doi_basis must be one of {', '.join(DOI_BASES)}")
+        if self.base_station_datum_nt is not None:
+            positive("base_station_datum_nt")
+            if not self.base_station_fixed:
+                raise MagneticCampaignError("a base station datum is declared for a fixed station")
+        if self.base_station_fixed and not str(self.base_station_basis).strip():
+            raise MagneticCampaignError("a fixed base station needs its base_station_basis")
+        exceptions = dict(self.standard_exceptions or {})
+        if any(not (isinstance(v, str) and v.strip()) for v in exceptions.values()):
+            raise MagneticCampaignError("every standard exception needs its reason")
+        object.__setattr__(self, "standard_exceptions", dict(sorted(exceptions.items())))
+        if self.survey_kind not in ("", *SURVEY_KINDS):
+            raise MagneticCampaignError(f"survey_kind must be one of {SURVEY_KINDS}")
+        for kind in SURVEY_KINDS:
+            overlay = dict(getattr(self, f"{kind}_settings") or {})
+            refused = sorted(set(overlay) & NOT_PER_KIND) + sorted(
+                set(overlay) - {f.name for f in fields(self)}
+            )
+            if refused:
+                raise MagneticCampaignError(f"{kind}_settings cannot set {', '.join(refused)}")
+            object.__setattr__(self, f"{kind}_settings", dict(sorted(overlay.items())))
+        if self.ground_settings or self.airborne_settings:
+            for kind in SURVEY_KINDS:
+                self.for_kind(kind)
+
+    def for_kind(self, kind: str) -> CampaignSettings:
+        """These settings as the ``kind`` (``ground`` or ``airborne``) blocks use them: the
+        kind's overlay laid over the campaign's own values. The result holds no overlays, so
+        laying out the other kind always starts again from the campaign's values."""
+
+        if kind not in SURVEY_KINDS:
+            raise MagneticCampaignError(f"survey kind must be one of {SURVEY_KINDS}")
+        overlay = dict(getattr(self, f"{kind}_settings") or {})
+        return replace(self, ground_settings=(), airborne_settings=(), survey_kind=kind, **overlay)
 
     @property
     def reference_pair_requested(self) -> bool:

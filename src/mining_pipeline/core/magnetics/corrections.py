@@ -146,15 +146,21 @@ def observation_uncertainty(observations, *, base_nt: float, level_nt: float) ->
     """One standard deviation per reading, in nT, for gridding and inversion weights.
 
     The terms are combined as independent errors: the reading's own error, the base-station
-    noise, the levelling residual and 1 nT for the main-field model. The reading's own error is
-    the larger of the uncertainty recorded with the measurement and the line's estimated sensor
-    noise. Both describe the same instrument error, so they are not added, and processing can
-    only make a recorded measurement less certain, never more.
+    noise, the levelling residual, 1 nT for the main-field model and, for a reading outside
+    every base record, the diurnal variation it keeps (``diurnal_gap_uncertainty_nt``, from
+    :func:`apply_base_correction`). The reading's own error is the larger of the uncertainty
+    recorded with the measurement and the line's estimated sensor noise. Both describe the same
+    instrument error, so they are not added, and processing can only make a recorded measurement
+    less certain, never more. The error of a reading's position is added once its gradient is
+    known, by the inversion that bins it (``numerical_inversion._prepare_block_averaged``).
     """
     estimated = np.nan_to_num(observations["sensor_noise_nt"].to_numpy(float), nan=1.0)
     recorded = recorded_measurement_uncertainty(observations)
     reading = np.fmax(recorded, estimated)
-    return np.sqrt(reading**2 + base_nt**2 + level_nt**2 + 1.0**2)
+    gap = np.nan_to_num(
+        np.asarray(observations.get("diurnal_gap_uncertainty_nt", 0.0), dtype=float), nan=0.0
+    )
+    return np.sqrt(reading**2 + base_nt**2 + level_nt**2 + 1.0**2 + gap**2)
 
 
 def recorded_measurement_uncertainty(observations) -> np.ndarray:
@@ -382,8 +388,9 @@ def apply_optional_base_correction(observations, base, settings: CampaignSetting
     else:
         result, metrics = apply_base_correction(observations, base, settings)
     result["diurnal_correction_applied"] = result["diurnal_corrected_nt"].notna()
+    shift = result.get("base_gap_shift_nt", 0.0)
     result["interpretation_field_nt"] = result["diurnal_corrected_nt"].fillna(
-        result["platform_corrected_nt"]
+        result["platform_corrected_nt"] - shift
     )
     metrics["base_corrected_observations"] = int(result["diurnal_correction_applied"].sum())
     metrics["base_uncorrected_observations"] = int((~result["diurnal_correction_applied"]).sum())
@@ -424,31 +431,62 @@ def apply_base_correction(observations, base, settings: CampaignSettings):
     right = np.clip(insertion, 0, len(base_time) - 1)
     covered = exact | (interior & ((base_time[right] - base_time[left]) <= maximum_gap))
     field = base["mag_nt"].to_numpy(float)
-    # A base station set up somewhere else reads a different steady field: at Nergui Undur the
-    # day medians run from 58,958 to 59,369 nT, and on 18 September two records of one day
-    # differ by 230 nT. Only the change in time is diurnal, so each record is taken about its
-    # own median, the level where its station stood; one level for every record would shift each
-    # day's readings by its station's local anomaly.
-    levels = (
-        base.groupby("base_source")["mag_nt"].transform("median").to_numpy(float)
-        if "base_source" in base
-        else np.full(len(base), float(np.median(field)))
-    )
-    interpolated = np.full(len(observations), np.nan, dtype=float)
-    interpolated[covered] = np.interp(survey_time[covered], base_time, field)
-    variation = np.full(len(observations), np.nan, dtype=float)
-    variation[covered] = np.interp(survey_time[covered], base_time, field - levels)
     record_levels = (
         base.groupby("base_source")["mag_nt"].median()
         if "base_source" in base
         else pd.Series({"base": float(np.median(field))})
     )
+    if settings.base_station_fixed:
+        # A station that stood at one place reads one steady field, so every record is measured
+        # against one datum and each day's readings keep the level of every other day. Taken
+        # about its own median instead, each record would move its day by that median's offset:
+        # Nudengiin Khar's 26 record medians spread over 25 nT (sd 5.9), and its close readings
+        # of different days disagreed by 5.8 nT RMS in level against 1.1 nT under one datum.
+        datum = settings.base_station_datum_nt
+        datum = float(np.median(record_levels.to_numpy(float))) if datum is None else float(datum)
+        levels = np.full(len(base), datum)
+        reference_basis = (
+            "one datum for every base record ("
+            + (
+                "declared"
+                if settings.base_station_datum_nt is not None
+                else "the median of the records' medians"
+            )
+            + f"): the station stood at one place; {settings.base_station_basis}"
+        )
+    else:
+        # A base station set up somewhere else reads a different steady field: at Nergui Undur
+        # the day medians run from 58,958 to 59,369 nT, and on 18 September two records of one
+        # day differ by 230 nT. Only the change in time is diurnal, so each record is taken about
+        # its own median, the level where its station stood; one level for every record would
+        # shift each day's readings by its station's local anomaly.
+        levels = (
+            base.groupby("base_source")["mag_nt"].transform("median").to_numpy(float)
+            if "base_source" in base
+            else np.full(len(base), float(np.median(field)))
+        )
+        datum = float(np.median(record_levels.to_numpy(float)))
+        reference_basis = "each base record's own median, the field where its station stood"
+    interpolated = np.full(len(observations), np.nan, dtype=float)
+    interpolated[covered] = np.interp(survey_time[covered], base_time, field)
+    variation = np.full(len(observations), np.nan, dtype=float)
+    variation[covered] = np.interp(survey_time[covered], base_time, field - levels)
+    # A reading outside every base record has no base reading of its moment. Under one datum it
+    # is still moved by the station's typical field less that datum, so it keeps the level of the
+    # corrected readings (a declared datum can lie 100 nT from the field the station read); each
+    # record measured against its own median moves it by nothing. What is left is the diurnal
+    # variation of its moment, unknown reading by reading, so such a reading carries that
+    # variation's RMS as an uncertainty of its own.
+    shift = float(np.median(field)) - datum if settings.base_station_fixed else 0.0
+    gap_uncertainty = float(np.sqrt(np.nanmean(np.square(field - levels - shift))))
     result = observations.copy()
     result["base_mag_nt"] = interpolated
     result["diurnal_variation_nt"] = variation
     result["diurnal_corrected_nt"] = (
         result["platform_corrected_nt"] - result["diurnal_variation_nt"]
     )
+    result["base_gap_shift_nt"] = np.where(covered, 0.0, shift)
+    result["diurnal_gap_uncertainty_nt"] = np.where(covered, 0.0, gap_uncertainty)
     basis = (
         _join_unique_text(base["base_time_basis"]) if "base_time_basis" in base else "unspecified"
     )
@@ -457,8 +495,14 @@ def apply_base_correction(observations, base, settings: CampaignSettings):
         "base_cadence_s": cadence,
         "base_max_interpolation_gap_s": maximum_gap,
         "base_coverage_fraction": float(np.mean(covered)),
-        "base_reference_nt": float(np.median(record_levels.to_numpy(float))),
-        "base_reference_basis": "each base record's own median, the field where its station stood",
+        "base_reference_nt": datum,
+        "base_reference_basis": reference_basis,
+        "base_station_fixed": bool(settings.base_station_fixed),
+        "base_record_level_spread_nt": float(np.std(record_levels.to_numpy(float), ddof=1))
+        if len(record_levels) > 1
+        else 0.0,
+        "base_gap_observations": int((~covered).sum()),
+        "base_gap_uncertainty_nt": gap_uncertainty,
         "base_record_levels_nt": json.dumps(
             {str(source): round(float(level), 2) for source, level in record_levels.items()},
             sort_keys=True,

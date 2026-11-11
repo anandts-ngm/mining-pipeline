@@ -208,11 +208,25 @@ def test_magnetic_controls_preserve_physical_settings(configured_commands, monke
                 "inversion_numba_threads": 4,
                 "inversion_validate_original_response": True,
                 "inversion_validation_batch_size": 128,
-            }
+            },
+            # The CG controls are part of the licence's standard, so a run changing them says why.
+            "standard_exceptions": {
+                f"magnetic_survey.inversion_settings.{key}": "a solver comparison"
+                for key in (
+                    "inversion_scalar_cg_max_iterations",
+                    "inversion_vector_cg_max_iterations",
+                    "inversion_cg_relative_tolerance",
+                )
+            },
         },
     )
     assert result.exit_code == 0, result.output
     settings = received["settings"]
+    assert set(settings.standard_exceptions) == {
+        "magnetic_survey.inversion_settings.inversion_scalar_cg_max_iterations",
+        "magnetic_survey.inversion_settings.inversion_vector_cg_max_iterations",
+        "magnetic_survey.inversion_settings.inversion_cg_relative_tolerance",
+    }
     assert settings.inversion_sensitivity_storage == "disk"
     assert Path(settings.inversion_sensitivity_directory) == output
     assert settings.inversion_scalar_cg_max_iterations == 24
@@ -221,9 +235,11 @@ def test_magnetic_controls_preserve_physical_settings(configured_commands, monke
     assert settings.inversion_numba_threads == 4
     assert settings.inversion_validate_original_response
     assert settings.inversion_validation_batch_size == 128
-    assert settings.inversion_noise_floor_nt is None
+    # The rest start from the company standard, not from bare defaults.
+    assert settings.inversion_noise_floor_nt == 2.0
     assert settings.max_inversion_observations == 12_000
-    assert settings.target_depth_m == 250
+    assert settings.target_depth_m == 400.0
+    assert settings.inversion_data_loss == "huber"
     assert not settings.vertical_reference_validated
     assert not settings.sensor_qaqc_validated
     # Conversions go to the cache the licence and its areas share, not one per configuration.
@@ -250,8 +266,8 @@ def test_magnetic_controls_preserve_physical_settings(configured_commands, monke
         ),
         (
             "magnetics.process",
-            {"settings": {"inversion_cg_relative_tolerance": 0}},
-            "inversion_cg_relative_tolerance",
+            {"settings": {"inversion_line_search_max_iterations": 0}},
+            "inversion_line_search_max_iterations",
         ),
     ],
 )

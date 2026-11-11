@@ -41,10 +41,8 @@ from mining_pipeline.core.magnetics.qaqc import (
     _apply_precision_navigation,
     _detect_source_lines,
 )
-from mining_pipeline.engine.workflows.magnetics import (
-    _inversion_execution_allowed,
-    process_campaign,
-)
+from mining_pipeline.engine.workflows.magnetic_inversions import inversion_execution_allowed
+from mining_pipeline.engine.workflows.magnetics import process_campaign
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
@@ -641,11 +639,11 @@ def test_gsm_base_terminal_banner_and_repeated_file_header_are_not_measurements(
 
 @pytest.mark.parametrize("mode", ["auto", "scalar", "both"])
 def test_inversion_runs_with_terrain_when_corrections_are_provisional(mode):
-    assert _inversion_execution_allowed(
+    assert inversion_execution_allowed(
         terrain_complete=True,
         mode=mode,
     )
-    assert not _inversion_execution_allowed(
+    assert not inversion_execution_allowed(
         terrain_complete=False,
         mode=mode,
     )
@@ -1195,7 +1193,7 @@ def test_inversion_mesh_resolution_uses_parallel_line_spacing_and_agl():
 def test_inversion_scopes_disconnected_blocks_and_skips_underconstrained_ones():
     import geopandas as gpd
 
-    from mining_pipeline.core.magnetics.numerical_inversion import _regional_inversion_scopes
+    from mining_pipeline.core.magnetics.inversion_scopes import _regional_inversion_scopes
 
     records = []
     geometry = []
@@ -1419,7 +1417,7 @@ def test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_hei
 
     from rasterio.transform import from_origin
 
-    from mining_pipeline.core.magnetics.numerical_inversion import (
+    from mining_pipeline.core.magnetics.inversion_scopes import (
         _ground_inversion_scopes,
         ground_inversion_frame,
     )
@@ -1490,7 +1488,7 @@ def test_walked_readings_are_inverted_from_the_terrain_at_the_carried_sensor_hei
 
 def test_an_inversion_with_no_qualifying_block_on_either_platform_says_so(tmp_path):
     from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
-    from mining_pipeline.engine.workflows.magnetics import run_inversions
+    from mining_pipeline.engine.workflows.magnetic_inversions import run_inversions
 
     observations = _walked_observations((("GROUND-B01", 3, 5_500_000.0),))
     with pytest.raises(MagneticCampaignError, match="no survey block has enough production lines"):

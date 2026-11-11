@@ -137,7 +137,9 @@ def test_two_reference_models_give_a_doi_field_on_a_synthetic_block():
 
 
 def test_inversion_execution_respects_explicit_off_and_rejects_unknown_modes():
-    from mining_pipeline.engine.workflows.magnetics import _inversion_execution_allowed as allowed
+    from mining_pipeline.engine.workflows.magnetic_inversions import (
+        inversion_execution_allowed as allowed,
+    )
 
     assert not allowed(terrain_complete=True, mode="off")
     assert not allowed(terrain_complete=False, mode="off")
@@ -152,7 +154,7 @@ def test_auto_and_both_ask_the_inverter_for_the_same_two_models(tmp_path, monkey
 
     from mining_pipeline.core.magnetics import numerical_inversion as driver
     from mining_pipeline.core.magnetics.contracts import CampaignSettings
-    from mining_pipeline.engine.workflows import magnetics as inversion
+    from mining_pipeline.engine.workflows import magnetic_inversions as inversion
 
     mesh = TensorMesh([[10], [10], [10]])
     active = np.ones(mesh.nC, bool)
@@ -178,9 +180,10 @@ def test_auto_and_both_ask_the_inverter_for_the_same_two_models(tmp_path, monkey
         raise VectorReached
 
     monkeypatch.setattr(
-        driver, "_regional_inversion_scopes", lambda *a: ([("test", frame, 50, False, None)], ())
+        "mining_pipeline.core.magnetics.inversion_scopes._regional_inversion_scopes",
+        lambda *a: ([("test", frame, 50, False, None)], ()),
     )
-    monkeypatch.setattr(driver, "_prepare", lambda *a: prepared)
+    monkeypatch.setattr(driver, "_prepare", lambda *a, **k: prepared)
     monkeypatch.setattr(driver, "_mesh_resolution", lambda *a, **k: (10.0, 20.0, 20.0))
     monkeypatch.setattr(driver, "_mesh", lambda *a: (mesh, active))
     monkeypatch.setattr(driver.cache, "solver_identity", lambda *a, **k: {})

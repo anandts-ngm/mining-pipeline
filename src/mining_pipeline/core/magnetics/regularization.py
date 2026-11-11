@@ -1,11 +1,40 @@
-"""Sparse regularisation with a final data-misfit check, and a fixed trade-off to convergence."""
+"""Sparse regularisation with a final data-misfit check, and a fixed trade-off to convergence.
+
+Each directive records why it ended its fit (``stop_reason``), so a fit's record can say whether
+it settled or ran out of a budget (``solvers.stop_reason``).
+"""
 
 import numpy as np
 from simpeg.directives import InversionDirective, UpdateIRLS
 
+#: The ways a fit ends, as its record names them.
+IRLS_CONVERGED = "irls_converged"
+IRLS_CYCLE_LIMIT = "irls_cycle_limit"
+OBJECTIVE_SETTLED = "objective_settled"
+TARGET_MISFIT = "target_misfit"
+ITERATION_LIMIT = "iteration_limit"
+OPTIMIZER_TOLERANCE = "optimizer_tolerance"
+
 
 class TargetMisfitIRLS(UpdateIRLS):
-    """Freeze IRLS weights at its limit, then finish fitting within the optimizer budget."""
+    """Freeze IRLS weights at its limit, then finish fitting within the optimizer budget.
+
+    ``stop_reason`` is ``irls_converged`` once the sparse weights stopped changing at the target
+    misfit, and ``irls_cycle_limit`` once the cycles ran out first: the weights were then frozen
+    unsettled, whatever misfit the fit went on to reach.
+    """
+
+    stop_reason: str | None = None
+
+    def stopping_criteria(self):
+        stop = super().stopping_criteria()
+        if stop:
+            self.stop_reason = (
+                IRLS_CYCLE_LIMIT
+                if self.metrics.irls_iteration_count == self.max_irls_iterations
+                else IRLS_CONVERGED
+            )
+        return stop
 
     def endIter(self):
         super().endIter()
@@ -18,6 +47,10 @@ class TargetMisfitIRLS(UpdateIRLS):
             self.opt.stopNextIteration = False
             # UpdateIRLS returns before applying its cooling factor when its cycle limit is met.
             self.invProb.beta /= max(1.0, self.cooling_factor)
+
+    @property
+    def irls_cycles(self) -> int:
+        return int(self.metrics.irls_iteration_count)
 
 
 class ObjectiveSettled(InversionDirective):
@@ -35,6 +68,7 @@ class ObjectiveSettled(InversionDirective):
     """
 
     relative_change = 1e-3
+    stop_reason: str | None = None
 
     def __init__(self, misfit_change: float = 1e-2, **kwargs):
         super().__init__(**kwargs)
@@ -52,4 +86,41 @@ class ObjectiveSettled(InversionDirective):
             and abs(self._last[1] - misfit) <= self.misfit_change * abs(misfit)
         ):
             self.opt.stopNextIteration = True
+            self.stop_reason = OBJECTIVE_SETTLED
         self._last = (value, misfit)
+
+
+def stop_reason(optimizer, schedule) -> dict:
+    """Why a fit ended and how many IRLS cycles it ran: the iteration budget first, since a fit
+    that spent it stopped whatever its directives were doing; then the reason its stopping
+    directive recorded; a fit cooled to its target misfit stops there; else the optimizer's own
+    tolerances ended it."""
+
+    iterations = int(getattr(optimizer, "iter", 0))
+    maximum = int(getattr(optimizer, "maxIter", 0))
+    irls = next((item for item in schedule if isinstance(item, TargetMisfitIRLS)), None)
+    recorded = next(
+        (
+            getattr(item, "stop_reason", None)
+            for item in schedule
+            if getattr(item, "stop_reason", None)
+        ),
+        None,
+    )
+    cooled = any(type(item).__name__ == "TargetMisfit" for item in schedule)
+    if maximum and iterations >= maximum:
+        reason = ITERATION_LIMIT
+    elif recorded:
+        reason = str(recorded)
+    elif cooled:
+        reason = TARGET_MISFIT
+    else:
+        reason = OPTIMIZER_TOLERANCE
+    record = {"stop_reason": reason}
+    if irls is not None:
+        record.update(
+            irls_cycles=irls.irls_cycles,
+            maximum_irls_cycles=int(irls.max_irls_iterations),
+            irls_started=irls.metrics.start_irls_iter is not None,
+        )
+    return record

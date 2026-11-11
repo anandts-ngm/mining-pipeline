@@ -499,9 +499,10 @@ def test_a_magnetic_run_gives_both_models_their_own_doi(tmp_path, monkeypatch):
     }
     frame = pd.DataFrame({"line_id": np.repeat(np.arange(9), 9)})
     monkeypatch.setattr(
-        driver, "_regional_inversion_scopes", lambda *a: ([("test", frame, 100.0, True, None)], ())
+        "mining_pipeline.core.magnetics.inversion_scopes._regional_inversion_scopes",
+        lambda *a: ([("test", frame, 100.0, True, None)], ()),
     )
-    monkeypatch.setattr(driver, "_prepare", lambda *a: prepared)
+    monkeypatch.setattr(driver, "_prepare", lambda *a, **k: prepared)
     monkeypatch.setattr(driver, "_mesh_resolution", lambda *a, **k: (25.0, 25.0, 30.0))
     monkeypatch.setattr(driver, "_mesh", lambda *a: (mesh, active))
     monkeypatch.setattr(driver.cache, "solver_identity", lambda *a, **k: None)

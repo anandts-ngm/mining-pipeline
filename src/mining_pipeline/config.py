@@ -20,6 +20,7 @@ from pydantic import (
     model_validator,
 )
 
+from mining_pipeline.core.datasets.paths import portable_component as _portable_component
 from mining_pipeline.strict_json import load_json
 
 CURRENT_CONFIG_SCHEMA_VERSION = "3.0.0"
@@ -37,21 +38,6 @@ PHASE11_MAGNETIC_SOURCE_ROOT_ENV = "MINING_PIPELINE_PHASE11_MAGNETIC_SOURCE_ROOT
 #: divides into nine zones - urtiin_gol, kheseg_uul, sant_2, khargant_2 - and a hyphen-only rule
 #: would force each of them to be spelled one way on disk and another way everywhere else.
 _PROJECT_SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$")
-
-
-def _portable_component(value: str) -> str:
-    reserved = re.fullmatch(
-        r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³]",
-        value.split(".")[0].rstrip(" ").upper(),
-    )
-    if (
-        not value
-        or value.rstrip(" .") != value
-        or reserved
-        or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in value)
-    ):
-        raise ValueError("must be one safe portable path component")
-    return value
 
 
 # --------------------------------------------------------------------------- #
@@ -356,6 +342,30 @@ class ProvisionalDecisionUse(BaseModel):
         return checked_provisional_decision_use(value)
 
 
+class BaseStation(BaseModel):
+    """Where a licence's base magnetometer stood, which sets the diurnal correction's datum.
+
+    ``fixed`` says it stood at one place for the whole survey, so every base record measures the
+    same steady field and one datum serves them all: ``datum_nt``, or unset the median of the
+    records' own medians. A station moved between records (Nergui Undur's medians span 411 nT)
+    is not fixed, and each record is then measured against its own median. ``basis`` says how
+    that was established.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    fixed: bool
+    datum_nt: float | None = None
+    basis: str
+
+    @model_validator(mode="after")
+    def _stated(self) -> Self:
+        if not self.basis.strip():
+            raise ValueError("a base_station declaration needs its basis")
+        if self.datum_nt is not None and not (self.fixed and 0 < self.datum_nt < 1e6):
+            raise ValueError("a base station datum is a positive field in nT, for a fixed station")
+        return self
+
+
 class MagneticSurveyConfig(BaseModel):
     """Facts about a licence's magnetic source records that every magnetic campaign must apply.
 
@@ -372,9 +382,22 @@ class MagneticSurveyConfig(BaseModel):
     those models are then judged on their fit and depth of investigation alone. A flown block's
     record never carries it.
 
-    Each field is a campaign setting of the same name. They belong to the licence, so they are
-    declared once here (and reach a survey area through ``extends``) instead of in each
-    invocation, and ``magnetics.process`` refuses an invocation that sets any of them itself.
+    ``base_station`` says whether the base magnetometer stood at one place for the whole survey
+    (``BaseStation``), which decides the datum the diurnal correction measures each base record
+    against.
+
+    Each of those fields is a campaign setting of the same name (``base_station`` gives the
+    ``base_station_*`` settings). They belong to the licence, so they are declared once here
+    (and reach a survey area through ``extends``) instead of in each invocation, and
+    ``magnetics.process`` refuses an invocation that sets any of them itself.
+
+    ``inversion_settings``, ``ground_settings`` and ``airborne_settings`` are the standard of
+    the licence's magnetic processing and inversions: campaign settings that every
+    ``magnetics.process`` run starts from, the second and third laid over the first for the
+    walked and the flown blocks. The processing standard (``processing_standard``) fills them, so
+    a licence states only the values it changes, each with its reason under
+    ``standard_exceptions``; an invocation may refine the first for its own run with reasons of
+    its own (``standard_settings``). None of them may hold a licence fact.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -382,6 +405,10 @@ class MagneticSurveyConfig(BaseModel):
     base_record_dates_basis: str = ""
     delivered_table_columns: dict[str, str | list[str]] = Field(default_factory=dict)
     provisional_decision_use: ProvisionalDecisionUse | None = None
+    base_station: BaseStation | None = None
+    inversion_settings: dict[str, Any] = Field(default_factory=dict)
+    ground_settings: dict[str, Any] = Field(default_factory=dict)
+    airborne_settings: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _valid_declarations(self):
@@ -390,9 +417,42 @@ class MagneticSurveyConfig(BaseModel):
 
         checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis)
         checked_table_columns(self.delivered_table_columns)
+        self._valid_standard()
         return self
 
+    def _valid_standard(self) -> None:
+        from mining_pipeline.core.magnetics.contracts import (
+            NOT_PER_KIND,
+            CampaignSettings,
+            MagneticCampaignError,
+        )
+
+        facts = sorted(set(self.inversion_settings) & NOT_PER_KIND)
+        if facts:
+            raise ValueError(
+                f"magnetic inversion_settings cannot hold licence facts: {', '.join(facts)}"
+            )
+        for kind in ("ground", "airborne"):
+            twice = sorted(set(self.inversion_settings) & set(getattr(self, f"{kind}_settings")))
+            if twice:
+                raise ValueError(
+                    f"{', '.join(twice)} set in both inversion_settings and {kind}_settings; a "
+                    "value differs by kind of survey or is common, not both"
+                )
+        try:
+            CampaignSettings(
+                target_epsg=3857,
+                **self.inversion_settings,
+                ground_settings=self.ground_settings,
+                airborne_settings=self.airborne_settings,
+            )
+        except (MagneticCampaignError, TypeError) as exc:
+            raise ValueError(f"invalid magnetic settings: {exc}") from exc
+
     def campaign_settings(self) -> dict[str, object]:
+        """The licence's facts and per-kind standard as campaign settings, which every run takes
+        as declared; ``inversion_settings`` lie under a run's own settings instead."""
+
         settings: dict[str, object] = {}
         if self.base_record_dates:
             settings["base_record_dates"] = dict(self.base_record_dates)
@@ -401,6 +461,16 @@ class MagneticSurveyConfig(BaseModel):
             settings["delivered_table_columns"] = dict(self.delivered_table_columns)
         if self.provisional_decision_use is not None:
             settings["provisional_decision_use"] = self.provisional_decision_use.model_dump()
+        if self.base_station is not None:
+            settings.update(
+                base_station_fixed=self.base_station.fixed,
+                base_station_datum_nt=self.base_station.datum_nt,
+                base_station_basis=self.base_station.basis,
+            )
+        if self.ground_settings:
+            settings["ground_settings"] = dict(self.ground_settings)
+        if self.airborne_settings:
+            settings["airborne_settings"] = dict(self.airborne_settings)
         return settings
 
 
@@ -868,6 +938,40 @@ def apply_processing_standard(
     if stale:
         raise ValueError(f"standard_exceptions name values the config does not change: {stale}")
     return merged
+
+
+def standard_settings(
+    declared: Mapping[str, Any],
+    invocation: Mapping[str, Any],
+    exceptions: Mapping[str, Any],
+    *,
+    path: str,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """A run's settings: its invocation's laid over the licence's ``declared`` standard block,
+    whose dotted path is ``path`` (``magnetic_survey.inversion_settings``).
+
+    An invocation may refine the standard for its own run, as a licence may, but only with a
+    reason: each value it changes needs ``exceptions`` to name ``<path>.<key>``, and an exception
+    naming a value the invocation leaves alone is refused. Values the standard does not hold
+    (where a run writes, how many threads it uses) need none. Returns the settings and the
+    exceptions they used, which the run records beside them."""
+
+    reasons = {str(key): value for key, value in dict(exceptions or {}).items()}
+    used: dict[str, str] = {}
+    for key, value in invocation.items():
+        name = f"{path}.{key}"
+        if key in declared and value != declared[key]:
+            reason = reasons.get(name)
+            if not (isinstance(reason, str) and reason.strip()):
+                raise ValueError(
+                    f"{key} is {value!r} where the licence's standard sets {declared[key]!r}; "
+                    f"name {name} under the invocation's standard_exceptions with its reason"
+                )
+            used[name] = reason.strip()
+    stale = sorted(set(reasons) - set(used))
+    if stale:
+        raise ValueError(f"standard_exceptions name values the invocation does not change: {stale}")
+    return {**declared, **invocation}, used
 
 
 def load_config(

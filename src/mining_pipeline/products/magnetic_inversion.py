@@ -34,9 +34,15 @@ def _write_qgis_products(
     inducing_field: tuple[float, float, float] | None = None,
     doi_index=None,
     model_metadata: dict | None = None,
+    held_at_bound: Mapping[str, tuple[str, np.ndarray]] | None = None,
 ) -> tuple[Path, ...]:
+    """The scope's renderings: depth slices and voxels in the technical profile, and the body
+    shells. ``held_at_bound`` per body quantity is the model field marking the cells its fit
+    held at a bound and those cells; the shells and every percentile leave them out."""
+
     if settings.inversion_models_only:
         return ()
+    held_at_bound = dict(held_at_bound or {})
     if scope_geometry is None or scope_geometry.is_empty:
         scope_geometry = frame.geometry.union_all().convex_hull
     # Each body quantity's DOI, keyed as the bodies are; a bare array is the scalar model's.
@@ -96,6 +102,7 @@ def _write_qgis_products(
                 context,
                 mvi_products=mvi_products,
                 doi_index=doi_index,
+                held={quantity: cells for quantity, (_field, cells) in held_at_bound.items()},
             )
         )
     try:
@@ -155,6 +162,11 @@ def _write_qgis_products(
                 model_support={
                     quantity: body_model_support(qualification_metadata, quantity)
                     for quantity in quantities
+                },
+                held_at_bound={
+                    quantity: held
+                    for quantity, held in held_at_bound.items()
+                    if quantity in quantities
                 },
             )
         )
@@ -276,12 +288,24 @@ def _write_voxel_geopackage(
     context: dict,
     mvi_products: dict | None = None,
     doi_index=None,
+    held: Mapping[str, np.ndarray] | None = None,
 ) -> Path:
     import geopandas as gpd
     import pandas as pd
     from shapely import contains_xy
 
     from mining_pipeline.core.spatial import vector_io
+
+    held = dict(held or {})
+
+    def percentile(values, quantity: str):
+        """Each cell's rank among the cells drawn, those its fit held at a bound left out (NaN),
+        since a value set by the limit says nothing of where the cell ranks."""
+
+        values = np.asarray(values, dtype=float)
+        if quantity in held:
+            values = np.where(np.asarray(held[quantity], bool)[selected], np.nan, values)
+        return pd.Series(values).rank(method="average", pct=True).to_numpy() * 100.0
 
     active_indices = np.flatnonzero(active)
     centres = mesh.cell_centers[active]
@@ -308,9 +332,9 @@ def _write_voxel_geopackage(
         "scalar_sensitivity": scalar_sensitivity[selected],
         "campaign_status": str(context.get("campaign_status", "")),
     }
-    values["susceptibility_percentile"] = (
-        pd.Series(scalar_model[selected]).rank(method="average", pct=True).to_numpy() * 100.0
-    )
+    values["susceptibility_percentile"] = percentile(scalar_model[selected], "susceptibility")
+    if "susceptibility" in held:
+        values["susceptibility_at_bound"] = np.asarray(held["susceptibility"], bool)[selected]
     values["scalar_sensitivity_percentile"] = (
         pd.Series(scalar_sensitivity[selected]).rank(method="average", pct=True).to_numpy() * 100.0
     )
@@ -336,10 +360,7 @@ def _write_voxel_geopackage(
                     .to_numpy()
                     * 100.0
                 ),
-                "mvi_amplitude_percentile": (
-                    pd.Series(amplitude[selected]).rank(method="average", pct=True).to_numpy()
-                    * 100.0
-                ),
+                "mvi_amplitude_percentile": percentile(amplitude[selected], "mvi_amplitude"),
             }
         )
         if mvi_products is not None:

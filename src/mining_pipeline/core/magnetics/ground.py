@@ -401,8 +401,9 @@ def process_ground_campaign(
     points["uncertainty_basis"] = np.where(
         points["diurnal_correction_applied"],
         "sensor/base noise and 1 nT model proxy",
-        "sensor/base noise and 1 nT model proxy; diurnal variability unquantified",
+        "sensor/base noise, 1 nT model proxy and the RMS diurnal variation of the base records",
     )
+    points.attrs["position_error"] = _position_error(points, nominal_spacing, settings)
     lines, blanking = assign_blanking(
         lines,
         configured_m=settings.grid_blanking_distance_m,
@@ -472,6 +473,7 @@ def process_ground_campaign(
         **base_metrics,
         **{f"grid_{key}": value for key, value in grid_metrics.items()},
         "grid_blanking_by_block": json.dumps(blanking, sort_keys=True),
+        "position_error": json.dumps(points.attrs["position_error"], sort_keys=True),
     }
     points = points.drop(columns=["_pass", "_along_m", "_cross_m", "_track"], errors="ignore")
     return GroundCampaign(
@@ -486,6 +488,32 @@ def process_ground_campaign(
         coverage_gaps=coverage_gaps,
         prediction_surface=surface,
     )
+
+
+def _position_error(points, spacing: float, settings: CampaignSettings) -> dict:
+    """The walking readings' position error measured from their own repeats
+    (``repeat_pairs.position_error``), where the settings ask for it, on the bins the inversion
+    draws: half the line spacing, 5 to 25 m. Only readings a base record corrected take part,
+    since one outside every record keeps the diurnal variation of its moment."""
+
+    if not settings.inversion_position_error_estimate:
+        return {"status": "NOT_REQUESTED"}
+    from .corrections import epoch_seconds
+    from .repeat_pairs import plane_gradients, position_error
+
+    bin_m = float(np.clip(spacing / 2.0, 5.0, 25.0)) if np.isfinite(spacing) else 25.0
+    x = points["easting_m"].to_numpy(float)
+    y = points["northing_m"].to_numpy(float)
+    values = points["levelled_nt"].where(points["diurnal_correction_applied"]).to_numpy(float)
+    record = position_error(
+        x,
+        y,
+        values,
+        epoch_seconds(points["timestamp_utc"]),
+        plane_gradients(x, y, values, bin_m),
+        basis_scale=f"plane fitted to the readings of each {bin_m:g} m bin",
+    )
+    return {**record, "bin_m": bin_m}
 
 
 def _parse_gsm_walking_file(path: Path, *, cache_root: Path | None = None):

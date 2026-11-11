@@ -24,7 +24,6 @@ from mining_pipeline.core.magnetics import (
     levelling,
     qaqc,
 )
-from mining_pipeline.core.magnetics import constraints as constraint_models
 from mining_pipeline.core.magnetics.contracts import (
     CampaignResult,
     CampaignSettings,
@@ -33,7 +32,7 @@ from mining_pipeline.core.magnetics.contracts import (
     MagneticCampaignError,
     ProcessingState,
 )
-from mining_pipeline.engine.workflows import magnetic_context
+from mining_pipeline.engine.workflows import magnetic_context, magnetic_inversions
 from mining_pipeline.products import magnetic_grids, magnetic_maps
 from mining_pipeline.products import magnetics as products
 
@@ -60,6 +59,7 @@ def process_campaign(
     ip_delivery: Path | None = None,
     ip_section_settings: InversionSettings | None = None,
     drill_spec: Path | None = None,
+    inversion_areas: tuple = (),
 ) -> CampaignResult:
     """Process a magnetic campaign into ``output_dir``.
 
@@ -77,6 +77,9 @@ def process_campaign(
     extent are written to ``<data_prefix>_Drill_Holes.gpkg`` and drawn in the scene, on the map
     and section sheets and in the QGIS project; their logs check the geological model. The files
     it reads are never collected as delivered interpretation. Nothing is scored from them.
+
+    ``inversion_areas`` (name and polygon in the project CRS) are inverted each with the readings
+    around it, in place of one inversion per block (``magnetic_inversions.invert_campaign``).
 
     ``link_external_context`` adds the registered imagery and geology to the QGIS project as
     layers pointing at the raw archive. That is right for a working project on this machine and
@@ -111,7 +114,7 @@ def process_campaign(
             inputs.ground_survey,
             dem_path=dem_path,
             boundary=boundary,
-            settings=settings,
+            settings=settings.for_kind("ground"),
         )
         settings = replace(
             settings,
@@ -182,14 +185,13 @@ def process_campaign(
         if survey.airborne
         else _Merged()
     )
-    inversion_outputs = _invert_campaign(
+    inversion_outputs = magnetic_inversions.invert_campaign(
         survey,
         roots,
         targets=targets,
         output_dir=output_dir,
-        data_prefix=data_prefix,
-        target_epsg=target_epsg,
         settings=settings,
+        areas=inversion_areas,
     )
     return _write_campaign(
         inputs,
@@ -662,7 +664,7 @@ def _airborne_survey(
             inputs.ground_survey,
             base=base,
             boundary=boundary,
-            settings=settings,
+            settings=settings.for_kind("ground"),
             cache_root=output_dir / ".normalized",
             terrain_of=grid_terrain,
         )
@@ -736,7 +738,7 @@ def _ground_only_survey(
         inputs.ground_survey,
         base=base,
         boundary=boundary,
-        settings=settings,
+        settings=settings.for_kind("ground"),
         cache_root=output_dir / ".normalized",
         terrain_of=_grid_terrain(dem_path, target_epsg, settings),
     )
@@ -980,134 +982,6 @@ def _merged_field(
         state.gaps.append(f"The merged UAV and ground field was not built: {exc}")
         return _Merged(outline=outline, rasters=rasters, support=support)
     return _Merged(model=merged, grids=grids, outline=outline, rasters=rasters, support=support)
-
-
-def _invert_campaign(
-    survey: _Survey,
-    roots,
-    *,
-    targets,
-    output_dir: Path,
-    data_prefix: str,
-    target_epsg: int,
-    settings: CampaignSettings,
-) -> tuple[Path, ...]:
-    """The inversions the settings ask for; the bodies they draw are written beside each
-    model and drawn in 3-D by ``interpretation.scene``."""
-
-    state = survey.state
-    walked = survey.ground_campaign
-    if not _inversion_execution_allowed(
-        terrain_complete=survey.terrain_samples_complete, mode=settings.inversion_mode
-    ) or not (survey.airborne or settings.invert_ground_survey):
-        if settings.inversion_mode == "off":
-            return ()
-        if survey.airborne:
-            state.checks["inversion_completed"] = False
-            state.gaps.append(
-                "The requested inversion was not run because observation elevations cannot be "
-                "referenced to a complete terrain surface."
-            )
-        else:
-            state.gaps.append(
-                "No inversion was run: ground-survey inversion is explicitly disabled "
-                "by invert_ground_survey=False."
-            )
-        return ()
-    constraint_paths = constraint_models.discover_constraints(roots)
-    if survey.airborne:
-        observations = survey.observations
-        state.checks["inversion_inputs_production_ready"] = survey.production
-        if not survey.production:
-            if settings.inversion_noise_floor_nt is not None:
-                # An explicit floor lets a provisional inversion fit the data to its measured
-                # noise instead of the gridding cross-validation RMSE, which is far larger.
-                uncertainty_floor = float(settings.inversion_noise_floor_nt)
-                uncertainty_basis = "explicit inversion noise floor"
-            else:
-                uncertainty_floor, uncertainty_basis = _provisional_inversion_uncertainty(
-                    observations, state.metrics
-                )
-            observations["uncertainty_nt"] = np.maximum(
-                observations["uncertainty_nt"].to_numpy(float), uncertainty_floor
-            )
-            state.metrics["provisional_inversion_uncertainty_floor_nt"] = uncertainty_floor
-            state.metrics["provisional_inversion_uncertainty_basis"] = uncertainty_basis
-        outputs, metrics = run_inversions(
-            observations,
-            targets,
-            output_dir / "inversion",
-            settings,
-            mode=settings.inversion_mode,
-            coverage=survey.coverage,
-            dem_path=survey.dem_path,
-            constraint_paths=constraint_paths,
-            # The walked blocks are inverted beside the flown ones, each as its own scope; the
-            # ground sensor is placed at its carried height over the DEM, not at the GPS altitude.
-            ground_observations=None if walked is None else walked.observations,
-            ground_coverage=None if walked is None else walked.coverage,
-            context={
-                "campaign_status": state.status.value,
-                "production_correction_checks": {
-                    key: state.checks.get(key, False)
-                    for key in (
-                        "vendor_platform_compensation",
-                        "base_diurnal_coverage_complete",
-                        "tie_line_leveling_passed",
-                        "terrain_clearance_resolved",
-                        "vertical_reference_validated",
-                    )
-                },
-                "inversion_uncertainty_basis": state.metrics.get(
-                    "provisional_inversion_uncertainty_basis",
-                    "propagated sensor, base, leveling and position uncertainty",
-                ),
-                "data_gaps": list(state.gaps),
-            },
-        )
-        state.metrics.update(metrics)
-        fit_statuses = {key: value for key, value in metrics.items() if key.endswith("_fit_status")}
-        state.checks["inversion_completed"] = bool(fit_statuses)
-        state.checks["inversion_fit_targets_reached"] = bool(fit_statuses) and all(
-            value == "FIT_TARGET_REACHED" for value in fit_statuses.values()
-        )
-        for key, value in fit_statuses.items():
-            if value != "FIT_TARGET_REACHED":
-                state.gaps.append(f"Inversion {key.removesuffix('_fit_status')}: {value}.")
-    else:
-        try:
-            outputs, metrics = run_inversions(
-                None,
-                targets,
-                output_dir / "inversion",
-                settings,
-                mode=settings.inversion_mode,
-                dem_path=survey.dem_path,
-                constraint_paths=constraint_paths,
-                ground_observations=survey.observations,
-                ground_coverage=survey.coverage,
-                context={
-                    "campaign_status": state.status.value,
-                    "inversion_uncertainty_basis": (
-                        "explicit inversion noise floor"
-                        if settings.inversion_noise_floor_nt is not None
-                        else "propagated sensor and base uncertainty"
-                    ),
-                    "data_gaps": list(state.gaps),
-                },
-            )
-        except MagneticCampaignError as exc:
-            state.gaps.append(f"No inversion was run: {exc}.")
-            return ()
-        state.metrics.update(metrics)
-        state.checks["inversion_completed"] = True
-    state.advance(CampaignStage.INVERSION_READY)
-    if settings.inversion_models_only:
-        state.gaps.append(MODELS_ONLY_NOTE)
-    body_records = bodies.load_bodies(output_dir / "inversion")
-    if body_records:
-        state.metrics["inversion_bodies"] = len(body_records)
-    return outputs
 
 
 def _write_campaign(
@@ -1440,13 +1314,6 @@ def _normalize_campaign(inputs, output_dir, cache_root, data_prefix, converter_p
     manifest = normalized.write_manifest(output_dir / f"{data_prefix}_Magnetic_Normalization.json")
     return exports, normalized, manifest
 
-
-#: The data gap a run with ``inversion_models_only`` records once its inversions are written.
-MODELS_ONLY_NOTE = (
-    "3-D models only (inversion_models_only): the inversion models are written with their depth "
-    "of investigation, and no bodies, body meshes, voxels, depth slices, 3-D scene or body "
-    "figures were drawn from them."
-)
 
 #: What the merged derivative sheets carry beside the field's own caveats.
 MERGED_FILL_NOTE = (
@@ -1863,37 +1730,3 @@ def _set_aside_base_gaps(base) -> list[str]:
         f"Base file set aside: {Path(item['paths'][0]).name}: {item['reason']}."
         for item in base.attrs.get("base_rejected_sources", ())
     ]
-
-
-def run_inversions(*args, **kwargs):
-    """The numerical magnetic inversions with the shared model products rendered beside them."""
-
-    from mining_pipeline.core.magnetics.numerical_inversion import run_inversions as solve
-    from mining_pipeline.products.magnetic_inversion import _write_qgis_products
-
-    return solve(*args, render_products=_write_qgis_products, **kwargs)
-
-
-def _inversion_execution_allowed(*, terrain_complete: bool, mode: str) -> bool:
-    if mode == "off":
-        return False
-    if mode not in {"auto", "scalar", "both"}:
-        raise MagneticCampaignError(f"Unsupported inversion mode: {mode!r}")
-    return terrain_complete
-
-
-def _provisional_inversion_uncertainty(observations, metrics) -> tuple[float, str]:
-    lolo_rmse = finite_float(metrics.get("lolo_rmse_nt"), float("nan"))
-    if np.isfinite(lolo_rmse) and lolo_rmse > 0:
-        return lolo_rmse, "leave-one-production-line-out RMSE"
-    line_medians = observations.groupby("line_id")["levelled_nt"].median().to_numpy(float)
-    if line_medians.size > 1:
-        median = float(np.median(line_medians))
-        robust_sigma = 1.4826 * float(np.median(np.abs(line_medians - median)))
-        if np.isfinite(robust_sigma) and robust_sigma > 0:
-            return robust_sigma, "robust dispersion of production-line medians"
-    existing = observations["uncertainty_nt"].to_numpy(float)
-    finite = existing[np.isfinite(existing) & (existing > 0)]
-    if finite.size:
-        return float(np.max(finite)), "existing propagated measurement uncertainty"
-    return 1.0, "fallback measurement uncertainty"

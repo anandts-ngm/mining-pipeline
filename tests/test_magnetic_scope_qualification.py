@@ -3,10 +3,8 @@ import pytest
 from shapely.geometry import Point
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
-from mining_pipeline.core.magnetics.numerical_inversion import (
-    _regional_inversion_scopes,
-    run_inversions,
-)
+from mining_pipeline.core.magnetics.inversion_scopes import _regional_inversion_scopes
+from mining_pipeline.core.magnetics.numerical_inversion import run_inversions
 
 
 @pytest.mark.parametrize("block_ids", [None, ["B01"] * 3, ["B01"] * 3 + ["B02"] * 3])

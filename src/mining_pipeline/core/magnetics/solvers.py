@@ -133,6 +133,23 @@ def _optimizer_options(settings, *, vector: bool):
     return options
 
 
+def _data_misfit(simulation, observed, settings):
+    """The fit's data misfit: least squares, or Huber at ``inversion_huber_threshold`` standard
+    deviations (the DC/IP fits' ``HuberDataMisfit``), as ``inversion_data_loss`` says."""
+
+    from simpeg import data_misfit
+
+    if getattr(settings, "inversion_data_loss", "l2") == "huber":
+        from mining_pipeline.core.ip.misfit import HuberDataMisfit
+
+        return HuberDataMisfit(
+            simulation=simulation,
+            data=observed,
+            threshold=float(getattr(settings, "inversion_huber_threshold", 1.5)),
+        )
+    return data_misfit.L2DataMisfit(simulation=simulation, data=observed)
+
+
 def _survey(prepared):
     from simpeg import data
     from simpeg.potential_fields import magnetics
@@ -230,7 +247,6 @@ def _scalar_fit(
     """
 
     from simpeg import (
-        data_misfit,
         directives,
         inverse_problem,
         inversion,
@@ -241,7 +257,11 @@ def _scalar_fit(
     from simpeg.potential_fields import magnetics
 
     # SimPEG's problem/directive cycles can otherwise retain the previous scope's dense kernel.
-    from mining_pipeline.core.magnetics.regularization import ObjectiveSettled, TargetMisfitIRLS
+    from mining_pipeline.core.magnetics.regularization import (
+        ObjectiveSettled,
+        TargetMisfitIRLS,
+        stop_reason,
+    )
     from mining_pipeline.core.simpeg_runtime import (
         cache_constant_derivatives,
         without_evaluation_gc,
@@ -272,7 +292,7 @@ def _scalar_fit(
                 **resources.parameters,
             )
         )
-    misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
+    misfit = _data_misfit(simulation, observed, settings)
     regularizer = cache_constant_derivatives(
         regularization.Sparse(
             mesh,
@@ -330,10 +350,20 @@ def _scalar_fit(
     sensitivity = _weighted_sensitivity(simulation, model, misfit)
     if diagnostics is not None:
         diagnostics.update(_optimizer_diagnostics(optimizer, problem))
+        diagnostics.update(stop_reason(optimizer, schedule))
         diagnostics.update(storage)
         diagnostics["norms"] = [float(value) for value in norms]
+        diagnostics["bounds_si"] = _bounds_record(lower, upper)
+        diagnostics["data_loss"] = getattr(settings, "inversion_data_loss", "l2")
         diagnostics["history"] = _history(history)
     return model, predicted, sensitivity
+
+
+def _bounds_record(lower, upper) -> list[float]:
+    """The lowest floor and highest ceiling a fit was given; per-cell bounds from petrophysical
+    constraints vary between cells."""
+
+    return [float(np.min(lower)), float(np.max(upper))]
 
 
 def _weighted_sensitivity(simulation, model, misfit, *, components: int = 1) -> np.ndarray:
@@ -391,7 +421,6 @@ def _vector_fit(
     mesh, active, prepared, *, tiles=None, resources, diagnostics, settings, amplitude_upper
 ):
     from simpeg import (
-        data_misfit,
         directives,
         inverse_problem,
         inversion,
@@ -401,7 +430,7 @@ def _vector_fit(
         utils,
     )
 
-    from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS
+    from mining_pipeline.core.magnetics.regularization import TargetMisfitIRLS, stop_reason
     from mining_pipeline.core.magnetics.sensitivity import TmiVectorSimulation
     from mining_pipeline.core.simpeg_runtime import (
         cache_constant_derivatives,
@@ -434,7 +463,8 @@ def _vector_fit(
                 **resources.parameters,
             )
         )
-    misfit = data_misfit.L2DataMisfit(simulation=simulation, data=observed)
+    misfit = _data_misfit(simulation, observed, settings)
+    ceiling = float(getattr(settings, "inversion_mvi_amplitude_upper_si", 10.0))
     wires = maps.Wires(("x", count), ("y", count), ("z", count))
     reg_x = regularization.WeightedLeastSquares(
         mesh,
@@ -458,24 +488,30 @@ def _vector_fit(
     regularizer.reference_model = np.zeros(3 * count)
     optimizer = optimization.ProjectedGNCG(
         maxIter=_iterations(settings, 8),
-        lower=-10.0,
-        upper=10.0,
+        lower=-ceiling,
+        upper=ceiling,
         **_optimizer_options(settings, vector=True),
     )
     problem = inverse_problem.BaseInvProblem(misfit, regularizer, optimizer)
+    cooling = [
+        directives.BetaSchedule(coolingFactor=2.0, coolingRate=1),
+        directives.TargetMisfit(chifact=1.0),
+    ]
     runner = inversion.BaseInversion(
         problem,
         directiveList=[
             directives.UpdateSensitivityWeights(),
             directives.BetaEstimate_ByEig(beta0_ratio=10.0, random_seed=0),
-            directives.BetaSchedule(coolingFactor=2.0, coolingRate=1),
-            directives.TargetMisfit(chifact=1.0),
+            *cooling,
             directives.UpdatePreconditioner(),
         ],
     )
     with without_evaluation_gc():
         cartesian = runner.run(np.full(3 * count, 1e-4))
-    cartesian_diagnostics = _optimizer_diagnostics(optimizer, problem)
+    cartesian_diagnostics = {
+        **_optimizer_diagnostics(optimizer, problem),
+        **stop_reason(optimizer, cooling),
+    }
     # Cartesian derivatives share physical units; spherical amplitude and angle derivatives do not.
     sensitivity = _weighted_sensitivity(simulation, cartesian, misfit, components=3)
     beta = problem.beta
@@ -525,7 +561,7 @@ def _vector_fit(
         np.ones(count, dtype=np.float64),
     ).astype(np.float64)
     upper = np.kron(
-        np.asarray([10.0, np.inf, np.inf], dtype=np.float64),
+        np.asarray([ceiling, np.inf, np.inf], dtype=np.float64),
         np.ones(count, dtype=np.float64),
     ).astype(np.float64)
     if amplitude_upper is not None:
@@ -543,6 +579,7 @@ def _vector_fit(
         misfit, spherical_regularizer, optimizer, beta=beta
     )
     history = directives.SaveOutputEveryIteration(on_disk=False)
+    sparse = TargetMisfitIRLS(max_irls_iterations=_irls_iterations(settings, 2), f_min_change=1e-4)
     runner = inversion.BaseInversion(
         spherical_problem,
         directiveList=[
@@ -551,7 +588,7 @@ def _vector_fit(
                 angles=[theta, phi],
             ),
             directives.ProjectSphericalBounds(),
-            TargetMisfitIRLS(max_irls_iterations=_irls_iterations(settings, 2), f_min_change=1e-4),
+            sparse,
             directives.UpdateSensitivityWeights(every_iteration=True),
             directives.UpdatePreconditioner(),
             history,
@@ -570,6 +607,9 @@ def _vector_fit(
                 "cartesian": cartesian_diagnostics,
                 "spherical": {
                     **_optimizer_diagnostics(optimizer, spherical_problem),
+                    **stop_reason(optimizer, [sparse]),
+                    "data_loss": getattr(settings, "inversion_data_loss", "l2"),
+                    "amplitude_bounds_si": [0.0, ceiling],
                     "history": _history(history),
                 },
                 "sensitivity_diagonal": simulation.sensitivity_diagonal_metadata,

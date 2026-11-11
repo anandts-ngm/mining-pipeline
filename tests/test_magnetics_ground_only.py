@@ -464,7 +464,7 @@ def test_a_models_only_campaign_keeps_its_models_and_draws_nothing_from_them(
     import pyvista as pv
 
     from mining_pipeline.core.magnetics import ensemble
-    from mining_pipeline.engine.workflows.magnetics import MODELS_ONLY_NOTE
+    from mining_pipeline.engine.workflows.magnetic_inversions import MODELS_ONLY_NOTE
 
     def one_member(mesh, active, prepared, settings, *, scalar, vector, **_):
         return (

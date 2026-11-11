@@ -247,8 +247,7 @@ def test_public_scalar_workflow_emits_model_bound_original_validation(monkeypatc
         numerical_inversion, "_mesh_resolution", lambda *args, **kwargs: (5.0, 10.0, 10.0)
     )
     monkeypatch.setattr(
-        numerical_inversion,
-        "_regional_inversion_scopes",
+        "mining_pipeline.core.magnetics.inversion_scopes._regional_inversion_scopes",
         lambda *args: ([("tiny", frame, 250, True, None)], ()),
     )
     monkeypatch.setattr(numerical_inversion, "_mesh", lambda *args: (mesh, np.ones(1, bool)))
