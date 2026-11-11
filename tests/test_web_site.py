@@ -1,10 +1,13 @@
-"""Publishing a sealed run's 3-D view to a web site, with the server faked."""
+"""Publishing sealed runs' 3-D views to a web site, one per licence, with the server faked."""
 
 from __future__ import annotations
 
 import hashlib
 import io
 import json
+import shlex
+import shutil
+import subprocess
 import tarfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,16 +18,21 @@ from typer.testing import CliRunner
 from mining_pipeline.cli import app
 from mining_pipeline.engine.publication import web_site
 from mining_pipeline.engine.publication.web_site import (
+    LicenceState,
     SealedView,
     SiteError,
+    SiteFront,
     SiteState,
     SiteTarget,
     SshServer,
     ViewFile,
+    licence_slug,
     load_site,
     publish,
+    refresh,
     rollback,
     sealed_view,
+    site_front,
 )
 from mining_pipeline.engine.run_context import PhaseResult
 from mining_pipeline.pipeline import run_pipeline
@@ -33,13 +41,16 @@ from tests.helpers.runs import LITERAL_WORKFLOW, literal_operation
 
 _PAGE = "view/Area_3D_View.html"
 _DOCUMENT = "view/Logs/DDH-01 log.csv"
+_PROJECT = "Kheseg уул"
+_PROJECT_MN = "Хэсэг уул"
 
 
 def _scene(document: str | None) -> dict:
     scene = {
         "epsg": 32649,
         "origin": [682000.0, 5454000.0, 926.0],
-        "project": "Kheseg \u0443\u0443\u043b",
+        "project": _PROJECT,
+        "translations": {"mn": {_PROJECT: _PROJECT_MN}},
         "bodies": [],
         "geology": [],
         "drillholes": [],
@@ -107,6 +118,17 @@ def test_a_view_is_its_page_and_the_sealed_files_it_loads_or_links_to(project, m
         assert item.sha256 == hashlib.sha256(item.source.read_bytes()).hexdigest()
     assert view.files[0].source == (phase / _PAGE).resolve()
     assert view.size_bytes == sum(item.source.stat().st_size for item in view.files)
+    # The licence's names are the scene's project and the project's own translations.
+    assert view.names == {"en": _PROJECT, "mn": _PROJECT_MN}
+
+
+def test_a_licence_path_is_made_from_its_latin_name_or_given():
+    assert licence_slug("Nudengiin Khar") == "nudengiin-khar"
+    assert licence_slug(" Nergui  Undur ") == "nergui-undur"
+    assert licence_slug("Tsagaan Jalgá (East)") == "tsagaan-jalga-east"
+    for name in ("", "Хэсэг уул", "Kheseg уул", "--"):
+        with pytest.raises(ValueError, match="name one with --licence"):
+            licence_slug(name)
 
 
 def test_a_view_is_refused_unless_its_run_and_every_file_it_needs_are_sealed(
@@ -136,61 +158,82 @@ def test_a_view_that_links_outside_its_folder_or_a_dry_run_is_refused(project, m
         sealed_view(dry)
 
 
+NKH, NKH_MN = (
+    "nudengiin-khar",
+    "\u041d\u04af\u0434\u044d\u043d\u0433\u0438\u0439\u043d \u0445\u0430\u0440",
+)
+NU, NU_MN = "nergui-undur", "\u041d\u044d\u0440\u0433\u04af\u0439 \u04e9\u043d\u0434\u04e9\u0440"
+
+
 class FakeServer:
     """A site folder in memory with the same contract as SshServer."""
 
     def __init__(self, *, free_bytes: int = 10**12, corrupt: str | None = None) -> None:
         self.free_bytes, self.corrupt = free_bytes, corrupt
-        self.releases: dict[str, dict[str, bytes]] = {}
-        self.records: dict[str, dict] = {}
-        self.partial: dict[str, dict[str, bytes]] = {}
-        self.current: str | None = None
+        self.releases: dict[str, dict[str, dict[str, bytes]]] = {}
+        self.records: dict[str, dict[str, dict]] = {}
+        self.partial: dict[str, dict[str, dict[str, bytes]]] = {}
+        self.current: dict[str, str] = {}
+        self.front: SiteFront | None = None
         self.calls: list[str] = []
 
     def state(self) -> SiteState:
-        entries = [*self.releases, *(f"{name}.json" for name in self.records)]
-        entries += [f"{name}.partial" for name in self.partial]
-        return SiteState(
-            current=self.current,
-            releases=tuple(sorted(self.releases)),
-            entries=tuple(sorted(entries)),
-            free_bytes=self.free_bytes,
-            record=self.records.get(self.current or ""),
-        )
+        licences = {}
+        for licence in sorted({*self.releases, *self.records, *self.partial}):
+            releases, records = self.releases.get(licence, {}), self.records.get(licence, {})
+            entries = [*releases, *(f"{name}.json" for name in records)]
+            entries += [f"{name}.partial" for name in self.partial.get(licence, {})]
+            current = self.current.get(licence)
+            licences[licence] = LicenceState(
+                current=current,
+                releases=tuple(sorted(releases)),
+                entries=tuple(sorted(entries)),
+                record=records.get(current or ""),
+            )
+        return SiteState(licences=licences, free_bytes=self.free_bytes)
 
-    def receive(self, release, files):
-        self.calls.append(f"receive {release}")
+    def record(self, licence, release):
+        return self.records.get(licence, {}).get(release)
+
+    def receive(self, licence, release, files):
+        self.calls.append(f"receive {licence} {release}")
         received = {item.name: item.source.read_bytes() for item in files}
         if self.corrupt:
             received[self.corrupt] = b"changed on the way"
-        self.partial[release] = received
+        self.partial.setdefault(licence, {})[release] = received
         return {name: hashlib.sha256(data).hexdigest() for name, data in received.items()}
 
-    def discard(self, release):
-        self.calls.append(f"discard {release}")
-        del self.partial[release]
+    def discard(self, licence, release):
+        self.calls.append(f"discard {licence} {release}")
+        del self.partial[licence][release]
 
-    def activate(self, release, record, remove):
-        self.calls.append(f"activate {release}")
-        self.releases[release] = self.partial.pop(release)
-        self.records[release] = record
-        self.current = release
+    def activate(self, licence, release, record, remove, front):
+        self.calls.append(f"activate {licence} {release}")
+        self.releases.setdefault(licence, {})[release] = self.partial[licence].pop(release)
+        self.records.setdefault(licence, {})[release] = record
+        self.current[licence] = release
+        self.front = front
         for entry in remove:
             name = entry.removesuffix(".json").removesuffix(".partial")
             if entry.endswith(".partial"):
-                del self.partial[name]
+                del self.partial[licence][name]
             elif entry.endswith(".json"):
-                del self.records[name]
+                del self.records[licence][name]
             else:
-                del self.releases[name]
+                del self.releases[licence][name]
 
-    def switch(self, release):
-        self.calls.append(f"switch {release}")
-        assert release in self.releases
-        self.current = release
+    def switch(self, licence, release, front):
+        self.calls.append(f"switch {licence} {release}")
+        assert release in self.releases[licence]
+        self.current[licence] = release
+        self.front = front
+
+    def refresh(self, front):
+        self.calls.append("refresh")
+        self.front = front
 
 
-def _target(keep: int = 3) -> SiteTarget:
+def _target(keep: int = 3, default: str | None = None) -> SiteTarget:
     site = web_site.WebSite(
         name="mining.example",
         url="http://mining.example/",
@@ -198,11 +241,12 @@ def _target(keep: int = 3) -> SiteTarget:
         user="publisher",
         root="/srv/mining-view",
         keep_releases=keep,
+        default_licence=default,
     )
     return SiteTarget(site, "192.0.2.8", 2222, "publisher", Path("C:/keys/site_ed25519"))
 
 
-def _view(tmp_path: Path, run_id: str = "scene-r1") -> SealedView:
+def _view(tmp_path: Path, run_id: str = "scene-r1", names: dict | None = None) -> SealedView:
     files = []
     for name, text in (("index.html", "<html>view</html>"), ("Scene_Assets/a.js", "asset")):
         path = tmp_path / run_id / name
@@ -219,11 +263,17 @@ def _view(tmp_path: Path, run_id: str = "scene-r1") -> SealedView:
         page="phases/11/scientific/View.html",
         qaqc_pending=False,
         files=tuple(files),
+        names=names or {"en": "Nudengiin Khar", "mn": NKH_MN},
     )
 
 
 def _at(hour: int) -> datetime:
     return datetime(2026, 11, 11, hour, 0, 0, tzinfo=UTC)
+
+
+def _front(server: FakeServer) -> SiteFront:
+    assert server.front is not None
+    return server.front
 
 
 def test_each_publish_shows_a_checked_release_and_keeps_the_newest_for_rollback(tmp_path):
@@ -232,40 +282,125 @@ def test_each_publish_shows_a_checked_release_and_keeps_the_newest_for_rollback(
     for hour in range(1, 6):
         report = publish(_view(tmp_path, f"scene-r{hour}"), target, server, now=_at(hour))
         names.append(report["release"])
-        assert server.current == report["release"]
+        assert (report["licence"], report["url"]) == (NKH, "http://mining.example/nudengiin-khar/")
+        assert server.current[NKH] == report["release"]
         assert report["previous"] == (names[-2] if len(names) > 1 else None)
     assert names[0] == "20261111T010000Z_scene-r1"
-    assert sorted(server.releases) == names[-3:]
-    assert sorted(server.records) == names[-3:]
-    record = server.records[names[-1]]
-    assert record["run_id"] == "scene-r5"
+    assert sorted(server.releases[NKH]) == names[-3:]
+    assert sorted(server.records[NKH]) == names[-3:]
+    record = server.records[NKH][names[-1]]
+    assert (record["run_id"], record["licence"]) == ("scene-r5", NKH)
+    assert record["names"] == {"en": "Nudengiin Khar", "mn": NKH_MN}
     assert record["files"] == {
         "index.html": hashlib.sha256(b"<html>view</html>").hexdigest(),
         "Scene_Assets/a.js": hashlib.sha256(b"asset").hexdigest(),
     }
 
     assert rollback(target, server)["shown"] == names[-2]
-    assert server.current == names[-2]
+    assert server.current[NKH] == names[-2]
+    assert _front(server).manifest["licences"][0]["run_id"] == "scene-r4"
     # The release shown after a rollback is kept by the next publish even when it is older
     # than the newest three.
-    assert rollback(target, server, names[-3])["shown"] == names[-3]
+    assert rollback(target, server, NKH, names[-3])["shown"] == names[-3]
     publish(_view(tmp_path, "scene-r6"), target, server, now=_at(6))
-    assert names[-3] in server.releases
+    assert names[-3] in server.releases[NKH]
     with pytest.raises(SiteError, match="already shown"):
-        rollback(target, server, server.current)
+        rollback(target, server, NKH, server.current[NKH])
     with pytest.raises(SiteError, match="no complete release"):
-        rollback(target, server, "20261111T000000Z_gone")
+        rollback(target, server, NKH, "20261111T000000Z_gone")
+
+
+def test_each_licence_keeps_its_own_releases_and_one_manifest_lists_them_all(tmp_path):
+    server, target = FakeServer(), _target(keep=2, default=NU)
+    first = publish(_view(tmp_path, "nkh-r1"), target, server, now=_at(1))["release"]
+    nkh = publish(_view(tmp_path, "nkh-r2"), target, server, now=_at(2))["release"]
+    # The inventory's default is not shown yet, so the site opens on the licence it has.
+    assert _front(server).manifest["default"] == NKH
+    nu = publish(
+        _view(tmp_path, "nu-r1", names={"en": "Nergui Undur", "mn": NU_MN}),
+        target,
+        server,
+        now=_at(3),
+    )
+    assert (nu["licence"], nu["previous"], nu["removes"]) == (NU, None, [])
+    assert server.current == {NKH: nkh, NU: nu["release"]}
+    assert sorted(server.releases[NKH]) == [first, nkh]
+    front = _front(server)
+    assert front.manifest == {
+        "format": "mining-pipeline/site-1",
+        "site": "mining.example",
+        "default": NU,
+        "licences": [
+            {
+                "licence": NU,
+                "path": "/nergui-undur/",
+                "names": {"en": "Nergui Undur", "mn": NU_MN},
+                "release": nu["release"],
+                "run_id": "nu-r1",
+                "published_at": "2026-11-11T03:00:00+00:00",
+            },
+            {
+                "licence": NKH,
+                "path": "/nudengiin-khar/",
+                "names": {"en": "Nudengiin Khar", "mn": NKH_MN},
+                "release": nkh,
+                "run_id": "nkh-r2",
+                "published_at": "2026-11-11T02:00:00+00:00",
+            },
+        ],
+    }
+    assert '<meta http-equiv="refresh" content="0; url=/nergui-undur/">' in front.page
+
+    with pytest.raises(SiteError, match=r"releases of 2 licences .*name one with --licence"):
+        rollback(target, server)
+    back = rollback(target, server, NKH)
+    assert (back["shown"], back["previous"]) == (first, nkh)
+    assert server.current[NU] == nu["release"]
+    listed = {item["licence"]: item for item in _front(server).manifest["licences"]}
+    assert (listed[NKH]["release"], listed[NKH]["run_id"]) == (first, "nkh-r1")
+    assert listed[NU]["run_id"] == "nu-r1"
+
+    given = publish(_view(tmp_path, "nkh-r3"), target, server, licence="nkh-test", now=_at(4))
+    assert given["url"] == "http://mining.example/nkh-test/" and NKH in server.current
+    with pytest.raises(ValueError, match="not a licence name"):
+        publish(_view(tmp_path, "nkh-r4"), target, server, licence="Nudengiin Khar")
+
+
+def test_the_front_page_opens_the_default_licence_and_a_refresh_follows_the_inventory(tmp_path):
+    server = FakeServer()
+    publish(_view(tmp_path, "nkh-r1"), _target(), server, now=_at(1))
+    publish(_view(tmp_path, "nu-r1", names={"en": "Nergui Undur"}), _target(), server, now=_at(2))
+    # Without a default in the inventory the site opens on the first licence by path.
+    assert _front(server).manifest["default"] == NU
+
+    report = refresh(_target(default=NKH), server)
+    assert report == {
+        "site": "mining.example",
+        "url": "http://mining.example/",
+        "default": NKH,
+        "licences": [NU, NKH],
+    }
+    assert server.calls[-1] == "refresh"
+    assert 'url=/nudengiin-khar/"' in _front(server).page
+
+    site = _target().site
+    shown = LicenceState("20261111T020000Z_nu-r1", record={"names": {"en": "Nergui <Undur>"}})
+    page = site_front(site, {NU: shown, NKH: LicenceState()}).page
+    assert "<title>Nergui &lt;Undur&gt;</title>" in page and "nudengiin" not in page
+    with pytest.raises(SiteError, match="shows no licence"):
+        site_front(site, {NKH: LicenceState()})
 
 
 def test_an_upload_that_differs_from_the_seal_is_discarded_and_nothing_switches(tmp_path):
     server, target = FakeServer(), _target()
     first = publish(_view(tmp_path, "scene-r1"), target, server, now=_at(1))["release"]
+    shown = _front(server)
     server.corrupt = "Scene_Assets/a.js"
     with pytest.raises(SiteError, match=r"does not match the run's seal.*Scene_Assets/a\.js"):
         publish(_view(tmp_path, "scene-r2"), target, server, now=_at(2))
-    assert server.current == first
-    assert server.partial == {}
-    assert server.calls[-1] == "discard 20261111T020000Z_scene-r2"
+    assert server.current[NKH] == first and server.front is shown
+    assert server.partial[NKH] == {}
+    assert server.calls[-1] == f"discard {NKH} 20261111T020000Z_scene-r2"
 
 
 def test_a_publish_checks_space_and_a_dry_run_changes_nothing(tmp_path):
@@ -274,25 +409,34 @@ def test_a_publish_checks_space_and_a_dry_run_changes_nothing(tmp_path):
         publish(_view(tmp_path), target, server, now=_at(1))
     server.free_bytes = 10**12
     report = publish(_view(tmp_path), target, server, now=_at(1), dry_run=True)
-    assert report["dry_run"] is True and report["files"] == 2
-    assert server.calls == [] and server.current is None
+    assert report["dry_run"] is True and report["files"] == 2 and report["licence"] == NKH
+    assert server.calls == [] and server.current == {} and server.front is None
 
 
 def test_unfinished_uploads_and_orphan_records_are_cleared_by_the_next_publish(tmp_path):
     server, target = FakeServer(), _target(keep=2)
     publish(_view(tmp_path, "scene-r1"), target, server, now=_at(1))
-    server.partial["20261111T015000Z_scene-rx"] = {}
-    server.records["20261111T005000Z_scene-gone"] = {}
+    server.partial[NKH]["20261111T015000Z_scene-rx"] = {}
+    server.records[NKH]["20261111T005000Z_scene-gone"] = {}
     report = publish(_view(tmp_path, "scene-r2"), target, server, now=_at(2))
     assert report["removes"] == [
         "20261111T005000Z_scene-gone.json",
         "20261111T015000Z_scene-rx.partial",
     ]
-    assert server.partial == {}
+    assert server.partial[NKH] == {}
 
 
-def _inventory(tmp_path: Path, root: str = "/srv/mining-view") -> Path:
+def _inventory(tmp_path: Path, root: str = "/srv/mining-view", default: str | None = None) -> Path:
     path = tmp_path / "servers.json"
+    site = {
+        "name": "mining.example",
+        "url": "http://mining.example/",
+        "server": "web01",
+        "user": "publisher",
+        "root": root,
+    }
+    if default is not None:
+        site["default_licence"] = default
     path.write_text(
         json.dumps(
             {
@@ -310,15 +454,7 @@ def _inventory(tmp_path: Path, root: str = "/srv/mining-view") -> Path:
                         },
                     }
                 ],
-                "web_sites": [
-                    {
-                        "name": "mining.example",
-                        "url": "http://mining.example/",
-                        "server": "web01",
-                        "user": "publisher",
-                        "root": root,
-                    }
-                ],
+                "web_sites": [site],
             }
         ),
         encoding="utf-8",
@@ -330,12 +466,15 @@ def test_the_site_and_its_login_come_from_the_local_inventory(tmp_path):
     target = load_site(_inventory(tmp_path))
     assert (target.address, target.port, target.user) == ("192.0.2.8", 2222, "publisher")
     assert target.identity_file == Path("~/.ssh/site_ed25519").expanduser()
-    assert target.site.keep_releases == 3
+    assert target.site.keep_releases == 3 and target.site.default_licence is None
+    assert load_site(_inventory(tmp_path, default=NKH)).site.default_licence == NKH
     with pytest.raises(ValueError, match="must list site 'other'"):
         load_site(_inventory(tmp_path), "other")
     for root in ("/srv/../etc", "srv/view", "/srv/view/", "/srv/my view", "/"):
         with pytest.raises(ValueError, match="plain absolute POSIX folder"):
             load_site(_inventory(tmp_path, root))
+    with pytest.raises(ValueError, match="not a licence name"):
+        load_site(_inventory(tmp_path, default="Nudengiin Khar"))
 
 
 class _Sent(io.BytesIO):
@@ -377,27 +516,42 @@ def _ssh(answers):
 
 
 def test_ssh_sends_each_step_as_a_script_and_the_release_as_a_tar_stream(tmp_path):
-    record = {"release": "20261111T010000Z_scene-r1", "run_id": "scene-r1"}
+    shown = "20261111T010000Z_scene-r1"
+    record = {"release": shown, "run_id": "scene-r1", "names": {"en": "Nudengiin Khar"}}
     state = (
-        "free_kib\t2048\ncurrent\treleases/20261111T010000Z_scene-r1\n"
-        "entry\t20261111T010000Z_scene-r1\nentry\t20261111T010000Z_scene-r1.json\n"
-        f"record\t{json.dumps(record)}\n"
+        f"free_kib\t2048\nlicence\t{NKH}\nentry\t{NKH}\t{shown}\nentry\t{NKH}\t{shown}.json\n"
+        # A release left at the top of releases/ by the earlier one-view layout is no licence.
+        "licence\t20261101T000000Z_old\nentry\t20261101T000000Z_old\tindex.html\n"
+        f"current\t{NKH}\t../releases/{NKH}/{shown}\nrecord\t{NKH}\t{json.dumps(record)}\n"
+        # A link the site command did not make shows no release of the site's.
+        "current\tstray\t/srv/elsewhere\n"
     )
     view = _view(tmp_path, "scene-r2")
     sums = "".join(f"{item.sha256}  ./{item.name}\n" for item in view.files)
-    server, started = _ssh([(0, state), (0, ""), (0, sums), (0, "")])
+    answers = [(0, state), (0, ""), (0, sums), (0, ""), (0, json.dumps(record)), (0, ""), (0, "")]
+    server, started = _ssh(answers)
 
     observed = server.state()
     assert observed == SiteState(
-        current="20261111T010000Z_scene-r1",
-        releases=("20261111T010000Z_scene-r1",),
-        entries=("20261111T010000Z_scene-r1", "20261111T010000Z_scene-r1.json"),
+        licences={
+            NKH: LicenceState(
+                current=shown, releases=(shown,), entries=(shown, f"{shown}.json"), record=record
+            ),
+            "stray": LicenceState(),
+        },
         free_bytes=2048 * 1024,
-        record=record,
     )
     release = "20261111T020000Z_scene-r2"
-    assert server.receive(release, view.files) == {item.name: item.sha256 for item in view.files}
-    server.activate(release, {"run_id": "scene-r2"}, ["20261111T000000Z_scene-r0"])
+    assert server.receive(NKH, release, view.files) == {
+        item.name: item.sha256 for item in view.files
+    }
+    front = site_front(
+        _target().site, {NKH: LicenceState(release, record={"names": {"en": "Nudengiin Khar"}})}
+    )
+    server.activate(NKH, release, {"run_id": "scene-r2"}, ["20261111T000000Z_scene-r0"], front)
+    assert server.record(NKH, shown) == record
+    server.switch(NKH, shown, front)
+    server.refresh(front)
 
     for process in started:
         assert process.argv[:-2] == [
@@ -414,11 +568,14 @@ def test_ssh_sends_each_step_as_a_script_and_the_release_as_a_tar_stream(tmp_pat
             "IdentitiesOnly=yes",
         ]
         assert process.argv[-2] == "publisher@192.0.2.8"
-    reading, upload, check, show = started
+    reading, upload, check, show, reread, switch, rewrite = started
     assert reading.argv[-1] == "sh -s"
     assert "cd /srv/mining-view\n" in reading.stdin.getvalue().decode()
-    partial = f"/srv/mining-view/releases/{release}.partial"
-    assert upload.argv[-1] == f"umask 022 && mkdir -- {partial} && tar -xf - -C {partial}"
+    partial = f"/srv/mining-view/releases/{NKH}/{release}.partial"
+    assert upload.argv[-1] == (
+        f"umask 022 && mkdir -p -- /srv/mining-view/releases/{NKH} && mkdir -- {partial} "
+        f"&& tar -xf - -C {partial}"
+    )
     sent = {}
     with tarfile.open(fileobj=io.BytesIO(upload.stdin.getvalue()), mode="r|") as archive:
         for member in archive:
@@ -428,49 +585,102 @@ def test_ssh_sends_each_step_as_a_script_and_the_release_as_a_tar_stream(tmp_pat
     assert sent == {item.name: (0o644, item.source.read_bytes()) for item in view.files}
     assert f"cd {partial}\n" in check.stdin.getvalue().decode()
     script = show.stdin.getvalue().decode()
-    assert f"mv -T -- releases/{release}.partial releases/{release}\n" in script
+    assert script.startswith("set -eu\numask 022\ncd /srv/mining-view\n")
+    assert f"mv -T -- releases/{NKH}/{release}.partial releases/{NKH}/{release}\n" in script
     assert '{"run_id":"scene-r2"}\n' in script
-    assert script.index("mv -T -- .current.new current") < script.index(
-        "rm -rf -- releases/20261111T000000Z_scene-r0\n"
+    manifest = json.dumps(front.manifest, ensure_ascii=True, separators=(",", ":"))
+    # The licence is linked before the manifest lists it, and old releases go last.
+    order = [
+        f"ln -sfn -- ../releases/{NKH}/{release} public/.{NKH}.new\n",
+        f"mv -T -- public/.{NKH}.new public/{NKH}\n",
+        f"{manifest}\n",
+        "mv -T -- public/.site.json.new public/site.json\n",
+        "mv -T -- public/.index.html.new public/index.html\n",
+        f"rm -rf -- releases/{NKH}/20261111T000000Z_scene-r0\n",
+    ]
+    assert [script.index(line) for line in order] == sorted(script.index(line) for line in order)
+    assert f"cat {f'releases/{NKH}/{shown}.json'}" in reread.stdin.getvalue().decode()
+    assert f"mv -T -- public/.{NKH}.new public/{NKH}\n" in switch.stdin.getvalue().decode()
+    rewritten = rewrite.stdin.getvalue().decode()
+    assert f"{manifest}\n" in rewritten and "public/.nudengiin" not in rewritten
+
+
+def test_the_front_files_reach_the_disk_exactly_through_a_posix_shell(tmp_path):
+    shell = shutil.which("sh")
+    if shell is None:
+        pytest.skip("a POSIX sh is needed to run the site's scripts")
+    names = {"en": "Nudengiin Khar 'quoted' $HOME `date`", "mn": NKH_MN}
+    shown = LicenceState("20261111T010000Z_nkh-r1", record={"names": names, "run_id": "nkh-r1"})
+    front = site_front(_target().site, {NKH: shown})
+    script = web_site._front_script(front)
+    folder = tmp_path / "site"
+    folder.mkdir()
+    subprocess.run(
+        [shell, "-s"],
+        input=f"set -eu\ncd {shlex.quote(folder.as_posix())}\n{script}",
+        text=True,
+        check=True,
+        capture_output=True,
     )
+    assert json.loads((folder / "public" / "site.json").read_text(encoding="ascii")) == (
+        front.manifest
+    )
+    assert (folder / "public" / "index.html").read_text(encoding="ascii") == front.page
+    assert sorted(path.name for path in (folder / "public").iterdir()) == [
+        "index.html",
+        "site.json",
+    ]
 
 
 def test_a_failing_step_reports_the_servers_message(tmp_path):
     server, _ = _ssh([(3, "")])
     with pytest.raises(SiteError, match=r"reading the site on 192\.0\.2\.8 failed \(3\)"):
         server.state()
+    front = SiteFront({}, "<html></html>\n")
     with pytest.raises(SiteError, match="not a release name"):
-        server.switch("20261111T010000Z_x; rm -rf /")
+        server.switch(NKH, "20261111T010000Z_x; rm -rf /", front)
+    with pytest.raises(ValueError, match="not a licence name"):
+        server.switch("x; rm -rf /", "20261111T010000Z_x", front)
 
 
-def test_the_site_commands_publish_show_and_roll_back(project, monkeypatch, tmp_path):
+def test_the_site_commands_publish_show_roll_back_and_refresh(project, monkeypatch, tmp_path):
     folder, manifest = _sealed_run(project, monkeypatch)
     inventory = _inventory(tmp_path)
     server = FakeServer()
     monkeypatch.setattr(web_site, "SshServer", lambda target: server)
     runner = CliRunner()
+    site = ["--servers", str(inventory)]
 
-    dry = runner.invoke(
-        app, ["site", "publish", str(folder), "--servers", str(inventory), "--dry-run"]
-    )
+    # The fixture's licence name is half Cyrillic, so its path has to be given.
+    unnamed = runner.invoke(app, ["site", "publish", str(folder), *site, "--dry-run"])
+    assert unnamed.exit_code == 2 and "name one with --licence" in unnamed.output
+    licence = ["--licence", "kheseg-uul"]
+    dry = runner.invoke(app, ["site", "publish", str(folder), *licence, *site, "--dry-run"])
     assert dry.exit_code == 0, dry.output
-    assert json.loads(dry.stdout)["dry_run"] is True and server.current is None
+    assert json.loads(dry.stdout)["dry_run"] is True and server.current == {}
 
     earlier = "20261101T000000Z_scene-r0"
-    server.releases[earlier] = {"index.html": b"earlier"}
-    result = runner.invoke(app, ["site", "publish", str(folder), "--servers", str(inventory)])
+    server.releases["kheseg-uul"] = {earlier: {"index.html": b"earlier"}}
+    result = runner.invoke(app, ["site", "publish", str(folder), *licence, *site])
     assert result.exit_code == 0, result.output
-    shown = server.current
-    assert shown is not None and shown.endswith(f"_{manifest.run_id}")
-    assert set(server.releases[shown]) >= {"index.html", "Logs/DDH-01 log.csv"}
+    shown = server.current["kheseg-uul"]
+    assert shown.endswith(f"_{manifest.run_id}")
+    assert set(server.releases["kheseg-uul"][shown]) >= {"index.html", "Logs/DDH-01 log.csv"}
+    assert _front(server).manifest["licences"][0]["names"] == {"en": _PROJECT, "mn": _PROJECT_MN}
 
-    status = runner.invoke(app, ["site", "status", "--servers", str(inventory)])
-    assert json.loads(status.stdout)["shown_record"]["run_id"] == manifest.run_id
+    status = runner.invoke(app, ["site", "status", *site])
+    listed = json.loads(status.stdout)
+    assert listed["default"] == "kheseg-uul"
+    assert listed["licences"]["kheseg-uul"]["shown_record"]["run_id"] == manifest.run_id
 
-    back = runner.invoke(app, ["site", "rollback", "--servers", str(inventory)])
+    back = runner.invoke(app, ["site", "rollback", *site])
     assert back.exit_code == 0, back.output
-    assert server.current == earlier
+    assert server.current["kheseg-uul"] == earlier
 
-    refused = runner.invoke(app, ["site", "publish", str(tmp_path), "--servers", str(inventory)])
+    again = runner.invoke(app, ["site", "refresh", *site])
+    assert again.exit_code == 0, again.output
+    assert json.loads(again.stdout)["licences"] == ["kheseg-uul"]
+
+    refused = runner.invoke(app, ["site", "publish", str(tmp_path), *site])
     assert refused.exit_code == 2
     assert "not a run folder" in refused.output

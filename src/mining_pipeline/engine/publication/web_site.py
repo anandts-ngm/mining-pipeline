@@ -1,13 +1,27 @@
-"""Publish the 3-D view of a sealed run to a static web site over SSH.
+"""Publish the 3-D views of sealed runs to a static web site over SSH, one view per licence.
 
-A site is a folder on a server that a web server serves as it stands (``root`` in the site's
-entry): ``releases/<release>/`` holds one published view, with its page as ``index.html``,
-``releases/<release>.json`` records the run it came from, and ``current`` is a symbolic link
-to the release the web server shows. A publish copies the view's files into
-``releases/<release>.partial``, checks every byte that arrived against the run's seal, and only
-then renames the folder and points ``current`` at it, in one rename, so a visitor sees the old
-view or the new one and never a mixture. The releases before it stay for a rollback until more
-than ``keep_releases`` are held.
+A site is a folder on a server (``root`` in the site's entry). The web server serves only its
+``public/`` folder, which holds three kinds of entries:
+
+- ``public/<licence>``, a symbolic link to the release of that licence shown, so the view of
+  Nudengiin Khar is at ``/nudengiin-khar/``;
+- ``public/site.json``, the site's manifest: every licence shown, its names in each language, its
+  path, the release and run it shows and which licence the site opens on. The viewer reads it to
+  offer the other licences from the licence's name in its toolbar;
+- ``public/index.html``, a page that sends a visitor of the site's root on to that licence.
+
+``releases/<licence>/<release>/`` holds one published view, with its page as ``index.html``,
+and ``releases/<licence>/<release>.json`` records the run it came from. A publish copies the
+view's files into ``releases/<licence>/<release>.partial``, checks every byte that arrived
+against the run's seal, and only then renames the folder, points the licence's link at it and
+replaces the manifest and the front page, each in one rename, so a visitor sees the old view or
+the new one and never a mixture. The releases before it stay for a rollback until more than
+``keep_releases`` of the licence are held.
+
+The manifest and the front page are written whole from what the site shows each time a publish,
+a rollback or a refresh changes it, so they never drift from the links. Two publishes to one site
+at the same moment are not guarded against: the later may write a manifest without the other's
+change until the next publish, rollback or refresh.
 
 Where the site is and how to log in to its server come from the local server inventory
 (``config/servers/servers.json``), never from the code: its ``web_sites`` entry names the
@@ -18,6 +32,7 @@ the SSH port and the login's key.
 from __future__ import annotations
 
 import contextlib
+import html
 import json
 import re
 import shlex
@@ -25,8 +40,9 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+import unicodedata
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, Protocol
@@ -44,7 +60,12 @@ from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.products.scene_update import scene_links
 
 PAGE = "index.html"
+MANIFEST = "site.json"
+MANIFEST_FORMAT = "mining-pipeline/site-1"
 RELEASE_PATTERN = re.compile(r"^\d{8}T\d{6}Z_[A-Za-z0-9][A-Za-z0-9._-]*$")
+#: A licence's name in the site's paths: lower-case letters and digits in words joined by hyphens,
+#: which need no quoting in a shell or a URL and cannot be a release, a dot file or the manifest.
+LICENCE_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 #: Room left on the server beyond the release itself, so a publish never fills its disk.
 SPACE_MARGIN_BYTES = 256 * 1024 * 1024
 _SCRIPT_TIMEOUT_S = 300
@@ -52,6 +73,30 @@ _SCRIPT_TIMEOUT_S = 300
 
 class SiteError(RuntimeError):
     """A site could not be read, published or switched."""
+
+
+def _licence(name: str) -> str:
+    if not LICENCE_PATTERN.fullmatch(name):
+        raise ValueError(
+            f"not a licence name for the site's paths (lower-case words joined by hyphens): "
+            f"{name!r}"
+        )
+    return name
+
+
+def licence_slug(name: str) -> str:
+    """The path of a licence's name on the site: ``Nudengiin Khar`` is ``nudengiin-khar``."""
+
+    # Accents fall away; a letter of another script would, so it is refused instead.
+    folded = "".join(
+        character
+        for character in unicodedata.normalize("NFKD", name)
+        if not unicodedata.combining(character)
+    )
+    slug = re.sub(r"[^a-z0-9]+", "-", folded.lower()).strip("-")
+    if not folded.isascii() or not slug:
+        raise ValueError(f"the licence's name {name!r} gives no path; name one with --licence")
+    return _licence(slug)
 
 
 class WebSite(BaseModel):
@@ -65,6 +110,7 @@ class WebSite(BaseModel):
     user: str
     root: str
     keep_releases: int = Field(default=3, ge=2)
+    default_licence: str | None = None
     about: str = ""
 
     @field_validator("root")
@@ -81,6 +127,14 @@ class WebSite(BaseModel):
         ):
             raise ValueError(f"site root must be a plain absolute POSIX folder: {value!r}")
         return value
+
+    @field_validator("default_licence")
+    @classmethod
+    def _licence_path(cls, value: str | None) -> str | None:
+        return None if value is None else _licence(value)
+
+    def licence_url(self, licence: str) -> str:
+        return f"{self.url.rstrip('/')}/{licence}/"
 
 
 class _Login(BaseModel):
@@ -167,6 +221,9 @@ class SealedView:
     page: str
     qaqc_pending: bool
     files: tuple[ViewFile, ...]
+    #: The licence's name in each language the view offers: its project, and the project's own
+    #: name in the scene's translations.
+    names: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def size_bytes(self) -> int:
@@ -183,6 +240,22 @@ def _view_name(relative: str) -> str:
     if any(character in relative for character in "\\\r\n") or not relative.isprintable():
         raise ValueError(f"the view's file name cannot be published as it is: {relative!r}")
     return relative
+
+
+def _licence_names(scene: Mapping[str, Any]) -> dict[str, str]:
+    project = scene.get("project")
+    if not isinstance(project, str) or not project.strip():
+        return {}
+    names: dict[str, str] = {"en": project.strip()}
+    for language, table in (scene.get("translations") or {}).items():
+        own = table.get(project) if isinstance(table, dict) else None
+        if isinstance(own, str) and own.strip():
+            names.setdefault(str(language), own.strip())
+    for name in names.values():
+        # The names are written into the site's manifest and front page.
+        if not name.isprintable():
+            raise ValueError(f"the licence's name cannot be published as it is: {name!r}")
+    return names
 
 
 def sealed_view(run_folder: Path, artifact: str | None = None) -> SealedView:
@@ -268,30 +341,60 @@ def sealed_view(run_folder: Path, artifact: str | None = None) -> SealedView:
         page=artifact,
         qaqc_pending=phase.qaqc_pending,
         files=tuple(files),
+        names=_licence_names(scene),
     )
 
 
 @dataclass(frozen=True)
-class SiteState:
-    """What the site folder holds: its releases, the one shown, and the free space."""
+class LicenceState:
+    """One licence's part of a site: its releases and the one shown."""
 
-    current: str | None
-    releases: tuple[str, ...]
-    entries: tuple[str, ...]
+    current: str | None = None
+    releases: tuple[str, ...] = ()
+    entries: tuple[str, ...] = ()
+    record: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class SiteState:
+    """What the site folder holds: each licence's releases, and the free space."""
+
+    licences: Mapping[str, LicenceState]
     free_bytes: int
-    record: dict[str, Any] | None
+
+    def licence(self, name: str) -> LicenceState:
+        return self.licences.get(name, LicenceState())
+
+
+@dataclass(frozen=True)
+class SiteFront:
+    """The site's own files beside the licences: its manifest and the page its root opens."""
+
+    manifest: dict[str, Any]
+    page: str
 
 
 class SiteServer(Protocol):
     def state(self) -> SiteState: ...
 
-    def receive(self, release: str, files: Sequence[ViewFile]) -> dict[str, str]: ...
+    def record(self, licence: str, release: str) -> dict[str, Any] | None: ...
 
-    def discard(self, release: str) -> None: ...
+    def receive(self, licence: str, release: str, files: Sequence[ViewFile]) -> dict[str, str]: ...
 
-    def activate(self, release: str, record: dict[str, Any], remove: Sequence[str]) -> None: ...
+    def discard(self, licence: str, release: str) -> None: ...
 
-    def switch(self, release: str) -> None: ...
+    def activate(
+        self,
+        licence: str,
+        release: str,
+        record: dict[str, Any],
+        remove: Sequence[str],
+        front: SiteFront,
+    ) -> None: ...
+
+    def switch(self, licence: str, release: str, front: SiteFront) -> None: ...
+
+    def refresh(self, front: SiteFront) -> None: ...
 
 
 def _is_release(name: str) -> bool:
@@ -305,8 +408,8 @@ def _release(name: str) -> str:
     return name
 
 
-def _pruned(state: SiteState, release: str, keep: int) -> list[str]:
-    """The entries of ``releases/`` to remove once ``release`` is shown.
+def _pruned(state: LicenceState, release: str, keep: int) -> list[str]:
+    """The entries of the licence's ``releases/<licence>/`` to remove once ``release`` is shown.
 
     Kept are the newest ``keep`` releases, the new one and the one shown until now (a rollback
     may have chosen an older one); every other release, its record, an unfinished upload left
@@ -325,48 +428,115 @@ def _pruned(state: SiteState, release: str, keep: int) -> list[str]:
     return sorted(remove)
 
 
+def site_front(site: WebSite, licences: Mapping[str, LicenceState]) -> SiteFront:
+    """The manifest and front page of a site showing ``licences``.
+
+    Each licence with a release shown is listed, in the order of its path, with the names, run
+    and time its release's record holds. The site opens on the inventory's ``default_licence``
+    when that licence is shown, else on the first listed.
+    """
+
+    listed: list[dict[str, Any]] = []
+    for licence in sorted(name for name, state in licences.items() if state.current):
+        state = licences[licence]
+        record = state.record or {}
+        names = {str(key): str(value) for key, value in (record.get("names") or {}).items()}
+        names.setdefault("en", licence)
+        listed.append(
+            {
+                "licence": licence,
+                "path": f"/{licence}/",
+                "names": names,
+                "release": state.current,
+                "run_id": record.get("run_id"),
+                "published_at": record.get("published_at"),
+            }
+        )
+    if not listed:
+        raise SiteError(f"site {site.name} shows no licence yet")
+    opening = next((item for item in listed if item["licence"] == site.default_licence), listed[0])
+    manifest = {
+        "format": MANIFEST_FORMAT,
+        "site": site.name,
+        "default": opening["licence"],
+        "licences": listed,
+    }
+    path, name = opening["path"], html.escape(opening["names"]["en"])
+    page = (
+        '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">\n'
+        f'<meta http-equiv="refresh" content="0; url={path}">\n'
+        f"<title>{name}</title></head>\n"
+        f'<body><p><a href="{path}">{name}</a></p></body></html>\n'
+    )
+    return SiteFront(manifest, page)
+
+
+def _with(
+    state: SiteState, licence: str, release: str, record: dict[str, Any] | None
+) -> dict[str, LicenceState]:
+    return {**state.licences, licence: LicenceState(release, record=record)}
+
+
+def _only_licence(state: SiteState, target: SiteTarget) -> str:
+    held = sorted(name for name, item in state.licences.items() if item.releases)
+    if len(held) != 1:
+        raise SiteError(
+            f"{target.site.root} holds releases of {len(held)} licences "
+            f"({', '.join(held) or 'none'}); name one with --licence"
+        )
+    return held[0]
+
+
 def publish(
     view: SealedView,
     target: SiteTarget,
     server: SiteServer,
     *,
+    licence: str | None = None,
     now: datetime | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Copy ``view`` into a new release, check it against the seal and show it."""
+    """Copy ``view`` into a new release of ``licence``, check it against the seal and show it.
+
+    The licence's path is given, or else made from the view's own licence name.
+    """
 
     moment = (now or datetime.now(UTC)).astimezone(UTC)
+    licence = _licence(licence) if licence else licence_slug(view.names.get("en", ""))
     release = _release(f"{moment:%Y%m%dT%H%M%SZ}_{view.run_id}")
     state = server.state()
-    if release in state.entries or f"{release}.partial" in state.entries:
-        raise SiteError(f"release {release} already exists on {target.address}")
+    held = state.licence(licence)
+    if release in held.entries or f"{release}.partial" in held.entries:
+        raise SiteError(f"release {release} of {licence} already exists on {target.address}")
     needed = view.size_bytes + SPACE_MARGIN_BYTES
     if state.free_bytes < needed:
         raise SiteError(
             f"{target.address} has {state.free_bytes:,} bytes free for {target.site.root}; "
             f"the release needs {needed:,} with its margin"
         )
-    remove = _pruned(state, release, target.site.keep_releases)
+    remove = _pruned(held, release, target.site.keep_releases)
     report: dict[str, Any] = {
         "site": target.site.name,
-        "url": target.site.url,
+        "licence": licence,
+        "url": target.site.licence_url(licence),
         "server": f"{target.user}@{target.address}:{target.site.root}",
         "release": release,
         "run_id": view.run_id,
+        "names": dict(view.names),
         "page": view.page,
         "qaqc_pending": view.qaqc_pending,
         "files": len(view.files),
         "bytes": view.size_bytes,
-        "previous": state.current,
+        "previous": held.current,
         "removes": remove,
         "dry_run": dry_run,
     }
     if dry_run:
         return report
-    received = server.receive(release, view.files)
+    received = server.receive(licence, release, view.files)
     expected = {item.name: item.sha256 for item in view.files}
     if received != expected:
-        server.discard(release)
+        server.discard(licence, release)
         changed = sorted(name for name in expected if received.get(name) != expected[name])
         extra = sorted(set(received) - set(expected))
         raise SiteError(
@@ -375,6 +545,8 @@ def publish(
         )
     record = {
         "release": release,
+        "licence": licence,
+        "names": dict(view.names),
         "published_at": moment.isoformat(),
         "run_id": view.run_id,
         "runs_root": view.runs_root.as_posix(),
@@ -385,85 +557,157 @@ def publish(
         "qaqc_pending": view.qaqc_pending,
         "files": expected,
     }
-    server.activate(release, record, remove)
+    front = site_front(target.site, _with(state, licence, release, record))
+    server.activate(licence, release, record, remove, front)
     return report
 
 
-def rollback(target: SiteTarget, server: SiteServer, to: str | None = None) -> dict[str, Any]:
-    """Show release ``to``, or the newest release older than the one shown."""
+def rollback(
+    target: SiteTarget, server: SiteServer, licence: str | None = None, to: str | None = None
+) -> dict[str, Any]:
+    """Show release ``to`` of ``licence``, or the newest release older than the one shown.
+
+    ``licence`` may be left out while the site holds releases of one licence only.
+    """
 
     state = server.state()
+    licence = _licence(licence) if licence else _only_licence(state, target)
+    held = state.licence(licence)
     if to is not None:
         release = _release(to)
-        if release not in state.releases:
-            raise SiteError(f"{target.site.root} holds no complete release {release}")
+        if release not in held.releases:
+            raise SiteError(f"{target.site.root} holds no complete release {release} of {licence}")
     else:
-        older = [name for name in state.releases if state.current and name < state.current]
+        older = [name for name in held.releases if held.current and name < held.current]
         if not older:
-            raise SiteError(f"{target.site.root} holds no release older than the one shown")
+            raise SiteError(
+                f"{target.site.root} holds no release of {licence} older than the one shown"
+            )
         release = older[-1]
-    if release == state.current:
-        raise SiteError(f"release {release} is already shown")
-    server.switch(release)
+    if release == held.current:
+        raise SiteError(f"release {release} of {licence} is already shown")
+    record = server.record(licence, release)
+    server.switch(licence, release, site_front(target.site, _with(state, licence, release, record)))
     return {
         "site": target.site.name,
-        "url": target.site.url,
+        "licence": licence,
+        "url": target.site.licence_url(licence),
         "shown": release,
-        "previous": state.current,
+        "previous": held.current,
     }
 
 
-def status(target: SiteTarget, server: SiteServer) -> dict[str, Any]:
+def refresh(target: SiteTarget, server: SiteServer) -> dict[str, Any]:
+    """Write the site's manifest and front page again from the releases shown.
+
+    A publish and a rollback write them too; this is for a change of the inventory's
+    ``default_licence``.
+    """
+
+    front = site_front(target.site, server.state().licences)
+    server.refresh(front)
+    return {
+        "site": target.site.name,
+        "url": target.site.url,
+        "default": front.manifest["default"],
+        "licences": [item["licence"] for item in front.manifest["licences"]],
+    }
+
+
+def status(target: SiteTarget, server: SiteServer, licence: str | None = None) -> dict[str, Any]:
     state = server.state()
+    if licence is not None:
+        _licence(licence)
+    shown = {name: item for name, item in state.licences.items() if item.current}
     return {
         "site": target.site.name,
         "url": target.site.url,
         "server": f"{target.user}@{target.address}:{target.site.root}",
-        "shown": state.current,
-        "shown_record": state.record,
-        "releases": list(state.releases),
+        "default": site_front(target.site, shown).manifest["default"] if shown else None,
+        "licences": {
+            name: {
+                "url": target.site.licence_url(name),
+                "shown": item.current,
+                "shown_record": item.record,
+                "releases": list(item.releases),
+            }
+            for name, item in sorted(state.licences.items())
+            if licence in (None, name)
+        },
         "free_bytes": state.free_bytes,
     }
 
 
+# The site's root holds releases/<licence>/ and public/; anything else in releases/ (a release
+# left at its top by an earlier layout) is listed but not read as a licence.
 _STATE_SCRIPT = """\
 set -eu
 cd {root}
-if ! test -d releases || ! test -w releases; then
-    echo "{root}/releases is missing or not writable by $(id -un)" >&2
+if ! test -w .; then
+    echo "{root} is not writable by $(id -un)" >&2
     exit 3
 fi
-printf 'free_kib\\t%s\\n' "$(df -Pk releases | awk 'NR == 2 {{print $4}}')"
-target=$(readlink current 2>/dev/null || true)
-printf 'current\\t%s\\n' "$target"
-for entry in releases/*; do
-    if test -e "$entry"; then printf 'entry\\t%s\\n' "${{entry#releases/}}"; fi
+printf 'free_kib\\t%s\\n' "$(df -Pk . | awk 'NR == 2 {{print $4}}')"
+for folder in releases/*; do
+    test -d "$folder" || continue
+    licence=${{folder#releases/}}
+    printf 'licence\\t%s\\n' "$licence"
+    for entry in "$folder"/*; do
+        if test -e "$entry"; then printf 'entry\\t%s\\t%s\\n' "$licence" "${{entry#"$folder"/}}"; fi
+    done
 done
-if test -n "$target" && test -f "$target.json"; then
-    printf 'record\\t'
-    tr -d '\\n' < "$target.json"
-    printf '\\n'
-fi
+for link in public/*; do
+    test -L "$link" || continue
+    licence=${{link#public/}}
+    target=$(readlink "$link")
+    printf 'current\\t%s\\t%s\\n' "$licence" "$target"
+    record="releases/$licence/${{target##*/}}.json"
+    if test -f "$record"; then
+        printf 'record\\t%s\\t' "$licence"
+        tr -d '\\n' < "$record"
+        printf '\\n'
+    fi
+done
 """
 
 _ACTIVATE_SCRIPT = """\
-set -eu
-cd {root}
-mv -T -- releases/{release}.partial releases/{release}
-cat > releases/{release}.json <<'MINING_PIPELINE_RELEASE_RECORD'
+mv -T -- releases/{licence}/{release}.partial releases/{licence}/{release}
+cat > releases/{licence}/{release}.json <<'MINING_PIPELINE_RELEASE_RECORD'
 {record}
 MINING_PIPELINE_RELEASE_RECORD
-ln -sfn -- releases/{release} .current.new
-mv -T -- .current.new current
 """
 
+# The licence's link is replaced before the manifest that lists it, so the manifest never sends a
+# visitor to a licence not yet linked. Names starting with a dot are never served.
 _SWITCH_SCRIPT = """\
-set -eu
-cd {root}
-test -d releases/{release}
-ln -sfn -- releases/{release} .current.new
-mv -T -- .current.new current
+test -d releases/{licence}/{release}
+mkdir -p public
+ln -sfn -- ../releases/{licence}/{release} public/.{licence}.new
+mv -T -- public/.{licence}.new public/{licence}
 """
+
+_FRONT_SCRIPT = """\
+mkdir -p public
+cat > public/.site.json.new <<'MINING_PIPELINE_SITE_MANIFEST'
+{manifest}
+MINING_PIPELINE_SITE_MANIFEST
+cat > public/.index.html.new <<'MINING_PIPELINE_SITE_PAGE'
+{page}MINING_PIPELINE_SITE_PAGE
+mv -T -- public/.site.json.new public/{manifest_name}
+mv -T -- public/.index.html.new public/{page_name}
+"""
+
+
+def _front_script(front: SiteFront) -> str:
+    # One line of ASCII JSON, and a page whose every line starts with '<', so neither can hold a
+    # line that ends its here-document.
+    manifest = json.dumps(front.manifest, ensure_ascii=True, separators=(",", ":"))
+    page = front.page.encode("ascii", "xmlcharrefreplace").decode("ascii").rstrip("\n") + "\n"
+    if any(not line.startswith("<") for line in page.splitlines()):
+        raise SiteError("the site's front page has a line that does not start with '<'")
+    return _FRONT_SCRIPT.format(
+        manifest=manifest, page=page, manifest_name=MANIFEST, page_name=PAGE
+    )
 
 
 class SshServer:
@@ -535,25 +779,57 @@ class SshServer:
         encoded = script.encode("utf-8")
         return self._run("sh -s", step, lambda stream: stream.write(encoded), _SCRIPT_TIMEOUT_S)
 
+    def _in_root(self, script: str, step: str) -> str:
+        return self._script(f"set -eu\numask 022\ncd {self.root}\n{script}", step)
+
     def state(self) -> SiteState:
         output = self._script(_STATE_SCRIPT.format(root=self.root), "reading the site")
-        values: dict[str, list[str]] = {}
+        free_bytes = 0
+        folders: set[str] = set()
+        entries: dict[str, list[str]] = {}
+        links: dict[str, str] = {}
+        records: dict[str, dict[str, Any]] = {}
         for line in output.splitlines():
-            key, _, value = line.partition("\t")
-            values.setdefault(key, []).append(value)
-        current = (values.get("current") or [""])[0]
-        entries = tuple(sorted(values.get("entry", [])))
-        record = (values.get("record") or [""])[0]
-        return SiteState(
-            current=current.removeprefix("releases/") or None,
-            releases=tuple(name for name in entries if _is_release(name)),
-            entries=entries,
-            free_bytes=int((values.get("free_kib") or ["0"])[0] or 0) * 1024,
-            record=json.loads(record) if record else None,
-        )
+            key, _, rest = line.partition("\t")
+            licence, _, value = rest.partition("\t")
+            if key == "free_kib":
+                free_bytes = int(rest or 0) * 1024
+            elif key == "licence":
+                folders.add(rest)
+            elif key == "entry":
+                entries.setdefault(licence, []).append(value)
+            elif key == "current":
+                links[licence] = value
+            elif key == "record":
+                records[licence] = json.loads(value)
+        licences = {}
+        for licence in sorted(folders | set(links)):
+            if not LICENCE_PATTERN.fullmatch(licence):
+                continue
+            found = tuple(sorted(entries.get(licence, [])))
+            shown = links.get(licence, "").removeprefix(f"../releases/{licence}/")
+            current = shown if _is_release(shown) else None
+            licences[licence] = LicenceState(
+                current=current,
+                releases=tuple(name for name in found if _is_release(name)),
+                entries=found,
+                record=records.get(licence) if current else None,
+            )
+        return SiteState(licences=licences, free_bytes=free_bytes)
 
-    def receive(self, release: str, files: Sequence[ViewFile]) -> dict[str, str]:
-        folder = shlex.quote(f"{self.target.site.root}/releases/{_release(release)}.partial")
+    def record(self, licence: str, release: str) -> dict[str, Any] | None:
+        path = f"releases/{_licence(licence)}/{_release(release)}.json"
+        output = self._in_root(
+            f"if test -f {path}; then cat {path}; fi\n", "reading the release's record"
+        )
+        return json.loads(output) if output.strip() else None
+
+    def _partial(self, licence: str, release: str) -> str:
+        return f"{self.target.site.root}/releases/{_licence(licence)}/{_release(release)}.partial"
+
+    def receive(self, licence: str, release: str, files: Sequence[ViewFile]) -> dict[str, str]:
+        folder = shlex.quote(self._partial(licence, release))
+        parent = shlex.quote(f"{self.target.site.root}/releases/{licence}")
 
         def send(stream: IO[bytes]) -> None:
             with tarfile.open(fileobj=stream, mode="w|", format=tarfile.PAX_FORMAT) as archive:
@@ -566,7 +842,7 @@ class SshServer:
                         archive.addfile(info, source)
 
         self._run(
-            f"umask 022 && mkdir -- {folder} && tar -xf - -C {folder}",
+            f"umask 022 && mkdir -p -- {parent} && mkdir -- {folder} && tar -xf - -C {folder}",
             "uploading the release",
             send,
             None,
@@ -581,22 +857,31 @@ class SshServer:
             received[name.removeprefix("./")] = digest
         return received
 
-    def discard(self, release: str) -> None:
-        folder = shlex.quote(f"{self.target.site.root}/releases/{_release(release)}.partial")
+    def discard(self, licence: str, release: str) -> None:
+        folder = shlex.quote(self._partial(licence, release))
         self._script(f"rm -rf -- {folder}\n", "removing the rejected upload")
 
-    def activate(self, release: str, record: dict[str, Any], remove: Sequence[str]) -> None:
+    def activate(
+        self,
+        licence: str,
+        release: str,
+        record: dict[str, Any],
+        remove: Sequence[str],
+        front: SiteFront,
+    ) -> None:
+        names = {"licence": _licence(licence), "release": _release(release)}
         script = _ACTIVATE_SCRIPT.format(
-            root=self.root,
-            release=_release(release),
-            record=json.dumps(record, ensure_ascii=True, separators=(",", ":")),
+            **names, record=json.dumps(record, ensure_ascii=True, separators=(",", ":"))
         )
+        script += _SWITCH_SCRIPT.format(**names) + _front_script(front)
         for entry in remove:
-            stem = entry.removesuffix(".json").removesuffix(".partial")
-            _release(stem)
-            script += f"rm -rf -- releases/{shlex.quote(entry)}\n"
-        self._script(script, "showing the release")
+            _release(entry.removesuffix(".json").removesuffix(".partial"))
+            script += f"rm -rf -- releases/{licence}/{shlex.quote(entry)}\n"
+        self._in_root(script, "showing the release")
 
-    def switch(self, release: str) -> None:
-        script = _SWITCH_SCRIPT.format(root=self.root, release=_release(release))
-        self._script(script, "switching the release")
+    def switch(self, licence: str, release: str, front: SiteFront) -> None:
+        script = _SWITCH_SCRIPT.format(licence=_licence(licence), release=_release(release))
+        self._in_root(script + _front_script(front), "switching the release")
+
+    def refresh(self, front: SiteFront) -> None:
+        self._in_root(_front_script(front), "writing the site's manifest")

@@ -421,7 +421,7 @@ def runs_locks(
 
 site_app = typer.Typer(
     no_args_is_help=True,
-    help="Publish a sealed run's 3-D view to a web site of the local server inventory.",
+    help="Publish sealed runs' 3-D views, one per licence, to a web site of the server inventory.",
 )
 app.add_typer(site_app, name="site")
 _SERVERS = typer.Option(
@@ -433,6 +433,7 @@ _SERVERS = typer.Option(
 _SITE = typer.Option(
     None, "--site", help="The site's name; needed when the inventory lists several."
 )
+_LICENCE_HELP = "The licence's path on the site, such as nudengiin-khar."
 
 
 def _site(servers: Path, site: str | None):
@@ -450,52 +451,77 @@ def site_publish(
     artifact: str | None = typer.Option(
         None, "--artifact", help="The page's path in the run, when it holds more than one view."
     ),
+    licence: str | None = typer.Option(
+        None,
+        "--licence",
+        help=_LICENCE_HELP + " Made from the view's licence name by default.",
+    ),
     servers: Path = _SERVERS,
     site: str | None = _SITE,
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Check the run and the site and show the release; copy nothing."
     ),
 ) -> None:
-    """Copy the run's 3-D view to the site as a new release, check it and show it.
+    """Copy the run's 3-D view to its licence's path on the site, check it and show it.
 
-    The run must be finished with its seals intact. The previous releases stay for rollback.
+    The run must be finished with its seals intact. The licence's previous releases stay for
+    rollback; the site's manifest and front page are written again.
     """
     from mining_pipeline.engine.publication.web_site import publish, sealed_view
 
     try:
         view = sealed_view(run, artifact)
         target, server = _site(servers, site)
-        _echo(publish(view, target, server, dry_run=dry_run))
+        _echo(publish(view, target, server, licence=licence, dry_run=dry_run))
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
 
 
 @site_app.command("status")
-def site_status(servers: Path = _SERVERS, site: str | None = _SITE) -> None:
-    """Show the release the site shows, the run it came from and the releases kept."""
+def site_status(
+    licence: str | None = typer.Option(None, "--licence", help=_LICENCE_HELP),
+    servers: Path = _SERVERS,
+    site: str | None = _SITE,
+) -> None:
+    """Show each licence's release shown, the run it came from and the releases kept."""
     from mining_pipeline.engine.publication.web_site import status
 
     try:
         target, server = _site(servers, site)
-        _echo(status(target, server))
+        _echo(status(target, server, licence))
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
 
 
 @site_app.command("rollback")
 def site_rollback(
+    licence: str | None = typer.Option(
+        None, "--licence", help=_LICENCE_HELP + " Needed when the site holds several."
+    ),
     to: str | None = typer.Option(
         None, "--to", help="The release to show; the one before the shown release by default."
     ),
     servers: Path = _SERVERS,
     site: str | None = _SITE,
 ) -> None:
-    """Show an earlier release again."""
+    """Show an earlier release of a licence again."""
     from mining_pipeline.engine.publication.web_site import rollback
 
     try:
         target, server = _site(servers, site)
-        _echo(rollback(target, server, to))
+        _echo(rollback(target, server, licence, to))
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+
+
+@site_app.command("refresh")
+def site_refresh(servers: Path = _SERVERS, site: str | None = _SITE) -> None:
+    """Write the site's manifest and front page again, after a change of its default licence."""
+    from mining_pipeline.engine.publication.web_site import refresh
+
+    try:
+        target, server = _site(servers, site)
+        _echo(refresh(target, server))
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
 
