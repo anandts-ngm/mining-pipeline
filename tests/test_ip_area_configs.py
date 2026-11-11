@@ -28,13 +28,52 @@ AREA_LINES = {
 }
 
 
+#: The areas that change a value of the IP standard, each by the dotted paths it names under its
+#: ``standard_exceptions`` with the reason.
+IP_EXCEPTIONS = {
+    # The nine lines' joint 3-D model takes 50 m core cells: at the standard's 25 m their mesh
+    # is out of reach of the workstation's memory.
+    "zuun": {"ip_survey.volume_settings.core_cell_m"},
+}
+#: The 3-D core cell is one setting held in two keys: ``core_cell_m`` where it is set, otherwise
+#: ``cell_fraction`` of the shortest electrode spacing, so an exception for the one covers both.
+CORE_CELL = {"ip_survey.volume_settings.core_cell_m", "ip_survey.volume_settings.cell_fraction"}
+
+
+def _changed(area: dict, licence: dict, prefix: str) -> set[str]:
+    """The dotted paths at which an area's settings differ from its licence's."""
+
+    changed = set()
+    for key in area.keys() | licence.keys():
+        mine, theirs = area.get(key), licence.get(key)
+        if isinstance(mine, dict) and isinstance(theirs, dict):
+            changed |= _changed(mine, theirs, f"{prefix}{key}.")
+        elif mine != theirs:
+            changed.add(f"{prefix}{key}")
+    return changed
+
+
 @pytest.mark.licence_config
 @pytest.mark.parametrize("area", [*AREA_LINES, "kheseg_uul"])
 def test_every_area_inherits_the_licence_ip_standard(area):
     licence = load_config(AREAS / "nergui_undur.json")
     config = load_config(AREAS / f"nergui_undur-{area}.json")
 
-    assert config.ip_survey == licence.ip_survey
+    # An area differs from its licence's IP survey only where it names the standard value it
+    # changes, with its reason; any other difference would invert its lines under another
+    # standard than the licence's other areas.
+    declared = {path for path in config.standard_exceptions if path.startswith("ip_survey.")}
+    assert declared == IP_EXCEPTIONS.get(area, set())
+    assert all(config.standard_exceptions[path].strip() for path in declared)
+    covered = declared | (CORE_CELL if declared & CORE_CELL else set())
+    changed = _changed(
+        config.ip_survey.model_dump(), licence.ip_survey.model_dump(), prefix="ip_survey."
+    )
+    assert changed <= covered
+    if area == "zuun":
+        # One cell per 50 m electrode spacing.
+        cell = Settings3D(**config.ip_survey.volume_settings)
+        assert (cell.core_cell_m, cell.cell_fraction) == (None, 1.0)
     assert config.ip_survey.source_crs == 32649
     declared = config.ip_survey.inversion_settings
     section = section_settings(declared)
