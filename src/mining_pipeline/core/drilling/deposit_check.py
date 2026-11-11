@@ -1,0 +1,501 @@
+"""The drafted deposit-model likelihoods tested against what the drill holes went through.
+
+The catalogue (``config/methodology/deposit_models.json``) states, for every deposit model, how
+likely each level of each kind of evidence is. A drill hole observes some of those kinds
+directly, and this module reads them from a ``drilling.database`` run as the catalogue's levels:
+
+- ``host_rock`` and ``intrusion_proximity``: each 2 m composite's logged rock code, or where no
+  geologist logged the hole the rock class its core chemistry was read as, classed by the
+  licence's rock-unit table (``deposit_sources.RockUnits``). A composite of intrusive rock is
+  ``inside``; one within the catalogue's proximal distance of intrusive core along the hole is
+  ``proximal`` (the distance along the hole can only overstate the distance to the intrusion);
+  anything farther could be proximal, distal or remote.
+- ``magnetic`` and ``ip``: the logged magnetite and sulphides, which cause a magnetic and a
+  chargeable response. Over the declared share of the logged metres at the declared intensity
+  the hole is ``direct`` (magnetite) or chargeable (sulphides); otherwise it rules those out and
+  allows every other level.
+- ``mineral_system:<system>``: the logged alteration features, each mapped to the satellite
+  alteration group it stands for. A logged interval reaches a system where it shows the
+  system's minimum number of its groups; the hole's share of such intervals against the share
+  over every hole of the run gives the catalogue's ratio levels. A group whose features a log
+  never writes is unknown, and an interval it could decide is left out.
+- ``geochemistry:<model>``: each model's pathfinder suite in the core pXRF readings on the
+  reference instrument's scale, every reading judged against a fence drawn from all the run's
+  readings of its element, the suite's level as the soils' (``deposit_evidence.suite_levels``).
+  Elements the pXRF cannot measure (the declared ``unusable`` list) are left out of every suite.
+
+Shape, size, depth to top and resistivity are not seen by a hole, and rock chips are not core.
+
+The hole's levels are scored by the catalogue (``deposit_evidence.score``) and set against a
+prediction: the licence's priors, and where a deposit-hypotheses run is given, the posterior of
+the area holding the collar and of every body the trace crosses. For each prediction a kind of
+evidence *agrees* where the level it makes most likely is one the hole shows, and is a *miss*
+where the levels the hole shows had less than the declared probability under it, both as
+predicted and after the hole's other evidence updates it. The predicted deposit type is
+*against* the hole where another model explains the hole's evidence at least the declared ratio
+better. Few drilled intervals are mineralised, so the check mostly catches gross misses.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from pydantic import Field
+
+from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
+from mining_pipeline.core.interpretation.deposit_evidence import (
+    Observation,
+    family_weights,
+    suite_levels,
+)
+from mining_pipeline.core.interpretation.deposit_hypotheses import posterior
+from mining_pipeline.core.interpretation.deposit_models import LEVELS, CompiledHypotheses, Cut
+from mining_pipeline.core.interpretation.deposit_sources import RockUnits
+
+__all__ = [
+    "AlterationGroups",
+    "CheckSettings",
+    "CoreGeochemistry",
+    "FeatureProxy",
+    "HoleEvidence",
+    "Verdicts",
+    "classify_rocks",
+    "compare",
+    "fences",
+    "hole_evidence",
+    "judge_readings",
+    "system_intervals",
+]
+
+UNSEEN = {
+    "shape": "a drill hole shows no body's shape",
+    "size": "a drill hole shows no body's plan size",
+    "depth": "a drill hole shows no body's depth to top",
+    "resistivity": "the logs record no resistivity",
+}
+
+
+class FeatureProxy(Contract):
+    """Logged features that cause a geophysical response: present over a hole where one of
+    ``features`` reaches ``level`` over at least ``minimum_share`` of its logged metres."""
+
+    features: tuple[str, ...] = Field(min_length=1)
+    level: int = Field(ge=1)
+    minimum_share: float = Field(gt=0.0, le=1.0)
+    basis: str = Field(min_length=1)
+
+
+class AlterationGroups(Contract):
+    """The logged features standing for each satellite alteration group of the mineral-systems
+    library, the intensity from which a feature counts, and the fewest decided intervals a hole
+    needs before its share of intervals reaching a system is read."""
+
+    groups: dict[str, tuple[str, ...]] = Field(min_length=1)
+    level: int = Field(ge=1)
+    minimum_intervals: int = Field(ge=1)
+    basis: str = Field(min_length=1)
+
+
+class CoreGeochemistry(Contract):
+    """The elements the core pXRF cannot measure, each with why, left out of every suite, and
+    the share of a hole's readings of an element that must be judged for it to be observed: where
+    most readings lie below a detection limit above the fence, only the detections are judged,
+    and their share above it says nothing about the hole."""
+
+    unusable: dict[str, str] = Field(default_factory=dict)
+    minimum_judged_share: float = Field(gt=0.0, le=1.0)
+    basis: str = Field(min_length=1)
+
+
+class Verdicts(Contract):
+    """``miss_below``: the probability a prediction gave the levels a hole shows below which the
+    kind of evidence is a miss. ``against_from_ratio``: how many times better another model must
+    explain a hole's evidence than the predicted type for the hole to count against it."""
+
+    miss_below: Cut
+    against_from_ratio: Cut
+
+
+class CheckSettings(Contract):
+    """What the check reads from the database run and how it judges it."""
+
+    rock_units: RockUnits
+    magnetite: FeatureProxy
+    sulphides: FeatureProxy
+    alteration: AlterationGroups
+    geochemistry: CoreGeochemistry
+    verdicts: Verdicts
+
+
+@dataclass(frozen=True)
+class HoleEvidence:
+    """One hole's observations as the catalogue's levels, and what the readings showed."""
+
+    hole: str
+    observations: dict[str, Observation]
+    judged: pd.DataFrame
+
+
+def _shares(weights: Mapping[str, float], minimum: float) -> tuple[str, ...]:
+    total = sum(weights.values())
+    shares = {key: value / total for key, value in weights.items()}
+    allowed = tuple(key for key, share in shares.items() if share >= minimum)
+    return allowed or (max(shares, key=shares.__getitem__),)
+
+
+def classify_rocks(classes: pd.DataFrame, units: RockUnits) -> pd.DataFrame:
+    """Each composite's code (logged, else read from its chemistry) with its unit's host class
+    and whether it is intrusive; a code no unit matches is refused."""
+
+    logged = (
+        classes["logged_code"] if "logged_code" in classes else pd.Series(np.nan, classes.index)
+    )
+    code = logged.where(logged.notna(), classes["rock_class"]).astype(str)
+    found = [units.classify(value) for value in code]
+    unmatched = sorted({value for value, unit in zip(code, found, strict=True) if unit is None})
+    if unmatched:
+        raise ValueError(f"no rock unit of the table matches the core codes {unmatched}")
+    matched = [unit for unit in found if unit is not None]
+    return classes.assign(
+        code=code.to_numpy(),
+        code_source=np.where(logged.notna(), "logged", "pXRF rock class"),
+        host=np.array([unit.host for unit in matched], dtype=object),
+        intrusive=np.array([unit.intrusive for unit in matched], dtype=bool),
+        metres=(classes["to_m"] - classes["from_m"]).to_numpy(float),
+    )
+
+
+def _geology(rocks: pd.DataFrame, compiled: CompiledHypotheses) -> dict[str, Observation]:
+    if rocks.empty:
+        why = "no composite of the hole has a logged code or a rock class"
+        return {"host_rock": Observation(None, why), "intrusion_proximity": Observation(None, why)}
+    rock = rocks[rocks["host"].notna()]
+    host_cut = compiled.cut("host_rock", "minimum_share")
+    found: dict[str, Observation] = {}
+    if rock.empty:
+        found["host_rock"] = Observation(None, "only cover was logged")
+    else:
+        metres = {str(k): float(v) for k, v in rock.groupby("host")["metres"].sum().items()}
+        sources = {str(k): float(v) for k, v in rock.groupby("code_source")["metres"].sum().items()}
+        found["host_rock"] = Observation(
+            _shares(metres, host_cut),
+            ", ".join(f"{k} {v:.0f} m" for k, v in sorted(metres.items())),
+            {"metres": metres, "codes_from": sources},
+        )
+        rock = rock.sort_values("from_m")
+        middles = ((rock["from_m"] + rock["to_m"]) / 2).to_numpy(float)
+        intrusive = rock["intrusive"].to_numpy(bool)
+        near = compiled.cut("intrusion_proximity", "proximal_within_m")
+        if intrusive.any():
+            gap = np.abs(middles[:, None] - middles[intrusive][None, :]).min(axis=1)
+        else:
+            gap = np.full(len(middles), np.inf)
+        weights = rock["metres"].to_numpy(float)
+        bands = {
+            "inside": float(weights[intrusive].sum()),
+            "proximal": float(weights[~intrusive & (gap <= near)].sum()),
+            "unresolved": float(weights[~intrusive & (gap > near)].sum()),
+        }
+        allowed = _shares(
+            {k: v for k, v in bands.items() if v > 0},
+            compiled.cut("intrusion_proximity", "minimum_share"),
+        )
+        levels = tuple(
+            dict.fromkeys(
+                level
+                for band in allowed
+                for level in (("proximal", "distal", "remote") if band == "unresolved" else (band,))
+            )
+        )
+        found["intrusion_proximity"] = Observation(
+            levels,
+            ", ".join(f"{k} {v:.0f} m" for k, v in bands.items() if v > 0)
+            + " (distances along the hole)",
+            {"metres": bands},
+        )
+    return found
+
+
+def _proxy(features: pd.DataFrame, proxy: FeatureProxy) -> tuple[float, float] | None:
+    """The hole's logged metres where one of the proxy's features reaches its level, and the
+    metres where the log writes any of them; None where it writes none."""
+
+    rows = features[features["feature"].isin(proxy.features)]
+    if rows.empty:
+        return None
+    peak = rows.groupby(["from_m", "to_m"])["intensity"].max().reset_index()
+    metres = (peak["to_m"] - peak["from_m"]).to_numpy(float)
+    return float(metres[peak["intensity"].to_numpy(float) >= proxy.level].sum()), float(
+        metres.sum()
+    )
+
+
+def _response(
+    features: pd.DataFrame, proxy: FeatureProxy, present: tuple[str, ...], kind: str
+) -> Observation:
+    found = _proxy(features, proxy)
+    if found is None:
+        return Observation(None, f"the log writes none of {', '.join(proxy.features)}")
+    reached, logged = found
+    share = reached / logged if logged > 0 else 0.0
+    levels = (
+        present
+        if share >= proxy.minimum_share
+        else tuple(level for level in LEVELS[kind] if level not in present)
+    )
+    return Observation(
+        levels,
+        f"{', '.join(proxy.features)} at intensity {proxy.level} or more over {reached:.0f} of "
+        f"{logged:.0f} logged m ({100 * share:.0f} %)",
+        {"metres": reached, "logged_m": logged, "share": share},
+    )
+
+
+def system_intervals(
+    features: pd.DataFrame,
+    alteration: AlterationGroups,
+    systems: Mapping[str, tuple[tuple[str, ...], int]],
+) -> pd.DataFrame:
+    """Per hole, logged interval and system: whether the interval reaches the system's minimum
+    groups (true, false, or missing where a group the log never writes could decide it)."""
+
+    group_of = {f: g for g, names in alteration.groups.items() for f in names}
+    rows = features[features["feature"].isin(group_of)].assign(
+        group=lambda frame: frame["feature"].map(group_of)
+    )
+    written = rows.groupby("hole_id")["group"].agg(lambda groups: set(groups)).to_dict()
+    shown = (
+        rows[rows["intensity"] >= alteration.level]
+        .groupby(["hole_id", "from_m", "to_m"])["group"]
+        .agg(lambda groups: set(groups))
+    )
+    intervals = rows[["hole_id", "from_m", "to_m"]].drop_duplicates()
+    out = []
+    for hole, start, end in intervals.itertuples(index=False):
+        present = shown.get((hole, start, end), set())
+        for system, (groups, minimum) in systems.items():
+            have = len(present & set(groups))
+            unknown = len(set(groups) - written.get(hole, set()))
+            reaches = True if have >= minimum else (False if have + unknown < minimum else None)
+            out.append((hole, start, end, system, reaches))
+    return pd.DataFrame(out, columns=["hole_id", "from_m", "to_m", "system", "reaches"])
+
+
+def _systems(
+    intervals: pd.DataFrame, hole: str, compiled: CompiledHypotheses, minimum: int
+) -> dict[str, Observation]:
+    cuts = compiled.kind_cuts("mineral_system")
+    found: dict[str, Observation] = {}
+    for system in compiled.systems:
+        mine = intervals[intervals["system"] == system]
+        decided = mine[mine["reaches"].notna()]
+        own = decided[decided["hole_id"] == hole]
+        metres = own["to_m"] - own["from_m"]
+        if len(own) < minimum:
+            found[f"mineral_system:{system}"] = Observation(
+                None, f"{len(own)} logged intervals decide the system; {minimum} needed"
+            )
+            continue
+        everyone = decided["to_m"] - decided["from_m"]
+        share = float(metres[own["reaches"].astype(bool)].sum() / metres.sum())
+        run_share = float(everyone[decided["reaches"].astype(bool)].sum() / everyone.sum())
+        ratio = share / run_share if run_share > 0 else (math.inf if share > 0 else 0.0)
+        level = (
+            "expressed"
+            if ratio >= cuts["expressed_from_ratio"]
+            else "weak"
+            if ratio >= cuts["weak_from_ratio"]
+            else "not_expressed"
+        )
+        found[f"mineral_system:{system}"] = Observation(
+            (level,),
+            f"{100 * share:.0f} % of {metres.sum():.0f} decided logged m reach the system, "
+            f"{ratio:.1f} times the {100 * run_share:.0f} % of every hole",
+            {"share": share, "run_share": run_share, "ratio": ratio, "intervals": len(own)},
+        )
+    return found
+
+
+def fences(readings: pd.DataFrame, unusable: Mapping[str, str]) -> pd.DataFrame:
+    """Each usable element's fence over every reading of the run (``geochem.element_thresholds``:
+    a Tukey upper fence on log values, readings below detection at their limits where known)."""
+
+    from mining_pipeline.core.geochemistry.geochem import element_thresholds
+
+    usable = sorted(set(readings["element"]) - set(unusable))
+    if not usable:
+        return pd.DataFrame(columns=["element", "fence_ppm", "readings", "reason"])
+    table = element_thresholds(readings, elements=tuple(usable))
+    return table[["element", "fence_ppm", "readings", "detections", "reason"]]
+
+
+def judge_readings(readings: pd.DataFrame, table: pd.DataFrame, population: str) -> pd.DataFrame:
+    """Each reading above its element's fence (true), at or below it, or below a detection limit
+    at or below it (false), or unknown: no fence, or a limit above the fence."""
+
+    fence = readings["element"].map(dict(zip(table["element"], table["fence_ppm"], strict=True)))
+    fence = pd.to_numeric(fence, errors="coerce")
+    value = readings["value_ppm"].astype(float)
+    limit = pd.to_numeric(readings["detection_limit_ppm"], errors="coerce")
+    censored = readings["censored"].astype(bool)
+    above = (~censored) & (value > fence)
+    below = ((~censored) & (value <= fence)) | (censored & (limit <= fence))
+    anomalous = pd.Series(pd.NA, index=readings.index, dtype="boolean")
+    anomalous[above] = True
+    anomalous[below & ~above] = False
+    return readings.assign(population=population, fence_ppm=fence, anomalous=anomalous)
+
+
+def hole_evidence(
+    hole: str,
+    *,
+    rocks: pd.DataFrame,
+    features: pd.DataFrame,
+    intervals: pd.DataFrame,
+    judged: pd.DataFrame,
+    settings: CheckSettings,
+    compiled: CompiledHypotheses,
+) -> HoleEvidence:
+    """Every kind of evidence the compiled hypotheses score, as ``hole`` shows it."""
+
+    found: dict[str, Observation] = {kind: Observation(None, why) for kind, why in UNSEEN.items()}
+    found.update(_geology(rocks[rocks["hole_id"] == hole], compiled))
+    own = features[features["hole_id"] == hole]
+    if own.empty:
+        for kind in ("magnetic", "ip"):
+            found[kind] = Observation(None, "the hole has no logged mineral intensities")
+    else:
+        found["magnetic"] = _response(own, settings.magnetite, ("direct",), "magnetic")
+        found["ip"] = _response(
+            own, settings.sulphides, ("chargeable_conductive", "chargeable_resistive"), "ip"
+        )
+    if own.empty:
+        for system in compiled.systems:
+            found[f"mineral_system:{system}"] = Observation(None, "no logged alteration")
+    else:
+        found.update(_systems(intervals, hole, compiled, settings.alteration.minimum_intervals))
+    readings = judged[judged["hole_id"] == hole]
+    shares = readings.groupby("element")["anomalous"].agg(lambda values: values.notna().mean())
+    enough = set(shares.index[shares >= settings.geochemistry.minimum_judged_share])
+    mine = readings[readings["anomalous"].notna() & readings["element"].isin(enough)]
+    mine = mine.assign(anomalous=mine["anomalous"].astype(bool))
+    unusable = set(settings.geochemistry.unusable)
+    cuts = compiled.kind_cuts("geochemistry")
+    for key, elements in compiled.suites.items():
+        usable = tuple(element for element in elements if element not in unusable)
+        name = f"geochemistry:{key}"
+        if not usable:
+            found[name] = Observation(None, "every element of the suite is unusable on pXRF")
+        elif mine.empty:
+            found[name] = Observation(None, "no core pXRF reading of the hole can be judged")
+        else:
+            item = suite_levels(mine, {key: usable}, cuts)[key]
+            sparse = sorted(set(usable) & (set(shares.index) - enough))
+            found[name] = (
+                replace(item, measure={**item.measure, "too_few_judged": sparse})
+                if sparse
+                else item
+            )
+        found[f"rock_geochemistry:{key}"] = Observation(None, "drill core is not a rock chip")
+    return HoleEvidence(hole, found, mine)
+
+
+def _likelihood(compiled, name: str, levels: Sequence[str]) -> dict[str, float]:
+    rows = compiled.model.likelihoods[name]
+    return {key: sum(rows[key][level] for level in levels) for key in rows}
+
+
+def _scored(compiled, observations: Mapping[str, Observation], prior: Mapping[str, float]):
+    model = replace(compiled.model, priors=dict(prior))
+    totals = {"rock_geochemistry": compiled.cut("geochemistry", "rock_family_weight")}
+    return posterior(
+        model,
+        {name: item.levels for name, item in observations.items()},
+        weights=family_weights(observations, totals),
+    )
+
+
+def compare(
+    evidence: HoleEvidence,
+    prediction: Mapping[str, float],
+    compiled: CompiledHypotheses,
+    verdicts: Verdicts,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The hole's evidence against one prediction (a probability per model): the deposit-type
+    verdict with the hole's posterior, and each observed kind's verdict."""
+
+    model = compiled.model
+    observed = {name: item for name, item in evidence.observations.items() if item.observed}
+    prior = {key: float(prediction.get(key, 0.0)) for key in model.keys}
+    licence = _scored(compiled, observed, model.priors)
+    updated = _scored(compiled, observed, prior) if observed else {"probabilities": prior}
+    # The hole's own likelihood of each model is its posterior under the licence's priors over
+    # those priors; only the ratios between models are used.
+    weight = {
+        key: licence["probabilities"][key] / model.priors[key] if model.priors[key] > 0 else 0.0
+        for key in model.keys
+    }
+    top = max(prior, key=prior.__getitem__)
+    best_other = max((k for k in model.keys if k != top), key=weight.__getitem__)
+    ratio = weight[best_other] / weight[top] if weight[top] > 0 else math.inf
+    against = verdicts.against_from_ratio.value
+    if not observed:
+        type_verdict = "not tested"
+    elif ratio <= 1.0:
+        type_verdict = "supports"
+    else:
+        type_verdict = "against" if ratio >= against else "weakly against"
+    summary = {
+        "predicted_top": top,
+        "predicted_probability": prior[top],
+        "hole_top": max(weight, key=weight.__getitem__),
+        "best_alternative": best_other,
+        "alternative_ratio": ratio,
+        "type_verdict": type_verdict,
+        "updated_top": max(updated["probabilities"], key=updated["probabilities"].__getitem__),
+        "updated_probability_of_predicted": updated["probabilities"][top],
+        "observed_kinds": len(observed),
+        "hole_posterior": licence["probabilities"],
+        "updated_posterior": updated["probabilities"],
+    }
+    rows = []
+    miss = verdicts.miss_below.value
+    for name, item in observed.items():
+        if name not in model.likelihoods:
+            continue
+        levels = tuple(item.levels or ())
+        predicted = {
+            level: sum(prior[k] * model.likelihoods[name][k][level] for k in model.keys)
+            for level in model.levels[name]
+        }
+        mode = max(predicted, key=predicted.__getitem__)
+        shown = sum(predicted[level] for level in levels)
+        others = {key: value for key, value in observed.items() if key != name}
+        held = _scored(compiled, others, prior)["probabilities"] if others else prior
+        likelihood = _likelihood(compiled, name, levels)
+        held_out = sum(held[k] * likelihood[k] for k in model.keys)
+        rows.append(
+            {
+                "evidence": name,
+                "observed": " or ".join(levels),
+                "reason": item.reason,
+                "predicted_mode": mode,
+                "p_mode": predicted[mode],
+                "p_observed": shown,
+                "p_observed_held_out": held_out,
+                "expected_by_predicted_top": max(
+                    model.likelihoods[name][top], key=model.likelihoods[name][top].__getitem__
+                ),
+                "p_observed_by_predicted_top": likelihood[top],
+                "verdict": "agrees"
+                if mode in levels
+                else ("miss" if min(shown, held_out) < miss else "partly"),
+                "predicted_top_verdict": "miss" if likelihood[top] < miss else "fits",
+            }
+        )
+    return summary, rows

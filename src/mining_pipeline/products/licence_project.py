@@ -74,8 +74,10 @@ PACKAGE_CATEGORIES = {
     "mineral systems": "Remote sensing",
     "drillholes": "Drilling",
     "model check": "Drilling",
+    "deposit check": "Drilling",
     "drill design": "Drilling",
     "deposit hypotheses": "Targeting",
+    "deposit value": "Targeting",
 }
 
 

@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,7 @@ import pandas as pd
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 
-__all__ = ["FOLDER", "QUALIFICATION", "write_results"]
+__all__ = ["FOLDER", "QUALIFICATION", "HypothesesRun", "read_results", "write_results"]
 
 FOLDER = package_outputs.FOLDER
 QUALIFICATION = (
@@ -242,6 +243,75 @@ def _summary(project: str, compiled, results) -> str:
             )
         lines.append("")
     return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class HypothesesRun:
+    """A finished ``interpretation.deposit-hypotheses`` run as its package wrote it: every
+    model's posterior per target (``rankings``, areas and bodies alike, with ``kind``), the
+    ``areas`` and ``bodies`` layers, and its facts."""
+
+    folder: Path
+    run_id: str
+    facts: dict[str, Any]
+    rankings: pd.DataFrame
+    areas: Any
+    bodies: Any
+
+    def posteriors(self, target: str) -> dict[str, float]:
+        rows = self.rankings[self.rankings["target"] == target]
+        return dict(
+            zip(rows["model"].astype(str), rows["posterior"].to_numpy(float).tolist(), strict=True)
+        )
+
+    def check_licence(self, compiled) -> None:
+        """Refuse a run that ranked other models or priors than the licence file ``compiled``
+        was compiled from: its posteriors would not be the ones that file implies."""
+
+        ranked = {
+            key: float(item["prior"]) for key, item in self.facts["licence"]["priors"].items()
+        }
+        declared = {key: float(item.prior) for key, item in compiled.licence.models.items()}
+        if set(ranked) != set(declared) or any(
+            not math.isclose(ranked[key], declared[key], abs_tol=1e-9) for key in declared
+        ):
+            raise ValueError(
+                f"{self.run_id} ranked other models or priors than "
+                f"{compiled.paths.get('licence')}: read the run with the licence file it was "
+                "scored with"
+            )
+
+
+def read_results(folder: Path) -> HypothesesRun:
+    """The run in ``folder`` (its scientific folder), read back from its package."""
+
+    import geopandas as gpd
+
+    folder, run_id = sheet_package.run_folder(
+        Path(folder), "interpretation.deposit-hypotheses", "Operation_Facts.json"
+    )
+    package = folder / FOLDER
+    facts_files = sorted(package.glob("*_Deposit_Hypotheses_Facts.json"))
+    if len(facts_files) != 1:
+        raise ValueError(
+            f"{package} holds {len(facts_files)} deposit-hypotheses facts files, not 1"
+        )
+    stem = facts_files[0].name.removesuffix("_Facts.json")
+    frames = []
+    for kind, name in (("area", "area_rankings"), ("body", "body_rankings")):
+        table = pd.read_csv(package / "tables" / f"{name}.csv")
+        frames.append(table.assign(kind=kind))
+    layers = {
+        name: gpd.read_file(package / f"{stem}.gpkg", layer=name) for name in ("areas", "bodies")
+    }
+    return HypothesesRun(
+        folder=folder,
+        run_id=run_id,
+        facts=json.loads(facts_files[0].read_text(encoding="utf-8")),
+        rankings=pd.concat(frames, ignore_index=True),
+        areas=layers["areas"],
+        bodies=layers["bodies"],
+    )
 
 
 def write_results(

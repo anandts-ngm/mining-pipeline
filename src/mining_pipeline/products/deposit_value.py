@@ -1,0 +1,404 @@
+"""The outputs of ``interpretation.deposit-value``: each area and body ranked by what a deposit
+of its ranked types would be worth, with its go/no-go.
+
+Written to ``package/`` beside the operation's records, the way every package writes
+(``package_outputs``):
+
+- ``<stem>.gpkg``: the areas and the bodies' plan footprints of the deposit-hypotheses run, each
+  with its value, probability of being economic and decision, styled by the decision;
+- ``tables/area_values.csv`` and ``tables/body_values.csv``: every target ranked by its mean
+  conditional value; ``tables/target_types.csv``: each target's types with their posterior, the
+  mining method, the probability a deposit of the type pays and its mean value;
+  ``tables/type_values.csv``: each deposit type's valuation by each method, or why it has none;
+  ``tables/economic_inputs.csv``: every declared price, recovery, cost and rate with its source
+  and review state;
+- ``<stem>.xlsx``, ``<stem>_Summary.md``, ``<stem>_Facts.json``, ``<stem>_Sources.csv``,
+  ``<stem>.qgz`` and ``<stem>_Index.json``.
+
+Nothing here computes a value: the draws and the mixtures are the workflow's.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.products import color_ramps, package_outputs, sheet_package
+
+__all__ = ["DECISIONS", "FOLDER", "QUALIFICATION", "write_values"]
+
+FOLDER = package_outputs.FOLDER
+QUALIFICATION = (
+    "Conditional value: what a deposit of each type the deposit-hypotheses run ranks would be "
+    "worth if the target holds one, drawn from the published USGS grade-tonnage models of that "
+    "type, never from the target's geophysics, and valued by a simple mine model (recovered metal "
+    "at a fixed price, less mining and processing cost and the Mongolian royalty with its surtax; "
+    "no capital cost, discounting, income tax or smelter terms; a deposit that does not pay is "
+    "worth nothing). The type probabilities are the run's posteriors: drafted expert likelihoods "
+    "for the owner's review, not probabilities of discovery. Nothing here is a resource or a "
+    "reserve."
+)
+DECISIONS = ("go", "undecided", "no-go")
+_VALUE_COLUMNS = (
+    "value_mean_usd",
+    "value_p10_usd",
+    "value_p50_usd",
+    "value_p90_usd",
+    "p_economic_low",
+    "p_economic_high",
+    "p_valued",
+    "p_worthless",
+    "p_not_valued",
+)
+
+
+def _millions(value: float) -> str:
+    return f"{value / 1e6:,.1f}" if math.isfinite(value) else "n/a"
+
+
+def _ranked(targets: Sequence[Mapping[str, Any]], kind: str, labels, areas) -> pd.DataFrame:
+    rows = []
+    for item in targets:
+        if item["kind"] != kind:
+            continue
+        probabilities = item["probabilities"]
+        top = max(probabilities, key=probabilities.__getitem__)
+        rows.append(
+            {
+                "target": item["target"],
+                "area": areas.get(item["target"], item["target"] if kind == "area" else None),
+                "decision": item["decision"],
+                **{column: item[column] for column in _VALUE_COLUMNS},
+                "top_type": top,
+                "top_label": labels[top],
+                "top_posterior": probabilities[top],
+                "depth_to_top_m": item["depth_to_top_m"],
+            }
+        )
+    frame = pd.DataFrame(rows)
+    if frame.empty:
+        return frame
+    frame = frame.sort_values("value_mean_usd", ascending=False, kind="stable")
+    return frame.assign(rank=range(1, len(frame) + 1)).reset_index(drop=True)
+
+
+def _target_types(targets, types, mapped, worthless, labels) -> pd.DataFrame:
+    rows = []
+    for item in targets:
+        for key, posterior in sorted(item["probabilities"].items(), key=lambda kv: -kv[1]):
+            row: dict[str, Any] = {
+                "target": item["target"],
+                "kind": item["kind"],
+                "type": key,
+                "label": labels[key],
+                "posterior": posterior,
+            }
+            if key in types:
+                method = item["methods"][key]
+                summary = types[key].summary(method)
+                row.update(
+                    valued="valued",
+                    method=method,
+                    p_economic_given_type=summary["p_economic"],
+                    value_mean_given_type_usd=summary["value_mean_usd"],
+                    contribution_usd=posterior * summary["value_mean_usd"],
+                )
+            else:
+                row.update(
+                    valued="worthless" if key in worthless else "not valued",
+                    reason=mapped[key][1],
+                )
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _type_values(types, mapped, worthless, labels) -> pd.DataFrame:
+    rows = []
+    for key, (models, basis) in mapped.items():
+        if key not in types:
+            rows.append(
+                {
+                    "type": key,
+                    "label": labels[key],
+                    "valued": "worthless" if key in worthless else "not valued",
+                    "basis": basis,
+                }
+            )
+            continue
+        for method in types[key].value_usd:
+            rows.append(
+                {
+                    "type": key,
+                    "label": labels[key],
+                    "valued": "valued",
+                    "method": method,
+                    "grade_tonnage_models": ", ".join(m.key for m in models),
+                    "draws": len(types[key].tonnage_mt),
+                    **types[key].summary(method),
+                    "basis": basis,
+                    "notes": "; ".join(types[key].notes),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _inputs(economics) -> pd.DataFrame:
+    rows = []
+    for name, item in economics.values().items():
+        value = getattr(item, "value", None)
+        if hasattr(item, "brackets"):
+            value = "; ".join(f"from {b.from_price:g}: {b.rate:g}" for b in item.brackets)
+        rows.append(
+            {
+                "input": name,
+                "value": value,
+                "unit": getattr(item, "unit", None),
+                "period": getattr(item, "period", None),
+                "product": getattr(item, "product", None),
+                "source": item.source,
+                "review": item.review,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _style() -> str:
+    from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill
+
+    categories = []
+    for decision, colour in zip(
+        DECISIONS, color_ramps.categorical_colours(len(DECISIONS)), strict=True
+    ):
+        red, green, blue = (int(round(255 * part)) for part in color_ramps.hex_to_rgb(colour))
+        fill = polygon_fill(f"{red},{green},{blue},110", f"{red},{green},{blue},255", 0.4)
+        categories.append((decision, decision, fill))
+    return categorized_qml("decision", categories, geometry_type=2)
+
+
+def _layer(frame: pd.DataFrame, features, epsg: int):
+    import geopandas as gpd
+
+    if frame.empty:
+        return gpd.GeoDataFrame(frame, geometry=[], crs=f"EPSG:{epsg}")  # ty: ignore[no-matching-overload]
+    shapes = dict(zip(features["target"].astype(str), features.geometry, strict=True))
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        frame, geometry=[shapes[str(name)] for name in frame["target"]], crs=f"EPSG:{epsg}"
+    )
+
+
+def _summary(project, status, rule, areas, bodies, type_values) -> str:
+    lines = [f"# {project}: conditional value before drilling", "", status, "", QUALIFICATION, ""]
+    lines += [
+        "Decision: go where the target is economic with at least "
+        f"{rule['minimum_probability']['value']:g} probability (types not valued counted as "
+        f"uneconomic) and its mean conditional value is at least USD "
+        f"{_millions(rule['minimum_value_usd']['value'])} M; undecided where it is not, but the "
+        "types not valued hold at least that probability; no-go otherwise.",
+        "",
+        "## Areas, by mean conditional value",
+        "",
+        "| Rank | Area | Decision | Mean (USD M) | P10-P50-P90 (USD M) | P(economic) | "
+        "Not valued | Top type |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for row in areas.itertuples():
+        lines.append(
+            f"| {row.rank} | {row.target} | {row.decision} | {_millions(row.value_mean_usd)} | "
+            f"{_millions(row.value_p10_usd)}-{_millions(row.value_p50_usd)}-"
+            f"{_millions(row.value_p90_usd)} | {row.p_economic_low:.2f}-{row.p_economic_high:.2f}"
+            f" | {row.p_not_valued:.2f} | {row.top_label} ({row.top_posterior:.0%}) |"
+        )
+    lines += ["", "## Deposit types", ""]
+    valued = type_values[type_values["valued"] == "valued"]
+    for row in valued.itertuples():
+        lines.append(
+            f"- {row.label}, {row.method.replace('_', ' ')}: pays in {row.p_economic:.0%} of "
+            f"draws; mean USD {_millions(row.value_mean_usd)} M, median net USD "
+            f"{row.net_per_t_p50_usd:,.0f}/t against a cost leaving USD "
+            f"{row.margin_per_t_p50_usd:,.0f}/t ({row.grade_tonnage_models})."
+        )
+    for row in type_values[type_values["valued"] != "valued"].itertuples():
+        lines.append(f"- {row.label}: {row.valued}. {row.basis}")
+    if not bodies.empty:
+        counts = bodies["decision"].value_counts()
+        lines += [
+            "",
+            "## Bodies",
+            "",
+            f"{len(bodies)} bodies: "
+            + ", ".join(f"{counts.get(d, 0)} {d}" for d in DECISIONS)
+            + ". The ten of highest mean conditional value:",
+            "",
+        ]
+        for row in bodies.head(10).itertuples():
+            area = row.area if isinstance(row.area, str) else "no detail area"
+            lines.append(
+                f"- {row.target} ({area}): {row.decision}, mean USD "
+                f"{_millions(row.value_mean_usd)} M, P(economic) "
+                f"{row.p_economic_low:.2f}-{row.p_economic_high:.2f}, top {row.top_label}."
+            )
+    return "\n".join(lines) + "\n"
+
+
+def write_values(
+    output: Path,
+    *,
+    project: str,
+    epsg: int,
+    run,
+    compiled,
+    library,
+    economics,
+    mapped: Mapping[str, tuple[Sequence[Any], str]],
+    worthless: set[str],
+    types: Mapping[str, Any],
+    targets: Sequence[Mapping[str, Any]],
+    settings: Mapping[str, Any],
+    provenance: tuple[Sequence[Any], Sequence[Any]],
+) -> dict[str, Any]:
+    """Write every output of the valued ``targets`` to ``output/package`` and return the
+    facts."""
+
+    from mining_pipeline.products.workbooks import write_workbook
+    from mining_pipeline.strict_json import dump_json, finite_or_none
+
+    folder = Path(output) / FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{sheet_package.safe_name(project, 'Licence')}_Deposit_Value"
+    labels = {key: item["label"] for key, item in compiled.model.hypotheses.items()}
+    unconfirmed = economics.unconfirmed()
+    unconfirmed += [
+        f"decision.{name}"
+        for name, item in settings["decision"].items()
+        if item["review"] != "confirmed"
+    ]
+    status = (
+        f"PROVISIONAL: {len(unconfirmed)} economic inputs await the owner's confirmation"
+        if unconfirmed
+        else "Every economic input is confirmed by the owner"
+    )
+    body_areas = {str(row.target): row.area for row in run.bodies.itertuples()}
+    areas = _ranked(targets, "area", labels, {})
+    bodies = _ranked(targets, "body", labels, body_areas)
+    type_values = _type_values(types, mapped, worthless, labels)
+    tables = {
+        "area_values": areas,
+        "body_values": bodies,
+        "target_types": _target_types(targets, types, mapped, worthless, labels),
+        "type_values": type_values,
+        "economic_inputs": _inputs(economics),
+    }
+    style = _style()
+    layers = [
+        package_outputs.Layer(
+            name=name,
+            frame=_layer(frame, features, epsg),
+            title=title,
+            group="Conditional value",
+            style=style,
+            label="target",
+            label_scale=package_outputs.AREA_LABEL_SCALE,
+        )
+        for name, frame, features, title in (
+            ("areas", areas, run.areas, "Areas by go/no-go"),
+            ("bodies", bodies, run.bodies, "Bodies by go/no-go"),
+        )
+    ]
+    runs, files = provenance
+    package_outputs.write_outputs(
+        folder,
+        stem,
+        title=f"{project}: conditional value before drilling",
+        epsg=epsg,
+        layers=layers,
+        tables=[package_outputs.Table(name, frame) for name, frame in tables.items()],
+        files=files,
+    )
+    write_workbook(folder / f"{stem}.xlsx", tables)
+    atomic_bytes(
+        folder / f"{stem}_Summary.md",
+        _summary(project, status, settings["decision"], areas, bodies, type_values).encode("utf-8"),
+    )
+    facts = {
+        "project": project,
+        "epsg": epsg,
+        "status": status,
+        "qualification": QUALIFICATION,
+        "hypotheses_run": run.run_id,
+        "licence": {
+            "path": compiled.paths.get("licence"),
+            "status": compiled.licence.status,
+            "priors": {key: item.prior for key, item in compiled.licence.models.items()},
+        },
+        "catalogue": {"version": compiled.catalogue.version, "status": compiled.catalogue.status},
+        "grade_tonnage": {
+            "path": str(library.path),
+            "status": library.document.get("status"),
+        },
+        "economics": {"status": economics.status, "unconfirmed": unconfirmed},
+        "settings": dict(settings),
+        "types": {
+            key: {
+                "valued": key in types,
+                "worthless": key in worthless,
+                "models": [m.key for m in models],
+                "basis": basis,
+                **(
+                    {method: types[key].summary(method) for method in types[key].value_usd}
+                    if key in types
+                    else {}
+                ),
+                "notes": types[key].notes if key in types else [],
+            }
+            for key, (models, basis) in mapped.items()
+        },
+        "areas": [
+            {
+                "name": row["target"],
+                "rank": int(row["rank"]),
+                "decision": row["decision"],
+                **{column: row[column] for column in _VALUE_COLUMNS},
+            }
+            for row in areas.to_dict("records")
+        ],
+        "bodies": {
+            "count": len(bodies),
+            "decisions": {d: int((bodies["decision"] == d).sum()) for d in DECISIONS}
+            if len(bodies)
+            else {},
+        },
+        "runs": [getattr(item, "run_id", str(item)) for item in runs],
+    }
+    atomic_bytes(
+        folder / f"{stem}_Facts.json",
+        dump_json(finite_or_none(json.loads(json.dumps(facts, default=_plain)))).encode("utf-8"),
+    )
+    package_outputs.write_index(folder, stem, project=project, package="deposit value")
+    outputs = sorted(path.relative_to(Path(output)).as_posix() for path in folder.rglob("*"))
+    return {
+        "status": status,
+        "areas": [
+            {
+                "name": row["target"],
+                "decision": row["decision"],
+                "value_mean_usd_m": round(row["value_mean_usd"] / 1e6, 1),
+                "p_economic": [round(row["p_economic_low"], 3), round(row["p_economic_high"], 3)],
+            }
+            for row in areas.to_dict("records")
+        ],
+        "outputs": [name for name in outputs if "." in name.rsplit("/", 1)[-1]],
+    }
+
+
+def _plain(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if hasattr(value, "item"):
+        return value.item()
+    return str(value)

@@ -48,6 +48,7 @@ __all__ = [
     "mineral_system_levels",
     "resistivity_level",
     "score",
+    "suite_levels",
 ]
 
 AREA, BODY = "area", "body"
@@ -566,7 +567,22 @@ def geochemistry_levels(
         footprint, samples["easting"].to_numpy(float), samples["northing"].to_numpy(float)
     )
     here = samples[inside & samples["anomalous"].notna().to_numpy()]
-    counts = here.groupby(["element", "population"])["anomalous"].agg(["size", "sum"])
+    return suite_levels(here, suites, cuts)
+
+
+def suite_levels(
+    judged, suites: Mapping[str, Sequence[str]], cuts: Mapping[str, float]
+) -> dict[str, Observation]:
+    """Each suite's strength from ``judged``: one row per judged result with ``element``,
+    ``population`` and ``anomalous`` (true or false), all from the one target.
+
+    The surface samples inside a footprint and the core readings of one drill hole are judged
+    alike: an element is observed where one population has ``minimum_samples`` judged results,
+    anomalous where ``sample_share`` of one such population's are, and the suite's level is the
+    share of its observed elements that are anomalous.
+    """
+
+    counts = judged.groupby(["element", "population"])["anomalous"].agg(["size", "sum"])
     found: dict[str, Observation] = {}
     for key, elements in suites.items():
         table: dict[str, dict[str, dict[str, int]]] = {element: {} for element in elements}

@@ -1,0 +1,212 @@
+"""``drilling.deposit-check``: the drafted deposit-model likelihoods against what the holes of a
+``drilling.database`` run went through.
+
+The workflow only orchestrates. The licence's hypotheses are compiled from the catalogue
+(``deposit_models.load_licence``); the holes' levels, the fences and the verdicts are
+``core.drilling.deposit_check``'s; the outputs ``products.deposit_check``'s. It reads whatever
+database run it is given, so a new run with new holes is checked without a change here. With a
+finished ``interpretation.deposit-hypotheses`` run it also checks each hole against the area
+holding its collar and every body its trace crosses; without one, against the licence's priors.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from pydantic import Field
+
+from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.drilling.deposit_check import CheckSettings
+from mining_pipeline.products.sheet_package import ProvenanceRegister
+
+__all__ = ["DepositCheckSpec", "execute", "source_paths"]
+
+#: The reference-scale readings ``drilling.database`` writes beside its other tables.
+READINGS = "csv/pXRF_Reference_Scale.csv"
+#: The step along each trace at which the bodies it crosses are looked for.
+TRACE_STEP_M = 2.0
+
+
+class DepositCheckSpec(CheckSettings):
+    """The native specification: the licence's hypotheses (``deposit_models`` form), what the
+    check reads and how it judges (``deposit_check.CheckSettings``), and the ``archive_root`` and
+    ``provenance`` of the Sources (``sheet_package.PresentationSpec``)."""
+
+    project: str = Field(min_length=1)
+    epsg: int
+    hypotheses: str = Field(min_length=1)
+    archive_root: str | None = None
+    provenance: tuple[ProvenanceRegister, ...] = ()
+
+
+def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
+    """The licence's hypotheses, the catalogue and mineral-systems library behind them, and the
+    governance records."""
+
+    from mining_pipeline.engine.workflows import deposit_hypotheses
+
+    return deposit_hypotheses.source_paths({**spec, "detail_areas": []}, base)
+
+
+def _readings(database, unusable) -> tuple[pd.DataFrame, str | None]:
+    path = database.folder / READINGS
+    reference = database.reference
+    if reference is None or not path.is_file():
+        return pd.DataFrame(), None
+    columns = ["hole_id", "depth_m", "element", "value_ppm", "censored", "detection_limit_ppm"]
+    frame = pd.read_csv(path, usecols=[*columns, "scale"], low_memory=False)
+    frame = frame[(frame["scale"].astype(str) == reference) & ~frame["element"].isin(unusable)]
+    frame = frame.assign(
+        hole_id=frame["hole_id"].astype(str),
+        censored=frame["censored"].astype(str).str.lower().isin(("true", "1")),
+    )
+    return frame[columns].reset_index(drop=True), reference
+
+
+def _predictions(collars: pd.DataFrame, run, epsg: int) -> dict[str, list[tuple[str, str, Any]]]:
+    """Each hole's area and the bodies its trace crosses, with their posteriors."""
+
+    import shapely
+
+    from mining_pipeline.core.drilling.model_check import hole_samples
+
+    for name, layer in (("areas", run.areas), ("bodies", run.bodies)):
+        if len(layer) and layer.crs is not None and layer.crs.to_epsg() != epsg:
+            raise ValueError(f"{run.run_id}'s {name} are in {layer.crs}, not EPSG:{epsg}")
+    found: dict[str, list[tuple[str, str, Any]]] = {str(hole): [] for hole in collars.hole_id}
+    for hole, east, north in zip(
+        collars.hole_id.astype(str),
+        collars.easting.to_numpy(float),
+        collars.northing.to_numpy(float),
+        strict=True,
+    ):
+        point = shapely.Point(east, north)
+        for name, shape in zip(run.areas["target"].astype(str), run.areas.geometry, strict=True):
+            if shape.contains(point):
+                found[hole].append(("area", name, name))
+    samples = hole_samples(collars, TRACE_STEP_M)
+    ground = dict(zip(collars.hole_id.astype(str), collars.elevation_m.astype(float), strict=True))
+    depth = samples["hole_id"].astype(str).map(ground) - samples["elevation_m"]
+    points = shapely.points(samples["easting"].to_numpy(float), samples["northing"].to_numpy(float))
+    bodies = run.bodies
+    tops = pd.to_numeric(bodies["depth_from_m"], errors="coerce").to_numpy(float)
+    bases = pd.to_numeric(bodies["depth_to_m"], errors="coerce").to_numpy(float)
+    for name, shape, top, base in zip(
+        bodies["target"].astype(str), bodies.geometry, tops, bases, strict=True
+    ):
+        if not (math.isfinite(top) and math.isfinite(base)):
+            continue
+        inside = shapely.contains(shape, points) & (depth >= top) & (depth <= base)
+        for hole in sorted(set(samples.loc[inside.to_numpy(bool), "hole_id"].astype(str))):
+            found[hole].append(("body", name, name))
+    return found
+
+
+def execute(
+    spec_path: Path, output: Path, *, database_run: Path, hypotheses_run: Path | None = None
+) -> dict[str, Any]:
+    """Check the catalogue's likelihoods against every hole of ``database_run`` and write the
+    outputs into ``output``."""
+
+    from mining_pipeline.core.drilling import deposit_check as check
+    from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.core.remote_sensing.mineral_systems import load_library
+    from mining_pipeline.engine.workflows.package_layers import package_lineage
+    from mining_pipeline.products import deposit_check as product
+    from mining_pipeline.products.deposit_hypotheses import read_results
+    from mining_pipeline.products.drill_database_package import read_run
+    from mining_pipeline.strict_json import load_json
+
+    spec_path = Path(spec_path).resolve()
+    base = spec_path.parent
+    spec = DepositCheckSpec.model_validate(load_json(spec_path))
+    compiled = load_licence(beside(spec.hypotheses, base))
+    catalogue = Path(compiled.paths["catalogue"])
+    library = load_library(beside(compiled.catalogue.mineral_systems, catalogue.parent))
+    unknown = sorted(set(spec.alteration.groups) - set(library.groups))
+    if unknown:
+        raise ValueError(
+            f"the alteration names groups the mineral-systems library lacks: {unknown}"
+        )
+    database = read_run(Path(database_run))
+    collars = database.table("Collars")
+    collars = collars.assign(hole_id=collars.hole_id.astype(str))
+    holes = list(collars.hole_id)
+    classes = database.table("pXRF_Rock_Classes")
+    rocks = (
+        check.classify_rocks(classes.assign(hole_id=classes.hole_id.astype(str)), spec.rock_units)
+        if len(classes)
+        else pd.DataFrame(columns=["hole_id", "from_m", "to_m", "host", "intrusive", "metres"])
+    )
+    features = database.table("Log_Features")
+    features = (
+        features.assign(hole_id=features.hole_id.astype(str))
+        if len(features)
+        else pd.DataFrame(columns=["hole_id", "from_m", "to_m", "feature", "intensity"])
+    )
+    systems = {
+        key: (tuple(library.systems[key].groups), library.systems[key].minimum_groups)
+        for key in compiled.systems
+    }
+    intervals = check.system_intervals(features, spec.alteration, systems)
+    suites = {element for elements in compiled.suites.values() for element in elements}
+    readings, reference = _readings(database, set(spec.geochemistry.unusable))
+    readings = readings[readings["element"].isin(suites)] if len(readings) else readings
+    fences = check.fences(readings, spec.geochemistry.unusable) if len(readings) else pd.DataFrame()
+    population = f"core pXRF on the {reference} scale"
+    judged = (
+        check.judge_readings(readings, fences, population)
+        if len(readings)
+        else pd.DataFrame(columns=["hole_id", "element", "population", "anomalous"])
+    )
+    evidence = {
+        hole: check.hole_evidence(
+            hole,
+            rocks=rocks,
+            features=features,
+            intervals=intervals,
+            judged=judged,
+            settings=spec,
+            compiled=compiled,
+        )
+        for hole in holes
+    }
+    sources = {
+        hole: [("licence priors", "licence priors", dict(compiled.model.priors))] for hole in holes
+    }
+    run = read_results(Path(hypotheses_run)) if hypotheses_run is not None else None
+    if run is not None:
+        run.check_licence(compiled)
+        for hole, tested in _predictions(collars, run, spec.epsg).items():
+            sources[hole] += [(kind, name, run.posteriors(target)) for kind, name, target in tested]
+    comparisons = []
+    for hole in holes:
+        for kind, name, prediction in sources[hole]:
+            summary, rows = check.compare(evidence[hole], prediction, compiled, spec.verdicts)
+            comparisons.append((hole, kind, name, summary, rows))
+    read = [Path(database_run)] + ([Path(hypotheses_run)] if hypotheses_run is not None else [])
+    own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
+    facts = product.write_check(
+        Path(output),
+        project=spec.project,
+        epsg=spec.epsg,
+        collars=collars,
+        compiled=compiled,
+        settings=spec,
+        evidence=evidence,
+        comparisons=comparisons,
+        fences=fences,
+        judged=judged,
+        runs={"database_run": database.run_id, "hypotheses_run": run.run_id if run else None},
+        provenance=package_lineage(spec, base, read, own),
+    )
+    return {
+        "holes": len(holes),
+        "predictions": facts["predictions"],
+        "verdicts": facts["verdicts"],
+        "outputs": facts["outputs"],
+        "qualification": product.QUALIFICATION,
+    }
