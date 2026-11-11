@@ -34,7 +34,9 @@ SPECIFICATIONS = (SATELLITE_SPEC, SATELLITE_OPERATION, GEOLOGY_SPEC, GEOLOGY_OPE
 # vapour measurements, not Boolean flags).
 EMIT_QUALITY_BANDS = (1, 2, 3, 4, 5, 8)
 # The continuum band depths every EMIT L2A scene declares, as in the Nergui Undur
-# specification; downstream mineral-system mapping reads them by these names.
+# specification; downstream mineral-system mapping reads them by these names. The cellulose
+# depth at 2.10 um (the cellulose absorption index of Nagler et al. 2003 over its continuum) is
+# the mapping's dry-vegetation screen: dry grass mimics the 2.165-2.335 um depths.
 EMIT_L2A_FEATURES: tuple[dict[str, Any], ...] = tuple(
     {
         "name": name,
@@ -51,6 +53,7 @@ EMIT_L2A_FEATURES: tuple[dict[str, Any], ...] = tuple(
         ("EMIT_AlOH_Sericite_2p20um", 2.12, 2.2, 2.25),
         ("EMIT_FeOH_2p26um", 2.22, 2.26, 2.29),
         ("EMIT_MgOH_Carbonate_2p335um", 2.29, 2.335, 2.38),
+        ("EMIT_Cellulose_2p10um", 2.03, 2.10, 2.21),
     )
 )
 # Product versions each adapter has been checked against.
@@ -59,6 +62,7 @@ _SUPPORTED_VERSIONS = {
     "EMIT_L2B": {"001"},
     "AG100": {"003"},
     "AST_05": {"003", "004"},
+    "AST_07XT": {"004"},
     "AST_L1B": {"003", "004"},
     "ECO_L2G_LSTE": {"002", "003"},
     "ECO_L2T_LSTE": {"002", "003"},
@@ -487,15 +491,89 @@ def _ecostress_l2t(plan: _Plan, files: list[_Found]) -> None:
     )
 
 
-def _aster_l1b(plan: _Plan, files: list[_Found]) -> None:
+#: AST_07XT version 004 bands by file part, and the ASTER band each is (LP DAAC: int16, scale
+#: 0.001, no offset, valid 0-1000). The files write 0 where there is no data, so the declared
+#: valid range starts at 1.
+_AST07XT_BANDS = {
+    "VNIR_B01": "1", "VNIR_B02": "2", "VNIR_B03N": "3N", "SWIR_B04": "4", "SWIR_B05": "5",
+    "SWIR_B06": "6", "SWIR_B07": "7", "SWIR_B08": "8", "SWIR_B09": "9",
+}  # fmt: skip
+_AST07XT_SCALING = {"scale": 0.001, "offset": 0.0, "valid_range": [1, 1000]}
+
+
+def _surface_reflectance(
+    plan: _Plan, files: list[_Found], swir_usable: bool
+) -> tuple[dict[str, Any] | None, list[_Found], list[str]]:
+    """The AST_07XT declaration of an L1B acquisition: each complete telescope group, SWIR only
+    where the acquisition's SWIR is usable; the QA data planes are bit flags, not the binary
+    valid mask the reader takes, and are listed, not read."""
+
+    parts = _by_part(plan, files)
+    groups = {
+        "VNIR": [p for p in _AST07XT_BANDS if p.startswith("VNIR")],
+        "SWIR": [p for p in _AST07XT_BANDS if p.startswith("SWIR")],
+    }
+    bands, used, notes = {}, [], []
+    for telescope, wanted in groups.items():
+        found = [parts[p] for p in wanted if p in parts]
+        reason = None
+        if len(found) != len(wanted):
+            reason = f"AST_07XT {telescope} lacks bands {[p for p in wanted if p not in parts]}"
+        elif telescope == "SWIR" and not swir_usable:
+            reason = "AST_07XT SWIR acquired after the SWIR detectors failed is not read"
+        if reason is not None:
+            for item in found:
+                plan.skip(item.path, reason)
+            continue
+        for item in found:
+            assert item.name.part is not None
+            bands[_AST07XT_BANDS[item.name.part]] = {"path": plan.relative(item.path)}
+            bands[_AST07XT_BANDS[item.name.part]].update(_AST07XT_SCALING)
+            used.append(item)
+        notes.append(
+            f"AST_07XT {telescope} surface reflectance is read in place of the L1B "
+            f"{telescope}" + (" (crosstalk corrected)" if telescope == "SWIR" else "")
+        )
+    for part, item in parts.items():
+        if part is not None and part.endswith(("QA_DataPlane", "QA_DataPlane2")):
+            plan.skip(
+                item.path,
+                "AST_07XT QA data plane: bit flags, not the binary valid mask the reader takes",
+            )
+    if not bands:
+        return None, used, notes
+    acquired = files[0].name.acquired
+    assert acquired is not None
+    declaration = {
+        "product": "AST_07XT",
+        "version": files[0].name.version,
+        "acquisition_date": acquired.date().isoformat(),
+        "bands": bands,
+    }
+    return declaration, used, notes
+
+
+def _aster_l1b(plan: _Plan, files: list[_Found], surface: list[_Found] | None = None) -> None:
     item = _by_part(plan, files)[None]
     assert item.name.acquired is not None
-    _usable, notes = catalogue.aster_swir_notes(item.name.acquired.date())
+    usable, notes = catalogue.aster_swir_notes(item.name.acquired.date())
+    scene: dict[str, Any] = {
+        "id": f"ASTER_{_stamp(item.name.acquired)}",
+        "path": plan.relative(item.path),
+    }
+    used = [item]
+    if surface:
+        declaration, read, surface_notes = _surface_reflectance(plan, surface, usable)
+        notes = [*notes, *surface_notes]
+        if declaration is not None:
+            scene["corrected_products"] = [declaration]
+            used += read
     plan.declare(
-        {"id": f"ASTER_{_stamp(item.name.acquired)}", "path": plan.relative(item.path)},
-        [item],
+        scene,
+        used,
         spec=GEOLOGY_SPEC,
-        title="ASTER L1B radiance",
+        title="ASTER L1B radiance"
+        + (" with AST_07XT surface reflectance" if "corrected_products" in scene else ""),
         notes=notes,
     )
 
@@ -545,9 +623,14 @@ def _plan(folder: Path, output: Path, bounds: dict[str, Any]) -> _Plan:
             elif not any(other[0] == "EMIT_L2B" and other[1:] == key[1:] for other in chosen):
                 for item in parts.values():
                     plan.skip(item.path, f"the EMIT_L2A_RFL file of {item.name.granule} is missing")
+    surface = {key[1:]: files for key, files in chosen.items() if key[0] == "AST_07XT"}
     for key, files in chosen.items():
         product = key[0]
-        if product == "EMIT_L2B":
+        if product == "AST_L1B":
+            _aster_l1b(plan, files, surface.pop(key[1:], None))
+        elif product == "AST_07XT":
+            continue
+        elif product == "EMIT_L2B":
             parts = _by_part(plan, files)
             if "MIN" in parts:
                 _emit_l2b(plan, parts, masks.get(key[1:]))
@@ -561,8 +644,15 @@ def _plan(folder: Path, output: Path, bounds: dict[str, Any]) -> _Plan:
                 "AST_05": _ast05,
                 "ECO_L2G_LSTE": _ecostress_l2g,
                 "ECO_L2T_LSTE": _ecostress_l2t,
-                "AST_L1B": _aster_l1b,
             }[product](plan, files)
+    for files in surface.values():
+        for item in files:
+            plan.skip(
+                item.path,
+                "AST_07XT without the AST_L1B of its acquisition: the geological mapping reads "
+                "the L1B for its thermal bands and geometry and takes the surface reflectance "
+                "in place of its VNIR and SWIR",
+            )
     known = [found.name.granule for versions in chosen.values() for found in versions]
     for path in others:
         if any(path.name.startswith(granule) for granule in known):

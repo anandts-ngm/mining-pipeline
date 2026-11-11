@@ -1297,6 +1297,13 @@ def mineral_systems(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> 
         observed = "; ".join(
             f"{item['indicator']} ({item['group']}) {_of(item['valid_cells'], 'cell')} observed "
             f"in the area, anomalous above {map_sheets.format_value(item['threshold'])}"
+            + (
+                f" (noise {map_sheets.format_value(item['noise'])}, floor "
+                f"{map_sheets.format_value(item['floor'])}, set by the {item['binding']}; "
+                f"{_of(item['anomalous_cells'], 'cell')} anomalous)"
+                if item.get("floor") is not None
+                else ""
+            )
             for item in items
         )
         rows.append(fact(QUALITY, f"{sensor}, scene {scene}: {observed}.", source))
@@ -1309,20 +1316,48 @@ def mineral_systems(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> 
             source,
         )
     )
+    floor = (
+        f" and above its featureless value plus {s['noise_multiple']:g} times its scene's noise"
+        if s.get("noise_multiple")
+        else ""
+    )
     rows.append(
         fact(
             AGGREGATION,
             f"An indicator is anomalous in the top {100 - s['percentile']:g} % of its own values "
-            "inside the area; a mineral group is anomalous where any of its indicators is; a "
-            "system's map counts its anomalous groups in each cell, and a candidate area is a "
-            "connected patch where the count reaches the system's minimum, of at least "
-            f"{_number(s.get('minimum_polygon_area_m2') or 0)} square metres.",
+            f"inside the area{floor}; a mineral group is anomalous where any of its indicators "
+            "is; a system's map counts its anomalous groups in each cell"
+            + (", each absorption feature once" if s.get("features") else "")
+            + ", and a candidate area is a connected patch where the count reaches the system's "
+            f"minimum, of at least {_number(s.get('minimum_polygon_area_m2') or 0)} square metres.",
             source,
         )
     )
+    if s.get("dry_vegetation"):
+        screen = s["dry_vegetation"]
+        rows.append(
+            fact(
+                QUALITY,
+                f"Dry vegetation: {_listed(screen['masks'])} are read only where the same "
+                f"scene's {screen['product']} stays within its floor. {screen['unscreened']}",
+                source,
+            )
+        )
+
+    def chance(item: Mapping[str, Any]) -> str:
+        record = item.get("coverage") or {}
+        if record.get("null_percentile") is None:
+            return ""
+        return (
+            f"; coverage {record['coverage']:.4f} of the observed area against a chance median "
+            f"of {record['null_median']:.4f} (above {record['null_percentile']:g} % of shifted "
+            "sets)"
+        )
+
     systems = _listed(
         f"{item['label']}: {_of(item['candidates'], 'candidate area')} "
-        f"({_of(len(item['groups']), 'group')}, at least {item['minimum_groups']} anomalous)"
+        f"({_of(len(item['groups']), 'group')}, at least {item['minimum_groups']} anomalous"
+        f"{chance(item)})"
         for item in s["systems"].values()
     )
     rows.append(
@@ -1352,6 +1387,14 @@ def mineral_systems(c: Any, *, files: Sequence[Any] = (), sources_name: str) -> 
         balanced += (
             f" Every ranked zone ({len(zones):,}) is listed on the Zones sheets and in "
             "tables/zones.csv."
+        )
+    null = s.get("null")
+    if null and ranked:
+        balanced += (
+            f" Against {null['shifts']} random shifts of the feature maps, "
+            f"{null['zones_above_null_p95']} of {null['zones']} zones have a best share above "
+            "the 95th percentile of the zones chance draws; chance draws "
+            f"{null['null_zones_median']:g} zones in the median set."
         )
     rows.append(fact(BALANCED, balanced, "this package's sheets"))
     return complete(rows)

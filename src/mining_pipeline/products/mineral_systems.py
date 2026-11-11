@@ -325,6 +325,7 @@ def tables(
     systems, by_count, candidates = [], [], []
     for name, item in summary["systems"].items():
         frame = frames.get(f"{name}_candidates")
+        chance = item.get("coverage") or {}
         systems.append(
             {
                 "system": name, "label": item["label"], "groups": ", ".join(item["groups"]),
@@ -333,6 +334,12 @@ def tables(
                 "zones_most_like": int(most.get(name, 0)),
                 "area_observed_fraction": item["area_observed_fraction"],
                 "groups_not_observed": ", ".join(item["groups_not_observed"]),
+                "coverage": chance.get("coverage"),
+                "coverage_null_median": chance.get("null_median"),
+                "coverage_null_p95": chance.get("null_p95"),
+                "coverage_over_chance": chance.get("coverage_over_chance"),
+                "coverage_null_percentile": chance.get("null_percentile"),
+                "coverage_p_value": chance.get("p_value"),
             }
         )  # fmt: skip
         by_count += [

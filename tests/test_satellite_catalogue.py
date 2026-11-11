@@ -313,7 +313,11 @@ def test_written_tables_hold_every_candidate_and_the_login_notes(tmp_path, area)
 def test_unknown_sensors_and_reversed_dates_are_refused(area):
     with pytest.raises(ValueError, match="unknown sensors"):
         catalogue.select_products(["LANDSAT"])
-    assert {item.key for item in catalogue.select_products(["aster"])} == {"AST_L1B", "AST_05"}
+    assert {item.key for item in catalogue.select_products(["aster"])} == {
+        "AST_L1B",
+        "AST_07XT",
+        "AST_05",
+    }
     with pytest.raises(ValueError, match="after its end"):
         catalogue.search_scenes(area, start=date(2020, 1, 2), end=date(2020, 1, 1))
 

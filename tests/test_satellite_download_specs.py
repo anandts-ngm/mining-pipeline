@@ -410,3 +410,68 @@ def test_cli_specs_reports_the_written_files_and_fails_when_nothing_is_recognise
     )
     assert nothing.exit_code == 1
     assert "No supported product" in nothing.output
+
+
+def _ast07xt(folder: Path, granule: str, *, swir_stamp: str, without=()):
+    """The per-band GeoTIFFs of one AST_07XT version 004 granule; its SWIR files carry a
+    production time a second after the VNIR's, as the provider writes them."""
+
+    stem, vnir_stamp = granule.rsplit("_", 1)
+    for part in ("VNIR_B01", "VNIR_B02", "VNIR_B03N", "VNIR_QA_DataPlane"):
+        if part not in without:
+            (folder / f"{stem}_{vnir_stamp}_SRF_{part}.tif").write_bytes(b"tif")
+    for part in (*(f"SWIR_B0{n}" for n in range(4, 10)), "SWIR_QA_DataPlane2"):
+        if part not in without:
+            (folder / f"{stem}_{swir_stamp}_SRF_{part}.tif").write_bytes(b"tif")
+
+
+def test_ast07xt_surface_reflectance_is_declared_in_place_of_its_l1b_bands(tmp_path):
+    """An L1B acquisition held with its AST_07XT is mapped from the crosstalk-corrected surface
+    reflectance: both telescope groups where the SWIR is usable, VNIR alone after the SWIR
+    failed, and an AST_07XT without its L1B is listed, not declared."""
+
+    from mining_pipeline.core.remote_sensing import provider_names
+
+    parsed = provider_names.parse("AST_07XT_00408102001034705_20250211025821_SRF_SWIR_B04.tif")
+    assert parsed is not None and parsed.product == "AST_07XT" and parsed.part == "SWIR_B04"
+    assert parsed.acquisition == ("AST_07XT", "08102001034705")
+    assert parsed.processing == ("004", "20250211")
+    folder = tmp_path / "downloads"
+    folder.mkdir()
+    (folder / f"{EARLY_L1B}.hdf").write_bytes(b"hdf")
+    (folder / f"{LATE_L1B}.hdf").write_bytes(b"hdf")
+    _ast07xt(folder, "AST_07XT_00408102001034705_20250211025820", swir_stamp="20250211025821")
+    _ast07xt(folder, "AST_07XT_00407242026015406_20260824091900", swir_stamp="20260824091901")
+    _ast07xt(folder, "AST_07XT_00410052004033830_20250401141500", swir_stamp="20250401141501")
+    plan = download_specs._plan(folder, tmp_path / "specs", {"crs": "EPSG:32649"})
+    scenes = {scene["id"]: scene for scene in plan.geology}
+    early = scenes["ASTER_20010810T034705"]["corrected_products"]
+    assert [(p["product"], p["version"], p["acquisition_date"]) for p in early] == [
+        ("AST_07XT", "004", "2001-08-10")
+    ]
+    bands = early[0]["bands"]
+    assert set(bands) == {"1", "2", "3N", "4", "5", "6", "7", "8", "9"}
+    assert bands["4"]["path"].endswith("_20250211025821_SRF_SWIR_B04.tif")
+    assert bands["3N"] | {"path": ""} == {
+        "path": "", "scale": 0.001, "offset": 0.0, "valid_range": [1, 1000]
+    }  # fmt: skip
+    late = scenes["ASTER_20260724T015406"]["corrected_products"]
+    assert set(late[0]["bands"]) == {"1", "2", "3N"}
+    skipped = {Path(row["path"]).name: row["reason"] for row in plan.not_declared}
+    swir = "AST_07XT_00407242026015406_20260824091901_SRF_SWIR_B04.tif"
+    assert "after the SWIR detectors failed" in skipped[swir]
+    qa = "AST_07XT_00408102001034705_20250211025820_SRF_VNIR_QA_DataPlane.tif"
+    assert "QA data plane" in skipped[qa]
+    alone = "AST_07XT_00410052004033830_20250401141500_SRF_VNIR_B01.tif"
+    assert "without the AST_L1B" in skipped[alone]
+    # A telescope group missing a band is not declared: the reader takes whole groups only.
+    partial = tmp_path / "partial"
+    partial.mkdir()
+    (partial / f"{EARLY_L1B}.hdf").write_bytes(b"hdf")
+    _ast07xt(
+        partial, "AST_07XT_00408102001034705_20250211025820", swir_stamp="20250211025821",
+        without=("SWIR_B06",),
+    )  # fmt: skip
+    plan = download_specs._plan(partial, tmp_path / "specs", {"crs": "EPSG:32649"})
+    (scene,) = plan.geology
+    assert set(scene["corrected_products"][0]["bands"]) == {"1", "2", "3N"}

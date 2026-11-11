@@ -142,6 +142,35 @@ def test_screening_selects_the_clearest_scene_per_product_and_keeps_emit_pairs(a
     assert [scene.id for scene in candidates] == [EMIT_A_OTHER]
 
 
+def test_an_aster_l1b_brings_the_surface_reflectance_of_its_own_acquisition(area):
+    """AST_07XT is read in place of its L1B's VNIR and SWIR, so it is fetched with the L1B
+    chosen and never ranked on its own."""
+
+    chosen_l1b = "AST_L1B_00408102001034705_20250211022406"
+    other_l1b = "AST_L1B_00410052004033830_20250401141400"
+    own = "AST_07XT_00408102001034705_20250211025820"
+    other = "AST_07XT_00410052004033830_20250211025821"
+    collections = {"AST_L1B": "AST_L1B", "AST_07XT": "AST_07XT"}
+
+    def aster(identifier, product, **facts):
+        scene = _scene(identifier, "EMIT_L2A", **facts)
+        return dataclasses.replace(
+            scene, product=product, sensor="ASTER", collection=collections[product], version="004"
+        )
+
+    search = _search(
+        area,
+        aster(chosen_l1b, "AST_L1B", cloud_cover=0.0),
+        aster(other_l1b, "AST_L1B", cloud_cover=40.0),
+        aster(own, "AST_07XT", cloud_cover=0.0),
+        aster(other, "AST_07XT", cloud_cover=0.0, area_coverage=1.0),
+    )
+    screened = {item.scene.id: item for item in acquisition.screen_scenes(search)}
+    assert {key for key, item in screened.items() if item.selected} == {chosen_l1b, own}
+    assert chosen_l1b in screened[own].reason
+    assert "taken only with the selected AST_L1B" in screened[other].reason
+
+
 def test_named_scenes_are_selected_exactly_and_unknown_names_refused(area):
     search = _search(area, _scene(S2_CLEAR, "S2_L2A"), _scene(S2_CLOUDY, "S2_L2A", cloud_cover=9))
     chosen = _chosen(acquisition.screen_scenes(search, scene_ids=[S2_CLOUDY]))

@@ -142,6 +142,168 @@ def test_the_porphyry_block_the_silica_strip_and_the_ranking_are_found(tmp_path)
     ).is_file()
 
 
+def _satellite(tmp_path, scene, name, values):
+    path = tmp_path / f"{scene}_{name}.tif"
+    write_raster(
+        path,
+        values.astype("float32"),
+        crs=EPSG,
+        transform=from_origin(X0, Y1, CELL, CELL),
+        nodata=np.nan,
+    )
+    return ms.Product("satellite", scene, scene.split("_")[0], name, path, "0" * 64)
+
+
+def _area():
+    return gpd.GeoDataFrame(geometry=[box(X0, Y1 - SIZE * CELL, X0 + SIZE * CELL, Y1)], crs=EPSG)  # ty: ignore[no-matching-overload]
+
+
+def _record(summary, indicator):
+    return next(item for item in summary["indicators"] if item["indicator"] == indicator)
+
+
+def test_noise_is_the_spread_of_neighbouring_differences_and_ignores_copied_pixels():
+    rng = np.random.default_rng(3)
+    values = 0.2 + rng.normal(0.0, 0.01, (200, 200))
+    assert ms.native_noise(values) == pytest.approx(0.01, rel=0.05)
+    # Nearest-neighbour resampling copies each pixel into its neighbour; the copies carry no
+    # noise and are left out, so the estimate holds.
+    copied = np.repeat(np.repeat(values, 2, axis=0), 2, axis=1)
+    assert ms.native_noise(copied) == pytest.approx(0.01, rel=0.1)
+    assert np.isnan(ms.native_noise(np.full((3, 3), 0.2)))
+
+
+def test_a_band_depth_with_no_absorption_above_its_noise_is_never_anomalous(tmp_path):
+    """The area percentile always picks cells; the floor keeps it from calling a depth below
+    zero an absorption, as the review found for the 2.20 um depth at Nergui Undur."""
+
+    rng = np.random.default_rng(2)
+    depth = -0.04 + 0.002 * rng.standard_normal((SIZE, SIZE))
+    depth[20:35, 20:35] = -0.01
+    library = ms.load_library(LIBRARY)
+    (tmp_path / "flat").mkdir()
+    flat = _satellite(tmp_path / "flat", "EMIT_TEST", "EMIT_Ferric_0p88um", depth)
+    summary = ms.map_mineral_systems(
+        _spec(systems=["bif"]), library, _area(), [flat], tmp_path / "out", read_vector=None
+    )
+    record = _record(summary, "EMIT_Ferric_0p88um")
+    assert record["anomalous_cells"] == 0 and record["binding"] == "noise floor"
+    assert record["featureless"] == 0 and record["feature"] == "fe_crystal_field_0p9um"
+    assert record["floor"] == pytest.approx(3 * record["noise"], abs=1e-5)
+    assert record["noise"] == pytest.approx(0.002, rel=0.15)
+    assert record["percentile_threshold"] < 0 < record["floor"]
+    # A real absorption above the floor is anomalous, and only there.
+    depth[20:35, 20:35] = 0.05
+    (tmp_path / "real").mkdir()
+    real = _satellite(tmp_path / "real", "EMIT_TEST", "EMIT_Ferric_0p88um", depth)
+    summary = ms.map_mineral_systems(
+        _spec(systems=["bif"]), library, _area(), [real], tmp_path / "out2", read_vector=None
+    )
+    assert _record(summary, "EMIT_Ferric_0p88um")["anomalous_cells"] == 15 * 15
+    assert summary["noise_multiple"] == library.anomaly.noise_multiple == 3
+
+
+def test_groups_seen_only_through_one_shared_feature_count_once(tmp_path):
+    """Chlorite and calcite both absorb at 2.33 um (ASTER band 8): anomalous only there they are
+    one group, and two only where the calcite also shows its 11.3 um emissivity minimum."""
+
+    assert ms.independent_count({"chlorite_epidote": {"m"}, "carbonate": {"m"}}) == 1
+    assert ms.independent_count({"chlorite_epidote": {"m"}, "carbonate": {"m", "c"}}) == 2
+    assert ms.independent_count({"a": {"f"}, "b": {"f"}, "c": {"g", "h"}}) == 2
+    skarn = ["carbonate", "chlorite_epidote", "ferrous_iron", "ferric_oxide"]
+    share, matched = ms.zone_share(skarn, {"chlorite_epidote": {"m"}, "carbonate": {"m"}})
+    assert (share, matched) == (pytest.approx(1 / 4), 1)
+    rng = np.random.default_rng(4)
+
+    def block():
+        values = 1.0 + 0.05 * rng.random((SIZE, SIZE))
+        values[20:35, 20:35] = 2.0
+        return values
+
+    products = [_raster(tmp_path, name, block()) for name in ("SWIR_MgOH_Carbonate_Proxy",
+                                                             "SWIR_Calcite_Index")]  # fmt: skip
+    library = ms.load_library(LIBRARY)
+    out = tmp_path / "one"
+    summary = ms.map_mineral_systems(
+        _spec(systems=["skarn"]), library, _area(), products, out, read_vector=None
+    )
+    assert summary["systems"]["skarn"]["candidates"] == 0
+    assert summary["systems"]["skarn"]["area_ha_by_groups_anomalous"]["1"] >= 15 * 15 * 0.09
+    products.append(_raster(tmp_path, "TIR_Carbonate_Index", block()))
+    summary = ms.map_mineral_systems(
+        _spec(systems=["skarn"]), library, _area(), products, tmp_path / "two", read_vector=None
+    )
+    (candidate,) = summary["systems"]["skarn"]["top_candidates"]
+    assert set(candidate["groups_anomalous"].split(", ")) == {"carbonate", "chlorite_epidote"}
+    frame = gpd.read_file(tmp_path / "two" / "Mineral_Systems.gpkg", layer="skarn_candidates")
+    assert frame.groups_count.iloc[0] == 2
+    assert frame.shared_features.iloc[0] == "mgoh_co3_2p33um (carbonate, chlorite_epidote)"
+
+
+def test_coverage_and_zones_are_reported_against_shifted_feature_maps(tmp_path):
+    """Aligned anomalies cover more than shifted ones; the record says by how much, where the
+    observed value falls among the shifted sets, and the same seed gives the same answer."""
+
+    library = ms.load_library(LIBRARY)
+    summary = ms.map_mineral_systems(
+        _spec(systems=["porphyry", "greisen"]), library, _area(), _scene(tmp_path),
+        tmp_path / "out", read_vector=None,
+    )  # fmt: skip
+    porphyry = summary["systems"]["porphyry"]["coverage"]
+    assert porphyry["null_percentile"] >= 95 and porphyry["p_value"] <= 0.05
+    assert porphyry["null_median"] < porphyry["coverage"] / 2
+    # Where chance never reaches the minimum, the ratio has no denominator and is not given.
+    assert porphyry["coverage_over_chance"] is None or porphyry["coverage_over_chance"] > 2
+    null = summary["null"]
+    assert (null["shifts"], null["seed"]) == (library.null.shifts, library.null.seed)
+    assert null["zones"] == len(summary["assemblage_zones"]) >= 1
+    zone = summary["assemblage_zones"][0]
+    assert zone["null_percentile"] is not None and zone["null_median_share"] is not None
+    again = ms.map_mineral_systems(
+        _spec(systems=["porphyry", "greisen"]), library, _area(), _scene(tmp_path),
+        tmp_path / "again", read_vector=None,
+    )  # fmt: skip
+    assert again["systems"]["porphyry"]["coverage"] == porphyry
+
+
+def test_dry_vegetation_hides_the_swir_depths_of_its_own_scene(tmp_path):
+    """Dry grass absorbs at 2.10 um and mimics the 2.20 um feature: where the scene's cellulose
+    depth rises above its floor its AlOH depth is not read, and without a cellulose depth the
+    scene's SWIR depths are not used at all."""
+
+    rng = np.random.default_rng(5)
+    aloh = -0.02 + 0.002 * rng.standard_normal((SIZE, SIZE))
+    aloh[20:35, 20:35] = 0.08
+    aloh[60:75, 60:75] = 0.08
+    # Bare soil has no cellulose absorption: its depth lies below zero (Nagler et al. 2003).
+    cellulose = -0.02 + 0.002 * rng.standard_normal((SIZE, SIZE))
+    cellulose[60:75, 60:75] = 0.1
+    library = ms.load_library(LIBRARY)
+    products = [
+        _satellite(tmp_path, "EMIT_TEST", "EMIT_AlOH_Sericite_2p20um", aloh),
+        _satellite(tmp_path, "EMIT_TEST", "EMIT_Cellulose_2p10um", cellulose),
+    ]
+    out = tmp_path / "screened"
+    summary = ms.map_mineral_systems(
+        _spec(systems=["greisen"]), library, _area(), products, out, read_vector=None
+    )
+    record = _record(summary, "EMIT_AlOH_Sericite_2p20um")
+    assert record["dry_vegetation_screened_cells"] == 15 * 15
+    assert record["anomalous_cells"] == 15 * 15
+    import rasterio
+
+    with rasterio.open(out / "groups" / "sericite.tif") as raster:
+        sericite = raster.read(1)
+    assert (sericite[20:35, 20:35] == 1).all() and (sericite[60:75, 60:75] == 255).all()
+    assert "cannot be told" in summary["dry_vegetation"]["unscreened"]
+    summary = ms.map_mineral_systems(
+        _spec(systems=["greisen"]), library, _area(), products[:1], tmp_path / "bare",
+        read_vector=None,
+    )  # fmt: skip
+    assert not summary["indicators"]
+    assert any("has no EMIT_Cellulose_2p10um" in note for note in summary["notes"])
+
+
 def _package(tmp_path, *, provenance=((), ())):
     """A mapping of porphyry, greisen and quartz veins drawn as its package, with a terrain, a
     mapped vein and a detail area; the grid's north-east corner lies outside the area."""

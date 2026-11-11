@@ -54,6 +54,10 @@ PLAN_FILES = ("Acquisition_Plan.json", "Acquisition_Plan.csv")
 #: The ASTER GED composite is tiled by whole degrees: every tile over the area is needed, so
 #: tiles are complements, not alternatives to choose between.
 _COMPLEMENTARY = {"AG100"}
+#: Products never ranked on their own: each comes with the selected scene of another product
+#: that shares its acquisition (AST_07XT surface reflectance with its L1B, whose thermal bands
+#: and geometry the geological mapping still reads).
+_COMPANIONS = {"AST_07XT": "AST_L1B"}
 
 
 class FilingLayout(BaseModel):
@@ -149,7 +153,8 @@ def screen_scenes(
     Named scenes are selected as named. Otherwise the ``per_product`` eligible scenes with the
     largest clear share of the area are selected per product (measured on the mask where there
     is one), then the least cloudy and newest; every GED tile over the area is selected. An
-    EMIT L2B scene brings the L2A granule of its acquisition, whose MASK is its pixel quality.
+    EMIT L2B scene brings the L2A granule of its acquisition, whose MASK is its pixel quality,
+    and an ASTER L1B scene its AST_07XT surface reflectance.
     """
 
     if per_product < 1:
@@ -187,7 +192,7 @@ def screen_scenes(
     else:
         by_product: dict[str, list[SceneCandidate]] = defaultdict(list)
         for scene in search.scenes:
-            if facts[scene.id][2] is None:
+            if facts[scene.id][2] is None and scene.product not in _COMPANIONS:
                 by_product[scene.product].append(scene)
         for product, scenes in by_product.items():
             ranked = sorted(scenes, key=rank)
@@ -214,6 +219,25 @@ def screen_scenes(
                 selected[twin.id] = (
                     f"the L2A granule of {scene.id}: its MASK file is the L2B pixel quality"
                 )
+    for scene in search.scenes:
+        companion = _COMPANIONS.get(scene.product)
+        if companion is None or scene.id in selected or scene.superseded_by:
+            continue
+        parsed = provider_names.parse(scene.id)
+        partner = next(
+            (
+                other.id
+                for other in search.scenes
+                if other.id in selected
+                and other.product == companion
+                and parsed is not None
+                and (found := provider_names.parse(other.id)) is not None
+                and found.acquisition[1:] == parsed.acquisition[1:]
+            ),
+            None,
+        )
+        if partner is not None:
+            selected[scene.id] = f"the surface reflectance of {partner}, read in its place"
     screened = []
     for scene in search.scenes:
         estimated, measured, why_not = facts[scene.id]
@@ -221,6 +245,8 @@ def screen_scenes(
             reason = selected[scene.id]
         elif why_not is not None:
             reason = why_not
+        elif scene.product in _COMPANIONS:
+            reason = f"taken only with the selected {_COMPANIONS[scene.product]} of its acquisition"
         else:
             reason = "ranked below the selected scene(s)" if not scene_ids else "not named"
         screened.append(

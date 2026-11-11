@@ -57,6 +57,13 @@ _AST_L1B = re.compile(
     r"(?P<granule>AST_L1B_(?P<version>\d{3})(?P<time>\d{14})_(?P<processed>\d{14}))"
     r"(?P<suffix>\.hdf)?"
 )
+# AST_07XT version 004 writes one GeoTIFF per band and telescope; its VNIR and SWIR files carry
+# production times a second apart (20250211025820 and ...821 for one granule), so a processing
+# is known by its production day.
+_AST07XT = re.compile(
+    r"(?P<granule>AST_07XT_(?P<version>\d{3})(?P<time>\d{14})_(?P<processed>\d{14}))"
+    r"(?:_SRF_(?P<part>(?:VNIR|SWIR)_(?:B0[1-9]N?|QA_DataPlane2?))\.tif|(?P<suffix>\.cmr\.json))?"
+)
 # Version 002 names carry a four-digit build before the iteration; version 003 names omit it.
 _ECOSTRESS = re.compile(
     r"(?P<granule>ECOv(?P<version>\d{3})_(?P<level>L2G|L2T)_LSTE_(?P<orbit>\d{5})_(?P<scene>\d{3})"
@@ -108,6 +115,17 @@ def parse(name: str) -> ProviderName | None:
             processing=(match["version"], match["build"]),
             granule=match["granule"],
             part=None,
+            suffix=match["suffix"],
+        )
+    if match := _AST07XT.fullmatch(name):
+        return ProviderName(
+            product="AST_07XT",
+            version=match["version"],
+            acquired=_time(match["time"], "%m%d%Y%H%M%S"),
+            acquisition=("AST_07XT", match["time"]),
+            processing=(match["version"], match["processed"][:8]),
+            granule=match["granule"],
+            part=match["part"],
             suffix=match["suffix"],
         )
     for product, pattern in (("AST_05", _AST05), ("AST_L1B", _AST_L1B)):

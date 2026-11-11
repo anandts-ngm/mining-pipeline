@@ -59,6 +59,10 @@ class CatalogueProduct:
 # published version of a short name with its provider (all LPCLOUD) and temporal extent:
 # - AST_L1B: only version 004 is published; version 003 has been retired.
 # - AST_05: version 004, 2000-03-04 to 2026-01-16.
+# - AST_07XT: version 004, the surface reflectance of an L1B acquisition's VNIR and SWIR bands
+#   with the SWIR crosstalk corrected (Iwasaki and Tonooka 2005), one GeoTIFF per band; it is
+#   searched beside AST_L1B, which the geological mapping still reads for its thermal bands and
+#   geometry (checked on CMR 2026-11-11: granule AST_07XT_00408102001034705_20250211025820).
 # - AG100: version 003, the 2000-2008 ASTER GED composite in 1 x 1 degree tiles.
 # - EMITL2ARFL and EMITL2BMIN: version 001 (2022-08-09 to 2026-08-31) is the granule layout the
 #   hyperspectral adapter reads: RFL, RFLUNCERT and MASK in one granule, MIN and MINUNCERT in
@@ -76,6 +80,7 @@ PRODUCTS: tuple[CatalogueProduct, ...] = (
         "S2_L2A", "SENTINEL2", "stac", "sentinel-2-l2a", None, "VNIR/SWIR", CDSE_LOGIN
     ),
     CatalogueProduct("AST_L1B", "ASTER", "cmr", "AST_L1B", "004", "VNIR/SWIR/TIR", EARTHDATA_LOGIN),
+    CatalogueProduct("AST_07XT", "ASTER", "cmr", "AST_07XT", "004", "VNIR/SWIR", EARTHDATA_LOGIN),
     CatalogueProduct("AST_05", "ASTER", "cmr", "AST_05", "004", "TIR", EARTHDATA_LOGIN),
     CatalogueProduct(
         "AG100", "ASTER_GED", "cmr", "AG100", "003", "TIR", EARTHDATA_LOGIN, dated=False
@@ -491,7 +496,7 @@ def _notes(
         notes.append("the catalogue gives no footprint, so area coverage is unknown")
     if not urls:
         notes.append("the catalogue lists no download link")
-    if product.key == "AST_L1B" and acquired is not None:
+    if product.key in {"AST_L1B", "AST_07XT"} and acquired is not None:
         swir_usable, swir_notes = aster_swir_notes(acquired.date())
         if (day_night or "").upper() == "NIGHT":
             swir_usable = False

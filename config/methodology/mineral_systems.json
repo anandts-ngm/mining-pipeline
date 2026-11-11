@@ -1,76 +1,103 @@
 {
-  "version": "1.0.0",
-  "basis": "Surface mineral groups that VNIR, SWIR and TIR satellite sensors can detect, and the assemblages that characterise the ore-forming systems sought. An indicator counts as anomalous where its value lies in the top of its own values inside the area, so every area shows its relatively strongest responses; a map says where in the area each assemblage is best expressed, not that a deposit exists there. Indicators of one group from different sensors or dates are alternatives: the group is anomalous where any of them is.",
+  "version": "1.1.0",
+  "basis": "Surface mineral groups that VNIR, SWIR and TIR satellite sensors can detect, and the assemblages that characterise the ore-forming systems sought. An indicator counts as anomalous where its value lies in the top of its own values inside the area and above its physical floor (anomaly), so every area shows its relatively strongest responses that rise above the scene's noise; a map says where in the area each assemblage is best expressed, not that a deposit exists there. Indicators of one group from different sensors or dates are alternatives: the group is anomalous where any of them is. Each indicator measures one absorption or emissivity feature, and groups seen only through one shared feature count once.",
+  "features": {
+    "fe3_charge_transfer": {"label": "Fe3+ charge transfer below 0.55 um (red over green or blue)", "basis": "Hematite and goethite absorb strongly below 0.55 um, which steepens the visible slope that ASTER R2/R1 and Sentinel-2 B04/B02 read (Hunt 1977)."},
+    "fe_crystal_field_0p9um": {"label": "Fe crystal field 0.85-1.1 um (Fe3+ near 0.9 um, Fe2+ near 1.0 um)", "basis": "Ferric iron absorbs near 0.85-0.90 um and ferrous iron in a broad band centred near 1.0 um (Hunt 1977); Sentinel-2 B08 (0.84 um) lies on both, and the ferric index B11/B08 and the ferrous index B12/B08 both rise where B08 is depressed, whichever iron depresses it. At Nergui Undur (Sentinel-2, 11 October 2025) the two correlate at Spearman 0.52 and share 38 % of their top 5 % of cells, against 5 % by chance, so they are one measurement; the EMIT 0.88 um depth reads the same interval."},
+    "aloh_2p17um": {"label": "AlOH 2.16-2.17 um (kaolinite doublet, alunite; ASTER band 5)", "basis": "Kaolinite's 2.165 um component and alunite's 2.17 um absorption both fall in ASTER band 5 (2.145-2.185 um), which the kaolinite, argillic and alunite indices all read as their diagnostic band; Mars and Rowan (2006) map the two minerals together as argillic for that reason."},
+    "aloh_2p20um": {"label": "AlOH 2.20 um (white mica, illite; ASTER band 6)", "basis": "The muscovite-illite AlOH absorption (Clark et al. 2003)."},
+    "feoh_2p26um": {"label": "FeOH 2.26 um (jarosite, Fe-chlorite)", "basis": "Jarosite's FeOH absorption (Clark et al. 2003)."},
+    "mgoh_co3_2p33um": {"label": "MgOH and CO3 2.31-2.35 um (chlorite, epidote, calcite, dolomite; ASTER band 8)", "basis": "Chlorite and epidote (MgOH, 2.33-2.35 um) and calcite and dolomite (CO3, 2.31-2.34 um) absorb in the same interval, ASTER band 8 (2.295-2.365 um), which both the MgOH proxy and the calcite index read: at Nergui Undur the two ASTER indices correlate at Spearman 0.78-0.89 in every scene (2001, 2004, 2005), so they are one measurement (Rowan and Mars 2003; Ninomiya 2003)."},
+    "co3_11p3um": {"label": "CO3 11.2-11.4 um (ASTER band 14)", "basis": "The carbonate emissivity minimum in ASTER band 14 (Ninomiya et al. 2005), independent of the SWIR feature."},
+    "quartz_reststrahlen": {"label": "Si-O reststrahlen 8.2-9.3 um (quartz)", "basis": "Quartz's emissivity doublet in ASTER bands 10 and 12 (Ninomiya et al. 2005)."},
+    "mafic_tir": {"label": "Mafic silicate emissivity, 9-11.3 um", "basis": "The shift of the silicate emissivity minimum to longer wavelengths with falling silica (Ninomiya et al. 2005)."}
+  },
+  "anomaly": {
+    "noise_multiple": 3,
+    "basis": "A cell is anomalous only where its indicator exceeds both the area percentile and a physical floor: the indicator's featureless value (0 for a continuum band depth, 1 for a band ratio built so that the absorption raises it; where an indicator has none, as a radiance ratio whose level follows the surface temperature, the area median) plus three times the scene's noise. Three standard deviations of the noise is the conventional limit of detection (Long and Winefordner 1983). The noise is measured on the indicator's own pixels inside the grid's extent: the robust standard deviation (1.4826 times the median absolute deviation) of the differences between horizontally and vertically neighbouring pixels, over the square root of two, the shift-difference estimate of Green et al. (1988), with exact repeats left out because nearest-neighbour and GLT resampling copy pixels. A band depth below its noise is not an absorption however high it ranks: Tetracorder accepts a feature only on a positive continuum-removed depth with a fit above its threshold (Clark et al. 2003)."
+  },
+  "null": {
+    "shifts": 199,
+    "seed": 0,
+    "basis": "Each absorption feature's anomaly map is shifted as a whole by its own random offset on a torus the size of the grid, keeping its size, shape and clustering and losing only its alignment with the other features (a toroidal shift test; Upton and Fingleton 1985); cells outside the area first take the value of the nearest cell inside it. A system's coverage (the share of the area's observed cells reaching its minimum) and each zone's share for its best match are recomputed on 199 shifted sets, so 1 in 200 is the smallest chance that can be reported."
+  },
+  "dry_vegetation": {
+    "product": "EMIT_Cellulose_2p10um",
+    "featureless": 0,
+    "masks": ["EMIT_Kaolinite_2p165um", "EMIT_AlOH_Sericite_2p20um", "EMIT_FeOH_2p26um", "EMIT_MgOH_Carbonate_2p335um"],
+    "basis": "Dry grass and plant litter absorb at 2.09-2.10 um (cellulose) and at 2.27-2.34 um (cellulose and lignin) and steepen the 2.1-2.4 um continuum, so they make AlOH, FeOH and MgOH band depths that no mineral causes (Elvidge 1990). Green vegetation's NDVI does not see them; the cellulose absorption does: its continuum depth at 2.10 um between 2.03 and 2.21 um is the cellulose absorption index of Nagler et al. (2003) and Daughtry (2001) over its continuum. Where that depth exceeds its featureless value plus three times its noise, the same scene's SWIR band depths are not read. On the Nergui Undur EMIT scene of 6 April 2026 the depth is 0.08-0.16 (5th-95th percentile) against a noise of 0.008 in every cell of the licence, and it correlates with the 2.20 um depth at Spearman -0.94.",
+    "unscreened": "ASTER (SWIR bands at 1.60-1.70 and 2.145-2.430 um) and Sentinel-2 (B11 at 1.61 um, B12 at 2.19 um) do not sample 2.10 um, so dry vegetation cannot be told from their SWIR absorptions; their NDVI masks green vegetation only."
+  },
   "groups": {
     "ferric_oxide": {
       "label": "Ferric iron oxides: hematite, goethite (gossans, leached caps, oxidised iron formation)",
       "indicators": [
-        {"source": "geology", "product": "VNIR_Ferric_Proxy", "basis": "ASTER R2/R1, ferric charge-transfer slope (Rowan and Mars 2003)"},
-        {"source": "satellite", "product": "IronOxideIndex_B04B02", "basis": "Sentinel-2 B04/B02 (van der Werff and van der Meer 2016)"},
-        {"source": "satellite", "product": "FerricIndex_B11B08", "basis": "Sentinel-2 B11/B08, ferric absorption near 0.9 um"},
-        {"source": "satellite", "product": "EMIT_Ferric_0p88um", "basis": "EMIT continuum band depth at 0.88 um"}
+        {"source": "geology", "product": "VNIR_Ferric_Proxy", "feature": "fe3_charge_transfer", "featureless": 1, "basis": "ASTER R2/R1, ferric charge-transfer slope (Rowan and Mars 2003)"},
+        {"source": "satellite", "product": "IronOxideIndex_B04B02", "feature": "fe3_charge_transfer", "featureless": 1, "basis": "Sentinel-2 B04/B02 (van der Werff and van der Meer 2016)"},
+        {"source": "satellite", "product": "FerricIndex_B11B08", "feature": "fe_crystal_field_0p9um", "featureless": 1, "basis": "Sentinel-2 B11/B08, ferric absorption near 0.9 um"},
+        {"source": "satellite", "product": "EMIT_Ferric_0p88um", "feature": "fe_crystal_field_0p9um", "featureless": 0, "basis": "EMIT continuum band depth at 0.88 um"}
       ]
     },
     "ferrous_iron": {
       "label": "Ferrous iron: pyroxene, garnet, chlorite, siderite, magnetite-bearing iron formation",
       "indicators": [
-        {"source": "satellite", "product": "FerrousIndex_B12B08", "basis": "Sentinel-2 B12/B08, broad ferrous absorption 1.0-1.3 um"}
+        {"source": "satellite", "product": "FerrousIndex_B12B08", "feature": "fe_crystal_field_0p9um", "featureless": 1, "basis": "Sentinel-2 B12/B08, broad ferrous absorption 1.0-1.3 um"}
       ]
     },
     "sericite": {
       "label": "White mica, sericite, illite (phyllic; AlOH 2.20 um)",
       "indicators": [
-        {"source": "geology", "product": "SWIR_AlOH_Proxy", "basis": "ASTER (R5+R7)/(2 R6) (Rowan and Mars 2003)"},
-        {"source": "satellite", "product": "EMIT_AlOH_Sericite_2p20um", "basis": "EMIT continuum band depth at 2.20 um"}
+        {"source": "geology", "product": "SWIR_AlOH_Proxy", "feature": "aloh_2p20um", "featureless": 1, "basis": "ASTER (R5+R7)/(2 R6) (Rowan and Mars 2003)"},
+        {"source": "satellite", "product": "EMIT_AlOH_Sericite_2p20um", "feature": "aloh_2p20um", "featureless": 0, "basis": "EMIT continuum band depth at 2.20 um"}
       ]
     },
     "kaolinite": {
       "label": "Kaolinite, dickite (argillic; 2.165 and 2.205 um doublet)",
       "indicators": [
-        {"source": "geology", "product": "SWIR_Kaolinite_Index", "basis": "ASTER (R4/R5)(R8/R6), Ninomiya (2003)"},
-        {"source": "geology", "product": "SWIR_Argillic_Proxy", "basis": "ASTER (R4+R6)/(2 R5) (Mars and Rowan 2006)"},
-        {"source": "satellite", "product": "EMIT_Kaolinite_2p165um", "basis": "EMIT continuum band depth at 2.165 um"}
+        {"source": "geology", "product": "SWIR_Kaolinite_Index", "feature": "aloh_2p17um", "featureless": 1, "basis": "ASTER (R4/R5)(R8/R6), Ninomiya (2003)"},
+        {"source": "geology", "product": "SWIR_Argillic_Proxy", "feature": "aloh_2p17um", "featureless": 1, "basis": "ASTER (R4+R6)/(2 R5) (Mars and Rowan 2006)"},
+        {"source": "satellite", "product": "EMIT_Kaolinite_2p165um", "feature": "aloh_2p17um", "featureless": 0, "basis": "EMIT continuum band depth at 2.165 um"}
       ]
     },
     "alunite": {
       "label": "Alunite (advanced argillic, acid sulphate; 2.17 um)",
       "indicators": [
-        {"source": "geology", "product": "SWIR_Alunite_Index", "basis": "ASTER (R7/R5)(R7/R8), Ninomiya (2003)"}
+        {"source": "geology", "product": "SWIR_Alunite_Index", "feature": "aloh_2p17um", "featureless": 1, "basis": "ASTER (R7/R5)(R7/R8), Ninomiya (2003)"}
       ]
     },
     "jarosite": {
       "label": "Jarosite, Fe-rich chlorite (FeOH 2.26 um; acid weathering of sulphides)",
       "indicators": [
-        {"source": "satellite", "product": "EMIT_FeOH_2p26um", "basis": "EMIT continuum band depth at 2.26 um"}
+        {"source": "satellite", "product": "EMIT_FeOH_2p26um", "feature": "feoh_2p26um", "featureless": 0, "basis": "EMIT continuum band depth at 2.26 um"}
       ]
     },
     "chlorite_epidote": {
       "label": "Chlorite, epidote (propylitic; MgOH 2.33-2.35 um, overlapping carbonate)",
       "indicators": [
-        {"source": "geology", "product": "SWIR_MgOH_Carbonate_Proxy", "basis": "ASTER (R7+R9)/(2 R8) (Rowan and Mars 2003)"},
-        {"source": "satellite", "product": "EMIT_MgOH_Carbonate_2p335um", "basis": "EMIT continuum band depth at 2.335 um"}
+        {"source": "geology", "product": "SWIR_MgOH_Carbonate_Proxy", "feature": "mgoh_co3_2p33um", "featureless": 1, "basis": "ASTER (R7+R9)/(2 R8) (Rowan and Mars 2003)"},
+        {"source": "satellite", "product": "EMIT_MgOH_Carbonate_2p335um", "feature": "mgoh_co3_2p33um", "featureless": 0, "basis": "EMIT continuum band depth at 2.335 um"}
       ]
     },
     "carbonate": {
       "label": "Calcite, dolomite (marble, skarn protolith; CO3 2.33 um and 11.3 um)",
       "indicators": [
-        {"source": "geology", "product": "SWIR_Calcite_Index", "basis": "ASTER (R6/R8)(R9/R8), Ninomiya (2003)"},
-        {"source": "geology", "product": "TIR_Carbonate_Index", "basis": "ASTER L13/L14, Ninomiya et al. (2005)"},
-        {"source": "satellite", "emissivity_index": "carbonate", "basis": "ASTER-band emissivity e13/e14 (ASTER GED, AST05), Ninomiya et al. (2005)"}
+        {"source": "geology", "product": "SWIR_Calcite_Index", "feature": "mgoh_co3_2p33um", "featureless": 1, "basis": "ASTER (R6/R8)(R9/R8), Ninomiya (2003)"},
+        {"source": "geology", "product": "TIR_Carbonate_Index", "feature": "co3_11p3um", "featureless": null, "basis": "ASTER L13/L14, Ninomiya et al. (2005)"},
+        {"source": "satellite", "emissivity_index": "carbonate", "feature": "co3_11p3um", "featureless": 1, "basis": "ASTER-band emissivity e13/e14 (ASTER GED, AST05), Ninomiya et al. (2005)"}
       ]
     },
     "silica": {
       "label": "Quartz, chert, silicification (TIR reststrahlen 8.2-9.3 um)",
       "indicators": [
-        {"source": "geology", "product": "TIR_Quartz_Index", "basis": "ASTER L11^2/(L10 L12), Ninomiya et al. (2005)"},
-        {"source": "satellite", "emissivity_index": "quartz", "basis": "ASTER-band emissivity e11^2/(e10 e12) (ASTER GED, AST05), Ninomiya et al. (2005)"}
+        {"source": "geology", "product": "TIR_Quartz_Index", "feature": "quartz_reststrahlen", "featureless": null, "basis": "ASTER L11^2/(L10 L12), Ninomiya et al. (2005)"},
+        {"source": "satellite", "emissivity_index": "quartz", "feature": "quartz_reststrahlen", "featureless": 1, "basis": "ASTER-band emissivity e11^2/(e10 e12) (ASTER GED, AST05), Ninomiya et al. (2005)"}
       ]
     },
     "mafic": {
       "label": "Mafic silicates (mafic volcanic and intrusive hosts)",
       "indicators": [
-        {"source": "geology", "product": "TIR_Mafic_Index", "basis": "ASTER L12 L14^3/L13^4, Ninomiya et al. (2005)"},
-        {"source": "satellite", "emissivity_index": "mafic", "basis": "ASTER-band emissivity e12 e14^3/e13^4 (ASTER GED, AST05), Ninomiya et al. (2005)"}
+        {"source": "geology", "product": "TIR_Mafic_Index", "feature": "mafic_tir", "featureless": null, "basis": "ASTER L12 L14^3/L13^4, Ninomiya et al. (2005)"},
+        {"source": "satellite", "emissivity_index": "mafic", "feature": "mafic_tir", "featureless": null, "basis": "ASTER-band emissivity e12 e14^3/e13^4 (ASTER GED, AST05), Ninomiya et al. (2005)"}
       ]
     }
   },
@@ -119,16 +146,24 @@
     }
   },
   "references": [
+    "Clark, R.N., Swayze, G.A., Livo, K.E., Kokaly, R.F., Sutley, S.J., Dalton, J.B., McDougal, R.R. and Gent, C.A. (2003) Imaging spectroscopy: Earth and planetary remote sensing with the USGS Tetracorder and expert systems. Journal of Geophysical Research 108(E12), 5131.",
     "Clout, J.M.F. and Simonson, B.M. (2005) Precambrian iron formations and iron formation-hosted iron ore deposits. Economic Geology 100th Anniversary Volume, 643-679.",
+    "Daughtry, C.S.T. (2001) Discriminating crop residues from soil by shortwave infrared reflectance. Agronomy Journal 93, 125-131.",
+    "Elvidge, C.D. (1990) Visible and near infrared reflectance characteristics of dry plant materials. International Journal of Remote Sensing 11, 1775-1795.",
     "Franklin, J.M., Gibson, H.L., Jonasson, I.R. and Galley, A.G. (2005) Volcanogenic massive sulfide deposits. Economic Geology 100th Anniversary Volume, 523-560.",
+    "Green, A.A., Berman, M., Switzer, P. and Craig, M.D. (1988) A transformation for ordering multispectral data in terms of image quality with implications for noise removal. IEEE Transactions on Geoscience and Remote Sensing 26, 65-74.",
     "Hedenquist, J.W., Arribas, A. and Gonzalez-Urien, E. (2000) Exploration for epithermal gold deposits. Reviews in Economic Geology 13, 245-277.",
+    "Hunt, G.R. (1977) Spectral signatures of particulate minerals in the visible and near infrared. Geophysics 42, 501-513.",
+    "Long, G.L. and Winefordner, J.D. (1983) Limit of detection: a closer look at the IUPAC definition. Analytical Chemistry 55, 712A-724A.",
     "Mars, J.C. and Rowan, L.C. (2006) Regional mapping of phyllic- and argillic-altered rocks in the Zagros magmatic arc, Iran, using ASTER data and logical operator algorithms. Geosphere 2, 161-186.",
     "Meinert, L.D., Dipple, G.M. and Nicolescu, S. (2005) World skarn deposits. Economic Geology 100th Anniversary Volume, 299-336.",
+    "Nagler, P.L., Inoue, Y., Glenn, E.P., Russ, A.L. and Daughtry, C.S.T. (2003) Cellulose absorption index (CAI) to quantify mixed soil-plant litter scenes. Remote Sensing of Environment 87, 310-325.",
     "Ninomiya, Y. (2003) A stabilized vegetation index and several mineralogic indices defined for ASTER VNIR and SWIR data. IGARSS 2003, 1552-1554.",
     "Ninomiya, Y., Fu, B. and Cudahy, T.J. (2005) Detecting lithology with ASTER multispectral thermal infrared radiance-at-sensor data. Remote Sensing of Environment 99, 127-139.",
     "Pirajno, F. (2009) Hydrothermal Processes and Mineral Systems. Springer.",
     "Rowan, L.C. and Mars, J.C. (2003) Lithologic mapping in the Mountain Pass, California area using ASTER data. Remote Sensing of Environment 84, 350-366.",
     "Sillitoe, R.H. (2010) Porphyry copper systems. Economic Geology 105, 3-41.",
+    "Upton, G.J.G. and Fingleton, B. (1985) Spatial Data Analysis by Example, Volume 1: Point Pattern and Quantitative Data. Wiley.",
     "van der Werff, H. and van der Meer, F. (2016) Sentinel-2A MSI and Landsat 8 OLI provide data continuity for geological remote sensing. Remote Sensing 8, 883."
   ]
 }
