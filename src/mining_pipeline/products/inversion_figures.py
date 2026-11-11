@@ -787,6 +787,17 @@ def _log_limits(grid: np.ndarray) -> tuple[float, float]:
     return low, high
 
 
+def _true_scale(left, right, length_m, slots, z_top, z_bottom):
+    """One scale along a section and in depth, the smaller its box allows: every section is
+    drawn at true scale, never exaggerated vertically, so a body's shape and dip read as they are
+    in the ground. Returns the scale in page units per metre, the box's right edge at that scale
+    and the panels' ``slots`` (bottom, top), each keeping its top."""
+
+    scale = min((right - left) / length_m, (slots[0][1] - slots[0][0]) / (z_top - z_bottom))
+    shrunk = tuple((top - (z_top - z_bottom) * scale, top) for _bottom, top in slots)
+    return scale, left + length_m * scale, shrunk
+
+
 def _section_page(
     line,
     all_lines,
@@ -840,7 +851,8 @@ def _section_page(
         )
         if name in loaded
     ]
-    sy = (slots[0][1] - slots[0][0]) / (z_top - z_bottom)
+    sy, right, slots = _true_scale(left, right, line.length_m, slots, z_top, z_bottom)
+    sx = sy
     holes = [h for h in (section_module.project_hole(c, line) for c in drill_holes) if h]
     for slot_index, (bottom, top) in enumerate(slots):
         if slot_index >= len(quantities):
@@ -1067,10 +1079,9 @@ def _section_page(
     content.append("0 0 0 rg")
     content.append(pdf_map.pdf_text(left + 4, p_top - 10, "A", 8))
     content.append(pdf_map.pdf_text(right - 12, p_top - 10, "A'", 8))
-    ve = (sy / sx) if sx > 0 else 1.0
     notes = [
         f"Section {line.section_id} {line.basis}; azimuth {line.azimuth_deg:.0f} deg, {line.length_m:,.0f} m; "
-        f"vertical exaggeration {ve:.1f}x; distance along section (m) and elevation (m RL).",
+        "true scale, no vertical exaggeration; distance along section (m) and elevation (m RL).",
         f"Colour: log10 effective susceptibility (SI); cells with sensitivity below P{cutoff_percentile:g} are blanked."
         if cutoff_percentile
         else "Colour: log10 effective susceptibility (SI).",
@@ -1511,7 +1522,8 @@ def _ip_model_page(
     z_top = float(levels[np.isfinite(levels)].max()) + 15.0
     z_bottom = float(cells["elevation_m"].min() - cells["cell_m"].max() / 2.0)
     slots = ((312.0, 520.0), (62.0, 270.0))
-    sy = (slots[0][1] - slots[0][0]) / (z_top - z_bottom)
+    sy, right, slots = _true_scale(left, right, x_max - x_min, slots, z_top, z_bottom)
+    sx = sy
     holes = (
         [h for h in (section_module.project_hole(c, section_line) for c in drill_holes) if h]
         if section_line is not None
@@ -1641,8 +1653,8 @@ def _ip_model_page(
     zones = line.zones if line.zones is not None else None
     support = electrical_model_support(meta)
     notes = [
-        f"Line {line.line_id}: chainage along the line (m) and elevation (m RL); vertical exaggeration "
-        f"{(sy / sx) if sx else 1.0:.1f}x. Resistivity inverted first, then chargeability with resistivity fixed. "
+        f"Line {line.line_id}: chainage along the line (m) and elevation (m RL); true scale, no "
+        f"vertical exaggeration. Resistivity inverted first, then chargeability with resistivity fixed. "
         f"Smooth L2 model regularization; {meta.get('settings', {}).get('data_loss', 'l2').upper()} data loss.",
         f"Hatched: the panel's DOI is unavailable or above {meta.get('depth_of_investigation', {}).get('threshold', DOI_DISPLAY_THRESHOLD):g}. "
         "DC and IP DOI are separate. Yellow dashed: chargeable zone depth envelopes, cells above "
@@ -1967,7 +1979,7 @@ def _geomodel_section_page(model, subtitle, page_number, *, extent, terrain_of, 
             f"north-south at E {ns_east:,.0f}",
         ),
     )
-    left, right = 60.0, 560.0
+    left, edge = 60.0, 560.0
     slots = ((312.0, 520.0), (62.0, 270.0))
     drawn_holes = False
     for slot, ((bottom, top), line) in enumerate(zip(slots, lines, strict=True)):
@@ -2016,8 +2028,10 @@ def _geomodel_section_page(model, subtitle, page_number, *, extent, terrain_of, 
             else origin[2] + grid.shape[0] * cell
         )
         z_bottom = float(origin[2])
-        sx = (right - left) / line.length_m
-        sy = (top - bottom) / (z_top - z_bottom)
+        sx, right, ((bottom, top),) = _true_scale(
+            left, edge, line.length_m, ((bottom, top),), z_top, z_bottom
+        )
+        sy = sx
         _d, elevations, values = section_module.sample_section(
             grid.astype(float), origin, cell, line, step_m=step
         )

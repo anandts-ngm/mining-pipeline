@@ -277,9 +277,10 @@ def _oblique_panel(ax, row: Mapping[str, Any], cells: BodyCells, frame: _Frame, 
     ax.set_xlim(xmin - pad, xmax + pad)
     ax.set_ylim(ymin - pad, ymax + pad)
     ax.set_zlim(zlow, zhigh)
-    exaggeration = 2.0
+    # True scale, as every section is drawn; only a body far deeper than it is wide is squeezed,
+    # and then the view says it is schematic.
     horizontal_box = (xmax - xmin + 2 * pad, ymax - ymin + 2 * pad)
-    vertical_box = max(zhigh - zlow, 1.0) * exaggeration
+    vertical_box = max(zhigh - zlow, 1.0)
     aspect_cap = 2.0 * max(horizontal_box)
     schematic = vertical_box > aspect_cap
     # A ground-to-body depth much larger than the footprint otherwise collapses both XY axes.
@@ -298,9 +299,7 @@ def _oblique_panel(ax, row: Mapping[str, Any], cells: BodyCells, frame: _Frame, 
         axis.get_major_formatter().set_scientific(False)
     ax.tick_params(labelsize=5.2, pad=0)
     ax.set_title(
-        "Oblique view, schematic aspect"
-        if schematic
-        else f"Oblique view, vertical x{exaggeration:g}",
+        "Oblique view, schematic aspect" if schematic else "Oblique view, true scale",
         fontsize=8,
     )
     return "oblique display aspect is schematic" if schematic else ""

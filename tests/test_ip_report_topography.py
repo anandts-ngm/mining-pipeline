@@ -56,11 +56,14 @@ def test_report_zone_depths_use_saved_model_surface(with_stations):
     )[1]
     # RL 70-135 includes the RL 120 station markers plus 15 m headroom;
     # without stations the RL limits are 70-120. Chainage spans -5..105.
-    # Model ground is RL 100: the 10-20 m zone is RL 90-80 in either viewport.
+    # Model ground is RL 100: the 10-20 m zone is RL 90-80 in either viewport. The section is
+    # at true scale, the smaller of the two scales its box allows: 208 page units over 65 m
+    # (3.2 a metre) with stations and over 50 m (4.16) without, against 500 over 110 m, so the
+    # zone's ends at chainage 0 and 100 lie 5 and 105 metres right of the box's left edge, 60.
     expected = (
-        {(82.73, 376.00), (537.27, 376.00), (82.73, 344.00), (537.27, 344.00)}
+        {(76.00, 376.00), (396.00, 376.00), (76.00, 344.00), (396.00, 344.00)}
         if with_stations
-        else {(82.73, 395.20), (537.27, 395.20), (82.73, 353.60), (537.27, 353.60)}
+        else {(80.80, 395.20), (496.80, 395.20), (80.80, 353.60), (496.80, 353.60)}
     )
     for actual, wanted in zip(sorted(_zone_vertices(page.content)), sorted(expected), strict=True):
         assert actual == pytest.approx(wanted, abs=0.02)
@@ -75,9 +78,10 @@ def test_report_discloses_model_surface_and_preserves_station_heights():
     assert "modeled surface" in page.content
     assert "survey station elevations" in page.content
     assert "electrodes" not in page.content
-    # Survey RL 120 remains visible at its own elevation, while model ground RL 100 is lower.
-    assert "82.73 408.00 m" in page.content
-    assert "81.53 470.80 2.4 2.4 re f" in page.content
+    # Survey RL 120 remains visible at its own elevation, while model ground RL 100 is lower;
+    # at true scale (3.2 page units a metre) chainage 0 lies 16 units right of the box's edge.
+    assert "76.00 408.00 m" in page.content
+    assert "74.80 470.80 2.4 2.4 re f" in page.content
     pd.testing.assert_frame_equal(stations, source_before)
 
 
@@ -85,8 +89,9 @@ def test_report_zone_envelope_follows_sloped_model_surface():
     support, stations = _section(slope=10.0)
     page = ip_inversion_pages(support, "sloped terrain", 1, stations=stations)[1]
     # RL limits 70-145 include RL 130 stations plus 15 m headroom.
-    # Model ground rises RL 100 -> 110; 208/75 page units represent one metre.
-    expected = {(82.73, 367.47), (537.27, 395.20), (82.73, 339.73), (537.27, 367.47)}
+    # Model ground rises RL 100 -> 110; 208/75 page units represent one metre, along the line as
+    # in depth, so chainage 0 and 100 lie 13.87 and 291.20 units right of the box's edge.
+    expected = {(73.87, 367.47), (351.20, 395.20), (73.87, 339.73), (351.20, 367.47)}
     for actual, wanted in zip(sorted(_zone_vertices(page.content)), sorted(expected), strict=True):
         assert actual == pytest.approx(wanted, abs=0.02)
 

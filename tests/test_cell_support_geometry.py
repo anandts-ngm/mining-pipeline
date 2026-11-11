@@ -209,4 +209,5 @@ def test_geological_section_preserves_native_unit_colours_and_vertical_extent(tm
     # The 900--920 m cells occupy half the 900--940 m vertical plot.
     placement = re.search(r"([-\d. ]+) cm\n/Geo0 Do", page.content)
     assert placement is not None
-    np.testing.assert_allclose([float(v) for v in placement[1].split()], [500, 0, 0, 104, 60, 312])
+    # A 30 m by 20 m section at true scale: 156 by 104 page units, 5.2 a metre either way.
+    np.testing.assert_allclose([float(v) for v in placement[1].split()], [156, 0, 0, 104, 60, 312])

@@ -71,8 +71,6 @@ __all__ = ["FOLDER", "SECTIONS", "VOLUMES", "DetailArea", "PackageSpec", "write_
 
 FOLDER = "package"
 DISPLAY_STEP_M = 2.5
-#: Vertical exaggerations a section may take, so a long line still fills its panel.
-EXAGGERATIONS = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
 OTHER_LINES = "#2b2b2b"
 FAINT_LINE = "#8c8c8c"
 _MAP = (0.05, 0.10, 0.60, 0.78)
@@ -422,44 +420,36 @@ def _in_spread(line) -> np.ndarray:
     return (along >= line.electrode_from) & (along <= line.electrode_to)
 
 
-def _exaggeration(width_in: float, height_in: float, x_span: float, z_span: float) -> float:
-    """The largest listed vertical exaggeration at which ``z_span`` still fits the panel height
-    when ``x_span`` fills its width; 1 when even that does not fit."""
-
-    fit = (height_in / z_span) / (width_in / x_span)
-    return max([step for step in EXAGGERATIONS if step <= fit + 1e-9], default=1.0)
-
-
 def _layout(slots, sections: Sequence[_Section], x_span: float):
-    """One vertical exaggeration and one horizontal scale for every panel of a sheet.
+    """One scale for every panel of a sheet, the same along the line and in depth: sections are
+    drawn at true scale, never exaggerated vertically, so a body's shape and dip read as they
+    are in the ground.
 
     ``slots`` are the room each panel has, (left, top, width, height) in figure fractions. Every
     panel spans ``x_span`` metres at the same inches per metre and takes the height its own
-    elevation range needs at the shared exaggeration, top-aligned in its slot; sizing each axes
-    box from that scale, rather than letting a fixed aspect shrink it, keeps a deeper line from
-    being drawn at a smaller scale. Returns the exaggeration and the rectangles.
+    elevation range needs at that scale, top-aligned in its slot; sizing each axes box from the
+    scale, rather than letting a fixed aspect shrink it, keeps a deeper line from being drawn at
+    a smaller scale. Returns the rectangles.
     """
 
     sheet_w, sheet_h = map_sheets.SHEET_SIZE_IN
     width_in = min(slot[2] for slot in slots) * sheet_w
     height_in = min(slot[3] for slot in slots) * sheet_h
     deepest = max(s.z_span for s in sections)
-    exaggeration = _exaggeration(width_in, height_in, x_span, deepest)
-    inches = min(width_in / x_span, height_in / (exaggeration * deepest))
-    rects = [
+    inches = min(width_in / x_span, height_in / deepest)
+    return [
         (
             left,
-            top - inches * exaggeration * s.z_span / sheet_h,
+            top - inches * s.z_span / sheet_h,
             inches * x_span / sheet_w,
-            inches * exaggeration * s.z_span / sheet_h,
+            inches * s.z_span / sheet_h,
         )
         for (left, top, _, _), s in zip(slots, sections, strict=True)
     ]
-    return exaggeration, rects
 
 
 def _draw_section(
-    figure, rect, s: _Section, name: str, *, exaggeration: float, x_span: float, title: str,
+    figure, rect, s: _Section, name: str, *, x_span: float, title: str,
     bar: bool = True, size: float = 6.5,
 ):  # fmt: skip
     """One panel: the field on its line's scale, the DOI line, the ground and the electrodes,
@@ -490,7 +480,7 @@ def _draw_section(
     )  # fmt: skip
     axes.set_xlim(s.x[0] - half, s.x[0] - half + x_span)
     axes.set_ylim(s.z[0] - half, s.z[-1] + half)
-    axes.set_aspect(exaggeration, adjustable="box", anchor="NW")
+    axes.set_aspect(1.0, adjustable="box", anchor="NW")
     axes.set_title(title, fontsize=size + 1, loc="left", pad=3)
     axes.set_xlabel("station (m)", fontsize=size)
     axes.set_ylabel("elevation (m)", fontsize=size)
@@ -529,23 +519,21 @@ def _line_sheet(c: _Context, line):
         figure, c.project,
         f"Line {line.line_id}{f' ({area})' if area else ''}: chargeability and resistivity, 2.5-D model",
     )  # fmt: skip
-    exaggeration, rects = _layout(
-        ((0.06, 0.85, 0.66, 0.33), (0.06, 0.45, 0.66, 0.33)), (s, s), s.x_span
-    )
+    rects = _layout(((0.06, 0.85, 0.66, 0.33), (0.06, 0.45, 0.66, 0.33)), (s, s), s.x_span)
     for rect, name, label in zip(
         rects, ("chargeability", "resistivity"), ("Chargeability", "Resistivity"), strict=True
     ):
         _draw_section(
-            figure, rect, s, name, exaggeration=exaggeration, x_span=s.x_span,
+            figure, rect, s, name, x_span=s.x_span,
             title=f"{label}, {line.line_id}", size=7.0,
         )  # fmt: skip
     _locator(figure, c, (0.80, 0.63, 0.17, 0.25), line.line_id)
-    notes = _line_notes(c, line, s, exaggeration)
+    notes = _line_notes(c, line, s)
     map_sheets.wrapped(figure, notes, x=0.80, y=0.60, width=43, bottom=0.06, size=6.6)
     return figure
 
 
-def _line_notes(c: _Context, line, s: _Section, exaggeration: float) -> list[str]:
+def _line_notes(c: _Context, line, s: _Section) -> list[str]:
     meta, support = line.metadata, line.support
     qc = meta.get("qc", {})
     doi = meta.get("depth_of_investigation", {})
@@ -583,7 +571,7 @@ def _line_notes(c: _Context, line, s: _Section, exaggeration: float) -> list[str
             "values and left out of the colour stretch."
         )
     notes += [
-        f"Vertical exaggeration {exaggeration:g}x. Ground: the model's surface "
+        f"True scale, no vertical exaggeration. Ground: the model's surface "
         f"({Path(str(meta.get('terrain_source') or 'station elevations')).stem}); ticks: "
         "electrodes. Values between cell centres are interpolated for display.",
         "Run record: decision use "
@@ -602,7 +590,7 @@ def _stretch_words(s: _Section, name: str, label: str) -> str:
 
 
 def _area_sections(c: _Context, name: str, lines: Sequence[Any]):
-    """The area's lines one under another at one horizontal scale and one exaggeration, each in
+    """The area's lines one under another at one true scale, each in
     its own colour stretch."""
 
     figure = map_sheets.new_sheet()
@@ -617,7 +605,7 @@ def _area_sections(c: _Context, name: str, lines: Sequence[Any]):
     ]
     top, bottom, gap = 0.86, 0.10, 0.05
     height = (top - bottom - gap * (len(panels) - 1)) / len(panels)
-    exaggeration, rects = _layout(
+    rects = _layout(
         [(0.06, top - row * (height + gap), 0.70, height) for row in range(len(panels))],
         [s for s, _, _ in panels],
         x_span,
@@ -625,7 +613,7 @@ def _area_sections(c: _Context, name: str, lines: Sequence[Any]):
     right = 0.0
     for rect, (s, quantity, label) in zip(rects, panels, strict=True):
         axes = _draw_section(
-            figure, rect, s, quantity, exaggeration=exaggeration, x_span=x_span,
+            figure, rect, s, quantity, x_span=x_span,
             title=f"{label}, {s.line.line_id}", size=6.2,
         )  # fmt: skip
         right = max(right, axes.get_position().x1)
@@ -635,7 +623,7 @@ def _area_sections(c: _Context, name: str, lines: Sequence[Any]):
         f"({_palette('resistivity')}, logarithmic) over the 2nd-98th percentiles of the line's "
         "cells inside its DOI. Dashed contour and the dashed mark on the colour bar: the line's "
         "chargeable threshold. Black line: the depth of investigation by the run's rule.",
-        f"One horizontal scale for every panel; vertical exaggeration {exaggeration:g}x.",
+        "One true scale for every panel, the same along the line and in depth.",
     ]
     for s in sections:
         line = s.line
@@ -733,13 +721,13 @@ def _volume_line_sheet(c: _Context, line, volume):
     )
     slots = ((0.05, 0.86, 0.37, 0.30), (0.05, 0.50, 0.37, 0.30))
     slots += ((0.53, 0.86, 0.37, 0.30), (0.53, 0.50, 0.37, 0.30))
-    exaggeration, rects = _layout(slots, [panel[0] for panel in panels], s.x_span)
+    rects = _layout(slots, [panel[0] for panel in panels], s.x_span)
     for rect, (section, name, label, kind) in zip(rects, panels, strict=True):
         if alone and section is v and name == "chargeability":
             _resistivity_only_panel(figure, rect, line, volume)
             continue
         _draw_section(
-            figure, rect, section, name, exaggeration=exaggeration, x_span=s.x_span,
+            figure, rect, section, name, x_span=s.x_span,
             title=f"{label}, {line.line_id}, {kind}", size=6.4,
         )  # fmt: skip
     charge, rho = s.scales["chargeability"], s.scales["resistivity"]
@@ -775,7 +763,7 @@ def _volume_line_sheet(c: _Context, line, volume):
         f"Joint 3-D fit: DC {fit_words(meta.get('dc', {}))}, IP {fit_words(meta.get('ip', {}))}"
         + (" (this chargeability fit)" if volume.fits > 1 else "")
         + ". "
-        f"One horizontal scale for every panel; vertical exaggeration {exaggeration:g}x.",
+        "One true scale for every panel, the same along the line and in depth.",
     ]
     map_sheets.wrapped(figure, notes, x=0.05, y=0.15, width=200, bottom=0.05, size=6.4)
     return figure

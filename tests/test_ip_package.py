@@ -570,13 +570,17 @@ def test_a_detail_area_without_a_crs_or_with_lines_no_run_inverted_is_refused(tm
         execute(_spec(other, detail_lines=["L9"]), other / "out", ip_runs=[run])
 
 
-def test_every_panel_of_a_sheet_shares_one_horizontal_scale():
+def test_every_panel_of_a_sheet_is_drawn_at_one_true_scale():
+    from mining_pipeline.products import map_sheets
+
     shallow, deep = SimpleNamespace(z_span=300.0), SimpleNamespace(z_span=450.0)
     slots = [(0.06, 0.86, 0.70, 0.16), (0.06, 0.66, 0.70, 0.16)]
-    exaggeration, rects = _layout(slots, [shallow, deep], 2000.0)  # ty: ignore[invalid-argument-type]
+    rects = _layout(slots, [shallow, deep], 2000.0)  # ty: ignore[invalid-argument-type]
     (_, top_a, width_a, height_a), (_, top_b, width_b, height_b) = rects
-    assert exaggeration >= 1.0
     assert width_a == pytest.approx(width_b)
+    # A metre along the line is as long on the sheet as a metre in depth.
+    sheet_w, sheet_h = map_sheets.SHEET_SIZE_IN
+    assert (width_a * sheet_w / 2000.0) == pytest.approx(height_a * sheet_h / 300.0)
     # The deeper line takes the taller panel, in proportion to its elevation range.
     assert height_b / height_a == pytest.approx(450.0 / 300.0)
     assert top_a + height_a == pytest.approx(0.86) and top_b + height_b == pytest.approx(0.66)
