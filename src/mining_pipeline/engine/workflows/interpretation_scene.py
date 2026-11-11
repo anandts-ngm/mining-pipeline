@@ -371,8 +371,6 @@ def execute(
             "overlays": list(dict.fromkeys(overlay["name"] for overlay in overlays)),
             "holes": holes,
             "log_channels": channels,
-            # The core pXRF drawn as element tracks on the fixed element scales, and why a
-            # declared element is not.
             "pxrf_tracks": pxrf,
             "historical_holes": len(historical),
             "trenches": len(drawn_trenches),
