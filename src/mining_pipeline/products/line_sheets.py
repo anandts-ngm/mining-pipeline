@@ -37,6 +37,7 @@ from mining_pipeline.products import (
     package_outputs,
     sheet_package,
 )
+from mining_pipeline.products.deposit_hypotheses import factor_text
 from mining_pipeline.products.ip_package_outputs import fit_words
 from mining_pipeline.products.ip_section_display import (
     DISPLAY_STEP_M,
@@ -98,7 +99,7 @@ class LineSheet:
     geology: list[tuple[str, pd.DataFrame]] = field(default_factory=list)
     structures: pd.DataFrame = field(default_factory=pd.DataFrame)
     bodies: pd.DataFrame = field(default_factory=pd.DataFrame)
-    ranking: list[tuple[str, float]] = field(default_factory=list)
+    ranking: list[tuple[int, str, float]] = field(default_factory=list)
     holes: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
@@ -576,25 +577,23 @@ def _context_notes(c: _Context, d: _Drawing) -> list[str]:
     hypotheses = c.runs.get("hypotheses")
     if hypotheses and sheet.ranking:
         notes.append(
-            f"{sheet.area or 'The area'} as run {hypotheses} ranks it: "
-            + ", ".join(f"{_short(label)} {share:.0%}" for label, share in sheet.ranking)
+            f"{sheet.area or 'The area'} in run {hypotheses}, by rank with each model's Bayes "
+            "factor against barren ground: "
+            + "; ".join(
+                f"{rank}. {_short(label)} "
+                + ("(reference)" if not math.isfinite(factor) else f"BF {factor_text(factor)}")
+                for rank, label, factor in sheet.ranking
+            )
             + "."
         )
     seen: dict[int, dict[str, Any]] = {body["number"]: body for body in d.bodies}
     if seen:
         runs = sorted({str(body["target"]).rsplit(" ", 1)[0] for body in seen.values()})
-        keyed = []
-        for number, body in sorted(seen.items()):
-            models = f"{_short(body['top_label'])} {body['top_posterior']:.0%}"
-            if body.get("second_label"):
-                models += f", {_short(body['second_label'])} {body['second_posterior']:.0%}"
-            keyed.append(
-                f"{number} {str(body['target']).rsplit(' ', 1)[-1]} "
-                f"({body['depth_from_m']:.0f}-{body['depth_to_m']:.0f} m): {models}"
-            )
         notes.append(
-            f"Bodies of {', '.join(runs)} crossed (m below ground; leading models in run "
-            f"{hypotheses}): " + "; ".join(keyed) + "."
+            f"Bodies of {', '.join(runs)} crossed (m below ground; leading deposit models in run "
+            f"{hypotheses}, rank and Bayes factor against barren ground): "
+            + "; ".join(_body_key(number, body) for number, body in sorted(seen.items()))
+            + "."
         )
     elif hypotheses:
         notes.append(f"The line crosses no body of run {hypotheses}.")
@@ -719,7 +718,10 @@ def _facts(c, sheets, pdf: Path, area_pdfs, pages, files) -> dict[str, Any]:
                 "bodies": [
                     {key: body[key] for key in body if key != "footprint"} for body in d.bodies
                 ],
-                "ranking": [{"model": label, "posterior": share} for label, share in sheet.ranking],
+                "ranking": [
+                    {"rank": rank, "model": label, "bayes_factor_vs_barren": factor}
+                    for rank, label, factor in sheet.ranking
+                ],
                 "holes": sorted(set(sheet.holes.hole_id.astype(str))) if len(sheet.holes) else [],
             }
         )
@@ -784,8 +786,9 @@ def _layers(c: _Context, sheets, pages) -> list[package_outputs.Layer]:
                     "line_id": sheet.line.line_id,
                     "number": body["number"],
                     "target": body["target"],
-                    "top_label": body["top_label"],
-                    "top_posterior": body["top_posterior"],
+                    "leading_label": body.get("leading_label"),
+                    "leading_bayes_factor": body.get("leading_bayes_factor"),
+                    "barren_first": bool(body.get("barren_first")),
                     "depth_from_m": body["depth_from_m"],
                     "depth_to_m": body["depth_to_m"],
                     "geometry": LineString(np.c_[east, north]),
@@ -825,7 +828,7 @@ def _layers(c: _Context, sheets, pages) -> list[package_outputs.Layer]:
         package_outputs.Layer(
             "body_crossings", frame_of(crossings, ["line_id"]), "Bodies crossed", "Line sheets",
             single_symbol_qml(line_symbol("189,13,13,255", 1.0), geometry_type=1),
-            tip='[% "number" %]: [% "target" %], [% "top_label" %]',
+            tip='[% "number" %]: [% "target" %], [% "leading_label" %]',
         ),
         package_outputs.Layer(
             "units_under_lines", frame_of(units, ["line_id"]), "Units under the lines",
@@ -933,6 +936,24 @@ def _tables(c: _Context, sheets) -> list[package_outputs.Table]:
         package_outputs.Table("bodies", pd.DataFrame(bodies)),
         package_outputs.Table("holes", _joined(holes)),
     ]
+
+
+def _body_key(number: int, body: dict[str, Any]) -> str:
+    """One body in the notes: its number and id, its depths, and its leading two deposit models
+    by rank and Bayes factor against barren ground, saying where barren ground ranks first."""
+
+    models = [
+        f"{body[f'{prefix}_rank']}. {_short(str(body[f'{prefix}_label']))} BF "
+        f"{factor_text(float(body[f'{prefix}_bayes_factor']))}"
+        for prefix in ("leading", "next")
+        if body.get(f"{prefix}_label")
+    ]
+    if body.get("barren_first"):
+        models.insert(0, "1. barren ground")
+    return (
+        f"{number} {str(body['target']).rsplit(' ', 1)[-1]} "
+        f"({body['depth_from_m']:.0f}-{body['depth_to_m']:.0f} m): {', '.join(models)}"
+    )
 
 
 def _use(decision_use) -> str:

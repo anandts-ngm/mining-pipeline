@@ -20,7 +20,7 @@ from tests.helpers.rasters import write_raster
 from tests.test_ip_package import E0, EPSG, GROUND, N0, _ip_run, _volume_run
 
 STEM = "Test_licence_Line_Sheets"
-PRIORS = {"cu_au_skarn": 0.4, "polymetallic_vein": 0.3, "barren_lithology": 0.3}
+PRIORS = {"cu_au_skarn": 0.3, "polymetallic_vein": 0.2, "barren_lithology": 0.5}
 
 
 def _station_line(length: float = 500.0) -> StationLine:
@@ -308,7 +308,12 @@ def test_each_line_stacks_what_every_run_holds_under_it(drawn):
         pytest.approx(100.0, abs=1),
         pytest.approx(180.0, abs=1),
     )
-    assert body["top_label"] and body["second_label"]
+    # It is keyed by its two leading deposit models (barren ground is the reference), each with
+    # its rank and its Bayes factor against barren ground, as the run reports them.
+    assert body["leading_label"] and body["next_label"]
+    assert body["leading_rank"] < body["next_rank"] and body["leading_bayes_factor"] > 0
+    assert "Barren" not in body["leading_label"] + body["next_label"]
+    assert [item["rank"] for item in line["ranking"]] == [1, 2, 3]
     # Only the hole in the corridor is placed on the section, at its station and offset.
     assert line["holes"] == ["H1"]
     holes = pd.read_csv(package / "tables" / "holes.csv")
@@ -404,9 +409,20 @@ def test_the_specification_is_checked_before_any_run_is_read(tmp_path):
         LineSheetsSpec.model_validate(
             json.loads(_specification(tmp_path, hypotheses=None).read_text(encoding="utf-8"))
         )
+    line = _ip_run(tmp_path, "L1")
     spec = _specification(tmp_path, lines=["L9"], soils=None, hypotheses=None)
     with pytest.raises(ValueError, match="names lines no run inverted"):
-        execute(spec, tmp_path / "out", ip_runs=[_ip_run(tmp_path, "L1")])
+        execute(spec, tmp_path / "out", ip_runs=[line])
+    # A deposit-hypotheses run is reported against barren ground, which the licence names.
+    licence = deposit_runs.licence(tmp_path, PRIORS)
+    targets = [
+        ("area", "A", "A", box(E0, N0 - 50, E0 + 500, N0 + 50), 0.0, 100.0, {}),
+        ("body", "B", "A", box(E0, N0 - 5, E0 + 50, N0 + 5), 0.0, 10.0, {}),
+    ]
+    hypotheses = deposit_runs.hypotheses_run(tmp_path / "hypotheses", licence, targets)
+    spec = _specification(tmp_path, soils=None, hypotheses=None)
+    with pytest.raises(ValueError, match="barren ground"):
+        execute(spec, tmp_path / "out", ip_runs=[line], hypotheses_run=hypotheses)
 
 
 def test_the_operation_declares_its_specification_and_binds_its_runs(project, tmp_path):

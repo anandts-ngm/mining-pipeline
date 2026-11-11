@@ -214,12 +214,32 @@ def _soils(assay_runs, pxrf_runs, soils: Soils | None, compiled):
     return judged, tuple((p.key, p.key) for p in chosen)
 
 
-def _ranked(hypotheses, kind: str, target: str | None) -> pd.DataFrame:
+def _ranked(hypotheses, kind: str, target: str | None, barren: str | None) -> pd.DataFrame:
+    """A target's models in their rank, each with its Bayes factor against barren ground (NaN
+    for barren ground itself, the reference), as the hypotheses run reports them."""
+
     if hypotheses is None or target is None:
-        return pd.DataFrame(columns=["model", "label", "posterior", "rank"])
+        return pd.DataFrame(columns=["model", "label", "rank", "bayes_factor"])
     rankings = hypotheses.rankings
     rows = rankings[(rankings["kind"] == kind) & (rankings["target"].astype(str) == target)]
-    return rows.sort_values("rank")
+    rows = rows.sort_values("rank")
+    factors = hypotheses.bayes_factors(target, barren) if len(rows) and barren else {}
+    return rows.assign(
+        bayes_factor=[
+            np.nan if key == barren else float(factors.get(key, np.nan))
+            for key in rows["model"].astype(str)
+        ]
+    )
+
+
+def _ranking(ranked: pd.DataFrame) -> list[tuple[int, str, float]]:
+    """A ranking as the sheets name it: rank, model label and Bayes factor against barren
+    ground (NaN for barren ground, the reference)."""
+
+    return [
+        (int(row["rank"]), str(row["label"]), float(row["bayes_factor"]))
+        for row in ranked.to_dict("records")
+    ]
 
 
 def _elements(area, soils: Soils, compiled, hypotheses, measured) -> tuple[tuple[str, ...], str]:
@@ -229,10 +249,10 @@ def _elements(area, soils: Soils, compiled, hypotheses, measured) -> tuple[tuple
 
     if soils.elements:
         return tuple(soils.elements), f"as declared ({soils.basis})"
-    ranked = _ranked(hypotheses, "area", area)
+    ranked = _ranked(hypotheses, "area", area, None)
     if len(ranked):
         keys = list(ranked["model"].astype(str))
-        source = f"the leading models of {area} in run {hypotheses.run_id}"
+        source = f"the leading deposit models of {area} in run {hypotheses.run_id}"
     else:
         priors = compiled.licence.models
         keys = sorted(priors, key=lambda key: -float(priors[key].prior))
@@ -270,9 +290,11 @@ def _area_of(line, areas, hypotheses) -> str | None:
     return None
 
 
-def _bodies(station_line, stretch, start, end, hypotheses) -> pd.DataFrame:
+def _bodies(station_line, stretch, start, end, hypotheses, barren) -> pd.DataFrame:
     """The deposit-hypothesis bodies whose plan footprint the stretch crosses: one row per
-    crossing with its chainage interval, depths and leading two models."""
+    crossing with its chainage interval and depths, its leading deposit model and the next (the
+    two highest-ranked models other than barren ground) with their Bayes factors against barren
+    ground and ranks, and whether barren ground ranks first."""
 
     from mining_pipeline.core.interpretation.line_profiles import crossed_intervals
 
@@ -281,17 +303,24 @@ def _bodies(station_line, stretch, start, end, hypotheses) -> pd.DataFrame:
     bodies = hypotheses.bodies
     rows = []
     for body in bodies[bodies.intersects(stretch)].itertuples():
-        ranked = _ranked(hypotheses, "body", str(body.target))
-        second = ranked[ranked["rank"] == 2]
+        ranked = _ranked(hypotheses, "body", str(body.target), barren)
+        deposits = ranked[ranked["model"].astype(str) != barren]
+        models: dict[str, Any] = {}
+        for prefix, (_, row) in zip(("leading", "next"), deposits.head(2).iterrows(), strict=False):
+            models |= {
+                f"{prefix}_label": str(row["label"]),
+                f"{prefix}_bayes_factor": float(row["bayes_factor"]),
+                f"{prefix}_rank": int(row["rank"]),
+            }
         for low, high in crossed_intervals(station_line, body.geometry, start, end):
             rows.append(
                 {
                     "target": str(body.target),
                     "method": body.method,
-                    "top_label": body.top_label,
-                    "top_posterior": float(body.top_posterior),
-                    "second_label": str(second["label"].iloc[0]) if len(second) else None,
-                    "second_posterior": float(second["posterior"].iloc[0]) if len(second) else None,
+                    "leading_label": None,
+                    "next_label": None,
+                    **models,
+                    "barren_first": bool(len(ranked)) and str(ranked["model"].iloc[0]) == barren,
                     "depth_from_m": float(body.depth_from_m),
                     "depth_to_m": float(body.depth_to_m),
                     "from_m": low,
@@ -386,6 +415,14 @@ def execute(
     ]
     compiled = load_licence(beside(spec.hypotheses, base)) if spec.hypotheses else None
     hypotheses = read_results(Path(hypotheses_run)) if hypotheses_run is not None else None
+    barren = compiled.barren if compiled is not None else None
+    if hypotheses is not None and barren is None:
+        raise ValueError(
+            "a deposit-hypotheses run is reported against barren ground, which the licence's "
+            "hypotheses file names: declare it as hypotheses"
+        )
+    if hypotheses is not None and barren not in set(hypotheses.rankings["model"].astype(str)):
+        raise ValueError(f"{hypotheses.run_id} ranks no {barren}, the licence's barren ground")
     judged, populations = _soils(assay_runs, pxrf_runs, spec.soils, compiled)
     measured = set(judged["element"]) if len(judged) else set()
     layers = geology_map.read_all(spec.geology, base, epsg)
@@ -413,7 +450,6 @@ def execute(
         if spec.soils is not None:
             elements, basis = _elements(area, spec.soils, compiled, hypotheses, measured)
         label, field_grids = _grids_for(station_line, start, end, grids) if grids else ("", {})
-        ranked = _ranked(hypotheses, "area", area).head(3)
         sheets.append(
             line_sheets.LineSheet(
                 line=line,
@@ -431,10 +467,8 @@ def execute(
                 structures=line_profiles.trace_crossings(station_line, traces, start, end)
                 if traces is not None and len(traces)
                 else pd.DataFrame(),
-                bodies=_bodies(station_line, path, start, end, hypotheses),
-                ranking=list(
-                    zip(ranked["label"].astype(str), ranked["posterior"].astype(float), strict=True)
-                ),
+                bodies=_bodies(station_line, path, start, end, hypotheses, barren),
+                ranking=_ranking(_ranked(hypotheses, "area", area, barren).head(3)),
                 holes=line_profiles.hole_traces(station_line, corridor, samples)
                 if len(samples)
                 else pd.DataFrame(),
